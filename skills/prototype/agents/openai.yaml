@@ -1,0 +1,6 @@
+interface:
+  display_name: "Prototype"
+  short_description: "Test uncertainty through construction"
+  default_prompt: "Use $prototype to test one bounded uncertainty and report observed learning without turning it into an accepted decision."
+policy:
+  allow_implicit_invocation: true

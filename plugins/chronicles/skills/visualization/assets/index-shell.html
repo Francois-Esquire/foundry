@@ -1,0 +1,573 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta content="width=device-width, initial-scale=1" name="viewport">
+    <meta content="light dark" name="color-scheme">
+    <title>Visual overview</title>
+    <style>
+    :root {
+      --ink: #172033;
+      --muted: #657087;
+      --paper: #f4f1eb;
+      --surface: #fffdf8;
+      --line: #d8d2c7;
+      --accent: #315cbe;
+      --accent-soft: #e8efff;
+      --success: #176b4d;
+      --success-soft: #e3f4eb;
+      --warning: #9a5a08;
+      --warning-soft: #fff0d6;
+      --danger: #a0373e;
+      --danger-soft: #fde8e8;
+      --radius: 16px;
+      --shadow: 0 12px 36px rgb(23 32 51 / 0.08);
+      --measure: 76rem;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    body {
+      margin: 0;
+      font-family:
+        Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+        "Segoe UI", sans-serif;
+      line-height: 1.55;
+      color: var(--ink);
+      background: var(--paper);
+    }
+
+    a {
+      color: var(--accent);
+      text-underline-offset: 0.18em;
+    }
+
+    a:focus-visible,
+    button:focus-visible,
+    summary:focus-visible {
+      outline: 3px solid var(--accent);
+      outline-offset: 3px;
+      border-radius: 4px;
+    }
+
+    .skip-link {
+      position: fixed;
+      inset: 0 auto auto 0;
+      z-index: 10;
+      padding: 0.7rem 1rem;
+      color: white;
+      background: var(--ink);
+      transform: translateY(-120%);
+    }
+
+    .skip-link:focus {
+      transform: translateY(0);
+    }
+
+    .frame {
+      width: min(calc(100% - 2rem), var(--measure));
+      margin-inline: auto;
+    }
+
+    header {
+      padding: clamp(3rem, 8vw, 7rem) 0 2.5rem;
+      background:
+        radial-gradient(
+          circle at 85% 10%,
+          rgb(49 92 190 / 0.16),
+          transparent 28rem
+        ),
+        var(--surface);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .eyebrow {
+      margin: 0 0 0.65rem;
+      font-size: 0.78rem;
+      font-weight: 750;
+      color: var(--accent);
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+    }
+
+    h1,
+    h2,
+    h3 {
+      line-height: 1.12;
+      text-wrap: balance;
+    }
+
+    h1 {
+      max-width: 16ch;
+      margin: 0;
+      font-size: clamp(2.5rem, 7vw, 5.6rem);
+      letter-spacing: -0.055em;
+    }
+
+    h2 {
+      margin: 0 0 1rem;
+      font-size: clamp(1.6rem, 3vw, 2.4rem);
+      letter-spacing: -0.03em;
+    }
+
+    h3 {
+      margin: 0 0 0.5rem;
+      font-size: 1.05rem;
+    }
+
+    .lede {
+      max-width: 66ch;
+      margin: 1.25rem 0 0;
+      font-size: clamp(1.05rem, 2vw, 1.3rem);
+      color: var(--muted);
+    }
+
+    .meta,
+    .legend,
+    .section-nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.55rem;
+      margin-top: 1.5rem;
+    }
+
+    .meta,
+    .legend {
+      padding: 0;
+      margin-bottom: 0;
+      list-style: none;
+    }
+
+    .chip {
+      display: inline-flex;
+      gap: 0.4rem;
+      align-items: center;
+      min-height: 2rem;
+      padding: 0.3rem 0.7rem;
+      font-size: 0.82rem;
+      font-weight: 650;
+      color: var(--muted);
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 999px;
+    }
+
+    .chip::before {
+      width: 0.55rem;
+      height: 0.55rem;
+      content: "";
+      background: currentColor;
+      border-radius: 50%;
+    }
+
+    .established {
+      color: var(--ink);
+    }
+
+    .inferred {
+      color: var(--accent);
+      border-style: dashed;
+    }
+
+    .proposed {
+      color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .open {
+      color: var(--warning);
+      background: var(--warning-soft);
+    }
+
+    .blocked {
+      color: var(--danger);
+      background: var(--danger-soft);
+    }
+
+    .accepted {
+      color: var(--success);
+      background: var(--success-soft);
+    }
+
+    .section-nav {
+      position: sticky;
+      top: 0;
+      z-index: 5;
+      width: 100%;
+      padding: 0.8rem max(1rem, calc((100% - var(--measure)) / 2));
+      margin: 0;
+      background: rgb(244 241 235 / 0.94);
+      border-bottom: 1px solid var(--line);
+      backdrop-filter: blur(12px);
+    }
+
+    .section-nav a {
+      padding: 0.35rem 0.65rem;
+      font-size: 0.86rem;
+      font-weight: 650;
+      color: var(--ink);
+      text-decoration: none;
+      border-radius: 999px;
+    }
+
+    .section-nav a:hover {
+      background: var(--surface);
+    }
+
+    main {
+      padding: 2rem 0 5rem;
+    }
+
+    section {
+      padding: clamp(2rem, 5vw, 4.5rem) 0;
+      scroll-margin-top: 4rem;
+    }
+
+    section + section {
+      border-top: 1px solid var(--line);
+    }
+
+    .section-intro {
+      max-width: 68ch;
+      margin: 0 0 1.5rem;
+      color: var(--muted);
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: 1rem;
+    }
+
+    .card {
+      grid-column: span 4;
+      min-width: 0;
+      padding: 1.15rem;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+    }
+
+    .card.wide {
+      grid-column: span 8;
+    }
+
+    .card.full {
+      grid-column: 1 / -1;
+    }
+
+    .card p:last-child,
+    .card ul:last-child {
+      margin-bottom: 0;
+    }
+
+    .kicker {
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+    }
+
+    .metric {
+      display: block;
+      margin-top: 0.35rem;
+      font-size: clamp(1.8rem, 5vw, 3.2rem);
+      font-weight: 760;
+      letter-spacing: -0.045em;
+    }
+
+    .flow {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+      gap: 0.8rem;
+      align-items: stretch;
+      padding: 0;
+      margin: 0;
+      list-style: none;
+      counter-reset: flow;
+    }
+
+    .flow li {
+      position: relative;
+      padding: 2.7rem 1rem 1rem;
+      counter-increment: flow;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+    }
+
+    .flow li::before {
+      position: absolute;
+      top: 0.75rem;
+      left: 0.8rem;
+      font-size: 0.75rem;
+      font-weight: 800;
+      color: var(--accent);
+      letter-spacing: 0.08em;
+      content: "STEP " counter(flow, decimal-leading-zero);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--surface);
+    }
+
+    th,
+    td {
+      padding: 0.8rem;
+      vertical-align: top;
+      text-align: left;
+      border-bottom: 1px solid var(--line);
+    }
+
+    th {
+      font-size: 0.78rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+    }
+
+    details {
+      padding: 0.9rem 1rem;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+    }
+
+    details + details {
+      margin-top: 0.7rem;
+    }
+
+    summary {
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    footer {
+      padding: 2rem 0 4rem;
+      font-size: 0.9rem;
+      color: var(--muted);
+      border-top: 1px solid var(--line);
+    }
+
+    @media (max-width: 760px) {
+      .card,
+      .card.wide {
+        grid-column: 1 / -1;
+      }
+
+      .section-nav {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+      }
+
+      .section-nav a {
+        white-space: nowrap;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html {
+        scroll-behavior: auto;
+      }
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --ink: #edf1fa;
+        --muted: #aab4c8;
+        --paper: #10141d;
+        --surface: #171d28;
+        --line: #30394a;
+        --accent: #9ebcff;
+        --accent-soft: #1e315c;
+        --success: #7bd7af;
+        --success-soft: #173a2d;
+        --warning: #f0bd71;
+        --warning-soft: #462f15;
+        --danger: #ffabb0;
+        --danger-soft: #4a2228;
+        --shadow: 0 12px 36px rgb(0 0 0 / 0.22);
+      }
+
+      .section-nav {
+        background: rgb(16 20 29 / 0.94);
+      }
+    }
+
+    @media print {
+      :root {
+        --paper: white;
+        --surface: white;
+        --ink: black;
+        --muted: #444;
+        --line: #bbb;
+        --shadow: none;
+      }
+
+      .skip-link,
+      .section-nav {
+        display: none;
+      }
+
+      header,
+      section,
+      footer {
+        break-inside: avoid;
+      }
+
+      a {
+        color: inherit;
+      }
+    }
+    </style>
+  </head>
+  <body>
+    <a class="skip-link" href="#content">Skip to content</a>
+
+    <header>
+      <div class="frame">
+        <p class="eyebrow">Visual overview</p>
+        <h1>Body of work</h1>
+        <p class="lede">
+          Replace this example with the shortest useful orientation to the
+          material, its purpose, and the question this view answers.
+        </p>
+        <ul aria-label="View metadata" class="meta">
+          <li class="chip established">Render</li>
+          <li class="chip">Defined fidelity</li>
+          <li><a class="chip" href="source.md">Canonical source</a></li>
+        </ul>
+        <ul aria-label="Status legend" class="legend">
+          <li class="chip established">Established</li>
+          <li class="chip inferred">Inferred</li>
+          <li class="chip proposed">Proposed</li>
+          <li class="chip open">Open</li>
+          <li class="chip blocked">Blocked</li>
+          <li class="chip accepted">Accepted</li>
+        </ul>
+      </div>
+    </header>
+
+    <nav aria-label="Page sections" class="section-nav">
+      <a href="#overview">Overview</a>
+      <a href="#structure">Structure</a>
+      <a href="#sequence">Sequence</a>
+      <a href="#evidence">Evidence</a>
+    </nav>
+
+    <main class="frame" id="content">
+      <section id="overview">
+        <h2>Overview</h2>
+        <p class="section-intro">
+          Orient the reader with the load-bearing facts, status, and unresolved
+          matters. Remove example cards that the source does not earn.
+        </p>
+        <div class="grid">
+          <article class="card">
+            <span class="kicker">Established</span>
+            <strong class="metric">01</strong>
+            <p>
+              Use metrics only when the number materially helps comprehension.
+            </p>
+          </article>
+          <article class="card wide">
+            <span class="kicker">Reading path</span>
+            <h3>Start with the governing idea</h3>
+            <p>
+              Then connect the relationships, sequence, surfaces, and evidence.
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <section id="structure">
+        <h2>Structure</h2>
+        <p class="section-intro">
+          Replace this section with the most useful relationship, ownership,
+          module, hierarchy, or coverage representation.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Element</th>
+                <th>Role</th>
+                <th>Relationship</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Primary element</td>
+                <td>Explain its responsibility</td>
+                <td>Describe direction and meaning</td>
+                <td><span class="chip established">Established</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="sequence">
+        <h2>Sequence</h2>
+        <p class="section-intro">
+          Use a flow only when order, dependency, transition, or causality
+          matters.
+        </p>
+        <ol class="flow">
+          <li><strong>Entry</strong><br>Name the starting condition.</li>
+          <li>
+            <strong>Transition</strong><br>Name the action and resulting state.
+          </li>
+          <li>
+            <strong>Outcome</strong><br>Name success, failure, or convergence.
+          </li>
+        </ol>
+      </section>
+
+      <section id="evidence">
+        <h2>Evidence and open material</h2>
+        <p class="section-intro">
+          Keep supporting detail available without interrupting the primary
+          reading path.
+        </p>
+        <details open>
+          <summary>Source-backed evidence</summary>
+          <p>Link the claim to its nearby source, observation, or result.</p>
+        </details>
+        <details>
+          <summary>Open or blocked material</summary>
+          <p>
+            Expose gaps and limitations without resolving them in the
+            visualization.
+          </p>
+        </details>
+      </section>
+    </main>
+
+    <footer>
+      <div class="frame">
+        <p>
+          This visualization is derivative. Follow its source links for
+          authoritative detail.
+        </p>
+      </div>
+    </footer>
+  </body>
+</html>

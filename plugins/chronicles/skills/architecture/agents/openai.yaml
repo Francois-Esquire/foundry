@@ -1,0 +1,6 @@
+interface:
+  display_name: "Architecture"
+  short_description: "Choose technical ownership and structure"
+  default_prompt: "Use $architecture to choose technical ownership, modules, interfaces, dependencies, and system structure in architecture.md, and the tables, types, and use cases in structures.md."
+policy:
+  allow_implicit_invocation: true

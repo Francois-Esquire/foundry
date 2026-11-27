@@ -1,0 +1,6 @@
+interface:
+  display_name: "Chronicles Core"
+  short_description: "Orient, route, and coordinate Chronicles efforts"
+  default_prompt: "Use $core to find or start the right Chronicles effort and route it to the owning phase."
+policy:
+  allow_implicit_invocation: true

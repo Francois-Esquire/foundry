@@ -49,6 +49,8 @@ tmp
 temp
 
 .agents/*
+!.agents/plugins
+!.agents/plugins/**
 .claude/*
 !.claude/settings.json
 

@@ -1,0 +1,6 @@
+interface:
+  display_name: "Implementation"
+  short_description: "Implement one accepted work unit"
+  default_prompt: "Use $implementation to implement one accepted work unit, validate it, and prepare it for independent review."
+policy:
+  allow_implicit_invocation: true

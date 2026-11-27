@@ -1,0 +1,6 @@
+interface:
+  display_name: "Requirements"
+  short_description: "Define bounded needs and success"
+  default_prompt: "Use $requirements to capture one bounded outcome, its obligations, constraints, success, and open questions in requirements.md."
+policy:
+  allow_implicit_invocation: true
