@@ -2,6 +2,7 @@ import { chmod } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { Options, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { loadedModelsDev } from "@foundry/models/catalog/models-dev-source";
 import { describe, expect, it } from "vitest";
 
 import { listPrices } from "../../consumption";
@@ -10,7 +11,6 @@ import {
   type ClaudeQuery,
   claudeReading,
 } from "../../providers/anthropic/limits";
-import { createUsage } from "../../usage";
 import LIVE from "../fixtures/claude-usage.json";
 import { tempHome, touch, writeJsonl } from "../helpers/home";
 
@@ -234,33 +234,35 @@ describe("Claude reads through a credential", () => {
     });
   });
 
-  it("routes another login to its own config dir", async () => {
+  it("routes another login to its own config dir and respects scoped binPath and env", async () => {
     const { calls, home, provider } = await setup();
-    const work = provider({ configDir: "~/.claude-work", name: "work" });
+    const work = provider({
+      binPath: "/opt/bin/claude-custom",
+      configDir: "~/.claude-work",
+      name: "work",
+    });
     await work.limits();
 
     expect(work.name).toBe("work");
     expect("credential" in work).toBe(false);
+    expect(calls.options?.pathToClaudeCodeExecutable).toBe(
+      "/opt/bin/claude-custom"
+    );
     expect(calls.options?.env?.CLAUDE_CONFIG_DIR).toBe(
       join(home, ".claude-work")
     );
   });
 
-  it("reads an API key as unsupported with no history, and never shows the key", async () => {
-    const { calls, provider } = await setup();
-    const usage = createUsage();
-    usage.add(provider({ apiKey: "sk-ant-secret", name: "api" }));
-    const snapshot = await usage.query("api");
-
-    expect(snapshot).toMatchObject({
-      limits: [],
-      unsupported: "An Anthropic API key has no limits to read.",
+  it("accepts per-account scoped env with CLAUDE_CONFIG_DIR", async () => {
+    const { calls, home, provider } = await setup();
+    const customDir = join(home, "scoped-claude");
+    const scoped = provider({
+      env: { CLAUDE_CONFIG_DIR: customDir, HOME: home, PATH: "/custom/bin" },
+      name: "claude-work",
     });
-    expect(snapshot).not.toHaveProperty("failed");
-    expect(snapshot.consumption).toBeUndefined();
-    expect(JSON.stringify(snapshot)).not.toContain("secret");
-    expect(() => provider({ apiKey: undefined, name: "api" })).toThrow("unset");
-    expect(calls.options).toBeUndefined();
+    await scoped.limits();
+    expect(calls.options?.env?.CLAUDE_CONFIG_DIR).toBe(customDir);
+    expect(calls.options?.env?.PATH).toBe("/custom/bin");
   });
 
   it("reads a login that uses an API key as unsupported without asking for usage", async () => {
@@ -425,13 +427,16 @@ describe("Claude history", () => {
 
   it("prices standard work at list price as notional; fast or unlisted work has no charge", async () => {
     const { consumption } = await readHistory();
-    const listed = listPrices("anthropic")("claude-sonnet-4-5", {
-      cachedInputTokens: 1e6,
-      cacheWriteTokens: 1e6,
-      inputTokens: 1e6,
-      outputTokens: 1e6,
-      reasoningTokens: 1e6,
-    });
+    const listed = listPrices("anthropic", loadedModelsDev)(
+      "claude-sonnet-4-5",
+      {
+        cachedInputTokens: 1e6,
+        cacheWriteTokens: 1e6,
+        inputTokens: 1e6,
+        outputTokens: 1e6,
+        reasoningTokens: 1e6,
+      }
+    );
     expect(listed).toEqual({
       amount: { amount: expect.closeTo(22.05, 9), unit: "usd" },
       basis: "priced",

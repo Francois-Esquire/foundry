@@ -1,5 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are TypeScript source under test, so `${…}` is meant literally.
-import { claudeCode } from "@foundry/prompts";
+import { plain } from "@foundry/prompts";
+import { claudeCode } from "@foundry/prompts/providers/claude-code";
 import type { ESTree } from "@oxlint/plugins";
 import { parse } from "@typescript-eslint/parser";
 import { describe, expect, it } from "vitest";
@@ -66,5 +67,15 @@ describe("prompt source positions", () => {
     const last = ranges.at(-2);
     expect(last && source.slice(last[0], last[1])).toBe("$1");
     expect(elapsed).toBeLessThan(LINEAR_TIME_BUDGET_MS);
+  });
+
+  it("recognizes the unified prompt template tag and plain-string call", () => {
+    const tagged = promptIn("prompt`Use /review`;");
+    expect(tagged.dialect).toBe(plain);
+    expect(tagged.chunks).toEqual(["Use /review"]);
+
+    const called = promptIn('prompt("Use $review");');
+    expect(called.dialect).toBe(plain);
+    expect(called.chunks).toEqual(["Use $review"]);
   });
 });

@@ -9,7 +9,10 @@ export type PromptNames = Partial<Record<PromptReferenceKind, Membership>>;
 export function isSource(
   value: PromptSource | PromptNames
 ): value is PromptSource {
-  return typeof (value as PromptSource).has === "function";
+  return (
+    typeof (value as PromptSource).covers === "function" &&
+    typeof (value as PromptSource).has === "function"
+  );
 }
 
 export function namesSource(members: PromptNames): PromptSource {

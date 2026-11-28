@@ -1,4 +1,6 @@
 import { codexModels, codexProvider } from "@foundry/models/providers/codex";
+import { codex as codexDialect } from "@foundry/prompts/providers/codex";
+import { openai } from "@foundry/usage/providers/openai";
 import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
 import type { ProviderPlugin } from "~/lib/providers/plugins";
 import type { Bin } from "~/providers/cli";
@@ -12,6 +14,7 @@ export const codex: ProviderPlugin<Bin> = Object.defineProperty(
     create: ({ defaults, env, id, models, settings }) => {
       const path = scopedCli("codex", settings, env);
       return {
+        dialect: codexDialect,
         execution: guestOf("codex", env, path),
         provider: codexProvider({
           config: {
@@ -25,6 +28,11 @@ export const codex: ProviderPlugin<Bin> = Object.defineProperty(
           id,
           models: [...models],
           ...(defaults ? { defaults } : {}),
+        }),
+        usage: openai({
+          ...(path === null ? {} : { binPath: path }),
+          env,
+          name: id,
         }),
       };
     },

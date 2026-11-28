@@ -1,6 +1,7 @@
 import type { TurnOptions } from "@foundry/agents/harness";
-import type { SessionInput, SessionStream } from "@foundry/agents/session";
-import { PortablePrompt } from "@foundry/prompts";
+import type { SessionStream } from "@foundry/agents/session";
+import { withReference } from "@foundry/core/agents";
+import { isPrompt, type Prompt } from "@foundry/prompts";
 import type { Git } from "@foundry/workspaces/node/git";
 import type { Output } from "ai";
 import type { AnyDefinition } from "~/lib/definitions";
@@ -27,6 +28,7 @@ import type {
   SandboxHandle,
   SandboxInstance,
   SessionReply,
+  TurnInput,
   WorkspaceDefinition,
   WorkspaceHandle,
   WorkspaceInstance,
@@ -172,7 +174,7 @@ function invocable<INSTANCE extends AgentLike<Output.Output>>(
   const self = target as AgentLike<Output.Output>;
   const scope = captureScope();
   const generate = <CALL extends Output.Output>(
-    input: SessionInput,
+    input: TurnInput,
     options?: TurnOptions<CALL>
   ): Promise<SessionReply<CALL>> => {
     const run = inRun();
@@ -184,7 +186,7 @@ function invocable<INSTANCE extends AgentLike<Output.Output>>(
     );
   };
   const stream = <CALL extends Output.Output>(
-    input: SessionInput,
+    input: TurnInput,
     options?: TurnOptions<CALL>
   ): SessionStream<CALL> => {
     const run = inRun();
@@ -239,15 +241,17 @@ export function agentInstance<OUTPUT extends Output.Output>(
   if (storedMeta !== undefined) {
     Object.defineProperty(definition, AGENT_META, { value: storedMeta });
   }
-  return invocable<Agent<OUTPUT>>(
+  const instance = invocable<Agent<OUTPUT>>(
     definition,
     extend as (changes: AgentChanges) => Agent<Output.Output>
   );
+  withReference(instance, () => ({ kind: "agent", name: instance.id }));
+  return instance;
 }
 
 interface AgentFields<OUTPUT extends Output.Output> extends AgentRoute {
   readonly mcp?: AgentDefinition<OUTPUT>["mcp"];
-  readonly prompt: string | PortablePrompt;
+  readonly prompt: string | Prompt;
   readonly settings?: AgentSettings<OUTPUT>;
   readonly skills?: AgentDefinition<OUTPUT>["skills"];
 }
@@ -279,13 +283,13 @@ export interface AgentRecipe {
 }
 
 export function promptFields(
-  prompt: string | PortablePrompt
+  authored: string | Prompt
 ): Pick<AgentDefinition, "prompt" | typeof AGENT_PROMPT> {
-  return typeof prompt === "string"
-    ? { prompt }
+  return typeof authored === "string"
+    ? { prompt: authored }
     : {
-        [AGENT_PROMPT]: (harness) => prompt.render(harness).text,
-        prompt: prompt.text,
+        [AGENT_PROMPT]: authored,
+        prompt: authored.text,
       };
 }
 
@@ -301,7 +305,7 @@ function checkedSpec(id: string, value: unknown): AgentSpec<Output.Output> {
   const { prompt } = value;
   if (
     !(
-      (typeof prompt === "string" || prompt instanceof PortablePrompt) &&
+      (typeof prompt === "string" || isPrompt(prompt)) &&
       promptFields(prompt).prompt.trim()
     )
   ) {
@@ -408,10 +412,12 @@ export function recipeInstance<OUTPUT extends Output.Output, INPUT>(
   if (nextMeta !== undefined) {
     Object.defineProperty(data, AGENT_META, { value: nextMeta });
   }
-  return invocable<DeferredAgent<OUTPUT, INPUT>>(
+  const instance = invocable<DeferredAgent<OUTPUT, INPUT>>(
     data,
     extend as (changes: AgentChanges) => DeferredAgent<Output.Output, INPUT>
   );
+  withReference(instance, () => ({ kind: "agent", name: instance.id }));
+  return instance;
 }
 
 export function runDefinition(

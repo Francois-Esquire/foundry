@@ -16,7 +16,7 @@ interface ProviderDefinition<Id extends string, O extends object, C> {
 
 type AccountOptions<O> = O & { readonly name?: string };
 
-export interface DefinedProvider<Id extends string, O extends object>
+export interface DefinedUsageProvider<Id extends string, O extends object>
   extends Provider {
   defaultAccount(): Promise<Account | undefined>;
   readonly id: Id;
@@ -27,9 +27,9 @@ export interface DefinedProvider<Id extends string, O extends object>
   ): Account;
 }
 
-export const defineProvider = <Id extends string, O extends object, C>(
+export const defineUsageProvider = <Id extends string, O extends object, C>(
   definition: ProviderDefinition<Id, O, C>
-): DefinedProvider<Id, O> => {
+): DefinedUsageProvider<Id, O> => {
   const account = (options = {} as AccountOptions<O>): Account => {
     const { name = definition.id, ...rest } = options;
     const credential = definition.credential(rest as O);
@@ -47,10 +47,28 @@ export const defineProvider = <Id extends string, O extends object, C>(
       return found && account(found);
     },
     id: definition.id,
-  }) as DefinedProvider<Id, O>;
+  }) as DefinedUsageProvider<Id, O>;
   return provider;
 };
 
+export type {
+  AdminKeySource,
+  BillingAccountOptions,
+  BillingReadRuntime,
+  ManagedBilling,
+  SpendReading,
+} from "./billing-account";
+// biome-ignore lint/performance/noBarrelFile: This is the exported @foundry/usage/provider kit.
+export {
+  billingAccount,
+  billingSignal,
+  markBillingAccount,
+  readPaginatedCosts,
+  resolveAdminKey,
+  utcMonthWindow,
+  validateAdminKey,
+  validateBillingCap,
+} from "./billing-account";
 export type {
   Charge,
   Consumption,
@@ -59,7 +77,6 @@ export type {
   SessionConsumption,
   Work,
 } from "./consumption";
-// biome-ignore lint/performance/noBarrelFile: This is the exported @foundry/usage/provider kit.
 export { consumptionOf, listPrices, quantities } from "./consumption";
 export type { Duration, Reported, ReportedLimit, Span } from "./limit";
 export { balance, credits, spendCap, window } from "./limit";

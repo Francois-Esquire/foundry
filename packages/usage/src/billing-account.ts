@@ -1,41 +1,34 @@
 import { spendCap } from "./limit";
 import type { Reading } from "./snapshot";
-import type { AccountCallOptions } from "./usage";
+import type { Account, AccountCallOptions, Provider } from "./usage";
+
+const BILLING_ACCOUNT: unique symbol = Symbol.for(
+  "@foundry/usage/billing-account"
+);
 
 export type AdminKeySource =
   | string
-  | ((options?: AccountCallOptions) => string | Promise<string>);
+  | ((options?: { readonly signal?: AbortSignal }) => string | Promise<string>);
 
-interface BillingSettings {
-  readonly adminKey: AdminKeySource;
-  readonly cap: number;
-}
-
-interface SpendReading {
+export interface SpendReading {
   readonly reportedThrough?: Date;
   readonly resetsAt: Date;
   readonly spent: number;
   readonly startsAt: Date;
 }
 
-interface ManagedBilling {
+export interface ManagedBilling {
   readonly cap: number;
   readSpend(options?: {
     readonly signal?: AbortSignal;
   }): SpendReading | undefined | Promise<SpendReading | undefined>;
 }
 
-export type BillingAccountOptions = { readonly name: string } & (
-  | { readonly billing: ManagedBilling; readonly provider?: undefined }
-  | {
-      readonly billing: BillingSettings & { readonly projectId?: string };
-      readonly provider: "openai";
-    }
-  | {
-      readonly billing: BillingSettings & { readonly workspaceId?: string };
-      readonly provider: "anthropic";
-    }
-);
+export interface BillingAccountOptions {
+  readonly billing: ManagedBilling;
+  readonly name: string;
+  readonly provider?: Provider;
+}
 
 export interface BillingReadRuntime {
   readonly billingTimeoutMs?: number;
@@ -52,16 +45,10 @@ interface CostPage<T> {
   readonly next_page: string | null;
 }
 
-interface Amount {
-  readonly currency: string;
-  readonly value: number;
-}
-
 const READ_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_BILLING_PAGES = 50;
-const ANTHROPIC_AMOUNT = /^-?\d+(?:\.\d+)?$/;
 
-const billingSignal = (runtime: BillingReadRuntime): AbortSignal => {
+export const billingSignal = (runtime: BillingReadRuntime): AbortSignal => {
   runtime.signal?.throwIfAborted();
   const timeoutMs = runtime.billingTimeoutMs ?? READ_TIMEOUT_MS;
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
@@ -92,7 +79,7 @@ const raceAbort = async <T>(
   }
 };
 
-const resolveAdminKey = async (
+export const resolveAdminKey = async (
   source: AdminKeySource,
   signal: AbortSignal
 ): Promise<string> => {
@@ -107,6 +94,17 @@ const resolveAdminKey = async (
     throw new Error("The billing admin key resolved to an empty value.");
   }
   return key;
+};
+
+export const utcMonthWindow = (
+  at: Date
+): { readonly resetsAt: Date; readonly startsAt: Date } => {
+  const year = at.getUTCFullYear();
+  const month = at.getUTCMonth();
+  return {
+    resetsAt: new Date(Date.UTC(year, month + 1, 1)),
+    startsAt: new Date(Date.UTC(year, month, 1)),
+  };
 };
 
 const readCostPage = async <T>(
@@ -142,13 +140,13 @@ const nextCursorOf = (
   return cursor;
 };
 
-const readCosts = async <T>(
+export const readPaginatedCosts = async <T>(
   url: URL,
   headers: Record<string, string>,
   amountOf: (row: T) => number,
   runtime: BillingReadRuntime,
   signal: AbortSignal
-): Promise<{ total: number; reportedThrough?: Date }> => {
+): Promise<{ readonly reportedThrough?: Date; readonly total: number }> => {
   const maxPages = runtime.maxBillingPages ?? DEFAULT_MAX_BILLING_PAGES;
   const fetchImpl = runtime.fetch ?? globalThis.fetch;
   const cursors = new Set<string>();
@@ -181,142 +179,91 @@ const readCosts = async <T>(
   return { reportedThrough, total };
 };
 
-const openAICost = async (
-  { adminKey, projectId }: BillingSettings & { readonly projectId?: string },
-  start: Date,
-  at: Date,
-  runtime: BillingReadRuntime
-) => {
-  const signal = billingSignal(runtime);
-  const resolvedKey = await resolveAdminKey(adminKey, signal);
-  const url = new URL("https://api.openai.com/v1/organization/costs");
-  url.searchParams.set("start_time", String(start.getTime() / 1000));
-  url.searchParams.set("end_time", String(Math.floor(at.getTime() / 1000)));
-  url.searchParams.set("limit", "31");
-  if (projectId !== undefined) {
-    url.searchParams.set("project_ids[]", projectId);
-  }
-  return readCosts<{ results: readonly { amount: Amount }[] }>(
-    url,
-    { Authorization: `Bearer ${resolvedKey}` },
-    ({ results }) =>
-      results.reduce(
-        (sum, { amount }) =>
-          amount.currency === "usd" && typeof amount.value === "number"
-            ? sum + amount.value
-            : Number.NaN,
-        0
-      ),
-    runtime,
-    signal
-  );
+export const markBillingAccount = (account: Account): Account => {
+  Object.defineProperty(account, BILLING_ACCOUNT, {
+    enumerable: false,
+    value: true,
+  });
+  return account;
 };
 
-const anthropicCost = async (
-  {
-    adminKey,
-    workspaceId,
-  }: BillingSettings & { readonly workspaceId?: string },
-  start: Date,
-  at: Date,
-  runtime: BillingReadRuntime
-) => {
-  const signal = billingSignal(runtime);
-  const resolvedKey = await resolveAdminKey(adminKey, signal);
-  const url = new URL(
-    "https://api.anthropic.com/v1/organizations/analytics/cost"
-  );
-  url.searchParams.set("starting_at", start.toISOString());
-  url.searchParams.set("ending_at", at.toISOString());
-  if (workspaceId !== undefined) {
-    url.searchParams.set("workspace_ids[]", workspaceId);
+export const isBillingAccount = (account: Account): boolean =>
+  BILLING_ACCOUNT in account;
+
+export const validateBillingCap = (name: string, cap: number): void => {
+  if (!Number.isFinite(cap) || cap < 0) {
+    throw new Error(`Billing for "${name}" requires a nonnegative USD cap.`);
   }
-  return readCosts<{ cost: { amount: string; currency: string } }>(
-    url,
-    {
-      "anthropic-beta": "analytics-usage-cost-2026-08-24",
-      "anthropic-version": "2023-06-01",
-      "x-api-key": resolvedKey,
-    },
-    ({ cost }) =>
-      cost.currency === "USD" &&
-      typeof cost.amount === "string" &&
-      ANTHROPIC_AMOUNT.test(cost.amount)
-        ? Number(cost.amount) / 100
-        : Number.NaN,
-    runtime,
-    signal
-  );
 };
 
-const managedLimits = async (
-  billing: ManagedBilling,
-  runtime: BillingReadRuntime
-): Promise<Reading> => {
-  const signal = billingSignal(runtime);
-  const spend = await raceAbort(() => billing.readSpend({ signal }), signal);
-  signal.throwIfAborted();
-  const at = runtime.clock ? runtime.clock() : new Date();
-  if (
-    !(
-      spend &&
-      Number.isFinite(spend.spent) &&
-      spend.startsAt <= at &&
-      at < spend.resetsAt
-    ) ||
-    (spend.reportedThrough && !(spend.reportedThrough >= spend.startsAt))
-  ) {
-    return { limits: [] };
+export const validateAdminKey = (
+  name: string,
+  adminKey: AdminKeySource,
+  scope?: string
+): void => {
+  const validKey =
+    typeof adminKey === "function" ||
+    (typeof adminKey === "string" && Boolean(adminKey.trim()));
+  if (!validKey || scope?.trim() === "") {
+    throw new Error(
+      `Billing for "${name}" requires an admin key and a nonempty scope ID when scoped.`
+    );
   }
-  return {
-    limits: [
-      spendCap({
-        cap: billing.cap,
-        reportedThrough: spend.reportedThrough,
-        resetsAt: spend.resetsAt,
-        startsAt: spend.startsAt,
-        used: spend.spent,
-      }),
-    ],
-  };
 };
 
-export const billingLimits = async (
+export const billingAccount = (
   options: BillingAccountOptions,
-  runtime: BillingReadRuntime = {}
-): Promise<Reading> => {
-  if (options.provider === undefined) {
-    return managedLimits(options.billing, runtime);
+  defaults: BillingReadRuntime = {}
+): Account => {
+  const { billing, name, provider } = options;
+  validateBillingCap(name, billing.cap);
+  if (typeof billing.readSpend !== "function") {
+    throw new Error(`Billing for "${name}" requires a readSpend function.`);
   }
-  const at = runtime.clock ? runtime.clock() : new Date();
-  const year = at.getUTCFullYear();
-  const month = at.getUTCMonth();
-  const startsAt = new Date(Date.UTC(year, month, 1));
-  const resetsAt = new Date(Date.UTC(year, month + 1, 1));
-  const { provider, billing } = options;
-  const cost =
-    provider === "openai"
-      ? await openAICost(billing, startsAt, at, runtime)
-      : await anthropicCost(billing, startsAt, at, runtime);
-  const { reportedThrough, total } = cost;
-  if (
-    provider === "anthropic" &&
-    !(reportedThrough && reportedThrough > startsAt)
-  ) {
-    return {
-      limits: [],
-      unsupported: "Billing data for this month is unavailable.",
-    };
-  }
-  return {
-    limits: [
-      spendCap({
-        cap: billing.cap,
-        reportedThrough,
-        resetsAt,
-        startsAt,
-        used: total,
-      }),
-    ],
+  const account: Account = {
+    history: async () => undefined,
+    limits: async (callOptions?: AccountCallOptions): Promise<Reading> => {
+      const runtime: BillingReadRuntime = {
+        billingTimeoutMs:
+          callOptions?.billingTimeoutMs ?? defaults.billingTimeoutMs,
+        clock: callOptions?.clock ?? defaults.clock,
+        fetch: callOptions?.fetch ?? defaults.fetch,
+        maxBillingPages:
+          callOptions?.maxBillingPages ?? defaults.maxBillingPages,
+        signal: callOptions?.signal ?? defaults.signal,
+      };
+      const signal = billingSignal(runtime);
+      const spend = await raceAbort(
+        () => billing.readSpend({ signal }),
+        signal
+      );
+      signal.throwIfAborted();
+      const at = runtime.clock ? runtime.clock() : new Date();
+      if (
+        !(
+          spend &&
+          Number.isFinite(spend.spent) &&
+          spend.startsAt <= at &&
+          at < spend.resetsAt
+        ) ||
+        (spend.reportedThrough && !(spend.reportedThrough >= spend.startsAt))
+      ) {
+        return { limits: [] };
+      }
+      return {
+        limits: [
+          spendCap({
+            cap: billing.cap,
+            reportedThrough: spend.reportedThrough,
+            resetsAt: spend.resetsAt,
+            startsAt: spend.startsAt,
+            used: spend.spent,
+          }),
+        ],
+      };
+    },
+    name,
+    ...(provider ? { provider } : {}),
   };
+  return markBillingAccount(account);
 };

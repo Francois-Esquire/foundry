@@ -353,6 +353,19 @@ function mergeCapabilities(
   return Object.keys(merged).length > 0 ? merged : undefined;
 }
 
+export function lookupModelsDevCosts(
+  def: Pick<ProviderModelDefinition, "id" | "modelId" | "vendor">,
+  index: ModelsDevIndex,
+  options?: ModelsDevIdOptions
+): ModelCosts | undefined {
+  const key = matchModelsDevId(def, index, options);
+  if (key === undefined) {
+    return undefined;
+  }
+  const model = index.catalog[key];
+  return model?.cost ? mergeCosts(undefined, model.cost) : undefined;
+}
+
 export function enrichFromModelsDev(
   defs: ProviderModelDefinition[],
   catalog: ModelsDevCatalog,

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { costFromUsage } from "../cost";
+import { modelsDevCatalog } from "../catalog/models-dev";
+import { costFromUsage, createCatalogPricing } from "../cost";
 
 const RATES = { cachedInput: 0.3, cacheWrite: 3.75, input: 3, output: 15 };
 
@@ -93,5 +94,146 @@ describe("costFromUsage", () => {
       reasoningTokens: 1000,
     });
     expect(c.reasoning).toBeCloseTo((1000 / 1e6) * 12);
+  });
+
+  it("prices uncachedInputTokens directly without subtracting cache counts and selects tiers by gross input", () => {
+    const c = costFromUsage(TIERED, {
+      cacheReadTokens: 90_000,
+      outputTokens: 1000,
+      uncachedInputTokens: 10_000,
+    });
+    // Gross input is 100_000 -> mid tier (input 2.4, output 12)
+    expect(c.input).toBeCloseTo((10_000 / 1e6) * 2.4);
+    expect(c.cacheRead).toBeCloseTo((90_000 / 1e6) * 0.24);
+    expect(c.output).toBeCloseTo((1000 / 1e6) * 12);
+    expect(c.total).toBeCloseTo(c.input + c.cacheRead + c.output);
+  });
+});
+
+describe("createCatalogPricing", () => {
+  const CATALOG = modelsDevCatalog({
+    models: {
+      "anthropic/claude-sonnet-4-5": { name: "Claude Sonnet 4.5" },
+      "openai/gpt-5.5": { name: "GPT-5.5" },
+    },
+    providers: {
+      anthropic: {
+        models: {
+          "claude-sonnet-4-5": {
+            cost: { cache_read: 0.3, cache_write: 3.75, input: 3, output: 15 },
+          },
+        },
+      },
+      openai: {
+        models: {
+          "gpt-5.5": {
+            cost: {
+              cache_read: 0.5,
+              input: 5,
+              output: 30,
+              tiers: [
+                {
+                  cache_read: 1,
+                  input: 10,
+                  output: 45,
+                  tier: { size: 272_000, type: "context" },
+                },
+              ],
+            },
+          },
+        },
+      },
+    },
+  });
+
+  it("looks up rates and prices usage from an injected catalog without global state", () => {
+    expect(CATALOG).toBeDefined();
+    const pricing = createCatalogPricing(CATALOG ?? {});
+    const rates = pricing.rates({
+      modelId: "claude-sonnet-4-5",
+      vendor: "anthropic",
+    });
+    expect(rates).toEqual({
+      cachedInput: 0.3,
+      cacheWrite: 3.75,
+      input: 3,
+      output: 15,
+    });
+
+    const cost = pricing.price(
+      { modelId: "claude-sonnet-4-5", vendor: "anthropic" },
+      {
+        cacheReadTokens: 1_000_000,
+        cacheWriteTokens: 1_000_000,
+        outputTokens: 1_000_000,
+        uncachedInputTokens: 1_000_000,
+      }
+    );
+    expect(cost?.total).toBeCloseTo(22.05, 9);
+    expect(
+      pricing.price({ modelId: "unknown-model", vendor: "anthropic" }, {})
+    ).toBeUndefined();
+  });
+
+  it("supports deferred catalog sources and refreshes when the catalog reference changes", () => {
+    let current: typeof CATALOG;
+    const pricing = createCatalogPricing(() => current);
+
+    expect(
+      pricing.rates({ modelId: "claude-sonnet-4-5", vendor: "anthropic" })
+    ).toBeUndefined();
+
+    current = CATALOG;
+    expect(
+      pricing.rates({ modelId: "claude-sonnet-4-5", vendor: "anthropic" })
+        ?.input
+    ).toBe(3);
+
+    const updated = modelsDevCatalog({
+      models: { "anthropic/claude-sonnet-4-5": {} },
+      providers: {
+        anthropic: {
+          models: {
+            "claude-sonnet-4-5": { cost: { input: 9, output: 45 } },
+          },
+        },
+      },
+    });
+    current = updated;
+    expect(
+      pricing.rates({ modelId: "claude-sonnet-4-5", vendor: "anthropic" })
+    ).toEqual({ input: 9, output: 45 });
+  });
+
+  it("clones returned rates so callers cannot mutate the cache", () => {
+    const pricing = createCatalogPricing(CATALOG ?? {});
+    const first = pricing.rates({
+      modelId: "claude-sonnet-4-5",
+      vendor: "anthropic",
+    });
+    if (first) {
+      first.input = 999;
+    }
+    expect(
+      pricing.rates({ modelId: "claude-sonnet-4-5", vendor: "anthropic" })
+        ?.input
+    ).toBe(3);
+  });
+
+  it("applies prefix/suffix stripping options and tiered catalog rates", () => {
+    const pricing = createCatalogPricing(CATALOG ?? {});
+    const rates = pricing.rates(
+      { modelId: "openai/gpt-5.5:thinking", vendor: "openai" },
+      { stripSuffixes: [":thinking"] }
+    );
+    expect(rates?.input).toBe(5);
+    expect(rates?.inputTiers).toHaveLength(2);
+
+    const highTier = pricing.price(
+      { modelId: "gpt-5.5", vendor: "openai" },
+      { inputTokens: 300_000, outputTokens: 1_000_000 }
+    );
+    expect(highTier?.input).toBeCloseTo(3);
+    expect(highTier?.output).toBeCloseTo(45);
   });
 });

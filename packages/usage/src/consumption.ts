@@ -1,6 +1,7 @@
-import { enrichFromModelsDev } from "@foundry/models/catalog/models-dev";
-import { loadedModelsDev } from "@foundry/models/catalog/models-dev-source";
-import { costFromUsage } from "@foundry/models/cost";
+import {
+  createCatalogPricing,
+  type ModelsDevCatalogSource,
+} from "@foundry/models/cost";
 
 import type { Credits, Money } from "./limit";
 
@@ -46,38 +47,32 @@ export type Price = (
   quantities: Quantities
 ) => Charge | undefined;
 
-type Rates = Parameters<typeof costFromUsage>[0];
-
-export const listPrices = (vendor: string): Price => {
-  const rates = new Map<string, Rates | undefined>();
-  const ratesOf = (model: string): Rates | undefined => {
-    const catalog = loadedModelsDev();
-    if (!catalog) {
-      return;
-    }
-    if (!rates.has(model)) {
-      const [row] = enrichFromModelsDev(
-        [{ id: model, kind: "text", modelId: model, vendor }],
-        catalog
-      );
-      rates.set(model, row?.costs);
-    }
-    return rates.get(model);
-  };
+export const listPrices = (
+  vendor: string,
+  catalog: ModelsDevCatalogSource
+): Price => {
+  const pricing = createCatalogPricing(catalog);
   return (model, counts) => {
-    const costs = ratesOf(model);
-    if (!costs) {
-      return;
-    }
-    const cached = counts.cachedInputTokens ?? 0;
-    const written = counts.cacheWriteTokens ?? 0;
-    const { total } = costFromUsage(costs, {
-      cacheReadTokens: cached,
-      cacheWriteTokens: written,
-      inputTokens: (counts.inputTokens ?? 0) + cached + written,
-      outputTokens: counts.outputTokens ?? 0,
-    });
-    return { amount: { amount: total, unit: "usd" }, basis: "priced" };
+    const outputTokens = counts.outputTokens ?? 0;
+    // Provider histories report reasoningTokens as a subset of outputTokens;
+    // only bill extra reasoning tokens if outputTokens was omitted or smaller.
+    const extraReasoning = Math.max(
+      0,
+      (counts.reasoningTokens ?? 0) - outputTokens
+    );
+    const breakdown = pricing.price(
+      { modelId: model, vendor },
+      {
+        cacheReadTokens: counts.cachedInputTokens ?? 0,
+        cacheWriteTokens: counts.cacheWriteTokens ?? 0,
+        outputTokens,
+        reasoningTokens: extraReasoning,
+        uncachedInputTokens: counts.inputTokens ?? 0,
+      }
+    );
+    return breakdown
+      ? { amount: { amount: breakdown.total, unit: "usd" }, basis: "priced" }
+      : undefined;
   };
 };
 

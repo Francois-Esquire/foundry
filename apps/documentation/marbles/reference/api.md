@@ -785,11 +785,13 @@ The main entry exports the factories above, the AI SDK's `Output`, `bail`,
 non-zero throws unless `{ check: false }`, with its `result`), `models`,
 whose `models.available(selection)` says whether a model selection
 resolves on the running engine's providers (`false` with no engine), and
-`usage`, the shared instance of
+`usage`, the engine-scoped instance of
 [`@foundry/usage`](https://github.com/Francois-Esquire/foundry/blob/main/packages/usage/README.md).
-Marbles adds the default accounts, `anthropic` and `openai`, before any step
-runs; a failure to add them is printed and does not stop the run. It also
-exports these types:
+Marbles reconciles accounts automatically from the engine's configured
+provider instances (such as `claude-code`, `codex`, or aliased instances like
+`claude-work`), keeping each instance's scoped environment and binary path
+while preserving its billing provider (`anthropic`, `openai`) and shared
+billing identity. It also exports these types:
 
 | Group | Types |
 | --- | --- |
@@ -797,7 +799,7 @@ exports these types:
 | Runs | `Enqueued`, `EnqueueOptions`, `RunReads`, `RunView`, `RunQuery` |
 | Work | `StepDefinition`, `WorkflowDefinition`, `LockedNode` |
 | Resource definitions | `AgentDefinition`, `AgentSettings`, `WorkspaceDefinition`, `SandboxDefinition`, `SandboxSpec`, `ArtifactDefinition`, `SkillSet` |
-| Agents | `Agents`, `Session`, `SessionRef`, `SessionReply`, `TurnOptions` |
+| Agents | `Agents`, `Session`, `SessionRef`, `SessionReply`, `TurnInput`, `TurnOptions` |
 | Workspaces and sandboxes | `Workspaces`, `WorkspaceHandle`, `LoadedWorkspace`, `Sandboxes`, `SandboxHandle` |
 | Artifacts | `Artifacts`, `ArtifactVersion`, `ArtifactShareEvent` |
 | Tasks | `Task`, `TaskNode`, `TaskStatus`, `TaskAvailability`, `StartOptions`, `TaskToken`, `TaskDependenciesPatch`, `TaskUpdatePatch`, `TaskUpdateEntry`, `TaskQuery`, `TagQuery`, `TaskRelations`, `DepthOptions`, `CreateTaskInput`, `TaskEvent`, `TaskDelta` |
@@ -805,13 +807,14 @@ exports these types:
 | Commands | `CommandResult`, `Exec`, `ExecOptions` |
 | Queue | `QueueOptions` |
 | Triggers | `Schedule`, `ScheduleBuilder`, `MonitorBuilder`, `CalendarSlot`, `Weekday`, `Trigger`, `MonitorContext`, `MonitorHandler`, `Change`, `FileChange`, `HttpChange` |
-| Usage | `Snapshot`, `Identity`, `Limit`, `Window`, `SpendCap`, `Budget`, `BillingAccountOptions`, `Balance`, `CreditBalance`, `Headroom`, `Money`, `Credits`, `Duration`, `Span`, `Consumption`, `SessionConsumption`, `Quantities`, `Charge`, `QueryOptions`, `QueryAllOptions`, `DurationText` |
+| Usage | `Account`, `AccountCallOptions`, `AdminKeySource`, `Snapshot`, `Identity`, `Limit`, `ManagedBilling`, `ProviderDetails`, `Window`, `SpendCap`, `SpendReading`, `Budget`, `BillingAccountOptions`, `Balance`, `CreditBalance`, `Headroom`, `Money`, `Credits`, `Duration`, `Span`, `Consumption`, `SessionConsumption`, `Quantities`, `Charge`, `QueryOptions`, `QueryAllOptions`, `DurationText` |
 
-The main entry also exports `prompts` and `ref`, with `PromptError` and
-the `Prompt` class beside them: a tag per harness (`prompts.claude`,
-`prompts.codex`, `prompts.pi`) that writes each reference in that harness's
-notation, and `prompts.portable` for a prompt whose harness is chosen
-later. They ship from `0.0.4`. See [Prompts](/prompts).
+The main entry also exports `prompt`, `Prompt`, `RenderedPrompt`,
+`PromptError`, `isPrompt`, `plain`, `assemble`, `ref`, `REFERENCE`, and
+`isReferenceable`: use the composable `prompt` template tag for both agent
+system prompts and user turns, and Marbles compiles it against the resolved
+provider instance's dialect (or semantic prose via `plain` for direct API
+providers). See [Prompts](/prompts).
 
 The main entry also exports `tasks`, the workspace's backlog, with the
 `Tasks` class, `MemoryTaskStore`, and `TaskError` beside it. A module imports

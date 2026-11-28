@@ -2,11 +2,16 @@ import type { Consumption } from "@foundry/usage";
 import {
   balance,
   credits,
-  defineProvider,
+  defineUsageProvider,
   type Reading,
   spendCap,
   window,
 } from "@foundry/usage/provider";
+import {
+  anthropic,
+  anthropicBilling,
+} from "@foundry/usage/providers/anthropic";
+import { openai } from "@foundry/usage/providers/openai";
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 
 import { createUsage } from "../usage";
@@ -42,7 +47,7 @@ interface FakeOptions {
 
 const fakeProvider = (options: FakeOptions = {}) => {
   const asked = { detect: 0, history: [] as Date[], limits: [] as string[] };
-  const provider = defineProvider({
+  const provider = defineUsageProvider({
     credential: ({ dir }: { readonly dir?: string }) => dir ?? "default",
     detect: async () => {
       asked.detect += 1;
@@ -72,7 +77,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("adding accounts", () => {
+describe("adding, inspecting, and reconciling accounts", () => {
   it("names an account after its provider by default, and rejects a taken name", () => {
     const { provider, usage } = setup();
     expect(usage.add(provider())).toBe("fake");
@@ -82,6 +87,57 @@ describe("adding accounts", () => {
     expect(() => usage.add(provider({ dir: "other" }))).toThrow(
       '"fake" is added'
     );
+  });
+
+  it("supports has, list, remove, and atomic setAccounts reconciliation", () => {
+    const { provider, usage } = setup();
+    const a = provider({ dir: "a", name: "a" });
+    const b = provider({ dir: "b", name: "b" });
+    const c = provider({ dir: "c", name: "c" });
+
+    usage.add(a);
+    expect(usage.has("a")).toBe(true);
+    expect(usage.has("b")).toBe(false);
+    expect(usage.list()).toEqual([a]);
+
+    usage.setAccounts([b, c]);
+    expect(usage.has("a")).toBe(false);
+    expect(usage.list()).toEqual([b, c]);
+
+    expect(() =>
+      usage.setAccounts([a, provider({ dir: "dup", name: "a" })])
+    ).toThrow('Duplicate usage account name "a"');
+    expect(usage.list()).toEqual([b, c]);
+
+    expect(usage.remove("b")).toBe(true);
+    expect(usage.remove("b")).toBe(false);
+    expect(usage.list()).toEqual([c]);
+  });
+
+  it("decouples providers from accounts so add() before use() never blocks use() or misclassifies billing accounts", async () => {
+    const usage = createUsage();
+    const { asked, provider } = fakeProvider();
+    const custom = provider({ dir: "custom" });
+    usage.add(custom);
+    // Registering the provider after adding an account succeeds cleanly.
+    usage.use(provider);
+    expect(() => usage.use(provider)).toThrow('"fake" is registered');
+    expect(await usage.initialize()).toEqual([custom]);
+    expect(asked.detect).toBe(0);
+    await usage.query("fake");
+    expect(asked.limits).toEqual(["custom"]);
+
+    // Billing account named after a provider is not misclassified as a default CLI account.
+    const billed = createUsage();
+    billed.add(
+      anthropicBilling({
+        adminKey: "sk-admin",
+        cap: 100,
+        name: "anthropic",
+      })
+    );
+    billed.use(anthropic);
+    expect(await billed.initialize()).toEqual([]);
   });
 
   it("initialize adds signed-in default accounts once, skipping signed-out ones, and asks for no limits", async () => {
@@ -101,25 +157,15 @@ describe("adding accounts", () => {
     ]);
   });
 
-  it("initialize knows an added account's provider and leaves a taken name alone, even asked twice at once", async () => {
-    const usage = createUsage();
-    const { asked, provider } = fakeProvider();
-    const custom = provider({ dir: "custom" });
-    usage.add(custom);
-    expect(() => usage.use(provider)).toThrow('"fake" is registered');
-    expect(await usage.initialize()).toEqual([custom]);
-    expect(asked.detect).toBe(0);
-    await usage.query("fake");
-    expect(asked.limits).toEqual(["custom"]);
-
+  it("initialize handles concurrent calls and taken names cleanly", async () => {
     const racing = setup();
     await Promise.all([racing.usage.initialize(), racing.usage.initialize()]);
     expect(await racing.usage.query()).toHaveLength(1);
 
     const borrowed = setup();
-    borrowed.usage.add(
-      fakeProvider({ id: "other" }).provider({ name: "fake" })
-    );
+    const other = fakeProvider({ id: "other" });
+    borrowed.usage.use(other.provider);
+    borrowed.usage.add(other.provider({ name: "fake" }));
     const added = await borrowed.usage.initialize();
     expect(added.map(({ name }) => name)).toEqual(["other"]);
   });
@@ -148,7 +194,7 @@ describe("reading headroom share", () => {
     expect(asked.history).toEqual([]);
   });
 
-  it("has no share when the account is missing or cannot report limits", async () => {
+  it("rejects unknown accounts and provider errors consistently with query", async () => {
     const { provider, usage } = setup({
       limits: () => {
         throw new Error("Provider unreachable");
@@ -156,8 +202,8 @@ describe("reading headroom share", () => {
     });
     usage.add(provider());
 
-    await expect(usage.share("missing")).resolves.toBeUndefined();
-    await expect(usage.share("fake")).resolves.toBeUndefined();
+    await expect(usage.share("missing")).rejects.toThrow('"missing"');
+    await expect(usage.share("fake")).rejects.toThrow("Provider unreachable");
   });
 });
 
@@ -315,7 +361,7 @@ describe("querying", () => {
         return reading(dir);
       },
     });
-    const failing = defineProvider({
+    const failing = defineUsageProvider({
       credential: ({ down = false }: { readonly down?: boolean }) => down,
       history: () => Promise.reject(new Error("history is unreadable")),
       id: "failing",
@@ -459,19 +505,16 @@ describe("the package entries", () => {
     await expect(instance.initialize()).resolves.toEqual([]);
   });
 
-  it("registers the built-in providers on the node entry", async () => {
-    const { anthropic, createNodeUsage, openai, usage } = await import(
-      "../node"
-    );
+  it("assembles built-in providers cleanly from opt-in ./providers/* subpaths", () => {
     expect(anthropic.id).toBe("anthropic");
     expectTypeOf(anthropic.id).toEqualTypeOf<"anthropic">();
-    // @ts-expect-error: a login or a key, not both.
-    expect(anthropic({ apiKey: "k", configDir: "~/x" }).name).toBe("anthropic");
-    expect(() => usage.use(anthropic)).toThrow('"anthropic" is registered');
-    expect(() => usage.use(openai)).toThrow('"openai" is registered');
+    expect(openai.id).toBe("openai");
+    expectTypeOf(openai.id).toEqualTypeOf<"openai">();
 
-    const isolated = createNodeUsage();
-    expect(() => isolated.use(anthropic)).toThrow('"anthropic" is registered');
-    expect(() => isolated.use(openai)).toThrow('"openai" is registered');
+    const instance = createUsage();
+    instance.use(anthropic);
+    instance.use(openai);
+    expect(() => instance.use(anthropic)).toThrow('"anthropic" is registered');
+    expect(() => instance.use(openai)).toThrow('"openai" is registered');
   });
 });

@@ -2,7 +2,7 @@ import type { Dialect } from "./dialect";
 import type { Notation, Surface } from "./notation";
 import type { ReferenceToken, Token } from "./parser";
 import type { PromptReference } from "./reference";
-import { nameOf } from "./reference";
+import { indefinite, nameOf } from "./reference";
 import type { PromptSource } from "./source";
 import type { Span } from "./spans";
 import { SpanSet } from "./spans";
@@ -80,9 +80,10 @@ function foreignNotation(
         kind: reference.kind,
         name: reference.name,
       });
+      const article = indefinite(reference.kind);
       found.push({
         code: "foreign-notation",
-        message: `"${token.text}" is ${sibling.label} notation; ${context.dialect.label} ${right === null ? `has no notation for a ${reference.kind}` : `reads a ${reference.kind} as "${right}"`}.`,
+        message: `"${token.text}" is ${sibling.label} notation; ${context.dialect.label} ${right === null ? `has no notation for ${article} ${reference.kind}` : `reads ${article} ${reference.kind} as "${right}"`}.`,
         reference,
         severity: "error",
         span: token.span,

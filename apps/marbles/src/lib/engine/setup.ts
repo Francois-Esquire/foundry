@@ -3,6 +3,7 @@ import { MemorySessionStore } from "@foundry/agents/store/memory";
 import { Authorization } from "@foundry/authorization";
 import { MemoryAuthorizationStore } from "@foundry/authorization/store/memory";
 import type { Models } from "@foundry/models";
+import type { Usage } from "@foundry/usage";
 import type { Output } from "ai";
 import type { AutomationService } from "~/lib/automation";
 import type { AutomationStore } from "~/lib/automation/store";
@@ -42,6 +43,7 @@ export function contextOf(
   options: EngineOptions,
   spawned: string | undefined,
   currentModels: () => Models | undefined,
+  currentUsage: () => Usage | undefined,
   agentIdOf?: (agent: AgentLike<Output.Output>) => string | undefined
 ): ExecutionContext {
   return {
@@ -50,6 +52,9 @@ export function contextOf(
     environment: options.environment ?? {},
     get models() {
       return currentModels();
+    },
+    get providerUsage() {
+      return currentUsage();
     },
     ...(spawned === undefined ? {} : { spawned }),
     workspaceId: options.workspaceId,
@@ -147,6 +152,7 @@ export function agentsOf(
     readonly agentIdOf?: (
       agent: AgentLike<Output.Output>
     ) => string | undefined;
+    readonly declaredAgents?: () => ReadonlySet<string>;
     readonly authorization: Authorization;
     readonly automations: AutomationService;
     readonly context: ExecutionContext;
@@ -161,6 +167,9 @@ export function agentsOf(
   return new AgentsManager({
     activities: parts.activities,
     ...(parts.agentIdOf === undefined ? {} : { agentIdOf: parts.agentIdOf }),
+    ...(parts.declaredAgents === undefined
+      ? {}
+      : { declaredAgents: parts.declaredAgents }),
     authorization: parts.authorization,
     automations: parts.automations,
     containerOf: (sandbox) => parts.sandboxes.containerOf(sandbox),
@@ -169,6 +178,8 @@ export function agentsOf(
       ? {}
       : { createMcpClient: options.createMcpClient }),
     defaultExecutor: () => selectExecutor(models),
+    dialectOf: (provider) => providers?.dialectOf(provider),
+    dialects: () => providers?.dialects() ?? [],
     executionOf: (provider) => providers?.executionOf(provider),
     ...(providers
       ? {

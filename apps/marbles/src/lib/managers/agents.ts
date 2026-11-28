@@ -11,7 +11,6 @@ import {
   type McpServerDefinition,
 } from "@foundry/agents/mcp";
 import type {
-  SessionInput,
   SessionMessage,
   SessionStream,
   SessionUsage,
@@ -23,6 +22,11 @@ import type { Authorization } from "@foundry/authorization";
 import { canonicalizeJson } from "@foundry/lib/json";
 import type { ModelSelection, Models, Resolution } from "@foundry/models";
 import { observeAgentTurn } from "@foundry/models";
+import type { Dialect, Prompt, PromptNames } from "@foundry/prompts";
+import { PromptError, plain } from "@foundry/prompts";
+import { claudeCode as claudeCodeDialect } from "@foundry/prompts/providers/claude-code";
+import { codex as codexDialect } from "@foundry/prompts/providers/codex";
+import { pi as piDialect } from "@foundry/prompts/providers/pi";
 import type { Container } from "@foundry/sandbox";
 import { DEFAULT_SANDBOX_WORKING_DIRECTORY } from "@foundry/sandbox";
 import type { Output } from "ai";
@@ -47,6 +51,7 @@ import type {
   SessionRef,
   SessionReply,
   SkillSet,
+  TurnInput,
 } from "~/lib/definitions/types";
 import type { ExecutionObservation } from "~/lib/executions";
 import type { RecordObservation } from "~/lib/executions/observations";
@@ -104,7 +109,10 @@ export interface AgentsDeps {
     options?: McpClientOptions
   ) => McpClient;
   readonly cwd: string;
+  readonly declaredAgents?: () => ReadonlySet<string>;
   readonly defaultExecutor: () => TurnExecutorRef;
+  readonly dialectOf?: (provider: string) => Dialect | undefined;
+  readonly dialects?: () => readonly Dialect[];
   readonly executionOf?: (provider: string) => Execution | null | undefined;
   readonly implementationOf?: (provider: string) => string | undefined;
   readonly instanceOf?: (provider: string) => string | undefined;
@@ -136,14 +144,78 @@ interface RecordedTurn {
 export interface AgentTurns {
   generate<OUTPUT extends Output.Output>(
     definition: AgentLike<Output.Output>,
-    input: SessionInput,
+    input: TurnInput,
     options?: TurnOptions<OUTPUT>
   ): Promise<SessionReply<OUTPUT>>;
   stream<OUTPUT extends Output.Output>(
     definition: AgentLike<Output.Output>,
-    input: SessionInput,
+    input: TurnInput,
     options?: TurnOptions<OUTPUT>
   ): SessionStream<OUTPUT>;
+}
+
+const STOCK_DIALECTS: Readonly<Record<string, Dialect>> = {
+  "claude-code": claudeCodeDialect,
+  codex: codexDialect,
+  pi: piDialect,
+};
+const ALL_STOCK_DIALECTS: readonly Dialect[] = Object.values(STOCK_DIALECTS);
+
+function dialectFor(
+  deps: AgentsDeps,
+  providerId: string,
+  harness: string
+): Dialect {
+  return deps.dialectOf?.(providerId) ?? STOCK_DIALECTS[harness] ?? plain;
+}
+
+function promptSourcesOf(
+  deps: AgentsDeps,
+  skills: readonly Skill[],
+  mcp: readonly McpClient[]
+): PromptNames | undefined {
+  const agents = deps.declaredAgents?.();
+  const sources: PromptNames = {};
+  let covered = false;
+  if (skills.length > 0) {
+    sources.skill = skills.map((skill) => skill.name);
+    covered = true;
+  }
+  if (agents && agents.size > 0) {
+    sources.agent = agents;
+    covered = true;
+  }
+  if (mcp.length > 0) {
+    sources.mcp = mcp.map((client) => client.id);
+    covered = true;
+  }
+  return covered ? sources : undefined;
+}
+
+function compilePrompt(
+  authored: Prompt,
+  dialect: Dialect,
+  options: {
+    readonly siblings: readonly Dialect[];
+    readonly sources?: PromptNames;
+    readonly warn: (message: string) => void;
+  }
+): string {
+  const rendered = authored.render(dialect, {
+    siblings: options.siblings,
+    ...(options.sources === undefined ? {} : { sources: options.sources }),
+  });
+  const { diagnostics } = rendered;
+  const errors = diagnostics.filter((item) => item.severity === "error");
+  if (errors.length > 0) {
+    throw new PromptError(rendered, diagnostics);
+  }
+  for (const warning of diagnostics) {
+    if (warning.severity === "warning") {
+      options.warn(`prompt (${dialect.label}): ${warning.message}`);
+    }
+  }
+  return rendered.text;
 }
 const DIRECT = "direct";
 
@@ -805,6 +877,18 @@ async function openBuilt<OUTPUT extends Output.Output>(
     options.sandbox || options.maxTurns === undefined
       ? undefined
       : resolveTurnLimit(options.maxTurns, turnLimitMode(resolution));
+  const resolvedSkills = await deps.skills(definition.skills);
+  const dialect = dialectFor(deps, resolution.provider, executor.harness);
+  const siblings = deps.dialects?.().length
+    ? deps.dialects()
+    : ALL_STOCK_DIALECTS;
+  const sources = promptSourcesOf(deps, resolvedSkills, mcp);
+  const compile = (authored: Prompt): string =>
+    compilePrompt(authored, dialect, {
+      siblings,
+      ...(sources === undefined ? {} : { sources }),
+      warn: deps.warn,
+    });
   const opening: Opening = {
     definition,
     execution,
@@ -813,11 +897,13 @@ async function openBuilt<OUTPUT extends Output.Output>(
     limit,
     mcp,
     options,
-    prompt: definition[AGENT_PROMPT]?.(executor.harness) ?? definition.prompt,
+    prompt: definition[AGENT_PROMPT]
+      ? compile(definition[AGENT_PROMPT])
+      : definition.prompt,
     resolution,
     route,
     site,
-    skills: await deps.skills(definition.skills),
+    skills: resolvedSkills,
   };
   const meter = site.consume && !options.sandbox ? costMeter() : undefined;
   const harness = options.sandbox
@@ -830,7 +916,7 @@ async function openBuilt<OUTPUT extends Output.Output>(
   return retainSession(
     harness,
     id,
-    site,
+    { ...site, compileInput: compile },
     {
       ...definition.settings,
       ...(limit?.kind === "steps" ? { stopWhen: limit.stopWhen } : {}),

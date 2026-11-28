@@ -1,4 +1,12 @@
-export type { AdminKeySource, BillingAccountOptions } from "./billing-account";
+export type {
+  AdminKeySource,
+  BillingAccountOptions,
+  BillingReadRuntime,
+  ManagedBilling,
+  SpendReading,
+} from "./billing-account";
+// biome-ignore lint/performance/noBarrelFile: This is the exported @foundry/usage public API.
+export { billingAccount } from "./billing-account";
 export type {
   Charge,
   Consumption,
@@ -29,5 +37,4 @@ export type {
   Usage,
   UsageOptions,
 } from "./usage";
-// biome-ignore lint/performance/noBarrelFile: This is the exported @foundry/usage public API.
 export { createUsage } from "./usage";

@@ -209,6 +209,7 @@ const terminateChild = async (
 };
 
 export const readCodexLimits = async (options: {
+  readonly binPath?: string;
   readonly cwd: string;
   readonly env: Record<string, string>;
   readonly signal?: AbortSignal;
@@ -216,7 +217,7 @@ export const readCodexLimits = async (options: {
   readonly timeoutMs: number;
 }): Promise<Reading> => {
   options.signal?.throwIfAborted();
-  const child = options.spawn("codex", ["app-server"], {
+  const child = options.spawn(options.binPath ?? "codex", ["app-server"], {
     cwd: options.cwd,
     env: options.env,
   });

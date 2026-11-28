@@ -1,3 +1,10 @@
+import {
+  indexModelsDev,
+  lookupModelsDevCosts,
+  type ModelsDevCatalog,
+  type ModelsDevIdOptions,
+  type ModelsDevIndex,
+} from "./catalog/models-dev";
 import type { ModelCosts, ModelCostTier } from "./model-definition";
 
 const PER_MILLION = 1_000_000;
@@ -24,9 +31,13 @@ function tierRate(
 export interface CostUsageCounts {
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
+  /** Gross input tokens (including cache reads and writes). Ignored when `uncachedInputTokens` is provided. */
   inputTokens?: number;
   outputTokens?: number;
+  /** Reasoning tokens billed separately from `outputTokens`. */
   reasoningTokens?: number;
+  /** Uncached input tokens only (disjoint from cache reads and writes). */
+  uncachedInputTokens?: number;
 }
 
 export interface CostBreakdown {
@@ -44,11 +55,17 @@ export function costFromUsage(
 ): CostBreakdown {
   const cacheReadTokens = usage.cacheReadTokens ?? 0;
   const cacheWriteTokens = usage.cacheWriteTokens ?? 0;
-  const grossInput = usage.inputTokens ?? 0;
-  const uncachedInput = Math.max(
-    0,
-    grossInput - cacheReadTokens - cacheWriteTokens
-  );
+  const uncachedInput =
+    usage.uncachedInputTokens === undefined
+      ? Math.max(
+          0,
+          (usage.inputTokens ?? 0) - cacheReadTokens - cacheWriteTokens
+        )
+      : Math.max(0, usage.uncachedInputTokens);
+  const grossInput =
+    usage.uncachedInputTokens === undefined
+      ? (usage.inputTokens ?? 0)
+      : uncachedInput + cacheReadTokens + cacheWriteTokens;
 
   const inputRate = tierRate(costs.inputTiers, grossInput, costs.input);
   const outputRate = tierRate(costs.outputTiers, grossInput, costs.output);
@@ -69,6 +86,85 @@ export function costFromUsage(
     reasoning,
     total: input + output + reasoning + cacheRead + cacheWrite,
   };
+}
+
+export type ModelsDevCatalogSource =
+  | ModelsDevCatalog
+  | (() => ModelsDevCatalog | undefined);
+
+export interface CatalogModelRef {
+  readonly id?: string;
+  readonly modelId: string;
+  readonly vendor?: string;
+}
+
+export interface CatalogPriceLookup {
+  price(
+    model: CatalogModelRef,
+    usage: CostUsageCounts,
+    options?: ModelsDevIdOptions
+  ): CostBreakdown | undefined;
+  rates(
+    model: CatalogModelRef,
+    options?: ModelsDevIdOptions
+  ): ModelCosts | undefined;
+}
+
+export function createCatalogPricing(
+  source: ModelsDevCatalogSource
+): CatalogPriceLookup {
+  let cachedCatalog: ModelsDevCatalog | undefined;
+  let cachedIndex: ModelsDevIndex | undefined;
+  let cachedRates = new Map<string, ModelCosts | undefined>();
+
+  const resolveIndex = (): ModelsDevIndex | undefined => {
+    const catalog = typeof source === "function" ? source() : source;
+    if (!catalog) {
+      return undefined;
+    }
+    if (catalog !== cachedCatalog) {
+      cachedCatalog = catalog;
+      cachedIndex = indexModelsDev(catalog);
+      cachedRates = new Map();
+    }
+    return cachedIndex;
+  };
+
+  const rates = (
+    model: CatalogModelRef,
+    options?: ModelsDevIdOptions
+  ): ModelCosts | undefined => {
+    const index = resolveIndex();
+    if (!index) {
+      return undefined;
+    }
+    const def = {
+      id: model.id ?? model.modelId,
+      modelId: model.modelId,
+      ...(model.vendor === undefined ? {} : { vendor: model.vendor }),
+    };
+    if (options) {
+      const found = lookupModelsDevCosts(def, index, options);
+      return found ? structuredClone(found) : undefined;
+    }
+    const cacheKey = `${model.vendor ?? ""}\0${model.modelId}`;
+    if (!cachedRates.has(cacheKey)) {
+      cachedRates.set(cacheKey, lookupModelsDevCosts(def, index));
+    }
+    const found = cachedRates.get(cacheKey);
+    return found ? structuredClone(found) : undefined;
+  };
+
+  const price = (
+    model: CatalogModelRef,
+    usage: CostUsageCounts,
+    options?: ModelsDevIdOptions
+  ): CostBreakdown | undefined => {
+    const found = rates(model, options);
+    return found ? costFromUsage(found, usage) : undefined;
+  };
+
+  return { price, rates };
 }
 
 export const CLAUDE_CODE_FRESH = { field: "claudeCodeFresh", key: "foundry" };

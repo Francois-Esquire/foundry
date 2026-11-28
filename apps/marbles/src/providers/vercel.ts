@@ -1,4 +1,5 @@
 import { vercelModels, vercelProvider } from "@foundry/models/providers/vercel";
+import { plain } from "@foundry/prompts";
 import { z } from "zod";
 import type { ProviderPlugin } from "~/lib/providers/plugins";
 
@@ -21,6 +22,7 @@ function vercelConfig(
 export const vercel: ProviderPlugin<z.infer<typeof VERCEL>> = {
   catalog: () => [],
   create: ({ defaults, env, id, models, settings }) => ({
+    dialect: plain,
     provider: vercelProvider({
       config: vercelConfig(settings, env),
       id,

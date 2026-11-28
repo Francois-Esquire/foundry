@@ -10,6 +10,7 @@ import { holdModelsDev } from "@foundry/models/catalog/models-dev-source";
 import type { Containers } from "@foundry/sandbox";
 import type { ContainerStore } from "@foundry/sandbox/store";
 import type { TaskStore } from "@foundry/tasks";
+import { createUsage, type Usage } from "@foundry/usage";
 import type { ChannelMessage } from "@foundry/workflows/channels";
 import type { BaseContext } from "@foundry/workflows/executable";
 import type { Output } from "ai";
@@ -106,6 +107,7 @@ import type { UsageStore } from "~/lib/usage/store";
 
 export interface CatalogIdentity {
   agentIdOf(agent: AgentLike<Output.Output>): string | undefined;
+  agentNames?(): ReadonlySet<string>;
   structuralIdentityOf(definition: AnyDefinition): string | undefined;
 }
 
@@ -141,6 +143,7 @@ export interface EngineOptions {
   readonly pools?: Readonly<Record<string, PoolConfig>>;
   readonly print?: (line: string) => void;
   readonly providers?: ProviderConfiguration;
+  readonly providerUsage?: Usage;
   readonly readFeedMedia?: (path: string) => Promise<Uint8Array>;
   readonly records?: WorkspaceRecords;
   readonly recoveryLog?: RecoveryLog;
@@ -174,6 +177,7 @@ export class Engine {
   readonly interactions: HarnessInteractions;
   readonly models: Models;
   readonly providers: ProviderConfiguration | undefined;
+  readonly providerUsage: Usage;
   readonly root: string;
   readonly sandboxes: SandboxesManager;
   readonly scopes: ReadonlyRunScopes;
@@ -259,6 +263,8 @@ export class Engine {
     this.models = models;
     this.#prices = holdModelsDev();
     this.providers = options.providers;
+    this.providerUsage =
+      options.providerUsage ?? options.providers?.usage ?? createUsage();
     this.#unwatch =
       options.providers?.watch((problem) => print(`[providers] ${problem}`)) ??
       (() => undefined);
@@ -290,11 +296,14 @@ export class Engine {
     const resolveAgentId = (
       agent: AgentLike<Output.Output>
     ): string | undefined => this.#catalog?.agentIdOf(agent);
+    const declaredAgents = (): ReadonlySet<string> =>
+      this.#catalog?.agentNames?.() ?? new Set();
     this.workspaceId = workspaceId;
     this.context = contextOf(
       options,
       spawned,
       () => (this.disposed ? undefined : models),
+      () => (this.disposed ? undefined : this.providerUsage),
       resolveAgentId
     );
     this.worktrees =
@@ -393,6 +402,7 @@ export class Engine {
       authorization: this.authorization,
       automations: this.automations,
       context: this.context,
+      declaredAgents,
       executions: this.#executions,
       interactions: this.interactions,
       sandboxes,

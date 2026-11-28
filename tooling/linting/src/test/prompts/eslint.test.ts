@@ -49,42 +49,42 @@ const EXPECTED: Readonly<Record<string, readonly Expected[]>> = {
     {
       column: 37,
       endColumn: 43,
-      line: 4,
+      line: 5,
       message: consumed("Claude Code", "/clear"),
       rule: "consumed-by-harness",
     },
     {
       column: 14,
       endColumn: 24,
-      line: 13,
+      line: 14,
       message: templateOnly("Claude Code", "$ARGUMENTS"),
       rule: "template-only",
     },
     {
       column: 26,
       endColumn: 39,
-      line: 13,
+      line: 14,
       message: templateOnly("Claude Code", "$ARGUMENTS[0]"),
       rule: "template-only",
     },
     {
       column: 41,
       endColumn: 43,
-      line: 13,
+      line: 14,
       message: templateOnly("Claude Code", "$1"),
       rule: "template-only",
     },
     {
       column: 49,
       endColumn: 55,
-      line: 13,
+      line: 14,
       message: templateOnly("Claude Code", "$topic"),
       rule: "template-only",
     },
     {
       column: 8,
       endColumn: 28,
-      line: 14,
+      line: 15,
       // biome-ignore lint/suspicious/noTemplateCurlyInString: source under test.
       message: templateOnly("Claude Code", "${CLAUDE_SKILL_DIR}"),
       rule: "template-only",
@@ -92,14 +92,14 @@ const EXPECTED: Readonly<Record<string, readonly Expected[]>> = {
     {
       column: 19,
       endColumn: 49,
-      line: 15,
+      line: 16,
       message: templateOnly("Claude Code", "!`git branch --show-current`"),
       rule: "template-only",
     },
     {
       column: 39,
       endColumn: 47,
-      line: 19,
+      line: 20,
       message: consumed("Claude Code", "/compact"),
       rule: "consumed-by-harness",
     },
@@ -388,6 +388,19 @@ describe("foreign-notation", () => {
           },
         ],
         settings: { foundry: { prompts: { skills: ["review-it"] } } },
+      },
+      {
+        code: "prompt`use /review`;",
+        errors: [
+          {
+            column: 12,
+            endColumn: 19,
+            line: 1,
+            message:
+              '"/review" is Claude Code notation; Plain text has no notation for a skill.',
+          },
+        ],
+        settings: { foundry: { prompts: { skills: ["review"] } } },
       },
     ],
     valid: [

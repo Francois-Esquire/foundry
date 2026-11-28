@@ -1,40 +1,24 @@
 import { createUsage, type Usage } from "@foundry/usage";
+import { hostUsage } from "~/authoring/runtime";
 
-interface UsageState {
-  active: Usage;
-}
-
-const USAGE_STATE_KEY = Symbol.for("marbles.usage.state.v1");
-
-function usageState(): UsageState {
-  const holder = globalThis as Record<symbol, UsageState | undefined>;
-  let state = holder[USAGE_STATE_KEY];
-  if (state === undefined) {
-    state = { active: createUsage() };
-    holder[USAGE_STATE_KEY] = state;
-  }
-  return state;
-}
-
-export function setUsage(instance: Usage): void {
-  usageState().active = instance;
-}
-
-export function resetUsage(): void {
-  usageState().active = createUsage();
+function activeUsage(): Usage {
+  return hostUsage() ?? createUsage();
 }
 
 const facade: Usage = {
-  add: (account) => usageState().active.add(account),
-  budget: (name, options) => usageState().active.budget(name, options),
-  initialize: () => usageState().active.initialize(),
+  add: (account) => activeUsage().add(account),
+  budget: (name, options) => activeUsage().budget(name, options),
+  has: (name) => activeUsage().has(name),
+  initialize: () => activeUsage().initialize(),
+  list: () => activeUsage().list(),
   query: ((...args: Parameters<Usage["query"]>) =>
-    (usageState().active.query as (...values: unknown[]) => unknown)(
+    (activeUsage().query as (...values: unknown[]) => unknown)(
       ...args
     )) as Usage["query"],
-  share: (name, span, options) =>
-    usageState().active.share(name, span, options),
-  use: (provider) => usageState().active.use(provider),
+  remove: (name) => activeUsage().remove(name),
+  setAccounts: (accounts) => activeUsage().setAccounts(accounts),
+  share: (name, span, options) => activeUsage().share(name, span, options),
+  use: (provider) => activeUsage().use(provider),
 };
 
 export const usage: Usage = Object.freeze(facade);

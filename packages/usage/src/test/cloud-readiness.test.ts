@@ -1,33 +1,29 @@
 import { join } from "node:path";
 
-import { defineProvider, spendCap, window } from "@foundry/usage/provider";
+import { defineUsageProvider, spendCap, window } from "@foundry/usage/provider";
+import { openaiBilling } from "@foundry/usage/providers/openai";
 import { describe, expect, it, vi } from "vitest";
 
-import { createAnthropic } from "../providers/anthropic";
 import { jsonLines } from "../providers/machine";
-import { createOpenAI } from "../providers/openai";
 import { createUsage } from "../usage";
 import { tempHome } from "./helpers/home";
 
 const FIXED_NOW = new Date("2026-10-15T12:00:00Z");
 
 describe("usage cloud-readiness fixes", () => {
-  it("hides Account.credential and never exposes plaintext API keys", () => {
-    const provider = defineProvider({
+  it("hides Account.credential and never exposes plaintext secrets", () => {
+    const provider = defineUsageProvider({
       credential: ({ secret }: { readonly secret: string }) => secret,
       id: "cloud",
       limits: async () => ({ limits: [] }),
     });
     const custom = provider({ name: "c", secret: "top-secret" });
-    const anthropic = createAnthropic()({
-      apiKey: "sk-ant-super-secret",
-      name: "ant",
-    });
-    const openai = createOpenAI()({
-      apiKey: "sk-openai-super-secret",
+    const billed = openaiBilling({
+      adminKey: "sk-openai-super-secret",
+      cap: 100,
       name: "oai",
     });
-    for (const account of [custom, anthropic, openai]) {
+    for (const account of [custom, billed]) {
       expect("credential" in account).toBe(false);
       expect(JSON.stringify(account)).not.toContain("secret");
     }
@@ -68,18 +64,17 @@ describe("usage cloud-readiness fixes", () => {
       fetch: fakeFetch,
       maxBillingPages: 5,
     });
-    usage.add({
-      billing: {
+    usage.add(
+      openaiBilling({
         adminKey: async (options) => {
           seenSignals.push(options?.signal);
           return "  sk-trimmed-secret\n";
         },
         cap: 100,
+        name: "org-openai",
         projectId: "proj-1",
-      },
-      name: "org-openai",
-      provider: "openai",
-    });
+      })
+    );
 
     await expect(usage.budget("org-openai")).resolves.toMatchObject({
       asOf: FIXED_NOW,
@@ -98,28 +93,29 @@ describe("usage cloud-readiness fixes", () => {
       fetch: fakeFetch,
       maxBillingPages: 1,
     });
-    capped.add({
-      billing: { adminKey: "sk-static", cap: 100 },
-      name: "capped",
-      provider: "openai",
-    });
+    capped.add(
+      openaiBilling({
+        adminKey: "sk-static",
+        cap: 100,
+        name: "capped",
+      })
+    );
     expect((await capped.query("capped")).failed).toContain(
       "maximum page limit of 1"
     );
 
-    usage.add({
-      billing: {
+    usage.add(
+      openaiBilling({
         adminKey: () => new Promise<string>(() => undefined),
         cap: 100,
-      },
-      name: "slow-key",
-      provider: "openai",
-    });
+        name: "slow-key",
+      })
+    );
     expect((await usage.query("slow-key")).failed).toBeDefined();
   });
 
   it("propagates AbortSignal in query(), budget(), and share()", async () => {
-    const provider = defineProvider({
+    const provider = defineUsageProvider({
       credential: () => null,
       id: "abortable",
       limits: async (_cred, options) => {

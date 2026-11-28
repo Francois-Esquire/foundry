@@ -1,140 +1,229 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { Models, type Provider } from "@foundry/models";
+import { Dialect, notation } from "@foundry/prompts";
+import { billingAccount, createUsage } from "@foundry/usage";
+import { defineUsageProvider, window } from "@foundry/usage/provider";
+import { afterEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+import { step } from "~/authoring/builder";
+import { dispose, setHost } from "~/authoring/runtime";
+import { usage } from "~/authoring/usage";
+import type { Engine } from "~/lib/engine";
+import { ProviderConfiguration } from "~/lib/providers";
+import type { ProviderPlugin } from "~/lib/providers/plugins";
+import { MemoryProviderStore } from "~/lib/providers/store";
+import { testEngine } from "./helpers/engine";
 
-const fake = vi.hoisted(() => {
-  const accounts = new Set<string>();
-  const initialize = vi.fn(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    accounts.add("anthropic");
-    accounts.add("openai");
-    return [];
-  });
-  const query = vi.fn((name: string) =>
-    accounts.has(name)
-      ? Promise.resolve({ at: new Date(0), limits: [], name, provider: name })
-      : Promise.reject(new Error(`No usage account named "${name}" is added.`))
-  );
-  return { accounts, usage: { add: vi.fn(), initialize, query, use: vi.fn() } };
-});
-
-vi.mock("@foundry/usage/node", () => ({ usage: fake.usage }));
-
-const UNKNOWN_ACCOUNT = /No usage account/;
-
-let root: string;
-const cleanups: (() => Promise<void>)[] = [];
-
-beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), "marbles-usage-"));
-  fake.accounts.clear();
-  fake.usage.initialize.mockClear();
-  vi.resetModules();
-});
+const engines: Engine[] = [];
 
 afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) {
-    await cleanup();
-  }
-  await rm(root, { force: true, recursive: true });
+  await Promise.all(engines.splice(0).map((engine) => engine.dispose()));
+  await dispose();
 });
 
-async function marbles() {
-  const authoring = await import("@foundry.sh/marbles");
-  const { Catalog } = await import("~/authoring/catalog");
-  const runtime = await import("~/authoring/runtime");
-  const { resetUsage } = await import("~/authoring/usage");
-  const { initializeUsage } = await import("~/workspace/node-usage");
-  const { hostEngine } = await import("~/workspace/open");
-  const { workspaceState } = await import("~/state/workspace");
-  const { testEngine } = await import("./helpers/engine");
-  cleanups.push(async () => {
-    await runtime.dispose();
-    resetUsage();
-  });
-  const check = authoring.step().do(async () => {
-    const { name, provider } = await authoring.usage.query("anthropic");
-    return { name, provider };
-  });
-  const openHost = async (print: (line: string) => void) => {
-    const workspace = workspaceState(join(root, "state"), root);
-    const engine = await hostEngine(
-      {
-        artifacts: join(root, "artifacts"),
-        config: root,
-        directory: root,
-        state: join(root, "state"),
-      },
-      {
-        catalog: new Catalog(),
-        config: null,
-        configPath: root,
-        cwd: workspace.root,
-        environment: {},
-        files: [],
-        workspace,
-      },
-      { print }
-    );
-    cleanups.push(() => engine.dispose());
-    return engine;
-  };
+function stubProvider(id: string): Provider {
   return {
-    ...authoring,
-    ...runtime,
-    check,
-    initializeUsage,
-    openHost,
-    testEngine,
+    available: true,
+    id,
+    languageModel: () => {
+      throw new Error("no turn runs here");
+    },
+    models: [{ id: "m", kind: "text", modelId: "m" }],
   };
 }
 
-it("starts with a portable usage facade and binds Node usage when hosted", async () => {
-  const { openHost, usage } = await marbles();
-  await expect(usage.query()).resolves.toEqual([]);
-  expect(fake.usage.initialize).not.toHaveBeenCalled();
-  await openHost(() => undefined);
-  expect(fake.usage.initialize).toHaveBeenCalledOnce();
-  await expect(usage.query("anthropic")).resolves.toMatchObject({
-    name: "anthropic",
+function bundledPlugin(options: {
+  readonly billingProviderId: string;
+  readonly dialect?: Dialect;
+  readonly id: string;
+  readonly identityFor?: (env: Readonly<Record<string, string>>) => string;
+  readonly usedPercent?: (id: string) => number;
+}): ProviderPlugin<{ readonly label?: string }> {
+  const usageProvider = defineUsageProvider({
+    credential: (input: { readonly env: Readonly<Record<string, string>> }) =>
+      input.env,
+    id: options.billingProviderId,
+    limits: async (env) => ({
+      identity: {
+        id: options.identityFor?.(env) ?? `${options.billingProviderId}-acct`,
+        plan: "max",
+      },
+      limits: [
+        window.weekly({
+          usedPercent: options.usedPercent?.(env.ACCOUNT ?? "default") ?? 25,
+        }),
+      ],
+    }),
   });
-}, 20_000);
+  return {
+    catalog: () => [{ id: "m", kind: "text", modelId: "m" }],
+    create: ({ env, id }) => ({
+      ...(options.dialect ? { dialect: options.dialect } : {}),
+      provider: stubProvider(id),
+      usage: usageProvider({ env, name: id }),
+    }),
+    id: options.id,
+    label: options.id,
+    settings: z.object({ label: z.string().optional() }),
+  };
+}
 
-it("has the default accounts before a host's first step", async () => {
-  const { check, openHost } = await marbles();
-  const engine = await openHost(() => undefined);
-  await engine.start();
-  await expect(check.run()).resolves.toMatchObject({ name: "anthropic" });
-  expect(fake.usage.initialize).toHaveBeenCalledOnce();
-});
+describe("engine-scoped usage and provider bundle reconciliation", () => {
+  it("isolates usage per engine with no global bleed between engines", async () => {
+    const provider = defineUsageProvider({
+      credential: ({ pct }: { readonly pct: number }) => pct,
+      id: "anthropic",
+      limits: async (pct) => ({
+        identity: { id: `acct-${pct}`, plan: "max" },
+        limits: [window.weekly({ usedPercent: pct })],
+      }),
+    });
 
-it("has the default accounts before a plain script's first step", async () => {
-  const { check, initializeUsage, setDefaultRuntime, testEngine } =
-    await marbles();
-  setDefaultRuntime(async () => {
-    await initializeUsage();
-    return testEngine({ print: () => undefined, root });
+    const usageA = createUsage();
+    usageA.add(provider({ name: "claude-code", pct: 20 }));
+    const engineA = testEngine({
+      print: () => undefined,
+      providerUsage: usageA,
+      workspaceId: "ws-a",
+    });
+
+    const usageB = createUsage();
+    usageB.add(provider({ name: "claude-work", pct: 80 }));
+    const engineB = testEngine({
+      print: () => undefined,
+      providerUsage: usageB,
+      workspaceId: "ws-b",
+    });
+    engines.push(engineA, engineB);
+
+    const readNames = step("read-names").do(async () => {
+      const snapshots = await usage.query();
+      return snapshots.map((s) => [s.name, s.weekly?.usedPercent]);
+    });
+    engineA.define(readNames);
+    engineB.define(readNames);
+    await Promise.all([engineA.start(), engineB.start()]);
+
+    await expect(engineA.run("read-names", {})).resolves.toEqual([
+      ["claude-code", 20],
+    ]);
+    await expect(engineB.run("read-names", {})).resolves.toEqual([
+      ["claude-work", 80],
+    ]);
   });
-  await expect(check.run()).resolves.toMatchObject({
-    name: "anthropic",
-    provider: "anthropic",
-  });
-  expect(fake.usage.initialize).toHaveBeenCalledOnce();
-});
 
-it("keeps a host running when the accounts cannot be added", async () => {
-  fake.usage.initialize.mockRejectedValueOnce(new Error("no login"));
-  const { check, openHost } = await marbles();
-  const printed: string[] = [];
-  const engine = await openHost((line) => printed.push(line));
-  expect(printed).toContain(
-    "[usage] could not add the default accounts: no login"
-  );
-  await engine.start();
-  await expect(check.run()).rejects.toThrow(UNKNOWN_ACCOUNT);
-  await engine.dispose();
-  await openHost(() => undefined);
-  expect(fake.usage.initialize).toHaveBeenCalledTimes(2);
-  await expect(check.run()).resolves.toMatchObject({ name: "anthropic" });
+  it("reconciles aliased provider instances by instance id while preserving billing provider and shared identity", async () => {
+    const sharedBillingIdentity = "shared-anthropic-org";
+    const claudeBundle = bundledPlugin({
+      billingProviderId: "anthropic",
+      id: "claude-code",
+      identityFor: () => sharedBillingIdentity,
+    });
+    const codexBundle = bundledPlugin({
+      billingProviderId: "openai",
+      id: "codex",
+      identityFor: () => "openai-org",
+    });
+
+    const models = new Models();
+    const store = new MemoryProviderStore();
+    const config = new ProviderConfiguration({
+      environment: {},
+      models,
+      plugins: [claudeBundle, codexBundle],
+      store,
+    });
+    await config.initialize([
+      { enabled: true, id: "claude-code", plugin: "claude-code" },
+      { enabled: true, id: "claude-work", plugin: "claude-code" },
+      { enabled: true, id: "codex", plugin: "codex" },
+    ]);
+
+    const engine = testEngine({
+      models,
+      print: () => undefined,
+      providers: config,
+      workspaceId: "ws-aliased",
+    });
+    engines.push(engine);
+    setHost(engine);
+
+    // Query by Marbles instance id
+    const work = await usage.query("claude-work");
+    expect(work).toMatchObject({
+      identity: { id: sharedBillingIdentity, plan: "max" },
+      name: "claude-work",
+      provider: "anthropic",
+    });
+
+    // Query by billing company provider and detect shared identity across instances
+    const anthropicSnapshots = await usage.query({ provider: "anthropic" });
+    expect(anthropicSnapshots.map((s) => s.name)).toEqual([
+      "claude-code",
+      "claude-work",
+    ]);
+    expect(new Set(anthropicSnapshots.map((s) => s.identity?.id))).toEqual(
+      new Set([sharedBillingIdentity])
+    );
+
+    // Custom billing accounts added by callers survive provider reconciliation
+    usage.add(
+      billingAccount({
+        billing: {
+          cap: 500,
+          readSpend: () => ({
+            resetsAt: new Date(Date.now() + 86_400_000),
+            spent: 100,
+            startsAt: new Date(Date.now() - 86_400_000),
+          }),
+        },
+        name: "shared-budget",
+      })
+    );
+    await config.disable("claude-work");
+
+    expect(usage.has("claude-work")).toBe(false);
+    expect(usage.has("claude-code")).toBe(true);
+    expect(usage.has("shared-budget")).toBe(true);
+    await expect(usage.budget("shared-budget")).resolves.toMatchObject({
+      cap: 500,
+      remaining: 400,
+      spent: 100,
+    });
+  });
+
+  it("exposes custom dialect and usage account from a custom ProviderPlugin", async () => {
+    const customDialect = new Dialect({
+      id: "acme-cli",
+      label: "Acme CLI",
+      notations: [
+        notation.invocation({ id: "acme/skill", kind: "skill", sigil: "#" }),
+      ],
+    });
+    const acme = bundledPlugin({
+      billingProviderId: "acme",
+      dialect: customDialect,
+      id: "acme",
+    });
+
+    const models = new Models();
+    const config = new ProviderConfiguration({
+      environment: {},
+      models,
+      plugins: [acme],
+      store: new MemoryProviderStore(),
+    });
+    await config.initialize([{ enabled: true, id: "acme", plugin: "acme" }]);
+
+    expect(config.dialectOf("acme")).toBe(customDialect);
+    expect(config.usage.has("acme")).toBe(true);
+    await expect(config.usage.query("acme")).resolves.toMatchObject({
+      name: "acme",
+      provider: "acme",
+    });
+  });
+
+  it("returns empty snapshots when unhosted", async () => {
+    await expect(usage.query()).resolves.toEqual([]);
+    await expect(usage.query("missing")).rejects.toThrow("No usage account");
+  });
 });

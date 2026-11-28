@@ -80,7 +80,6 @@ import type { LogLevel, LogOrigin } from "~/lib/shared/log";
 import type { UsageStore } from "~/lib/usage/store";
 import { DEFAULT_PROVIDERS } from "~/providers/defaults";
 import { FileRunOutputSink } from "~/state/output";
-import { initializeUsage } from "~/workspace/node-usage";
 
 installNodeContextRuntime();
 
@@ -611,10 +610,7 @@ export function installDefaultRuntime(): void {
     return;
   }
   setDefaultRuntime(async () => {
-    const [engine] = await Promise.all([
-      Promise.resolve(createDefaultEngine()),
-      initializeUsage(),
-    ]);
+    const engine = createDefaultEngine();
     const problems =
       (await engine.providers
         ?.refresh()

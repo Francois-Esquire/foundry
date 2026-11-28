@@ -1,4 +1,6 @@
 import { HIGHLIGHT_SCOPES as SCOPE } from "@foundry/prompts";
+import { CLAUDE_CODE_COMMANDS } from "@foundry/prompts/providers/claude-code";
+import { PI_COMMANDS } from "@foundry/prompts/providers/pi";
 
 type Rule = Record<string, unknown>;
 
@@ -11,60 +13,6 @@ const OPENING = "\\G\\s*";
 const QUALIFIER = "((?:[$_A-Za-z][$\\w]*\\s*\\??\\.\\s*)+)";
 const SCHEMA =
   "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json";
-
-const CLAUDE_CODE_COMMANDS = [
-  "add-dir",
-  "agents",
-  "clear",
-  "compact",
-  "config",
-  "context",
-  "cost",
-  "doctor",
-  "exit",
-  "export",
-  "fast",
-  "help",
-  "hooks",
-  "init",
-  "login",
-  "logout",
-  "mcp",
-  "memory",
-  "model",
-  "permissions",
-  "plugin",
-  "pr-comments",
-  "resume",
-  "review",
-  "rewind",
-  "status",
-  "terminal-setup",
-  "usage",
-  "vim",
-];
-const PI_COMMANDS = [
-  "changelog",
-  "clear",
-  "compact",
-  "copy",
-  "exit",
-  "export",
-  "fork",
-  "hotkeys",
-  "login",
-  "logout",
-  "model",
-  "name",
-  "new",
-  "quit",
-  "reload",
-  "resume",
-  "session",
-  "settings",
-  "share",
-  "tree",
-];
 
 const listed = (names: readonly string[]): string =>
   `(?:${names.join("|")})${NAME_END}`;

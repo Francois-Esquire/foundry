@@ -10,12 +10,14 @@ import type {
   SessionStream,
   SessionUsage,
 } from "@foundry/agents/session";
+import { isPrompt, type Prompt } from "@foundry/prompts";
 import type { InferGenerateOutput, InferStreamOutput, Output } from "ai";
 import type {
   AgentSettings,
   Session,
   SessionRef,
   SessionReply,
+  TurnInput,
 } from "~/lib/definitions/types";
 import type { RecordObservation } from "~/lib/executions/observations";
 import { toolObserver } from "~/lib/executions/observations";
@@ -30,6 +32,7 @@ export interface LiveSession {
 
 export interface SessionTurnSite {
   readonly agent?: string;
+  compileInput?(prompt: Prompt): string;
   consumed?(
     message: SessionMessage,
     usage?: SessionUsage
@@ -105,19 +108,22 @@ export function wrapAgentSession<DEFAULT extends Output.Output = never>(
   const live: LiveSession = { ref };
   site.track(live);
   const check = () => site.signal().throwIfAborted();
-  const withResume = (input: SessionInput): SessionInput => {
-    if (!(site.recorded && typeof input === "string")) {
-      return input;
+  const compileTurn = (input: TurnInput): SessionInput =>
+    isPrompt(input) ? (site.compileInput?.(input) ?? input.text) : input;
+  const withResume = (input: TurnInput): SessionInput => {
+    const compiled = compileTurn(input);
+    if (!(site.recorded && typeof compiled === "string")) {
+      return compiled;
     }
     const prompt = site.takeResume();
     if (prompt === undefined) {
-      return input;
+      return compiled;
     }
     site.write(`\n[resume] ${prompt}\n`);
-    return `${prompt}\n\n${input}`;
+    return `${prompt}\n\n${compiled}`;
   };
   const stream = <OUTPUT extends Output.Output = DEFAULT>(
-    input: SessionInput,
+    input: TurnInput,
     turnOptions?: TurnOptions<OUTPUT>
   ): SessionStream<OUTPUT> => {
     const options = { ...settings, ...turnOptions } as TurnOptions<OUTPUT>;

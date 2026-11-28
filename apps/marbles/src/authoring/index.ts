@@ -1,6 +1,40 @@
 // biome-ignore lint/performance/noBarrelFile: This is the public package entry point for authoring imports.
 export { defineSkill } from "@foundry/agents/skills";
-export { assemble, Prompt, PromptError, prompts, ref } from "@foundry/prompts";
+export type {
+  Diagnostic,
+  DiagnosticCode,
+  DiagnosticSeverity,
+  Dialect,
+  DialectSpec,
+  FallbackRenderer,
+  Interpolation,
+  LocatedPromptReference,
+  PromptNames,
+  PromptReference,
+  PromptReferenceKind,
+  PromptSegment,
+  PromptSource,
+  Prompts,
+  Reference,
+  Referenceable,
+  ReferenceKind,
+  ReferenceSource,
+  RenderOptions,
+  Surface,
+  WriteContext,
+} from "@foundry/prompts";
+export {
+  assemble,
+  isPrompt,
+  isReferenceable,
+  Prompt,
+  PromptError,
+  plain,
+  prompt,
+  REFERENCE,
+  RenderedPrompt,
+  ref,
+} from "@foundry/prompts";
 export type {
   CreateTaskInput,
   DepthOptions,
@@ -28,6 +62,9 @@ export {
 } from "@foundry/tasks";
 export { MemoryTaskStore } from "@foundry/tasks/store/memory";
 export type {
+  Account,
+  AccountCallOptions,
+  AdminKeySource,
   Balance,
   BillingAccountOptions,
   Budget,
@@ -40,7 +77,9 @@ export type {
   Headroom,
   Identity,
   Limit,
+  ManagedBilling,
   Money,
+  ProviderDetails,
   Quantities,
   QueryAllOptions,
   QueryOptions,
@@ -48,9 +87,11 @@ export type {
   Snapshot,
   Span,
   SpendCap,
+  SpendReading,
   Usage,
   Window,
 } from "@foundry/usage";
+export { billingAccount } from "@foundry/usage";
 export { bail } from "@foundry/workflows/types";
 export { Output } from "ai";
 export { dispose } from "~/authoring/runtime";
@@ -94,6 +135,7 @@ export type {
   SessionReply,
   SkillSet,
   Stream,
+  TurnInput,
   TurnOptions,
   WorkspaceDefinition,
   WorkspaceHandle,

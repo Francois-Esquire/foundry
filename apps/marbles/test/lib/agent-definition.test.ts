@@ -2,14 +2,16 @@ import { fileURLToPath } from "node:url";
 import { McpClient } from "@foundry/agents/mcp";
 import { createNodeMcpClient } from "@foundry/agents/node";
 import { defineSkill } from "@foundry/agents/skills";
-import { usage } from "@foundry/usage/node";
-import { defineProvider, window } from "@foundry/usage/provider";
+import { Models, type Provider } from "@foundry/models";
+import { Dialect, notation, PromptError } from "@foundry/prompts";
+import { createUsage } from "@foundry/usage";
+import { defineUsageProvider, window } from "@foundry/usage/provider";
 import { Output } from "ai";
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { z } from "zod";
 import { step } from "~/authoring/builder";
 import { Catalog } from "~/authoring/catalog";
-import { prompts, ref } from "~/authoring/index";
+import { prompt, ref, usage } from "~/authoring/index";
 import { agent, skills } from "~/authoring/resources";
 import { dispose, setHost } from "~/authoring/runtime";
 import type { ManagerArgs } from "~/lib/definitions/bindings";
@@ -22,11 +24,14 @@ import type {
 import type { Engine } from "~/lib/engine";
 import type { AgentsDeps } from "~/lib/managers/agents";
 import { AgentsManager, buildDefinition } from "~/lib/managers/agents";
+import { ProviderConfiguration } from "~/lib/providers";
+import type { ProviderPlugin } from "~/lib/providers/plugins";
+import { MemoryProviderStore } from "~/lib/providers/store";
 import { RunScope } from "~/lib/runs/scope";
 import { BackgroundRuns } from "~/workspace/background-runs";
 import { dispatchSchema } from "~/workspace/dispatch";
 import { testEngine } from "../helpers/engine";
-import { CLAUDE_CODE, CODEX } from "../helpers/harnesses";
+import { CLAUDE_CODE, CODEX, PI } from "../helpers/harnesses";
 import { mockModels } from "../helpers/mock";
 
 const HOUR = 3_600_000;
@@ -54,12 +59,11 @@ const readLimits = vi.fn(() =>
     ],
   })
 );
-const claudeLogin = defineProvider({
+const claudeLogin = defineUsageProvider({
   credential: () => ({}),
   id: "claude-fixture",
   limits: readLimits,
 });
-usage.add(claudeLogin({ name: "anthropic" }));
 
 const claudeChecklist = defineSkill({
   manifest:
@@ -107,11 +111,17 @@ afterEach(async () => {
   readLimits.mockClear();
 });
 
-function hostEngine(): Engine {
+function hostEngine(
+  extra: Partial<Parameters<typeof testEngine>[0]> = {}
+): Engine {
+  const providerUsage = createUsage();
+  providerUsage.add(claudeLogin({ name: "anthropic" }));
   const engine = testEngine({
     print: () => undefined,
-    reply: ({ executor, prompt, tools }) =>
-      `${executor.provider}|${tools.join(",")}|${prompt}`,
+    providerUsage,
+    reply: ({ executor, prompt: system, tools }) =>
+      `${executor.provider}|${tools.join(",")}|${system}`,
+    ...extra,
   });
   engines.push(engine);
   setHost(engine);
@@ -119,9 +129,9 @@ function hostEngine(): Engine {
 }
 
 function parse(text: string) {
-  const [provider = "", tools = "", ...prompt] = text.split("|");
+  const [provider = "", tools = "", ...promptParts] = text.split("|");
   return {
-    prompt: prompt.join("|"),
+    prompt: promptParts.join("|"),
     provider,
     tools: tools ? tools.split(",") : [],
   };
@@ -162,24 +172,130 @@ const verdict = Output.object({
 const topLevelReviewer = agent(() => ({ prompt: "Review." }));
 
 describe("when the function runs", () => {
-  it("renders one portable prompt for the harness of the resolved model", async () => {
-    hostEngine();
-    const prompt = prompts.portable`Use ${ref.skill("inspections")} to read ${ref.file("AGENTS.md")}.`;
+  it("renders one composable prompt for both system prompts and user turns across harnesses, direct API, Pi, and custom dialects", async () => {
+    const warnings: string[] = [];
+    const directExecutor = {
+      harness: "direct",
+      model: "claude-sonnet-4-5",
+      provider: "vercel",
+    };
+    hostEngine({
+      executors: [CLAUDE_CODE, CODEX, PI, directExecutor],
+      print: (line) => warnings.push(line),
+    });
+    const shared = prompt`Use ${ref.skill("inspections")} to read ${ref.file("AGENTS.md")}.`;
     const reviewer = agent({
       model: "claude-code/opus",
-      prompt,
+      name: "reviewer",
+      prompt: shared,
     });
     const alternate = agent(async () => ({
       model: "codex/gpt-5.5",
-      prompt,
+      prompt: shared,
     }));
+    const onPi = agent({
+      model: "pi/anthropic/claude-sonnet-4-5",
+      prompt: shared,
+    });
+    const onDirect = agent({
+      model: "vercel/claude-sonnet-4-5",
+      prompt: shared,
+    });
 
-    expect(parse((await reviewer.generate("Look.")).text).prompt).toContain(
+    const turn = prompt`Ask ${reviewer} to inspect ${ref.file("src/auth.ts")}.`;
+
+    const claudeReply = parse((await reviewer.generate(turn)).text);
+    expect(claudeReply.prompt).toContain(
       "Use /inspections to read @AGENTS.md."
     );
-    expect(parse((await alternate.generate("Look.")).text).prompt).toContain(
-      "Use $inspections to read @AGENTS.md."
+    expect(claudeReply.prompt).toContain(
+      'Ask @"reviewer (agent)" to inspect @src/auth.ts.'
     );
+
+    const codexReply = parse((await alternate.generate(turn)).text);
+    expect(codexReply.prompt).toContain("Use $inspections to read @AGENTS.md.");
+    expect(codexReply.prompt).toContain(
+      'Ask agent "reviewer" to inspect @src/auth.ts.'
+    );
+
+    // Pi start-only skill falls back to semantic prose mid-sentence with a warning
+    const piReply = parse((await onPi.generate("Look.")).text);
+    expect(piReply.prompt).toContain(
+      'Use skill "inspections" to read @AGENTS.md.'
+    );
+    expect(warnings.some((line) => line.includes("Pi"))).toBe(true);
+
+    // Direct API provider renders clean semantic prose without warnings
+    const directReply = parse((await onDirect.generate(turn)).text);
+    expect(directReply.prompt).toContain(
+      'Use skill "inspections" to read `AGENTS.md`.'
+    );
+    expect(directReply.prompt).toContain(
+      'Ask agent "reviewer" to inspect `src/auth.ts`.'
+    );
+
+    // Session turns also compile Prompt Value Objects
+    const session = await setHostSession(reviewer);
+    const sessionReply = parse((await session.generate(turn)).text);
+    expect(sessionReply.prompt).toContain(
+      'Ask @"reviewer (agent)" to inspect @src/auth.ts.'
+    );
+  });
+
+  it("throws PromptError on Claude Code built-in command collision instead of silently dropping errors", async () => {
+    hostEngine();
+    const colliding = agent({
+      model: "claude-code/opus",
+      prompt: prompt`${ref.skill("review")} src/`,
+    });
+    await expect(colliding.generate("Look.")).rejects.toThrow(PromptError);
+  });
+
+  it("renders prompts using a custom ProviderPlugin's dialect and aliased provider instances", async () => {
+    const hashDialect = new Dialect({
+      id: "acme",
+      label: "Acme",
+      notations: [
+        notation.invocation({ id: "acme/skill", kind: "skill", sigil: "#" }),
+        notation.mention({ id: "acme/file" }),
+      ],
+    });
+    const echo = mockModels(
+      [{ harness: "direct", model: "m", provider: "acme-work" }],
+      ({ executor, prompt: system }) => `${executor.provider}||${system}`
+    );
+    const acmeModelProvider = echo.providers[0] as Provider;
+    const acmePlugin: ProviderPlugin<Record<string, never>> = {
+      catalog: () => acmeModelProvider.models,
+      create: () => ({
+        dialect: hashDialect,
+        provider: acmeModelProvider,
+      }),
+      id: "acme",
+      label: "Acme",
+      settings: z.object({}),
+    };
+    const models = new Models();
+    const providers = new ProviderConfiguration({
+      environment: {},
+      models,
+      plugins: [acmePlugin],
+      store: new MemoryProviderStore(),
+    });
+    await providers.initialize([
+      { enabled: true, id: "acme-work", plugin: "acme" },
+    ]);
+    hostEngine({ models, providers });
+
+    const worker = agent({
+      model: "acme-work/m",
+      prompt: prompt`Run ${ref.skill("inspections")} on ${ref.file("AGENTS.md")}.`,
+    });
+    const reply = parse(
+      (await worker.generate(prompt`Check ${ref.skill("lint")}.`)).text
+    );
+    expect(reply.prompt).toContain("Run #inspections on @AGENTS.md.");
+    expect(reply.prompt).toContain("Check #lint.");
   });
 
   it("runs on no declaration and no extend, then once per session", async () => {
@@ -214,6 +330,7 @@ describe("when the function runs", () => {
   });
 
   it("reads the usage snapshot @foundry/usage builds", async () => {
+    hostEngine();
     claudeWeekUsed = 100;
     const claude = await usage.query("anthropic");
     expect(claude).toMatchObject({
@@ -961,7 +1078,7 @@ describe("an MCP dispatch", () => {
   it("keeps portable notation when dispatch adds instructions", async () => {
     const engine = hostEngine();
     const reviewer = agent({
-      prompt: prompts.portable`Use ${ref.skill("inspections")}.`,
+      prompt: prompt`Use ${ref.skill("inspections")}.`,
     });
     const jobs = new BackgroundRuns(engine, Catalog.collect([reviewer]));
     await engine.start();
@@ -985,7 +1102,7 @@ describe("an MCP dispatch", () => {
   it("builds a declared agent for the route the dispatch asks for", async () => {
     const engine = testEngine({
       print: () => undefined,
-      reply: ({ executor, prompt }) => `${executor.provider}|${prompt}`,
+      reply: ({ executor, prompt: system }) => `${executor.provider}|${system}`,
     });
     engines.push(engine);
     const seen: AgentRoute[] = [];
@@ -1012,7 +1129,7 @@ describe("an MCP dispatch", () => {
   it("gives a continued session the input it kept", async () => {
     const engine = testEngine({
       print: () => undefined,
-      reply: ({ prompt }) => prompt,
+      reply: ({ prompt: system }) => system,
     });
     engines.push(engine);
     const seen: unknown[] = [];

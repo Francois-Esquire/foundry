@@ -2,18 +2,25 @@ import { describe, expect, it } from "vitest";
 
 import {
   assemble,
-  claudeCode,
-  codex,
   Dialect,
   HIGHLIGHT_SCOPES,
+  isPrompt,
   notation,
   Parser,
   Prompt,
   PromptError,
-  pi,
-  prompts,
+  plain,
+  prompt,
+  RenderedPrompt,
   ref,
 } from "..";
+import { claudeCode } from "../providers/claude-code";
+import { codex } from "../providers/codex";
+import { pi } from "../providers/pi";
+
+const prompts = assemble({
+  dialects: { claude: claudeCode, codex, pi },
+});
 
 const PROMPT_SCOPE = /\.prompt$/;
 const MANY_REFERENCES = 32_000;
@@ -28,29 +35,138 @@ function thrown(run: () => unknown): unknown {
   return undefined;
 }
 
-describe("authoring out of the box", () => {
-  it("renders a portable template for the chosen harness or as plain text", () => {
-    const review = prompts.portable`${ref.skill("inspect")} @literal`;
+describe("composable Prompt Value Object", () => {
+  it("renders against any dialect or as semantic prose with plain", () => {
+    const review = prompt`${ref.skill("inspect")} on ${ref.file("AGENTS.md")}`;
 
-    expect(review.render("claude-code").text).toBe("/inspect @literal");
-    expect(review.render("codex").text).toBe("$inspect @literal");
-    expect(review.render("pi").text).toBe("/skill:inspect @literal");
-    expect(review.render("direct").text).toBe("inspect @literal");
+    expect(review).toBeInstanceOf(Prompt);
+    expect(isPrompt(review)).toBe(true);
+    expect(review.references).toEqual([
+      { kind: "skill", name: "inspect" },
+      { kind: "file", path: "AGENTS.md" },
+    ]);
+    expect(review.render(claudeCode).text).toBe("/inspect on @AGENTS.md");
+    expect(review.render(codex).text).toBe("$inspect on @AGENTS.md");
+    expect(review.render(pi).text).toBe("/skill:inspect on @AGENTS.md");
+    expect(review.render(plain).text).toBe('skill "inspect" on `AGENTS.md`');
+    expect(review.text).toBe('skill "inspect" on `AGENTS.md`');
+    expect(String(review)).toBe('skill "inspect" on `AGENTS.md`');
+    expect(review.render(plain).diagnostics).toEqual([]);
   });
 
-  it("keeps a reference's arguments when a portable template renders as plain text", () => {
-    const review = prompts.portable`${ref.skill("inspect", "src/auth")}`;
+  it("composes nested prompts without flattening inner references prematurely", () => {
+    const header = prompt`Use ${ref.skill("inspect", "src/auth")} on ${ref.file("AGENTS.md")}.`;
+    const body = prompt`Ask ${ref.agent("reviewer")} and consult ${ref.mcp("github")}.`;
+    const combined = prompt`${header}\n${body}`;
 
-    expect(review.text).toBe("inspect src/auth");
-    expect(review.render("direct").text).toBe("inspect src/auth");
-    expect(review.render("unknown").text).toBe("inspect src/auth");
-    expect(review.render("codex").text).toBe("$inspect src/auth");
+    expect(combined.references).toEqual([
+      { arguments: "src/auth", kind: "skill", name: "inspect" },
+      { kind: "file", path: "AGENTS.md" },
+      { kind: "agent", name: "reviewer" },
+      { kind: "mcp", name: "github" },
+    ]);
+    expect(combined.render(claudeCode).text).toBe(
+      'Use /inspect src/auth on @AGENTS.md.\nAsk @"reviewer (agent)" and consult MCP server "github".'
+    );
+    expect(combined.render(codex).text).toBe(
+      'Use $inspect src/auth on @AGENTS.md.\nAsk agent "reviewer" and consult MCP server "github".'
+    );
+    expect(combined.render(plain).text).toBe(
+      'Use skill "inspect" (src/auth) on `AGENTS.md`.\nAsk agent "reviewer" and consult MCP server "github".'
+    );
   });
 
-  it("returns a prompt whose text is what the harness receives", () => {
+  it("provides deterministic structural identity without exposing host-specific keys", () => {
+    const a = prompt`Use ${ref.skill("inspect")} on ${"AGENTS.md"}`;
+    const b = prompt`${prompt`Use ${ref.skill("inspect")}`} on AGENTS.md`;
+    const c = prompt`Use ${ref.skill("other")} on AGENTS.md`;
+
+    expect(a.equals(b)).toBe(true);
+    expect(a.fingerprint).toBe(b.fingerprint);
+    expect(a.equals(c)).toBe(false);
+    expect("key" in a).toBe(false);
+  });
+
+  it("validates unresolved references even when rendering with plain or fallback prose", () => {
+    const ask = prompt`Use ${ref.skill("missing")} and ask ${ref.agent("ghost")}`;
+    const inPlain = ask.render(plain, {
+      sources: { agent: ["reviewer"], skill: ["inspect"] },
+    });
+    expect(inPlain.ok).toBe(false);
+    expect(inPlain.diagnostics.map((d) => [d.code, d.message])).toEqual([
+      ["unresolved-reference", 'Unknown skill "missing".'],
+      ["unresolved-reference", 'Unknown agent "ghost".'],
+    ]);
+
+    const inCodex = ask.render(codex, {
+      sources: { agent: ["reviewer"], skill: ["missing"] },
+    });
+    expect(inCodex.ok).toBe(false);
+    expect(inCodex.diagnostics.map((d) => d.code)).toEqual([
+      "unsupported-reference",
+      "unresolved-reference",
+    ]);
+  });
+
+  it("renders Pi start-only skills cleanly as semantic fallback mid-sentence instead of broken /skill: text", () => {
+    const mid = prompt`Please use ${ref.skill("pdf")} now`;
+    const rendered = mid.render(pi);
+    expect(rendered.text).toBe('Please use skill "pdf" now');
+    expect(rendered.references).toEqual([]);
+    expect(rendered.diagnostics).toEqual([
+      expect.objectContaining({
+        code: "unsupported-reference",
+        message:
+          'Pi only reads a skill reference at the start of a prompt; "skill "pdf"" was written as plain text.',
+        severity: "warning",
+      }),
+    ]);
+
+    const leading = prompt`${ref.skill("pdf")} now`.render(pi);
+    expect(leading.text).toBe("/skill:pdf now");
+    expect(leading.diagnostics).toEqual([]);
+    expect(leading.references).toEqual([
+      expect.objectContaining({
+        arguments: "now",
+        kind: "skill",
+        name: "pdf",
+        origin: "symbol",
+      }),
+    ]);
+  });
+
+  it("supports custom per-kind dialect fallbacks", () => {
+    const custom = new Dialect({
+      fallback: {
+        agent: (reference) =>
+          reference.kind === "agent" ? `[delegate:${reference.name}]` : "",
+      },
+      id: "custom-api",
+      label: "Custom API",
+      notations: [],
+      prose: true,
+    });
+    const rendered =
+      prompt`Ask ${ref.agent("reviewer")} about ${ref.file("README.md")}`.render(
+        custom
+      );
+    expect(rendered.text).toBe("Ask [delegate:reviewer] about `README.md`");
+    expect(rendered.diagnostics).toEqual([]);
+  });
+
+  it("supports strict mode on Prompt.render", () => {
+    const broken = prompt`${ref.skill("review")} src/`;
+    expect(() => broken.render(claudeCode, { strict: true })).toThrow(
+      PromptError
+    );
+  });
+});
+
+describe("authoring with assembled prompts", () => {
+  it("returns a RenderedPrompt whose text is what the harness receives", () => {
     const target = "src/auth";
     const review = prompts.claude`Review @${target} with /code-review.`;
-    expect(review).toBeInstanceOf(Prompt);
+    expect(review).toBeInstanceOf(RenderedPrompt);
     expect(review.text).toBe("Review @src/auth with /code-review.");
     expect(String(review)).toBe(review.text);
     expect(review.references.map((r) => r.kind)).toEqual(["file", "skill"]);
@@ -86,14 +202,16 @@ describe("authoring out of the box", () => {
     );
   });
 
-  it("warns when a dialect cannot write a reference", () => {
+  it("warns when a dialect cannot write a reference, using semantic fallback text", () => {
     const ask = prompts.codex`Ask ${ref.agent("reviewer")} to look.`;
-    expect(ask.text).toBe("Ask reviewer to look.");
+    expect(ask.text).toBe('Ask agent "reviewer" to look.');
     expect(ask.diagnostics).toEqual([
       expect.objectContaining({
         code: "unsupported-reference",
+        message:
+          'Codex has no notation for an agent reference; "agent "reviewer"" was written as plain text.',
         severity: "warning",
-        span: { end: 12, start: 4 },
+        span: { end: 20, start: 4 },
       }),
     ]);
     expect(ask.ok).toBe(true);
@@ -104,6 +222,22 @@ describe("authoring out of the box", () => {
     // biome-ignore lint/suspicious/noTemplateCurlyInString: harness variable syntax, not a JS placeholder.
     expect(run.text).toBe("Run ${CLAUDE_SKILL_DIR}/x and !`git status`");
     expect(run.references.map((r) => r.kind)).toEqual(["variable", "shell"]);
+  });
+
+  it("renders a Prompt through assemble.render using assembled sources and siblings", () => {
+    const mine = assemble({
+      dialects: { claude: claudeCode, codex },
+      sources: [{ skill: ["review"] }],
+    });
+    const authored = prompt`Use ${ref.skill("review")} and $review`;
+    const rendered = mine.render(authored, claudeCode);
+    expect(rendered.text).toBe("Use /review and $review");
+    expect(rendered.diagnostics).toEqual([
+      expect.objectContaining({
+        code: "foreign-notation",
+        severity: "error",
+      }),
+    ]);
   });
 });
 
@@ -172,20 +306,6 @@ describe("what exists", () => {
       expect(authored.references[0]?.kind).toBe("command");
       expect(authored.ok).toBe(true);
     }
-  });
-
-  it("warns when a written reference is not read where it sits", () => {
-    const mid = prompts.pi`please ${ref.skill("pdf")} now`;
-    expect(mid.text).toBe("please /skill:pdf now");
-    expect(mid.references).toEqual([]);
-    expect(mid.diagnostics).toEqual([
-      expect.objectContaining({
-        code: "unsupported-reference",
-        severity: "warning",
-        span: { end: 17, start: 7 },
-      }),
-    ]);
-    expect(prompts.pi`${ref.skill("pdf")} now`.diagnostics).toEqual([]);
   });
 
   it("errors when a written reference is read back as something else", () => {
@@ -303,7 +423,7 @@ describe("strict", () => {
     );
   });
 
-  it("can be switched on the out-of-the-box instance", () => {
+  it("can be switched on an assembled instance", () => {
     const mine = assemble({ dialects: { codex }, sources: [{ skill: [] }] });
     expect(mine.codex`$nope`.ok).toBe(false);
     mine.strict = true;
@@ -338,9 +458,9 @@ describe("foreign notation", () => {
     });
   });
 
-  it("says when the own dialect has no notation for the kind", () => {
+  it("uses grammatically correct article when the own dialect has no notation for an agent", () => {
     expect(mine.codex`ask @"reviewer (agent)"`.diagnostics[0]?.message).toBe(
-      '"@"reviewer (agent)"" is Claude Code notation; Codex has no notation for a agent.'
+      '"@"reviewer (agent)"" is Claude Code notation; Codex has no notation for an agent.'
     );
   });
 
@@ -414,10 +534,10 @@ describe("removing a source", () => {
     };
     const mine = assemble({ dialects: { claude: claudeCode } });
     mine.add(skills);
-    const check = mine.claude`/lint`;
-    expect(check.ok).toBe(false);
+    const checked = mine.claude`/lint`;
+    expect(checked.ok).toBe(false);
     expect(mine.remove(skills)).toBe(true);
-    expect(check.ok).toBe(true);
+    expect(checked.ok).toBe(true);
     expect(mine.remove(skills)).toBe(false);
   });
 

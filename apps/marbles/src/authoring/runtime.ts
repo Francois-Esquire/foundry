@@ -1,5 +1,6 @@
 import type { Models } from "@foundry/models";
 import type { TaskStore } from "@foundry/tasks";
+import type { Usage } from "@foundry/usage";
 import type { Output } from "ai";
 import type { Catalog } from "~/authoring/catalog";
 import { ambient } from "~/lib/async-context";
@@ -21,6 +22,7 @@ export type InstanceRuntime = Pick<
   | "execute"
   | "enqueueDefinition"
   | "models"
+  | "providerUsage"
   | "readRun"
   | "readRuns"
   | "sandboxes"
@@ -540,6 +542,15 @@ export function hostModels(): Models | undefined {
     return context.models;
   }
   return activeHost()?.models;
+}
+
+export function hostUsage(): Usage | undefined {
+  const state = runtimeState();
+  const context = ambient.activeWorkspace();
+  if (context !== undefined && !state.contextBindings.has(context)) {
+    return context.providerUsage;
+  }
+  return activeHost()?.providerUsage;
 }
 
 export function hostTaskStore(): TaskStore | undefined {
