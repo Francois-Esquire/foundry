@@ -32,7 +32,7 @@ afterEach(async () => {
 
 function creating(title: string) {
   return {
-    operations: [{ input: { title }, key: "t", kind: "task.create" }],
+    tasks: [{ title }],
   };
 }
 
@@ -127,7 +127,7 @@ async function mcp(home: TestHome): Promise<Client> {
 }
 
 function change(client: Client, title: string) {
-  return client.callTool({ arguments: creating(title), name: "change_tasks" });
+  return client.callTool({ arguments: creating(title), name: "create_tasks" });
 }
 
 function marblesRaw(home: TestHome, ...argv: readonly string[]) {

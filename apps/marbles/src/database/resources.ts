@@ -10,10 +10,10 @@ import { asBusy } from "~/database/busy";
 import { DatabaseSessionStore } from "~/database/sessions";
 import type { StoreDatabase } from "~/database/types";
 import { WorkspaceRegistry } from "~/database/workspaces";
-import { ownerOfRun } from "~/lib/execution-record";
-import type { ResourceKind, ResourceRef } from "~/lib/resources";
-import type { RunReads, RunRecord } from "~/lib/workflow-runs";
-import { readRuns, runStoreEffect } from "~/lib/workflow-runs";
+import type { ResourceKind, ResourceRef } from "~/lib/definitions/resources";
+import { ownerOfRun } from "~/lib/executions/record";
+import type { RunReads, RunRecord } from "~/lib/runs/records";
+import { readRuns, runStoreEffect } from "~/lib/runs/records";
 
 export type ViewScope = { readonly workspace: string } | typeof ALL_WORKSPACES;
 
@@ -95,9 +95,7 @@ export class ResourceView {
 
   async artifacts(): Promise<readonly Shown<Artifact>[]> {
     const shown = await this.#show("artifact", this.#artifacts());
-    return shown.sort(
-      (a, b) => b.value.createdAt.getTime() - a.value.createdAt.getTime()
-    );
+    return shown.sort((a, b) => b.value.createdAt - a.value.createdAt);
   }
 
   artifactFiles(ref: ResourceRef): Promise<readonly ArtifactFile[]> {

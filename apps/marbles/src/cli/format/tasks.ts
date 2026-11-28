@@ -1,10 +1,6 @@
 import type { Page } from "@foundry/core/pagination";
-import type {
-  Task,
-  TaskChangeResult,
-  TaskNode,
-  TaskRelations,
-} from "@foundry/tasks";
+import { toIsoString } from "@foundry/lib/time";
+import type { Task, TaskNode, TaskRelations } from "@foundry/tasks";
 import type {
   TaskCommand,
   TaskCommandKind,
@@ -44,11 +40,11 @@ function detailLines(task: TaskNode): string[] {
   const lines = [
     taskLine(task),
     `parent: ${task.parentId ?? "none"}`,
-    `created: ${task.createdAt}`,
-    `updated: ${task.updatedAt}`,
+    `created: ${toIsoString(task.createdAt)}`,
+    `updated: ${toIsoString(task.updatedAt)}`,
   ];
   if (task.settledAt !== null) {
-    lines.push(`settled: ${task.settledAt}`);
+    lines.push(`settled: ${toIsoString(task.settledAt)}`);
   }
   if (task.description !== null) {
     lines.push(`description: ${task.description}`);
@@ -74,22 +70,21 @@ function relationLines({ dependents, dependsOn }: TaskRelations): string[] {
   ];
 }
 
-function changeLines({ changed, tasks }: TaskChangeResult): string[] {
-  return tasks.map((task, index) => {
-    const key = changed[index]?.key;
-    return key === undefined ? taskLine(task) : `${taskLine(task)}  (${key})`;
-  });
+function taskListLines(tasks: readonly Task[]): string[] {
+  return tasks.map((task) => taskLine(task));
 }
 
 const TEXT: {
   readonly [K in TaskCommandKind]: (result: TaskCommandResult<K>) => string[];
 } = {
-  change: changeLines,
+  create: taskListLines,
   dependencies: relationLines,
   get: detailLines,
   inspect: (result) => [...detailLines(result), ...relationLines(result)],
   list: pageLines,
   ready: pageLines,
+  remove: ({ id }) => [id],
+  update: taskListLines,
 };
 
 export function taskCommandText<K extends TaskCommandKind>(

@@ -13,15 +13,15 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { NODE_OWNER_LIVENESS } from "~/lib/node-host-liveness";
-import { workspaceState } from "~/lib/state/workspace";
+import { NODE_OWNER_LIVENESS } from "~/host/liveness";
+import { workspaceState } from "~/state/workspace";
 import { cliArgs } from "./helpers/cli";
 import { type TestHome, testHome } from "./helpers/home";
 
 vi.mock("bun", () => ({ plugin: vi.fn() }));
 
 const USAGE_REFUSAL = /^tasks list: unknown option --tags\n\nmarbles/;
-const TASK_LINE = /^tk-[0-9a-f]{8} {2}open {2}Write docs {2}\(task\)\n$/;
+const TASK_LINE = /^tk-[0-9a-f]{8} {2}open {2}Write docs\n$/;
 
 describe("tasks CLI", { timeout: 30_000 }, () => {
   let root: string;
@@ -59,7 +59,7 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
 
     const created = marbles("tasks", "create", "Child", "--json");
     expect(created.status, created.stderr).toBe(0);
-    const [child] = JSON.parse(created.stdout).tasks;
+    const [child] = JSON.parse(created.stdout);
 
     const updated = marbles(
       "tasks",
@@ -72,8 +72,8 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
       "--json"
     );
     expect(updated.status, updated.stderr).toBe(0);
-    const result = JSON.parse(updated.stdout);
-    expect(result.tasks.at(-1)).toMatchObject({
+    const [result] = JSON.parse(updated.stdout);
+    expect(result).toMatchObject({
       id: child.id,
       status: "completed",
       title: "Child done",
@@ -97,7 +97,7 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
   it("keeps a change for the next process in the same workspace", async () => {
     const created = marbles("tasks", "create", "Persist me", "--json");
     expect(created.status, created.stderr).toBe(0);
-    const { tasks } = JSON.parse(created.stdout);
+    const tasks = JSON.parse(created.stdout);
     const listed = marbles("tasks", "list", "--json");
     expect(listed.status, listed.stderr).toBe(0);
     expect(JSON.parse(listed.stdout)).toEqual({ items: tasks, total: 1 });
@@ -128,7 +128,7 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
   it("reads a database with tasks in it and creates or changes nothing", async () => {
     const [parent] = JSON.parse(
       marbles("tasks", "create", "Parent", "--json").stdout
-    ).tasks;
+    );
     const child = marbles("tasks", "create", "Child", "--parent", parent.id);
     expect(child.status, child.stderr).toBe(0);
     const look = async () =>
@@ -178,7 +178,7 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
       "api",
       "--json"
     );
-    const [task] = JSON.parse(tagged.stdout).tasks;
+    const [task] = JSON.parse(tagged.stdout);
     expect(task.tags).toEqual(["review", "api"]);
     expect(marbles("tasks", "create", "Plain").status).toBe(0);
 
@@ -202,7 +202,7 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
       "done",
       "--json"
     );
-    expect(JSON.parse(replaced.stdout).tasks[0].tags).toEqual(["done"]);
+    expect(JSON.parse(replaced.stdout)[0].tags).toEqual(["done"]);
     const cleared = marbles(
       "tasks",
       "update",
@@ -210,7 +210,7 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
       "--clear-tags",
       "--json"
     );
-    expect(JSON.parse(cleared.stdout).tasks[0].tags).toEqual([]);
+    expect(JSON.parse(cleared.stdout)[0].tags).toEqual([]);
   });
 
   it("reports a refusal or an unusable line on stderr and exits 1", () => {

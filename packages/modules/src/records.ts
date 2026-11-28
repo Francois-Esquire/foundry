@@ -35,13 +35,13 @@ export const installationSchema = z
   .object({
     containerId: z.string().min(1).nullable(),
     contentId: contentIdSchema,
-    createdAt: z.date(),
+    createdAt: z.int(),
     generation: z.number().int().nonnegative(),
     id: installationIdSchema,
     moduleId: moduleIdSchema,
     startAttempts: z.number().int().nonnegative(),
     status: z.enum(INSTALLATION_STATUSES),
-    updatedAt: z.date(),
+    updatedAt: z.int(),
   })
   .readonly();
 export type Installation = z.infer<typeof installationSchema>;
@@ -50,7 +50,7 @@ export const installationGrantSchema = z
   .object({
     capability: z.string().min(1),
     constraintsDigest: z.string().min(1),
-    createdAt: z.date(),
+    createdAt: z.int(),
     version: z.number().int().positive(),
   })
   .readonly();

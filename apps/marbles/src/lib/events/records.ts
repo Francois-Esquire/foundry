@@ -1,11 +1,11 @@
 import { ownedWrite } from "@foundry/lib/plain-json";
 import type { TaskStore, TaskStoreWrite } from "@foundry/tasks";
 import { MemoryTaskStore } from "@foundry/tasks/store/memory";
-import { callingRun } from "~/lib/calling-run";
 import type { ChangeLog, RecordedFact } from "~/lib/events/log";
 import { MemoryChangeLog } from "~/lib/events/log";
 import { sourceKey, TASKS } from "~/lib/events/source";
-import { current } from "~/lib/run-scope";
+import { callingRun } from "~/lib/runs/calling";
+import { current } from "~/lib/runs/scope";
 import { EmitListeners, RecordsGate } from "./records-gate";
 
 export interface WorkspaceRecords extends DeliveryLease {
@@ -71,6 +71,7 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
       }
     };
     this.taskStore = {
+      children: (parentId) => this.#gate.run(() => store.children(parentId)),
       commit: (write) =>
         owning(write, (owned) =>
           this.#gate.run(async () => {
@@ -79,16 +80,21 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
             settle(facts);
           })
         ),
+      dependenciesOf: (ids) => this.#gate.run(() => store.dependenciesOf(ids)),
       get: (id) => this.#gate.run(() => store.get(id)),
-      snapshot: () => this.#gate.run(() => store.snapshot()),
+      list: (query) => this.#gate.run(() => store.list(query)),
+      listDependencies: () => this.#gate.run(() => store.listDependencies()),
       transaction: (work) =>
         this.#gate.run(async () => {
           const facts: RecordedFact[] = [];
           const result = await store.transaction((view) =>
             work({
+              children: (parentId) => view.children(parentId),
               commit: (write) => owning(write, recorded(view, facts)),
+              dependenciesOf: (ids) => view.dependenciesOf(ids),
               get: (id) => view.get(id),
-              snapshot: () => view.snapshot(),
+              list: (query) => view.list(query),
+              listDependencies: () => view.listDependencies(),
             })
           );
           settle(facts);

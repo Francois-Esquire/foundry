@@ -2,7 +2,7 @@ import { withParentDirectories } from "@foundry/core/storage";
 import { digestJson } from "@foundry/lib/digest";
 import { describe, expect, it } from "vitest";
 
-import { digestTree } from "../content";
+import { digestTree, mergeMetadata } from "../content";
 
 const file = {
   bytes: 3,
@@ -35,5 +35,16 @@ describe("tree digests", () => {
     expect(await digestTree({ a: { type: "directory" }, z: file })).toBe(
       await digestTree({ a: { type: "directory" }, z: file })
     );
+  });
+});
+
+describe("mergeMetadata", () => {
+  it("preserves keys on undefined and deletes top-level keys on null", () => {
+    const merged = mergeMetadata(
+      { entry: "index.html", kept: "yes", sessionId: "s1" },
+      { added: 42, entry: null, kept: undefined }
+    );
+    expect(merged).toEqual({ added: 42, kept: "yes", sessionId: "s1" });
+    expect("entry" in merged).toBe(false);
   });
 });

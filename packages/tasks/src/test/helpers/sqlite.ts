@@ -3,7 +3,7 @@ import {
   type LibsqlDatabases,
   libsqlDatabases as openLibsqlDatabases,
 } from "@foundry/lib/testing/sqlite";
-import { taskDependencies, tasks } from "../../store/tables";
+import { taskTables } from "../../store/tables";
 
 export type {
   DatabaseLocation,
@@ -13,6 +13,6 @@ export type {
 export function libsqlDatabases(location: DatabaseLocation): LibsqlDatabases {
   return openLibsqlDatabases(location, {
     name: "tasks",
-    tables: [tasks, taskDependencies],
+    tables: [...taskTables],
   });
 }

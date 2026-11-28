@@ -26,7 +26,7 @@ interface ActiveTransaction {
 }
 
 type PersistenceUnit = ModuleUnit<
-  "loadModule" | "loadRetainedManifest" | "registerModule" | "retainManifest"
+  "getModule" | "getRetainedManifest" | "registerModule" | "retainManifest"
 >;
 
 export function createModulePersistence(store: ArtifactStore) {
@@ -95,7 +95,7 @@ export function createModulePersistence(store: ArtifactStore) {
     });
   }
 
-  async function loadModule(
+  async function getModule(
     ops: ArtifactOperations,
     id: Module["id"]
   ): Promise<Module | null> {
@@ -105,9 +105,9 @@ export function createModulePersistence(store: ArtifactStore) {
     return artifact ? { artifactId: artifact.id, id } : null;
   }
 
-  async function loadRetainedManifest(
+  async function getRetainedManifest(
     ops: ArtifactOperations,
-    contentId: Parameters<PersistenceUnit["loadRetainedManifest"]>[0]
+    contentId: Parameters<PersistenceUnit["getRetainedManifest"]>[0]
   ) {
     for (const artifact of await registered(ops)) {
       const manifests = artifact.metadata.retainedManifests;
@@ -128,7 +128,7 @@ export function createModulePersistence(store: ArtifactStore) {
     ops: ArtifactOperations,
     { module }: Parameters<PersistenceUnit["registerModule"]>[0]
   ): Promise<Module> {
-    const existing = await loadModule(ops, module.id);
+    const existing = await getModule(ops, module.id);
     const artifact = await ops.get(module.artifactId);
     if (
       !artifact ||
@@ -180,8 +180,8 @@ export function createModulePersistence(store: ArtifactStore) {
 
   function unitOver(ops: ArtifactOperations): PersistenceUnit {
     return {
-      loadModule: (id) => loadModule(ops, id),
-      loadRetainedManifest: (contentId) => loadRetainedManifest(ops, contentId),
+      getModule: (id) => getModule(ops, id),
+      getRetainedManifest: (contentId) => getRetainedManifest(ops, contentId),
       registerModule: (input) => registerModule(ops, input),
       retainManifest: (input) => retainManifest(ops, input),
       transaction: (work) =>
@@ -196,11 +196,10 @@ export function createModulePersistence(store: ArtifactStore) {
     create: (input) => activeOps().create(input),
     delete: (id) => activeOps().delete(id),
     deleteContent: (input) => activeOps().deleteContent(input),
-    findContent: (id, by) => activeOps().findContent(id, by),
     fork: (input) => activeOps().fork(input),
     freeze: (id, option) => activeOps().freeze(id, option),
     get: (id) => activeOps().get(id),
-    getContent: (id) => activeOps().getContent(id),
+    getContent: (selector) => activeOps().getContent(selector),
     list: (input) => activeOps().list(input),
     listContents: (id, input) => activeOps().listContents(id, input),
     observe: (changed) => base.observe(changed),
@@ -212,7 +211,7 @@ export function createModulePersistence(store: ArtifactStore) {
     readNamedRoot: (id, name) => activeOps().readNamedRoot(id, name),
     readRoot: (id) => activeOps().readRoot(id),
     readThumbnail: (id) => activeOps().readThumbnail(id),
-    recover: () => base.recover(),
+    recover: (options) => base.recover(options),
     rename: (id, name) => activeOps().rename(id, name),
     revise: (input) => activeOps().revise(input),
     select: (input) => activeOps().select(input),
@@ -225,9 +224,9 @@ export function createModulePersistence(store: ArtifactStore) {
   };
 
   const modules: PersistenceUnit = {
-    loadModule: (id) => loadModule(activeOps(), id),
-    loadRetainedManifest: (contentId) =>
-      loadRetainedManifest(activeOps(), contentId),
+    getModule: (id) => getModule(activeOps(), id),
+    getRetainedManifest: (contentId) =>
+      getRetainedManifest(activeOps(), contentId),
     registerModule: (input) =>
       inTransaction((txOps) => registerModule(txOps, input)),
     retainManifest: (input) =>

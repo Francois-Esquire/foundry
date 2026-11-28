@@ -1,6 +1,12 @@
 import { describe, expect, test } from "vitest";
 import { z } from "zod";
-import { taskChangeResultSchema, taskChangeSchema } from "../operations";
+import {
+  createTaskInputSchema,
+  createTasksInputSchema,
+  taskUpdateBatchSchema,
+  taskUpdateEntrySchema,
+  taskUpdatePatchSchema,
+} from "../operations";
 import {
   readyQuerySchema,
   taskNodeSchema,
@@ -11,48 +17,42 @@ import {
 import { taskSchema } from "../schema";
 import { Tasks } from "../tasks";
 
-const clock = () => new Date("2026-10-29T00:00:00.000Z");
+const clock = () => Date.parse("2026-10-29T00:00:00.000Z");
 
 async function backlog() {
   const tasks = new Tasks({ clock });
-  const result = await tasks.change({
-    operations: [
-      {
-        input: { description: "the epic", tags: ["api", "api"], title: "Epic" },
-        key: "epic",
-        kind: "task.create",
-      },
-      {
-        input: { metadata: { size: "m" }, title: "Build" },
-        key: "build",
-        kind: "task.create",
-        parent: { key: "epic" },
-      },
-      {
-        input: { status: "completed", title: "Design" },
-        key: "design",
-        kind: "task.create",
-        parent: { key: "epic" },
-      },
-      {
-        dependsOn: { key: "design" },
-        kind: "dependency.add",
-        task: { key: "build" },
-      },
-    ],
-  });
-  return { result, tasks };
+  const created = await tasks.create([
+    {
+      description: "the epic",
+      key: "epic",
+      tags: ["api", "api"],
+      title: "Epic",
+    },
+    {
+      dependsOn: ["design"],
+      key: "build",
+      metadata: { size: "m" },
+      parentId: "epic",
+      title: "Build",
+    },
+    {
+      key: "design",
+      parentId: "epic",
+      status: "completed",
+      title: "Design",
+    },
+  ]);
+  return { created, tasks };
 }
 
 describe("schemas", () => {
-  test("every record a read or change returns parses strictly, unchanged", async () => {
-    const { result, tasks } = await backlog();
-    expect(result.tasks.map((task) => task.tags)).toEqual([["api"], [], []]);
-    expect(taskChangeResultSchema.parse(result)).toEqual(result);
-    for (const task of result.tasks) {
+  test("every record a read or create returns parses strictly, unchanged", async () => {
+    const { created, tasks } = await backlog();
+    expect(created.map((task) => task.tags)).toEqual([["api"], [], []]);
+    for (const task of created) {
       expect(taskSchema.parse(task)).toEqual(task);
     }
-    const [epic, build] = result.tasks;
+    const [epic, build] = created;
     const tree = await tasks.get(epic?.id ?? "", { depth: 2 });
     expect(taskNodeSchema.parse(tree)).toEqual(tree);
     const list = await tasks.list({ depth: 1, limit: 1 });
@@ -67,16 +67,30 @@ describe("schemas", () => {
     ]);
   });
 
-  test("a record without tags is refused: Tasks always returns them", async () => {
-    const { result } = await backlog();
-    const { tags: _, ...untagged } = result.tasks[0] ?? {};
+  test("rejects mismatched depth/path, invalid path segments, missing tags, or unknown fields", async () => {
+    const { created } = await backlog();
+    const [sample] = created;
+    if (sample === undefined) {
+      throw new Error("expected sample task");
+    }
+    const { tags: _, ...untagged } = sample;
     expect(taskSchema.safeParse(untagged).success).toBe(false);
-  });
-
-  test("a record with a field the schema does not know is refused", async () => {
-    const { result } = await backlog();
+    expect(taskSchema.safeParse({ ...sample, extra: true }).success).toBe(
+      false
+    );
+    expect(taskSchema.safeParse({ ...sample, depth: 1 }).success).toBe(false);
+    expect(taskSchema.safeParse({ ...sample, path: "000000" }).success).toBe(
+      false
+    );
+    expect(taskSchema.safeParse({ ...sample, path: "00001" }).success).toBe(
+      false
+    );
+    expect(taskSchema.safeParse({ ...sample, path: "00000A" }).success).toBe(
+      false
+    );
     expect(
-      taskSchema.safeParse({ ...result.tasks[0], extra: true }).success
+      taskNodeSchema.safeParse({ ...sample, depth: 2, path: "000001000001" })
+        .success
     ).toBe(false);
   });
 
@@ -123,15 +137,15 @@ describe("schemas", () => {
     for (const schema of [
       taskQuerySchema,
       readyQuerySchema,
-      taskChangeSchema,
+      createTaskInputSchema,
+      createTasksInputSchema,
+      taskUpdatePatchSchema,
+      taskUpdateEntrySchema,
+      taskUpdateBatchSchema,
     ]) {
       expect(() => z.toJSONSchema(schema, { io: "input" })).not.toThrow();
     }
-    for (const schema of [
-      taskPageSchema,
-      taskRelationsSchema,
-      taskChangeResultSchema,
-    ]) {
+    for (const schema of [taskSchema, taskPageSchema, taskRelationsSchema]) {
       expect(() => z.toJSONSchema(schema, { io: "output" })).not.toThrow();
     }
   });

@@ -12,7 +12,7 @@ import {
   MemoryArtifactStore,
   MemorySessionStore,
   Models,
-} from "@foundry.sh/marbles/lib";
+} from "@foundry.sh/marbles/engine";
 import { file, Glob } from "bun";
 import { initLogger } from "evlog";
 import { z } from "zod";
@@ -70,10 +70,10 @@ async function add(title: string): Promise<string> {
     return "The list is full. Finish the work inside this task.";
   }
   const previous = todosOf(thread).at(-1);
-  const task = await tasks.create(
-    { title },
-    { dependsOn: previous ? [{ id: previous.id }] : [] }
-  );
+  const task = await tasks.create({
+    dependsOn: previous ? [previous.id] : [],
+    title,
+  });
   encounter.todos.push({
     added: true,
     id: task.id,
@@ -258,10 +258,10 @@ async function plan(encounter: Encounter, { engine }: Equipped): Promise<void> {
   };
   let previous = todosOf(thread).at(-1);
   for (const title of reply.output.tasks) {
-    const task = await tasks.create(
-      { title },
-      { dependsOn: previous ? [{ id: previous.id }] : [] }
-    );
+    const task = await tasks.create({
+      dependsOn: previous ? [previous.id] : [],
+      title,
+    });
     previous = { added: false, id: task.id, status: "pending", title };
     encounter.todos.push(previous);
   }

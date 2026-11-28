@@ -33,27 +33,45 @@ export type WorkspaceStoreMode =
       readonly recording: () => Promise<RecordingWorkspaceStores>;
     };
 
+export interface WorkspaceStoreCapabilities {
+  readonly exactTotal?: boolean;
+  readonly largeWrites?: boolean;
+  readonly reentrancyGuard?: boolean;
+  readonly transactions?: boolean;
+}
+
 export function describeWorkspaceStore(
   name: string,
   open: () => ScopedWorkspaceStores | Promise<ScopedWorkspaceStores>,
-  mode: WorkspaceStoreMode
+  mode: WorkspaceStoreMode,
+  capabilities: WorkspaceStoreCapabilities = {}
 ): void {
+  const exactTotal = capabilities.exactTotal ?? true;
+  const largeWrites = capabilities.largeWrites ?? true;
+  const transactions = capabilities.transactions ?? true;
+  const reentrancyGuard = capabilities.reentrancyGuard ?? transactions;
   describe(`${name} WorkspaceStore conformance`, () => {
-    describeEvents(open);
+    describeEvents(open, transactions);
     if (mode.hooked) {
-      describeRecordedEvents(mode.recording);
+      describeRecordedEvents(mode.recording, transactions);
     }
-    describeReads(open);
+    describeReads(open, exactTotal);
     describeOrdering(open);
-    describeWrites(open);
-    describeScopes(open);
-    describeAtomicity(open);
-    describeDetachment(open);
-    describeOwnership(open);
-    describeLargeWrites(open);
-    describeTransactions(open);
-    describeReentry(open);
-    describeFailedTurns(open);
+    describeWrites(open, exactTotal);
+    describeScopes(open, exactTotal);
+    describeAtomicity(open, exactTotal);
+    describeDetachment(open, exactTotal);
+    describeOwnership(open, exactTotal, transactions);
+    if (largeWrites) {
+      describeLargeWrites(open, exactTotal);
+    }
+    if (transactions) {
+      describeTransactions(open, exactTotal);
+      if (reentrancyGuard) {
+        describeReentry(open);
+      }
+      describeFailedTurns(open);
+    }
   });
 }
 
@@ -225,7 +243,7 @@ function uncopyable(workspaceId: WorkspaceId): WorkspaceEntry {
   return entry;
 }
 
-function describeEvents(open: Open): void {
+function describeEvents(open: Open, transactions: boolean): void {
   describe("events", () => {
     test("a write's events change no record", async () => {
       const store = (await open())(SCOPE);
@@ -263,32 +281,35 @@ function describeEvents(open: Open): void {
       }
     );
 
-    test.each(UNPLAIN_EVENTS)(
-      "a transaction's view refuses a write whose events are %s",
-      async (_kind, events) => {
-        const store = (await open())(SCOPE);
-        const { transaction } = store;
-        if (transaction === undefined) {
-          return;
-        }
-        const refused = hostWorkspace({ path: newRoot("refused") });
-        const kept = hostWorkspace({ path: newRoot("kept") });
+    if (transactions) {
+      test.each(UNPLAIN_EVENTS)(
+        "a transaction's view refuses a write whose events are %s",
+        async (_kind, events) => {
+          const store = (await open())(SCOPE);
+          const { transaction } = store;
+          if (transaction === undefined) {
+            return;
+          }
+          const refused = hostWorkspace({ path: newRoot("refused") });
+          const kept = hostWorkspace({ path: newRoot("kept") });
 
-        await transaction.call(store, async (view) => {
-          await expect(
-            view.commit({ events: events(refused.id), workspace: refused })
-          ).rejects.toThrow(TypeError);
-          await view.commit({ workspace: kept });
-        });
-        expect(await store.getWorkspace(refused.id)).toBeNull();
-        expect(await store.getWorkspace(kept.id)).toEqual(kept);
-      }
-    );
+          await transaction.call(store, async (view) => {
+            await expect(
+              view.commit({ events: events(refused.id), workspace: refused })
+            ).rejects.toThrow(TypeError);
+            await view.commit({ workspace: kept });
+          });
+          expect(await store.getWorkspace(refused.id)).toBeNull();
+          expect(await store.getWorkspace(kept.id)).toEqual(kept);
+        }
+      );
+    }
   });
 }
 
 function describeRecordedEvents(
-  recording: () => Promise<RecordingWorkspaceStores>
+  recording: () => Promise<RecordingWorkspaceStores>,
+  transactions: boolean
 ): void {
   const recorder = async () => {
     const opened = await recording();
@@ -366,43 +387,69 @@ function describeRecordedEvents(
       expect(await recorded()).toEqual([createdEvent(workspace.id)]);
     });
 
-    test("a transaction's events are recorded only when it is kept", async () => {
-      const { recorded, store } = await recorder();
-      const { transaction } = store;
-      if (transaction === undefined) {
-        return;
-      }
-      const dropped = hostWorkspace({ path: newRoot("dropped") });
-      const kept = hostWorkspace({ path: newRoot("kept") });
-      const docs = directoryRecord(kept.id, "docs");
+    test.runIf(transactions)(
+      "a transaction's events are recorded only when it is kept",
+      async () => {
+        const { recorded, store } = await recorder();
+        const { transaction } = store;
+        if (transaction === undefined) {
+          return;
+        }
+        const dropped = hostWorkspace({ path: newRoot("dropped") });
+        const kept = hostWorkspace({ path: newRoot("kept") });
+        const docs = directoryRecord(kept.id, "docs");
 
-      await expect(
-        transaction.call(store, async (view) => {
+        await expect(
+          transaction.call(store, async (view) => {
+            await view.commit({
+              events: [createdEvent(dropped.id)],
+              workspace: dropped,
+            });
+            throw new Error("work failed");
+          })
+        ).rejects.toThrow("work failed");
+        await transaction.call(store, async (view) => {
           await view.commit({
-            events: [createdEvent(dropped.id)],
-            workspace: dropped,
+            events: [createdEvent(kept.id)],
+            workspace: kept,
           });
-          throw new Error("work failed");
-        })
-      ).rejects.toThrow("work failed");
-      await transaction.call(store, async (view) => {
-        await view.commit({ events: [createdEvent(kept.id)], workspace: kept });
-        await view.commit({
-          events: [entriesEvent(kept.id, [docs])],
-          putEntries: [docs],
-          workspace: kept,
+          await view.commit({
+            events: [entriesEvent(kept.id, [docs])],
+            putEntries: [docs],
+            workspace: kept,
+          });
         });
-      });
 
-      expect(await recorded()).toEqual([
-        createdEvent(kept.id),
-        entriesEvent(kept.id, [docs]),
-      ]);
-    });
+        expect(await recorded()).toEqual([
+          createdEvent(kept.id),
+          entriesEvent(kept.id, [docs]),
+        ]);
+      }
+    );
   });
 }
 
-function describeReads(open: Open): void {
+function expectWorkspacePage(
+  page: {
+    readonly items: readonly WorkspaceRegistration[];
+    readonly nextCursor?: number;
+    readonly total?: number;
+  },
+  expected: {
+    readonly items: readonly WorkspaceRegistration[];
+    readonly nextCursor?: number;
+    readonly total: number;
+  },
+  exactTotal: boolean
+): void {
+  expect(page.items).toEqual(expected.items);
+  expect(page.nextCursor).toBe(expected.nextCursor);
+  if (exactTotal) {
+    expect(page.total).toBe(expected.total);
+  }
+}
+
+function describeReads(open: Open, exactTotal: boolean): void {
   describe("reads", () => {
     test("answer an empty store with nothing", async () => {
       const store = (await open())(SCOPE);
@@ -411,9 +458,13 @@ function describeReads(open: Open): void {
       expect(await store.getWorkspace(absent)).toBeNull();
       expect(await store.getEntry(absent, newWorkspaceEntryId())).toBeNull();
       expect(await store.listEntries(absent)).toEqual([]);
-      expect(await store.findWorkspaceByPath(newRoot("absent"))).toBeNull();
-      expect(await store.findWorkspaceBySourceId("absent")).toBeNull();
-      expect(await store.listWorkspaces()).toEqual({ items: [], total: 0 });
+      expect(await store.getWorkspace({ path: newRoot("absent") })).toBeNull();
+      expect(await store.getWorkspace({ sourceId: "absent" })).toBeNull();
+      expectWorkspacePage(
+        await store.listWorkspaces(),
+        { items: [], total: 0 },
+        exactTotal
+      );
     });
 
     test("round-trip a registration and its entries in path order", async () => {
@@ -443,12 +494,12 @@ function describeReads(open: Open): void {
     test("keep every value as written, at the edges of each field", async () => {
       const store = (await open())(SCOPE);
       const workspace: WorkspaceRegistration = {
-        createdAt: new Date(-8.64e15),
+        createdAt: -8.64e15,
         id: newWorkspaceId(),
-        lastReconciledAt: new Date(8.64e15),
+        lastReconciledAt: 8.64e15,
         name: "\u{1F600} Ａ \t\n",
         source: { kind: "", path: newRoot("edges"), sourceId: "" },
-        updatedAt: new Date(0),
+        updatedAt: 0,
       };
       const unnamed = hostWorkspace({ path: newRoot("unnamed") });
       const entries: WorkspaceEntry[] = [
@@ -460,12 +511,12 @@ function describeReads(open: Open): void {
         }),
         fileRecord(workspace.id, {
           bytes: Number.MAX_SAFE_INTEGER,
-          createdAt: new Date(-1),
+          createdAt: -1,
           extension: "",
           kind: "other",
           mime: "",
           path: "huge.bin",
-          updatedAt: new Date(8.64e15),
+          updatedAt: 8.64e15,
         }),
         {
           ...directoryRecord(workspace.id, "link"),
@@ -481,7 +532,7 @@ function describeReads(open: Open): void {
 
       expect(await store.getWorkspace(workspace.id)).toEqual(workspace);
       expect(await store.getWorkspace(unnamed.id)).toEqual(unnamed);
-      expect(await store.findWorkspaceBySourceId("")).toEqual(workspace);
+      expect(await store.getWorkspace({ sourceId: "" })).toEqual(workspace);
       expect(await store.listEntries(workspace.id)).toEqual(
         [...entries].sort((a, b) => (a.path < b.path ? -1 : 1))
       );
@@ -494,7 +545,7 @@ function describeReads(open: Open): void {
       const store = (await open())(SCOPE);
       const created = Array.from({ length: 201 }, (_, index) =>
         hostWorkspace({
-          createdAt: new Date(index),
+          createdAt: index,
           path: newRoot(String(index)),
         })
       );
@@ -503,17 +554,21 @@ function describeReads(open: Open): void {
       }
 
       const largest = await store.listWorkspaces({ limit: 1000 });
-      expect(largest.items).toEqual(created.slice(0, 200));
-      expect(largest.total).toBe(201);
-      expect(largest.nextCursor).toBe(200);
-      expect(await store.listWorkspaces({ cursor: 200, limit: 5 })).toEqual({
-        items: created.slice(200),
-        total: 201,
-      });
-      expect(await store.listWorkspaces({ cursor: 500 })).toEqual({
-        items: [],
-        total: 201,
-      });
+      expectWorkspacePage(
+        largest,
+        { items: created.slice(0, 200), nextCursor: 200, total: 201 },
+        exactTotal
+      );
+      expectWorkspacePage(
+        await store.listWorkspaces({ cursor: 200, limit: 5 }),
+        { items: created.slice(200), total: 201 },
+        exactTotal
+      );
+      expectWorkspacePage(
+        await store.listWorkspaces({ cursor: 500 }),
+        { items: [], total: 201 },
+        exactTotal
+      );
       for (const input of [
         { limit: 0 },
         { limit: 1.5 },
@@ -547,14 +602,18 @@ function describeReads(open: Open): void {
       const older = otherSourceWorkspace(artifactId, newRoot("older"));
       const newer = {
         ...otherSourceWorkspace(artifactId, newRoot("newer")),
-        createdAt: new Date(2000),
+        createdAt: 2000,
       };
       await seed(store, newer);
       await seed(store, older);
 
-      expect(await store.findWorkspaceByPath(newer.source.path)).toEqual(newer);
-      expect(await store.findWorkspaceByPath(older.source.path)).toEqual(older);
-      expect(await store.findWorkspaceBySourceId(artifactId)).toEqual(older);
+      expect(await store.getWorkspace({ path: newer.source.path })).toEqual(
+        newer
+      );
+      expect(await store.getWorkspace({ path: older.source.path })).toEqual(
+        older
+      );
+      expect(await store.getWorkspace({ sourceId: artifactId })).toEqual(older);
     });
 
     test("break a creation-time tie by id when finding the oldest", async () => {
@@ -566,8 +625,8 @@ function describeReads(open: Open): void {
       await seed(store, second);
       await seed(store, first);
 
-      expect(await store.findWorkspaceByPath(root)).toEqual(first);
-      expect(await store.findWorkspaceBySourceId("same")).toEqual(first);
+      expect(await store.getWorkspace({ path: root })).toEqual(first);
+      expect(await store.getWorkspace({ sourceId: "same" })).toEqual(first);
     });
 
     test("list registrations by creation time, then id, one page at a time", async () => {
@@ -578,17 +637,17 @@ function describeReads(open: Open): void {
         newWorkspaceId(),
       ].sort();
       const first = hostWorkspace({
-        createdAt: new Date(1000),
+        createdAt: 1000,
         id: high,
         path: newRoot("first"),
       });
       const tiedLow = hostWorkspace({
-        createdAt: new Date(2000),
+        createdAt: 2000,
         id: low,
         path: newRoot("tied-low"),
       });
       const tiedHigh = hostWorkspace({
-        createdAt: new Date(2000),
+        createdAt: 2000,
         id: middle,
         path: newRoot("tied-high"),
       });
@@ -597,21 +656,26 @@ function describeReads(open: Open): void {
         await seed(store, workspace);
       }
 
-      expect(await store.listWorkspaces()).toEqual({
-        items: ordered,
-        total: 3,
-      });
+      expectWorkspacePage(
+        await store.listWorkspaces(),
+        { items: ordered, total: 3 },
+        exactTotal
+      );
       const firstPage = await store.listWorkspaces({ limit: 2 });
       expect(firstPage.items).toEqual(ordered.slice(0, 2));
-      expect(firstPage.total).toBe(3);
+      if (exactTotal) {
+        expect(firstPage.total).toBe(3);
+      }
       expect(firstPage.nextCursor).toBeDefined();
       const secondPage = await store.listWorkspaces({
         cursor: firstPage.nextCursor,
         limit: 2,
       });
-      expect(secondPage.items).toEqual(ordered.slice(2));
-      expect(secondPage.total).toBe(3);
-      expect(secondPage.nextCursor).toBeUndefined();
+      expectWorkspacePage(
+        secondPage,
+        { items: ordered.slice(2), total: 3 },
+        exactTotal
+      );
     });
 
     test("paginate and count entries when listEntriesPage and countEntries are implemented", async () => {
@@ -733,7 +797,7 @@ function describeReads(open: Open): void {
   });
 }
 
-function describeWrites(open: Open): void {
+function describeWrites(open: Open, exactTotal: boolean): void {
   describe("writes", () => {
     test("a save replaces the registration and applies entry changes", async () => {
       const store = (await open())(SCOPE);
@@ -741,7 +805,7 @@ function describeWrites(open: Open): void {
       const kept = fileRecord(workspace.id, { path: "a.md" });
       const removed = fileRecord(workspace.id, { path: "b.md" });
       await seed(store, workspace, [kept, removed]);
-      const renamed = { ...workspace, name: "beta", updatedAt: new Date(5) };
+      const renamed = { ...workspace, name: "beta", updatedAt: 5 };
       const edited = { ...kept, bytes: 9 };
       const added = fileRecord(workspace.id, { path: "c.md" });
 
@@ -797,12 +861,16 @@ function describeWrites(open: Open): void {
       await store.commit({ removeWorkspace: first.id });
 
       expect(await store.getWorkspace(first.id)).toBeNull();
-      expect(await store.findWorkspaceByPath(first.source.path)).toBeNull();
+      expect(await store.getWorkspace({ path: first.source.path })).toBeNull();
       expect(await store.listEntries(first.id)).toEqual([]);
-      expect(await store.listWorkspaces()).toEqual({
-        items: [second],
-        total: 1,
-      });
+      expectWorkspacePage(
+        await store.listWorkspaces(),
+        {
+          items: [second],
+          total: 1,
+        },
+        exactTotal
+      );
       expect(await store.listEntries(second.id)).toEqual([secondReadme]);
     });
 
@@ -881,15 +949,19 @@ function describeWrites(open: Open): void {
       await expect(
         store.commit({ removeWorkspace: newWorkspaceId() })
       ).resolves.toBeUndefined();
-      expect(await store.listWorkspaces()).toEqual({
-        items: [workspace],
-        total: 1,
-      });
+      expectWorkspacePage(
+        await store.listWorkspaces(),
+        {
+          items: [workspace],
+          total: 1,
+        },
+        exactTotal
+      );
     });
   });
 }
 
-function describeAtomicity(open: Open): void {
+function describeAtomicity(open: Open, exactTotal: boolean): void {
   describe("atomicity", () => {
     test("a failing save leaves an existing Workspace as it was", async () => {
       const store = (await open())(SCOPE);
@@ -906,11 +978,11 @@ function describeAtomicity(open: Open): void {
             { ...kept, bytes: 9 },
             fileRecord(workspace.id, { path: "c.md" }),
             fileRecord(workspace.id, {
-              createdAt: unstorableDate(),
+              createdAt: unstorableTimestamp(),
               path: "d.md",
             }),
           ],
-          workspace: { ...workspace, name: "beta", updatedAt: new Date(5) },
+          workspace: { ...workspace, name: "beta", updatedAt: 5 },
         })
       ).rejects.toThrow();
 
@@ -927,24 +999,30 @@ function describeAtomicity(open: Open): void {
             fileRecord(workspace.id, { path: "a.md" }),
             fileRecord(workspace.id, {
               path: "b.md",
-              updatedAt: unstorableDate(),
+              updatedAt: unstorableTimestamp(),
             }),
           ],
           workspace,
         })
       ).rejects.toThrow();
 
-      expect(await everything(store, workspace)).toEqual({
-        entries: [],
-        list: { items: [], total: 0 },
-        workspace: null,
-      });
-      expect(await store.findWorkspaceByPath(workspace.source.path)).toBeNull();
+      expectEverything(
+        await everything(store, workspace),
+        {
+          entries: [],
+          list: { items: [], total: 0 },
+          workspace: null,
+        },
+        exactTotal
+      );
+      expect(
+        await store.getWorkspace({ path: workspace.source.path })
+      ).toBeNull();
     });
   });
 }
 
-function describeDetachment(open: Open): void {
+function describeDetachment(open: Open, exactTotal: boolean): void {
   describe("detachment", () => {
     test("a committed value is not shared with the caller", async () => {
       const store = (await open())(SCOPE);
@@ -979,8 +1057,8 @@ function describeDetachment(open: Open): void {
       const sourceId = workspace.source.sourceId ?? "";
 
       const reads = {
-        byPath: await store.findWorkspaceByPath(path),
-        bySourceId: await store.findWorkspaceBySourceId(sourceId),
+        byPath: await store.getWorkspace({ path }),
+        bySourceId: await store.getWorkspace({ sourceId }),
         entries: await store.listEntries(workspace.id),
         entry: await store.getEntry(workspace.id, file.id),
         list: await store.listWorkspaces(),
@@ -1005,19 +1083,23 @@ function describeDetachment(open: Open): void {
       (reads.entries as WorkspaceEntry[]).length = 0;
 
       expect(await store.getWorkspace(workspace.id)).toEqual(workspace);
-      expect(await store.findWorkspaceByPath(path)).toEqual(workspace);
-      expect(await store.findWorkspaceBySourceId(sourceId)).toEqual(workspace);
-      expect(await store.listWorkspaces()).toEqual({
-        items: [workspace],
-        total: 1,
-      });
+      expect(await store.getWorkspace({ path })).toEqual(workspace);
+      expect(await store.getWorkspace({ sourceId })).toEqual(workspace);
+      expectWorkspacePage(
+        await store.listWorkspaces(),
+        {
+          items: [workspace],
+          total: 1,
+        },
+        exactTotal
+      );
       expect(await store.getEntry(workspace.id, file.id)).toEqual(file);
       expect(await store.listEntries(workspace.id)).toEqual([file]);
     });
   });
 }
 
-function describeTransactions(open: Open): void {
+function describeTransactions(open: Open, exactTotal: boolean): void {
   describe("transactions", () => {
     test("an outside commit waits for a running transaction, then lands", async ({
       skip,
@@ -1085,7 +1167,7 @@ function describeTransactions(open: Open): void {
       expect(await store.getEntry(existing.id, doomed.id)).toEqual(doomed);
       expect(await store.getWorkspace(added.id)).toBeNull();
       expect(await store.listEntries(added.id)).toEqual([]);
-      expect(await store.findWorkspaceByPath(added.source.path)).toBeNull();
+      expect(await store.getWorkspace({ path: added.source.path })).toBeNull();
     });
 
     test("reads through the view see the transaction's own commits", async ({
@@ -1108,10 +1190,10 @@ function describeTransactions(open: Open): void {
         await view.commit({ putEntries: [file], workspace: added });
         await view.commit({ removeWorkspace: removed.id });
         return {
-          byPath: await view.findWorkspaceByPath(added.source.path),
-          bySourceId: await view.findWorkspaceBySourceId(
-            added.source.sourceId ?? ""
-          ),
+          byPath: await view.getWorkspace({ path: added.source.path }),
+          bySourceId: await view.getWorkspace({
+            sourceId: added.source.sourceId ?? "",
+          }),
           entries: await view.listEntries(added.id),
           entry: await view.getEntry(added.id, file.id),
           gone: await view.getEntry(removed.id, gone.id),
@@ -1121,16 +1203,14 @@ function describeTransactions(open: Open): void {
         };
       });
 
-      expect(seen).toEqual({
-        byPath: added,
-        bySourceId: added,
-        entries: [file],
-        entry: file,
-        gone: null,
-        list: { items: [added], total: 1 },
-        removed: null,
-        workspace: added,
-      });
+      expect(seen.byPath).toEqual(added);
+      expect(seen.bySourceId).toEqual(added);
+      expect(seen.entries).toEqual([file]);
+      expect(seen.entry).toEqual(file);
+      expect(seen.gone).toBeNull();
+      expectWorkspacePage(seen.list, { items: [added], total: 1 }, exactTotal);
+      expect(seen.removed).toBeNull();
+      expect(seen.workspace).toEqual(added);
       expect(await store.getWorkspace(added.id)).toEqual(added);
       expect(await store.getWorkspace(removed.id)).toBeNull();
     });
@@ -1203,10 +1283,10 @@ function describeOrdering(open: Open): void {
       await seed(store, fullwidth);
 
       expect((await store.listWorkspaces()).items).toEqual([fullwidth, astral]);
-      expect(await store.findWorkspaceByPath(fullwidth.source.path)).toEqual(
+      expect(await store.getWorkspace({ path: fullwidth.source.path })).toEqual(
         fullwidth
       );
-      expect(await store.findWorkspaceBySourceId("tied")).toEqual(fullwidth);
+      expect(await store.getWorkspace({ sourceId: "tied" })).toEqual(fullwidth);
       const first = await store.listWorkspaces({ limit: 1 });
       expect(first.items).toEqual([fullwidth]);
       expect(
@@ -1255,7 +1335,7 @@ function describeOrdering(open: Open): void {
   });
 }
 
-function describeScopes(open: Open): void {
+function describeScopes(open: Open, exactTotal: boolean): void {
   describe("scopes", () => {
     test("two scopes on one storage never see each other", async () => {
       const stores = await open();
@@ -1271,10 +1351,14 @@ function describeScopes(open: Open): void {
       expect(await second.getEntry(workspace.id, readme.id)).toBeNull();
       expect(await second.listEntries(workspace.id)).toEqual([]);
       expect(
-        await second.findWorkspaceByPath(workspace.source.path)
+        await second.getWorkspace({ path: workspace.source.path })
       ).toBeNull();
-      expect(await second.findWorkspaceBySourceId("shared")).toBeNull();
-      expect(await second.listWorkspaces()).toEqual({ items: [], total: 0 });
+      expect(await second.getWorkspace({ sourceId: "shared" })).toBeNull();
+      expectWorkspacePage(
+        await second.listWorkspaces(),
+        { items: [], total: 0 },
+        exactTotal
+      );
 
       const theirs = { ...workspace, name: "theirs" };
       const theirReadme = { ...readme, bytes: 99 };
@@ -1286,10 +1370,11 @@ function describeScopes(open: Open): void {
 
       expect(await first.getWorkspace(workspace.id)).toEqual(workspace);
       expect(await first.listEntries(workspace.id)).toEqual([readme]);
-      expect(await first.listWorkspaces()).toEqual({
-        items: [workspace],
-        total: 1,
-      });
+      expectWorkspacePage(
+        await first.listWorkspaces(),
+        { items: [workspace], total: 1 },
+        exactTotal
+      );
       expect(await stores("scope-a").getEntry(workspace.id, readme.id)).toEqual(
         readme
       );
@@ -1297,7 +1382,7 @@ function describeScopes(open: Open): void {
   });
 }
 
-function describeLargeWrites(open: Open): void {
+function describeLargeWrites(open: Open, exactTotal: boolean): void {
   describe("large writes", () => {
     test("one save can put and delete thousands of entries", async () => {
       const store = (await open())(SCOPE);
@@ -1316,11 +1401,10 @@ function describeLargeWrites(open: Open): void {
       expect(await store.listEntries(workspace.id)).toEqual(second);
 
       await store.commit({ removeWorkspace: workspace.id });
-      expect(await everything(store, workspace)).toEqual({
-        entries: [],
-        list: { items: [], total: 0 },
-        workspace: null,
-      });
+      const after = await everything(store, workspace);
+      expect(after.entries).toEqual([]);
+      expect(after.workspace).toBeNull();
+      expectWorkspacePage(after.list, { items: [], total: 0 }, exactTotal);
     });
   });
 }
@@ -1346,8 +1430,6 @@ function describeReentry(open: Open): void {
               countEntries: () =>
                 store.countEntries?.(workspace.id) ?? Promise.resolve(0),
             }),
-        findWorkspaceByPath: () => store.findWorkspaceByPath("/x"),
-        findWorkspaceBySourceId: () => store.findWorkspaceBySourceId("x"),
         getEntry: () => store.getEntry(workspace.id, readme.id),
         getWorkspace: () => store.getWorkspace(workspace.id),
         listEntries: () => store.listEntries(workspace.id),
@@ -1430,7 +1512,7 @@ function describeFailedTurns(open: Open): void {
       const waiting = seed(store, queued);
       const refused = store.commit({
         workspace: hostWorkspace({
-          createdAt: unstorableDate(),
+          createdAt: unstorableTimestamp(),
           path: newRoot("refused"),
         }),
       });
@@ -1490,7 +1572,11 @@ function manyFiles(
   );
 }
 
-function describeOwnership(open: Open): void {
+function describeOwnership(
+  open: Open,
+  exactTotal: boolean,
+  transactions: boolean
+): void {
   describe("a write and a list input are the store's from the call", () => {
     async function arranged() {
       const store = (await open())(SCOPE);
@@ -1501,7 +1587,7 @@ function describeOwnership(open: Open): void {
       const save = {
         deleteEntries: [] as WorkspaceEntry["id"][],
         putEntries: [fileRecord(workspace.id, { path: "c.md" })],
-        workspace: { ...workspace, name: "saved", updatedAt: new Date(5) },
+        workspace: { ...workspace, name: "saved", updatedAt: 5 },
       };
       const expected = structuredClone({
         entries: [kept, doomed, ...save.putEntries],
@@ -1535,57 +1621,73 @@ function describeOwnership(open: Open): void {
       scramble(save, doomed);
       await landing;
 
-      expect(await everything(store, workspace)).toEqual(expected);
+      expectEverything(
+        await everything(store, workspace),
+        expected,
+        exactTotal
+      );
     });
 
-    test("a commit changed while it waits behind a transaction lands as it was called", async ({
-      skip,
-    }) => {
-      const { doomed, expected, save, store, workspace } = await arranged();
-      if (store.transaction === undefined) {
-        return skip();
-      }
-      const entered = Promise.withResolvers<undefined>();
-      const release = Promise.withResolvers<undefined>();
-      const running = store.transaction(async () => {
-        entered.resolve(undefined);
-        await release.promise;
-      });
-      await entered.promise;
+    test.runIf(transactions)(
+      "a commit changed while it waits behind a transaction lands as it was called",
+      async ({ skip }) => {
+        const { doomed, expected, save, store, workspace } = await arranged();
+        if (store.transaction === undefined) {
+          return skip();
+        }
+        const entered = Promise.withResolvers<undefined>();
+        const release = Promise.withResolvers<undefined>();
+        const running = store.transaction(async () => {
+          entered.resolve(undefined);
+          await release.promise;
+        });
+        await entered.promise;
 
-      const landing = store.commit(save);
-      scramble(save, doomed);
-      release.resolve(undefined);
-      await Promise.all([running, landing]);
-
-      expect(await everything(store, workspace)).toEqual(expected);
-    });
-
-    test("a commit through a transaction's view lands as it was called", async ({
-      skip,
-    }) => {
-      const { doomed, expected, save, store, workspace } = await arranged();
-      if (store.transaction === undefined) {
-        return skip();
-      }
-
-      await store.transaction(async (view) => {
-        const committed = view.commit(save);
+        const landing = store.commit(save);
         scramble(save, doomed);
-        await committed;
-        expect(await everything(view, workspace)).toEqual(expected);
-      });
+        release.resolve(undefined);
+        await Promise.all([running, landing]);
 
-      expect(await everything(store, workspace)).toEqual(expected);
-    });
+        expectEverything(
+          await everything(store, workspace),
+          expected,
+          exactTotal
+        );
+      }
+    );
 
-    test("listWorkspaces pages by its input as it was called, at once or behind a transaction", async ({
-      skip,
-    }) => {
+    test.runIf(transactions)(
+      "a commit through a transaction's view lands as it was called",
+      async ({ skip }) => {
+        const { doomed, expected, save, store, workspace } = await arranged();
+        if (store.transaction === undefined) {
+          return skip();
+        }
+
+        await store.transaction(async (view) => {
+          const committed = view.commit(save);
+          scramble(save, doomed);
+          await committed;
+          expectEverything(
+            await everything(view, workspace),
+            expected,
+            exactTotal
+          );
+        });
+
+        expectEverything(
+          await everything(store, workspace),
+          expected,
+          exactTotal
+        );
+      }
+    );
+
+    test("listWorkspaces pages by its input as it was called", async () => {
       const store = (await open())(SCOPE);
       const created = [0, 1, 2].map((index) =>
         hostWorkspace({
-          createdAt: new Date(index),
+          createdAt: index,
           path: newRoot(String(index)),
         })
       );
@@ -1600,25 +1702,49 @@ function describeOwnership(open: Open): void {
       const atOnce: { cursor?: number; limit?: number } = { limit: 1 };
       const listed = store.listWorkspaces(atOnce);
       change(atOnce);
-      expect(await listed).toEqual(firstPage);
-
-      if (store.transaction === undefined) {
-        return skip();
-      }
-      const entered = Promise.withResolvers<undefined>();
-      const release = Promise.withResolvers<undefined>();
-      const running = store.transaction(async () => {
-        entered.resolve(undefined);
-        await release.promise;
-      });
-      await entered.promise;
-      const queued: { cursor?: number; limit?: number } = { limit: 1 };
-      const waiting = store.listWorkspaces(queued);
-      change(queued);
-      release.resolve(undefined);
-      await running;
-      expect(await waiting).toEqual(firstPage);
+      expectWorkspacePage(await listed, firstPage, exactTotal);
     });
+
+    test.runIf(transactions)(
+      "listWorkspaces pages by its input as it was called while waiting behind a transaction",
+      async ({ skip }) => {
+        const store = (await open())(SCOPE);
+        if (store.transaction === undefined) {
+          return skip();
+        }
+        const created = [0, 1, 2].map((index) =>
+          hostWorkspace({
+            createdAt: index,
+            path: newRoot(String(index)),
+          })
+        );
+        for (const workspace of created) {
+          await seed(store, workspace);
+        }
+        const firstPage = {
+          items: created.slice(0, 1),
+          nextCursor: 1,
+          total: 3,
+        };
+        const change = (input: { cursor?: number; limit?: number }) => {
+          Object.assign(input, { cursor: 2, limit: 3 });
+        };
+
+        const entered = Promise.withResolvers<undefined>();
+        const release = Promise.withResolvers<undefined>();
+        const running = store.transaction(async () => {
+          entered.resolve(undefined);
+          await release.promise;
+        });
+        await entered.promise;
+        const queued: { cursor?: number; limit?: number } = { limit: 1 };
+        const waiting = store.listWorkspaces(queued);
+        change(queued);
+        release.resolve(undefined);
+        await running;
+        expectWorkspacePage(await waiting, firstPage, exactTotal);
+      }
+    );
   });
 }
 
@@ -1633,35 +1759,50 @@ async function everything(
   };
 }
 
-function unstorableDate(): Date {
-  const refuse = (): never => {
+function expectEverything(
+  actual: Awaited<ReturnType<typeof everything>>,
+  expected: {
+    readonly entries: readonly WorkspaceEntry[];
+    readonly list: {
+      readonly items: readonly WorkspaceRegistration[];
+      readonly nextCursor?: number;
+      readonly total: number;
+    };
+    readonly workspace: WorkspaceRegistration | null;
+  },
+  exactTotal: boolean
+): void {
+  expect(actual.entries).toEqual(expected.entries);
+  expect(actual.workspace).toEqual(expected.workspace);
+  expectWorkspacePage(actual.list, expected.list, exactTotal);
+}
+
+function unstorableTimestamp(): number {
+  return (() => {
     throw new Error("This timestamp cannot be stored");
-  };
-  return {
-    [Symbol.toPrimitive]: refuse,
-    getTime: refuse,
-    toISOString: refuse,
-    toJSON: refuse,
-    valueOf: refuse,
-  } as unknown as Date;
+  }) as unknown as number;
 }
 
 function scribbleWorkspace(workspace: WorkspaceRegistration): void {
   const writable = workspace as {
+    createdAt: number;
+    lastReconciledAt: number;
     name: string;
     source: { path: string; sourceId: string | null };
+    updatedAt: number;
   };
-  workspace.createdAt.setTime(0);
-  workspace.lastReconciledAt.setTime(0);
-  workspace.updatedAt.setTime(0);
+  writable.createdAt = 0;
+  writable.lastReconciledAt = 0;
+  writable.updatedAt = 0;
   writable.name = "scribbled";
   writable.source.path = "/scribbled";
   writable.source.sourceId = "scribbled";
 }
 
 function scribbleEntry(entry: WorkspaceEntry): void {
-  entry.createdAt.setTime(0);
-  entry.updatedAt.setTime(0);
+  const writable = entry as { createdAt: number; updatedAt: number };
+  writable.createdAt = 0;
+  writable.updatedAt = 0;
   (entry as { name: string; path: string }).name = "scribbled";
   (entry as { name: string; path: string }).path = "scribbled";
 }

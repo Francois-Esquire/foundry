@@ -1,12 +1,14 @@
 import type { InstanceIdentity } from "@foundry/lib/instance-identity";
 import type { JsonValue } from "@foundry/lib/json";
+import type { Revision } from "@foundry/lib/revision";
+import type { Timestamp } from "@foundry/lib/time";
 import { Data } from "effect";
 
 export type JobId = `jb-${string}`;
 export type RunId = `rn-${string}`;
 export type SuspensionId = `su-${string}`;
 export type PoolName = string;
-export type Instant = number;
+export type Instant = Timestamp;
 
 export const DEFAULT_POOL: PoolName = "default";
 
@@ -179,7 +181,7 @@ export interface Run {
   readonly id: RunId;
   readonly jobId: JobId;
   readonly pool: PoolName;
-  readonly revision: number;
+  readonly revision: Revision;
   readonly startedAt?: Instant;
   readonly state: RunState;
 }
@@ -203,7 +205,7 @@ export interface Suspension {
   readonly kind: string;
   readonly reason: string;
   readonly request: JsonValue;
-  readonly revision: number;
+  readonly revision: Revision;
   readonly runId: RunId;
   readonly state: SuspensionState;
 }
@@ -245,7 +247,15 @@ export interface JobFilter {
 }
 
 export interface RunFilter {
+  readonly after?:
+    | { readonly availableAt: Instant; readonly id: RunId }
+    | { readonly id: RunId; readonly leaseExpiresAt: Instant };
+  readonly availableBefore?: Instant;
   readonly jobId?: JobId;
+  readonly leaseExpiredBefore?: Instant;
+  readonly limit?: number;
+  readonly orderBy?: "availableAt" | "leaseExpiresAt";
+  readonly pool?: PoolName;
   readonly state?: RunState["kind"];
 }
 

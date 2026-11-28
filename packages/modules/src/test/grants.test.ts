@@ -52,7 +52,7 @@ function version(change: object = {}) {
   };
 }
 
-const at = new Date(0);
+const at = 0;
 
 describe("Module access requests and Grant carry-over", () => {
   it("resolves Capability requests through providers and the network request by its destinations", async () => {

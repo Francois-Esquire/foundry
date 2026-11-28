@@ -23,8 +23,8 @@ import { readDatabase } from "~/database/open";
 import { marblesGenerations } from "~/database/tables";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
 import { WorkspaceRegistry } from "~/database/workspaces";
+import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { type Layout, layout, stateDatabase } from "~/layout";
-import { NODE_OWNER_LIVENESS } from "~/lib/node-host-liveness";
 import type {
   DispatchOptions,
   WorkspaceState,
@@ -119,7 +119,10 @@ async function storedTasks(machine: Layout, id: string) {
     });
     return {
       changes: (await records.log.read({ after: 0, source: "tasks" })).length,
-      snapshot: await records.taskStore.snapshot(),
+      snapshot: {
+        dependencies: await records.taskStore.listDependencies(),
+        tasks: await records.taskStore.list(),
+      },
     };
   });
 }
@@ -350,12 +353,8 @@ describe("the Marbles process", () => {
     const client = await connect({ layout: machine, start: false });
     const summary = await client.attach(source);
     await client.workspace(summary).tasks({
-      change: {
-        operations: [
-          { input: { title: "Survives" }, key: "t", kind: "task.create" },
-        ],
-      },
-      kind: "change",
+      kind: "create",
+      tasks: [{ title: "Survives" }],
     });
     client.close();
     await first.close();
@@ -507,19 +506,10 @@ export const hold = step("hold").do(async () => {
     try {
       const summary = await client.attach(source);
       const workspace = client.workspace(summary);
-      const created = await workspace.tasks({
-        change: {
-          operations: [
-            {
-              input: { title: "Before shutdown" },
-              key: "task",
-              kind: "task.create",
-            },
-          ],
-        },
-        kind: "change",
+      const [task] = await workspace.tasks({
+        kind: "create",
+        tasks: [{ title: "Before shutdown" }],
       });
-      const [task] = created.tasks;
       if (!task) {
         throw new Error("task creation returned no task");
       }
@@ -545,16 +535,8 @@ export const hold = step("hold").do(async () => {
       await workspace.tasks({ id: task.id, kind: "dependencies" });
       await expect(
         workspace.tasks({
-          change: {
-            operations: [
-              {
-                input: { title: "After shutdown" },
-                key: "late",
-                kind: "task.create",
-              },
-            ],
-          },
-          kind: "change",
+          kind: "create",
+          tasks: [{ title: "After shutdown" }],
         })
       ).rejects.toThrow("the Marbles process is stopping");
       expect(await storedTasks(machine, summary.id)).toEqual(before);

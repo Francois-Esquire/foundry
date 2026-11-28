@@ -11,8 +11,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { readDatabase } from "~/database/open";
 import { marblesChangeLogs, marblesObservers } from "~/database/tables";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
+import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { stateDatabase } from "~/layout";
-import { NODE_OWNER_LIVENESS } from "~/lib/node-host-liveness";
 import { connect } from "~/process/client";
 import type { Daemon } from "~/process/daemon";
 import { startDaemon } from "~/process/daemon";
@@ -226,12 +226,12 @@ for (let round = 0; round < ${String(rounds)}; round += 1) {
     try {
       await changeTasks(${JSON.stringify(state)}, "shared", async (tasks) => {
         const task = await tasks.get(${JSON.stringify(seeded.id)});
-        await tasks.update(task.id, { metadata: { count: task.metadata.count + 1 } }, { expectedUpdatedAt: task.updatedAt });
+        await tasks.update(task.id, { expectedRevision: task.revision, metadata: { count: task.metadata.count + 1 } });
         await tasks.create({ title: name + "-" + String(round) });
       });
       break;
     } catch (error) {
-      if (error?.name !== "TaskError") throw error;
+      if (error?.code !== "revision_conflict") throw error;
       refused += 1;
     }
   }
@@ -264,7 +264,7 @@ process.stdout.write(JSON.stringify({ refused }) + "\\n");
       liveness: NODE_OWNER_LIVENESS,
       scope: "shared",
     });
-    const { tasks: all } = await records.taskStore.snapshot();
+    const all = await records.taskStore.list();
     return {
       changes: (await records.log.read({ after: 0, source: "tasks" })).length,
       count: all.find((task) => task.title === "counter")?.metadata.count,

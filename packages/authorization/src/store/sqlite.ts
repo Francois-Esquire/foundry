@@ -1,9 +1,10 @@
+import { checkExpectedRevisions } from "@foundry/lib/revision";
 import {
   assertScope,
-  batches,
   describeNumber,
   replacing,
-  SQLITE_MAX_PARAMETERS,
+  resolveMaxParameters,
+  rowBatches,
   type SqliteDatabase,
   type SqliteTransaction,
   storableNumber,
@@ -15,6 +16,7 @@ import type { SQL } from "drizzle-orm";
 import { and, asc, eq, getTableColumns, inArray, is, max } from "drizzle-orm";
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 import { SQLiteTransaction } from "drizzle-orm/sqlite-core";
+import { AuthorizationRevisionError, AuthorizationStateError } from "../errors";
 import type {
   Grant,
   GrantId,
@@ -27,6 +29,7 @@ import type {
   AuthorizationStore,
   AuthorizationStoreDurability,
   AuthorizationStoreWrite,
+  RestrictionQuery,
 } from "./index";
 import { matchesGrantQuery } from "./query";
 import {
@@ -42,6 +45,7 @@ export type AuthorizationTransaction = SqliteTransaction;
 export interface SqliteAuthorizationStoreOptions {
   readonly database: AuthorizationDatabase;
   readonly durability?: AuthorizationStoreDurability;
+  readonly maxParameters?: number;
   readonly scope: string;
 }
 
@@ -85,6 +89,7 @@ type ClaimRow = typeof authorizationClaims.$inferInsert;
 export class SqliteAuthorizationStore implements AuthorizationStore {
   readonly durability: AuthorizationStoreDurability;
   readonly #database: AuthorizationDatabase;
+  readonly #maxParameters: number;
   readonly #scope: string;
   readonly #turns: Turns;
 
@@ -98,6 +103,7 @@ export class SqliteAuthorizationStore implements AuthorizationStore {
     }
     this.durability = joined ? "host" : (options.durability ?? "commit");
     this.#database = options.database;
+    this.#maxParameters = resolveMaxParameters(options.maxParameters);
     this.#scope = options.scope;
     this.#turns = turnsFor(options.database);
   }
@@ -113,6 +119,11 @@ export class SqliteAuthorizationStore implements AuthorizationStore {
     }
     return this.#turns.run(() =>
       this.#database.transaction(async (transaction) => {
+        await this.#checkExpectedGrantRevisions(
+          transaction,
+          owned.expectedGrantRevisions
+        );
+        await this.#createClaims(transaction, rows.createClaims);
         await this.#deleteRestrictions(
           transaction,
           owned.deleteRestrictions ?? []
@@ -140,6 +151,7 @@ export class SqliteAuthorizationStore implements AuthorizationStore {
         work(
           new SqliteAuthorizationStore({
             database: transaction,
+            maxParameters: this.#maxParameters,
             scope: this.#scope,
           })
         )
@@ -207,12 +219,24 @@ export class SqliteAuthorizationStore implements AuthorizationStore {
     });
   }
 
-  listRestrictions(): Promise<readonly Restriction[]> {
+  listRestrictions(query?: RestrictionQuery): Promise<readonly Restriction[]> {
     return this.#turns.run(async () => {
+      const conditions: SQL[] = [
+        eq(authorizationRestrictions.scope, this.#scope),
+      ];
+      if (
+        !appendTextCondition(
+          conditions,
+          authorizationRestrictions.action,
+          query?.action
+        )
+      ) {
+        return [];
+      }
       const rows = await this.#database
         .select({ record: authorizationRestrictions.record })
         .from(authorizationRestrictions)
-        .where(eq(authorizationRestrictions.scope, this.#scope))
+        .where(and(...conditions))
         .orderBy(asc(authorizationRestrictions.position));
       return rows.map((row) => structuredClone(row.record));
     });
@@ -295,13 +319,97 @@ export class SqliteAuthorizationStore implements AuthorizationStore {
     return conditions;
   }
 
+  async #checkExpectedGrantRevisions(
+    transaction: AuthorizationTransaction,
+    expected: Readonly<Record<string, number>> | undefined
+  ): Promise<void> {
+    if (expected === undefined) {
+      return;
+    }
+    const entries = Object.entries(expected);
+    if (entries.length === 0) {
+      return;
+    }
+    const ids = entries.map(([id]) => id as GrantId).filter(storableText);
+    const actualById = new Map<string, number>();
+    for (const batch of rowBatches(ids, 1, this.#maxParameters, 1)) {
+      const rows = await transaction
+        .select({
+          id: authorizationGrants.id,
+          revision: authorizationGrants.revision,
+        })
+        .from(authorizationGrants)
+        .where(
+          and(
+            eq(authorizationGrants.scope, this.#scope),
+            inArray(authorizationGrants.id, batch)
+          )
+        );
+      for (const row of rows) {
+        actualById.set(row.id, row.revision);
+      }
+    }
+    checkExpectedRevisions(
+      expected as Readonly<Record<GrantId, number>>,
+      (id) => actualById.get(id),
+      ({ actual, expected: expectedRevision, id }) =>
+        new AuthorizationRevisionError(id, expectedRevision as number, actual)
+    );
+  }
+
+  async #createClaims(
+    transaction: AuthorizationTransaction,
+    records: readonly Omit<ClaimRow, "scope">[]
+  ): Promise<void> {
+    if (records.length === 0) {
+      return;
+    }
+    const seen = new Set<string>();
+    const ids: string[] = [];
+    for (const record of records) {
+      if (seen.has(record.invocationId)) {
+        throw new AuthorizationStateError(
+          `Invocation ${record.invocationId} has already been claimed`
+        );
+      }
+      seen.add(record.invocationId);
+      ids.push(record.invocationId);
+    }
+    for (const batch of rowBatches(ids, 1, this.#maxParameters, 1)) {
+      const existing = await transaction
+        .select({ invocationId: authorizationClaims.invocationId })
+        .from(authorizationClaims)
+        .where(
+          and(
+            eq(authorizationClaims.scope, this.#scope),
+            inArray(authorizationClaims.invocationId, batch)
+          )
+        );
+      if (existing[0] !== undefined) {
+        throw new AuthorizationStateError(
+          `Invocation ${existing[0].invocationId} has already been claimed`
+        );
+      }
+    }
+    const columns = Object.keys(getTableColumns(authorizationClaims)).length;
+    const rows = records.map((record) => ({
+      ...record,
+      scope: this.#scope,
+    }));
+    for (const batch of rowBatches(rows, columns, this.#maxParameters)) {
+      await transaction.insert(authorizationClaims).values(batch);
+    }
+  }
+
   async #deleteRestrictions(
     transaction: AuthorizationTransaction,
     keys: readonly RestrictionId[]
   ): Promise<void> {
-    for (const batch of batches(
+    for (const batch of rowBatches(
       keys.filter(storableText),
-      SQLITE_MAX_PARAMETERS - 1
+      1,
+      this.#maxParameters,
+      1
     )) {
       await transaction
         .delete(authorizationRestrictions)
@@ -336,7 +444,7 @@ export class SqliteAuthorizationStore implements AuthorizationStore {
       position: first + index,
       scope: this.#scope,
     })) as Table["$inferInsert"][];
-    for (const batch of batches(rows, SQLITE_MAX_PARAMETERS / columns)) {
+    for (const batch of rowBatches(rows, columns, this.#maxParameters)) {
       await transaction
         .insert(table)
         .values(batch)
@@ -359,7 +467,7 @@ export class SqliteAuthorizationStore implements AuthorizationStore {
       ...record,
       scope: this.#scope,
     }));
-    for (const batch of batches(rows, SQLITE_MAX_PARAMETERS / columns)) {
+    for (const batch of rowBatches(rows, columns, this.#maxParameters)) {
       await transaction
         .insert(authorizationClaims)
         .values(batch)
@@ -373,6 +481,7 @@ export class SqliteAuthorizationStore implements AuthorizationStore {
 
 interface PreparedRows {
   readonly claims: readonly Omit<ClaimRow, "scope">[];
+  readonly createClaims: readonly Omit<ClaimRow, "scope">[];
   readonly grants: readonly Omit<GrantRow, "position" | "scope">[];
   readonly restrictions: readonly Omit<RestrictionRow, "position" | "scope">[];
 }
@@ -396,6 +505,9 @@ function prepareRows(write: AuthorizationStoreWrite): PreparedRows {
   return {
     claims: (write.putClaims ?? []).map((claim, index) =>
       prepareClaimRow(claim, `putClaims[${index}]`)
+    ),
+    createClaims: (write.createClaims ?? []).map((claim, index) =>
+      prepareClaimRow(claim, `createClaims[${index}]`)
     ),
     grants: (write.putGrants ?? []).map((grant, index) =>
       prepareGrantRow(grant, `putGrants[${index}]`)

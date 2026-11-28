@@ -58,6 +58,9 @@ interface MicrosandboxMountBuilder {
 }
 
 interface MicrosandboxNetworkBuilder {
+  http(
+    configure: (http: MicrosandboxHttpBuilder) => MicrosandboxHttpBuilder
+  ): MicrosandboxNetworkBuilder;
   policy(policy: MicrosandboxNetworkPolicy): MicrosandboxNetworkBuilder;
   portBind(
     bind: string,
@@ -68,6 +71,10 @@ interface MicrosandboxNetworkBuilder {
   tls(
     configure: (tls: MicrosandboxTlsBuilder) => MicrosandboxTlsBuilder
   ): MicrosandboxNetworkBuilder;
+}
+
+interface MicrosandboxHttpBuilder {
+  denyResponse(enabled: boolean): MicrosandboxHttpBuilder;
 }
 
 interface MicrosandboxTlsBuilder {
@@ -107,6 +114,7 @@ const MICROSANDBOX_CAPABILITIES: DriverCapabilities = Object.freeze({
 });
 
 let installing: Promise<void> | undefined;
+const MICROSANDBOX_RUNTIME_VERSION = "0.7.16";
 const MAX_SERVICE_OUTPUT_BYTES = 1024 * 1024;
 const MAX_EXEC_OUTPUT_BYTES = 16 * 1024 * 1024;
 const REMOVE_STOP_TIMEOUT_MS = 2000;
@@ -137,8 +145,8 @@ export function createMicrosandboxDriver(
     },
     async install() {
       installing ??= (async () => {
-        const { install } = await sdk();
-        await install();
+        const { installRuntime } = await sdk();
+        await installRuntime({}, { version: MICROSANDBOX_RUNTIME_VERSION });
       })().catch((error: unknown) => {
         installing = undefined;
         throw error;
@@ -146,8 +154,15 @@ export function createMicrosandboxDriver(
       await installing;
     },
     async isInstalled() {
-      const { isInstalled } = await sdk();
-      return isInstalled();
+      const { isRuntimeInstalled, resolveRuntime, resolveRuntimeVersion } =
+        await sdk();
+      if (!isRuntimeInstalled()) {
+        return false;
+      }
+      return (
+        (await resolveRuntimeVersion(resolveRuntime().msbPath)) ===
+        MICROSANDBOX_RUNTIME_VERSION
+      );
     },
     async listResources(query) {
       const { Sandbox } = await sdk();
@@ -257,11 +272,11 @@ function configureNetwork(
   ports: readonly LoopbackPortMapping[]
 ): void {
   builder.network((network: MicrosandboxNetworkBuilder) => {
-    let configured = network;
+    let configured = network.http((http) => http.denyResponse(false));
     if (typeof spec.network === "object") {
-      configured = allowlistNetwork(network, spec.network);
+      configured = allowlistNetwork(configured, spec.network);
     } else if (spec.network === "none") {
-      configured = network.policy(DENY_GUEST_EGRESS_POLICY);
+      configured = configured.policy(DENY_GUEST_EGRESS_POLICY);
     }
     for (const mapping of ports) {
       assertPrivatePortMapping(mapping);
@@ -301,13 +316,13 @@ function allowlistNetwork(
 function assertPrivatePortMapping(mapping: LoopbackPortMapping): void {
   if (mapping.host !== "127.0.0.1") {
     throw new SandboxError(
-      "invalid-contract",
+      "invalid_contract",
       "VM ports may bind only to the loopback interface"
     );
   }
   if (!(isTcpPort(mapping.guestPort) && isTcpPort(mapping.hostPort))) {
     throw new SandboxError(
-      "invalid-contract",
+      "invalid_contract",
       "VM port mappings must contain valid TCP ports"
     );
   }
@@ -373,7 +388,7 @@ class MicrosandboxHandle implements DriverHandle<MicroSandbox> {
   ): Promise<SandboxExecResult> {
     const [cmd, ...args] = toPosixArgv(command);
     if (cmd === undefined) {
-      throw new SandboxError("invalid-contract", "exec requires a command");
+      throw new SandboxError("invalid_contract", "exec requires a command");
     }
 
     const handle = await this.native.execStreamWith(cmd, (b) =>
@@ -392,7 +407,7 @@ class MicrosandboxHandle implements DriverHandle<MicroSandbox> {
     const [cmd, ...args] = argv;
     if (cmd === undefined) {
       throw new SandboxError(
-        "invalid-contract",
+        "invalid_contract",
         "execStream requires a command"
       );
     }
@@ -447,7 +462,7 @@ class MicrosandboxHandle implements DriverHandle<MicroSandbox> {
     const [cmd, ...args] = toPosixArgv(command);
     if (cmd === undefined) {
       throw new SandboxError(
-        "invalid-contract",
+        "invalid_contract",
         "startProcess requires a command"
       );
     }
@@ -467,7 +482,7 @@ class MicrosandboxHandle implements DriverHandle<MicroSandbox> {
     options.signal?.throwIfAborted();
     const [cmd, ...args] = toPosixArgv(command);
     if (cmd === undefined) {
-      throw new SandboxError("invalid-contract", "spawn requires a command");
+      throw new SandboxError("invalid_contract", "spawn requires a command");
     }
     const cancellation = Promise.withResolvers<never>();
     const abort = () =>
@@ -534,7 +549,7 @@ class MicrosandboxHandle implements DriverHandle<MicroSandbox> {
     });
     if (result.exitCode !== 0) {
       throw new SandboxError(
-        "provider-failed",
+        "provider_failed",
         `sandbox mount "${id}" could not be unmounted`,
         { details: { exitCode: result.exitCode } }
       );

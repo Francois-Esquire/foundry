@@ -15,8 +15,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
-import { workspaceState } from "~/lib/state/workspace";
 import { daemonAlive } from "~/process/client";
+import { workspaceState } from "~/state/workspace";
 import { version } from "../package.json";
 import { testHome } from "./helpers/home";
 import {
@@ -37,7 +37,9 @@ const TOOL_NAMES = [
   "enqueue_workflow",
   "dispatch_agent",
   "cancel_run",
-  "change_tasks",
+  "create_tasks",
+  "update_tasks",
+  "remove_task",
 ];
 
 const WORKSPACES = { arguments: { resource: "workspaces" }, name: "list" };
@@ -403,11 +405,9 @@ throw new Error("broken source");
     const created = resultSchema.parse(
       await session.request("tools/call", {
         arguments: {
-          operations: [
-            { input: { title: "Kept" }, key: "kept", kind: "task.create" },
-          ],
+          tasks: [{ title: "Kept" }],
         },
-        name: "change_tasks",
+        name: "create_tasks",
       })
     );
     expect(created.result.isError).not.toBe(true);
@@ -459,11 +459,9 @@ export const tickSchedule = schedule(tick).every("1s");`
     await client.connect(transport);
     const created = await client.callTool({
       arguments: {
-        operations: [
-          { input: { title: "Stored" }, key: "s", kind: "task.create" },
-        ],
+        tasks: [{ title: "Stored" }],
       },
-      name: "change_tasks",
+      name: "create_tasks",
     });
     expect(created.isError, JSON.stringify(created)).not.toBe(true);
     const listed = await client.callTool(TASKS);
@@ -474,11 +472,9 @@ export const tickSchedule = schedule(tick).every("1s");`
     const together = await Promise.all([
       client.callTool({
         arguments: {
-          operations: [
-            { input: { title: "Together" }, key: "t", kind: "task.create" },
-          ],
+          tasks: [{ title: "Together" }],
         },
-        name: "change_tasks",
+        name: "create_tasks",
       }),
       client.callTool(TASKS),
       client.callTool({
@@ -591,21 +587,17 @@ it("starts without a source and serves the stored tasks of every recorded worksp
     });
     const intoB = await client.callTool({
       arguments: {
-        operations: [
-          { input: { title: "Also in B" }, key: "b", kind: "task.create" },
-        ],
+        tasks: [{ title: "Also in B" }],
         workspace: recorded.id,
       },
-      name: "change_tasks",
+      name: "create_tasks",
     });
     expect(intoB.isError, JSON.stringify(intoB)).not.toBe(true);
     const noWorkspace = await client.callTool({
       arguments: {
-        operations: [
-          { input: { title: "In A" }, key: "a", kind: "task.create" },
-        ],
+        tasks: [{ title: "In A" }],
       },
-      name: "change_tasks",
+      name: "create_tasks",
     });
     expect(noWorkspace.isError).toBe(true);
     expect(payload(noWorkspace)).toMatchObject({
@@ -633,12 +625,10 @@ it("starts without a source and serves the stored tasks of every recorded worksp
     }
     const linked = await client.callTool({
       arguments: {
-        operations: [
-          { input: { title: "Outside" }, key: "o", kind: "task.create" },
-        ],
+        tasks: [{ title: "Outside" }],
         workspace: "abc",
       },
-      name: "change_tasks",
+      name: "create_tasks",
     });
     expect(linked.isError).toBe(true);
     expect(JSON.stringify(linked.content)).toContain(
@@ -734,11 +724,9 @@ it("refuses its own workspace's tasks when its state links out of the state root
       const changed = await client.callTool({
         arguments: {
           ...target,
-          operations: [
-            { input: { title: "Outside" }, key: "o", kind: "task.create" },
-          ],
+          tasks: [{ title: "Outside" }],
         },
-        name: "change_tasks",
+        name: "create_tasks",
       });
       expect(changed.isError, JSON.stringify(target)).toBe(true);
       expect(JSON.stringify(changed.content)).toContain(

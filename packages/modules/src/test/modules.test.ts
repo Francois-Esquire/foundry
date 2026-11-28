@@ -94,7 +94,7 @@ for (const run of RUNS) {
     });
     const installation = createDisabledInstallation({
       id: installationIdSchema.parse("installation-1"),
-      now: new Date("2026-08-08T00:00:00.000Z"),
+      now: Date.parse("2026-08-08T00:00:00.000Z"),
       version,
     });
     const store = await freshRegistry();
@@ -136,7 +136,7 @@ for (const run of RUNS) {
         id: moduleIdSchema.parse("module-1"),
       });
       await registry.registerModule({ module });
-      const now = new Date("2026-08-08T00:00:00.000Z");
+      const now = Date.parse("2026-08-08T00:00:00.000Z");
       const version = {
         artifactId: artifact.id,
         contentId: content.id,
@@ -199,8 +199,8 @@ for (const run of RUNS) {
       const store = await freshRegistry();
 
       await expect(store.registerModule({ module })).resolves.toEqual(module);
-      await expect(store.loadModule(module.id)).resolves.toEqual(module);
-      await expect(store.loadRetainedManifest(content.id)).resolves.toBeNull();
+      await expect(store.getModule(module.id)).resolves.toEqual(module);
+      await expect(store.getRetainedManifest(content.id)).resolves.toBeNull();
     });
 
     it("refuses a Module re-registered against another Artifact and an Artifact claimed twice", async () => {
@@ -246,7 +246,7 @@ for (const run of RUNS) {
         })
       ).rejects.toBeInstanceOf(ModuleStoreConflictError);
       expect(
-        (await store.loadGatewayContext(installation.id))?.installation
+        (await store.getGatewayContext(installation.id))?.installation
       ).toMatchObject({ contentId: version.contentId, generation: 0 });
     });
 
@@ -263,7 +263,7 @@ for (const run of RUNS) {
           await registry.beginInstallationTransition({
             expectedGeneration: 0,
             installationId: installation.id,
-            now: new Date("2026-08-08T00:01:00.000Z"),
+            now: Date.parse("2026-08-08T00:01:00.000Z"),
             status: "starting",
           });
           await registry.authorization.grant({
@@ -281,7 +281,7 @@ for (const run of RUNS) {
           throw new Error("injected lifecycle failure");
         })
       ).rejects.toThrow("injected lifecycle failure");
-      expect(await store.loadGatewayContext(installation.id)).toMatchObject({
+      expect(await store.getGatewayContext(installation.id)).toMatchObject({
         grants: [],
         installation: { generation: 0, status: "disabled" },
       });
@@ -325,7 +325,7 @@ describe("Modules over a store without transaction", () => {
     const { registry, version } = await registered();
     const input = {
       id: installationIdSchema.parse("shared"),
-      now: new Date("2026-08-08T00:00:00.000Z"),
+      now: Date.parse("2026-08-08T00:00:00.000Z"),
       version,
     };
 
@@ -347,7 +347,7 @@ describe("Modules over a store without transaction", () => {
       const refused = await registry
         .createInstallation({
           id: installationIdSchema.parse("outer"),
-          now: new Date("2026-08-08T00:00:00.000Z"),
+          now: Date.parse("2026-08-08T00:00:00.000Z"),
           version,
         })
         .then(
@@ -356,7 +356,7 @@ describe("Modules over a store without transaction", () => {
         );
       await inner.createInstallation({
         id: installationIdSchema.parse("inner"),
-        now: new Date("2026-08-08T00:00:00.000Z"),
+        now: Date.parse("2026-08-08T00:00:00.000Z"),
         version,
       });
       return refused;
@@ -429,7 +429,7 @@ describe("Modules over a store without transaction", () => {
     await registry.registerModule({ module: modA });
     await registry.createInstallation({
       id: installationIdSchema.parse("inst-1"),
-      now: new Date("2026-08-08T00:00:00.000Z"),
+      now: Date.parse("2026-08-08T00:00:00.000Z"),
       version: defineModuleVersion({
         artifact: fixtureA.artifact,
         content: fixtureA.content,
@@ -461,7 +461,7 @@ describe("Modules over a store without transaction", () => {
     const { registry, version } = await registered();
     await registry.createInstallation({
       id: installationIdSchema.parse("inst-fallback"),
-      now: new Date("2026-08-08T00:00:00.000Z"),
+      now: Date.parse("2026-08-08T00:00:00.000Z"),
       version,
     });
     expect((await registry.listModules({ limit: 1 })).items).toHaveLength(1);

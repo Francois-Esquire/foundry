@@ -1,33 +1,39 @@
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
+import { INITIAL_REVISION } from "@foundry/lib/revision";
 import {
   type ChildScript,
   startScript,
 } from "@foundry/lib/testing/child-script";
 import { execInAnotherProcess } from "@foundry/lib/testing/sqlite-process";
 import { describe, expect, test } from "vitest";
+import { loadSnapshot } from "../load";
 import type { Task, TaskId } from "../schema";
 import { SqliteTaskStore } from "../store/sqlite";
 import { Tasks } from "../tasks";
 import { libsqlDatabases } from "./helpers/sqlite";
 
 const LOCKED = /locked|busy/i;
-const clock = () => new Date("2026-11-01T00:00:00.000Z");
+const BASE_TIME = Date.parse("2026-11-01T00:00:00.000Z");
+const clock = () => BASE_TIME;
 const memory = libsqlDatabases("memory");
 const files = libsqlDatabases("file");
 
 function task(id: string, title = id): Task {
   return {
-    createdAt: "2026-11-01T00:00:00.000Z",
+    createdAt: BASE_TIME,
+    depth: 0,
     description: null,
     id: id as TaskId,
     metadata: {},
     parentId: null,
+    path: "000001",
+    revision: INITIAL_REVISION,
     settledAt: null,
     status: "open",
     tags: [],
     title,
-    updatedAt: "2026-11-01T00:00:00.000Z",
+    updatedAt: BASE_TIME,
   };
 }
 
@@ -48,24 +54,8 @@ describe.each([
       const b = await first.create({ title: "B" });
 
       const results = await Promise.allSettled([
-        first.change({
-          operations: [
-            {
-              dependsOn: { id: b.id },
-              kind: "dependency.add",
-              task: { id: a.id },
-            },
-          ],
-        }),
-        second.change({
-          operations: [
-            {
-              dependsOn: { id: a.id },
-              kind: "dependency.add",
-              task: { id: b.id },
-            },
-          ],
-        }),
+        first.addDependency(a.id, b.id),
+        second.addDependency(b.id, a.id),
       ]);
 
       expect(
@@ -75,12 +65,12 @@ describe.each([
             : (result.reason as { code?: string }).code
         )
       ).toEqual(["fulfilled", "cycle"]);
-      expect((await store.snapshot()).dependencies).toHaveLength(1);
+      expect(await store.listDependencies()).toHaveLength(1);
     });
   }
 );
 
-describe("a snapshot against another connection to its file", () => {
+describe("a snapshot read in a transaction against another connection to its file", () => {
   test("is one state: a commit cannot land between its two reads", async () => {
     const database = await files.open();
     let attempted: string | undefined;
@@ -92,8 +82,8 @@ describe("a snapshot against another connection to its file", () => {
         ) {
           attempted = execInAnotherProcess(files.path(database), [
             "BEGIN IMMEDIATE",
-            `INSERT INTO tasks (created_at, description, id, metadata, parent_id, position, scope, settled_at, status, tags, title, updated_at)
-                VALUES ('2026-11-01T00:00:00.000Z', NULL, 'b', '{}', NULL, 2, 's', NULL, 'open', '[]', 'b', '2026-11-01T00:00:00.000Z')`,
+            `INSERT INTO tasks (created_at, description, id, metadata, parent_id, path, position, revision, scope, settled_at, status, tags, title, updated_at)
+                VALUES (${BASE_TIME}, NULL, 'b', '{}', NULL, '000002', 2, 1, 's', NULL, 'open', '[]', 'b', ${BASE_TIME})`,
             "INSERT INTO task_dependencies (depends_on_id, position, scope, task_id) VALUES ('b', 1, 's', 'a')",
             "COMMIT",
           ]);
@@ -106,7 +96,7 @@ describe("a snapshot against another connection to its file", () => {
     const snapshot = await new SqliteTaskStore({
       database: reader,
       scope: "s",
-    }).snapshot();
+    }).transaction((view) => loadSnapshot(view));
 
     expect(attempted).toMatch(LOCKED);
     expect(snapshot).toEqual({ dependencies: [], tasks: [task("a")] });

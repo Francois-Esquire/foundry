@@ -37,10 +37,27 @@ the adapters you use, alongside Marbles in the same project or global install:
 # Codex
 bun add --global ai-sdk-provider-codex-cli@2.4.0
 # Claude Code
-bun add --global ai-sdk-provider-claude-code@4.4.1 @anthropic-ai/claude-agent-sdk@0.3.283 @anthropic-ai/sdk@1.12.0
+bun add --global ai-sdk-provider-claude-code@4.4.1 @anthropic-ai/claude-agent-sdk@0.3.330 @anthropic-ai/sdk@1.12.0
 # Pi
 bun add --global ai-sdk-provider-pi@0.1.0
 ```
+
+Claude adapter 4.4.1 pins an older Agent SDK. Before installing Claude Code,
+add this override to the `package.json` at the installation root (your project,
+or Bun's global package directory for `--global`) to keep one SDK copy:
+
+```json
+{
+  "overrides": {
+    "ai-sdk-provider-claude-code@4.4.1": {
+      "@anthropic-ai/claude-agent-sdk": "0.3.330"
+    }
+  }
+}
+```
+
+Run `bun install` in that root after adding the override. Without it, the
+adapter also installs SDK 0.3.283 and its native binary alongside 0.3.330.
 
 Omit `--global` for a project installation. Codex needs CLI 0.156.0 or newer.
 Authenticate the corresponding CLI
@@ -152,8 +169,9 @@ runs, a workspace's configuration, `enqueue_workflow`, `dispatch_agent`, and
 error that names `marbles start` without one. Its engine
 generation loads the workspace's source modules, and an edit brings up the next generation.
 
-The server offers six tools: `list`, `get`, `enqueue_workflow`,
-`dispatch_agent`, `cancel_run`, and `change_tasks`. Each takes an optional
+The server offers eight tools: `list`, `get`, `enqueue_workflow`,
+`dispatch_agent`, `cancel_run`, `create_tasks`, `update_tasks`, and
+`remove_task`. Each takes an optional
 `workspace` id, from `list` with `resource: "workspaces"`, to address another
 workspace the process hosts instead of the server's own; `list` of
 workspaces and `get` of a workspace refuse it.
@@ -172,8 +190,8 @@ workspace's summary is read without a process; its `definitions`, `agents`,
 `schedules`, `monitors`, and `observers` come once it is hosted and ready. A
 task's `dependsOn` and `dependents` are read only when `fields` asks for them.
 Both tools take `fields`, the top-level fields to return; the identity field,
-`id`, or `name` for a definition, is always kept. A task's `updatedAt` is the
-`expectedUpdatedAt` token for `change_tasks`. Tool refusals return `isError:
+`id`, or `name` for a definition, is always kept. A task's `revision` is the
+`expectedRevision` token for `update_tasks` and `remove_task`. Tool refusals return `isError:
 true` with `{ "error": { "code", "message" } }` (such as `not_hosted`,
 `not_ready`, `not_found`, `invalid_fields`, `invalid_filter`, or
 `invalid_argument`); root-schema input validation failures are returned by the

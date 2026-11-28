@@ -5,6 +5,8 @@ import type {
   FileRepresentation,
   StorageNode,
 } from "@foundry/core/storage";
+import type { Revision } from "@foundry/lib/revision";
+import type { Timestamp } from "@foundry/lib/time";
 import type { ArtifactId, BlobId, ContentId } from "./ids";
 import type { ArtifactCursor } from "./listing";
 import type {
@@ -77,8 +79,20 @@ export interface FreezeOption {
 
 export interface WriteFence {
   readonly expectedContentId?: ContentId | null;
-  readonly expectedUpdatedAt?: Date;
+  readonly expectedRevision?: Revision;
 }
+
+export type ContentSelector =
+  | ContentId
+  | {
+      readonly artifactId: ArtifactId;
+      readonly messageId: string;
+      readonly sessionId: string;
+    }
+  | {
+      readonly artifactId: ArtifactId;
+      readonly tag: string;
+    };
 
 export interface CreateArtifactInput {
   readonly entries?: EntryInputs;
@@ -100,7 +114,7 @@ export interface ReviseInput {
   readonly artifactId: ArtifactId;
   readonly changes?: TreeChanges;
   readonly contentId: ContentId;
-  readonly expectedUpdatedAt: Date;
+  readonly expectedRevision: Revision;
   readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
@@ -124,15 +138,11 @@ export interface ArtifactOperations {
     readonly expectedContentId: ContentId;
   }): Promise<ArtifactResolved>;
   create(input: CreateArtifactInput): Promise<ArtifactResolved>;
-  delete(artifactId: ArtifactId): Promise<boolean>;
+  delete(artifactId: ArtifactId): Promise<void>;
   deleteContent(input: {
     readonly contentId: ContentId;
     readonly replacementContentId?: ContentId;
   }): Promise<void>;
-  findContent(
-    artifactId: ArtifactId,
-    by: { readonly sessionId: string; readonly messageId: string }
-  ): Promise<Content | null>;
   fork(input: {
     readonly id?: ArtifactId;
     readonly contentId: ContentId;
@@ -140,10 +150,10 @@ export interface ArtifactOperations {
   }): Promise<ArtifactResolved>;
   freeze(
     contentId: ContentId,
-    option?: FreezeOption & { readonly expectedUpdatedAt?: Date }
+    option?: FreezeOption & { readonly expectedRevision?: Revision }
   ): Promise<Content>;
   get(artifactId: ArtifactId): Promise<ArtifactResolved | null>;
-  getContent(contentId: ContentId): Promise<ContentResolved | null>;
+  getContent(selector: ContentSelector): Promise<ContentResolved | null>;
   list(
     input?: ListArtifactsInput
   ): Promise<Page<ArtifactResolved, ArtifactCursor>>;
@@ -180,7 +190,7 @@ export interface ArtifactOperations {
     patch: Readonly<Record<string, unknown>>
   ): Promise<Content>;
 
-  sweep(input: { readonly olderThan: Date }): Promise<{
+  sweep(input: { readonly olderThan: Timestamp }): Promise<{
     readonly contents: number;
     readonly blobs: number;
   }>;
@@ -188,6 +198,11 @@ export interface ArtifactOperations {
   unarchive(artifactId: ArtifactId): Promise<Artifact>;
 
   write(input: WriteInput): Promise<ContentResolved>;
+}
+
+export interface RecoverOptions {
+  readonly orphanGraceMs?: number;
+  readonly signal?: AbortSignal;
 }
 
 export type ArtifactChangeCause = "commit" | "recovery";
@@ -201,7 +216,7 @@ export interface ArtifactSubstrate extends ArtifactOperations {
   bind(apply: (artifactId: ArtifactId) => Promise<void>): () => void;
   readonly durability?: ArtifactStoreDurability;
   observe(changed: ArtifactObserver): () => void;
-  recover(): Promise<void>;
+  recover(options?: RecoverOptions): Promise<void>;
   transaction<T>(
     operation: (
       artifacts: ArtifactOperations,

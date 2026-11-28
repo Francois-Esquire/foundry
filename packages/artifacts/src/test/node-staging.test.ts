@@ -115,7 +115,7 @@ describe.each(STORE_KINDS)("%s store: staged blob bytes", (kind) => {
     const writing = writer.write({
       artifactId: seed.id,
       changes: { put: { "file.txt": { source: gate.source } } },
-      expectedUpdatedAt: required(seed.content).updatedAt,
+      expectedRevision: required(seed.content).revision,
     });
     try {
       expect(await within(gate.waiting)).toBe("resolved");
@@ -366,8 +366,8 @@ describe.each(STORE_KINDS)("%s store: Staged blob bytes", (kind) => {
       const [staged] = await stagedFiles(blobs);
       const name = join(".staging", required(staged));
       const listed: string[] = [];
-      for await (const path of files.list()) {
-        listed.push(path);
+      for await (const entry of files.list()) {
+        listed.push(typeof entry === "string" ? entry : entry.path);
       }
       expect(listed).toEqual([]);
       const reading = async () => {
@@ -524,7 +524,7 @@ describe.each(STORE_KINDS)("%s store: more staged inputs", (kind) => {
       artifactId: seed.id,
       changes: { put: { "file.txt": { source: gate.source } } },
       contentId: source.id,
-      expectedUpdatedAt: source.updatedAt,
+      expectedRevision: source.revision,
     });
     try {
       expect(await within(gate.waiting)).toBe("resolved");

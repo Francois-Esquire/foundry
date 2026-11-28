@@ -26,7 +26,9 @@ const TOOL_NAMES = [
   "enqueue_workflow",
   "dispatch_agent",
   "cancel_run",
-  "change_tasks",
+  "create_tasks",
+  "update_tasks",
+  "remove_task",
 ];
 
 const open: Connected[] = [];
@@ -118,7 +120,13 @@ async function serve(
   hostedIds: readonly string[] = ["own"]
 ): Promise<Recorded> {
   const calls: unknown[][] = [];
-  const tasks = new Tasks({ clock: () => new Date("2026-10-29T00:00:00Z") });
+  let now = Date.parse("2026-10-29T00:00:00Z");
+  const tasks = new Tasks({
+    clock: () => {
+      now += 1;
+      return now;
+    },
+  });
   const queued = new Map<string, DispatchInfo>();
   const workspace = {
     cancelRun: (runId: string) => {
@@ -181,7 +189,7 @@ async function serve(
   return { calls, connected, tasks };
 }
 
-it("advertises six tools, each with a root object schema that names its properties", async () => {
+it("advertises eight tools, each with a root object schema that names its properties", async () => {
   const { connected } = await serve();
   const { tools } = await connected.client.listTools();
   expect(tools.map(({ name }) => name)).toEqual(TOOL_NAMES);
@@ -238,7 +246,13 @@ it("advertises six tools, each with a root object schema that names its properti
   expect(
     Object.keys(byName.get("cancel_run")?.inputSchema.properties ?? {}).sort()
   ).toEqual(["id", "workspace"]);
-  for (const name of ["list", "get", "change_tasks"]) {
+  for (const name of [
+    "list",
+    "get",
+    "create_tasks",
+    "update_tasks",
+    "remove_task",
+  ]) {
     expect(byName.get(name)?.outputSchema?.type, name).toBe("object");
   }
 });
@@ -389,10 +403,11 @@ it("lists definitions from the hosted workspace, filtered by kind and name, keep
 it("lists tasks offline with updatedAt by default, projecting nested subtasks", async () => {
   const { calls, connected, tasks } = await serve();
   const epic = await tasks.create({ tags: ["big"], title: "Epic" });
-  const child = await tasks.create(
-    { description: "inner", title: "Child" },
-    { parent: { id: epic.id } }
-  );
+  const child = await tasks.create({
+    description: "inner",
+    parentId: epic.id,
+    title: "Child",
+  });
   const listed = structured(
     await connected.call("list", { resource: "tasks" })
   );
@@ -401,6 +416,7 @@ it("lists tasks offline with updatedAt by default, projecting nested subtasks", 
       {
         id: epic.id,
         parentId: null,
+        revision: epic.revision,
         status: "open",
         tags: ["big"],
         title: "Epic",
@@ -409,6 +425,7 @@ it("lists tasks offline with updatedAt by default, projecting nested subtasks", 
       {
         id: child.id,
         parentId: epic.id,
+        revision: child.revision,
         status: "open",
         tags: [],
         title: "Child",
@@ -695,19 +712,23 @@ it("gets a definition by name, a task with opt-in dependencies, and a run's full
   ).toBe("not_found");
 
   const first = await tasks.create({ title: "First" });
-  const second = await tasks.create(
-    { title: "Second" },
-    { dependsOn: [{ id: first.id }], parent: { id: first.id } }
-  );
+  const second = await tasks.create({
+    dependsOn: [first.id],
+    parentId: first.id,
+    title: "Second",
+  });
   const plain = structured(
     await connected.call("get", { id: first.id, resource: "task" })
   ).item as Record<string, unknown>;
   expect(Object.keys(plain).sort()).toEqual([
     "createdAt",
+    "depth",
     "description",
     "id",
     "metadata",
     "parentId",
+    "path",
+    "revision",
     "settledAt",
     "status",
     "tags",
@@ -869,12 +890,9 @@ it("answers every tool's refusal as {error: {code, message}}, keeping the hint",
   for (const [name, args] of [
     ["list", { resource: "tasks" }],
     ["get", { id: "t", resource: "task" }],
-    [
-      "change_tasks",
-      {
-        operations: [{ input: { title: "x" }, key: "x", kind: "task.create" }],
-      },
-    ],
+    ["create_tasks", { tasks: [{ title: "x" }] }],
+    ["update_tasks", { updates: [{ id: "t", title: "x" }] }],
+    ["remove_task", { id: "t" }],
   ] as const) {
     expect(refused(await connected.call(name, args)), name).toEqual({
       code: "failed",

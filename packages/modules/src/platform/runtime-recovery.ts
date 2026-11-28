@@ -1,3 +1,4 @@
+import { type Clock, systemClock } from "@foundry/lib/time";
 import type { Installation, InstallationId } from "../domain";
 import { MAX_START_ATTEMPTS } from "../domain";
 import { ModuleStoreConflictError, ModuleStoreNotFoundError } from "../errors";
@@ -27,7 +28,7 @@ export interface ModuleRuntimeRecovery {
 
 export interface CreateModuleRuntimeRecoveryOptions {
   readonly concurrency?: number;
-  readonly now?: () => Date;
+  readonly now?: Clock;
   readonly store: ModuleCommands;
   readonly supervisor: Pick<
     ModuleProgramSupervisor,
@@ -51,7 +52,7 @@ function failed(
 export function createModuleRuntimeRecovery(
   options: CreateModuleRuntimeRecoveryOptions
 ): ModuleRuntimeRecovery {
-  const now = options.now ?? (() => new Date());
+  const now = options.now ?? systemClock;
 
   async function listAllInstallations(): Promise<readonly Installation[]> {
     const installations: Installation[] = [];

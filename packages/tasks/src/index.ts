@@ -5,22 +5,30 @@ export type {
 } from "./availability";
 // biome-ignore lint/performance/noBarrelFile: This is a declared package entry point; preserve its public exports.
 export { deriveAvailability, isSettled } from "./availability";
-export { TASK_ERROR_CODES, TaskError, type TaskErrorCode } from "./errors";
+export {
+  TASK_ERROR_CODES,
+  TaskConflictError,
+  TaskError,
+  type TaskErrorCode,
+  TaskNotFoundError,
+  TaskRevisionConflictError,
+} from "./errors";
 export type {
-  ChangedTask,
   CreateTaskInput,
-  TaskChange,
-  TaskChangeResult,
-  TaskOperation,
-  TaskRef,
+  StartOptions,
+  TaskDependenciesPatch,
   TaskToken,
-  UpdateTaskInput,
+  TaskUpdateEntry,
+  TaskUpdatePatch,
 } from "./operations";
 export {
-  MAX_OPERATIONS_PER_CHANGE,
-  taskChangeResultSchema,
-  taskChangeSchema,
-  taskOperationSchema,
+  createTaskInputSchema,
+  createTasksInputSchema,
+  MAX_BATCH_SIZE,
+  taskDependenciesPatchSchema,
+  taskUpdateBatchSchema,
+  taskUpdateEntrySchema,
+  taskUpdatePatchSchema,
 } from "./operations";
 export type {
   DepthOptions,
@@ -47,11 +55,19 @@ export type {
   TaskId,
   TaskStatus,
 } from "./schema";
-export { TASK_STATUSES, taskId, taskSchema } from "./schema";
+export {
+  depthOfPath,
+  MAX_TASK_PATH_SEGMENT,
+  TASK_PATH_SEGMENT_WIDTH,
+  TASK_STATUSES,
+  taskId,
+  taskPathSchema,
+  taskSchema,
+} from "./schema";
 export type {
   TaskSnapshot,
   TaskStore,
   TaskStoreListQuery,
   TaskStoreWrite,
 } from "./store/index";
-export { type CreateOptions, Tasks, type TasksOptions } from "./tasks";
+export { Tasks, type TasksOptions } from "./tasks";

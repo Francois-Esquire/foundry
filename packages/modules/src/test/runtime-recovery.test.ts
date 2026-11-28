@@ -42,28 +42,28 @@ describe("Interrupted occurrences' retained containers", () => {
     const v1 = await module.publish("1.0.0");
     const installation = await ensureInstallation({
       installationId,
-      now: new Date(0),
+      now: 0,
       store: module.store,
       version: v1,
     });
     const begun = await module.store.beginInstallationTransition({
       expectedGeneration: installation.generation,
       installationId,
-      now: new Date(1),
+      now: 1,
       status,
     });
     await module.store.setInstallationContainerId({
       containerId: "container-1",
       expectedGeneration: begun.generation,
       installationId,
-      now: new Date(1),
+      now: 1,
     });
     const recovery = createModuleRuntimeRecovery({
       store: module.store,
       supervisor: module.programs,
     });
     const row = async () =>
-      (await module.store.loadGatewayContext(installationId))?.installation;
+      (await module.store.getGatewayContext(installationId))?.installation;
     return { files, order, recovery, row, store: module.store, v1 };
   }
 
@@ -89,20 +89,20 @@ describe("Interrupted occurrences' retained containers", () => {
     const laterId = installationIdSchema.parse("later-installation");
     const later = await ensureInstallation({
       installationId: laterId,
-      now: new Date(0),
+      now: 0,
       store,
       version: v1,
     });
     const left = await store.beginInstallationTransition({
       expectedGeneration: later.generation,
       installationId: laterId,
-      now: new Date(1),
+      now: 1,
       status: "starting",
     });
     await store.settleInstallationStatus({
       expectedGeneration: left.generation,
       installationId: laterId,
-      now: new Date(1),
+      now: 1,
       status: "active",
     });
 
@@ -110,7 +110,7 @@ describe("Interrupted occurrences' retained containers", () => {
     expect(files.release).not.toHaveBeenCalled();
     expect(await row()).toMatchObject({ status: "failed" });
     expect(
-      (await store.loadGatewayContext(laterId))?.installation
+      (await store.getGatewayContext(laterId))?.installation
     ).toMatchObject({ generation: left.generation + 1, status: "starting" });
   });
 
@@ -178,13 +178,13 @@ describe("Interrupted occurrences' retained containers", () => {
       const failedAttempt = await store.settleInstallationStatus({
         expectedGeneration: current?.generation ?? 0,
         installationId,
-        now: new Date(2),
+        now: 2,
         status: "failed",
       });
       await store.beginInstallationTransition({
         expectedGeneration: failedAttempt.generation,
         installationId,
-        now: new Date(2),
+        now: 2,
         status: "starting",
       });
     }
@@ -219,7 +219,7 @@ describe("Interrupted occurrences' retained containers", () => {
         await store.beginInstallationTransition({
           expectedGeneration: installation.generation,
           installationId,
-          now: new Date(2),
+          now: 2,
           status: "stopping",
         });
         return noLaunch();
@@ -236,7 +236,7 @@ describe("Module boot recovery attempts", () => {
     await fixed.store.beginInstallationTransition({
       expectedGeneration: fixed.installation.generation,
       installationId,
-      now: new Date(1),
+      now: 1,
       status: "starting",
     });
     const recovery = createModuleRuntimeRecovery({
@@ -245,7 +245,7 @@ describe("Module boot recovery attempts", () => {
     });
     await recovery.normalizeInterrupted();
     const row = async () =>
-      (await fixed.store.loadGatewayContext(installationId))?.installation;
+      (await fixed.store.getGatewayContext(installationId))?.installation;
     return { ...fixed, recovery, row };
   }
 
@@ -328,7 +328,7 @@ describe("Module boot recovery attempts", () => {
         moved = await store.beginInstallationTransition({
           expectedGeneration: installation.generation,
           installationId,
-          now: new Date(2),
+          now: 2,
           status: "stopping",
         });
         throw new Error("no launch");

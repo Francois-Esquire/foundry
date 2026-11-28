@@ -1,3 +1,4 @@
+import { INITIAL_REVISION } from "@foundry/lib/revision";
 import { describe, expect, test } from "vitest";
 import {
   availabilityIn,
@@ -7,7 +8,7 @@ import {
 import type { Task, TaskDependency, TaskSnapshot, TaskStatus } from "../schema";
 import { TASK_STATUSES, taskId } from "../schema";
 
-const AT = "2026-10-29T00:00:00.000Z";
+const AT = Date.parse("2026-10-29T00:00:00.000Z");
 
 function task(
   id: string,
@@ -16,10 +17,13 @@ function task(
 ): Task {
   return {
     createdAt: AT,
+    depth: 0,
     description: null,
     id: taskId(id),
     metadata: {},
     parentId: parentId === null ? null : taskId(parentId),
+    path: "000001",
+    revision: INITIAL_REVISION,
     settledAt: null,
     status,
     tags: [],

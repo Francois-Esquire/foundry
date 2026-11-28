@@ -1,4 +1,5 @@
 import type { Authorization, Permit } from "@foundry/authorization";
+import { systemClock } from "@foundry/lib/time";
 import type {
   Container,
   ContainerSpecInput,
@@ -29,14 +30,14 @@ export interface CreateContainerModuleProgramRuntimeOptions {
   readonly checkouts: ModuleCheckouts;
   readonly containers: Pick<
     Containers,
-    "get" | "start" | "restart" | "open" | "remove"
+    "get" | "start" | "restart" | "open" | "delete"
   > &
     Partial<Pick<Containers, "stop">>;
   readonly fetch?: CreateModuleProgramRuntimeOptions["fetch"];
   readonly healthCheckTimeoutMs?: number;
   readonly store: Pick<
     ModuleCommands,
-    "authorization" | "loadGatewayContext" | "setInstallationContainerId"
+    "authorization" | "getGatewayContext" | "setInstallationContainerId"
   >;
   readonly transport: CreateModuleProgramRuntimeOptions["transport"];
 }
@@ -86,7 +87,7 @@ async function openContainer(
   input: Parameters<ModuleProgramRuntimeAdapter["start"]>[0],
   checkoutPath: string
 ): Promise<Container> {
-  const context = await options.store.loadGatewayContext(input.installationId);
+  const context = await options.store.getGatewayContext(input.installationId);
   if (context === null) {
     throw new ModuleStoreNotFoundError(input.installationId);
   }
@@ -139,7 +140,7 @@ async function openContainer(
     const existing = context.installation.containerId;
     if (
       existing !== null &&
-      (await options.containers.get(existing)) !== undefined
+      (await options.containers.get(existing)) !== null
     ) {
       await options.containers.restart(existing, spec, input.signal);
       container = await options.containers.open(existing, input.signal);
@@ -150,15 +151,15 @@ async function openContainer(
           containerId: container.id,
           expectedGeneration: input.generation,
           installationId: input.installationId,
-          now: new Date(),
+          now: systemClock(),
         });
       } catch (error) {
         return await rethrowAfterCleanup(
           error,
           async () => {
             await container.close();
-            if ((await options.containers.get(container.id)) !== undefined) {
-              await options.containers.remove(container.id);
+            if ((await options.containers.get(container.id)) !== null) {
+              await options.containers.delete(container.id);
             }
           },
           "Module container linking and cleanup failed"

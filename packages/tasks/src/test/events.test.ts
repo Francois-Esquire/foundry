@@ -1,15 +1,25 @@
+import { toIsoString } from "@foundry/lib/time";
 import { describe, expect, test } from "vitest";
 import { TaskError } from "../errors";
-import type { TaskSnapshot, TaskStore, TaskStoreWrite } from "../store/index";
+import { loadSnapshot } from "../load";
+import type { TaskStore, TaskStoreWrite } from "../store/index";
 import { MemoryTaskStore } from "../store/memory";
 import { Tasks } from "../tasks";
 import { RecordingStore } from "./helpers/recording-store";
 
-const clock = () => new Date("2026-10-29T00:00:00.000Z");
+const BASE_TIME = Date.parse("2026-10-29T00:00:00.000Z");
+
+function makeClock(start = BASE_TIME): () => number {
+  let now = start;
+  return () => {
+    now += 1;
+    return now;
+  };
+}
 
 function recorded(): { store: RecordingStore; tasks: Tasks } {
   const store = new RecordingStore();
-  return { store, tasks: new Tasks({ clock, store }) };
+  return { store, tasks: new Tasks({ clock: makeClock(), store }) };
 }
 
 describe("task change events", () => {
@@ -17,7 +27,7 @@ describe("task change events", () => {
     const { store, tasks } = recorded();
     const a = await tasks.create({ title: "A" });
     const updated = await tasks.update(a.id, { title: "B" });
-    await tasks.remove(a.id);
+    await tasks.delete(a.id);
 
     const events = store.events();
     expect(events.map((event) => event.type)).toEqual([
@@ -26,8 +36,8 @@ describe("task change events", () => {
       "tasks.changed",
     ]);
     expect(new Set(events.map((event) => event.id)).size).toBe(3);
-    expect(events[0]?.at).toBe(a.createdAt);
-    expect(events[1]?.at).toBe(updated.updatedAt);
+    expect(events[0]?.at).toBe(toIsoString(a.createdAt));
+    expect(events[1]?.at).toBe(toIsoString(updated.updatedAt));
     expect(
       store.writes.every((write) => (write.events?.length ?? 0) <= 1)
     ).toBe(true);
@@ -37,10 +47,12 @@ describe("task change events", () => {
     const { store, tasks } = recorded();
     const parent = await tasks.create({ title: "Parent" });
     const target = await tasks.create({ title: "Target" });
-    const child = await tasks.create(
-      { tags: ["review"], title: "Child" },
-      { dependsOn: [{ id: target.id }], parent: { id: parent.id } }
-    );
+    const child = await tasks.create({
+      dependsOn: [target.id],
+      parentId: parent.id,
+      tags: ["review"],
+      title: "Child",
+    });
 
     const event = store.events().at(-1);
     expect(event).toEqual({
@@ -58,13 +70,11 @@ describe("task change events", () => {
   test("before and after span the whole batch, once per task", async () => {
     const { store, tasks } = recorded();
     const task = await tasks.create({ tags: ["review"], title: "T" });
-    await tasks.change({
-      operations: [
-        { kind: "task.update", patch: { tags: [] }, task: { id: task.id } },
-        { kind: "task.set_status", status: "active", task: { id: task.id } },
-        { kind: "task.update", patch: { title: "U" }, task: { id: task.id } },
-      ],
-    });
+    await tasks.update([
+      { id: task.id, tags: [] },
+      { id: task.id, status: "active" },
+      { id: task.id, title: "U" },
+    ]);
 
     const event = store.events().at(-1);
     expect(event?.tasks).toHaveLength(1);
@@ -78,16 +88,67 @@ describe("task change events", () => {
     expect(event?.tasks[0]?.before?.tags).toEqual(["review"]);
   });
 
+  test("subtree moves include re-pathed descendants in putTasks, expectedRevisions, and TaskEvent.tasks", async () => {
+    const { store, tasks } = recorded();
+    const [rootA, childA, grandA, rootB] = await tasks.create([
+      { key: "rootA", title: "Root A" },
+      { key: "childA", parentId: "rootA", title: "Child A" },
+      { key: "grandA", parentId: "childA", title: "Grand A" },
+      { key: "rootB", title: "Root B" },
+    ]);
+
+    const moved = await tasks.move(rootA?.id ?? "", rootB?.id ?? null);
+    const write = store.writes.at(-1);
+    const event = store.events().at(-1);
+
+    expect(write?.putTasks?.map((t) => t.id)).toEqual([
+      rootA?.id,
+      childA?.id,
+      grandA?.id,
+    ]);
+    expect(write?.expectedRevisions).toEqual({
+      [rootA?.id ?? ""]: rootA?.revision,
+      [childA?.id ?? ""]: childA?.revision,
+      [grandA?.id ?? ""]: grandA?.revision,
+      [rootB?.id ?? ""]: rootB?.revision,
+    });
+    expect(event?.tasks).toEqual([
+      {
+        after: moved,
+        before: rootA,
+        id: rootA?.id,
+      },
+      {
+        after: {
+          ...childA,
+          depth: 2,
+          path: "000002000001000001",
+          revision: 2,
+          updatedAt: moved.updatedAt,
+        },
+        before: childA,
+        id: childA?.id,
+      },
+      {
+        after: {
+          ...grandA,
+          depth: 3,
+          path: "000002000001000001000001",
+          revision: 2,
+          updatedAt: moved.updatedAt,
+        },
+        before: grandA,
+        id: grandA?.id,
+      },
+    ]);
+  });
+
   test("edge-only batches carry edges and no tasks; a round trip nets to nothing", async () => {
     const { store, tasks } = recorded();
     const a = await tasks.create({ title: "A" });
     const b = await tasks.create({ title: "B" });
     const c = await tasks.create({ title: "C" });
-    await tasks.change({
-      operations: [
-        { dependsOn: { id: b.id }, kind: "dependency.add", task: { id: a.id } },
-      ],
-    });
+    await tasks.addDependency(a.id, b.id);
     expect(store.events().at(-1)).toEqual({
       at: expect.any(String),
       dependencies: {
@@ -100,40 +161,50 @@ describe("task change events", () => {
     });
 
     const before = store.events().length;
-    await tasks.change({
-      operations: [
-        {
-          dependsOn: { id: b.id },
-          kind: "dependency.remove",
-          task: { id: a.id },
-        },
-        { dependsOn: { id: b.id }, kind: "dependency.add", task: { id: a.id } },
-        { dependsOn: { id: c.id }, kind: "dependency.add", task: { id: a.id } },
-        {
-          dependsOn: { id: c.id },
-          kind: "dependency.remove",
-          task: { id: a.id },
-        },
-      ],
-    });
+    await tasks.update([
+      { dependsOn: { remove: [b.id] }, id: a.id },
+      { dependsOn: { add: [b.id, c.id] }, id: a.id },
+      { dependsOn: { remove: [c.id] }, id: a.id },
+    ]);
     expect(store.events()).toHaveLength(before);
   });
 
-  test("a batch that changes nothing commits no event", async () => {
+  test("a no-op update commits no event and leaves updatedAt and revision unchanged", async () => {
     const { store, tasks } = recorded();
     const parent = await tasks.create({ title: "Parent" });
-    const task = await tasks.create(
-      { title: "T" },
-      { parent: { id: parent.id } }
-    );
-    const before = store.events().length;
-    await tasks.change({
-      operations: [
-        { kind: "task.set_status", status: "open", task: { id: task.id } },
-        { kind: "task.move", parent: { id: parent.id }, task: { id: task.id } },
-      ],
+    const task = await tasks.create({
+      metadata: { k: 1 },
+      parentId: parent.id,
+      tags: ["x"],
+      title: "T",
     });
+    const before = store.events().length;
+    const result = await tasks.update(task.id, {
+      metadata: { k: 1 },
+      parentId: parent.id,
+      status: "open",
+      tags: ["x"],
+      title: "T",
+    });
+    expect(result).toEqual(task);
     expect(store.events()).toHaveLength(before);
+  });
+
+  test("a batch field round trip nets to nothing and preserves updatedAt and revision", async () => {
+    const { store, tasks } = recorded();
+    const task = await tasks.create({ title: "A" });
+    const beforeEvents = store.events().length;
+
+    const [first, second] = await tasks.update([
+      { id: task.id, title: "B" },
+      { id: task.id, title: "A" },
+    ]);
+
+    expect(first).toEqual(task);
+    expect(second).toEqual(task);
+    expect(store.writes.at(-1)?.putTasks).toBeUndefined();
+    expect(store.events()).toHaveLength(beforeEvents);
+    expect(await tasks.get(task.id)).toEqual(task);
   });
 
   test("a refused batch commits nothing", async () => {
@@ -141,22 +212,20 @@ describe("task change events", () => {
     const task = await tasks.create({ title: "T" });
     const before = store.writes.length;
     await expect(
-      tasks.change({
-        operations: [
-          { kind: "task.update", patch: { title: "U" }, task: { id: task.id } },
-          { kind: "task.update", patch: {}, task: { id: "tk-missing" } },
-        ],
-      })
+      tasks.update([
+        { id: task.id, title: "U" },
+        { id: "tk-missing", title: "X" },
+      ])
     ).rejects.toThrow();
     expect(store.writes).toHaveLength(before);
   });
 
-  test("remove carries the removed record and every edge it dropped", async () => {
+  test("delete carries the removed record and every edge it dropped", async () => {
     const { store, tasks } = recorded();
     const a = await tasks.create({ title: "A" });
-    const b = await tasks.create({ title: "B" }, { dependsOn: [{ id: a.id }] });
-    const c = await tasks.create({ title: "C" }, { dependsOn: [{ id: b.id }] });
-    await tasks.remove(b.id);
+    const b = await tasks.create({ dependsOn: [a.id], title: "B" });
+    const c = await tasks.create({ dependsOn: [b.id], title: "C" });
+    await tasks.delete(b.id);
 
     expect(store.events().at(-1)).toEqual({
       at: expect.any(String),
@@ -178,18 +247,30 @@ class TransactionalStore implements TaskStore {
   readonly #inner = new MemoryTaskStore();
   #turn: Promise<unknown> = Promise.resolve();
 
+  children(parentId: Parameters<TaskStore["children"]>[0]) {
+    return this.#inner.children(parentId);
+  }
+
   commit(write: TaskStoreWrite): Promise<void> {
     return this.#inner.commit(write);
+  }
+
+  dependenciesOf(ids: Parameters<TaskStore["dependenciesOf"]>[0]) {
+    return this.#inner.dependenciesOf(ids);
   }
 
   get(id: Parameters<TaskStore["get"]>[0]) {
     return this.#inner.get(id);
   }
 
-  async snapshot(): Promise<TaskSnapshot> {
-    const snapshot = await this.#inner.snapshot();
+  list(query?: Parameters<TaskStore["list"]>[0]) {
+    return this.#inner.list(query);
+  }
+
+  async listDependencies() {
+    const dependencies = await this.#inner.listDependencies();
     await new Promise((resolve) => setTimeout(resolve, 5));
-    return snapshot;
+    return dependencies;
   }
 
   transaction<T>(work: (view: TaskStore) => Promise<T>): Promise<T> {
@@ -202,41 +283,27 @@ class TransactionalStore implements TaskStore {
 describe("store transactions", () => {
   test("two instances over a transactional store cannot close a cycle", async () => {
     const store = new TransactionalStore();
+    const clock = makeClock();
     const first = new Tasks({ clock, store });
     const second = new Tasks({ clock, store });
     const a = await first.create({ title: "A" });
     const b = await first.create({ title: "B" });
 
     const results = await Promise.allSettled([
-      first.change({
-        operations: [
-          {
-            dependsOn: { id: b.id },
-            kind: "dependency.add",
-            task: { id: a.id },
-          },
-        ],
-      }),
-      second.change({
-        operations: [
-          {
-            dependsOn: { id: a.id },
-            kind: "dependency.add",
-            task: { id: b.id },
-          },
-        ],
-      }),
+      first.addDependency(a.id, b.id),
+      second.addDependency(b.id, a.id),
     ]);
 
     expect(results.map((result) => result.status).sort()).toEqual([
       "fulfilled",
       "rejected",
     ]);
-    expect((await store.snapshot()).dependencies).toHaveLength(1);
+    expect(await store.listDependencies()).toHaveLength(1);
   });
 
-  test("inUse may write through another instance over the store while remove waits on it", async () => {
+  test("inUse may write through another instance over the store while delete waits on it", async () => {
     const store = new TransactionalStore();
+    const clock = makeClock();
     const writer = new Tasks({ clock, store });
     const other = await writer.create({ title: "Other" });
     const guarded = new Tasks({
@@ -249,16 +316,15 @@ describe("store transactions", () => {
     });
     const target = await guarded.create({ title: "Target" });
 
-    await expect(guarded.remove(target.id)).resolves.toMatchObject({
-      id: target.id,
-    });
+    await expect(guarded.delete(target.id)).resolves.toBeUndefined();
     await writer.update(other.id, { title: "After" });
-    const titles = (await store.snapshot()).tasks.map((task) => task.title);
+    const titles = (await store.list()).map((task) => task.title);
     expect(titles).toEqual(["After"]);
   });
 
-  test("remove checks the task again after inUse, against the store as it is then", async () => {
+  test("delete checks the task again after inUse, against the store as it is then", async () => {
     const store = new TransactionalStore();
+    const clock = makeClock();
     const writer = new Tasks({ clock, store });
     let during: (id: string) => Promise<unknown> = () => Promise.resolve();
     const guarded = new Tasks({
@@ -275,42 +341,33 @@ describe("store transactions", () => {
       } catch (error) {
         return error instanceof TaskError ? error.code : String(error);
       }
-      return "removed";
+      return "deleted";
     };
 
     const parent = await guarded.create({ title: "Parent" });
-    during = (id) => writer.create({ title: "Child" }, { parent: { id } });
-    expect(await code(guarded.remove(parent.id))).toBe("invalid_operation");
+    during = (id) => writer.create({ parentId: id, title: "Child" });
+    expect(await code(guarded.delete(parent.id))).toBe("invalid_operation");
 
     const tokened = await guarded.create({ title: "Tokened" });
     during = (id) => writer.update(id, { title: "Moved on" });
     expect(
       await code(
-        guarded.remove(tokened.id, { expectedUpdatedAt: tokened.updatedAt })
+        guarded.delete(tokened.id, { expectedRevision: tokened.revision })
       )
-    ).toBe("conflict");
+    ).toBe("revision_conflict");
 
     const gone = await guarded.create({ title: "Gone" });
-    during = (id) => writer.remove(id);
-    expect(await code(guarded.remove(gone.id))).toBe("not_found");
+    during = (id) => writer.delete(id);
+    expect(await code(guarded.delete(gone.id))).toBe("not_found");
 
     const target = await guarded.create({ title: "Target" });
     const anchor = await guarded.create({ title: "Anchor" });
     during = async (id) => {
       await writer.update(id, { tags: ["late"] });
-      await writer.change({
-        operations: [
-          {
-            dependsOn: { id: anchor.id },
-            kind: "dependency.add",
-            task: { id },
-          },
-        ],
-      });
+      await writer.addDependency(id, anchor.id);
     };
-    const removed = await guarded.remove(target.id);
-    expect(removed.tags).toEqual(["late"]);
-    const { dependencies, tasks } = await store.snapshot();
+    await expect(guarded.delete(target.id)).resolves.toBeUndefined();
+    const { dependencies, tasks } = await loadSnapshot(store);
     expect(tasks.map((task) => task.id)).not.toContain(target.id);
     expect(dependencies).toEqual([]);
   });

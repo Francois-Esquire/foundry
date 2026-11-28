@@ -1,3 +1,4 @@
+import type { ExpectedRevisionEntry } from "@foundry/lib/revision";
 import { Context, type Effect } from "effect";
 import type {
   ConcurrencyPool,
@@ -15,10 +16,7 @@ import type {
   WriteConflictError,
 } from "../domain";
 
-export interface ExpectedRevision<Id extends string> {
-  readonly id: Id;
-  readonly revision: number | null;
-}
+export type ExpectedRevision<Id extends string> = ExpectedRevisionEntry<Id>;
 
 export interface ExpectedRevisions {
   readonly runs?: readonly ExpectedRevision<RunId>[];
@@ -37,7 +35,12 @@ export interface QueueWrite {
   readonly suspensions?: readonly Suspension[];
 }
 
+export interface QueueStoreCapabilities {
+  readonly watermark?: boolean;
+}
+
 export interface QueueStoreService {
+  readonly capabilities?: QueueStoreCapabilities;
   readonly commit: (
     write: QueueWrite
   ) => Effect.Effect<void, StoreError | WriteConflictError>;

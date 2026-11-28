@@ -19,8 +19,8 @@ import type { ChangeLog } from "~/lib/events/log";
 import type { WorkspaceRecords } from "~/lib/events/records";
 import { RecordsGate } from "~/lib/events/records-gate";
 import { sourceKey, TASKS } from "~/lib/events/source";
-import type { OwnerLiveness } from "~/lib/owner-liveness";
-import { PORTABLE_OWNER_LIVENESS } from "~/lib/owner-liveness";
+import type { OwnerLiveness } from "~/lib/recovery/liveness";
+import { PORTABLE_OWNER_LIVENESS } from "~/lib/recovery/liveness";
 
 const TASKS_KEY = sourceKey(TASKS) ?? "tasks";
 
@@ -78,31 +78,17 @@ export class DatabaseWorkspaceRecords implements WorkspaceRecords {
       dependenciesOf: (ids) => this.#call(() => store.dependenciesOf(ids)),
       get: (id) => this.#call(() => store.get(id)),
       list: (query) => this.#call(() => store.list(query)),
-      snapshot: () => this.#call(() => store.snapshot()),
+      listDependencies: () => this.#call(() => store.listDependencies()),
       transaction: (work) =>
         committing(() =>
           store.transaction((view) =>
             work({
-              ...(view.children === undefined
-                ? {}
-                : {
-                    children: (parentId) =>
-                      view.children?.(parentId) ?? Promise.resolve([]),
-                  }),
+              children: (parentId) => view.children(parentId),
               commit: (write) => storing(view.commit(write)),
-              ...(view.dependenciesOf === undefined
-                ? {}
-                : {
-                    dependenciesOf: (ids) =>
-                      view.dependenciesOf?.(ids) ?? Promise.resolve([]),
-                  }),
+              dependenciesOf: (ids) => view.dependenciesOf(ids),
               get: (id) => view.get(id),
-              ...(view.list === undefined
-                ? {}
-                : {
-                    list: (query) => view.list?.(query) ?? Promise.resolve([]),
-                  }),
-              snapshot: () => view.snapshot(),
+              list: (query) => view.list(query),
+              listDependencies: () => view.listDependencies(),
             })
           )
         ),

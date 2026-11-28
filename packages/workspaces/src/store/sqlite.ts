@@ -4,9 +4,9 @@ import { buildPage, pageLimit } from "@foundry/lib/pagination";
 import { ownedWrite } from "@foundry/lib/plain-json";
 import {
   assertScope,
-  batches,
   replacing,
-  SQLITE_MAX_PARAMETERS,
+  resolveMaxParameters,
+  rowBatches,
   type SqliteDatabase,
   type SqliteTransaction,
   storableText,
@@ -24,6 +24,7 @@ import type {
   EntryCountQuery,
   EntryPageQuery,
   WorkspaceSave,
+  WorkspaceSelector,
   WorkspaceStore,
   WorkspaceStoreWrite,
 } from "./index";
@@ -42,6 +43,7 @@ export type WorkspaceTransaction = SqliteTransaction;
 
 export interface SqliteWorkspaceStoreOptions {
   readonly database: WorkspaceDatabase;
+  readonly maxParameters?: number;
   readonly onCommit?: (
     transaction: WorkspaceTransaction,
     write: WorkspaceStoreWrite
@@ -69,6 +71,7 @@ const REENTRY =
 
 export class SqliteWorkspaceStore implements WorkspaceStore {
   readonly #database: WorkspaceDatabase;
+  readonly #maxParameters: number;
   readonly #scope: string;
   readonly #onCommit: SqliteWorkspaceStoreOptions["onCommit"];
   readonly #turns = new Turns(REENTRY);
@@ -76,6 +79,7 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
   constructor(options: SqliteWorkspaceStoreOptions) {
     assertScope(options.scope);
     this.#database = options.database;
+    this.#maxParameters = resolveMaxParameters(options.maxParameters);
     this.#scope = options.scope;
     this.#onCommit = options.onCommit;
   }
@@ -110,6 +114,7 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
         work(
           new SqliteWorkspaceStore({
             database: transaction,
+            maxParameters: this.#maxParameters,
             scope: this.#scope,
             ...(this.#onCommit === undefined
               ? {}
@@ -121,8 +126,17 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
   }
 
   getWorkspace(
-    workspaceId: WorkspaceId
+    selector: WorkspaceSelector
   ): Promise<WorkspaceRegistration | null> {
+    if (typeof selector === "string") {
+      return this.#getById(selector);
+    }
+    return "path" in selector
+      ? this.#oldest(selector.path, workspaces.sourcePath)
+      : this.#oldest(selector.sourceId, workspaces.sourceId);
+  }
+
+  #getById(workspaceId: WorkspaceId): Promise<WorkspaceRegistration | null> {
     return this.#turns.run(async () => {
       if (!storableText(workspaceId)) {
         return null;
@@ -135,16 +149,6 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
         );
       return row ? registrationOf(row) : null;
     });
-  }
-
-  findWorkspaceByPath(path: string): Promise<WorkspaceRegistration | null> {
-    return this.#oldest(path, workspaces.sourcePath);
-  }
-
-  findWorkspaceBySourceId(
-    sourceId: string
-  ): Promise<WorkspaceRegistration | null> {
-    return this.#oldest(sourceId, workspaces.sourceId);
   }
 
   listWorkspaces(
@@ -359,7 +363,7 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
     workspaceId: WorkspaceId,
     ids: readonly WorkspaceEntryId[]
   ): Promise<void> {
-    for (const batch of batches(ids, SQLITE_MAX_PARAMETERS - 2)) {
+    for (const batch of rowBatches(ids, 1, this.#maxParameters, 2)) {
       await transaction
         .delete(workspaceEntries)
         .where(
@@ -377,7 +381,7 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
     entries: readonly WorkspaceEntry[]
   ): Promise<void> {
     const rows = entries.map((entry) => rowOfEntry(this.#scope, entry));
-    for (const batch of batches(rows, SQLITE_MAX_PARAMETERS / ENTRY_COLUMNS)) {
+    for (const batch of rowBatches(rows, ENTRY_COLUMNS, this.#maxParameters)) {
       await transaction
         .insert(workspaceEntries)
         .values(batch)
@@ -595,9 +599,9 @@ function registrationPuts(at: string, workspace: WorkspaceRegistration): Put[] {
     [`${at}.source.kind`, workspace.source.kind, "text"],
     [`${at}.source.path`, workspace.source.path, "text"],
     [`${at}.source.sourceId`, workspace.source.sourceId, "text"],
-    [`${at}.createdAt`, workspace.createdAt, "time"],
-    [`${at}.updatedAt`, workspace.updatedAt, "time"],
-    [`${at}.lastReconciledAt`, workspace.lastReconciledAt, "time"],
+    [`${at}.createdAt`, workspace.createdAt, "integer"],
+    [`${at}.updatedAt`, workspace.updatedAt, "integer"],
+    [`${at}.lastReconciledAt`, workspace.lastReconciledAt, "integer"],
   ];
 }
 
@@ -608,8 +612,8 @@ function entryPuts(at: string, entry: WorkspaceEntry): Put[] {
     [`${at}.type`, entry.type, "text"],
     [`${at}.name`, entry.name, "text"],
     [`${at}.path`, entry.path, "text"],
-    [`${at}.createdAt`, entry.createdAt, "time"],
-    [`${at}.updatedAt`, entry.updatedAt, "time"],
+    [`${at}.createdAt`, entry.createdAt, "integer"],
+    [`${at}.updatedAt`, entry.updatedAt, "integer"],
   ];
   switch (entry.type) {
     case "file":

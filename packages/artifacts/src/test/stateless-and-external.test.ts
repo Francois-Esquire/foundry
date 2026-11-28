@@ -12,13 +12,13 @@ import { libsqlDatabases } from "./helpers/sqlite";
 
 const DIGEST_A = "a".repeat(64);
 const DIGEST_B = "b".repeat(64);
-const FIXED_TIME = new Date("2026-06-01T12:00:00.000Z");
+const FIXED_TIME = Date.parse("2026-06-01T12:00:00.000Z");
 
 describe("ArtifactChange.putBlob path lookup", () => {
-  it("uses findBlobByPath instead of scanning listBlobs when available", async () => {
+  it("uses getBlobByPath instead of scanning listBlobs when available", async () => {
     const base = new MemoryArtifactStore();
     const listBlobs = vi.spyOn(base, "listBlobs");
-    const findBlobByPath = vi.spyOn(base, "findBlobByPath");
+    const getBlobByPath = vi.spyOn(base, "getBlobByPath");
     const blobA = {
       byteLength: 4,
       createdAt: FIXED_TIME,
@@ -39,14 +39,14 @@ describe("ArtifactChange.putBlob path lookup", () => {
     await expect(change.putBlob(blobB)).rejects.toThrow(
       "Blob backing path already belongs to another blob"
     );
-    expect(findBlobByPath).toHaveBeenCalledWith("r2/a");
+    expect(getBlobByPath).toHaveBeenCalledWith("r2/a");
     expect(listBlobs).not.toHaveBeenCalled();
 
     await change.putBlob({ ...blobB, path: "r2/b" });
     expect(listBlobs).not.toHaveBeenCalled();
   });
 
-  it("falls back to listBlobs when a custom store omits findBlobByPath", async () => {
+  it("falls back to listBlobs when a custom store omits getBlobByPath", async () => {
     const base = new MemoryArtifactStore();
     const blobA = {
       byteLength: 4,
@@ -89,9 +89,9 @@ describe("ArtifactChange.putBlob path lookup", () => {
       path: "objects/ab/cd",
     };
     await store.commit({ putBlobs: [blob] });
-    expect(await store.findBlobByPath("objects/ab/cd")).toEqual(blob);
-    expect(await store.findBlobByPath("objects/missing")).toBeNull();
-    expect(await store.findBlobByPath("bad\u0000path")).toBeNull();
+    expect(await store.getBlobByPath("objects/ab/cd")).toEqual(blob);
+    expect(await store.getBlobByPath("objects/missing")).toBeNull();
+    expect(await store.getBlobByPath("bad\u0000path")).toBeNull();
   });
 });
 
@@ -103,7 +103,7 @@ describe("pre-staged external blob input and stateless transactions", () => {
       seq += 1;
       return `id-${String(seq)}`;
     };
-    const clock = () => new Date(FIXED_TIME.getTime() + seq * 1000);
+    const clock = () => FIXED_TIME + seq * 1000;
 
     const { effects, value: created } = await runArtifactTransaction(
       store,
@@ -130,7 +130,7 @@ describe("pre-staged external blob input and stateless transactions", () => {
     );
 
     expect(created.id).toBe("id-1");
-    expect(created.createdAt).toEqual(new Date("2026-06-01T12:00:01.000Z"));
+    expect(created.createdAt).toBe(Date.parse("2026-06-01T12:00:01.000Z"));
     expect(effects.changed.has(created.id)).toBe(true);
     expect(effects.published.size).toBe(0);
 
@@ -221,11 +221,11 @@ describe("pre-staged external blob input and stateless transactions", () => {
     const base = new MemoryArtifactStore();
     const cloudLike: ArtifactStore = {
       commit: (write) => base.commit(write),
-      findBlobByPath: (path) => base.findBlobByPath(path),
       findBlobs: (digest) => base.findBlobs(digest),
       findReferences: (id) => base.findReferences(id),
       getArtifact: (id) => base.getArtifact(id),
       getBlob: (id) => base.getBlob(id),
+      getBlobByPath: (path) => base.getBlobByPath(path),
       getContent: (id) => base.getContent(id),
       listArtifacts: async (query) => {
         const listing = await base.listArtifacts(query);
@@ -259,8 +259,8 @@ describe("pre-staged external blob input and stateless transactions", () => {
   it("uses targeted lookups and paginated scans instead of unbounded listBlobs/listContents", async () => {
     const base = new MemoryArtifactStore();
     const counts = {
-      findContent: 0,
-      findContentByTag: 0,
+      getContentByLookup: 0,
+      getContentByTag: 0,
       listBlobs: 0,
       listBlobsPage: 0,
       listContents: 0,
@@ -269,21 +269,21 @@ describe("pre-staged external blob input and stateless transactions", () => {
     const track = (inner: ArtifactStore): ArtifactStore => {
       const wrapped: ArtifactStore = {
         commit: (write) => inner.commit(write),
-        findBlobByPath: (path) =>
-          inner.findBlobByPath?.(path) ?? Promise.resolve(null),
         findBlobs: (digest) => inner.findBlobs(digest),
-        findContent: (id, by) => {
-          counts.findContent += 1;
-          return inner.findContent?.(id, by) ?? Promise.resolve(null);
-        },
-        findContentByTag: (id, tag) => {
-          counts.findContentByTag += 1;
-          return inner.findContentByTag?.(id, tag) ?? Promise.resolve(null);
-        },
         findReferences: (id) => inner.findReferences(id),
         getArtifact: (id) => inner.getArtifact(id),
         getBlob: (id) => inner.getBlob(id),
+        getBlobByPath: (path) =>
+          inner.getBlobByPath?.(path) ?? Promise.resolve(null),
         getContent: (id) => inner.getContent(id),
+        getContentByLookup: (id, by) => {
+          counts.getContentByLookup += 1;
+          return inner.getContentByLookup?.(id, by) ?? Promise.resolve(null);
+        },
+        getContentByTag: (id, tag) => {
+          counts.getContentByTag += 1;
+          return inner.getContentByTag?.(id, tag) ?? Promise.resolve(null);
+        },
         listArtifacts: (query) => inner.listArtifacts(query),
         listBlobs: () => {
           counts.listBlobs += 1;
@@ -326,12 +326,16 @@ describe("pre-staged external blob input and stateless transactions", () => {
       throw new Error("Expected initial content");
     }
     await artifacts.tag(firstId, "v1");
-    expect(counts.findContentByTag).toBe(1);
+    expect(counts.getContentByTag).toBe(1);
     await expect(
-      artifacts.findContent(created.id, { messageId: "m1", sessionId: "s1" })
+      artifacts.getContent({
+        artifactId: created.id,
+        messageId: "m1",
+        sessionId: "s1",
+      })
     ).resolves.toMatchObject({ id: firstId });
-    expect(counts.findContent).toBe(1);
-    await artifacts.sweep({ olderThan: new Date(Date.now() + 10_000) });
+    expect(counts.getContentByLookup).toBe(1);
+    await artifacts.sweep({ olderThan: Date.now() + 10_000 });
     expect(counts.listContentsPage).toBeGreaterThan(0);
     expect(counts.listBlobsPage).toBeGreaterThan(0);
     expect(counts.listContents).toBe(0);
@@ -341,9 +345,9 @@ describe("pre-staged external blob input and stateless transactions", () => {
 
 function withoutTotalAndSurrogates(store: ArtifactStore): ArtifactStore {
   const wrap = (inner: ArtifactStore): ArtifactStore => {
-    const findBlobByPath = inner.findBlobByPath?.bind(inner);
-    const findContent = inner.findContent?.bind(inner);
-    const findContentByTag = inner.findContentByTag?.bind(inner);
+    const getBlobByPath = inner.getBlobByPath?.bind(inner);
+    const getContentByLookup = inner.getContentByLookup?.bind(inner);
+    const getContentByTag = inner.getContentByTag?.bind(inner);
     const listBlobsPage = inner.listBlobsPage?.bind(inner);
     const listContentsPage = inner.listContentsPage?.bind(inner);
     const base: ArtifactStore = {
@@ -351,20 +355,20 @@ function withoutTotalAndSurrogates(store: ArtifactStore): ArtifactStore {
       ...(inner.durability === undefined
         ? {}
         : { durability: inner.durability }),
-      ...(findBlobByPath === undefined
-        ? {}
-        : { findBlobByPath: (path) => findBlobByPath(path) }),
       findBlobs: (digest) => inner.findBlobs(digest),
-      ...(findContent === undefined
-        ? {}
-        : { findContent: (id, by) => findContent(id, by) }),
-      ...(findContentByTag === undefined
-        ? {}
-        : { findContentByTag: (id, tag) => findContentByTag(id, tag) }),
       findReferences: (id) => inner.findReferences(id),
       getArtifact: (id) => inner.getArtifact(id),
       getBlob: (id) => inner.getBlob(id),
+      ...(getBlobByPath === undefined
+        ? {}
+        : { getBlobByPath: (path) => getBlobByPath(path) }),
       getContent: (id) => inner.getContent(id),
+      ...(getContentByLookup === undefined
+        ? {}
+        : { getContentByLookup: (id, by) => getContentByLookup(id, by) }),
+      ...(getContentByTag === undefined
+        ? {}
+        : { getContentByTag: (id, tag) => getContentByTag(id, tag) }),
       listArtifacts: async (query) => {
         const listing = await inner.listArtifacts(query);
         return { artifacts: listing.artifacts };

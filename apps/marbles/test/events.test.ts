@@ -18,15 +18,15 @@ import {
 import { ChangeRecorder, DatabaseChangeLog } from "~/database/changes";
 import { openDatabase } from "~/database/open";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
+import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import type { Engine } from "~/lib/engine";
-import { DELIVERY_POLL_MS, Delivery, retryDelay } from "~/lib/events/delivery";
+import { DELIVERY_POLL_MS, Delivery, retryDelay } from "~/lib/events";
 import type { ChangeLog } from "~/lib/events/log";
 import { CHANGE_BATCH, MemoryChangeLog } from "~/lib/events/log";
 import type { WorkspaceRecords } from "~/lib/events/records";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
 import type { Fact, Handler } from "~/lib/events/source";
 import { TASKS } from "~/lib/events/source";
-import { NODE_OWNER_LIVENESS } from "~/lib/node-host-liveness";
 import { recordSpawned } from "~/process/spawned";
 import { ManualClock } from "./helpers/clock";
 import { testEngine } from "./helpers/engine";
@@ -105,7 +105,7 @@ async function places(
 async function storedTitles(state: string): Promise<string[]> {
   const records = machine.records(state);
   try {
-    return (await records.taskStore.snapshot()).tasks.map((task) => task.title);
+    return (await records.taskStore.list()).map((task) => task.title);
   } finally {
     await records.close();
   }
@@ -512,17 +512,9 @@ describe("observing tasks", () => {
     await engine.start();
     const a = await tasks.create({ title: "A" });
     const b = await tasks.create({ title: "B" });
-    await tasks.change({
-      operations: [
-        { dependsOn: { id: b.id }, kind: "dependency.add", task: { id: a.id } },
-      ],
-    });
-    await tasks.change({
-      operations: [
-        { kind: "task.set_status", status: "open", task: { id: a.id } },
-      ],
-    });
-    await tasks.remove(a.id);
+    await tasks.addDependency(a.id, b.id);
+    await tasks.update(a.id, { status: "open" });
+    await tasks.delete(a.id);
     await vi.waitFor(() => expect(seen).toHaveLength(4));
     await engine.stop();
 
@@ -845,13 +837,14 @@ describe("delivery lifecycle", () => {
     await new Tasks({ store: second.taskStore }).create({
       title: "From second",
     });
-    expect(
-      (await first.taskStore.snapshot()).tasks.map((task) => task.title)
-    ).toEqual(["From first", "From second"]);
+    expect((await first.taskStore.list()).map((task) => task.title)).toEqual([
+      "From first",
+      "From second",
+    ]);
 
     await shutDown(first);
-    await expect(first.taskStore.snapshot()).rejects.toThrow(CLOSED);
-    expect((await second.taskStore.snapshot()).tasks).toHaveLength(2);
+    await expect(first.taskStore.list()).rejects.toThrow(CLOSED);
+    expect(await second.taskStore.list()).toHaveLength(2);
   });
 
   it("stopping waits for the running handler before delivery is given up", async () => {
@@ -1105,8 +1098,8 @@ describe("delivery across processes", () => {
       script,
       `import { openDatabase } from ${JSON.stringify(resolvePath("src/database/open.ts"))};
 import { DatabaseWorkspaceRecords } from ${JSON.stringify(resolvePath("src/database/tasks.ts"))};
-import { NODE_OWNER_LIVENESS } from ${JSON.stringify(resolvePath("src/lib/node-host-liveness.ts"))};
-import { Delivery } from ${JSON.stringify(resolvePath("src/lib/events/delivery.ts"))};
+import { NODE_OWNER_LIVENESS } from ${JSON.stringify(resolvePath("src/host/liveness.ts"))};
+import { Delivery } from ${JSON.stringify(resolvePath("src/lib/events/index.ts"))};
 import { TASKS } from ${JSON.stringify(resolvePath("src/lib/events/source.ts"))};
 const opened = await openDatabase(${JSON.stringify(machine.database.file)});
 if (opened === undefined) throw new Error("no database");
@@ -1172,7 +1165,7 @@ setInterval(() => undefined, 1000);
       script,
       `import { openDatabase } from ${JSON.stringify(resolvePath("src/database/open.ts"))};
 import { DatabaseWorkspaceRecords } from ${JSON.stringify(resolvePath("src/database/tasks.ts"))};
-import { NODE_OWNER_LIVENESS } from ${JSON.stringify(resolvePath("src/lib/node-host-liveness.ts"))};
+import { NODE_OWNER_LIVENESS } from ${JSON.stringify(resolvePath("src/host/liveness.ts"))};
 const opened = await openDatabase(${JSON.stringify(machine.database.file)});
 if (opened === undefined) throw new Error("no database");
 const records = new DatabaseWorkspaceRecords({ liveness: NODE_OWNER_LIVENESS, database: opened.database, scope: ${JSON.stringify(basename(state))} });
@@ -1911,7 +1904,7 @@ describe("the delivery timer", () => {
     const script = join(dir, "never-stopped.ts");
     writeFileSync(
       script,
-      `import { Delivery } from ${JSON.stringify(resolvePath("src/lib/events/delivery.ts"))};
+      `import { Delivery } from ${JSON.stringify(resolvePath("src/lib/events/index.ts"))};
 import { MemoryWorkspaceRecords } from ${JSON.stringify(resolvePath("src/lib/events/records.ts"))};
 import { TASKS } from ${JSON.stringify(resolvePath("src/lib/events/source.ts"))};
 const delivery = new Delivery({ print: () => undefined, records: new MemoryWorkspaceRecords() });

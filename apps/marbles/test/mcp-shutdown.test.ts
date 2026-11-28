@@ -285,11 +285,9 @@ export const spinWorkflow = workflow("spin").do(() => spin({}));`
     session
       .request("tools/call", {
         arguments: {
-          operations: [
-            { input: { title: "Held" }, key: "h", kind: "task.create" },
-          ],
+          tasks: [{ title: "Held" }],
         },
-        name: "change_tasks",
+        name: "create_tasks",
       })
       .catch(() => undefined);
     await session.request("tools/list");
@@ -381,9 +379,9 @@ it("lets a stored-task call finish before it exits", async () => {
       session
         .request("tools/call", {
           arguments: {
-            operations: [{ input: { title: key }, key, kind: "task.create" }],
+            tasks: [{ title: key }],
           },
-          name: "change_tasks",
+          name: "create_tasks",
         })
         .catch(() => undefined);
     }

@@ -1,6 +1,7 @@
 // biome-ignore lint/performance/noBarrelFile: Preserve the public package entry point shared with Agents.
 export { Artifacts, type ArtifactsOptions } from "./artifacts";
 export {
+  type BlobFileEntry,
   type BlobFiles,
   type BlobStagingArea,
   CHUNK_BYTES,
@@ -14,8 +15,10 @@ export {
   rootPath,
 } from "./content";
 export {
+  ARTIFACT_ERROR_CODES,
   ArtifactApplicationError,
   ArtifactError,
+  type ArtifactErrorCode,
   ArtifactExistsError,
   ArtifactInUseError,
   ArtifactNotFoundError,
@@ -27,6 +30,7 @@ export {
   FileTooLargeError,
   InvalidArtifactInputError,
   StaleContentError,
+  type StaleContentState,
   TransactionRolledBackError,
 } from "./errors";
 export type { ArtifactId, BlobId, ContentId } from "./ids";
@@ -60,6 +64,7 @@ export type {
   ArtifactSubstrate,
   Content,
   ContentResolved,
+  ContentSelector,
   ContentSummary,
   CreateArtifactInput,
   EntryInput,
@@ -71,6 +76,7 @@ export type {
   FreezeOption,
   ListArtifactsInput,
   ListContentsInput,
+  RecoverOptions,
   ReviseInput,
   TreeChanges,
   WriteFence,

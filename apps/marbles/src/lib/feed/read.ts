@@ -1,10 +1,10 @@
 import type { ArtifactResolved, ArtifactSubstrate } from "@foundry/artifacts";
 import { isUsableContent } from "@foundry/artifacts";
 import { classifyFile } from "@foundry/lib/file-classification";
+import type { FeedMetadata } from "~/lib/feed";
+import { feedMetadataOf, listFeedArtifacts } from "~/lib/feed";
 import type { AskMode, InputDelivery, InputStatus } from "~/lib/feed/entry";
 import { FEED_ENTRY_FILE } from "~/lib/feed/entry";
-import type { FeedMetadata } from "~/lib/feed/publish";
-import { feedMetadataOf, listFeedArtifacts } from "~/lib/feed/publish";
 
 export interface FeedMediaSnapshot {
   readonly bytes?: Uint8Array;
@@ -60,7 +60,7 @@ export function feedReader(
     if (!isUsableContent(content)) {
       return;
     }
-    const version = `${content.id}:${content.updatedAt.toISOString()}`;
+    const version = `${content.id}:${String(content.revision)}:${String(content.updatedAt)}`;
     const cached = cache.get(artifact.id);
     if (cached?.version === version) {
       return cached.entry;
@@ -97,7 +97,7 @@ export function feedReader(
       ...(feed.input ? { input: inputSnapshot(feed.input) } : {}),
       kind: feed.kind,
       media,
-      postedAt: artifact.createdAt.toISOString(),
+      postedAt: new Date(artifact.createdAt).toISOString(),
       run: feed.run,
       step: feed.step,
       title: feed.title,

@@ -24,7 +24,7 @@ describe.each(STORE_KINDS)("%s store: Artifact references", (kind) => {
       artifactId: created.id,
       changes: { put: { "index.html": { bytes: "new" } } },
       contentId: old.id,
-      expectedUpdatedAt: old.updatedAt,
+      expectedRevision: old.revision,
     });
     expect(
       await resolveReference(artifacts, { artifactId: created.id })

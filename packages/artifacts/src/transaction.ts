@@ -3,6 +3,12 @@ import type { StorageNode } from "@foundry/core/storage";
 
 import { isStoragePath, withParentDirectories } from "@foundry/core/storage";
 import { canonicalizeJson } from "@foundry/lib/json";
+import {
+  INITIAL_REVISION,
+  nextRevision,
+  type Revision,
+} from "@foundry/lib/revision";
+import { type Clock, systemClock, type Timestamp } from "@foundry/lib/time";
 import type { BlobEffects } from "./blob-repository";
 import { BlobRepository } from "./blob-repository";
 import type { BlobFiles, ByteInput, Ownership } from "./blob-staging";
@@ -47,6 +53,7 @@ import type {
   ArtifactResolved,
   Content,
   ContentResolved,
+  ContentSelector,
   ContentSummary,
   CreateArtifactInput,
   EntryInput,
@@ -76,7 +83,7 @@ export function operationEffects(): OperationEffects {
 }
 
 export interface TransactionLimits {
-  readonly clock?: () => Date;
+  readonly clock?: Clock;
   readonly files?: BlobFiles;
   readonly id?: () => string;
   readonly maxFileBytes: number;
@@ -84,7 +91,7 @@ export interface TransactionLimits {
 }
 
 export interface ArtifactTransactionOptions {
-  readonly clock?: () => Date;
+  readonly clock?: Clock;
   readonly files?: BlobFiles;
   readonly id?: () => string;
   readonly maxFileBytes?: number;
@@ -216,7 +223,7 @@ export class ArtifactTransaction implements ArtifactOperations {
   }
 
   readonly #change: ArtifactChange;
-  readonly #clock: () => Date;
+  readonly #clock: Clock;
   readonly #effects: OperationEffects;
   readonly #id: () => string;
   readonly #blobs: BlobRepository;
@@ -231,7 +238,7 @@ export class ArtifactTransaction implements ArtifactOperations {
     staging: BlobStaging = new BlobStaging(limits)
   ) {
     this.#change = change;
-    this.#clock = limits.clock ?? (() => new Date());
+    this.#clock = limits.clock ?? systemClock;
     this.#effects = effects;
     this.#id = limits.id ?? (() => crypto.randomUUID());
     this.#blobs = new BlobRepository(change, effects, { ...limits, staging });
@@ -261,7 +268,7 @@ export class ArtifactTransaction implements ArtifactOperations {
 
   async checkWrite(input: WriteInput): Promise<ArtifactResolved> {
     const artifact = await this.#requireArtifact(input.artifactId);
-    fence(artifact, input);
+    fence(artifact, input, this.#change);
     const active = artifact.content;
     if (active && active.state !== "ready") {
       throw new ContentStateError(active.id, active.state, "write");
@@ -278,10 +285,14 @@ export class ArtifactTransaction implements ArtifactOperations {
   }> {
     const artifact = await this.#requireArtifact(input.artifactId);
     const source = await this.#requireOwnContent(artifact, input.contentId);
-    fence(artifact, {
-      expectedContentId: input.contentId,
-      expectedUpdatedAt: input.expectedUpdatedAt,
-    });
+    fence(
+      artifact,
+      {
+        expectedContentId: input.contentId,
+        expectedRevision: input.expectedRevision,
+      },
+      this.#change
+    );
     if (!isUsableContent(source)) {
       throw new ContentStateError(source.id, source.state, "revise");
     }
@@ -323,6 +334,7 @@ export class ArtifactTransaction implements ArtifactOperations {
       } else if (!this.#staging.confirmOwnership(key, now)) {
         throw new StaleContentError(artifact.id, {
           contentId: artifact.contentId,
+          revision: active?.revision ?? null,
           updatedAt: active?.updatedAt ?? null,
         });
       }
@@ -420,7 +432,7 @@ export class ArtifactTransaction implements ArtifactOperations {
     readonly expectedContentId: ContentId;
   }): Promise<ArtifactResolved> {
     const artifact = await this.#requireArtifact(input.artifactId);
-    fence(artifact, input);
+    fence(artifact, input, this.#change);
     const content = await this.#requireContent(input.expectedContentId);
     if (content.state !== "failed") {
       throw new ContentStateError(content.id, content.state, "clear");
@@ -434,10 +446,10 @@ export class ArtifactTransaction implements ArtifactOperations {
     return this.#requireArtifact(artifact.id);
   }
 
-  async delete(id: ArtifactId): Promise<boolean> {
+  async delete(id: ArtifactId): Promise<void> {
     const artifact = await this.#change.getArtifact(id);
     if (!artifact) {
-      return false;
+      throw new ArtifactNotFoundError(id);
     }
     await this.#point(id, null);
     for (const content of await this.#change.listContents(id)) {
@@ -450,7 +462,6 @@ export class ArtifactTransaction implements ArtifactOperations {
       name: artifact.name,
       type: "artifact.removed",
     });
-    return true;
   }
 
   async write(input: WriteInput): Promise<ContentResolved> {
@@ -481,8 +492,9 @@ export class ArtifactTransaction implements ArtifactOperations {
         ...active,
         digest: await digestTree(tree),
         metadata,
+        revision: nextRevision(active.revision),
         tree,
-        updatedAt: nextTime(active, this.#clock),
+        updatedAt: this.#clock(),
       };
       await this.#change.putContent(content);
       this.#releaseTree(active.tree);
@@ -523,17 +535,18 @@ export class ArtifactTransaction implements ArtifactOperations {
 
   async freeze(
     id: ContentId,
-    option: FreezeOption & { readonly expectedUpdatedAt?: Date } = {}
+    option: FreezeOption & { readonly expectedRevision?: Revision } = {}
   ): Promise<Content> {
     const row = await this.#requireContent(id);
-    if (
-      option.expectedUpdatedAt !== undefined &&
-      option.expectedUpdatedAt.getTime() !== row.updatedAt.getTime()
-    ) {
-      throw new StaleContentError(row.artifactId, {
-        contentId: id,
-        updatedAt: row.updatedAt,
-      });
+    if (option.expectedRevision !== undefined) {
+      if (option.expectedRevision !== row.revision) {
+        throw new StaleContentError(row.artifactId, {
+          contentId: id,
+          revision: row.revision,
+          updatedAt: row.updatedAt,
+        });
+      }
+      this.#change.expectContentRevision(id, option.expectedRevision);
     }
     if (!isUsableContent(row)) {
       throw new ContentStateError(id, row.state, "freeze");
@@ -570,7 +583,7 @@ export class ArtifactTransaction implements ArtifactOperations {
     readonly expectedContentId?: ContentId | null;
   }): Promise<ArtifactResolved> {
     const artifact = await this.#requireArtifact(input.artifactId);
-    fence(artifact, input);
+    fence(artifact, input, this.#change);
     const target = await this.#requireOwnContent(artifact, input.contentId);
     const displacesUsable =
       !isUsableContent(target) && isUsableContent(artifact.content);
@@ -630,7 +643,11 @@ export class ArtifactTransaction implements ArtifactOperations {
     if (row.tag === tag) {
       return row;
     }
-    const content = { ...row, tag };
+    const content = {
+      ...row,
+      revision: nextRevision(row.revision),
+      tag,
+    };
     await this.#change.putContent(content);
     this.#effects.changed.add(row.artifactId);
     this.#change.record({
@@ -658,7 +675,12 @@ export class ArtifactTransaction implements ArtifactOperations {
     if (sameJson(row.metadata, metadata)) {
       return row;
     }
-    const content = { ...row, metadata, updatedAt: nextTime(row, this.#clock) };
+    const content = {
+      ...row,
+      metadata,
+      revision: nextRevision(row.revision),
+      updatedAt: this.#clock(),
+    };
     await this.#change.putContent(content);
     this.#effects.changed.add(row.artifactId);
     this.#change.record({
@@ -669,8 +691,21 @@ export class ArtifactTransaction implements ArtifactOperations {
     return content;
   }
 
-  async getContent(id: ContentId): Promise<ContentResolved | null> {
-    const content = await this.#change.getContent(id);
+  async getContent(selector: ContentSelector): Promise<ContentResolved | null> {
+    let content: Content | null;
+    if (typeof selector === "string") {
+      content = await this.#change.getContent(selector);
+    } else if ("tag" in selector) {
+      content = await this.#change.getContentByTag(
+        selector.artifactId,
+        selector.tag
+      );
+    } else {
+      content = await this.#change.getContentByLookup(selector.artifactId, {
+        messageId: selector.messageId,
+        sessionId: selector.sessionId,
+      });
+    }
     if (!content) {
       return null;
     }
@@ -688,13 +723,6 @@ export class ArtifactTransaction implements ArtifactOperations {
     return (await this.#change.listContents(id, input)).map(
       ({ tree: _tree, ...content }) => content
     );
-  }
-
-  findContent(
-    id: ArtifactId,
-    by: { readonly sessionId: string; readonly messageId: string }
-  ): Promise<Content | null> {
-    return this.#change.findContent(id, by);
   }
 
   async deleteContent(input: {
@@ -772,7 +800,7 @@ export class ArtifactTransaction implements ArtifactOperations {
   }
 
   async sweep(input: {
-    readonly olderThan: Date;
+    readonly olderThan: Timestamp;
   }): Promise<{ readonly contents: number; readonly blobs: number }> {
     let contents = 0;
     for (const content of await this.#change.listContents(undefined, {
@@ -930,6 +958,7 @@ export class ArtifactTransaction implements ArtifactOperations {
       frozenAt: null,
       id: contentIdSchema.parse(this.#id()),
       metadata,
+      revision: INITIAL_REVISION,
       state: "ready",
       tag: null,
       tree,
@@ -940,10 +969,11 @@ export class ArtifactTransaction implements ArtifactOperations {
   }
 
   async #markFrozen(row: Content): Promise<Content> {
-    const now = nextTime(row, this.#clock);
+    const now = this.#clock();
     const content: Content = {
       ...row,
       frozenAt: now,
+      revision: nextRevision(row.revision),
       state: "frozen",
       updatedAt: now,
     };
@@ -1012,8 +1042,7 @@ export class ArtifactTransaction implements ArtifactOperations {
   async #assertTagFree(row: Content, tag: string): Promise<void> {
     nonEmpty("tag", tag);
     if (
-      (await this.#change.findContentByTag(row.artifactId, tag, row.id)) !==
-      null
+      (await this.#change.getContentByTag(row.artifactId, tag, row.id)) !== null
     ) {
       throw new DuplicateTagError(row.artifactId, tag);
     }
@@ -1123,18 +1152,32 @@ function assertStoragePaths(changes: TreeChanges): void {
   }
 }
 
-function fence(artifact: ArtifactResolved, expected: WriteFence): void {
+function fence(
+  artifact: ArtifactResolved,
+  expected: WriteFence,
+  change?: ArtifactChange
+): void {
   if (
     (expected.expectedContentId !== undefined &&
       expected.expectedContentId !== artifact.contentId) ||
-    (expected.expectedUpdatedAt !== undefined &&
-      expected.expectedUpdatedAt.getTime() !==
-        artifact.content?.updatedAt.getTime())
+    (expected.expectedRevision !== undefined &&
+      expected.expectedRevision !== artifact.content?.revision)
   ) {
     throw new StaleContentError(artifact.id, {
       contentId: artifact.contentId,
+      revision: artifact.content?.revision ?? null,
       updatedAt: artifact.content?.updatedAt ?? null,
     });
+  }
+  if (expected.expectedContentId !== undefined) {
+    change?.expectArtifactContent(artifact.id, expected.expectedContentId);
+  }
+  if (expected.expectedRevision !== undefined && artifact.content !== null) {
+    change?.expectArtifactContent(artifact.id, artifact.contentId);
+    change?.expectContentRevision(
+      artifact.content.id,
+      expected.expectedRevision
+    );
   }
 }
 
@@ -1168,19 +1211,15 @@ function sameArtifact(left: Artifact, right: Artifact): boolean {
     left.type === right.type &&
     left.status === right.status &&
     left.contentId === right.contentId &&
-    left.createdAt.getTime() === right.createdAt.getTime() &&
-    left.archivedAt?.getTime() === right.archivedAt?.getTime() &&
-    left.publishedAt?.getTime() === right.publishedAt?.getTime() &&
+    left.createdAt === right.createdAt &&
+    left.archivedAt === right.archivedAt &&
+    left.publishedAt === right.publishedAt &&
     sameJson(left.metadata, right.metadata)
   );
 }
 
 function sameJson(left: Readonly<object>, right: Readonly<object>): boolean {
   return canonicalizeJson(left) === canonicalizeJson(right);
-}
-
-function nextTime(row: Content, clock: () => Date): Date {
-  return new Date(Math.max(clock().getTime(), row.updatedAt.getTime() + 1));
 }
 
 function nonEmpty(field: string, value: string): void {

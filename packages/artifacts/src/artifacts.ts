@@ -3,6 +3,8 @@ import type { CommitEffects } from "@foundry/core/storage";
 import { runAfterCommit } from "@foundry/core/storage";
 import { asyncScope } from "@foundry/lib/async-scope";
 import { collectPages } from "@foundry/lib/pagination";
+import type { Revision } from "@foundry/lib/revision";
+import { type Clock, systemClock, type Timestamp } from "@foundry/lib/time";
 import { ReentrantCallError } from "@foundry/lib/turns";
 import { readBlob, requireBlob } from "./blob-repository";
 import type { BlobFiles } from "./blob-staging";
@@ -32,6 +34,7 @@ import type {
   ArtifactSubstrate,
   Content,
   ContentResolved,
+  ContentSelector,
   ContentSummary,
   CreateArtifactInput,
   EntryInputs,
@@ -40,6 +43,7 @@ import type {
   FreezeOption,
   ListArtifactsInput,
   ListContentsInput,
+  RecoverOptions,
   ReviseInput,
   WriteInput,
 } from "./substrate";
@@ -51,11 +55,12 @@ import {
 } from "./transaction";
 
 export interface ArtifactsOptions {
-  readonly clock?: () => Date;
+  readonly clock?: Clock;
   readonly files?: BlobFiles;
   readonly id?: () => string;
   readonly maxFileBytes?: number;
   readonly maxTreeBytes?: number;
+  readonly orphanGraceMs?: number;
   readonly store?: ArtifactStore;
 }
 
@@ -69,14 +74,46 @@ interface StoreTurn {
 
 const storeTurns = asyncScope<StoreTurn>();
 
+const DEFAULT_ORPHAN_GRACE_MS = 0;
+
+function validateOrphanGraceMs(value: number): number {
+  if (!Number.isFinite(value) || value < 0) {
+    throw new RangeError("orphanGraceMs must be a finite number >= 0");
+  }
+  return value;
+}
+
 const REENTRY =
   "[artifacts] The Artifact store was called from inside its own transaction; use the operations passed to that transaction's work instead";
+
+async function loadRetainedBlobPaths(
+  store: ArtifactStore,
+  signal: AbortSignal | undefined
+): Promise<ReadonlySet<string>> {
+  const { listBlobsPage } = store;
+  const blobs =
+    listBlobsPage === undefined
+      ? await store.listBlobs()
+      : await collectPages<
+          Awaited<ReturnType<typeof store.listBlobs>>[number],
+          BlobId
+        >(
+          (blobCursor) =>
+            listBlobsPage.call(
+              store,
+              blobCursor === undefined ? {} : { cursor: blobCursor }
+            ),
+          signal ? { signal } : undefined
+        );
+  return new Set(blobs.flatMap((blob) => (blob.path ? [blob.path] : [])));
+}
 
 export class Artifacts implements ArtifactSubstrate {
   readonly durability: ArtifactStoreDurability;
   readonly #store: ArtifactStore;
   readonly #held: boolean;
   readonly #limits: TransactionLimits;
+  readonly #orphanGraceMs: number;
   readonly #bindings = new Set<(id: ArtifactId) => Promise<void>>();
   readonly #observers = new Set<ArtifactObserver>();
   #tail: Promise<unknown> = Promise.resolve();
@@ -86,6 +123,9 @@ export class Artifacts implements ArtifactSubstrate {
   readonly #ordered = new Map<ArtifactId, Promise<void>>();
 
   constructor(options: ArtifactsOptions = {}) {
+    this.#orphanGraceMs = validateOrphanGraceMs(
+      options.orphanGraceMs ?? DEFAULT_ORPHAN_GRACE_MS
+    );
     this.#store = options.store ?? new MemoryArtifactStore();
     this.durability = this.#store.durability ?? "commit";
     this.#held = this.durability === "host";
@@ -259,7 +299,7 @@ export class Artifacts implements ArtifactSubstrate {
     );
   }
 
-  delete(id: ArtifactId): Promise<boolean> {
+  delete(id: ArtifactId): Promise<void> {
     return this.#inOrder(id, false, () =>
       this.transaction((artifacts) => artifacts.delete(id))
     );
@@ -285,7 +325,7 @@ export class Artifacts implements ArtifactSubstrate {
 
   freeze(
     id: ContentId,
-    option?: FreezeOption & { readonly expectedUpdatedAt?: Date }
+    option?: FreezeOption & { readonly expectedRevision?: Revision }
   ): Promise<Content> {
     return this.#inOrderOfContent(id, () =>
       this.transaction((artifacts) => artifacts.freeze(id, option))
@@ -329,8 +369,8 @@ export class Artifacts implements ArtifactSubstrate {
     );
   }
 
-  getContent(id: ContentId): Promise<ContentResolved | null> {
-    return this.#read((artifacts) => artifacts.getContent(id));
+  getContent(selector: ContentSelector): Promise<ContentResolved | null> {
+    return this.#read((artifacts) => artifacts.getContent(selector));
   }
 
   listContents(
@@ -338,13 +378,6 @@ export class Artifacts implements ArtifactSubstrate {
     input?: ListContentsInput
   ): Promise<readonly ContentSummary[]> {
     return this.#read((artifacts) => artifacts.listContents(id, input));
-  }
-
-  findContent(
-    id: ArtifactId,
-    by: { readonly sessionId: string; readonly messageId: string }
-  ): Promise<Content | null> {
-    return this.#read((artifacts) => artifacts.findContent(id, by));
   }
 
   deleteContent(input: {
@@ -393,12 +426,12 @@ export class Artifacts implements ArtifactSubstrate {
   }
 
   sweep(input: {
-    readonly olderThan: Date;
+    readonly olderThan: Timestamp;
   }): Promise<{ readonly contents: number; readonly blobs: number }> {
     return this.transaction((artifacts) => artifacts.sweep(input));
   }
 
-  async recover(): Promise<void> {
+  async recover(options: RecoverOptions = {}): Promise<void> {
     if (this.#held) {
       throw new Error(
         'Artifacts cannot recover over a store whose commits a host transaction may roll back (durability "host"): files its records stop naming may be named again. Run recover from an Artifacts instance over the durable store, outside the host\'s transaction.'
@@ -408,35 +441,14 @@ export class Artifacts implements ArtifactSubstrate {
     if (refused) {
       throw refused;
     }
-    const { files } = this.#limits;
-    if (files) {
-      await abandonStaging(files);
-      await this.#exclusive(async (store) => {
-        const { listBlobsPage } = store;
-        const blobs =
-          listBlobsPage === undefined
-            ? await store.listBlobs()
-            : await collectPages<
-                Awaited<ReturnType<typeof store.listBlobs>>[number],
-                BlobId
-              >((blobCursor) =>
-                listBlobsPage.call(
-                  store,
-                  blobCursor === undefined ? {} : { cursor: blobCursor }
-                )
-              );
-        const retained = new Set(
-          blobs.flatMap((blob) => (blob.path ? [blob.path] : []))
-        );
-        for await (const path of files.list()) {
-          if (!retained.has(path)) {
-            await files.remove(path);
-          }
-        }
-      });
+    if (options.orphanGraceMs !== undefined) {
+      validateOrphanGraceMs(options.orphanGraceMs);
     }
+    options.signal?.throwIfAborted();
+    await this.#pruneOrphanFiles(options);
     let cursor: ListArtifactsInput["cursor"];
     do {
+      options.signal?.throwIfAborted();
       const page = await this.list({ cursor, includeArchived: true });
       for (const artifact of page.items) {
         for (const apply of this.#bindings) {
@@ -449,6 +461,53 @@ export class Artifacts implements ArtifactSubstrate {
       );
       cursor = page.nextCursor;
     } while (cursor);
+  }
+
+  async #pruneOrphanFiles(options: RecoverOptions): Promise<void> {
+    const { files } = this.#limits;
+    if (!files) {
+      return;
+    }
+    const clock = this.#limits.clock ?? systemClock;
+    const cutoffMs = clock();
+    await abandonStaging(files);
+    const retained = await this.#exclusive((store) =>
+      loadRetainedBlobPaths(store, options.signal)
+    );
+    const graceMs = options.orphanGraceMs ?? this.#orphanGraceMs;
+    const callOptions = options.signal ? { signal: options.signal } : undefined;
+    for await (const entry of files.list(callOptions)) {
+      options.signal?.throwIfAborted();
+      const path = typeof entry === "string" ? entry : entry.path;
+      const modifiedAt =
+        typeof entry === "string" ? undefined : entry.modifiedAt;
+      if (retained.has(path)) {
+        continue;
+      }
+      if (modifiedAt !== undefined) {
+        const modifiedMs = modifiedAt.getTime();
+        if (
+          modifiedMs > cutoffMs ||
+          (graceMs > 0 && cutoffMs - modifiedMs < graceMs)
+        ) {
+          continue;
+        }
+      }
+      const stillOrphan = await this.#exclusive(async (store) => {
+        if (store.getBlobByPath !== undefined) {
+          return (await store.getBlobByPath(path)) === null;
+        }
+        const currentRetained = await loadRetainedBlobPaths(
+          store,
+          options.signal
+        );
+        return !currentRetained.has(path);
+      });
+      if (!stillOrphan) {
+        continue;
+      }
+      await files.remove(path, callOptions);
+    }
   }
 
   #read<T>(

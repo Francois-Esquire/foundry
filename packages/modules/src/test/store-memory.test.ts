@@ -16,13 +16,13 @@ function installation(id: InstallationId, owner: Module): StoredInstallation {
     installation: {
       containerId: null,
       contentId: "content" as ContentId,
-      createdAt: new Date(0),
+      createdAt: 0,
       generation: 0,
       id,
       moduleId: owner.id,
       startAttempts: 0,
       status: "disabled",
-      updatedAt: new Date(0),
+      updatedAt: 0,
     },
   };
 }

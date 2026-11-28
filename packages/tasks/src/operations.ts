@@ -1,158 +1,116 @@
+import type { MetadataPatch } from "@foundry/lib/patch";
+import type { Revision } from "@foundry/lib/revision";
 import { z } from "zod";
 import {
   type JsonObject,
-  type Task,
-  type TaskId,
   type TaskStatus,
+  taskMetadataPatchSchema,
   taskMetadataSchema,
-  taskSchema,
   taskStatusSchema,
 } from "./schema";
 
-export type TaskRef = { readonly id: string } | { readonly key: string };
-
 export interface CreateTaskInput {
+  readonly dependsOn?: readonly string[];
   readonly description?: string | null;
   readonly id?: string;
+  readonly key?: string;
   readonly metadata?: JsonObject;
+  readonly parentId?: string | null;
   readonly status?: TaskStatus;
   readonly tags?: readonly string[];
   readonly title: string;
 }
 
-export interface UpdateTaskInput {
+export interface TaskDependenciesPatch {
+  readonly add?: readonly string[];
+  readonly remove?: readonly string[];
+}
+
+export interface TaskUpdatePatch {
+  readonly dependsOn?: TaskDependenciesPatch;
   readonly description?: string | null;
-  readonly metadata?: JsonObject;
+  readonly expectedRevision?: Revision;
+  readonly metadata?: MetadataPatch;
+  readonly parentId?: string | null;
+  readonly requireReady?: boolean;
+  readonly status?: TaskStatus;
   readonly tags?: readonly string[];
   readonly title?: string;
 }
 
+export interface TaskUpdateEntry extends TaskUpdatePatch {
+  readonly id: string;
+}
+
 export interface TaskToken {
-  readonly expectedUpdatedAt?: string;
+  readonly expectedRevision?: Revision;
 }
 
-export type TaskOperation =
-  | {
-      readonly kind: "task.create";
-      readonly key: string;
-      readonly input: CreateTaskInput;
-      readonly parent?: TaskRef;
-    }
-  | ({
-      readonly kind: "task.update";
-      readonly task: TaskRef;
-      readonly patch: UpdateTaskInput;
-    } & TaskToken)
-  | ({
-      readonly kind: "task.set_status";
-      readonly requireReady?: boolean;
-      readonly task: TaskRef;
-      readonly status: TaskStatus;
-    } & TaskToken)
-  | ({
-      readonly kind: "task.move";
-      readonly task: TaskRef;
-      readonly parent: TaskRef | null;
-    } & TaskToken)
-  | {
-      readonly kind: "dependency.add";
-      readonly task: TaskRef;
-      readonly dependsOn: TaskRef;
-    }
-  | {
-      readonly kind: "dependency.remove";
-      readonly task: TaskRef;
-      readonly dependsOn: TaskRef;
-    };
-
-export interface TaskChange {
-  readonly operations: readonly TaskOperation[];
+export interface StartOptions extends TaskToken {
+  readonly requireReady?: boolean;
 }
 
-export interface ChangedTask {
-  readonly id: TaskId;
-  readonly key?: string;
-}
-
-export interface TaskChangeResult {
-  readonly changed: readonly ChangedTask[];
-  readonly tasks: readonly Task[];
-}
-
-export const MAX_OPERATIONS_PER_CHANGE = 100;
+export const MAX_BATCH_SIZE = 100;
 
 const nonEmpty = z.string().min(1);
 const tagsSchema = z.array(z.string()).readonly();
+const idListSchema = z.array(nonEmpty).readonly();
+const expectedRevisionSchema = z.int().min(1) as z.ZodType<Revision, Revision>;
 
-const taskRefSchema: z.ZodType<TaskRef, TaskRef> = z.union([
-  z.strictObject({ id: nonEmpty }),
-  z.strictObject({ key: nonEmpty }),
-]);
-
-const token = { expectedUpdatedAt: z.iso.datetime().optional() };
-
-export const taskOperationSchema: z.ZodType<TaskOperation, TaskOperation> =
-  z.discriminatedUnion("kind", [
-    z.strictObject({
-      input: z.strictObject({
-        description: z.string().nullable().optional(),
-        id: nonEmpty.optional(),
-        metadata: taskMetadataSchema.optional(),
-        status: taskStatusSchema.optional(),
-        tags: tagsSchema.optional(),
-        title: nonEmpty,
-      }),
-      key: nonEmpty,
-      kind: z.literal("task.create"),
-      parent: taskRefSchema.optional(),
-    }),
-    z.strictObject({
-      kind: z.literal("task.update"),
-      patch: z.strictObject({
-        description: z.string().nullable().optional(),
-        metadata: taskMetadataSchema.optional(),
-        tags: tagsSchema.optional(),
-        title: nonEmpty.optional(),
-      }),
-      task: taskRefSchema,
-      ...token,
-    }),
-    z.strictObject({
-      kind: z.literal("task.set_status"),
-      requireReady: z.boolean().optional(),
-      status: taskStatusSchema,
-      task: taskRefSchema,
-      ...token,
-    }),
-    z.strictObject({
-      kind: z.literal("task.move"),
-      parent: taskRefSchema.nullable(),
-      task: taskRefSchema,
-      ...token,
-    }),
-    z.strictObject({
-      dependsOn: taskRefSchema,
-      kind: z.literal("dependency.add"),
-      task: taskRefSchema,
-    }),
-    z.strictObject({
-      dependsOn: taskRefSchema,
-      kind: z.literal("dependency.remove"),
-      task: taskRefSchema,
-    }),
-  ]);
-
-export const taskChangeSchema: z.ZodType<TaskChange, TaskChange> =
-  z.strictObject({
-    operations: z
-      .array(taskOperationSchema)
-      .min(1)
-      .max(MAX_OPERATIONS_PER_CHANGE),
-  });
-
-export const taskChangeResultSchema = z.strictObject({
-  changed: z.array(
-    z.strictObject({ id: z.string().min(1), key: z.string().optional() })
-  ),
-  tasks: z.array(taskSchema),
+export const createTaskInputSchema: z.ZodType<
+  CreateTaskInput,
+  CreateTaskInput
+> = z.strictObject({
+  dependsOn: idListSchema.optional(),
+  description: z.string().nullable().optional(),
+  id: nonEmpty.optional(),
+  key: nonEmpty.optional(),
+  metadata: taskMetadataSchema.optional(),
+  parentId: nonEmpty.nullable().optional(),
+  status: taskStatusSchema.optional(),
+  tags: tagsSchema.optional(),
+  title: nonEmpty,
 });
+
+export const createTasksInputSchema: z.ZodType<
+  readonly CreateTaskInput[],
+  readonly CreateTaskInput[]
+> = z.array(createTaskInputSchema).min(1).max(MAX_BATCH_SIZE);
+
+export const taskDependenciesPatchSchema: z.ZodType<
+  TaskDependenciesPatch,
+  TaskDependenciesPatch
+> = z.strictObject({
+  add: idListSchema.optional(),
+  remove: idListSchema.optional(),
+});
+
+const taskUpdatePatchShape = {
+  dependsOn: taskDependenciesPatchSchema.optional(),
+  description: z.string().nullable().optional(),
+  expectedRevision: expectedRevisionSchema.optional(),
+  metadata: taskMetadataPatchSchema.optional(),
+  parentId: nonEmpty.nullable().optional(),
+  requireReady: z.boolean().optional(),
+  status: taskStatusSchema.optional(),
+  tags: tagsSchema.optional(),
+  title: nonEmpty.optional(),
+};
+
+export const taskUpdatePatchSchema: z.ZodType<
+  TaskUpdatePatch,
+  TaskUpdatePatch
+> = z.strictObject(taskUpdatePatchShape);
+
+export const taskUpdateEntrySchema: z.ZodType<
+  TaskUpdateEntry,
+  TaskUpdateEntry
+> = z.strictObject({
+  id: nonEmpty,
+  ...taskUpdatePatchShape,
+});
+
+export const taskUpdateBatchSchema: z.ZodType<
+  readonly TaskUpdateEntry[],
+  readonly TaskUpdateEntry[]
+> = z.array(taskUpdateEntrySchema).min(1).max(MAX_BATCH_SIZE);

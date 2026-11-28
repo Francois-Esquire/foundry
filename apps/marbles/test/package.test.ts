@@ -177,6 +177,64 @@ const OPTIONAL_PROVIDER_SDKS = [
   "ai-sdk-provider-pi",
 ];
 
+test("the documented Claude override shares one Agent SDK with the adapter", () => {
+  const consumer = mkdtempSync(join(tmpdir(), "marbles-claude-sdk-"));
+  try {
+    const { dependencies, devDependencies } = JSON.parse(
+      readFileSync(join(PACKAGE_ROOT, "package.json"), "utf8")
+    );
+    const { overrides } = JSON.parse(
+      readFileSync(resolve(PACKAGE_ROOT, "../../package.json"), "utf8")
+    );
+    writeFileSync(
+      join(consumer, "package.json"),
+      JSON.stringify({
+        dependencies: Object.fromEntries(
+          [
+            "@anthropic-ai/claude-agent-sdk",
+            "@anthropic-ai/sdk",
+            "@modelcontextprotocol/sdk",
+            "ai-sdk-provider-claude-code",
+            "zod",
+          ].map((name) => [name, devDependencies[name] ?? dependencies[name]])
+        ),
+        overrides: {
+          "ai-sdk-provider-claude-code@4.4.1":
+            overrides["ai-sdk-provider-claude-code@4.4.1"],
+        },
+        private: true,
+        type: "module",
+      })
+    );
+    run("bun", ["install", "--ignore-scripts"], consumer);
+    const resolved = JSON.parse(
+      run(
+        "bun",
+        [
+          "-e",
+          `import { createRequire } from "node:module";
+          const require = createRequire(import.meta.dir + "/package.json");
+          const adapter = require.resolve("ai-sdk-provider-claude-code");
+          console.log(JSON.stringify({
+            adapterSdk: createRequire(adapter).resolve("@anthropic-ai/claude-agent-sdk"),
+            directSdk: require.resolve("@anthropic-ai/claude-agent-sdk"),
+          }));
+          await import("ai-sdk-provider-claude-code");`,
+        ],
+        consumer
+      )
+    );
+    expect(resolved.adapterSdk).toBe(resolved.directSdk);
+    expect(
+      JSON.parse(
+        readFileSync(join(dirname(resolved.directSdk), "package.json"), "utf8")
+      ).version
+    ).toBe("0.3.330");
+  } finally {
+    rmSync(consumer, { force: true, recursive: true });
+  }
+}, 120_000);
+
 const PROVIDER_ENTRIES = [
   "providers/claude-code",
   "providers/codex",
@@ -441,7 +499,8 @@ step(123);
       `
 import { packedWorkflow } from "./marbles.config";
 import { step } from "@foundry.sh/marbles";
-import { Artifacts, Engine, MemoryArtifactStore, MemorySessionStore, Models, Workspaces, directory, git, nodeObserver, piProvider } from "@foundry.sh/marbles/lib";
+import { Artifacts, Engine, MemoryArtifactStore, MemorySessionStore, Models, Workspaces, directory, git, nodeObserver, piProvider } from "@foundry.sh/marbles/engine";
+import { MemoryRunOutputSink, PORTABLE_OWNER_LIVENESS } from "@foundry.sh/marbles/lib";
 import { claimProcess, readProcess } from "@foundry.sh/marbles/process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -460,6 +519,7 @@ const stateDir = mkdtempSync(join(tmpdir(), "marbles-host-"));
 const claim = claimProcess(stateDir, { config: null, host: "worker" });
 if (readProcess(stateDir)?.pid !== process.pid) throw new Error("The host must hold its workspace");
 if (instances.models.providers.find((provider) => provider.id === "pi")?.available) throw new Error("Unconfigured Pi must stay unavailable");
+if (typeof PORTABLE_OWNER_LIVENESS.identity !== "function" || !(new MemoryRunOutputSink())) throw new Error("Portable lib exports must be available");
 // @ts-expect-error An engine needs every instance.
 new Engine({ root, workspaceId: "host" });
 engine.define(packedWorkflow);

@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it, test, vi } from "vitest";
 import type { WorkspaceChange } from "../catalog";
 import { directory } from "../node";
+import type { WorkspaceId } from "../schema";
 import { MemoryWorkspaceStore } from "../store/memory";
 import { hostWorkspace, newRoot, seed } from "../testing/records";
 import { Workspaces } from "../workspaces";
@@ -420,11 +421,11 @@ describe("Workspaces construction", () => {
     const store = new MemoryWorkspaceStore();
     const workspaces = new Workspaces({ store }).extend(directory());
     const first = hostWorkspace({
-      createdAt: new Date(1),
+      createdAt: 1,
       path: newRoot("first"),
     });
     const second = hostWorkspace({
-      createdAt: new Date(2),
+      createdAt: 2,
       path: newRoot("second"),
     });
     await seed(store, first);
@@ -456,5 +457,51 @@ describe("Workspaces construction", () => {
     expect((await workspaces.list()).items.map((w) => w.id)).toEqual([
       workspace.id,
     ]);
+  });
+
+  it("threads the injected clock into catalog removal events", async () => {
+    const store = new MemoryWorkspaceStore();
+    const { intercept } = interceptCommits(store);
+    const workspaces = new Workspaces({
+      clock: () => 42_000,
+      store,
+    }).extend(directory());
+    const workspace = hostWorkspace({ path: newRoot("clocked-delete") });
+    await seed(store, workspace);
+    intercept.mockClear();
+
+    await workspaces.delete(workspace.id);
+
+    const committed = intercept.mock.calls.flatMap(
+      ([write]) => write.events ?? []
+    );
+    expect(committed).toEqual([
+      expect.objectContaining({
+        at: new Date(42_000).toISOString(),
+        type: "workspace.removed",
+        workspaceId: workspace.id,
+      }),
+    ]);
+  });
+
+  it("reads registrations with get() without opening a live workspace handle", async () => {
+    const store = new MemoryWorkspaceStore();
+    const workspaces = new Workspaces({ store }).extend(directory());
+    const workspace = hostWorkspace({
+      path: newRoot("pure-get"),
+      sourceId: "src-pure-get",
+    });
+    await seed(store, workspace);
+    const open = vi.spyOn(workspaces, "open");
+
+    expect(await workspaces.get(workspace.id)).toEqual(workspace);
+    expect(await workspaces.get({ path: workspace.source.path })).toEqual(
+      workspace
+    );
+    expect(await workspaces.get({ sourceId: "src-pure-get" })).toEqual(
+      workspace
+    );
+    expect(await workspaces.get("missing" as WorkspaceId)).toBeNull();
+    expect(open).not.toHaveBeenCalled();
   });
 });

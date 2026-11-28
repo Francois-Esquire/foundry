@@ -21,7 +21,11 @@ import {
 
 vi.mock("bun", () => ({ plugin: vi.fn() }));
 
-const clock = () => new Date("2026-10-29T00:00:00.000Z");
+let tick = Date.parse("2026-10-29T00:00:00.000Z");
+const clock = () => {
+  tick += 1;
+  return tick;
+};
 const MAX_PAGE = 200;
 
 const open: (() => Promise<void>)[] = [];
@@ -60,29 +64,44 @@ const tasksIn = (filter?: Record<string, unknown>, rest = {}) => ({
   ...rest,
 });
 
-const taskShape = z.object({ id: z.string(), title: z.string() }).loose();
-const changed = z.object({
-  changed: z.array(z.object({ id: z.string(), key: z.string().optional() })),
-  tasks: z.array(taskShape.extend({ updatedAt: z.string() })),
+const taskShape = z
+  .object({
+    depth: z.number(),
+    id: z.string(),
+    path: z.string(),
+    title: z.string(),
+  })
+  .loose();
+const batchResult = z.object({
+  tasks: z.array(
+    taskShape.extend({ revision: z.number(), updatedAt: z.number() })
+  ),
 });
 const page = z.object({
-  items: z.array(taskShape),
+  items: z.array(z.object({ id: z.string(), title: z.string() }).loose()),
   nextCursor: z.number().optional(),
   total: z.number(),
 });
 
-it("serves tasks through list, get and change_tasks, addressed to this server's workspace by default", async () => {
+it("serves tasks through list, get, create_tasks, update_tasks and remove_task, addressed to this server's workspace by default", async () => {
   const { addressed, client } = await connect();
   const { tools } = await client.listTools();
-  const change = tools.find(({ name }) => name === "change_tasks");
-  expect(change?.inputSchema.required).toEqual(["operations"]);
-  expect(change?.outputSchema?.type).toBe("object");
-  expect(change?.annotations?.readOnlyHint).toBe(false);
+  const create = tools.find(({ name }) => name === "create_tasks");
+  expect(create?.inputSchema.required).toEqual(["tasks"]);
+  expect(create?.outputSchema?.type).toBe("object");
+  expect(create?.annotations?.readOnlyHint).toBe(false);
+  const update = tools.find(({ name }) => name === "update_tasks");
+  expect(update?.inputSchema.required).toEqual(["updates"]);
+  expect(update?.outputSchema?.type).toBe("object");
+  const remove = tools.find(({ name }) => name === "remove_task");
+  expect(remove?.inputSchema.required).toEqual(["id"]);
+  expect(remove?.outputSchema?.type).toBe("object");
+  expect(remove?.annotations?.destructiveHint).toBe(true);
   const list = tools.find(({ name }) => name === "list");
   expect(list?.annotations?.readOnlyHint).toBe(true);
   await call(client, "list", tasksIn(undefined, { workspace: "elsewhere" }));
-  await call(client, "change_tasks", {
-    operations: [{ input: { title: "Here" }, key: "a", kind: "task.create" }],
+  await call(client, "create_tasks", {
+    tasks: [{ title: "Here" }],
   });
   expect(addressed).toEqual(["elsewhere", "own"]);
 });
@@ -96,23 +115,17 @@ it("commits, returns, and filters tags over a workspace's own records", async ()
   });
   const { client, tasks } = await connect(hostTasks(engine));
 
-  const plain = await call(client, "change_tasks", {
-    operations: [{ input: { title: "Plain" }, key: "a", kind: "task.create" }],
+  const plain = await call(client, "create_tasks", {
+    tasks: [{ title: "Plain" }],
   });
   expect(plain.isError, textOf(plain)).not.toBe(true);
   expect(plain.structuredContent).toMatchObject({
-    tasks: [{ tags: [], title: "Plain" }],
+    tasks: [{ depth: 0, path: "000001", tags: [], title: "Plain" }],
   });
-  const [tagged] = changed.parse(
+  const [tagged] = batchResult.parse(
     (
-      await call(client, "change_tasks", {
-        operations: [
-          {
-            input: { tags: ["review", "api", "review"], title: "Tagged" },
-            key: "t",
-            kind: "task.create",
-          },
-        ],
+      await call(client, "create_tasks", {
+        tasks: [{ tags: ["review", "api", "review"], title: "Tagged" }],
       })
     ).structuredContent
   ).tasks;
@@ -129,13 +142,12 @@ it("commits, returns, and filters tags over a workspace's own records", async ()
   ).toEqual(["Tagged"]);
   expect(await titles({ tags: {} })).toEqual(["Plain", "Tagged"]);
 
-  const retagged = await call(client, "change_tasks", {
-    operations: [
+  const retagged = await call(client, "update_tasks", {
+    updates: [
       {
-        expectedUpdatedAt: tagged?.updatedAt,
-        kind: "task.update",
-        patch: { tags: [] },
-        task: { id: tagged?.id },
+        expectedRevision: tagged?.revision,
+        id: tagged?.id,
+        tags: [],
       },
     ],
   });
@@ -151,62 +163,48 @@ it("commits, returns, and filters tags over a workspace's own records", async ()
 it("publishes metadata as a JSON object and refuses a __proto__ key in it", async () => {
   const { client, tasks } = await connect();
   const { tools } = await client.listTools();
-  const change = tools.find(({ name }) => name === "change_tasks");
-  const published = JSON.stringify(change?.inputSchema);
+  const create = tools.find(({ name }) => name === "create_tasks");
+  const update = tools.find(({ name }) => name === "update_tasks");
   const typed =
     '"metadata":{"type":"object","propertyNames":{"type":"string"},"additionalProperties":{"$ref":';
-  expect(published.split(typed)).toHaveLength(3);
+  expect(JSON.stringify(create?.inputSchema).split(typed)).toHaveLength(2);
+  expect(JSON.stringify(update?.inputSchema).split(typed)).toHaveLength(2);
 
   const task = await tasks.create({ metadata: { keep: 1 }, title: "proto" });
   const metadata = JSON.parse('{"x":{"__proto__":1}}');
-  const result = await call(client, "change_tasks", {
-    operations: [
-      { kind: "task.update", patch: { metadata }, task: { id: task.id } },
-    ],
+  const result = await call(client, "update_tasks", {
+    updates: [{ id: task.id, metadata }],
   });
   expect(result.isError).toBe(true);
-  expect(textOf(result)).toContain(
-    '"__proto__" is not allowed as a metadata key'
-  );
+  expect(textOf(result)).toContain('must not define own "__proto__" property');
   expect((await tasks.get(task.id))?.metadata).toEqual({ keep: 1 });
 });
 
-it("creates, reads, and changes tasks through the shared command language", async () => {
+it("creates, reads, updates, and removes tasks atomically", async () => {
   const { client, tasks } = await connect();
-  const created = await call(client, "change_tasks", {
-    operations: [
-      { input: { title: "Epic" }, key: "epic", kind: "task.create" },
+  const created = await call(client, "create_tasks", {
+    tasks: [
+      { key: "epic", title: "Epic" },
+      { key: "design", parentId: "epic", title: "Design" },
       {
-        input: { title: "Design" },
-        key: "design",
-        kind: "task.create",
-        parent: { key: "epic" },
-      },
-      {
-        input: { metadata: { size: "m" }, title: "Build" },
+        dependsOn: ["design"],
         key: "build",
-        kind: "task.create",
-        parent: { key: "epic" },
-      },
-      {
-        dependsOn: { key: "design" },
-        kind: "dependency.add",
-        task: { key: "build" },
+        metadata: { size: "m" },
+        parentId: "epic",
+        title: "Build",
       },
     ],
   });
   expect(created.isError).not.toBe(true);
-  const result = changed.parse(created.structuredContent);
+  const result = batchResult.parse(created.structuredContent);
   expect(JSON.parse(textOf(created))).toEqual(created.structuredContent);
   const [epic, design, build] = result.tasks;
   if (!(epic && design && build)) {
     throw new Error("the batch reported fewer tasks");
   }
-  expect(result.changed.map(({ key }) => key)).toEqual([
-    "epic",
-    "design",
-    "build",
-  ]);
+  expect(epic.path).toBe("000001");
+  expect(design.path).toBe("000001000001");
+  expect(build.path).toBe("000001000002");
   expect((await tasks.get(build.id))?.metadata).toEqual({ size: "m" });
 
   const tree = await call(client, "get", {
@@ -244,13 +242,12 @@ it("creates, reads, and changes tasks through the shared command language", asyn
     },
   });
 
-  const done = await call(client, "change_tasks", {
-    operations: [
+  const done = await call(client, "update_tasks", {
+    updates: [
       {
-        expectedUpdatedAt: design.updatedAt,
-        kind: "task.set_status",
+        expectedRevision: design.revision,
+        id: design.id,
         status: "completed",
-        task: { id: design.id },
       },
     ],
   });
@@ -259,49 +256,46 @@ it("creates, reads, and changes tasks through the shared command language", asyn
     (await call(client, "list", tasksIn({ ready: true }))).structuredContent
   );
   expect(nowReady.items.map(({ id }) => id)).toEqual([epic.id, build.id]);
+
+  const removed = await call(client, "remove_task", {
+    expectedRevision: build.revision,
+    id: build.id,
+  });
+  expect(removed.isError).not.toBe(true);
+  expect(removed.structuredContent).toEqual({ id: build.id });
+  expect(await tasks.get(build.id)).toBeNull();
 });
 
 it("refuses a stale token or an invalid batch and leaves the backlog unchanged", async () => {
   const { client, tasks } = await connect();
   const first = await tasks.create({ title: "First" });
-  const second = await tasks.create(
-    { title: "Second" },
-    {
-      dependsOn: [{ id: first.id }],
-    }
-  );
+  const second = await tasks.create({
+    dependsOn: [first.id],
+    title: "Second",
+  });
   const updated = await tasks.update(first.id, { title: "First, renamed" });
   const before = await tasks.list({ depth: 1 });
 
   const stale = refused(
-    await call(client, "change_tasks", {
-      operations: [
+    await call(client, "update_tasks", {
+      updates: [
+        { id: second.id, title: "Lost update" },
         {
-          kind: "task.update",
-          patch: { title: "Lost update" },
-          task: { id: second.id },
-        },
-        {
-          expectedUpdatedAt: first.updatedAt,
-          kind: "task.update",
-          patch: { title: "Overwrite" },
-          task: { id: first.id },
+          expectedRevision: first.revision,
+          id: first.id,
+          title: "Overwrite",
         },
       ],
     })
   );
-  expect(stale.code).toBe("conflict");
+  expect(stale.code).toBe("revision_conflict");
   expect(await tasks.list({ depth: 1 })).toEqual(before);
 
   const cycle = refused(
-    await call(client, "change_tasks", {
-      operations: [
-        { input: { title: "Never kept" }, key: "new", kind: "task.create" },
-        {
-          dependsOn: { id: second.id },
-          kind: "dependency.add",
-          task: { id: first.id },
-        },
+    await call(client, "update_tasks", {
+      updates: [
+        { id: second.id, title: "Never kept" },
+        { dependsOn: { add: [second.id] }, id: first.id },
       ],
     })
   );
@@ -309,22 +303,19 @@ it("refuses a stale token or an invalid batch and leaves the backlog unchanged",
   expect(await tasks.list({ depth: 1 })).toEqual(before);
 
   const missing = refused(
-    await call(client, "change_tasks", {
-      operations: [
-        { kind: "task.set_status", status: "active", task: { id: "nope" } },
-      ],
+    await call(client, "update_tasks", {
+      updates: [{ id: "nope", status: "active" }],
     })
   );
   expect(missing.code).toBe("not_found");
   expect(await tasks.list({ depth: 1 })).toEqual(before);
 
-  const current = await call(client, "change_tasks", {
-    operations: [
+  const current = await call(client, "update_tasks", {
+    updates: [
       {
-        expectedUpdatedAt: updated.updatedAt,
-        kind: "task.set_status",
+        expectedRevision: updated.revision,
+        id: first.id,
         status: "active",
-        task: { id: first.id },
       },
     ],
   });
@@ -341,31 +332,24 @@ it("validates input before running anything, and answers refusals with a code", 
     ["list", tasksIn(undefined, { depth: 1.5 })],
     ["list", { resource: "task" }],
     ["get", { id: "", resource: "task" }],
-    ["change_tasks", {}],
-    ["change_tasks", { operations: [] }],
+    ["create_tasks", {}],
+    ["create_tasks", { tasks: [] }],
+    ["create_tasks", { tasks: [{ title: "" }] }],
+    ["update_tasks", {}],
+    ["update_tasks", { updates: [] }],
     [
-      "change_tasks",
-      { operations: [{ kind: "task.remove", task: { id: "x" } }] },
-    ],
-    [
-      "change_tasks",
+      "update_tasks",
       {
-        operations: [{ input: { title: "" }, key: "a", kind: "task.create" }],
-      },
-    ],
-    [
-      "change_tasks",
-      {
-        operations: [
+        updates: [
           {
-            expectedUpdatedAt: "yesterday",
-            kind: "task.set_status",
+            expectedRevision: "yesterday",
+            id: "x",
             status: "open",
-            task: { id: "x" },
           },
         ],
       },
     ],
+    ["remove_task", { id: "" }],
   ];
   for (const [name, args] of malformed) {
     const result = await call(client, name, args);
@@ -413,20 +397,21 @@ it("validates input before running anything, and answers refusals with a code", 
 
 it("pages through the backlog with a bounded limit", async () => {
   const { client, tasks } = await connect();
-  await tasks.change({
-    operations: Array.from({ length: 100 }, (_, index) => ({
-      input: { title: `Task ${index}` },
-      key: `k${index}`,
-      kind: "task.create" as const,
-    })),
-  });
-  await tasks.change({
-    operations: Array.from({ length: 105 }, (_, index) => ({
-      input: { title: `More ${index}` },
-      key: `m${index}`,
-      kind: "task.create" as const,
-    })),
-  });
+  await tasks.create(
+    Array.from({ length: 100 }, (_, index) => ({
+      title: `Task ${index}`,
+    }))
+  );
+  await tasks.create(
+    Array.from({ length: 100 }, (_, index) => ({
+      title: `More ${index}`,
+    }))
+  );
+  await tasks.create(
+    Array.from({ length: 5 }, (_, index) => ({
+      title: `More ${index + 100}`,
+    }))
+  );
   const capped = page.parse(
     (await call(client, "list", tasksIn(undefined, { limit: 10_000 })))
       .structuredContent
@@ -474,14 +459,9 @@ it("answers a storage refusal or a re-entrant call with a coded tool error carry
     for (const [name, args] of [
       ["list", tasksIn()],
       ["get", { id: "x", resource: "task" }],
-      [
-        "change_tasks",
-        {
-          operations: [
-            { input: { title: "x" }, key: "x", kind: "task.create" },
-          ],
-        },
-      ],
+      ["create_tasks", { tasks: [{ title: "x" }] }],
+      ["update_tasks", { updates: [{ id: "x", title: "y" }] }],
+      ["remove_task", { id: "x" }],
     ] as const) {
       expect(refused(await connected.call(name, args))).toEqual({
         code: "failed",

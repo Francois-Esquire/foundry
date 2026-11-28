@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { loadSnapshot } from "../load";
 import {
   taskDependencySchema,
   taskEventSchema,
@@ -8,23 +9,26 @@ import {
 import { Tasks } from "../tasks";
 import { RecordingStore } from "./helpers/recording-store";
 
-const clock = () => new Date("2026-10-29T00:00:00.000Z");
+const clock = () => Date.parse("2026-10-29T00:00:00.000Z");
 
 async function history(): Promise<RecordingStore> {
   const store = new RecordingStore();
   const tasks = new Tasks({ clock, store });
   const epic = await tasks.create({ tags: ["api"], title: "Epic" });
-  const design = await tasks.create(
-    { description: "first", title: "Design" },
-    { parent: { id: epic.id } }
-  );
-  const build = await tasks.create(
-    { metadata: { size: "m" }, title: "Build" },
-    { dependsOn: [{ id: design.id }], parent: { id: epic.id } }
-  );
+  const design = await tasks.create({
+    description: "first",
+    parentId: epic.id,
+    title: "Design",
+  });
+  const build = await tasks.create({
+    dependsOn: [design.id],
+    metadata: { size: "m" },
+    parentId: epic.id,
+    title: "Build",
+  });
   await tasks.complete(design.id);
   await tasks.update(build.id, { metadata: { size: null } });
-  await tasks.remove(build.id);
+  await tasks.delete(build.id);
   return store;
 }
 
@@ -48,6 +52,7 @@ describe("record schemas", () => {
       "deleteDependencies",
       "deleteTasks",
       "events",
+      "expectedRevisions",
       "putDependencies",
       "putTasks",
     ]) {
@@ -60,18 +65,23 @@ describe("record schemas", () => {
 
   test("a snapshot parses strictly, unchanged", async () => {
     const store = await history();
-    const snapshot = await store.snapshot();
+    const snapshot = await loadSnapshot(store);
     expect(snapshot.tasks).toHaveLength(2);
     expect(taskSnapshotSchema.parse(snapshot)).toEqual(snapshot);
   });
 
   test("a shape the store does not hold is refused", async () => {
     const store = await history();
-    const [epic] = (await store.snapshot()).tasks;
+    const [epic] = (await loadSnapshot(store)).tasks;
     for (const tasks of [
       [{ ...epic, status: "done" }],
       [{ ...epic, createdAt: "yesterday" }],
+      [{ ...epic, createdAt: -1 }],
+      [{ ...epic, revision: 0 }],
+      [{ ...epic, revision: 1.5 }],
       [{ ...epic, id: "" }],
+      [{ ...epic, path: "bad" }],
+      [{ ...epic, depth: 99 }],
       [{ ...epic, extra: true }],
     ]) {
       expect(

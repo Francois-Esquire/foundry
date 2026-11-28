@@ -1,12 +1,8 @@
 import { ownedWrite } from "@foundry/lib/plain-json";
+import { checkExpectedRevisions } from "@foundry/lib/revision";
 import { Turns } from "@foundry/lib/turns";
-import type {
-  Task,
-  TaskDependency,
-  TaskId,
-  TaskSnapshot,
-  TaskStoreWrite,
-} from "../schema";
+import { TaskConflictError, TaskRevisionConflictError } from "../errors";
+import type { Task, TaskDependency, TaskId, TaskStoreWrite } from "../schema";
 import { edgeKey } from "../schema";
 import type { TaskStore, TaskStoreListQuery } from "./index";
 
@@ -48,17 +44,21 @@ export class MemoryTaskStore implements TaskStore {
   }
 
   list(query: TaskStoreListQuery = {}): Promise<readonly Task[]> {
-    return this.turns.run(() =>
-      Promise.resolve(
-        [...this.tasks.values()]
-          .filter(
-            (task) =>
-              (query.status === undefined || task.status === query.status) &&
-              (query.parentId === undefined || task.parentId === query.parentId)
-          )
-          .map((task) => structuredClone(task))
-      )
-    );
+    return this.turns.run(() => {
+      if (query.ids !== undefined && query.ids.length === 0) {
+        return Promise.resolve([]);
+      }
+      const idSet = query.ids === undefined ? undefined : new Set(query.ids);
+      const filtered = [...this.tasks.values()].filter(
+        (task) =>
+          (idSet === undefined || idSet.has(task.id)) &&
+          (query.status === undefined || task.status === query.status) &&
+          (query.parentId === undefined || task.parentId === query.parentId) &&
+          (query.pathPrefix === undefined ||
+            task.path.startsWith(query.pathPrefix))
+      );
+      return Promise.resolve(filtered.map((task) => structuredClone(task)));
+    });
   }
 
   children(parentId: TaskId): Promise<readonly Task[]> {
@@ -81,14 +81,11 @@ export class MemoryTaskStore implements TaskStore {
     });
   }
 
-  snapshot(): Promise<TaskSnapshot> {
+  listDependencies(): Promise<readonly TaskDependency[]> {
     return this.turns.run(() =>
-      Promise.resolve({
-        dependencies: [...this.dependencies.values()].map((edge) => ({
-          ...edge,
-        })),
-        tasks: [...this.tasks.values()].map((task) => structuredClone(task)),
-      })
+      Promise.resolve(
+        [...this.dependencies.values()].map((edge) => ({ ...edge }))
+      )
     );
   }
 
@@ -105,6 +102,14 @@ export class MemoryTaskStore implements TaskStore {
   }
 
   private apply(write: TaskStoreWrite): void {
+    checkExpectedRevisions(
+      write.expectedRevisions,
+      (id) => this.tasks.get(id)?.revision,
+      ({ actual, expected, id }) =>
+        expected === null
+          ? new TaskConflictError(`Task ${id} already exists`)
+          : new TaskRevisionConflictError(id, expected, actual)
+    );
     for (const id of write.deleteTasks ?? []) {
       this.tasks.delete(id);
     }
