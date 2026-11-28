@@ -216,11 +216,16 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       const closing = open;
       open = undefined;
       if (index !== -1) {
-        parts[index] = await applyPartPolicy(
-          closing,
-          sessionId,
-          options.partPolicy
-        );
+        try {
+          parts[index] = await applyPartPolicy(
+            closing,
+            sessionId,
+            options.partPolicy
+          );
+        } catch (error) {
+          parts.splice(index, 1);
+          throw error;
+        }
       }
     };
     const append = async (part: SessionPart): Promise<SessionPart> => {
@@ -428,20 +433,19 @@ export function transformStream<OUTPUT extends Output.Output = never>(
         unkept ??= error;
       });
       const stored = await append(kept);
-      const replacedOutput =
-        stored !== kept && stored.type === "tool_result"
-          ? stored.output
-          : undefined;
+      const replaced = stored !== kept && stored.type === "tool_result";
+      const fallbackOutput = kept.isError === true ? kept.output : part.output;
+      const emittedOutput = replaced ? stored.output : fallbackOutput;
       await emit(
         kept.isError === true
           ? {
               isError: true,
-              output: replacedOutput ?? kept.output,
+              output: emittedOutput,
               toolCallId: part.toolCallId,
               type: "tool-result",
             }
           : {
-              output: replacedOutput ?? part.output,
+              output: emittedOutput,
               toolCallId: part.toolCallId,
               type: "tool-result",
             }

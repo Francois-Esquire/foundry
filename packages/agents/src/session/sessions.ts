@@ -464,6 +464,20 @@ function withoutUndefined<T extends object>(record: T): T {
   ) as T;
 }
 
+function isHarnessControlMessage(message: SessionMessage): boolean {
+  return (
+    message.role === "system" &&
+    message.parts.length > 0 &&
+    message.parts.every(
+      (part) =>
+        part.type === "harness_session" ||
+        part.type === "harness_activity" ||
+        part.type === "harness_tool" ||
+        part.type === "harness_question"
+    )
+  );
+}
+
 export function messagesToSummarize(
   messages: SessionMessage[],
   messageId: string
@@ -474,7 +488,10 @@ export function messagesToSummarize(
   }
   return messages
     .slice(0, idx)
-    .filter((m) => !m.summarized && m.role !== "summary");
+    .filter(
+      (m) =>
+        !m.summarized && m.role !== "summary" && !isHarnessControlMessage(m)
+    );
 }
 
 function latestActiveSummary(

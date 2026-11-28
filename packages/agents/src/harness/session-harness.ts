@@ -205,13 +205,16 @@ export class SessionHarness {
         const inputParts = normalizeInput(input);
         await this.#validateApprovalResponses(inputParts);
         await this.#ensureSession();
+        signal.throwIfAborted();
         await this.#sessions.appendMessage({
           parts: inputParts,
           role: inputRole(inputParts),
           sessionId: this.sessionId,
         });
         appended = true;
+        signal.throwIfAborted();
         await this.#maybeCompact();
+        signal.throwIfAborted();
         const history = await this.#sessions.activeMessages(this.sessionId);
         const messages = await toModelMessages(history, this.agent.tools);
         const providerOptions = this.#applyCacheDirectives(
@@ -273,6 +276,7 @@ export class SessionHarness {
     const commit = async (message: SessionMessage): Promise<SessionMessage> => {
       const { sessionId } = this;
       try {
+        await started.catch(() => undefined);
         if (!appended) {
           return { ...message, sessionId };
         }

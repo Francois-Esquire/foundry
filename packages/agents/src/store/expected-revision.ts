@@ -28,7 +28,10 @@ export function validateExpectedRevision(
       reason: "must be a record of session revisions",
     });
   }
-  const out: Record<string, number | null> = {};
+  const out: Record<string, number | null> = Object.create(null) as Record<
+    string,
+    number | null
+  >;
   for (const [sessionId, revision] of Object.entries(value)) {
     const keyReason = options.checkKey?.(sessionId);
     if (keyReason !== undefined) {

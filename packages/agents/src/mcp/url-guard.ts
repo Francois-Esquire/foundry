@@ -10,10 +10,6 @@ const BLOCKED_SUFFIXES = [".localhost", ".local", ".internal"];
 const IPV4_OCTET = /^\d{1,3}$/;
 const IPV6_GROUP = /^[0-9a-f]{1,4}$/;
 
-/**
- * Portable literal-host SSRF defense-in-depth for remote MCP URLs.
- * Does not perform DNS resolution; pair with an injectable `fetch` for egress IP validation.
- */
 export function validateRemoteMcpUrl(
   rawUrl: string,
   options: { readonly allowPrivateHosts?: boolean } = {}

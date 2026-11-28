@@ -360,8 +360,12 @@ globalThis.__smokeResult = (async () => {
     supportedUrls: {},
   });
 
+  type SmokeModel = ConstructorParameters<typeof SessionHarness>[0]["model"];
+  const mockModel = (replyText: string): SmokeModel =>
+    makeMockModel(replyText) as unknown as SmokeModel;
+
   const harnessTurn1 = new SessionHarness({
-    model: makeMockModel("hello from isolate 1") as never,
+    model: mockModel("hello from isolate 1"),
     sessionId: session.id,
     store: agentStore,
   });
@@ -369,7 +373,7 @@ globalThis.__smokeResult = (async () => {
   await harnessTurn1.detach();
 
   const harnessTurn2 = new SessionHarness({
-    model: makeMockModel("hello from isolate 2") as never,
+    model: mockModel("hello from isolate 2"),
     sessionId: session.id,
     store: agentStore,
   });
