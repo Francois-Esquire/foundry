@@ -1,3 +1,4 @@
+import { INITIAL_REVISION } from "@foundry/lib/revision";
 import { SQLITE_D1_MAX_PARAMETERS } from "@foundry/lib/sqlite";
 import { eq, getTableColumns, sql } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
@@ -21,7 +22,7 @@ import {
 import { required } from "./helpers/required";
 import { libsqlDatabases } from "./helpers/sqlite";
 
-const AT = new Date("2026-01-01T00:00:00.000Z");
+const AT = Date.UTC(2026, 0, 1, 0, 0, 0, 0);
 const DIGEST = "a".repeat(64);
 const memory = libsqlDatabases("memory");
 const files = libsqlDatabases("file");
@@ -58,6 +59,7 @@ function contentRecord(
     frozenAt: null,
     id: contentId(id),
     metadata: {},
+    revision: INITIAL_REVISION,
     state: "ready",
     tag: null,
     tree: {},
@@ -345,11 +347,7 @@ describe("SqliteArtifactStore", () => {
       { byteLength: 2 ** 53 },
       "putBlobs[0].byteLength: SQLite keeps",
     ],
-    [
-      "an invalid time",
-      { createdAt: new Date(Number.NaN) },
-      "putBlobs[0].createdAt: a time that is not a valid Date",
-    ],
+    ["an invalid time", { createdAt: Number.NaN }, "putBlobs[0].createdAt:"],
     [
       "two sources",
       { path: "objects/x" },
@@ -370,17 +368,17 @@ describe("SqliteArtifactStore", () => {
 
   test("refuses an invalid time on an Artifact or a Content, naming it", async () => {
     const store = await storeOn();
-    const invalid = new Date(Number.NaN);
+    const invalid = Number.NaN;
     await expect(
       store.commit({
         putArtifacts: [artifactRecord("a", { publishedAt: invalid })],
       })
-    ).rejects.toThrow("cannot store putArtifacts[0].publishedAt: a time");
+    ).rejects.toThrow("cannot store putArtifacts[0].publishedAt:");
     await expect(
       store.commit({
         putContents: [contentRecord("c", "a", { frozenAt: invalid })],
       })
-    ).rejects.toThrow("cannot store putContents[0].frozenAt: a time");
+    ).rejects.toThrow("cannot store putContents[0].frozenAt:");
   });
 
   test("refuses a write whose fields throw when read, before writing", async () => {
@@ -861,10 +859,10 @@ describe("SqliteArtifactStore query plans", () => {
       ],
     ],
     [
-      "listArtifacts after a cursor whose time is no valid Date",
+      "listArtifacts after a cursor whose time is invalid",
       (store: SqliteArtifactStore) =>
         store.listArtifacts({
-          after: { createdAt: new Date(Number.NaN), id: artifactId("a") },
+          after: { createdAt: Number.NaN, id: artifactId("a") },
           limit: 5,
         }),
       [
@@ -915,9 +913,9 @@ describe("SqliteArtifactStore query plans", () => {
       ],
     ],
     [
-      "findContentByTag",
+      "getContentByTag",
       (store: SqliteArtifactStore) =>
-        store.findContentByTag(artifactId("a"), "v1"),
+        store.getContentByTag(artifactId("a"), "v1"),
       [
         [
           "artifact_contents_scope_artifact_tag",
@@ -926,9 +924,9 @@ describe("SqliteArtifactStore query plans", () => {
       ],
     ],
     [
-      "findContent",
+      "getContentByLookup",
       (store: SqliteArtifactStore) =>
-        store.findContent(artifactId("a"), {
+        store.getContentByLookup(artifactId("a"), {
           messageId: "m1",
           sessionId: "s1",
         }),

@@ -85,24 +85,25 @@ export class JsonArtifactStore implements ArtifactStore {
           return read((records) => records.commit(copy));
         },
         durability: "host",
-        findBlobByPath: (path) =>
-          read((records) => records.findBlobByPath(path)),
         findBlobs: (digest) => read((records) => records.findBlobs(digest)),
-        findContent: (artifactId, by) => {
+        findReferences: (id) => read((records) => records.findReferences(id)),
+        getArtifact: (id) => read((records) => records.getArtifact(id)),
+        getBlob: (id) => read((records) => records.getBlob(id)),
+        getBlobByPath: (path) => read((records) => records.getBlobByPath(path)),
+        getContent: (id) => read((records) => records.getContent(id)),
+        getContentByLookup: (artifactId, by) => {
           let owned: ContentLookup;
           try {
             owned = ownedContentLookup(by);
           } catch (error) {
             return Promise.reject(error);
           }
-          return read((records) => records.findContent(artifactId, owned));
+          return read((records) =>
+            records.getContentByLookup(artifactId, owned)
+          );
         },
-        findContentByTag: (artifactId, tag) =>
-          read((records) => records.findContentByTag(artifactId, tag)),
-        findReferences: (id) => read((records) => records.findReferences(id)),
-        getArtifact: (id) => read((records) => records.getArtifact(id)),
-        getBlob: (id) => read((records) => records.getBlob(id)),
-        getContent: (id) => read((records) => records.getContent(id)),
+        getContentByTag: (artifactId, tag) =>
+          read((records) => records.getContentByTag(artifactId, tag)),
         listArtifacts: (query) => {
           let owned: ArtifactListQuery;
           try {
@@ -147,27 +148,27 @@ export class JsonArtifactStore implements ArtifactStore {
     });
   }
 
-  async findBlobByPath(path: string): Promise<Blob | null> {
-    return (await this.#current()).findBlobByPath(path);
+  async getBlobByPath(path: string): Promise<Blob | null> {
+    return (await this.#current()).getBlobByPath(path);
   }
 
   async findBlobs(digest: string): Promise<readonly Blob[]> {
     return (await this.#current()).findBlobs(digest);
   }
 
-  async findContent(
+  async getContentByLookup(
     artifactId: ArtifactId,
     by: ContentLookup
   ): Promise<Content | null> {
     const owned = ownedContentLookup(by);
-    return (await this.#current()).findContent(artifactId, owned);
+    return (await this.#current()).getContentByLookup(artifactId, owned);
   }
 
-  async findContentByTag(
+  async getContentByTag(
     artifactId: ArtifactId,
     tag: string
   ): Promise<Content | null> {
-    return (await this.#current()).findContentByTag(artifactId, tag);
+    return (await this.#current()).getContentByTag(artifactId, tag);
   }
 
   async findReferences(id: BlobId): Promise<BlobReferences> {

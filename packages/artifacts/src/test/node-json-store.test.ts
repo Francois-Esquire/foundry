@@ -40,8 +40,8 @@ describe("JSON Artifact store persistence", () => {
       store: new JsonArtifactStore({ path }),
     });
     const artifact = await reopened.get(created.id);
-    expect(artifact?.createdAt).toBeInstanceOf(Date);
-    expect(artifact?.createdAt.getTime()).toBe(created.createdAt.getTime());
+    expect(typeof artifact?.createdAt).toBe("number");
+    expect(artifact?.createdAt).toBe(created.createdAt);
     if (!artifact?.content) {
       throw new Error("Expected Content");
     }
@@ -179,7 +179,7 @@ describe("JSON Artifact store persistence", () => {
     ]);
 
     const lookup = { messageId: "m1", sessionId: "s1" };
-    const pendingLookup = jsonStore.findContent(created.id, lookup);
+    const pendingLookup = jsonStore.getContentByLookup(created.id, lookup);
     lookup.messageId = "other";
     expect((await pendingLookup)?.id).toBe(contentId);
 
@@ -207,7 +207,7 @@ describe("JSON Artifact store persistence", () => {
       ]);
 
       const viewLookup = { messageId: "m1", sessionId: "s1" };
-      const found = view.findContent?.(created.id, viewLookup);
+      const found = view.getContentByLookup?.(created.id, viewLookup);
       viewLookup.sessionId = "other";
       expect((await found)?.id).toBe(contentId);
     });

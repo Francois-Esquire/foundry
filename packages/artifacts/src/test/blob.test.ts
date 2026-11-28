@@ -7,7 +7,7 @@ const id = blobIdSchema.parse("blob");
 const valid = {
   byteLength: 1,
   bytes: new Uint8Array(1),
-  createdAt: new Date(0),
+  createdAt: 0,
   digest: "a".repeat(64),
   id,
 } as const;

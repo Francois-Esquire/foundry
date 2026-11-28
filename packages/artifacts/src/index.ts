@@ -15,8 +15,10 @@ export {
   rootPath,
 } from "./content";
 export {
+  ARTIFACT_ERROR_CODES,
   ArtifactApplicationError,
   ArtifactError,
+  type ArtifactErrorCode,
   ArtifactExistsError,
   ArtifactInUseError,
   ArtifactNotFoundError,
@@ -28,6 +30,7 @@ export {
   FileTooLargeError,
   InvalidArtifactInputError,
   StaleContentError,
+  type StaleContentState,
   TransactionRolledBackError,
 } from "./errors";
 export type { ArtifactId, BlobId, ContentId } from "./ids";
@@ -61,6 +64,7 @@ export type {
   ArtifactSubstrate,
   Content,
   ContentResolved,
+  ContentSelector,
   ContentSummary,
   CreateArtifactInput,
   EntryInput,
