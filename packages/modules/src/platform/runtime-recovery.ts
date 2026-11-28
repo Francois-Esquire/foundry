@@ -1,9 +1,14 @@
+import {
+  type OwnerLiveness,
+  ownerStateOf,
+} from "@foundry/lib/process-identity";
 import type { Installation, InstallationId } from "../domain";
 import { MAX_START_ATTEMPTS } from "../domain";
 import { ModuleStoreConflictError, ModuleStoreNotFoundError } from "../errors";
 import type { ModuleCommands } from "../modules";
 import type { ModuleProgramLaunch, ModuleProgramSupervisor } from "./contracts";
 import { ModuleProgramSupervisorError } from "./program-supervisor-errors";
+import { decodeProcessHolder } from "./program-teardown";
 
 export type ModuleRecoveryResult =
   | { readonly installationId: InstallationId; readonly kind: "started" }
@@ -27,6 +32,10 @@ export interface ModuleRuntimeRecovery {
 
 export interface CreateModuleRuntimeRecoveryOptions {
   readonly concurrency?: number;
+  readonly isOwnerDead?: (
+    installation: Installation
+  ) => boolean | Promise<boolean>;
+  readonly liveness?: OwnerLiveness;
   readonly now?: () => Date;
   readonly store: ModuleCommands;
   readonly supervisor: Pick<
@@ -52,6 +61,25 @@ export function createModuleRuntimeRecovery(
   options: CreateModuleRuntimeRecoveryOptions
 ): ModuleRuntimeRecovery {
   const now = options.now ?? (() => new Date());
+
+  async function isOwnerDead(installation: Installation): Promise<boolean> {
+    if (options.isOwnerDead !== undefined) {
+      return await options.isOwnerDead(installation);
+    }
+    if (installation.leaseExpiresAt !== null) {
+      return installation.leaseExpiresAt.getTime() <= now().getTime();
+    }
+    if (options.liveness !== undefined) {
+      if (installation.holder === null) {
+        return true;
+      }
+      const identity = decodeProcessHolder(installation.holder);
+      return (
+        identity !== null && ownerStateOf(options.liveness, identity) === "gone"
+      );
+    }
+    return true;
+  }
 
   async function listAllInstallations(): Promise<readonly Installation[]> {
     const installations: Installation[] = [];
@@ -138,16 +166,29 @@ export function createModuleRuntimeRecovery(
     const stopping: Installation[] = [];
     for (const installation of await listAllInstallations()) {
       if (
+        installation.status !== "starting" &&
+        installation.status !== "active" &&
+        installation.status !== "stopping"
+      ) {
+        continue;
+      }
+      if (!(await isOwnerDead(installation))) {
+        continue;
+      }
+      if (
         installation.status === "starting" ||
         installation.status === "active"
       ) {
         await options.store.beginInstallationTransition({
           expectedGeneration: installation.generation,
+          holder: null,
           installationId: installation.id,
+          leaseExpiresAt: null,
           now: now(),
+          runtimeInstanceId: null,
           status: "starting",
         });
-      } else if (installation.status === "stopping") {
+      } else {
         stopping.push(installation);
       }
     }
@@ -174,9 +215,15 @@ export function createModuleRuntimeRecovery(
 
     async recoverEnabled(input) {
       input.signal?.throwIfAborted();
-      const candidates = (await listAllInstallations()).filter(
-        (installation) => installation.status === "starting"
-      );
+      const candidates: Installation[] = [];
+      for (const installation of await listAllInstallations()) {
+        if (
+          installation.status === "starting" &&
+          (await isOwnerDead(installation))
+        ) {
+          candidates.push(installation);
+        }
+      }
       const results = new Map<InstallationId, ModuleRecoveryResult>();
       const limit = Math.max(1, options.concurrency ?? DEFAULT_CONCURRENCY);
       let next = 0;
@@ -215,7 +262,10 @@ export function createModuleRuntimeRecovery(
     async stopInterrupted(reason) {
       await normalizeInterrupted();
       for (const installation of await listAllInstallations()) {
-        if (installation.status === "starting") {
+        if (
+          installation.status === "starting" &&
+          (await isOwnerDead(installation))
+        ) {
           await options.supervisor.stop({
             expectedGeneration: installation.generation,
             installationId: installation.id,

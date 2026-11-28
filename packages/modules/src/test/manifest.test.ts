@@ -315,7 +315,7 @@ describe("Strict foundry.module-manifest/1 Manifests", () => {
     [
       "the idle policy as a setting",
       { settings: { "sandbox.idlePolicy": { default: 1 } } },
-      "sandbox.idlePolicy is fixed",
+      "sandbox.idlePolicy is a host sandbox policy",
     ],
     [
       "a resource as a setting",

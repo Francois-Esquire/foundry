@@ -173,7 +173,7 @@ describe("Module setting user values", () => {
     ["network", 1, "network is authority, not a setting"],
     ["host.operations", 1, "host.operations is authority, not a setting"],
     ["artifacts.access", 1, "artifacts.access is authority, not a setting"],
-    ["sandbox.idlePolicy", 1, "sandbox.idlePolicy is fixed"],
+    ["sandbox.idlePolicy", 1, "sandbox.idlePolicy is a host sandbox policy"],
     ["theme", 1, "theme is not a Module setting"],
     ["authoring.maxSteps", 0, "must be a positive integer"],
     ["authoring.maxSteps", "5", "must be a positive integer"],

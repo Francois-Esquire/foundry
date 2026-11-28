@@ -8,6 +8,7 @@ import type { ModuleCommands } from "../modules";
 import {
   type ActivationCompatibilityFact,
   type ActivationPreflight,
+  type ModuleRuntimeSupport,
   preflightModuleActivation,
 } from "../preflight";
 import { resolveModuleSettings } from "../settings";
@@ -29,6 +30,7 @@ export async function validateModuleActivation(
   input: ModuleActivationInput,
   options: {
     readonly authorization?: Authorization;
+    readonly runtime?: ModuleRuntimeSupport;
     readonly store: Pick<
       ModuleCommands,
       "authorization" | "loadGatewayContext"
@@ -52,6 +54,7 @@ export async function validateModuleActivation(
     grants: context.grants,
     principal: installationPrincipal(installation, version),
     providers: options.providers,
+    ...(options.runtime === undefined ? {} : { runtime: options.runtime }),
     settings,
     version,
   });

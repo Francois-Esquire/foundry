@@ -4,10 +4,12 @@ import { isPlainObject } from "@foundry/lib/plain-json";
 import type {
   InstallationIdPageQuery,
   InstallationListQuery,
+  ManifestIdPageQuery,
   ManifestListQuery,
   ModuleIdPageQuery,
   ModuleListQuery,
   ModuleStorePageQuery,
+  ModuleStorePreconditions,
   ModuleStoreWrite,
 } from "./index";
 
@@ -18,11 +20,17 @@ const WRITE_PROPERTIES = {
   putInstallations: true,
   putManifests: true,
   putModules: true,
-} as const satisfies Record<keyof ModuleStoreWrite, true>;
+} as const satisfies Record<
+  Exclude<keyof ModuleStoreWrite, "preconditions">,
+  true
+>;
 
 type Capture = (record: unknown, at: string) => unknown;
 
-const CAPTURES: Record<keyof ModuleStoreWrite, Capture> = {
+const CAPTURES: Record<
+  Exclude<keyof ModuleStoreWrite, "preconditions">,
+  Capture
+> = {
   deleteInstallations: key,
   deleteManifests: key,
   deleteModules: key,
@@ -33,9 +41,10 @@ const CAPTURES: Record<keyof ModuleStoreWrite, Capture> = {
 
 export function capturedWrite(write: ModuleStoreWrite): ModuleStoreWrite {
   const captured: Record<string, unknown> = {};
-  for (const property of Object.keys(
-    WRITE_PROPERTIES
-  ) as (keyof ModuleStoreWrite)[]) {
+  for (const property of Object.keys(WRITE_PROPERTIES) as Exclude<
+    keyof ModuleStoreWrite,
+    "preconditions"
+  >[]) {
     const value: unknown = Reflect.get(write, property);
     if (value === undefined) {
       continue;
@@ -50,11 +59,16 @@ export function capturedWrite(write: ModuleStoreWrite): ModuleStoreWrite {
     }
     captured[property] = items;
   }
+  const preconditions: unknown = Reflect.get(write, "preconditions");
+  if (preconditions !== undefined) {
+    captured.preconditions = capturePreconditions(preconditions);
+  }
   return captured as ModuleStoreWrite;
 }
 
 type AnyListQuery = InstallationIdPageQuery &
   InstallationListQuery &
+  ManifestIdPageQuery &
   ManifestListQuery &
   ModuleIdPageQuery &
   ModuleListQuery;
@@ -113,23 +127,87 @@ function installation(value: unknown, at: string) {
   const record = plain(value, at);
   const fields = plain(record.installation, `${at}.installation`);
   const fieldAt = `${at}.installation`;
-  const containerId: unknown = fields.containerId;
-  if (containerId !== null && typeof containerId !== "string") {
-    throw new TypeError(`${fieldAt}.containerId must be text or null`);
-  }
   return {
     installation: {
-      containerId,
+      containerId: nullableText(fields, "containerId", fieldAt),
       contentId: text(fields, "contentId", fieldAt),
       createdAt: date(fields, "createdAt", fieldAt),
       generation: number(fields, "generation", fieldAt),
+      holder: nullableText(fields, "holder", fieldAt),
       id: text(fields, "id", fieldAt),
+      leaseExpiresAt: nullableDate(fields, "leaseExpiresAt", fieldAt),
       moduleId: text(fields, "moduleId", fieldAt),
+      runtimeInstanceId: nullableText(fields, "runtimeInstanceId", fieldAt),
       startAttempts: number(fields, "startAttempts", fieldAt),
       status: text(fields, "status", fieldAt),
       updatedAt: date(fields, "updatedAt", fieldAt),
     },
   };
+}
+
+function capturePreconditions(value: unknown): ModuleStorePreconditions {
+  const record = plain(value, "preconditions");
+  const result: {
+    installationGenerations?: Record<string, number | null>;
+    moduleArtifactIds?: Record<string, string | null>;
+  } = {};
+  if (record.installationGenerations !== undefined) {
+    const generations = plain(
+      record.installationGenerations,
+      "preconditions.installationGenerations"
+    );
+    const copied: Record<string, number | null> = {};
+    for (const [id, expected] of Object.entries(generations)) {
+      if (expected !== null && typeof expected !== "number") {
+        throw new TypeError(
+          `preconditions.installationGenerations[${JSON.stringify(id)}] must be a number or null`
+        );
+      }
+      copied[id] = expected;
+    }
+    result.installationGenerations = copied;
+  }
+  if (record.moduleArtifactIds !== undefined) {
+    const artifactIds = plain(
+      record.moduleArtifactIds,
+      "preconditions.moduleArtifactIds"
+    );
+    const copied: Record<string, string | null> = {};
+    for (const [id, expected] of Object.entries(artifactIds)) {
+      if (expected !== null && typeof expected !== "string") {
+        throw new TypeError(
+          `preconditions.moduleArtifactIds[${JSON.stringify(id)}] must be text or null`
+        );
+      }
+      copied[id] = expected;
+    }
+    result.moduleArtifactIds = copied;
+  }
+  return result as ModuleStorePreconditions;
+}
+
+function nullableText(
+  record: Readonly<Record<string, unknown>>,
+  field: string,
+  at: string
+): string | null {
+  const value = record[field];
+  if (value !== null && typeof value !== "string") {
+    throw new TypeError(`${at}.${field} must be text or null`);
+  }
+  return value;
+}
+
+function nullableDate(
+  record: Readonly<Record<string, unknown>>,
+  field: string,
+  at: string
+): Date | null {
+  const value = record[field];
+  if (value !== null && !(value instanceof Date)) {
+    throw new TypeError(`${at}.${field} must be a Date or null`);
+  }
+  return value;
 }
 
 function text(

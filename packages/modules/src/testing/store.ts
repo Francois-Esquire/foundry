@@ -1,7 +1,8 @@
 import type { ArtifactId, ContentId } from "@foundry/artifacts";
 import { describe, expect, test } from "vitest";
 
-import type { InstallationId, ModuleId } from "../domain";
+import type { InstallationId, ModuleId, RuntimeInstanceId } from "../domain";
+import { ModuleStoreConflictError } from "../errors";
 import type { ModuleManifest } from "../manifest";
 import type {
   Installation,
@@ -25,6 +26,7 @@ interface Held {
 
 export interface ModuleStoreCapabilities {
   readonly insertionOrder?: boolean;
+  readonly preconditions?: boolean;
   readonly reentrancyGuard?: boolean;
   readonly transactions?: boolean;
 }
@@ -37,6 +39,7 @@ export function describeModuleStore(
   const insertionOrder = capabilities.insertionOrder ?? true;
   const transactions = capabilities.transactions ?? true;
   const reentrancyGuard = capabilities.reentrancyGuard ?? transactions;
+  const preconditions = capabilities.preconditions ?? true;
   async function store(scope = "scope-a"): Promise<ModuleStore> {
     return (await open())(scope);
   }
@@ -74,6 +77,9 @@ export function describeModuleStore(
           containerId: "container-1",
           createdAt: new Date("2026-11-01T00:00:00.001Z"),
           generation: 7,
+          holder: "replica-a",
+          leaseExpiresAt: new Date("2026-11-01T00:05:00.000Z"),
+          runtimeInstanceId: "runtime-1" as RuntimeInstanceId,
           startAttempts: 2,
           status: "active",
           updatedAt: new Date("+275760-09-13T00:00:00.000Z"),
@@ -745,7 +751,88 @@ export function describeModuleStore(
           target.listInstallationsPage({ limit: 0 })
         ).rejects.toThrow(RangeError);
       }
+
+      if (target.listManifestsPage !== undefined) {
+        await target.commit({
+          putManifests: [
+            manifest("c-3", alpha),
+            manifest("c-1", beta),
+            manifest("c-2", alpha),
+          ],
+        });
+        const page1 = await target.listManifestsPage({ limit: 2 });
+        expect(page1.items.map((item) => item.contentId)).toEqual([
+          "c-1",
+          "c-2",
+        ]);
+        expect(page1.nextCursor).toBe("c-2");
+        expectOptionalTotal(page1.total, 3);
+        const page2 = await target.listManifestsPage({
+          cursor: page1.nextCursor,
+          limit: 2,
+        });
+        expect(page2.items.map((item) => item.contentId)).toEqual(["c-3"]);
+        expect(page2.nextCursor).toBeUndefined();
+        expectOptionalTotal(page2.total, 3);
+        const byModule = await target.listManifestsPage({
+          limit: 1,
+          moduleId: alpha.id,
+        });
+        expect(byModule.items.map((item) => item.contentId)).toEqual(["c-2"]);
+        expect(byModule.nextCursor).toBe("c-2");
+        expectOptionalTotal(byModule.total, 2);
+        await expect(
+          target.listManifestsPage({ cursor: "c-1", moduleId: alpha.id })
+        ).rejects.toThrow(RangeError);
+        await expect(target.listManifestsPage({ limit: 0 })).rejects.toThrow(
+          RangeError
+        );
+      }
     });
+
+    test.runIf(preconditions)(
+      "enforces commit preconditions atomically without partial writes",
+      async () => {
+        const target = await store();
+        const owner = module("cas");
+        const initial = installation("inst", owner, {
+          installation: { generation: 1 },
+        });
+        await target.commit({
+          preconditions: {
+            installationGenerations: { [initial.installation.id]: null },
+            moduleArtifactIds: { [owner.id]: null },
+          },
+          putInstallations: [initial],
+          putModules: [owner],
+        });
+        const updated = installation("inst", owner, {
+          installation: { generation: 2, holder: "replica-b" },
+        });
+        await expect(
+          target.commit({
+            preconditions: {
+              installationGenerations: { [initial.installation.id]: 0 },
+            },
+            putInstallations: [updated],
+          })
+        ).rejects.toBeInstanceOf(ModuleStoreConflictError);
+        expect(
+          (await target.getInstallation(initial.installation.id))?.installation
+            .generation
+        ).toBe(1);
+        await target.commit({
+          preconditions: {
+            installationGenerations: { [initial.installation.id]: 1 },
+            moduleArtifactIds: { [owner.id]: owner.artifactId },
+          },
+          putInstallations: [updated],
+        });
+        expect(
+          (await target.getInstallation(initial.installation.id))?.installation
+        ).toMatchObject({ generation: 2, holder: "replica-b" });
+      }
+    );
 
     test("a list read refuses a limit or a cursor it could not honour alike", async () => {
       const target = await store();
@@ -867,6 +954,13 @@ export function describeModuleStore(
                   Promise.resolve({ items: [] }),
               }),
           listManifests: () => target.listManifests(),
+          ...(target.listManifestsPage === undefined
+            ? {}
+            : {
+                listManifestsPage: () =>
+                  target.listManifestsPage?.({ limit: 1 }) ??
+                  Promise.resolve({ items: [] }),
+              }),
           listModules: () => target.listModules({ limit: 1 }),
           ...(target.listModulesPage === undefined
             ? {}
@@ -1041,8 +1135,11 @@ function installation(
       contentId: contentId(`content-${id}`),
       createdAt: new Date("2026-11-01T00:00:00.000Z"),
       generation: 0,
+      holder: null,
       id: installationId(id),
+      leaseExpiresAt: null,
       moduleId: owner.id,
+      runtimeInstanceId: null,
       startAttempts: 0,
       status: "disabled",
       updatedAt: new Date("2026-11-01T00:00:00.000Z"),

@@ -70,8 +70,11 @@ function installation(
       contentId: `content-${id}` as ContentId,
       createdAt: at("2026-11-01T00:00:00.000Z"),
       generation: 0,
+      holder: null,
       id: id as InstallationId,
+      leaseExpiresAt: null,
       moduleId: owner.id,
+      runtimeInstanceId: null,
       startAttempts: 0,
       status: "disabled",
       updatedAt: at("2026-11-01T00:00:00.000Z"),
@@ -154,7 +157,15 @@ describe("SqliteModuleStore", () => {
           "putManifests[0].moduleId",
         ],
         ...(
-          ["id", "moduleId", "contentId", "containerId", "status"] as const
+          [
+            "id",
+            "moduleId",
+            "contentId",
+            "containerId",
+            "holder",
+            "runtimeInstanceId",
+            "status",
+          ] as const
         ).map((field): [ModuleStoreWrite, string] => [
           {
             deleteModules: [kept.id],

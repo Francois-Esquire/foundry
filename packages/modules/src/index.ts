@@ -103,6 +103,7 @@ export {
   type InstallationGrant,
   type InstallationTransitionInput,
   type ListInstallationsInput,
+  type ListRetainedManifestsInput,
   type ModuleCommand,
   type ModuleCommands,
   type ModuleGatewayContext,
@@ -115,6 +116,7 @@ export {
   type SelectedVersion,
   type SelectInstallationVersionInput,
   type SetInstallationContainerIdInput,
+  type SetInstallationLeaseInput,
   type SettleInstallationStatusInput,
 } from "./modules";
 export {
@@ -129,6 +131,7 @@ export {
   type ActivationPreflight,
   type CapabilityAddition,
   MODULE_RUNTIME_SUPPORT,
+  type ModuleDriverCapabilities,
   type ModuleRuntimeSupport,
   preflightModuleActivation,
   unsupportedModuleRequirements,
@@ -159,12 +162,17 @@ export {
 } from "./records";
 export {
   type EffectiveModuleSettings,
+  isModuleSandboxIdlePolicy,
   isResourceSettingKey,
   MODULE_GRANT_KEYS,
   MODULE_RESOURCE_SETTING_KEYS,
+  MODULE_SANDBOX_IDLE_POLICIES,
   MODULE_SANDBOX_IDLE_POLICY,
   MODULE_SETTING_HOST_POLICY,
   MODULE_SETTING_KEYS,
+  type ModuleSandboxIdlePolicy,
+  type ModuleSandboxLifetime,
+  type ModuleSandboxLifetimePolicy,
   type ModuleSettingKey,
   type ModuleSettingProblem,
   type ModuleSettingRequest,
@@ -174,9 +182,11 @@ export {
   type ModuleSettingsResolution,
   type ModuleSettingValues,
   moduleSettingValueProblem,
+  parseModuleSandboxIdlePolicy,
   parseModuleSettingKey,
   parseModuleSettingValues,
   requireModuleSettings,
+  resolveModuleSandboxLifetime,
   resolveModuleSettings,
   withModuleSettingDefaults,
 } from "./settings";

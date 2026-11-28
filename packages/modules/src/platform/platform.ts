@@ -1,8 +1,9 @@
 import type { ArtifactSubstrate } from "@foundry/artifacts";
 import type { Authorization } from "@foundry/authorization";
-import type { Containers, Driver } from "@foundry/sandbox";
-
-import type { InstallationId } from "../domain";
+import type { OwnerLiveness } from "@foundry/lib/process-identity";
+import type { ContainerLifetime, Containers, Driver } from "@foundry/sandbox";
+import type { WaitUntil } from "../background-tasks";
+import type { Installation, InstallationId } from "../domain";
 import { createModuleGateway } from "../gateway/module-gateway";
 import { createModuleGatewayRuntimeDispatcher } from "../gateway/runtime-dispatcher";
 import type {
@@ -21,7 +22,7 @@ import { createModuleRuntimeRecovery } from "./runtime-recovery";
 export interface CreateModulePlatformOptions {
   readonly artifacts: ArtifactSubstrate;
   readonly authorization?: Authorization;
-  readonly checkouts: ModuleCheckouts;
+  readonly checkouts?: ModuleCheckouts;
   /** @deprecated */
   readonly containerRuntime?: Pick<
     Driver,
@@ -30,11 +31,20 @@ export interface CreateModulePlatformOptions {
   readonly containers: Containers;
   readonly fetch?: CreateContainerModuleProgramRuntimeOptions["fetch"];
   readonly files: ModuleInstallationFiles;
+  readonly holder?: string;
+  readonly isOwnerDead?: (
+    installation: Installation
+  ) => boolean | Promise<boolean>;
+  readonly leaseTtlMs?: number;
+  readonly lifetime?: ContainerLifetime;
+  readonly liveness?: OwnerLiveness;
   readonly observeInvocation?: (record: ModuleGatewayInvocationRecord) => void;
   readonly onSettledTransition?: (installationId: InstallationId) => void;
   readonly providers: readonly ModuleCapabilityProvider[];
+  readonly readiness?: CreateContainerModuleProgramRuntimeOptions["readiness"];
   readonly store: ModuleCommands;
   readonly transport: CreateContainerModuleProgramRuntimeOptions["transport"];
+  readonly waitUntil?: WaitUntil;
 }
 
 export function createModulePlatform(options: CreateModulePlatformOptions) {
@@ -61,27 +71,52 @@ export function createModulePlatform(options: CreateModulePlatformOptions) {
   const gateway = createModuleGateway({
     runtimeDispatcher: invocations,
     store,
+    ...(options.waitUntil === undefined
+      ? {}
+      : { waitUntil: options.waitUntil }),
   });
   const programs = createModuleProgramSupervisor({
     files,
     gateway,
+    ...(options.holder === undefined ? {} : { holder: options.holder }),
+    ...(options.leaseTtlMs === undefined
+      ? {}
+      : { leaseTtlMs: options.leaseTtlMs }),
+    ...(options.liveness === undefined ? {} : { liveness: options.liveness }),
     removeContainer: (id) => ifRecorded(id, () => containers.remove(id)),
     runtime: createContainerModuleProgramRuntime({
+      artifacts,
       ...(options.authorization === undefined
         ? {}
         : { authorization: options.authorization }),
-      checkouts: options.checkouts,
+      ...(options.checkouts === undefined
+        ? {}
+        : { checkouts: options.checkouts }),
       containers,
+      ...(options.lifetime === undefined ? {} : { lifetime: options.lifetime }),
+      ...(options.readiness === undefined
+        ? {}
+        : { readiness: options.readiness }),
       store,
       transport: options.transport,
       ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+      ...(options.waitUntil === undefined
+        ? {}
+        : { waitUntil: options.waitUntil }),
     }),
+    runtimeSupport: {
+      capabilities: containers.capabilities,
+      storageBytes: false,
+    },
     stopRetainedContainer: (id) => ifRecorded(id, () => containers.stop(id)),
     store,
     versions,
     ...(options.onSettledTransition === undefined
       ? {}
       : { onSettledTransition: options.onSettledTransition }),
+    ...(options.waitUntil === undefined
+      ? {}
+      : { waitUntil: options.waitUntil }),
   });
   return Object.freeze({
     gateway,
@@ -93,7 +128,14 @@ export function createModulePlatform(options: CreateModulePlatformOptions) {
       store,
     }),
     programs,
-    recovery: createModuleRuntimeRecovery({ store, supervisor: programs }),
+    recovery: createModuleRuntimeRecovery({
+      ...(options.isOwnerDead === undefined
+        ? {}
+        : { isOwnerDead: options.isOwnerDead }),
+      ...(options.liveness === undefined ? {} : { liveness: options.liveness }),
+      store,
+      supervisor: programs,
+    }),
   });
 }
 

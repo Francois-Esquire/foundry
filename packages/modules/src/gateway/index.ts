@@ -4,6 +4,21 @@ export {
   ModuleGatewayContractError,
 } from "./catalog";
 export {
+  advanceGatewayHeartbeat,
+  completeGatewayRequest,
+  createGatewaySessionState,
+  DEFAULT_MAXIMUM_FRAME_BYTES,
+  DEFAULT_MAXIMUM_IN_FLIGHT,
+  DEFAULT_MAXIMUM_SEEN_REQUEST_IDS,
+  dispatchGatewayInvocation,
+  type GatewayFrameEffect,
+  type GatewayFrameTransition,
+  type ModuleGatewaySessionState,
+  type ProcessProgramFrameOptions,
+  parseProgramFrame,
+  processProgramFrame,
+} from "./frame-processor";
+export {
   generateModuleGatewayClient,
   MODULE_GATEWAY_GENERATED_PATH,
   ModuleGatewayGenerationError,

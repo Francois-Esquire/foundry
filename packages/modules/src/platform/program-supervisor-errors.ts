@@ -5,6 +5,7 @@ export type ModuleProgramSupervisorErrorCode =
   | "stale-generation"
   | "version-not-found"
   | "already-active"
+  | "attach-failed"
   | "startup-failed"
   | "cleanup-pending"
   | "teardown-failed"

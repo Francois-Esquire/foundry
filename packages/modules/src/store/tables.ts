@@ -7,7 +7,7 @@ import {
   text,
 } from "drizzle-orm/sqlite-core";
 
-import type { InstallationId, ModuleId } from "../domain";
+import type { InstallationId, ModuleId, RuntimeInstanceId } from "../domain";
 import { INSTALLATION_STATUSES } from "../domain";
 import type { ModuleManifest } from "../manifest";
 
@@ -49,6 +49,11 @@ export const moduleManifests = sqliteTable(
   (table) => [
     primaryKey({ columns: [table.scope, table.contentId] }),
     index("module_manifests_scope_position").on(table.scope, table.position),
+    index("module_manifests_scope_module_content").on(
+      table.scope,
+      table.moduleId,
+      table.contentId
+    ),
   ]
 );
 
@@ -59,9 +64,12 @@ export const moduleInstallations = sqliteTable(
     contentId: text("content_id").$type<ContentId>().notNull(),
     createdAt: text("created_at").notNull(),
     generation: integer("generation").notNull(),
+    holder: text("holder"),
     id: text("id").$type<InstallationId>().notNull(),
+    leaseExpiresAt: text("lease_expires_at"),
     moduleId: text("module_id").$type<ModuleId>().notNull(),
     position: integer("position").notNull(),
+    runtimeInstanceId: text("runtime_instance_id").$type<RuntimeInstanceId>(),
     scope: text("scope").notNull(),
     startAttempts: integer("start_attempts").notNull(),
     status: text("status", { enum: INSTALLATION_STATUSES }).notNull(),

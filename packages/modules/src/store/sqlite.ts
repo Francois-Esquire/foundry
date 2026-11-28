@@ -5,15 +5,12 @@ import type { Page } from "@foundry/core/pagination";
 import { pageFromRows } from "@foundry/lib/pagination";
 import {
   assertScope,
-  describeNumber,
   replacing,
   resolveMaxParameters,
   rowBatches,
   type SqliteDatabase,
   type SqliteTransaction,
-  storableNumber,
   storableText,
-  UNSTORABLE_TEXT,
 } from "@foundry/lib/sqlite";
 import { Turns } from "@foundry/lib/turns";
 import type { SQL } from "drizzle-orm";
@@ -32,6 +29,7 @@ import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 import { SQLiteTransaction } from "drizzle-orm/sqlite-core";
 
 import type { InstallationId, ModuleId } from "../domain";
+import { ModuleStoreConflictError } from "../errors";
 import {
   capturedQuery,
   capturedWrite,
@@ -41,6 +39,7 @@ import {
 import type {
   InstallationIdPageQuery,
   InstallationListQuery,
+  ManifestIdPageQuery,
   ManifestListQuery,
   Module,
   ModuleIdPageQuery,
@@ -48,10 +47,12 @@ import type {
   ModuleStore,
   ModuleStoreDurability,
   ModuleStorePage,
+  ModuleStorePreconditions,
   ModuleStoreWrite,
   StoredInstallation,
   StoredManifest,
 } from "./index";
+import { installationOf, type Rows, rowsOf } from "./sqlite-rows";
 import {
   moduleInstallations,
   moduleManifests,
@@ -66,6 +67,7 @@ export type ModuleTransaction = SqliteTransaction;
 export interface SqliteModuleStoreOptions {
   readonly database: ModuleDatabase;
   readonly durability?: ModuleStoreDurability;
+  readonly maintainPositions?: boolean;
   readonly maxParameters?: number;
   readonly onCommit?: (
     transaction: ModuleTransaction,
@@ -88,9 +90,6 @@ const moduleColumns = recordColumns(getTableColumns(modules));
 const manifestColumns = recordColumns(getTableColumns(moduleManifests));
 const installationColumns = recordColumns(getTableColumns(moduleInstallations));
 
-type ModuleRow = typeof modules.$inferInsert;
-type ManifestRow = typeof moduleManifests.$inferInsert;
-type InstallationRow = typeof moduleInstallations.$inferInsert;
 type StoreTable =
   | typeof moduleInstallations
   | typeof moduleManifests
@@ -99,6 +98,7 @@ type StoreTable =
 export class SqliteModuleStore implements ModuleStore {
   readonly durability: ModuleStoreDurability;
   readonly #database: ModuleDatabase;
+  readonly #maintainPositions: boolean;
   readonly #maxParameters: number;
   readonly #scope: string;
   readonly #onCommit: SqliteModuleStoreOptions["onCommit"];
@@ -114,6 +114,7 @@ export class SqliteModuleStore implements ModuleStore {
     }
     this.durability = joined ? "host" : (options.durability ?? "commit");
     this.#database = options.database;
+    this.#maintainPositions = options.maintainPositions ?? true;
     this.#maxParameters = resolveMaxParameters(options.maxParameters);
     this.#scope = options.scope;
     this.#onCommit = options.onCommit;
@@ -130,7 +131,10 @@ export class SqliteModuleStore implements ModuleStore {
     }
     return this.#turns.run(() =>
       this.#database.transaction(async (transaction) => {
-        const positions = await this.#positions(transaction, owned);
+        await this.#assertPreconditions(transaction, owned.preconditions);
+        const positions = this.#maintainPositions
+          ? await this.#positions(transaction, owned)
+          : { next: 0, start: 0 };
         await this.#delete(
           transaction,
           moduleInstallations,
@@ -152,25 +156,30 @@ export class SqliteModuleStore implements ModuleStore {
         await this.#put(
           transaction,
           modules,
-          [modules.id],
+          modules.id,
           rows.modules,
+          (row) => row.id,
           positions
         );
         await this.#put(
           transaction,
           moduleManifests,
-          [moduleManifests.contentId],
+          moduleManifests.contentId,
           rows.manifests,
+          (row) => row.contentId,
           positions
         );
         await this.#put(
           transaction,
           moduleInstallations,
-          [moduleInstallations.id],
+          moduleInstallations.id,
           rows.installations,
+          (row) => row.id,
           positions
         );
-        await this.#savePositions(transaction, positions);
+        if (this.#maintainPositions) {
+          await this.#savePositions(transaction, positions);
+        }
         await this.#onCommit?.(transaction, owned);
       })
     );
@@ -190,6 +199,7 @@ export class SqliteModuleStore implements ModuleStore {
         work(
           new SqliteModuleStore({
             database: transaction,
+            maintainPositions: this.#maintainPositions,
             maxParameters: this.#maxParameters,
             scope: this.#scope,
             ...(this.#onCommit === undefined
@@ -460,6 +470,74 @@ export class SqliteModuleStore implements ModuleStore {
     });
   }
 
+  listManifestsPage(
+    query: ManifestIdPageQuery = {}
+  ): Promise<Page<StoredManifest, string>> {
+    let owned: ManifestIdPageQuery & { readonly limit: number };
+    try {
+      owned = ownedIdPageQuery(capturedQuery(query));
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return this.#turns.run(() => {
+      if (owned.moduleId !== undefined && !storableText(owned.moduleId)) {
+        if (owned.cursor !== undefined) {
+          return Promise.reject(new RangeError("Page cursor is invalid"));
+        }
+        return Promise.resolve({ items: [], total: 0 });
+      }
+      if (owned.cursor !== undefined && !storableText(owned.cursor)) {
+        return Promise.reject(new RangeError("Page cursor is invalid"));
+      }
+      const filter = and(
+        eq(moduleManifests.scope, this.#scope),
+        owned.moduleId === undefined
+          ? undefined
+          : eq(moduleManifests.moduleId, owned.moduleId)
+      );
+      return this.#database.transaction(async (transaction) => {
+        if (owned.cursor !== undefined) {
+          const [anchor] = await transaction
+            .select({ contentId: moduleManifests.contentId })
+            .from(moduleManifests)
+            .where(
+              and(
+                filter,
+                eq(moduleManifests.contentId, owned.cursor as ContentId)
+              )
+            )
+            .limit(1);
+          if (anchor === undefined) {
+            throw new RangeError("Page cursor is invalid");
+          }
+        }
+        const [counted] = await transaction
+          .select({ total: count() })
+          .from(moduleManifests)
+          .where(filter);
+        const rows = await transaction
+          .select(manifestColumns)
+          .from(moduleManifests)
+          .where(
+            and(
+              filter,
+              owned.cursor === undefined
+                ? undefined
+                : gt(moduleManifests.contentId, owned.cursor as ContentId)
+            )
+          )
+          .orderBy(asc(moduleManifests.contentId))
+          .limit(owned.limit + 1);
+        return pageFromRows(
+          rows,
+          owned.limit,
+          counted?.total ?? 0,
+          (stored) => stored.contentId
+        );
+      });
+    });
+  }
+
   #page<Q extends ModuleListQuery | InstallationListQuery, T>(
     query: Q,
     plan: (owned: Q) => {
@@ -504,6 +582,61 @@ export class SqliteModuleStore implements ModuleStore {
     });
   }
 
+  async #assertPreconditions(
+    transaction: ModuleTransaction,
+    preconditions: ModuleStorePreconditions | undefined
+  ): Promise<void> {
+    if (preconditions === undefined) {
+      return;
+    }
+    for (const [id, expected] of Object.entries(
+      preconditions.installationGenerations ?? {}
+    )) {
+      const actual = storableText(id)
+        ? ((
+            await transaction
+              .select({ generation: moduleInstallations.generation })
+              .from(moduleInstallations)
+              .where(
+                and(
+                  eq(moduleInstallations.scope, this.#scope),
+                  eq(moduleInstallations.id, id as InstallationId)
+                )
+              )
+              .limit(1)
+          )[0]?.generation ?? null)
+        : null;
+      if (actual !== expected) {
+        throw new ModuleStoreConflictError(
+          `Installation ${id} generation is ${String(actual)}, not ${String(expected)}`
+        );
+      }
+    }
+    for (const [id, expected] of Object.entries(
+      preconditions.moduleArtifactIds ?? {}
+    )) {
+      const actual = storableText(id)
+        ? ((
+            await transaction
+              .select({ artifactId: modules.artifactId })
+              .from(modules)
+              .where(
+                and(
+                  eq(modules.scope, this.#scope),
+                  eq(modules.id, id as ModuleId)
+                )
+              )
+              .limit(1)
+          )[0]?.artifactId ?? null)
+        : null;
+      if (actual !== expected) {
+        throw new ModuleStoreConflictError(
+          `Module ${id} artifact is ${String(actual)}, not ${String(expected)}`
+        );
+      }
+    }
+  }
+
   async #delete(
     transaction: ModuleTransaction,
     table: StoreTable,
@@ -522,17 +655,60 @@ export class SqliteModuleStore implements ModuleStore {
     }
   }
 
-  async #put(
+  async #existingKeys(
     transaction: ModuleTransaction,
     table: StoreTable,
-    keys: readonly SQLiteColumn[],
-    records: readonly object[],
+    keyColumn: SQLiteColumn,
+    keys: readonly string[]
+  ): Promise<Set<string>> {
+    const existing = new Set<string>();
+    const unique = [...new Set(keys.filter(storableText))];
+    for (const batch of rowBatches(unique, 1, this.#maxParameters, 1)) {
+      const found = await transaction
+        .select({ key: keyColumn })
+        .from(table)
+        .where(and(eq(table.scope, this.#scope), inArray(keyColumn, batch)));
+      for (const row of found) {
+        if (typeof row.key === "string") {
+          existing.add(row.key);
+        }
+      }
+    }
+    return existing;
+  }
+
+  async #put<TRecord extends object>(
+    transaction: ModuleTransaction,
+    table: StoreTable,
+    keyColumn: SQLiteColumn,
+    records: readonly TRecord[],
+    keyOf: (record: TRecord) => string,
     positions: Positions
   ): Promise<void> {
+    if (records.length === 0) {
+      return;
+    }
+    const existingKeys = this.#maintainPositions
+      ? await this.#existingKeys(
+          transaction,
+          table,
+          keyColumn,
+          records.map(keyOf)
+        )
+      : undefined;
     const columns: Record<string, SQLiteColumn> = getTableColumns(table);
     const rows = records.map((record) => {
-      const position = positions.next;
-      positions.next += 1;
+      const key = keyOf(record);
+      let position = 0;
+      if (this.#maintainPositions && existingKeys !== undefined) {
+        if (existingKeys.has(key)) {
+          position = 0;
+        } else {
+          position = positions.next;
+          positions.next += 1;
+          existingKeys.add(key);
+        }
+      }
       return { ...record, position, scope: this.#scope };
     });
     const replace = replacing(recordColumns(columns));
@@ -546,7 +722,7 @@ export class SqliteModuleStore implements ModuleStore {
         .values(batch as never[])
         .onConflictDoUpdate({
           set: replace,
-          target: [table.scope, ...keys],
+          target: [table.scope, keyColumn],
         });
     }
   }
@@ -603,208 +779,4 @@ export class SqliteModuleStore implements ModuleStore {
 interface Positions {
   next: number;
   readonly start: number;
-}
-
-interface Rows {
-  readonly installations: readonly Omit<
-    InstallationRow,
-    "position" | "scope"
-  >[];
-  readonly manifests: readonly Omit<ManifestRow, "position" | "scope">[];
-  readonly modules: readonly Omit<ModuleRow, "position" | "scope">[];
-}
-
-function rowsOf(write: ModuleStoreWrite): Rows {
-  return {
-    installations: (write.putInstallations ?? []).map((stored, index) =>
-      installationRow(stored, `putInstallations[${index}]`)
-    ),
-    manifests: (write.putManifests ?? []).map((stored, index) => {
-      const at = `putManifests[${index}]`;
-      return {
-        contentId: text(stored.contentId, `${at}.contentId`),
-        manifest: json(stored.manifest, `${at}.manifest`),
-        moduleId: text(stored.moduleId, `${at}.moduleId`),
-      };
-    }),
-    modules: (write.putModules ?? []).map((module, index) => {
-      const at = `putModules[${index}]`;
-      return {
-        artifactId: text(module.artifactId, `${at}.artifactId`),
-        id: text(module.id, `${at}.id`),
-      };
-    }),
-  };
-}
-
-function installationRow(
-  stored: StoredInstallation,
-  at: string
-): Omit<InstallationRow, "position" | "scope"> {
-  const { installation } = stored;
-  const field = (name: string) => `${at}.installation.${name}`;
-  return {
-    containerId:
-      installation.containerId === null
-        ? null
-        : text(installation.containerId, field("containerId")),
-    contentId: text(installation.contentId, field("contentId")),
-    createdAt: instant(installation.createdAt, field("createdAt")),
-    generation: integer(installation.generation, field("generation")),
-    id: text(installation.id, field("id")),
-    moduleId: text(installation.moduleId, field("moduleId")),
-    startAttempts: integer(installation.startAttempts, field("startAttempts")),
-    status: text(installation.status, field("status")),
-    updatedAt: instant(installation.updatedAt, field("updatedAt")),
-  };
-}
-
-function installationOf(
-  row: Omit<typeof moduleInstallations.$inferSelect, "position" | "scope">
-): StoredInstallation {
-  return {
-    installation: {
-      containerId: row.containerId,
-      contentId: row.contentId,
-      createdAt: new Date(row.createdAt),
-      generation: row.generation,
-      id: row.id,
-      moduleId: row.moduleId,
-      startAttempts: row.startAttempts,
-      status: row.status,
-      updatedAt: new Date(row.updatedAt),
-    },
-  };
-}
-
-function unstorable(field: string, reason: string): RangeError {
-  return new RangeError(`SqliteModuleStore cannot store ${field}: ${reason}`);
-}
-
-function text<T extends string>(value: T, field: string): T {
-  if (typeof value !== "string") {
-    throw unstorable(field, `${describe(value)} is not text`);
-  }
-  if (!storableText(value)) {
-    throw unstorable(field, UNSTORABLE_TEXT);
-  }
-  return value;
-}
-
-function instant(value: Date, field: string): string {
-  if (!(value instanceof Date) || Number.isNaN(value.getTime())) {
-    throw unstorable(field, `${describe(value)} is not a valid Date`);
-  }
-  return value.toISOString();
-}
-
-function integer(value: number, field: string): number {
-  if (typeof value !== "number" || !storableNumber(value)) {
-    throw unstorable(
-      field,
-      `${describe(value)} does not read back intact from SQLite; it must be a number within ±Number.MAX_SAFE_INTEGER, and not -0`
-    );
-  }
-  return value;
-}
-
-function jsonNumber(value: number, field: string): number {
-  if (
-    typeof value !== "number" ||
-    !Number.isFinite(value) ||
-    Object.is(value, -0)
-  ) {
-    throw unstorable(
-      field,
-      `${describe(value)} does not read back intact from JSON`
-    );
-  }
-  return value;
-}
-
-function json<T>(value: T, field: string): T {
-  checkJson(value, field, new Set());
-  return value;
-}
-
-const PLAIN_KEY = /^[A-Za-z_$][\w$]*$/;
-
-function checkJson(value: unknown, at: string, ancestors: Set<object>): void {
-  switch (typeof value) {
-    case "boolean":
-    case "string":
-      return;
-    case "number":
-      jsonNumber(value, at);
-      return;
-    case "object":
-      if (value === null) {
-        return;
-      }
-      checkComposite(value, at, ancestors);
-      return;
-    default:
-      throw unstorable(at, `${describe(value)} has no JSON form`);
-  }
-}
-
-function checkComposite(value: object, at: string, ancestors: Set<object>) {
-  if (ancestors.has(value)) {
-    throw unstorable(at, "a value that contains itself has no JSON form");
-  }
-  ancestors.add(value);
-  try {
-    if (Array.isArray(value)) {
-      for (let index = 0; index < value.length; index += 1) {
-        if (!Object.hasOwn(value, index)) {
-          throw unstorable(
-            `${at}[${index}]`,
-            "a hole in an array reads back from JSON as null"
-          );
-        }
-        checkJson(value[index], `${at}[${index}]`, ancestors);
-      }
-      return;
-    }
-    const prototype: unknown = Object.getPrototypeOf(value);
-    if (prototype !== Object.prototype && prototype !== null) {
-      throw unstorable(
-        at,
-        `${describe(value)} is not a plain object and does not read back intact from JSON`
-      );
-    }
-    for (const [key, item] of Object.entries(value)) {
-      const path = PLAIN_KEY.test(key)
-        ? `${at}.${key}`
-        : `${at}[${JSON.stringify(key)}]`;
-      if (item === undefined) {
-        throw unstorable(
-          path,
-          "a property holding undefined is left out by JSON"
-        );
-      }
-      checkJson(item, path, ancestors);
-    }
-  } finally {
-    ancestors.delete(value);
-  }
-}
-
-function describe(value: unknown): string {
-  if (typeof value === "number") {
-    return describeNumber(value);
-  }
-  if (typeof value === "string") {
-    return JSON.stringify(value);
-  }
-  if (value instanceof Date) {
-    return Number.isNaN(value.getTime()) ? "an invalid Date" : "a Date";
-  }
-  if (Array.isArray(value)) {
-    return "an array";
-  }
-  if (typeof value === "object" && value !== null) {
-    return `a ${value.constructor?.name ?? "object"}`;
-  }
-  return value === undefined ? "undefined" : `a ${typeof value}`;
 }

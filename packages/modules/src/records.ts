@@ -5,6 +5,7 @@ import {
   INSTALLATION_STATUSES,
   installationIdSchema,
   moduleIdSchema,
+  runtimeInstanceIdSchema,
 } from "./domain";
 import { moduleManifestSchema } from "./manifest";
 
@@ -37,8 +38,11 @@ export const installationSchema = z
     contentId: contentIdSchema,
     createdAt: z.date(),
     generation: z.number().int().nonnegative(),
+    holder: z.string().min(1).nullable(),
     id: installationIdSchema,
+    leaseExpiresAt: z.date().nullable(),
     moduleId: moduleIdSchema,
+    runtimeInstanceId: runtimeInstanceIdSchema.nullable(),
     startAttempts: z.number().int().nonnegative(),
     status: z.enum(INSTALLATION_STATUSES),
     updatedAt: z.date(),

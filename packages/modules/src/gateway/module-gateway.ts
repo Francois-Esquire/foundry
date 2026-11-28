@@ -1,19 +1,31 @@
-import { z } from "zod";
-
+import { createBackgroundTasks, type WaitUntil } from "../background-tasks";
 import type { ModuleCapabilityRequest } from "../manifest";
 import type { ModuleCommands } from "../modules";
 import { ModuleGatewayContractError } from "./catalog";
+import {
+  advanceGatewayHeartbeat,
+  assertFrameSize,
+  completeGatewayRequest,
+  createGatewaySessionState,
+  DEFAULT_MAXIMUM_FRAME_BYTES,
+  DEFAULT_MAXIMUM_IN_FLIGHT,
+  DEFAULT_MAXIMUM_SEEN_REQUEST_IDS,
+  dispatchGatewayInvocation,
+  type GatewayFrameEffect,
+  isReadyFrame,
+  type ModuleGatewaySessionState,
+  normalizeCloseReason,
+  processProgramFrame,
+} from "./frame-processor";
 import { loadRuntimeGatewayContext } from "./runtime-context";
 import type {
   ModuleCapabilityCatalog,
   ModuleGateway,
   ModuleGatewayBinding,
   ModuleGatewayClose,
-  ModuleGatewayFailureCode,
   ModuleGatewayHelloFrame,
   ModuleGatewayHostFrame,
   ModuleGatewayInvocationFrame,
-  ModuleGatewayProgramFrame,
   ModuleGatewayRuntimeDispatcher,
   ModuleGatewaySession,
   ModuleGatewaySessionMode,
@@ -24,18 +36,18 @@ import { ModuleGatewayError } from "./types";
 
 export interface CreateModuleGatewayOptions {
   readonly handshakeTimeoutMs?: number;
+  readonly heartbeat?: boolean;
   readonly heartbeatIntervalMs?: number;
   readonly maximumFrameBytes?: number;
   readonly maximumInFlight?: number;
+  readonly maximumSeenRequestIds?: number;
   readonly runtimeDispatcher?: ModuleGatewayRuntimeDispatcher;
   readonly store: ModuleCommands;
+  readonly waitUntil?: WaitUntil;
 }
 
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000;
-const DEFAULT_MAXIMUM_FRAME_BYTES = 1024 * 1024;
-const DEFAULT_MAXIMUM_IN_FLIGHT = 32;
-const MAXIMUM_SESSION_REQUESTS = 100_000;
 
 export function createModuleGateway(
   options: CreateModuleGatewayOptions
@@ -44,15 +56,18 @@ export function createModuleGateway(
   return new DefaultModuleGateway(
     options.store,
     settings,
-    options.runtimeDispatcher
+    options.runtimeDispatcher,
+    options.waitUntil
   );
 }
 
 interface GatewaySettings {
   readonly handshakeTimeoutMs: number;
+  readonly heartbeat: boolean;
   readonly heartbeatIntervalMs: number;
   readonly maximumFrameBytes: number;
   readonly maximumInFlight: number;
+  readonly maximumSeenRequestIds: number;
 }
 
 class DefaultModuleGateway implements ModuleGateway {
@@ -64,15 +79,18 @@ class DefaultModuleGateway implements ModuleGateway {
   private readonly runtimeDispatcher:
     | ModuleGatewayRuntimeDispatcher
     | undefined;
+  private readonly waitUntil: WaitUntil | undefined;
 
   constructor(
     store: ModuleCommands,
     settings: GatewaySettings,
-    runtimeDispatcher: ModuleGatewayRuntimeDispatcher | undefined
+    runtimeDispatcher: ModuleGatewayRuntimeDispatcher | undefined,
+    waitUntil: WaitUntil | undefined
   ) {
     this.store = store;
     this.settings = settings;
     this.runtimeDispatcher = runtimeDispatcher;
+    this.waitUntil = waitUntil;
   }
 
   async connect(input: {
@@ -162,6 +180,7 @@ class DefaultModuleGateway implements ModuleGateway {
       runtimeDispatcher: this.runtimeDispatcher,
       settings: this.settings,
       transport,
+      waitUntil: this.waitUntil,
     });
     this.#sessions.set(key, session);
     session.closed.then(() => {
@@ -180,17 +199,16 @@ class DefaultModuleGatewaySession implements ModuleGatewaySession {
   readonly #resolveClosed: (close: ModuleGatewayClose) => void;
   readonly #requests = new Map<string, AbortController>();
   readonly #cancelled = new Set<string>();
-  readonly #seenRequestIds = new Set<string>();
   readonly #settings: GatewaySettings;
   readonly #transport: ModuleTransport;
   readonly #iterator: AsyncIterator<unknown>;
   readonly #binding: ModuleGatewayBinding;
   readonly #runtimeDispatcher: ModuleGatewayRuntimeDispatcher | undefined;
+  readonly #background;
+  #state: ModuleGatewaySessionState;
   #settled = false as boolean;
   #sendTail: Promise<void> = Promise.resolve();
   #heartbeatTimer: ReturnType<typeof setInterval> | undefined;
-  #heartbeatSequence = 0;
-  #missedHeartbeats = 0;
 
   constructor(input: {
     readonly binding: ModuleGatewayBinding;
@@ -198,6 +216,7 @@ class DefaultModuleGatewaySession implements ModuleGatewaySession {
     readonly iterator: AsyncIterator<unknown>;
     readonly settings: GatewaySettings;
     readonly runtimeDispatcher: ModuleGatewayRuntimeDispatcher | undefined;
+    readonly waitUntil: WaitUntil | undefined;
   }) {
     this.mode = input.binding.mode;
     this.#binding = input.binding;
@@ -205,13 +224,17 @@ class DefaultModuleGatewaySession implements ModuleGatewaySession {
     this.#iterator = input.iterator;
     this.#settings = input.settings;
     this.#runtimeDispatcher = input.runtimeDispatcher;
+    this.#background = createBackgroundTasks(input.waitUntil);
+    this.#state = createGatewaySessionState(input.binding.mode);
     const closed = Promise.withResolvers<ModuleGatewayClose>();
     this.closed = closed.promise;
     this.#resolveClosed = closed.resolve;
   }
 
   observe(): void {
-    this.#startHeartbeat();
+    if (this.#settings.heartbeat) {
+      this.#startHeartbeat();
+    }
     Promise.race([
       this.#transport.closed.then(() => ({
         code: "transport-closed" as const,
@@ -219,7 +242,11 @@ class DefaultModuleGatewaySession implements ModuleGatewaySession {
       })),
       this.#observeFrames(),
     ])
-      .then((close) => this.#settle(close, close.code !== "transport-closed"))
+      .then((close) =>
+        this.#background.track(
+          this.#settle(close, close.code !== "transport-closed")
+        )
+      )
       .catch(() => undefined);
   }
 
@@ -257,8 +284,13 @@ class DefaultModuleGatewaySession implements ModuleGatewaySession {
         if (next.done === true) {
           return { code: "transport-closed", reason: "Gateway frames ended" };
         }
-        const frame = parseProgramFrame(next.value, this.#settings);
-        const close = this.#handleFrame(frame);
+        const transition = processProgramFrame(this.#state, next.value, {
+          maximumFrameBytes: this.#settings.maximumFrameBytes,
+          maximumInFlight: this.#settings.maximumInFlight,
+          maximumSeenRequestIds: this.#settings.maximumSeenRequestIds,
+        });
+        this.#state = transition.state;
+        const close = this.#applyEffects(transition.effects);
         if (close !== undefined) {
           return close;
         }
@@ -275,144 +307,41 @@ class DefaultModuleGatewaySession implements ModuleGatewaySession {
     }
   }
 
-  #handleFrame(
-    frame: ModuleGatewayProgramFrame
+  #applyEffects(
+    effects: readonly GatewayFrameEffect[]
   ): ModuleGatewayClose | undefined {
-    if (frame.kind === "heartbeat") {
-      if (frame.sequence === this.#heartbeatSequence) {
-        this.#missedHeartbeats = 0;
+    for (const effect of effects) {
+      if (effect.kind === "close") {
+        return effect.close;
       }
-      return undefined;
+      if (effect.kind === "send") {
+        this.#background.track(this.#send(effect.frame));
+      } else if (effect.kind === "cancel") {
+        this.#cancel(effect.id);
+      } else if (effect.kind === "invoke") {
+        this.#beginInvocation(effect.request);
+      }
     }
-    if (frame.kind === "shutdown") {
-      return { code: "requested", reason: normalizeCloseReason(frame.reason) };
-    }
-    if (this.mode === "development") {
-      throw new ModuleGatewayError(
-        "invalid-frame",
-        "Development Gateway sessions accept only heartbeat and shutdown frames"
-      );
-    }
-    if (frame.kind === "cancel") {
-      this.#cancel(frame.id);
-      return undefined;
-    }
-    if (frame.kind === "invoke") {
-      this.#beginInvocation(frame);
-      return undefined;
-    }
-    throw new ModuleGatewayError(
-      "invalid-frame",
-      "Gateway frame is not accepted"
-    );
+    return undefined;
   }
 
   #beginInvocation(request: ModuleGatewayInvocationFrame): void {
-    if (this.#seenRequestIds.has(request.id)) {
-      this.#sendFailure(
-        request.id,
-        "duplicate-request",
-        "Gateway request ID has already been used"
-      );
-      return;
-    }
-    if (this.#seenRequestIds.size >= MAXIMUM_SESSION_REQUESTS) {
-      this.#settle(
-        {
-          code: "protocol-error",
-          reason: "Gateway session exhausted its request ceiling",
-        },
-        true
-      );
-      return;
-    }
-    this.#seenRequestIds.add(request.id);
-    if (this.#requests.size >= this.#settings.maximumInFlight) {
-      this.#sendFailure(
-        request.id,
-        "capacity-exceeded",
-        "Gateway has reached its in-flight request limit"
-      );
-      return;
-    }
     const controller = new AbortController();
     this.#requests.set(request.id, controller);
-    this.#dispatch(request, controller).finally(() => {
-      this.#requests.delete(request.id);
-      this.#cancelled.delete(request.id);
-    });
-  }
-
-  async #dispatch(
-    request: ModuleGatewayInvocationFrame,
-    controller: AbortController
-  ): Promise<void> {
-    const binding =
-      this.#binding.mode === "runtime" ? this.#binding : undefined;
-    if (binding === undefined || this.#runtimeDispatcher === undefined) {
-      await this.#sendFailure(
-        request.id,
-        "unknown-capability",
-        "No capability dispatcher is available for this Gateway session"
-      );
-      return;
-    }
-    try {
-      const result = await this.#runtimeDispatcher.dispatch({
-        capabilities: binding.capabilities,
+    this.#background.track(
+      dispatchGatewayInvocation({
+        binding: this.#binding,
+        isCancelled: () => this.#cancelled.has(request.id),
         request,
-        runtime: binding.runtime,
+        runtimeDispatcher: this.#runtimeDispatcher,
+        send: (frame) => this.#send(frame),
         signal: controller.signal,
-      });
-      if (this.#cancelled.has(request.id)) {
-        await this.#sendFailure(
-          request.id,
-          "cancelled",
-          "Gateway request was cancelled"
-        );
-        return;
-      }
-      if (result.mode !== request.mode) {
-        await this.#sendFailure(
-          request.id,
-          "invalid-output",
-          "Capability response mode did not match request"
-        );
-        return;
-      }
-      if (result.mode === "unary") {
-        await this.#send({
-          id: request.id,
-          kind: "result",
-          output: result.output,
-        });
-        return;
-      }
-      for await (const event of result.events) {
-        if (this.#cancelled.has(request.id)) {
-          await this.#sendFailure(
-            request.id,
-            "cancelled",
-            "Gateway request was cancelled"
-          );
-          return;
-        }
-        await this.#send({ event, id: request.id, kind: "next" });
-      }
-      await this.#send({ id: request.id, kind: "complete" });
-    } catch (error) {
-      if (error instanceof ModuleGatewayError) {
-        await this.#sendFailure(request.id, error.code, error.message);
-        return;
-      }
-      await this.#sendFailure(
-        request.id,
-        controller.signal.aborted ? "cancelled" : "provider-failure",
-        controller.signal.aborted
-          ? "Gateway request was cancelled"
-          : "Gateway provider failed"
-      );
-    }
+      }).finally(() => {
+        this.#requests.delete(request.id);
+        this.#cancelled.delete(request.id);
+        this.#state = completeGatewayRequest(this.#state, request.id);
+      })
+    );
   }
 
   #cancel(id: string): void {
@@ -429,16 +358,12 @@ class DefaultModuleGatewaySession implements ModuleGatewaySession {
       if (this.#settled) {
         return;
       }
-      if (this.#missedHeartbeats >= 2) {
-        this.#settle(
-          { code: "protocol-error", reason: "Gateway heartbeat timed out" },
-          true
-        );
-        return;
+      const transition = advanceGatewayHeartbeat(this.#state);
+      this.#state = transition.state;
+      const close = this.#applyEffects(transition.effects);
+      if (close !== undefined) {
+        this.#background.track(this.#settle(close, true));
       }
-      this.#missedHeartbeats += 1;
-      this.#heartbeatSequence += 1;
-      this.#send({ kind: "heartbeat", sequence: this.#heartbeatSequence });
     }, this.#settings.heartbeatIntervalMs);
   }
 
@@ -448,14 +373,6 @@ class DefaultModuleGatewaySession implements ModuleGatewaySession {
     );
     this.#sendTail = send.catch(() => undefined);
     return send;
-  }
-
-  #sendFailure(
-    id: string,
-    code: ModuleGatewayFailureCode,
-    message: string
-  ): Promise<void> {
-    return this.#send({ code, id, kind: "failure", message });
   }
 
   async #settle(
@@ -500,22 +417,27 @@ class DefaultModuleGatewaySession implements ModuleGatewaySession {
 }
 
 function gatewaySettings(options: CreateModuleGatewayOptions): GatewaySettings {
-  const settings = {
+  const numericSettings = {
     handshakeTimeoutMs:
       options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS,
     heartbeatIntervalMs:
       options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS,
     maximumFrameBytes: options.maximumFrameBytes ?? DEFAULT_MAXIMUM_FRAME_BYTES,
     maximumInFlight: options.maximumInFlight ?? DEFAULT_MAXIMUM_IN_FLIGHT,
+    maximumSeenRequestIds:
+      options.maximumSeenRequestIds ?? DEFAULT_MAXIMUM_SEEN_REQUEST_IDS,
   };
-  for (const [name, value] of Object.entries(settings)) {
+  for (const [name, value] of Object.entries(numericSettings)) {
     if (!Number.isSafeInteger(value) || value < 1) {
       throw new ModuleGatewayContractError(
         `Gateway ${name} must be a positive safe integer`
       );
     }
   }
-  return Object.freeze(settings);
+  return Object.freeze({
+    ...numericSettings,
+    heartbeat: options.heartbeat ?? true,
+  });
 }
 
 function helloFrame(binding: ModuleGatewayBinding): ModuleGatewayHelloFrame {
@@ -582,94 +504,13 @@ async function waitForReady(
   }
 }
 
-const identitySchema = z.string().min(1).max(256);
-const readyFrameSchema = z.strictObject({
-  kind: z.literal("ready"),
-  mode: z.enum(["development", "runtime"]),
-  protocol: z.literal(1),
-});
-const programFrameSchema = z.discriminatedUnion("kind", [
-  z.strictObject({
-    kind: z.literal("heartbeat"),
-    sequence: z.int().positive(),
-  }),
-  z.strictObject({ kind: z.literal("shutdown"), reason: z.string() }),
-  z.strictObject({ id: identitySchema, kind: z.literal("cancel") }),
-  z.strictObject({
-    alias: identitySchema,
-    id: identitySchema,
-    input: z.unknown(),
-    kind: z.literal("invoke"),
-    mode: z.enum(["unary", "stream"]),
-  }),
-]);
-
-function parseProgramFrame(
-  value: unknown,
-  settings: GatewaySettings
-): ModuleGatewayProgramFrame {
-  assertFrameSize(value, settings);
-  const result = programFrameSchema.safeParse(value);
-  if (!result.success) {
-    throw new ModuleGatewayError(
-      "invalid-frame",
-      result.error.issues.some((issue) => issue.path.length === 0)
-        ? "Gateway frame must be an object"
-        : "Gateway frame shape is invalid"
-    );
-  }
-  if (result.data.kind === "invoke" && !declaresInput(value)) {
-    throw new ModuleGatewayError(
-      "invalid-frame",
-      "Gateway frame shape is invalid"
-    );
-  }
-  return result.data;
-}
-
-function declaresInput(value: unknown): boolean {
-  return typeof value === "object" && value !== null && "input" in value;
-}
-
-function isReadyFrame(value: unknown, mode: ModuleGatewaySessionMode): boolean {
-  const result = readyFrameSchema.safeParse(value);
-  return result.success && result.data.mode === mode;
-}
-
-function assertFrameSize(value: unknown, settings: GatewaySettings): void {
-  const bytes = encodedFrameBytes(value);
-  if (bytes > settings.maximumFrameBytes) {
-    throw new ModuleGatewayError(
-      "capacity-exceeded",
-      "Gateway frame exceeds the configured byte limit"
-    );
-  }
-}
-
 async function sendBounded(
   transport: ModuleTransport,
   frame: ModuleGatewayHostFrame,
   settings: GatewaySettings
 ): Promise<void> {
-  assertFrameSize(frame, settings);
+  assertFrameSize(frame, settings.maximumFrameBytes);
   await transport.send(frame);
-}
-
-function encodedFrameBytes(value: unknown): number {
-  try {
-    const encoded = JSON.stringify(value);
-    if (typeof encoded !== "string") {
-      throw new Error("not JSON");
-    }
-    return new TextEncoder().encode(encoded).byteLength;
-  } catch (cause) {
-    // biome-ignore lint/style/useErrorCause: ModuleGatewayError accepts ErrorOptions as its third argument.
-    throw new ModuleGatewayError(
-      "invalid-frame",
-      "Gateway frame must be JSON serializable",
-      { cause }
-    );
-  }
 }
 
 async function closeAfterRejectedHandshake(
@@ -688,13 +529,6 @@ function runtimeSessionKey(runtime: ModuleRuntimeIdentity): string {
 
 function validIdentity(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 256;
-}
-
-function normalizeCloseReason(reason: string): string {
-  const normalized = reason.trim();
-  return normalized.length === 0
-    ? "Gateway session closed"
-    : normalized.slice(0, 256);
 }
 
 function stableMessage(error: unknown, fallback: string): string {
