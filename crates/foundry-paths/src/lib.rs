@@ -93,14 +93,13 @@ pub fn normalize(path: &Path) -> PathBuf {
     for component in path.components() {
         match component {
             Component::CurDir => {}
-            Component::ParentDir => {
-                if matches!(
-                    normalized.components().next_back(),
-                    Some(Component::Normal(_))
-                ) {
+            Component::ParentDir => match normalized.components().next_back() {
+                Some(Component::Normal(_)) => {
                     normalized.pop();
                 }
-            }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => normalized.push(Component::ParentDir),
+            },
             Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
                 normalized.push(component);
             }
@@ -169,10 +168,14 @@ mod tests {
     fn an_explicit_root_is_made_absolute_and_normalised() {
         let cwd = env::current_dir().expect("the working directory");
         let relative = FoundryPaths::resolve_root("work/./repo/../home").expect("the paths");
-        let absolute = FoundryPaths::resolve_root("/opt/./foundry/../home").expect("the paths");
+        let absolute_input = cwd.join("opt/./foundry/../home");
+        let absolute = FoundryPaths::resolve_root(absolute_input).expect("the paths");
 
         assert_eq!(relative.root, normalize(&cwd.join("work/home")));
-        assert_eq!(absolute, FoundryPaths::from_root("/opt/home"));
+        assert_eq!(
+            absolute,
+            FoundryPaths::from_root(normalize(&cwd.join("opt/home")))
+        );
     }
 
     #[test]
@@ -185,6 +188,14 @@ mod tests {
         assert_eq!(
             normalize(&Path::new("/cwd/sub").join("../.foundry")),
             PathBuf::from("/cwd/.foundry")
+        );
+        assert_eq!(
+            normalize(Path::new("../.foundry")),
+            PathBuf::from("../.foundry")
+        );
+        assert_eq!(
+            normalize(Path::new("../../a/../b")),
+            PathBuf::from("../../b")
         );
     }
 }
