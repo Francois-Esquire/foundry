@@ -17,6 +17,7 @@ import {
   recoverExpiredLeases,
   renewLease,
   settleRun,
+  yieldRun,
 } from "../index";
 import { QueueStore, type QueueStoreService } from "../store/index";
 import { makeMemoryQueueStore } from "../store/memory";
@@ -278,4 +279,48 @@ describe("Queue cloud-readiness fixes", () => {
       expect(res.recovered).toHaveLength(1);
     }
   );
+
+  it("re-queues cooperatively via yield outcome and stateless yieldRun without incrementing attempt", async () => {
+    const store = await Effect.runPromise(makeMemoryQueueStore);
+    const res = await inTestClock(
+      Effect.gen(function* () {
+        const job = yield* enqueueJob(store, {
+          handler: { name: "coop" },
+        });
+        const first = yield* claimRun(store, { handlerNames: ["coop"] });
+        if (first === undefined) {
+          throw new Error("expected first claim");
+        }
+        const yielded = yield* yieldRun(store, first.run.id, first.lease, {
+          checkpoint: { step: 1 },
+          delayMs: 50,
+        });
+        const beforeDelay = yield* claimRun(store, { handlerNames: ["coop"] });
+        yield* TestClock.adjust(Duration.millis(50));
+        const second = yield* claimRun(store, { handlerNames: ["coop"] });
+        if (second === undefined) {
+          throw new Error("expected second claim");
+        }
+        yield* settleRun(
+          store,
+          second.run.id,
+          second.lease,
+          Exit.succeed({ kind: "complete", output: "done" })
+        );
+        return {
+          beforeDelay,
+          job: yield* store.getJob(job.id),
+          secondAttempt: second.run.attempt,
+          secondCheckpoint: second.run.checkpoint,
+          yielded,
+        };
+      })
+    );
+
+    expect(res.yielded).toBe(true);
+    expect(res.beforeDelay).toBeUndefined();
+    expect(res.secondAttempt).toBe(1);
+    expect(res.secondCheckpoint).toEqual({ step: 1 });
+    expect(res.job?.state).toMatchObject({ kind: "complete", output: "done" });
+  });
 });

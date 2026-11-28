@@ -190,6 +190,34 @@ export const completion = ({
   };
 };
 
+export const yielding = ({
+  availableAt: nextAvailableAt,
+  checkpoint,
+  job,
+  now,
+  run,
+}: {
+  readonly availableAt: Instant;
+  readonly checkpoint?: JsonValue;
+  readonly job: Job;
+  readonly now: Instant;
+  readonly run: Run;
+}): Change => {
+  const updatedRun = checkpoint === undefined ? run : { ...run, checkpoint };
+  const queued = bump(updatedRun, {
+    availableAt: nextAvailableAt,
+    kind: "queued",
+    queuedAt: now,
+  });
+  return {
+    facts: [{ run: queued, type: "run.queued" }],
+    write: {
+      jobs: [{ ...job, state: { kind: "pending" } }],
+      runs: [queued],
+    },
+  };
+};
+
 export const suspending = ({
   job,
   now,

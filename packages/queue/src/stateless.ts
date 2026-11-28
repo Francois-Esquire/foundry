@@ -37,6 +37,7 @@ import {
   queuedRun,
   starting,
   submission,
+  yielding,
 } from "./transitions";
 
 const isJobId = (id: JobId | RunId): id is JobId => id.startsWith("jb-");
@@ -69,6 +70,11 @@ export interface ClaimedRun {
 
 export interface SaveRunCheckpointOptions {
   readonly leaseTtlMs?: number;
+}
+
+export interface YieldRunOptions {
+  readonly checkpoint?: JsonValue;
+  readonly delayMs?: number;
 }
 
 export interface RenewLeaseOptions {
@@ -683,6 +689,41 @@ export const renewLease = (
         },
       });
       return nextLease;
+    })
+  );
+};
+
+export const yieldRun = (
+  store: QueueStoreService,
+  runId: RunId,
+  lease: Lease,
+  options: YieldRunOptions = {}
+): Effect.Effect<boolean, StoreError | WriteConflictError> => {
+  const ledger = makeLedger(store);
+  return retryOnConflict(
+    Effect.gen(function* () {
+      const run = yield* store.getRun(runId);
+      if (!heldBy(run, lease)) {
+        return false;
+      }
+      const job = yield* store.getJob(run.jobId);
+      if (job === undefined) {
+        return false;
+      }
+      const now = yield* Clock.currentTimeMillis;
+      yield* ledger.commit(
+        now,
+        yielding({
+          availableAt: now + delayOf(options.delayMs),
+          ...(options.checkpoint === undefined
+            ? {}
+            : { checkpoint: options.checkpoint }),
+          job,
+          now,
+          run,
+        })
+      );
+      return true;
     })
   );
 };

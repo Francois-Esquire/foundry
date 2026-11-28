@@ -17,6 +17,7 @@ export type {
   RecoverExpiredLeasesOptions,
   RenewLeaseOptions,
   SaveRunCheckpointOptions,
+  YieldRunOptions,
 } from "./stateless";
 export {
   cancelJob,
@@ -26,4 +27,5 @@ export {
   renewLease,
   saveRunCheckpoint,
   settleRun,
+  yieldRun,
 } from "./stateless";

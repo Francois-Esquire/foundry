@@ -80,7 +80,8 @@ export interface SuspensionRequest {
 export type RunOutcome =
   | { readonly kind: "complete"; readonly output: JsonValue }
   | { readonly kind: "suspended"; readonly suspension: SuspensionRequest }
-  | { readonly kind: "bailed"; readonly error: ErrorShape };
+  | { readonly kind: "bailed"; readonly error: ErrorShape }
+  | { readonly kind: "yield"; readonly delayMs?: number };
 
 export interface ConcurrencyPool {
   readonly limit: number;
