@@ -230,19 +230,24 @@ export const makeMemoryScheduleStore: Effect.Effect<ScheduleStoreService> =
               .sort((one, other) => one.scheduledFor - other.scheduledFor)
           ),
         listSchedules: read((current) => [...current.schedules.values()]),
-        nextDueAt: read((current) => {
-          let soonest: number | undefined;
-          for (const cursor of current.cursors.values()) {
-            const schedule = current.schedules.get(cursor.scheduleId);
-            if (schedule?.state === "active" && cursor.nextDueAt !== null) {
-              soonest =
-                soonest === undefined
-                  ? cursor.nextDueAt
-                  : Math.min(soonest, cursor.nextDueAt);
+        nextDueAt: (after) =>
+          read((current) => {
+            let soonest: number | undefined;
+            for (const cursor of current.cursors.values()) {
+              const schedule = current.schedules.get(cursor.scheduleId);
+              if (
+                schedule?.state === "active" &&
+                cursor.nextDueAt !== null &&
+                (after === undefined || cursor.nextDueAt > after)
+              ) {
+                soonest =
+                  soonest === undefined
+                    ? cursor.nextDueAt
+                    : Math.min(soonest, cursor.nextDueAt);
+              }
             }
-          }
-          return soonest;
-        }),
+            return soonest;
+          }),
         releaseClaim: (id, owner) =>
           Ref.update(records, (current) => {
             const stored = current.occurrences.get(id);

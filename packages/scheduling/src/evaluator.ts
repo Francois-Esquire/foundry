@@ -527,6 +527,20 @@ const DEFAULT_SETTLE_POLL_MS = 5000;
 const earliest = (one: Instant | undefined, other: Instant | null) =>
   other === null ? one : Math.min(one ?? other, other);
 
+const indexedDueOf = (store: ScheduleStoreService) => {
+  const { listDueSchedules, nextDueAt } = store;
+  if (listDueSchedules === undefined || nextDueAt === undefined) {
+    return;
+  }
+  return {
+    listDueSchedules: (now: Instant) => listDueSchedules.call(store, now),
+    nextDueAt: (after: Instant) =>
+      Effect.map(nextDueAt.call(store, after), (upcoming) =>
+        upcoming !== undefined && upcoming > after ? upcoming : null
+      ),
+  };
+};
+
 export interface EvaluateDueSchedulesOptions {
   readonly claimTtlMs?: number;
   readonly dispatch: ScheduleDispatchService;
@@ -573,10 +587,11 @@ export const evaluateDueSchedules = (
         store: options.store,
       });
       const now = options.now ?? (yield* Clock.currentTimeMillis);
+      const indexedDue = indexedDueOf(options.store);
       const candidates =
-        options.store.listDueSchedules === undefined
+        indexedDue === undefined
           ? yield* options.store.listSchedules
-          : yield* options.store.listDueSchedules(now);
+          : yield* indexedDue.listDueSchedules(now);
       const decided: Occurrence[] = [];
       const errors: ScheduleEvaluationFailure[] = [];
       let soonest: Instant | undefined;
@@ -597,11 +612,8 @@ export const evaluateDueSchedules = (
           soonest = earliest(soonest, now + settlePollMs);
         }
       }
-      if (
-        options.store.listDueSchedules !== undefined &&
-        options.store.nextDueAt !== undefined
-      ) {
-        soonest = earliest(soonest, (yield* options.store.nextDueAt) ?? null);
+      if (indexedDue !== undefined) {
+        soonest = earliest(soonest, yield* indexedDue.nextDueAt(now));
       }
       return { decided, errors, soonest };
     })

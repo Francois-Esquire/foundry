@@ -172,6 +172,72 @@ describe("Tasks cloud-readiness fixes", () => {
     );
   });
 
+  it("walks ancestor chains past pre-loaded dependency parents and generated-ID same-batch { id } ready checks", async () => {
+    const store = new MemoryTaskStore();
+    let seq = 0;
+    const tasks = new Tasks({
+      id: () => {
+        seq += 1;
+        return `gen-${seq}`;
+      },
+      parentGate: true,
+      store,
+    });
+    const grandparent = await tasks.create({ title: "Grandparent" });
+    const parent = await tasks.create(
+      { status: "completed", title: "Parent" },
+      { parent: { id: grandparent.id } }
+    );
+    const child = await tasks.create(
+      { title: "Child" },
+      { dependsOn: [{ id: parent.id }], parent: { id: parent.id } }
+    );
+
+    expect(await tasks.availability(child.id)).toEqual({
+      blockedBy: [],
+      kind: "blocked",
+      waitingOn: [grandparent.id],
+    });
+    await expect(
+      tasks.change({
+        operations: [
+          {
+            kind: "task.set_status",
+            requireReady: true,
+            status: "active",
+            task: { id: child.id },
+          },
+        ],
+      })
+    ).rejects.toMatchObject({
+      code: "not_ready",
+      message: expect.stringContaining(grandparent.id),
+    });
+
+    const nextGeneratedId = `tk-gen-${seq + 1}`;
+    await expect(
+      tasks.change({
+        operations: [
+          {
+            input: { title: "BatchChild" },
+            key: "batch-child",
+            kind: "task.create",
+            parent: { id: parent.id },
+          },
+          {
+            kind: "task.set_status",
+            requireReady: true,
+            status: "active",
+            task: { id: nextGeneratedId },
+          },
+        ],
+      })
+    ).rejects.toMatchObject({
+      code: "not_ready",
+      message: expect.stringContaining(grandparent.id),
+    });
+  });
+
   it("guards expand() cycles/depth, caps applyChange operations, and makes taskPageSchema.total optional", async () => {
     const store = new MemoryTaskStore();
     const tasks = new Tasks({ store });

@@ -434,7 +434,8 @@ export class Tasks {
     const plan = analyzeChangeTargets(change);
     if (
       plan === null ||
-      (plan.readyCheckIds.size > 0 && store.dependenciesOf === undefined)
+      (plan.readyCheckIds.size > 0 && store.dependenciesOf === undefined) ||
+      (this.#parentGate && plan.needsParentGateSnapshot)
     ) {
       return this.#snapshot(store);
     }
@@ -539,6 +540,7 @@ function addRefId(ref: TaskRef | undefined, into: Set<TaskId>): void {
 interface ChangeTargetState {
   readonly createdParentsById: Map<TaskId, TaskRef | undefined>;
   readonly createdParentsByKey: Map<string, TaskRef | undefined>;
+  hasGeneratedCreate: boolean;
   readonly parentChainSeedIds: Set<TaskId>;
   readonly readyCheckIds: Set<TaskId>;
   readonly targetedIds: Set<TaskId>;
@@ -591,7 +593,9 @@ function collectOperationTargets(
 ): boolean {
   if (op.kind === "task.create") {
     state.createdParentsByKey.set(op.key, op.parent);
-    if (op.input.id !== undefined) {
+    if (op.input.id === undefined) {
+      state.hasGeneratedCreate = true;
+    } else {
       const id = taskId(op.input.id);
       state.targetedIds.add(id);
       state.createdParentsById.set(id, op.parent);
@@ -614,6 +618,7 @@ function collectOperationTargets(
 }
 
 function analyzeChangeTargets(change: TaskChange): {
+  readonly needsParentGateSnapshot: boolean;
   readonly parentChainSeedIds: ReadonlySet<TaskId>;
   readonly readyCheckIds: ReadonlySet<TaskId>;
   readonly targetedIds: ReadonlySet<TaskId>;
@@ -621,6 +626,7 @@ function analyzeChangeTargets(change: TaskChange): {
   const state: ChangeTargetState = {
     createdParentsById: new Map(),
     createdParentsByKey: new Map(),
+    hasGeneratedCreate: false,
     parentChainSeedIds: new Set(),
     readyCheckIds: new Set(),
     targetedIds: new Set(),
@@ -630,7 +636,11 @@ function analyzeChangeTargets(change: TaskChange): {
       return null;
     }
   }
+  const needsParentGateSnapshot =
+    state.hasGeneratedCreate &&
+    [...state.readyCheckIds].some((id) => !state.createdParentsById.has(id));
   return {
+    needsParentGateSnapshot,
     parentChainSeedIds: state.parentChainSeedIds,
     readyCheckIds: state.readyCheckIds,
     targetedIds: state.targetedIds,
@@ -669,25 +679,40 @@ async function loadParentChains(
   byId: Map<TaskId, Task>,
   seeds: readonly Task[]
 ): Promise<void> {
-  const seen = new Set<TaskId>(byId.keys());
+  const traversed = new Set<TaskId>();
   let frontier: TaskId[] = [];
   for (const task of seeds) {
-    if (task.parentId !== null && !seen.has(task.parentId)) {
+    traversed.add(task.id);
+    if (task.parentId !== null && !traversed.has(task.parentId)) {
       frontier.push(task.parentId);
     }
   }
   while (frontier.length > 0) {
-    const batch = [...new Set(frontier)];
-    for (const id of batch) {
-      seen.add(id);
+    const batch = [...new Set(frontier)].filter((id) => !traversed.has(id));
+    if (batch.length === 0) {
+      break;
     }
-    const fetched = await fetchTasksByIds(store, batch);
+    const missing: TaskId[] = [];
     const nextFrontier: TaskId[] = [];
-    for (const parent of fetched) {
-      const tagged = withTags(parent);
-      byId.set(tagged.id, tagged);
-      if (tagged.parentId !== null && !seen.has(tagged.parentId)) {
-        nextFrontier.push(tagged.parentId);
+    const enqueueParent = (task: Task): void => {
+      if (task.parentId !== null && !traversed.has(task.parentId)) {
+        nextFrontier.push(task.parentId);
+      }
+    };
+    for (const id of batch) {
+      traversed.add(id);
+      const cached = byId.get(id);
+      if (cached === undefined) {
+        missing.push(id);
+      } else {
+        enqueueParent(cached);
+      }
+    }
+    if (missing.length > 0) {
+      for (const parent of await fetchTasksByIds(store, missing)) {
+        const tagged = withTags(parent);
+        byId.set(tagged.id, tagged);
+        enqueueParent(tagged);
       }
     }
     frontier = nextFrontier;

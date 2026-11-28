@@ -10,9 +10,11 @@ import {
   asc,
   eq,
   getTableColumns,
+  gt,
   inArray,
   isNotNull,
   lte,
+  or,
   type SQL,
   sql,
 } from "drizzle-orm";
@@ -453,7 +455,37 @@ const buildRunFilterConditions = (
   if (filter.orderBy === "leaseExpiresAt") {
     conditions.push(isNotNull(queueRuns.leaseExpiresAt));
   }
+  if (filter.after !== undefined) {
+    conditions.push(buildRunCursorCondition(filter.after));
+  }
   return conditions;
+};
+
+const buildRunCursorCondition = (
+  after: NonNullable<RunFilter["after"]>
+): SQL | undefined => {
+  if ("availableAt" in after) {
+    return and(
+      isNotNull(queueRuns.availableAt),
+      or(
+        gt(queueRuns.availableAt, after.availableAt),
+        and(
+          eq(queueRuns.availableAt, after.availableAt),
+          gt(queueRuns.id, after.id)
+        )
+      )
+    );
+  }
+  return and(
+    isNotNull(queueRuns.leaseExpiresAt),
+    or(
+      gt(queueRuns.leaseExpiresAt, after.leaseExpiresAt),
+      and(
+        eq(queueRuns.leaseExpiresAt, after.leaseExpiresAt),
+        gt(queueRuns.id, after.id)
+      )
+    )
+  );
 };
 
 const orderColumnFor = (orderBy: RunFilter["orderBy"]) => {

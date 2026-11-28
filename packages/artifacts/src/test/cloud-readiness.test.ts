@@ -1,8 +1,10 @@
+import { Buffer } from "node:buffer";
 import { describe, expect, it } from "vitest";
 import { Artifacts } from "../artifacts";
 import type { BlobFileEntry, BlobFiles } from "../blob-staging";
 import { StaleContentError } from "../errors";
 import type { ArtifactId, ContentId } from "../ids";
+import type { ArtifactStore } from "../store";
 import { MemoryArtifactStore } from "../store/memory";
 import { SqliteArtifactStore } from "../store/sqlite";
 import { libsqlDatabases } from "./helpers/sqlite";
@@ -10,7 +12,7 @@ import { libsqlDatabases } from "./helpers/sqlite";
 describe("Artifacts cloud-readiness fixes", () => {
   const databases = libsqlDatabases("memory");
 
-  it("copies reused stream buffers safely in lazy split()", async () => {
+  it("copies reused Uint8Array and Node Buffer stream chunks safely in lazy split()", async () => {
     const artifacts = new Artifacts({ store: new MemoryArtifactStore() });
     const created = await artifacts.create({ name: "doc", type: "doc" });
     const shared = new Uint8Array(4);
@@ -20,12 +22,75 @@ describe("Artifacts cloud-readiness fixes", () => {
       shared.set([5, 6, 7, 8]);
       yield shared;
     }
+    const sharedBuf = Buffer.alloc(4);
+    async function* reusedBufferSource() {
+      sharedBuf.set([9, 10, 11, 12]);
+      yield sharedBuf;
+      sharedBuf.set([13, 14, 15, 16]);
+      yield sharedBuf;
+    }
     const written = await artifacts.write({
       artifactId: created.id,
-      changes: { put: { "data.bin": { bytes: 8, source: reusedSource() } } },
+      changes: {
+        put: {
+          "buf.bin": { bytes: 8, source: reusedBufferSource() },
+          "data.bin": { bytes: 8, source: reusedSource() },
+        },
+      },
     });
     const file = await artifacts.readFile(written.id, "data.bin");
+    const bufFile = await artifacts.readFile(written.id, "buf.bin");
     expect([...(file?.blob ?? [])]).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect([...(bufFile?.blob ?? [])]).toEqual([9, 10, 11, 12, 13, 14, 15, 16]);
+  });
+
+  it("rejects concurrent active-content pointer swap under timestamp-only expectedUpdatedAt fence", async () => {
+    const backing = new MemoryArtifactStore();
+    let tick = 1_700_000_000_000;
+    const clock = () => {
+      tick += 1000;
+      return new Date(tick);
+    };
+    const peer = new Artifacts({ clock, store: backing });
+    const created = await peer.create({ name: "doc", type: "doc" });
+    const c1 = await peer.write({
+      artifactId: created.id,
+      changes: { put: { "a.txt": { bytes: "c1" } } },
+    });
+    const frozenC1 = await peer.freeze(c1.id);
+
+    let raced = false;
+    const racingStore: ArtifactStore = {
+      async commit(write) {
+        if (!raced && write.preconditions?.contentUpdatedAt !== undefined) {
+          raced = true;
+          await peer.revise({
+            artifactId: created.id,
+            changes: { put: { "a.txt": { bytes: "c2" } } },
+            contentId: frozenC1.id,
+            expectedUpdatedAt: frozenC1.updatedAt,
+          });
+        }
+        await backing.commit(write);
+      },
+      findBlobs: backing.findBlobs.bind(backing),
+      findReferences: backing.findReferences.bind(backing),
+      getArtifact: backing.getArtifact.bind(backing),
+      getBlob: backing.getBlob.bind(backing),
+      getContent: backing.getContent.bind(backing),
+      listArtifacts: backing.listArtifacts.bind(backing),
+      listBlobs: backing.listBlobs.bind(backing),
+      listContents: backing.listContents.bind(backing),
+    };
+    const racing = new Artifacts({ clock, store: racingStore });
+    await expect(
+      racing.revise({
+        artifactId: created.id,
+        changes: { put: { "a.txt": { bytes: "stale" } } },
+        contentId: frozenC1.id,
+        expectedUpdatedAt: frozenC1.updatedAt,
+      })
+    ).rejects.toBeInstanceOf(StaleContentError);
   });
 
   it("decouples recover() BlobFiles I/O from store.transaction() and honors orphanGraceMs + future mtime", async () => {

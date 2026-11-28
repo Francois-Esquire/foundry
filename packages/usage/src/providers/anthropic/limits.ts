@@ -70,28 +70,29 @@ export const readClaudeLimits = async (
   probe.signal?.throwIfAborted();
   const abortController = new AbortController();
   const onAbort = () => abortController.abort(probe.signal?.reason);
-  probe.signal?.addEventListener("abort", onAbort, { once: true });
-  const session = query({
-    options: {
-      abortController,
-      allowedTools: [],
-      cwd: probe.cwd,
-      env: { ...probe.env, ...QUIET_ENV },
-      mcpServers: {},
-      permissionMode: "dontAsk",
-      persistSession: false,
-      settingSources: [],
-      settings: { disableAllHooks: true },
-      stderr: () => undefined,
-      strictMcpConfig: true,
-      tools: [],
-      ...(probe.executable
-        ? { pathToClaudeCodeExecutable: probe.executable }
-        : {}),
-    },
-    prompt: silentPrompt(abortController.signal),
-  });
+  let session: ReturnType<ClaudeQuery> | undefined;
   try {
+    probe.signal?.addEventListener("abort", onAbort, { once: true });
+    session = query({
+      options: {
+        abortController,
+        allowedTools: [],
+        cwd: probe.cwd,
+        env: { ...probe.env, ...QUIET_ENV },
+        mcpServers: {},
+        permissionMode: "dontAsk",
+        persistSession: false,
+        settingSources: [],
+        settings: { disableAllHooks: true },
+        stderr: () => undefined,
+        strictMcpConfig: true,
+        tools: [],
+        ...(probe.executable
+          ? { pathToClaudeCodeExecutable: probe.executable }
+          : {}),
+      },
+      prompt: silentPrompt(abortController.signal),
+    });
     const init = await within(
       session.initializationResult(),
       probe.initTimeoutMs,
@@ -113,7 +114,7 @@ export const readClaudeLimits = async (
   } finally {
     probe.signal?.removeEventListener("abort", onAbort);
     abortController.abort();
-    session.close();
+    session?.close();
   }
 };
 

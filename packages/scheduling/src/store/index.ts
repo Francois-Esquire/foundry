@@ -56,7 +56,9 @@ export interface ScheduleStoreService {
     filter?: OccurrenceFilter
   ) => Effect.Effect<readonly Occurrence[], StoreError>;
   readonly listSchedules: Effect.Effect<readonly Schedule[], StoreError>;
-  readonly nextDueAt?: Effect.Effect<Instant | undefined, StoreError>;
+  readonly nextDueAt?: (
+    after?: Instant
+  ) => Effect.Effect<Instant | undefined, StoreError>;
   readonly releaseClaim: (
     id: OccurrenceId,
     owner: SchedulerOwner

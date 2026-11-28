@@ -6,6 +6,7 @@ import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   DEFAULT_CLAIM_TTL_MS,
+  DispatchError,
   evaluateDueSchedules,
   occurrenceId,
   pauseSchedule,
@@ -14,6 +15,7 @@ import {
   type ScheduleDispatchService,
   unregisterSchedule,
 } from "../index";
+import type { ScheduleStoreService } from "../store/index";
 import { makeMemoryScheduleStore } from "../store/memory";
 import {
   makeSqliteScheduleStore,
@@ -96,7 +98,7 @@ describe("Scheduling cloud-readiness fixes", () => {
             { now: 0 }
           );
 
-          expect(yield* store.nextDueAt ?? Effect.succeed(undefined)).toBe(
+          expect(yield* store.nextDueAt?.() ?? Effect.succeed(undefined)).toBe(
             1000
           );
           expect(
@@ -135,7 +137,7 @@ describe("Scheduling cloud-readiness fixes", () => {
               (s) => s.id
             )
           ).toEqual([]);
-          expect(yield* store.nextDueAt ?? Effect.succeed(undefined)).toBe(
+          expect(yield* store.nextDueAt?.() ?? Effect.succeed(undefined)).toBe(
             5000
           );
 
@@ -211,4 +213,66 @@ describe("Scheduling cloud-readiness fixes", () => {
       })
     );
   });
+
+  it.each(["memory", "sqlite"] as const)(
+    "never returns a past soonest after dispatch failure and falls back when nextDueAt is omitted in %s store",
+    async (kind) => {
+      const store =
+        kind === "sqlite"
+          ? makeSqliteScheduleStore({
+              database: await openDatabase(),
+              scope: `sched-soonest-${kind}`,
+            })
+          : await Effect.runPromise(makeMemoryScheduleStore);
+
+      const failingDispatch: ScheduleDispatchService = {
+        cancel: () => Effect.void,
+        status: () => Effect.succeed({ kind: "open" }),
+        submit: () =>
+          Effect.fail(new DispatchError({ cause: new Error("boom") })),
+      };
+
+      const res = await Effect.runPromise(
+        Effect.gen(function* () {
+          yield* registerSchedule(
+            store,
+            {
+              cadence: { everyMs: 1000, kind: "interval" },
+              id: "due-past",
+              target,
+            },
+            { now: 0 }
+          );
+          const failed = yield* evaluateDueSchedules({
+            dispatch: failingDispatch,
+            now: 5000,
+            settlePollMs: 5000,
+            store,
+          });
+
+          const { nextDueAt: _omitted, ...onlyListDue } = store;
+          const partialStore: ScheduleStoreService = onlyListDue;
+          yield* registerSchedule(
+            partialStore,
+            {
+              cadence: { everyMs: 20_000, kind: "interval" },
+              id: "future",
+              target,
+            },
+            { now: 0 }
+          );
+          const partial = yield* evaluateDueSchedules({
+            dispatch: makeDispatch(() => ({ kind: "open" })),
+            now: 500,
+            store: partialStore,
+          });
+          return { failed, partial };
+        })
+      );
+
+      expect(res.failed.errors).toHaveLength(1);
+      expect(res.failed.soonest).toBe(10_000);
+      expect(res.partial.soonest).toBe(1000);
+    }
+  );
 });

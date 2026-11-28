@@ -231,14 +231,184 @@ const tryClaimCandidate = (
       : { kind: "skip" as const };
   });
 
+interface AvailableCursor {
+  readonly availableAt: Instant;
+  readonly id: RunId;
+}
+
+interface LeaseCursor {
+  readonly id: RunId;
+  readonly leaseExpiresAt: Instant;
+}
+
+const advanceAvailableCursor = (
+  page: readonly Run[],
+  previous: AvailableCursor | undefined
+): AvailableCursor | undefined => {
+  const last = page.at(-1);
+  if (last === undefined || last.state.kind !== "queued") {
+    return;
+  }
+  const next: AvailableCursor = {
+    availableAt: last.state.availableAt,
+    id: last.id,
+  };
+  if (
+    previous !== undefined &&
+    (next.availableAt < previous.availableAt ||
+      (next.availableAt === previous.availableAt && next.id <= previous.id))
+  ) {
+    return;
+  }
+  return next;
+};
+
+const advanceLeaseCursor = (
+  page: readonly Run[],
+  previous: LeaseCursor | undefined
+): LeaseCursor | undefined => {
+  const last = page.at(-1);
+  if (
+    last === undefined ||
+    last.state.kind !== "running" ||
+    last.state.lease.expiresAt === undefined
+  ) {
+    return;
+  }
+  const next: LeaseCursor = {
+    id: last.id,
+    leaseExpiresAt: last.state.lease.expiresAt,
+  };
+  if (
+    previous !== undefined &&
+    (next.leaseExpiresAt < previous.leaseExpiresAt ||
+      (next.leaseExpiresAt === previous.leaseExpiresAt &&
+        next.id <= previous.id))
+  ) {
+    return;
+  }
+  return next;
+};
+
+const scanClaimPage = (
+  store: QueueStoreService,
+  ledger: ReturnType<typeof makeLedger>,
+  page: readonly Run[],
+  params: {
+    readonly activeByPool: ReadonlyMap<PoolName, number>;
+    readonly allowed: ReadonlySet<string> | undefined;
+    readonly leaseTtlMs: number | undefined;
+    readonly now: Instant;
+    readonly owner: QueueOwner;
+    readonly poolFilter: PoolName | undefined;
+    readonly pools: ReadonlyMap<PoolName, ConcurrencyPool>;
+  }
+) =>
+  Effect.gen(function* () {
+    const candidates = page.filter((run) =>
+      isClaimableRun(
+        run,
+        params.now,
+        params.owner,
+        params.pools,
+        params.activeByPool,
+        params.poolFilter
+      )
+    );
+    let lastConflict: WriteConflictError | undefined;
+    for (const run of candidates) {
+      const outcome = yield* tryClaimCandidate(store, ledger, run, {
+        allowed: params.allowed,
+        leaseTtlMs: params.leaseTtlMs,
+        now: params.now,
+        owner: params.owner,
+      });
+      if (outcome.kind === "claimed") {
+        return { claimed: outcome.result, conflict: undefined };
+      }
+      if (outcome.kind === "conflict") {
+        lastConflict = outcome.error;
+      }
+    }
+    return { claimed: undefined, conflict: lastConflict };
+  });
+
+const queuedPageFilter = (
+  now: Instant,
+  limit: number,
+  pool: PoolName | undefined,
+  cursor: AvailableCursor | undefined
+) => ({
+  ...(cursor === undefined ? {} : { after: cursor }),
+  availableBefore: now,
+  limit,
+  orderBy: "availableAt" as const,
+  ...(pool === undefined ? {} : { pool }),
+  state: "queued" as const,
+});
+
+const scanClaimPages = (
+  store: QueueStoreService,
+  ledger: ReturnType<typeof makeLedger>,
+  params: {
+    readonly activeByPool: ReadonlyMap<PoolName, number>;
+    readonly allowed: ReadonlySet<string> | undefined;
+    readonly leaseTtlMs: number | undefined;
+    readonly now: Instant;
+    readonly owner: QueueOwner;
+    readonly poolFilter: PoolName | undefined;
+    readonly pools: ReadonlyMap<PoolName, ConcurrencyPool>;
+    readonly scanCap: number;
+  }
+) =>
+  Effect.gen(function* () {
+    let cursor: AvailableCursor | undefined;
+    let scanned = 0;
+    let lastConflict: WriteConflictError | undefined;
+    while (scanned < params.scanCap) {
+      const pageLimit = Math.min(
+        DEFAULT_CLAIM_SCAN_LIMIT,
+        params.scanCap - scanned
+      );
+      const page = yield* store.listRuns(
+        queuedPageFilter(params.now, pageLimit, params.poolFilter, cursor)
+      );
+      if (page.length === 0) {
+        break;
+      }
+      scanned += page.length;
+      const result = yield* scanClaimPage(store, ledger, page, params);
+      if (result.claimed !== undefined) {
+        return result.claimed;
+      }
+      lastConflict = result.conflict ?? lastConflict;
+      cursor =
+        page.length < pageLimit
+          ? undefined
+          : advanceAvailableCursor(page, cursor);
+      if (cursor === undefined) {
+        break;
+      }
+    }
+    if (lastConflict !== undefined) {
+      return yield* Effect.fail(lastConflict);
+    }
+  });
+
 export const claimRun = (
   store: QueueStoreService,
   options: ClaimRunOptions = {}
 ): Effect.Effect<ClaimedRun | undefined, StoreError> => {
-  const scanLimit = options.scanLimit ?? DEFAULT_CLAIM_SCAN_LIMIT;
-  if (!Number.isFinite(scanLimit) || scanLimit <= 0) {
+  if (
+    options.scanLimit !== undefined &&
+    (!Number.isFinite(options.scanLimit) || options.scanLimit <= 0)
+  ) {
     return Effect.succeed(undefined);
   }
+  const scanCap =
+    options.scanLimit === undefined
+      ? Number.POSITIVE_INFINITY
+      : Math.max(1, Math.floor(options.scanLimit));
   const ledger = makeLedger(store);
   const owner = options.owner ?? ephemeralOwner();
   const allowed =
@@ -264,35 +434,16 @@ export const claimRun = (
       ) {
         return;
       }
-      const queued = (yield* store.listRuns({
-        availableBefore: now,
-        limit: Math.max(1, Math.floor(scanLimit)),
-        orderBy: "availableAt",
-        ...(options.pool === undefined ? {} : { pool: options.pool }),
-        state: "queued",
-      }))
-        .filter((run) =>
-          isClaimableRun(run, now, owner, pools, activeByPool, options.pool)
-        )
-        .sort((one, other) => availableAt(one) - availableAt(other));
-      let lastConflict: WriteConflictError | undefined;
-      for (const run of queued) {
-        const outcome = yield* tryClaimCandidate(store, ledger, run, {
-          allowed,
-          leaseTtlMs: options.leaseTtlMs,
-          now,
-          owner,
-        });
-        if (outcome.kind === "claimed") {
-          return outcome.result;
-        }
-        if (outcome.kind === "conflict") {
-          lastConflict = outcome.error;
-        }
-      }
-      if (lastConflict !== undefined) {
-        return yield* Effect.fail(lastConflict);
-      }
+      return yield* scanClaimPages(store, ledger, {
+        activeByPool,
+        allowed,
+        leaseTtlMs: options.leaseTtlMs,
+        now,
+        owner,
+        poolFilter: options.pool,
+        pools,
+        scanCap,
+      });
     })
   ).pipe(
     Effect.catchIf(
@@ -371,41 +522,86 @@ export const settleRun = (
   );
 };
 
+const recoverExpiredRun = (
+  store: QueueStoreService,
+  settlement: ReturnType<typeof makeSettlement>,
+  run: Run,
+  now: Instant
+): Effect.Effect<boolean, StoreError> =>
+  Effect.gen(function* () {
+    if (run.state.kind !== "running") {
+      return false;
+    }
+    const { expiresAt } = run.state.lease;
+    if (expiresAt === undefined || expiresAt > now) {
+      return false;
+    }
+    const job = yield* store.getJob(run.jobId);
+    if (job === undefined) {
+      return false;
+    }
+    return yield* settlement.interrupt(job, run, "lease expired").pipe(
+      Effect.as(true),
+      Effect.catchIf(
+        (error) => error instanceof WriteConflictError,
+        () => Effect.succeed(false)
+      )
+    );
+  });
+
+const recoverExpiredPage = (
+  store: QueueStoreService,
+  settlement: ReturnType<typeof makeSettlement>,
+  page: readonly Run[],
+  now: Instant,
+  remaining: number
+): Effect.Effect<readonly RunId[], StoreError> =>
+  Effect.gen(function* () {
+    const recovered: RunId[] = [];
+    for (const run of page) {
+      if (recovered.length >= remaining) {
+        break;
+      }
+      if (yield* recoverExpiredRun(store, settlement, run, now)) {
+        recovered.push(run.id);
+      }
+    }
+    return recovered;
+  });
+
 export const recoverExpiredLeases = (
   store: QueueStoreService,
   options: RecoverExpiredLeasesOptions = {}
 ): Effect.Effect<readonly RunId[], StoreError> => {
+  const targetLimit = Math.floor(options.limit ?? 100);
+  if (!Number.isFinite(targetLimit) || targetLimit <= 0) {
+    return Effect.succeed([]);
+  }
   const ledger = makeLedger(store);
   const settlement = makeSettlement(ledger);
   return Effect.gen(function* () {
     const now = options.now ?? (yield* Clock.currentTimeMillis);
     const interrupted: RunId[] = [];
-    for (const run of yield* store.listRuns({
-      leaseExpiredBefore: now,
-      limit: options.limit ?? 100,
-      orderBy: "leaseExpiresAt",
-      state: "running",
-    })) {
-      if (run.state.kind !== "running") {
-        continue;
+    let cursor: LeaseCursor | undefined;
+    while (interrupted.length < targetLimit) {
+      const remaining = targetLimit - interrupted.length;
+      const page = yield* store.listRuns({
+        ...(cursor === undefined ? {} : { after: cursor }),
+        leaseExpiredBefore: now,
+        limit: remaining,
+        orderBy: "leaseExpiresAt",
+        state: "running",
+      });
+      if (page.length === 0) {
+        break;
       }
-      const { expiresAt } = run.state.lease;
-      if (expiresAt === undefined || expiresAt > now) {
-        continue;
-      }
-      const job = yield* store.getJob(run.jobId);
-      if (job === undefined) {
-        continue;
-      }
-      const done = yield* settlement.interrupt(job, run, "lease expired").pipe(
-        Effect.as(true),
-        Effect.catchIf(
-          (error) => error instanceof WriteConflictError,
-          () => Effect.succeed(false)
-        )
+      interrupted.push(
+        ...(yield* recoverExpiredPage(store, settlement, page, now, remaining))
       );
-      if (done) {
-        interrupted.push(run.id);
+      cursor =
+        page.length < remaining ? undefined : advanceLeaseCursor(page, cursor);
+      if (cursor === undefined) {
+        break;
       }
     }
     return interrupted;

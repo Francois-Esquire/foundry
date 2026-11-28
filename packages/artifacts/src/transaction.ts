@@ -1148,6 +1148,7 @@ function fence(
     change?.expectArtifactContent(artifact.id, expected.expectedContentId);
   }
   if (expected.expectedUpdatedAt !== undefined && artifact.content !== null) {
+    change?.expectArtifactContent(artifact.id, artifact.contentId);
     change?.expectContentUpdatedAt(
       artifact.content.id,
       expected.expectedUpdatedAt

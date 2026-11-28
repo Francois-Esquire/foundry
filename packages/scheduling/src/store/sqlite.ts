@@ -14,6 +14,7 @@ import {
   desc,
   eq,
   getTableColumns,
+  gt,
   inArray,
   isNotNull,
   lte,
@@ -429,26 +430,30 @@ export const makeSqliteScheduleStore = (
         schedulingOccurrences.scheduledFor
       ),
     listSchedules: bodies<Schedule>(schedulingSchedules, undefined),
-    nextDueAt: run(async () => {
-      const [row] = await database
-        .select({ soonest: min(schedulingCursors.nextDueAt) })
-        .from(schedulingCursors)
-        .innerJoin(
-          schedulingSchedules,
-          and(
-            eq(schedulingSchedules.scope, schedulingCursors.scope),
-            eq(schedulingSchedules.id, schedulingCursors.scheduleId)
+    nextDueAt: (after) =>
+      run(async () => {
+        const [row] = await database
+          .select({ soonest: min(schedulingCursors.nextDueAt) })
+          .from(schedulingCursors)
+          .innerJoin(
+            schedulingSchedules,
+            and(
+              eq(schedulingSchedules.scope, schedulingCursors.scope),
+              eq(schedulingSchedules.id, schedulingCursors.scheduleId)
+            )
           )
-        )
-        .where(
-          and(
-            eq(schedulingCursors.scope, scope),
-            isNotNull(schedulingCursors.nextDueAt),
-            sql`json_extract(${schedulingSchedules.body}, '$.state') = 'active'`
-          )
-        );
-      return row?.soonest ?? undefined;
-    }),
+          .where(
+            and(
+              eq(schedulingCursors.scope, scope),
+              isNotNull(schedulingCursors.nextDueAt),
+              after === undefined
+                ? undefined
+                : gt(schedulingCursors.nextDueAt, after),
+              sql`json_extract(${schedulingSchedules.body}, '$.state') = 'active'`
+            )
+          );
+        return row?.soonest ?? undefined;
+      }),
     releaseClaim: (id, owner) =>
       run(() =>
         database.transaction(async (transaction) => {

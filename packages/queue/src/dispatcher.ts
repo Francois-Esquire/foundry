@@ -244,7 +244,11 @@ export const makeDispatcher = ({
           withTimeout(job.policy.timeoutMs),
           Effect.interruptible
         );
-        const heartbeat = (ttlMs: number, intervalMs: number) =>
+        const heartbeat = (
+          ttlMs: number,
+          intervalMs: number,
+          handlerFiber: Fiber.RuntimeFiber<RunOutcome, ErrorShape>
+        ) =>
           Effect.gen(function* () {
             for (;;) {
               yield* Effect.sleep(Duration.millis(intervalMs));
@@ -263,19 +267,26 @@ export const makeDispatcher = ({
                 yield* Effect.sync(() => {
                   controller.abort(new Error(`lease lost for run ${run.id}`));
                 });
+                yield* Fiber.interruptFork(handlerFiber);
                 return;
               }
             }
           }).pipe(Effect.interruptible);
-        const exit = yield* (
-          heartbeatIntervalMs === undefined || leaseTtlMs === undefined
-            ? runHandler
-            : Effect.acquireUseRelease(
-                Effect.fork(heartbeat(leaseTtlMs, heartbeatIntervalMs)),
-                () => runHandler,
-                (heartbeatFiber) => Fiber.interrupt(heartbeatFiber)
-              )
-        ).pipe(Effect.exit);
+        const exit = yield* heartbeatIntervalMs === undefined ||
+        leaseTtlMs === undefined
+          ? Effect.exit(runHandler)
+          : Effect.acquireUseRelease(
+              Effect.fork(runHandler),
+              (handlerFiber) =>
+                Effect.acquireUseRelease(
+                  Effect.fork(
+                    heartbeat(leaseTtlMs, heartbeatIntervalMs, handlerFiber)
+                  ),
+                  () => Fiber.await(handlerFiber),
+                  (heartbeatFiber) => Fiber.interrupt(heartbeatFiber)
+                ),
+              (handlerFiber) => Fiber.interrupt(handlerFiber)
+            );
         yield* mutate(settle(run.id, lease, exit)).pipe(
           Effect.uninterruptible,
           Effect.tapError((error) =>

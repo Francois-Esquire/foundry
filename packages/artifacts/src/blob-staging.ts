@@ -406,12 +406,12 @@ async function* split(
     while (offset < bytes.byteLength) {
       const remaining = bytes.byteLength - offset;
       if (filled === 0 && remaining >= CHUNK_BYTES) {
-        yield bytes.slice(offset, offset + CHUNK_BYTES);
+        yield new Uint8Array(bytes.subarray(offset, offset + CHUNK_BYTES));
         offset += CHUNK_BYTES;
         continue;
       }
       const take = Math.min(CHUNK_BYTES - filled, remaining);
-      parts.push(bytes.slice(offset, offset + take));
+      parts.push(new Uint8Array(bytes.subarray(offset, offset + take)));
       filled += take;
       offset += take;
       if (filled === CHUNK_BYTES) {

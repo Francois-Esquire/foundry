@@ -176,7 +176,31 @@ const matchesRunFilter = (run: Run, filter: RunFilter): boolean => {
   ) {
     return false;
   }
+  if (filter.after !== undefined) {
+    return matchesRunCursor(run, filter.after);
+  }
   return true;
+};
+
+const matchesRunCursor = (
+  run: Run,
+  after: NonNullable<RunFilter["after"]>
+): boolean => {
+  if ("availableAt" in after) {
+    return (
+      run.state.kind === "queued" &&
+      (run.state.availableAt > after.availableAt ||
+        (run.state.availableAt === after.availableAt &&
+          compareIds(run.id, after.id) > 0))
+    );
+  }
+  return (
+    run.state.kind === "running" &&
+    run.state.lease.expiresAt !== undefined &&
+    (run.state.lease.expiresAt > after.leaseExpiresAt ||
+      (run.state.lease.expiresAt === after.leaseExpiresAt &&
+        compareIds(run.id, after.id) > 0))
+  );
 };
 
 const runOrderKey = (

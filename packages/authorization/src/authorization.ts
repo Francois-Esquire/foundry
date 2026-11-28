@@ -298,12 +298,16 @@ export class Authorization {
       if (reused !== undefined) {
         return { created: false, grant: reused, now: at };
       }
-      assertUnusedGrantRecord(input.id, existingById);
+      const id = input.id ?? this.#nextGrantId();
+      assertUnusedGrantRecord(
+        id,
+        input.id === undefined ? await view.getGrant(id) : existingById
+      );
       const createdGrant = buildGrant({
         canDelegate: input.canDelegate ?? false,
         expiresAt: input.expiresAt,
         holder: input.holder,
-        id: input.id ?? this.#nextGrantId(),
+        id,
         invocationId: input.invocationId,
         issuanceKey: input.issuanceKey,
         now: at,
@@ -348,29 +352,19 @@ export class Authorization {
           loadAncestorMapByIds(view, parentIds),
         ]);
       const at = this.#clock();
-      if (input.issuanceKey !== undefined) {
-        const duplicate = findIdempotentIssuance(
-          issuanceGrants,
-          input.issuanceKey,
-          input.holder,
-          input.scope,
-          parentIds,
-          input.sessionId
-        );
-        if (duplicate !== undefined) {
-          if (
-            duplicate.canDelegate !== (input.canDelegate ?? false) ||
-            duplicate.expiresAt !== input.expiresAt ||
-            duplicate.usesRemaining !== input.usesRemaining
-          ) {
-            throw new AuthorizationStateError(
-              `Issuance key ${input.issuanceKey} already issued a grant with different bounds`
-            );
-          }
-          return { created: false, grant: duplicate, now: at };
-        }
+      const duplicate = reuseIdempotentIssuance(
+        issuanceGrants,
+        input,
+        parentIds
+      );
+      if (duplicate !== undefined) {
+        return { created: false, grant: duplicate, now: at };
       }
-      assertUnusedGrantRecord(input.id, existingById);
+      const id = input.id ?? this.#nextGrantId();
+      assertUnusedGrantRecord(
+        id,
+        input.id === undefined ? await view.getGrant(id) : existingById
+      );
       const ancestors = this.#validateParentDelegations(
         parentIds,
         parentMap,
@@ -391,7 +385,7 @@ export class Authorization {
         canDelegate: input.canDelegate ?? false,
         expiresAt: input.expiresAt,
         holder: input.holder,
-        id: input.id ?? this.#nextGrantId(),
+        id,
         issuanceKey: input.issuanceKey,
         now: at,
         parentIds,
@@ -514,7 +508,10 @@ export class Authorization {
       if (matched.length === 0) {
         return [];
       }
-      const expectedGrantRevisions: Record<GrantId, number> = {};
+      const expectedGrantRevisions = Object.create(null) as Record<
+        GrantId,
+        number
+      >;
       const updated = matched.map((grant): Grant => {
         expectedGrantRevisions[grant.id] = grant.revision;
         return {
@@ -571,12 +568,9 @@ export class Authorization {
     };
 
     await this.#inTransaction(async (view) => {
-      if (
-        input.id !== undefined &&
-        (await view.getRestriction(input.id)) !== null
-      ) {
+      if ((await view.getRestriction(restriction.id)) !== null) {
         throw new AuthorizationValidationError(
-          `Restriction id ${input.id} already exists`
+          `Restriction id ${restriction.id} already exists`
         );
       }
       await view.commit({ putRestrictions: [restriction] });
@@ -794,7 +788,10 @@ export class Authorization {
     };
     const grantMap = new Map(grants.map((item) => [item.id, item]));
     const updatedGrants: Grant[] = [];
-    const expectedGrantRevisions: Record<GrantId, number> = {};
+    const expectedGrantRevisions = Object.create(null) as Record<
+      GrantId,
+      number
+    >;
     const events: AuthorizationEvent[] = [];
 
     for (const id of uniqueIds(grantPath)) {
@@ -904,13 +901,15 @@ export class Authorization {
         reason: "Non-primitive request attributes require a constraintsDigest",
       };
     }
+    const id = this.#nextGrantId();
+    assertUnusedGrantRecord(id, await view.getGrant(id));
     const pendingGrant = buildGrant({
       canDelegate: false,
       holder: {
         kind: "exact",
         principal: exactPrincipalRef(request.principal),
       },
-      id: this.#nextGrantId(),
+      id,
       invocationId,
       now,
       parentIds: [],
@@ -1692,6 +1691,37 @@ async function matchesRequestFingerprint(
     return true;
   }
   return storedFingerprint === (await sha256Hex(canonical));
+}
+
+function reuseIdempotentIssuance(
+  grants: readonly Grant[],
+  input: IssueGrantInput,
+  parentIds: readonly GrantId[]
+): Grant | undefined {
+  if (input.issuanceKey === undefined) {
+    return;
+  }
+  const duplicate = findIdempotentIssuance(
+    grants,
+    input.issuanceKey,
+    input.holder,
+    input.scope,
+    parentIds,
+    input.sessionId
+  );
+  if (duplicate === undefined) {
+    return;
+  }
+  if (
+    duplicate.canDelegate !== (input.canDelegate ?? false) ||
+    duplicate.expiresAt !== input.expiresAt ||
+    duplicate.usesRemaining !== input.usesRemaining
+  ) {
+    throw new AuthorizationStateError(
+      `Issuance key ${input.issuanceKey} already issued a grant with different bounds`
+    );
+  }
+  return duplicate;
 }
 
 function findIdempotentIssuance(

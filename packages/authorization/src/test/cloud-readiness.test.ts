@@ -4,6 +4,7 @@ import {
   Authorization,
   AuthorizationRevisionError,
   AuthorizationStateError,
+  AuthorizationValidationError,
   grantId,
 } from "../index";
 import type { AccessRequest, Principal } from "../scope";
@@ -239,5 +240,91 @@ describe("Authorization cloud-readiness fixes", () => {
       racingAuth.authorize(REQUEST, "inv-race")
     ).rejects.toBeInstanceOf(AuthorizationRevisionError);
     expect(await backing.getClaim("inv-race")).toBeNull();
+  });
+
+  it("rejects colliding generated grant/restriction IDs without overwriting existing records", async () => {
+    const store = new MemoryAuthorizationStore();
+    const auth = new Authorization({
+      clock: () => 1000,
+      generateId: (prefix) => `${prefix}_fixed`,
+      store,
+    });
+    const scope = {
+      action: "tool.call",
+      target: { kind: "exact" as const, value: "deploy" },
+    };
+    const holder = { kind: "exact" as const, principal: AGENT };
+
+    const first = await auth.grant({
+      holder,
+      issuanceKey: "k1",
+      requestedBy: USER,
+      scope,
+    });
+    // Idempotent reuse still succeeds even when generateId would collide
+    const reused = await auth.grant({
+      holder,
+      issuanceKey: "k1",
+      requestedBy: USER,
+      scope,
+    });
+    expect(reused.id).toBe(first.id);
+
+    await expect(
+      auth.grant({ holder, requestedBy: USER, scope })
+    ).rejects.toBeInstanceOf(AuthorizationValidationError);
+    await expect(
+      auth.request({ holder, requestedBy: USER, scope })
+    ).rejects.toBeInstanceOf(AuthorizationValidationError);
+    await expect(
+      auth.authorize(
+        { action: "other.action", principal: AGENT, target: "x" },
+        "inv-pending-collide"
+      )
+    ).rejects.toBeInstanceOf(AuthorizationValidationError);
+
+    await auth.restrict({ kind: "deny", reason: "r1", scope });
+    await expect(
+      auth.restrict({ kind: "deny", reason: "r2", scope })
+    ).rejects.toBeInstanceOf(AuthorizationValidationError);
+  });
+
+  it("preserves __proto__ grant IDs in expectedGrantRevisions maps", async () => {
+    const backing = new MemoryAuthorizationStore();
+    const admin = new Authorization({ clock: () => 1000, store: backing });
+    const protoId = grantId("__proto__");
+    await admin.grant({
+      holder: { kind: "exact", principal: AGENT },
+      id: protoId,
+      requestedBy: USER,
+      scope: {
+        action: "tool.call",
+        target: { kind: "exact", value: "deploy" },
+      },
+    });
+
+    let raced = false;
+    const racingStore: AuthorizationStore = {
+      async commit(write) {
+        if (!raced && write.expectedGrantRevisions !== undefined) {
+          raced = true;
+          await admin.revoke({ grantId: protoId, kind: "grant" }, "concurrent");
+        }
+        await backing.commit(write);
+      },
+      durability: backing.durability,
+      getClaim: backing.getClaim.bind(backing),
+      getGrant: backing.getGrant.bind(backing),
+      getRestriction: backing.getRestriction.bind(backing),
+      listGrants: backing.listGrants.bind(backing),
+      listRestrictions: backing.listRestrictions.bind(backing),
+    };
+    const racingAuth = new Authorization({
+      clock: () => 1000,
+      store: racingStore,
+    });
+    await expect(
+      racingAuth.authorize(REQUEST, "inv-proto")
+    ).rejects.toBeInstanceOf(AuthorizationRevisionError);
   });
 });

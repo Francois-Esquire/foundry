@@ -105,7 +105,7 @@ export function gatedScheduleStore(
     listSchedules: Effect.suspend(() => through(store.listSchedules)),
     ...(nextDueAt === undefined
       ? {}
-      : { nextDueAt: Effect.suspend(() => through(nextDueAt)) }),
+      : { nextDueAt: (after) => through(nextDueAt.call(store, after)) }),
     releaseClaim: (id, owner) => through(store.releaseClaim(id, owner)),
   };
 }

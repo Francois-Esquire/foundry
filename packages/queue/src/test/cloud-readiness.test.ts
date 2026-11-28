@@ -11,7 +11,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   claimRun,
   enqueueJob,
+  type JobId,
   Queue,
+  type RunId,
   recoverExpiredLeases,
   renewLease,
   settleRun,
@@ -170,4 +172,110 @@ describe("Queue cloud-readiness fixes", () => {
     expect(result.extendedExpiry).toBeGreaterThan(120);
     expect(result.aborted).toBe(true);
   });
+
+  it("interrupts an Effect.never handler on lease loss and releases its capacity slot", async () => {
+    const store = await Effect.runPromise(makeMemoryQueueStore);
+    const layer = Queue.layer({
+      leaseHeartbeatMs: 50,
+      leaseTtlMs: 120,
+      pools: [{ limit: 1, name: "solo", state: "active" }],
+      syncIntervalMs: 0,
+    }).pipe(Layer.provide(Layer.succeed(QueueStore, store)));
+
+    const secondFinished = await inTestClock(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const queue = yield* Queue;
+          const firstStarted = yield* Deferred.make<void>();
+          const secondDone = yield* Deferred.make<boolean>();
+          yield* queue.register("hang", () =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(firstStarted, undefined);
+              return yield* Effect.never;
+            })
+          );
+          yield* queue.register("next", () =>
+            Effect.as(Deferred.succeed(secondDone, true), {
+              kind: "complete" as const,
+              output: "ok",
+            })
+          );
+          const first = yield* queue.submit({
+            handler: { name: "hang" },
+            pool: "solo",
+          });
+          yield* Deferred.await(firstStarted);
+          yield* queue.submit({ handler: { name: "next" }, pool: "solo" });
+
+          const [running] = yield* store.listRuns({ jobId: first.id });
+          if (running?.state.kind === "running") {
+            yield* settleRun(
+              store,
+              running.id,
+              running.state.lease,
+              Exit.succeed({ kind: "complete", output: "stolen" })
+            );
+          }
+          yield* TestClock.adjust(Duration.millis(60));
+          return yield* Deferred.await(secondDone);
+        }).pipe(Effect.provide(layer))
+      )
+    );
+    expect(secondFinished).toBe(true);
+  });
+
+  it.each(["memory", "sqlite"] as const)(
+    "keyset-paginates claimRun past 260 ineligible jobs and recoverExpiredLeases past skipped runs in %s store",
+    async (kind) => {
+      const store =
+        kind === "sqlite"
+          ? makeSqliteQueueStore({
+              database: await openDatabase(),
+              scope: `queue-page-${kind}`,
+            })
+          : await Effect.runPromise(makeMemoryQueueStore);
+
+      const res = await inTestClock(
+        Effect.gen(function* () {
+          for (let i = 0; i < 260; i += 1) {
+            yield* enqueueJob(store, { handler: { name: "other" } });
+          }
+          const mine = yield* enqueueJob(store, { handler: { name: "mine" } });
+          const claimed = yield* claimRun(store, {
+            handlerNames: ["mine"],
+            leaseTtlMs: 100,
+          });
+
+          const orphanRuns = [1, 2, 3].map((n) => ({
+            attempt: 1,
+            id: `rn-orphan-${n}` as RunId,
+            jobId: `jb-missing-${n}` as JobId,
+            pool: "default",
+            revision: 1,
+            startedAt: 0,
+            state: {
+              kind: "running" as const,
+              lease: {
+                claimedAt: 0,
+                expiresAt: 10 + n,
+                owner: {
+                  host: "h",
+                  instanceId: "i",
+                  pid: 1,
+                  started: null,
+                },
+              },
+            },
+          }));
+          yield* store.commit({ runs: orphanRuns });
+          yield* TestClock.adjust(Duration.millis(200));
+          const recovered = yield* recoverExpiredLeases(store, { limit: 2 });
+          return { claimedJobId: claimed?.job.id, mineId: mine.id, recovered };
+        })
+      );
+
+      expect(res.claimedJobId).toBe(res.mineId);
+      expect(res.recovered).toHaveLength(1);
+    }
+  );
 });
