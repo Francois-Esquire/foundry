@@ -226,7 +226,7 @@ for (let round = 0; round < ${String(rounds)}; round += 1) {
     try {
       await changeTasks(${JSON.stringify(state)}, "shared", async (tasks) => {
         const task = await tasks.get(${JSON.stringify(seeded.id)});
-        await tasks.update(task.id, { metadata: { count: task.metadata.count + 1 } }, { expectedUpdatedAt: task.updatedAt });
+        await tasks.update(task.id, { expectedUpdatedAt: task.updatedAt, metadata: { count: task.metadata.count + 1 } });
         await tasks.create({ title: name + "-" + String(round) });
       });
       break;
