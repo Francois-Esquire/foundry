@@ -1,4 +1,5 @@
 import {
+  assertScope,
   resolveMaxParameters,
   rowBatches,
   type SqliteDatabase,
@@ -310,9 +311,7 @@ const matching = (
 export const makeSqliteQueueStore = (
   options: SqliteQueueStoreOptions
 ): QueueStoreService => {
-  if (options.scope.length === 0) {
-    throw new RangeError("scope must be a nonempty string");
-  }
+  assertScope(options.scope);
   const { database, scope } = options;
   const maxParameters = resolveMaxParameters(
     options.maxParameters ?? DEFAULT_BATCH_PARAMETERS

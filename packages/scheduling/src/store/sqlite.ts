@@ -1,6 +1,7 @@
 import { sameInstance } from "@foundry/lib/instance-identity";
 import { canonicalizeJson } from "@foundry/lib/json";
 import {
+  assertScope,
   resolveMaxParameters,
   rowBatches,
   type SqliteDatabase,
@@ -243,9 +244,7 @@ const writeRecords = async (
 export const makeSqliteScheduleStore = (
   options: SqliteScheduleStoreOptions
 ): ScheduleStoreService => {
-  if (options.scope.length === 0) {
-    throw new RangeError("scope must be a nonempty string");
-  }
+  assertScope(options.scope);
   const { database, scope } = options;
   const maxParameters = resolveMaxParameters(
     options.maxParameters ?? DEFAULT_BATCH_PARAMETERS
