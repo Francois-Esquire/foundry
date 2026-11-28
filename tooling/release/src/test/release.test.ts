@@ -362,7 +362,8 @@ test("CI runs parallel jobs behind one Verify check, main keeps its tested archi
   };
   const commandsOf = (id: string) =>
     job(id).steps.flatMap(({ run }) => (run ? [run] : []));
-  const work = ["docs", "release", "test", "test-spyglass", "validate"];
+  const bunWork = ["docs", "release", "test", "test-spyglass", "validate"];
+  const work = ["changes", "rust", ...bunWork].sort();
   expect(Object.keys(ci.jobs).sort()).toEqual([...work, "verify"].sort());
   for (const id of Object.keys(ci.jobs)) {
     expect(job(id).permissions).toBeUndefined();
@@ -372,12 +373,27 @@ test("CI runs parallel jobs behind one Verify check, main keeps its tested archi
     expect(commandsOf(id)).not.toContain("bun run docs:typecheck");
   }
 
+  const rust = job("rust");
+  expect(rust.needs).toEqual(["changes"]);
+  expect(rust.if).toBe(
+    actionExpression("needs.changes.outputs.rust == 'true'")
+  );
+  expect(
+    rust.steps.find(({ uses }) => uses?.startsWith("actions/cache@"))?.if
+  ).toBe("github.event_name == 'pull_request'");
+  expect(
+    rust.steps.some(({ run }) =>
+      run?.includes("cargo clippy --workspace --locked")
+    )
+  ).toBe(true);
+  expect(commandsOf("rust")).toContain("cargo test --workspace --locked");
+
   const verify = job("verify");
   expect(verify.name).toBe("Verify");
   expect(verify.if).toBe("always()");
   expect([...(verify.needs ?? [])].sort()).toEqual(work);
   expect(commandsOf("verify").join("\n")).toContain(
-    'all(.[]; .result == "success")'
+    'all(.[]; .result == "success" or .result == "skipped")'
   );
 
   const setup = YAML.parse(
@@ -392,7 +408,7 @@ test("CI runs parallel jobs behind one Verify check, main keeps its tested archi
       ({ run }) => run === "bun install --frozen-lockfile"
     )
   ).toHaveLength(1);
-  for (const id of work) {
+  for (const id of bunWork) {
     expect(
       job(id).steps.filter(({ uses }) => uses === "./.github/actions/setup")
     ).toHaveLength(1);
