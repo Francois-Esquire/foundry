@@ -282,19 +282,15 @@ const drive = <I, O, X extends BaseContext>(
         )
       );
 
-      const result = yield* checkpointMode === "streaming"
-        ? Effect.raceFirst(
-            runWorkflow,
-            Deferred.await(checkpoints.fatal).pipe(
-              Effect.map(
-                (failure): Either.Either<O | Bail<unknown>, Error> =>
-                  Either.left(
-                    new CheckpointFailure(failure, "checkpoint save failed")
-                  )
-              )
-            )
+      const result = yield* Effect.raceFirst(
+        runWorkflow,
+        Deferred.await(checkpoints.fatal).pipe(
+          Effect.map(
+            (failure): Either.Either<O | Bail<unknown>, Error> =>
+              Either.left(new CheckpointFailure(failure, "checkpoint failure"))
           )
-        : runWorkflow;
+        )
+      );
 
       const finalSave = yield* checkpoints.finish();
       if (Either.isLeft(finalSave)) {

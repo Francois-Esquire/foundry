@@ -1,4 +1,4 @@
-import { Effect, Either } from "effect";
+import { Deferred, Effect, Either } from "effect";
 import {
   isControlSignal,
   isTurnYieldSignal,
@@ -241,19 +241,24 @@ export class Composer<S extends BaseScope = BaseScope> {
           keyof Specs & string,
           ParallelEntry,
         ][];
+        const controlFailure = yield* Deferred.make<never, Error>();
         const arms = entries.map(([k, spec]) => {
           const child = wrapper.fork(k, spec.input);
-          return child.executable
-            .drive(child.#witness(), spec.step)
-            .pipe(
-              Effect.map((value) => ({ value, winner: k }) as RaceOut<Specs>)
-            );
+          return child.executable.drive(child.#witness(), spec.step).pipe(
+            Effect.tapError((error) =>
+              isControlSignal(error)
+                ? Deferred.fail(controlFailure, error).pipe(Effect.asVoid)
+                : Effect.void
+            ),
+            Effect.map((value) => ({ value, winner: k }) as RaceOut<Specs>)
+          );
         });
         const [first, ...rest] = arms;
         if (!first) {
           return yield* Effect.fail(new Error(`race "${name}" empty`));
         }
-        return yield* rest.reduce((acc, next) => Effect.race(acc, next), first);
+        const raced = rest.reduce((acc, next) => Effect.race(acc, next), first);
+        return yield* Effect.raceFirst(raced, Deferred.await(controlFailure));
       })
     );
   }

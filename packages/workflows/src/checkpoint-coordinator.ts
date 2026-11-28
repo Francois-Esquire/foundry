@@ -241,7 +241,7 @@ export const makeCheckpointCoordinator = <I, O, X extends BaseContext>(
         )
       );
 
-    const recordStreamingFailure = (failure: SaveFailure) =>
+    const recordFatalFailure = (failure: SaveFailure) =>
       Effect.gen(function* () {
         fatalFailure ??= failure;
         const active = fatalFailure;
@@ -278,7 +278,7 @@ export const makeCheckpointCoordinator = <I, O, X extends BaseContext>(
               }
               const saved = yield* Effect.either(save(state));
               if (Either.isLeft(saved)) {
-                fatalFailure ??= saved.left;
+                yield* recordFatalFailure(saved.left);
                 return yield* Effect.fail(failureSignal(saved.left));
               }
             });
@@ -310,7 +310,7 @@ export const makeCheckpointCoordinator = <I, O, X extends BaseContext>(
             Stream.takeWhile(() => fatalFailure === undefined),
             Stream.runForEach((state) =>
               Effect.uninterruptible(
-                save(state).pipe(Effect.catchAll(recordStreamingFailure))
+                save(state).pipe(Effect.catchAll(recordFatalFailure))
               )
             ),
             Effect.forkScoped
