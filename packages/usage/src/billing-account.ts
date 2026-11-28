@@ -221,6 +221,7 @@ export const billingAccount = (
     throw new Error(`Billing for "${name}" requires a readSpend function.`);
   }
   const account: Account = {
+    billing: "metered",
     history: async () => undefined,
     limits: async (callOptions?: AccountCallOptions): Promise<Reading> => {
       const runtime: BillingReadRuntime = {
@@ -248,9 +249,10 @@ export const billingAccount = (
         ) ||
         (spend.reportedThrough && !(spend.reportedThrough >= spend.startsAt))
       ) {
-        return { limits: [] };
+        return { billing: "metered", limits: [] };
       }
       return {
+        billing: "metered",
         limits: [
           spendCap({
             cap: billing.cap,
@@ -266,4 +268,28 @@ export const billingAccount = (
     ...(provider ? { provider } : {}),
   };
   return markBillingAccount(account);
+};
+
+export interface MeteredAccountOptions {
+  readonly billing?: "metered" | "prepaid";
+  readonly name: string;
+  readonly provider?: Provider;
+  readonly unsupported?: string;
+}
+
+export const meteredAccount = (options: MeteredAccountOptions): Account => {
+  const billing = options.billing ?? "metered";
+  return {
+    billing,
+    history: async () => undefined,
+    limits: async () => ({
+      billing,
+      limits: [],
+      ...(options.unsupported === undefined
+        ? {}
+        : { unsupported: options.unsupported }),
+    }),
+    name: options.name,
+    ...(options.provider ? { provider: options.provider } : {}),
+  };
 };

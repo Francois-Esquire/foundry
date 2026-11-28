@@ -5,8 +5,6 @@ import {
   recordChild,
   spawnRecordEnvironment,
 } from "@foundry/lib/node/spawn-record";
-import { loadedModelsDev } from "@foundry/models/catalog/models-dev-source";
-import type { ModelsDevCatalogSource } from "@foundry/models/cost";
 
 import {
   type AdminKeySource,
@@ -20,15 +18,27 @@ import {
 } from "../billing-account";
 import { consumptionOf, listPrices } from "../consumption";
 import { spendCap } from "../limit";
+import type { ModelsDevCatalogSource } from "../pricing";
 import { defineProvider } from "../provider";
 import type { Account, AccountCallOptions } from "../usage";
 import { childEnv, type Env, exists, expandHome } from "./machine";
 import { readCodexHistory } from "./openai/history";
-import { readCodexLimits, type SpawnCodex } from "./openai/limits";
+import {
+  detectOpenAIEnvBilling,
+  type OpenAIEnvBillingDetection,
+  readCodexLimits,
+  type SpawnCodex,
+} from "./openai/limits";
 
-export type { OpenAIDetails } from "./openai/limits";
+export type {
+  OpenAIDetails,
+  OpenAIEnvBillingDetection,
+} from "./openai/limits";
+// biome-ignore lint/performance/noBarrelFile: Provider subpath exposes its pure env billing detector.
+export { detectOpenAIEnvBilling } from "./openai/limits";
 
 export interface OpenAIOptions {
+  readonly auth?: "login" | "env";
   readonly binPath?: string;
   readonly catalog?: ModelsDevCatalogSource;
   readonly configDir?: string;
@@ -36,6 +46,7 @@ export interface OpenAIOptions {
 }
 
 export interface OpenAIMachine {
+  readonly auth?: "login" | "env";
   readonly binPath?: string;
   readonly catalog?: ModelsDevCatalogSource;
   readonly env?: Env;
@@ -52,9 +63,11 @@ export interface OpenAIBillingOptions {
 }
 
 interface OpenAICredential {
+  readonly auth: "login" | "env";
   readonly binPath?: string;
-  readonly catalog: ModelsDevCatalogSource;
+  readonly catalog?: ModelsDevCatalogSource;
   readonly configDir: string;
+  readonly detected?: OpenAIEnvBillingDetection;
   readonly env?: Env;
   readonly home: string;
 }
@@ -66,6 +79,7 @@ interface Amount {
 
 const DEFAULT_TIMEOUT_MS = 5000;
 const FOREIGN_AUTH = ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_HOME"];
+const ENV_AUTH_STRIP = ["CODEX_HOME"];
 
 const spawnCodex: SpawnCodex = (command, args, options) => {
   const child = nodeSpawn(command, args, {
@@ -88,13 +102,19 @@ export const createOpenAI = (machine: OpenAIMachine = {}) => {
     );
 
   return defineProvider({
+    billing: (credential) => credential.detected?.billing,
     credential: (options: OpenAIOptions): OpenAICredential => {
       const env = envOf(options.env);
       const home = homeOf(options.env);
+      const auth = options.auth ?? machine.auth ?? "login";
+      const catalog = options.catalog ?? machine.catalog;
+      const detected = auth === "env" ? detectOpenAIEnvBilling(env) : undefined;
       return {
+        auth,
         binPath: options.binPath ?? machine.binPath,
-        catalog: options.catalog ?? machine.catalog ?? loadedModelsDev,
+        ...(catalog === undefined ? {} : { catalog }),
         configDir: codexDirOf(options.configDir, env, home),
+        ...(detected === undefined ? {} : { detected }),
         ...(options.env ? { env: options.env } : {}),
         home,
       };
@@ -116,22 +136,34 @@ export const createOpenAI = (machine: OpenAIMachine = {}) => {
         callOptions?.signal
       );
       callOptions?.signal?.throwIfAborted();
+      const catalog = credential.catalog ?? callOptions?.catalog;
+      const basis =
+        credential.detected?.billing === "metered" ? "priced" : "notional";
       return consumptionOf(
         works,
         since,
-        listPrices("openai", credential.catalog),
-        "notional"
+        catalog ? listPrices("openai", catalog) : undefined,
+        basis
       );
     },
     id: "openai",
     limits: async (credential, callOptions) => {
       callOptions?.signal?.throwIfAborted();
+      if (credential.detected?.billing === "metered") {
+        return {
+          billing: "metered",
+          limits: [],
+          unsupported: credential.detected.reason,
+        };
+      }
       return readCodexLimits({
         ...(credential.binPath ? { binPath: credential.binPath } : {}),
         cwd: credential.home,
-        env: childEnv(envOf(credential.env), FOREIGN_AUTH, {
-          CODEX_HOME: credential.configDir,
-        }),
+        env: childEnv(
+          envOf(credential.env),
+          credential.auth === "env" ? ENV_AUTH_STRIP : FOREIGN_AUTH,
+          { CODEX_HOME: credential.configDir }
+        ),
         ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
         spawn: machine.spawn ?? spawnCodex,
         timeoutMs: machine.timeoutMs ?? DEFAULT_TIMEOUT_MS,
@@ -149,6 +181,7 @@ export const openaiBilling = (options: OpenAIBillingOptions): Account => {
   validateBillingCap(name, options.cap);
   validateAdminKey(name, options.adminKey, options.projectId);
   return markBillingAccount({
+    billing: "metered",
     history: async () => undefined,
     limits: async (callOptions: AccountCallOptions = {}) => {
       const at = callOptions.clock ? callOptions.clock() : new Date();

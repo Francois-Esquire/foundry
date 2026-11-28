@@ -3,6 +3,7 @@ import {
   gatewayProvider,
 } from "@foundry/models/providers/gateway";
 import { direct } from "@foundry/prompts";
+import { meteredAccount } from "@foundry/usage";
 import { z } from "zod";
 import type { ProviderPlugin } from "~/lib/providers/plugins";
 
@@ -33,6 +34,7 @@ export const gateway: ProviderPlugin<z.infer<typeof GATEWAY>> = {
       models: [...models],
       ...(defaults ? { defaults } : {}),
     }),
+    usage: meteredAccount({ name: id }),
   }),
   id: "gateway",
   label: "OpenAI-compatible gateway",

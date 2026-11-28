@@ -57,6 +57,7 @@ export const claudeCode: ProviderPlugin<Bin> = Object.defineProperty(
           ...(defaults ? { defaults } : {}),
         }),
         usage: anthropic({
+          auth: "env",
           ...(path === null ? {} : { binPath: path }),
           env,
           name: id,

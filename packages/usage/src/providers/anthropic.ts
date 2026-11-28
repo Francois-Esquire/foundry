@@ -1,9 +1,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { loadedModelsDev } from "@foundry/models/catalog/models-dev-source";
-import type { ModelsDevCatalogSource } from "@foundry/models/cost";
-
 import {
   type AdminKeySource,
   billingSignal,
@@ -16,15 +13,27 @@ import {
 } from "../billing-account";
 import { consumptionOf, listPrices } from "../consumption";
 import { spendCap } from "../limit";
+import type { ModelsDevCatalogSource } from "../pricing";
 import { defineProvider } from "../provider";
 import type { Account, AccountCallOptions } from "../usage";
 import { readClaudeHistory } from "./anthropic/history";
-import { type ClaudeQuery, readClaudeLimits } from "./anthropic/limits";
+import {
+  type ClaudeQuery,
+  detectAnthropicEnvBilling,
+  type EnvBillingDetection,
+  readClaudeLimits,
+} from "./anthropic/limits";
 import { childEnv, type Env, exists, expandHome, which } from "./machine";
 
-export type { AnthropicDetails } from "./anthropic/limits";
+export type {
+  AnthropicDetails,
+  EnvBillingDetection,
+} from "./anthropic/limits";
+// biome-ignore lint/performance/noBarrelFile: Provider subpath exposes its pure env billing detector.
+export { detectAnthropicEnvBilling } from "./anthropic/limits";
 
 export interface AnthropicOptions {
+  readonly auth?: "login" | "env";
   readonly binPath?: string;
   readonly catalog?: ModelsDevCatalogSource;
   readonly configDir?: string;
@@ -32,6 +41,7 @@ export interface AnthropicOptions {
 }
 
 export interface AnthropicMachine {
+  readonly auth?: "login" | "env";
   readonly binPath?: string;
   readonly catalog?: ModelsDevCatalogSource;
   readonly env?: Env;
@@ -49,9 +59,11 @@ export interface AnthropicBillingOptions {
 }
 
 interface AnthropicCredential {
+  readonly auth: "login" | "env";
   readonly binPath?: string;
-  readonly catalog: ModelsDevCatalogSource;
+  readonly catalog?: ModelsDevCatalogSource;
   readonly configDir: string;
+  readonly detected?: EnvBillingDetection;
   readonly env?: Env;
   readonly home: string;
 }
@@ -65,6 +77,7 @@ const FOREIGN_AUTH = [
   "CLAUDE_CODE_OAUTH_TOKEN",
   "CLAUDE_CONFIG_DIR",
 ];
+const ENV_AUTH_STRIP = ["CLAUDE_CONFIG_DIR"];
 
 export const createAnthropic = (machine: AnthropicMachine = {}) => {
   const envOf = (override?: Env): Env => override ?? machine.env ?? process.env;
@@ -76,7 +89,7 @@ export const createAnthropic = (machine: AnthropicMachine = {}) => {
     const env = envOf(credential.env);
     return childEnv(
       env,
-      FOREIGN_AUTH,
+      credential.auth === "env" ? ENV_AUTH_STRIP : FOREIGN_AUTH,
       credential.configDir === claudeDirOf(credential.home)
         ? {}
         : { CLAUDE_CONFIG_DIR: credential.configDir }
@@ -99,13 +112,20 @@ export const createAnthropic = (machine: AnthropicMachine = {}) => {
     );
 
   return defineProvider({
+    billing: (credential) => credential.detected?.billing,
     credential: (options: AnthropicOptions): AnthropicCredential => {
       const env = envOf(options.env);
       const home = homeOf(options.env);
+      const auth = options.auth ?? machine.auth ?? "login";
+      const catalog = options.catalog ?? machine.catalog;
+      const detected =
+        auth === "env" ? detectAnthropicEnvBilling(env) : undefined;
       return {
+        auth,
         binPath: options.binPath ?? machine.binPath,
-        catalog: options.catalog ?? machine.catalog ?? loadedModelsDev,
+        ...(catalog === undefined ? {} : { catalog }),
         configDir: configDirOf(options.configDir, env, home),
+        ...(detected === undefined ? {} : { detected }),
         ...(options.env ? { env: options.env } : {}),
         home,
       };
@@ -125,16 +145,26 @@ export const createAnthropic = (machine: AnthropicMachine = {}) => {
         callOptions?.signal
       );
       callOptions?.signal?.throwIfAborted();
+      const catalog = credential.catalog ?? callOptions?.catalog;
+      const basis =
+        credential.detected?.billing === "metered" ? "priced" : "notional";
       return consumptionOf(
         works,
         since,
-        listPrices("anthropic", credential.catalog),
-        "notional"
+        catalog ? listPrices("anthropic", catalog) : undefined,
+        basis
       );
     },
     id: "anthropic",
     limits: async (credential, callOptions) => {
       callOptions?.signal?.throwIfAborted();
+      if (credential.detected?.billing === "metered") {
+        return {
+          billing: "metered",
+          limits: [],
+          unsupported: credential.detected.reason,
+        };
+      }
       const childEnvironment = routedEnv(credential);
       const executable =
         credential.binPath ?? (await which("claude", childEnvironment));
@@ -161,6 +191,7 @@ export const anthropicBilling = (options: AnthropicBillingOptions): Account => {
   validateBillingCap(name, options.cap);
   validateAdminKey(name, options.adminKey, options.workspaceId);
   return markBillingAccount({
+    billing: "metered",
     history: async () => undefined,
     limits: async (callOptions: AccountCallOptions = {}) => {
       const at = callOptions.clock ? callOptions.clock() : new Date();

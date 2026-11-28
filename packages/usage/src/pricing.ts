@@ -1,11 +1,11 @@
-import {
-  indexModelsDev,
-  lookupModelsDevCosts,
-  type ModelsDevCatalog,
-  type ModelsDevIdOptions,
-  type ModelsDevIndex,
-} from "./catalog/models-dev";
-import type { ModelCosts, ModelCostTier } from "./model-definition";
+import type { ModelCosts, ModelCostTier } from "@foundry/core/agents";
+import type {
+  CatalogModelRef,
+  ModelsDevCatalog,
+  ModelsDevIdOptions,
+  ModelsDevIndex,
+} from "./pricing/models-dev";
+import { indexModelsDev, lookupModelsDevCosts } from "./pricing/models-dev";
 
 const PER_MILLION = 1_000_000;
 
@@ -89,12 +89,6 @@ export type ModelsDevCatalogSource =
   | ModelsDevCatalog
   | (() => ModelsDevCatalog | undefined);
 
-export interface CatalogModelRef {
-  readonly id?: string;
-  readonly modelId: string;
-  readonly vendor?: string;
-}
-
 export interface CatalogPriceLookup {
   price(
     model: CatalogModelRef,
@@ -164,22 +158,24 @@ export function createCatalogPricing(
   return { price, rates };
 }
 
-export const CLAUDE_CODE_FRESH = { field: "claudeCodeFresh", key: "foundry" };
-
-export function claudeCodeCallCost(
-  metadata: Readonly<Record<string, unknown>> | undefined
-): number | undefined {
-  const field = (key: string, name: string): unknown => {
-    const entry = metadata?.[key];
-    return typeof entry === "object" && entry !== null
-      ? (entry as Record<string, unknown>)[name]
-      : undefined;
-  };
-  if (field(CLAUDE_CODE_FRESH.key, CLAUDE_CODE_FRESH.field) !== true) {
-    return;
-  }
-  const cost = field("claude-code", "costUsd");
-  return typeof cost === "number" && Number.isFinite(cost) && cost >= 0
-    ? cost
-    : undefined;
-}
+export type { ModelCosts, ModelCostTier } from "@foundry/core/agents";
+export type {
+  CatalogModelRef,
+  ModelsDevCatalog,
+  ModelsDevCost,
+  ModelsDevIdOptions,
+  ModelsDevIndex,
+  ModelsDevModel,
+} from "./pricing/models-dev";
+// biome-ignore lint/performance/noBarrelFile: This is the exported @foundry/usage/pricing API.
+export {
+  indexModelsDev,
+  lookupModelsDevCosts,
+  matchModelsDevId,
+  modelsDevCatalog,
+} from "./pricing/models-dev";
+export type {
+  ModelsDevFeedOptions,
+  PriceFeed,
+} from "./pricing/models-dev-feed";
+export { createModelsDevFeed } from "./pricing/models-dev-feed";

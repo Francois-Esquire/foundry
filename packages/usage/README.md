@@ -280,11 +280,12 @@ account get a snapshot each, with the same `identity.id`.
 Consumption comes from the history each client already writes under its
 config directory, so work done outside Foundry counts too. A login's work
 runs on an allowance, so its charges are `notional`: list prices from
-models.dev, which a host loads with `holdModelsDev()` from `@foundry/models`
-(a Marbles engine holds it while it runs). A history read never waits for
-it. Until it has loaded, when it cannot be read, for a model it does not
-list exactly, and for work at a fast or priority tier, there is no charge.
-An API key has no local history, so its `consumption` is absent.
+models.dev, which a host loads via `createModelsDevFeed()` from
+`@foundry/usage/pricing` and passes into `createUsage({ catalog: feed.current })`.
+A history read never waits for it. Until it has loaded, when it cannot be read,
+for a model it does not list exactly, and for work at a fast or priority tier,
+there is no charge. An API key has no local history, so its `consumption` is
+absent.
 
 ## Writing a provider
 
@@ -299,8 +300,8 @@ import { access, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { loadedModelsDev } from "@foundry/models/catalog/models-dev-source";
 import { createUsage } from "@foundry/usage";
+import { createModelsDevFeed } from "@foundry/usage/pricing";
 import {
   consumptionOf,
   credits,
@@ -348,19 +349,20 @@ export const acme = defineProvider({
     };
   },
   // Throw, and `consumptionFailed` says why. Leave it out for no consumption.
-  history: async (configDir, since) => {
+  history: async (configDir, since, callOptions) => {
     const { work } = await statusOf(configDir);
     const recent = work.filter((piece) => piece.at >= since.getTime());
     return consumptionOf(
       recent,
       since,
-      listPrices("acme", loadedModelsDev),
+      callOptions?.catalog ? listPrices("acme", callOptions.catalog) : undefined,
       "notional"
     );
   },
 });
 
-const usage = createUsage();
+const feed = createModelsDevFeed();
+const usage = createUsage({ catalog: feed.current });
 usage.use(acme); // so `usage.initialize()` asks for its default account
 usage.add(acme({ name: "work", configDir: "/home/me/.acme-work" }));
 ```

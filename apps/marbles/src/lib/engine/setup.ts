@@ -4,6 +4,7 @@ import { Authorization } from "@foundry/authorization";
 import { MemoryAuthorizationStore } from "@foundry/authorization/store/memory";
 import type { Models } from "@foundry/models";
 import type { Usage } from "@foundry/usage";
+import type { ModelsDevCatalogSource } from "@foundry/usage/pricing";
 import type { Output } from "ai";
 import type { AutomationService } from "~/lib/automation";
 import type { AutomationStore } from "~/lib/automation/store";
@@ -155,6 +156,7 @@ export function agentsOf(
     readonly declaredAgents?: () => ReadonlySet<string>;
     readonly authorization: Authorization;
     readonly automations: AutomationService;
+    readonly catalog?: ModelsDevCatalogSource;
     readonly context: ExecutionContext;
     readonly executions: Executions;
     readonly interactions: HarnessInteractions;
@@ -172,6 +174,8 @@ export function agentsOf(
       : { declaredAgents: parts.declaredAgents }),
     authorization: parts.authorization,
     automations: parts.automations,
+    billingOf: (provider) => providers?.instance(provider)?.usage?.billing,
+    ...(parts.catalog === undefined ? {} : { catalog: parts.catalog }),
     containerOf: (sandbox) => parts.sandboxes.containerOf(sandbox),
     context: parts.context,
     ...(options.createMcpClient === undefined

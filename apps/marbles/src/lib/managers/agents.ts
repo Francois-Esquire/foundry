@@ -26,6 +26,8 @@ import type { Dialect, Prompt, PromptNames } from "@foundry/prompts";
 import { direct, PromptError } from "@foundry/prompts";
 import type { Container } from "@foundry/sandbox";
 import { DEFAULT_SANDBOX_WORKING_DIRECTORY } from "@foundry/sandbox";
+import type { BillingModel } from "@foundry/usage";
+import type { ModelsDevCatalogSource } from "@foundry/usage/pricing";
 import type { Output } from "ai";
 import type { AutomationService } from "~/lib/automation";
 import type { ManagerArgs } from "~/lib/definitions/bindings";
@@ -99,6 +101,8 @@ export interface AgentsDeps {
   readonly agentIdOf?: (agent: AgentLike<Output.Output>) => string | undefined;
   readonly authorization: Authorization;
   readonly automations: AutomationService;
+  readonly billingOf?: (provider: string) => BillingModel | undefined;
+  readonly catalog?: ModelsDevCatalogSource;
   readonly containerOf: (sandbox: SandboxHandle) => Container;
   readonly context?: ExecutionContext;
   readonly createMcpClient?: (
@@ -252,12 +256,16 @@ function consumer(
   if (!usage) {
     return;
   }
-  const price = catalogPrices(deps.models);
+  const price = catalogPrices(deps.models, deps.catalog);
   return async (message, counted, route, reported) => {
     let fact: RecordedUsageFact;
     try {
+      const providerName = message.metadata?.model?.provider ?? route.provider;
+      const billing =
+        providerName === undefined ? undefined : deps.billingOf?.(providerName);
       fact = usageFact(
         {
+          ...(billing === undefined ? {} : { billing }),
           message,
           ...(reported ? { reported } : {}),
           route,

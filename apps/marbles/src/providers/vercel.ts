@@ -1,5 +1,6 @@
 import { vercelModels, vercelProvider } from "@foundry/models/providers/vercel";
 import { direct } from "@foundry/prompts";
+import { meteredAccount } from "@foundry/usage";
 import { z } from "zod";
 import type { ProviderPlugin } from "~/lib/providers/plugins";
 
@@ -29,6 +30,7 @@ export const vercel: ProviderPlugin<z.infer<typeof VERCEL>> = {
       models: [...models],
       ...(defaults ? { defaults } : {}),
     }),
+    usage: meteredAccount({ name: id }),
   }),
   detect: ({ env }) =>
     env.AI_GATEWAY_API_KEY === undefined

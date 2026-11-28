@@ -11,8 +11,10 @@ import {
   type Span,
   spendHeadroom,
 } from "./limit";
+import type { ModelsDevCatalogSource } from "./pricing";
 import {
   accountWide,
+  type BillingModel,
   type Reading,
   type Snapshot,
   snapshotOf,
@@ -20,6 +22,7 @@ import {
 
 export interface AccountCallOptions {
   readonly billingTimeoutMs?: number;
+  readonly catalog?: ModelsDevCatalogSource;
   readonly clock?: () => Date;
   readonly fetch?: typeof globalThis.fetch;
   readonly maxBillingPages?: number;
@@ -27,6 +30,7 @@ export interface AccountCallOptions {
 }
 
 export interface Account {
+  readonly billing?: BillingModel;
   history(
     since: Date,
     options?: AccountCallOptions
@@ -54,6 +58,7 @@ export interface QueryAllOptions extends QueryOptions {
 
 export interface UsageOptions {
   readonly billingTimeoutMs?: number;
+  readonly catalog?: ModelsDevCatalogSource;
   readonly clock?: () => Date;
   readonly fetch?: typeof globalThis.fetch;
   readonly maxBillingPages?: number;
@@ -148,7 +153,11 @@ const read = async (
   const [limits, history] = await Promise.allSettled([reading, historyPromise]);
   signal?.throwIfAborted();
   return snapshotOf(
-    { name: account.name, provider: account.provider?.id },
+    {
+      ...(account.billing === undefined ? {} : { billing: account.billing }),
+      name: account.name,
+      provider: account.provider?.id,
+    },
     at,
     limits,
     history
@@ -218,6 +227,7 @@ export const createUsage = (options: UsageOptions = {}): Usage => {
     ...(options.billingTimeoutMs === undefined
       ? {}
       : { billingTimeoutMs: options.billingTimeoutMs }),
+    ...(options.catalog === undefined ? {} : { catalog: options.catalog }),
     clock,
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
     ...(options.maxBillingPages === undefined

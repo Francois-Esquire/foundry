@@ -30,6 +30,7 @@ export const codex: ProviderPlugin<Bin> = Object.defineProperty(
           ...(defaults ? { defaults } : {}),
         }),
         usage: openai({
+          auth: "env",
           ...(path === null ? {} : { binPath: path }),
           env,
           name: id,

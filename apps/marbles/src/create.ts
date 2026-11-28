@@ -18,6 +18,8 @@ import type { Containers, Driver } from "@foundry/sandbox";
 import { createContainers } from "@foundry/sandbox";
 import type { ContainerStore } from "@foundry/sandbox/store";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
+import { createUsage } from "@foundry/usage";
+import { createModelsDevFeed, type PriceFeed } from "@foundry/usage/pricing";
 import type { WorkspaceStore } from "@foundry/workspaces/store";
 import { Catalog } from "~/authoring/catalog";
 import {
@@ -271,17 +273,26 @@ function modelsFor(
   fallback?: ProviderStore
 ): {
   readonly models: Models;
+  readonly priceFeed: PriceFeed;
   readonly providers: ProviderConfiguration;
 } {
   const models = new Models();
+  const environment = options.environment ?? environmentSnapshot();
+  const modelsDevUrl = Object.hasOwn(environment, "FOUNDRY_MODELS_DEV_URL")
+    ? environment.FOUNDRY_MODELS_DEV_URL
+    : undefined;
+  const priceFeed = createModelsDevFeed(
+    modelsDevUrl === undefined ? {} : { url: modelsDevUrl }
+  );
   const fixed = options.providers;
   const providers = new ProviderConfiguration({
-    environment: options.environment ?? environmentSnapshot(),
+    environment,
     ...(fixed ? { fixed } : {}),
     liveEnv: () => process.env,
     models,
     plugins: pluginsFor(options),
     store: providerStoreFor(options, fallback),
+    usage: createUsage({ catalog: priceFeed.current }),
     ...(options.stateDir
       ? {
           workspace: {
@@ -295,7 +306,7 @@ function modelsFor(
   if (providers.configured) {
     providers.load();
   }
-  return { models, providers };
+  return { models, priceFeed, providers };
 }
 
 function injectedRecords(injected: WorkspaceStoreBundle) {

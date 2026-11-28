@@ -1,6 +1,5 @@
 import { join } from "node:path";
 
-import { loadedModelsDev } from "@foundry/models/catalog/models-dev-source";
 import { describe, expect, it, vi } from "vitest";
 
 import { listPrices } from "../../consumption";
@@ -8,6 +7,7 @@ import { createOpenAI } from "../../providers/openai";
 import { codexReading } from "../../providers/openai/limits";
 import { FakeCodex } from "../helpers/fake-codex";
 import { tempHome, touch, writeJsonl } from "../helpers/home";
+import { TEST_CATALOG } from "../helpers/setup";
 
 const MINUTE = 60_000;
 
@@ -343,7 +343,7 @@ describe("Codex history", () => {
     for (const [path, lines] of Object.entries(files)) {
       await writeJsonl(join(home, ".codex", path), lines);
     }
-    const provider = createOpenAI({ env: {}, home });
+    const provider = createOpenAI({ catalog: TEST_CATALOG, env: {}, home });
     return { consumption: await provider().history(SINCE) };
   };
   const rows = (consumption: Awaited<ReturnType<typeof read>>["consumption"]) =>
@@ -450,7 +450,7 @@ describe("Codex history", () => {
     expect(priority?.charge).toBeUndefined();
     expect(consumption?.charge).toBeUndefined();
     expect(
-      listPrices("openai", loadedModelsDev)("gpt-mystery", { inputTokens: 1 })
+      listPrices("openai", TEST_CATALOG)("gpt-mystery", { inputTokens: 1 })
     ).toBeUndefined();
   });
 });

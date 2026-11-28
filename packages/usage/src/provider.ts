@@ -1,8 +1,9 @@
 import type { Consumption } from "./consumption";
-import type { Reading } from "./snapshot";
+import type { BillingModel, Reading } from "./snapshot";
 import type { Account, AccountCallOptions, Provider } from "./usage";
 
 interface ProviderDefinition<Id extends string, O extends object, C> {
+  billing?(credential: C): BillingModel | undefined;
   credential(options: O): C;
   detect?(): Promise<NoInfer<O> | undefined>;
   history?(
@@ -33,7 +34,9 @@ export const defineProvider = <Id extends string, O extends object, C>(
   const account = (options = {} as AccountOptions<O>): Account => {
     const { name = definition.id, ...rest } = options;
     const credential = definition.credential(rest as O);
+    const billing = definition.billing?.(credential);
     return {
+      ...(billing === undefined ? {} : { billing }),
       history: async (since, callOptions) =>
         definition.history?.(credential, since, callOptions),
       limits: (callOptions) => definition.limits(credential, callOptions),
@@ -56,6 +59,7 @@ export type {
   BillingAccountOptions,
   BillingReadRuntime,
   ManagedBilling,
+  MeteredAccountOptions,
   SpendReading,
 } from "./billing-account";
 // biome-ignore lint/performance/noBarrelFile: This is the exported @foundry/usage/provider kit.
@@ -63,6 +67,7 @@ export {
   billingAccount,
   billingSignal,
   markBillingAccount,
+  meteredAccount,
   readPaginatedCosts,
   resolveAdminKey,
   utcMonthWindow,
@@ -80,5 +85,10 @@ export type {
 export { consumptionOf, listPrices, quantities } from "./consumption";
 export type { Duration, Reported, ReportedLimit, Span } from "./limit";
 export { balance, credits, spendCap, window } from "./limit";
-export type { Identity, ProviderDetails, Reading } from "./snapshot";
+export type {
+  BillingModel,
+  Identity,
+  ProviderDetails,
+  Reading,
+} from "./snapshot";
 export type { Account, AccountCallOptions, Provider } from "./usage";

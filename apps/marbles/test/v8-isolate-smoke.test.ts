@@ -52,7 +52,13 @@ import {
 import { claudeCode } from "@foundry/prompts/providers/claude-code";
 import { codex } from "@foundry/prompts/providers/codex";
 import { pi } from "@foundry/prompts/providers/pi";
-import { billingAccount, createUsage } from "@foundry/usage";
+import { billingAccount, createUsage, meteredAccount } from "@foundry/usage";
+import {
+  costFromUsage,
+  createCatalogPricing,
+  createModelsDevFeed,
+  modelsDevCatalog,
+} from "@foundry/usage/pricing";
 import {
   defineProvider,
   spendCap,
@@ -191,9 +197,36 @@ globalThis.__smokeResult = (async () => {
   const plainLayerRemoved = customPrompts.remove(plainLayer);
 
   const usageClock = () => new Date("2026-10-15T12:00:00Z");
+  const smokeFeed = createModelsDevFeed({ url: "" });
+  const smokeCatalog = modelsDevCatalog({
+    models: { "anthropic/claude-sonnet-4-5": {} },
+    providers: {
+      anthropic: {
+        models: { "claude-sonnet-4-5": { cost: { input: 3, output: 15 } } },
+      },
+    },
+  });
+  const smokePricing = createCatalogPricing(smokeCatalog ?? {});
+  const smokeCost = costFromUsage(
+    smokePricing.rates({
+      modelId: "claude-sonnet-4-5",
+      vendor: "anthropic",
+    }) ?? { input: 0, output: 0 },
+    { inputTokens: 1_000_000, outputTokens: 0 }
+  );
+  if (smokeCost.total !== 3) {
+    throw new Error(\`unexpected smoke cost: \${smokeCost.total}\`);
+  }
+  smokeFeed.dispose();
   const usage = createUsage({
+    catalog: smokeFeed.current,
     clock: usageClock,
   });
+  usage.add(meteredAccount({ name: "vercel" }));
+  const meteredSnap = await usage.query("vercel");
+  if (meteredSnap.billing !== "metered") {
+    throw new Error(\`expected metered billing, got \${meteredSnap.billing}\`);
+  }
   const smokeProvider = defineProvider({
     credential: ({ id }: { readonly id: string }) => id,
     id: "smoke-provider",

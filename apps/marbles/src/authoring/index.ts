@@ -62,6 +62,7 @@ export { MemoryTaskStore } from "@foundry/tasks/store/memory";
 export type {
   Account,
   Balance,
+  BillingModel,
   Budget,
   Charge,
   Consumption,

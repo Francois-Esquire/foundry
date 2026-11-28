@@ -11,6 +11,8 @@ import {
   type Window,
 } from "./limit";
 
+export type BillingModel = "allowance" | "metered" | "prepaid" | "credits";
+
 // biome-ignore lint/suspicious/noEmptyInterface: providers add members by declaration merging.
 export interface ProviderDetails {}
 
@@ -21,6 +23,7 @@ export interface Identity {
 }
 
 export interface Reading {
+  readonly billing?: BillingModel;
   readonly details?: ProviderDetails;
   readonly identity?: Identity;
   readonly limits: readonly ReportedLimit[];
@@ -30,6 +33,7 @@ export interface Reading {
 export interface Snapshot {
   readonly at: Date;
   readonly balance?: Balance;
+  readonly billing?: BillingModel;
   readonly consumption?: Consumption;
   readonly consumptionFailed?: string;
   readonly credits?: CreditBalance;
@@ -68,8 +72,34 @@ const firstOf = <K extends Limit["kind"]>(
     (limit): limit is Extract<Limit, { kind: K }> => limit.kind === kind
   );
 
+const billingOf = (
+  explicit: BillingModel | undefined,
+  resolved: readonly Limit[]
+): BillingModel | undefined => {
+  if (explicit !== undefined) {
+    return explicit;
+  }
+  if (firstOf(resolved, "window")) {
+    return "allowance";
+  }
+  if (firstOf(resolved, "spend-cap")) {
+    return "metered";
+  }
+  if (firstOf(resolved, "balance")) {
+    return "prepaid";
+  }
+  if (firstOf(resolved, "credit-balance")) {
+    return "credits";
+  }
+  return undefined;
+};
+
 export const snapshotOf = (
-  account: { readonly name: string; readonly provider?: string },
+  account: {
+    readonly billing?: BillingModel;
+    readonly name: string;
+    readonly provider?: string;
+  },
   at: Date,
   limits: PromiseSettledResult<Reading>,
   history: PromiseSettledResult<Consumption | undefined>
@@ -79,6 +109,7 @@ export const snapshotOf = (
   return compact({
     at,
     balance: firstOf(resolved, "balance"),
+    billing: billingOf(reading?.billing ?? account.billing, resolved),
     consumption: history.status === "fulfilled" ? history.value : undefined,
     consumptionFailed:
       history.status === "rejected" ? messageOf(history.reason) : undefined,

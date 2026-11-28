@@ -2,7 +2,6 @@ import { chmod } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { Options, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import { loadedModelsDev } from "@foundry/models/catalog/models-dev-source";
 import { describe, expect, it } from "vitest";
 
 import { listPrices } from "../../consumption";
@@ -13,6 +12,7 @@ import {
 } from "../../providers/anthropic/limits";
 import LIVE from "../fixtures/claude-usage.json";
 import { tempHome, touch, writeJsonl } from "../helpers/home";
+import { TEST_CATALOG } from "../helpers/setup";
 
 const HOUR = 3_600_000;
 const HANG = Symbol("hang");
@@ -380,7 +380,7 @@ describe("Claude history", () => {
       [assistant("8", "claude-sonnet-4-5")],
       new Date("2026-10-01T00:00:00Z")
     );
-    const provider = createAnthropic({ env: {}, home });
+    const provider = createAnthropic({ catalog: TEST_CATALOG, env: {}, home });
     return { consumption: await provider().history(SINCE) };
   };
 
@@ -427,16 +427,13 @@ describe("Claude history", () => {
 
   it("prices standard work at list price as notional; fast or unlisted work has no charge", async () => {
     const { consumption } = await readHistory();
-    const listed = listPrices("anthropic", loadedModelsDev)(
-      "claude-sonnet-4-5",
-      {
-        cachedInputTokens: 1e6,
-        cacheWriteTokens: 1e6,
-        inputTokens: 1e6,
-        outputTokens: 1e6,
-        reasoningTokens: 1e6,
-      }
-    );
+    const listed = listPrices("anthropic", TEST_CATALOG)("claude-sonnet-4-5", {
+      cachedInputTokens: 1e6,
+      cacheWriteTokens: 1e6,
+      inputTokens: 1e6,
+      outputTokens: 1e6,
+      reasoningTokens: 1e6,
+    });
     expect(listed).toEqual({
       amount: { amount: expect.closeTo(22.05, 9), unit: "usd" },
       basis: "priced",
@@ -454,7 +451,7 @@ describe("Claude history", () => {
 
   it("reads a login with no history yet as no work", async () => {
     const home = await tempHome();
-    const provider = createAnthropic({ env: {}, home });
+    const provider = createAnthropic({ catalog: TEST_CATALOG, env: {}, home });
 
     const consumption = await provider().history(SINCE);
     expect(consumption?.bySession).toEqual([]);
@@ -470,7 +467,7 @@ describe("Claude history", () => {
     await writeJsonl(join(locked, "s2.jsonl"), [
       assistant("2", "claude-sonnet-4-5"),
     ]);
-    const provider = createAnthropic({ env: {}, home });
+    const provider = createAnthropic({ catalog: TEST_CATALOG, env: {}, home });
 
     await chmod(locked, 0o000);
     try {
@@ -485,7 +482,7 @@ describe("Claude history", () => {
   it("fails a history root that is not a directory", async () => {
     const home = await tempHome();
     await touch(join(home, ".claude", "projects"));
-    const provider = createAnthropic({ env: {}, home });
+    const provider = createAnthropic({ catalog: TEST_CATALOG, env: {}, home });
 
     await expect(provider().history(SINCE)).rejects.toMatchObject({
       code: "ENOTDIR",

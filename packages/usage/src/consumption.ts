@@ -1,9 +1,5 @@
-import {
-  createCatalogPricing,
-  type ModelsDevCatalogSource,
-} from "@foundry/models/cost";
-
 import type { Credits, Money } from "./limit";
+import { createCatalogPricing, type ModelsDevCatalogSource } from "./pricing";
 
 export interface Quantities {
   readonly cachedInputTokens?: number;
@@ -101,14 +97,14 @@ const addCharge = (
 export const consumptionOf = (
   works: Iterable<Work>,
   since: Date,
-  price: Price,
+  price: Price | undefined,
   basis: Charge["basis"]
 ): Consumption => {
   const entries = new Map<string, SessionConsumption>();
   for (const work of works) {
     const key = JSON.stringify([work.session, work.model]);
-    const listed = work.standardSpeed
-      ? price(work.model, work.quantities)
+    const listed: Charge | undefined = work.standardSpeed
+      ? price?.(work.model, work.quantities)
       : undefined;
     const charge: Charge | undefined = listed && { ...listed, basis };
     const entry = entries.get(key);
