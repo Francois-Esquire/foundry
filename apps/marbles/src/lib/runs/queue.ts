@@ -35,6 +35,7 @@ import {
 import { Layer } from "effect";
 import { isTask } from "~/lib/executions/record";
 import type { OwnerLiveness } from "~/lib/recovery/liveness";
+import { PreloadedRuns } from "~/lib/runs/preloaded";
 import { isRunId, surfaced } from "~/lib/runs/records";
 import { storableJson } from "~/lib/shared/json-data";
 
@@ -108,10 +109,10 @@ export interface RunQueueOptions {
 type RunSignal = "suspended";
 
 interface Definition {
-  disposeAll(): Promise<void>;
-  first(input: unknown, runId: string): Promise<void>;
-  forget(runId: string): Promise<void>;
-  preloadedIds(): readonly string[];
+  create(
+    input: unknown,
+    runId: string
+  ): Promise<Runnable<unknown, unknown, BaseContext>>;
   readonly registered: Promise<void>;
 }
 
@@ -169,6 +170,7 @@ export class RunQueue {
     ["suspended", new Set()],
   ]);
   readonly #events = new Set<(event: QueueEvent) => void>();
+  readonly #preloaded = new PreloadedRuns(this.instanceId);
   readonly #unsubscribe: () => void;
 
   constructor(store: QueueStoreService, options: RunQueueOptions = {}) {
@@ -197,18 +199,20 @@ export class RunQueue {
       throw new Error(`"${name}" is already registered`);
     }
     const attempts = this.#attempts;
-    const first = new Map<string, Runnable<I, O, X>>();
     const attach = (made: Runnable<I, O, X>, runId: string) => {
       const workflow =
-        made.kind === "step" ? Workflow.attach(made, made.input) : made;
+        made.kind === "step"
+          ? Workflow.attach(made, made.input, {
+              channelHistoryCapacity: Number.POSITIVE_INFINITY,
+            })
+          : made;
       workflow.setRunId(runId);
       return workflow;
     };
     const handler = workflowHandler<I, O, X>(
       async (input, { run }) => {
-        const ready = first.get(run.id);
+        const ready = this.#preloaded.take<I, O, X>(name, run.id);
         if (ready !== undefined) {
-          first.delete(run.id);
           return attach(ready, run.id);
         }
         await attempts.prepare(name, run.id);
@@ -219,6 +223,8 @@ export class RunQueue {
         return attach(made, run.id);
       },
       {
+        channelHistoryCapacity: Number.POSITIVE_INFINITY,
+        maxCheckpointBytes: Number.POSITIVE_INFINITY,
         onFinish: (runId, workflow) => {
           if (this.#attached.get(runId) === workflow) {
             this.#attached.delete(runId);
@@ -243,30 +249,12 @@ export class RunQueue {
     );
     registered.catch(() => undefined);
     this.#definitions.set(name, {
-      disposeAll: async () => {
-        const pending = [...first.values()];
-        first.clear();
-        await Promise.allSettled(
-          pending.map((entry) => entry.dispose({ abort: false }))
-        );
-      },
-      first: async (input, runId) => {
-        const made = await factory(input, { runId });
-        const previous = first.get(runId);
-        first.set(runId, made);
-        if (previous !== undefined && previous !== made) {
-          await previous.dispose({ abort: false }).catch(() => undefined);
-        }
-      },
-      forget: async (runId) => {
-        const stale = first.get(runId);
-        if (stale === undefined) {
-          return;
-        }
-        first.delete(runId);
-        await stale.dispose({ abort: false }).catch(() => undefined);
-      },
-      preloadedIds: () => [...first.keys()],
+      create: async (input, runId) =>
+        (await factory(input, { runId })) as Runnable<
+          unknown,
+          unknown,
+          BaseContext
+        >,
       registered,
     });
   }
@@ -302,21 +290,24 @@ export class RunQueue {
       throw new Error(`Definition "${name}" is not registered`);
     }
     await definition.registered;
-    await this.#prunePreloaded();
-    await definition.first(input, runId);
+    await this.prunePreloaded();
+    const made = await definition.create(input, runId);
+    await this.#preloaded.stage(name, runId, made);
+    let job: Job;
     try {
-      const job = await this.submit(name, stored, options);
-      const deduplicated =
-        options.idempotencyKey !== undefined &&
-        (await this.getRun(runId)) === undefined;
-      if (deduplicated) {
-        await definition.forget(runId);
-      }
-      return { deduplicated, job };
+      job = await this.submit(name, stored, options);
     } catch (error) {
-      await definition.forget(runId);
+      await this.#preloaded.dispose(runId);
       throw error;
     }
+    this.#preloaded.markSubmitted(runId);
+    const deduplicated =
+      options.idempotencyKey !== undefined &&
+      (await this.getRun(runId)) === undefined;
+    if (deduplicated) {
+      await this.#preloaded.dispose(runId);
+    }
+    return { deduplicated, job };
   }
 
   submit(name: string, input: JsonValue, options: SubmitOptions): Promise<Job> {
@@ -372,7 +363,7 @@ export class RunQueue {
       throw new Error(`Run ${runId} is not stored`);
     }
     const job = await this.awaitJob(run.jobId);
-    await this.#forgetPreloaded(runId);
+    await this.#preloaded.dispose(runId);
     const last = latest(await this.listRuns({ jobId: job.id }));
     return last === undefined ? { status: "cancelled" } : runResultOf(last);
   }
@@ -390,7 +381,7 @@ export class RunQueue {
   async cancelRun(runId: string, reason?: string): Promise<void> {
     if (isRunId(runId)) {
       await surfacing(this.#client.cancel(runId, reason));
-      await this.#forgetPreloaded(runId);
+      await this.#preloaded.dispose(runId);
     }
   }
 
@@ -441,17 +432,24 @@ export class RunQueue {
     return this.#client.pause();
   }
 
-  resume(): Promise<void> {
-    return this.#client.resume();
+  async resume(): Promise<void> {
+    await this.prunePreloaded();
+    await this.#client.resume();
   }
 
-  recover(): Promise<RecoverySummary> {
-    return surfacing(this.#client.recover());
+  async recover(): Promise<RecoverySummary> {
+    const summary = await surfacing(this.#client.recover());
+    await this.prunePreloaded();
+    return summary;
+  }
+
+  prunePreloaded(): Promise<void> {
+    return this.#preloaded.prune((runId) => this.getRun(runId));
   }
 
   async retire(successor?: ProcessIdentity): Promise<readonly RunId[]> {
     const handed = await surfacing(this.#client.retire(successor));
-    await Promise.all(handed.map((runId) => this.#forgetPreloaded(runId)));
+    await Promise.all(handed.map((runId) => this.#preloaded.dispose(runId)));
     return handed;
   }
 
@@ -461,11 +459,7 @@ export class RunQueue {
 
   async stop(): Promise<void> {
     this.#unsubscribe();
-    await Promise.all(
-      [...this.#definitions.values()].map((definition) =>
-        definition.disposeAll()
-      )
-    );
+    await this.#preloaded.disposeAll();
     await this.#client.dispose();
   }
 
@@ -482,49 +476,8 @@ export class RunQueue {
     );
   }
 
-  async #forgetPreloaded(runId: string): Promise<void> {
-    await Promise.all(
-      [...this.#definitions.values()].map((definition) =>
-        definition.forget(runId)
-      )
-    );
-  }
-
-  async #prunePreloaded(): Promise<void> {
-    const staleIds = new Set<string>();
-    for (const definition of this.#definitions.values()) {
-      for (const runId of definition.preloadedIds()) {
-        staleIds.add(runId);
-      }
-    }
-    if (staleIds.size === 0) {
-      return;
-    }
-    await Promise.all(
-      [...staleIds].map(async (runId) => {
-        const stored = await this.getRun(runId).catch(() => undefined);
-        if (stored === undefined || stored.state.kind !== "queued") {
-          await this.#forgetPreloaded(runId);
-        }
-      })
-    );
-  }
-
   #observe(event: QueueEvent): void {
-    if (event.type === "job.removed") {
-      for (const runId of event.runIds) {
-        this.#forgetPreloaded(runId).catch(() => undefined);
-      }
-    } else if (
-      event.type === "run.started" ||
-      event.type === "run.cancelled" ||
-      event.type === "run.completed" ||
-      event.type === "run.failed" ||
-      event.type === "run.handed_over" ||
-      event.type === "run.interrupted"
-    ) {
-      this.#forgetPreloaded(event.run.id).catch(() => undefined);
-    }
+    this.#preloaded.observe(event);
     for (const listener of this.#events) {
       listener(event);
     }

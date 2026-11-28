@@ -32,6 +32,7 @@ import type { QueueStoreService } from "./store/index";
 import {
   availableAt,
   cancellation,
+  delayOf,
   heldBy,
   leaseExpiry,
   queuedRun,
@@ -41,9 +42,6 @@ import {
 } from "./transitions";
 
 const isJobId = (id: JobId | RunId): id is JobId => id.startsWith("jb-");
-
-const delayOf = (delayMs: number | undefined) =>
-  delayMs !== undefined && Number.isFinite(delayMs) ? Math.max(0, delayMs) : 0;
 
 const ephemeralOwner = (): QueueOwner => ({
   ...portableProcess(),
@@ -714,10 +712,12 @@ export const yieldRun = (
       yield* ledger.commit(
         now,
         yielding({
-          availableAt: now + delayOf(options.delayMs),
           ...(options.checkpoint === undefined
             ? {}
             : { checkpoint: options.checkpoint }),
+          ...(options.delayMs === undefined
+            ? {}
+            : { delayMs: options.delayMs }),
           job,
           now,
           run,

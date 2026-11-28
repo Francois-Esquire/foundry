@@ -10,6 +10,11 @@ import {
   SubscriptionRef,
 } from "effect";
 import { type ClockNow, type ClockSlot, isoTimestamp } from "./clock";
+import {
+  isSuspendSignal,
+  isTurnYieldSignal,
+  WorkflowControlSignal,
+} from "./control-signals";
 import { compileWorkflowDefinition } from "./definition/compiler";
 import type { WorkflowDefinitionPlan } from "./definition/plan";
 import {
@@ -30,8 +35,7 @@ import { DefinitionAuthoringError } from "./definitions";
 import { errorToShape, resolveInput, runEffectPromise } from "./effect-interop";
 import type { ErrorShape } from "./schema";
 import type { SuspensionState } from "./slices/channels";
-import type { BaseContext } from "./slices/executable";
-import { isSuspendSignal, isTurnYieldSignal } from "./slices/executable";
+import type { BaseContext, TurnHooks } from "./slices/executable";
 import type {
   SnapshotState,
   WorkflowSnapshot,
@@ -94,6 +98,22 @@ export type { ErrorShape } from "./schema";
 export interface WorkflowPersistence {
   readonly results: "retained" | "transient";
 }
+
+export interface WorkflowAttachOptions {
+  readonly channelHistoryCapacity?: number;
+  readonly now?: ClockNow;
+  readonly persistence?: WorkflowPersistence;
+  readonly turnHooks?: TurnHooks;
+}
+
+const resolveAttachOptions = (
+  options: WorkflowPersistence | WorkflowAttachOptions | undefined
+): WorkflowAttachOptions => {
+  if (options === undefined) {
+    return {};
+  }
+  return "results" in options ? { persistence: options } : options;
+};
 
 export interface WorkflowState {
   readonly attempt: number;
@@ -336,17 +356,30 @@ export abstract class Workflow<
   static attach<Input, Output, Context extends BaseContext = BaseContext>(
     step: Step<Input, Output, Context>,
     input: Input,
-    persistence?: WorkflowPersistence
+    options?: WorkflowPersistence | WorkflowAttachOptions
   ): Workflow<Input, Output, Context> {
-    return Workflow.#allocate<Input, Output, Context>(step, input, persistence);
+    return Workflow.#allocate<Input, Output, Context>(
+      step,
+      input,
+      resolveAttachOptions(options)
+    );
   }
 
   /** @internal */
   static #allocate<Input, Output, Context extends BaseContext = BaseContext>(
     root: Step<Input, Output, Context>,
     input: Input,
-    persistence?: WorkflowPersistence
+    options: WorkflowAttachOptions = {}
   ): Workflow<Input, Output, Context> {
+    root.configureDefaults({
+      ...(options.channelHistoryCapacity === undefined
+        ? {}
+        : { channelHistoryCapacity: options.channelHistoryCapacity }),
+      ...(options.now === undefined ? {} : { now: options.now }),
+      ...(options.turnHooks === undefined
+        ? {}
+        : { turnHooks: options.turnHooks }),
+    });
     const { clock } = root;
     const readNow: ClockNow = () => clock.current();
     const now = isoTimestamp(readNow);
@@ -408,7 +441,9 @@ export abstract class Workflow<
       state,
       status,
       telemetry,
-      ...(persistence === undefined ? {} : { persistence }),
+      ...(options.persistence === undefined
+        ? {}
+        : { persistence: options.persistence }),
     });
   }
 
@@ -557,6 +592,10 @@ export abstract class Workflow<
               yield* self.#incrementMetric("workflow.suspensions");
               yield* self.#incrementMetric("workflow.status.suspended");
               yield* SubscriptionRef.set(self.#status, "suspended");
+              return yield* Effect.fail(err);
+            }
+
+            if (err instanceof WorkflowControlSignal) {
               return yield* Effect.fail(err);
             }
 

@@ -29,6 +29,7 @@ import type {
   BaseContext,
   Executable,
   ExecutableConfig,
+  TurnHooks,
 } from "./slices/executable";
 import { Executable as ExecutableClass } from "./slices/executable";
 import type {
@@ -51,7 +52,7 @@ function optionalMetadata(value: unknown): string | undefined {
 }
 
 interface StepRuntime<I, X extends BaseContext> {
-  readonly channelHistoryCapacity: number | undefined;
+  channelHistoryCapacity: number | undefined;
   readonly clock: ClockSlot;
   readonly config: Partial<ExecutableConfig> | undefined;
   readonly id: string;
@@ -59,6 +60,7 @@ interface StepRuntime<I, X extends BaseContext> {
   readonly name: string;
   readonly pendingChildren: (StepSpec | Step)[];
   readonly seed: Omit<X, "name"> | undefined;
+  turnHooks: TurnHooks | undefined;
 }
 
 export abstract class Step<
@@ -169,6 +171,7 @@ export abstract class Step<
       name: spec.name,
       pendingChildren: [...(spec.children ?? [])],
       seed: spec.seed,
+      turnHooks: undefined,
     };
     for (const childOrSpec of this.#pendingChildren) {
       if (childOrSpec instanceof Step) {
@@ -299,6 +302,9 @@ export abstract class Step<
                   ...(self.#specConfig === undefined
                     ? {}
                     : { config: self.#specConfig }),
+                  ...(runtime.turnHooks === undefined
+                    ? {}
+                    : { turnHooks: runtime.turnHooks }),
                 });
                 const composer = Composer.root({ channels }, executable);
                 return { channels, composer, executable, snapshot };
@@ -398,6 +404,34 @@ export abstract class Step<
   /** @internal */
   get clock(): ClockSlot {
     return this.#requireRuntime().clock;
+  }
+
+  /** @internal */
+  configureDefaults(options: {
+    readonly channelHistoryCapacity?: number;
+    readonly now?: ClockNow;
+    readonly turnHooks?: TurnHooks;
+  }): void {
+    const runtime = this.#requireRuntime();
+    if (options.now !== undefined && !runtime.clock.explicit) {
+      runtime.clock.current = options.now;
+    }
+    if (options.channelHistoryCapacity !== undefined) {
+      if (this.#substrate) {
+        this.#substrate.channels.setHistoryCapacity(
+          options.channelHistoryCapacity
+        );
+      } else {
+        runtime.channelHistoryCapacity = options.channelHistoryCapacity;
+      }
+    }
+    if (options.turnHooks !== undefined) {
+      if (this.#substrate) {
+        this.#substrate.executable.setTurnHooks(options.turnHooks);
+      } else {
+        runtime.turnHooks = options.turnHooks;
+      }
+    }
   }
 
   /** @internal */

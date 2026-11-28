@@ -53,6 +53,7 @@ import { MemoryQueueStore } from "./store/memory";
 import {
   availableAt,
   cancellation,
+  delayOf,
   removal,
   resolution,
   submission,
@@ -66,9 +67,6 @@ const validLimit = (limit: number) =>
   limit === Number.POSITIVE_INFINITY || (Number.isInteger(limit) && limit >= 1);
 
 const DEFAULT_SYNC_INTERVAL_MS = 500;
-
-const delayOf = (delayMs: number | undefined) =>
-  delayMs !== undefined && Number.isFinite(delayMs) ? Math.max(0, delayMs) : 0;
 
 const makeQueue = (options: QueueOptions) =>
   Effect.gen(function* () {

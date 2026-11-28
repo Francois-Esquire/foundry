@@ -26,6 +26,7 @@ export type QueueOwner = InstanceIdentity;
 export interface Lease {
   readonly claimedAt: Instant;
   readonly expiresAt?: Instant;
+  readonly generation?: number;
   readonly owner: QueueOwner;
 }
 

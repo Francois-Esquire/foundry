@@ -1,8 +1,13 @@
 import type { Schedule, Scope } from "effect";
 
-import { Effect, HashMap, Option, Ref } from "effect";
+import { Clock, Effect, HashMap, Option, Ref } from "effect";
 import { z } from "zod";
 import { type ClockNow, isoTimestamp } from "../clock";
+import {
+  isControlSignal,
+  isSuspendSignal,
+  SuspendSignal,
+} from "../control-signals";
 import {
   errorToShape,
   resolveInput,
@@ -12,9 +17,12 @@ import { isJsonValue } from "../json-value";
 import { parseDuration, toSchedule } from "../retry-schedule";
 import type { Step, StepContext } from "../step";
 import type { Bail, Duration, RetryPolicy, Unsubscribe } from "../types";
-import { isBail, isNonSerializableValueError, StepBailError } from "../types";
+import { isBail, StepBailError } from "../types";
 import type { Channels, SuspensionRequest, SuspensionState } from "./channels";
 import type { Composer, ParallelEntry, ParallelOptions } from "./composer";
+
+// biome-ignore lint/performance/noBarrelFile: Preserve SuspendSignal compatibility exports from slices/executable.
+export { isSuspendSignal, SuspendSignal } from "../control-signals";
 
 export interface BaseContext {
   readonly name: string;
@@ -32,35 +40,10 @@ const defaultConfig: ExecutableConfig = {
   maxAttempts: 1,
 };
 
-export class SuspendSignal extends Error {
-  readonly suspension: SuspensionState;
-  readonly originPath: readonly string[];
-  constructor(suspension: SuspensionState, originPath: readonly string[]) {
-    super(`Suspended: ${suspension.name}`);
-    this.name = "SuspendSignal";
-    this.suspension = suspension;
-    this.originPath = originPath;
-  }
-}
-
-export const isSuspendSignal = (e: unknown): e is SuspendSignal =>
-  e instanceof SuspendSignal;
-
-export class TurnYieldSignal extends Error {
-  readonly path: readonly string[];
-  constructor(path: readonly string[]) {
-    super(`Turn budget exceeded before step "${path.join(".")}"`);
-    this.name = "TurnYieldSignal";
-    this.path = path;
-  }
-}
-
-export const isTurnYieldSignal = (e: unknown): e is TurnYieldSignal =>
-  e instanceof TurnYieldSignal;
-
 export interface TurnHooks {
   readonly afterStep?: (path: readonly string[]) => Effect.Effect<void, Error>;
   readonly beforeStep?: (path: readonly string[]) => Effect.Effect<void, Error>;
+  readonly shouldYield?: () => boolean;
 }
 
 export function suspensionOccurrenceKey(
@@ -213,6 +196,7 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
     readonly now?: ClockNow;
     readonly seed?: Omit<Context, "name">;
     readonly config?: Partial<ExecutableConfig>;
+    readonly turnHooks?: TurnHooks;
   }): Effect.Effect<Executable<Input, Context>, never, Scope.Scope> {
     return Effect.gen(function* () {
       const controller = new AbortController();
@@ -237,7 +221,7 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
         now: args.now ?? Date.now,
         path: [args.name],
         resolutions,
-        turnHooks: { current: undefined },
+        turnHooks: { current: args.turnHooks },
       });
     });
   }
@@ -250,6 +234,11 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
   /** @internal */
   setTurnHooks(hooks: TurnHooks | undefined): void {
     this.#turnHooks.current = hooks;
+  }
+
+  /** @internal */
+  shouldYield(): boolean {
+    return this.#turnHooks.current?.shouldYield?.() ?? false;
   }
 
   /** @internal */
@@ -435,7 +424,7 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
           } else {
             yield* runChild.pipe(
               Effect.catchIf(
-                (err) => !isTurnYieldSignal(err),
+                (err) => !isControlSignal(err),
                 () => Effect.void
               )
             );
@@ -498,7 +487,7 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
             initialInput,
             name
           ),
-        signal: step.signal,
+        signal: self.signal,
         get state() {
           return Effect.runPromise(step.snapshot.current);
         },
@@ -599,7 +588,7 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
                     step.invoke.bind(step),
                     effectiveInput,
                     ctx,
-                    step.signal,
+                    self.signal,
                     step.name
                   ),
               });
@@ -621,19 +610,16 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
         }
       );
 
+      const startedAtMs = yield* Clock.currentTimeMillis;
       const schedule: Schedule.Schedule<unknown> | null =
-        configError === null && policy.retry ? toSchedule(policy.retry) : null;
+        configError === null && policy.retry
+          ? toSchedule(policy.retry, startedAtMs)
+          : null;
       const withRetry: Effect.Effect<O | Bail<unknown>, Error> = schedule
         ? oneAttempt.pipe(
             Effect.retry({
               schedule,
-              while: (error) =>
-                !(
-                  isSuspendSignal(error) ||
-                  isTurnYieldSignal(error) ||
-                  isNonSerializableValueError(error) ||
-                  self.aborted
-                ),
+              while: (error) => !(isControlSignal(error) || self.aborted),
             })
           )
         : oneAttempt;
@@ -642,9 +628,6 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
         Effect.tapError((err) =>
           Effect.gen(function* () {
             const attempt = yield* Ref.get(attemptRef);
-            if (isTurnYieldSignal(err)) {
-              return;
-            }
             if (isSuspendSignal(err)) {
               if (
                 err.originPath.length === self.path.length &&
@@ -659,7 +642,7 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
               }
               return;
             }
-            if (self.aborted) {
+            if (isControlSignal(err) || self.aborted) {
               return;
             }
             witness.channels.failed(

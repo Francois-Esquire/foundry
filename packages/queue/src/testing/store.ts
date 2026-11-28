@@ -1,14 +1,23 @@
-import { Effect } from "effect";
+import { Duration, Effect, Exit, TestClock, TestContext } from "effect";
 import { describe, expect, test } from "vitest";
 import type {
   ConcurrencyPool,
   Job,
   JobId,
+  QueueOwner,
   Run,
   RunId,
   Suspension,
   SuspensionId,
 } from "../domain";
+import {
+  claimRun,
+  enqueueJob,
+  renewLease,
+  saveRunCheckpoint,
+  settleRun,
+  yieldRun,
+} from "../stateless";
 import type { QueueStoreService, QueueWrite } from "../store/index";
 
 type Open = () => QueueStoreService | Promise<QueueStoreService>;
@@ -31,6 +40,7 @@ export function describeQueueStore(
     describeRevisions(open);
     describeIdempotency(open);
     describeDeletes(open);
+    describeYieldAndLeases(open);
   });
 }
 
@@ -330,6 +340,174 @@ function describeDeletes(open: Open): void {
       runs: byId([DONE_RUN, QUEUED_RUN]),
       suspensions: [RESOLVED_SUSPENSION],
     });
+  });
+}
+
+function describeYieldAndLeases(open: Open): void {
+  const owner: QueueOwner = {
+    instanceId: "inst-same",
+    pid: 42,
+    started: null,
+  };
+
+  test("yieldRun clears the running lease, persists checkpoint, honors delay, and preserves attempt", async () => {
+    const store = await open();
+    const res = await Effect.runPromise(
+      Effect.gen(function* () {
+        const created = yield* enqueueJob(store, {
+          handler: { name: "coop" },
+        });
+        const first = yield* claimRun(store, {
+          handlerNames: ["coop"],
+          leaseTtlMs: 100,
+          owner,
+        });
+        if (first === undefined) {
+          throw new Error("expected first claim");
+        }
+        const yielded = yield* yieldRun(store, first.run.id, first.lease, {
+          checkpoint: { cursor: 1 },
+          delayMs: 50,
+        });
+        const runningAfterYield = yield* store.listRuns({ state: "running" });
+        const expiredAfterYield = yield* store.listRuns({
+          leaseExpiredBefore: 10_000,
+          state: "running",
+        });
+        const queuedRun = yield* store.getRun(first.run.id);
+        const beforeDelay = yield* claimRun(store, {
+          handlerNames: ["coop"],
+          owner,
+        });
+        yield* TestClock.adjust(Duration.millis(50));
+        const second = yield* claimRun(store, {
+          handlerNames: ["coop"],
+          leaseTtlMs: 100,
+          owner,
+        });
+        return {
+          beforeDelay,
+          created,
+          expiredAfterYield,
+          queuedRun,
+          runningAfterYield,
+          second,
+          yielded,
+        };
+      }).pipe(Effect.provide(TestContext.TestContext))
+    );
+
+    expect(res.yielded).toBe(true);
+    expect(res.runningAfterYield).toEqual([]);
+    expect(res.expiredAfterYield).toEqual([]);
+    expect(res.queuedRun?.state).toEqual({
+      availableAt: 50,
+      kind: "queued",
+      queuedAt: 0,
+    });
+    expect(res.queuedRun?.checkpoint).toEqual({ cursor: 1 });
+    expect(res.beforeDelay).toBeUndefined();
+    expect(res.second?.run.attempt).toBe(1);
+    expect(res.second?.run.checkpoint).toEqual({ cursor: 1 });
+  });
+
+  test("same-ms yield and reclaim mints a new lease generation and rejects the stale lease on all guarded ops", async () => {
+    const store = await open();
+    const res = await Effect.runPromise(
+      Effect.gen(function* () {
+        const created = yield* enqueueJob(store, {
+          handler: { name: "same-ms" },
+        });
+        const first = yield* claimRun(store, {
+          handlerNames: ["same-ms"],
+          leaseTtlMs: 500,
+          owner,
+        });
+        if (first === undefined) {
+          throw new Error("expected first claim");
+        }
+        const yielded = yield* yieldRun(store, first.run.id, first.lease, {
+          checkpoint: { step: 1 },
+          delayMs: 0,
+        });
+        const second = yield* claimRun(store, {
+          handlerNames: ["same-ms"],
+          leaseTtlMs: 500,
+          owner,
+        });
+        if (second === undefined) {
+          throw new Error("expected second claim");
+        }
+
+        const staleCheckpoint = yield* saveRunCheckpoint(
+          store,
+          first.run.id,
+          first.lease,
+          { step: 999 }
+        );
+        const staleRenew = yield* renewLease(store, first.run.id, first.lease, {
+          leaseTtlMs: 1000,
+        });
+        const staleYield = yield* yieldRun(store, first.run.id, first.lease);
+        const staleSettle = yield* settleRun(
+          store,
+          first.run.id,
+          first.lease,
+          Exit.succeed({ kind: "complete", output: "stale" })
+        );
+
+        const freshCheckpoint = yield* saveRunCheckpoint(
+          store,
+          second.run.id,
+          second.lease,
+          { step: 2 }
+        );
+        const freshRenew = yield* renewLease(
+          store,
+          second.run.id,
+          second.lease,
+          { leaseTtlMs: 1000 }
+        );
+        const freshSettle = yield* settleRun(
+          store,
+          second.run.id,
+          second.lease,
+          Exit.succeed({ kind: "complete", output: "fresh" })
+        );
+
+        return {
+          firstLease: first.lease,
+          freshCheckpoint,
+          freshRenew,
+          freshSettle,
+          job: yield* store.getJob(created.id),
+          run: yield* store.getRun(second.run.id),
+          secondLease: second.lease,
+          staleCheckpoint,
+          staleRenew,
+          staleSettle,
+          staleYield,
+          yielded,
+        };
+      }).pipe(Effect.provide(TestContext.TestContext))
+    );
+
+    expect(res.yielded).toBe(true);
+    expect(res.firstLease.claimedAt).toBe(res.secondLease.claimedAt);
+    expect(res.firstLease.generation).toBeDefined();
+    expect(res.secondLease.generation).toBeDefined();
+    expect(res.secondLease.generation).toBeGreaterThan(
+      res.firstLease.generation ?? 0
+    );
+    expect(res.staleCheckpoint).toBe(false);
+    expect(res.staleRenew).toBeUndefined();
+    expect(res.staleYield).toBe(false);
+    expect(res.staleSettle).toBe(false);
+    expect(res.freshCheckpoint).toBe(true);
+    expect(res.freshRenew).toBeDefined();
+    expect(res.freshSettle).toBe(true);
+    expect(res.run?.checkpoint).toEqual({ step: 2 });
+    expect(res.job?.state).toMatchObject({ kind: "complete", output: "fresh" });
   });
 }
 

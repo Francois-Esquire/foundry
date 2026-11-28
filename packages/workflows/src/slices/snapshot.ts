@@ -233,6 +233,11 @@ export class Snapshot {
   }
 
   /** @internal */
+  hasSeeded(key: string): boolean {
+    return this.#seeded.has(key);
+  }
+
+  /** @internal */
   consumeSeeded(
     key: string
   ):

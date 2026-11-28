@@ -36,7 +36,10 @@ export function parseDuration(d: Duration): number {
   }
 }
 
-export function toSchedule(policy: RetryPolicy): Schedule.Schedule<unknown> {
+export function toSchedule(
+  policy: RetryPolicy,
+  startedAtMs?: number
+): Schedule.Schedule<unknown> {
   const max = policy.maxAttempts ?? 1;
   let schedule: Schedule.Schedule<unknown> = backoffSchedule(policy.backoff);
   schedule = Schedule.intersect(
@@ -48,7 +51,7 @@ export function toSchedule(policy: RetryPolicy): Schedule.Schedule<unknown> {
     if (maxElapsedMs <= 0) {
       return Schedule.stop;
     }
-    schedule = withinMaxElapsed(schedule, maxElapsedMs);
+    schedule = withinMaxElapsed(schedule, maxElapsedMs, startedAtMs);
   }
   if (policy.shouldRetry) {
     const predicate = policy.shouldRetry;
@@ -77,29 +80,33 @@ function capDelay<Out, In, R>(
 
 function withinMaxElapsed<Out, In, R>(
   schedule: Schedule.Schedule<Out, In, R>,
-  maxElapsedMs: number
+  maxElapsedMs: number,
+  initialStartedAt?: number
 ): Schedule.Schedule<Out, In, R> {
   return Schedule.makeWithState<
     { readonly base: unknown; readonly startedAt: number | undefined },
     In,
     Out,
     R
-  >({ base: schedule.initial, startedAt: undefined }, (now, input, state) => {
-    const startedAt = state.startedAt ?? now;
-    const deadline = startedAt + maxElapsedMs;
-    return Effect.map(
-      schedule.step(now, input, state.base),
-      ([nextBase, out, decision]) => {
-        if (ScheduleDecision.isDone(decision)) {
-          return [{ base: nextBase, startedAt }, out, decision] as const;
+  >(
+    { base: schedule.initial, startedAt: initialStartedAt },
+    (now, input, state) => {
+      const startedAt = state.startedAt ?? now;
+      const deadline = startedAt + maxElapsedMs;
+      return Effect.map(
+        schedule.step(now, input, state.base),
+        ([nextBase, out, decision]) => {
+          if (ScheduleDecision.isDone(decision)) {
+            return [{ base: nextBase, startedAt }, out, decision] as const;
+          }
+          const nextAt = ScheduleIntervals.start(decision.intervals);
+          const boundedDecision =
+            nextAt > deadline ? ScheduleDecision.done : decision;
+          return [{ base: nextBase, startedAt }, out, boundedDecision] as const;
         }
-        const nextAt = ScheduleIntervals.start(decision.intervals);
-        const boundedDecision =
-          nextAt > deadline ? ScheduleDecision.done : decision;
-        return [{ base: nextBase, startedAt }, out, boundedDecision] as const;
-      }
-    );
-  });
+      );
+    }
+  );
 }
 
 function backoffSchedule(
@@ -128,12 +135,7 @@ function backoffSchedule(
       );
     case "jittered":
       return capDelay(
-        Schedule.jittered(
-          capDelay(
-            Schedule.exponential(parseDuration(backoff.initial)),
-            backoff.max
-          )
-        ),
+        Schedule.jittered(Schedule.exponential(parseDuration(backoff.initial))),
         backoff.max
       );
     default:

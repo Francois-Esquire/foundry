@@ -1,16 +1,15 @@
-import { Effect } from "effect";
+import { Effect, Either } from "effect";
+import {
+  isControlSignal,
+  isTurnYieldSignal,
+  TurnYieldSignal,
+} from "../control-signals";
 import { errorToShape, runEffectPromise } from "../effect-interop";
 import type { Step } from "../step";
 import type { Bail } from "../types";
 import { isBail, StepBailError } from "../types";
 import type { Channels } from "./channels";
-import {
-  type Executable,
-  type ExecutableConfig,
-  isSuspendSignal,
-  isTurnYieldSignal,
-  type Witness,
-} from "./executable";
+import type { Executable, ExecutableConfig, Witness } from "./executable";
 
 export interface BaseScope {
   readonly channels: Channels;
@@ -154,18 +153,82 @@ export class Composer<S extends BaseScope = BaseScope> {
     }
     const { concurrency, name } = resolved;
     return this.#wrap(name, (wrapper) =>
-      Effect.gen(function* () {
-        const entries = Object.entries(specs);
-        const tasks = entries.map(([k, spec]) => {
-          const child = wrapper.fork(k, spec.input);
-          return child.executable
-            .drive(child.#witness(), spec.step)
-            .pipe(Effect.map((v) => [k, v] as const));
-        });
-        const out = yield* Effect.all(tasks, { concurrency });
-        return Object.fromEntries(out) as ParallelOut<Specs>;
-      })
+      this.#runParallelEntries<Specs>(
+        wrapper,
+        Object.entries(specs),
+        concurrency
+      )
     );
+  }
+
+  #runParallelEntries<Specs extends Record<string, ParallelEntry>>(
+    wrapper: Composer<S>,
+    entries: readonly [string, ParallelEntry][],
+    concurrency: number | "unbounded"
+  ): Effect.Effect<ParallelOut<Specs>, Error> {
+    if (entries.length === 0) {
+      return Effect.succeed({} as ParallelOut<Specs>);
+    }
+    const workerCount =
+      concurrency === "unbounded"
+        ? entries.length
+        : Math.min(concurrency, entries.length);
+    const outputs = new Array<[string, unknown]>(entries.length);
+    let nextIndex = 0;
+    let yieldSignal: TurnYieldSignal | undefined;
+
+    const runNext = (): Effect.Effect<boolean, Error> => {
+      if (yieldSignal !== undefined || nextIndex >= entries.length) {
+        return Effect.succeed(false);
+      }
+      const index = nextIndex;
+      const entry = entries[index];
+      if (entry === undefined) {
+        return Effect.succeed(false);
+      }
+      const [key, spec] = entry;
+      const child = wrapper.fork(key, spec.input);
+      const seeded = wrapper.scope.channels.snapshot.hasSeeded(
+        child.path.join(".")
+      );
+      if (!seeded && wrapper.executable.shouldYield()) {
+        yieldSignal = new TurnYieldSignal(child.path);
+        return Effect.succeed(false);
+      }
+      nextIndex += 1;
+      return Effect.flatMap(
+        Effect.either(child.executable.drive(child.#witness(), spec.step)),
+        (res) => {
+          if (Either.isLeft(res)) {
+            if (isTurnYieldSignal(res.left)) {
+              yieldSignal ??= res.left;
+              return Effect.succeed(false);
+            }
+            return Effect.fail(res.left);
+          }
+          outputs[index] = [key, res.right];
+          return Effect.succeed(true);
+        }
+      );
+    };
+
+    const worker = Effect.gen(function* () {
+      let active = true;
+      while (active) {
+        active = yield* runNext();
+      }
+    });
+
+    return Effect.gen(function* () {
+      yield* Effect.all(
+        Array.from({ length: workerCount }, () => worker),
+        { concurrency: "unbounded" }
+      );
+      if (yieldSignal !== undefined) {
+        return yield* Effect.fail(yieldSignal);
+      }
+      return Object.fromEntries(outputs) as ParallelOut<Specs>;
+    });
   }
 
   #race<Specs extends Record<string, ParallelEntry>>(
@@ -319,10 +382,10 @@ export class Composer<S extends BaseScope = BaseScope> {
         ),
         Effect.tapError((err) =>
           Effect.sync(() => {
-            if (isSuspendSignal(err) || isTurnYieldSignal(err)) {
+            if (isControlSignal(err)) {
               return;
             }
-            wrapper.fail(err instanceof Error ? err : new Error(String(err)));
+            wrapper.fail(err);
           })
         )
       );

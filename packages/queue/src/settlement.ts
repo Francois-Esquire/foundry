@@ -120,21 +120,17 @@ export const makeSettlement = (ledger: Ledger) => {
     });
 
   const yieldBack = (job: Job, run: Run, delayMs: number | undefined) =>
-    Effect.flatMap(Clock.currentTimeMillis, (now) => {
-      const delay =
-        delayMs !== undefined && Number.isFinite(delayMs)
-          ? Math.max(0, delayMs)
-          : 0;
-      return commit(
+    Effect.flatMap(Clock.currentTimeMillis, (now) =>
+      commit(
         now,
         yielding({
-          availableAt: now + delay,
+          ...(delayMs === undefined ? {} : { delayMs }),
           job,
           now,
           run,
         })
-      );
-    });
+      )
+    );
 
   const conclude = (
     job: Job,

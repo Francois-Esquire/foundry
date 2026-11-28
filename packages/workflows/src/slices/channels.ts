@@ -524,7 +524,7 @@ export class Channels<S = unknown> {
         try {
           controllerRef.close();
         } catch {
-          // Best-effort close if the stream is already closed or errored.
+          controllerRef = null;
         }
         controllerRef = null;
       }

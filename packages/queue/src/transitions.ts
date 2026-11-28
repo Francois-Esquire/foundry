@@ -52,12 +52,16 @@ export const bump = (run: Run, state: Run["state"]): Run => ({
 export const availableAt = (run: Run) =>
   run.state.kind === "queued" ? run.state.availableAt : 0;
 
+export const delayOf = (delayMs: number | undefined): number =>
+  delayMs !== undefined && Number.isFinite(delayMs) ? Math.max(0, delayMs) : 0;
+
 export const heldBy = (
   run: Run | undefined,
   lease: Lease
 ): run is Run & { readonly state: { readonly kind: "running" } } =>
   run?.state.kind === "running" &&
   run.state.lease.claimedAt === lease.claimedAt &&
+  run.state.lease.generation === lease.generation &&
   sameInstance(run.state.lease.owner, lease.owner);
 
 export const leaseExpiry = (
@@ -191,21 +195,21 @@ export const completion = ({
 };
 
 export const yielding = ({
-  availableAt: nextAvailableAt,
   checkpoint,
+  delayMs,
   job,
   now,
   run,
 }: {
-  readonly availableAt: Instant;
   readonly checkpoint?: JsonValue;
+  readonly delayMs?: number;
   readonly job: Job;
   readonly now: Instant;
   readonly run: Run;
 }): Change => {
   const updatedRun = checkpoint === undefined ? run : { ...run, checkpoint };
   const queued = bump(updatedRun, {
-    availableAt: nextAvailableAt,
+    availableAt: now + delayOf(delayMs),
     kind: "queued",
     queuedAt: now,
   });
@@ -348,6 +352,7 @@ export const starting = ({
   const lease: Lease = {
     claimedAt: now,
     ...(expiresAt === undefined ? {} : { expiresAt }),
+    generation: run.revision + 1,
     owner,
   };
   const running = bump(
