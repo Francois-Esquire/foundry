@@ -57,7 +57,7 @@ describe("Pi native driver", () => {
     const { child, driver } = setup();
     const source = await driver.run(runOptions());
     const collected = collect(source);
-    child.stdout.write("invalid-secret-json\n");
+    child.sendRaw("invalid-secret-json\n");
     const parts = await collected;
     expect(parts).toContainEqual(expect.objectContaining({ type: "error" }));
     expect(JSON.stringify(parts)).not.toContain("secret");

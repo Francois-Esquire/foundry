@@ -41,6 +41,16 @@
       "import": "./src/cost.ts",
       "default": "./src/cost.ts"
     },
+    "./drivers/codex": {
+      "types": "./dist/src/drivers/codex.d.ts",
+      "import": "./src/drivers/codex.ts",
+      "default": "./src/drivers/codex.ts"
+    },
+    "./drivers/pi": {
+      "types": "./dist/src/drivers/pi.d.ts",
+      "import": "./src/drivers/pi.ts",
+      "default": "./src/drivers/pi.ts"
+    },
     "./catalog/models-dev": {
       "types": "./dist/src/catalog/models-dev.d.ts",
       "import": "./src/catalog/models-dev.ts",

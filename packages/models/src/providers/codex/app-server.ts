@@ -1,5 +1,7 @@
-import type { CliProcess } from "../harness/cli-process";
+import { CliLineChannel, type CliProcess } from "../harness/cli-process";
 import { record } from "../harness/payload";
+
+const MAX_FRAME_CHARS = 8 * 1024 * 1024;
 
 export class AppServerConnection {
   private readonly pending = new Map<
@@ -7,18 +9,12 @@ export class AppServerConnection {
     { resolve: (result: unknown) => void; reject: (error: Error) => void }
   >();
   private nextId = 1;
-  private buffer = "";
-  private stopped: boolean;
-  private readonly abort: () => void;
-
-  private readonly child: CliProcess;
-  private readonly signal: AbortSignal;
+  private readonly channel: CliLineChannel;
   private readonly receive: (
     method: string,
     params: Record<string, unknown>,
     id?: string | number
   ) => Promise<void>;
-  private readonly onClose: (error: Error) => void;
   private delivery: Promise<void> = Promise.resolve();
 
   constructor(
@@ -31,33 +27,38 @@ export class AppServerConnection {
     ) => Promise<void>,
     onClose: (error: Error) => void = () => undefined
   ) {
-    this.child = child;
-    this.stopped = false;
-    this.signal = signal;
     this.receive = receive;
-    this.onClose = onClose;
-    this.abort = () => this.close(new Error("Codex process canceled."));
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => this.consume(chunk));
-    child.stdin.on("error", () =>
-      this.close(new Error("Codex stdin transport failed."))
-    );
-    child.stdout.on("error", () =>
-      this.close(new Error("Codex stdout transport failed."))
-    );
-    child.stderr?.resume();
-    child.on("exit", () => this.close(new Error("Codex app-server exited.")));
-    child.on("error", () =>
-      this.close(new Error("Codex app-server transport failed."))
-    );
-    signal.addEventListener("abort", this.abort, { once: true });
-    if (signal.aborted) {
-      this.abort();
-    }
+    this.channel = new CliLineChannel(child, {
+      maxBufferChars: MAX_FRAME_CHARS,
+      messages: {
+        aborted: "Codex process canceled.",
+        closed: "Codex app-server connection is closed.",
+        exited: "Codex app-server exited.",
+        oversized: "Codex protocol frame exceeded 8 MiB.",
+        stdin: "Codex stdin transport failed.",
+        stdout: "Codex stdout transport failed.",
+        transport: "Codex app-server transport failed.",
+      },
+      onClose: (error) => {
+        for (const pending of this.pending.values()) {
+          pending.reject(error);
+        }
+        this.pending.clear();
+        onClose(error);
+      },
+      onLine: (line) => {
+        try {
+          this.deliver(record(JSON.parse(line)));
+        } catch {
+          this.close(new Error("Codex app-server emitted invalid JSON."));
+        }
+      },
+      signal,
+    });
   }
 
   request(method: string, params: unknown): Promise<unknown> {
-    if (this.stopped) {
+    if (this.channel.closed) {
       return Promise.reject(
         new Error("Codex app-server connection is closed.")
       );
@@ -74,9 +75,11 @@ export class AppServerConnection {
   notify(method: string, params?: unknown): void {
     this.write({ method, ...(params === undefined ? {} : { params }) });
   }
+
   respond(id: string | number, result: unknown): void {
     this.write({ id, result });
   }
+
   reject(id: string | number): void {
     this.write({
       error: { code: -32_601, message: "Unsupported host request" },
@@ -89,46 +92,15 @@ export class AppServerConnection {
   }
 
   close(error = new Error("Codex connection closed.")): void {
-    if (this.stopped) {
-      return;
-    }
-    this.stopped = true;
-    this.signal.removeEventListener("abort", this.abort);
-    this.child.kill("SIGTERM");
-    for (const pending of this.pending.values()) {
-      pending.reject(error);
-    }
-    this.pending.clear();
-    this.onClose(error);
+    this.channel.close(error);
   }
 
   private write(message: unknown): void {
-    if (!this.stopped) {
-      this.child.stdin.write(`${JSON.stringify(message)}\n`);
+    if (!this.channel.closed) {
+      this.channel.writeLine(JSON.stringify(message)).catch(() => undefined);
     }
   }
 
-  private consume(chunk: string): void {
-    this.buffer += chunk;
-    if (this.buffer.length > 8 * 1024 * 1024) {
-      this.close(new Error("Codex protocol frame exceeded 8 MiB."));
-      return;
-    }
-    let newline = this.buffer.indexOf("\n");
-    while (newline >= 0) {
-      const line = this.buffer.slice(0, newline);
-      this.buffer = this.buffer.slice(newline + 1);
-      if (line.trim()) {
-        try {
-          this.deliver(record(JSON.parse(line)));
-        } catch {
-          this.close(new Error("Codex app-server emitted invalid JSON."));
-          return;
-        }
-      }
-      newline = this.buffer.indexOf("\n");
-    }
-  }
   private deliver(message: Record<string, unknown>): void {
     if (typeof message.method === "string") {
       const { method } = message;

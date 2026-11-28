@@ -1,6 +1,9 @@
+import type { CliProcess } from "@foundry/models/drivers/codex";
 import {
   DEFAULT_SANDBOX_WORKING_DIRECTORY,
   SandboxError,
+  type SandboxPipedProcess,
+  type SandboxReadable,
 } from "@foundry/sandbox";
 import { prepareSandboxProcess } from "@foundry/sandbox/node";
 import { codexSubscriptionTokens } from "~/host/guest/credentials";
@@ -16,6 +19,63 @@ function requireSpawn(settings: SandboxSessionSettings) {
     );
   }
   return spawn;
+}
+
+function readableFromSandbox(
+  stream: SandboxReadable
+): ReadableStream<Uint8Array> {
+  const iterator = stream[Symbol.asyncIterator]();
+  return new ReadableStream<Uint8Array>({
+    async cancel() {
+      await iterator.return?.();
+    },
+    async pull(controller) {
+      const next = await iterator.next();
+      if (next.done) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(next.value);
+    },
+  });
+}
+
+function sandboxProcessToCliProcess(child: SandboxPipedProcess): CliProcess {
+  const on: NonNullable<CliProcess["on"]> = (
+    event: "exit" | "error",
+    listener:
+      | ((code: number | null, signal: string | null) => void)
+      | ((error: Error) => void)
+  ) => {
+    if (event === "exit") {
+      child.on(
+        "exit",
+        listener as (code: number | null, signal: string | null) => void
+      );
+    } else {
+      child.on("error", listener as (error: Error) => void);
+    }
+  };
+  return {
+    exited: child.exited.then(({ exitCode }) => ({ code: exitCode })),
+    kill: (signal) => child.kill(signal),
+    on,
+    stderr: readableFromSandbox(child.stderr),
+    stdin: new WritableStream<Uint8Array>({
+      abort(reason) {
+        child.stdin.destroy(
+          reason instanceof Error ? reason : new Error(String(reason))
+        );
+      },
+      close() {
+        child.stdin.end();
+      },
+      write(chunk) {
+        child.stdin.write(chunk);
+      },
+    }),
+    stdout: readableFromSandbox(child.stdout),
+  };
 }
 
 export const FIRST_PARTY_DRIVERS: Readonly<Record<CliHarness, GuestDriver>> = {
@@ -47,9 +107,7 @@ export const FIRST_PARTY_DRIVERS: Readonly<Record<CliHarness, GuestDriver>> = {
   },
   codex: async ({ auth, guest, settings }) => {
     const spawnProcess = requireSpawn(settings);
-    const { createCodexDriver } = await import(
-      "@foundry/models/providers/codex"
-    );
+    const { createCodexDriver } = await import("@foundry/models/drivers/codex");
     return createCodexDriver({
       agentId: settings.agentId,
       binPath: guest.executable,
@@ -64,21 +122,19 @@ export const FIRST_PARTY_DRIVERS: Readonly<Record<CliHarness, GuestDriver>> = {
               codexSubscriptionTokens(settings.execution?.env),
           }
         : {}),
-      spawn: (argv, spawn) =>
-        Promise.resolve(
-          prepareSandboxProcess(() =>
-            spawnProcess(argv, {
-              cwd: DEFAULT_SANDBOX_WORKING_DIRECTORY,
-              environment: guest.environment,
-              signal: AbortSignal.any([settings.signal, spawn.signal]),
-            })
-          )
+      spawn: async (argv, spawn) =>
+        sandboxProcessToCliProcess(
+          await spawnProcess(argv, {
+            cwd: DEFAULT_SANDBOX_WORKING_DIRECTORY,
+            environment: guest.environment,
+            signal: AbortSignal.any([settings.signal, spawn.signal]),
+          })
         ),
     });
   },
   pi: async ({ guest, settings }) => {
     const spawnProcess = requireSpawn(settings);
-    const { createPiDriver } = await import("@foundry/models/providers/pi");
+    const { createPiDriver } = await import("@foundry/models/drivers/pi");
     return createPiDriver({
       agentId: settings.agentId,
       binPath: guest.executable,
@@ -88,8 +144,8 @@ export const FIRST_PARTY_DRIVERS: Readonly<Record<CliHarness, GuestDriver>> = {
       modelId: settings.modelId,
       sessionDirectory: `${guest.environment.PI_CODING_AGENT_DIR}/sessions`,
       spawn: async (argv, spawn) =>
-        prepareSandboxProcess(() =>
-          spawnProcess(argv, {
+        sandboxProcessToCliProcess(
+          await spawnProcess(argv, {
             cwd: DEFAULT_SANDBOX_WORKING_DIRECTORY,
             environment: guest.environment,
             signal: AbortSignal.any([settings.signal, spawn.signal]),

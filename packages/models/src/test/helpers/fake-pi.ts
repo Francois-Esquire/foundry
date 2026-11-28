@@ -1,43 +1,66 @@
-import { EventEmitter } from "node:events";
-import { PassThrough } from "node:stream";
+import type { CliProcess } from "../../providers/harness/cli-process";
 
-export class FakePi extends EventEmitter {
-  readonly stdin = new PassThrough();
-  readonly stdout = new PassThrough();
-  readonly stderr = new PassThrough();
+export class FakePi implements CliProcess {
+  readonly stdin: WritableStream<Uint8Array>;
+  readonly stdout: ReadableStream<Uint8Array>;
+  readonly stderr: ReadableStream<Uint8Array>;
   readonly messages: Record<string, unknown>[] = [];
   killed = false;
   private buffer = "";
+  private readonly decoder = new TextDecoder("utf-8");
+  private readonly encoder = new TextEncoder();
+  private stdoutController!: ReadableStreamDefaultController<Uint8Array>;
 
   constructor() {
-    super();
-    this.stdin.setEncoding("utf8");
-    this.stdin.on("data", (chunk: string) => {
-      this.buffer += chunk;
-      const lines = this.buffer.split("\n");
-      this.buffer = lines.pop() ?? "";
-      for (const line of lines) {
-        const message = JSON.parse(line) as Record<string, unknown>;
-        this.messages.push(message);
-        if (message.type !== "extension_ui_response") {
-          this.send({
-            command: message.type,
-            data:
-              message.type === "get_state"
-                ? { sessionId: "native-1" }
-                : { disposition: "started" },
-            id: message.id,
-            success: true,
-            type: "response",
-          });
+    this.stdout = new ReadableStream<Uint8Array>({
+      start: (controller) => {
+        this.stdoutController = controller;
+      },
+    });
+    this.stderr = new ReadableStream<Uint8Array>({
+      start: () => undefined,
+    });
+    this.stdin = new WritableStream<Uint8Array>({
+      write: (chunk) => {
+        this.buffer += this.decoder.decode(chunk, { stream: true });
+        const lines = this.buffer.split("\n");
+        this.buffer = lines.pop() ?? "";
+        for (const line of lines) {
+          if (!line.trim()) {
+            continue;
+          }
+          const message = JSON.parse(line) as Record<string, unknown>;
+          this.messages.push(message);
+          if (message.type !== "extension_ui_response") {
+            this.send({
+              command: message.type,
+              data:
+                message.type === "get_state"
+                  ? { sessionId: "native-1" }
+                  : { disposition: "started" },
+              id: message.id,
+              success: true,
+              type: "response",
+            });
+          }
         }
-      }
+      },
     });
   }
-  send(event: unknown) {
-    this.stdout.write(`${JSON.stringify(event)}\n`);
+
+  send(event: unknown): void {
+    this.sendRaw(`${JSON.stringify(event)}\n`);
   }
-  kill() {
+
+  sendRaw(text: string): void {
+    this.stdoutController.enqueue(this.encoder.encode(text));
+  }
+
+  sendBytes(bytes: Uint8Array): void {
+    this.stdoutController.enqueue(bytes);
+  }
+
+  kill(): boolean {
     this.killed = true;
     return true;
   }

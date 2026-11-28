@@ -1,6 +1,5 @@
-import { EventEmitter } from "node:events";
-import { PassThrough } from "node:stream";
 import type { HarnessTurnDriver } from "@foundry/core/agents";
+import type { CliProcess } from "../../providers/harness/cli-process";
 
 type Run = Parameters<HarnessTurnDriver["run"]>[0];
 
@@ -28,53 +27,102 @@ export function runOptions(patch: Partial<Run> = {}): Run {
   };
 }
 
-export class FakeAppServer extends EventEmitter {
-  readonly stdin = new PassThrough();
-  readonly stdout = new PassThrough();
-  readonly stderr = new PassThrough();
+export class FakeAppServer implements CliProcess {
+  readonly stdin: WritableStream<Uint8Array>;
+  readonly stdout: ReadableStream<Uint8Array>;
+  readonly stderr: ReadableStream<Uint8Array>;
   readonly resumeResponses = new Map<string, Record<string, unknown>>();
   readonly messages: Record<string, unknown>[] = [];
   killed = false;
   private buffer = "";
+  private readonly decoder = new TextDecoder("utf-8");
+  private readonly encoder = new TextEncoder();
+  private stdoutController!: ReadableStreamDefaultController<Uint8Array>;
+  private readonly exitListeners: ((
+    code: number | null,
+    signal: string | null
+  ) => void)[] = [];
+  private readonly errorListeners: ((error: Error) => void)[] = [];
 
   constructor() {
-    super();
-    this.stdin.setEncoding("utf8");
-    this.stdin.on("data", (chunk: string) => {
-      this.buffer += chunk;
-      const lines = this.buffer.split("\n");
-      this.buffer = lines.pop() ?? "";
-      for (const line of lines) {
-        const message = JSON.parse(line) as Record<string, unknown>;
-        this.messages.push(message);
-        if (message.method === "initialize") {
-          this.send({ id: message.id, result: {} });
+    this.stdout = new ReadableStream<Uint8Array>({
+      start: (controller) => {
+        this.stdoutController = controller;
+      },
+    });
+    this.stderr = new ReadableStream<Uint8Array>({
+      start: () => undefined,
+    });
+    this.stdin = new WritableStream<Uint8Array>({
+      write: (chunk) => {
+        this.buffer += this.decoder.decode(chunk, { stream: true });
+        const lines = this.buffer.split("\n");
+        this.buffer = lines.pop() ?? "";
+        for (const line of lines) {
+          if (line.trim()) {
+            this.handleMessage(JSON.parse(line) as Record<string, unknown>);
+          }
         }
-        if (message.method === "account/login/start") {
-          this.send({ id: message.id, result: {} });
-        }
-        if (
-          message.method === "thread/start" ||
-          message.method === "thread/resume"
-        ) {
-          const result = this.threadResult(message);
-          this.send({ id: message.id, result });
-        }
-        if (message.method === "turn/start") {
-          this.send({
-            id: message.id,
-            result: { turn: { id: "turn-1", status: "inProgress" } },
-          });
-        }
-        if (
-          message.method === "turn/interrupt" ||
-          message.method === "turn/steer"
-        ) {
-          this.send({ id: message.id, result: {} });
-        }
-      }
+      },
     });
   }
+
+  private handleMessage(message: Record<string, unknown>): void {
+    this.messages.push(message);
+    switch (message.method) {
+      case "initialize":
+      case "account/login/start":
+      case "turn/interrupt":
+      case "turn/steer":
+        this.send({ id: message.id, result: {} });
+        break;
+      case "thread/start":
+      case "thread/resume":
+        this.send({ id: message.id, result: this.threadResult(message) });
+        break;
+      case "turn/start":
+        this.send({
+          id: message.id,
+          result: { turn: { id: "turn-1", status: "inProgress" } },
+        });
+        break;
+      default:
+        break;
+    }
+  }
+
+  on(
+    event: "exit",
+    listener: (code: number | null, signal: string | null) => void
+  ): void;
+  on(event: "error", listener: (error: Error) => void): void;
+  on(
+    event: "exit" | "error",
+    listener:
+      | ((code: number | null, signal: string | null) => void)
+      | ((error: Error) => void)
+  ): void {
+    if (event === "exit") {
+      this.exitListeners.push(
+        listener as (code: number | null, signal: string | null) => void
+      );
+    } else {
+      this.errorListeners.push(listener as (error: Error) => void);
+    }
+  }
+
+  emitExit(code: number | null = 0, signal: string | null = null): void {
+    for (const listener of this.exitListeners) {
+      listener(code, signal);
+    }
+  }
+
+  emitError(error: Error): void {
+    for (const listener of this.errorListeners) {
+      listener(error);
+    }
+  }
+
   private threadResult(message: Record<string, unknown>) {
     const params = message.params as Record<string, unknown>;
     return (
@@ -83,9 +131,19 @@ export class FakeAppServer extends EventEmitter {
       }
     );
   }
+
   send(message: unknown): void {
-    this.stdout.write(`${JSON.stringify(message)}\n`);
+    this.sendRaw(`${JSON.stringify(message)}\n`);
   }
+
+  sendRaw(text: string): void {
+    this.stdoutController.enqueue(this.encoder.encode(text));
+  }
+
+  sendBytes(bytes: Uint8Array): void {
+    this.stdoutController.enqueue(bytes);
+  }
+
   kill(): boolean {
     this.killed = true;
     return true;

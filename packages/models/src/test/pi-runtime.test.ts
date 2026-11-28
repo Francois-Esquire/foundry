@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable, Writable } from "node:stream";
 import { generateText, streamText, tool } from "ai";
 import { expect, it } from "vitest";
 import { z } from "zod";
@@ -107,12 +108,41 @@ it("runs Pi's real tool loop, persists native history, and serves the model API"
         env: Readonly<Record<string, string>>;
         signal: AbortSignal;
       }
-    ) =>
-      spawn(argv[0] ?? binPath, argv.slice(1), {
+    ) => {
+      const child = spawn(argv[0] ?? binPath, argv.slice(1), {
         cwd: settings.cwd,
         env: settings.env,
         signal: settings.signal,
-      }),
+      });
+      return {
+        kill: (signal?: string) =>
+          child.kill(signal as NodeJS.Signals | undefined),
+        on: (
+          event: "exit" | "error",
+          listener:
+            | ((code: number | null, signal: string | null) => void)
+            | ((error: Error) => void)
+        ) => {
+          if (event === "exit") {
+            child.on(
+              "exit",
+              listener as (code: number | null, signal: string | null) => void
+            );
+          } else {
+            child.on("error", listener as (error: Error) => void);
+          }
+        },
+        stderr: Readable.toWeb(
+          child.stderr
+        ) as unknown as ReadableStream<Uint8Array>,
+        stdin: Writable.toWeb(
+          child.stdin
+        ) as unknown as WritableStream<Uint8Array>,
+        stdout: Readable.toWeb(
+          child.stdout
+        ) as unknown as ReadableStream<Uint8Array>,
+      };
+    },
     async writeExtension(source: string) {
       const path = join(root, "tools.mjs");
       await writeFile(path, source);

@@ -26,8 +26,8 @@ vi.mock("@foundry/agents/harness", async (importOriginal) => ({
     return { sessionId: "session" };
   },
 }));
-vi.mock("@foundry/models/providers/codex", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@foundry/models/providers/codex")>()),
+vi.mock("@foundry/models/drivers/codex", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@foundry/models/drivers/codex")>()),
   createCodexDriver: (options: unknown) => {
     seen.codex.push(options);
     return { first: "party" };
