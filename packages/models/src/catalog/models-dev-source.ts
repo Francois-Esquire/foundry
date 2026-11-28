@@ -1,10 +1,22 @@
 import type { ModelsDevCatalog } from "./models-dev";
 import { modelsDevCatalog } from "./models-dev";
 
-const SOURCE = "https://models.dev/catalog.json";
-const TIMEOUT_MS = 15_000;
+export const MODELS_DEV_CATALOG_URL = "https://models.dev/catalog.json";
+const DEFAULT_TIMEOUT_MS = 15_000;
 const RETRY_FIRST_MS = 30_000;
 const RETRY_MAX_MS = 600_000;
+
+export type ModelsDevFetch = (
+  input: RequestInfo | URL,
+  init?: RequestInit
+) => Promise<Response>;
+
+export interface FetchModelsDevCatalogOptions {
+  readonly fetch?: ModelsDevFetch;
+  readonly signal?: AbortSignal;
+  readonly timeoutMs?: number;
+  readonly url?: string;
+}
 
 export interface ModelsDevHold {
   readonly loaded: Promise<ModelsDevCatalog | undefined>;
@@ -22,16 +34,43 @@ let attempt: Attempt | undefined;
 let retry: ReturnType<typeof setTimeout> | undefined;
 let retryMs = RETRY_FIRST_MS;
 
-async function fetchCatalog(
-  url: string,
-  signal: AbortSignal
+export async function fetchModelsDevCatalog(
+  options: FetchModelsDevCatalogOptions = {}
 ): Promise<ModelsDevCatalog | undefined> {
-  const response = await fetch(url, {
-    signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]),
-  }).catch(() => undefined);
+  const url = options.url ?? MODELS_DEV_CATALOG_URL;
+  if (!url) {
+    return;
+  }
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const timeout =
+    timeoutMs > 0 && Number.isFinite(timeoutMs)
+      ? AbortSignal.timeout(timeoutMs)
+      : undefined;
+  const signal =
+    options.signal && timeout
+      ? AbortSignal.any([options.signal, timeout])
+      : (options.signal ?? timeout);
+  const response = await fetchImpl(url, signal ? { signal } : {}).catch(
+    () => undefined
+  );
+  if (options.signal?.aborted) {
+    return;
+  }
   const catalog = response?.ok
     ? modelsDevCatalog(await response.json().catch(() => undefined))
     : undefined;
+  if (options.signal?.aborted) {
+    return;
+  }
+  return catalog;
+}
+
+async function fetchHeldCatalog(
+  url: string,
+  signal: AbortSignal
+): Promise<ModelsDevCatalog | undefined> {
+  const catalog = await fetchModelsDevCatalog({ signal, url });
   if (signal.aborted) {
     return;
   }
@@ -51,7 +90,7 @@ function start(url: string): Attempt {
   const controller = new AbortController();
   const current: Attempt = {
     controller,
-    loaded: fetchCatalog(url, controller.signal).then((catalog) => {
+    loaded: fetchHeldCatalog(url, controller.signal).then((catalog) => {
       if (attempt !== current) {
         return catalog;
       }
@@ -74,7 +113,7 @@ export function holdModelsDev(): ModelsDevHold {
   const url =
     (typeof process === "undefined"
       ? undefined
-      : process.env.FOUNDRY_MODELS_DEV_URL) ?? SOURCE;
+      : process.env.FOUNDRY_MODELS_DEV_URL) ?? MODELS_DEV_CATALOG_URL;
   if (loaded || !url) {
     return { loaded: Promise.resolve(loaded), release: () => undefined };
   }

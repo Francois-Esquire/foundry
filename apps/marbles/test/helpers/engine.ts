@@ -5,6 +5,7 @@ import { MemorySessionStore } from "@foundry/agents/store/memory";
 import { Artifacts } from "@foundry/artifacts";
 import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import { stopOrphans } from "@foundry/lib/node/orphans";
+import { holdModelsDev } from "@foundry/models/catalog/models-dev-source";
 import { createContainers } from "@foundry/sandbox/node";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
 import { createFakeDriver } from "@foundry/sandbox/testing";
@@ -104,6 +105,7 @@ export function testEngine(options: TestEngineOptions = {}): Engine {
     ensureWorktreeDir,
     environment: environmentSnapshot(),
     gitAt: nodeGitAt(instances.git),
+    holdModelsDev,
     home,
     liveness: NODE_OWNER_LIVENESS,
     ...(given.state === undefined

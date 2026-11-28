@@ -1,10 +1,15 @@
+import type { ObserveTurn } from "@foundry/core/agents";
 import { TypedEmitter } from "@foundry/lib/emitter";
 import { EvlogError } from "evlog";
 import type { ModelCost } from "evlog/ai";
 import { modelErrors } from "./errors";
 import type { ModelKind, ProviderModelDefinition } from "./model-definition";
 import { MODEL_KINDS } from "./model-definition";
-import { configureModelObservability } from "./observability";
+import {
+  type BeginTurnObservationOptions,
+  beginTurnObservation,
+  type TurnObservation,
+} from "./observability";
 import type { Provider } from "./provider";
 import { catalogRow, servesKind } from "./provider";
 import type { Host, Resolution } from "./resolution";
@@ -29,6 +34,7 @@ const UNRESOLVED = new Set<string>([
 ]);
 
 export interface ModelsOptions {
+  observability?: BeginTurnObservationOptions;
   providers?: readonly Provider[];
 }
 
@@ -37,6 +43,8 @@ export class Models {
   private readonly leaseCounts = new Map<Provider, number>();
   private readonly leaving = new Set<Provider>();
   private readonly disposing = new Set<Promise<void>>();
+  private readonly observability: BeginTurnObservationOptions;
+  private providerCosts: Record<string, ModelCost> = {};
   private readonly leases: Host = {
     give: (provider: Provider) => {
       const count = (this.leaseCounts.get(provider) ?? 1) - 1;
@@ -62,8 +70,32 @@ export class Models {
   readonly events = new ModelsEventEmitter();
 
   constructor(options: ModelsOptions = {}) {
+    this.observability = options.observability ?? {};
     this.setProviders(options.providers ?? []);
   }
+
+  beginTurnObservation(
+    context: Record<string, unknown> = {},
+    options: BeginTurnObservationOptions = {}
+  ): TurnObservation | null {
+    const cost: Record<string, ModelCost> = {
+      ...this.providerCosts,
+      ...this.observability.cost,
+      ...options.cost,
+    };
+    const effectiveEnabled = options.enabled ?? this.observability.enabled;
+    return beginTurnObservation(context, {
+      cost,
+      ...(effectiveEnabled === undefined ? {} : { enabled: effectiveEnabled }),
+    });
+  }
+
+  readonly observeAgentTurn: ObserveTurn = ({ sessionId, model }) =>
+    this.beginTurnObservation({
+      model: model.id,
+      sessionId,
+      ...(model.provider ? { provider: model.provider } : {}),
+    });
 
   get providers(): readonly Provider[] {
     return [...this._providers.values()];
@@ -260,9 +292,7 @@ export class Models {
         }
       }
     }
-    if (Object.keys(cost).length > 0) {
-      configureModelObservability({ cost });
-    }
+    this.providerCosts = cost;
   }
 }
 

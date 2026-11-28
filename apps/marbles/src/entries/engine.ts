@@ -2,6 +2,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createNodeMcpClient } from "@foundry/agents/node";
 import { stopOrphans } from "@foundry/lib/node/orphans";
+import { holdModelsDev } from "@foundry/models/catalog/models-dev-source";
 import { withWorkspaceDatabase } from "~/database/managed";
 import { installNodeContextRuntime } from "~/host/async-context";
 import { commandRunner } from "~/host/command";
@@ -38,6 +39,7 @@ function withNodeDefaults(
     ensureWorktreeDir,
     environment: environmentSnapshot(),
     gitAt: nodeGitAt(options.git),
+    holdModelsDev,
     liveness: NODE_OWNER_LIVENESS,
     readFeedMedia,
     resolveFeedMedia,

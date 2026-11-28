@@ -6,7 +6,6 @@ import type { AuthorizationStore } from "@foundry/authorization/store";
 import type { ProcessIdentity } from "@foundry/lib/process-identity";
 import type { Models } from "@foundry/models";
 import type { ModelsDevHold } from "@foundry/models/catalog/models-dev-source";
-import { holdModelsDev } from "@foundry/models/catalog/models-dev-source";
 import type { Containers } from "@foundry/sandbox";
 import type { ContainerStore } from "@foundry/sandbox/store";
 import type { TaskStore } from "@foundry/tasks";
@@ -132,6 +131,7 @@ export interface EngineOptions {
   };
   readonly gitAt?: (root: string) => WorkspaceGit | undefined;
   readonly handlerTimeout?: number;
+  readonly holdModelsDev?: () => ModelsDevHold;
   readonly home?: string;
   readonly leaseTtlMs?: number;
   readonly liveness?: OwnerLiveness;
@@ -233,7 +233,7 @@ export class Engine {
   #disposing: Promise<void> | undefined;
   readonly #unwatch: () => void;
   readonly #unwatchRecords: () => void;
-  readonly #prices: ModelsDevHold;
+  readonly #prices: ModelsDevHold | undefined;
 
   static worktreesFor(state: string): string {
     return joinPath(state, "worktrees");
@@ -257,7 +257,7 @@ export class Engine {
     const askable = options.askable ?? false;
     const { containers } = options;
     this.models = models;
-    this.#prices = holdModelsDev();
+    this.#prices = options.holdModelsDev?.();
     this.providers = options.providers;
     this.#unwatch =
       options.providers?.watch((problem) => print(`[providers] ${problem}`)) ??
@@ -951,7 +951,7 @@ export class Engine {
     await close(() => this.workspaces.close());
     await close(() => this.sandboxes.close());
     this.#unwatch();
-    this.#prices.release();
+    this.#prices?.release();
     await close(async () => {
       await this.providers?.dispose();
     });

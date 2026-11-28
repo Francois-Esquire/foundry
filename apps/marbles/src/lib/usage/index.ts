@@ -10,7 +10,12 @@ import type {
 } from "@foundry/agents/session";
 import type { ModelCosts, Models } from "@foundry/models";
 import { costFromUsage } from "@foundry/models";
-import { enrichFromModelsDev } from "@foundry/models/catalog/models-dev";
+import {
+  enrichFromModelsDev,
+  indexModelsDev,
+  type ModelsDevCatalog,
+  type ModelsDevIndex,
+} from "@foundry/models/catalog/models-dev";
 import { loadedModelsDev } from "@foundry/models/catalog/models-dev-source";
 import { claudeCodeCallCost } from "@foundry/models/cost";
 import { wrapLanguageModel } from "ai";
@@ -90,6 +95,8 @@ export type PriceLookup = (
 ) => PriceBasis | undefined;
 
 export function catalogPrices(models: Models): PriceLookup {
+  let cachedCatalog: ModelsDevCatalog | undefined;
+  let cachedIndex: ModelsDevIndex | undefined;
   return (provider, model) => {
     const row = models.providers
       .find((entry) => entry.id === provider)
@@ -104,7 +111,11 @@ export function catalogPrices(models: Models): PriceLookup {
     if (!(row && catalog)) {
       return;
     }
-    const [listed] = enrichFromModelsDev([row], catalog);
+    if (cachedCatalog !== catalog || cachedIndex === undefined) {
+      cachedCatalog = catalog;
+      cachedIndex = indexModelsDev(catalog);
+    }
+    const [listed] = enrichFromModelsDev([row], cachedIndex);
     return listed?.costs
       ? {
           rates: structuredClone(listed.costs),

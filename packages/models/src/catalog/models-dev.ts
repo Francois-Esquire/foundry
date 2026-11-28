@@ -353,12 +353,22 @@ function mergeCapabilities(
   return Object.keys(merged).length > 0 ? merged : undefined;
 }
 
+function isModelsDevIndex(
+  source: ModelsDevCatalog | ModelsDevIndex
+): source is ModelsDevIndex {
+  return (
+    source.byBare instanceof Map &&
+    source.byPath instanceof Map &&
+    isObject(source.catalog)
+  );
+}
+
 export function enrichFromModelsDev(
-  defs: ProviderModelDefinition[],
-  catalog: ModelsDevCatalog,
+  defs: readonly ProviderModelDefinition[],
+  catalog: ModelsDevCatalog | ModelsDevIndex,
   options?: ModelsDevIdOptions
 ): ProviderModelDefinition[] {
-  const index = indexModelsDev(catalog);
+  const index = isModelsDevIndex(catalog) ? catalog : indexModelsDev(catalog);
   return defs.map((def) => {
     const key = matchModelsDevId(def, index, options);
     if (key === undefined) {

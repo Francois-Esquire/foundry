@@ -13,6 +13,7 @@ import type { AuthorizationStore } from "@foundry/authorization/store";
 import { stopOrphans } from "@foundry/lib/node/orphans";
 import type { Provider } from "@foundry/models";
 import { Models } from "@foundry/models";
+import { holdModelsDev } from "@foundry/models/catalog/models-dev-source";
 import { DEFAULT_POOL } from "@foundry/queue";
 import type { Containers, Driver } from "@foundry/sandbox";
 import { createContainers } from "@foundry/sandbox";
@@ -516,6 +517,7 @@ export function createEngine(options: CreateEngineOptions): Engine {
     createMcpClient: createNodeMcpClient,
     ensureWorktreeDir,
     gitAt: nodeGitAt(),
+    holdModelsDev,
     home,
     ...hostRuntimeOptions(options),
     ...(outputSink === undefined ? {} : { outputSink }),
