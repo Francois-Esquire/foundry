@@ -19,16 +19,9 @@ const checkTask = step("check-task")
 
 async function claim(id: string, updatedAt: string): Promise<void> {
   try {
-    await tasks.change({
-      operations: [
-        {
-          expectedUpdatedAt: updatedAt,
-          kind: "task.set_status",
-          requireReady: true,
-          status: "active",
-          task: { id },
-        },
-      ],
+    await tasks.start(id, {
+      expectedUpdatedAt: updatedAt,
+      requireReady: true,
     });
   } catch (error) {
     if (

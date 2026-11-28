@@ -58,7 +58,9 @@ export class MemoryTaskStore implements TaskStore {
         (task) =>
           (idSet === undefined || idSet.has(task.id)) &&
           (query.status === undefined || task.status === query.status) &&
-          (query.parentId === undefined || task.parentId === query.parentId)
+          (query.parentId === undefined || task.parentId === query.parentId) &&
+          (query.pathPrefix === undefined ||
+            task.path.startsWith(query.pathPrefix))
       );
       return Promise.resolve(filtered.map((task) => structuredClone(task)));
     });

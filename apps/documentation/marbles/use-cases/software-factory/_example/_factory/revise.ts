@@ -15,15 +15,9 @@ export async function sendBack(id: string, findings: string): Promise<void> {
     });
     return;
   }
-  await tasks.change({
-    operations: [
-      {
-        kind: "task.update",
-        patch: { metadata: { attempts, findings } },
-        task: { id },
-      },
-      { kind: "task.set_status", status: "open", task: { id } },
-    ],
+  await tasks.update(id, {
+    metadata: { attempts, findings },
+    status: "open",
   });
 }
 

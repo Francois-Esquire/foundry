@@ -33,9 +33,11 @@ function withStoredTasks<T>(
   const { state } = args;
   const { id } = opened.workspace;
   return work((command) =>
-    (command.kind === "change" ? changeTasks : readTasks)(state, id, (tasks) =>
-      runTaskCommand(tasks, command)
-    )
+    (command.kind === "create" ||
+      command.kind === "update" ||
+      command.kind === "remove"
+      ? changeTasks
+      : readTasks)(state, id, (tasks) => runTaskCommand(tasks, command))
   );
 }
 
