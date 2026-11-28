@@ -16,10 +16,12 @@ function task(
 ): Task {
   return {
     createdAt: AT,
+    depth: 0,
     description: null,
     id: taskId(id),
     metadata: {},
     parentId: parentId === null ? null : taskId(parentId),
+    path: "0001",
     settledAt: null,
     status,
     tags: [],

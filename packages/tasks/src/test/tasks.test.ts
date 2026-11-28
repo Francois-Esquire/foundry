@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { TaskError } from "../errors";
-import type { TaskOperation, TaskToken } from "../operations";
+import type { TaskToken } from "../operations";
 import type { TaskStore } from "../store/index";
 import { MemoryTaskStore } from "../store/memory";
 import { SqliteTaskStore } from "../store/sqlite";
@@ -33,42 +33,33 @@ const stores: readonly (readonly [string, () => Promise<TaskStore>])[] = [
 ];
 
 describe.each(stores)("Tasks over the %s store", (storeName, open) => {
-  test("one batch creates a tree, links it, and reports every record", async () => {
+  test("batch create builds a tree with local keys, paths, depths, and dependency edges", async () => {
     const tasks = new Tasks({ clock, store: await open() });
-    const result = await tasks.change({
-      operations: [
-        { input: { title: "Ship tasks" }, key: "epic", kind: "task.create" },
-        {
-          input: { title: " Design " },
-          key: "design",
-          kind: "task.create",
-          parent: { key: "epic" },
-        },
-        {
-          input: { metadata: { size: "m" }, title: "Build" },
-          key: "build",
-          kind: "task.create",
-          parent: { key: "epic" },
-        },
-        {
-          dependsOn: { key: "design" },
-          kind: "dependency.add",
-          task: { key: "build" },
-        },
-      ],
-    });
-
-    expect(result.changed.map((item) => item.key)).toEqual([
-      "epic",
-      "design",
-      "build",
+    const [epic, design, build] = await tasks.create([
+      { key: "epic", title: "Ship tasks" },
+      { key: "design", parentId: "epic", title: " Design " },
+      {
+        dependsOn: ["design"],
+        key: "build",
+        metadata: { size: "m" },
+        parentId: "epic",
+        title: "Build",
+      },
     ]);
-    const [epic, design, build] = result.tasks;
+
+    expect(epic?.path).toBe("0001");
+    expect(epic?.depth).toBe(0);
     expect(design?.title).toBe("Design");
     expect(design?.parentId).toBe(epic?.id);
+    expect(design?.path).toBe("00010001");
+    expect(design?.depth).toBe(1);
+    expect(build?.parentId).toBe(epic?.id);
+    expect(build?.path).toBe("00010002");
+    expect(build?.depth).toBe(1);
     expect(build?.metadata).toEqual({ size: "m" });
     expect(build?.status).toBe("open");
     expect(build?.settledAt).toBeNull();
+    expect(JSON.parse(JSON.stringify(build))).toEqual(build);
     expect((await tasks.children(epic?.id ?? "")).map((t) => t.id)).toEqual([
       design?.id,
       build?.id,
@@ -84,18 +75,18 @@ describe.each(stores)("Tasks over the %s store", (storeName, open) => {
   test("reads a task tree and both dependency directions together", async () => {
     const tasks = new Tasks({ clock, store: await open() });
     const prerequisite = await tasks.create({ title: "Prerequisite" });
-    const root = await tasks.create(
-      { title: "Root" },
-      { dependsOn: [{ id: prerequisite.id }] }
-    );
-    const child = await tasks.create(
-      { title: "Child" },
-      { parent: { id: root.id } }
-    );
-    const dependent = await tasks.create(
-      { title: "Dependent" },
-      { dependsOn: [{ id: root.id }] }
-    );
+    const root = await tasks.create({
+      dependsOn: [prerequisite.id],
+      title: "Root",
+    });
+    const child = await tasks.create({
+      parentId: root.id,
+      title: "Child",
+    });
+    const dependent = await tasks.create({
+      dependsOn: [root.id],
+      title: "Dependent",
+    });
     expect(await tasks.getWithRelations(root.id)).toMatchObject({
       dependents: [{ id: dependent.id }],
       dependsOn: [{ id: prerequisite.id }],
@@ -115,10 +106,10 @@ describe.each(stores)("Tasks over the %s store", (storeName, open) => {
   test("ready offers open unblocked work oldest first and tracks settlement", async () => {
     const tasks = new Tasks({ clock, store: await open() });
     const first = await tasks.create({ title: "first" });
-    const second = await tasks.create(
-      { title: "second" },
-      { dependsOn: [{ id: first.id }] }
-    );
+    const second = await tasks.create({
+      dependsOn: [first.id],
+      title: "second",
+    });
     const third = await tasks.create({ title: "third" });
 
     expect((await tasks.ready()).items.map((t) => t.id)).toEqual([
@@ -159,19 +150,87 @@ describe.each(stores)("Tasks over the %s store", (storeName, open) => {
     const refused = await failure(tasks.cancel(task.id));
     expect(refused.code).toBe("invalid_status");
 
-    const reopened = await tasks.change({
-      operations: [
-        { kind: "task.set_status", status: "open", task: { id: task.id } },
-      ],
-    });
-    expect(reopened.tasks[0]?.settledAt).toBeNull();
+    const reopened = await tasks.reopen(task.id);
+    expect(reopened.status).toBe("open");
+    expect(reopened.settledAt).toBeNull();
     expect((await tasks.complete(task.id)).status).toBe("completed");
   });
 
-  test("update sets metadata keys over the stored ones and null removes a key", async () => {
+  test("update combines fields, parentId, dependsOn, status, and checks expectedUpdatedAt once", async () => {
+    const tasks = new Tasks({ clock, store: await open() });
+    const parent = await tasks.create({ title: "Parent" });
+    const oldDep = await tasks.create({ status: "completed", title: "Old" });
+    const newDep = await tasks.create({ status: "completed", title: "New" });
+    const work = await tasks.create({
+      dependsOn: [oldDep.id],
+      metadata: { keep: 1, remove: "x" },
+      title: "Work",
+    });
+
+    const updated = await tasks.update(work.id, {
+      dependsOn: { add: [newDep.id], remove: [oldDep.id] },
+      description: "Combined",
+      expectedUpdatedAt: work.updatedAt,
+      metadata: { added: true, remove: null },
+      parentId: parent.id,
+      requireReady: true,
+      status: "active",
+      tags: ["core", "core"],
+      title: "Work v2",
+    });
+
+    expect(updated).toMatchObject({
+      depth: 1,
+      description: "Combined",
+      id: work.id,
+      metadata: { added: true, keep: 1 },
+      parentId: parent.id,
+      path: `${parent.path}0001`,
+      status: "active",
+      tags: ["core"],
+      title: "Work v2",
+    });
+    expect(
+      (await tasks.dependencies(work.id)).dependsOn.map((t) => t.id)
+    ).toEqual([newDep.id]);
+  });
+
+  test("batch update is atomic, sequential entries see prior writes, and results match caller order", async () => {
+    const tasks = new Tasks({ clock, store: await open() });
+    const blocker = await tasks.create({ title: "Blocker" });
+    const dependent = await tasks.create({
+      dependsOn: [blocker.id],
+      title: "Dependent",
+    });
+
+    const [doneBlocker, activeDependent] = await tasks.update([
+      {
+        expectedUpdatedAt: blocker.updatedAt,
+        id: blocker.id,
+        status: "completed",
+      },
+      {
+        expectedUpdatedAt: dependent.updatedAt,
+        id: dependent.id,
+        requireReady: true,
+        status: "active",
+      },
+    ]);
+
+    expect(doneBlocker?.id).toBe(blocker.id);
+    expect(doneBlocker?.status).toBe("completed");
+    expect(activeDependent?.id).toBe(dependent.id);
+    expect(activeDependent?.status).toBe("active");
+    expect(
+      (activeDependent?.updatedAt ?? "") > (doneBlocker?.updatedAt ?? "")
+    ).toBe(true);
+  });
+
+  test("update merges metadata keys and treats true no-ops consistently without bumping updatedAt", async () => {
     const tasks = new Tasks({ clock, store: await open() });
     const task = await tasks.create({
       metadata: { kept: 1, nested: { a: 1, b: 2 }, removed: "x", stored: null },
+      tags: ["a", "b"],
       title: "metadata",
     });
 
@@ -185,9 +244,27 @@ describe.each(stores)("Tasks over the %s store", (storeName, open) => {
       stored: null,
     });
 
-    const unchanged = await tasks.update(task.id, { metadata: {} });
-    expect(unchanged.metadata).toEqual(updated.metadata);
-    expect(unchanged.updatedAt > updated.updatedAt).toBe(true);
+    const noOpMetadata = await tasks.update(task.id, { metadata: {} });
+    expect(noOpMetadata).toEqual(updated);
+
+    const noOpAll = await tasks.update(task.id, {
+      description: null,
+      expectedUpdatedAt: updated.updatedAt,
+      metadata: { kept: 1 },
+      parentId: null,
+      status: "open",
+      tags: ["a", "b", "a"],
+      title: "  metadata  ",
+    });
+    expect(noOpAll).toEqual(updated);
+
+    const staleNoOp = await failure(
+      tasks.update(task.id, {
+        expectedUpdatedAt: task.updatedAt,
+        status: "open",
+      })
+    );
+    expect(staleNoOp.code).toBe("conflict");
   });
 
   test("create and update refuse a __proto__ metadata key and store a copy", async () => {
@@ -230,9 +307,8 @@ describe.each(stores)("Tasks over the %s store", (storeName, open) => {
     const other = await tasks.create({ title: "other" });
     const token = {
       expectedUpdatedAt: task.updatedAt,
-      kind: "task.set_status",
+      id: other.id,
       status: "cancelled",
-      task: { id: other.id },
     } as TaskToken;
 
     const started = await tasks.start(task.id, token);
@@ -240,11 +316,10 @@ describe.each(stores)("Tasks over the %s store", (storeName, open) => {
     expect(started.status).toBe("active");
     expect((await tasks.get(other.id))?.status).toBe("open");
 
-    const renamed = await tasks.update(
-      task.id,
-      { title: "renamed" },
-      { ...token, expectedUpdatedAt: started.updatedAt }
-    );
+    const renamed = await tasks.update(task.id, {
+      expectedUpdatedAt: started.updatedAt,
+      title: "renamed",
+    });
     expect(renamed.title).toBe("renamed");
     expect(renamed.status).toBe("active");
   });
@@ -253,19 +328,13 @@ describe.each(stores)("Tasks over the %s store", (storeName, open) => {
     const store = await open();
     const tasks = new Tasks({ clock, store });
     const a = await tasks.create({ title: "a" });
-    const b = await tasks.create({ title: "b" }, { dependsOn: [{ id: a.id }] });
+    const b = await tasks.create({ dependsOn: [a.id], title: "b" });
 
     const cycle = await failure(
-      tasks.change({
-        operations: [
-          { input: { title: "c" }, key: "c", kind: "task.create" },
-          {
-            dependsOn: { id: b.id },
-            kind: "dependency.add",
-            task: { id: a.id },
-          },
-        ],
-      })
+      tasks.update([
+        { id: b.id, title: "b renamed" },
+        { dependsOn: { add: [b.id] }, id: a.id },
+      ])
     );
     expect(cycle.code).toBe("cycle");
 
@@ -276,73 +345,128 @@ describe.each(stores)("Tasks over the %s store", (storeName, open) => {
     ]);
   });
 
+  test("subtree move rewrites path and depth on all descendants atomically", async () => {
+    const tasks = new Tasks({ clock, store: await open() });
+    const [rootA, childA, grandA, rootB, childB] = await tasks.create([
+      { key: "rootA", title: "Root A" },
+      { key: "childA", parentId: "rootA", title: "Child A" },
+      { key: "grandA", parentId: "childA", title: "Grand A" },
+      { key: "rootB", title: "Root B" },
+      { key: "childB", parentId: "rootB", title: "Child B" },
+    ]);
+
+    expect([
+      rootA?.path,
+      childA?.path,
+      grandA?.path,
+      rootB?.path,
+      childB?.path,
+    ]).toEqual(["0001", "00010001", "000100010001", "0002", "00020001"]);
+    expect([
+      rootA?.depth,
+      childA?.depth,
+      grandA?.depth,
+      rootB?.depth,
+      childB?.depth,
+    ]).toEqual([0, 1, 2, 0, 1]);
+
+    const movedRootA = await tasks.move(rootA?.id ?? "", rootB?.id ?? null);
+    expect(movedRootA.parentId).toBe(rootB?.id);
+    expect(movedRootA.path).toBe("00020002");
+    expect(movedRootA.depth).toBe(1);
+
+    const afterChildA = await tasks.get(childA?.id ?? "");
+    const afterGrandA = await tasks.get(grandA?.id ?? "");
+    expect(afterChildA?.path).toBe("000200020001");
+    expect(afterChildA?.depth).toBe(2);
+    expect(afterChildA?.updatedAt).toBe(movedRootA.updatedAt);
+    expect(afterGrandA?.path).toBe("0002000200010001");
+    expect(afterGrandA?.depth).toBe(3);
+    expect(afterGrandA?.updatedAt).toBe(movedRootA.updatedAt);
+
+    // Detach childA to root
+    const detached = await tasks.move(childA?.id ?? "", null);
+    expect(detached.parentId).toBeNull();
+    expect(detached.path).toBe("0003");
+    expect(detached.depth).toBe(0);
+    const grandAfterDetach = await tasks.get(grandA?.id ?? "");
+    expect(grandAfterDetach?.path).toBe("00030001");
+    expect(grandAfterDetach?.depth).toBe(1);
+
+    // Lexicographic sort on path produces natural tree pre-order
+    const all = (await tasks.list()).items;
+    const preOrder = [...all]
+      .sort((x, y) => x.path.localeCompare(y.path))
+      .map((t) => `${t.path}:${t.title}`);
+    expect(preOrder).toEqual([
+      "0002:Root B",
+      "00020001:Child B",
+      "00020002:Root A",
+      "0003:Child A",
+      "00030001:Grand A",
+    ]);
+  });
+
+  test("path allocation increments max existing sibling segment and rejects overflow > 9999", async () => {
+    const store = await open();
+    const tasks = new Tasks({ clock, store });
+    const first = await tasks.create({ title: "first" });
+    const second = await tasks.create({ title: "second" });
+    expect(first.path).toBe("0001");
+    expect(second.path).toBe("0002");
+
+    await tasks.remove(first.id);
+    const third = await tasks.create({ title: "third" });
+    expect(third.path).toBe("0003");
+
+    await store.commit({
+      putTasks: [{ ...third, path: "9999" }],
+    });
+    const overflow = await failure(tasks.create({ title: "overflow" }));
+    expect(overflow.code).toBe("invalid_operation");
+  });
+
+  test("granular addDependency and removeDependency manage edges cleanly", async () => {
+    const tasks = new Tasks({ clock, store: await open() });
+    const a = await tasks.create({ title: "a" });
+    const b = await tasks.create({ title: "b" });
+
+    await tasks.addDependency(b.id, a.id);
+    expect((await tasks.dependencies(b.id)).dependsOn.map((t) => t.id)).toEqual(
+      [a.id]
+    );
+
+    await tasks.removeDependency(b.id, a.id);
+    expect((await tasks.dependencies(b.id)).dependsOn).toEqual([]);
+  });
+
   test("refusals carry stable codes", async () => {
     const tasks = new Tasks({ clock, store: await open() });
     const parent = await tasks.create({ title: "parent" });
-    const child = await tasks.create(
-      { title: "child" },
-      { parent: { id: parent.id } }
-    );
+    const child = await tasks.create({ parentId: parent.id, title: "child" });
 
     const cases: readonly [string, Promise<unknown>][] = [
       ["not_found", tasks.start("tk-missing")],
       [
         "invalid_operation",
-        tasks.change({
-          operations: [
-            { kind: "task.update", patch: {}, task: { key: "nope" } },
-          ],
-        }),
+        tasks.create([
+          { key: "dup", title: "one" },
+          { key: "dup", title: "two" },
+        ]),
+      ],
+      [
+        "invalid_operation",
+        tasks.create([
+          { parentId: "later", title: "child" },
+          { key: "later", title: "parent" },
+        ]),
       ],
       ["invalid_operation", tasks.update(child.id, { title: "  " })],
-      [
-        "invalid_placement",
-        tasks.change({
-          operations: [
-            {
-              kind: "task.move",
-              parent: { id: child.id },
-              task: { id: parent.id },
-            },
-          ],
-        }),
-      ],
-      [
-        "cycle",
-        tasks.change({
-          operations: [
-            {
-              dependsOn: { id: child.id },
-              kind: "dependency.add",
-              task: { id: child.id },
-            },
-          ],
-        }),
-      ],
-      [
-        "conflict",
-        tasks.change({
-          operations: [
-            {
-              input: { id: child.id, title: "dup" },
-              key: "dup",
-              kind: "task.create",
-            },
-          ],
-        }),
-      ],
-      [
-        "not_found",
-        tasks.change({
-          operations: [
-            {
-              dependsOn: { id: parent.id },
-              kind: "dependency.remove",
-              task: { id: child.id },
-            },
-          ],
-        }),
-      ],
+      ["invalid_placement", tasks.move(parent.id, child.id)],
+      ["invalid_placement", tasks.move(parent.id, parent.id)],
+      ["cycle", tasks.addDependency(child.id, child.id)],
+      ["conflict", tasks.create({ id: child.id, title: "dup" })],
+      ["not_found", tasks.removeDependency(child.id, parent.id)],
     ];
     for (const [code, work] of cases) {
       expect((await failure(work)).code).toBe(code);
@@ -358,14 +482,8 @@ describe.each(stores)("Tasks over the %s store", (storeName, open) => {
       store,
     });
     const parent = await tasks.create({ title: "parent" });
-    const child = await tasks.create(
-      { title: "child" },
-      { parent: { id: parent.id } }
-    );
-    const other = await tasks.create(
-      { title: "other" },
-      { dependsOn: [{ id: child.id }] }
-    );
+    const child = await tasks.create({ parentId: parent.id, title: "child" });
+    const other = await tasks.create({ dependsOn: [child.id], title: "other" });
 
     expect((await failure(tasks.remove(parent.id))).code).toBe(
       "invalid_operation"
@@ -385,7 +503,7 @@ describe.each(stores)("Tasks over the %s store", (storeName, open) => {
     const tasks = new Tasks({ clock, store: await open() });
     const root = await tasks.create({ title: "root" });
     for (const title of ["a", "b", "c"]) {
-      await tasks.create({ title }, { parent: { id: root.id } });
+      await tasks.create({ parentId: root.id, title });
     }
 
     expect(
@@ -406,10 +524,7 @@ describe.each(stores)("Tasks over the %s store", (storeName, open) => {
   test("the parent gate holds children until the parent is started", async () => {
     const tasks = new Tasks({ clock, parentGate: true, store: await open() });
     const parent = await tasks.create({ title: "parent" });
-    const child = await tasks.create(
-      { title: "child" },
-      { parent: { id: parent.id } }
-    );
+    const child = await tasks.create({ parentId: parent.id, title: "child" });
 
     expect(await tasks.availability(child.id)).toEqual({
       blockedBy: [],
@@ -420,33 +535,13 @@ describe.each(stores)("Tasks over the %s store", (storeName, open) => {
     expect(await tasks.availability(child.id)).toEqual({ kind: "ready" });
   });
 
-  test("requireReady starts a task only if it is ready when the batch commits", async () => {
+  test("requireReady starts a task only if it is ready when the write commits", async () => {
     const tasks = new Tasks({ clock, parentGate: true, store: await open() });
     const blocker = await tasks.create({ title: "blocker" });
     const work = await tasks.create({ title: "work" });
-    const startWhenReady = (id: string, before: TaskOperation[] = []) =>
-      tasks.change({
-        operations: [
-          ...before,
-          {
-            kind: "task.set_status",
-            requireReady: true,
-            status: "active",
-            task: { id },
-          },
-        ],
-      });
 
-    await tasks.change({
-      operations: [
-        {
-          dependsOn: { id: blocker.id },
-          kind: "dependency.add",
-          task: { id: work.id },
-        },
-      ],
-    });
-    const refused = await failure(startWhenReady(work.id));
+    await tasks.addDependency(work.id, blocker.id);
+    const refused = await failure(tasks.start(work.id, { requireReady: true }));
     expect(refused.code).toBe("not_ready");
     expect(refused.message).toContain(`depends on open ${blocker.id}`);
     expect((await tasks.get(work.id))?.status).toBe("open");
@@ -455,13 +550,11 @@ describe.each(stores)("Tasks over the %s store", (storeName, open) => {
     expect(
       (
         await failure(
-          startWhenReady(fresh.id, [
-            {
-              dependsOn: { id: blocker.id },
-              kind: "dependency.add",
-              task: { id: fresh.id },
-            },
-          ])
+          tasks.update(fresh.id, {
+            dependsOn: { add: [blocker.id] },
+            requireReady: true,
+            status: "active",
+          })
         )
       ).code
     ).toBe("not_ready");
@@ -470,19 +563,26 @@ describe.each(stores)("Tasks over the %s store", (storeName, open) => {
       dependsOn: [],
     });
 
-    const child = await tasks.create(
-      { title: "child" },
-      { parent: { id: fresh.id } }
-    );
-    expect((await failure(startWhenReady(child.id))).message).toContain(
-      `waits on open parent ${fresh.id}`
-    );
+    const child = await tasks.create({ parentId: fresh.id, title: "child" });
+    expect(
+      (await failure(tasks.start(child.id, { requireReady: true }))).message
+    ).toContain(`waits on open parent ${fresh.id}`);
+
+    // Detaching child to root and starting in one update passes requireReady
+    const detachedAndStarted = await tasks.update(child.id, {
+      parentId: null,
+      requireReady: true,
+      status: "active",
+    });
+    expect(detachedAndStarted.parentId).toBeNull();
+    expect(detachedAndStarted.status).toBe("active");
 
     await tasks.complete(blocker.id);
-    const started = await startWhenReady(work.id);
-    expect(started.tasks[0]?.status).toBe("active");
-    expect((await failure(startWhenReady(work.id))).code).toBe("not_ready");
-    expect((await tasks.start(child.id)).status).toBe("active");
+    const started = await tasks.start(work.id, { requireReady: true });
+    expect(started.status).toBe("active");
+    expect(
+      (await failure(tasks.start(work.id, { requireReady: true }))).code
+    ).toBe("not_ready");
   });
 
   test("concurrent mutations serialize and keep ids and instants unique", async () => {
@@ -495,6 +595,7 @@ describe.each(stores)("Tasks over the %s store", (storeName, open) => {
     );
     expect(new Set(created.map((t) => t.id)).size).toBe(count);
     expect(new Set(created.map((t) => t.updatedAt)).size).toBe(count);
+    expect(new Set(created.map((t) => t.path)).size).toBe(count);
     expect((await tasks.list()).items.map((t) => t.title)).toEqual(
       created.map((t) => t.title)
     );
@@ -510,44 +611,6 @@ describe.each(stores)("Tasks over the %s store", (storeName, open) => {
       (tags as string[]).push("b");
     }
     expect((await tasks.get(task.id))?.metadata).toEqual({ tags: ["a"] });
-  });
-  test("batches return every record they name, targets after their own task", async () => {
-    const tasks = new Tasks({ clock, store: await open() });
-    const a = await tasks.create({ title: "a" });
-    const b = await tasks.create({ title: "b" });
-
-    const linked = await tasks.change({
-      operations: [
-        { dependsOn: { id: a.id }, kind: "dependency.add", task: { id: b.id } },
-      ],
-    });
-    expect(linked.changed).toEqual([{ id: b.id }, { id: a.id }]);
-    expect(linked.tasks).toEqual([b, a]);
-
-    const nested = await tasks.change({
-      operations: [
-        {
-          input: { title: "c" },
-          key: "c",
-          kind: "task.create",
-          parent: { id: a.id },
-        },
-      ],
-    });
-    expect(nested.changed.map((item) => item.id)).toEqual([
-      nested.tasks[0]?.id,
-      a.id,
-    ]);
-    expect(nested.tasks[1]).toEqual(a);
-
-    const same = await tasks.change({
-      operations: [
-        { kind: "task.set_status", status: "open", task: { id: a.id } },
-        { kind: "task.move", parent: null, task: { id: a.id } },
-      ],
-    });
-    expect(same.tasks).toEqual([a]);
-    expect((await tasks.start(a.id)).status).toBe("active");
   });
 
   test("tokens stay unique across instances over one store with a fixed clock", async () => {
@@ -573,20 +636,10 @@ describe.each(stores)("Tasks over the %s store", (storeName, open) => {
       for (const id of ["x", joined("y", "z"), joined("x", "y"), "z"]) {
         await tasks.create({ id, title: id });
       }
-      await tasks.change({
-        operations: [
-          {
-            dependsOn: { id: joined("y", "z") },
-            kind: "dependency.add",
-            task: { id: "x" },
-          },
-          {
-            dependsOn: { id: "z" },
-            kind: "dependency.add",
-            task: { id: joined("x", "y") },
-          },
-        ],
-      });
+      await tasks.update([
+        { dependsOn: { add: [joined("y", "z")] }, id: "x" },
+        { dependsOn: { add: ["z"] }, id: joined("x", "y") },
+      ]);
       expect(
         (await tasks.dependencies("x")).dependsOn.map((t) => t.id)
       ).toEqual([joined("y", "z")]);
@@ -599,14 +652,8 @@ describe.each(stores)("Tasks over the %s store", (storeName, open) => {
   test("depth expands subtasks on get, list, and children", async () => {
     const tasks = new Tasks({ clock, store: await open() });
     const root = await tasks.create({ title: "root" });
-    const mid = await tasks.create(
-      { title: "mid" },
-      { parent: { id: root.id } }
-    );
-    const leaf = await tasks.create(
-      { title: "leaf" },
-      { parent: { id: mid.id } }
-    );
+    const mid = await tasks.create({ parentId: root.id, title: "mid" });
+    const leaf = await tasks.create({ parentId: mid.id, title: "leaf" });
     await tasks.create({ title: "solo" });
 
     expect(await tasks.get(root.id)).toEqual(root);

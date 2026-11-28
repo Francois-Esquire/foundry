@@ -1,13 +1,20 @@
 import type { PageInput } from "@foundry/core/pagination";
 import { z } from "zod";
 import type { Task, TaskId, TaskStatus } from "./schema";
-import { taskId, taskSchema, taskStatusSchema } from "./schema";
+import {
+  depthOfPath,
+  taskId,
+  taskObjectSchema,
+  taskSchema,
+  taskStatusSchema,
+} from "./schema";
 
 export interface TaskNode extends Task {
   readonly subtasks?: readonly TaskNode[];
 }
 
 export interface DepthOptions {
+  /** Number of subtask levels to expand below each returned task (0 = no subtasks). */
   readonly depth?: number;
 }
 
@@ -61,11 +68,16 @@ export const readyQuerySchema = z.strictObject({
   tags: tagQuerySchema.optional(),
 });
 
-export const taskNodeSchema = taskSchema.extend({
-  get subtasks() {
-    return z.array(taskNodeSchema).optional();
-  },
-});
+export const taskNodeSchema: z.ZodType<TaskNode> = taskObjectSchema
+  .extend({
+    get subtasks(): z.ZodOptional<z.ZodArray<z.ZodType<TaskNode>>> {
+      return z.array(taskNodeSchema).optional();
+    },
+  })
+  .refine((task) => task.depth === depthOfPath(task.path), {
+    message: "depth must match path",
+    path: ["depth"],
+  });
 
 export const taskPageSchema = z.strictObject({
   items: z.array(taskNodeSchema),

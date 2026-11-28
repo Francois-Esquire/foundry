@@ -503,28 +503,41 @@ export function describeTaskStore(
       }
     );
 
-    test("optional indexed reads filter by status, parent, and dependency endpoints", async () => {
+    test("optional indexed reads filter by status, parent, pathPrefix, and dependency endpoints", async () => {
       const target = await store();
-      const root = task("root", { status: "active" });
-      const childA = task("child-a", { parentId: root.id, status: "open" });
-      const childB = task("child-b", {
+      const root = task("root", { path: "0001", status: "active" });
+      const childA = task("child-a", {
+        depth: 1,
         parentId: root.id,
+        path: "00010001",
+        status: "open",
+      });
+      const grand = task("grand", {
+        depth: 2,
+        parentId: childA.id,
+        path: "000100010001",
+        status: "open",
+      });
+      const childB = task("child-b", {
+        depth: 1,
+        parentId: root.id,
+        path: "00010002",
         status: "completed",
       });
-      const other = task("other", { status: "open" });
+      const other = task("other", { path: "0002", status: "open" });
       const edgeA = dependency(childA, root);
       const edgeB = dependency(other, childA);
       await target.commit({
         putDependencies: [edgeA, edgeB],
-        putTasks: [root, childA, childB, other],
+        putTasks: [root, childA, grand, childB, other],
       });
 
       if (target.list !== undefined) {
         expect(normalizeTasks(await target.list())).toEqual(
-          normalizeTasks([root, childA, childB, other])
+          normalizeTasks([root, childA, grand, childB, other])
         );
         expect(normalizeTasks(await target.list({ status: "open" }))).toEqual(
-          normalizeTasks([childA, other])
+          normalizeTasks([childA, grand, other])
         );
         expect(normalizeTasks(await target.list({ parentId: null }))).toEqual(
           normalizeTasks([root, other])
@@ -534,6 +547,15 @@ export function describeTaskStore(
             await target.list({ parentId: root.id, status: "completed" })
           )
         ).toEqual([childB]);
+        expect(
+          normalizeTasks(await target.list({ pathPrefix: "0001" }))
+        ).toEqual(normalizeTasks([root, childA, grand, childB]));
+        expect(
+          normalizeTasks(await target.list({ pathPrefix: "00010001" }))
+        ).toEqual(normalizeTasks([childA, grand]));
+        expect(
+          normalizeTasks(await target.list({ pathPrefix: "0002" }))
+        ).toEqual([other]);
       }
       if (target.children !== undefined) {
         expect(normalizeTasks(await target.children(root.id))).toEqual(
@@ -599,12 +621,15 @@ function id(value: string): TaskId {
 }
 
 function task(name: string, overrides: Partial<Task> = {}): Task {
+  const path = overrides.path ?? "0001";
   return {
     createdAt: "2026-11-01T00:00:00.000Z",
+    depth: overrides.depth ?? path.length / 4 - 1,
     description: null,
     id: id(name),
     metadata: {},
     parentId: null,
+    path,
     settledAt: null,
     status: "open",
     tags: [],

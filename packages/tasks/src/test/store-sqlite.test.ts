@@ -10,7 +10,7 @@ import type {
   TaskId,
   TaskStoreWrite,
 } from "../schema";
-import { taskDependencySchema, taskSchema } from "../schema";
+import { taskDependencySchema, taskObjectSchema } from "../schema";
 import { SqliteTaskStore } from "../store/sqlite";
 import { taskDependencies, tasks } from "../store/tables";
 import { Tasks } from "../tasks";
@@ -26,12 +26,15 @@ const UNSTORABLE: [string, (plain: string) => string][] = [
 ];
 
 function taskRecord(name: string, overrides: Partial<Task> = {}): Task {
+  const path = overrides.path ?? "0001";
   return {
     createdAt: "2026-11-01T00:00:00.000Z",
+    depth: overrides.depth ?? path.length / 4 - 1,
     description: null,
     id: id(name),
     metadata: {},
     parentId: null,
+    path,
     settledAt: null,
     status: "open",
     tags: [],
@@ -275,11 +278,7 @@ describe("SqliteTaskStore", () => {
     });
     const backlog = new Tasks({ clock, store });
     const task = await backlog.create({ title: "a" });
-    await backlog.change({
-      operations: [
-        { kind: "task.set_status", status: "open", task: { id: task.id } },
-      ],
-    });
+    await backlog.update(task.id, { status: "open" });
 
     expect(writes).toHaveLength(2);
     expect(writes[1]).not.toHaveProperty("events");
@@ -370,10 +369,12 @@ describe("SqliteTaskStore", () => {
     });
     const records = Array.from({ length: 4000 }, (_, index) => ({
       createdAt: "2026-11-01T00:00:00.000Z",
+      depth: 0,
       description: null,
       id: `t${index}` as TaskId,
       metadata: {},
       parentId: null,
+      path: String(index + 1).padStart(4, "0"),
       settledAt: null,
       status: "open" as const,
       tags: [],
@@ -431,10 +432,7 @@ describe("SqliteTaskStore", () => {
       store: new SqliteTaskStore({ database: first, scope: "s" }),
     });
     const a = await tasksOnFile.create({ title: "a" });
-    const b = await tasksOnFile.create(
-      { title: "b" },
-      { dependsOn: [{ id: a.id }] }
-    );
+    const b = await tasksOnFile.create({ dependsOn: [a.id], title: "b" });
     const reopened = await files.reopen(first);
     expect(
       await new SqliteTaskStore({ database: reopened, scope: "s" }).snapshot()
@@ -446,14 +444,15 @@ describe("SqliteTaskStore", () => {
 });
 
 describe("task tables", () => {
-  test("hold each record field for field, plus scope and position", () => {
-    expect(columnsOf(tasks)).toEqual(fieldsOf(taskSchema.shape));
+  test("hold each persisted record field (depth is derived from path on hydration), plus scope and position", () => {
+    const { depth: _depth, ...persistedShape } = taskObjectSchema.shape;
+    expect(columnsOf(tasks)).toEqual(fieldsOf(persistedShape));
     expect(columnsOf(taskDependencies)).toEqual(
       fieldsOf(taskDependencySchema.unwrap().shape)
     );
     expectTypeOf<
       Readonly<Omit<typeof tasks.$inferSelect, "position" | "scope">>
-    >().toEqualTypeOf<Task>();
+    >().toEqualTypeOf<Omit<Task, "depth">>();
     expectTypeOf<
       Readonly<Omit<typeof taskDependencies.$inferSelect, "position" | "scope">>
     >().toEqualTypeOf<TaskDependency>();

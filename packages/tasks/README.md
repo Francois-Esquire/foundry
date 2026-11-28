@@ -5,9 +5,10 @@ and a settled status says what is done. Execution lives in
 [workflows](../workflows/README.md); a Job correlates to a task by id only.
 
 Plain TypeScript, in memory by default, with a SQLite store for hosts that
-keep their own database. Dependencies and a parent reference shape
-the graph, availability is derived from it, and every mutation is one atomic
-batch in a command language that code, a CLI, and agent tools all share.
+keep their own database. Dependencies and a parent reference shape the graph,
+each task carries a materialized 4-digit tree `path` and 0-based `depth`,
+availability is derived from the graph, and every mutation composes pure
+granular domain transitions into one atomic store commit.
 
 ## Quick start
 
@@ -17,21 +18,23 @@ import { Tasks } from "@foundry/tasks";
 const tasks = new Tasks(); // MemoryTaskStore unless a store is supplied
 
 const design = await tasks.create({ title: "Design the API" });
-const build = await tasks.create(
-  { title: "Build it", metadata: { size: "m" } },
-  { dependsOn: [{ id: design.id }] }
-);
+const build = await tasks.create({
+  dependsOn: [design.id],
+  metadata: { size: "m" },
+  title: "Build it",
+});
 
 await tasks.ready(); // → items: [design]; build waits on design
-await tasks.start(design.id);
+await tasks.start(design.id, { requireReady: true });
 await tasks.complete(design.id);
 await tasks.ready(); // → items: [build]
 ```
 
 A runner loops over `ready()`, starts a task, hands the work to whatever
 executes it, and completes or cancels the task when that finishes. The task
-can change between the `ready()` read and the start; a runner that must not
-start blocked work starts it with `requireReady` (see the batch language).
+can change between the `ready()` read and the start; pass
+`{ expectedUpdatedAt, requireReady: true }` to `start()` or `update()` so
+blocked or stale work is refused atomically.
 
 ## The record
 
@@ -42,8 +45,10 @@ interface Task {
   description: string | null;
   status: "open" | "active" | "completed" | "cancelled";
   parentId: TaskId | null; // hierarchy is a plain parent reference
+  path: string; // auto-assigned 4-digit zero-padded segments per level ("0001", "00010001", ...)
+  depth: number; // 0-based tree depth derived from path (path.length / 4 - 1)
   metadata: JsonObject; // host-owned, JSON-safe
-  tags: string[]; // exact strings, each once, in the order first given
+  tags: readonly string[]; // exact strings, each once, in the order first given
   createdAt: string; // ISO 8601
   updatedAt: string; // the optimistic token
   settledAt: string | null; // set on complete/cancel, cleared on reopen
@@ -53,6 +58,33 @@ interface Task {
 A dependency is a separate directed edge: `{ taskId, dependsOnId }`. Self
 links, duplicates, and cycles are refused at write time.
 
+### Materialized `path` and computed `depth`
+
+Every task has an auto-assigned `path` made of fixed-width 4-digit zero-padded
+decimal segments (`"0001"`..`"9999"` per level):
+
+- Root tasks: `"0001"`, `"0002"`, `"0003"`, … (`depth: 0`)
+- Children of `"0001"`: `"00010001"`, `"00010002"`, … (`depth: 1`)
+- Grandchildren of `"00010001"`: `"000100010001"`, … (`depth: 2`)
+
+Sorting lexicographically by `path` yields natural tree pre-order, and prefix
+matching (`candidate.path.startsWith(task.path)`) provides O(1)
+ancestor/descendant checks and indexed subtree queries (`TaskStore.list({ pathPrefix })`).
+Segment allocation computes `max(existing sibling segment) + 1` under the target
+parent and fails with `TaskError("invalid_operation")` past `9999`.
+
+When a task moves from `oldPath` to a newly allocated `newPath` under its new
+parent, all descendants are atomically re-pathed
+(`newPath + descendant.path.slice(oldPath.length)`) with updated `depth` and
+the move's `updatedAt` timestamp in the same `store.commit(write)`. Re-pathed
+descendants are included in `putTasks`, `expectedUpdatedAt`, and
+`TaskEvent.tasks` (so stores and observers stay consistent), while `move()` /
+`update()` return only the caller's targeted task(s).
+
+`depth` is 0-based (`path.length / 4 - 1`), exposed as a plain serializable
+property on `Task`, and validated against `path` by `taskSchema`. SQLite stores
+only `path` (indexed on `(scope, path)`) and derives `depth` on hydration.
+
 Tags are arbitrary exact strings: no reserved prefixes, no case folding, and
 the empty string is a tag. `create` stores each once, in the order first
 given, and none when `tags` is omitted; `update` replaces them all with the
@@ -61,7 +93,7 @@ stored before tasks had tags reads as having none.
 
 Metadata is JSON the host owns, stored as a copy. A `__proto__` key at any
 depth, a getter, or a value JSON cannot hold is refused with
-`invalid_operation`; `taskChangeSchema` refuses the same. `update` merges
+`invalid_operation`; the exported input schemas refuse the same. `update` merges
 top-level keys: each key in the patch is set over the stored metadata, a key
 whose value is `null` is removed, and a key left out is kept. A nested object
 replaces the stored value for its key whole, and `metadata: {}` leaves the
@@ -69,14 +101,15 @@ metadata as it is.
 
 ## Reads
 
-| Call                       | Answers                                                           |
-| -------------------------- | ----------------------------------------------------------------- |
-| `get(id, { depth })`       | One task or `null`.                                               |
-| `list(query)`              | Every task, oldest first; filter by `status`, `parentId`, `tags`. |
-| `ready(query)`             | Open tasks nothing holds back, oldest first; filter by `tags`.    |
-| `availability(id)`         | `ready`, `active`, `blocked { blockedBy, waitingOn }`, `settled`. |
-| `children(id, { depth })`  | Direct children, oldest first.                                    |
-| `dependencies(id)`         | `{ dependsOn, dependents }`.                                      |
+| Call                      | Answers                                                           |
+| ------------------------- | ----------------------------------------------------------------- |
+| `get(id, { depth })`      | One task or `null`.                                               |
+| `list(query)`             | Every task, oldest first; filter by `status`, `parentId`, `tags`. |
+| `ready(query)`            | Open tasks nothing holds back, oldest first; filter by `tags`.    |
+| `availability(id)`        | `ready`, `active`, `blocked { blockedBy, waitingOn }`, `settled`. |
+| `children(id, { depth })` | Direct children, oldest first.                                    |
+| `dependencies(id)`        | `{ dependsOn, dependents }`.                                      |
+| `getWithRelations(id)`    | Task (with optional `depth` subtasks) plus `{ dependsOn, dependents }`. |
 
 `list` returns `Page<TaskNode, number>` and `ready` returns `Page<Task, number>`,
 both from `@foundry/core/pagination` with an offset cursor. `list({ parentId: null })` selects root tasks.
@@ -89,10 +122,11 @@ await tasks.list({ tags: { all: ["review"], any: ["api", "urgent"] } });
 await tasks.ready({ tags: { all: ["review"] } });
 ```
 
-`depth` is how many levels of subtasks come back beneath each task, and it
-defaults to 0. At depth 0 a task is the plain record. Above it, each task
-carries `subtasks`, each of those carries its own down to the limit, and an
-empty `subtasks` means the task has no children:
+`DepthOptions.depth` is how many levels of subtasks to expand beneath each
+returned task (distinct from a task's 0-based tree `task.depth`). It defaults
+to `0` (plain record, no `subtasks`). Above `0`, each task carries `subtasks`
+down to the requested expansion depth, and an empty `subtasks` means the task
+has no children:
 
 ```ts
 await tasks.get(epic.id, { depth: 2 }); // epic → stories → their subtasks
@@ -106,76 +140,103 @@ parent has to be started before its children are offered. It is off by default.
 
 ## Writes
 
-Every mutation is one `change` batch, applied whole or refused whole, and run
-one at a time in the process:
+Every write composes pure granular domain transitions inside one serialized,
+all-or-nothing transaction and emits at most one `tasks.changed` event.
+
+### Create (single or atomic batch)
 
 ```ts
-const result = await tasks.change({
-  operations: [
-    { kind: "task.create", key: "epic", input: { title: "Ship tasks" } },
-    { kind: "task.create", key: "a", input: { title: "Design" }, parent: { key: "epic" } },
-    { kind: "task.create", key: "b", input: { title: "Build" }, parent: { key: "epic" } },
-    { kind: "dependency.add", task: { key: "b" }, dependsOn: { key: "a" } },
-    { kind: "task.set_status", task: { id }, status: "active", expectedUpdatedAt },
-    { kind: "task.update", task: { id }, patch: { title, description, metadata } },
-    { kind: "task.move", task: { id }, parent: null },
-    { kind: "dependency.remove", task: { id }, dependsOn: { id: other } },
-  ],
+const single = await tasks.create({
+  title: "Write docs",
+  parentId: epic.id,
+  dependsOn: [design.id],
+  tags: ["docs"],
 });
-// result.changed: [{ id, key? }] for every task an operation named, its own
-// task first, then a parent or dependsOn target, each once in mention order
-// result.tasks: the committed record of each, in the same order
+
+const [epic, design, build] = await tasks.create([
+  { key: "epic", title: "Ship tasks" },
+  { key: "design", title: "Design", parentId: "epic" },
+  {
+    key: "build",
+    title: "Build",
+    parentId: "epic",
+    dependsOn: ["design"],
+    metadata: { size: "m" },
+  },
+]);
 ```
 
-A `TaskRef` is `{ id }` for a stored task or `{ key }` for one created earlier
-in the same batch. `expectedUpdatedAt` is an optimistic token: the write is
-refused with `conflict` when the task has moved on. Every write stamps an
-instant strictly later than anything the store held when it began, so writes
-that run one after another never share a token, whatever the clock says.
-Writes from two instances that overlap can; see Persistence. `task.set_status`
-allows any move except settled to settled; reopen first. With
-`requireReady: true` it is refused with `not_ready` unless the task is ready
-as the batch finds it at that operation (open, every dependency settled, and
-its parent started when the parent gate is on), checked inside the same
-commit. A dependency added after the caller read the task leaves its token
-alone, so only this check refuses the start then. The `start` shorthand does
-not set it.
+In a batch `create([...])`, local `key` strings can be referenced in `parentId`
+(for earlier items in the batch) and `dependsOn` (for any item in the batch).
+Batch size is capped at `MAX_BATCH_SIZE` (`100`).
 
-The shorthands each wrap one operation: `create(input, { parent, dependsOn })`,
-`update(id, patch, token)`, `start(id, token)`, `complete(id, token)`,
-`cancel(id, token)`.
+### Unified `update` (single or atomic batch)
 
-`remove(id, token)` is the one deletion and is deliberately outside the batch
-language. It refuses while children exist or while the host's `inUse(id)`
-answers true, then drops dependency edges in both directions. `inUse` is
-asked outside any store transaction, so it may use the store; the task, its
-token, and its children are checked again when the removal commits.
+```ts
+const updated = await tasks.update(build.id, {
+  expectedUpdatedAt: build.updatedAt,
+  title: "Build API",
+  tags: ["core"],
+  metadata: { size: "l", draft: null },
+  parentId: epic.id,
+  dependsOn: { add: [spec.id], remove: [oldDep.id] },
+  status: "active",
+  requireReady: true,
+});
 
-`taskChangeSchema` on `@foundry/tasks` validates a batch at an edge such as
-an MCP tool, and is bound to the hand-written `TaskChange` type so the two
-cannot drift.
+const [doneDesign, startedBuild] = await tasks.update([
+  { id: design.id, status: "completed", expectedUpdatedAt: design.updatedAt },
+  { id: build.id, status: "active", requireReady: true },
+]);
+```
+
+Each entry checks `expectedUpdatedAt` **once** before composing its
+sub-operations in deterministic order: field patch → dependency removals →
+dependency additions → move (and subtree re-path) → status transition (and
+`requireReady`). Sequential entries in a batch observe earlier entries in the
+same batch, and the return value contains the updated task(s) in caller order.
+
+No-op patches (where validated values match current state across all fields)
+do not bump `updatedAt`, do not write `putTasks`, and emit no `tasks.changed`
+event, while still enforcing `expectedUpdatedAt` and `requireReady`.
+
+### Granular methods
+
+All granular methods delegate to the exact same domain primitives:
+
+| Call                                    | Does                                                      |
+| --------------------------------------- | --------------------------------------------------------- |
+| `start(id, { expectedUpdatedAt?, requireReady? })` | Moves status to `"active"` (optionally checking readiness). |
+| `complete(id, token?)`                  | Moves status to `"completed"` and sets `settledAt`.       |
+| `cancel(id, token?)`                    | Moves status to `"cancelled"` and sets `settledAt`.       |
+| `reopen(id, token?)`                    | Moves status to `"open"` and clears `settledAt`.          |
+| `move(id, parentId, token?)`            | Moves task (and re-paths subtree) under `parentId` or root (`null`). |
+| `addDependency(id, dependsOnId)`        | Adds directed edge `id -> dependsOnId` with cycle check.  |
+| `removeDependency(id, dependsOnId)`     | Removes directed edge `id -> dependsOnId`.                |
+| `remove(id, token?)`                    | Guards with `inUse` and zero children, then deletes task and incident edges. |
+
+`remove(id, token)` refuses while children exist or while the host's `inUse(id)`
+answers true, then drops dependency edges in both directions. `inUse` is asked
+outside any store transaction, so it may use the store; the task, its token,
+and its children are checked again when the removal commits.
+
+`createTaskInputSchema`, `createTasksInputSchema`, `taskUpdatePatchSchema`,
+`taskUpdateEntrySchema`, and `taskUpdateBatchSchema` on `@foundry/tasks`
+validate mutation inputs at host boundaries such as CLI and MCP tools.
 
 ## Errors
 
 Every refusal is a `TaskError` with a stable `code`: `not_found`, `conflict`,
 `cycle`, `invalid_status`, `not_ready`, `invalid_placement`,
-`invalid_operation`, `task_in_use`. A `depth` that is not a non-negative integer is a caller bug,
-not a refusal, and throws a plain `RangeError`.
+`invalid_operation`, `task_in_use`. A `depth` that is not a non-negative integer
+is a caller bug, not a refusal, and throws a plain `RangeError`.
 
 ## Persistence
 
 `TaskStore` on `@foundry/tasks/store` is the seam: `snapshot()`, `get(id)`,
-and `commit(write)` where a write puts and deletes tasks and edges all or
-nothing, deletes first. The store enforces nothing; every rule is checked
-before a write reaches it, and values crossing the seam are detached. Reads
-list records in the order first put.
-
-A store reads a write once, when `commit` is called. Both stores here take
-one `structuredClone` of the whole write then, before the commit waits its
-turn, and check, store and hand on (to `onCommit`) only that copy, through
-a transaction's view as well. A caller that changes its write after the
-call changes nothing, even while the commit is still queued. A write the
-clone refuses, such as one holding a function, rejects and writes nothing.
+`commit(write)`, and optional indexed reads (`list`, `children`,
+`dependenciesOf`, `transaction`). `list` supports `ids`, `parentId`, `status`,
+and `pathPrefix` (backed by `(scope, path)` in SQLite).
 
 | Path                           | Holds                                                     |
 | ------------------------------ | --------------------------------------------------------- |
@@ -184,151 +245,6 @@ clone refuses, such as one holding a function, rejects and writes nothing.
 | `@foundry/tasks/store/sqlite`  | `SqliteTaskStore`, over a host's Drizzle database.        |
 | `@foundry/tasks/store/tables`  | The Drizzle tables it uses: `tasks`, `task_dependencies`. |
 | `@foundry/tasks/testing/store` | `describeTaskStore`, the suite every store passes.        |
-
-`SqliteTaskStore` takes the host's database and never opens one. The host
-composes the tables from `./store/tables` into its own schema and owns the
-migrations; `drizzle-orm` is an optional peer dependency, needed only on the
-two SQLite paths. Every row carries a `scope`, an opaque partition the host
-chooses (a workspace id, say), and a store reads and writes only its own.
-Each table also has a `position` column: the store assigns it when a row is
-first put, keeps it when the row is put again, and lists rows by it.
-
-```ts
-import { Tasks } from "@foundry/tasks";
-import { SqliteTaskStore } from "@foundry/tasks/store/sqlite";
-
-const store = new SqliteTaskStore({
-  database, // a drizzle-orm/libsql database, or a transaction on one
-  scope: workspaceId,
-  // Optional: runs in the commit's transaction, after the store's statements.
-  // It runs for every commit; a write that changed nothing has no events.
-  onCommit: async (transaction, write) => {
-    for (const event of write.events ?? []) {
-      await transaction.insert(changes).values({ event });
-    }
-  },
-});
-const tasks = new Tasks({ store });
-```
-
-Each `commit` is one transaction, and a throwing `onCommit` rolls it back.
-`onCommit` uses the `transaction` it is given; a call to the store itself
-from the hook is refused (see below). `snapshot()` reads both tables in one
-database transaction, so it is one state. On libSQL that transaction holds
-the write lock while it reads: Drizzle's libSQL driver begins every
-transaction with `BEGIN IMMEDIATE` and offers no deferred (read-only)
-transaction through the database type the store accepts.
-
-Two `Tasks` over one `SqliteTaskStore` are kept apart (see `transaction`
-below). In this process the store's calls take turns, so one made while a
-transaction runs waits for it. Across connections, each transaction takes
-SQLite's write lock at its first statement: Drizzle's libSQL driver begins
-every transaction with `BEGIN IMMEDIATE`. A write from another process then
-waits for as long as its connection's busy timeout allows, or fails with
-`SQLITE_BUSY`. Either way it never lands between a transaction's reads and
-its commit.
-
-Host requirement: the store's queue covers only its own instance. Within
-one process, the host must serialize writes per database file across every
-client and store on it (Marbles does). A second libSQL client in the same
-process does not wait usefully: libSQL waits out its busy timeout
-synchronously, holding up the thread the first client needs to commit, so
-it blocks for the whole timeout and then fails with `SQLITE_BUSY`. Do not
-open the same file with a second SQLite library in the process either
-(`bun:sqlite` or `node:sqlite` beside libSQL): SQLite's file locks are per
-process, so the two libraries do not see each other's locks at all.
-Connection settings such as WAL and the busy timeout are the host's.
-
-A defect of `@libsql/client` 0.18.0, which the store cannot work around: a
-client whose `BEGIN` fails with `SQLITE_BUSY` keeps the failed statement
-open, and its next transaction fails at `COMMIT` with "SQL statements in
-progress". In rollback-journal mode the file can stay blocked even for a
-fresh client; in WAL mode a fresh client works. The store cannot reset a
-client it was handed. So a host should put the database in WAL mode, and
-replace its client after a `SQLITE_BUSY`.
-
-A storage limit of the SQLite store, not a rule of the package: SQLite does
-not give back every JavaScript string as it was bound. libSQL reads text
-back cut at its first NUL character (U+0000). Text that is not well-formed
-UTF-16 (a lone surrogate, `"\uD800"`) is bound as U+FFFD on Node and as
-nothing on Bun, so it reads back changed and could match another row's
-key. So `commit` refuses, before writing anything, a write that puts either
-in a plain text field (an id, a parent id, a title, a description, a
-timestamp, a dependency's ids), through a transaction's view as well. It
-rejects with a `RangeError` naming the field, such as `putTasks[0].title`.
-A `get` or delete by such a key finds nothing, as no row can hold one, and
-the constructor refuses such a `scope`. Metadata and tags are JSON, which
-escapes both, so they keep them.
-
-Every record that crosses the seam has a Zod schema: the task, the
-dependency edge, the snapshot, the write, and the event. Each record type is
-inferred from its schema, and `@foundry/tasks` exports `taskSchema`. Nothing
-parses them on the way into or out of a store.
-
-Every write that changes something carries `events`, one `TaskEvent`, the
-change fact `Tasks` builds, so a host's `onCommit` records it in the same
-atomic write:
-
-```ts
-interface TaskEvent {
-  type: "tasks.changed";
-  id: string; // unique to the fact
-  at: string; // ISO time the change was built; it does not order commits
-  tasks: { id; before: Task | null; after: Task | null }[];
-  dependencies: { added: TaskDependency[]; removed: TaskDependency[] };
-}
-```
-
-It is the net change against the records the write began from: each task
-put or removed, once, with its record before and after the whole batch
-(`before` is `null` for a creation, `after` for a removal), and each edge
-that now exists and did not, or the reverse. A task an operation only named,
-such as a parent or a dependency target, is not in it; an edge added and
-removed in one batch is in neither list; a batch that changes nothing has no
-events. `remove` carries the removed record and every edge it dropped.
-Both stores take events when `commit` is called as plain JSON, the rule
-every package store shares (`ownedEvents` in `@foundry/lib/plain-json`), and
-refuse a write whose events are not. `MemoryTaskStore` keeps none;
-`SqliteTaskStore` hands each write, events included, to `onCommit`.
-
-A store may also offer `transaction(work)`, and both stores here do: `Tasks`
-then runs each read-modify-write as `work(view)`, reading and committing
-through `view`, and the store lets no other write land in between, from any
-`Tasks` over it. A throw from `work` leaves nothing it committed through
-`view`. Without it, two `Tasks` instances over one store can still
-interleave; serialization is per instance.
-
-Each store takes one call at a time, so a call to the store itself from
-inside its own transaction's `work` (or from `onCommit`) could only wait for
-itself. It is refused at once with a `ReentrantCallError` from
-`@foundry/lib/turns` that says to use the view, or the transaction, instead.
-A caller that is merely concurrent with a transaction still waits its turn.
-The stores tell the two apart by asynchronous context, with
-`AsyncLocalStorage` from `node:async_hooks`. The package therefore needs a
-runtime that provides it: Node, Bun, Deno, or a worker runtime with Node
-compatibility, not a plain browser.
-
-`Turns` detects re-entry by asynchronous ancestry: a call refused is one
-made from work that descends from the running turn. It does not detect wait
-cycles, so two cases still deadlock:
-
-- A transaction that awaits a continuation registered outside it (a promise
-  chain set up before the transaction began) while that continuation calls
-  the outer store. The call descends from the outside caller, not from the
-  turn, so it queues behind the transaction that is waiting for it.
-- Two independent stores each taken inside the other's work in opposite
-  order: store A's transaction calls store B while store B's transaction
-  calls store A. Each call is independent of the other store's turn, so
-  both queue and neither turn ends.
-
-Use the view inside `work`, and do not hold one store's transaction while
-waiting on another's.
-
-## Correlation with workflows
-
-Tasks knows nothing about Jobs. A runner puts the task id in the Job's
-`links` when it dispatches, and supplies `inUse` to `Tasks` so a task cannot
-be removed while a Job still points at it.
 
 ## Scripts
 

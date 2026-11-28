@@ -80,17 +80,14 @@ it("compiles create and update (including status and parent moves) into atomic b
     ])
   ).toMatchObject({
     task: {
-      change: {
-        operations: [
-          {
-            input: { description: "the guide", title: "Write docs" },
-            key: "task",
-            kind: "task.create",
-            parent: { id: "tk-epic" },
-          },
-        ],
-      },
-      kind: "change",
+      kind: "create",
+      tasks: [
+        {
+          description: "the guide",
+          parentId: "tk-epic",
+          title: "Write docs",
+        },
+      ],
     },
     workspace: "ws-1",
   });
@@ -106,37 +103,25 @@ it("compiles create and update (including status and parent moves) into atomic b
       "tk-2",
     ]).task
   ).toEqual({
-    change: {
-      operations: [
-        {
-          kind: "task.update",
-          patch: { title: "New" },
-          task: { id: "tk-1" },
-        },
-        {
-          kind: "task.set_status",
-          status: "completed",
-          task: { id: "tk-1" },
-        },
-        {
-          kind: "task.move",
-          parent: { id: "tk-2" },
-          task: { id: "tk-1" },
-        },
-      ],
-    },
-    kind: "change",
+    kind: "update",
+    updates: [
+      {
+        id: "tk-1",
+        parentId: "tk-2",
+        status: "completed",
+        title: "New",
+      },
+    ],
   });
   for (const status of ["open", "active", "completed", "cancelled"] as const) {
     expect(task(["update", "tk-1", "--status", status]).task).toEqual({
-      change: {
-        operations: [{ kind: "task.set_status", status, task: { id: "tk-1" } }],
-      },
-      kind: "change",
+      kind: "update",
+      updates: [{ id: "tk-1", status }],
     });
   }
   expect(task(["update", "tk-1", "--root"]).task).toMatchObject({
-    change: { operations: [{ kind: "task.move", parent: null }] },
+    kind: "update",
+    updates: [{ id: "tk-1", parentId: null }],
   });
 });
 
@@ -149,13 +134,16 @@ it("reads tags as filters, on create, and as a replacement on update", () => {
   });
   expect(task(["list"]).task).toMatchObject({ query: { tags: undefined } });
   expect(task(["create", "T", "--tag", "a", "--tag", ""]).task).toMatchObject({
-    change: { operations: [{ input: { tags: ["a", ""], title: "T" } }] },
+    kind: "create",
+    tasks: [{ tags: ["a", ""], title: "T" }],
   });
   expect(task(["update", "tk-1", "--tag", "x"]).task).toMatchObject({
-    change: { operations: [{ patch: { tags: ["x"] } }] },
+    kind: "update",
+    updates: [{ id: "tk-1", tags: ["x"] }],
   });
   expect(task(["update", "tk-1", "--clear-tags"]).task).toMatchObject({
-    change: { operations: [{ patch: { tags: [] } }] },
+    kind: "update",
+    updates: [{ id: "tk-1", tags: [] }],
   });
 });
 
@@ -237,17 +225,14 @@ it("takes an option's value literally, even when it spells a global flag", () =>
     const args = task(["create", "Fix", "--description", value]);
     expect(args).toMatchObject({ command: "tasks", json: false });
     expect(args.task).toMatchObject({
-      change: {
-        operations: [
-          { input: { description: value, title: "Fix" }, kind: "task.create" },
-        ],
-      },
+      kind: "create",
+      tasks: [{ description: value, title: "Fix" }],
     });
   }
   expect(task(["update", "tk-1", "--title", "--json", "--json"])).toMatchObject(
     {
       json: true,
-      task: { change: { operations: [{ patch: { title: "--json" } }] } },
+      task: { kind: "update", updates: [{ id: "tk-1", title: "--json" }] },
     }
   );
 });

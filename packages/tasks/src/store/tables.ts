@@ -16,6 +16,7 @@ export const tasks = sqliteTable(
     id: text("id").$type<TaskId>().notNull(),
     metadata: text("metadata", { mode: "json" }).$type<JsonObject>().notNull(),
     parentId: text("parent_id").$type<TaskId>(),
+    path: text("path").notNull(),
     position: integer("position").notNull(),
     scope: text("scope").notNull(),
     settledAt: text("settled_at"),
@@ -28,6 +29,7 @@ export const tasks = sqliteTable(
     primaryKey({ columns: [table.scope, table.id] }),
     index("tasks_scope_position").on(table.scope, table.position),
     index("tasks_scope_parent").on(table.scope, table.parentId),
+    index("tasks_scope_path").on(table.scope, table.path),
     index("tasks_scope_status").on(table.scope, table.status),
   ]
 );

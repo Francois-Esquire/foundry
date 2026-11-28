@@ -1823,7 +1823,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         typeof command === "object" &&
         command !== null &&
         "kind" in command &&
-        command.kind === "change"
+        (command.kind === "create" ||
+          command.kind === "update" ||
+          command.kind === "remove")
       );
     }
     return (

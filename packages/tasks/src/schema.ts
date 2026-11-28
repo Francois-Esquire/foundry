@@ -5,6 +5,17 @@ export type TaskId = string & { readonly __brand: "TaskId" };
 
 const taskIdSchema = z.string().min(1) as unknown as z.ZodType<TaskId, string>;
 
+export const TASK_PATH_SEGMENT_WIDTH = 4;
+export const MAX_TASK_PATH_SEGMENT = 9999;
+
+const TASK_PATH_PATTERN = /^(?:000[1-9]|00[1-9]\d|0[1-9]\d{2}|[1-9]\d{3})+$/;
+
+export const taskPathSchema = z.string().regex(TASK_PATH_PATTERN);
+
+export function depthOfPath(path: string): number {
+  return path.length / TASK_PATH_SEGMENT_WIDTH - 1;
+}
+
 export const TASK_STATUSES = [
   "open",
   "active",
@@ -61,18 +72,28 @@ function unsafeProperty(
 
 const instant = z.iso.datetime();
 
-export const taskSchema = z.strictObject({
+export const taskObjectSchema = z.strictObject({
   createdAt: instant,
+  depth: z.int().min(0),
   description: z.string().nullable(),
   id: taskIdSchema,
   metadata: taskMetadataSchema,
   parentId: taskIdSchema.nullable(),
+  path: taskPathSchema,
   settledAt: instant.nullable(),
   status: taskStatusSchema,
   tags: z.array(z.string()).readonly(),
   title: z.string().min(1),
   updatedAt: instant,
 });
+
+export const taskSchema = taskObjectSchema.refine(
+  (task) => task.depth === depthOfPath(task.path),
+  {
+    message: "depth must match path",
+    path: ["depth"],
+  }
+);
 export type Task = Readonly<z.infer<typeof taskSchema>>;
 
 const storedTask = taskSchema.readonly();
