@@ -4,5 +4,4 @@ export const welder: SpriteSheet = {
   cell: 256,
   file: "welder.png",
   poses: ["blink", "left", "right", "wince"],
-  still: {},
 };

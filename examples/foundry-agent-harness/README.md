@@ -18,7 +18,7 @@ Clicking a character picks it.
 
 | Stop | Left and Right |
 | --- | --- |
-| Character | Pick one of nine: the Smith, Welder, Caster, Machinist, Rigger, Assayer, Stoker, Fitter, or the Automaton. The row shows as many as fit and slides to keep the choice in view. |
+| Character | Pick one of ten: the Smith, Welder, Caster, Machinist, Rigger, Assayer, Stoker, Fitter, Millwright, or the Automaton. The row shows as many as fit and slides to keep the choice in view. |
 | Model | Pick the model: `sonnet`, `opus`, or `haiku`. |
 | Effort | Raise or lower the effort: low, medium, or high. |
 
@@ -75,7 +75,7 @@ host with your tools, in the directory you start it from.
 | [`stories`](./stories) | Textbook stories for each block, the layout, and the view, and the sample threads they share with the tests. |
 | [`test`](./test) | The layout rendered from the sample threads, the view driven by keys, the hooks, the model, occupancy and the game's rules, the import and state rules, and every story rendered once. |
 | [`.claude/skills`](./.claude/skills) | The skills the worker gets. |
-| [`art`](./art), [`scripts/sprites.ts`](./scripts/sprites.ts) | The avatars' source strips, and `bun run sprites`, which turns them into the atlases under `src/assets/avatars`. Eye poses (blink and the glances) keep only the top of the face and mouth poses (the smirk) only the bottom, so the two layers combine freely: the Smith rests on a smirk, smiles now and then, and blinks or glances with either. |
+| [`art/sheets`](./art/sheets), [`src/assets/avatars`](./src/assets/avatars) | One finished sheet per avatar: a 5 by 5 grid of whole portraits on black, one column per health state and one row each for looking ahead, blinking, glancing left, glancing right and wincing (the Automaton's last row is its glowing grille). Every portrait sits at the same place in its cell, so a pose is drawn by swapping the whole cell. `art/sheets` holds the full-size sheets and `src/assets/avatars` the same sheets at 256-pixel cells, which is what the screen draws. Nothing builds them. |
 | `src/components/ui`, `src/hooks/use-theme.ts`, `src/lib` | [TermCN](https://www.termcn.dev) components, copied in by the shadcn CLI. |
 
 | Piece | From Marbles |

@@ -25,10 +25,6 @@ const GLANCE_LEFT = 0.6;
 const GLANCE_RIGHT = 0.75;
 const FLICKER = 0.95;
 
-const MOOD_TICKS = 75;
-const SMILE_TICKS = 40;
-const SMILE_ODDS = 0.3;
-
 export const HURT_TICKS = 10;
 const SHAKE_TICKS = 4;
 const SHAKE = 0.75;
@@ -73,22 +69,14 @@ function chance(a: number, b: number, salt: number): number {
   return wave - Math.floor(wave);
 }
 
-function glance(avatar: Avatar, health: Health, pose: Pose, at: number) {
-  const steady =
-    !avatar.sheet.poses.includes(pose) ||
-    (avatar.steady?.includes(pose) ?? false);
-  if (steady || avatar.sheet.still[pose]?.includes(health)) {
+function glance(avatar: Avatar, pose: Pose, at: number) {
+  if (!avatar.sheet.poses.includes(pose)) {
     return at < BLINK_TICKS ? "blink" : null;
   }
   return at < GLANCE_TICKS ? pose : null;
 }
 
-function idlePose({
-  avatar,
-  frame,
-  health,
-  seed,
-}: PortraitMoment): Pose | null {
+function idlePose({ avatar, frame, seed }: PortraitMoment): Pose | null {
   const at = frame % IDLE_TICKS;
   const roll = chance(seed, Math.floor(frame / IDLE_TICKS), 1);
   if (roll < SINGLE_BLINK) {
@@ -99,32 +87,16 @@ function idlePose({
     return at < BLINK_TICKS || second ? "blink" : null;
   }
   if (roll < GLANCE_LEFT) {
-    return glance(avatar, health, "left", at);
+    return glance(avatar, "left", at);
   }
   if (roll < GLANCE_RIGHT) {
-    return glance(avatar, health, "right", at);
+    return glance(avatar, "right", at);
   }
   if (avatar.flicker && roll < FLICKER) {
     const lit = chance(seed, Math.floor(frame / 2), 2) < FLICKER_ODDS;
     return at < FLICKER_TICKS && lit ? avatar.flicker : null;
   }
   return null;
-}
-
-function restingPose({
-  avatar,
-  frame,
-  health,
-  seed,
-}: PortraitMoment): Pose | null {
-  const { rest } = avatar;
-  if (!rest || avatar.sheet.still[rest]?.includes(health)) {
-    return null;
-  }
-  const smiles =
-    chance(seed, Math.floor(frame / MOOD_TICKS), 11) < SMILE_ODDS &&
-    frame % MOOD_TICKS < SMILE_TICKS;
-  return smiles ? null : rest;
 }
 
 function splatter(
@@ -215,11 +187,8 @@ export function portraitScene(moment: PortraitMoment): PortraitScene {
   const face = hurting
     ? (avatar.hurt[since % avatar.hurt.length] ?? [])
     : [idle];
-  const poses = [restingPose(moment), ...face].filter(
-    (pose): pose is Pose =>
-      pose !== null &&
-      avatar.sheet.poses.includes(pose) &&
-      !avatar.sheet.still[pose]?.includes(health)
+  const poses = face.filter(
+    (pose): pose is Pose => pose !== null && avatar.sheet.poses.includes(pose)
   );
   const spray = hurting
     ? splatter(avatar.wound, seed + (hurtAt ?? 0), since, severity)

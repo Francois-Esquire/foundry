@@ -17,14 +17,7 @@ export const HEALTH = [
 
 export type Health = (typeof HEALTH)[number];
 
-export const POSES = [
-  "smirk",
-  "blink",
-  "left",
-  "right",
-  "wince",
-  "glow",
-] as const;
+const POSES = ["blink", "left", "right", "wince", "glow"] as const;
 
 export type Pose = (typeof POSES)[number];
 
@@ -32,5 +25,4 @@ export interface SpriteSheet {
   readonly cell: number;
   readonly file: string;
   readonly poses: readonly Pose[];
-  readonly still: Partial<Record<Pose, readonly Health[]>>;
 }

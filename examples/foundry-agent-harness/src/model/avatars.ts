@@ -4,6 +4,7 @@ import { automaton } from "@/model/sprites/automaton";
 import { caster } from "@/model/sprites/caster";
 import { fitter } from "@/model/sprites/fitter";
 import { machinist } from "@/model/sprites/machinist";
+import { millwright } from "@/model/sprites/millwright";
 import { rigger } from "@/model/sprites/rigger";
 import { smith } from "@/model/sprites/smith";
 import { stoker } from "@/model/sprites/stoker";
@@ -26,9 +27,7 @@ export interface Avatar {
   readonly flicker?: Pose;
   readonly hurt: readonly (readonly Pose[])[];
   readonly name: string;
-  readonly rest?: Pose;
   readonly sheet: SpriteSheet;
-  readonly steady?: readonly Pose[];
   readonly wound: Wound;
 }
 
@@ -38,7 +37,6 @@ export const avatars = [
   {
     hurt: [["wince"]],
     name: "Smith",
-    rest: "smirk",
     sheet: smith,
     wound: flesh,
   },
@@ -46,7 +44,6 @@ export const avatars = [
     hurt: [["wince"]],
     name: "Welder",
     sheet: welder,
-    steady: ["left"],
     wound: flesh,
   },
   { hurt: [["wince"]], name: "Caster", sheet: caster, wound: flesh },
@@ -54,7 +51,8 @@ export const avatars = [
   { hurt: [["wince"]], name: "Rigger", sheet: rigger, wound: flesh },
   { hurt: [["wince"]], name: "Assayer", sheet: assayer, wound: flesh },
   { hurt: [["wince"]], name: "Stoker", sheet: stoker, wound: flesh },
-  { hurt: [], name: "Fitter", sheet: fitter, wound: flesh },
+  { hurt: [["wince"]], name: "Fitter", sheet: fitter, wound: flesh },
+  { hurt: [["wince"]], name: "Millwright", sheet: millwright, wound: flesh },
   {
     flicker: "glow",
     hurt: [["glow", "blink"], ["glow"]],

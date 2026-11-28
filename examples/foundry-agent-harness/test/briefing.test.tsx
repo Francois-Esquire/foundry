@@ -36,7 +36,7 @@ test("the menu lines up every character with the loadout and the toolkit", async
   expect(frame).toContain("WELDER");
   expect(frame).toContain("CASTER");
   expect(frame).not.toContain("AUTOMATON");
-  expect(frame).toContain("◂ 1/9 ▸");
+  expect(frame).toContain("◂ 1/10 ▸");
   expect(frame).toContain("SONNET");
   expect(frame).toContain("01 task-notes");
   expect(frame).toContain("←/→  Character");
@@ -49,10 +49,10 @@ test("Left and Right change the choice, Up and Down move between them, and Enter
   const ui = await mount(node, TALL);
 
   await press(ui, "ARROW_RIGHT");
-  expect(ui.captureCharFrame()).toContain("◂ 2/9 ▸");
+  expect(ui.captureCharFrame()).toContain("◂ 2/10 ▸");
   await press(ui, "ARROW_LEFT");
   await press(ui, "ARROW_LEFT");
-  expect(ui.captureCharFrame()).toContain("◂ 9/9 ▸");
+  expect(ui.captureCharFrame()).toContain("◂ 10/10 ▸");
   await press(ui, "ARROW_DOWN");
   expect(ui.captureCharFrame()).toContain("←/→  Model");
   await press(ui, "ARROW_RIGHT");
@@ -69,7 +69,7 @@ test("Left and Right change the choice, Up and Down move between them, and Enter
   expect(started).toEqual([]);
 
   await press(ui, "RETURN");
-  expect(started).toEqual([{ avatar: 8, effort: "low", model: "opus" }]);
+  expect(started).toEqual([{ avatar: 9, effort: "low", model: "opus" }]);
 });
 
 test("clicking a character picks it", async () => {
@@ -90,7 +90,7 @@ test("a narrow screen shows only the chosen character", async () => {
   expect(ui.captureCharFrame()).not.toContain("WELDER");
   await press(ui, "ARROW_RIGHT");
   expect(ui.captureCharFrame()).toContain("WELDER");
-  expect(ui.captureCharFrame()).toContain("◂ 2/9 ▸");
+  expect(ui.captureCharFrame()).toContain("◂ 2/10 ▸");
 });
 
 test("the geometry picks the biggest line-up that fits, then one character, then drops the extras", () => {
