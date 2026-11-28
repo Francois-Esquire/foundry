@@ -1,7 +1,7 @@
 import type { Diagnostic } from "./diagnose";
 import { diagnose } from "./diagnose";
 import type { Dialect } from "./dialect";
-import { plain } from "./dialect";
+import { foundry } from "./dialect";
 import type { Interpolated, Interpolation, PromptSegment } from "./interpolate";
 import { renderSegments } from "./interpolate";
 import type { Surface } from "./notation";
@@ -15,6 +15,8 @@ import type { Span } from "./spans";
 import { SpanSet } from "./spans";
 
 const PROMPT_BRAND: unique symbol = Symbol.for("@foundry/prompts/Prompt");
+const NON_BLANK = /\S/;
+const FOUNDRY_PARSER = new Parser(foundry);
 
 export interface RenderOptions {
   readonly siblings?: readonly Dialect[];
@@ -125,10 +127,10 @@ function normalizeSegments(
       }
       const previous = normalized.at(-1);
       if (previous?.kind === "text") {
-        normalized[normalized.length - 1] = {
+        normalized[normalized.length - 1] = Object.freeze({
           kind: "text",
           text: previous.text + segment.text,
-        };
+        });
       } else {
         normalized.push(Object.freeze({ kind: "text", text: segment.text }));
       }
@@ -163,7 +165,7 @@ export class Prompt {
   }
 
   get text(): string {
-    this.cachedText ??= this.render(plain).text;
+    this.cachedText ??= this.render(foundry).text;
     return this.cachedText;
   }
 
@@ -172,7 +174,7 @@ export class Prompt {
   }
 
   render(
-    dialect: Dialect = plain,
+    dialect: Dialect = foundry,
     options: RenderOptions = {}
   ): RenderedPrompt {
     const surface = options.surface ?? "message";
@@ -187,8 +189,7 @@ export class Prompt {
     const sources = layered(layers);
     const { diagnostics, fallbacks, symbols, text } = renderSegments(
       dialect,
-      this.segments,
-      surface
+      this.segments
     );
     const siblings = (options.siblings ?? []).filter(
       (item) => item !== dialect
@@ -225,6 +226,119 @@ export function isPrompt(value: unknown): value is Prompt {
   );
 }
 
+function stripParsedArguments(reference: PromptReference): PromptReference {
+  if (
+    (reference.kind === "command" ||
+      reference.kind === "skill" ||
+      reference.kind === "template") &&
+    reference.arguments !== undefined
+  ) {
+    return { kind: reference.kind, name: reference.name };
+  }
+  return reference;
+}
+
+function parseFoundryChunk(chunk: string, atStart: boolean): PromptSegment[] {
+  if (chunk.length === 0) {
+    return [];
+  }
+  const tokens = atStart
+    ? FOUNDRY_PARSER.tokenize(chunk)
+    : FOUNDRY_PARSER.tokenizeTemplate(["", chunk]);
+  const segments: PromptSegment[] = [];
+  for (const token of tokens) {
+    if (token.kind === "hole") {
+      continue;
+    }
+    if ("reference" in token) {
+      segments.push({
+        kind: "reference",
+        reference: stripParsedArguments(token.reference),
+      });
+    } else if (token.text.length > 0) {
+      segments.push({ kind: "text", text: token.text });
+    }
+  }
+  return segments;
+}
+
+function segmentHasContent(segment: PromptSegment): boolean {
+  return segment.kind === "reference" || NON_BLANK.test(segment.text);
+}
+
+function appendInterpolation(
+  segments: PromptSegment[],
+  value: Interpolation | undefined
+): boolean {
+  if (value === undefined) {
+    return false;
+  }
+  if (isPrompt(value)) {
+    let nonBlank = false;
+    for (const nested of value.segments) {
+      segments.push(nested);
+      nonBlank = nonBlank || segmentHasContent(nested);
+    }
+    return nonBlank;
+  }
+  const reference = referenceOf(value);
+  if (reference !== null) {
+    segments.push({ kind: "reference", reference });
+    return true;
+  }
+  const text = String(value);
+  if (text.length === 0) {
+    return false;
+  }
+  segments.push({ kind: "text", text });
+  return NON_BLANK.test(text);
+}
+
+function buildPrompt(
+  parseText: boolean,
+  first: TemplateStringsArray | string,
+  values: readonly Interpolation[]
+): Prompt {
+  if (typeof first === "string") {
+    if (first.length === 0) {
+      return new Prompt([]);
+    }
+    return new Prompt(
+      parseText
+        ? parseFoundryChunk(first, true)
+        : [{ kind: "text", text: first }]
+    );
+  }
+  const segments: PromptSegment[] = [];
+  let seenNonBlank = false;
+  for (const [index, chunk] of first.entries()) {
+    if (typeof chunk !== "string") {
+      throw new Error(
+        "Prompt template contains an invalid escape sequence; write `\\${` for a literal `${`."
+      );
+    }
+    if (chunk.length > 0) {
+      segments.push(
+        ...(parseText
+          ? parseFoundryChunk(chunk, !seenNonBlank)
+          : [{ kind: "text" as const, text: chunk }])
+      );
+      seenNonBlank = seenNonBlank || NON_BLANK.test(chunk);
+    }
+    if (appendInterpolation(segments, values[index])) {
+      seenNonBlank = true;
+    }
+  }
+  return new Prompt(segments);
+}
+
+export function rawPrompt(
+  first: TemplateStringsArray | string,
+  ...values: Interpolation[]
+): Prompt {
+  return buildPrompt(false, first, values);
+}
+
 export function prompt(
   strings: TemplateStringsArray,
   ...values: Interpolation[]
@@ -234,37 +348,7 @@ export function prompt(
   first: TemplateStringsArray | string,
   ...values: Interpolation[]
 ): Prompt {
-  if (typeof first === "string") {
-    return new Prompt(first.length > 0 ? [{ kind: "text", text: first }] : []);
-  }
-  const segments: PromptSegment[] = [];
-  for (const [index, chunk] of first.entries()) {
-    if (typeof chunk !== "string") {
-      throw new Error(
-        "Prompt template contains an invalid escape sequence; write `\\${` for a literal `${`."
-      );
-    }
-    if (chunk.length > 0) {
-      segments.push({ kind: "text", text: chunk });
-    }
-    const value = values[index];
-    if (value === undefined) {
-      continue;
-    }
-    if (isPrompt(value)) {
-      for (const nested of value.segments) {
-        segments.push(nested);
-      }
-      continue;
-    }
-    const reference = referenceOf(value);
-    if (reference !== null) {
-      segments.push({ kind: "reference", reference });
-      continue;
-    }
-    segments.push({ kind: "text", text: String(value) });
-  }
-  return new Prompt(segments);
+  return buildPrompt(true, first, values);
 }
 
 function locate(

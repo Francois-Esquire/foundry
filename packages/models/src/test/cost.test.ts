@@ -102,7 +102,6 @@ describe("costFromUsage", () => {
       outputTokens: 1000,
       uncachedInputTokens: 10_000,
     });
-    // Gross input is 100_000 -> mid tier (input 2.4, output 12)
     expect(c.input).toBeCloseTo((10_000 / 1e6) * 2.4);
     expect(c.cacheRead).toBeCloseTo((90_000 / 1e6) * 0.24);
     expect(c.output).toBeCloseTo((1000 / 1e6) * 12);

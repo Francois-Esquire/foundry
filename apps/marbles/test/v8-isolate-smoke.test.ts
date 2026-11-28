@@ -44,17 +44,17 @@ import {
 import { Turns } from "@foundry/lib/turns";
 import {
   assemble,
+  direct,
+  foundry,
   Prompt,
-  plain,
   prompt,
-  ref,
 } from "@foundry/prompts";
 import { claudeCode } from "@foundry/prompts/providers/claude-code";
 import { codex } from "@foundry/prompts/providers/codex";
 import { pi } from "@foundry/prompts/providers/pi";
 import { billingAccount, createUsage } from "@foundry/usage";
 import {
-  defineUsageProvider,
+  defineProvider,
   spendCap,
   window as usageWindow,
 } from "@foundry/usage/provider";
@@ -178,12 +178,12 @@ globalThis.__smokeResult = (async () => {
     turnRan,
   };
 
-  const composedPrompt = prompt\`hello \${ref.skill("isolate")}\`;
+  const composedPrompt = prompt\`hello $isolate\`;
   const renderedPrompt = composedPrompt.render(claudeCode).text;
-  const plainPromptText = composedPrompt.render(plain).text;
+  const plainPromptText = composedPrompt.render(direct).text;
   const promptApiType = typeof Prompt;
   const customPrompts = assemble({
-    dialects: { claude: claudeCode, codex, pi },
+    dialects: { claude: claudeCode, codex, foundry, pi },
     sources: [{ skill: ["inspect"] }],
   });
   const plainLayer = { skill: ["extra"] };
@@ -194,7 +194,7 @@ globalThis.__smokeResult = (async () => {
   const usage = createUsage({
     clock: usageClock,
   });
-  const smokeProvider = defineUsageProvider({
+  const smokeProvider = defineProvider({
     credential: ({ id }: { readonly id: string }) => id,
     id: "smoke-provider",
     limits: async () => ({

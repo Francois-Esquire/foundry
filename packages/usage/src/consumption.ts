@@ -54,8 +54,6 @@ export const listPrices = (
   const pricing = createCatalogPricing(catalog);
   return (model, counts) => {
     const outputTokens = counts.outputTokens ?? 0;
-    // Provider histories report reasoningTokens as a subset of outputTokens;
-    // only bill extra reasoning tokens if outputTokens was omitted or smaller.
     const extraReasoning = Math.max(
       0,
       (counts.reasoningTokens ?? 0) - outputTokens

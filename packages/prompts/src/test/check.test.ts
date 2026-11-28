@@ -5,11 +5,11 @@ import {
   check,
   cookedToRaw,
   Dialect,
+  direct,
   isPromptReference,
   isSource,
   notation,
   Parser,
-  plain,
   prompt,
   REFERENCE,
   type Referenceable,
@@ -59,7 +59,11 @@ describe("references by symbol", () => {
       name: "github",
     });
     expect(isPromptReference(ref.skill("x"))).toBe(true);
-    expect(isPromptReference({ kind: "agent", name: "fake" })).toBe(false);
+    expect(isPromptReference({ kind: "agent", name: "real" })).toBe(true);
+    expect(isPromptReference({ kind: "custom", name: "fake" })).toBe(false);
+    expect(isPromptReference({ kind: "file", name: "missing-path" })).toBe(
+      false
+    );
     expect(referenceOf({ id: "reviewer", kind: "agent" })).toBeNull();
     expect(referenceOf("text")).toBeNull();
     expect(referenceOf(3)).toBeNull();
@@ -92,9 +96,12 @@ describe("references by symbol", () => {
     ).toBe(true);
   });
 
-  it("inserts a rendered prompt as its text and reads its references from the text", () => {
+  it("requires explicit .text instead of accepting a RenderedPrompt as an interpolation", () => {
     const inner = prompts.claude`look at @src/a.ts`;
-    const outer = prompts.claude`Use ${inner}`;
+    // @ts-expect-error: nest a Prompt instead of a RenderedPrompt to avoid leaking dialect syntax.
+    const invalid = () => prompt`Use ${inner}`;
+    expect(typeof invalid).toBe("function");
+    const outer = prompts.claude`Use ${inner.text}`;
     expect(outer.text).toBe("Use look at @src/a.ts");
     expect(outer.diagnostics).toEqual([]);
     expect(outer.references).toEqual([
@@ -251,8 +258,8 @@ describe("check", () => {
     expect(found[0]?.message).toContain('reads a skill as "/review"');
   });
 
-  it("flags foreign CLI notation inside a plain prompt when siblings and sources are provided", () => {
-    const found = check(plain, ["Use /review here"], {
+  it("flags foreign CLI notation inside a direct prompt when siblings and sources are provided", () => {
+    const found = check(direct, ["Use /review here"], {
       siblings: STOCK,
       sources: { skill: ["review"] },
     });
@@ -260,7 +267,7 @@ describe("check", () => {
       expect.objectContaining({
         code: "foreign-notation",
         message:
-          '"/review" is Claude Code notation; Plain text has no notation for a skill.',
+          '"/review" is Claude Code notation; Direct has no notation for a skill.',
         severity: "error",
       }),
     ]);

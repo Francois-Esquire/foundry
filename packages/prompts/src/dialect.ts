@@ -1,4 +1,5 @@
-import type { Notation, Surface } from "./notation";
+import type { Notation } from "./notation";
+import { notation } from "./notation";
 import type {
   ArgumentSelector,
   PromptReference,
@@ -9,7 +10,6 @@ import { namesSource, type PromptNames } from "./source";
 
 export interface WriteContext {
   readonly atStart: boolean;
-  readonly surface: Surface;
 }
 
 export type FallbackRenderer = (
@@ -123,9 +123,32 @@ export class Dialect {
   }
 }
 
-export const plain = new Dialect({
+export const foundry = new Dialect({
+  id: "foundry",
+  label: "Foundry",
+  notations: [
+    notation.escape({ id: "foundry/escape", sequence: "$$" }),
+    notation.invocation({
+      id: "foundry/command",
+      kind: "command",
+      position: "start",
+      sigil: "/",
+    }),
+    notation.agentMention({ id: "foundry/agent" }),
+    notation.mention({ id: "foundry/file" }),
+    notation.variable({ id: "foundry/variable" }),
+    notation.placeholder({
+      forms: ["all", "indexed", "positional", "named-upper"],
+      id: "foundry/argument",
+    }),
+    notation.invocation({ id: "foundry/skill", kind: "skill", sigil: "$" }),
+    notation.inlineShell({ id: "foundry/shell" }),
+  ],
+});
+
+export const direct = new Dialect({
   id: "direct",
-  label: "Plain text",
+  label: "Direct",
   notations: [],
   prose: true,
 });

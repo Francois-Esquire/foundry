@@ -1,9 +1,9 @@
 import type { Dialect } from "./dialect";
-import { plain } from "./dialect";
+import { foundry } from "./dialect";
 import type { Interpolation } from "./interpolate";
 import type { Surface } from "./notation";
 import type { Prompt, RenderedPrompt } from "./prompt";
-import { isPrompt, prompt } from "./prompt";
+import { isPrompt, prompt, rawPrompt } from "./prompt";
 import type { PromptSource } from "./source";
 import { isSource, layered, namesSource, type PromptNames } from "./source";
 
@@ -132,7 +132,7 @@ export function assemble<D extends Record<string, Dialect>>(
     },
     render(input, dialect, override) {
       const authored = isPrompt(input) ? input : prompt(input);
-      return renderWith(authored, dialect ?? plain, override);
+      return renderWith(authored, dialect ?? foundry, override);
     },
     strict: options.strict ?? false,
     surface: options.surface ?? "message",
@@ -143,8 +143,7 @@ export function assemble<D extends Record<string, Dialect>>(
       first: TemplateStringsArray | string,
       ...values: Interpolation[]
     ): RenderedPrompt => {
-      const authored =
-        typeof first === "string" ? prompt(first) : prompt(first, ...values);
+      const authored = rawPrompt(first, ...values);
       return renderWith(authored, dialect);
     };
     return Object.assign(author, { dialect });

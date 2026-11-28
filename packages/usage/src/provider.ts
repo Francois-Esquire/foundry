@@ -16,7 +16,7 @@ interface ProviderDefinition<Id extends string, O extends object, C> {
 
 type AccountOptions<O> = O & { readonly name?: string };
 
-export interface DefinedUsageProvider<Id extends string, O extends object>
+export interface DefinedProvider<Id extends string, O extends object>
   extends Provider {
   defaultAccount(): Promise<Account | undefined>;
   readonly id: Id;
@@ -27,9 +27,9 @@ export interface DefinedUsageProvider<Id extends string, O extends object>
   ): Account;
 }
 
-export const defineUsageProvider = <Id extends string, O extends object, C>(
+export const defineProvider = <Id extends string, O extends object, C>(
   definition: ProviderDefinition<Id, O, C>
-): DefinedUsageProvider<Id, O> => {
+): DefinedProvider<Id, O> => {
   const account = (options = {} as AccountOptions<O>): Account => {
     const { name = definition.id, ...rest } = options;
     const credential = definition.credential(rest as O);
@@ -47,7 +47,7 @@ export const defineUsageProvider = <Id extends string, O extends object, C>(
       return found && account(found);
     },
     id: definition.id,
-  }) as DefinedUsageProvider<Id, O>;
+  }) as DefinedProvider<Id, O>;
   return provider;
 };
 

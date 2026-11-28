@@ -807,14 +807,14 @@ billing identity. It also exports these types:
 | Commands | `CommandResult`, `Exec`, `ExecOptions` |
 | Queue | `QueueOptions` |
 | Triggers | `Schedule`, `ScheduleBuilder`, `MonitorBuilder`, `CalendarSlot`, `Weekday`, `Trigger`, `MonitorContext`, `MonitorHandler`, `Change`, `FileChange`, `HttpChange` |
-| Usage | `Account`, `AccountCallOptions`, `AdminKeySource`, `Snapshot`, `Identity`, `Limit`, `ManagedBilling`, `ProviderDetails`, `Window`, `SpendCap`, `SpendReading`, `Budget`, `BillingAccountOptions`, `Balance`, `CreditBalance`, `Headroom`, `Money`, `Credits`, `Duration`, `Span`, `Consumption`, `SessionConsumption`, `Quantities`, `Charge`, `QueryOptions`, `QueryAllOptions`, `DurationText` |
+| Usage | `Account`, `Snapshot`, `Identity`, `Limit`, `ProviderDetails`, `Window`, `SpendCap`, `Budget`, `Balance`, `CreditBalance`, `Headroom`, `Money`, `Credits`, `Duration`, `Span`, `Consumption`, `SessionConsumption`, `Quantities`, `Charge`, `QueryOptions`, `QueryAllOptions`, `DurationText`, `Usage` |
 
 The main entry also exports `prompt`, `Prompt`, `RenderedPrompt`,
-`PromptError`, `isPrompt`, `plain`, `assemble`, `ref`, `REFERENCE`, and
-`isReferenceable`: use the composable `prompt` template tag for both agent
-system prompts and user turns, and Marbles compiles it against the resolved
-provider instance's dialect (or semantic prose via `plain` for direct API
-providers). See [Prompts](/prompts).
+`PromptError`, `isPrompt`, `foundry`, `direct`, `assemble`, `ref`, `REFERENCE`,
+and `isReferenceable`: author prompts directly in Foundry syntax (`$skill`,
+`@file`, `@"agent (agent)"`) or interpolate handles like `${reviewer}`, and
+Marbles compiles them against the resolved provider instance's dialect (or
+semantic prose via `direct` for direct API providers). See [Prompts](/prompts).
 
 The main entry also exports `tasks`, the workspace's backlog, with the
 `Tasks` class, `MemoryTaskStore`, and `TaskError` beside it. A module imports

@@ -550,7 +550,21 @@ export function hostUsage(): Usage | undefined {
   if (context !== undefined && !state.contextBindings.has(context)) {
     return context.providerUsage;
   }
-  return activeHost()?.providerUsage;
+  const hosting = answering("usage");
+  if (hosting === undefined && state.hostState === "unhosted") {
+    return;
+  }
+  if (hosting !== undefined) {
+    return hosting.runtime.providerUsage;
+  }
+  if (state.hostState === "loading") {
+    throw new WorkspaceLoadingError(
+      "usage: the workspace's usage is not available while its source loads; use it in a step, an observe handler, or once the host has started"
+    );
+  }
+  throw new Error(
+    "usage: the workspace host that held these accounts was disposed; nothing was read or written"
+  );
 }
 
 export function hostTaskStore(): TaskStore | undefined {

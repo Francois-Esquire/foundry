@@ -23,10 +23,7 @@ import { canonicalizeJson } from "@foundry/lib/json";
 import type { ModelSelection, Models, Resolution } from "@foundry/models";
 import { observeAgentTurn } from "@foundry/models";
 import type { Dialect, Prompt, PromptNames } from "@foundry/prompts";
-import { PromptError, plain } from "@foundry/prompts";
-import { claudeCode as claudeCodeDialect } from "@foundry/prompts/providers/claude-code";
-import { codex as codexDialect } from "@foundry/prompts/providers/codex";
-import { pi as piDialect } from "@foundry/prompts/providers/pi";
+import { direct, PromptError } from "@foundry/prompts";
 import type { Container } from "@foundry/sandbox";
 import { DEFAULT_SANDBOX_WORKING_DIRECTORY } from "@foundry/sandbox";
 import type { Output } from "ai";
@@ -154,19 +151,8 @@ export interface AgentTurns {
   ): SessionStream<OUTPUT>;
 }
 
-const STOCK_DIALECTS: Readonly<Record<string, Dialect>> = {
-  "claude-code": claudeCodeDialect,
-  codex: codexDialect,
-  pi: piDialect,
-};
-const ALL_STOCK_DIALECTS: readonly Dialect[] = Object.values(STOCK_DIALECTS);
-
-function dialectFor(
-  deps: AgentsDeps,
-  providerId: string,
-  harness: string
-): Dialect {
-  return deps.dialectOf?.(providerId) ?? STOCK_DIALECTS[harness] ?? plain;
+function dialectFor(deps: AgentsDeps, providerId: string): Dialect {
+  return deps.dialectOf?.(providerId) ?? direct;
 }
 
 function promptSourcesOf(
@@ -878,10 +864,8 @@ async function openBuilt<OUTPUT extends Output.Output>(
       ? undefined
       : resolveTurnLimit(options.maxTurns, turnLimitMode(resolution));
   const resolvedSkills = await deps.skills(definition.skills);
-  const dialect = dialectFor(deps, resolution.provider, executor.harness);
-  const siblings = deps.dialects?.().length
-    ? deps.dialects()
-    : ALL_STOCK_DIALECTS;
+  const dialect = dialectFor(deps, resolution.provider);
+  const siblings = deps.dialects?.() ?? [];
   const sources = promptSourcesOf(deps, resolvedSkills, mcp);
   const compile = (authored: Prompt): string =>
     compilePrompt(authored, dialect, {

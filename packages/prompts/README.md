@@ -25,28 +25,29 @@ in `@foundry/core/agents`. This package extends it with prompt-only kinds
 
 ## Usage
 
-Author dialect-independent prompts with the `prompt` template tag and compose
-them freely without flattening inner references:
+Author dialect-independent prompts with the `prompt` template tag using
+Foundry's base syntax (`$skill`, `@file`, `@"agent (agent)"`) and compose them
+freely without flattening inner references:
 
 ```typescript
-import { plain, prompt, ref } from "@foundry/prompts";
+import { direct, prompt } from "@foundry/prompts";
 import { claudeCode } from "@foundry/prompts/providers/claude-code";
 import { codex } from "@foundry/prompts/providers/codex";
 import { pi } from "@foundry/prompts/providers/pi";
 
-const header = prompt`Use ${ref.skill("code-review")} on ${ref.file("src/auth")}.`;
-const body = prompt`Ask ${ref.agent("reviewer")} and check ${ref.mcp("github")}.`;
+const header = prompt`Use $code-review on @src/auth.`;
+const body = prompt`Ask @"reviewer (agent)".`;
 const review = prompt`${header}\n${body}`;
 
-review.references; // [skill("code-review"), file("src/auth"), agent("reviewer"), mcp("github")]
+review.references; // [skill("code-review"), file("src/auth"), agent("reviewer")]
 review.render(claudeCode).text;
-// 'Use /code-review on @src/auth.\nAsk @"reviewer (agent)" and check MCP server "github".'
+// 'Use /code-review on @src/auth.\nAsk @"reviewer (agent)".'
 review.render(codex).text;
-// 'Use $code-review on @src/auth.\nAsk agent "reviewer" and check MCP server "github".'
+// 'Use $code-review on @src/auth.\nAsk agent "reviewer".'
 review.render(pi).text;
-// 'Use skill "code-review" on @src/auth.\nAsk agent "reviewer" and check MCP server "github".'
-review.render(plain).text;
-// 'Use skill "code-review" on `src/auth`.\nAsk agent "reviewer" and check MCP server "github".'
+// 'Use skill "code-review" on @src/auth.\nAsk agent "reviewer".'
+review.render(direct).text;
+// 'Use skill "code-review" on `src/auth`.\nAsk agent "reviewer".'
 ```
 
 `render(dialect, { surface?, sources?, siblings?, strict? })` returns a
@@ -102,7 +103,7 @@ A closed set of codes:
 - `unresolved-reference` (`error`): no source layer and no built-in has the name.
 - `foreign-notation` (`error`): a known skill or agent written with a sibling dialect's sigil.
 - `misread-reference` (`error`): an interpolated reference the dialect wrote, then read back as a different reference (e.g. `ref.skill("review")` at the start of a Claude Code prompt collides with the built-in `/review` command).
-- `unsupported-reference` (`warning`): an interpolated reference the dialect cannot write at that position or kind, rendered using semantic fallback text instead of broken CLI notation (e.g. Pi's start-only `/skill:` mid-sentence, or an agent mention in Codex). `plain` is a prose dialect and emits no `unsupported-reference` warning.
+- `unsupported-reference` (`warning`): an interpolated reference the dialect cannot write at that position or kind, rendered using semantic fallback text instead of broken CLI notation (e.g. Pi's start-only `/skill:` mid-sentence, or an agent mention in Codex). `direct` is a prose dialect and emits no `unsupported-reference` warning.
 - `template-only` (`warning`): notation substituted only in a template file, found on the `message` surface.
 - `consumed-by-harness` (`warning`): a leading command or `!` shell line handled by the harness itself.
 

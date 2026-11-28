@@ -567,11 +567,11 @@ console.log(all.length);
     writeFileSync(
       join(consumer, "prompt.ts"),
       `
-import { Prompt, plain, prompt, ref } from "@foundry.sh/marbles";
-const review: Prompt = prompt\`\${ref.skill("code-review")}, then ask \${ref.agent("reviewer")}.\`;
-const nested: Prompt = prompt\`\${review} Use \${ref.file("AGENTS.md")}.\`;
+import { direct, Prompt, prompt } from "@foundry.sh/marbles";
+const review: Prompt = prompt\`$code-review, then ask @"reviewer (agent)".\`;
+const nested: Prompt = prompt\`\${review} Use @AGENTS.md.\`;
 // Prompt is a class at run time too, as the declarations say.
-console.log(nested.render(plain).text, "|", review instanceof Prompt);
+console.log(nested.render(direct).text, "|", review instanceof Prompt);
 `
     );
     writeFileSync(

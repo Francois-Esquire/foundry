@@ -1,8 +1,7 @@
 import type { Referenceable } from "@foundry/core/agents";
 import type { Diagnostic } from "./diagnose";
 import type { Dialect, WriteContext } from "./dialect";
-import type { Surface } from "./notation";
-import type { Prompt, RenderedPrompt } from "./prompt";
+import type { Prompt } from "./prompt";
 import type { PromptReference } from "./reference";
 import { indefinite } from "./reference";
 import type { Span } from "./spans";
@@ -27,8 +26,7 @@ export interface RenderedSegments {
 
 export function renderSegments(
   dialect: Dialect,
-  segments: readonly PromptSegment[],
-  surface: Surface
+  segments: readonly PromptSegment[]
 ): RenderedSegments {
   const parts: string[] = [];
   const diagnostics: Diagnostic[] = [];
@@ -51,7 +49,7 @@ export function renderSegments(
       continue;
     }
     const { reference } = segment;
-    const context: WriteContext = { atStart: !seenNonBlank, surface };
+    const context: WriteContext = { atStart: !seenNonBlank };
     const written = dialect.write(reference, context);
     if (written !== null) {
       symbols.push({
@@ -68,7 +66,7 @@ export function renderSegments(
       const article = indefinite(reference.kind);
       const startOnly =
         !context.atStart &&
-        dialect.write(reference, { atStart: true, surface }) !== null;
+        dialect.write(reference, { atStart: true }) !== null;
       diagnostics.push({
         code: "unsupported-reference",
         message: startOnly
@@ -89,6 +87,5 @@ export type Interpolation =
   | Prompt
   | PromptReference
   | Referenceable
-  | RenderedPrompt
   | number
   | string;

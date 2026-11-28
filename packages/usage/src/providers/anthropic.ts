@@ -16,7 +16,7 @@ import {
 } from "../billing-account";
 import { consumptionOf, listPrices } from "../consumption";
 import { spendCap } from "../limit";
-import { defineUsageProvider } from "../provider";
+import { defineProvider } from "../provider";
 import type { Account, AccountCallOptions } from "../usage";
 import { readClaudeHistory } from "./anthropic/history";
 import { type ClaudeQuery, readClaudeLimits } from "./anthropic/limits";
@@ -24,7 +24,7 @@ import { childEnv, type Env, exists, expandHome, which } from "./machine";
 
 export type { AnthropicDetails } from "./anthropic/limits";
 
-export interface AnthropicAccountOptions {
+export interface AnthropicOptions {
   readonly binPath?: string;
   readonly catalog?: ModelsDevCatalogSource;
   readonly configDir?: string;
@@ -98,8 +98,8 @@ export const createAnthropic = (machine: AnthropicMachine = {}) => {
       home
     );
 
-  return defineUsageProvider({
-    credential: (options: AnthropicAccountOptions): AnthropicCredential => {
+  return defineProvider({
+    credential: (options: AnthropicOptions): AnthropicCredential => {
       const env = envOf(options.env);
       const home = homeOf(options.env);
       return {

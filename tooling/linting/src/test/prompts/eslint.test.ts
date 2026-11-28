@@ -397,7 +397,7 @@ describe("foreign-notation", () => {
             endColumn: 19,
             line: 1,
             message:
-              '"/review" is Claude Code notation; Plain text has no notation for a skill.',
+              '"/review" is Claude Code notation; Foundry reads a skill as "$review".',
           },
         ],
         settings: { foundry: { prompts: { skills: ["review"] } } },

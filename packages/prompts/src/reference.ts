@@ -1,26 +1,18 @@
 import { isReferenceable, REFERENCE } from "@foundry/core/agents";
 import type { Span } from "./spans";
 
-const PROMPT_REFERENCE: unique symbol = Symbol.for(
-  "@foundry/prompts/reference"
-);
-
-function brand<T extends object>(reference: T): T {
-  Object.defineProperty(reference, PROMPT_REFERENCE, {
-    enumerable: false,
-    value: true,
-  });
-  return reference;
-}
+const INVOCATION_KINDS: ReadonlySet<string> = new Set([
+  "command",
+  "skill",
+  "template",
+]);
 
 export function invoked<K extends InvocationKind>(
   kind: K,
   name: string,
   args?: string
 ): Invoked<K> {
-  const value: Invoked<K> =
-    args === undefined ? { kind, name } : { arguments: args, kind, name };
-  return brand(value);
+  return args === undefined ? { kind, name } : { arguments: args, kind, name };
 }
 
 export function nameOf(reference: PromptReference): string | undefined {
@@ -40,10 +32,44 @@ export function indefinite(kind: PromptReferenceKind): "a" | "an" {
   return AN_KINDS.has(kind) ? "an" : "a";
 }
 
+function isArgumentSelector(value: unknown): value is ArgumentSelector {
+  if (typeof value !== "object" || value === null || !("by" in value)) {
+    return false;
+  }
+  const selector = value as Record<string, unknown>;
+  if (selector.by === "all") {
+    return true;
+  }
+  if (selector.by === "name") {
+    return typeof selector.name === "string";
+  }
+  return selector.by === "position" && typeof selector.index === "number";
+}
+
 export function isPromptReference(value: unknown): value is PromptReference {
-  return (
-    typeof value === "object" && value !== null && PROMPT_REFERENCE in value
-  );
+  if (typeof value !== "object" || value === null || !("kind" in value)) {
+    return false;
+  }
+  const candidate = value as Record<string, unknown>;
+  const { kind } = candidate;
+  if (typeof kind !== "string") {
+    return false;
+  }
+  if (
+    kind === "agent" ||
+    kind === "mcp" ||
+    kind === "variable" ||
+    INVOCATION_KINDS.has(kind)
+  ) {
+    return typeof candidate.name === "string";
+  }
+  if (kind === "file") {
+    return typeof candidate.path === "string";
+  }
+  if (kind === "shell") {
+    return typeof candidate.command === "string";
+  }
+  return kind === "argument" && isArgumentSelector(candidate.selector);
 }
 
 export function referenceOf(value: unknown): PromptReference | null {
@@ -54,34 +80,32 @@ export function referenceOf(value: unknown): PromptReference | null {
 }
 
 export const ref = {
-  agent: (name: string): PromptReference => brand({ kind: "agent", name }),
+  agent: (name: string): PromptReference => ({ kind: "agent", name }),
   argument: (selector?: number | string): PromptReference => {
     if (selector === undefined) {
-      return brand({ kind: "argument", selector: { by: "all" } });
+      return { kind: "argument", selector: { by: "all" } };
     }
     if (typeof selector === "number") {
-      return brand({
+      return {
         kind: "argument",
         selector: { by: "position", index: selector },
-      });
+      };
     }
-    return brand({
+    return {
       kind: "argument",
       selector: { by: "name", name: selector },
-    });
+    };
   },
   command: (name: string, args?: string): PromptReference =>
     invoked("command", name, args),
-  file: (path: string): PromptReference => brand({ kind: "file", path }),
-  mcp: (name: string): PromptReference => brand({ kind: "mcp", name }),
-  shell: (command: string): PromptReference =>
-    brand({ command, kind: "shell" }),
+  file: (path: string): PromptReference => ({ kind: "file", path }),
+  mcp: (name: string): PromptReference => ({ kind: "mcp", name }),
+  shell: (command: string): PromptReference => ({ command, kind: "shell" }),
   skill: (name: string, args?: string): PromptReference =>
     invoked("skill", name, args),
   template: (name: string, args?: string): PromptReference =>
     invoked("template", name, args),
-  variable: (name: string): PromptReference =>
-    brand({ kind: "variable", name }),
+  variable: (name: string): PromptReference => ({ kind: "variable", name }),
 } as const;
 
 export type ArgumentSelector =

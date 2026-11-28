@@ -2,7 +2,7 @@ import type { Consumption } from "@foundry/usage";
 import {
   balance,
   credits,
-  defineUsageProvider,
+  defineProvider,
   type Reading,
   spendCap,
   window,
@@ -47,7 +47,7 @@ interface FakeOptions {
 
 const fakeProvider = (options: FakeOptions = {}) => {
   const asked = { detect: 0, history: [] as Date[], limits: [] as string[] };
-  const provider = defineUsageProvider({
+  const provider = defineProvider({
     credential: ({ dir }: { readonly dir?: string }) => dir ?? "default",
     detect: async () => {
       asked.detect += 1;
@@ -119,7 +119,6 @@ describe("adding, inspecting, and reconciling accounts", () => {
     const { asked, provider } = fakeProvider();
     const custom = provider({ dir: "custom" });
     usage.add(custom);
-    // Registering the provider after adding an account succeeds cleanly.
     usage.use(provider);
     expect(() => usage.use(provider)).toThrow('"fake" is registered');
     expect(await usage.initialize()).toEqual([custom]);
@@ -127,7 +126,6 @@ describe("adding, inspecting, and reconciling accounts", () => {
     await usage.query("fake");
     expect(asked.limits).toEqual(["custom"]);
 
-    // Billing account named after a provider is not misclassified as a default CLI account.
     const billed = createUsage();
     billed.add(
       anthropicBilling({
@@ -361,7 +359,7 @@ describe("querying", () => {
         return reading(dir);
       },
     });
-    const failing = defineUsageProvider({
+    const failing = defineProvider({
       credential: ({ down = false }: { readonly down?: boolean }) => down,
       history: () => Promise.reject(new Error("history is unreadable")),
       id: "failing",

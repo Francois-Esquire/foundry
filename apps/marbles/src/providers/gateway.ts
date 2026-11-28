@@ -2,7 +2,7 @@ import {
   gatewayModels,
   gatewayProvider,
 } from "@foundry/models/providers/gateway";
-import { plain } from "@foundry/prompts";
+import { direct } from "@foundry/prompts";
 import { z } from "zod";
 import type { ProviderPlugin } from "~/lib/providers/plugins";
 
@@ -26,7 +26,7 @@ function gatewayConfig(
 export const gateway: ProviderPlugin<z.infer<typeof GATEWAY>> = {
   catalog: () => [],
   create: ({ defaults, env, id, models, settings }) => ({
-    dialect: plain,
+    dialect: direct,
     provider: gatewayProvider({
       config: gatewayConfig(settings, env),
       id,

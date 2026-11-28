@@ -23,9 +23,11 @@ _Avoid_: output, compiled string
 
 **Dialect**:
 The grammar one harness reads and writes a prompt with, plus its built-ins
-and fallback rendering rules. Stock harness dialects (`claude-code`, `codex`,
-`pi`) live at opt-in provider subpaths; `plain` is the direct prose dialect
-for API models without harness notation. A value; it reads no text on its own.
+and fallback rendering rules. `foundry` is the base authoring dialect (`$skill`,
+`@file`, `@"agent (agent)"`, `/command`, `$ARGUMENTS`, `${VAR}`, `` !`cmd` ``)
+that `prompt` parses directly; `direct` is the prose dialect for API models
+without harness notation. Stock harness dialects (`claude-code`, `codex`, `pi`)
+live at opt-in provider subpaths. A value; it reads no text on its own.
 _Avoid_: syntax, language, flavor, mode
 
 **Notation**:

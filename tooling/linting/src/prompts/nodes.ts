@@ -1,4 +1,4 @@
-import { cookedToRaw, type Dialect, plain } from "@foundry/prompts";
+import { cookedToRaw, type Dialect, foundry } from "@foundry/prompts";
 import type { ESTree } from "@oxlint/plugins";
 
 export interface PromptNode {
@@ -104,14 +104,19 @@ function dialectOf(
 
 function tagDialect(
   callee: ESTree.Expression,
-  dialects: Readonly<Record<string, Dialect>>
+  dialects: Readonly<Record<string, Dialect>>,
+  allowBarePrompt: boolean
 ): Dialect | undefined {
-  if (callee.type === "Identifier" && callee.name === "prompt") {
-    return plain;
+  if (
+    allowBarePrompt &&
+    callee.type === "Identifier" &&
+    callee.name === "prompt"
+  ) {
+    return foundry;
   }
   const name = memberName(callee);
   if (name === "prompt") {
-    return plain;
+    return foundry;
   }
   return dialectOf(dialects, name);
 }
@@ -122,10 +127,10 @@ export function promptOf(
   text: string
 ): PromptNode | null {
   if (node.type === "TaggedTemplateExpression") {
-    const dialect = tagDialect(node.tag, dialects);
+    const dialect = tagDialect(node.tag, dialects, true);
     return dialect === undefined ? null : fromTemplate(dialect, node.quasi);
   }
-  const dialect = tagDialect(node.callee, dialects);
+  const dialect = tagDialect(node.callee, dialects, false);
   const [argument] = node.arguments;
   if (
     dialect === undefined ||

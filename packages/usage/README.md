@@ -289,7 +289,7 @@ An API key has no local history, so its `consumption` is absent.
 ## Writing a provider
 
 A provider author imports `@foundry/usage/provider` and describes a provider
-to `defineUsageProvider`: how the caller's options become a credential, how to
+to `defineProvider`: how the caller's options become a credential, how to
 find the default account, and how to read limits and history through a
 credential. Its types are inferred from the definition. A made-up Acme CLI
 that keeps its state in `status.json`:
@@ -304,7 +304,7 @@ import { createUsage } from "@foundry/usage";
 import {
   consumptionOf,
   credits,
-  defineUsageProvider,
+  defineProvider,
   listPrices,
   type Work,
   window,
@@ -322,7 +322,7 @@ interface AcmeStatus {
 const statusOf = async (home: string): Promise<AcmeStatus> =>
   JSON.parse(await readFile(join(home, "status.json"), "utf8"));
 
-export const acme = defineUsageProvider({
+export const acme = defineProvider({
   id: "acme",
   // The caller's options, without `name`, become the credential each read gets.
   credential: ({ configDir }: { readonly configDir?: string }) =>

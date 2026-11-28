@@ -3,13 +3,14 @@ import { describe, expect, it } from "vitest";
 import {
   assemble,
   Dialect,
+  direct,
+  foundry,
   HIGHLIGHT_SCOPES,
   isPrompt,
   notation,
   Parser,
   Prompt,
   PromptError,
-  plain,
   prompt,
   RenderedPrompt,
   ref,
@@ -36,50 +37,84 @@ function thrown(run: () => unknown): unknown {
 }
 
 describe("composable Prompt Value Object", () => {
-  it("renders against any dialect or as semantic prose with plain", () => {
-    const review = prompt`${ref.skill("inspect")} on ${ref.file("AGENTS.md")}`;
+  it("parses Foundry syntax ($skill, @file, agent) directly without ref and translates across dialects", () => {
+    const review = prompt`$inspect on @AGENTS.md and ask @"reviewer (agent)"`;
 
     expect(review).toBeInstanceOf(Prompt);
     expect(isPrompt(review)).toBe(true);
     expect(review.references).toEqual([
       { kind: "skill", name: "inspect" },
       { kind: "file", path: "AGENTS.md" },
+      { kind: "agent", name: "reviewer" },
     ]);
-    expect(review.render(claudeCode).text).toBe("/inspect on @AGENTS.md");
-    expect(review.render(codex).text).toBe("$inspect on @AGENTS.md");
-    expect(review.render(pi).text).toBe("/skill:inspect on @AGENTS.md");
-    expect(review.render(plain).text).toBe('skill "inspect" on `AGENTS.md`');
-    expect(review.text).toBe('skill "inspect" on `AGENTS.md`');
-    expect(String(review)).toBe('skill "inspect" on `AGENTS.md`');
-    expect(review.render(plain).diagnostics).toEqual([]);
+    expect(review.render(foundry).text).toBe(
+      '$inspect on @AGENTS.md and ask @"reviewer (agent)"'
+    );
+    expect(review.text).toBe(
+      '$inspect on @AGENTS.md and ask @"reviewer (agent)"'
+    );
+    expect(String(review)).toBe(
+      '$inspect on @AGENTS.md and ask @"reviewer (agent)"'
+    );
+    expect(review.render(claudeCode).text).toBe(
+      '/inspect on @AGENTS.md and ask @"reviewer (agent)"'
+    );
+    expect(review.render(codex).text).toBe(
+      '$inspect on @AGENTS.md and ask agent "reviewer"'
+    );
+    expect(review.render(pi).text).toBe(
+      '/skill:inspect on @AGENTS.md and ask agent "reviewer"'
+    );
+    expect(review.render(direct).text).toBe(
+      'skill "inspect" on `AGENTS.md` and ask agent "reviewer"'
+    );
+    expect(review.render(direct).diagnostics).toEqual([]);
+  });
+
+  it("keeps interpolated runtime strings literal instead of parsing Foundry sigils from them", () => {
+    const dynamic = "$not-a-skill @not-a-file";
+    const built = prompt`Use $inspect for ${dynamic}`;
+    expect(built.references).toEqual([{ kind: "skill", name: "inspect" }]);
+    expect(built.render(claudeCode).text).toBe(
+      "Use /inspect for $not-a-skill @not-a-file"
+    );
+  });
+
+  it("accepts structural and parser-produced PromptReference interpolations without branding", () => {
+    const [parsed] = prompt`Use $inspect`.render(foundry).references;
+    expect(parsed).toBeDefined();
+    const reinterpolated = prompt`Again ${parsed as never} and ${{ kind: "skill", name: "lint" }}`;
+    expect(reinterpolated.render(claudeCode).text).toBe(
+      "Again /inspect and /lint"
+    );
   });
 
   it("composes nested prompts without flattening inner references prematurely", () => {
-    const header = prompt`Use ${ref.skill("inspect", "src/auth")} on ${ref.file("AGENTS.md")}.`;
-    const body = prompt`Ask ${ref.agent("reviewer")} and consult ${ref.mcp("github")}.`;
+    const header = prompt`Use $inspect on @AGENTS.md.`;
+    const body = prompt`Ask @"reviewer (agent)" and consult ${ref.mcp("github")}.`;
     const combined = prompt`${header}\n${body}`;
 
     expect(combined.references).toEqual([
-      { arguments: "src/auth", kind: "skill", name: "inspect" },
+      { kind: "skill", name: "inspect" },
       { kind: "file", path: "AGENTS.md" },
       { kind: "agent", name: "reviewer" },
       { kind: "mcp", name: "github" },
     ]);
     expect(combined.render(claudeCode).text).toBe(
-      'Use /inspect src/auth on @AGENTS.md.\nAsk @"reviewer (agent)" and consult MCP server "github".'
+      'Use /inspect on @AGENTS.md.\nAsk @"reviewer (agent)" and consult MCP server "github".'
     );
     expect(combined.render(codex).text).toBe(
-      'Use $inspect src/auth on @AGENTS.md.\nAsk agent "reviewer" and consult MCP server "github".'
+      'Use $inspect on @AGENTS.md.\nAsk agent "reviewer" and consult MCP server "github".'
     );
-    expect(combined.render(plain).text).toBe(
-      'Use skill "inspect" (src/auth) on `AGENTS.md`.\nAsk agent "reviewer" and consult MCP server "github".'
+    expect(combined.render(direct).text).toBe(
+      'Use skill "inspect" on `AGENTS.md`.\nAsk agent "reviewer" and consult MCP server "github".'
     );
   });
 
   it("provides deterministic structural identity without exposing host-specific keys", () => {
-    const a = prompt`Use ${ref.skill("inspect")} on ${"AGENTS.md"}`;
+    const a = prompt`Use $inspect on ${"AGENTS.md"}`;
     const b = prompt`${prompt`Use ${ref.skill("inspect")}`} on AGENTS.md`;
-    const c = prompt`Use ${ref.skill("other")} on AGENTS.md`;
+    const c = prompt`Use $other on AGENTS.md`;
 
     expect(a.equals(b)).toBe(true);
     expect(a.fingerprint).toBe(b.fingerprint);
@@ -87,13 +122,13 @@ describe("composable Prompt Value Object", () => {
     expect("key" in a).toBe(false);
   });
 
-  it("validates unresolved references even when rendering with plain or fallback prose", () => {
-    const ask = prompt`Use ${ref.skill("missing")} and ask ${ref.agent("ghost")}`;
-    const inPlain = ask.render(plain, {
+  it("validates unresolved references even when rendering with direct or fallback prose", () => {
+    const ask = prompt`Use $missing and ask @"ghost (agent)"`;
+    const inDirect = ask.render(direct, {
       sources: { agent: ["reviewer"], skill: ["inspect"] },
     });
-    expect(inPlain.ok).toBe(false);
-    expect(inPlain.diagnostics.map((d) => [d.code, d.message])).toEqual([
+    expect(inDirect.ok).toBe(false);
+    expect(inDirect.diagnostics.map((d) => [d.code, d.message])).toEqual([
       ["unresolved-reference", 'Unknown skill "missing".'],
       ["unresolved-reference", 'Unknown agent "ghost".'],
     ]);
@@ -109,7 +144,7 @@ describe("composable Prompt Value Object", () => {
   });
 
   it("renders Pi start-only skills cleanly as semantic fallback mid-sentence instead of broken /skill: text", () => {
-    const mid = prompt`Please use ${ref.skill("pdf")} now`;
+    const mid = prompt`Please use $pdf now`;
     const rendered = mid.render(pi);
     expect(rendered.text).toBe('Please use skill "pdf" now');
     expect(rendered.references).toEqual([]);
@@ -122,7 +157,7 @@ describe("composable Prompt Value Object", () => {
       }),
     ]);
 
-    const leading = prompt`${ref.skill("pdf")} now`.render(pi);
+    const leading = prompt`$pdf now`.render(pi);
     expect(leading.text).toBe("/skill:pdf now");
     expect(leading.diagnostics).toEqual([]);
     expect(leading.references).toEqual([
@@ -229,7 +264,7 @@ describe("authoring with assembled prompts", () => {
       dialects: { claude: claudeCode, codex },
       sources: [{ skill: ["review"] }],
     });
-    const authored = prompt`Use ${ref.skill("review")} and $review`;
+    const authored = prompt`Use $review and ${"$review"}`;
     const rendered = mine.render(authored, claudeCode);
     expect(rendered.text).toBe("Use /review and $review");
     expect(rendered.diagnostics).toEqual([

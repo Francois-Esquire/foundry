@@ -31,12 +31,9 @@ function tierRate(
 export interface CostUsageCounts {
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
-  /** Gross input tokens (including cache reads and writes). Ignored when `uncachedInputTokens` is provided. */
   inputTokens?: number;
   outputTokens?: number;
-  /** Reasoning tokens billed separately from `outputTokens`. */
   reasoningTokens?: number;
-  /** Uncached input tokens only (disjoint from cache reads and writes). */
   uncachedInputTokens?: number;
 }
 

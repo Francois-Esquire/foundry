@@ -110,8 +110,7 @@ export function wrapAgentSession<DEFAULT extends Output.Output = never>(
   const check = () => site.signal().throwIfAborted();
   const compileTurn = (input: TurnInput): SessionInput =>
     isPrompt(input) ? (site.compileInput?.(input) ?? input.text) : input;
-  const withResume = (input: TurnInput): SessionInput => {
-    const compiled = compileTurn(input);
+  const withResume = (compiled: SessionInput): SessionInput => {
     if (!(site.recorded && typeof compiled === "string")) {
       return compiled;
     }
@@ -131,6 +130,7 @@ export function wrapAgentSession<DEFAULT extends Output.Output = never>(
     if (live.turn !== undefined) {
       throw new Error("A session can run only one turn at a time.");
     }
+    const compiled = compileTurn(input);
     const ended = site.work?.begin({
       ...(site.agent === undefined ? {} : { agent: site.agent }),
       kind: "agent",
@@ -142,7 +142,7 @@ export function wrapAgentSession<DEFAULT extends Output.Output = never>(
         live.turn?.abort(new Error("steered"));
       },
     });
-    let nextInput = withResume(input);
+    let nextInput = withResume(compiled);
     let controller!: ReadableStreamDefaultController<SessionEvent>;
     const events = new ReadableStream<SessionEvent>({
       start(value) {

@@ -1,7 +1,7 @@
 import { Models, type Provider } from "@foundry/models";
 import { Dialect, notation } from "@foundry/prompts";
 import { billingAccount, createUsage } from "@foundry/usage";
-import { defineUsageProvider, window } from "@foundry/usage/provider";
+import { defineProvider, window } from "@foundry/usage/provider";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { step } from "~/authoring/builder";
@@ -38,7 +38,7 @@ function bundledPlugin(options: {
   readonly identityFor?: (env: Readonly<Record<string, string>>) => string;
   readonly usedPercent?: (id: string) => number;
 }): ProviderPlugin<{ readonly label?: string }> {
-  const usageProvider = defineUsageProvider({
+  const usageProvider = defineProvider({
     credential: (input: { readonly env: Readonly<Record<string, string>> }) =>
       input.env,
     id: options.billingProviderId,
@@ -68,8 +68,43 @@ function bundledPlugin(options: {
 }
 
 describe("engine-scoped usage and provider bundle reconciliation", () => {
+  it("persists unhosted usage accounts across calls and rejects conflicting engine usage instances", async () => {
+    await expect(usage.query("missing")).rejects.toThrow("No usage account");
+    const custom = defineProvider({
+      credential: () => ({}),
+      id: "unhosted-provider",
+      limits: async () => ({
+        limits: [window.weekly({ usedPercent: 15 })],
+      }),
+    });
+    usage.add(custom({ name: "unhosted-account" }));
+    expect(usage.has("unhosted-account")).toBe(true);
+    expect(usage.list().map((account) => account.name)).toContain(
+      "unhosted-account"
+    );
+    await expect(usage.query("unhosted-account")).resolves.toMatchObject({
+      name: "unhosted-account",
+      provider: "unhosted-provider",
+    });
+
+    const models = new Models();
+    const providers = new ProviderConfiguration({
+      environment: {},
+      models,
+      plugins: [],
+      store: new MemoryProviderStore(),
+    });
+    expect(() =>
+      testEngine({
+        models,
+        providers,
+        providerUsage: createUsage(),
+      })
+    ).toThrow("Engine received both providers and a separate providerUsage");
+  });
+
   it("isolates usage per engine with no global bleed between engines", async () => {
-    const provider = defineUsageProvider({
+    const provider = defineProvider({
       credential: ({ pct }: { readonly pct: number }) => pct,
       id: "anthropic",
       limits: async (pct) => ({
@@ -147,7 +182,6 @@ describe("engine-scoped usage and provider bundle reconciliation", () => {
     engines.push(engine);
     setHost(engine);
 
-    // Query by Marbles instance id
     const work = await usage.query("claude-work");
     expect(work).toMatchObject({
       identity: { id: sharedBillingIdentity, plan: "max" },
@@ -155,7 +189,6 @@ describe("engine-scoped usage and provider bundle reconciliation", () => {
       provider: "anthropic",
     });
 
-    // Query by billing company provider and detect shared identity across instances
     const anthropicSnapshots = await usage.query({ provider: "anthropic" });
     expect(anthropicSnapshots.map((s) => s.name)).toEqual([
       "claude-code",
@@ -165,7 +198,6 @@ describe("engine-scoped usage and provider bundle reconciliation", () => {
       new Set([sharedBillingIdentity])
     );
 
-    // Custom billing accounts added by callers survive provider reconciliation
     usage.add(
       billingAccount({
         billing: {
@@ -220,10 +252,5 @@ describe("engine-scoped usage and provider bundle reconciliation", () => {
       name: "acme",
       provider: "acme",
     });
-  });
-
-  it("returns empty snapshots when unhosted", async () => {
-    await expect(usage.query()).resolves.toEqual([]);
-    await expect(usage.query("missing")).rejects.toThrow("No usage account");
   });
 });

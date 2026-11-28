@@ -14,7 +14,7 @@ export type {
   DiagnosticSeverity,
 } from "./diagnose";
 export type { DialectSpec, FallbackRenderer, WriteContext } from "./dialect";
-export { Dialect, plain, proseFallback } from "./dialect";
+export { Dialect, direct, foundry, proseFallback } from "./dialect";
 export { HIGHLIGHT_SCOPES } from "./highlight";
 export type { Interpolation, PromptSegment } from "./interpolate";
 export type {

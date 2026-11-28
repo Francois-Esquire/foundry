@@ -20,7 +20,7 @@ import {
 } from "../billing-account";
 import { consumptionOf, listPrices } from "../consumption";
 import { spendCap } from "../limit";
-import { defineUsageProvider } from "../provider";
+import { defineProvider } from "../provider";
 import type { Account, AccountCallOptions } from "../usage";
 import { childEnv, type Env, exists, expandHome } from "./machine";
 import { readCodexHistory } from "./openai/history";
@@ -28,7 +28,7 @@ import { readCodexLimits, type SpawnCodex } from "./openai/limits";
 
 export type { OpenAIDetails } from "./openai/limits";
 
-export interface OpenAIAccountOptions {
+export interface OpenAIOptions {
   readonly binPath?: string;
   readonly catalog?: ModelsDevCatalogSource;
   readonly configDir?: string;
@@ -87,8 +87,8 @@ export const createOpenAI = (machine: OpenAIMachine = {}) => {
       home
     );
 
-  return defineUsageProvider({
-    credential: (options: OpenAIAccountOptions): OpenAICredential => {
+  return defineProvider({
+    credential: (options: OpenAIOptions): OpenAICredential => {
       const env = envOf(options.env);
       const home = homeOf(options.env);
       return {

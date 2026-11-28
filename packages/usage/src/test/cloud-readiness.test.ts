@@ -1,6 +1,6 @@
 import { join } from "node:path";
 
-import { defineUsageProvider, spendCap, window } from "@foundry/usage/provider";
+import { defineProvider, spendCap, window } from "@foundry/usage/provider";
 import { openaiBilling } from "@foundry/usage/providers/openai";
 import { describe, expect, it, vi } from "vitest";
 
@@ -12,7 +12,7 @@ const FIXED_NOW = new Date("2026-10-15T12:00:00Z");
 
 describe("usage cloud-readiness fixes", () => {
   it("hides Account.credential and never exposes plaintext secrets", () => {
-    const provider = defineUsageProvider({
+    const provider = defineProvider({
       credential: ({ secret }: { readonly secret: string }) => secret,
       id: "cloud",
       limits: async () => ({ limits: [] }),
@@ -115,7 +115,7 @@ describe("usage cloud-readiness fixes", () => {
   });
 
   it("propagates AbortSignal in query(), budget(), and share()", async () => {
-    const provider = defineUsageProvider({
+    const provider = defineProvider({
       credential: () => null,
       id: "abortable",
       limits: async (_cred, options) => {

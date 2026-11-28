@@ -254,6 +254,19 @@ export class Engine {
     };
   }
 
+  private static resolveProviderUsage(options: EngineOptions): Usage {
+    if (
+      options.providers !== undefined &&
+      options.providerUsage !== undefined &&
+      options.providers.usage !== options.providerUsage
+    ) {
+      throw new Error(
+        "Engine received both providers and a separate providerUsage; pass usage to ProviderConfiguration instead."
+      );
+    }
+    return options.providerUsage ?? options.providers?.usage ?? createUsage();
+  }
+
   constructor(options: EngineOptions) {
     const { models, root, sessions, workspaceId } = options;
     const { spawned, state } = Engine.persistence(options);
@@ -263,8 +276,7 @@ export class Engine {
     this.models = models;
     this.#prices = holdModelsDev();
     this.providers = options.providers;
-    this.providerUsage =
-      options.providerUsage ?? options.providers?.usage ?? createUsage();
+    this.providerUsage = Engine.resolveProviderUsage(options);
     this.#unwatch =
       options.providers?.watch((problem) => print(`[providers] ${problem}`)) ??
       (() => undefined);
