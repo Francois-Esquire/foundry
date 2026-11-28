@@ -153,7 +153,7 @@ export function createFakeSandbox(
       const content = storedFiles.get(path);
       if (content === undefined) {
         throw new SandboxError(
-          "provider-failed",
+          "provider_failed",
           `sandbox file does not exist: ${path}`,
           { details: { path } }
         );

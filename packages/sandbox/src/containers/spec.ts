@@ -39,13 +39,13 @@ export function assertGuestPorts(guestPorts: readonly number[]): void {
   for (const port of guestPorts) {
     if (!isTcpPort(port)) {
       throw new SandboxError(
-        "invalid-contract",
+        "invalid_contract",
         "guest ports must be integers from 1 through 65535",
         { details: { port } }
       );
     }
     if (seen.has(port)) {
-      throw new SandboxError("invalid-contract", "guest ports must be unique", {
+      throw new SandboxError("invalid_contract", "guest ports must be unique", {
         details: { port },
       });
     }
@@ -233,7 +233,7 @@ export function parseContainerSpecInput(input: unknown): ContainerSpecInput {
   const result = containerSpecSchema.safeParse(input);
   if (!result.success) {
     throw new SandboxError(
-      "invalid-contract",
+      "invalid_contract",
       `invalid container spec: ${result.error.issues
         .map((issue) => `${issue.path.join(".") || "spec"}: ${issue.message}`)
         .join("; ")}`
@@ -418,7 +418,7 @@ function resolvePortableMounts(
       !isWithinGuestRoot(mount.target, targetRoot)
     ) {
       throw new SandboxError(
-        "invalid-contract",
+        "invalid_contract",
         `sandbox mount "${mount.id}" target must be ${targetRoot} or a child of it`
       );
     }

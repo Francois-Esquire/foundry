@@ -55,7 +55,7 @@ function reasonOf(error: unknown): string | undefined {
     return detail;
   }
   const { code } = error as { code?: unknown };
-  return code === "invalid-contract" ? "invalid-contract" : undefined;
+  return code === "invalid_contract" ? "invalid_contract" : undefined;
 }
 
 function clip(

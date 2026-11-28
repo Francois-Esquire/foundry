@@ -221,7 +221,7 @@ export function createSandboxToolkit(
       const readable = await reading(target);
       if (!(await sandbox.files.isDirectory(readable))) {
         throw new SandboxError(
-          "invalid-contract",
+          "invalid_contract",
           `cannot change directory: ${target} does not exist or is not a directory`,
           { details: { path: target } }
         );
@@ -372,7 +372,7 @@ function grepCommand(
 
 function grepError(stderr: string, exitCode: number): SandboxError {
   return new SandboxError(
-    "provider-failed",
+    "provider_failed",
     `grep failed: ${stderr.trim() || `exit ${exitCode}`}`,
     { details: { exitCode } }
   );

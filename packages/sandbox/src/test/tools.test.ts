@@ -281,7 +281,7 @@ describe("createSandboxToolkit", () => {
     const { toolkit } = await toolkitOver();
     await expect(
       toolkit.tools.read.execute({ file_path: "../outside" }, NO_OPTIONS)
-    ).rejects.toMatchObject({ code: "invalid-contract" });
+    ).rejects.toMatchObject({ code: "invalid_contract" });
   });
 
   it("hands every facet path through the host's resolvePath, once resolved", async () => {
@@ -374,7 +374,7 @@ describe("createSandboxToolkit — cd", () => {
 
     await expect(
       toolkit.tools.read.execute({ file_path: "../top.txt" }, NO_OPTIONS)
-    ).rejects.toMatchObject({ code: "invalid-contract" });
+    ).rejects.toMatchObject({ code: "invalid_contract" });
   });
 
   it("takes an absolute directory, and refuses missing paths", async () => {
@@ -386,12 +386,12 @@ describe("createSandboxToolkit — cd", () => {
 
     await expect(
       toolkit.tools.cd.execute({ path: "/workspace/nowhere" }, NO_OPTIONS)
-    ).rejects.toMatchObject({ code: "invalid-contract" });
+    ).rejects.toMatchObject({ code: "invalid_contract" });
     expect(toolkit.workingDirectory).toBe("/workspace/src");
 
     await expect(
       toolkit.tools.cd.execute({ path: "/workspace/src/a.ts" }, NO_OPTIONS)
-    ).rejects.toMatchObject({ code: "invalid-contract" });
+    ).rejects.toMatchObject({ code: "invalid_contract" });
   });
 
   it("moves the directory bash runs in", async () => {
