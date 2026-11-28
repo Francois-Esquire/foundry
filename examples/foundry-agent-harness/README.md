@@ -52,8 +52,10 @@ MCP server is for.
 The avatar is a real image where the terminal can draw one (the Kitty
 graphics protocol or Sixel, as in Ghostty, Kitty, and WezTerm) and coloured
 blocks elsewhere. Its health follows occupancy, an estimate of the share of
-the window in use: the last step's input tokens divided by its model calls,
-plus its output, against a 200,000-token window.
+the window in use: the last step's input tokens divided by its tool calls
+plus one, plus its output, against a 200,000-token window. Marbles reports a
+step's tokens as one total and no count of model calls, so tool calls stand
+in for them and the estimate runs low when one model call makes several.
 
 The harness needs an installed and signed-in Claude Code CLI, and each goal
 spends a few real turns. The worker is your own Claude Code: it runs on the
@@ -63,27 +65,27 @@ host with your tools, in the directory you start it from.
 
 | File | Holds |
 | --- | --- |
-| [`src/harness.ts`](./src/harness.ts) | The harness: one thread, its context, and every Marbles call. |
+| [`src/harness.ts`](./src/harness.ts) | The harness: one thread, its context, and every Marbles call. `equip` takes the mission's model and effort once and returns its `run`. |
 | [`src/backlog.ts`](./src/backlog.ts) | An MCP server in this process that lets the worker add a to-do. |
 | [`src/model`](./src/model) | The data the screen draws: a `Thread` and its encounters, its `Context`, occupancy and health, the rail's state, the avatars and how a portrait is painted, a screen `Size`, and an animation `Clock`. Types and pure functions, no Marbles. |
 | [`src/game`](./src/game) | The game: an encounter's facts, the rules that turn facts and a verdict into XP, the scorecard, and the session's progress. Pure functions of records. |
-| [`src/views/harness.tsx`](./src/views/harness.tsx) | `HarnessView`, the stateful screen. It takes a context and a `run`, calls the hooks, and fills the layout. `LivePortrait` beside it animates the avatar on its own clock. |
-| [`src/hooks`](./src/hooks) | The screen's state: the thread, the verdicts, the goal draft, the rail, the portrait's picture and wounds, scrolling, the measured size, and the animation clock. |
-| [`src/components/layouts/hud.tsx`](./src/components/layouts/hud.tsx) | The whole screen as a function of its props, and the geometry it is laid out with. |
+| [`src/views`](./src/views) | The stateful screens. `AppView` shows `BriefingView`, the Get Started menu, until its picks start a mission, then `HarnessView`, which takes a context, the picks and a `run`, calls the hooks, and fills the layout. `LivePortrait` animates the avatar on its own clock. `AvatarBoothView` shows the whole cast, with keys to change their health and to strike them, and is mounted only by a story. |
+| [`src/hooks`](./src/hooks) | The screens' state: the mission, the menu's choices, the thread, the verdicts, the goal draft, the rail, the portrait's picture and wounds, scrolling, the measured size, and the animation clock. |
+| [`src/components/layouts`](./src/components/layouts) | Each whole screen as a function of its props, and the geometry it is laid out with: `hud.tsx` for the mission, `briefing.tsx` for the menu, and `avatar-booth.tsx`. |
 | [`src/components/blocks`](./src/components/blocks) | The parts of the screen: the rail's cards, the portrait, the steps, the conversation, the results card, the goal bar, and the hint bar. |
-| [`src/main.tsx`](./src/main.tsx) | The renderer, `HarnessView`, and the engine's disposal when it closes. |
+| [`src/main.tsx`](./src/main.tsx) | The renderer, `AppView`, and the engine's disposal when it closes. |
 | [`stories`](./stories) | Textbook stories for each block, the layout, and the view, and the sample threads they share with the tests. |
 | [`test`](./test) | The layout rendered from the sample threads, the view driven by keys, the hooks, the model, occupancy and the game's rules, the import and state rules, and every story rendered once. |
 | [`.claude/skills`](./.claude/skills) | The skills the worker gets. |
-| [`art/sheets`](./art/sheets), [`src/assets/avatars`](./src/assets/avatars) | One finished sheet per avatar: a 5 by 5 grid of whole portraits on black, one column per health state and one row each for looking ahead, blinking, glancing left, glancing right and wincing (the Automaton's last row is its glowing grille). Every portrait sits at the same place in its cell, so a pose is drawn by swapping the whole cell. `art/sheets` holds the full-size sheets and `src/assets/avatars` the same sheets at 256-pixel cells, which is what the screen draws. Nothing builds them. |
+| [`src/assets/avatars`](./src/assets/avatars) | One finished sheet per avatar: a 5 by 5 grid of whole portraits on black with 256-pixel cells, one column per health state and one row each for looking ahead, blinking, glancing left, glancing right and wincing (the Automaton's last row is its glowing grille). Every portrait sits at the same place in its cell, so a pose is drawn by copying its cell. Nothing builds them. |
 | `src/components/ui`, `src/hooks/use-theme.ts`, `src/lib` | [TermCN](https://www.termcn.dev) components, copied in by the shadcn CLI. |
 
 | Piece | From Marbles |
 | --- | --- |
-| The host | `Engine` from `@foundry.sh/marbles/lib`, built from in-memory session and artifact stores and a `Models` holding the Claude Code provider. |
-| The planner | `agent` with a structured `Output`, so the plan comes back as a typed list instead of text to parse. |
+| The host | `Engine` from `@foundry.sh/marbles/engine`, built from in-memory session and artifact stores and a `Models` holding the Claude Code provider. |
+| The planner | `agent` with a structured `Output`, so the plan comes back as a typed list instead of text to parse. Its one `engine.agents.session` lasts the mission, so a follow-up goal is planned with the earlier ones in view. |
 | The to-do list | `tasks`: each planned task depends on the one before it, and the loop takes whatever `tasks.ready()` offers next. |
-| The worker | One `engine.agents.session` for every task. Its `onText`, `onToolCall`, and `onToolResult` handlers feed the screen as the step runs. |
+| The worker | One `engine.agents.session` for the mission, given each task along with its goal. Its `onText`, `onToolCall`, and `onToolResult` handlers feed the screen as the step runs. |
 | The result | `artifact`: each goal writes one version holding a Markdown file per task. |
 | The skills | `defineSkill` reads each `SKILL.md` for its name and description. |
 
@@ -100,9 +102,11 @@ with the process. Claude Code still keeps its own session history.
 ## Threads and their context
 
 `harness.ts` keeps one `Thread` and one `Context` (the models, skills, and
-MCP servers the worker can have). The screen gets the context and a `run`
-function, and `run` shows it each new `Thread`, so a second thread is another
-`Thread` value and a way to choose between them.
+MCP servers the worker can have). The screen gets the context and `equip`.
+The menu's picks go to `equip` once, and the `run` it returns shows the
+screen each new `Thread`. A `Thread` is never changed in place: each update
+replaces only the encounter, step, or to-do that changed, so a finished reply
+is the same object from one update to the next and is not drawn again.
 
 A `Thread` is its phase, its notes, and a list of encounters. Each
 `Encounter` holds:
@@ -143,10 +147,10 @@ The screen has three layers:
 
 | Hook | Takes | Gives |
 | --- | --- | --- |
-| `useThread` | `run` | The current thread, and `start(goal, loadout)`, which calls `run` with a setter and the chosen model and effort. |
+| `useThread` | `run` | The current thread, and `start(goal)`, which calls `run` with a setter. |
 | `useVerdicts` | The latest encounter | The verdicts given so far, by encounter id. A accepts, R rejects and Esc skips, only once the latest encounter has ended and has none. |
 | `useGoalDraft` | Whether the thread is busy, and what to do with a goal | The draft, its setter, and `submit`, which trims the draft, ignores it when empty or busy, hands it over once, and clears it. |
-| `useMission` | Nothing | The picks made on the menu (none until a mission starts), and `begin`, which starts one with them. |
+| `useMission` | `equip` | The mission (none until one starts): the picks made on the menu and the `run` equipped with them. `begin` starts one. |
 | `useConfirm` | What to do | Calls it when Enter is pressed. |
 | `useBriefing` | The context and the number of avatars | The menu's rail and `choose(avatar)`. Left and Right change the focused choice; Up, Down, and Tab move the focus. |
 | `useRail` | The context, the number of avatars, the stops in play, and optionally where to start | The focused stop and the chosen avatar, model, effort, and tools slot. Tab and Shift+Tab move the focus; Up and Down change what it is on. The mission screen uses only the tools. |
@@ -180,7 +184,7 @@ a browser. Story files mirror the source they show: `stories/blocks/` follows
 and layout stories are driven by props alone, one story per state, drawn from
 the sample threads and the fixed clock in
 [`stories/fixtures/threads.ts`](./stories/fixtures/threads.ts). The view
-stories mount `HarnessView` with a `run` from
+stories mount `HarnessView` and `AppView` with a `run` from
 [`stories/fixtures/run.ts`](./stories/fixtures/run.ts) that replays sample
 threads when a goal is entered. No story starts an agent turn.
 
@@ -217,7 +221,7 @@ encounter record, a verdict, and the window size. The verdicts live in
 | Accepted | +50 |
 | Steps done | +10 for each finished step |
 | Clean run | +25 when no tool call failed and the encounter did not fail |
-| Light touch | +20 when at least 60% of the window is left, unless the encounter switched to a model and effort pairing not used before, which starts on an empty window |
+| Light touch | +20 when at least 60% of the window is left |
 | Lighter model | +30 for `haiku`, +15 for `sonnet`, 0 for `opus` or a model the rules do not know |
 | Less effort | +20 for low effort, +10 for medium, 0 for high |
 | Under par | +25 when the tokens spent are under 10,000 plus 20,000 per planned step |
@@ -232,31 +236,24 @@ Only an accepted encounter earns anything; a rejected or unjudged one banks
 component by name:
 
 ```sh
-bunx shadcn@latest add @termcn/opentui/panel
+bunx shadcn@latest add @termcn/opentui/chat-thread
 ```
 
 The CLI adds the newest `@opentui/react` to `package.json`; set it back to
 the version the repository uses. The copies are yours to edit, and Biome and
 Knip leave `src/components/ui`, `src/hooks/use-theme.ts`, and `src/lib` alone.
-`Panel` and `ChatThread` are used as copied. The others are edited so they
-hold no state, and their callers pass it in:
+`ChatThread` is used as copied. The other two are edited so they hold no
+state, and their callers pass it in:
 
-- `tabs.tsx`: controlled. `activeTab` is required; `defaultTab`,
-  `onTabChange`, its own state, and its Tab key listener are gone, and
-  `useTabCycle` handles the keys. Also the row fix (an OpenTUI box stacks its
-  children unless told `flexDirection="row"`); it fills its parent; and it no
-  longer writes a clear-screen sequence to the terminal.
 - `chat-message.tsx`: `collapsed` is a controlled prop instead of a starting
   value, its Enter key listener is gone, and the streaming dots draw a
-  `dotFrame` prop instead of running their own timer. Also the row fix.
+  `dotFrame` prop instead of running their own timer. Also the row fix: an
+  OpenTUI box stacks its children unless told `flexDirection="row"`.
 - `tool-call.tsx`: `collapsed` replaces `defaultCollapsed` as a controlled
   prop, and its Enter key listener is gone. The spinner draws a `frame` prop
   and the timer shows an `elapsed` prop in seconds, instead of two timers of
   its own; the timer shows only while the call is running and `elapsed` is
   given. Also the row fix.
-
-Not every component fits yet. `text-input` and `token-usage` do not pass this
-repository's type checks, and `spinner` imports a hook written for Ink.
 
 ## Change it
 
