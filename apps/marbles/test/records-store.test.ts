@@ -93,7 +93,7 @@ function creating(title: string): TaskStoreWrite & { events: TaskEvent[] } {
     id: taskId("tk-00000001"),
     metadata: {},
     parentId: null,
-    path: "0001",
+    path: "000001",
     settledAt: null,
     status: "open",
     tags: [],

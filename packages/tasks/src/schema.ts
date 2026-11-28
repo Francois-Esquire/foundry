@@ -5,10 +5,11 @@ export type TaskId = string & { readonly __brand: "TaskId" };
 
 const taskIdSchema = z.string().min(1) as unknown as z.ZodType<TaskId, string>;
 
-export const TASK_PATH_SEGMENT_WIDTH = 4;
-export const MAX_TASK_PATH_SEGMENT = 9999;
+export const TASK_PATH_SEGMENT_WIDTH = 6;
+export const MAX_TASK_PATH_SEGMENT = 36 ** TASK_PATH_SEGMENT_WIDTH - 1;
 
-const TASK_PATH_PATTERN = /^(?:000[1-9]|00[1-9]\d|0[1-9]\d{2}|[1-9]\d{3})+$/;
+const TASK_PATH_PATTERN =
+  /^(?:00000[1-9a-z]|0000[1-9a-z][0-9a-z]|000[1-9a-z][0-9a-z]{2}|00[1-9a-z][0-9a-z]{3}|0[1-9a-z][0-9a-z]{4}|[1-9a-z][0-9a-z]{5})+$/;
 
 export const taskPathSchema = z.string().regex(TASK_PATH_PATTERN);
 

@@ -505,26 +505,26 @@ export function describeTaskStore(
 
     test("optional indexed reads filter by status, parent, pathPrefix, and dependency endpoints", async () => {
       const target = await store();
-      const root = task("root", { path: "0001", status: "active" });
+      const root = task("root", { path: "000001", status: "active" });
       const childA = task("child-a", {
         depth: 1,
         parentId: root.id,
-        path: "00010001",
+        path: "000001000001",
         status: "open",
       });
       const grand = task("grand", {
         depth: 2,
         parentId: childA.id,
-        path: "000100010001",
+        path: "000001000001000001",
         status: "open",
       });
       const childB = task("child-b", {
         depth: 1,
         parentId: root.id,
-        path: "00010002",
+        path: "000001000002",
         status: "completed",
       });
-      const other = task("other", { path: "0002", status: "open" });
+      const other = task("other", { path: "000002", status: "open" });
       const edgeA = dependency(childA, root);
       const edgeB = dependency(other, childA);
       await target.commit({
@@ -548,13 +548,13 @@ export function describeTaskStore(
           )
         ).toEqual([childB]);
         expect(
-          normalizeTasks(await target.list({ pathPrefix: "0001" }))
+          normalizeTasks(await target.list({ pathPrefix: "000001" }))
         ).toEqual(normalizeTasks([root, childA, grand, childB]));
         expect(
-          normalizeTasks(await target.list({ pathPrefix: "00010001" }))
+          normalizeTasks(await target.list({ pathPrefix: "000001000001" }))
         ).toEqual(normalizeTasks([childA, grand]));
         expect(
-          normalizeTasks(await target.list({ pathPrefix: "0002" }))
+          normalizeTasks(await target.list({ pathPrefix: "000002" }))
         ).toEqual([other]);
       }
       if (target.children !== undefined) {
@@ -621,10 +621,10 @@ function id(value: string): TaskId {
 }
 
 function task(name: string, overrides: Partial<Task> = {}): Task {
-  const path = overrides.path ?? "0001";
+  const path = overrides.path ?? "000001";
   return {
     createdAt: "2026-11-01T00:00:00.000Z",
-    depth: overrides.depth ?? path.length / 4 - 1,
+    depth: overrides.depth ?? path.length / 6 - 1,
     description: null,
     id: id(name),
     metadata: {},

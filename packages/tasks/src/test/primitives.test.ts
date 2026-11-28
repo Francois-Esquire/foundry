@@ -1,5 +1,4 @@
-import type { Client, InArgs } from "@libsql/client";
-import { and, eq, gte, lt } from "drizzle-orm";
+import type { Client, InArgs, InStatement } from "@libsql/client";
 import { describe, expect, test } from "vitest";
 import {
   addDependency,
@@ -15,9 +14,10 @@ import {
   transitionStatus,
 } from "../change";
 import { SqliteTaskStore } from "../store/sqlite";
-import { tasks as tasksTable } from "../store/tables";
 import { Tasks } from "../tasks";
 import { libsqlDatabases } from "./helpers/sqlite";
+
+const SELECT_FROM_TASKS = /^select\b[\s\S]*\bfrom\s+"?tasks"?\b/i;
 
 describe("composable domain primitives", () => {
   test("compose createTask, patchTaskFields, moveTask, addDependency, removeDependency, transitionStatus, and removeTask", () => {
@@ -58,8 +58,8 @@ describe("composable domain primitives", () => {
     );
     graph = afterOther;
 
-    expect(allocatePath(graph.tasks, null)).toBe("0003");
-    expect(allocatePath(graph.tasks, root.id)).toBe("00010002");
+    expect(allocatePath(graph.tasks, null)).toBe("000003");
+    expect(allocatePath(graph.tasks, root.id)).toBe("000001000002");
 
     ({ graph } = patchTaskFields(graph, ctx, child.id, {
       description: "updated",
@@ -69,8 +69,8 @@ describe("composable domain primitives", () => {
 
     ({ graph } = addDependency(graph, child.id, other.id));
     ({ graph } = moveTask(graph, ctx, root.id, other.id));
-    expect(graph.tasks.get(root.id)?.path).toBe("00020001");
-    expect(graph.tasks.get(child.id)?.path).toBe("000200010001");
+    expect(graph.tasks.get(root.id)?.path).toBe("000002000001");
+    expect(graph.tasks.get(child.id)?.path).toBe("000002000001000001");
     expect(graph.tasks.get(child.id)?.depth).toBe(2);
 
     ({ graph } = transitionStatus(graph, ctx, other.id, "completed"));
@@ -96,7 +96,7 @@ describe("composable domain primitives", () => {
       title: "Done",
     });
     expect(patched.value.parentId).toBeNull();
-    expect(patched.value.path).toBe("0003");
+    expect(patched.value.path).toBe("000003");
     expect(patched.value.depth).toBe(0);
     expect(patched.value.status).toBe("completed");
     expect(patched.value.settledAt).toBe(patched.value.updatedAt);
@@ -106,14 +106,17 @@ describe("composable domain primitives", () => {
       child.id,
       patched.value.updatedAt
     );
-    expect(removed.graph.deleted.has(child.id)).toBe(true);
+    expect(removed.graph.tasks.has(child.id)).toBe(false);
+    expect(buildCommitWrite(removed.graph, ctx).deleteTasks).toEqual([
+      child.id,
+    ]);
   });
 });
 
 describe("SQLite path index", () => {
   const memory = libsqlDatabases("memory");
 
-  test("range query for pathPrefix uses tasks_scope_path index", async () => {
+  test("range query emitted by SqliteTaskStore.list({ pathPrefix }) uses tasks_scope_path index", async () => {
     const database = await memory.open();
     const store = new SqliteTaskStore({ database, scope: "idx" });
     const tasks = new Tasks({ store });
@@ -123,24 +126,49 @@ describe("SQLite path index", () => {
       { parentId: "child", title: "Grand" },
     ]);
 
-    const { sql: querySql, params } = database
-      .select({ id: tasksTable.id })
-      .from(tasksTable)
-      .where(
-        and(
-          eq(tasksTable.scope, "idx"),
-          gte(tasksTable.path, root?.path ?? "0001"),
-          lt(tasksTable.path, "0002")
-        )
-      )
-      .toSQL();
-
     const { $client: client } = database as unknown as {
       readonly $client: Client;
     };
+    const captured: { readonly args: InArgs; readonly sql: string }[] = [];
+    const record = (stmt: InStatement) => {
+      const sql = typeof stmt === "string" ? stmt : stmt.sql;
+      const args = typeof stmt === "string" ? [] : (stmt.args ?? []);
+      if (SELECT_FROM_TASKS.test(sql)) {
+        captured.push({ args, sql });
+      }
+    };
+    const originalExecute = client.execute.bind(client);
+    const originalTransaction = client.transaction.bind(client);
+    client.execute = ((stmt: InStatement) => {
+      record(stmt);
+      return originalExecute(stmt);
+    }) as Client["execute"];
+    client.transaction = (async (
+      ...txArgs: Parameters<Client["transaction"]>
+    ) => {
+      const tx = await originalTransaction(...txArgs);
+      const txExecute = tx.execute.bind(tx);
+      tx.execute = ((stmt: InStatement) => {
+        record(stmt);
+        return txExecute(stmt);
+      }) as typeof tx.execute;
+      return tx;
+    }) as Client["transaction"];
+
+    try {
+      const rows = await store.list({ pathPrefix: root?.path ?? "000001" });
+      expect(rows).toHaveLength(3);
+    } finally {
+      client.execute = originalExecute;
+      client.transaction = originalTransaction;
+    }
+
+    expect(captured).toHaveLength(1);
+    const [query] = captured;
+    expect(query).toBeDefined();
     const plan = await client.execute({
-      args: params as InArgs,
-      sql: `EXPLAIN QUERY PLAN ${querySql}`,
+      args: query?.args ?? [],
+      sql: `EXPLAIN QUERY PLAN ${query?.sql ?? ""}`,
     });
     const details = plan.rows.map((row) => String(row.detail));
     expect(

@@ -47,14 +47,14 @@ describe.each(stores)("Tasks over the %s store", (storeName, open) => {
       },
     ]);
 
-    expect(epic?.path).toBe("0001");
+    expect(epic?.path).toBe("000001");
     expect(epic?.depth).toBe(0);
     expect(design?.title).toBe("Design");
     expect(design?.parentId).toBe(epic?.id);
-    expect(design?.path).toBe("00010001");
+    expect(design?.path).toBe("000001000001");
     expect(design?.depth).toBe(1);
     expect(build?.parentId).toBe(epic?.id);
-    expect(build?.path).toBe("00010002");
+    expect(build?.path).toBe("000001000002");
     expect(build?.depth).toBe(1);
     expect(build?.metadata).toEqual({ size: "m" });
     expect(build?.status).toBe("open");
@@ -185,7 +185,7 @@ describe.each(stores)("Tasks over the %s store", (storeName, open) => {
       id: work.id,
       metadata: { added: true, keep: 1 },
       parentId: parent.id,
-      path: `${parent.path}0001`,
+      path: `${parent.path}000001`,
       status: "active",
       tags: ["core"],
       title: "Work v2",
@@ -361,7 +361,13 @@ describe.each(stores)("Tasks over the %s store", (storeName, open) => {
       grandA?.path,
       rootB?.path,
       childB?.path,
-    ]).toEqual(["0001", "00010001", "000100010001", "0002", "00020001"]);
+    ]).toEqual([
+      "000001",
+      "000001000001",
+      "000001000001000001",
+      "000002",
+      "000002000001",
+    ]);
     expect([
       rootA?.depth,
       childA?.depth,
@@ -372,55 +378,65 @@ describe.each(stores)("Tasks over the %s store", (storeName, open) => {
 
     const movedRootA = await tasks.move(rootA?.id ?? "", rootB?.id ?? null);
     expect(movedRootA.parentId).toBe(rootB?.id);
-    expect(movedRootA.path).toBe("00020002");
+    expect(movedRootA.path).toBe("000002000002");
     expect(movedRootA.depth).toBe(1);
 
     const afterChildA = await tasks.get(childA?.id ?? "");
     const afterGrandA = await tasks.get(grandA?.id ?? "");
-    expect(afterChildA?.path).toBe("000200020001");
+    expect(afterChildA?.path).toBe("000002000002000001");
     expect(afterChildA?.depth).toBe(2);
     expect(afterChildA?.updatedAt).toBe(movedRootA.updatedAt);
-    expect(afterGrandA?.path).toBe("0002000200010001");
+    expect(afterGrandA?.path).toBe("000002000002000001000001");
     expect(afterGrandA?.depth).toBe(3);
     expect(afterGrandA?.updatedAt).toBe(movedRootA.updatedAt);
 
-    // Detach childA to root
     const detached = await tasks.move(childA?.id ?? "", null);
     expect(detached.parentId).toBeNull();
-    expect(detached.path).toBe("0003");
+    expect(detached.path).toBe("000003");
     expect(detached.depth).toBe(0);
     const grandAfterDetach = await tasks.get(grandA?.id ?? "");
-    expect(grandAfterDetach?.path).toBe("00030001");
+    expect(grandAfterDetach?.path).toBe("000003000001");
     expect(grandAfterDetach?.depth).toBe(1);
 
-    // Lexicographic sort on path produces natural tree pre-order
     const all = (await tasks.list()).items;
     const preOrder = [...all]
       .sort((x, y) => x.path.localeCompare(y.path))
       .map((t) => `${t.path}:${t.title}`);
     expect(preOrder).toEqual([
-      "0002:Root B",
-      "00020001:Child B",
-      "00020002:Root A",
-      "0003:Child A",
-      "00030001:Grand A",
+      "000002:Root B",
+      "000002000001:Child B",
+      "000002000002:Root A",
+      "000003:Child A",
+      "000003000001:Grand A",
     ]);
   });
 
-  test("path allocation increments max existing sibling segment and rejects overflow > 9999", async () => {
+  test("path allocation increments max existing base-36 sibling segment and rejects overflow past zzzzzz", async () => {
     const store = await open();
     const tasks = new Tasks({ clock, store });
     const first = await tasks.create({ title: "first" });
     const second = await tasks.create({ title: "second" });
-    expect(first.path).toBe("0001");
-    expect(second.path).toBe("0002");
+    expect(first.path).toBe("000001");
+    expect(second.path).toBe("000002");
 
     await tasks.remove(first.id);
     const third = await tasks.create({ title: "third" });
-    expect(third.path).toBe("0003");
+    expect(third.path).toBe("000003");
 
     await store.commit({
-      putTasks: [{ ...third, path: "9999" }],
+      putTasks: [{ ...third, path: "000009" }],
+    });
+    const tenth = await tasks.create({ title: "tenth" });
+    expect(tenth.path).toBe("00000a");
+
+    await store.commit({
+      putTasks: [{ ...tenth, path: "00000z" }],
+    });
+    const thirtySixth = await tasks.create({ title: "thirty-sixth" });
+    expect(thirtySixth.path).toBe("000010");
+
+    await store.commit({
+      putTasks: [{ ...thirtySixth, path: "zzzzzz" }],
     });
     const overflow = await failure(tasks.create({ title: "overflow" }));
     expect(overflow.code).toBe("invalid_operation");
@@ -568,7 +584,6 @@ describe.each(stores)("Tasks over the %s store", (storeName, open) => {
       (await failure(tasks.start(child.id, { requireReady: true }))).message
     ).toContain(`waits on open parent ${fresh.id}`);
 
-    // Detaching child to root and starting in one update passes requireReady
     const detachedAndStarted = await tasks.update(child.id, {
       parentId: null,
       requireReady: true,

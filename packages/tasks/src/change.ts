@@ -20,7 +20,6 @@ import {
   type Task,
   type TaskDelta,
   type TaskDependency,
-  type TaskEvent,
   type TaskId,
   type TaskSnapshot,
   type TaskStatus,
@@ -33,6 +32,8 @@ const UUID_HEX = /^[0-9a-f]{32}$/i;
 const ID_PREFIX = "tk-";
 const ID_HEX_LENGTH = 8;
 const UUID_DASHES = /-/g;
+const TASK_PATH_RADIX = 36;
+const TASK_PATH_SEGMENT_PATTERN = /^[0-9a-z]+$/;
 
 export interface TransitionContext {
   readonly availability?: AvailabilityOptions;
@@ -42,16 +43,11 @@ export interface TransitionContext {
 
 export interface TaskGraph {
   readonly checkedUpdatedAt: ReadonlyMap<TaskId, string | null>;
-  readonly deleted: ReadonlySet<TaskId>;
-  readonly deletedEdges: ReadonlyMap<string, TaskDependency>;
   readonly edges: ReadonlyMap<string, TaskDependency>;
   readonly lastStamp: string | undefined;
-  readonly original: TaskSnapshot;
   readonly originalById: ReadonlyMap<TaskId, Task>;
-  readonly originalEdges: ReadonlySet<string>;
-  readonly putEdges: ReadonlyMap<string, TaskDependency>;
+  readonly originalEdges: ReadonlyMap<string, TaskDependency>;
   readonly tasks: ReadonlyMap<TaskId, Task>;
-  readonly touched: ReadonlySet<TaskId>;
 }
 
 export interface TransitionResult<T = Task> {
@@ -78,16 +74,11 @@ export function createTaskGraph(snapshot: TaskSnapshot): TaskGraph {
   );
   return {
     checkedUpdatedAt: new Map(),
-    deleted: new Set(),
-    deletedEdges: new Map(),
     edges,
     lastStamp: undefined,
-    original: snapshot,
     originalById: new Map(tasks),
-    originalEdges: new Set(edges.keys()),
-    putEdges: new Map(),
+    originalEdges: new Map(edges),
     tasks,
-    touched: new Set(),
   };
 }
 
@@ -110,15 +101,15 @@ export function allocatePath(
       continue;
     }
     if (
-      typeof candidate.path === "string" &&
       candidate.path.length === expectedLength &&
       candidate.path.startsWith(prefix)
     ) {
-      const segment = Number(
-        candidate.path.slice(prefix.length, expectedLength)
-      );
-      if (Number.isInteger(segment) && segment > maxSegment) {
-        maxSegment = segment;
+      const rawSegment = candidate.path.slice(prefix.length, expectedLength);
+      if (TASK_PATH_SEGMENT_PATTERN.test(rawSegment)) {
+        const segment = Number.parseInt(rawSegment, TASK_PATH_RADIX);
+        if (Number.isInteger(segment) && segment > maxSegment) {
+          maxSegment = segment;
+        }
       }
     }
   }
@@ -129,7 +120,7 @@ export function allocatePath(
       `Cannot allocate path under ${parentId ?? "root"}: maximum of ${MAX_TASK_PATH_SEGMENT} siblings reached`
     );
   }
-  return `${prefix}${String(next).padStart(TASK_PATH_SEGMENT_WIDTH, "0")}`;
+  return `${prefix}${next.toString(TASK_PATH_RADIX).padStart(TASK_PATH_SEGMENT_WIDTH, "0")}`;
 }
 
 function checkExpectedUpdatedAt(
@@ -373,14 +364,10 @@ export function addDependency(
   }
   const edges = new Map(graph.edges);
   edges.set(key, edge);
-  const putEdges = new Map(graph.putEdges);
-  putEdges.set(key, edge);
-  const deletedEdges = new Map(graph.deletedEdges);
-  deletedEdges.delete(key);
-  const next = withCheckedBaseline(
-    { ...graph, deletedEdges, edges, putEdges },
-    [task.id, dependsOn.id]
-  );
+  const next = withCheckedBaseline({ ...graph, edges }, [
+    task.id,
+    dependsOn.id,
+  ]);
   return { graph: next, value: edge };
 }
 
@@ -401,14 +388,10 @@ export function removeDependency(
   }
   const edges = new Map(graph.edges);
   edges.delete(key);
-  const putEdges = new Map(graph.putEdges);
-  putEdges.delete(key);
-  const deletedEdges = new Map(graph.deletedEdges);
-  deletedEdges.set(key, edge);
-  const next = withCheckedBaseline(
-    { ...graph, deletedEdges, edges, putEdges },
-    [task.id, dependsOn.id]
-  );
+  const next = withCheckedBaseline({ ...graph, edges }, [
+    task.id,
+    dependsOn.id,
+  ]);
   return { graph: next, value: edge };
 }
 
@@ -433,29 +416,17 @@ export function removeTask(
   }
   const tasks = new Map(checked.graph.tasks);
   tasks.delete(target.id);
-  const deleted = new Set(checked.graph.deleted);
-  deleted.add(target.id);
-  const touched = new Set(checked.graph.touched);
-  touched.delete(target.id);
   const edges = new Map(checked.graph.edges);
-  const putEdges = new Map(checked.graph.putEdges);
-  const deletedEdges = new Map(checked.graph.deletedEdges);
   for (const [key, edge] of checked.graph.edges) {
     if (edge.taskId === target.id || edge.dependsOnId === target.id) {
       edges.delete(key);
-      putEdges.delete(key);
-      deletedEdges.set(key, edge);
     }
   }
   return {
     graph: {
       ...checked.graph,
-      deleted,
-      deletedEdges,
       edges,
-      putEdges,
       tasks,
-      touched,
     },
     value: target,
   };
@@ -669,25 +640,42 @@ export function applyUpdateBatch(
   }
   const write = buildCommitWrite(graph, ctx);
   return {
-    value: resultIds.map((id) => requireTaskInGraph(graph, id)),
+    value: resultIds.map((id) => committedTaskInGraph(graph, id)),
     write,
   };
+}
+
+function diffGraph(graph: TaskGraph): {
+  readonly deleteDependencies: readonly TaskDependency[];
+  readonly deleteTasks: readonly TaskId[];
+  readonly putDependencies: readonly TaskDependency[];
+  readonly putTasks: readonly Task[];
+} {
+  const putTasks: Task[] = [];
+  for (const [id, task] of graph.tasks) {
+    const before = graph.originalById.get(id);
+    if (before === undefined || !sameTaskDomain(before, task)) {
+      putTasks.push(task);
+    }
+  }
+  const deleteTasks = [...graph.originalById.keys()].filter(
+    (id) => !graph.tasks.has(id)
+  );
+  const putDependencies = [...graph.edges.entries()]
+    .filter(([key]) => !graph.originalEdges.has(key))
+    .map(([, edge]) => edge);
+  const deleteDependencies = [...graph.originalEdges.entries()]
+    .filter(([key]) => !graph.edges.has(key))
+    .map(([, edge]) => edge);
+  return { deleteDependencies, deleteTasks, putDependencies, putTasks };
 }
 
 export function buildCommitWrite(
   graph: TaskGraph,
   ctx: TransitionContext
 ): TaskStoreWrite {
-  const putTasks = [...graph.touched]
-    .filter((id) => !graph.deleted.has(id))
-    .map((id) => requireTaskInGraph(graph, id));
-  const deleteTasks = [...graph.deleted];
-  const putDependencies = [...graph.putEdges.values()].filter(
-    (edge) => !graph.originalEdges.has(edgeKey(edge))
-  );
-  const deleteDependencies = [...graph.deletedEdges.values()].filter((edge) =>
-    graph.originalEdges.has(edgeKey(edge))
-  );
+  const { deleteDependencies, deleteTasks, putDependencies, putTasks } =
+    diffGraph(graph);
 
   const taskDeltas: TaskDelta[] = [
     ...putTasks.map(
@@ -706,29 +694,23 @@ export function buildCommitWrite(
     ),
   ];
 
-  const event = changeEvent(
-    taskDeltas,
-    putDependencies,
-    deleteDependencies,
-    graph.lastStamp ?? ctx.now(),
-    ctx.id
-  );
+  const event =
+    taskDeltas.length === 0 &&
+    putDependencies.length === 0 &&
+    deleteDependencies.length === 0
+      ? undefined
+      : {
+          at: graph.lastStamp ?? ctx.now(),
+          dependencies: {
+            added: putDependencies,
+            removed: deleteDependencies,
+          },
+          id: (ctx.id ?? (() => crypto.randomUUID()))(),
+          tasks: taskDeltas,
+          type: "tasks.changed" as const,
+        };
 
-  const expectedUpdatedAt: Record<string, string | null> = {};
-  for (const [id, expected] of graph.checkedUpdatedAt) {
-    expectedUpdatedAt[id] = expected;
-  }
-  for (const task of putTasks) {
-    if (!Object.hasOwn(expectedUpdatedAt, task.id)) {
-      expectedUpdatedAt[task.id] =
-        graph.originalById.get(task.id)?.updatedAt ?? null;
-    }
-  }
-  for (const id of deleteTasks) {
-    if (!Object.hasOwn(expectedUpdatedAt, id)) {
-      expectedUpdatedAt[id] = graph.originalById.get(id)?.updatedAt ?? null;
-    }
-  }
+  const expectedUpdatedAt = Object.fromEntries(graph.checkedUpdatedAt);
 
   return {
     ...(putTasks.length > 0 ? { putTasks } : {}),
@@ -740,23 +722,28 @@ export function buildCommitWrite(
   };
 }
 
-function changeEvent(
-  tasks: readonly TaskDelta[],
-  added: readonly TaskDependency[],
-  removed: readonly TaskDependency[],
-  at: string,
-  id: () => string = () => crypto.randomUUID()
-): TaskEvent | undefined {
-  if (tasks.length === 0 && added.length === 0 && removed.length === 0) {
-    return;
+function committedTaskInGraph(graph: TaskGraph, id: TaskId): Task {
+  const task = requireTaskInGraph(graph, id);
+  const before = graph.originalById.get(id);
+  return before !== undefined && sameTaskDomain(before, task) ? before : task;
+}
+
+function sameTaskDomain(before: Task, after: Task): boolean {
+  if (before === after) {
+    return true;
   }
-  return {
-    at,
-    dependencies: { added, removed },
-    id: id(),
-    tasks,
-    type: "tasks.changed",
-  };
+  return (
+    before.title === after.title &&
+    before.description === after.description &&
+    before.status === after.status &&
+    before.settledAt === after.settledAt &&
+    before.parentId === after.parentId &&
+    before.path === after.path &&
+    before.depth === after.depth &&
+    before.createdAt === after.createdAt &&
+    sameTags(before.tags, after.tags) &&
+    sameJson(before.metadata, after.metadata)
+  );
 }
 
 function withSharedEntryClock(ctx: TransitionContext): TransitionContext {
@@ -784,11 +771,9 @@ function putTasksInGraph(
   stamp: string
 ): TaskGraph {
   const tasks = new Map(graph.tasks);
-  const touched = new Set(graph.touched);
   const checkedUpdatedAt = new Map(graph.checkedUpdatedAt);
   for (const task of records) {
     tasks.set(task.id, task);
-    touched.add(task.id);
     if (!checkedUpdatedAt.has(task.id)) {
       checkedUpdatedAt.set(
         task.id,
@@ -801,7 +786,6 @@ function putTasksInGraph(
     checkedUpdatedAt,
     lastStamp: stamp,
     tasks,
-    touched,
   };
 }
 

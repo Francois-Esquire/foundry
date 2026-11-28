@@ -6,7 +6,7 @@ and a settled status says what is done. Execution lives in
 
 Plain TypeScript, in memory by default, with a SQLite store for hosts that
 keep their own database. Dependencies and a parent reference shape the graph,
-each task carries a materialized 4-digit tree `path` and 0-based `depth`,
+each task carries a materialized 6-char base-36 tree `path` and 0-based `depth`,
 availability is derived from the graph, and every mutation composes pure
 granular domain transitions into one atomic store commit.
 
@@ -45,8 +45,8 @@ interface Task {
   description: string | null;
   status: "open" | "active" | "completed" | "cancelled";
   parentId: TaskId | null; // hierarchy is a plain parent reference
-  path: string; // auto-assigned 4-digit zero-padded segments per level ("0001", "00010001", ...)
-  depth: number; // 0-based tree depth derived from path (path.length / 4 - 1)
+  path: string; // auto-assigned 6-char zero-padded base-36 segments per level ("000001", "000001000001", ...)
+  depth: number; // 0-based tree depth derived from path (path.length / 6 - 1)
   metadata: JsonObject; // host-owned, JSON-safe
   tags: readonly string[]; // exact strings, each once, in the order first given
   createdAt: string; // ISO 8601
@@ -60,18 +60,18 @@ links, duplicates, and cycles are refused at write time.
 
 ### Materialized `path` and computed `depth`
 
-Every task has an auto-assigned `path` made of fixed-width 4-digit zero-padded
-decimal segments (`"0001"`..`"9999"` per level):
+Every task has an auto-assigned `path` made of fixed-width 6-character zero-padded
+lowercase base-36 segments (`"000001"`..`"zzzzzz"` per level, up to `2,176,782,335` siblings):
 
-- Root tasks: `"0001"`, `"0002"`, `"0003"`, … (`depth: 0`)
-- Children of `"0001"`: `"00010001"`, `"00010002"`, … (`depth: 1`)
-- Grandchildren of `"00010001"`: `"000100010001"`, … (`depth: 2`)
+- Root tasks: `"000001"`, `"000002"`, `"000003"`, … (`depth: 0`)
+- Children of `"000001"`: `"000001000001"`, `"000001000002"`, … (`depth: 1`)
+- Grandchildren of `"000001000001"`: `"000001000001000001"`, … (`depth: 2`)
 
 Sorting lexicographically by `path` yields natural tree pre-order, and prefix
 matching (`candidate.path.startsWith(task.path)`) provides O(1)
 ancestor/descendant checks and indexed subtree queries (`TaskStore.list({ pathPrefix })`).
 Segment allocation computes `max(existing sibling segment) + 1` under the target
-parent and fails with `TaskError("invalid_operation")` past `9999`.
+parent and fails with `TaskError("invalid_operation")` past `MAX_TASK_PATH_SEGMENT` (`"zzzzzz"`).
 
 When a task moves from `oldPath` to a newly allocated `newPath` under its new
 parent, all descendants are atomically re-pathed
@@ -81,7 +81,7 @@ descendants are included in `putTasks`, `expectedUpdatedAt`, and
 `TaskEvent.tasks` (so stores and observers stay consistent), while `move()` /
 `update()` return only the caller's targeted task(s).
 
-`depth` is 0-based (`path.length / 4 - 1`), exposed as a plain serializable
+`depth` is 0-based (`path.length / 6 - 1`), exposed as a plain serializable
 property on `Task`, and validated against `path` by `taskSchema`. SQLite stores
 only `path` (indexed on `(scope, path)`) and derives `depth` on hydration.
 
@@ -146,13 +146,6 @@ all-or-nothing transaction and emits at most one `tasks.changed` event.
 ### Create (single or atomic batch)
 
 ```ts
-const single = await tasks.create({
-  title: "Write docs",
-  parentId: epic.id,
-  dependsOn: [design.id],
-  tags: ["docs"],
-});
-
 const [epic, design, build] = await tasks.create([
   { key: "epic", title: "Ship tasks" },
   { key: "design", title: "Design", parentId: "epic" },
@@ -164,6 +157,13 @@ const [epic, design, build] = await tasks.create([
     metadata: { size: "m" },
   },
 ]);
+
+const single = await tasks.create({
+  title: "Write docs",
+  parentId: epic.id,
+  dependsOn: [design.id],
+  tags: ["docs"],
+});
 ```
 
 In a batch `create([...])`, local `key` strings can be referenced in `parentId`
@@ -236,7 +236,10 @@ is a caller bug, not a refusal, and throws a plain `RangeError`.
 `TaskStore` on `@foundry/tasks/store` is the seam: `snapshot()`, `get(id)`,
 `commit(write)`, and optional indexed reads (`list`, `children`,
 `dependenciesOf`, `transaction`). `list` supports `ids`, `parentId`, `status`,
-and `pathPrefix` (backed by `(scope, path)` in SQLite).
+and `pathPrefix` (backed by `(scope, path)` in SQLite). Stores that omit
+`transaction` are supported for single-writer use; multi-writer isolation across
+separate `Tasks` instances requires a store with `transaction` (both
+`MemoryTaskStore` and `SqliteTaskStore` implement it).
 
 | Path                           | Holds                                                     |
 | ------------------------------ | --------------------------------------------------------- |

@@ -112,7 +112,7 @@ describe("task change events", () => {
         after: {
           ...childA,
           depth: 2,
-          path: "000200010001",
+          path: "000002000001000001",
           updatedAt: moved.updatedAt,
         },
         before: childA,
@@ -122,7 +122,7 @@ describe("task change events", () => {
         after: {
           ...grandA,
           depth: 3,
-          path: "0002000100010001",
+          path: "000002000001000001000001",
           updatedAt: moved.updatedAt,
         },
         before: grandA,
@@ -176,6 +176,23 @@ describe("task change events", () => {
     });
     expect(result).toEqual(task);
     expect(store.events()).toHaveLength(before);
+  });
+
+  test("a batch field round trip nets to nothing and preserves updatedAt", async () => {
+    const { store, tasks } = recorded();
+    const task = await tasks.create({ title: "A" });
+    const beforeEvents = store.events().length;
+
+    const [first, second] = await tasks.update([
+      { id: task.id, title: "B" },
+      { id: task.id, title: "A" },
+    ]);
+
+    expect(first).toEqual(task);
+    expect(second).toEqual(task);
+    expect(store.writes.at(-1)?.putTasks).toBeUndefined();
+    expect(store.events()).toHaveLength(beforeEvents);
+    expect(await tasks.get(task.id)).toEqual(task);
   });
 
   test("a refused batch commits nothing", async () => {

@@ -145,7 +145,7 @@ describe("store seams", () => {
       id: taskId("tk-1"),
       metadata: {},
       parentId: null,
-      path: "0001",
+      path: "000001",
       settledAt: null,
       status: "open" as const,
       tags: [],

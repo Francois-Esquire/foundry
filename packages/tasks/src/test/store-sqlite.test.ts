@@ -26,10 +26,10 @@ const UNSTORABLE: [string, (plain: string) => string][] = [
 ];
 
 function taskRecord(name: string, overrides: Partial<Task> = {}): Task {
-  const path = overrides.path ?? "0001";
+  const path = overrides.path ?? "000001";
   return {
     createdAt: "2026-11-01T00:00:00.000Z",
-    depth: overrides.depth ?? path.length / 4 - 1,
+    depth: overrides.depth ?? path.length / 6 - 1,
     description: null,
     id: id(name),
     metadata: {},

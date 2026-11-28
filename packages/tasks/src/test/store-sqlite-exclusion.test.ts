@@ -24,7 +24,7 @@ function task(id: string, title = id): Task {
     id: id as TaskId,
     metadata: {},
     parentId: null,
-    path: "0001",
+    path: "000001",
     settledAt: null,
     status: "open",
     tags: [],
@@ -79,7 +79,7 @@ describe("a snapshot against another connection to its file", () => {
           attempted = execInAnotherProcess(files.path(database), [
             "BEGIN IMMEDIATE",
             `INSERT INTO tasks (created_at, description, id, metadata, parent_id, path, position, scope, settled_at, status, tags, title, updated_at)
-                VALUES ('2026-11-01T00:00:00.000Z', NULL, 'b', '{}', NULL, '0002', 2, 's', NULL, 'open', '[]', 'b', '2026-11-01T00:00:00.000Z')`,
+                VALUES ('2026-11-01T00:00:00.000Z', NULL, 'b', '{}', NULL, '000002', 2, 's', NULL, 'open', '[]', 'b', '2026-11-01T00:00:00.000Z')`,
             "INSERT INTO task_dependencies (depends_on_id, position, scope, task_id) VALUES ('b', 1, 's', 'a')",
             "COMMIT",
           ]);

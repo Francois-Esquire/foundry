@@ -63,12 +63,11 @@ describe("Tasks cloud-readiness fixes", () => {
     await tasks.start(pre.id, { requireReady: true });
     expect(await tasks.availability(pre.id)).toEqual({ kind: "active" });
 
-    // Subtree reads and subtree moves use pathPrefix instead of snapshot()
     const tree = await tasks.get(center.id, { depth: 2 });
     expect(tree?.subtasks?.map((t) => t.id)).toEqual([child.id]);
     const moved = await tasks.move(center.id, solo.id);
-    expect(moved.path).toBe(`${solo.path}0001`);
-    expect((await tasks.get(child.id))?.path).toBe(`${moved.path}0001`);
+    expect(moved.path).toBe(`${solo.path}000001`);
+    expect((await tasks.get(child.id))?.path).toBe(`${moved.path}000001`);
     await tasks.move(center.id, null);
 
     getCalls.length = 0;
@@ -158,7 +157,6 @@ describe("Tasks cloud-readiness fixes", () => {
       message: expect.stringContaining(grandparent.id),
     });
 
-    // Moving child under an active grandparent-less root or starting grandparent in same batch works
     const [, startedChild] = await tasks.update([
       { id: grandparent.id, status: "active" },
       { id: child.id, requireReady: true, status: "active" },
@@ -193,7 +191,6 @@ describe("Tasks cloud-readiness fixes", () => {
       message: expect.stringContaining(grandparent.id),
     });
 
-    // Moving a root task under parent whose grandparent is open fails requireReady
     const solo = await tasks.create({ title: "Solo" });
     await expect(
       tasks.update(solo.id, {
@@ -223,21 +220,28 @@ describe("Tasks cloud-readiness fixes", () => {
       { length: MAX_BATCH_SIZE + 1 },
       (_, i) => ({ title: `T${i}` })
     );
-    expect(() =>
-      applyCreateBatch({ dependencies: [], tasks: [] }, tooManyCreates, {
-        now: () => "2026-01-01T00:00:00.000Z",
-      })
-    ).toThrow(TaskError);
-
     const tooManyUpdates = Array.from(
       { length: MAX_BATCH_SIZE + 1 },
       (_, i) => ({ id: `t${i}`, title: `T${i}` })
     );
-    expect(() =>
-      applyUpdateBatch({ dependencies: [], tasks: [] }, tooManyUpdates, {
-        now: () => "2026-01-01T00:00:00.000Z",
-      })
-    ).toThrow(TaskError);
+    for (const run of [
+      () =>
+        applyCreateBatch({ dependencies: [], tasks: [] }, tooManyCreates, {
+          now: () => "2026-01-01T00:00:00.000Z",
+        }),
+      () =>
+        applyUpdateBatch({ dependencies: [], tasks: [] }, tooManyUpdates, {
+          now: () => "2026-01-01T00:00:00.000Z",
+        }),
+    ]) {
+      expect(run).toThrow(TaskError);
+      expect(run).toThrow(
+        expect.objectContaining({
+          code: "invalid_operation",
+          message: expect.stringContaining(`maximum of ${MAX_BATCH_SIZE}`),
+        })
+      );
+    }
 
     expect(taskPageSchema.parse({ items: [] })).toEqual({ items: [] });
   });

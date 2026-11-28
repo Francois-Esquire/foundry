@@ -79,14 +79,17 @@ describe("schemas", () => {
       false
     );
     expect(taskSchema.safeParse({ ...sample, depth: 1 }).success).toBe(false);
-    expect(taskSchema.safeParse({ ...sample, path: "0000" }).success).toBe(
+    expect(taskSchema.safeParse({ ...sample, path: "000000" }).success).toBe(
       false
     );
-    expect(taskSchema.safeParse({ ...sample, path: "001" }).success).toBe(
+    expect(taskSchema.safeParse({ ...sample, path: "00001" }).success).toBe(
+      false
+    );
+    expect(taskSchema.safeParse({ ...sample, path: "00000A" }).success).toBe(
       false
     );
     expect(
-      taskNodeSchema.safeParse({ ...sample, depth: 2, path: "00010001" })
+      taskNodeSchema.safeParse({ ...sample, depth: 2, path: "000001000001" })
         .success
     ).toBe(false);
   });

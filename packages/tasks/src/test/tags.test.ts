@@ -104,7 +104,7 @@ describe("task tags", () => {
       id: taskId("tk-legacy"),
       metadata: {},
       parentId: null,
-      path: "0001",
+      path: "000001",
       settledAt: null,
       status: "open",
       title: "Old",

@@ -21,7 +21,7 @@ function task(
     id: taskId(id),
     metadata: {},
     parentId: parentId === null ? null : taskId(parentId),
-    path: "0001",
+    path: "000001",
     settledAt: null,
     status,
     tags: [],

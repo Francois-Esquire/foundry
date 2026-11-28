@@ -114,7 +114,7 @@ it("commits, returns, and filters tags over a workspace's own records", async ()
   });
   expect(plain.isError, textOf(plain)).not.toBe(true);
   expect(plain.structuredContent).toMatchObject({
-    tasks: [{ depth: 0, path: "0001", tags: [], title: "Plain" }],
+    tasks: [{ depth: 0, path: "000001", tags: [], title: "Plain" }],
   });
   const [tagged] = batchResult.parse(
     (
@@ -198,9 +198,9 @@ it("creates, reads, updates, and removes tasks atomically", async () => {
   if (!(epic && design && build)) {
     throw new Error("the batch reported fewer tasks");
   }
-  expect(epic.path).toBe("0001");
-  expect(design.path).toBe("00010001");
-  expect(build.path).toBe("00010002");
+  expect(epic.path).toBe("000001");
+  expect(design.path).toBe("000001000001");
+  expect(build.path).toBe("000001000002");
   expect((await tasks.get(build.id))?.metadata).toEqual({ size: "m" });
 
   const tree = await call(client, "get", {
