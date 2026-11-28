@@ -605,7 +605,10 @@ async function checkMutation(
   }
   if (existing.digest !== expectedDigest && artifact.content) {
     const file = await transaction.readFile(artifact.content.id, path);
-    throw new StorageConflictError(file?.blob ?? new Uint8Array());
+    throw new StorageConflictError({
+      current: file?.blob ?? new Uint8Array(),
+      currentDigest: existing.digest,
+    });
   }
   return existing;
 }

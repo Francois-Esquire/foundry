@@ -1,5 +1,9 @@
 import { posix } from "node:path";
-import type { EntryStats, Storage } from "@foundry/core/storage";
+import type {
+  EntryStats,
+  Storage,
+  SymlinkStorageReader,
+} from "@foundry/core/storage";
 import { SandboxError } from "../../errors";
 import type { SandboxExecResult } from "../../sandbox";
 
@@ -18,7 +22,7 @@ interface GuestFiles {
 export function guestStorage(
   fs: GuestFiles,
   exec: (argv: string[]) => Promise<SandboxExecResult>
-): Storage {
+): Storage & SymlinkStorageReader {
   const classify = (kind: string, mode: number): EntryStats => {
     if (kind === "file" || kind === "directory" || kind === "symlink") {
       return { type: kind };

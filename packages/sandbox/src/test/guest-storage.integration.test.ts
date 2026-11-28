@@ -63,7 +63,7 @@ it("uses guest storage over a mounted slice and enforces a read-only mount", asy
     expect(await container.storage?.lstat("link")).toMatchObject({
       type: "symlink",
     });
-    expect(await container.storage?.realpath("link")).toBe(
+    expect(await container.storage?.realpath?.("link")).toBe(
       "/mounts/workspace/notes.md"
     );
     expect(

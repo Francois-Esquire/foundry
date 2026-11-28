@@ -251,20 +251,34 @@ function createGuestAdapter(
             },
             readFile: async (path: string) =>
               active("readFile").readFile(at(path)),
-            readLink: async (path: string) => {
-              const s = active("storage").storage;
-              if (s === undefined) {
-                throw new SandboxError("unsupported", "storage unavailable");
-              }
-              return s.readLink(at(path));
-            },
-            realpath: async (path: string) => {
-              const s = active("storage").storage;
-              if (s === undefined) {
-                throw new SandboxError("unsupported", "storage unavailable");
-              }
-              return s.realpath(at(path));
-            },
+            ...(handle.storage.readLink === undefined
+              ? {}
+              : {
+                  readLink: async (path: string) => {
+                    const s = active("storage").storage;
+                    if (s?.readLink === undefined) {
+                      throw new SandboxError(
+                        "unsupported",
+                        "storage readLink unavailable"
+                      );
+                    }
+                    return s.readLink(at(path));
+                  },
+                }),
+            ...(handle.storage.realpath === undefined
+              ? {}
+              : {
+                  realpath: async (path: string) => {
+                    const s = active("storage").storage;
+                    if (s?.realpath === undefined) {
+                      throw new SandboxError(
+                        "unsupported",
+                        "storage realpath unavailable"
+                      );
+                    }
+                    return s.realpath(at(path));
+                  },
+                }),
             replaceFile: async (path: string, bytes: Uint8Array) => {
               const s = active("storage").storage;
               if (s === undefined) {

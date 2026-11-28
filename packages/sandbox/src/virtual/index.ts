@@ -1,4 +1,8 @@
-import type { Storage, StorageObserver } from "@foundry/core/storage";
+import type {
+  Storage,
+  StorageObserver,
+  SymlinkStorageReader,
+} from "@foundry/core/storage";
 import type { IFileSystem } from "just-bash";
 import { Bash } from "just-bash";
 import { SandboxError } from "../errors";
@@ -26,7 +30,10 @@ export interface VirtualSandboxOptions {
 
 export interface VirtualSandbox extends Sandbox {
   readonly bash: Bash;
-  readonly files: SandboxFilesystemFacet & Storage & StorageObserver;
+  readonly files: SandboxFilesystemFacet &
+    Storage &
+    SymlinkStorageReader &
+    StorageObserver;
 }
 
 export function createVirtualSandbox(
@@ -63,7 +70,7 @@ export function createVirtualSandbox(
 function virtualFilesystemFacet(
   fs: ObservableFileSystem,
   workdir: string
-): SandboxFilesystemFacet & Storage & StorageObserver {
+): SandboxFilesystemFacet & Storage & SymlinkStorageReader & StorageObserver {
   const at = (path: string): string => normalizeSandboxPath(path, workdir);
 
   async function write(

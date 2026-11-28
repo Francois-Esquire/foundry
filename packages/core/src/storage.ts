@@ -152,12 +152,15 @@ export interface DirectoryEntry extends EntryStats {
   readonly name: string;
 }
 
-export interface StorageReader {
+export interface SymlinkStorageReader {
+  readLink(path: string): Promise<string>;
+  realpath(path: string): Promise<string>;
+}
+
+export interface StorageReader extends Partial<SymlinkStorageReader> {
   lstat(path: string): Promise<EntryStats>;
   readDirectory(path: string): Promise<readonly DirectoryEntry[]>;
   readFile(path: string): Promise<Uint8Array>;
-  readLink(path: string): Promise<string>;
-  realpath(path: string): Promise<string>;
   readonly separator: "/" | "\\";
 }
 
@@ -181,11 +184,24 @@ export class StorageApplicationError extends Error {
   readonly committed = true;
 }
 
+export interface StorageConflictOptions {
+  readonly current?: Uint8Array;
+  readonly currentDigest?: string;
+}
+
 export class StorageConflictError extends Error {
-  readonly current: Uint8Array;
-  constructor(current: Uint8Array) {
+  readonly current: Uint8Array | undefined;
+  readonly currentDigest: string | undefined;
+
+  constructor(current?: Uint8Array | StorageConflictOptions) {
     super("Storage changed before replacement");
-    this.current = current;
+    if (current instanceof Uint8Array || current === undefined) {
+      this.current = current;
+      this.currentDigest = undefined;
+    } else {
+      this.current = current.current;
+      this.currentDigest = current.currentDigest;
+    }
   }
 }
 
