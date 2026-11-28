@@ -629,6 +629,7 @@ describe("WorkspaceCatalog over SqliteWorkspaceStore", () => {
           workspaceId: workspace.id,
         },
       ],
+      expectedUpdatedAt: workspace.updatedAt,
       removeWorkspace: workspace.id,
     };
     expect(removals).toEqual([removal, removal]);

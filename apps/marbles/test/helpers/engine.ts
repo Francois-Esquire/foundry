@@ -34,7 +34,7 @@ import { mockModels } from "./mock";
 
 const NO_HOME = join(tmpdir(), "marbles-test-no-home");
 
-export function echoGit(print: (line: string) => void): GitRun {
+function echoGit(print: (line: string) => void): GitRun {
   return (cwd, args) => {
     print(`[git] ${cwd}: git ${args.join(" ")}`);
     return Promise.resolve("");

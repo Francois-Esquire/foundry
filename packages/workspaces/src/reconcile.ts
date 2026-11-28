@@ -115,10 +115,11 @@ function observed(
 export function initialEntries(
   workspaceId: WorkspaceId,
   candidates: readonly ObservedFacts[],
-  createdAt: Date
+  createdAt: Date,
+  makeEntryId: () => WorkspaceEntryId = newEntryId
 ): WorkspaceEntry[] {
   return candidates.map((candidate) =>
-    createEntryRecord(workspaceId, candidate, createdAt, newEntryId())
+    createEntryRecord(workspaceId, candidate, createdAt, makeEntryId())
   );
 }
 

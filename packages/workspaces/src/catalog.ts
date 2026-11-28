@@ -1,6 +1,11 @@
 import type { Page, PageInput } from "@foundry/core/pagination";
-import { storageTree } from "@foundry/core/storage";
+import {
+  type StorageNode,
+  storageTree,
+  withParentDirectories,
+} from "@foundry/core/storage";
 import { pageLimit, sliceRanked } from "@foundry/lib/pagination";
+import { InvalidWorkspaceInputError, WorkspaceConflictError } from "./errors";
 import { nextWorkspaceObservation } from "./observation";
 import type {
   WorkspaceEntry,
@@ -11,6 +16,8 @@ import type {
 } from "./schema";
 import type { EntryPageQuery, WorkspaceStore } from "./store";
 import { byCodePointPathThenId, pageOffset } from "./store/order";
+
+export const DEFAULT_MAX_ENTRIES_PER_EVENT = 1000;
 
 export interface WorkspaceChange {
   readonly action: "add" | "change" | "delete";
@@ -43,17 +50,46 @@ export interface CatalogChangeInput {
   readonly workspaceId: WorkspaceId;
 }
 
+export interface WorkspaceCatalogOptions {
+  readonly clock?: () => Date;
+  readonly hasListeners?: () => boolean;
+  readonly id?: () => string;
+  readonly maxEntriesPerEvent?: number;
+}
+
+const EMPTY_CHANGE: WorkspaceCatalogChange = {
+  deleted: [],
+  inserted: [],
+  updated: [],
+};
+
 export class WorkspaceCatalog {
   private readonly store: WorkspaceStore;
   private readonly publish: (changes: readonly WorkspaceChange[]) => void;
+  private readonly clock: () => Date;
+  private readonly hasListeners: () => boolean;
+  private readonly nextId: () => string;
+  private readonly maxEntriesPerEvent: number;
   private queue: Promise<void> = Promise.resolve();
 
   constructor(
     store: WorkspaceStore,
-    publish: (changes: readonly WorkspaceChange[]) => void
+    publish: (changes: readonly WorkspaceChange[]) => void,
+    options: WorkspaceCatalogOptions = {}
   ) {
+    const maxEntriesPerEvent =
+      options.maxEntriesPerEvent ?? DEFAULT_MAX_ENTRIES_PER_EVENT;
+    if (!Number.isSafeInteger(maxEntriesPerEvent) || maxEntriesPerEvent <= 0) {
+      throw new InvalidWorkspaceInputError(
+        "maxEntriesPerEvent must be a positive safe integer"
+      );
+    }
     this.store = store;
     this.publish = publish;
+    this.clock = options.clock ?? (() => new Date());
+    this.hasListeners = options.hasListeners ?? (() => true);
+    this.nextId = options.id ?? (() => crypto.randomUUID());
+    this.maxEntriesPerEvent = maxEntriesPerEvent;
   }
 
   getWorkspace(
@@ -130,7 +166,7 @@ export class WorkspaceCatalog {
     readonly workspace: WorkspaceRegistration;
     readonly entries: readonly WorkspaceEntry[];
   }): Promise<CommitCreateResult> {
-    const eventId = crypto.randomUUID();
+    const eventId = this.nextId();
     return this.mutation<CommitCreateResult>(async (store) => {
       const { workspace, entries } = input;
       const incumbent =
@@ -150,18 +186,33 @@ export class WorkspaceCatalog {
         );
       }
       storageTree(entries);
-      await store.commit({
-        events: [
-          {
-            at: workspace.createdAt.toISOString(),
-            id: eventId,
-            type: "workspace.created",
-            workspaceId: workspace.id,
-          },
-        ],
-        putEntries: entries,
-        workspace,
-      });
+      try {
+        await store.commit({
+          createOnly: true,
+          events: [
+            {
+              at: workspace.createdAt.toISOString(),
+              id: eventId,
+              type: "workspace.created",
+              workspaceId: workspace.id,
+            },
+          ],
+          putEntries: entries,
+          workspace,
+        });
+      } catch (error) {
+        if (error instanceof WorkspaceConflictError) {
+          const winner =
+            (await store.getWorkspace(workspace.id)) ??
+            (await claimant(store, workspace));
+          if (winner) {
+            return {
+              result: { existingId: winner.id, kind: "workspace-exists" },
+            };
+          }
+        }
+        throw error;
+      }
       return {
         changes: entries.map((entry) => ({ action: "add", entry })),
         result: { kind: "committed" },
@@ -170,70 +221,40 @@ export class WorkspaceCatalog {
   }
 
   applyChange(input: CatalogChangeInput): Promise<CommitChangeResult> {
-    const eventId = crypto.randomUUID();
     return this.mutation<CommitChangeResult>(async (store) => {
       const workspace = await store.getWorkspace(input.workspaceId);
       if (!workspace) {
         return { result: { kind: "workspace-not-found" } };
       }
-      const current = await store.listEntries(workspace.id);
-      const next = nextCatalog(workspace.id, current, input.change);
-      if (typeof next === "string") {
-        return { result: { kind: "conflict", reason: next } };
-      }
-      try {
-        storageTree(next.values());
-      } catch (error) {
-        return { result: { kind: "conflict", reason: String(error) } };
+
+      const effect = await computeEffect(store, workspace.id, input.change);
+      if (typeof effect === "string") {
+        return { result: { kind: "conflict", reason: effect } };
       }
 
-      const effect = effectOf(current, next, input.change);
-      const touched =
-        effect.deleted.length + effect.updated.length + effect.inserted.length >
-        0;
-      const saved: WorkspaceRegistration = {
-        ...workspace,
-        ...(input.updatedAt === undefined || !touched
-          ? {}
-          : { updatedAt: input.updatedAt }),
-        ...(input.lastReconciledAt === undefined
-          ? {}
-          : {
-              lastReconciledAt: nextWorkspaceObservation(
-                workspace.lastReconciledAt,
-                input.lastReconciledAt
-              ),
-            }),
-      };
-      const changed = touched
-        ? entriesChanged(
-            eventId,
+      const touched = hasEntries(effect);
+      const saved = nextRegistration(workspace, input, touched);
+      const events = touched
+        ? entriesChangedEvents(
+            this.nextId,
             workspace.id,
-            input.updatedAt ?? new Date(),
-            effect
+            input.updatedAt ?? this.clock(),
+            effect,
+            this.maxEntriesPerEvent
           )
-        : undefined;
-      await store.commit({
-        deleteEntries: effect.deleted.map((entry) => entry.id),
-        ...(changed === undefined ? {} : { events: [changed] }),
-        putEntries: [...effect.updated, ...effect.inserted],
-        workspace: saved,
-      });
+        : [];
+      const conflict = await commitChange(
+        store,
+        workspace,
+        saved,
+        effect,
+        events
+      );
+      if (conflict !== undefined) {
+        return { result: conflict };
+      }
       return {
-        changes: [
-          ...effect.deleted.map((entry) => ({
-            action: "delete" as const,
-            entry,
-          })),
-          ...effect.updated.map((entry) => ({
-            action: "change" as const,
-            entry,
-          })),
-          ...effect.inserted.map((entry) => ({
-            action: "add" as const,
-            entry,
-          })),
-        ],
+        changes: publishedChangesOf(effect),
         result: { kind: "committed" },
       };
     });
@@ -244,48 +265,80 @@ export class WorkspaceCatalog {
     name: string,
     updatedAt: Date
   ): Promise<WorkspaceRegistration | null> {
-    const eventId = crypto.randomUUID();
+    const eventId = this.nextId();
     return this.mutation<WorkspaceRegistration | null>(async (store) => {
       const workspace = await store.getWorkspace(workspaceId);
       if (!workspace || workspace.name === name) {
         return { result: workspace };
       }
       const renamed = { ...workspace, name, updatedAt };
-      await store.commit({
-        events: [
-          {
-            at: updatedAt.toISOString(),
-            id: eventId,
-            type: "workspace.updated",
-            workspaceId,
-          },
-        ],
-        workspace: renamed,
-      });
+      try {
+        await store.commit({
+          events: [
+            {
+              at: updatedAt.toISOString(),
+              id: eventId,
+              type: "workspace.updated",
+              workspaceId,
+            },
+          ],
+          expectedUpdatedAt: workspace.updatedAt,
+          workspace: renamed,
+        });
+      } catch (error) {
+        if (
+          error instanceof WorkspaceConflictError &&
+          (await store.getWorkspace(workspaceId)) === null
+        ) {
+          return { result: null };
+        }
+        throw error;
+      }
       return { result: renamed };
     });
   }
 
   remove(workspaceId: WorkspaceId): Promise<RemoveWorkspaceResult> {
-    const eventId = crypto.randomUUID();
+    const eventId = this.nextId();
     return this.mutation<RemoveWorkspaceResult>(async (store) => {
-      if (!(await store.getWorkspace(workspaceId))) {
+      const workspace = await store.getWorkspace(workspaceId);
+      if (!workspace) {
         return { result: { kind: "not-found" } };
       }
-      const entries = await store.listEntries(workspaceId);
-      await store.commit({
-        events: [
-          {
-            at: new Date().toISOString(),
-            id: eventId,
-            type: "workspace.removed",
-            workspaceId,
-          },
-        ],
-        removeWorkspace: workspaceId,
-      });
+      const entries = this.hasListeners()
+        ? await store.listEntries(workspaceId)
+        : [];
+      try {
+        await store.commit({
+          events: [
+            {
+              at: this.clock().toISOString(),
+              id: eventId,
+              type: "workspace.removed",
+              workspaceId,
+            },
+          ],
+          expectedUpdatedAt: workspace.updatedAt,
+          removeWorkspace: workspaceId,
+        });
+      } catch (error) {
+        if (
+          error instanceof WorkspaceConflictError &&
+          (await store.getWorkspace(workspaceId)) === null
+        ) {
+          return { result: { kind: "not-found" } };
+        }
+        throw error;
+      }
       return {
-        changes: entries.map((entry) => ({ action: "delete", entry })),
+        ...(entries.length === 0
+          ? {}
+          : {
+              changes: entries.map((entry) => ({
+                action: "delete" as const,
+                entry,
+              })),
+            }),
         result: { kind: "removed" },
       };
     });
@@ -319,6 +372,175 @@ export class WorkspaceCatalog {
       () => undefined
     );
     return run;
+  }
+}
+
+function hasEntries(change: WorkspaceCatalogChange): boolean {
+  return (
+    change.deleted.length + change.updated.length + change.inserted.length > 0
+  );
+}
+
+function nextRegistration(
+  workspace: WorkspaceRegistration,
+  input: CatalogChangeInput,
+  touched: boolean
+): WorkspaceRegistration {
+  return {
+    ...workspace,
+    ...(input.updatedAt === undefined || !touched
+      ? {}
+      : { updatedAt: input.updatedAt }),
+    ...(input.lastReconciledAt === undefined
+      ? {}
+      : {
+          lastReconciledAt: nextWorkspaceObservation(
+            workspace.lastReconciledAt,
+            input.lastReconciledAt
+          ),
+        }),
+  };
+}
+
+async function commitChange(
+  store: WorkspaceStore,
+  workspace: WorkspaceRegistration,
+  saved: WorkspaceRegistration,
+  effect: WorkspaceCatalogChange,
+  events: readonly WorkspaceEvent[]
+): Promise<CommitChangeResult | undefined> {
+  try {
+    await store.commit({
+      deleteEntries: effect.deleted.map((entry) => entry.id),
+      ...(events.length === 0 ? {} : { events }),
+      expectedUpdatedAt: workspace.updatedAt,
+      putEntries: [...effect.updated, ...effect.inserted],
+      workspace: saved,
+    });
+    return undefined;
+  } catch (error) {
+    if (error instanceof WorkspaceConflictError) {
+      const stillPresent = await store.getWorkspace(workspace.id);
+      return stillPresent === null
+        ? { kind: "workspace-not-found" }
+        : { kind: "conflict", reason: error.message };
+    }
+    throw error;
+  }
+}
+
+function publishedChangesOf(
+  effect: WorkspaceCatalogChange
+): readonly WorkspaceChange[] {
+  return [
+    ...effect.deleted.map((entry) => ({ action: "delete" as const, entry })),
+    ...effect.updated.map((entry) => ({ action: "change" as const, entry })),
+    ...effect.inserted.map((entry) => ({ action: "add" as const, entry })),
+  ];
+}
+
+async function computeEffect(
+  store: WorkspaceStore,
+  workspaceId: WorkspaceId,
+  change: WorkspaceCatalogChange
+): Promise<WorkspaceCatalogChange | string> {
+  if (!hasEntries(change)) {
+    return EMPTY_CHANGE;
+  }
+
+  const incremental = await tryIncrementalEffect(store, workspaceId, change);
+  if (incremental !== undefined) {
+    return incremental;
+  }
+
+  const current = await store.listEntries(workspaceId);
+  const next = nextCatalog(workspaceId, current, change);
+  if (typeof next === "string") {
+    return next;
+  }
+  try {
+    storageTree(next.values());
+  } catch (error) {
+    return String(error);
+  }
+  return effectOf(current, next, change);
+}
+
+function tryIncrementalEffect(
+  store: WorkspaceStore,
+  workspaceId: WorkspaceId,
+  change: WorkspaceCatalogChange
+): Promise<WorkspaceCatalogChange | string | undefined> {
+  if (change.inserted.length > 0) {
+    return Promise.resolve(undefined);
+  }
+  if (change.deleted.length === 0 && change.updated.length === 1) {
+    const [candidate] = change.updated;
+    return candidate === undefined
+      ? Promise.resolve(EMPTY_CHANGE)
+      : trySingleUpdate(store, workspaceId, candidate);
+  }
+  if (change.deleted.length === 1 && change.updated.length === 0) {
+    const [target] = change.deleted;
+    return target === undefined
+      ? Promise.resolve(EMPTY_CHANGE)
+      : trySingleDelete(store, workspaceId, target);
+  }
+  return Promise.resolve(undefined);
+}
+
+async function trySingleUpdate(
+  store: WorkspaceStore,
+  workspaceId: WorkspaceId,
+  candidate: WorkspaceEntry
+): Promise<WorkspaceCatalogChange | string | undefined> {
+  if (candidate.workspaceId !== workspaceId) {
+    return `Entry ${candidate.id} is not in Workspace ${workspaceId}`;
+  }
+  const existing = await store.getEntry(workspaceId, candidate.id);
+  if (existing === null) {
+    return `Entry ${candidate.id} is not in Workspace ${workspaceId}`;
+  }
+  if (existing.path !== candidate.path || existing.type !== candidate.type) {
+    return undefined;
+  }
+  try {
+    withParentDirectories({ [candidate.path]: storageNodeOf(candidate) });
+  } catch (error) {
+    return String(error);
+  }
+  return sameEntry(existing, candidate)
+    ? EMPTY_CHANGE
+    : { deleted: [], inserted: [], updated: [candidate] };
+}
+
+async function trySingleDelete(
+  store: WorkspaceStore,
+  workspaceId: WorkspaceId,
+  target: WorkspaceEntry
+): Promise<WorkspaceCatalogChange | string | undefined> {
+  const existing = await store.getEntry(workspaceId, target.id);
+  if (existing === null) {
+    return `Entry ${target.id} is not in Workspace ${workspaceId}`;
+  }
+  return existing.type === "directory"
+    ? undefined
+    : { deleted: [existing], inserted: [], updated: [] };
+}
+
+function storageNodeOf(entry: WorkspaceEntry): StorageNode {
+  switch (entry.type) {
+    case "file":
+      return {
+        bytes: entry.bytes,
+        digest: entry.digest,
+        mime: entry.mime,
+        type: "file",
+      };
+    case "symlink":
+      return { target: entry.target, type: "symlink" };
+    default:
+      return { type: entry.type };
   }
 }
 
@@ -371,29 +593,59 @@ function sameEntry(a: WorkspaceEntry, b: WorkspaceEntry): boolean {
   });
 }
 
-function entriesChanged(
-  id: string,
+function entriesChangedEvents(
+  nextId: () => string,
   workspaceId: WorkspaceId,
   at: Date,
-  change: WorkspaceCatalogChange
-): WorkspaceEvent | undefined {
-  const ids = (entries: readonly WorkspaceEntry[]) =>
-    entries.map((entry) => entry.id);
-  const added = ids(change.inserted);
-  const changed = ids(change.updated);
-  const removed = ids(change.deleted);
-  if (added.length + changed.length + removed.length === 0) {
-    return;
+  change: WorkspaceCatalogChange,
+  maxEntriesPerEvent: number
+): readonly WorkspaceEvent[] {
+  const items: {
+    readonly id: WorkspaceEntryId;
+    readonly kind: "added" | "changed" | "removed";
+  }[] = [
+    ...change.inserted.map((entry) => ({
+      id: entry.id,
+      kind: "added" as const,
+    })),
+    ...change.updated.map((entry) => ({
+      id: entry.id,
+      kind: "changed" as const,
+    })),
+    ...change.deleted.map((entry) => ({
+      id: entry.id,
+      kind: "removed" as const,
+    })),
+  ];
+  if (items.length === 0) {
+    return [];
   }
-  return {
-    added,
-    at: at.toISOString(),
-    changed,
-    id,
-    removed,
-    type: "workspace.entries.changed",
-    workspaceId,
-  };
+  const iso = at.toISOString();
+  const events: WorkspaceEvent[] = [];
+  for (let start = 0; start < items.length; start += maxEntriesPerEvent) {
+    const added: WorkspaceEntryId[] = [];
+    const changed: WorkspaceEntryId[] = [];
+    const removed: WorkspaceEntryId[] = [];
+    for (const item of items.slice(start, start + maxEntriesPerEvent)) {
+      if (item.kind === "added") {
+        added.push(item.id);
+      } else if (item.kind === "changed") {
+        changed.push(item.id);
+      } else {
+        removed.push(item.id);
+      }
+    }
+    events.push({
+      added,
+      at: iso,
+      changed,
+      id: nextId(),
+      removed,
+      type: "workspace.entries.changed",
+      workspaceId,
+    });
+  }
+  return events;
 }
 
 interface Mutation<T> {

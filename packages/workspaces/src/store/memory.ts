@@ -2,6 +2,7 @@ import type { Page, PageInput } from "@foundry/core/pagination";
 import { pageLimit, sliceRanked } from "@foundry/lib/pagination";
 import { ownedWrite } from "@foundry/lib/plain-json";
 import { Turns } from "@foundry/lib/turns";
+import { WorkspaceConflictError } from "../errors";
 import type {
   WorkspaceEntry,
   WorkspaceEntryId,
@@ -16,6 +17,7 @@ import type {
   WorkspaceStoreWrite,
 } from "./index";
 import {
+  assertWritePreconditions,
   byCodePoint,
   byCodePointPathThenId,
   byPathThenId,
@@ -197,6 +199,18 @@ class Storage {
 
   apply(write: WorkspaceStoreWrite): void {
     if (write.workspace === undefined) {
+      if (write.expectedUpdatedAt !== undefined) {
+        const current = this.workspaces.get(write.removeWorkspace);
+        if (
+          current === undefined ||
+          current.updatedAt.getTime() !== write.expectedUpdatedAt.getTime()
+        ) {
+          throw new WorkspaceConflictError(
+            write.removeWorkspace,
+            "Workspace changed before removal"
+          );
+        }
+      }
       this.workspaces.delete(write.removeWorkspace);
       this.entries.delete(write.removeWorkspace);
     } else {
@@ -206,6 +220,25 @@ class Storage {
 
   private save(write: WorkspaceSave): void {
     const { workspace } = write;
+    if (write.createOnly === true) {
+      if (this.hasConflictingWorkspace(workspace)) {
+        throw new WorkspaceConflictError(
+          workspace.id,
+          "Workspace already exists"
+        );
+      }
+    } else if (write.expectedUpdatedAt !== undefined) {
+      const current = this.workspaces.get(workspace.id);
+      if (
+        current === undefined ||
+        current.updatedAt.getTime() !== write.expectedUpdatedAt.getTime()
+      ) {
+        throw new WorkspaceConflictError(
+          workspace.id,
+          "Workspace changed before commit"
+        );
+      }
+    }
     const puts = write.putEntries ?? [];
     const changed = new Map<
       WorkspaceId,
@@ -307,6 +340,24 @@ class Storage {
     return total;
   }
 
+  private hasConflictingWorkspace(workspace: WorkspaceRegistration): boolean {
+    if (this.workspaces.has(workspace.id)) {
+      return true;
+    }
+    for (const existing of this.workspaces.values()) {
+      if (existing.source.path === workspace.source.path) {
+        return true;
+      }
+      if (
+        workspace.source.sourceId !== null &&
+        existing.source.sourceId === workspace.source.sourceId
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private oldest(
     matches: (workspace: WorkspaceRegistration) => boolean
   ): WorkspaceRegistration | null {
@@ -326,6 +377,7 @@ function withOwnCopy(
   let copy: WorkspaceStoreWrite;
   try {
     copy = ownedWrite(write);
+    assertWritePreconditions(copy);
   } catch (error) {
     return Promise.reject(error);
   }

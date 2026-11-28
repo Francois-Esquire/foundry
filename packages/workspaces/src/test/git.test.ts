@@ -436,14 +436,14 @@ describe("git extension", () => {
     expect(added.git).toBeUndefined();
   });
 
-  it("carries the injected runner into worktrees", async () => {
+  it("carries the injected runner into worktrees and repository checks", async () => {
     const root = await makeRepository({ "README.md": "hello" });
     const runs: string[][] = [];
     const workspaces = directoryWorkspaces().extend(
       gitExtension({
         run: (cwd, args) => {
           runs.push([cwd, ...args]);
-          return Promise.resolve("");
+          return Promise.resolve(args[0] === "rev-parse" ? "true\n" : "");
         },
       })
     );
@@ -452,6 +452,7 @@ describe("git extension", () => {
     await added.git?.worktrees();
 
     expect(runs).toEqual([
+      [await realpath(root), "rev-parse", "--is-inside-work-tree"],
       [await realpath(root), "worktree", "list", "--porcelain"],
     ]);
   });
@@ -596,12 +597,17 @@ describe("Git worktrees", () => {
     expect(await repo.worktrees()).toEqual([]);
   });
 
-  it("routes every mutation through the injected runner", async () => {
+  it("routes every command through the injected runner", async () => {
     const repository = await makeRepository({ "README.md": "hello" });
     const calls: string[] = [];
     const repo = Git.at(repository, {
       run: (cwd, args) => {
         calls.push(`${cwd}: git ${args.join(" ")}`);
+        if (args[0] === "show-ref") {
+          return Promise.reject(
+            Object.assign(new Error("missing ref"), { exitCode: 1 })
+          );
+        }
         return Promise.resolve("");
       },
     });
@@ -610,6 +616,7 @@ describe("Git worktrees", () => {
     roots.push(worktree.root);
     await worktree.remove();
     expect(calls).toEqual([
+      `${repository}: git show-ref --verify --quiet refs/heads/b`,
       `${repository}: git worktree add -b b -- ${worktree.root} main`,
       `${repository}: git worktree remove --force ${worktree.root}`,
     ]);
@@ -636,14 +643,51 @@ describe("Git worktrees", () => {
     expect(await readdir(home)).toEqual([]);
   });
 
-  it("answers hasBranch from Git itself, not the injected runner", async () => {
+  it("routes isRepository, status, and hasBranch through the injected runner", async () => {
     const repository = await makeRepository({ "README.md": "hello" });
-    await git(repository, "branch", "design/palette");
-    const repo = Git.at(repository, {
-      run: () => Promise.reject(new Error("a read must not run here")),
-    });
+    const calls: string[][] = [];
+    const run = (_cwd: string, args: readonly string[]): Promise<string> => {
+      calls.push([...args]);
+      if (args[0] === "rev-parse" && args.includes("--show-toplevel")) {
+        return Promise.resolve(`true\n${repository}\n`);
+      }
+      if (args[0] === "rev-parse") {
+        return Promise.resolve("true\n");
+      }
+      if (args[0] === "status") {
+        return Promise.resolve("# branch.head custom\0");
+      }
+      if (
+        args[0] === "show-ref" &&
+        args.includes("refs/heads/design/palette")
+      ) {
+        return Promise.resolve("");
+      }
+      if (args[0] === "show-ref") {
+        return Promise.reject(
+          Object.assign(new Error("missing"), { exitCode: 1 })
+        );
+      }
+      return Promise.resolve("");
+    };
+
+    expect(await Git.isRepository(repository, { run })).toBe(true);
+    const repo = Git.at(repository, { run });
     expect(await repo.hasBranch("design/palette")).toBe(true);
     expect(await repo.hasBranch("design/other")).toBe(false);
+    expect(await repo.status()).toEqual({
+      branch: "custom",
+      detached: false,
+      kind: "repository",
+      paths: [],
+    });
+    expect(calls.map((args) => args[0])).toEqual([
+      "rev-parse",
+      "show-ref",
+      "show-ref",
+      "rev-parse",
+      "status",
+    ]);
   });
 
   it("propagates unexpected Git failures from hasBranch outside a repository", async () => {

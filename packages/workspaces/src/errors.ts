@@ -55,6 +55,15 @@ export function rootIssueFor(cause: unknown): WorkspaceSourceIssue {
 
 export class WorkspacePersistenceError extends WorkspaceError {}
 
+export class WorkspaceConflictError extends WorkspaceError {
+  readonly workspaceId: string;
+
+  constructor(workspaceId: string, reason = "Workspace changed before commit") {
+    super(`${reason}: ${workspaceId}`);
+    this.workspaceId = workspaceId;
+  }
+}
+
 export class WorkspaceSourceUnsupportedError extends WorkspaceError {
   constructor(source: string, operation?: string) {
     super(

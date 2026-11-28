@@ -27,13 +27,18 @@ export function nextWorkspaceObservation(
   return new Date(Math.max(previous.getTime() + 1, requested.getTime()));
 }
 
+export interface ObserveOptions {
+  readonly waitUntil?: (promise: Promise<unknown>) => void;
+}
+
 export async function observe(
   subscribe: (
     changed: () => void,
     failed: (error: unknown) => void
   ) => Promise<StorageSubscription | undefined>,
   refresh: () => Promise<unknown>,
-  failed: (error: unknown) => void
+  failed: (error: unknown) => void,
+  options: ObserveOptions = {}
 ): Promise<StorageSubscription | undefined> {
   let stopped = false;
   let dirty = false;
@@ -54,12 +59,15 @@ export async function observe(
   }
 
   function run(): Promise<void> {
-    running ??= drain().finally(() => {
-      running = undefined;
-      if (dirty) {
-        changed();
-      }
-    });
+    if (running === undefined) {
+      running = drain().finally(() => {
+        running = undefined;
+        if (dirty) {
+          changed();
+        }
+      });
+      options.waitUntil?.(running);
+    }
     return running;
   }
 

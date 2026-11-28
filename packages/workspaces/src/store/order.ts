@@ -1,7 +1,11 @@
 import type { PageInput } from "@foundry/core/pagination";
 import { byCodeUnit } from "@foundry/lib/ordering";
 import type { WorkspaceEntry } from "../schema";
-import type { EntryCountQuery, EntryPageQuery } from "./index";
+import type {
+  EntryCountQuery,
+  EntryPageQuery,
+  WorkspaceStoreWrite,
+} from "./index";
 
 export function byCodePoint(left: string, right: string): number {
   const length = Math.min(left.length, right.length);
@@ -70,4 +74,23 @@ export function entryCountQueryOf(
   query: EntryCountQuery | undefined
 ): EntryCountQuery {
   return query?.type === undefined ? {} : { type: query.type };
+}
+
+export function assertWritePreconditions(write: WorkspaceStoreWrite): void {
+  if (
+    write.workspace !== undefined &&
+    write.createOnly === true &&
+    write.expectedUpdatedAt !== undefined
+  ) {
+    throw new RangeError(
+      "A workspace write cannot combine createOnly with expectedUpdatedAt"
+    );
+  }
+  if (
+    write.expectedUpdatedAt !== undefined &&
+    (!(write.expectedUpdatedAt instanceof Date) ||
+      Number.isNaN(write.expectedUpdatedAt.getTime()))
+  ) {
+    throw new RangeError("expectedUpdatedAt must be a valid Date");
+  }
 }

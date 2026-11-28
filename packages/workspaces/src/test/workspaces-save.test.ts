@@ -476,6 +476,7 @@ describe("save refusals", () => {
 describe("catalog observation after write", () => {
   function faultyStore(inner: MemoryWorkspaceStore) {
     let fault: "commit" | "missing-row" | undefined;
+    let entryReadsAfterFault = 0;
     const store: WorkspaceStore = {
       commit: (write) =>
         fault === "commit"
@@ -484,7 +485,15 @@ describe("catalog observation after write", () => {
       findWorkspaceByPath: (path) => inner.findWorkspaceByPath(path),
       findWorkspaceBySourceId: (sourceId) =>
         inner.findWorkspaceBySourceId(sourceId),
-      getEntry: (workspaceId, entryId) => inner.getEntry(workspaceId, entryId),
+      getEntry: (workspaceId, entryId) => {
+        if (fault === "missing-row") {
+          entryReadsAfterFault += 1;
+          if (entryReadsAfterFault > 1) {
+            return Promise.resolve(null);
+          }
+        }
+        return inner.getEntry(workspaceId, entryId);
+      },
       getWorkspace: (workspaceId) => inner.getWorkspace(workspaceId),
       listEntries: (workspaceId) =>
         fault === "missing-row"
@@ -495,6 +504,7 @@ describe("catalog observation after write", () => {
     return {
       arm: (next: "commit" | "missing-row") => {
         fault = next;
+        entryReadsAfterFault = 0;
       },
       store,
     };

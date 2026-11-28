@@ -1,11 +1,13 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import type { Workspaces as WorkspaceRuntime } from "@foundry/workspaces";
+import type {
+  WorkspaceGit,
+  Workspaces as WorkspaceRuntime,
+} from "@foundry/workspaces";
 import type { directory } from "@foundry/workspaces/node";
 import { workspaces } from "@foundry/workspaces/node";
 import { Git, git } from "@foundry/workspaces/node/git";
 import type { WorkspaceStore } from "@foundry/workspaces/store";
-import type { WorkspaceGit } from "~/lib/definitions/types";
 
 export type LocalWorkspaces = WorkspaceRuntime<
   [ReturnType<typeof directory>, ReturnType<typeof git>]

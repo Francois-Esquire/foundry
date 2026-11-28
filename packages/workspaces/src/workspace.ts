@@ -1,3 +1,4 @@
+import type { Page } from "@foundry/core/pagination";
 import { isStoragePath } from "@foundry/core/storage";
 import { sha256Hex } from "@foundry/lib/digest";
 import { decodeText } from "@foundry/lib/encoding";
@@ -25,19 +26,27 @@ import type {
   FileTextSnapshot,
   ObservedFacts,
   SaveFileResult,
+  SourceOperationOptions,
   WorkspaceSourceAdapter,
   WorkspaceSourceStatus,
   WriteOutcome,
 } from "./source-adapter";
+import type { EntryPageQuery } from "./store";
 
 export interface WorkspaceContext {
   readonly catalog: WorkspaceCatalog;
+  readonly clock?: () => Date;
   readonly close: (workspaceId: WorkspaceId, from?: Workspace) => Promise<void>;
+  readonly id?: () => string;
   readonly report: (error: unknown) => void;
   readonly serialize: <T>(
     workspaceId: WorkspaceId,
     task: () => Promise<T>
   ) => Promise<T>;
+}
+
+export interface WorkspaceOperationOptions {
+  readonly signal?: AbortSignal;
 }
 
 export interface WorkspaceSummary {
@@ -71,6 +80,12 @@ type CatalogState = "current" | "refresh-required";
 
 export const RECONCILE = Symbol("workspace.reconcile");
 
+function sourceOptionsOf(
+  options: WorkspaceOperationOptions | undefined
+): SourceOperationOptions | undefined {
+  return options?.signal === undefined ? undefined : { signal: options.signal };
+}
+
 export class Workspace {
   readonly id: WorkspaceId;
   readonly source: WorkspaceSource;
@@ -88,12 +103,24 @@ export class Workspace {
     this.#adapter = adapter;
   }
 
-  [RECONCILE](): Promise<WorkspaceSourceStatus> {
-    return this.#reconcile();
+  [RECONCILE](
+    options?: WorkspaceOperationOptions
+  ): Promise<WorkspaceSourceStatus> {
+    return this.#reconcile(options);
   }
 
-  scan(): Promise<readonly ObservedFacts[]> {
-    return this.#adapter.scan();
+  [Symbol.asyncDispose](): Promise<void> {
+    return this.close();
+  }
+
+  scan(options?: WorkspaceOperationOptions): Promise<readonly ObservedFacts[]> {
+    if (options?.signal?.aborted === true) {
+      return Promise.reject(options.signal.reason);
+    }
+    const sourceOptions = sourceOptionsOf(options);
+    return sourceOptions === undefined
+      ? this.#adapter.scan()
+      : this.#adapter.scan(sourceOptions);
   }
 
   registration(): Promise<WorkspaceRegistration> {
@@ -107,8 +134,10 @@ export class Workspace {
     );
   }
 
-  async refresh(): Promise<WorkspaceView> {
-    const source = await this.#reconcile();
+  async refresh(options?: WorkspaceOperationOptions): Promise<WorkspaceView> {
+    options?.signal?.throwIfAborted();
+    const source = await this.#reconcile(options);
+    options?.signal?.throwIfAborted();
     const current = await this.#require();
     const entries = await this.#context.catalog.listEntries(this.id);
     return {
@@ -125,7 +154,7 @@ export class Workspace {
     const renamed = await this.#context.catalog.rename(
       this.id,
       normalizeWorkspaceName(name),
-      new Date()
+      this.#now()
     );
     if (!renamed) {
       throw new WorkspaceNotFoundError(this.id);
@@ -159,7 +188,18 @@ export class Workspace {
     return this.#context.catalog.listEntries(this.id);
   }
 
-  async read(fileId: WorkspaceEntryId): Promise<FileContentResult> {
+  async entriesPage(
+    input?: EntryPageQuery
+  ): Promise<Page<WorkspaceEntry, number>> {
+    await this.#require();
+    return this.#context.catalog.listEntriesPage(this.id, input);
+  }
+
+  async read(
+    fileId: WorkspaceEntryId,
+    options?: WorkspaceOperationOptions
+  ): Promise<FileContentResult> {
+    options?.signal?.throwIfAborted();
     await this.#require();
     const entry = await this.#catalogEntry(fileId);
     if (entry.type !== "file") {
@@ -171,11 +211,22 @@ export class Workspace {
         "reading files"
       );
     }
-    return this.#adapter.readFile(entry);
+    options?.signal?.throwIfAborted();
+    const sourceOptions = sourceOptionsOf(options);
+    return sourceOptions === undefined
+      ? this.#adapter.readFile(entry)
+      : this.#adapter.readFile(entry, sourceOptions);
   }
 
-  save(command: SaveFileCommand): Promise<SaveFileResult> {
+  save(
+    command: SaveFileCommand,
+    options?: WorkspaceOperationOptions
+  ): Promise<SaveFileResult> {
+    if (options?.signal?.aborted === true) {
+      return Promise.reject(options.signal.reason);
+    }
     return this.#serialize(async () => {
+      options?.signal?.throwIfAborted();
       const workspace = await this.#require();
       const file = await this.#catalogEntry(command.fileId);
       if (file.type !== "file") {
@@ -187,6 +238,7 @@ export class Workspace {
           "writing files"
         );
       }
+      const sourceOptions = sourceOptionsOf(options);
       return this.#write(
         file.path,
         command.text,
@@ -197,15 +249,30 @@ export class Workspace {
               "writing files"
             );
           }
-          return this.#adapter.writeFile(file, bytes, command.expectedDigest);
+          return sourceOptions === undefined
+            ? this.#adapter.writeFile(file, bytes, command.expectedDigest)
+            : this.#adapter.writeFile(
+                file,
+                bytes,
+                command.expectedDigest,
+                sourceOptions
+              );
         },
-        (snapshot) => this.#recordWrite(workspace, file, snapshot)
+        (snapshot) => this.#recordWrite(workspace, file, snapshot),
+        options?.signal
       );
     });
   }
 
-  createFile(command: CreateFileCommand): Promise<SaveFileResult> {
+  createFile(
+    command: CreateFileCommand,
+    options?: WorkspaceOperationOptions
+  ): Promise<SaveFileResult> {
+    if (options?.signal?.aborted === true) {
+      return Promise.reject(options.signal.reason);
+    }
     return this.#serialize(async () => {
+      options?.signal?.throwIfAborted();
       const workspace = await this.#require();
       if (!isStoragePath(command.path)) {
         return { kind: "failed", reason: "Invalid relative storage path" };
@@ -216,6 +283,7 @@ export class Workspace {
           "creating files"
         );
       }
+      const sourceOptions = sourceOptionsOf(options);
       return this.#write(
         command.path,
         command.text,
@@ -226,12 +294,15 @@ export class Workspace {
               "creating files"
             );
           }
-          return this.#adapter.insertFile(command.path, bytes);
+          return sourceOptions === undefined
+            ? this.#adapter.insertFile(command.path, bytes)
+            : this.#adapter.insertFile(command.path, bytes, sourceOptions);
         },
         async () =>
-          (await this.#observeSource(workspace)).kind === "reconciled"
+          (await this.#observeSource(workspace, options)).kind === "reconciled"
             ? "current"
-            : "refresh-required"
+            : "refresh-required",
+        options?.signal
       );
     });
   }
@@ -240,8 +311,10 @@ export class Workspace {
     path: string,
     text: string,
     put: (bytes: Uint8Array) => Promise<WriteOutcome>,
-    record: (snapshot: FileTextSnapshot) => Promise<CatalogState>
+    record: (snapshot: FileTextSnapshot) => Promise<CatalogState>,
+    signal?: AbortSignal
   ): Promise<SaveFileResult> {
+    signal?.throwIfAborted();
     const bytes = new TextEncoder().encode(text);
     const written = decodeText(bytes);
     if (written === null) {
@@ -283,7 +356,10 @@ export class Workspace {
     if (file.digest === snapshot.digest && file.bytes === snapshot.bytes) {
       return "current";
     }
-    const updatedAt = nextWorkspaceObservation(workspace.lastReconciledAt);
+    const updatedAt = nextWorkspaceObservation(
+      workspace.lastReconciledAt,
+      this.#now()
+    );
     const result = await this.#context.catalog.applyChange({
       change: {
         deleted: [],
@@ -303,10 +379,16 @@ export class Workspace {
     return result.kind === "committed" ? "current" : "refresh-required";
   }
 
-  #reconcile(): Promise<WorkspaceSourceStatus> {
-    return this.#serialize(async () =>
-      this.#observeSource(await this.#require())
-    );
+  #reconcile(
+    options?: WorkspaceOperationOptions
+  ): Promise<WorkspaceSourceStatus> {
+    if (options?.signal?.aborted === true) {
+      return Promise.reject(options.signal.reason);
+    }
+    return this.#serialize(async () => {
+      options?.signal?.throwIfAborted();
+      return this.#observeSource(await this.#require(), options);
+    });
   }
 
   #serialize<T>(task: () => Promise<T>): Promise<T> {
@@ -314,11 +396,13 @@ export class Workspace {
   }
 
   async #observeSource(
-    workspace: WorkspaceRegistration
+    workspace: WorkspaceRegistration,
+    options?: WorkspaceOperationOptions
   ): Promise<WorkspaceSourceStatus> {
+    options?.signal?.throwIfAborted();
     let candidates: readonly ObservedFacts[];
     try {
-      candidates = await this.scan();
+      candidates = await this.scan(options);
     } catch (error) {
       if (error instanceof WorkspaceSourceUnavailableError) {
         return { kind: error.issue, reason: error.message };
@@ -326,12 +410,16 @@ export class Workspace {
       throw error;
     }
 
-    const at = nextWorkspaceObservation(workspace.lastReconciledAt);
+    options?.signal?.throwIfAborted();
+    const at = nextWorkspaceObservation(
+      workspace.lastReconciledAt,
+      this.#now()
+    );
     const change = diffCatalog({
       at,
       candidates,
       existing: await this.#context.catalog.listEntries(workspace.id),
-      newEntryId,
+      newEntryId: () => this.#nextEntryId(),
       workspaceId: workspace.id,
     });
     const result = await this.#context.catalog.applyChange({
@@ -350,6 +438,18 @@ export class Workspace {
       throw new WorkspaceNotFoundError(workspace.id);
     }
     return { kind: "reconciled" };
+  }
+
+  #now(): Date {
+    return this.#context.clock === undefined
+      ? new Date()
+      : this.#context.clock();
+  }
+
+  #nextEntryId(): WorkspaceEntryId {
+    return this.#context.id === undefined
+      ? newEntryId()
+      : (this.#context.id() as WorkspaceEntryId);
   }
 
   async #catalogEntry(entryId: WorkspaceEntryId): Promise<WorkspaceEntry> {

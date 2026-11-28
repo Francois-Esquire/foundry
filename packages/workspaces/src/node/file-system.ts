@@ -17,6 +17,7 @@ import type {
   EntryStats,
   Storage,
   StorageFileCreator,
+  SymlinkStorageReader,
 } from "@foundry/core/storage";
 
 function entryStats(stats: {
@@ -73,7 +74,9 @@ async function writeSibling(
   return temp;
 }
 
-export const nodeFileSystem: Storage & StorageFileCreator = {
+export const nodeFileSystem: Storage &
+  SymlinkStorageReader &
+  StorageFileCreator = {
   async createFile(path, bytes) {
     const temp = await writeSibling(path, bytes);
     try {
