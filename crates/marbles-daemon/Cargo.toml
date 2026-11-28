@@ -12,6 +12,7 @@ name = "marbles-daemon"
 path = "src/main.rs"
 
 [dependencies]
+foundry-paths.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
