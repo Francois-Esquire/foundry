@@ -508,6 +508,7 @@ describe("git extension", () => {
       record,
       {
         catalog: new WorkspaceCatalog(store, () => undefined),
+        clock: Date.now,
         close: () => Promise.resolve(),
         report: () => undefined,
         serialize: (_workspaceId, task) => task(),

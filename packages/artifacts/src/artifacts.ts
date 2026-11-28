@@ -3,6 +3,8 @@ import type { CommitEffects } from "@foundry/core/storage";
 import { runAfterCommit } from "@foundry/core/storage";
 import { asyncScope } from "@foundry/lib/async-scope";
 import { collectPages } from "@foundry/lib/pagination";
+import type { Revision } from "@foundry/lib/revision";
+import { type Clock, systemClock, type Timestamp } from "@foundry/lib/time";
 import { ReentrantCallError } from "@foundry/lib/turns";
 import { readBlob, requireBlob } from "./blob-repository";
 import type { BlobFiles } from "./blob-staging";
@@ -32,6 +34,7 @@ import type {
   ArtifactSubstrate,
   Content,
   ContentResolved,
+  ContentSelector,
   ContentSummary,
   CreateArtifactInput,
   EntryInputs,
@@ -52,7 +55,7 @@ import {
 } from "./transaction";
 
 export interface ArtifactsOptions {
-  readonly clock?: () => Date;
+  readonly clock?: Clock;
   readonly files?: BlobFiles;
   readonly id?: () => string;
   readonly maxFileBytes?: number;
@@ -296,7 +299,7 @@ export class Artifacts implements ArtifactSubstrate {
     );
   }
 
-  delete(id: ArtifactId): Promise<boolean> {
+  delete(id: ArtifactId): Promise<void> {
     return this.#inOrder(id, false, () =>
       this.transaction((artifacts) => artifacts.delete(id))
     );
@@ -322,7 +325,7 @@ export class Artifacts implements ArtifactSubstrate {
 
   freeze(
     id: ContentId,
-    option?: FreezeOption & { readonly expectedUpdatedAt?: Date }
+    option?: FreezeOption & { readonly expectedRevision?: Revision }
   ): Promise<Content> {
     return this.#inOrderOfContent(id, () =>
       this.transaction((artifacts) => artifacts.freeze(id, option))
@@ -366,8 +369,8 @@ export class Artifacts implements ArtifactSubstrate {
     );
   }
 
-  getContent(id: ContentId): Promise<ContentResolved | null> {
-    return this.#read((artifacts) => artifacts.getContent(id));
+  getContent(selector: ContentSelector): Promise<ContentResolved | null> {
+    return this.#read((artifacts) => artifacts.getContent(selector));
   }
 
   listContents(
@@ -375,13 +378,6 @@ export class Artifacts implements ArtifactSubstrate {
     input?: ListContentsInput
   ): Promise<readonly ContentSummary[]> {
     return this.#read((artifacts) => artifacts.listContents(id, input));
-  }
-
-  findContent(
-    id: ArtifactId,
-    by: { readonly sessionId: string; readonly messageId: string }
-  ): Promise<Content | null> {
-    return this.#read((artifacts) => artifacts.findContent(id, by));
   }
 
   deleteContent(input: {
@@ -430,7 +426,7 @@ export class Artifacts implements ArtifactSubstrate {
   }
 
   sweep(input: {
-    readonly olderThan: Date;
+    readonly olderThan: Timestamp;
   }): Promise<{ readonly contents: number; readonly blobs: number }> {
     return this.transaction((artifacts) => artifacts.sweep(input));
   }
@@ -472,8 +468,8 @@ export class Artifacts implements ArtifactSubstrate {
     if (!files) {
       return;
     }
-    const clock = this.#limits.clock ?? (() => new Date());
-    const cutoffMs = clock().getTime();
+    const clock = this.#limits.clock ?? systemClock;
+    const cutoffMs = clock();
     await abandonStaging(files);
     const retained = await this.#exclusive((store) =>
       loadRetainedBlobPaths(store, options.signal)
@@ -498,8 +494,8 @@ export class Artifacts implements ArtifactSubstrate {
         }
       }
       const stillOrphan = await this.#exclusive(async (store) => {
-        if (store.findBlobByPath !== undefined) {
-          return (await store.findBlobByPath(path)) === null;
+        if (store.getBlobByPath !== undefined) {
+          return (await store.getBlobByPath(path)) === null;
         }
         const currentRetained = await loadRetainedBlobPaths(
           store,

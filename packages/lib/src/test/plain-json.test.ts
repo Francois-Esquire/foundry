@@ -11,11 +11,42 @@ describe("plainJson", () => {
     expect((copy as typeof value).a).not.toBe(value.a);
   });
 
-  it("keeps a __proto__ key an own property", () => {
+  it("keeps a __proto__ key an own property unless forbidProto is set", () => {
     const value = JSON.parse('{"__proto__":{"x":1}}') as object;
     const copy = plainJson("value", value) as object;
     expect(Object.keys(copy)).toEqual(["__proto__"]);
     expect(Object.getPrototypeOf(copy)).toBe(Object.prototype);
+    expect(() => plainJson("value", value, { forbidProto: true })).toThrow(
+      TypeError
+    );
+  });
+
+  it("refuses object and array accessors without invoking getters when forbidAccessors is set", () => {
+    let called = false;
+    const withGetter = {};
+    Object.defineProperty(withGetter, "x", {
+      enumerable: true,
+      get: () => {
+        called = true;
+        return 1;
+      },
+    });
+    expect(() => plainJson("v", withGetter, { forbidAccessors: true })).toThrow(
+      "v.x must be a plain data property"
+    );
+
+    const arrayWithGetter: unknown[] = [1];
+    Object.defineProperty(arrayWithGetter, 0, {
+      enumerable: true,
+      get: () => {
+        called = true;
+        return 1;
+      },
+    });
+    expect(() =>
+      plainJson("v", arrayWithGetter, { forbidAccessors: true })
+    ).toThrow("v[0] must be a plain data property");
+    expect(called).toBe(false);
   });
 
   const holed = (): unknown[] => {

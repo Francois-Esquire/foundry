@@ -96,10 +96,10 @@ describe("Queue instances sharing a store", () => {
             const job = yield* first.submit({ handler });
             yield* awaitJob(first, job.id);
             const late = yield* Effect.fork(
-              Effect.either(second.removeJob(job.id))
+              Effect.either(second.deleteJob(job.id))
             );
             yield* Deferred.await(read);
-            yield* first.removeJob(job.id);
+            yield* first.deleteJob(job.id);
             yield* Deferred.succeed(removed, undefined);
             const outcome = yield* Fiber.join(late);
             return outcome._tag === "Left" ? outcome.left._tag : "removed";
@@ -213,7 +213,7 @@ describe("Queue instances sharing a store", () => {
               yield* flush;
               yield* Deferred.succeed(gate, undefined);
               yield* owner.awaitJob(job.id);
-              yield* owner.removeJob(job.id);
+              yield* owner.deleteJob(job.id);
               yield* TestClock.adjust(SYNC_MS);
               const removed = yield* Fiber.join(waiting);
               const seen = yield* Stream.runCollect(

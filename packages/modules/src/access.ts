@@ -1,7 +1,8 @@
 import { covers, type Grant } from "@foundry/authorization";
+import type { DomainErrorOptions } from "@foundry/core/errors";
 import { byCodeUnit } from "@foundry/lib/ordering";
 import type { Installation, InstallationId, ModuleVersion } from "./domain";
-import { ModuleStoreConflictError } from "./errors";
+import { ModuleError, ModuleStoreConflictError } from "./errors";
 import type {
   ModuleCapabilityProvider,
   ModuleConstraintsPrincipal,
@@ -20,8 +21,10 @@ import {
 } from "./grants";
 import type { InstallationGrant, ModuleUnit } from "./modules";
 
-export class ModuleAccessError extends Error {
-  override readonly name = "ModuleAccessError";
+export class ModuleAccessError extends ModuleError {
+  constructor(message: string, options?: DomainErrorOptions) {
+    super("access_denied", message, options);
+  }
 }
 
 type InstallationRef = Pick<Installation, "generation" | "id" | "moduleId">;
@@ -56,7 +59,7 @@ export interface CreateModuleAccessOptions {
   readonly store: AccessRegistry;
 }
 
-export type AccessRegistry = ModuleUnit<"authorization" | "loadGatewayContext">;
+export type AccessRegistry = ModuleUnit<"authorization" | "getGatewayContext">;
 
 export function installationPrincipal(
   installation: InstallationRef,
@@ -125,7 +128,7 @@ export function createModuleAccess(
       }
       const principal = moduleInstallationPrincipal(installation.id);
       const grants = await store.transaction(async (registry, effects) => {
-        const current = await registry.loadGatewayContext(installation.id);
+        const current = await registry.getGatewayContext(installation.id);
         if (
           !current ||
           current.installation.contentId !== version.contentId ||
@@ -177,7 +180,7 @@ export function createModuleAccess(
     }: Parameters<ModuleAccess["carryOver"]>[0]) {
       const principal = moduleInstallationPrincipal(installationId);
       return await store.transaction(async (registry, effects) => {
-        const context = await registry.loadGatewayContext(installationId);
+        const context = await registry.getGatewayContext(installationId);
         if (!context) {
           throw new ModuleAccessError(
             `Installation ${installationId} is missing`
@@ -217,7 +220,7 @@ export function createModuleAccess(
     }: Parameters<ModuleAccess["revoke"]>[0]) {
       const principal = moduleInstallationPrincipal(installationId);
       return await store.transaction(async (registry, effects) => {
-        const current = await registry.loadGatewayContext(installationId);
+        const current = await registry.getGatewayContext(installationId);
         if (!current) {
           throw new ModuleAccessError(`${capability} is not approved`);
         }

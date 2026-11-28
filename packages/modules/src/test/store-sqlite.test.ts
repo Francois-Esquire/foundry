@@ -39,7 +39,7 @@ const UNSTORABLE: [string, (plain: string) => string][] = [
   ["a lone low surrogate", (plain) => `\uDC00${plain}`],
 ];
 
-const at = (iso: string) => new Date(iso);
+const at = (iso: string) => Date.parse(iso);
 
 function module(id: string, artifact = `artifact-${id}`): Module {
   return { artifactId: artifact as ArtifactId, id: id as ModuleId };
@@ -204,8 +204,8 @@ describe("SqliteModuleStore", () => {
     });
     const refusals: [ModuleStoreWrite, string][] = [
       [
-        shaped({ installation: { createdAt: new Date(Number.NaN) } }),
-        "putInstallations[0].installation.createdAt: an invalid Date is not a valid Date",
+        shaped({ installation: { createdAt: Number.NaN } }),
+        "putInstallations[0].installation.createdAt: NaN does not read back intact",
       ],
       ...[-0, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53].map(
         (value): [ModuleStoreWrite, string] => [
@@ -259,10 +259,10 @@ describe("SqliteModuleStore", () => {
       const records = [
         installation("earliest", owner, {
           installation: {
-            createdAt: new Date(-8.64e15),
+            createdAt: -8.64e15,
             generation: Number.MAX_SAFE_INTEGER,
             startAttempts: 0,
-            updatedAt: new Date(8.64e15),
+            updatedAt: 8.64e15,
           },
         }),
         installation("fractional", owner, {
@@ -299,8 +299,8 @@ describe("SqliteModuleStore", () => {
       for (const record of records) {
         const read = await reread.getInstallation(record.installation.id);
         expect(read).toEqual(record);
-        expect(read?.installation.createdAt.getTime()).toBe(
-          record.installation.createdAt.getTime()
+        expect(read?.installation.createdAt).toBe(
+          record.installation.createdAt
         );
       }
       expect(
@@ -420,8 +420,7 @@ describe("SqliteModuleStore", () => {
       };
       const change = (write: ReturnType<typeof writeOf>) => {
         for (const put of write.putInstallations) {
-          put.installation.createdAt.setTime(0);
-          Object.assign(put.installation, { status: "failed" });
+          Object.assign(put.installation, { createdAt: 0, status: "failed" });
         }
         for (const put of write.putManifests) {
           (put.manifest as unknown as { list: string[] }).list.push("changed");

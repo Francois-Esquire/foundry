@@ -1,7 +1,11 @@
 import { sql } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { describe, expect, test } from "vitest";
-import { ArtifactExistsError, TransactionRolledBackError } from "../errors";
+import {
+  ArtifactExistsError,
+  ArtifactNotFoundError,
+  TransactionRolledBackError,
+} from "../errors";
 import {
   type ArtifactEvent,
   type ArtifactId,
@@ -131,7 +135,7 @@ describe("Artifacts change events", () => {
         revised = await artifacts.revise({
           artifactId: created.id,
           contentId: first.id,
-          expectedUpdatedAt: written.updatedAt,
+          expectedRevision: written.revision,
         });
       })
     ).toStrictEqual([["artifact.frozen", "artifact.revised"]]);
@@ -206,8 +210,7 @@ describe("Artifacts change events", () => {
     const next = await artifacts.revise({
       artifactId: created.id,
       contentId: first.id,
-      expectedUpdatedAt: required(await artifacts.getContent(first.id))
-        .updatedAt,
+      expectedRevision: required(await artifacts.getContent(first.id)).revision,
     });
     expect(await typesOf(() => artifacts.freeze(next.id))).toStrictEqual([
       ["artifact.frozen"],
@@ -323,7 +326,7 @@ describe("Artifacts change events", () => {
     const second = await artifacts.revise({
       artifactId: created.id,
       contentId: first.id,
-      expectedUpdatedAt: first.updatedAt,
+      expectedRevision: first.revision,
     });
 
     expect(
@@ -345,7 +348,9 @@ describe("Artifacts change events", () => {
       name: "A",
       type: "artifact.removed",
     });
-    expect(await typesOf(() => artifacts.delete(created.id))).toStrictEqual([]);
+    await expect(artifacts.delete(created.id)).rejects.toBeInstanceOf(
+      ArtifactNotFoundError
+    );
   });
 
   test("a sweep discards each Content it deletes", async () => {
@@ -362,15 +367,12 @@ describe("Artifacts change events", () => {
     const draft = await artifacts.revise({
       artifactId: created.id,
       contentId: first.id,
-      expectedUpdatedAt: required(await artifacts.getContent(first.id))
-        .updatedAt,
+      expectedRevision: required(await artifacts.getContent(first.id)).revision,
     });
     await artifacts.select({ artifactId: created.id, contentId: first.id });
 
     expect(
-      await typesOf(() =>
-        artifacts.sweep({ olderThan: new Date(Date.now() + 60_000) })
-      )
+      await typesOf(() => artifacts.sweep({ olderThan: Date.now() + 60_000 }))
     ).toStrictEqual([["artifact.discarded"]]);
     expect((await rows()).at(-1)).toMatchObject({ contentId: draft.id });
   });

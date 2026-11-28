@@ -1,4 +1,5 @@
 import { ownedWrite } from "@foundry/lib/plain-json";
+import { checkExpectedRevisions, type Revision } from "@foundry/lib/revision";
 import {
   assertScope,
   batches,
@@ -25,14 +26,8 @@ import {
   type SQL,
 } from "drizzle-orm";
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
-import { TaskError } from "../errors";
-import type {
-  Task,
-  TaskDependency,
-  TaskId,
-  TaskSnapshot,
-  TaskStoreWrite,
-} from "../schema";
+import { TaskConflictError, TaskRevisionConflictError } from "../errors";
+import type { Task, TaskDependency, TaskId, TaskStoreWrite } from "../schema";
 import { depthOfPath, edgeKey } from "../schema";
 import type { TaskStore, TaskStoreListQuery } from "./index";
 import { taskDependencies, tasks } from "./tables";
@@ -101,9 +96,9 @@ export class SqliteTaskStore implements TaskStore {
     }
     return this.#turns.run(() =>
       this.#database.transaction(async (transaction) => {
-        await this.#checkExpectedUpdatedAt(
+        await this.#checkExpectedRevisions(
           transaction,
-          owned.expectedUpdatedAt
+          owned.expectedRevisions
         );
         await this.#deleteTasks(
           transaction,
@@ -280,23 +275,13 @@ export class SqliteTaskStore implements TaskStore {
     );
   }
 
-  snapshot(): Promise<TaskSnapshot> {
+  listDependencies(): Promise<readonly TaskDependency[]> {
     return this.#turns.run(() =>
-      this.#database.transaction(async (transaction) => {
-        const tasksRead = (
-          await transaction
-            .select(taskColumns)
-            .from(tasks)
-            .where(eq(tasks.scope, this.#scope))
-            .orderBy(tasks.position)
-        ).map(hydrateTask);
-        const dependencies = await transaction
-          .select(dependencyColumns)
-          .from(taskDependencies)
-          .where(eq(taskDependencies.scope, this.#scope))
-          .orderBy(taskDependencies.position);
-        return { dependencies, tasks: tasksRead };
-      })
+      this.#database
+        .select(dependencyColumns)
+        .from(taskDependencies)
+        .where(eq(taskDependencies.scope, this.#scope))
+        .orderBy(taskDependencies.position)
     );
   }
 
@@ -317,9 +302,9 @@ export class SqliteTaskStore implements TaskStore {
     );
   }
 
-  async #checkExpectedUpdatedAt(
+  async #checkExpectedRevisions(
     transaction: TaskTransaction,
-    expected: Readonly<Record<string, string | null>> | undefined
+    expected: Readonly<Record<TaskId, Revision | null>> | undefined
   ): Promise<void> {
     if (expected === undefined) {
       return;
@@ -329,31 +314,24 @@ export class SqliteTaskStore implements TaskStore {
       return;
     }
     const ids = entries.map(([id]) => id as TaskId).filter(storableText);
-    const actualById = new Map<string, string>();
+    const actualById = new Map<TaskId, Revision>();
     for (const batch of rowBatches(ids, 1, this.#maxParameters, 1)) {
       const rows = await transaction
-        .select({ id: tasks.id, updatedAt: tasks.updatedAt })
+        .select({ id: tasks.id, revision: tasks.revision })
         .from(tasks)
         .where(and(eq(tasks.scope, this.#scope), inArray(tasks.id, batch)));
       for (const row of rows) {
-        actualById.set(row.id, row.updatedAt);
+        actualById.set(row.id, row.revision);
       }
     }
-    for (const [id, expectedAt] of entries) {
-      const actual = actualById.get(id);
-      if (expectedAt === null) {
-        if (actual !== undefined) {
-          throw new TaskError("conflict", `Task ${id} already exists`);
-        }
-        continue;
-      }
-      if (actual !== expectedAt) {
-        throw new TaskError(
-          "conflict",
-          `Task ${id} changed at ${actual ?? "missing"}, expected ${expectedAt}`
-        );
-      }
-    }
+    checkExpectedRevisions(
+      expected,
+      (id) => actualById.get(id),
+      ({ actual, expected: expectedRev, id }) =>
+        expectedRev === null
+          ? new TaskConflictError(`Task ${id} already exists`)
+          : new TaskRevisionConflictError(id, expectedRev, actual)
+    );
   }
 
   async #deleteTasks(

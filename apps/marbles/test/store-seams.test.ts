@@ -139,18 +139,19 @@ describe("store seams", () => {
     );
 
     const sample = {
-      createdAt: "2026-06-01T00:00:00.000Z",
+      createdAt: 1_780_272_000_000,
       depth: 0,
       description: null,
       id: taskId("tk-1"),
       metadata: {},
       parentId: null,
       path: "000001",
+      revision: 1,
       settledAt: null,
       status: "open" as const,
       tags: [],
       title: "Sample",
-      updatedAt: "2026-06-01T00:00:00.000Z",
+      updatedAt: 1_780_272_000_000,
     };
     expect(
       taskCommandText(

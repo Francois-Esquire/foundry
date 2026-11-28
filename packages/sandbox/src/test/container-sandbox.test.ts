@@ -125,7 +125,7 @@ describe("resolveContainerSpec", () => {
       });
     } catch (error) {
       expect(error).toMatchObject({
-        code: "invalid-contract",
+        code: "invalid_contract",
         name: "SandboxError",
       });
     }
@@ -246,7 +246,7 @@ describe("a container's facets", () => {
       () => container.processes?.start(["true"], { cwd: "../etc" }),
       () => container.shell?.open({ cwd: "../etc" }),
     ]) {
-      await expect(run()).rejects.toMatchObject({ code: "invalid-contract" });
+      await expect(run()).rejects.toMatchObject({ code: "invalid_contract" });
     }
     await containers.shutdown();
   });
@@ -372,7 +372,7 @@ describe("a container's facets", () => {
     ]) {
       await expect(run()).rejects.toThrow(REMOVED_CONTAINER_ERROR);
       await expect(run()).rejects.toMatchObject({
-        code: "invalid-transition",
+        code: "invalid_transition",
       });
     }
     await containers.shutdown();

@@ -1,13 +1,8 @@
 import { ownedWrite } from "@foundry/lib/plain-json";
+import { checkExpectedRevisions } from "@foundry/lib/revision";
 import { Turns } from "@foundry/lib/turns";
-import { TaskError } from "../errors";
-import type {
-  Task,
-  TaskDependency,
-  TaskId,
-  TaskSnapshot,
-  TaskStoreWrite,
-} from "../schema";
+import { TaskConflictError, TaskRevisionConflictError } from "../errors";
+import type { Task, TaskDependency, TaskId, TaskStoreWrite } from "../schema";
 import { edgeKey } from "../schema";
 import type { TaskStore, TaskStoreListQuery } from "./index";
 
@@ -86,14 +81,11 @@ export class MemoryTaskStore implements TaskStore {
     });
   }
 
-  snapshot(): Promise<TaskSnapshot> {
+  listDependencies(): Promise<readonly TaskDependency[]> {
     return this.turns.run(() =>
-      Promise.resolve({
-        dependencies: [...this.dependencies.values()].map((edge) => ({
-          ...edge,
-        })),
-        tasks: [...this.tasks.values()].map((task) => structuredClone(task)),
-      })
+      Promise.resolve(
+        [...this.dependencies.values()].map((edge) => ({ ...edge }))
+      )
     );
   }
 
@@ -110,23 +102,14 @@ export class MemoryTaskStore implements TaskStore {
   }
 
   private apply(write: TaskStoreWrite): void {
-    for (const [id, expected] of Object.entries(
-      write.expectedUpdatedAt ?? {}
-    )) {
-      const current = this.tasks.get(id as TaskId);
-      if (expected === null) {
-        if (current !== undefined) {
-          throw new TaskError("conflict", `Task ${id} already exists`);
-        }
-        continue;
-      }
-      if (current === undefined || current.updatedAt !== expected) {
-        throw new TaskError(
-          "conflict",
-          `Task ${id} changed at ${current?.updatedAt ?? "missing"}, expected ${expected}`
-        );
-      }
-    }
+    checkExpectedRevisions(
+      write.expectedRevisions,
+      (id) => this.tasks.get(id)?.revision,
+      ({ actual, expected, id }) =>
+        expected === null
+          ? new TaskConflictError(`Task ${id} already exists`)
+          : new TaskRevisionConflictError(id, expected, actual)
+    );
     for (const id of write.deleteTasks ?? []) {
       this.tasks.delete(id);
     }

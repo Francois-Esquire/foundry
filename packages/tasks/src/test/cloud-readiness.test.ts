@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { applyCreateBatch, applyUpdateBatch } from "../change";
-import { TaskError } from "../errors";
+import {
+  TaskConflictError,
+  TaskError,
+  TaskRevisionConflictError,
+} from "../errors";
 import { MAX_BATCH_SIZE } from "../operations";
 import { taskPageSchema } from "../queries";
 import type { TaskId } from "../schema";
@@ -10,12 +14,14 @@ import { SqliteTaskStore } from "../store/sqlite";
 import { Tasks } from "../tasks";
 import { libsqlDatabases } from "./helpers/sqlite";
 
+const BASE_TIME = Date.parse("2026-01-01T00:00:00.000Z");
+
 describe("Tasks cloud-readiness fixes", () => {
   const databases = libsqlDatabases("memory");
 
-  it("avoids snapshot() on hot paths including create, move, subtree reads, and batches #relationsFor", async () => {
+  it("avoids listDependencies() full-graph loads on hot paths including create, move, subtree reads, and batches #relationsFor", async () => {
     const inner = new MemoryTaskStore();
-    let snapshotCalls = 0;
+    let listDependenciesCalls = 0;
     const getCalls: TaskId[] = [];
     const listQueries: (TaskStoreListQuery | undefined)[] = [];
     const spyingStore: TaskStore = {
@@ -30,13 +36,19 @@ describe("Tasks cloud-readiness fixes", () => {
         listQueries.push(query);
         return inner.list(query);
       },
-      snapshot: () => {
-        snapshotCalls += 1;
-        return inner.snapshot();
+      listDependencies: () => {
+        listDependenciesCalls += 1;
+        return inner.listDependencies();
       },
     };
 
-    const setup = new Tasks({ store: inner });
+    let tick = BASE_TIME;
+    const clock = () => {
+      tick += 1;
+      return tick;
+    };
+
+    const setup = new Tasks({ clock, store: inner });
     const pre = await setup.create({ title: "Pre" });
     const center = await setup.create({
       dependsOn: [pre.id],
@@ -51,7 +63,7 @@ describe("Tasks cloud-readiness fixes", () => {
       title: "Dep",
     });
 
-    const tasks = new Tasks({ store: spyingStore });
+    const tasks = new Tasks({ clock, store: spyingStore });
     const solo = await tasks.create({ title: "Solo" });
     await tasks.update(center.id, { title: "Center updated" });
     expect(await tasks.availability(pre.id)).toEqual({ kind: "ready" });
@@ -80,12 +92,12 @@ describe("Tasks cloud-readiness fixes", () => {
     expect(new Set(listQueries[0]?.ids)).toEqual(new Set([pre.id, dep.id]));
 
     await tasks.removeDependency(center.id, pre.id);
-    await tasks.remove(solo.id);
-    expect(snapshotCalls).toBe(0);
+    await tasks.delete(solo.id);
+    expect(listDependenciesCalls).toBe(0);
   });
 
   it.each(["memory", "sqlite"] as const)(
-    "enforces store.list({ ids, pathPrefix }) and expectedUpdatedAt CAS (incl. null create-if-absent) in %s store",
+    "enforces store.list({ ids, pathPrefix }) and expectedRevisions CAS (incl. null create-if-absent) in %s store",
     async (kind) => {
       const db = kind === "sqlite" ? await databases.open() : undefined;
       const store =
@@ -96,15 +108,37 @@ describe("Tasks cloud-readiness fixes", () => {
       const root = await tasks.create({ title: "Root" });
       expect(root.id).toBe("tk-dup");
 
-      await expect(tasks.create({ title: "Dup" })).rejects.toMatchObject({
-        code: "conflict",
-      });
+      await expect(tasks.create({ title: "Dup" })).rejects.toBeInstanceOf(
+        TaskConflictError
+      );
       await expect(
         store.commit({
-          expectedUpdatedAt: { [root.id]: "2020-01-01T00:00:00.000Z" },
+          expectedRevisions: { [root.id]: null },
+          putTasks: [{ ...root, title: "Dup via store" }],
+        })
+      ).rejects.toBeInstanceOf(TaskConflictError);
+      await expect(
+        store.commit({
+          expectedRevisions: { [root.id]: 99 },
           putTasks: [{ ...root, title: "Stale" }],
         })
-      ).rejects.toMatchObject({ code: "conflict" });
+      ).rejects.toBeInstanceOf(TaskRevisionConflictError);
+      await expect(
+        store.commit({
+          expectedRevisions: { [root.id]: 99 },
+          putTasks: [{ ...root, title: "Stale" }],
+        })
+      ).rejects.toMatchObject({
+        actualRevision: 1,
+        code: "revision_conflict",
+        details: {
+          actualRevision: 1,
+          expectedRevision: 99,
+          taskId: root.id,
+        },
+        expectedRevision: 99,
+        taskId: root.id,
+      });
 
       const other = new Tasks({ store });
       const child = await other.create({
@@ -227,11 +261,11 @@ describe("Tasks cloud-readiness fixes", () => {
     for (const run of [
       () =>
         applyCreateBatch({ dependencies: [], tasks: [] }, tooManyCreates, {
-          now: () => "2026-01-01T00:00:00.000Z",
+          now: () => BASE_TIME,
         }),
       () =>
         applyUpdateBatch({ dependencies: [], tasks: [] }, tooManyUpdates, {
-          now: () => "2026-01-01T00:00:00.000Z",
+          now: () => BASE_TIME,
         }),
     ]) {
       expect(run).toThrow(TaskError);

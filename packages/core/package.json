@@ -11,6 +11,11 @@
       "import": "./src/agents/index.ts",
       "default": "./src/agents/index.ts"
     },
+    "./errors": {
+      "types": "./dist/errors.d.ts",
+      "import": "./src/errors.ts",
+      "default": "./src/errors.ts"
+    },
     "./pagination": {
       "types": "./dist/pagination.d.ts",
       "import": "./src/pagination.ts",
@@ -20,6 +25,11 @@
       "types": "./dist/paths.d.ts",
       "import": "./src/paths.ts",
       "default": "./src/paths.ts"
+    },
+    "./search": {
+      "types": "./dist/search.d.ts",
+      "import": "./src/search.ts",
+      "default": "./src/search.ts"
     },
     "./storage": {
       "types": "./dist/storage.d.ts",

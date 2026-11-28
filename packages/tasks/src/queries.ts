@@ -1,7 +1,6 @@
 import type { PageInput } from "@foundry/core/pagination";
 import { z } from "zod";
-import { TaskError } from "./errors";
-import type { Task, TaskId, TaskSnapshot, TaskStatus } from "./schema";
+import type { Task, TaskId, TaskStatus } from "./schema";
 import {
   depthOfPath,
   taskId,
@@ -95,25 +94,11 @@ type ChildrenIndex = ReadonlyMap<TaskId, readonly Task[]>;
 const MAX_DEPTH = 64;
 
 function compareCreation(a: Task, b: Task): number {
-  if (a.createdAt !== b.createdAt) {
-    return a.createdAt < b.createdAt ? -1 : 1;
-  }
-  if (a.id === b.id) {
-    return 0;
-  }
-  return a.id < b.id ? -1 : 1;
+  return a.createdAt - b.createdAt;
 }
 
 export function ordered(tasks: readonly Task[]): Task[] {
   return [...tasks].sort(compareCreation);
-}
-
-export function requireTask(tasks: readonly Task[], id: string): Task {
-  const task = tasks.find((item) => item.id === id);
-  if (task === undefined) {
-    throw new TaskError("not_found", `Task ${id} not found`);
-  }
-  return task;
 }
 
 export function hasTags(task: Task, query: TagQuery | undefined): boolean {
@@ -178,22 +163,4 @@ export function expandAll(
   index: ChildrenIndex
 ): readonly TaskNode[] {
   return tasks.map((task) => expand(task, level, index));
-}
-
-export function relationsOf(snapshot: TaskSnapshot, id: TaskId): TaskRelations {
-  const byId = new Map(snapshot.tasks.map((item) => [item.id, item]));
-  const pick = (ids: readonly TaskId[]): readonly Task[] =>
-    ordered(ids.flatMap((item) => byId.get(item) ?? []));
-  return {
-    dependents: pick(
-      snapshot.dependencies
-        .filter((edge) => edge.dependsOnId === id)
-        .map((edge) => edge.taskId)
-    ),
-    dependsOn: pick(
-      snapshot.dependencies
-        .filter((edge) => edge.taskId === id)
-        .map((edge) => edge.dependsOnId)
-    ),
-  };
 }

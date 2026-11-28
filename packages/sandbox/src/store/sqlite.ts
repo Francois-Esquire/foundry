@@ -96,16 +96,16 @@ export class SqliteContainerStore implements ContainerStore {
     });
   }
 
-  get(id: string): Promise<ContainerRow | undefined> {
+  get(id: string): Promise<ContainerRow | null> {
     return this.#turns.run(async () => {
       if (!storableText(id)) {
-        return;
+        return null;
       }
       const [row] = await this.#database
         .select(rowColumns)
         .from(sandboxContainers)
         .where(and(this.#inScope, eq(sandboxContainers.id, id)));
-      return row === undefined ? undefined : containerRow(row);
+      return row === undefined ? null : containerRow(row);
     });
   }
 

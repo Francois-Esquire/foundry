@@ -316,13 +316,13 @@ function allowlistNetwork(
 function assertPrivatePortMapping(mapping: LoopbackPortMapping): void {
   if (mapping.host !== "127.0.0.1") {
     throw new SandboxError(
-      "invalid-contract",
+      "invalid_contract",
       "VM ports may bind only to the loopback interface"
     );
   }
   if (!(isTcpPort(mapping.guestPort) && isTcpPort(mapping.hostPort))) {
     throw new SandboxError(
-      "invalid-contract",
+      "invalid_contract",
       "VM port mappings must contain valid TCP ports"
     );
   }
@@ -388,7 +388,7 @@ class MicrosandboxHandle implements DriverHandle<MicroSandbox> {
   ): Promise<SandboxExecResult> {
     const [cmd, ...args] = toPosixArgv(command);
     if (cmd === undefined) {
-      throw new SandboxError("invalid-contract", "exec requires a command");
+      throw new SandboxError("invalid_contract", "exec requires a command");
     }
 
     const handle = await this.native.execStreamWith(cmd, (b) =>
@@ -407,7 +407,7 @@ class MicrosandboxHandle implements DriverHandle<MicroSandbox> {
     const [cmd, ...args] = argv;
     if (cmd === undefined) {
       throw new SandboxError(
-        "invalid-contract",
+        "invalid_contract",
         "execStream requires a command"
       );
     }
@@ -462,7 +462,7 @@ class MicrosandboxHandle implements DriverHandle<MicroSandbox> {
     const [cmd, ...args] = toPosixArgv(command);
     if (cmd === undefined) {
       throw new SandboxError(
-        "invalid-contract",
+        "invalid_contract",
         "startProcess requires a command"
       );
     }
@@ -482,7 +482,7 @@ class MicrosandboxHandle implements DriverHandle<MicroSandbox> {
     options.signal?.throwIfAborted();
     const [cmd, ...args] = toPosixArgv(command);
     if (cmd === undefined) {
-      throw new SandboxError("invalid-contract", "spawn requires a command");
+      throw new SandboxError("invalid_contract", "spawn requires a command");
     }
     const cancellation = Promise.withResolvers<never>();
     const abort = () =>
@@ -549,7 +549,7 @@ class MicrosandboxHandle implements DriverHandle<MicroSandbox> {
     });
     if (result.exitCode !== 0) {
       throw new SandboxError(
-        "provider-failed",
+        "provider_failed",
         `sandbox mount "${id}" could not be unmounted`,
         { details: { exitCode: result.exitCode } }
       );

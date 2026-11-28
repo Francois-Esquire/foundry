@@ -1,7 +1,7 @@
 import type { Authorization } from "@foundry/authorization";
 import { installationPrincipal } from "../access";
 import type { ModuleVersion } from "../domain";
-import { ModuleStoreConflictError } from "../errors";
+import { ModuleError, ModuleStoreConflictError } from "../errors";
 import type { ModuleCapabilityProvider } from "../gateway/types";
 import { isStrictModuleManifest, moduleSettingRequests } from "../manifest";
 import type { ModuleCommands } from "../modules";
@@ -13,13 +13,14 @@ import {
 import { resolveModuleSettings } from "../settings";
 import type { ModuleActivationInput, ModuleProgramLaunch } from "./contracts";
 
-export class ModuleActivationRefusedError extends Error {
-  override readonly name = "ModuleActivationRefusedError";
+export class ModuleActivationRefusedError extends ModuleError {
   readonly facts: readonly ActivationCompatibilityFact[];
 
   constructor(facts: readonly ActivationCompatibilityFact[]) {
     super(
-      `The Version cannot start: ${facts.map((fact) => fact.detail).join("; ")}`
+      "activation_refused",
+      `The Version cannot start: ${facts.map((fact) => fact.detail).join("; ")}`,
+      { details: { facts } }
     );
     this.facts = facts;
   }
@@ -29,15 +30,12 @@ export async function validateModuleActivation(
   input: ModuleActivationInput,
   options: {
     readonly authorization?: Authorization;
-    readonly store: Pick<
-      ModuleCommands,
-      "authorization" | "loadGatewayContext"
-    >;
+    readonly store: Pick<ModuleCommands, "authorization" | "getGatewayContext">;
     readonly providers: readonly ModuleCapabilityProvider[];
   }
 ): Promise<ActivationPreflight> {
   const { installation, version, launch, settings } = input;
-  const context = await options.store.loadGatewayContext(installation.id);
+  const context = await options.store.getGatewayContext(installation.id);
   if (
     !context ||
     context.installation.generation !== installation.generation ||

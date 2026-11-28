@@ -44,12 +44,12 @@ describe("Artifacts cloud-readiness fixes", () => {
     expect([...(bufFile?.blob ?? [])]).toEqual([9, 10, 11, 12, 13, 14, 15, 16]);
   });
 
-  it("rejects concurrent active-content pointer swap under timestamp-only expectedUpdatedAt fence", async () => {
+  it("rejects concurrent active-content pointer swap under revision-only expectedRevision fence", async () => {
     const backing = new MemoryArtifactStore();
     let tick = 1_700_000_000_000;
     const clock = () => {
       tick += 1000;
-      return new Date(tick);
+      return tick;
     };
     const peer = new Artifacts({ clock, store: backing });
     const created = await peer.create({ name: "doc", type: "doc" });
@@ -62,13 +62,13 @@ describe("Artifacts cloud-readiness fixes", () => {
     let raced = false;
     const racingStore: ArtifactStore = {
       async commit(write) {
-        if (!raced && write.preconditions?.contentUpdatedAt !== undefined) {
+        if (!raced && write.preconditions?.contentRevisions !== undefined) {
           raced = true;
           await peer.revise({
             artifactId: created.id,
             changes: { put: { "a.txt": { bytes: "c2" } } },
             contentId: frozenC1.id,
-            expectedUpdatedAt: frozenC1.updatedAt,
+            expectedRevision: frozenC1.revision,
           });
         }
         await backing.commit(write);
@@ -88,7 +88,7 @@ describe("Artifacts cloud-readiness fixes", () => {
         artifactId: created.id,
         changes: { put: { "a.txt": { bytes: "stale" } } },
         contentId: frozenC1.id,
-        expectedUpdatedAt: frozenC1.updatedAt,
+        expectedRevision: frozenC1.revision,
       })
     ).rejects.toBeInstanceOf(StaleContentError);
   });
@@ -112,7 +112,7 @@ describe("Artifacts cloud-readiness fixes", () => {
         }
       });
 
-    const now = new Date("2026-10-15T12:00:00Z");
+    const now = Date.parse("2026-10-15T12:00:00Z");
     const removed: string[] = [];
     const entries: BlobFileEntry[] = [
       { modifiedAt: new Date("2026-10-15T11:00:00Z"), path: "old-orphan" },
@@ -169,7 +169,7 @@ describe("Artifacts cloud-readiness fixes", () => {
       const artifacts = new Artifacts({
         clock: () => {
           tick += 1000;
-          return new Date(tick);
+          return tick;
         },
         store,
       });
@@ -191,8 +191,8 @@ describe("Artifacts cloud-readiness fixes", () => {
       await expect(
         store.commit({
           preconditions: {
-            contentUpdatedAt: {
-              ["cnt_missing" as ContentId]: new Date(1_700_000_000_000),
+            contentRevisions: {
+              ["cnt_missing" as ContentId]: 1,
             },
           },
         })
@@ -205,19 +205,18 @@ describe("Artifacts cloud-readiness fixes", () => {
           changes: { put: { "a.txt": { bytes: "v2" } } },
           expectedContentId: v1.id,
         });
-        return ops.freeze(next.id, { expectedUpdatedAt: next.updatedAt });
+        return ops.freeze(next.id, { expectedRevision: next.revision });
       });
       expect(multi.state).toBe("frozen");
 
-      // Direct freeze() CAS rejects stale expectedUpdatedAt
       const v3 = await artifacts.revise({
         artifactId: created.id,
         changes: { put: { "a.txt": { bytes: "v3" } } },
         contentId: multi.id,
-        expectedUpdatedAt: multi.updatedAt,
+        expectedRevision: multi.revision,
       });
       await expect(
-        artifacts.freeze(v3.id, { expectedUpdatedAt: new Date(1) })
+        artifacts.freeze(v3.id, { expectedRevision: 999 })
       ).rejects.toBeInstanceOf(StaleContentError);
     }
   );

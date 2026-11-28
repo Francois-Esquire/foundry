@@ -1,7 +1,13 @@
 import type { Page } from "@foundry/core/pagination";
 import { generateId } from "@foundry/lib/id";
 import { pageAfter } from "@foundry/lib/pagination";
-import { SessionRevisionError } from "../errors";
+import { cloneMetadataPatch, mergeMetadata } from "@foundry/lib/patch";
+import { type Clock, systemClock } from "@foundry/lib/time";
+import {
+  MessageNotFoundError,
+  SessionNotFoundError,
+  SessionRevisionError,
+} from "../errors";
 import type {
   MessageMetadata,
   MessageStatus,
@@ -40,8 +46,12 @@ export interface CreateMessageInput {
   summarized?: boolean;
 }
 
+export type MessageMetadataPatch = {
+  readonly [K in keyof MessageMetadata]?: MessageMetadata[K] | null;
+};
+
 export interface UpdateMessageInput {
-  metadata?: MessageMetadata;
+  metadata?: MessageMetadataPatch | null;
   parts?: SessionPart[];
   status?: MessageStatus;
   summarized?: boolean;
@@ -63,7 +73,7 @@ export interface SummarizeResult {
 }
 
 export interface SessionsOptions {
-  readonly clock?: () => number;
+  readonly clock?: Clock;
   readonly id?: () => string;
   readonly store?: SessionStore;
 }
@@ -71,19 +81,23 @@ export interface SessionsOptions {
 const MAX_APPEND_RETRIES = 16;
 
 export class Sessions {
-  readonly #clock: () => number;
+  readonly #clock: Clock;
   readonly #id: () => string;
   readonly #store: SessionStore;
   #tail: Promise<unknown> = Promise.resolve();
 
   constructor(options: SessionsOptions = {}) {
-    this.#clock = options.clock ?? Date.now;
+    this.#clock = options.clock ?? systemClock;
     this.#id = options.id ?? generateId;
     this.#store = options.store ?? new MemorySessionStore();
   }
 
   getSession(id: string): Promise<SessionRecord | null> {
     return this.#store.getSession(id);
+  }
+
+  getMessage(id: string): Promise<SessionMessage | null> {
+    return this.#store.getMessage(id);
   }
 
   listMessages(sessionId: string): Promise<SessionMessage[]> {
@@ -152,10 +166,7 @@ export class Sessions {
     });
   }
 
-  updateSession(
-    id: string,
-    patch: UpdateSessionInput
-  ): Promise<SessionRecord | null> {
+  updateSession(id: string, patch: UpdateSessionInput): Promise<SessionRecord> {
     const taken: UpdateSessionInput = {
       ...(patch.status === undefined ? {} : { status: patch.status }),
       ...(patch.title === undefined ? {} : { title: patch.title }),
@@ -164,7 +175,7 @@ export class Sessions {
     return this.#mutation(async (store) => {
       const current = await store.getSession(id);
       if (!current) {
-        return null;
+        throw new SessionNotFoundError(id);
       }
       const expected = current.revision ?? 0;
       const next = keptSession({
@@ -202,9 +213,7 @@ export class Sessions {
           return await this.#transaction(async (store) => {
             const session = await store.getSession(message.sessionId);
             if (!session) {
-              throw new Error(
-                `[sessions] unknown session: ${message.sessionId}`
-              );
+              throw new SessionNotFoundError(message.sessionId);
             }
             const expected = session.revision ?? 0;
             await store.commit({
@@ -231,7 +240,7 @@ export class Sessions {
   appendMessageIf(
     input: CreateMessageInput,
     admits: (history: readonly SessionMessage[]) => boolean
-  ): Promise<SessionMessage | undefined> {
+  ): Promise<SessionMessage | null> {
     let message: SessionMessage;
     try {
       message = keptMessage(newSessionMessage(input, this.#clock(), this.#id));
@@ -242,10 +251,10 @@ export class Sessions {
     return this.#mutation(async (store) => {
       const session = await store.getSession(message.sessionId);
       if (!session) {
-        throw new Error(`[sessions] unknown session: ${message.sessionId}`);
+        throw new SessionNotFoundError(message.sessionId);
       }
       if (!admits(await listActiveMessages(store, message.sessionId))) {
-        return;
+        return null;
       }
       const expected = session.revision ?? 0;
       await store.commit({
@@ -261,7 +270,7 @@ export class Sessions {
   updateMessage(
     id: string,
     patch: UpdateMessageInput
-  ): Promise<SessionMessage | null> {
+  ): Promise<SessionMessage> {
     let taken: UpdateMessageInput;
     try {
       taken = keptPatch(id, patch);
@@ -271,12 +280,12 @@ export class Sessions {
     return this.#mutation(async (store) => {
       const current = await store.getMessage(id);
       if (!current) {
-        return null;
+        throw new MessageNotFoundError(id);
       }
       const next = keptMessage(
         patchSessionMessage(current, taken, this.#clock()),
         {
-          metadata: taken.metadata !== undefined,
+          metadata: taken.metadata !== undefined && taken.metadata !== null,
           parts: taken.parts !== undefined,
         }
       );
@@ -433,7 +442,10 @@ function keptPatch(id: string, patch: UpdateMessageInput): UpdateMessageInput {
       ...(patch.metadata === undefined
         ? {}
         : {
-            metadata: keptValue(patch.metadata, "metadata") as MessageMetadata,
+            metadata:
+              patch.metadata === null
+                ? null
+                : cloneMetadataPatch(patch.metadata, { label: "metadata" }),
           }),
       ...(patch.parts === undefined
         ? {}
@@ -499,7 +511,7 @@ function latestActiveSummary(
 ): SessionMessage | undefined {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const m = messages[i];
-    if (m?.role === "summary" && !m.summarized) {
+    if (m !== undefined && m.role === "summary" && !m.summarized) {
       return m;
     }
   }
@@ -577,13 +589,24 @@ export function newSessionMessage(
 export function patchSessionMessage(
   current: SessionMessage,
   patch: UpdateMessageInput,
-  now: number = Date.now()
+  now: number = systemClock()
 ): SessionMessage {
+  const { metadata: currentMetadata, ...rest } = current;
+  let nextMetadata: MessageMetadata | undefined;
+  if (patch.metadata === undefined) {
+    nextMetadata = currentMetadata;
+  } else if (patch.metadata === null) {
+    nextMetadata = undefined;
+  } else {
+    nextMetadata = mergeMetadata(currentMetadata, patch.metadata, {
+      label: "metadata",
+    });
+  }
   return {
-    ...current,
+    ...rest,
     ...(patch.parts === undefined ? {} : { parts: patch.parts }),
     ...(patch.status === undefined ? {} : { status: patch.status }),
-    ...(patch.metadata === undefined ? {} : { metadata: patch.metadata }),
+    ...(nextMetadata === undefined ? {} : { metadata: nextMetadata }),
     ...(patch.summarized === undefined ? {} : { summarized: patch.summarized }),
     updatedAt: Math.max(current.updatedAt, now),
   };

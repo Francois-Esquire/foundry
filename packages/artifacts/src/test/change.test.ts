@@ -123,26 +123,25 @@ describe.each(STORE_KINDS)("%s store: Artifact change rules", (kind) => {
     await store.commit({ putContents: [first, second] });
 
     const firstMatched = required(
-      await store.findContentByTag?.(artifact.id, "v1")
+      await store.getContentByTag?.(artifact.id, "v1")
     );
     const other = firstMatched.id === first.id ? second : first;
 
     const excluding = ArtifactChange.begin(store, { readOnly: true });
     expect(
-      (await excluding.findContentByTag(artifact.id, "v1", firstMatched.id))?.id
+      (await excluding.getContentByTag(artifact.id, "v1", firstMatched.id))?.id
     ).toBe(other.id);
 
     const shadowing = ArtifactChange.begin(store, {});
     await shadowing.putContent({ ...firstMatched, tag: null });
-    expect((await shadowing.findContentByTag(artifact.id, "v1"))?.id).toBe(
+    expect((await shadowing.getContentByTag(artifact.id, "v1"))?.id).toBe(
       other.id
     );
   });
 });
 
 describe.each(STORE_KINDS)("%s store: Artifact change listings", (kind) => {
-  const at = (seconds: number) =>
-    new Date(Date.UTC(2026, 0, 1) + seconds * 1000);
+  const at = (seconds: number) => Date.UTC(2026, 0, 1) + seconds * 1000;
   function record(
     name: string,
     seconds: number,

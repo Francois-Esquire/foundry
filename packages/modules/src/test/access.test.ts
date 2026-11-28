@@ -35,7 +35,7 @@ async function fixture(
   const version = await module.publish("1.0.0", capabilities);
   const installation = await ensureInstallation({
     installationId,
-    now: new Date(0),
+    now: 0,
     store: module.store,
     version,
   });
@@ -51,7 +51,7 @@ async function fixture(
 function failingAfterRevokeWrite(registry: Modules): AccessRegistry {
   return {
     authorization: registry.authorization,
-    loadGatewayContext: (id) => registry.loadGatewayContext(id),
+    getGatewayContext: (id) => registry.getGatewayContext(id),
     transaction: (work) =>
       registry.transaction((inner, effects) =>
         work(
@@ -70,7 +70,7 @@ function failingAfterRevokeWrite(registry: Modules): AccessRegistry {
                 return typeof value === "function" ? value.bind(target) : value;
               },
             }),
-            loadGatewayContext: (id) => inner.loadGatewayContext(id),
+            getGatewayContext: (id) => inner.getGatewayContext(id),
           },
           effects
         )
@@ -93,9 +93,7 @@ describe("Module access", () => {
     ]);
 
     await access.revoke({ capability: WEATHER, installationId });
-    expect((await store.loadGatewayContext(installationId))?.grants).toEqual(
-      []
-    );
+    expect((await store.getGatewayContext(installationId))?.grants).toEqual([]);
     expect(invocations.revoke).toHaveBeenCalledWith({
       capability: WEATHER,
       installationId,
@@ -134,9 +132,7 @@ describe("Module access", () => {
     await expect(
       access.approve({ capability: WEATHER, installation, version })
     ).rejects.toThrow("The Installation changed while approving");
-    expect((await store.loadGatewayContext(installationId))?.grants).toEqual(
-      []
-    );
+    expect((await store.getGatewayContext(installationId))?.grants).toEqual([]);
   });
 
   it("carries over only Grants whose request is unchanged and revokes the rest first", async () => {
@@ -160,9 +156,7 @@ describe("Module access", () => {
         requests: await access.requests({ installation, version: wider }),
       })
     ).toEqual([]);
-    expect((await store.loadGatewayContext(installationId))?.grants).toEqual(
-      []
-    );
+    expect((await store.getGatewayContext(installationId))?.grants).toEqual([]);
     expect(invocations.revoke).toHaveBeenCalledWith(
       expect.objectContaining({ capability: WEATHER, installationId })
     );
@@ -183,7 +177,7 @@ describe("Module access", () => {
         })
       ).rejects.toThrow(ModuleStoreConflictError);
       expect(
-        (await store.loadGatewayContext(installationId))?.grants
+        (await store.getGatewayContext(installationId))?.grants
       ).toHaveLength(1);
     }
   );
@@ -215,7 +209,7 @@ describe("Module access", () => {
       ).rejects.toThrow("Failed after the write, before the commit");
 
       expect(
-        (await store.loadGatewayContext(installationId))?.grants
+        (await store.getGatewayContext(installationId))?.grants
       ).toHaveLength(1);
       expect(invocations.revoke).not.toHaveBeenCalled();
     });
@@ -231,7 +225,7 @@ describe("Module access", () => {
       ).rejects.toThrow("Failed after the write, before the commit");
 
       expect(
-        (await store.loadGatewayContext(installationId))?.grants
+        (await store.getGatewayContext(installationId))?.grants
       ).toHaveLength(1);
       expect(invocations.revoke).not.toHaveBeenCalled();
     });
@@ -267,7 +261,7 @@ describe("Module access", () => {
         })
       ).rejects.toThrow("cancellation failed");
 
-      expect((await store.loadGatewayContext(installationId))?.grants).toEqual(
+      expect((await store.getGatewayContext(installationId))?.grants).toEqual(
         []
       );
       expect(
@@ -346,7 +340,7 @@ describe("Module access", () => {
       ).rejects.toBe(original);
 
       expect(
-        (await store.loadGatewayContext(installationId))?.grants
+        (await store.getGatewayContext(installationId))?.grants
       ).toHaveLength(1);
       expect(invocations.revoke).not.toHaveBeenCalled();
     });

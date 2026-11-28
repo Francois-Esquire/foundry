@@ -92,9 +92,7 @@ describe("tasks", () => {
     const stored = async (dir: string) => {
       const records = machine.records(dir);
       try {
-        return (await records.taskStore.snapshot()).tasks.map(
-          (item) => item.id
-        );
+        return (await records.taskStore.list()).map((item) => item.id);
       } finally {
         await records.close();
       }

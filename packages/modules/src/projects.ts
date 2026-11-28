@@ -8,14 +8,17 @@ import type {
 } from "@foundry/artifacts";
 
 import { isUsableContent } from "@foundry/artifacts";
+import type { DomainErrorOptions } from "@foundry/core/errors";
 import { isStoragePath } from "@foundry/core/storage";
 import { sha256Hex } from "@foundry/lib/digest";
 import { decodeUtf8 } from "@foundry/lib/encoding";
+import type { Revision } from "@foundry/lib/revision";
+import type { Timestamp } from "@foundry/lib/time";
 import { assertOwnsArtifactCommit } from "./artifact-commit";
 import { isModuleBuildOutputPath } from "./build-audit";
 import type { Module, ModuleId, ModuleVersion } from "./domain";
 import { defineModule, defineModuleVersion, MODULE_MIME } from "./domain";
-import { ModuleStoreConflictError } from "./errors";
+import { ModuleError, ModuleStoreConflictError } from "./errors";
 import type { ModuleCapabilityCatalog } from "./gateway/types";
 import {
   assertSemverTag,
@@ -32,7 +35,8 @@ const SOURCE_PREFIX = "source/";
 export interface ModuleSourceBinding {
   readonly artifactId: ArtifactId;
   readonly contentId: ContentId;
-  readonly updatedAt: Date;
+  readonly revision: Revision;
+  readonly updatedAt: Timestamp;
 }
 
 export interface ModuleProject {
@@ -80,20 +84,20 @@ function sameModuleSourceBinding(
   return (
     left.artifactId === right.artifactId &&
     left.contentId === right.contentId &&
-    left.updatedAt.getTime() === right.updatedAt.getTime()
+    left.revision === right.revision &&
+    left.updatedAt === right.updatedAt
   );
 }
 
-export class ModuleProjectError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = "ModuleProjectError";
+export class ModuleProjectError extends ModuleError {
+  constructor(message: string, options?: DomainErrorOptions) {
+    super("project_invalid", message, options);
   }
 }
 
 export function createModuleProjects(options: {
   readonly artifacts: ArtifactSubstrate;
-  readonly store: ModuleUnit<"loadModule" | "registerModule">;
+  readonly store: ModuleUnit<"getModule" | "registerModule">;
 }): ModuleProjects {
   const { artifacts, store } = options;
 
@@ -117,7 +121,7 @@ export function createModuleProjects(options: {
     made: ArtifactResolved,
     error: unknown
   ) {
-    const read = await store.loadModule(id).then(
+    const read = await store.getModule(id).then(
       (module) => ({ module, read: true }) as const,
       () => ({ read: false }) as const
     );
@@ -136,7 +140,7 @@ export function createModuleProjects(options: {
     moduleId: ModuleId,
     reader: Pick<ArtifactOperations, "get"> = artifacts
   ) {
-    const module = await store.loadModule(moduleId);
+    const module = await store.getModule(moduleId);
     if (module === null) {
       throw new ModuleProjectError(`Module ${moduleId} is not registered`);
     }
@@ -157,7 +161,7 @@ export function createModuleProjects(options: {
       const step: { made?: ArtifactResolved } = {};
       try {
         return await store.transaction(async (registry) => {
-          const existing = await registry.loadModule(input.id);
+          const existing = await registry.getModule(input.id);
           if (existing !== null) {
             return await registered(existing);
           }
@@ -230,7 +234,7 @@ export function createModuleProjects(options: {
           await scoped.revise({
             artifactId: artifact.id,
             contentId: content.id,
-            expectedUpdatedAt: content.updatedAt,
+            expectedRevision: content.revision,
           });
         }
         const current = await scoped.get(artifact.id);
@@ -273,19 +277,20 @@ export function createModuleProjects(options: {
                 artifactId: artifact.id,
                 changes,
                 contentId: content.id,
-                expectedUpdatedAt: content.updatedAt,
-                metadata: { ...metadata, entry: undefined },
+                expectedRevision: content.revision,
+                metadata: { ...metadata, entry: null },
               })
             : await scoped.write({
                 artifactId: artifact.id,
                 changes,
                 expectedContentId: content.id,
-                expectedUpdatedAt: content.updatedAt,
-                metadata: { ...metadata, entry: undefined },
+                expectedRevision: content.revision,
+                metadata: { ...metadata, entry: null },
               });
         return {
           artifactId: artifact.id,
           contentId: saved.id,
+          revision: saved.revision,
           updatedAt: saved.updatedAt,
         };
       });
@@ -325,6 +330,7 @@ export function createModuleProjects(options: {
         binding: {
           artifactId: artifact.id,
           contentId: content.id,
+          revision: content.revision,
           updatedAt: content.updatedAt,
         },
         source: captured,
@@ -335,11 +341,16 @@ export function createModuleProjects(options: {
 
 function bindingOf(
   artifact: { readonly id: ArtifactId },
-  content: { readonly id: ContentId; readonly updatedAt: Date }
+  content: {
+    readonly id: ContentId;
+    readonly revision: Revision;
+    readonly updatedAt: Timestamp;
+  }
 ): ModuleSourceBinding {
   return {
     artifactId: artifact.id,
     contentId: content.id,
+    revision: content.revision,
     updatedAt: content.updatedAt,
   };
 }

@@ -1,7 +1,16 @@
 // biome-ignore-all lint/performance/noBarrelFile: This is the exported @foundry/agents/session public API.
 
 export { SessionExpiredError } from "@foundry/core/agents";
-export { SessionRevisionError } from "../errors";
+export {
+  MessageNotFoundError,
+  SESSION_ERROR_CODES,
+  SessionConflictError,
+  SessionError,
+  type SessionErrorCode,
+  SessionNotFoundError,
+  SessionRevisionError,
+  SessionValidationError,
+} from "../errors";
 export type {
   MessageMetadata,
   MessageStatus,
@@ -47,6 +56,7 @@ export { normalizeMessageMetadata } from "./metadata";
 export type {
   CreateMessageInput,
   CreateSessionInput,
+  MessageMetadataPatch,
   SessionsOptions,
   SummarizeInput,
   SummarizeResult,

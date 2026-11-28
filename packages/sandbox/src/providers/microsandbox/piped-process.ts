@@ -16,7 +16,7 @@ export async function pipedProcess(
     signal?.throwIfAborted();
     if (!sink) {
       throw new SandboxError(
-        "provider-failed",
+        "provider_failed",
         "Piped process did not provide stdin"
       );
     }
@@ -31,7 +31,7 @@ export async function pipedProcess(
         : constants.signals[value as NodeJS.Signals];
     if (number === undefined) {
       throw new SandboxError(
-        "invalid-contract",
+        "invalid_contract",
         `Unknown process signal: ${value}`
       );
     }
@@ -76,7 +76,7 @@ async function forwardOutput(
     if (event === undefined) {
       await handle.wait();
       throw new SandboxError(
-        "provider-failed",
+        "provider_failed",
         "MicroSandbox returned an invalid exec event"
       );
     }

@@ -2,7 +2,7 @@ import type { Modules, ModuleUnit } from "../../modules";
 
 type Commands = Pick<
   Modules,
-  "loadModule" | "registerModule" | "retainManifest"
+  "getModule" | "registerModule" | "retainManifest"
 >;
 
 export function faultyRegistry(
@@ -11,7 +11,7 @@ export function faultyRegistry(
 ): ModuleUnit<keyof Commands> {
   const over = (target: Commands & Pick<Modules, "authorization">) => {
     const commands: Commands = {
-      loadModule: (id) => target.loadModule(id),
+      getModule: (id) => target.getModule(id),
       registerModule: (input) => target.registerModule(input),
       retainManifest: (input) => target.retainManifest(input),
     };

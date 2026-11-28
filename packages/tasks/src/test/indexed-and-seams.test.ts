@@ -1,13 +1,14 @@
 import { describe, expect, test, vi } from "vitest";
+import type { Task, TaskDependency } from "../schema";
 import type { TaskStore } from "../store/index";
 import { MemoryTaskStore } from "../store/memory";
 import { Tasks } from "../tasks";
 import { describeTaskStore } from "../testing/store";
 
-const clock = () => new Date("2026-10-29T00:00:00.000Z");
+const clock = () => Date.parse("2026-10-29T00:00:00.000Z");
 
 describe("Tasks indexed store reads and injectable id seam", () => {
-  test("uses indexed store methods instead of snapshot() for depth-0 reads and dependencies", async () => {
+  test("uses indexed store methods instead of listDependencies() for depth-0 reads and dependencies", async () => {
     const store = new MemoryTaskStore();
     const tasks = new Tasks({ clock, store });
     const root = await tasks.create({ title: "Root" });
@@ -20,7 +21,10 @@ describe("Tasks indexed store reads and injectable id seam", () => {
       title: "Dep",
     });
 
-    const snapshotSpy = vi.spyOn(MemoryTaskStore.prototype, "snapshot");
+    const listDependenciesSpy = vi.spyOn(
+      MemoryTaskStore.prototype,
+      "listDependencies"
+    );
     const listSpy = vi.spyOn(MemoryTaskStore.prototype, "list");
     const childrenSpy = vi.spyOn(MemoryTaskStore.prototype, "children");
     const depsSpy = vi.spyOn(MemoryTaskStore.prototype, "dependenciesOf");
@@ -42,19 +46,21 @@ describe("Tasks indexed store reads and injectable id seam", () => {
       expect(withRel?.id).toBe(child.id);
       expect(withRel?.dependents.map((item) => item.id)).toEqual([dep.id]);
 
-      expect(snapshotSpy).not.toHaveBeenCalled();
+      expect(listDependenciesSpy).not.toHaveBeenCalled();
     } finally {
       vi.restoreAllMocks();
     }
   });
 
-  test("falls back to snapshot() when a store omits optional indexed methods", async () => {
+  test("works with a minimal TaskStore that omits optional transaction()", async () => {
     const backing = new MemoryTaskStore();
     const minimal: TaskStore = {
+      children: (parentId) => backing.children(parentId),
       commit: (write) => backing.commit(write),
+      dependenciesOf: (ids) => backing.dependenciesOf(ids),
       get: (id) => backing.get(id),
-      snapshot: () => backing.snapshot(),
-      transaction: (work) => backing.transaction(work),
+      list: (query) => backing.list(query),
+      listDependencies: () => backing.listDependencies(),
     };
     const tasks = new Tasks({ clock, store: minimal });
     const root = await tasks.create({ title: "Root" });
@@ -74,14 +80,17 @@ describe("Tasks indexed store reads and injectable id seam", () => {
     const events: string[] = [];
     const backing = new MemoryTaskStore();
     const recordingStore: TaskStore = {
+      children: (parentId) => backing.children(parentId),
       commit: async (write) => {
         for (const event of write.events ?? []) {
           events.push(event.id);
         }
         await backing.commit(write);
       },
+      dependenciesOf: (ids) => backing.dependenciesOf(ids),
       get: (id) => backing.get(id),
-      snapshot: () => backing.snapshot(),
+      list: (query) => backing.list(query),
+      listDependencies: () => backing.listDependencies(),
     };
     let seq = 0;
     const tasks = new Tasks({
@@ -95,7 +104,7 @@ describe("Tasks indexed store reads and injectable id seam", () => {
 
     const first = await tasks.create({ title: "First" });
     const second = await tasks.create({ title: "Second" });
-    await tasks.remove(second.id);
+    await tasks.delete(second.id);
 
     expect(first.id).toBe("tk-00000001");
     expect(second.id).toBe("tk-00000003");
@@ -107,30 +116,43 @@ describe("Tasks indexed store reads and injectable id seam", () => {
   });
 });
 
+function sortTasks(items: readonly Task[]): readonly Task[] {
+  return [...items].sort((a, b) => {
+    if (a.createdAt !== b.createdAt) {
+      return a.createdAt - b.createdAt;
+    }
+    if (a.id === b.id) {
+      return 0;
+    }
+    return a.id < b.id ? -1 : 1;
+  });
+}
+
+function sortDependencies(
+  items: readonly TaskDependency[]
+): readonly TaskDependency[] {
+  return [...items].sort((a, b) => {
+    if (a.taskId !== b.taskId) {
+      return a.taskId < b.taskId ? -1 : 1;
+    }
+    if (a.dependsOnId === b.dependsOnId) {
+      return 0;
+    }
+    return a.dependsOnId < b.dependsOnId ? -1 : 1;
+  });
+}
+
 function withoutInsertionOrder(store: TaskStore): TaskStore {
   const wrap = (inner: TaskStore): TaskStore => {
     const base: TaskStore = {
+      children: async (parentId) => sortTasks(await inner.children(parentId)),
       commit: (write) => inner.commit(write),
+      dependenciesOf: async (ids) =>
+        sortDependencies(await inner.dependenciesOf(ids)),
       get: (id) => inner.get(id),
-      snapshot: async () => {
-        const snap = await inner.snapshot();
-        return {
-          dependencies: [...snap.dependencies].sort((a, b) =>
-            a.taskId === b.taskId
-              ? a.dependsOnId.localeCompare(b.dependsOnId)
-              : a.taskId.localeCompare(b.taskId)
-          ),
-          tasks: [...snap.tasks].sort((a, b) => {
-            if (a.createdAt !== b.createdAt) {
-              return a.createdAt < b.createdAt ? -1 : 1;
-            }
-            if (a.id === b.id) {
-              return 0;
-            }
-            return a.id < b.id ? -1 : 1;
-          }),
-        };
-      },
+      list: async (query) => sortTasks(await inner.list(query)),
+      listDependencies: async () =>
+        sortDependencies(await inner.listDependencies()),
     };
     const transaction = inner.transaction?.bind(inner);
     return transaction === undefined

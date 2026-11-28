@@ -1,7 +1,10 @@
+import type { MetadataPatch } from "@foundry/lib/patch";
+import type { Revision } from "@foundry/lib/revision";
 import { z } from "zod";
 import {
   type JsonObject,
   type TaskStatus,
+  taskMetadataPatchSchema,
   taskMetadataSchema,
   taskStatusSchema,
 } from "./schema";
@@ -26,8 +29,8 @@ export interface TaskDependenciesPatch {
 export interface TaskUpdatePatch {
   readonly dependsOn?: TaskDependenciesPatch;
   readonly description?: string | null;
-  readonly expectedUpdatedAt?: string;
-  readonly metadata?: JsonObject;
+  readonly expectedRevision?: Revision;
+  readonly metadata?: MetadataPatch;
   readonly parentId?: string | null;
   readonly requireReady?: boolean;
   readonly status?: TaskStatus;
@@ -40,7 +43,7 @@ export interface TaskUpdateEntry extends TaskUpdatePatch {
 }
 
 export interface TaskToken {
-  readonly expectedUpdatedAt?: string;
+  readonly expectedRevision?: Revision;
 }
 
 export interface StartOptions extends TaskToken {
@@ -52,6 +55,7 @@ export const MAX_BATCH_SIZE = 100;
 const nonEmpty = z.string().min(1);
 const tagsSchema = z.array(z.string()).readonly();
 const idListSchema = z.array(nonEmpty).readonly();
+const expectedRevisionSchema = z.int().min(1) as z.ZodType<Revision, Revision>;
 
 export const createTaskInputSchema: z.ZodType<
   CreateTaskInput,
@@ -84,8 +88,8 @@ export const taskDependenciesPatchSchema: z.ZodType<
 const taskUpdatePatchShape = {
   dependsOn: taskDependenciesPatchSchema.optional(),
   description: z.string().nullable().optional(),
-  expectedUpdatedAt: z.iso.datetime().optional(),
-  metadata: taskMetadataSchema.optional(),
+  expectedRevision: expectedRevisionSchema.optional(),
+  metadata: taskMetadataPatchSchema.optional(),
   parentId: nonEmpty.nullable().optional(),
   requireReady: z.boolean().optional(),
   status: taskStatusSchema.optional(),
