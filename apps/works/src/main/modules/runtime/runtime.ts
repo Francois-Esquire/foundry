@@ -141,7 +141,7 @@ export async function createModuleRuntime(
       let installationId: InstallationId | undefined;
       async function close() {
         if (installationId) {
-          const current = await store.loadGatewayContext(installationId);
+          const current = await store.getGatewayContext(installationId);
           if (current) {
             await system.programs.delete({
               expectedGeneration: current.installation.generation,

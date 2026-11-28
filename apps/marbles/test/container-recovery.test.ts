@@ -124,7 +124,7 @@ it("leaves a VM a live container records though it carries a gone one's id, and 
   const held = await mine.start(SPEC);
   const vm = `${left.id}-1`;
   const heldRow = await stores.containers.get(held.id);
-  if (heldRow === undefined) {
+  if (heldRow === null) {
     throw new Error("no row");
   }
   await stores.containers.commit({
@@ -150,7 +150,7 @@ it("keeps a row whose holder cannot be read, and names it on every start", async
   const { ours, recovery, runtime, stores, theirs } = await fixture();
   const left = await theirs.start(SPEC);
   const row = await stores.containers.get(left.id);
-  if (row === undefined) {
+  if (row === null) {
     throw new Error("no row");
   }
   await stores.containers.commit({

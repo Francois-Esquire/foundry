@@ -31,6 +31,7 @@ export interface ModuleSession {
 export interface ModuleSourceRevision {
   artifactId: string;
   contentId: string;
+  revision: number;
   updatedAt: string;
 }
 

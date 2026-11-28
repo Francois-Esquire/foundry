@@ -254,10 +254,10 @@ globalThis.__smokeResult = (async () => {
     artifactId: createdArtifact.id,
     changes: { put: { "hello.txt": { bytes: "world-2" } } },
     contentId: createdArtifact.content!.id,
-    expectedUpdatedAt: createdArtifact.content!.updatedAt,
+    expectedRevision: createdArtifact.content!.revision,
   });
   const frozen = await artifacts.freeze(revised.id, {
-    expectedUpdatedAt: revised.updatedAt,
+    expectedRevision: revised.revision,
     tag: "v1",
   });
   const rawBytes = new Uint8Array([1, 2, 3]);
