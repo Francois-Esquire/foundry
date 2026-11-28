@@ -1,4 +1,8 @@
-import { CliLineChannel, type CliProcess } from "../harness/cli-process";
+import {
+  CliLineChannel,
+  type CliProcess,
+  drainDeliveryOnExit,
+} from "../harness/cli-process";
 import { record } from "../harness/payload";
 
 const MAX_RECORD_BYTES = 16 * 1024 * 1024;
@@ -43,12 +47,9 @@ export class PiRpc {
         }
         this.pending.clear();
         if (reason === "exited") {
-          const onAbort = () => this.notifyClose(error);
-          signal.addEventListener("abort", onAbort, { once: true });
-          this.delivery.finally(() => {
-            signal.removeEventListener("abort", onAbort);
-            this.notifyClose(error);
-          });
+          drainDeliveryOnExit(this.delivery, signal, () =>
+            this.notifyClose(error)
+          );
           return;
         }
         this.notifyClose(error);
@@ -62,10 +63,9 @@ export class PiRpc {
           if (event.type === "response") {
             this.respond(event);
           } else {
-            this.delivery = this.delivery.then(() => receive(event));
-            this.delivery.catch(() =>
-              this.fail(new Error("Pi event handling failed."))
-            );
+            this.delivery = this.delivery
+              .then(() => receive(event))
+              .catch(() => this.fail(new Error("Pi event handling failed.")));
           }
         } catch {
           this.fail(new Error("Pi returned an invalid protocol record."));

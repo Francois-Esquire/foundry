@@ -1,4 +1,8 @@
-import { CliLineChannel, type CliProcess } from "../harness/cli-process";
+import {
+  CliLineChannel,
+  type CliProcess,
+  drainDeliveryOnExit,
+} from "../harness/cli-process";
 import { record } from "../harness/payload";
 
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
@@ -47,12 +51,9 @@ export class AppServerConnection {
         }
         this.pending.clear();
         if (reason === "exited") {
-          const onAbort = () => this.notifyClose(error);
-          signal.addEventListener("abort", onAbort, { once: true });
-          this.delivery.finally(() => {
-            signal.removeEventListener("abort", onAbort);
-            this.notifyClose(error);
-          });
+          drainDeliveryOnExit(this.delivery, signal, () =>
+            this.notifyClose(error)
+          );
           return;
         }
         this.notifyClose(error);

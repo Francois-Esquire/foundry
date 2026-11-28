@@ -1,5 +1,6 @@
 const DEFAULT_EXIT_DRAIN_TIMEOUT_MS = 1000;
 const NEWLINE_BYTE = 0x0a;
+const ignore = (): void => undefined;
 
 export interface CliProcess {
   readonly exited: Promise<{
@@ -27,6 +28,35 @@ export interface CliLineChannelOptions {
   readonly onClose: (error: Error, reason?: CliLineChannelCloseReason) => void;
   readonly onLine: (line: string) => void;
   readonly signal: AbortSignal;
+}
+
+export function drainDeliveryOnExit(
+  delivery: Promise<void>,
+  signal: AbortSignal,
+  finish: () => void,
+  timeoutMs = DEFAULT_EXIT_DRAIN_TIMEOUT_MS
+): void {
+  let settled = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const complete = () => {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    signal.removeEventListener("abort", complete);
+    finish();
+  };
+  if (signal.aborted) {
+    complete();
+    return;
+  }
+  signal.addEventListener("abort", complete, { once: true });
+  timer = setTimeout(complete, timeoutMs);
+  delivery.then(complete, complete);
 }
 
 function closeMessage(
@@ -180,7 +210,7 @@ export class CliLineChannel {
       try {
         handle.releaseLock();
       } catch {
-        // Ignore release errors when the underlying stream already detached.
+        ignore();
       }
     }
   }
@@ -199,7 +229,7 @@ export class CliLineChannel {
       try {
         Promise.resolve(this.child.kill("SIGTERM")).catch(() => undefined);
       } catch {
-        // Ignore kill failures while tearing down the channel.
+        this.processExited = true;
       }
     }
     this.cancelStreams(error);
@@ -217,7 +247,7 @@ export class CliLineChannel {
         }
       }
     } catch {
-      // Discard stderr read errors; stderr is not part of the JSON protocol.
+      ignore();
     }
   }
 

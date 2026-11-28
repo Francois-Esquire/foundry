@@ -34,6 +34,19 @@ export function hasConfiguredHeaders(headers?: HttpHeaderSource): boolean {
   return Object.values(headers).some((value) => value.trim().length > 0);
 }
 
+export function hasAuthHeaderSource(headers?: HttpHeaderSource): boolean {
+  if (headers === undefined) {
+    return false;
+  }
+  if (typeof headers === "function") {
+    return true;
+  }
+  return Object.entries(headers).some(
+    ([key, value]) =>
+      key.toLowerCase() === "authorization" && value.trim().length > 0
+  );
+}
+
 export function composeAbortSignal(
   signal?: AbortSignal,
   timeoutMs?: number
@@ -128,16 +141,16 @@ export function fetchWithHeaders(
   ): Promise<Response> => {
     const requestSignal =
       init?.signal ?? (input instanceof Request ? input.signal : undefined);
-    const signal = composeAbortSignal(
+    const headerSignal = composeAbortSignal(
       requestSignal ?? undefined,
       options.timeoutMs
     );
-    signal?.throwIfAborted();
+    headerSignal?.throwIfAborted();
     const extra =
       options.headers === undefined
         ? undefined
-        : await resolveHeaderSource(options.headers, signal);
-    signal?.throwIfAborted();
+        : await resolveHeaderSource(options.headers, headerSignal);
+    headerSignal?.throwIfAborted();
     const headers = mergeRequestHeaders(
       input,
       init,
@@ -148,7 +161,6 @@ export function fetchWithHeaders(
     return transport(input, {
       ...init,
       headers,
-      ...(signal ? { signal } : {}),
     });
   };
   return wrapped as typeof globalThis.fetch;

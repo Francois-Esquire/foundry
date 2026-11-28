@@ -11,7 +11,7 @@ import {
   type HttpDiscoveryOptions,
   type HttpFetch,
   type HttpHeaderSource,
-  hasConfiguredHeaders,
+  hasAuthHeaderSource,
   resolveHeaders,
 } from "./http";
 import { parseVercelRest } from "./vercel/listing";
@@ -77,7 +77,7 @@ export function vercelProvider(options: VercelProviderOptions = {}): Provider {
         return config.available;
       }
       return (
-        Boolean(config.apiKey?.trim()) || hasConfiguredHeaders(config.headers)
+        Boolean(config.apiKey?.trim()) || hasAuthHeaderSource(config.headers)
       );
     },
     ...(options.defaults ? { defaults: options.defaults } : {}),
@@ -97,7 +97,7 @@ function build(config: VercelProviderConfig) {
   const hasApiKey = Boolean(config.apiKey?.trim());
   const usesCustomAuth =
     !hasApiKey &&
-    (hasConfiguredHeaders(config.headers) || config.available === true);
+    (hasAuthHeaderSource(config.headers) || config.available === true);
   const needsWrappedFetch =
     usesCustomAuth ||
     config.headers !== undefined ||
