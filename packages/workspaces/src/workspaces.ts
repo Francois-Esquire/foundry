@@ -220,25 +220,12 @@ export class Workspaces<
     if (this.#inflight.size === 0) {
       return;
     }
-    const loop = (async () => {
-      while (this.#inflight.size > 0) {
-        await Promise.all([...this.#inflight]);
-      }
-    })();
-    if (timeoutMs === undefined) {
-      await awaitWithSignal(loop, signal);
-      return;
-    }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timedOut = new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, timeoutMs);
-    });
-    try {
-      await awaitWithSignal(Promise.race([loop, timedOut]), signal);
-    } finally {
-      if (timer !== undefined) {
-        clearTimeout(timer);
-      }
+    await awaitBounded(this.#drainInflight(), signal, timeoutMs);
+  }
+
+  async #drainInflight(): Promise<void> {
+    while (this.#inflight.size > 0) {
+      await Promise.all([...this.#inflight]);
     }
   }
 
@@ -305,18 +292,28 @@ export class Workspaces<
   }
 
   async closeAll(options?: DrainOptions): Promise<void> {
+    const signal = options?.signal;
+    signal?.throwIfAborted();
+    const timeoutMs = assertPositiveLimit(
+      "timeoutMs",
+      options?.timeoutMs ?? this.#drainTimeoutMs
+    );
     const cancelled: Promise<unknown>[] = [];
     for (const [id, state] of [...this.#opening.entries()]) {
       this.#cancelOpening(id, state, new Error("Workspaces closing"));
       cancelled.push(state.promise.catch(() => undefined));
     }
     const ids = new Set([...this.#opened.keys(), ...this.#closing.keys()]);
-    await Promise.all([...cancelled, ...[...ids].map((id) => this.close(id))]);
-    const timeoutMs = options?.timeoutMs ?? this.#drainTimeoutMs;
-    await this.drain({
-      ...(options?.signal === undefined ? {} : { signal: options.signal }),
-      ...(timeoutMs === undefined ? {} : { timeoutMs }),
-    });
+    const shutdown = Promise.all([
+      ...cancelled,
+      ...[...ids].map((id) => this.close(id)),
+    ]).then(() => this.#drainInflight());
+    const settled = shutdown.then(
+      () => undefined,
+      () => undefined
+    );
+    this.#waitUntil?.(settled);
+    await awaitBounded(shutdown, signal, timeoutMs);
   }
 
   async list(
@@ -900,6 +897,28 @@ export class Workspaces<
       }
     } catch (error) {
       this.#safeReport(error);
+    }
+  }
+}
+
+async function awaitBounded(
+  task: Promise<unknown>,
+  signal: AbortSignal | undefined,
+  timeoutMs: number | undefined
+): Promise<void> {
+  if (timeoutMs === undefined) {
+    await awaitWithSignal(task, signal);
+    return;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, timeoutMs);
+  });
+  try {
+    await awaitWithSignal(Promise.race([task, timedOut]), signal);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
     }
   }
 }
