@@ -1,18 +1,17 @@
-import type { TagQuery, TaskOperation } from "@foundry/tasks";
+import type { TagQuery } from "@foundry/tasks";
 import {
+  createTaskInputSchema,
   depthOptionsSchema,
   readyQuerySchema,
   TaskError,
-  taskChangeSchema,
   taskQuerySchema,
+  taskUpdateEntrySchema,
 } from "@foundry/tasks";
 import { z } from "zod";
 import { defineCommand } from "~/cli/command";
 import { UsageError } from "~/cli/errors";
 import { taskCommandText } from "~/cli/format/tasks";
 import type { TaskCommand, TaskCommandResult } from "~/model/tasks";
-
-const TASK_STATUS_SCHEMA = z.enum(["open", "active", "completed", "cancelled"]);
 
 const TASK_SWITCHES = new Set(["--clear-tags", "--ready", "--root"]);
 const TASK_OPTIONS = new Set([
@@ -132,16 +131,6 @@ function checked<T>(schema: z.ZodType<T>, value: unknown, line: TaskLine): T {
   return parsed.data;
 }
 
-function change(
-  line: TaskLine,
-  operations: readonly TaskOperation[]
-): TaskCommand<"change"> {
-  return {
-    change: checked(taskChangeSchema, { operations }, line),
-    kind: "change",
-  };
-}
-
 function updatedTags(line: TaskLine): readonly string[] | undefined {
   const clear = line.flag("--clear-tags");
   const tags = line.values("--tag");
@@ -190,63 +179,57 @@ function updateAction(line: TaskLine): TaskCommand {
   const title = line.value("--title");
   const description = line.value("--description");
   const tags = updatedTags(line);
-  const rawStatus = line.value("--status");
-  const parent = line.parent();
-  const operations: TaskOperation[] = [];
-  if (title !== undefined || description !== undefined || tags !== undefined) {
-    operations.push({
-      kind: "task.update",
-      patch: {
-        ...(title === undefined ? {} : { title }),
-        ...(description === undefined ? {} : { description }),
-        ...(tags === undefined ? {} : { tags }),
-      },
-      task: { id },
-    });
-  }
-  if (rawStatus !== undefined) {
-    const status = checked(TASK_STATUS_SCHEMA, rawStatus, line);
-    operations.push({
-      kind: "task.set_status",
-      status,
-      task: { id },
-    });
-  }
-  if (parent !== undefined) {
-    operations.push({
-      kind: "task.move",
-      parent: parent === null ? null : { id: parent },
-      task: { id },
-    });
-  }
-  if (operations.length === 0) {
+  const status = line.value("--status");
+  const parentId = line.parent();
+  if (
+    title === undefined &&
+    description === undefined &&
+    tags === undefined &&
+    status === undefined &&
+    parentId === undefined
+  ) {
     throw new UsageError(
       "tasks update takes --status, --title, --description, --parent, --root, --tag, or --clear-tags"
     );
   }
-  return change(line, operations);
+  const entry = checked(
+    taskUpdateEntrySchema,
+    {
+      id,
+      ...(title === undefined ? {} : { title }),
+      ...(description === undefined ? {} : { description }),
+      ...(tags === undefined ? {} : { tags }),
+      ...(status === undefined ? {} : { status }),
+      ...(parentId === undefined ? {} : { parentId }),
+    },
+    line
+  );
+  return {
+    kind: "update",
+    updates: [entry],
+  };
 }
-
-const CREATED = "task";
 
 const TASK_ACTIONS = {
   create: (line: TaskLine): TaskCommand => {
     const title = line.word("a title");
     const description = line.value("--description");
-    const parent = line.value("--parent");
+    const parentId = line.value("--parent");
     const tags = line.values("--tag");
-    return change(line, [
+    const input = checked(
+      createTaskInputSchema,
       {
-        input: {
-          title,
-          ...(description === undefined ? {} : { description }),
-          ...(tags.length === 0 ? {} : { tags }),
-        },
-        key: CREATED,
-        kind: "task.create",
-        ...(parent === undefined ? {} : { parent: { id: parent } }),
+        title,
+        ...(description === undefined ? {} : { description }),
+        ...(parentId === undefined ? {} : { parentId }),
+        ...(tags.length === 0 ? {} : { tags }),
       },
-    ]);
+      line
+    );
+    return {
+      kind: "create",
+      tasks: [input],
+    };
   },
   get: (line: TaskLine): TaskCommand => ({
     id: line.word("a task id"),

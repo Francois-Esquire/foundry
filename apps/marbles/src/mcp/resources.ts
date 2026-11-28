@@ -52,6 +52,8 @@ const TASK_FIELDS = [
   "description",
   "status",
   "parentId",
+  "path",
+  "depth",
   "tags",
   "metadata",
   "createdAt",
@@ -205,7 +207,7 @@ export const listInput = z.strictObject({
     .optional()
     .describe("tasks only: levels of subtasks to expand under each task."),
   fields: FIELDS_INPUT.describe(
-    "Top-level fields per item. workspaces: id, root, source, state, error (default), pid. definitions: name, kind, description (default), inputSchema, input, origin. tasks: id, title, status, parentId, tags, updatedAt (default), description, metadata, createdAt, settledAt. runs: id, kind, name, status, queuedAt (default), startedAt, endedAt, error, session. The identity field (id, or name for definitions) is always kept."
+    "Top-level fields per item. workspaces: id, root, source, state, error (default), pid. definitions: name, kind, description (default), inputSchema, input, origin. tasks: id, title, status, parentId, tags, updatedAt (default), path, depth, description, metadata, createdAt, settledAt. runs: id, kind, name, status, queuedAt (default), startedAt, endedAt, error, session. The identity field (id, or name for definitions) is always kept."
   ),
   filter: z
     .looseObject({
@@ -265,7 +267,7 @@ export const getInput = z.strictObject({
     .optional()
     .describe("task only: levels of subtasks to expand."),
   fields: FIELDS_INPUT.describe(
-    "Top-level fields to return; every field but the opt-in ones when omitted. workspace: id, root, source, state, error, pid, and, when the workspace is hosted and ready, definitions, agents, schedules, monitors, observers. definition: name, kind, description, inputSchema, input, origin. task: id, title, description, status, parentId, tags, metadata, createdAt, updatedAt, settledAt, and the opt-in dependsOn and dependents. run: id, kind, name, status, queuedAt, startedAt, endedAt, error, output, text, session. The identity field (id, or name for a definition) is always kept."
+    "Top-level fields to return; every field but the opt-in ones when omitted. workspace: id, root, source, state, error, pid, and, when the workspace is hosted and ready, definitions, agents, schedules, monitors, observers. definition: name, kind, description, inputSchema, input, origin. task: id, title, description, status, parentId, path, depth, tags, metadata, createdAt, updatedAt, settledAt, and the opt-in dependsOn and dependents. run: id, kind, name, status, queuedAt, startedAt, endedAt, error, output, text, session. The identity field (id, or name for a definition) is always kept."
   ),
   id: z
     .string()

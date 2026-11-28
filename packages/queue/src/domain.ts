@@ -245,7 +245,15 @@ export interface JobFilter {
 }
 
 export interface RunFilter {
+  readonly after?:
+    | { readonly availableAt: Instant; readonly id: RunId }
+    | { readonly id: RunId; readonly leaseExpiresAt: Instant };
+  readonly availableBefore?: Instant;
   readonly jobId?: JobId;
+  readonly leaseExpiredBefore?: Instant;
+  readonly limit?: number;
+  readonly orderBy?: "availableAt" | "leaseExpiresAt";
+  readonly pool?: PoolName;
   readonly state?: RunState["kind"];
 }
 

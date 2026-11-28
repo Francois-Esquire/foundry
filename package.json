@@ -51,21 +51,48 @@
     "typecheck": "turbo run typecheck",
     "validate": "bun run check && bun run lint:deps && bun run typecheck && bun run dead-code && bun run test:boundaries"
   },
+  "overrides": {
+    "ai-sdk-provider-claude-code@4.4.1": {
+      "@anthropic-ai/claude-agent-sdk": "0.3.330"
+    },
+    "textbook-sh@0.2.0": {
+      "@opentui/core": "0.9.7"
+    }
+  },
   "devDependencies": {
     "@biomejs/biome": "2.5.12",
     "@foundry/tsconfig": "workspace:*",
-    "@types/node": "^26.4.1",
+    "@types/node": "^26.6.6",
     "husky": "9.1.7",
-    "knip": "6.32.0",
+    "knip": "6.47.0",
     "sherif": "1.13.0",
-    "turbo": "^2.10.12",
+    "turbo": "^2.11.13",
     "typescript": "^6.0.3",
     "ultracite": "7.11.0",
-    "varlock": "1.18.0",
-    "vitest": "^4.1.9"
+    "varlock": "1.25.0",
+    "vitest": "^5.1.1"
   },
   "packageManager": "bun@1.4.5",
+  "packageExtensions": {
+    "@opentui/react@0.9.7": {
+      "peerDependenciesMeta": {
+        "react-devtools-core": {
+          "optional": true
+        },
+        "ws": {
+          "optional": true
+        }
+      }
+    },
+    "bun-ffi-structs@0.3.1": {
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    }
+  },
   "patchedDependencies": {
-    "tsup@8.5.1": "patches/tsup@8.5.1.patch"
+    "vitest@5.1.1": "patches/vitest@5.1.1.patch"
   }
 }

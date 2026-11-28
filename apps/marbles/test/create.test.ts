@@ -7,8 +7,10 @@ import { z } from "zod";
 import { Catalog } from "~/authoring/catalog";
 import { createEngine } from "~/create";
 import { Engine } from "~/lib/engine";
-import { vercel } from "~/lib/providers/vercel";
-import { RunScope } from "~/lib/run-scope";
+import { RunScope } from "~/lib/runs/scope";
+import { claudeCode } from "~/providers/claude-code";
+import { codex } from "~/providers/codex";
+import { vercel } from "~/providers/vercel";
 
 import { fakeCodex } from "./helpers/codex";
 import { testInstances } from "./helpers/engine";
@@ -23,6 +25,7 @@ it("exposes the config directory through the engine's workspaces", async () => {
   const lines: string[] = [];
   const engine = createEngine({
     catalog: new Catalog(),
+    plugins: [claudeCode, codex],
     print: (line) => lines.push(line),
     root,
     workspaceId: "ws",

@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -184,6 +185,64 @@ const OPTIONAL_PROVIDER_SDKS = [
   "ai-sdk-provider-pi",
 ];
 
+test("the documented Claude override shares one Agent SDK with the adapter", () => {
+  const consumer = mkdtempSync(join(tmpdir(), "marbles-claude-sdk-"));
+  try {
+    const { dependencies, devDependencies } = JSON.parse(
+      readFileSync(join(PACKAGE_ROOT, "package.json"), "utf8")
+    );
+    const { overrides } = JSON.parse(
+      readFileSync(resolve(PACKAGE_ROOT, "../../package.json"), "utf8")
+    );
+    writeFileSync(
+      join(consumer, "package.json"),
+      JSON.stringify({
+        dependencies: Object.fromEntries(
+          [
+            "@anthropic-ai/claude-agent-sdk",
+            "@anthropic-ai/sdk",
+            "@modelcontextprotocol/sdk",
+            "ai-sdk-provider-claude-code",
+            "zod",
+          ].map((name) => [name, devDependencies[name] ?? dependencies[name]])
+        ),
+        overrides: {
+          "ai-sdk-provider-claude-code@4.4.1":
+            overrides["ai-sdk-provider-claude-code@4.4.1"],
+        },
+        private: true,
+        type: "module",
+      })
+    );
+    run("bun", ["install", "--ignore-scripts"], consumer);
+    const resolved = JSON.parse(
+      run(
+        "bun",
+        [
+          "-e",
+          `import { createRequire } from "node:module";
+          const require = createRequire(import.meta.dir + "/package.json");
+          const adapter = require.resolve("ai-sdk-provider-claude-code");
+          console.log(JSON.stringify({
+            adapterSdk: createRequire(adapter).resolve("@anthropic-ai/claude-agent-sdk"),
+            directSdk: require.resolve("@anthropic-ai/claude-agent-sdk"),
+          }));
+          await import("ai-sdk-provider-claude-code");`,
+        ],
+        consumer
+      )
+    );
+    expect(resolved.adapterSdk).toBe(resolved.directSdk);
+    expect(
+      JSON.parse(
+        readFileSync(join(dirname(resolved.directSdk), "package.json"), "utf8")
+      ).version
+    ).toBe("0.3.330");
+  } finally {
+    rmSync(consumer, { force: true, recursive: true });
+  }
+}, 120_000);
+
 const PROVIDER_ENTRIES = [
   "providers/claude-code",
   "providers/codex",
@@ -194,7 +253,6 @@ const PROVIDER_ENTRIES = [
 
 const OPT_IN_MODELS: Record<string, string> = {
   "providers/gateway": "function gatewayModels(",
-  "providers/pi": "function piProvider(",
   "providers/vercel": "function vercelModels(",
 };
 
@@ -202,7 +260,6 @@ const MODEL_FACTORY_ENTRIES = new Set(["engine", "lib"]);
 
 const OPT_IN_MARKERS: Record<string, string> = {
   "providers/gateway": "OpenAI-compatible gateway",
-  "providers/pi": "OPENCODE_API_KEY",
   "providers/vercel": "Vercel AI Gateway",
 };
 
@@ -351,6 +408,66 @@ function hostDaemonDependency(
   }
 }
 
+test("consumer peer repairs omit development tooling and preserve the dashboard", async () => {
+  const consumer = mkdtempSync(join(tmpdir(), "marbles-repaired-peers-"));
+  try {
+    const archive =
+      process.env.PACKAGE_TARBALL ?? join(consumer, "package.tgz");
+    if (!process.env.PACKAGE_TARBALL) {
+      run(
+        "bun",
+        ["pm", "pack", "--ignore-scripts", "--filename", archive],
+        PACKAGE_ROOT
+      );
+    }
+    const archiveManifest = JSON.parse(
+      execFileSync("tar", ["-xOzf", archive, "package/package.json"], {
+        encoding: "utf8",
+      })
+    ) as { optionalDependencies?: Record<string, string> };
+    const daemonDep = hostDaemonDependency(consumer, archiveManifest);
+    const { packageExtensions } = JSON.parse(
+      readFileSync(resolve(PACKAGE_ROOT, "../../package.json"), "utf8")
+    );
+    writeFileSync(
+      join(consumer, "package.json"),
+      JSON.stringify({
+        dependencies: {
+          "@foundry.sh/marbles": `file:${archive}`,
+          ...daemonDep,
+        },
+        name: "marbles-repaired-peer-consumer",
+        packageExtensions,
+        private: true,
+        type: "module",
+      })
+    );
+    run("bun", ["install", "--ignore-scripts"], consumer);
+    for (const dependency of ["react-devtools-core", "typescript"]) {
+      expect(existsSync(join(consumer, "node_modules", dependency))).toBe(
+        false
+      );
+    }
+    expect(existsSync(join(consumer, "node_modules/web-tree-sitter"))).toBe(
+      true
+    );
+    writeFileSync(
+      join(consumer, "marbles.config.ts"),
+      'import { step } from "@foundry.sh/marbles"; export const repaired = step("repaired").do(() => "ready");'
+    );
+    const cli = join(consumer, "node_modules/.bin/marbles");
+    const home = testHome();
+    const env = { ...home.env, DEV: "false" };
+    expect(run(cli, ["list"], consumer, env)).toContain("[step] repaired");
+    const terminal = await inspectDashboard(cli, consumer, [], env);
+    expect(terminal.code).toBe(0);
+    expect(terminal.output).toContain("Triggers");
+    expect(terminal.output).toContain("Runs");
+  } finally {
+    rmSync(consumer, { force: true, recursive: true });
+  }
+}, 120_000);
+
 test("the tarball installs and shares the library registry with the CLI", async () => {
   const consumer = mkdtempSync(join(tmpdir(), "marbles-package-"));
   const standalone = mkdtempSync(join(tmpdir(), "marbles-global-"));
@@ -459,7 +576,8 @@ step(123);
       `
 import { packedWorkflow } from "./marbles.config";
 import { step } from "@foundry.sh/marbles";
-import { Artifacts, Engine, MemoryArtifactStore, MemorySessionStore, Models, Workspaces, directory, git, nodeObserver, piProvider } from "@foundry.sh/marbles/lib";
+import { Artifacts, Engine, MemoryArtifactStore, MemorySessionStore, Models, Workspaces, directory, git, nodeObserver, piProvider } from "@foundry.sh/marbles/engine";
+import { MemoryRunOutputSink, PORTABLE_OWNER_LIVENESS } from "@foundry.sh/marbles/lib";
 import { claimProcess, readProcess } from "@foundry.sh/marbles/process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -478,6 +596,7 @@ const stateDir = mkdtempSync(join(tmpdir(), "marbles-host-"));
 const claim = claimProcess(stateDir, { config: null, host: "worker" });
 if (readProcess(stateDir)?.pid !== process.pid) throw new Error("The host must hold its workspace");
 if (instances.models.providers.find((provider) => provider.id === "pi")?.available) throw new Error("Unconfigured Pi must stay unavailable");
+if (typeof PORTABLE_OWNER_LIVENESS.identity !== "function" || !(new MemoryRunOutputSink())) throw new Error("Portable lib exports must be available");
 // @ts-expect-error An engine needs every instance.
 new Engine({ root, workspaceId: "host" });
 engine.define(packedWorkflow);
@@ -613,7 +732,10 @@ console.log("host sessions", (await sessions.listMessages("host")).length, typeo
     );
     for (const sdk of OPTIONAL_PROVIDER_SDKS) {
       expect(manifest.dependencies).not.toHaveProperty(sdk);
-      expect(manifest.optionalDependencies).toHaveProperty(sdk);
+      expect(manifest.optionalDependencies ?? {}).not.toHaveProperty(sdk);
+      expect(manifest.peerDependencies).toHaveProperty(sdk);
+      expect(manifest.peerDependenciesMeta[sdk]).toEqual({ optional: true });
+      expect(existsSync(join(consumer, "node_modules", sdk))).toBe(false);
     }
     const entries = [
       "cli",

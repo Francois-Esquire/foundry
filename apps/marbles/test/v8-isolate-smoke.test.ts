@@ -7,20 +7,66 @@ const NODE_BUILTIN =
 
 const WORKSPACE_ROOT = resolve(import.meta.dirname, "../../..");
 const MARBLES_DIST_INDEX = resolve(import.meta.dirname, "../dist/index.js");
+const MARBLES_DIST_LIB = resolve(import.meta.dirname, "../dist/lib.js");
 const VIRTUAL_ENTRY = resolve(import.meta.dirname, "__v8-isolate-smoke__.ts");
 
 const SMOKE_ENTRY = `
+import {
+  isHarnessQuestionTool,
+  markHarnessQuestionExecutor,
+} from "@foundry/core/agents";
 import { FOUNDRY_PATHS, resolvePathTemplates } from "@foundry/core/paths";
 import { runAfterCommit } from "@foundry/core/storage";
+import { withAbort } from "@foundry/lib/abort";
+import { sha256Hex } from "@foundry/lib/digest";
+import { TypedEmitter } from "@foundry/lib/emitter";
+import { base64ToBytes, bytesToBase64 } from "@foundry/lib/encoding";
+import { globToRegExp } from "@foundry/lib/glob";
 import { generateId } from "@foundry/lib/id";
+import { createInstanceRegistry } from "@foundry/lib/instance-identity";
+import { canonicalizeJson } from "@foundry/lib/json";
+import { KeyedQueue } from "@foundry/lib/keyed-queue";
+import { isTextMime } from "@foundry/lib/mime";
+import { byCodeUnit } from "@foundry/lib/ordering";
 import { pageAfter } from "@foundry/lib/pagination";
-import { Prompt, prompts } from "@foundry/prompts";
+import { plainJson } from "@foundry/lib/plain-json";
+import {
+  createPortableProcess,
+  isProcessIdentity,
+  ownerStateOf,
+  PORTABLE_OWNER_LIVENESS,
+} from "@foundry/lib/process-identity";
+import {
+  maxBatchRows,
+  SQLITE_D1_MAX_PARAMETERS,
+  sqliteBytes,
+} from "@foundry/lib/sqlite";
+import { Turns } from "@foundry/lib/turns";
+import {
+  assemble,
+  claudeCode,
+  codex,
+  Prompt,
+  pi,
+  prompts,
+} from "@foundry/prompts";
 import { createUsage } from "@foundry/usage";
+import {
+  defineProvider,
+  spendCap,
+  window as usageWindow,
+} from "@foundry/usage/provider";
 import { Models, formatSelection } from "@foundry/models";
 import { Workspaces } from "@foundry/workspaces";
 import { MemoryWorkspaceStore } from "@foundry/workspaces/store/memory";
 import { Artifacts } from "@foundry/artifacts";
 import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
+import {
+  artifactBlobs,
+  artifacts as artifactsTable,
+} from "@foundry/artifacts/store/tables";
+import { Authorization, withPermit } from "@foundry/authorization";
+import { MemoryAuthorizationStore } from "@foundry/authorization/store/memory";
 import { Tasks } from "@foundry/tasks";
 import { MemoryTaskStore } from "@foundry/tasks/store/memory";
 import { Modules } from "@foundry/modules";
@@ -33,14 +79,32 @@ import { Workflow } from "@foundry/workflows";
 import {
   claimRun,
   enqueueJob,
+  recoverExpiredLeases,
+  renewLease,
   settleRun,
 } from "@foundry/queue";
 import { makeMemoryQueueStore } from "@foundry/queue/store/memory";
-import { evaluateDueSchedules } from "@foundry/scheduling";
+import {
+  DEFAULT_CLAIM_TTL_MS,
+  evaluateDueSchedules,
+  pauseSchedule,
+  registerSchedule,
+  resumeSchedule,
+  unregisterSchedule,
+} from "@foundry/scheduling";
 import { statelessQueueDispatch } from "@foundry/scheduling/queue";
 import { makeMemoryScheduleStore } from "@foundry/scheduling/store/memory";
 import { Effect, Exit } from "effect";
 import { defineWorkspace, step, workflow } from ${JSON.stringify(MARBLES_DIST_INDEX)};
+import {
+  CommandError,
+  createPortableContextRuntime,
+  Engine as MarblesEngine,
+  installContextRuntime,
+  MemoryRunOutputSink,
+  PORTABLE_OWNER_LIVENESS as MARBLES_PORTABLE_OWNER_LIVENESS,
+  parseArgv,
+} from ${JSON.stringify(MARBLES_DIST_LIB)};
 
 globalThis.__smokeResult = (async () => {
   for (const forbidden of [
@@ -66,10 +130,114 @@ globalThis.__smokeResult = (async () => {
   let committed = false;
   await runAfterCommit([() => { committed = true; }]);
 
+  const questionExec = () => Promise.resolve("ok");
+  markHarnessQuestionExecutor(questionExec);
+  const questionToolMarked = isHarnessQuestionTool({ execute: questionExec });
+
+  const digest = await sha256Hex("isolate");
+  const roundTripped = new TextDecoder().decode(
+    base64ToBytes(bytesToBase64(new TextEncoder().encode("v8")))
+  );
+  const globMatched = globToRegExp("src/**/*.ts").test("src/a/b.ts");
+  const portable = createPortableProcess({ id: () => "iso-proc", now: () => 0 });
+  const portableValid = isProcessIdentity(portable);
+  const livenessState = ownerStateOf(PORTABLE_OWNER_LIVENESS, portable);
+  const registry = createInstanceRegistry({ id: () => "inst-1" });
+  const inst = registry.open(portable);
+  const instAlive = !registry.isGone(inst, portable, () => true);
+  registry.close(inst);
+  const turns = new Turns("reentrant");
+  const turnRan = await turns.run(() => Promise.resolve("ok"));
+  const keyed = new KeyedQueue();
+  const keyedRan = await keyed.run("k", () => Promise.resolve("ok"));
+  const abortOk = await withAbort(Promise.resolve("ok"), new AbortController().signal);
+  const emitter = new TypedEmitter();
+  let emitted = 0;
+  emitter.on("ping", () => { emitted += 1; });
+  emitter.emit("ping", undefined);
+  plainJson("smoke", { ok: true });
+  const libChecks = {
+    abortOk,
+    canonical: canonicalizeJson({ b: 1, a: 2 }),
+    d1BatchRows: maxBatchRows(5, SQLITE_D1_MAX_PARAMETERS),
+    digestLen: digest.length,
+    emitted,
+    globMatched,
+    instAlive,
+    keyedRan,
+    livenessState,
+    mime: isTextMime("text/markdown"),
+    ordered: byCodeUnit((value: string) => value)("a", "b") < 0,
+    portableValid,
+    questionToolMarked,
+    reentrancyGuarded: turns.reentrancyGuarded,
+    roundTripped,
+    sqliteBytesType: typeof sqliteBytes,
+    turnRan,
+  };
+
   const renderedPrompt = prompts.claude("hello isolate").text;
   const promptApiType = typeof Prompt;
+  const customPrompts = assemble({
+    dialects: { claude: claudeCode, codex, pi },
+    sources: [{ skill: ["inspect"] }],
+  });
+  const plainLayer = { skill: ["extra"] };
+  customPrompts.add(plainLayer);
+  const plainLayerRemoved = customPrompts.remove(plainLayer);
 
-  const usage = createUsage({ providers: [] });
+  const usageClock = () => new Date("2026-10-15T12:00:00Z");
+  const usage = createUsage({
+    clock: usageClock,
+    fetch: async () =>
+      new Response(
+        JSON.stringify({
+          data: [{ results: [{ amount: { currency: "usd", value: 12.5 } }] }],
+          has_more: false,
+        }),
+        { headers: { "content-type": "application/json" }, status: 200 }
+      ),
+  });
+  const smokeProvider = defineProvider({
+    credential: ({ id }: { readonly id: string }) => id,
+    id: "smoke-provider",
+    limits: async () => ({
+      limits: [
+        usageWindow.weekly({
+          resetsAt: new Date("2026-10-20T12:00:00Z"),
+          usedPercent: 25,
+        }),
+        spendCap({
+          cap: 100,
+          resetsAt: new Date("2026-11-01T00:00:00Z"),
+          startsAt: new Date("2026-10-01T00:00:00Z"),
+          used: 40,
+        }),
+      ],
+    }),
+  });
+  const smokeAccount = smokeProvider({ id: "acct-1", name: "smoke-account" });
+  const accountName = usage.add(smokeAccount);
+  const usageSnapshot = await usage.query(accountName);
+  const usageShare = await usage.share(accountName, "weekly");
+  const usageBudget = await usage.budget(accountName);
+  usage.add({
+    billing: {
+      adminKey: async () => " sk-smoke-admin ",
+      cap: 50,
+    },
+    name: "smoke-billed",
+    provider: "openai",
+  });
+  const billedBudget = await usage.budget("smoke-billed");
+  const usageChecks = {
+    billedRemaining: billedBudget?.remaining,
+    budgetRemaining: usageBudget?.remaining,
+    noCredentialExposed: !("credential" in smokeAccount),
+    share: usageShare,
+    snapshotName: usageSnapshot.name,
+  };
+
   const models = new Models();
   const formattedModel = formatSelection({ model: "gpt-5", provider: "openai" });
 
@@ -82,9 +250,65 @@ globalThis.__smokeResult = (async () => {
     name: "smoke",
     type: "text/plain",
   });
+  const revised = await artifacts.revise({
+    artifactId: createdArtifact.id,
+    changes: { put: { "hello.txt": { bytes: "world-2" } } },
+    contentId: createdArtifact.content!.id,
+    expectedUpdatedAt: createdArtifact.content!.updatedAt,
+  });
+  const frozen = await artifacts.freeze(revised.id, {
+    expectedUpdatedAt: revised.updatedAt,
+    tag: "v1",
+  });
+  const rawBytes = new Uint8Array([1, 2, 3]);
+  const mappedOrder = artifactsTable.idOrder.mapFromDriverValue(rawBytes.buffer);
+  const mappedBlob = artifactBlobs.bytes.mapFromDriverValue(rawBytes.buffer);
+  const artifactTablesOk =
+    mappedOrder instanceof Uint8Array &&
+    mappedBlob instanceof Uint8Array &&
+    mappedBlob.length === 3 &&
+    frozen.state === "frozen";
+
+  const auth = new Authorization({ store: new MemoryAuthorizationStore() });
+  const principal = { id: "agent-1", kind: "agent" };
+  const request = {
+    action: "tool.call",
+    principal,
+    target: "read",
+  };
+  const issuedGrant = await auth.grant({
+    holder: { kind: "exact", principal },
+    requestedBy: { id: "user-1", kind: "user" },
+    scope: { action: "tool.call", target: { kind: "exact", value: "read" } },
+  });
+  const beforeRevoke = await auth.check(request);
+  const permitRan = await withPermit(
+    auth,
+    request,
+    "inv-smoke-1",
+    async (permit) => Boolean(permit.receipt.grantId)
+  );
+  await auth.revoke({ grantId: issuedGrant.id, kind: "grant" }, "smoke-done");
+  const afterRevoke = await auth.check(request);
+  const authLifecycle = {
+    afterRevoke: afterRevoke.kind,
+    beforeRevoke: beforeRevoke.kind,
+    permitRan,
+  };
 
   const tasks = new Tasks({ store: new MemoryTaskStore() });
   const createdTask = await tasks.create({ title: "isolate task" });
+  const dependentTask = await tasks.create({
+    dependsOn: [createdTask.id],
+    title: "dependent task",
+  });
+  const blockedAvail = await tasks.availability(dependentTask.id);
+  const readyBefore = await tasks.ready();
+  await tasks.remove(dependentTask.id);
+  const taskChecks = {
+    blockedKind: blockedAvail?.kind,
+    readyCount: readyBefore.items.length,
+  };
 
   const modules = new Modules({ store: new MemoryModuleStore() });
   const listedModules = await modules.listModules();
@@ -108,41 +332,57 @@ globalThis.__smokeResult = (async () => {
     Effect.gen(function* () {
       const queueStore = yield* makeMemoryQueueStore;
       const scheduleStore = yield* makeMemoryScheduleStore;
-      yield* scheduleStore.commit({
-        cursors: [{ nextDueAt: 1000, scheduleId: "smoke-sched" }],
-        schedules: [
-          {
-            cadence: { everyMs: 1000, kind: "interval" },
-            createdAt: 0,
-            id: "smoke-sched",
-            misfire: "run-once",
-            overlap: "skip",
-            state: "active",
-            target: { handler: { name: "smoke" }, input: { ok: true } },
-          },
-        ],
-      });
+      yield* registerSchedule(
+        scheduleStore,
+        {
+          cadence: { everyMs: 1000, kind: "interval" },
+          id: "smoke-sched",
+          target: { handler: { name: "smoke" }, input: { ok: true } },
+        },
+        { now: 0 }
+      );
+      yield* pauseSchedule(scheduleStore, "smoke-sched", { now: 10 });
+      yield* resumeSchedule(scheduleStore, "smoke-sched", { now: 20 });
+
       const evalResult = yield* evaluateDueSchedules({
         dispatch: statelessQueueDispatch(queueStore),
         now: 1000,
         store: scheduleStore,
       });
-      const directJob = yield* enqueueJob(queueStore, {
+      yield* unregisterSchedule(scheduleStore, "smoke-sched", { now: 1100 });
+
+      yield* enqueueJob(queueStore, {
         handler: { name: "direct" },
         input: "hi",
       });
-      const claimed = yield* claimRun(queueStore, { handlerNames: ["direct"] });
+      const claimed = yield* claimRun(queueStore, {
+        handlerNames: ["direct"],
+        leaseTtlMs: 100,
+      });
       if (claimed === undefined) throw new Error("expected claimed direct run");
-      yield* settleRun(
-        queueStore,
-        claimed.run.id,
-        claimed.lease,
-        Exit.succeed({ kind: "complete", output: "done" })
-      );
-      const settled = yield* queueStore.getJob(directJob.id);
+      const renewed = yield* renewLease(queueStore, claimed.run.id, claimed.lease, {
+        leaseTtlMs: 200,
+      });
+      const expired = yield* recoverExpiredLeases(queueStore, {
+        now: (renewed?.expiresAt ?? 0) + 50,
+      });
+      const reclaimed = yield* claimRun(queueStore, {
+        handlerNames: ["direct"],
+        leaseTtlMs: 5000,
+      });
+      if (reclaimed !== undefined) {
+        yield* settleRun(
+          queueStore,
+          reclaimed.run.id,
+          reclaimed.lease,
+          Exit.succeed({ kind: "complete", output: "done" })
+        );
+      }
+
       return {
         decidedCount: evalResult.decided.length,
-        directKind: settled?.state.kind,
+        defaultClaimTtlMs: DEFAULT_CLAIM_TTL_MS,
+        expiredCount: expired.length,
         soonest: evalResult.soonest,
       };
     })
@@ -154,24 +394,55 @@ globalThis.__smokeResult = (async () => {
     definitions: [marblesStep, marblesWf],
   });
 
+  installContextRuntime(createPortableContextRuntime());
+  const parsedArgv = parseArgv("echo 'hello world'");
+  const commandError = new CommandError(["echo"], { exitCode: 1, stderr: "boom", stdout: "" });
+
+  const marblesOutput = new MemoryRunOutputSink();
+  const marblesEngine = new MarblesEngine({
+    artifacts: new Artifacts({ store: new MemoryArtifactStore() }),
+    containers: () => Promise.reject(new Error("no sandbox in isolate")),
+    liveness: MARBLES_PORTABLE_OWNER_LIVENESS,
+    models: new Models(),
+    outputSink: marblesOutput,
+    print: () => undefined,
+    root: "/virtual/marbles",
+    sessions: new MemorySessionStore(),
+    workspaceId: "isolate-ws",
+  });
+  marblesEngine.define(marblesStep);
+  marblesEngine.define(marblesWf);
+  await marblesEngine.start();
+  const marblesRunOutput = await marblesEngine.run("pipeline", undefined);
+  await marblesEngine.dispose();
+
   return {
     artifactId: createdArtifact.id,
+    artifactTablesOk,
+    authLifecycle,
+    commandErrorOk: commandError instanceof CommandError && commandError.result.exitCode === 1,
     committed,
     formattedModel,
     idPrefix: id.startsWith("iso_"),
+    libChecks,
     marblesItems: marblesWorkspace.input.definitions?.length ?? 0,
+    marblesRunOutput,
     modelsReady: Array.isArray(models.providers),
     modulesCount: listedModules.items.length,
     pageItems: page.items,
+    parsedArgvCount: parsedArgv.length,
     pathsMarbles: paths.marbles,
+    plainLayerRemoved,
     promptApiType,
     queueResult,
     renderedPrompt,
     sandboxPath,
     sandboxRows: sandboxRows.length,
     sessionId: session.id,
+    taskChecks,
     taskId: createdTask.id,
-    usageReady: typeof usage.query === "function",
+    usageChecks,
+    usageReady: usageSnapshot.name === "smoke-account",
     wfOutput,
     workspacesCount: listedWorkspaces.items.length,
   };
@@ -328,23 +599,64 @@ describe("Non-Node V8 isolate smoke test", () => {
     const result = runInNodeV8Isolate(code);
 
     expect(result).toMatchObject({
+      artifactTablesOk: true,
+      authLifecycle: {
+        afterRevoke: "ask",
+        beforeRevoke: "allow",
+        permitRan: true,
+      },
+      commandErrorOk: true,
       committed: true,
       formattedModel: "openai/gpt-5",
       idPrefix: true,
+      libChecks: {
+        abortOk: "ok",
+        canonical: '{"a":2,"b":1}',
+        d1BatchRows: 20,
+        digestLen: 64,
+        emitted: 1,
+        globMatched: true,
+        instAlive: true,
+        keyedRan: "ok",
+        livenessState: "unknown",
+        mime: true,
+        ordered: true,
+        portableValid: true,
+        questionToolMarked: true,
+        reentrancyGuarded: false,
+        roundTripped: "v8",
+        sqliteBytesType: "function",
+        turnRan: "ok",
+      },
       marblesItems: 2,
+      marblesRunOutput: "hi v8",
       modelsReady: true,
       modulesCount: 0,
       pageItems: ["a", "b"],
+      parsedArgvCount: 2,
       pathsMarbles: "/virtual/marbles",
+      plainLayerRemoved: true,
       promptApiType: "function",
       queueResult: {
         decidedCount: 1,
-        directKind: "complete",
+        defaultClaimTtlMs: 60_000,
+        expiredCount: 1,
         soonest: 2000,
       },
       renderedPrompt: "hello isolate",
       sandboxPath: "/workspace/src/index.ts",
       sandboxRows: 0,
+      taskChecks: {
+        blockedKind: "blocked",
+        readyCount: 1,
+      },
+      usageChecks: {
+        billedRemaining: 37.5,
+        budgetRemaining: 60,
+        noCredentialExposed: true,
+        share: 0.75,
+        snapshotName: "smoke-account",
+      },
       usageReady: true,
       wfOutput: 42,
       workspacesCount: 0,

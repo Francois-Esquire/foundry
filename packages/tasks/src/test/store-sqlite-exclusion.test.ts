@@ -19,10 +19,12 @@ const files = libsqlDatabases("file");
 function task(id: string, title = id): Task {
   return {
     createdAt: "2026-11-01T00:00:00.000Z",
+    depth: 0,
     description: null,
     id: id as TaskId,
     metadata: {},
     parentId: null,
+    path: "000001",
     settledAt: null,
     status: "open",
     tags: [],
@@ -48,24 +50,8 @@ describe.each([
       const b = await first.create({ title: "B" });
 
       const results = await Promise.allSettled([
-        first.change({
-          operations: [
-            {
-              dependsOn: { id: b.id },
-              kind: "dependency.add",
-              task: { id: a.id },
-            },
-          ],
-        }),
-        second.change({
-          operations: [
-            {
-              dependsOn: { id: a.id },
-              kind: "dependency.add",
-              task: { id: b.id },
-            },
-          ],
-        }),
+        first.addDependency(a.id, b.id),
+        second.addDependency(b.id, a.id),
       ]);
 
       expect(
@@ -92,8 +78,8 @@ describe("a snapshot against another connection to its file", () => {
         ) {
           attempted = execInAnotherProcess(files.path(database), [
             "BEGIN IMMEDIATE",
-            `INSERT INTO tasks (created_at, description, id, metadata, parent_id, position, scope, settled_at, status, tags, title, updated_at)
-                VALUES ('2026-11-01T00:00:00.000Z', NULL, 'b', '{}', NULL, 2, 's', NULL, 'open', '[]', 'b', '2026-11-01T00:00:00.000Z')`,
+            `INSERT INTO tasks (created_at, description, id, metadata, parent_id, path, position, scope, settled_at, status, tags, title, updated_at)
+                VALUES ('2026-11-01T00:00:00.000Z', NULL, 'b', '{}', NULL, '000002', 2, 's', NULL, 'open', '[]', 'b', '2026-11-01T00:00:00.000Z')`,
             "INSERT INTO task_dependencies (depends_on_id, position, scope, task_id) VALUES ('b', 1, 's', 'a')",
             "COMMIT",
           ]);

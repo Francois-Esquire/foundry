@@ -3,8 +3,10 @@ import { pageFromRows } from "@foundry/lib/pagination";
 import {
   assertScope,
   batches,
+  maxBatchRows,
   replacing,
-  SQLITE_MAX_PARAMETERS,
+  resolveMaxParameters,
+  rowBatches,
   type SqliteDatabase,
   type SqliteTransaction,
   storableText,
@@ -29,6 +31,7 @@ import {
 } from "drizzle-orm";
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 import { SQLiteTransaction } from "drizzle-orm/sqlite-core";
+import { StaleContentError } from "../errors";
 import type { ArtifactId, BlobId, ContentId } from "../ids";
 import type {
   ArtifactCursor,
@@ -70,6 +73,8 @@ export type ArtifactDatabaseTransaction = SqliteTransaction;
 export interface SqliteArtifactStoreOptions {
   readonly database: ArtifactDatabase;
   readonly durability?: ArtifactStoreDurability;
+  readonly exactTotal?: boolean;
+  readonly maxParameters?: number;
   readonly onCommit?: (
     transaction: ArtifactDatabaseTransaction,
     write: ArtifactStoreWrite
@@ -116,6 +121,8 @@ const SETTLED = "Artifact store transaction has settled";
 export class SqliteArtifactStore implements ArtifactStore {
   readonly durability: ArtifactStoreDurability;
   readonly #database: ArtifactDatabase;
+  readonly #exactTotal: boolean;
+  readonly #maxParameters: number;
   readonly #scope: string;
   readonly #onCommit: SqliteArtifactStoreOptions["onCommit"];
   readonly #turns = new Turns(REENTRY);
@@ -132,6 +139,8 @@ export class SqliteArtifactStore implements ArtifactStore {
     }
     this.durability = joined ? "host" : (options.durability ?? "commit");
     this.#database = options.database;
+    this.#exactTotal = options.exactTotal ?? true;
+    this.#maxParameters = resolveMaxParameters(options.maxParameters);
     this.#scope = options.scope;
     this.#onCommit = options.onCommit;
   }
@@ -151,6 +160,7 @@ export class SqliteArtifactStore implements ArtifactStore {
         return Promise.reject(error);
       }
       return this.#database.transaction(async (transaction) => {
+        await this.#checkPreconditions(transaction, owned.preconditions);
         await this.#apply(transaction, rows);
         await this.#onCommit?.(transaction, owned);
       });
@@ -162,6 +172,8 @@ export class SqliteArtifactStore implements ArtifactStore {
       this.#database.transaction(async (transaction) => {
         const view = new SqliteArtifactStore({
           database: transaction,
+          exactTotal: this.#exactTotal,
+          maxParameters: this.#maxParameters,
           scope: this.#scope,
           ...(this.#onCommit === undefined ? {} : { onCommit: this.#onCommit }),
         });
@@ -393,6 +405,20 @@ export class SqliteArtifactStore implements ArtifactStore {
         query.type === undefined ? undefined : eq(artifacts.type, query.type),
         needle === undefined ? undefined : textMatch(needle)
       );
+      if (!this.#exactTotal) {
+        return this.#database
+          .select(artifactColumns)
+          .from(artifacts)
+          .where(
+            and(
+              matches,
+              query.after === undefined ? undefined : afterCursor(query.after)
+            )
+          )
+          .orderBy(asc(artifacts.createdAt), asc(artifacts.idOrder))
+          .limit(query.limit)
+          .then((page) => ({ artifacts: page }));
+      }
       return this.#database.transaction(async (transaction) => {
         const [counted] = await transaction
           .select({ total: count() })
@@ -525,7 +551,7 @@ export class SqliteArtifactStore implements ArtifactStore {
     });
   }
 
-  #run<T>(operation: () => Promise<T>): Promise<T> {
+  #run<T>(operation: () => T | PromiseLike<T>): Promise<T> {
     return this.#turns.run(() =>
       this.#open?.value === false
         ? Promise.reject(new Error(SETTLED))
@@ -533,48 +559,128 @@ export class SqliteArtifactStore implements ArtifactStore {
     );
   }
 
+  async #checkPreconditions(
+    transaction: ArtifactDatabaseTransaction,
+    preconditions: ArtifactStoreWrite["preconditions"]
+  ): Promise<void> {
+    if (preconditions === undefined) {
+      return;
+    }
+    for (const [id, expectedContentId] of Object.entries(
+      preconditions.artifactContentIds ?? {}
+    )) {
+      const [row] = await transaction
+        .select({ contentId: artifacts.contentId })
+        .from(artifacts)
+        .where(
+          and(
+            eq(artifacts.scope, this.#scope),
+            eq(artifacts.id, id as ArtifactId)
+          )
+        );
+      if (row === undefined || row.contentId !== expectedContentId) {
+        let updatedAt: Date | null = null;
+        if (row !== undefined && row.contentId !== null) {
+          const [contentRow] = await transaction
+            .select({ updatedAt: artifactContents.updatedAt })
+            .from(artifactContents)
+            .where(
+              and(
+                eq(artifactContents.scope, this.#scope),
+                eq(artifactContents.id, row.contentId)
+              )
+            );
+          updatedAt = contentRow?.updatedAt ?? null;
+        }
+        throw new StaleContentError(id as ArtifactId, {
+          contentId: row?.contentId ?? null,
+          updatedAt,
+        });
+      }
+    }
+    for (const [id, expectedUpdatedAt] of Object.entries(
+      preconditions.contentUpdatedAt ?? {}
+    )) {
+      const [row] = await transaction
+        .select({
+          artifactId: artifactContents.artifactId,
+          id: artifactContents.id,
+          updatedAt: artifactContents.updatedAt,
+        })
+        .from(artifactContents)
+        .where(
+          and(
+            eq(artifactContents.scope, this.#scope),
+            eq(artifactContents.id, id as ContentId)
+          )
+        );
+      if (
+        row === undefined ||
+        row.updatedAt.getTime() !== expectedUpdatedAt.getTime()
+      ) {
+        throw new StaleContentError(
+          row?.artifactId ?? null,
+          {
+            contentId: row?.id ?? null,
+            updatedAt: row?.updatedAt ?? null,
+          },
+          id as ContentId
+        );
+      }
+    }
+  }
+
   async #apply(
     transaction: ArtifactDatabaseTransaction,
     rows: WriteRows
   ): Promise<void> {
     const scope = this.#scope;
+    const maxParameters = this.#maxParameters;
     await deleteIn(
       transaction,
       artifacts,
       scope,
       artifacts.id,
-      rows.deleteArtifacts
+      rows.deleteArtifacts,
+      maxParameters
     );
     await deleteIn(
       transaction,
       artifactContentBlobs,
       scope,
       artifactContentBlobs.contentId,
-      [...rows.deleteContents, ...rows.contents.map((row) => row.id)]
+      [...rows.deleteContents, ...rows.contents.map((row) => row.id)],
+      maxParameters
     );
     await deleteIn(
       transaction,
       artifactContents,
       scope,
       artifactContents.id,
-      rows.deleteContents
+      rows.deleteContents,
+      maxParameters
     );
     await deleteIn(
       transaction,
       artifactBlobChunks,
       scope,
       artifactBlobChunks.blobId,
-      [...rows.deleteBlobs, ...rows.blobs.map((row) => row.id)]
+      [...rows.deleteBlobs, ...rows.blobs.map((row) => row.id)],
+      maxParameters
     );
     await deleteIn(
       transaction,
       artifactBlobs,
       scope,
       artifactBlobs.id,
-      rows.deleteBlobs
+      rows.deleteBlobs,
+      maxParameters
     );
 
-    for (const batch of batches(rows.artifacts, perStatement(artifacts))) {
+    for (const batch of batches(
+      rows.artifacts,
+      perStatement(artifacts, maxParameters)
+    )) {
       await transaction
         .insert(artifacts)
         .values(batch)
@@ -585,7 +691,7 @@ export class SqliteArtifactStore implements ArtifactStore {
     }
     for (const batch of batches(
       rows.contents,
-      perStatement(artifactContents)
+      perStatement(artifactContents, maxParameters)
     )) {
       await transaction
         .insert(artifactContents)
@@ -595,7 +701,10 @@ export class SqliteArtifactStore implements ArtifactStore {
           target: [artifactContents.scope, artifactContents.id],
         });
     }
-    for (const batch of batches(rows.blobs, perStatement(artifactBlobs))) {
+    for (const batch of batches(
+      rows.blobs,
+      perStatement(artifactBlobs, maxParameters)
+    )) {
       await transaction
         .insert(artifactBlobs)
         .values(batch)
@@ -606,7 +715,7 @@ export class SqliteArtifactStore implements ArtifactStore {
     }
     for (const batch of batches(
       rows.contentBlobs,
-      perStatement(artifactContentBlobs)
+      perStatement(artifactContentBlobs, maxParameters)
     )) {
       await transaction
         .insert(artifactContentBlobs)
@@ -615,7 +724,7 @@ export class SqliteArtifactStore implements ArtifactStore {
     }
     for (const batch of batches(
       rows.blobChunks,
-      perStatement(artifactBlobChunks)
+      perStatement(artifactBlobChunks, maxParameters)
     )) {
       await transaction
         .insert(artifactBlobChunks)
@@ -979,9 +1088,13 @@ function perStatement(
     | typeof artifactContents
     | typeof artifactBlobs
     | typeof artifactContentBlobs
-    | typeof artifactBlobChunks
+    | typeof artifactBlobChunks,
+  maxParameters: number
 ): number {
-  return SQLITE_MAX_PARAMETERS / Object.keys(getTableColumns(table)).length;
+  return maxBatchRows(
+    Object.keys(getTableColumns(table)).length,
+    maxParameters
+  );
 }
 
 async function deleteIn(
@@ -994,9 +1107,10 @@ async function deleteIn(
     | typeof artifactBlobChunks,
   scope: string,
   key: SQLiteColumn,
-  ids: readonly string[]
+  ids: readonly string[],
+  maxParameters: number
 ): Promise<void> {
-  for (const batch of batches(ids, SQLITE_MAX_PARAMETERS - 1)) {
+  for (const batch of rowBatches(ids, 1, maxParameters, 1)) {
     await transaction
       .delete(table)
       .where(and(eq(table.scope, scope), inArray(key, batch)));

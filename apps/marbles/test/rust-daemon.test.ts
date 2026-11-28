@@ -240,16 +240,8 @@ describe("Rust marbles-daemon parity with Bun engine generations", () => {
     const client = await connect({ layout: setup.machine, start: false });
     const summary = await client.attach(setup.source);
     await client.workspace(summary).tasks({
-      change: {
-        operations: [
-          {
-            input: { title: "Survives Rust restart" },
-            key: "t",
-            kind: "task.create",
-          },
-        ],
-      },
-      kind: "change",
+      kind: "create",
+      tasks: [{ title: "Survives Rust restart" }],
     });
     client.close();
     await first.close();
@@ -296,16 +288,8 @@ export const hold = step("hold").do(async () => {
       const summary = await client.attach(setup.source);
       const workspace = client.workspace(summary);
       await workspace.tasks({
-        change: {
-          operations: [
-            {
-              input: { title: "Before shutdown" },
-              key: "task",
-              kind: "task.create",
-            },
-          ],
-        },
-        kind: "change",
+        kind: "create",
+        tasks: [{ title: "Before shutdown" }],
       });
       const before = await storedTasks(setup.machine, summary.id);
       const running = workspace.roll("hold").catch((error: unknown) => error);
@@ -322,16 +306,8 @@ export const hold = step("hold").do(async () => {
       );
       await expect(
         workspace.tasks({
-          change: {
-            operations: [
-              {
-                input: { title: "After shutdown" },
-                key: "late",
-                kind: "task.create",
-              },
-            ],
-          },
-          kind: "change",
+          kind: "create",
+          tasks: [{ title: "After shutdown" }],
         })
       ).rejects.toThrow("the Marbles process is stopping");
       expect((await workspace.tasks({ kind: "list", query: {} })).total).toBe(

@@ -102,7 +102,10 @@ fn reply(id: u64, request: DaemonRequest, view: &View<'_>) -> Reply {
 fn starts_work(request: &Request) -> bool {
     let method = request.method.as_str();
     match WorkspaceMethod::from_wire_method(method) {
-        Some(WorkspaceMethod::Tasks) => command_kind(request.params.as_ref()) == Some("change"),
+        Some(WorkspaceMethod::Tasks) => matches!(
+            command_kind(request.params.as_ref()),
+            Some("create" | "update" | "remove")
+        ),
         Some(workspace) => workspace.dispatches_work(),
         None => matches!(
             method.parse(),
@@ -281,7 +284,15 @@ mod tests {
             ("workspace.dispatchWorkflow", json!({ "id": "w1" })),
             (
                 "workspace.tasks",
-                json!({ "id": "w1", "command": { "kind": "change" } }),
+                json!({ "id": "w1", "command": { "kind": "create" } }),
+            ),
+            (
+                "workspace.tasks",
+                json!({ "id": "w1", "command": { "kind": "update" } }),
+            ),
+            (
+                "workspace.tasks",
+                json!({ "id": "w1", "command": { "kind": "remove" } }),
             ),
         ];
 
