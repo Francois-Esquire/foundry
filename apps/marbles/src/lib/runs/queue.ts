@@ -108,8 +108,10 @@ export interface RunQueueOptions {
 type RunSignal = "suspended";
 
 interface Definition {
+  disposeAll(): Promise<void>;
   first(input: unknown, runId: string): Promise<void>;
-  forget(runId: string): void;
+  forget(runId: string): Promise<void>;
+  preloadedIds(): readonly string[];
   readonly registered: Promise<void>;
 }
 
@@ -195,16 +197,8 @@ export class RunQueue {
       throw new Error(`"${name}" is already registered`);
     }
     const attempts = this.#attempts;
-    const first = new Map<string, Workflow<I, O, X>>();
-    const materialize = async (
-      input: unknown,
-      runId: string,
-      resolutions?: ReadonlyMap<string, JsonValue>
-    ) => {
-      const made = await factory(input, {
-        runId,
-        ...(resolutions === undefined ? {} : { resolutions }),
-      });
+    const first = new Map<string, Runnable<I, O, X>>();
+    const attach = (made: Runnable<I, O, X>, runId: string) => {
       const workflow =
         made.kind === "step" ? Workflow.attach(made, made.input) : made;
       workflow.setRunId(runId);
@@ -215,10 +209,14 @@ export class RunQueue {
         const ready = first.get(run.id);
         if (ready !== undefined) {
           first.delete(run.id);
-          return ready;
+          return attach(ready, run.id);
         }
         await attempts.prepare(name, run.id);
-        return await materialize(input, run.id, await this.#resolved(run.id));
+        const made = await factory(input, {
+          resolutions: await this.#resolved(run.id),
+          runId: run.id,
+        });
+        return attach(made, run.id);
       },
       {
         onFinish: (runId, workflow) => {
@@ -245,10 +243,30 @@ export class RunQueue {
     );
     registered.catch(() => undefined);
     this.#definitions.set(name, {
-      first: async (input, runId) => {
-        first.set(runId, await materialize(input, runId));
+      disposeAll: async () => {
+        const pending = [...first.values()];
+        first.clear();
+        await Promise.allSettled(
+          pending.map((entry) => entry.dispose({ abort: false }))
+        );
       },
-      forget: (runId) => first.delete(runId),
+      first: async (input, runId) => {
+        const made = await factory(input, { runId });
+        const previous = first.get(runId);
+        first.set(runId, made);
+        if (previous !== undefined && previous !== made) {
+          await previous.dispose({ abort: false }).catch(() => undefined);
+        }
+      },
+      forget: async (runId) => {
+        const stale = first.get(runId);
+        if (stale === undefined) {
+          return;
+        }
+        first.delete(runId);
+        await stale.dispose({ abort: false }).catch(() => undefined);
+      },
+      preloadedIds: () => [...first.keys()],
       registered,
     });
   }
@@ -284,6 +302,7 @@ export class RunQueue {
       throw new Error(`Definition "${name}" is not registered`);
     }
     await definition.registered;
+    await this.#prunePreloaded();
     await definition.first(input, runId);
     try {
       const job = await this.submit(name, stored, options);
@@ -291,11 +310,11 @@ export class RunQueue {
         options.idempotencyKey !== undefined &&
         (await this.getRun(runId)) === undefined;
       if (deduplicated) {
-        definition.forget(runId);
+        await definition.forget(runId);
       }
       return { deduplicated, job };
     } catch (error) {
-      definition.forget(runId);
+      await definition.forget(runId);
       throw error;
     }
   }
@@ -353,6 +372,7 @@ export class RunQueue {
       throw new Error(`Run ${runId} is not stored`);
     }
     const job = await this.awaitJob(run.jobId);
+    await this.#forgetPreloaded(runId);
     const last = latest(await this.listRuns({ jobId: job.id }));
     return last === undefined ? { status: "cancelled" } : runResultOf(last);
   }
@@ -370,6 +390,7 @@ export class RunQueue {
   async cancelRun(runId: string, reason?: string): Promise<void> {
     if (isRunId(runId)) {
       await surfacing(this.#client.cancel(runId, reason));
+      await this.#forgetPreloaded(runId);
     }
   }
 
@@ -428,8 +449,10 @@ export class RunQueue {
     return surfacing(this.#client.recover());
   }
 
-  retire(successor?: ProcessIdentity): Promise<readonly RunId[]> {
-    return surfacing(this.#client.retire(successor));
+  async retire(successor?: ProcessIdentity): Promise<readonly RunId[]> {
+    const handed = await surfacing(this.#client.retire(successor));
+    await Promise.all(handed.map((runId) => this.#forgetPreloaded(runId)));
+    return handed;
   }
 
   drain(graceMs?: number): Promise<void> {
@@ -438,6 +461,11 @@ export class RunQueue {
 
   async stop(): Promise<void> {
     this.#unsubscribe();
+    await Promise.all(
+      [...this.#definitions.values()].map((definition) =>
+        definition.disposeAll()
+      )
+    );
     await this.#client.dispose();
   }
 
@@ -454,25 +482,48 @@ export class RunQueue {
     );
   }
 
-  #forgetPreloaded(runId: string): void {
+  async #forgetPreloaded(runId: string): Promise<void> {
+    await Promise.all(
+      [...this.#definitions.values()].map((definition) =>
+        definition.forget(runId)
+      )
+    );
+  }
+
+  async #prunePreloaded(): Promise<void> {
+    const staleIds = new Set<string>();
     for (const definition of this.#definitions.values()) {
-      definition.forget(runId);
+      for (const runId of definition.preloadedIds()) {
+        staleIds.add(runId);
+      }
     }
+    if (staleIds.size === 0) {
+      return;
+    }
+    await Promise.all(
+      [...staleIds].map(async (runId) => {
+        const stored = await this.getRun(runId).catch(() => undefined);
+        if (stored === undefined || stored.state.kind !== "queued") {
+          await this.#forgetPreloaded(runId);
+        }
+      })
+    );
   }
 
   #observe(event: QueueEvent): void {
     if (event.type === "job.removed") {
       for (const runId of event.runIds) {
-        this.#forgetPreloaded(runId);
+        this.#forgetPreloaded(runId).catch(() => undefined);
       }
     } else if (
+      event.type === "run.started" ||
       event.type === "run.cancelled" ||
       event.type === "run.completed" ||
       event.type === "run.failed" ||
       event.type === "run.handed_over" ||
       event.type === "run.interrupted"
     ) {
-      this.#forgetPreloaded(event.run.id);
+      this.#forgetPreloaded(event.run.id).catch(() => undefined);
     }
     for (const listener of this.#events) {
       listener(event);
