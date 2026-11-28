@@ -209,6 +209,7 @@ const terminateChild = async (
 };
 
 export const readCodexLimits = async (options: {
+  readonly binPath?: string;
   readonly cwd: string;
   readonly env: Record<string, string>;
   readonly signal?: AbortSignal;
@@ -216,7 +217,7 @@ export const readCodexLimits = async (options: {
   readonly timeoutMs: number;
 }): Promise<Reading> => {
   options.signal?.throwIfAborted();
-  const child = options.spawn("codex", ["app-server"], {
+  const child = options.spawn(options.binPath ?? "codex", ["app-server"], {
     cwd: options.cwd,
     env: options.env,
   });
@@ -254,6 +255,58 @@ export const readCodexLimits = async (options: {
   }
 };
 
+export interface OpenAIEnvBillingDetection {
+  readonly billing: "allowance" | "metered";
+  readonly reason: string;
+}
+
+const isNonEmptyEnv = (value: string | undefined): boolean =>
+  Boolean(value?.trim());
+
+const isCustomOrigin = (
+  raw: string | undefined,
+  firstPartyOrigin: string
+): boolean => {
+  const trimmed = raw?.trim();
+  if (!trimmed) {
+    return false;
+  }
+  try {
+    return new URL(trimmed).origin !== firstPartyOrigin;
+  } catch {
+    return true;
+  }
+};
+
+export const detectOpenAIEnvBilling = (
+  env: Readonly<Record<string, string | undefined>>
+): OpenAIEnvBillingDetection | undefined => {
+  if (isCustomOrigin(env.OPENAI_BASE_URL, "https://api.openai.com")) {
+    return {
+      billing: "metered",
+      reason:
+        "This Codex instance uses a custom OpenAI base URL, which has no plan limits.",
+    };
+  }
+  if (
+    isNonEmptyEnv(env.AZURE_OPENAI_ENDPOINT) ||
+    isNonEmptyEnv(env.AZURE_OPENAI_API_KEY)
+  ) {
+    return {
+      billing: "metered",
+      reason:
+        "This Codex instance uses Azure OpenAI, which has no plan limits.",
+    };
+  }
+  if (isNonEmptyEnv(env.CODEX_API_KEY) || isNonEmptyEnv(env.OPENAI_API_KEY)) {
+    return {
+      billing: "metered",
+      reason: "This Codex instance uses an API key, which has no plan limits.",
+    };
+  }
+  return undefined;
+};
+
 const refusal = (response: unknown): Reading | undefined => {
   const { account } = record(response);
   if (account === null || account === undefined) {
@@ -262,6 +315,7 @@ const refusal = (response: unknown): Reading | undefined => {
   const { type } = record(account);
   if (type === "apiKey" || type === "amazonBedrock") {
     return {
+      billing: "metered",
       limits: [],
       unsupported: `This Codex login uses ${type === "apiKey" ? "an API key" : "Amazon Bedrock"}, which has no plan limits.`,
     };

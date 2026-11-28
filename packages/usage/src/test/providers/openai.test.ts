@@ -7,6 +7,7 @@ import { createOpenAI } from "../../providers/openai";
 import { codexReading } from "../../providers/openai/limits";
 import { FakeCodex } from "../helpers/fake-codex";
 import { tempHome, touch, writeJsonl } from "../helpers/home";
+import { TEST_CATALOG } from "../helpers/setup";
 
 const MINUTE = 60_000;
 
@@ -145,20 +146,28 @@ describe("Codex reads through a credential", () => {
     "account/read": PRO_ACCOUNT,
   };
 
-  it("handshakes, reads the account and its limits in the login's home, and kills the server", async () => {
+  it("handshakes, reads the account and its limits in the login's configDir, respects binPath, and kills the server", async () => {
     const { child, home, provider, spawn } = await setup(signedIn);
-    const personal = provider({ home: "~/.codex-personal", name: "personal" });
+    const personal = provider({
+      binPath: "/opt/bin/codex-custom",
+      configDir: "~/.codex-personal",
+      name: "personal",
+    });
     const reading = await personal.limits();
 
     expect("credential" in personal).toBe(false);
-    expect(spawn).toHaveBeenCalledWith("codex", ["app-server"], {
-      cwd: home,
-      env: {
-        CODEX_HOME: join(home, ".codex-personal"),
-        HOME: home,
-        PATH: "/bin",
-      },
-    });
+    expect(spawn).toHaveBeenCalledWith(
+      "/opt/bin/codex-custom",
+      ["app-server"],
+      {
+        cwd: home,
+        env: {
+          CODEX_HOME: join(home, ".codex-personal"),
+          HOME: home,
+          PATH: "/bin",
+        },
+      }
+    );
     expect(child.methods).toEqual([
       "initialize",
       "initialized",
@@ -212,15 +221,22 @@ describe("Codex reads through a credential", () => {
     await expect(provider().limits()).rejects.toThrow("not installed");
   });
 
-  it("reads an API key as unsupported with no history, never spawning", async () => {
-    const { provider, spawn } = await setup({});
-    const key = provider({ apiKey: "sk-secret", name: "api" });
-    expect((await key.limits()).unsupported).toBe(
-      "An OpenAI API key has no limits to read."
-    );
-    expect(await key.history(new Date(0))).toBeUndefined();
-    expect(spawn).not.toHaveBeenCalled();
-    expect(() => provider({ apiKey: " ", name: "api" })).toThrow("empty");
+  it("accepts per-account scoped env with CODEX_HOME", async () => {
+    const { home, provider, spawn } = await setup(signedIn);
+    const scopedDir = join(home, "scoped-codex");
+    const scoped = provider({
+      env: { CODEX_HOME: scopedDir, HOME: home, PATH: "/custom/bin" },
+      name: "codex-work",
+    });
+    await scoped.limits();
+    expect(spawn).toHaveBeenCalledWith("codex", ["app-server"], {
+      cwd: home,
+      env: {
+        CODEX_HOME: scopedDir,
+        HOME: home,
+        PATH: "/custom/bin",
+      },
+    });
   });
 
   it("finds the default login by its auth file, honouring CODEX_HOME, never the environment's key", async () => {
@@ -327,7 +343,7 @@ describe("Codex history", () => {
     for (const [path, lines] of Object.entries(files)) {
       await writeJsonl(join(home, ".codex", path), lines);
     }
-    const provider = createOpenAI({ env: {}, home });
+    const provider = createOpenAI({ catalog: TEST_CATALOG, env: {}, home });
     return { consumption: await provider().history(SINCE) };
   };
   const rows = (consumption: Awaited<ReturnType<typeof read>>["consumption"]) =>
@@ -434,7 +450,7 @@ describe("Codex history", () => {
     expect(priority?.charge).toBeUndefined();
     expect(consumption?.charge).toBeUndefined();
     expect(
-      listPrices("openai")("gpt-mystery", { inputTokens: 1 })
+      listPrices("openai", TEST_CATALOG)("gpt-mystery", { inputTokens: 1 })
     ).toBeUndefined();
   });
 });

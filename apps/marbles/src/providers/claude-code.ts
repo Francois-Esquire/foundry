@@ -2,6 +2,8 @@ import {
   claudeCodeModels,
   claudeCodeProvider,
 } from "@foundry/models/providers/claude-code";
+import { claudeCode as claudeCodeDialect } from "@foundry/prompts/providers/claude-code";
+import { anthropic } from "@foundry/usage/providers/anthropic";
 import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
 import type { ProviderPlugin } from "~/lib/providers/plugins";
 import type { Bin } from "~/providers/cli";
@@ -33,6 +35,7 @@ export const claudeCode: ProviderPlugin<Bin> = Object.defineProperty(
     create: ({ defaults, env, id, models, settings }) => {
       const path = scopedCli("claude", settings, env);
       return {
+        dialect: claudeCodeDialect,
         execution: guestOf("claude-code", env, path),
         provider: claudeCodeProvider({
           config: {
@@ -52,6 +55,12 @@ export const claudeCode: ProviderPlugin<Bin> = Object.defineProperty(
           id,
           models: [...models],
           ...(defaults ? { defaults } : {}),
+        }),
+        usage: anthropic({
+          auth: "env",
+          ...(path === null ? {} : { binPath: path }),
+          env,
+          name: id,
         }),
       };
     },

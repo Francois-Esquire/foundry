@@ -123,22 +123,9 @@ uses the discovered catalog.
 
 | Subpath | What it holds |
 | --- | --- |
-| `/catalog/models-dev`, `/catalog/models-dev-source` | models.dev read at run time |
-| `/cost` | Pure leaf; see below |
+| `.` | Core `Models`, `claudeCodeCallCost`, and shared `ModelCosts` type re-exports |
 
-**models.dev at run time.** `holdModelsDev()` (`/catalog/models-dev-source`)
-starts fetching `https://models.dev/catalog.json`, or joins the fetch already
-running, and returns a hold whose `loaded` settles with that fetch and
-never rejects. Once loaded, the catalog is kept for the life of the process.
-A fetch that fails is tried again while any hold remains: after 30 s, then
-twice as long each time, up to 10 minutes. A new hold tries at once. Release
-the hold when the host stops. When the last hold is released, a running
-fetch is aborted and a waiting retry is cancelled, so neither keeps a
-finished process open. An aborted fetch keeps nothing. Nothing waits for
-models.dev: until it has loaded, and when it fails, a price that needs it is
-absent. `loadedModelsDev()` returns what has loaded, without fetching.
-`FOUNDRY_MODELS_DEV_URL` names another source; an empty value loads nothing. `enrichFromModelsDev(rows, catalog)` (`/catalog/models-dev`)
-fills a row's absent facts from it and never overrides what the row states.
+Catalog pricing (`costFromUsage`, `createCatalogPricing`, `createModelsDevFeed`) lives in `@foundry/usage/pricing`.
 
 **Two ids per row, on purpose.** `id` is how callers and the picker name a
 model; `modelId` is what goes on the wire. They differ where a selector such as
@@ -158,10 +145,7 @@ models.events; // providers-changed, provider-retired, dispose-failed
 
 Order is preference.
 
-## `@foundry/models/cost`
-
-`costFromUsage(costs, usage)` prices a turn with cache and tiered rates; the
-subpath is a pure leaf a renderer can import on its own.
+## `claudeCodeCallCost`
 
 `claudeCodeCallCost(providerMetadata)` returns what Claude Code reported a
 call cost (its `total_cost_usd`), only for a call that resumed no session.

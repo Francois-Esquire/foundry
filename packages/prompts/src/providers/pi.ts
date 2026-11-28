@@ -1,7 +1,7 @@
 import { Dialect } from "../dialect";
 import { notation } from "../notation";
 
-const COMMANDS: readonly string[] = [
+export const PI_COMMANDS: readonly string[] = [
   "changelog",
   "clear",
   "compact",
@@ -26,7 +26,7 @@ const COMMANDS: readonly string[] = [
 
 export const pi = new Dialect({
   id: "pi",
-  known: { command: COMMANDS },
+  known: { command: PI_COMMANDS },
   label: "Pi",
   notations: [
     notation.invocation({

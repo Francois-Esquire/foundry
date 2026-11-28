@@ -1,7 +1,7 @@
 import {
   type BillingAccountOptions,
-  type BillingReadRuntime,
-  billingLimits,
+  billingAccount,
+  isBillingAccount,
 } from "./billing-account";
 import type { Consumption } from "./consumption";
 import {
@@ -11,30 +11,34 @@ import {
   type Span,
   spendHeadroom,
 } from "./limit";
+import type { ModelsDevCatalogSource } from "./pricing";
 import {
   accountWide,
+  type BillingModel,
   type Reading,
   type Snapshot,
   snapshotOf,
 } from "./snapshot";
 
 export interface AccountCallOptions {
+  readonly billingTimeoutMs?: number;
+  readonly catalog?: ModelsDevCatalogSource;
+  readonly clock?: () => Date;
+  readonly fetch?: typeof globalThis.fetch;
+  readonly maxBillingPages?: number;
   readonly signal?: AbortSignal;
 }
 
 export interface Account {
+  readonly billing?: BillingModel;
   history(
     since: Date,
     options?: AccountCallOptions
   ): Promise<Consumption | undefined>;
   limits(options?: AccountCallOptions): Promise<Reading>;
   readonly name: string;
-  readonly provider: Provider;
-}
-
-type RegisteredAccount = Omit<Account, "provider"> & {
   readonly provider?: Provider;
-};
+}
 
 export interface Provider {
   defaultAccount(): Promise<Account | undefined>;
@@ -54,6 +58,7 @@ export interface QueryAllOptions extends QueryOptions {
 
 export interface UsageOptions {
   readonly billingTimeoutMs?: number;
+  readonly catalog?: ModelsDevCatalogSource;
   readonly clock?: () => Date;
   readonly fetch?: typeof globalThis.fetch;
   readonly maxBillingPages?: number;
@@ -77,9 +82,13 @@ export interface Usage {
     name: string,
     options?: AccountCallOptions
   ): Promise<Budget | undefined>;
+  has(name: string): boolean;
   initialize(): Promise<readonly Account[]>;
+  list(): readonly Account[];
   query(name: string, options?: QueryOptions): Promise<Snapshot>;
   query(options?: QueryAllOptions): Promise<readonly Snapshot[]>;
+  remove(name: string): boolean;
+  setAccounts(accounts: readonly (Account | BillingAccountOptions)[]): void;
   share(
     name: string,
     span?: Span,
@@ -121,17 +130,17 @@ const weekStart = (reading: Reading | undefined, at: Date): Date => {
 };
 
 const read = async (
-  account: RegisteredAccount,
+  account: Account,
   options: {
+    readonly callOptions: AccountCallOptions;
     readonly clock: () => Date;
-    readonly signal?: AbortSignal;
     readonly since?: Date;
   }
 ): Promise<Snapshot> => {
-  const { clock, signal, since } = options;
+  const { callOptions, clock, since } = options;
+  const { signal } = callOptions;
   signal?.throwIfAborted();
   const at = clock();
-  const callOptions = signal ? { signal } : undefined;
   const reading = account.limits(callOptions);
   const historyPromise = since
     ? account.history(since, callOptions)
@@ -144,7 +153,11 @@ const read = async (
   const [limits, history] = await Promise.allSettled([reading, historyPromise]);
   signal?.throwIfAborted();
   return snapshotOf(
-    { name: account.name, provider: account.provider?.id },
+    {
+      ...(account.billing === undefined ? {} : { billing: account.billing }),
+      name: account.name,
+      provider: account.provider?.id,
+    },
     at,
     limits,
     history
@@ -152,13 +165,13 @@ const read = async (
 };
 
 const readBudget = async (
-  account: RegisteredAccount,
+  account: Account,
   clock: () => Date,
-  options?: AccountCallOptions
+  callOptions: AccountCallOptions
 ): Promise<Budget | undefined> => {
-  options?.signal?.throwIfAborted();
-  const reading = await account.limits(options);
-  options?.signal?.throwIfAborted();
+  callOptions.signal?.throwIfAborted();
+  const reading = await account.limits(callOptions);
+  callOptions.signal?.throwIfAborted();
   const limit = reading.limits.find((entry) => entry.kind === "spend-cap");
   const asOf = clock();
   if (
@@ -210,65 +223,63 @@ const validateUsageOptions = (options: UsageOptions): void => {
 export const createUsage = (options: UsageOptions = {}): Usage => {
   validateUsageOptions(options);
   const clock = options.clock ?? (() => new Date());
-  const billingBaseRuntime: BillingReadRuntime = {
-    billingTimeoutMs: options.billingTimeoutMs,
+  const baseCallOptions: AccountCallOptions = {
+    ...(options.billingTimeoutMs === undefined
+      ? {}
+      : { billingTimeoutMs: options.billingTimeoutMs }),
+    ...(options.catalog === undefined ? {} : { catalog: options.catalog }),
     clock,
-    fetch: options.fetch,
-    maxBillingPages: options.maxBillingPages,
+    ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+    ...(options.maxBillingPages === undefined
+      ? {}
+      : { maxBillingPages: options.maxBillingPages }),
   };
-  const providers = new Map<string, Provider>();
-  const accounts = new Map<string, RegisteredAccount>();
 
-  const billedAccount = (input: BillingAccountOptions): RegisteredAccount => {
-    const { billing, name, provider: id } = input;
-    if (!Number.isFinite(billing.cap) || billing.cap < 0) {
-      throw new Error(`Billing for "${name}" requires a nonnegative USD cap.`);
+  const providers = new Map<string, Provider>();
+  const accounts = new Map<string, Account>();
+
+  const callOptionsOf = (
+    callOptions?: AccountCallOptions
+  ): AccountCallOptions => ({
+    ...baseCallOptions,
+    ...callOptions,
+    clock: callOptions?.clock ?? clock,
+  });
+
+  const normalize = (input: Account | BillingAccountOptions): Account =>
+    "limits" in input ? input : billingAccount(input, baseCallOptions);
+
+  const requireAccount = (name: string): Account => {
+    const account = accounts.get(name);
+    if (!account) {
+      throw new Error(`No usage account named "${name}" is added.`);
     }
-    const account = {
-      history: async () => undefined,
-      limits: (callOptions?: AccountCallOptions) =>
-        billingLimits(input, {
-          ...billingBaseRuntime,
-          ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
-        }),
-      name,
-    };
-    if (id === undefined) {
-      if (typeof billing.readSpend !== "function") {
-        throw new Error(`Billing for "${name}" requires a readSpend function.`);
-      }
-      return account;
-    }
-    const scope = id === "openai" ? billing.projectId : billing.workspaceId;
-    const validKey =
-      typeof billing.adminKey === "function" ||
-      (typeof billing.adminKey === "string" &&
-        Boolean(billing.adminKey.trim()));
-    if (!validKey || scope?.trim() === "") {
-      throw new Error(
-        `Billing for "${name}" requires an admin key and a nonempty scope ID when scoped.`
-      );
-    }
-    return {
-      ...account,
-      provider: providers.get(id) ?? {
-        defaultAccount: async () => undefined,
-        id,
-      },
-    };
+    return account;
   };
 
   const add = (input: Account | BillingAccountOptions): string => {
     if (accounts.has(input.name)) {
       throw new Error(`A usage account named "${input.name}" is added.`);
     }
-    const account = "limits" in input ? input : billedAccount(input);
-    const { provider } = account;
-    if (provider && !providers.has(provider.id)) {
-      providers.set(provider.id, provider);
-    }
+    const account = normalize(input);
     accounts.set(account.name, account);
     return account.name;
+  };
+
+  const setAccounts = (
+    next: readonly (Account | BillingAccountOptions)[]
+  ): void => {
+    const staged = new Map<string, Account>();
+    for (const input of next) {
+      if (staged.has(input.name)) {
+        throw new Error(`Duplicate usage account name "${input.name}".`);
+      }
+      staged.set(input.name, normalize(input));
+    }
+    accounts.clear();
+    for (const [name, account] of staged) {
+      accounts.set(name, account);
+    }
   };
 
   const query = async (
@@ -277,24 +288,26 @@ export const createUsage = (options: UsageOptions = {}): Usage => {
   ): Promise<Snapshot | readonly Snapshot[]> => {
     if (typeof nameOrOptions === "string") {
       named.signal?.throwIfAborted();
-      const account = accounts.get(nameOrOptions);
-      if (!account) {
-        throw new Error(`No usage account named "${nameOrOptions}" is added.`);
-      }
+      const account = requireAccount(nameOrOptions);
       return read(account, {
+        callOptions: callOptionsOf(
+          named.signal ? { signal: named.signal } : undefined
+        ),
         clock,
-        signal: named.signal,
         since: sinceDate(named.since, clock),
       });
     }
     const { provider, signal, since } = nameOrOptions ?? {};
     signal?.throwIfAborted();
     const start = sinceDate(since, clock);
+    const callOptions = callOptionsOf(signal ? { signal } : undefined);
     const selected = [...accounts.values()].filter(
       (account) => provider === undefined || provider === account.provider?.id
     );
     return Promise.all(
-      selected.map((account) => read(account, { clock, signal, since: start }))
+      selected.map((account) =>
+        read(account, { callOptions, clock, since: start })
+      )
     );
   };
 
@@ -302,18 +315,10 @@ export const createUsage = (options: UsageOptions = {}): Usage => {
     add,
     budget: async (name, callOptions) => {
       callOptions?.signal?.throwIfAborted();
-      const account = accounts.get(name);
-      if (!account) {
-        return;
-      }
-      try {
-        const result = await readBudget(account, clock, callOptions);
-        callOptions?.signal?.throwIfAborted();
-        return result;
-      } catch {
-        callOptions?.signal?.throwIfAborted();
-      }
+      const account = requireAccount(name);
+      return readBudget(account, clock, callOptionsOf(callOptions));
     },
+    has: (name) => accounts.has(name),
     initialize: async () => {
       const free = [...providers.values()].filter(
         ({ id }) => !accounts.has(id)
@@ -325,23 +330,21 @@ export const createUsage = (options: UsageOptions = {}): Usage => {
         }
       }
       return [...accounts.values()].filter(
-        (account): account is Account => account.name === account.provider?.id
+        (account) =>
+          account.provider !== undefined &&
+          providers.has(account.provider.id) &&
+          account.name === account.provider.id &&
+          !isBillingAccount(account)
       );
     },
+    list: () => [...accounts.values()],
     query: query as Usage["query"],
+    remove: (name) => accounts.delete(name),
+    setAccounts,
     share: async (name, span?: Span, callOptions?: AccountCallOptions) => {
       callOptions?.signal?.throwIfAborted();
-      const account = accounts.get(name);
-      if (!account) {
-        return;
-      }
-      let reading: Reading | undefined;
-      try {
-        reading = await account.limits(callOptions);
-      } catch {
-        callOptions?.signal?.throwIfAborted();
-        return;
-      }
+      const account = requireAccount(name);
+      const reading = await account.limits(callOptionsOf(callOptions));
       callOptions?.signal?.throwIfAborted();
       const limit = accountWide(reading.limits, span ?? "weekly");
       return limit && resolve(limit, clock()).headroom.share;

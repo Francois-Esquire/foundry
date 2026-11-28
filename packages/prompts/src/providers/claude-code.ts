@@ -1,7 +1,7 @@
 import { Dialect } from "../dialect";
 import { notation } from "../notation";
 
-const COMMANDS: readonly string[] = [
+export const CLAUDE_CODE_COMMANDS: readonly string[] = [
   "add-dir",
   "agents",
   "clear",
@@ -33,7 +33,7 @@ const COMMANDS: readonly string[] = [
   "vim",
 ];
 
-const VARIABLES: readonly string[] = [
+export const CLAUDE_CODE_VARIABLES: readonly string[] = [
   "CLAUDE_PLUGIN_ROOT",
   "CLAUDE_SESSION_ID",
   "CLAUDE_SKILL_DIR",
@@ -41,7 +41,7 @@ const VARIABLES: readonly string[] = [
 
 export const claudeCode = new Dialect({
   id: "claude-code",
-  known: { command: COMMANDS, variable: VARIABLES },
+  known: { command: CLAUDE_CODE_COMMANDS, variable: CLAUDE_CODE_VARIABLES },
   label: "Claude Code",
   notations: [
     notation.invocation({

@@ -3,9 +3,6 @@ import packageJson from "../../package.json";
 
 const EXPECTED_SUBPATHS = [
   ".",
-  "./catalog/models-dev",
-  "./catalog/models-dev-source",
-  "./cost",
   "./providers/claude-code",
   "./providers/codex",
   "./providers/gateway",

@@ -1,4 +1,7 @@
-import { claudeCode, codex, type Dialect, pi } from "@foundry/prompts";
+import type { Dialect } from "@foundry/prompts";
+import { claudeCode } from "@foundry/prompts/providers/claude-code";
+import { codex } from "@foundry/prompts/providers/codex";
+import { pi } from "@foundry/prompts/providers/pi";
 
 const RULE = (code: string) => `foundry/prompts/${code}`;
 

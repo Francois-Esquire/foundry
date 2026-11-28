@@ -1,29 +1,23 @@
 import { join } from "node:path";
 
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 
+import { createUsage } from "../index";
+import { createModelsDevFeed } from "../pricing";
+import { createAnthropic } from "../providers/anthropic";
 import { tempHome, writeJsonl } from "./helpers/home";
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
-
-it("reads history at once while models.dev hangs, unpriced, and prices it once a host has loaded it", async () => {
-  vi.resetModules();
+it("reads history at once while models.dev hangs, unpriced, and prices it once the feed loads", async () => {
   let answer: ((response: Response) => void) | undefined;
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(
-      () =>
-        new Promise<Response>((resolve) => {
-          answer = resolve;
-        })
-    )
+  const fetchMock = vi.fn(
+    () =>
+      new Promise<Response>((resolve) => {
+        answer = resolve;
+      })
   );
-  const { holdModelsDev } = await import(
-    "@foundry/models/catalog/models-dev-source"
-  );
-  const { createAnthropic } = await import("../providers/anthropic");
+  const feed = createModelsDevFeed({
+    fetch: fetchMock as unknown as typeof fetch,
+  });
   const home = await tempHome();
   await writeJsonl(join(home, ".claude", "projects", "-repo", "s1.jsonl"), [
     {
@@ -38,11 +32,12 @@ it("reads history at once while models.dev hangs, unpriced, and prices it once a
       type: "assistant",
     },
   ]);
+  const usage = createUsage({ catalog: feed.current });
   const account = createAnthropic({ env: {}, home })();
+  usage.add(account);
   const since = new Date("2026-10-28T00:00:00Z");
 
-  const hold = holdModelsDev();
-  const before = await account.history(since);
+  const before = await account.history(since, { catalog: feed.current });
   expect(before?.total.inputTokens).toBe(1_000_000);
   expect(before?.charge).toBeUndefined();
 
@@ -56,11 +51,12 @@ it("reads history at once while models.dev hangs, unpriced, and prices it once a
       },
     })
   );
-  await hold.loaded;
-  hold.release();
-  const after = await account.history(since);
+  await feed.loaded;
+
+  const after = await account.history(since, { catalog: feed.current });
   expect(after?.charge).toEqual({
     amount: { amount: 3, unit: "usd" },
     basis: "notional",
   });
+  feed.dispose();
 });

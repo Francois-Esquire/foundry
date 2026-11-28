@@ -35,21 +35,6 @@
       "types": "./dist/src/providers/vercel.d.ts",
       "import": "./src/providers/vercel.ts",
       "default": "./src/providers/vercel.ts"
-    },
-    "./cost": {
-      "types": "./dist/src/cost.d.ts",
-      "import": "./src/cost.ts",
-      "default": "./src/cost.ts"
-    },
-    "./catalog/models-dev": {
-      "types": "./dist/src/catalog/models-dev.d.ts",
-      "import": "./src/catalog/models-dev.ts",
-      "default": "./src/catalog/models-dev.ts"
-    },
-    "./catalog/models-dev-source": {
-      "types": "./dist/src/catalog/models-dev-source.d.ts",
-      "import": "./src/catalog/models-dev-source.ts",
-      "default": "./src/catalog/models-dev-source.ts"
     }
   },
   "files": [

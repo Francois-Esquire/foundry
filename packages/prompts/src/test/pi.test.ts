@@ -1,18 +1,21 @@
 import { describe, expect, it } from "vitest";
 
-import { pi, prompts } from "..";
+import { assemble } from "..";
+import { pi } from "../providers/pi";
+
+const prompts = assemble({ dialects: { pi } });
 
 describe("pi dialect", () => {
   it("loads a skill with /skill: and keeps its arguments", () => {
-    const prompt = prompts.pi("/skill:pdf-tools extract");
-    expect(prompt.references).toEqual([
+    const rendered = prompts.pi("/skill:pdf-tools extract");
+    expect(rendered.references).toEqual([
       expect.objectContaining({
         arguments: "extract",
         kind: "skill",
         name: "pdf-tools",
       }),
     ]);
-    expect(prompt.tokens[0]?.text).toBe("/skill:pdf-tools");
+    expect(rendered.tokens[0]?.text).toBe("/skill:pdf-tools");
   });
 
   it("expands /name as a prompt template unless it is a built-in command", () => {

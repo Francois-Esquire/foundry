@@ -1,6 +1,7 @@
 import { realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { sameProcess, thisProcess } from "@foundry/lib/node/process-identity";
+import { prompt } from "@foundry/prompts";
 import type { RunStatus } from "@foundry/workflows/types";
 import type { Output } from "ai";
 import type { Catalog } from "~/authoring/catalog";
@@ -317,15 +318,17 @@ export class BackgroundRuns {
       if (instructions === undefined) {
         return { ...base, ...route };
       }
-      const append = (prompt?: string) =>
-        [prompt, instructions].filter(Boolean).join("\n\n");
-      const render = base[AGENT_PROMPT];
+      const append = (text?: string) =>
+        [text, instructions].filter(Boolean).join("\n\n");
+      const authored = base[AGENT_PROMPT];
+      let combined = authored;
+      if (authored !== undefined && instructions) {
+        combined = prompt`${authored}\n\n${instructions}`;
+      }
       return {
         ...base,
         ...route,
-        ...(render === undefined
-          ? {}
-          : { [AGENT_PROMPT]: (harness: string) => append(render(harness)) }),
+        ...(combined === undefined ? {} : { [AGENT_PROMPT]: combined }),
         prompt: append(declared ? base.prompt : undefined),
       };
     };
