@@ -1,3 +1,4 @@
+import { composeAbortSignal, type HttpFetch } from "../providers/http";
 import type { ModelsDevCatalog } from "./models-dev";
 import { modelsDevCatalog } from "./models-dev";
 
@@ -6,10 +7,7 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 const RETRY_FIRST_MS = 30_000;
 const RETRY_MAX_MS = 600_000;
 
-export type ModelsDevFetch = (
-  input: RequestInfo | URL,
-  init?: RequestInit
-) => Promise<Response>;
+export type ModelsDevFetch = HttpFetch;
 
 export interface FetchModelsDevCatalogOptions {
   readonly fetch?: ModelsDevFetch;
@@ -38,32 +36,18 @@ export async function fetchModelsDevCatalog(
   options: FetchModelsDevCatalogOptions = {}
 ): Promise<ModelsDevCatalog | undefined> {
   const url = options.url ?? MODELS_DEV_CATALOG_URL;
-  if (!url) {
-    return;
-  }
   const fetchImpl = options.fetch ?? globalThis.fetch;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const timeout =
-    timeoutMs > 0 && Number.isFinite(timeoutMs)
-      ? AbortSignal.timeout(timeoutMs)
-      : undefined;
-  const signal =
-    options.signal && timeout
-      ? AbortSignal.any([options.signal, timeout])
-      : (options.signal ?? timeout);
+  const signal = composeAbortSignal(
+    options.signal,
+    options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  );
   const response = await fetchImpl(url, signal ? { signal } : {}).catch(
     () => undefined
   );
-  if (options.signal?.aborted) {
-    return;
-  }
   const catalog = response?.ok
     ? modelsDevCatalog(await response.json().catch(() => undefined))
     : undefined;
-  if (options.signal?.aborted) {
-    return;
-  }
-  return catalog;
+  return signal?.aborted ? undefined : catalog;
 }
 
 async function fetchHeldCatalog(

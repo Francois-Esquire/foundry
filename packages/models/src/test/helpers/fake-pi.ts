@@ -4,20 +4,33 @@ export class FakePi implements CliProcess {
   readonly stdin: WritableStream<Uint8Array>;
   readonly stdout: ReadableStream<Uint8Array>;
   readonly stderr: ReadableStream<Uint8Array>;
+  readonly exited: Promise<{
+    readonly exitCode: number | null;
+    readonly signal?: string | null;
+  }>;
   readonly messages: Record<string, unknown>[] = [];
   killed = false;
+  stderrCanceled = false;
   private buffer = "";
   private readonly decoder = new TextDecoder("utf-8");
   private readonly encoder = new TextEncoder();
   private stdoutController!: ReadableStreamDefaultController<Uint8Array>;
+  private readonly exitDeferred = Promise.withResolvers<{
+    readonly exitCode: number | null;
+    readonly signal?: string | null;
+  }>();
 
   constructor() {
+    this.exited = this.exitDeferred.promise;
     this.stdout = new ReadableStream<Uint8Array>({
       start: (controller) => {
         this.stdoutController = controller;
       },
     });
     this.stderr = new ReadableStream<Uint8Array>({
+      cancel: () => {
+        this.stderrCanceled = true;
+      },
       start: () => undefined,
     });
     this.stdin = new WritableStream<Uint8Array>({
@@ -48,6 +61,18 @@ export class FakePi implements CliProcess {
     });
   }
 
+  emitExit(exitCode: number | null = 0, signal: string | null = null): void {
+    this.exitDeferred.resolve({ exitCode, signal });
+  }
+
+  emitError(error: Error): void {
+    this.exitDeferred.reject(error);
+  }
+
+  closeStdout(): void {
+    this.stdoutController.close();
+  }
+
   send(event: unknown): void {
     this.sendRaw(`${JSON.stringify(event)}\n`);
   }
@@ -60,8 +85,7 @@ export class FakePi implements CliProcess {
     this.stdoutController.enqueue(bytes);
   }
 
-  kill(): boolean {
+  kill(): void {
     this.killed = true;
-    return true;
   }
 }

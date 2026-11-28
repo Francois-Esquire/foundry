@@ -1,119 +1,224 @@
-export type CliProcessSignal = "SIGTERM" | "SIGKILL" | "SIGINT" | (string & {});
-
-export interface CliProcessExit {
-  readonly code?: number | null;
-  readonly signal?: string | null;
-}
+const DEFAULT_EXIT_DRAIN_TIMEOUT_MS = 1000;
+const NEWLINE_BYTE = 0x0a;
 
 export interface CliProcess {
-  readonly exited?: Promise<CliProcessExit>;
-  kill(signal?: CliProcessSignal): boolean;
-  on?(
-    event: "exit",
-    listener: (code: number | null, signal: string | null) => void
-  ): void;
-  on?(event: "error", listener: (error: Error) => void): void;
+  readonly exited: Promise<{
+    readonly exitCode: number | null;
+    readonly signal?: string | null;
+  }>;
+  kill(signal?: string): void | Promise<void>;
   readonly stderr?: ReadableStream<Uint8Array>;
   readonly stdin: WritableStream<Uint8Array>;
   readonly stdout: ReadableStream<Uint8Array>;
 }
 
-interface CliLineChannelMessages {
-  readonly aborted: string;
-  readonly closed: string;
-  readonly exited: string;
-  readonly oversized: string;
-  readonly stdin: string;
-  readonly stdout: string;
-  readonly transport: string;
-}
+export type CliLineChannelCloseReason =
+  | "aborted"
+  | "exited"
+  | "oversized"
+  | "stdin"
+  | "stdout"
+  | "transport";
 
 export interface CliLineChannelOptions {
-  readonly maxBufferChars: number;
-  readonly messages: CliLineChannelMessages;
-  readonly onClose: (error: Error) => void;
+  readonly exitDrainTimeoutMs?: number;
+  readonly label: string;
+  readonly maxLineBytes: number;
+  readonly onClose: (error: Error, reason?: CliLineChannelCloseReason) => void;
   readonly onLine: (line: string) => void;
   readonly signal: AbortSignal;
+}
+
+function closeMessage(
+  label: string,
+  reason: CliLineChannelCloseReason | "closed"
+): string {
+  switch (reason) {
+    case "aborted":
+      return `${label} process canceled.`;
+    case "closed":
+      return `${label} connection is closed.`;
+    case "exited":
+      return `${label} process exited.`;
+    case "oversized":
+      return `${label} protocol line exceeded size limit.`;
+    case "stdin":
+      return `${label} stdin transport failed.`;
+    case "stdout":
+      return `${label} stdout transport failed.`;
+    case "transport":
+      return `${label} transport failed.`;
+    default:
+      return `${label} connection closed.`;
+  }
 }
 
 export class CliLineChannel {
   private readonly child: CliProcess;
   private readonly signal: AbortSignal;
   private readonly options: CliLineChannelOptions;
+  private readonly exitDrainTimeoutMs: number;
   private readonly reader: ReadableStreamDefaultReader<Uint8Array>;
   private readonly writer: WritableStreamDefaultWriter<Uint8Array>;
+  private readonly stderrReader:
+    | ReadableStreamDefaultReader<Uint8Array>
+    | undefined;
   private readonly decoder = new TextDecoder("utf-8");
   private readonly encoder = new TextEncoder();
   private readonly abort: () => void;
-  private buffer = "";
+  private readonly stderrTask: Promise<void>;
+  private readonly done: Promise<void>;
+  private readonly pendingChunks: Uint8Array[] = [];
+  private pendingBytes = 0;
   private stopped: boolean;
+  private processExited: boolean;
+  private exitTimer: ReturnType<typeof setTimeout> | undefined;
+  private closeError: Error | undefined;
+  private streamsCanceled: Promise<void> | undefined;
   private writeChain: Promise<void> = Promise.resolve();
 
   constructor(child: CliProcess, options: CliLineChannelOptions) {
     this.child = child;
     this.stopped = false;
+    this.processExited = false;
     this.signal = options.signal;
     this.options = options;
+    this.exitDrainTimeoutMs =
+      options.exitDrainTimeoutMs ?? DEFAULT_EXIT_DRAIN_TIMEOUT_MS;
     this.reader = child.stdout.getReader();
     this.writer = child.stdin.getWriter();
-    this.abort = () => this.close(new Error(options.messages.aborted));
+    this.stderrReader = child.stderr?.getReader();
+    this.abort = () => this.closeWithReason("aborted");
 
-    if (child.stderr) {
-      child.stderr
-        .pipeTo(new WritableStream<Uint8Array>())
-        .catch(() => undefined);
-    }
-
-    child.on?.("exit", () => this.close(new Error(options.messages.exited)));
-    child.on?.("error", () =>
-      this.close(new Error(options.messages.transport))
-    );
-    child.exited?.then(
-      () => this.close(new Error(options.messages.exited)),
-      () => this.close(new Error(options.messages.transport))
+    child.exited.then(
+      () => {
+        this.processExited = true;
+        if (this.stopped) {
+          return;
+        }
+        this.exitTimer = setTimeout(() => {
+          this.exitTimer = undefined;
+          this.closeWithReason("exited");
+        }, this.exitDrainTimeoutMs);
+      },
+      () => {
+        this.processExited = true;
+        this.closeWithReason("transport");
+      }
     );
 
     options.signal.addEventListener("abort", this.abort, { once: true });
     if (options.signal.aborted) {
       this.abort();
-      return;
     }
 
-    this.pump().catch(() => undefined);
+    this.stderrTask = this.stderrReader
+      ? this.drainStderr(this.stderrReader)
+      : Promise.resolve();
+    this.done = this.pump();
   }
 
   get closed(): boolean {
     return this.stopped;
   }
 
+  get settled(): Promise<void> {
+    return this.done;
+  }
+
   writeLine(line: string): Promise<void> {
     if (this.stopped) {
-      return Promise.reject(new Error(this.options.messages.closed));
+      return Promise.reject(this.errorFor("closed"));
     }
     const bytes = this.encoder.encode(`${line}\n`);
     const result = this.writeChain.then(() => {
       if (this.stopped) {
-        throw new Error(this.options.messages.closed);
+        throw this.errorFor("closed");
       }
       return this.writer.write(bytes);
     });
     this.writeChain = result.catch(() => undefined);
     return result.catch((error: unknown) => {
-      this.close(new Error(this.options.messages.stdin));
+      this.closeWithReason("stdin");
       throw error;
     });
   }
 
   close(error: Error): void {
+    this.shutdown(error);
+  }
+
+  private errorFor(reason: CliLineChannelCloseReason | "closed"): Error {
+    return new Error(closeMessage(this.options.label, reason));
+  }
+
+  private closeWithReason(reason: CliLineChannelCloseReason): void {
+    this.shutdown(this.errorFor(reason), reason);
+  }
+
+  private clearExitTimer(): void {
+    if (this.exitTimer !== undefined) {
+      clearTimeout(this.exitTimer);
+      this.exitTimer = undefined;
+    }
+  }
+
+  private cancelStreams(error: Error): Promise<void> {
+    this.streamsCanceled ??= Promise.all([
+      this.reader.cancel().catch(() => undefined),
+      this.stderrReader?.cancel().catch(() => undefined),
+      this.writer.abort(error).catch(() => undefined),
+    ]).then(() => undefined);
+    return this.streamsCanceled;
+  }
+
+  private releaseLocks(): void {
+    for (const handle of [this.reader, this.writer, this.stderrReader]) {
+      if (!handle) {
+        continue;
+      }
+      try {
+        handle.releaseLock();
+      } catch {
+        // Ignore release errors when the underlying stream already detached.
+      }
+    }
+  }
+
+  private shutdown(error: Error, reason?: CliLineChannelCloseReason): void {
     if (this.stopped) {
       return;
     }
     this.stopped = true;
+    this.closeError = error;
+    this.clearExitTimer();
     this.signal.removeEventListener("abort", this.abort);
-    this.child.kill("SIGTERM");
-    this.reader.cancel().catch(() => undefined);
-    this.writer.abort(error).catch(() => undefined);
-    this.options.onClose(error);
+    this.pendingChunks.length = 0;
+    this.pendingBytes = 0;
+    if (!this.processExited) {
+      try {
+        Promise.resolve(this.child.kill("SIGTERM")).catch(() => undefined);
+      } catch {
+        // Ignore kill failures while tearing down the channel.
+      }
+    }
+    this.cancelStreams(error);
+    this.options.onClose(error, reason);
+  }
+
+  private async drainStderr(
+    reader: ReadableStreamDefaultReader<Uint8Array>
+  ): Promise<void> {
+    try {
+      while (!this.stopped) {
+        const { done } = await reader.read();
+        if (done) {
+          return;
+        }
+      }
+    } catch {
+      // Discard stderr read errors; stderr is not part of the JSON protocol.
+    }
   }
 
   private async pump(): Promise<void> {
@@ -124,47 +229,74 @@ export class CliLineChannel {
           return;
         }
         if (done) {
-          const tail = this.decoder.decode();
-          if (tail) {
-            this.consume(tail);
+          if (this.pendingBytes > 0) {
+            const line = this.decoder.decode(this.takePendingBytes());
+            if (line.trim() && !this.stopped) {
+              this.options.onLine(line);
+            }
           }
-          const remaining = this.buffer.trim();
-          this.buffer = "";
-          if (remaining && !this.stopped) {
-            this.options.onLine(remaining);
-          }
-          this.close(new Error(this.options.messages.exited));
+          this.closeWithReason("exited");
           return;
         }
-        if (value) {
-          this.consume(this.decoder.decode(value, { stream: true }));
+        if (value && value.byteLength > 0) {
+          this.consumeBytes(value);
         }
       }
     } catch {
-      this.close(new Error(this.options.messages.stdout));
+      this.closeWithReason("stdout");
+    } finally {
+      this.clearExitTimer();
+      this.signal.removeEventListener("abort", this.abort);
+      await this.cancelStreams(this.closeError ?? this.errorFor("exited"));
+      await Promise.all([this.stderrTask, this.writeChain]);
+      this.releaseLocks();
     }
   }
 
-  private consume(chunk: string): void {
-    this.buffer += chunk;
-    if (this.buffer.length > this.options.maxBufferChars) {
-      this.close(new Error(this.options.messages.oversized));
-      return;
+  private takePendingBytes(tail?: Uint8Array): Uint8Array {
+    const total = this.pendingBytes + (tail?.byteLength ?? 0);
+    const combined = new Uint8Array(total);
+    let offset = 0;
+    for (const part of this.pendingChunks) {
+      combined.set(part, offset);
+      offset += part.byteLength;
     }
-    let newline = this.buffer.indexOf("\n");
-    while (newline >= 0) {
-      const line = this.buffer.slice(0, newline);
-      this.buffer = this.buffer.slice(newline + 1);
-      if (this.stopped) {
+    if (tail && tail.byteLength > 0) {
+      combined.set(tail, offset);
+    }
+    this.pendingChunks.length = 0;
+    this.pendingBytes = 0;
+    return combined;
+  }
+
+  private consumeBytes(chunk: Uint8Array): void {
+    let offset = 0;
+    while (offset < chunk.byteLength && !this.stopped) {
+      const newline = chunk.indexOf(NEWLINE_BYTE, offset);
+      if (newline === -1) {
+        const tail = chunk.subarray(offset);
+        if (this.pendingBytes + tail.byteLength > this.options.maxLineBytes) {
+          this.closeWithReason("oversized");
+          return;
+        }
+        this.pendingChunks.push(tail.slice());
+        this.pendingBytes += tail.byteLength;
         return;
       }
+      const segment = chunk.subarray(offset, newline);
+      if (this.pendingBytes + segment.byteLength > this.options.maxLineBytes) {
+        this.closeWithReason("oversized");
+        return;
+      }
+      const bytes =
+        this.pendingChunks.length === 0
+          ? segment
+          : this.takePendingBytes(segment);
+      offset = newline + 1;
+      const line = this.decoder.decode(bytes);
       if (line.trim()) {
         this.options.onLine(line);
       }
-      if (this.stopped) {
-        return;
-      }
-      newline = this.buffer.indexOf("\n");
     }
   }
 }

@@ -31,26 +31,34 @@ export class FakeAppServer implements CliProcess {
   readonly stdin: WritableStream<Uint8Array>;
   readonly stdout: ReadableStream<Uint8Array>;
   readonly stderr: ReadableStream<Uint8Array>;
+  readonly exited: Promise<{
+    readonly exitCode: number | null;
+    readonly signal?: string | null;
+  }>;
   readonly resumeResponses = new Map<string, Record<string, unknown>>();
   readonly messages: Record<string, unknown>[] = [];
   killed = false;
+  stderrCanceled = false;
   private buffer = "";
   private readonly decoder = new TextDecoder("utf-8");
   private readonly encoder = new TextEncoder();
   private stdoutController!: ReadableStreamDefaultController<Uint8Array>;
-  private readonly exitListeners: ((
-    code: number | null,
-    signal: string | null
-  ) => void)[] = [];
-  private readonly errorListeners: ((error: Error) => void)[] = [];
+  private readonly exitDeferred = Promise.withResolvers<{
+    readonly exitCode: number | null;
+    readonly signal?: string | null;
+  }>();
 
   constructor() {
+    this.exited = this.exitDeferred.promise;
     this.stdout = new ReadableStream<Uint8Array>({
       start: (controller) => {
         this.stdoutController = controller;
       },
     });
     this.stderr = new ReadableStream<Uint8Array>({
+      cancel: () => {
+        this.stderrCanceled = true;
+      },
       start: () => undefined,
     });
     this.stdin = new WritableStream<Uint8Array>({
@@ -91,36 +99,16 @@ export class FakeAppServer implements CliProcess {
     }
   }
 
-  on(
-    event: "exit",
-    listener: (code: number | null, signal: string | null) => void
-  ): void;
-  on(event: "error", listener: (error: Error) => void): void;
-  on(
-    event: "exit" | "error",
-    listener:
-      | ((code: number | null, signal: string | null) => void)
-      | ((error: Error) => void)
-  ): void {
-    if (event === "exit") {
-      this.exitListeners.push(
-        listener as (code: number | null, signal: string | null) => void
-      );
-    } else {
-      this.errorListeners.push(listener as (error: Error) => void);
-    }
-  }
-
-  emitExit(code: number | null = 0, signal: string | null = null): void {
-    for (const listener of this.exitListeners) {
-      listener(code, signal);
-    }
+  emitExit(exitCode: number | null = 0, signal: string | null = null): void {
+    this.exitDeferred.resolve({ exitCode, signal });
   }
 
   emitError(error: Error): void {
-    for (const listener of this.errorListeners) {
-      listener(error);
-    }
+    this.exitDeferred.reject(error);
+  }
+
+  closeStdout(): void {
+    this.stdoutController.close();
   }
 
   private threadResult(message: Record<string, unknown>) {
@@ -144,9 +132,8 @@ export class FakeAppServer implements CliProcess {
     this.stdoutController.enqueue(bytes);
   }
 
-  kill(): boolean {
+  kill(): void {
     this.killed = true;
-    return true;
   }
 }
 

@@ -4,8 +4,4 @@ export {
   type CodexSubscriptionTokens,
   createCodexDriver,
 } from "../providers/codex/driver";
-export type {
-  CliProcess,
-  CliProcessExit,
-  CliProcessSignal,
-} from "../providers/harness/cli-process";
+export type { CliProcess } from "../providers/harness/cli-process";

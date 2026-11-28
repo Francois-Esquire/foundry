@@ -83,11 +83,8 @@ export class Models {
       ...this.observability.cost,
       ...options.cost,
     };
-    const effectiveEnabled = options.enabled ?? this.observability.enabled;
-    return beginTurnObservation(context, {
-      cost,
-      ...(effectiveEnabled === undefined ? {} : { enabled: effectiveEnabled }),
-    });
+    const enabled = options.enabled ?? this.observability.enabled ?? true;
+    return beginTurnObservation(context, { cost, enabled });
   }
 
   readonly observeAgentTurn: ObserveTurn = ({ sessionId, model }) =>

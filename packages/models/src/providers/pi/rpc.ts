@@ -1,7 +1,7 @@
 import { CliLineChannel, type CliProcess } from "../harness/cli-process";
 import { record } from "../harness/payload";
 
-const MAX_RECORD_CHARS = 16 * 1024 * 1024;
+const MAX_RECORD_BYTES = 16 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 30_000;
 
 export class PiRpc {
@@ -16,6 +16,8 @@ export class PiRpc {
   >();
   private delivery: Promise<void> = Promise.resolve();
   private readonly channel: CliLineChannel;
+  private closeNotified: boolean;
+  private readonly notifyClose: (error: Error) => void;
 
   constructor(
     child: CliProcess,
@@ -23,24 +25,33 @@ export class PiRpc {
     receive: (event: Record<string, unknown>) => Promise<void>,
     onClose: (error: Error) => void
   ) {
+    this.closeNotified = false;
+    this.notifyClose = (error) => {
+      if (this.closeNotified) {
+        return;
+      }
+      this.closeNotified = true;
+      onClose(error);
+    };
     this.channel = new CliLineChannel(child, {
-      maxBufferChars: MAX_RECORD_CHARS,
-      messages: {
-        aborted: "Pi connection closed.",
-        closed: "Pi connection is closed.",
-        exited: "Pi process exited.",
-        oversized: "Pi protocol record exceeded the size limit.",
-        stdin: "Pi input failed.",
-        stdout: "Pi output failed.",
-        transport: "Pi process failed to start.",
-      },
-      onClose: (error) => {
+      label: "Pi",
+      maxLineBytes: MAX_RECORD_BYTES,
+      onClose: (error, reason) => {
         for (const { reject, timer } of this.pending.values()) {
           clearTimeout(timer);
           reject(error);
         }
         this.pending.clear();
-        onClose(error);
+        if (reason === "exited") {
+          const onAbort = () => this.notifyClose(error);
+          signal.addEventListener("abort", onAbort, { once: true });
+          this.delivery.finally(() => {
+            signal.removeEventListener("abort", onAbort);
+            this.notifyClose(error);
+          });
+          return;
+        }
+        this.notifyClose(error);
       },
       onLine: (line) => {
         try {
@@ -106,6 +117,7 @@ export class PiRpc {
 
   private fail(error: Error): void {
     this.channel.close(error);
+    this.notifyClose(error);
   }
 
   close(): void {

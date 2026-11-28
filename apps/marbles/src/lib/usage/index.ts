@@ -94,9 +94,42 @@ export type PriceLookup = (
   model: string
 ) => PriceBasis | undefined;
 
-export function catalogPrices(models: Models): PriceLookup {
+function isModelsDevIndex(
+  source: ModelsDevCatalog | ModelsDevIndex
+): source is ModelsDevIndex {
+  return (
+    source.byBare instanceof Map &&
+    source.byPath instanceof Map &&
+    typeof source.catalog === "object"
+  );
+}
+
+export function catalogPrices(
+  models: Models,
+  supplied?: ModelsDevCatalog | ModelsDevIndex
+): PriceLookup {
   let cachedCatalog: ModelsDevCatalog | undefined;
   let cachedIndex: ModelsDevIndex | undefined;
+
+  const resolveIndex = (): ModelsDevIndex | undefined => {
+    if (supplied !== undefined) {
+      if (isModelsDevIndex(supplied)) {
+        return supplied;
+      }
+      cachedIndex ??= indexModelsDev(supplied);
+      return cachedIndex;
+    }
+    const catalog = loadedModelsDev();
+    if (!catalog) {
+      return;
+    }
+    if (cachedCatalog !== catalog || cachedIndex === undefined) {
+      cachedCatalog = catalog;
+      cachedIndex = indexModelsDev(catalog);
+    }
+    return cachedIndex;
+  };
+
   return (provider, model) => {
     const row = models.providers
       .find((entry) => entry.id === provider)
@@ -107,15 +140,11 @@ export function catalogPrices(models: Models): PriceLookup {
         reference: `@foundry/models ${provider}/${model}`,
       };
     }
-    const catalog = loadedModelsDev();
-    if (!(row && catalog)) {
+    const index = row ? resolveIndex() : undefined;
+    if (!(row && index)) {
       return;
     }
-    if (cachedCatalog !== catalog || cachedIndex === undefined) {
-      cachedCatalog = catalog;
-      cachedIndex = indexModelsDev(catalog);
-    }
-    const [listed] = enrichFromModelsDev([row], cachedIndex);
+    const [listed] = enrichFromModelsDev([row], index);
     return listed?.costs
       ? {
           rates: structuredClone(listed.costs),

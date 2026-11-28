@@ -6,7 +6,8 @@ import {
 import type { ModelKind, ProviderModelDefinition } from "../model-definition";
 import type { Provider } from "../provider";
 import {
-  composeDiscoverySignal,
+  composeAbortSignal,
+  fetchWithHeaders,
   type HttpDiscoveryOptions,
   type HttpFetch,
   type HttpHeaderSource,
@@ -49,11 +50,12 @@ export async function gatewayModels(
   options: HttpDiscoveryOptions = {}
 ): Promise<ProviderModelDefinition[]> {
   const fetchImpl = options.fetch ?? config.fetch ?? globalThis.fetch;
-  const signal = composeDiscoverySignal(
+  const signal = composeAbortSignal(
     options.signal,
     options.timeoutMs ?? config.timeoutMs
   );
-  const headers = await resolveHeaders(config.apiKey, config.headers);
+  const headers = await resolveHeaders(config.apiKey, config.headers, signal);
+  signal?.throwIfAborted();
   const response = await fetchImpl(urlFor(config, "/models"), {
     headers,
     ...(signal ? { signal } : {}),
@@ -62,7 +64,6 @@ export async function gatewayModels(
     throw new Error(`GET /models answered ${response.status}`);
   }
   const body: unknown = await response.json().catch(() => undefined);
-  options.signal?.throwIfAborted();
   signal?.throwIfAborted();
   const data = (body as { data?: unknown } | undefined)?.data;
   if (!Array.isArray(data)) {
@@ -83,9 +84,21 @@ export function gatewayProvider(options: GatewayProviderOptions): Provider {
   const { config } = options;
 
   const url = ({ path }: { path: string }) => urlFor(config, path);
-  const headers = () => resolveHeaders(config.apiKey, config.headers);
+  const dynamicHeaders =
+    typeof config.headers === "function" ? config.headers : undefined;
+  const staticHeaders = dynamicHeaders ? undefined : config.headers;
+  const headers = () => resolveHeaders(config.apiKey, staticHeaders);
+  const fetch =
+    dynamicHeaders !== undefined || config.timeoutMs !== undefined
+      ? fetchWithHeaders({
+          baseFetch: config.fetch,
+          headers: dynamicHeaders,
+          timeoutMs: config.timeoutMs,
+        })
+      : (config.fetch as typeof globalThis.fetch | undefined);
+
   const settings = () => ({
-    ...(config.fetch ? { fetch: config.fetch as typeof globalThis.fetch } : {}),
+    ...(fetch ? { fetch } : {}),
     headers,
     includeUsage: true,
     provider: id,

@@ -5,7 +5,7 @@ interface OpenAICompatCall {
   options: {
     provider: string;
     url: (params: { modelId: string; path: string }) => string;
-    headers: () => Record<string, string | undefined>;
+    headers: () => Promise<Record<string, string | undefined>>;
   };
 }
 
@@ -120,19 +120,19 @@ describe("gatewayProvider", () => {
     expect(url).toBe("http://gw/chat?v=1");
   });
 
-  it("headers() includes Authorization + custom headers", () => {
+  it("headers() includes Authorization + custom headers", async () => {
     const provider = gatewayProvider({
       config: { apiKey: "k", baseURL: "http://gw", headers: { "x-a": "b" } },
       models,
     });
     provider.languageModel("m");
-    expect(chatCalls[0]?.options.headers()).toEqual({
+    expect(await chatCalls[0]?.options.headers()).toEqual({
       Authorization: "Bearer k",
       "x-a": "b",
     });
   });
 
-  it("is unavailable without a key, and sends the key it was given", () => {
+  it("is unavailable without a key, and sends the key it was given", async () => {
     expect(
       gatewayProvider({ config: { baseURL: "http://gw" }, models }).available
     ).toBe(false);
@@ -142,6 +142,8 @@ describe("gatewayProvider", () => {
     });
     expect(provider.available).toBe(true);
     provider.languageModel("m");
-    expect(chatCalls[0]?.options.headers().Authorization).toBe("Bearer new");
+    expect((await chatCalls[0]?.options.headers())?.Authorization).toBe(
+      "Bearer new"
+    );
   });
 });

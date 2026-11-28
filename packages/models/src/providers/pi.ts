@@ -1,5 +1,6 @@
 import { wrapLanguageModel } from "ai";
 import { deferredLanguageModel } from "../deferred-language-model";
+import { createRetryableLazy } from "../lazy";
 import type { ModelKind, ProviderModelDefinition } from "../model-definition";
 import type { Provider } from "../provider";
 
@@ -53,26 +54,14 @@ export const PI_DEFAULT_MODELS: ProviderModelDefinition[] = [
 ];
 
 export function piProvider(options: PiProviderOptions = {}): Provider {
-  let client: ReturnType<typeof build> | undefined;
-  const open = () => {
-    if (client === undefined) {
-      const pending = build(options.config ?? {});
-      client = pending;
-      pending.catch(() => {
-        if (client === pending) {
-          client = undefined;
-        }
-      });
-    }
-    return client;
-  };
+  const client = createRetryableLazy(() => build(options.config ?? {}));
   return {
     get available() {
       return options.config?.available ?? false;
     },
     ...(options.defaults ? { defaults: options.defaults } : {}),
     dispose: async () => {
-      const opened = await client?.catch(() => undefined);
+      const opened = await client.current()?.catch(() => undefined);
       await opened?.dispose();
     },
     id: options.id ?? "pi",
@@ -80,7 +69,7 @@ export function piProvider(options: PiProviderOptions = {}): Provider {
       deferredLanguageModel("pi", modelId, async () =>
         wrapLanguageModel({
           middleware: [],
-          model: (await open()).languageModel(
+          model: (await client.get()).languageModel(
             modelId,
             selection?.workingDirectory
               ? { cwd: selection.workingDirectory }

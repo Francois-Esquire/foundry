@@ -1,7 +1,7 @@
 import { CliLineChannel, type CliProcess } from "../harness/cli-process";
 import { record } from "../harness/payload";
 
-const MAX_FRAME_CHARS = 8 * 1024 * 1024;
+const MAX_FRAME_BYTES = 8 * 1024 * 1024;
 
 export class AppServerConnection {
   private readonly pending = new Map<
@@ -16,6 +16,8 @@ export class AppServerConnection {
     id?: string | number
   ) => Promise<void>;
   private delivery: Promise<void> = Promise.resolve();
+  private closeNotified: boolean;
+  private readonly notifyClose: (error: Error) => void;
 
   constructor(
     child: CliProcess,
@@ -28,23 +30,32 @@ export class AppServerConnection {
     onClose: (error: Error) => void = () => undefined
   ) {
     this.receive = receive;
+    this.closeNotified = false;
+    this.notifyClose = (error) => {
+      if (this.closeNotified) {
+        return;
+      }
+      this.closeNotified = true;
+      onClose(error);
+    };
     this.channel = new CliLineChannel(child, {
-      maxBufferChars: MAX_FRAME_CHARS,
-      messages: {
-        aborted: "Codex process canceled.",
-        closed: "Codex app-server connection is closed.",
-        exited: "Codex app-server exited.",
-        oversized: "Codex protocol frame exceeded 8 MiB.",
-        stdin: "Codex stdin transport failed.",
-        stdout: "Codex stdout transport failed.",
-        transport: "Codex app-server transport failed.",
-      },
-      onClose: (error) => {
+      label: "Codex app-server",
+      maxLineBytes: MAX_FRAME_BYTES,
+      onClose: (error, reason) => {
         for (const pending of this.pending.values()) {
           pending.reject(error);
         }
         this.pending.clear();
-        onClose(error);
+        if (reason === "exited") {
+          const onAbort = () => this.notifyClose(error);
+          signal.addEventListener("abort", onAbort, { once: true });
+          this.delivery.finally(() => {
+            signal.removeEventListener("abort", onAbort);
+            this.notifyClose(error);
+          });
+          return;
+        }
+        this.notifyClose(error);
       },
       onLine: (line) => {
         try {
@@ -93,6 +104,7 @@ export class AppServerConnection {
 
   close(error = new Error("Codex connection closed.")): void {
     this.channel.close(error);
+    this.notifyClose(error);
   }
 
   private write(message: unknown): void {

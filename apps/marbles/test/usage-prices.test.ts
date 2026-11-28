@@ -125,6 +125,35 @@ it("prices nothing when models.dev cannot be read, and throws nothing", async ()
   hold.release();
 });
 
+it("prices from a directly supplied catalog or index without holdModelsDev()", async () => {
+  const { catalogPrices, loadedModelsDev } = await pricing();
+  const { indexModelsDev, modelsDevCatalog } = await import(
+    "@foundry/models/catalog/models-dev"
+  );
+  expect(loadedModelsDev()).toBeUndefined();
+  const catalog = modelsDevCatalog(PAYLOAD);
+  if (!catalog) {
+    throw new Error("expected parsed catalog");
+  }
+
+  const fromCatalog = catalogPrices(manager(ROW), catalog)(
+    "codex",
+    "gpt-5-mini"
+  );
+  expect(fromCatalog).toEqual({
+    rates: { input: 0.25, output: 2 },
+    reference: "models.dev codex/gpt-5-mini",
+  });
+
+  const index = indexModelsDev(catalog);
+  const fromIndex = catalogPrices(manager(ROW), index)("codex", "gpt-5-mini");
+  expect(fromIndex).toEqual({
+    rates: { input: 0.25, output: 2 },
+    reference: "models.dev codex/gpt-5-mini",
+  });
+  expect(loadedModelsDev()).toBeUndefined();
+});
+
 function hangingFetch() {
   const fetch = vi.fn(
     (_url: string, init?: RequestInit) =>

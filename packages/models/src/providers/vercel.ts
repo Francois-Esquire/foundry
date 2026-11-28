@@ -6,8 +6,8 @@ import {
 import type { ModelKind, ProviderModelDefinition } from "../model-definition";
 import type { Provider } from "../provider";
 import {
-  composeDiscoverySignal,
-  fetchWithDynamicHeaders,
+  composeAbortSignal,
+  fetchWithHeaders,
   type HttpDiscoveryOptions,
   type HttpFetch,
   type HttpHeaderSource,
@@ -35,6 +35,7 @@ export interface VercelProviderOptions {
 }
 
 const VERCEL_GATEWAY_BASE_URL = "https://ai-gateway.vercel.sh/v1";
+const CUSTOM_AUTH_SENTINEL = "__foundry_vercel_custom_auth__";
 const TRAILING_SLASHES = /\/+$/;
 
 export async function vercelModels(
@@ -44,11 +45,12 @@ export async function vercelModels(
   const url = new URL(config.baseURL ?? VERCEL_GATEWAY_BASE_URL);
   url.pathname = `${url.pathname.replace(TRAILING_SLASHES, "")}/models`;
   const fetchImpl = options.fetch ?? config.fetch ?? globalThis.fetch;
-  const signal = composeDiscoverySignal(
+  const signal = composeAbortSignal(
     options.signal,
     options.timeoutMs ?? config.timeoutMs
   );
-  const headers = await resolveHeaders(config.apiKey, config.headers);
+  const headers = await resolveHeaders(config.apiKey, config.headers, signal);
+  signal?.throwIfAborted();
   const response = await fetchImpl(url.toString(), {
     headers,
     ...(signal ? { signal } : {}),
@@ -57,7 +59,6 @@ export async function vercelModels(
     throw new Error(`GET /models answered ${response.status}`);
   }
   const payload: unknown = await response.json().catch(() => undefined);
-  options.signal?.throwIfAborted();
   signal?.throwIfAborted();
   const models = parseVercelRest(payload);
   if (models === undefined) {
@@ -93,16 +94,26 @@ export function vercelProvider(options: VercelProviderOptions = {}): Provider {
 }
 
 function build(config: VercelProviderConfig) {
-  const fetch =
-    typeof config.headers === "function"
-      ? fetchWithDynamicHeaders(config.headers, config.fetch)
-      : (config.fetch as typeof globalThis.fetch | undefined);
+  const hasApiKey = Boolean(config.apiKey?.trim());
+  const usesCustomAuth =
+    !hasApiKey &&
+    (hasConfiguredHeaders(config.headers) || config.available === true);
+  const needsWrappedFetch =
+    usesCustomAuth ||
+    config.headers !== undefined ||
+    config.timeoutMs !== undefined;
+  const fetch = needsWrappedFetch
+    ? fetchWithHeaders({
+        baseFetch: config.fetch,
+        headers: config.headers,
+        ...(usesCustomAuth ? { stripSentinel: CUSTOM_AUTH_SENTINEL } : {}),
+        timeoutMs: config.timeoutMs,
+      })
+    : (config.fetch as typeof globalThis.fetch | undefined);
+
   return createGateway({
-    apiKey: config.apiKey,
+    apiKey: usesCustomAuth ? CUSTOM_AUTH_SENTINEL : config.apiKey,
     baseURL: config.baseURL,
     ...(fetch ? { fetch } : {}),
-    ...(config.headers !== undefined && typeof config.headers !== "function"
-      ? { headers: { ...config.headers } }
-      : {}),
   });
 }
