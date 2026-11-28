@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { applyChange } from "../change";
+import { applyCreateBatch, applyUpdateBatch } from "../change";
 import { TaskError } from "../errors";
-import { MAX_OPERATIONS_PER_CHANGE } from "../operations";
+import { MAX_BATCH_SIZE } from "../operations";
 import { taskPageSchema } from "../queries";
 import type { TaskId } from "../schema";
 import type { TaskStore, TaskStoreListQuery } from "../store/index";
@@ -13,7 +13,7 @@ import { libsqlDatabases } from "./helpers/sqlite";
 describe("Tasks cloud-readiness fixes", () => {
   const databases = libsqlDatabases("memory");
 
-  it("avoids snapshot() on hot paths and batches #relationsFor via store.list({ ids })", async () => {
+  it("avoids snapshot() on hot paths including create, move, subtree reads, and batches #relationsFor", async () => {
     const inner = new MemoryTaskStore();
     let snapshotCalls = 0;
     const getCalls: TaskId[] = [];
@@ -38,14 +38,18 @@ describe("Tasks cloud-readiness fixes", () => {
 
     const setup = new Tasks({ store: inner });
     const pre = await setup.create({ title: "Pre" });
-    const center = await setup.create(
-      { title: "Center" },
-      { dependsOn: [{ id: pre.id }] }
-    );
-    const dep = await setup.create(
-      { title: "Dep" },
-      { dependsOn: [{ id: center.id }] }
-    );
+    const center = await setup.create({
+      dependsOn: [pre.id],
+      title: "Center",
+    });
+    const child = await setup.create({
+      parentId: center.id,
+      title: "Child",
+    });
+    const dep = await setup.create({
+      dependsOn: [center.id],
+      title: "Dep",
+    });
 
     const tasks = new Tasks({ store: spyingStore });
     const solo = await tasks.create({ title: "Solo" });
@@ -53,10 +57,18 @@ describe("Tasks cloud-readiness fixes", () => {
     expect(await tasks.availability(pre.id)).toEqual({ kind: "ready" });
     expect((await tasks.ready()).items.map((t) => t.id)).toEqual([
       pre.id,
+      child.id,
       solo.id,
     ]);
-    await tasks.start(pre.id);
+    await tasks.start(pre.id, { requireReady: true });
     expect(await tasks.availability(pre.id)).toEqual({ kind: "active" });
+
+    const tree = await tasks.get(center.id, { depth: 2 });
+    expect(tree?.subtasks?.map((t) => t.id)).toEqual([child.id]);
+    const moved = await tasks.move(center.id, solo.id);
+    expect(moved.path).toBe(`${solo.path}000001`);
+    expect((await tasks.get(child.id))?.path).toBe(`${moved.path}000001`);
+    await tasks.move(center.id, null);
 
     getCalls.length = 0;
     listQueries.length = 0;
@@ -67,12 +79,13 @@ describe("Tasks cloud-readiness fixes", () => {
     expect(listQueries).toHaveLength(1);
     expect(new Set(listQueries[0]?.ids)).toEqual(new Set([pre.id, dep.id]));
 
+    await tasks.removeDependency(center.id, pre.id);
     await tasks.remove(solo.id);
     expect(snapshotCalls).toBe(0);
   });
 
   it.each(["memory", "sqlite"] as const)(
-    "enforces store.list({ ids }) and expectedUpdatedAt CAS (incl. null create-if-absent) in %s store",
+    "enforces store.list({ ids, pathPrefix }) and expectedUpdatedAt CAS (incl. null create-if-absent) in %s store",
     async (kind) => {
       const db = kind === "sqlite" ? await databases.open() : undefined;
       const store =
@@ -94,10 +107,11 @@ describe("Tasks cloud-readiness fixes", () => {
       ).rejects.toMatchObject({ code: "conflict" });
 
       const other = new Tasks({ store });
-      const child = await other.create(
-        { status: "active", title: "Child" },
-        { parent: { id: root.id } }
-      );
+      const child = await other.create({
+        parentId: root.id,
+        status: "active",
+        title: "Child",
+      });
       const reader =
         db === undefined
           ? store
@@ -116,82 +130,54 @@ describe("Tasks cloud-readiness fixes", () => {
           })
         ).map((t) => t.id)
       ).toEqual([child.id]);
+      expect(
+        (await reader.list({ pathPrefix: root.path })).map((t) => t.id)
+      ).toEqual([root.id, child.id]);
     }
   );
 
-  it("enforces parentGate on grandparents for same-batch { key } task.set_status(requireReady)", async () => {
+  it("enforces parentGate on grandparents for batch update requireReady", async () => {
     const store = new MemoryTaskStore();
     const tasks = new Tasks({ parentGate: true, store });
     const grandparent = await tasks.create({ title: "Grandparent" });
-    const parent = await tasks.create(
-      { status: "active", title: "Parent" },
-      { parent: { id: grandparent.id } }
-    );
+    const parent = await tasks.create({
+      parentId: grandparent.id,
+      status: "active",
+      title: "Parent",
+    });
+    const child = await tasks.create({
+      parentId: parent.id,
+      title: "Child",
+    });
 
     await expect(
-      tasks.change({
-        operations: [
-          {
-            input: { title: "Child" },
-            key: "child",
-            kind: "task.create",
-            parent: { id: parent.id },
-          },
-          {
-            kind: "task.set_status",
-            requireReady: true,
-            status: "active",
-            task: { key: "child" },
-          },
-        ],
-      })
+      tasks.start(child.id, { requireReady: true })
     ).rejects.toMatchObject({
       code: "not_ready",
       message: expect.stringContaining(grandparent.id),
     });
 
-    await tasks.start(grandparent.id);
-    const result = await tasks.change({
-      operations: [
-        {
-          input: { title: "Child" },
-          key: "child",
-          kind: "task.create",
-          parent: { id: parent.id },
-        },
-        {
-          kind: "task.set_status",
-          requireReady: true,
-          status: "active",
-          task: { key: "child" },
-        },
-      ],
-    });
-    expect(result.tasks.find((t) => t.title === "Child")?.status).toBe(
-      "active"
-    );
+    const [, startedChild] = await tasks.update([
+      { id: grandparent.id, status: "active" },
+      { id: child.id, requireReady: true, status: "active" },
+    ]);
+    expect(startedChild?.status).toBe("active");
   });
 
-  it("walks ancestor chains past pre-loaded dependency parents and generated-ID same-batch { id } ready checks", async () => {
+  it("walks ancestor chains past pre-loaded dependency parents for parentGate checks", async () => {
     const store = new MemoryTaskStore();
-    let seq = 0;
-    const tasks = new Tasks({
-      id: () => {
-        seq += 1;
-        return `gen-${seq}`;
-      },
-      parentGate: true,
-      store,
-    });
+    const tasks = new Tasks({ parentGate: true, store });
     const grandparent = await tasks.create({ title: "Grandparent" });
-    const parent = await tasks.create(
-      { status: "completed", title: "Parent" },
-      { parent: { id: grandparent.id } }
-    );
-    const child = await tasks.create(
-      { title: "Child" },
-      { dependsOn: [{ id: parent.id }], parent: { id: parent.id } }
-    );
+    const parent = await tasks.create({
+      parentId: grandparent.id,
+      status: "completed",
+      title: "Parent",
+    });
+    const child = await tasks.create({
+      dependsOn: [parent.id],
+      parentId: parent.id,
+      title: "Child",
+    });
 
     expect(await tasks.availability(child.id)).toEqual({
       blockedBy: [],
@@ -199,38 +185,18 @@ describe("Tasks cloud-readiness fixes", () => {
       waitingOn: [grandparent.id],
     });
     await expect(
-      tasks.change({
-        operations: [
-          {
-            kind: "task.set_status",
-            requireReady: true,
-            status: "active",
-            task: { id: child.id },
-          },
-        ],
-      })
+      tasks.start(child.id, { requireReady: true })
     ).rejects.toMatchObject({
       code: "not_ready",
       message: expect.stringContaining(grandparent.id),
     });
 
-    const nextGeneratedId = `tk-gen-${seq + 1}`;
+    const solo = await tasks.create({ title: "Solo" });
     await expect(
-      tasks.change({
-        operations: [
-          {
-            input: { title: "BatchChild" },
-            key: "batch-child",
-            kind: "task.create",
-            parent: { id: parent.id },
-          },
-          {
-            kind: "task.set_status",
-            requireReady: true,
-            status: "active",
-            task: { id: nextGeneratedId },
-          },
-        ],
+      tasks.update(solo.id, {
+        parentId: parent.id,
+        requireReady: true,
+        status: "active",
       })
     ).rejects.toMatchObject({
       code: "not_ready",
@@ -238,11 +204,11 @@ describe("Tasks cloud-readiness fixes", () => {
     });
   });
 
-  it("guards expand() cycles/depth, caps applyChange operations, and makes taskPageSchema.total optional", async () => {
+  it("guards expand() cycles/depth, caps batch sizes, and makes taskPageSchema.total optional", async () => {
     const store = new MemoryTaskStore();
     const tasks = new Tasks({ store });
     const a = await tasks.create({ title: "A" });
-    const b = await tasks.create({ title: "B" }, { parent: { id: a.id } });
+    const b = await tasks.create({ parentId: a.id, title: "B" });
     await store.commit({ putTasks: [{ ...a, parentId: b.id }] });
 
     const node = await tasks.get(a.id, { depth: 5 });
@@ -250,21 +216,33 @@ describe("Tasks cloud-readiness fixes", () => {
     expect(node?.subtasks?.[0]?.subtasks).toEqual([]);
     await expect(tasks.get(a.id, { depth: 100 })).rejects.toThrow(RangeError);
 
-    const tooMany = Array.from(
-      { length: MAX_OPERATIONS_PER_CHANGE + 1 },
-      (_, i) => ({
-        input: { title: `T${i}` },
-        key: `k${i}`,
-        kind: "task.create" as const,
-      })
+    const tooManyCreates = Array.from(
+      { length: MAX_BATCH_SIZE + 1 },
+      (_, i) => ({ title: `T${i}` })
     );
-    expect(() =>
-      applyChange(
-        { dependencies: [], tasks: [] },
-        { operations: tooMany },
-        () => "2026-01-01T00:00:00.000Z"
-      )
-    ).toThrow(TaskError);
+    const tooManyUpdates = Array.from(
+      { length: MAX_BATCH_SIZE + 1 },
+      (_, i) => ({ id: `t${i}`, title: `T${i}` })
+    );
+    for (const run of [
+      () =>
+        applyCreateBatch({ dependencies: [], tasks: [] }, tooManyCreates, {
+          now: () => "2026-01-01T00:00:00.000Z",
+        }),
+      () =>
+        applyUpdateBatch({ dependencies: [], tasks: [] }, tooManyUpdates, {
+          now: () => "2026-01-01T00:00:00.000Z",
+        }),
+    ]) {
+      expect(run).toThrow(TaskError);
+      expect(run).toThrow(
+        expect.objectContaining({
+          code: "invalid_operation",
+          message: expect.stringContaining(`maximum of ${MAX_BATCH_SIZE}`),
+        })
+      );
+    }
+
     expect(taskPageSchema.parse({ items: [] })).toEqual({ items: [] });
   });
 });

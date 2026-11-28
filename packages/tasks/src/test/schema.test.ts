@@ -14,14 +14,17 @@ async function history(): Promise<RecordingStore> {
   const store = new RecordingStore();
   const tasks = new Tasks({ clock, store });
   const epic = await tasks.create({ tags: ["api"], title: "Epic" });
-  const design = await tasks.create(
-    { description: "first", title: "Design" },
-    { parent: { id: epic.id } }
-  );
-  const build = await tasks.create(
-    { metadata: { size: "m" }, title: "Build" },
-    { dependsOn: [{ id: design.id }], parent: { id: epic.id } }
-  );
+  const design = await tasks.create({
+    description: "first",
+    parentId: epic.id,
+    title: "Design",
+  });
+  const build = await tasks.create({
+    dependsOn: [design.id],
+    metadata: { size: "m" },
+    parentId: epic.id,
+    title: "Build",
+  });
   await tasks.complete(design.id);
   await tasks.update(build.id, { metadata: { size: null } });
   await tasks.remove(build.id);
@@ -72,6 +75,8 @@ describe("record schemas", () => {
       [{ ...epic, status: "done" }],
       [{ ...epic, createdAt: "yesterday" }],
       [{ ...epic, id: "" }],
+      [{ ...epic, path: "bad" }],
+      [{ ...epic, depth: 99 }],
       [{ ...epic, extra: true }],
     ]) {
       expect(

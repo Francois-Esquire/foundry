@@ -4,21 +4,20 @@ export { assemble, Prompt, PromptError, prompts, ref } from "@foundry/prompts";
 export type {
   CreateTaskInput,
   DepthOptions,
+  StartOptions,
   TagQuery,
   Task,
   TaskAvailability,
-  TaskChange,
-  TaskChangeResult,
   TaskDelta,
+  TaskDependenciesPatch,
   TaskEvent,
   TaskNode,
-  TaskOperation,
   TaskQuery,
-  TaskRef,
   TaskRelations,
   TaskStatus,
   TaskToken,
-  UpdateTaskInput,
+  TaskUpdateEntry,
+  TaskUpdatePatch,
 } from "@foundry/tasks";
 export { TaskError, Tasks } from "@foundry/tasks";
 export { MemoryTaskStore } from "@foundry/tasks/store/memory";
