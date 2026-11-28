@@ -89,6 +89,8 @@ export interface CreateInstallationInput {
 
 export interface InstallationTransitionInput {
   readonly expectedGeneration: number;
+  readonly expectedHolder?: string | null;
+  readonly expectedLeaseExpiresAt?: Date | null;
   readonly installationId: InstallationId;
   readonly now: Date;
 }
@@ -716,7 +718,10 @@ export class Modules {
   #change<Result>(
     target: Pick<
       InstallationTransitionInput,
-      "expectedGeneration" | "installationId"
+      | "expectedGeneration"
+      | "expectedHolder"
+      | "expectedLeaseExpiresAt"
+      | "installationId"
     >,
     rule: (
       stored: StoredInstallation,
@@ -724,18 +729,34 @@ export class Modules {
     ) => InstallationChange<Result> | Promise<InstallationChange<Result>>
   ): Promise<Result> {
     return this.#exclusive(async (store) => {
-      const stored = atGeneration(
+      const stored = atPrecondition(
         await store.getInstallation(target.installationId),
-        target.installationId,
-        target.expectedGeneration
+        target
       );
       const { next, result } = await rule(stored, store);
+      const hasLeaseCas =
+        target.expectedHolder !== undefined ||
+        target.expectedLeaseExpiresAt !== undefined;
       await store.commit({
-        preconditions: {
-          installationGenerations: {
-            [target.installationId]: target.expectedGeneration,
-          },
-        },
+        preconditions: hasLeaseCas
+          ? {
+              installationLeases: {
+                [target.installationId]: {
+                  generation: target.expectedGeneration,
+                  ...(target.expectedHolder === undefined
+                    ? {}
+                    : { holder: target.expectedHolder }),
+                  ...(target.expectedLeaseExpiresAt === undefined
+                    ? {}
+                    : { leaseExpiresAt: target.expectedLeaseExpiresAt }),
+                },
+              },
+            }
+          : {
+              installationGenerations: {
+                [target.installationId]: target.expectedGeneration,
+              },
+            },
         putInstallations: [next],
       });
       return result;
@@ -802,6 +823,41 @@ async function assertModuleVersion(
       `Content ${version.contentId} does not belong to a registered Module`
     );
   }
+}
+
+function atPrecondition(
+  stored: StoredInstallation | null,
+  target: Pick<
+    InstallationTransitionInput,
+    | "expectedGeneration"
+    | "expectedHolder"
+    | "expectedLeaseExpiresAt"
+    | "installationId"
+  >
+): StoredInstallation {
+  const checked = atGeneration(
+    stored,
+    target.installationId,
+    target.expectedGeneration
+  );
+  if (
+    target.expectedHolder !== undefined &&
+    checked.installation.holder !== target.expectedHolder
+  ) {
+    throw new ModuleStoreConflictError(
+      `Installation ${target.installationId} holder is ${String(checked.installation.holder)}, not ${String(target.expectedHolder)}`
+    );
+  }
+  if (target.expectedLeaseExpiresAt !== undefined) {
+    const actualMs = checked.installation.leaseExpiresAt?.getTime() ?? null;
+    const expectedMs = target.expectedLeaseExpiresAt?.getTime() ?? null;
+    if (actualMs !== expectedMs) {
+      throw new ModuleStoreConflictError(
+        `Installation ${target.installationId} lease expiry changed`
+      );
+    }
+  }
+  return checked;
 }
 
 function atGeneration(

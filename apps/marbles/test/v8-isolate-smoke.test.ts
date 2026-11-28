@@ -76,6 +76,7 @@ import {
   MODULE_MIME,
   Modules,
   moduleIdSchema,
+  parseModuleManifest,
   runtimeInstanceIdSchema,
 } from "@foundry/modules";
 import {
@@ -330,13 +331,13 @@ globalThis.__smokeResult = (async () => {
 
   const modules = new Modules({ store: new MemoryModuleStore() });
   const moduleArtifacts = new Artifacts({ store: new MemoryArtifactStore() });
-  const modManifest = {
+  const modManifest = parseModuleManifest({
     capabilities: [],
     compatibility: { gateway: "1", runtime: "bun@1" },
     format: "foundry.module-manifest/1",
     program: { entry: "outputs/program/server.js" },
     views: { home: { path: "/" } },
-  };
+  });
   const modArtifact = await moduleArtifacts.create({
     entries: {
       "outputs/program/server.js": { bytes: "export const ok = true;" },
@@ -356,7 +357,7 @@ globalThis.__smokeResult = (async () => {
   await modules.registerModule({ module: modRecord });
   await modules.retainManifest({
     contentId: modFrozen.id,
-    manifest: modManifest as never,
+    manifest: modManifest,
     module: modRecord,
   });
   const modVersions = createModuleVersions({
@@ -471,8 +472,7 @@ globalThis.__smokeResult = (async () => {
   const supA = createModuleProgramSupervisor({
     files: filesStub,
     gateway,
-    holder: "iso-a",
-    leaseTtlMs: 60_000,
+    ownership: { holder: "iso-a", kind: "lease", ttlMs: 60_000 },
     removeContainer: async () => undefined,
     runtime: runtimeAdapter,
     stopRetainedContainer: async () => undefined,
@@ -482,8 +482,7 @@ globalThis.__smokeResult = (async () => {
   const supB = createModuleProgramSupervisor({
     files: filesStub,
     gateway,
-    holder: "iso-b",
-    leaseTtlMs: 60_000,
+    ownership: { holder: "iso-b", kind: "lease", ttlMs: 60_000 },
     removeContainer: async () => undefined,
     runtime: runtimeAdapter,
     stopRetainedContainer: async () => undefined,

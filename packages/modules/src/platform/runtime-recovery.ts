@@ -1,14 +1,14 @@
-import {
-  type OwnerLiveness,
-  ownerStateOf,
-} from "@foundry/lib/process-identity";
 import type { Installation, InstallationId } from "../domain";
 import { MAX_START_ATTEMPTS } from "../domain";
 import { ModuleStoreConflictError, ModuleStoreNotFoundError } from "../errors";
 import type { ModuleCommands } from "../modules";
 import type { ModuleProgramLaunch, ModuleProgramSupervisor } from "./contracts";
+import {
+  isInstallationOwnerDead,
+  type ModuleOwnershipPolicy,
+  resolveModuleOwnership,
+} from "./ownership";
 import { ModuleProgramSupervisorError } from "./program-supervisor-errors";
-import { decodeProcessHolder } from "./program-teardown";
 
 export type ModuleRecoveryResult =
   | { readonly installationId: InstallationId; readonly kind: "started" }
@@ -32,11 +32,8 @@ export interface ModuleRuntimeRecovery {
 
 export interface CreateModuleRuntimeRecoveryOptions {
   readonly concurrency?: number;
-  readonly isOwnerDead?: (
-    installation: Installation
-  ) => boolean | Promise<boolean>;
-  readonly liveness?: OwnerLiveness;
   readonly now?: () => Date;
+  readonly ownership?: ModuleOwnershipPolicy;
   readonly store: ModuleCommands;
   readonly supervisor: Pick<
     ModuleProgramSupervisor,
@@ -57,29 +54,21 @@ function failed(
   };
 }
 
+function isStaleOwnershipError(error: unknown): boolean {
+  return (
+    error instanceof ModuleStoreConflictError ||
+    error instanceof ModuleStoreNotFoundError ||
+    (error instanceof ModuleProgramSupervisorError &&
+      (error.code === "stale-generation" ||
+        error.code === "installation-not-found"))
+  );
+}
+
 export function createModuleRuntimeRecovery(
   options: CreateModuleRuntimeRecoveryOptions
 ): ModuleRuntimeRecovery {
   const now = options.now ?? (() => new Date());
-
-  async function isOwnerDead(installation: Installation): Promise<boolean> {
-    if (options.isOwnerDead !== undefined) {
-      return await options.isOwnerDead(installation);
-    }
-    if (installation.leaseExpiresAt !== null) {
-      return installation.leaseExpiresAt.getTime() <= now().getTime();
-    }
-    if (options.liveness !== undefined) {
-      if (installation.holder === null) {
-        return true;
-      }
-      const identity = decodeProcessHolder(installation.holder);
-      return (
-        identity !== null && ownerStateOf(options.liveness, identity) === "gone"
-      );
-    }
-    return true;
-  }
+  const ownership = resolveModuleOwnership(options.ownership);
 
   async function listAllInstallations(): Promise<readonly Installation[]> {
     const installations: Installation[] = [];
@@ -150,57 +139,53 @@ export function createModuleRuntimeRecovery(
           )
         );
       }
-      if (
-        !(
-          cleanupError instanceof ModuleStoreConflictError ||
-          cleanupError instanceof ModuleStoreNotFoundError
-        )
-      ) {
+      if (!isStaleOwnershipError(cleanupError)) {
         throw cleanupError;
       }
     }
     return failed(installation, error);
   }
 
-  async function normalizeInterrupted() {
-    const stopping: Installation[] = [];
-    for (const installation of await listAllInstallations()) {
-      if (
-        installation.status !== "starting" &&
-        installation.status !== "active" &&
-        installation.status !== "stopping"
-      ) {
-        continue;
-      }
-      if (!(await isOwnerDead(installation))) {
-        continue;
-      }
-      if (
-        installation.status === "starting" ||
-        installation.status === "active"
-      ) {
-        await options.store.beginInstallationTransition({
-          expectedGeneration: installation.generation,
-          holder: null,
-          installationId: installation.id,
-          leaseExpiresAt: null,
-          now: now(),
-          runtimeInstanceId: null,
-          status: "starting",
-        });
-      } else {
-        stopping.push(installation);
+  async function fenceDeadInstallation(
+    installation: Installation
+  ): Promise<void> {
+    try {
+      await options.store.beginInstallationTransition({
+        expectedGeneration: installation.generation,
+        expectedHolder: installation.holder,
+        expectedLeaseExpiresAt: installation.leaseExpiresAt,
+        holder: null,
+        installationId: installation.id,
+        leaseExpiresAt: null,
+        now: now(),
+        runtimeInstanceId: null,
+        status: "starting",
+      });
+    } catch (error) {
+      if (!isStaleOwnershipError(error)) {
+        throw error;
       }
     }
+  }
+
+  async function completeInterruptedStops(
+    stopping: readonly Installation[]
+  ): Promise<void> {
     const failures: unknown[] = [];
     for (const installation of stopping) {
       await options.supervisor
         .stop({
           expectedGeneration: installation.generation,
+          expectedHolder: installation.holder,
+          expectedLeaseExpiresAt: installation.leaseExpiresAt,
           installationId: installation.id,
           reason: "Completing an interrupted stop",
         })
-        .catch((error: unknown) => failures.push(error));
+        .catch((error: unknown) => {
+          if (!isStaleOwnershipError(error)) {
+            failures.push(error);
+          }
+        });
     }
     if (failures.length === 1) {
       throw failures[0];
@@ -210,16 +195,42 @@ export function createModuleRuntimeRecovery(
     }
   }
 
+  async function normalizeInterrupted() {
+    const stopping: Installation[] = [];
+    const currentNow = now();
+    for (const installation of await listAllInstallations()) {
+      if (
+        installation.status !== "starting" &&
+        installation.status !== "active" &&
+        installation.status !== "stopping"
+      ) {
+        continue;
+      }
+      if (
+        !(await isInstallationOwnerDead(ownership, installation, currentNow))
+      ) {
+        continue;
+      }
+      if (installation.status === "stopping") {
+        stopping.push(installation);
+      } else {
+        await fenceDeadInstallation(installation);
+      }
+    }
+    await completeInterruptedStops(stopping);
+  }
+
   return {
     normalizeInterrupted,
 
     async recoverEnabled(input) {
       input.signal?.throwIfAborted();
       const candidates: Installation[] = [];
+      const currentNow = now();
       for (const installation of await listAllInstallations()) {
         if (
           installation.status === "starting" &&
-          (await isOwnerDead(installation))
+          (await isInstallationOwnerDead(ownership, installation, currentNow))
         ) {
           candidates.push(installation);
         }
@@ -261,13 +272,16 @@ export function createModuleRuntimeRecovery(
 
     async stopInterrupted(reason) {
       await normalizeInterrupted();
+      const currentNow = now();
       for (const installation of await listAllInstallations()) {
         if (
           installation.status === "starting" &&
-          (await isOwnerDead(installation))
+          (await isInstallationOwnerDead(ownership, installation, currentNow))
         ) {
           await options.supervisor.stop({
             expectedGeneration: installation.generation,
+            expectedHolder: installation.holder,
+            expectedLeaseExpiresAt: installation.leaseExpiresAt,
             installationId: installation.id,
             reason,
           });

@@ -1,7 +1,6 @@
 import type { ContentId } from "@foundry/artifacts";
 import { withAbort } from "@foundry/lib/abort";
 import { KeyedQueue } from "@foundry/lib/keyed-queue";
-import type { OwnerLiveness } from "@foundry/lib/process-identity";
 import { createBackgroundTasks, type WaitUntil } from "../background-tasks";
 import type { Installation, InstallationId, ModuleVersion } from "../domain";
 import type {
@@ -10,9 +9,12 @@ import type {
   ModuleRuntimeIdentity,
 } from "../gateway/types";
 import type { ModuleCommands } from "../modules";
-import type { ModuleRuntimeSupport } from "../preflight";
 import type { ModuleVersions } from "../version";
-import { validateModuleActivation } from "./activation";
+import {
+  type ModulePlatformRuntimeSupport,
+  resolveActivationLifetime,
+  validateModuleActivation,
+} from "./activation";
 import { ModuleRuntimeCleanupError } from "./container-cleanup";
 import type {
   ModuleProgramLaunch,
@@ -22,10 +24,19 @@ import type {
 } from "./contracts";
 import type { ModuleInstallationFiles } from "./files";
 import {
+  leaseExpiryAt,
+  type ModuleOwnershipPolicy,
+  type ResolvedModuleOwnership,
+  resolveModuleOwnership,
+} from "./ownership";
+import {
   type ActiveProgramRecord,
+  assertHandleDetachable,
   attachLiveProgram,
   detachLiveProgram,
-  resolveSupervisorHolder,
+  fenceLostActiveProgram,
+  resolveActiveViewEndpoint,
+  startLeaseRenewal,
 } from "./program-attachment";
 import {
   ModuleProgramSupervisorError,
@@ -46,14 +57,12 @@ export {
 export interface CreateModuleProgramSupervisorOptions {
   readonly files: ModuleInstallationFiles;
   readonly gateway: ModuleGateway;
-  readonly holder?: string;
-  readonly leaseTtlMs?: number;
-  readonly liveness?: OwnerLiveness;
   readonly now?: () => Date;
   readonly onSettledTransition?: (installationId: InstallationId) => void;
+  readonly ownership?: ModuleOwnershipPolicy;
   readonly removeContainer: (containerId: string) => Promise<void>;
   readonly runtime: ModuleProgramRuntimeAdapter;
-  readonly runtimeSupport?: ModuleRuntimeSupport;
+  readonly runtimeSupport?: ModulePlatformRuntimeSupport;
   readonly stopRetainedContainer: (containerId: string) => Promise<void>;
   readonly store: ModuleCommands;
   readonly teardownObservationMs?: number;
@@ -75,23 +84,15 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
   readonly #turns = new KeyedQueue<InstallationId>();
   readonly #closing = new AbortController();
   readonly #background;
-  readonly #holder: string | null;
-  readonly #leaseTtlMs: number | undefined;
+  readonly #ownership: ResolvedModuleOwnership;
   readonly #now: () => Date;
   readonly #notifySettled: (installationId: InstallationId) => void;
   private readonly options: CreateModuleProgramSupervisorOptions;
 
   constructor(options: CreateModuleProgramSupervisorOptions) {
-    if (
-      options.leaseTtlMs !== undefined &&
-      (!Number.isSafeInteger(options.leaseTtlMs) || options.leaseTtlMs <= 0)
-    ) {
-      throw new TypeError("Module lease TTL must be a positive safe integer");
-    }
     this.options = options;
+    this.#ownership = resolveModuleOwnership(options.ownership);
     this.#background = createBackgroundTasks(options.waitUntil);
-    this.#leaseTtlMs = options.leaseTtlMs;
-    this.#holder = resolveSupervisorHolder(options);
     this.#now = options.now ?? (() => new Date());
     this.#notifySettled = settledTransitionNotifier(
       options.onSettledTransition
@@ -149,19 +150,16 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
           ? {}
           : { expectedGeneration: input.expectedGeneration }),
         gateway: this.options.gateway,
-        holder: this.#holder,
         installationId: input.installationId,
-        leaseExpiresAt: (now) => this.#leaseExpiresAt(now),
-        leaseTtlMs: this.#leaseTtlMs,
         loadVersion: (installation, contentId) =>
           this.#version(installation, contentId),
         now: this.#now,
+        ownership: this.#ownership,
         runtime: this.options.runtime,
         signal,
         store: this.options.store,
       });
-      this.#active.set(input.installationId, active);
-      this.#observeUnexpectedClose(input.installationId, active);
+      this.#activateLocal(input.installationId, active);
       return active.runtime;
     });
   }
@@ -183,16 +181,16 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
           `Runtime Instance generation is ${active.runtime.generation}, not ${input.expectedGeneration}`
         );
       }
+      assertHandleDetachable(input.installationId, active.handle);
       this.#active.delete(input.installationId);
-      try {
-        await detachLiveProgram({
-          active,
-          installationId: input.installationId,
-          reason: input.reason,
-        });
-      } finally {
-        await this.#background.drain();
-      }
+      await detachLiveProgram({
+        active,
+        installationId: input.installationId,
+        now: this.#now,
+        ownership: this.#ownership,
+        reason: input.reason,
+        store: this.options.store,
+      });
     });
   }
 
@@ -213,10 +211,18 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
         }),
         signal
       );
+      const effectiveLifetime = resolveActivationLifetime(
+        input.launch,
+        input.settings.sandbox
+      );
+      const launch: ModuleProgramLaunch =
+        effectiveLifetime === undefined
+          ? input.launch
+          : { ...input.launch, lifetime: effectiveLifetime };
       const runtime = await this.#start({
         expectedGeneration: input.installation.generation,
         installationId: input.installation.id,
-        launch: input.launch,
+        launch,
         signal,
         ...(input.mode === undefined ? {} : { mode: input.mode }),
       });
@@ -227,6 +233,8 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
   stop(request: {
     readonly installationId: InstallationId;
     readonly expectedGeneration?: number;
+    readonly expectedHolder?: string | null;
+    readonly expectedLeaseExpiresAt?: Date | null;
     readonly reason: string;
   }): Promise<void> {
     return this.#turns.run(request.installationId, async () => {
@@ -262,6 +270,12 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
       }
       const stopping = await this.options.store.beginInstallationTransition({
         expectedGeneration: input.expectedGeneration,
+        ...(input.expectedHolder === undefined
+          ? {}
+          : { expectedHolder: input.expectedHolder }),
+        ...(input.expectedLeaseExpiresAt === undefined
+          ? {}
+          : { expectedLeaseExpiresAt: input.expectedLeaseExpiresAt }),
         installationId: input.installationId,
         now: this.#now(),
         status: "stopping",
@@ -518,20 +532,17 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
     readonly headers?: Readonly<Record<string, string>>;
   } | null> {
     const active = this.#active.get(input.installationId);
-    if (active?.handle.programOrigin === undefined) {
+    if (active === undefined) {
       return Promise.resolve(null);
     }
-    return Promise.resolve({
-      generation: active.runtime.generation,
-      ...(active.handle.programHeaders === undefined
-        ? {}
-        : { headers: active.handle.programHeaders }),
-      origin: active.handle.programOrigin,
-    });
+    return resolveActiveViewEndpoint(active, this.#now().getTime());
   }
 
   async shutdown(reason: string): Promise<void> {
     this.#closing.abort(new Error(reason));
+    for (const active of this.#active.values()) {
+      active.stopRenewal?.();
+    }
     await this.#turns.idle();
     const failures: unknown[] = [];
     for (const [installationId, teardown] of this.#teardowns.entries()) {
@@ -592,13 +603,16 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
     }
     const baseGeneration = await this.#selectProposedVersion(input);
     const startTime = this.#now();
+    const startLeaseExpiry = leaseExpiryAt(this.#ownership, startTime);
     const activating = await this.options.store.beginInstallationTransition({
       expectedGeneration: baseGeneration,
-      ...(this.#holder === null ? {} : { holder: this.#holder }),
-      installationId: input.installationId,
-      ...(this.#leaseTtlMs === undefined
+      ...(this.#ownership.holder === null
         ? {}
-        : { leaseExpiresAt: this.#leaseExpiresAt(startTime) }),
+        : { holder: this.#ownership.holder }),
+      installationId: input.installationId,
+      ...(startLeaseExpiry === null
+        ? {}
+        : { leaseExpiresAt: startLeaseExpiry }),
       now: startTime,
       resetStartAttempts: input.mode !== "automatic",
       status: "starting",
@@ -642,20 +656,33 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
       input.signal?.throwIfAborted();
       await this.options.files.discardBackup(input.installationId);
       const activeTime = this.#now();
+      const activeLeaseExpiry = leaseExpiryAt(this.#ownership, activeTime);
       await this.options.store.settleInstallationStatus({
         expectedGeneration: activating.generation,
-        ...(this.#holder === null ? {} : { holder: this.#holder }),
-        installationId: input.installationId,
-        ...(this.#leaseTtlMs === undefined
+        ...(this.#ownership.holder === null
           ? {}
-          : { leaseExpiresAt: this.#leaseExpiresAt(activeTime) }),
+          : { expectedHolder: this.#ownership.holder }),
+        ...(startLeaseExpiry === null
+          ? {}
+          : { expectedLeaseExpiresAt: startLeaseExpiry }),
+        ...(this.#ownership.holder === null
+          ? {}
+          : { holder: this.#ownership.holder }),
+        installationId: input.installationId,
+        ...(activeLeaseExpiry === null
+          ? {}
+          : { leaseExpiresAt: activeLeaseExpiry }),
         now: activeTime,
         runtimeInstanceId: handle.runtimeInstanceId,
         status: "active",
       });
-      const active = Object.freeze({ handle, runtime, session });
-      this.#active.set(input.installationId, active);
-      this.#observeUnexpectedClose(input.installationId, active);
+      const active: ActiveProgramRecord = {
+        handle,
+        leaseExpiresAt: activeLeaseExpiry,
+        runtime,
+        session,
+      };
+      this.#activateLocal(input.installationId, active);
       this.#notifySettled(input.installationId);
       return runtime;
     } catch (error) {
@@ -734,6 +761,36 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
     }
   }
 
+  #activateLocal(
+    installationId: InstallationId,
+    active: ActiveProgramRecord
+  ): void {
+    active.stopRenewal = startLeaseRenewal({
+      active,
+      installationId,
+      now: this.#now,
+      onLeaseLost: (lost) => {
+        this.#fenceLostLease(installationId, lost);
+      },
+      ownership: this.#ownership,
+      store: this.options.store,
+    });
+    this.#active.set(installationId, active);
+    this.#observeUnexpectedClose(installationId, active);
+  }
+
+  #fenceLostLease(
+    installationId: InstallationId,
+    active: ActiveProgramRecord
+  ): void {
+    if (this.#active.get(installationId) !== active) {
+      return;
+    }
+    this.#active.delete(installationId);
+    active.stopRenewal?.();
+    this.#background.track(fenceLostActiveProgram(active));
+  }
+
   async #selectProposedVersion(input: {
     readonly installationId: InstallationId;
     readonly expectedGeneration: number;
@@ -810,12 +867,6 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
     return signal === undefined
       ? this.#closing.signal
       : AbortSignal.any([signal, this.#closing.signal]);
-  }
-
-  #leaseExpiresAt(now: Date): Date | null {
-    return this.#leaseTtlMs === undefined
-      ? null
-      : new Date(now.getTime() + this.#leaseTtlMs);
   }
 
   async #installationAt(
@@ -915,6 +966,7 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
           active !== undefined &&
           this.#active.get(installationId) === active
         ) {
+          active.stopRenewal?.();
           this.#active.delete(installationId);
         }
       },

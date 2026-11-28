@@ -16,28 +16,13 @@ import {
 } from "./manifest";
 import type { InstallationGrant } from "./modules";
 import type {
-  ModuleSandboxLifetimePolicy,
+  ModuleSandboxSettings,
   ModuleSettingsHostPolicy,
   ModuleSettingValues,
 } from "./settings";
 import { resolveModuleSettings } from "./settings";
 
-export interface ModuleDriverCapabilities {
-  readonly endpoints?: readonly ("loopback" | "private" | "public")[];
-  readonly lifetime?: {
-    readonly idle?: boolean;
-    readonly ttl?: boolean;
-  };
-  readonly listing?: boolean;
-  readonly mounts?: readonly ("host-directory" | "volume")[];
-  readonly network?: readonly ("none" | "internet" | "open" | "allowlist")[];
-  readonly pause?: boolean;
-  readonly reconnect?: boolean;
-  readonly secrets?: boolean;
-}
-
 export interface ModuleRuntimeSupport {
-  readonly capabilities?: ModuleDriverCapabilities;
   readonly storageBytes: boolean;
 }
 
@@ -77,7 +62,7 @@ export async function preflightModuleActivation(input: {
   readonly grants?: readonly InstallationGrant[];
   readonly runtime?: ModuleRuntimeSupport;
   readonly settings?: {
-    readonly sandbox?: ModuleSandboxLifetimePolicy;
+    readonly sandbox?: ModuleSandboxSettings;
     readonly user?: ModuleSettingValues;
     readonly policy?: ModuleSettingsHostPolicy;
   };
@@ -197,7 +182,7 @@ export function unsupportedModuleRequirements(input: {
   readonly manifest: ModuleVersion["manifest"];
   readonly runtime?: ModuleRuntimeSupport;
   readonly settings?: {
-    readonly sandbox?: ModuleSandboxLifetimePolicy;
+    readonly sandbox?: ModuleSandboxSettings;
     readonly user?: ModuleSettingValues;
     readonly policy?: ModuleSettingsHostPolicy;
   };
@@ -234,96 +219,6 @@ export function unsupportedModuleRequirements(input: {
       facts.push({
         blocking: true,
         detail: problem.message,
-        kind: "unsupported-requirement",
-      });
-    }
-  }
-  if (runtime.capabilities !== undefined) {
-    facts.push(
-      ...unsupportedDriverCapabilities({
-        capabilities: runtime.capabilities,
-        manifest,
-        ...(settings.ok ? { effective: settings.effective } : {}),
-      })
-    );
-  }
-  return facts;
-}
-
-function unsupportedDriverCapabilities(input: {
-  readonly capabilities: ModuleDriverCapabilities;
-  readonly effective?: {
-    readonly "sandbox.idlePolicy": string;
-    readonly "sandbox.idleTimeoutMs"?: number;
-    readonly "sandbox.ttlMs"?: number;
-  };
-  readonly manifest: ModuleVersion["manifest"];
-}): ActivationCompatibilityFact[] {
-  const { capabilities, effective, manifest } = input;
-  const facts: ActivationCompatibilityFact[] = [];
-  if ((capabilities.endpoints ?? []).length === 0) {
-    facts.push({
-      blocking: true,
-      detail:
-        "The host's sandbox driver does not support exposing Program endpoints",
-      kind: "unsupported-requirement",
-    });
-  }
-  if (
-    capabilities.network !== undefined &&
-    !capabilities.network.includes("none")
-  ) {
-    facts.push({
-      blocking: true,
-      detail:
-        'The host\'s sandbox driver does not support isolated ("none") networking',
-      kind: "unsupported-requirement",
-    });
-  }
-  if (
-    isStrictModuleManifest(manifest) &&
-    manifest.network !== undefined &&
-    capabilities.network !== undefined &&
-    !capabilities.network.includes("allowlist")
-  ) {
-    facts.push({
-      blocking: false,
-      detail:
-        "The host's sandbox driver does not support network allowlist egress",
-      kind: "unsupported-requirement",
-    });
-  }
-  if (effective !== undefined) {
-    if (
-      effective["sandbox.ttlMs"] !== undefined &&
-      capabilities.lifetime?.ttl !== true
-    ) {
-      facts.push({
-        blocking: true,
-        detail:
-          "The host's sandbox driver does not support container TTL enforcement",
-        kind: "unsupported-requirement",
-      });
-    }
-    if (
-      effective["sandbox.idleTimeoutMs"] !== undefined &&
-      capabilities.lifetime?.idle !== true
-    ) {
-      facts.push({
-        blocking: true,
-        detail:
-          "The host's sandbox driver does not support container idle timeout enforcement",
-        kind: "unsupported-requirement",
-      });
-    }
-    if (
-      effective["sandbox.idlePolicy"] === "pause-on-idle" &&
-      capabilities.pause !== true
-    ) {
-      facts.push({
-        blocking: true,
-        detail:
-          "The host's sandbox driver does not support pausing containers on idle",
         kind: "unsupported-requirement",
       });
     }

@@ -7,9 +7,18 @@ import type { Module, StoredInstallation, StoredManifest } from "../records";
 
 export type { Module, StoredInstallation, StoredManifest } from "../records";
 
+export interface InstallationPrecondition {
+  readonly generation: number;
+  readonly holder?: string | null;
+  readonly leaseExpiresAt?: Date | null;
+}
+
 export interface ModuleStorePreconditions {
   readonly installationGenerations?: Readonly<
     Record<InstallationId, number | null>
+  >;
+  readonly installationLeases?: Readonly<
+    Record<InstallationId, InstallationPrecondition>
   >;
   readonly moduleArtifactIds?: Readonly<Record<ModuleId, ArtifactId | null>>;
 }

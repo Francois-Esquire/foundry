@@ -57,21 +57,14 @@ export const MODULE_SANDBOX_IDLE_POLICY = "keep-on" as const;
 
 export const MODULE_SANDBOX_IDLE_POLICIES = Object.freeze([
   "keep-on",
-  "pause-on-idle",
   "stop-on-idle",
 ] as const);
 
 export type ModuleSandboxIdlePolicy =
   (typeof MODULE_SANDBOX_IDLE_POLICIES)[number];
 
-export interface ModuleSandboxLifetimePolicy {
+export interface ModuleSandboxSettings {
   readonly idlePolicy?: ModuleSandboxIdlePolicy;
-  readonly idleTimeoutMs?: number;
-  readonly ttlMs?: number;
-  readonly whenReleased?: "stop" | "keep";
-}
-
-export interface ModuleSandboxLifetime {
   readonly idleTimeoutMs?: number;
   readonly ttlMs?: number;
   readonly whenReleased?: "stop" | "keep";
@@ -122,7 +115,7 @@ export function parseModuleSettingKey(
   if (key === "sandbox.idlePolicy") {
     return {
       problem:
-        'sandbox.idlePolicy is a host sandbox policy ("keep-on", "pause-on-idle", or "stop-on-idle"), not a numeric Module setting',
+        'sandbox.idlePolicy is a host sandbox policy ("keep-on" or "stop-on-idle"), not a numeric Module setting',
     };
   }
   return isModuleSettingKey(key)
@@ -154,8 +147,10 @@ export function parseModuleSandboxIdlePolicy(
 }
 
 export function resolveModuleSandboxLifetime(
-  policy?: ModuleSandboxLifetimePolicy
-): ModuleSandboxLifetime | undefined {
+  policy?: ModuleSandboxSettings
+):
+  | Pick<ModuleSandboxSettings, "idleTimeoutMs" | "ttlMs" | "whenReleased">
+  | undefined {
   if (policy === undefined) {
     return undefined;
   }
@@ -183,7 +178,7 @@ export function resolveModuleSandboxLifetime(
 }
 
 function sandboxLifetimeProblems(
-  policy: ModuleSandboxLifetimePolicy | undefined
+  policy: ModuleSandboxSettings | undefined
 ): ModuleSettingProblem[] {
   if (policy === undefined) {
     return [];
@@ -227,13 +222,20 @@ function sandboxLifetimeProblems(
     });
   }
   if (
-    (policy.idlePolicy === "pause-on-idle" ||
-      policy.idlePolicy === "stop-on-idle") &&
+    policy.idlePolicy === "stop-on-idle" &&
     policy.idleTimeoutMs === undefined
   ) {
     problems.push({
       key: "sandbox.idleTimeoutMs",
-      message: `sandbox.idlePolicy "${policy.idlePolicy}" requires sandbox.idleTimeoutMs`,
+      message:
+        'sandbox.idlePolicy "stop-on-idle" requires sandbox.idleTimeoutMs',
+    });
+  }
+  if (policy.idlePolicy === "keep-on" && policy.idleTimeoutMs !== undefined) {
+    problems.push({
+      key: "sandbox.idleTimeoutMs",
+      message:
+        'sandbox.idlePolicy "keep-on" cannot be combined with sandbox.idleTimeoutMs',
     });
   }
   return problems;
@@ -304,7 +306,7 @@ export function parseModuleSettingValues(
 
 export function resolveModuleSettings(input: {
   readonly requests: ModuleSettingRequests;
-  readonly sandbox?: ModuleSandboxLifetimePolicy;
+  readonly sandbox?: ModuleSandboxSettings;
   readonly user?: ModuleSettingValues;
   readonly policy?: ModuleSettingsHostPolicy;
 }): ModuleSettingsResolution {
@@ -330,11 +332,15 @@ export function resolveModuleSettings(input: {
   if (problems.length > 0) {
     return { ok: false, problems: Object.freeze(problems) };
   }
+  const idlePolicy =
+    input.sandbox?.idlePolicy ??
+    (input.sandbox?.idleTimeoutMs === undefined
+      ? MODULE_SANDBOX_IDLE_POLICY
+      : "stop-on-idle");
   return {
     effective: Object.freeze({
       ...(effective as Record<ModuleSettingKey, number>),
-      "sandbox.idlePolicy":
-        input.sandbox?.idlePolicy ?? MODULE_SANDBOX_IDLE_POLICY,
+      "sandbox.idlePolicy": idlePolicy,
       ...(input.sandbox?.idleTimeoutMs === undefined
         ? {}
         : { "sandbox.idleTimeoutMs": input.sandbox.idleTimeoutMs }),

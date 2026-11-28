@@ -6,6 +6,7 @@ export type ModuleProgramSupervisorErrorCode =
   | "version-not-found"
   | "already-active"
   | "attach-failed"
+  | "detach-unsupported"
   | "startup-failed"
   | "cleanup-pending"
   | "teardown-failed"

@@ -24,7 +24,12 @@ export const TARGET_SHAPE = {
   expectedGeneration: "value",
   installationId: "value",
 } as const;
-export const TRANSITION_SHAPE = { ...TARGET_SHAPE, now: "value" } as const;
+export const TRANSITION_SHAPE = {
+  ...TARGET_SHAPE,
+  expectedHolder: "value",
+  expectedLeaseExpiresAt: "value",
+  now: "value",
+} as const;
 export const VERSION_SHAPE = {
   artifactId: "value",
   contentId: "value",

@@ -1,5 +1,4 @@
 import type { ContentId } from "@foundry/artifacts";
-import type { OwnerLiveness } from "@foundry/lib/process-identity";
 import type {
   Installation,
   InstallationId,
@@ -7,6 +6,7 @@ import type {
   RuntimeInstanceId,
 } from "../domain";
 import { runtimeInstanceIdSchema } from "../domain";
+import { ModuleStoreConflictError, ModuleStoreNotFoundError } from "../errors";
 import type {
   ModuleGateway,
   ModuleGatewaySession,
@@ -18,46 +18,114 @@ import type {
   ModuleProgramRuntimeHandle,
 } from "./contracts";
 import {
+  canClaimInstallationLease,
+  leaseExpiryAt,
+  type ResolvedModuleOwnership,
+} from "./ownership";
+import { ModuleProgramRuntimeError } from "./program-runtime";
+import {
   ModuleProgramSupervisorError,
   supervisorError,
 } from "./program-supervisor-errors";
-import { attempt, encodeProcessHolder } from "./program-teardown";
+import { attempt } from "./program-teardown";
 
 export interface ActiveProgramRecord {
   readonly handle: ModuleProgramRuntimeHandle;
+  leaseExpiresAt: Date | null;
   readonly runtime: ModuleRuntimeIdentity;
   readonly session: ModuleGatewaySession;
+  stopRenewal?: () => void;
 }
 
-export function resolveSupervisorHolder(options: {
-  readonly holder?: string;
-  readonly leaseTtlMs?: number;
-  readonly liveness?: OwnerLiveness;
-}): string | null {
-  if (options.holder !== undefined) {
-    return options.holder;
+export function startLeaseRenewal(input: {
+  readonly active: ActiveProgramRecord;
+  readonly installationId: InstallationId;
+  readonly now: () => Date;
+  readonly onLeaseLost: (active: ActiveProgramRecord) => void;
+  readonly ownership: ResolvedModuleOwnership;
+  readonly store: Pick<ModuleCommands, "setInstallationLease">;
+}): () => void {
+  const { ownership } = input;
+  if (
+    ownership.policy.kind !== "lease" ||
+    ownership.holder === null ||
+    ownership.renewIntervalMs === undefined
+  ) {
+    return () => undefined;
   }
-  if (options.liveness !== undefined) {
-    return encodeProcessHolder(options.liveness.identity());
+  const { holder, renewIntervalMs } = ownership;
+  let stopped = false;
+  let inFlight = false;
+
+  const tick = () => {
+    if (stopped || inFlight) {
+      return;
+    }
+    inFlight = true;
+    const expectedLeaseExpiresAt = input.active.leaseExpiresAt;
+    const nextNow = input.now();
+    const nextLeaseExpiresAt = leaseExpiryAt(ownership, nextNow);
+    input.store
+      .setInstallationLease({
+        expectedGeneration: input.active.runtime.generation,
+        expectedHolder: holder,
+        expectedLeaseExpiresAt,
+        holder,
+        installationId: input.installationId,
+        leaseExpiresAt: nextLeaseExpiresAt,
+        now: nextNow,
+        runtimeInstanceId: input.active.runtime.runtimeInstanceId,
+      })
+      .then(
+        () => {
+          if (!stopped) {
+            input.active.leaseExpiresAt = nextLeaseExpiresAt;
+          }
+        },
+        (error: unknown) => {
+          if (stopped) {
+            return;
+          }
+          if (
+            error instanceof ModuleStoreConflictError ||
+            error instanceof ModuleStoreNotFoundError
+          ) {
+            stopped = true;
+            clearInterval(timer);
+            input.onLeaseLost(input.active);
+          }
+        }
+      )
+      .finally(() => {
+        inFlight = false;
+      });
+  };
+
+  const timer = setInterval(tick, renewIntervalMs);
+  if (
+    typeof timer === "object" &&
+    timer !== null &&
+    "unref" in timer &&
+    typeof timer.unref === "function"
+  ) {
+    timer.unref();
   }
-  if (options.leaseTtlMs !== undefined) {
-    return crypto.randomUUID();
-  }
-  return null;
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+  };
 }
 
 export async function attachLiveProgram(input: {
   readonly expectedGeneration?: number;
   readonly gateway: ModuleGateway;
-  readonly holder: string | null;
   readonly installationId: InstallationId;
-  readonly leaseExpiresAt: (now: Date) => Date | null;
-  readonly leaseTtlMs: number | undefined;
   readonly loadVersion: (
     installation: Installation,
     contentId: ContentId
   ) => Promise<ModuleVersion>;
   readonly now: () => Date;
+  readonly ownership: ResolvedModuleOwnership;
   readonly runtime: ModuleProgramRuntimeAdapter;
   readonly signal: AbortSignal;
   readonly store: Pick<
@@ -99,8 +167,12 @@ export async function attachLiveProgram(input: {
       transport: handle.transport,
     });
     input.signal.throwIfAborted();
-    await recordAttachedLease(input, installation, handle.runtimeInstanceId);
-    return Object.freeze({ handle, runtime, session });
+    const leaseExpiresAt = await recordAttachedLease(
+      input,
+      installation,
+      handle.runtimeInstanceId
+    );
+    return { handle, leaseExpiresAt, runtime, session };
   } catch (error) {
     await cleanupFailedAttach(session, handle);
     if (error instanceof ModuleProgramSupervisorError) {
@@ -117,17 +189,52 @@ export async function attachLiveProgram(input: {
 export async function detachLiveProgram(input: {
   readonly active: ActiveProgramRecord;
   readonly installationId: InstallationId;
+  readonly now: () => Date;
+  readonly ownership: ResolvedModuleOwnership;
   readonly reason: string;
+  readonly store: Pick<ModuleCommands, "setInstallationLease">;
 }): Promise<void> {
+  const { active } = input;
+  assertHandleDetachable(input.installationId, active.handle);
+
+  active.stopRenewal?.();
   const failures: unknown[] = [];
-  await attempt(() => input.active.session.close(input.reason), failures);
+  await attempt(() => active.session.close(input.reason), failures);
   await attempt(
     () =>
-      input.active.handle.detach === undefined
-        ? input.active.handle.transport.close(input.reason)
-        : input.active.handle.detach(input.reason),
+      active.handle.detach === undefined
+        ? Promise.resolve()
+        : active.handle.detach(input.reason),
     failures
   );
+  if (input.ownership.holder !== null) {
+    const detachNow = input.now();
+    const detachedLeaseExpiry =
+      input.ownership.ttlMs === undefined
+        ? active.leaseExpiresAt
+        : leaseExpiryAt(input.ownership, detachNow);
+    await input.store
+      .setInstallationLease({
+        expectedGeneration: active.runtime.generation,
+        expectedHolder: input.ownership.holder,
+        expectedLeaseExpiresAt: active.leaseExpiresAt,
+        holder: null,
+        installationId: input.installationId,
+        leaseExpiresAt: detachedLeaseExpiry,
+        now: detachNow,
+        runtimeInstanceId: active.runtime.runtimeInstanceId,
+      })
+      .catch((error: unknown) => {
+        if (
+          !(
+            error instanceof ModuleStoreConflictError ||
+            error instanceof ModuleStoreNotFoundError
+          )
+        ) {
+          failures.push(error);
+        }
+      });
+  }
   if (failures.length > 0) {
     throw supervisorError(
       "teardown-failed",
@@ -144,6 +251,8 @@ async function loadAttachTarget(input: {
     installation: Installation,
     contentId: ContentId
   ) => Promise<ModuleVersion>;
+  readonly now: () => Date;
+  readonly ownership: ResolvedModuleOwnership;
   readonly store: Pick<ModuleCommands, "loadGatewayContext">;
 }) {
   const context = await input.store.loadGatewayContext(input.installationId);
@@ -169,6 +278,18 @@ async function loadAttachTarget(input: {
       `Installation ${input.installationId} is ${installation.status} and cannot be attached`
     );
   }
+  if (
+    !canClaimInstallationLease(
+      installation,
+      input.ownership.holder,
+      input.now()
+    )
+  ) {
+    throw supervisorError(
+      "attach-failed",
+      `Installation ${input.installationId} is currently held by ${String(installation.holder)}`
+    );
+  }
   const containerId =
     installation.containerId ?? installation.runtimeInstanceId;
   if (containerId === null) {
@@ -186,31 +307,114 @@ async function loadAttachTarget(input: {
 
 async function recordAttachedLease(
   input: {
-    readonly holder: string | null;
-    readonly leaseExpiresAt: (now: Date) => Date | null;
-    readonly leaseTtlMs: number | undefined;
     readonly now: () => Date;
+    readonly ownership: ResolvedModuleOwnership;
     readonly store: Pick<ModuleCommands, "setInstallationLease">;
   },
   installation: Installation,
   runtimeInstanceId: RuntimeInstanceId
-): Promise<void> {
+): Promise<Date | null> {
+  const { ownership } = input;
+  const now = input.now();
+  const nextLeaseExpiresAt = leaseExpiryAt(ownership, now);
   if (
-    input.holder === null &&
-    input.leaseTtlMs === undefined &&
+    ownership.holder === null &&
+    nextLeaseExpiresAt === null &&
+    installation.holder === null &&
+    installation.leaseExpiresAt === null &&
     installation.runtimeInstanceId === runtimeInstanceId
   ) {
-    return;
+    return null;
   }
-  const now = input.now();
   await input.store.setInstallationLease({
     expectedGeneration: installation.generation,
-    holder: input.holder,
+    expectedHolder: installation.holder,
+    expectedLeaseExpiresAt: installation.leaseExpiresAt,
+    holder: ownership.holder,
     installationId: installation.id,
-    leaseExpiresAt: input.leaseExpiresAt(now),
+    leaseExpiresAt: nextLeaseExpiresAt,
     now,
     runtimeInstanceId,
   });
+  return nextLeaseExpiresAt;
+}
+
+export function assertHandleDetachable(
+  installationId: InstallationId,
+  handle: ModuleProgramRuntimeHandle
+): void {
+  if (handle.assertDetachable !== undefined) {
+    try {
+      handle.assertDetachable();
+    } catch (error) {
+      throw supervisorError(
+        "detach-unsupported",
+        error instanceof Error ? error.message : String(error),
+        error
+      );
+    }
+    return;
+  }
+  if (handle.detach === undefined) {
+    throw supervisorError(
+      "detach-unsupported",
+      `Installation ${installationId} runtime handle does not support non-destructive detach`
+    );
+  }
+}
+
+export async function resolveActiveViewEndpoint(
+  active: ActiveProgramRecord,
+  nowMs: number
+): Promise<{
+  readonly origin: string;
+  readonly generation: number;
+  readonly headers?: Readonly<Record<string, string>>;
+} | null> {
+  if (active.handle.viewEndpoint !== undefined) {
+    const resolved = await active.handle.viewEndpoint(nowMs);
+    return {
+      generation: active.runtime.generation,
+      ...(resolved.headers === undefined ? {} : { headers: resolved.headers }),
+      origin: resolved.origin,
+    };
+  }
+  if (active.handle.programOrigin === undefined) {
+    return null;
+  }
+  if (active.handle.programExpiresAt !== undefined) {
+    const expiresAtMs = Date.parse(active.handle.programExpiresAt);
+    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= nowMs) {
+      throw new ModuleProgramRuntimeError(
+        "port-unavailable",
+        "Module Program endpoint binding has expired"
+      );
+    }
+  }
+  return {
+    generation: active.runtime.generation,
+    ...(active.handle.programHeaders === undefined
+      ? {}
+      : { headers: active.handle.programHeaders }),
+    origin: active.handle.programOrigin,
+  };
+}
+
+export async function fenceLostActiveProgram(
+  active: ActiveProgramRecord
+): Promise<void> {
+  await active.session
+    .close("Module lease ownership lost")
+    .catch(() => undefined);
+  if (active.handle.detach === undefined) {
+    await active.handle.transport
+      .close("Module lease ownership lost")
+      .catch(() => undefined);
+  } else {
+    await active.handle
+      .detach("Module lease ownership lost")
+      .catch(() => undefined);
+  }
 }
 
 async function cleanupFailedAttach(

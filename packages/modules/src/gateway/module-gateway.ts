@@ -198,15 +198,16 @@ class DefaultModuleGatewaySession implements ModuleGatewaySession {
   readonly closed: Promise<ModuleGatewayClose>;
   readonly #resolveClosed: (close: ModuleGatewayClose) => void;
   readonly #requests = new Map<string, AbortController>();
-  readonly #cancelled = new Set<string>();
   readonly #settings: GatewaySettings;
   readonly #transport: ModuleTransport;
   readonly #iterator: AsyncIterator<unknown>;
   readonly #binding: ModuleGatewayBinding;
   readonly #runtimeDispatcher: ModuleGatewayRuntimeDispatcher | undefined;
-  readonly #background;
+  readonly #work;
+  readonly #waitUntil: WaitUntil | undefined;
   #state: ModuleGatewaySessionState;
   #settled = false as boolean;
+  #closePromise: Promise<void> | undefined;
   #sendTail: Promise<void> = Promise.resolve();
   #heartbeatTimer: ReturnType<typeof setInterval> | undefined;
 
@@ -224,7 +225,8 @@ class DefaultModuleGatewaySession implements ModuleGatewaySession {
     this.#iterator = input.iterator;
     this.#settings = input.settings;
     this.#runtimeDispatcher = input.runtimeDispatcher;
-    this.#background = createBackgroundTasks(input.waitUntil);
+    this.#work = createBackgroundTasks(input.waitUntil);
+    this.#waitUntil = input.waitUntil;
     this.#state = createGatewaySessionState(input.binding.mode);
     const closed = Promise.withResolvers<ModuleGatewayClose>();
     this.closed = closed.promise;
@@ -235,19 +237,16 @@ class DefaultModuleGatewaySession implements ModuleGatewaySession {
     if (this.#settings.heartbeat) {
       this.#startHeartbeat();
     }
-    Promise.race([
+    const settling = Promise.race([
       this.#transport.closed.then(() => ({
         code: "transport-closed" as const,
         reason: "Gateway transport closed",
       })),
       this.#observeFrames(),
     ])
-      .then((close) =>
-        this.#background.track(
-          this.#settle(close, close.code !== "transport-closed")
-        )
-      )
+      .then((close) => this.#settle(close, close.code !== "transport-closed"))
       .catch(() => undefined);
+    this.#waitUntil?.(settling);
   }
 
   close(reason: string): Promise<void> {
@@ -315,7 +314,7 @@ class DefaultModuleGatewaySession implements ModuleGatewaySession {
         return effect.close;
       }
       if (effect.kind === "send") {
-        this.#background.track(this.#send(effect.frame));
+        this.#work.track(this.#send(effect.frame));
       } else if (effect.kind === "cancel") {
         this.#cancel(effect.id);
       } else if (effect.kind === "invoke") {
@@ -328,17 +327,15 @@ class DefaultModuleGatewaySession implements ModuleGatewaySession {
   #beginInvocation(request: ModuleGatewayInvocationFrame): void {
     const controller = new AbortController();
     this.#requests.set(request.id, controller);
-    this.#background.track(
+    this.#work.track(
       dispatchGatewayInvocation({
         binding: this.#binding,
-        isCancelled: () => this.#cancelled.has(request.id),
         request,
         runtimeDispatcher: this.#runtimeDispatcher,
         send: (frame) => this.#send(frame),
         signal: controller.signal,
       }).finally(() => {
         this.#requests.delete(request.id);
-        this.#cancelled.delete(request.id);
         this.#state = completeGatewayRequest(this.#state, request.id);
       })
     );
@@ -349,7 +346,6 @@ class DefaultModuleGatewaySession implements ModuleGatewaySession {
     if (request === undefined) {
       return;
     }
-    this.#cancelled.add(id);
     request.abort();
   }
 
@@ -362,7 +358,8 @@ class DefaultModuleGatewaySession implements ModuleGatewaySession {
       this.#state = transition.state;
       const close = this.#applyEffects(transition.effects);
       if (close !== undefined) {
-        this.#background.track(this.#settle(close, true));
+        const settling = this.#settle(close, true);
+        this.#waitUntil?.(settling.catch(() => undefined));
       }
     }, this.#settings.heartbeatIntervalMs);
   }
@@ -375,44 +372,46 @@ class DefaultModuleGatewaySession implements ModuleGatewaySession {
     return send;
   }
 
-  async #settle(
-    close: ModuleGatewayClose,
-    closeTransport: boolean
-  ): Promise<void> {
-    if (this.#settled) {
-      return;
+  #settle(close: ModuleGatewayClose, closeTransport: boolean): Promise<void> {
+    if (this.#closePromise !== undefined) {
+      return this.#closePromise;
     }
     this.#settled = true;
-    if (this.#heartbeatTimer !== undefined) {
-      clearInterval(this.#heartbeatTimer);
-    }
-    for (const request of this.#requests.values()) {
-      request.abort();
-    }
-    this.#requests.clear();
-    let failure: unknown;
-    try {
-      await this.#iterator.return?.();
-    } catch (error) {
-      failure = error;
-    }
-    if (closeTransport) {
-      try {
-        await this.#transport.close(close.reason);
-      } catch (error) {
-        failure ??= error;
+    this.#closePromise = (async () => {
+      if (this.#heartbeatTimer !== undefined) {
+        clearInterval(this.#heartbeatTimer);
+        this.#heartbeatTimer = undefined;
       }
-    }
-    this.#resolveClosed(Object.freeze(close));
-    if (failure instanceof Error) {
-      throw failure;
-    }
-    if (failure !== undefined) {
-      throw new ModuleGatewayError(
-        "transport-closed",
-        "Gateway transport cleanup failed"
-      );
-    }
+      for (const request of this.#requests.values()) {
+        request.abort();
+      }
+      this.#requests.clear();
+      let failure: unknown;
+      try {
+        await this.#iterator.return?.();
+      } catch (error) {
+        failure = error;
+      }
+      await this.#work.drain();
+      if (closeTransport) {
+        try {
+          await this.#transport.close(close.reason);
+        } catch (error) {
+          failure ??= error;
+        }
+      }
+      this.#resolveClosed(Object.freeze(close));
+      if (failure instanceof Error) {
+        throw failure;
+      }
+      if (failure !== undefined) {
+        throw new ModuleGatewayError(
+          "transport-closed",
+          "Gateway transport cleanup failed"
+        );
+      }
+    })();
+    return this.#closePromise;
   }
 }
 

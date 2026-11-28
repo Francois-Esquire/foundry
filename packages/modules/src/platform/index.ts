@@ -2,6 +2,10 @@ export type { WaitUntil } from "../background-tasks";
 // biome-ignore lint/performance/noBarrelFile: Public platform role entry point for @foundry/modules/platform.
 export {
   ModuleActivationRefusedError,
+  type ModulePlatformRuntimeSupport,
+  mergeContainerLifetime,
+  resolveActivationLifetime,
+  unsupportedSandboxCapabilities,
   validateModuleActivation,
 } from "./activation";
 export {
@@ -35,6 +39,11 @@ export {
   type ModuleInstallations,
 } from "./installations";
 export {
+  type ModuleOwnershipPolicy,
+  type ResolvedModuleOwnership,
+  resolveModuleOwnership,
+} from "./ownership";
+export {
   type CreateModulePlatformOptions,
   createModulePlatform,
   type ModulePlatform,
@@ -46,9 +55,9 @@ export {
   MODULE_PROGRAM_PORT,
   MODULE_PROGRAM_ROOT,
   type ModuleProgramContainer,
-  type ModuleProgramEndpoint,
   ModuleProgramRuntimeError,
   type ModuleProgramRuntimeErrorCode,
+  type ResolvedProgramEndpoint,
   resolveProgramEndpoint,
 } from "./program-runtime";
 export {

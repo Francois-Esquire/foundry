@@ -1,9 +1,8 @@
 import type { ArtifactSubstrate } from "@foundry/artifacts";
 import type { Authorization } from "@foundry/authorization";
-import type { OwnerLiveness } from "@foundry/lib/process-identity";
 import type { ContainerLifetime, Containers, Driver } from "@foundry/sandbox";
 import type { WaitUntil } from "../background-tasks";
-import type { Installation, InstallationId } from "../domain";
+import type { InstallationId } from "../domain";
 import { createModuleGateway } from "../gateway/module-gateway";
 import { createModuleGatewayRuntimeDispatcher } from "../gateway/runtime-dispatcher";
 import type {
@@ -13,9 +12,11 @@ import type {
 import { createModuleManagement } from "../management";
 import type { ModuleCommands } from "../modules";
 import { createModuleVersions } from "../version";
+import { mergeContainerLifetime } from "./activation";
 import type { CreateContainerModuleProgramRuntimeOptions } from "./container-runtime";
 import { createContainerModuleProgramRuntime } from "./container-runtime";
 import type { ModuleCheckouts, ModuleInstallationFiles } from "./files";
+import type { ModuleOwnershipPolicy } from "./ownership";
 import { createModuleProgramSupervisor } from "./program-supervisor";
 import { createModuleRuntimeRecovery } from "./runtime-recovery";
 
@@ -31,15 +32,11 @@ export interface CreateModulePlatformOptions {
   readonly containers: Containers;
   readonly fetch?: CreateContainerModuleProgramRuntimeOptions["fetch"];
   readonly files: ModuleInstallationFiles;
-  readonly holder?: string;
-  readonly isOwnerDead?: (
-    installation: Installation
-  ) => boolean | Promise<boolean>;
-  readonly leaseTtlMs?: number;
   readonly lifetime?: ContainerLifetime;
-  readonly liveness?: OwnerLiveness;
+  readonly now?: () => Date;
   readonly observeInvocation?: (record: ModuleGatewayInvocationRecord) => void;
   readonly onSettledTransition?: (installationId: InstallationId) => void;
+  readonly ownership?: ModuleOwnershipPolicy;
   readonly providers: readonly ModuleCapabilityProvider[];
   readonly readiness?: CreateContainerModuleProgramRuntimeOptions["readiness"];
   readonly store: ModuleCommands;
@@ -57,6 +54,15 @@ export function createModulePlatform(options: CreateModulePlatformOptions) {
       await act();
     }
   };
+  const defaultLifetime: ContainerLifetime | undefined =
+    options.ownership?.kind === "lease" &&
+    containers.capabilities.reconnect === true
+      ? { whenReleased: "keep" }
+      : undefined;
+  const effectiveLifetime = mergeContainerLifetime(
+    defaultLifetime,
+    options.lifetime
+  );
   const versions = createModuleVersions({ artifacts, store });
   const invocations = createModuleGatewayRuntimeDispatcher({
     ...(options.authorization === undefined
@@ -78,11 +84,10 @@ export function createModulePlatform(options: CreateModulePlatformOptions) {
   const programs = createModuleProgramSupervisor({
     files,
     gateway,
-    ...(options.holder === undefined ? {} : { holder: options.holder }),
-    ...(options.leaseTtlMs === undefined
+    ...(options.now === undefined ? {} : { now: options.now }),
+    ...(options.ownership === undefined
       ? {}
-      : { leaseTtlMs: options.leaseTtlMs }),
-    ...(options.liveness === undefined ? {} : { liveness: options.liveness }),
+      : { ownership: options.ownership }),
     removeContainer: (id) => ifRecorded(id, () => containers.remove(id)),
     runtime: createContainerModuleProgramRuntime({
       artifacts,
@@ -93,7 +98,10 @@ export function createModulePlatform(options: CreateModulePlatformOptions) {
         ? {}
         : { checkouts: options.checkouts }),
       containers,
-      ...(options.lifetime === undefined ? {} : { lifetime: options.lifetime }),
+      ...(effectiveLifetime === undefined
+        ? {}
+        : { lifetime: effectiveLifetime }),
+      ...(options.now === undefined ? {} : { now: options.now }),
       ...(options.readiness === undefined
         ? {}
         : { readiness: options.readiness }),
@@ -129,10 +137,10 @@ export function createModulePlatform(options: CreateModulePlatformOptions) {
     }),
     programs,
     recovery: createModuleRuntimeRecovery({
-      ...(options.isOwnerDead === undefined
+      ...(options.now === undefined ? {} : { now: options.now }),
+      ...(options.ownership === undefined
         ? {}
-        : { isOwnerDead: options.isOwnerDead }),
-      ...(options.liveness === undefined ? {} : { liveness: options.liveness }),
+        : { ownership: options.ownership }),
       store,
       supervisor: programs,
     }),

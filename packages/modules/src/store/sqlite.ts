@@ -1,4 +1,4 @@
-import type { ContentId } from "@foundry/artifacts";
+import type { ArtifactId, ContentId } from "@foundry/artifacts";
 import type { AuthorizationStore } from "@foundry/authorization/store";
 import { SqliteAuthorizationStore } from "@foundry/authorization/store/sqlite";
 import type { Page } from "@foundry/core/pagination";
@@ -23,6 +23,7 @@ import {
   gt,
   inArray,
   is,
+  isNull,
   max,
 } from "drizzle-orm";
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
@@ -39,6 +40,7 @@ import {
 import type {
   InstallationIdPageQuery,
   InstallationListQuery,
+  InstallationPrecondition,
   ManifestIdPageQuery,
   ManifestListQuery,
   Module,
@@ -47,12 +49,19 @@ import type {
   ModuleStore,
   ModuleStoreDurability,
   ModuleStorePage,
-  ModuleStorePreconditions,
   ModuleStoreWrite,
   StoredInstallation,
   StoredManifest,
 } from "./index";
-import { installationOf, type Rows, rowsOf } from "./sqlite-rows";
+import {
+  assertInstallationMatch,
+  type InstallationExpectation,
+  installationOf,
+  type NormalizedPreconditions,
+  normalizePreconditions,
+  type Rows,
+  rowsOf,
+} from "./sqlite-rows";
 import {
   moduleInstallations,
   moduleManifests,
@@ -74,6 +83,7 @@ export interface SqliteModuleStoreOptions {
     write: ModuleStoreWrite
   ) => Promise<void>;
   readonly scope: string;
+  readonly transactions?: boolean;
 }
 
 const REENTRY =
@@ -95,13 +105,25 @@ type StoreTable =
   | typeof moduleManifests
   | typeof modules;
 
+type SqliteExecutor = ModuleDatabase | ModuleTransaction;
+
+interface Positions {
+  next: number;
+  readonly start: number;
+}
+
 export class SqliteModuleStore implements ModuleStore {
   readonly durability: ModuleStoreDurability;
+  readonly openAuthorizationStore?: () => AuthorizationStore;
+  readonly transaction?: <T>(
+    work: (view: ModuleStore) => Promise<T>
+  ) => Promise<T>;
   readonly #database: ModuleDatabase;
   readonly #maintainPositions: boolean;
   readonly #maxParameters: number;
   readonly #scope: string;
   readonly #onCommit: SqliteModuleStoreOptions["onCommit"];
+  readonly #transactions: boolean;
   readonly #turns = new Turns(REENTRY);
 
   constructor(options: SqliteModuleStoreOptions) {
@@ -112,124 +134,88 @@ export class SqliteModuleStore implements ModuleStore {
         'database is a transaction the host owns, which it may roll back: a commit is durable only when the host\'s is, so durability cannot be "commit"'
       );
     }
+    const transactions = options.transactions ?? true;
+    if (!transactions && joined) {
+      throw new RangeError(
+        "SqliteModuleStore cannot disable transactions when given a host transaction"
+      );
+    }
+    if (!transactions && options.onCommit !== undefined) {
+      throw new RangeError(
+        "SqliteModuleStore onCommit requires interactive transactions"
+      );
+    }
     this.durability = joined ? "host" : (options.durability ?? "commit");
     this.#database = options.database;
     this.#maintainPositions = options.maintainPositions ?? true;
     this.#maxParameters = resolveMaxParameters(options.maxParameters);
     this.#scope = options.scope;
     this.#onCommit = options.onCommit;
+    this.#transactions = transactions;
+
+    if (transactions) {
+      this.openAuthorizationStore = () =>
+        new SqliteAuthorizationStore({
+          database: this.#database,
+          maxParameters: this.#maxParameters,
+          scope: this.#scope,
+        });
+      this.transaction = <T>(
+        work: (view: ModuleStore) => Promise<T>
+      ): Promise<T> =>
+        this.#turns.run(() =>
+          this.#database.transaction((transaction) =>
+            work(
+              new SqliteModuleStore({
+                database: transaction,
+                maintainPositions: this.#maintainPositions,
+                maxParameters: this.#maxParameters,
+                scope: this.#scope,
+                transactions: true,
+                ...(this.#onCommit === undefined
+                  ? {}
+                  : { onCommit: this.#onCommit }),
+              })
+            )
+          )
+        );
+    }
   }
 
   commit(write: ModuleStoreWrite): Promise<void> {
     let owned: ModuleStoreWrite;
     let rows: Rows;
+    let preconditions: NormalizedPreconditions;
     try {
       owned = structuredClone(capturedWrite(write));
       rows = rowsOf(owned);
+      preconditions = normalizePreconditions(owned.preconditions);
     } catch (error) {
       return Promise.reject(error);
     }
-    return this.#turns.run(() =>
-      this.#database.transaction(async (transaction) => {
-        await this.#assertPreconditions(transaction, owned.preconditions);
-        const positions = this.#maintainPositions
-          ? await this.#positions(transaction, owned)
-          : { next: 0, start: 0 };
-        await this.#delete(
-          transaction,
-          moduleInstallations,
-          moduleInstallations.id,
-          owned.deleteInstallations ?? []
-        );
-        await this.#delete(
-          transaction,
-          moduleManifests,
-          moduleManifests.contentId,
-          owned.deleteManifests ?? []
-        );
-        await this.#delete(
-          transaction,
-          modules,
-          modules.id,
-          owned.deleteModules ?? []
-        );
-        await this.#put(
-          transaction,
-          modules,
-          modules.id,
-          rows.modules,
-          (row) => row.id,
-          positions
-        );
-        await this.#put(
-          transaction,
-          moduleManifests,
-          moduleManifests.contentId,
-          rows.manifests,
-          (row) => row.contentId,
-          positions
-        );
-        await this.#put(
-          transaction,
-          moduleInstallations,
-          moduleInstallations.id,
-          rows.installations,
-          (row) => row.id,
-          positions
-        );
-        if (this.#maintainPositions) {
-          await this.#savePositions(transaction, positions);
-        }
-        await this.#onCommit?.(transaction, owned);
-      })
-    );
-  }
-
-  openAuthorizationStore(): AuthorizationStore {
-    return new SqliteAuthorizationStore({
-      database: this.#database,
-      maxParameters: this.#maxParameters,
-      scope: this.#scope,
+    return this.#turns.run(() => {
+      if (this.#transactions) {
+        return this.#database.transaction(async (transaction) => {
+          await this.#applyCommit(transaction, owned, rows, preconditions);
+          await this.#onCommit?.(transaction, owned);
+        });
+      }
+      return this.#applyCommit(this.#database, owned, rows, preconditions);
     });
-  }
-
-  transaction<T>(work: (view: ModuleStore) => Promise<T>): Promise<T> {
-    return this.#turns.run(() =>
-      this.#database.transaction((transaction) =>
-        work(
-          new SqliteModuleStore({
-            database: transaction,
-            maintainPositions: this.#maintainPositions,
-            maxParameters: this.#maxParameters,
-            scope: this.#scope,
-            ...(this.#onCommit === undefined
-              ? {}
-              : { onCommit: this.#onCommit }),
-          })
-        )
-      )
-    );
   }
 
   getModule(id: ModuleId): Promise<Module | null> {
-    return this.#turns.run(async () => {
-      if (!storableText(id)) {
-        return null;
-      }
-      const [row] = await this.#database
+    return this.#get(id, () =>
+      this.#database
         .select(moduleColumns)
         .from(modules)
-        .where(and(eq(modules.scope, this.#scope), eq(modules.id, id)));
-      return row ?? null;
-    });
+        .where(and(eq(modules.scope, this.#scope), eq(modules.id, id)))
+    );
   }
 
   getManifest(contentId: ContentId): Promise<StoredManifest | null> {
-    return this.#turns.run(async () => {
-      if (!storableText(contentId)) {
-        return null;
-      }
-      const [row] = await this.#database
+    return this.#get(contentId, () =>
+      this.#database
         .select(manifestColumns)
         .from(moduleManifests)
         .where(
@@ -237,17 +223,15 @@ export class SqliteModuleStore implements ModuleStore {
             eq(moduleManifests.scope, this.#scope),
             eq(moduleManifests.contentId, contentId)
           )
-        );
-      return row ?? null;
-    });
+        )
+    );
   }
 
-  getInstallation(id: InstallationId): Promise<StoredInstallation | null> {
-    return this.#turns.run(async () => {
-      if (!storableText(id)) {
-        return null;
-      }
-      const [row] = await this.#database
+  async getInstallation(
+    id: InstallationId
+  ): Promise<StoredInstallation | null> {
+    const row = await this.#get(id, () =>
+      this.#database
         .select(installationColumns)
         .from(moduleInstallations)
         .where(
@@ -255,9 +239,18 @@ export class SqliteModuleStore implements ModuleStore {
             eq(moduleInstallations.scope, this.#scope),
             eq(moduleInstallations.id, id)
           )
-        );
-      return row === undefined ? null : installationOf(row);
-    });
+        )
+    );
+    return row === null ? null : installationOf(row);
+  }
+
+  #get<T>(
+    id: string,
+    read: () => PromiseLike<readonly T[]>
+  ): Promise<T | null> {
+    return this.#turns.run(async () =>
+      storableText(id) ? ((await read())[0] ?? null) : null
+    );
   }
 
   listModules(query: ModuleListQuery): Promise<ModuleStorePage<Module>> {
@@ -270,13 +263,16 @@ export class SqliteModuleStore implements ModuleStore {
           owned.artifactId === undefined
             ? undefined
             : eq(modules.artifactId, owned.artifactId),
-        read: (where, limit) =>
+        read: (where, limit, offset) =>
           this.#database
             .select({ ...moduleColumns, position: modules.position })
             .from(modules)
             .where(where)
-            .orderBy(asc(modules.position))
-            .limit(limit),
+            .orderBy(
+              this.#maintainPositions ? asc(modules.position) : asc(modules.id)
+            )
+            .limit(limit)
+            .offset(offset),
         table: modules,
       };
     });
@@ -285,63 +281,21 @@ export class SqliteModuleStore implements ModuleStore {
   listModulesPage(
     query: ModuleIdPageQuery = {}
   ): Promise<Page<Module, string>> {
-    let owned: ModuleIdPageQuery & { readonly limit: number };
-    try {
-      owned = ownedIdPageQuery(capturedQuery(query));
-    } catch (error) {
-      return Promise.reject(error);
-    }
-    return this.#turns.run(() => {
-      if (owned.artifactId !== undefined && !storableText(owned.artifactId)) {
-        if (owned.cursor !== undefined) {
-          return Promise.reject(new RangeError("Page cursor is invalid"));
-        }
-        return Promise.resolve({ items: [], total: 0 });
-      }
-      if (owned.cursor !== undefined && !storableText(owned.cursor)) {
-        return Promise.reject(new RangeError("Page cursor is invalid"));
-      }
-      const filter = and(
-        eq(modules.scope, this.#scope),
-        owned.artifactId === undefined
-          ? undefined
-          : eq(modules.artifactId, owned.artifactId)
-      );
-      return this.#database.transaction(async (transaction) => {
-        if (owned.cursor !== undefined) {
-          const [anchor] = await transaction
-            .select({ id: modules.id })
-            .from(modules)
-            .where(and(filter, eq(modules.id, owned.cursor as ModuleId)))
-            .limit(1);
-          if (anchor === undefined) {
-            throw new RangeError("Page cursor is invalid");
-          }
-        }
-        const [counted] = await transaction
-          .select({ total: count() })
-          .from(modules)
-          .where(filter);
-        const rows = await transaction
+    return this.#keysetPage({
+      filterColumn: modules.artifactId,
+      filterValue: query.artifactId,
+      keyColumn: modules.id,
+      keyOf: (row) => row.id,
+      map: (row: Module) => row,
+      query,
+      select: (executor, where, limit) =>
+        executor
           .select(moduleColumns)
           .from(modules)
-          .where(
-            and(
-              filter,
-              owned.cursor === undefined
-                ? undefined
-                : gt(modules.id, owned.cursor as ModuleId)
-            )
-          )
+          .where(where)
           .orderBy(asc(modules.id))
-          .limit(owned.limit + 1);
-        return pageFromRows(
-          rows,
-          owned.limit,
-          counted?.total ?? 0,
-          (row) => row.id
-        );
-      });
+          .limit(limit),
+      table: modules,
     });
   }
 
@@ -357,7 +311,7 @@ export class SqliteModuleStore implements ModuleStore {
           owned.moduleId === undefined
             ? undefined
             : eq(moduleInstallations.moduleId, owned.moduleId),
-        read: async (where, limit) =>
+        read: async (where, limit, offset) =>
           (
             await this.#database
               .select({
@@ -366,8 +320,13 @@ export class SqliteModuleStore implements ModuleStore {
               })
               .from(moduleInstallations)
               .where(where)
-              .orderBy(asc(moduleInstallations.position))
+              .orderBy(
+                this.#maintainPositions
+                  ? asc(moduleInstallations.position)
+                  : asc(moduleInstallations.id)
+              )
               .limit(limit)
+              .offset(offset)
           ).map((row) => ({ ...installationOf(row), position: row.position })),
         table: moduleInstallations,
       };
@@ -377,68 +336,21 @@ export class SqliteModuleStore implements ModuleStore {
   listInstallationsPage(
     query: InstallationIdPageQuery = {}
   ): Promise<Page<StoredInstallation, string>> {
-    let owned: InstallationIdPageQuery & { readonly limit: number };
-    try {
-      owned = ownedIdPageQuery(capturedQuery(query));
-    } catch (error) {
-      return Promise.reject(error);
-    }
-    return this.#turns.run(() => {
-      if (owned.moduleId !== undefined && !storableText(owned.moduleId)) {
-        if (owned.cursor !== undefined) {
-          return Promise.reject(new RangeError("Page cursor is invalid"));
-        }
-        return Promise.resolve({ items: [], total: 0 });
-      }
-      if (owned.cursor !== undefined && !storableText(owned.cursor)) {
-        return Promise.reject(new RangeError("Page cursor is invalid"));
-      }
-      const filter = and(
-        eq(moduleInstallations.scope, this.#scope),
-        owned.moduleId === undefined
-          ? undefined
-          : eq(moduleInstallations.moduleId, owned.moduleId)
-      );
-      return this.#database.transaction(async (transaction) => {
-        if (owned.cursor !== undefined) {
-          const [anchor] = await transaction
-            .select({ id: moduleInstallations.id })
-            .from(moduleInstallations)
-            .where(
-              and(
-                filter,
-                eq(moduleInstallations.id, owned.cursor as InstallationId)
-              )
-            )
-            .limit(1);
-          if (anchor === undefined) {
-            throw new RangeError("Page cursor is invalid");
-          }
-        }
-        const [counted] = await transaction
-          .select({ total: count() })
-          .from(moduleInstallations)
-          .where(filter);
-        const rows = await transaction
+    return this.#keysetPage({
+      filterColumn: moduleInstallations.moduleId,
+      filterValue: query.moduleId,
+      keyColumn: moduleInstallations.id,
+      keyOf: (stored) => stored.installation.id,
+      map: installationOf,
+      query,
+      select: (executor, where, limit) =>
+        executor
           .select(installationColumns)
           .from(moduleInstallations)
-          .where(
-            and(
-              filter,
-              owned.cursor === undefined
-                ? undefined
-                : gt(moduleInstallations.id, owned.cursor as InstallationId)
-            )
-          )
+          .where(where)
           .orderBy(asc(moduleInstallations.id))
-          .limit(owned.limit + 1);
-        return pageFromRows(
-          rows.map(installationOf),
-          owned.limit,
-          counted?.total ?? 0,
-          (stored) => stored.installation.id
-        );
-      });
+          .limit(limit),
+      table: moduleInstallations,
     });
   }
 
@@ -466,21 +378,334 @@ export class SqliteModuleStore implements ModuleStore {
               : eq(moduleManifests.moduleId, owned.moduleId)
           )
         )
-        .orderBy(asc(moduleManifests.position));
+        .orderBy(
+          this.#maintainPositions
+            ? asc(moduleManifests.position)
+            : asc(moduleManifests.contentId)
+        );
     });
   }
 
   listManifestsPage(
     query: ManifestIdPageQuery = {}
   ): Promise<Page<StoredManifest, string>> {
-    let owned: ManifestIdPageQuery & { readonly limit: number };
+    return this.#keysetPage({
+      filterColumn: moduleManifests.moduleId,
+      filterValue: query.moduleId,
+      keyColumn: moduleManifests.contentId,
+      keyOf: (stored) => stored.contentId,
+      map: (row: StoredManifest) => row,
+      query,
+      select: (executor, where, limit) =>
+        executor
+          .select(manifestColumns)
+          .from(moduleManifests)
+          .where(where)
+          .orderBy(asc(moduleManifests.contentId))
+          .limit(limit),
+      table: moduleManifests,
+    });
+  }
+
+  async #applyCommit(
+    executor: SqliteExecutor,
+    owned: ModuleStoreWrite,
+    rows: Rows,
+    preconditions: NormalizedPreconditions
+  ): Promise<void> {
+    const deleteInstallations = owned.deleteInstallations ?? [];
+    const deleteModules = owned.deleteModules ?? [];
+    await this.#assertUnconsumed(
+      executor,
+      preconditions,
+      new Set<string>([
+        ...deleteInstallations,
+        ...rows.installations.map((row) => row.id),
+      ]),
+      new Set<string>([...deleteModules, ...rows.modules.map((row) => row.id)])
+    );
+
+    const positions = this.#maintainPositions
+      ? await this.#positions(executor, owned)
+      : { next: 0, start: 0 };
+
+    const consumedInstallations = await this.#deleteConditional({
+      checkNull: (id) => this.#checkInstallation(executor, id, null),
+      executor,
+      keyColumn: moduleInstallations.id,
+      keys: deleteInstallations,
+      label: "Installation",
+      preconditions: preconditions.installations,
+      table: moduleInstallations,
+      where: (id, expected) => installationWhere(this.#scope, id, expected),
+    });
+    await this.#delete(
+      executor,
+      moduleManifests,
+      moduleManifests.contentId,
+      owned.deleteManifests ?? []
+    );
+    const consumedModules = await this.#deleteConditional({
+      checkNull: (id) => this.#checkModule(executor, id, null),
+      executor,
+      keyColumn: modules.id,
+      keys: deleteModules,
+      label: "Module",
+      preconditions: preconditions.modules,
+      table: modules,
+      where: (id, expected) => moduleWhere(this.#scope, id, expected),
+    });
+    await this.#putConditional({
+      consumed: consumedModules,
+      executor,
+      keyColumn: modules.id,
+      keyOf: (row) => row.id,
+      label: "Module",
+      positions,
+      preconditions: preconditions.modules,
+      records: rows.modules,
+      table: modules,
+      where: (id, expected) => moduleWhere(this.#scope, id, expected),
+    });
+    await this.#put(
+      executor,
+      moduleManifests,
+      moduleManifests.contentId,
+      rows.manifests,
+      (row) => row.contentId,
+      positions
+    );
+    await this.#putConditional({
+      consumed: consumedInstallations,
+      executor,
+      keyColumn: moduleInstallations.id,
+      keyOf: (row) => row.id,
+      label: "Installation",
+      positions,
+      preconditions: preconditions.installations,
+      records: rows.installations,
+      table: moduleInstallations,
+      where: (id, expected) => installationWhere(this.#scope, id, expected),
+    });
+    if (this.#maintainPositions) {
+      await this.#savePositions(executor, positions);
+    }
+  }
+
+  async #assertUnconsumed(
+    executor: SqliteExecutor,
+    preconditions: NormalizedPreconditions,
+    touchedInstallations: ReadonlySet<string>,
+    touchedModules: ReadonlySet<string>
+  ): Promise<void> {
+    for (const [id, expected] of preconditions.installations) {
+      if (!touchedInstallations.has(id)) {
+        await this.#checkInstallation(executor, id, expected);
+      }
+    }
+    for (const [id, expected] of preconditions.modules) {
+      if (!touchedModules.has(id)) {
+        await this.#checkModule(executor, id, expected);
+      }
+    }
+  }
+
+  async #checkInstallation(
+    executor: SqliteExecutor,
+    id: InstallationId,
+    expected: InstallationExpectation
+  ): Promise<void> {
+    if (!storableText(id)) {
+      assertInstallationMatch(id, undefined, expected);
+      return;
+    }
+    const [row] = await executor
+      .select({
+        generation: moduleInstallations.generation,
+        holder: moduleInstallations.holder,
+        leaseExpiresAt: moduleInstallations.leaseExpiresAt,
+      })
+      .from(moduleInstallations)
+      .where(
+        and(
+          eq(moduleInstallations.scope, this.#scope),
+          eq(moduleInstallations.id, id)
+        )
+      )
+      .limit(1);
+    assertInstallationMatch(id, row, expected);
+  }
+
+  async #checkModule(
+    executor: SqliteExecutor,
+    id: ModuleId,
+    expected: ArtifactId | null
+  ): Promise<void> {
+    const row = storableText(id)
+      ? (
+          await executor
+            .select({ artifactId: modules.artifactId })
+            .from(modules)
+            .where(and(eq(modules.scope, this.#scope), eq(modules.id, id)))
+            .limit(1)
+        )[0]
+      : undefined;
+    const actual = row?.artifactId ?? null;
+    if (actual !== expected) {
+      throw new ModuleStoreConflictError(
+        `Module ${id} artifact is ${String(actual)}, not ${String(expected)}`
+      );
+    }
+  }
+
+  async #deleteConditional<K extends string, E>(input: {
+    readonly checkNull: (id: K) => Promise<void>;
+    readonly executor: SqliteExecutor;
+    readonly keyColumn: SQLiteColumn;
+    readonly keys: readonly K[];
+    readonly label: string;
+    readonly preconditions: ReadonlyMap<K, E | null>;
+    readonly table: StoreTable;
+    readonly where: (id: K, expected: E) => SQL | undefined;
+  }): Promise<Set<K>> {
+    const consumed = new Set<K>();
+    const remaining: K[] = [];
+    for (const id of input.keys) {
+      if (!input.preconditions.has(id) || consumed.has(id)) {
+        remaining.push(id);
+        continue;
+      }
+      consumed.add(id);
+      const expected = input.preconditions.get(id) ?? null;
+      if (expected === null) {
+        await input.checkNull(id);
+        continue;
+      }
+      const deleted = await input.executor
+        .delete(input.table)
+        .where(input.where(id, expected))
+        .returning({ id: input.keyColumn });
+      if (deleted.length !== 1) {
+        throw new ModuleStoreConflictError(
+          `${input.label} ${id} precondition failed`
+        );
+      }
+    }
+    await this.#delete(input.executor, input.table, input.keyColumn, remaining);
+    return consumed;
+  }
+
+  async #putConditional<
+    TRecord extends Record<string, unknown>,
+    K extends string,
+    E,
+  >(input: {
+    readonly consumed: Set<K>;
+    readonly executor: SqliteExecutor;
+    readonly keyColumn: SQLiteColumn;
+    readonly keyOf: (record: TRecord) => K;
+    readonly label: string;
+    readonly positions: Positions;
+    readonly preconditions: ReadonlyMap<K, E | null>;
+    readonly records: readonly TRecord[];
+    readonly table: StoreTable;
+    readonly where: (id: K, expected: E) => SQL | undefined;
+  }): Promise<void> {
+    const plain: TRecord[] = [];
+    for (const row of input.records) {
+      const key = input.keyOf(row);
+      if (!input.preconditions.has(key) || input.consumed.has(key)) {
+        plain.push(row);
+        continue;
+      }
+      input.consumed.add(key);
+      const expected = input.preconditions.get(key) ?? null;
+      await this.#writeConditional(
+        input.executor,
+        input.table,
+        input.keyColumn,
+        row,
+        expected === null ? null : input.where(key, expected),
+        input.positions,
+        `${input.label} ${key}`
+      );
+    }
+    await this.#put(
+      input.executor,
+      input.table,
+      input.keyColumn,
+      plain,
+      input.keyOf,
+      input.positions
+    );
+  }
+
+  async #writeConditional(
+    executor: SqliteExecutor,
+    table: StoreTable,
+    keyColumn: SQLiteColumn,
+    row: Record<string, unknown>,
+    where: SQL | undefined | null,
+    positions: Positions,
+    label: string
+  ): Promise<void> {
+    if (where === null) {
+      const position = this.#maintainPositions ? positions.next : 0;
+      const inserted = await executor
+        .insert(table)
+        .values({ ...row, position, scope: this.#scope } as never)
+        .onConflictDoNothing({ target: [table.scope, keyColumn] })
+        .returning({ id: keyColumn });
+      if (inserted.length !== 1) {
+        throw new ModuleStoreConflictError(`${label} already exists`);
+      }
+      if (this.#maintainPositions) {
+        positions.next += 1;
+      }
+      return;
+    }
+    const updated = await executor
+      .update(table)
+      .set(row as never)
+      .where(where)
+      .returning({ id: keyColumn });
+    if (updated.length !== 1) {
+      throw new ModuleStoreConflictError(`${label} precondition failed`);
+    }
+  }
+
+  #runRead<T>(work: (executor: SqliteExecutor) => Promise<T>): Promise<T> {
+    return this.#transactions
+      ? this.#database.transaction((transaction) => work(transaction))
+      : work(this.#database);
+  }
+
+  #keysetPage<
+    TRow,
+    TItem,
+    Q extends { readonly cursor?: string; readonly limit?: number },
+  >(input: {
+    readonly filterColumn: SQLiteColumn;
+    readonly filterValue: string | undefined;
+    readonly keyColumn: SQLiteColumn;
+    readonly keyOf: (item: TItem) => string;
+    readonly map: (row: TRow) => TItem;
+    readonly query: Q;
+    readonly select: (
+      executor: SqliteExecutor,
+      where: SQL | undefined,
+      limit: number
+    ) => PromiseLike<readonly TRow[]>;
+    readonly table: StoreTable;
+  }): Promise<Page<TItem, string>> {
+    let owned: Q & { readonly limit: number };
     try {
-      owned = ownedIdPageQuery(capturedQuery(query));
+      owned = ownedIdPageQuery(capturedQuery(input.query));
     } catch (error) {
       return Promise.reject(error);
     }
     return this.#turns.run(() => {
-      if (owned.moduleId !== undefined && !storableText(owned.moduleId)) {
+      if (input.filterValue !== undefined && !storableText(input.filterValue)) {
         if (owned.cursor !== undefined) {
           return Promise.reject(new RangeError("Page cursor is invalid"));
         }
@@ -490,49 +715,41 @@ export class SqliteModuleStore implements ModuleStore {
         return Promise.reject(new RangeError("Page cursor is invalid"));
       }
       const filter = and(
-        eq(moduleManifests.scope, this.#scope),
-        owned.moduleId === undefined
+        eq(input.table.scope, this.#scope),
+        input.filterValue === undefined
           ? undefined
-          : eq(moduleManifests.moduleId, owned.moduleId)
+          : eq(input.filterColumn, input.filterValue)
       );
-      return this.#database.transaction(async (transaction) => {
+      return this.#runRead(async (executor) => {
         if (owned.cursor !== undefined) {
-          const [anchor] = await transaction
-            .select({ contentId: moduleManifests.contentId })
-            .from(moduleManifests)
-            .where(
-              and(
-                filter,
-                eq(moduleManifests.contentId, owned.cursor as ContentId)
-              )
-            )
+          const [anchor] = await executor
+            .select({ key: input.keyColumn })
+            .from(input.table)
+            .where(and(filter, eq(input.keyColumn, owned.cursor)))
             .limit(1);
           if (anchor === undefined) {
             throw new RangeError("Page cursor is invalid");
           }
         }
-        const [counted] = await transaction
+        const [counted] = await executor
           .select({ total: count() })
-          .from(moduleManifests)
+          .from(input.table)
           .where(filter);
-        const rows = await transaction
-          .select(manifestColumns)
-          .from(moduleManifests)
-          .where(
-            and(
-              filter,
-              owned.cursor === undefined
-                ? undefined
-                : gt(moduleManifests.contentId, owned.cursor as ContentId)
-            )
-          )
-          .orderBy(asc(moduleManifests.contentId))
-          .limit(owned.limit + 1);
+        const rows = await input.select(
+          executor,
+          and(
+            filter,
+            owned.cursor === undefined
+              ? undefined
+              : gt(input.keyColumn, owned.cursor)
+          ),
+          owned.limit + 1
+        );
         return pageFromRows(
-          rows,
+          rows.map(input.map),
           owned.limit,
           counted?.total ?? 0,
-          (stored) => stored.contentId
+          input.keyOf
         );
       });
     });
@@ -544,7 +761,8 @@ export class SqliteModuleStore implements ModuleStore {
       readonly filter: SQL | undefined;
       readonly read: (
         where: SQL | undefined,
-        limit: number
+        limit: number,
+        offset: number
       ) => PromiseLike<readonly (T & { readonly position: number })[]>;
       readonly table: StoreTable;
     } | null
@@ -561,84 +779,34 @@ export class SqliteModuleStore implements ModuleStore {
         return { items: [] };
       }
       const { table } = planned;
+      const offset = this.#maintainPositions
+        ? 0
+        : Math.max(0, owned.after ?? 0);
       const rows = await planned.read(
         and(
           eq(table.scope, this.#scope),
-          owned.after === undefined
-            ? undefined
-            : gt(table.position, owned.after),
+          this.#maintainPositions && owned.after !== undefined
+            ? gt(table.position, owned.after)
+            : undefined,
           planned.filter
         ),
-        owned.limit + 1
+        owned.limit + 1,
+        offset
       );
       const items = rows.slice(0, owned.limit);
       const last = items.at(-1);
+      const next = this.#maintainPositions
+        ? last?.position
+        : offset + items.length;
       return {
         items: items.map(({ position: _position, ...record }) => record as T),
-        ...(rows.length > owned.limit && last !== undefined
-          ? { next: last.position }
-          : {}),
+        ...(rows.length > owned.limit && next !== undefined ? { next } : {}),
       };
     });
   }
 
-  async #assertPreconditions(
-    transaction: ModuleTransaction,
-    preconditions: ModuleStorePreconditions | undefined
-  ): Promise<void> {
-    if (preconditions === undefined) {
-      return;
-    }
-    for (const [id, expected] of Object.entries(
-      preconditions.installationGenerations ?? {}
-    )) {
-      const actual = storableText(id)
-        ? ((
-            await transaction
-              .select({ generation: moduleInstallations.generation })
-              .from(moduleInstallations)
-              .where(
-                and(
-                  eq(moduleInstallations.scope, this.#scope),
-                  eq(moduleInstallations.id, id as InstallationId)
-                )
-              )
-              .limit(1)
-          )[0]?.generation ?? null)
-        : null;
-      if (actual !== expected) {
-        throw new ModuleStoreConflictError(
-          `Installation ${id} generation is ${String(actual)}, not ${String(expected)}`
-        );
-      }
-    }
-    for (const [id, expected] of Object.entries(
-      preconditions.moduleArtifactIds ?? {}
-    )) {
-      const actual = storableText(id)
-        ? ((
-            await transaction
-              .select({ artifactId: modules.artifactId })
-              .from(modules)
-              .where(
-                and(
-                  eq(modules.scope, this.#scope),
-                  eq(modules.id, id as ModuleId)
-                )
-              )
-              .limit(1)
-          )[0]?.artifactId ?? null)
-        : null;
-      if (actual !== expected) {
-        throw new ModuleStoreConflictError(
-          `Module ${id} artifact is ${String(actual)}, not ${String(expected)}`
-        );
-      }
-    }
-  }
-
   async #delete(
-    transaction: ModuleTransaction,
+    executor: SqliteExecutor,
     table: StoreTable,
     key: SQLiteColumn,
     keys: readonly string[]
@@ -649,14 +817,14 @@ export class SqliteModuleStore implements ModuleStore {
       this.#maxParameters,
       1
     )) {
-      await transaction
+      await executor
         .delete(table)
         .where(and(eq(table.scope, this.#scope), inArray(key, batch)));
     }
   }
 
   async #existingKeys(
-    transaction: ModuleTransaction,
+    executor: SqliteExecutor,
     table: StoreTable,
     keyColumn: SQLiteColumn,
     keys: readonly string[]
@@ -664,7 +832,7 @@ export class SqliteModuleStore implements ModuleStore {
     const existing = new Set<string>();
     const unique = [...new Set(keys.filter(storableText))];
     for (const batch of rowBatches(unique, 1, this.#maxParameters, 1)) {
-      const found = await transaction
+      const found = await executor
         .select({ key: keyColumn })
         .from(table)
         .where(and(eq(table.scope, this.#scope), inArray(keyColumn, batch)));
@@ -678,7 +846,7 @@ export class SqliteModuleStore implements ModuleStore {
   }
 
   async #put<TRecord extends object>(
-    transaction: ModuleTransaction,
+    executor: SqliteExecutor,
     table: StoreTable,
     keyColumn: SQLiteColumn,
     records: readonly TRecord[],
@@ -689,12 +857,7 @@ export class SqliteModuleStore implements ModuleStore {
       return;
     }
     const existingKeys = this.#maintainPositions
-      ? await this.#existingKeys(
-          transaction,
-          table,
-          keyColumn,
-          records.map(keyOf)
-        )
+      ? await this.#existingKeys(executor, table, keyColumn, records.map(keyOf))
       : undefined;
     const columns: Record<string, SQLiteColumn> = getTableColumns(table);
     const rows = records.map((record) => {
@@ -717,7 +880,7 @@ export class SqliteModuleStore implements ModuleStore {
       Object.keys(columns).length,
       this.#maxParameters
     )) {
-      await transaction
+      await executor
         .insert(table)
         .values(batch as never[])
         .onConflictDoUpdate({
@@ -728,7 +891,7 @@ export class SqliteModuleStore implements ModuleStore {
   }
 
   async #positions(
-    transaction: ModuleTransaction,
+    executor: SqliteExecutor,
     write: ModuleStoreWrite
   ): Promise<Positions> {
     const changes =
@@ -741,7 +904,7 @@ export class SqliteModuleStore implements ModuleStore {
     if (changes === 0) {
       return { next: 0, start: 0 };
     }
-    const [counter] = await transaction
+    const [counter] = await executor
       .select({ next: modulePositions.next })
       .from(modulePositions)
       .where(eq(modulePositions.scope, this.#scope));
@@ -750,7 +913,7 @@ export class SqliteModuleStore implements ModuleStore {
     }
     let highest = 0;
     for (const table of [modules, moduleManifests, moduleInstallations]) {
-      const [last] = await transaction
+      const [last] = await executor
         .select({ position: max(table.position) })
         .from(table)
         .where(eq(table.scope, this.#scope));
@@ -760,13 +923,13 @@ export class SqliteModuleStore implements ModuleStore {
   }
 
   async #savePositions(
-    transaction: ModuleTransaction,
+    executor: SqliteExecutor,
     positions: Positions
   ): Promise<void> {
     if (positions.next === positions.start) {
       return;
     }
-    await transaction
+    await executor
       .insert(modulePositions)
       .values({ next: positions.next, scope: this.#scope })
       .onConflictDoUpdate({
@@ -776,7 +939,54 @@ export class SqliteModuleStore implements ModuleStore {
   }
 }
 
-interface Positions {
-  next: number;
-  readonly start: number;
+function moduleWhere(
+  scope: string,
+  id: ModuleId,
+  expected: ArtifactId
+): SQL | undefined {
+  if (!(storableText(id) && storableText(expected))) {
+    throw new ModuleStoreConflictError(`Module ${id} precondition failed`);
+  }
+  return and(
+    eq(modules.scope, scope),
+    eq(modules.id, id),
+    eq(modules.artifactId, expected)
+  );
+}
+
+function installationWhere(
+  scope: string,
+  id: InstallationId,
+  expected: InstallationPrecondition
+): SQL | undefined {
+  if (!storableText(id)) {
+    throw new ModuleStoreConflictError(`Installation ${id} does not exist`);
+  }
+  const conditions: (SQL | undefined)[] = [
+    eq(moduleInstallations.scope, scope),
+    eq(moduleInstallations.id, id),
+    eq(moduleInstallations.generation, expected.generation),
+  ];
+  if (expected.holder !== undefined) {
+    if (expected.holder === null) {
+      conditions.push(isNull(moduleInstallations.holder));
+    } else if (storableText(expected.holder)) {
+      conditions.push(eq(moduleInstallations.holder, expected.holder));
+    } else {
+      throw new ModuleStoreConflictError(
+        `Installation ${id} holder precondition cannot match`
+      );
+    }
+  }
+  if (expected.leaseExpiresAt !== undefined) {
+    conditions.push(
+      expected.leaseExpiresAt === null
+        ? isNull(moduleInstallations.leaseExpiresAt)
+        : eq(
+            moduleInstallations.leaseExpiresAt,
+            expected.leaseExpiresAt.toISOString()
+          )
+    );
+  }
+  return and(...conditions);
 }

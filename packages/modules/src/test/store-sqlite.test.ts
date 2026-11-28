@@ -183,7 +183,7 @@ describe("SqliteModuleStore", () => {
           `cannot store ${field}: text holding U+0000 or a lone surrogate`
         );
         await expect(
-          store.transaction((view) => view.commit(write))
+          store.transaction?.((view) => view.commit(write))
         ).rejects.toThrow(`cannot store ${field}`);
       }
       await expect(
@@ -246,7 +246,7 @@ describe("SqliteModuleStore", () => {
         `SqliteModuleStore cannot store ${message}`
       );
       await expect(
-        store.transaction((view) => view.commit(write))
+        store.transaction?.((view) => view.commit(write))
       ).rejects.toThrow(RangeError);
     }
 
@@ -442,7 +442,7 @@ describe("SqliteModuleStore", () => {
 
       const release = Promise.withResolvers<void>();
       const entered = Promise.withResolvers<void>();
-      const running = store.transaction(async () => {
+      const running = store.transaction?.(async () => {
         entered.resolve();
         await release.promise;
       });
@@ -455,7 +455,7 @@ describe("SqliteModuleStore", () => {
       await Promise.all([running, landing]);
       const viewed = writeOf("viewed");
       expected.push(structuredClone(viewed));
-      await store.transaction(async (view) => {
+      await store.transaction?.(async (view) => {
         const committed = view.commit(viewed);
         change(viewed);
         await committed;
@@ -496,7 +496,10 @@ describe("SqliteModuleStore", () => {
         await attempt(() => outer.listInstallations({ limit: 1 }));
         await attempt(() => outer.listManifests());
         await attempt(() => outer.commit({}));
-        await attempt(() => outer.transaction(() => Promise.resolve()));
+        await attempt(
+          () =>
+            outer.transaction?.(() => Promise.resolve()) ?? Promise.resolve()
+        );
         await transaction.select().from(modules);
       },
       scope: "s",
@@ -702,7 +705,7 @@ describe("SqliteModuleStore", () => {
     });
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    const running = store.transaction(async (view) => {
+    const running = store.transaction?.(async (view) => {
       await view.commit({ putModules: [module("inside")] });
       entered.resolve();
       await release.promise;

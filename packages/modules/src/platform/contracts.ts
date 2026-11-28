@@ -1,4 +1,5 @@
 import type { ContentId } from "@foundry/artifacts";
+import type { ContainerLifetime } from "@foundry/sandbox";
 import type { ModuleAccess } from "../access";
 import type {
   Installation,
@@ -13,8 +14,7 @@ import type {
 } from "../gateway/types";
 import type { ActivationPreflight } from "../preflight";
 import type {
-  ModuleSandboxLifetime,
-  ModuleSandboxLifetimePolicy,
+  ModuleSandboxSettings,
   ModuleSettingsHostPolicy,
   ModuleSettingValues,
 } from "../settings";
@@ -29,7 +29,7 @@ export interface ModuleActivationInput {
   readonly launch: ModuleProgramLaunch;
   readonly settings: {
     readonly policy: ModuleSettingsHostPolicy;
-    readonly sandbox?: ModuleSandboxLifetimePolicy;
+    readonly sandbox?: ModuleSandboxSettings;
     readonly user: ModuleSettingValues;
   };
   readonly version: ModuleVersion;
@@ -42,7 +42,7 @@ export interface ModuleProgramResources {
 
 export interface ModuleProgramLaunch {
   readonly files: ModuleFilesPersistence;
-  readonly lifetime?: ModuleSandboxLifetime;
+  readonly lifetime?: ContainerLifetime;
   readonly resources: ModuleProgramResources;
 }
 
@@ -103,6 +103,8 @@ export interface ModuleProgramSupervisor {
   stop(input: {
     readonly installationId: InstallationId;
     readonly expectedGeneration?: number;
+    readonly expectedHolder?: string | null;
+    readonly expectedLeaseExpiresAt?: Date | null;
     readonly reason: string;
   }): Promise<void>;
   viewEndpoint(input: { readonly installationId: InstallationId }): Promise<{
@@ -113,12 +115,18 @@ export interface ModuleProgramSupervisor {
 }
 
 export interface ModuleProgramRuntimeHandle {
+  assertDetachable?(): void;
   detach?(reason: string): Promise<void>;
+  readonly programExpiresAt?: string;
   readonly programHeaders?: Readonly<Record<string, string>>;
   readonly programOrigin?: string;
   readonly runtimeInstanceId: RuntimeInstanceId;
   stop(reason: string): Promise<void>;
   readonly transport: ModuleTransport;
+  viewEndpoint?(now?: number): Promise<{
+    readonly headers?: Readonly<Record<string, string>>;
+    readonly origin: string;
+  }>;
 }
 
 export interface ModuleProgramRuntimeAttachInput {

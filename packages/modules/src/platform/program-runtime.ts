@@ -3,6 +3,7 @@ import type {
   SandboxServiceReadiness,
 } from "@foundry/sandbox";
 import { createBackgroundTasks, type WaitUntil } from "../background-tasks";
+import type { RuntimeInstanceId } from "../domain";
 import { runtimeInstanceIdSchema } from "../domain";
 import type { ModuleTransport } from "../gateway/types";
 import { rethrowAfterCleanup } from "./container-cleanup";
@@ -17,25 +18,34 @@ export const MODULE_PROGRAM_PORT = 3000;
 export const MODULE_PROGRAM_ROOT = "/foundry/program";
 
 const MODULE_PROGRAM_SERVICE_ID = "module-program";
-const MODULE_GATEWAY_PATH = "/_foundry/module-gateway";
-const MODULE_HEALTH_PATH = "/_foundry/health";
+const MODULE_GATEWAY_PATH = "_foundry/module-gateway";
+const MODULE_HEALTH_PATH = "_foundry/health";
 
-export interface ModuleProgramEndpoint {
-  readonly access?: SandboxEndpoint["access"];
-  readonly expiresAt?: string;
-  readonly headers?: Readonly<Record<string, string>>;
-  readonly host?: string;
-  readonly port?: number;
-  readonly protocol?: SandboxEndpoint["protocol"];
-  readonly url?: string;
-}
+const HTTP_PROTOCOLS = {
+  "http:": "http:",
+  "https:": "https:",
+  "ws:": "http:",
+  "wss:": "https:",
+} as const;
+
+const WS_PROTOCOLS = {
+  "http:": "ws:",
+  "https:": "wss:",
+  "ws:": "ws:",
+  "wss:": "wss:",
+} as const;
+
+type SupportedUrlProtocol = keyof typeof HTTP_PROTOCOLS;
+
+const LOOPBACK_IPV4 = /^127\.(?:\d{1,3}\.){2}\d{1,3}$/;
 
 export interface ModuleProgramContainer {
+  assertDetachable?(): void;
   close(): Promise<void>;
   detach?(): Promise<void>;
   readonly id: string;
   readonly ports: {
-    endpoint(port: number): Promise<ModuleProgramEndpoint | undefined>;
+    endpoint(port: number): Promise<SandboxEndpoint | undefined>;
   };
   readonly services: {
     start(input: {
@@ -68,6 +78,7 @@ export interface CreateModuleProgramRuntimeOptions {
   ) => Promise<ModuleProgramContainer>;
   readonly fetch?: typeof globalThis.fetch;
   readonly healthCheckTimeoutMs?: number;
+  readonly now?: () => Date;
   readonly readiness?: SandboxServiceReadiness;
   readonly transport: {
     connect(input: {
@@ -82,7 +93,9 @@ export interface CreateModuleProgramRuntimeOptions {
 export type ModuleProgramRuntimeErrorCode =
   | "mount-mismatch"
   | "port-unavailable"
-  | "health-check-failed";
+  | "health-check-failed"
+  | "detach-unsupported"
+  | "network-unauthorized";
 
 export class ModuleProgramRuntimeError extends Error {
   readonly code: ModuleProgramRuntimeErrorCode;
@@ -101,7 +114,7 @@ export class ModuleProgramRuntimeError extends Error {
 const DEFAULT_READINESS: SandboxServiceReadiness = Object.freeze({
   intervalMs: 50,
   kind: "http",
-  path: MODULE_HEALTH_PATH,
+  path: `/${MODULE_HEALTH_PATH}`,
   port: MODULE_PROGRAM_PORT,
   timeoutMs: 30_000,
 });
@@ -111,7 +124,10 @@ export function createModuleProgramRuntime(
 ): ModuleProgramRuntimeAdapter {
   const fetchImplementation = options.fetch ?? globalThis.fetch;
   const healthCheckTimeoutMs = options.healthCheckTimeoutMs ?? 5000;
+  const nowMs = () =>
+    options.now === undefined ? Date.now() : options.now().getTime();
   const readiness = options.readiness ?? DEFAULT_READINESS;
+  const { acquireExisting } = options;
   if (
     !Number.isSafeInteger(healthCheckTimeoutMs) ||
     healthCheckTimeoutMs <= 0
@@ -125,78 +141,46 @@ export function createModuleProgramRuntime(
     container: ModuleProgramContainer,
     signal: AbortSignal | undefined
   ): Promise<{
-    readonly headers: Readonly<Record<string, string>> | undefined;
-    readonly origin: URL;
+    readonly endpoint: ResolvedProgramEndpoint;
     readonly transport: ModuleTransport;
   }> {
-    const endpoint = await container.ports.endpoint(MODULE_PROGRAM_PORT);
-    const resolved = resolveProgramEndpoint(endpoint);
+    const raw = await container.ports.endpoint(MODULE_PROGRAM_PORT);
+    const endpoint = resolveProgramEndpoint(raw, nowMs());
     await probeProgramHealth(
       fetchImplementation,
-      resolved.origin,
-      resolved.headers,
+      endpoint.healthUrl,
+      endpoint.headers,
       healthCheckTimeoutMs,
       signal
     );
     const transport = await options.transport.connect({
-      ...(resolved.headers === undefined ? {} : { headers: resolved.headers }),
-      url: resolved.gatewayUrl,
+      ...(endpoint.headers === undefined ? {} : { headers: endpoint.headers }),
+      url: endpoint.gatewayUrl,
       ...(signal === undefined ? {} : { signal }),
     });
-    return { headers: resolved.headers, origin: resolved.origin, transport };
+    return { endpoint, transport };
   }
 
   const adapter: ModuleProgramRuntimeAdapter = {
-    ...(options.acquireExisting === undefined
+    ...(acquireExisting === undefined
       ? {}
       : {
           async attach(
             input: ModuleProgramRuntimeAttachInput
           ): Promise<ModuleProgramRuntimeHandle> {
-            const container = await options.acquireExisting?.(input);
-            if (container === undefined) {
-              throw runtimeError(
-                "port-unavailable",
-                `Could not attach to container ${input.containerId}`
-              );
-            }
+            const container = await acquireExisting(input);
             const background = createBackgroundTasks(options.waitUntil);
             try {
               input.signal?.throwIfAborted();
-              const { headers, origin, transport } = await connectToProgram(
+              const { endpoint, transport } = await connectToProgram(
                 container,
                 input.signal
               );
-              let stopPromise: Promise<void> | undefined;
-              let detachPromise: Promise<void> | undefined;
-              return Object.freeze({
-                detach(reason: string): Promise<void> {
-                  detachPromise ??= detachProgramRuntime(
-                    container,
-                    transport,
-                    background,
-                    reason
-                  ).catch((error: unknown) => {
-                    detachPromise = undefined;
-                    throw error;
-                  });
-                  return detachPromise;
-                },
-                ...(headers === undefined ? {} : { programHeaders: headers }),
-                programOrigin: origin.toString(),
+              return createProgramHandle({
+                background,
+                container,
+                initialEndpoint: endpoint,
                 runtimeInstanceId: input.runtimeInstanceId,
-                stop(): Promise<void> {
-                  stopPromise ??= stopProgramRuntime(
-                    container.services,
-                    container,
-                    true,
-                    background
-                  ).catch((error: unknown) => {
-                    stopPromise = undefined;
-                    throw error;
-                  });
-                  return stopPromise;
-                },
                 transport,
               });
             } catch (error) {
@@ -204,8 +188,8 @@ export function createModuleProgramRuntime(
                 error,
                 () =>
                   container.detach === undefined
-                    ? container.close()
-                    : container.detach(),
+                    ? Promise.resolve()
+                    : container.detach().catch(() => undefined),
                 "Module attach and cleanup failed"
               );
             }
@@ -237,13 +221,11 @@ export function createModuleProgramRuntime(
         });
         serviceStarted = true;
 
-        const { headers, origin, transport } = await connectToProgram(
+        const { endpoint, transport } = await connectToProgram(
           container,
           input.signal
         );
         let stopping = false;
-        let stopPromise: Promise<void> | undefined;
-        let detachPromise: Promise<void> | undefined;
         service.wait().then(
           (exit) => {
             if (stopping) {
@@ -267,42 +249,14 @@ export function createModuleProgramRuntime(
           }
         );
 
-        return Object.freeze({
-          detach(reason: string): Promise<void> {
-            if (detachPromise !== undefined) {
-              return detachPromise;
-            }
+        return createProgramHandle({
+          background,
+          container,
+          initialEndpoint: endpoint,
+          onStopping: () => {
             stopping = true;
-            detachPromise = detachProgramRuntime(
-              container,
-              transport,
-              background,
-              reason
-            ).catch((error: unknown) => {
-              detachPromise = undefined;
-              throw error;
-            });
-            return detachPromise;
           },
-          ...(headers === undefined ? {} : { programHeaders: headers }),
-          programOrigin: origin.toString(),
           runtimeInstanceId: runtimeInstanceIdSchema.parse(container.id),
-          stop(): Promise<void> {
-            if (stopPromise !== undefined) {
-              return stopPromise;
-            }
-            stopping = true;
-            stopPromise = stopProgramRuntime(
-              services,
-              container,
-              true,
-              background
-            ).catch((error: unknown) => {
-              stopPromise = undefined;
-              throw error;
-            });
-            return stopPromise;
-          },
           transport,
         });
       } catch (error) {
@@ -324,14 +278,104 @@ export function createModuleProgramRuntime(
   return Object.freeze(adapter);
 }
 
-interface ResolvedProgramEndpoint {
+function createProgramHandle(input: {
+  readonly background: ReturnType<typeof createBackgroundTasks>;
+  readonly container: ModuleProgramContainer;
+  readonly initialEndpoint: ResolvedProgramEndpoint;
+  readonly onStopping?: () => void;
+  readonly runtimeInstanceId: RuntimeInstanceId;
+  readonly transport: ModuleTransport;
+}): ModuleProgramRuntimeHandle {
+  const { background, container, onStopping, runtimeInstanceId, transport } =
+    input;
+  let currentEndpoint = input.initialEndpoint;
+  let stopPromise: Promise<void> | undefined;
+  let detachPromise: Promise<void> | undefined;
+
+  const assertDetachable = () => {
+    if (container.assertDetachable !== undefined) {
+      container.assertDetachable();
+      return;
+    }
+    if (container.detach === undefined) {
+      throw runtimeError(
+        "detach-unsupported",
+        `Container ${container.id} does not support non-destructive detach`
+      );
+    }
+  };
+
+  return Object.freeze({
+    assertDetachable,
+    detach(reason: string): Promise<void> {
+      if (detachPromise !== undefined) {
+        return detachPromise;
+      }
+      assertDetachable();
+      onStopping?.();
+      detachPromise = detachProgramRuntime(
+        container,
+        transport,
+        background,
+        reason
+      ).catch((error: unknown) => {
+        detachPromise = undefined;
+        throw error;
+      });
+      return detachPromise;
+    },
+    get programExpiresAt() {
+      return currentEndpoint.expiresAt;
+    },
+    get programHeaders() {
+      return currentEndpoint.headers;
+    },
+    get programOrigin() {
+      return currentEndpoint.origin.toString();
+    },
+    runtimeInstanceId,
+    stop(): Promise<void> {
+      if (stopPromise !== undefined) {
+        return stopPromise;
+      }
+      onStopping?.();
+      stopPromise = stopProgramRuntime(
+        container.services,
+        container,
+        true,
+        background
+      ).catch((error: unknown) => {
+        stopPromise = undefined;
+        throw error;
+      });
+      return stopPromise;
+    },
+    transport,
+    async viewEndpoint(now = Date.now()) {
+      if (isEndpointExpired(currentEndpoint.expiresAt, now)) {
+        const refreshed = await container.ports.endpoint(MODULE_PROGRAM_PORT);
+        currentEndpoint = resolveProgramEndpoint(refreshed, now);
+      }
+      return {
+        ...(currentEndpoint.headers === undefined
+          ? {}
+          : { headers: currentEndpoint.headers }),
+        origin: currentEndpoint.origin.toString(),
+      };
+    },
+  });
+}
+
+export interface ResolvedProgramEndpoint {
+  readonly expiresAt: string | undefined;
   readonly gatewayUrl: URL;
   readonly headers: Readonly<Record<string, string>> | undefined;
+  readonly healthUrl: URL;
   readonly origin: URL;
 }
 
 export function resolveProgramEndpoint(
-  endpoint: ModuleProgramEndpoint | undefined,
+  endpoint: SandboxEndpoint | undefined,
   now = Date.now()
 ): ResolvedProgramEndpoint {
   if (endpoint === undefined) {
@@ -340,111 +384,102 @@ export function resolveProgramEndpoint(
       `Module Program guest port ${String(MODULE_PROGRAM_PORT)} has no endpoint binding`
     );
   }
-  if (endpoint.expiresAt !== undefined) {
-    const expiresAtMs = Date.parse(endpoint.expiresAt);
-    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= now) {
-      throw runtimeError(
-        "port-unavailable",
-        "Module Program endpoint binding has expired"
-      );
-    }
-  }
-  const access =
-    endpoint.access ?? (endpoint.url === undefined ? "loopback" : undefined);
-  const origin = endpointOrigin(endpoint, access);
-  const gatewayUrl = new URL(MODULE_GATEWAY_PATH, origin);
-  gatewayUrl.protocol = websocketProtocol(origin.protocol, endpoint.protocol);
-  const headers =
-    endpoint.headers === undefined
-      ? undefined
-      : Object.freeze({ ...endpoint.headers });
-  return { gatewayUrl, headers, origin };
-}
-
-function endpointOrigin(
-  endpoint: ModuleProgramEndpoint,
-  access: SandboxEndpoint["access"] | undefined
-): URL {
-  if (endpoint.url !== undefined) {
-    let parsed: URL;
-    try {
-      parsed = new URL(endpoint.url);
-    } catch (error) {
-      throw runtimeError(
-        "port-unavailable",
-        "Module Program endpoint URL is invalid",
-        error
-      );
-    }
-    if (
-      parsed.protocol !== "http:" &&
-      parsed.protocol !== "https:" &&
-      parsed.protocol !== "ws:" &&
-      parsed.protocol !== "wss:"
-    ) {
-      throw runtimeError(
-        "port-unavailable",
-        `Module Program endpoint protocol "${parsed.protocol}" is unsupported`
-      );
-    }
-    if (access === "loopback" && !isLoopbackHost(parsed.hostname)) {
-      throw runtimeError(
-        "port-unavailable",
-        "Module Program host binding must be private loopback ingress"
-      );
-    }
-    const normalized = new URL(parsed.origin);
-    if (normalized.protocol === "ws:") {
-      normalized.protocol = "http:";
-    } else if (normalized.protocol === "wss:") {
-      normalized.protocol = "https:";
-    }
-    return normalized;
-  }
-  if (endpoint.host === undefined || endpoint.port === undefined) {
+  if (isEndpointExpired(endpoint.expiresAt, now)) {
     throw runtimeError(
       "port-unavailable",
-      `Module Program guest port ${String(MODULE_PROGRAM_PORT)} has no host binding`
+      "Module Program endpoint binding has expired"
     );
   }
-  if (access === "loopback" && !isLoopbackHost(endpoint.host)) {
+  const parsed = parseEndpointUrl(endpoint.url);
+  const protocol = parsed.protocol as SupportedUrlProtocol;
+  if (
+    endpoint.access !== "private" &&
+    endpoint.access !== "public" &&
+    !isLoopbackHostname(parsed.hostname)
+  ) {
     throw runtimeError(
       "port-unavailable",
       "Module Program host binding must be private loopback ingress"
     );
   }
-  const scheme =
-    endpoint.protocol === "https" || endpoint.protocol === "wss"
-      ? "https"
-      : "http";
-  const origin = new URL(`${scheme}://127.0.0.1`);
-  origin.hostname = endpoint.host;
-  origin.port = String(endpoint.port);
-  return origin;
+
+  const origin = new URL(parsed.href);
+  origin.protocol = HTTP_PROTOCOLS[protocol];
+  origin.hash = "";
+  if (!origin.pathname.endsWith("/")) {
+    origin.pathname = `${origin.pathname}/`;
+  }
+
+  const healthUrl = resolveRelativeEndpoint(origin, MODULE_HEALTH_PATH);
+  const gatewayUrl = resolveRelativeEndpoint(origin, MODULE_GATEWAY_PATH);
+  gatewayUrl.protocol = WS_PROTOCOLS[protocol];
+
+  const headers =
+    endpoint.headers === undefined
+      ? undefined
+      : Object.freeze({ ...endpoint.headers });
+  return {
+    expiresAt: endpoint.expiresAt,
+    gatewayUrl,
+    headers,
+    healthUrl,
+    origin,
+  };
 }
 
-function websocketProtocol(
-  originProtocol: string,
-  declared: SandboxEndpoint["protocol"] | undefined
-): "ws:" | "wss:" {
-  if (
-    originProtocol === "https:" ||
-    declared === "https" ||
-    declared === "wss"
-  ) {
-    return "wss:";
+function parseEndpointUrl(rawUrl: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch (error) {
+    throw runtimeError(
+      "port-unavailable",
+      "Module Program endpoint URL is invalid",
+      error
+    );
   }
-  return "ws:";
+  if (!Object.hasOwn(HTTP_PROTOCOLS, parsed.protocol)) {
+    throw runtimeError(
+      "port-unavailable",
+      `Module Program endpoint protocol "${parsed.protocol}" is unsupported`
+    );
+  }
+  return parsed;
+}
+
+function resolveRelativeEndpoint(base: URL, relativePath: string): URL {
+  const resolved = new URL(relativePath, base);
+  resolved.search = base.search;
+  resolved.hash = "";
+  return resolved;
+}
+
+function isEndpointExpired(
+  expiresAt: string | undefined,
+  now: number
+): boolean {
+  if (expiresAt === undefined) {
+    return false;
+  }
+  const expiresAtMs = Date.parse(expiresAt);
+  return !Number.isFinite(expiresAtMs) || expiresAtMs <= now;
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  return (
+    hostname === "localhost" ||
+    hostname === "[::1]" ||
+    LOOPBACK_IPV4.test(hostname)
+  );
 }
 
 async function probeProgramHealth(
   fetchImplementation: typeof globalThis.fetch,
-  origin: URL,
+  healthUrl: URL,
   headers: Readonly<Record<string, string>> | undefined,
   timeoutMs: number,
   signal?: AbortSignal
 ): Promise<void> {
-  const healthUrl = new URL(MODULE_HEALTH_PATH, origin);
   const deadline = Date.now() + timeoutMs;
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const fetchSignal =
@@ -496,14 +531,17 @@ async function detachProgramRuntime(
   background: ReturnType<typeof createBackgroundTasks>,
   reason: string
 ): Promise<void> {
+  if (container.detach === undefined) {
+    throw runtimeError(
+      "detach-unsupported",
+      `Container ${container.id} does not support non-destructive detach`
+    );
+  }
   const failures: unknown[] = [];
   await transport.close(reason).catch((error: unknown) => {
     failures.push(error);
   });
-  await (container.detach === undefined
-    ? container.close()
-    : container.detach()
-  ).catch((error: unknown) => {
+  await container.detach().catch((error: unknown) => {
     failures.push(error);
   });
   await background.drain();
@@ -539,15 +577,6 @@ async function stopProgramRuntime(
     );
   }
   await background?.drain();
-}
-
-function isLoopbackHost(host: string): boolean {
-  return (
-    host === "127.0.0.1" ||
-    host === "::1" ||
-    host === "[::1]" ||
-    host === "localhost"
-  );
 }
 
 function runtimeError(

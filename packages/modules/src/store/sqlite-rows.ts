@@ -1,3 +1,4 @@
+import type { ArtifactId } from "@foundry/artifacts";
 import {
   describeNumber,
   storableNumber,
@@ -5,8 +6,134 @@ import {
   UNSTORABLE_TEXT,
 } from "@foundry/lib/sqlite";
 
-import type { ModuleStoreWrite, StoredInstallation } from "./index";
+import type { InstallationId, ModuleId } from "../domain";
+import { ModuleStoreConflictError } from "../errors";
+import type {
+  InstallationPrecondition,
+  ModuleStorePreconditions,
+  ModuleStoreWrite,
+  StoredInstallation,
+} from "./index";
 import type { moduleInstallations, moduleManifests, modules } from "./tables";
+
+export type InstallationExpectation = InstallationPrecondition | null;
+
+export interface NormalizedPreconditions {
+  readonly installations: Map<InstallationId, InstallationExpectation>;
+  readonly modules: Map<ModuleId, ArtifactId | null>;
+}
+
+export function normalizePreconditions(
+  preconditions: ModuleStorePreconditions | undefined
+): NormalizedPreconditions {
+  const installations = new Map<InstallationId, InstallationExpectation>();
+  const modMap = new Map<ModuleId, ArtifactId | null>();
+  if (preconditions === undefined) {
+    return { installations, modules: modMap };
+  }
+  loadGenerationPreconditions(
+    installations,
+    preconditions.installationGenerations
+  );
+  loadLeasePreconditions(installations, preconditions.installationLeases);
+  for (const [id, expected] of Object.entries(
+    preconditions.moduleArtifactIds ?? {}
+  )) {
+    modMap.set(id as ModuleId, expected);
+  }
+  return { installations, modules: modMap };
+}
+
+function loadGenerationPreconditions(
+  target: Map<InstallationId, InstallationExpectation>,
+  generations: ModuleStorePreconditions["installationGenerations"]
+): void {
+  for (const [id, expected] of Object.entries(generations ?? {})) {
+    if (expected !== null && !storableNumber(expected)) {
+      throw new RangeError(
+        `preconditions.installationGenerations[${JSON.stringify(id)}] is not storable`
+      );
+    }
+    target.set(
+      id as InstallationId,
+      expected === null ? null : { generation: expected }
+    );
+  }
+}
+
+function loadLeasePreconditions(
+  target: Map<InstallationId, InstallationExpectation>,
+  leases: ModuleStorePreconditions["installationLeases"]
+): void {
+  for (const [id, expected] of Object.entries(leases ?? {})) {
+    if (!storableNumber(expected.generation)) {
+      throw new RangeError(
+        `preconditions.installationLeases[${JSON.stringify(id)}].generation is not storable`
+      );
+    }
+    if (
+      expected.leaseExpiresAt !== undefined &&
+      expected.leaseExpiresAt !== null &&
+      Number.isNaN(expected.leaseExpiresAt.getTime())
+    ) {
+      throw new RangeError(
+        `preconditions.installationLeases[${JSON.stringify(id)}].leaseExpiresAt is not a valid Date`
+      );
+    }
+    const existing = target.get(id as InstallationId);
+    if (
+      existing === null ||
+      (existing !== undefined && existing.generation !== expected.generation)
+    ) {
+      throw new ModuleStoreConflictError(
+        `Installation ${id} has conflicting preconditions`
+      );
+    }
+    target.set(id as InstallationId, expected);
+  }
+}
+
+export function assertInstallationMatch(
+  id: InstallationId,
+  row:
+    | {
+        readonly generation: number;
+        readonly holder: string | null;
+        readonly leaseExpiresAt: string | null;
+      }
+    | undefined,
+  expected: InstallationExpectation
+): void {
+  if (expected === null) {
+    if (row !== undefined) {
+      throw new ModuleStoreConflictError(
+        `Installation ${id} generation is ${String(row.generation)}, not null`
+      );
+    }
+    return;
+  }
+  if (row === undefined || row.generation !== expected.generation) {
+    throw new ModuleStoreConflictError(
+      `Installation ${id} generation is ${String(row?.generation ?? null)}, not ${String(expected.generation)}`
+    );
+  }
+  if (expected.holder !== undefined && row.holder !== expected.holder) {
+    throw new ModuleStoreConflictError(
+      `Installation ${id} holder is ${String(row.holder)}, not ${String(expected.holder)}`
+    );
+  }
+  if (expected.leaseExpiresAt !== undefined) {
+    const expectedIso =
+      expected.leaseExpiresAt === null
+        ? null
+        : expected.leaseExpiresAt.toISOString();
+    if (row.leaseExpiresAt !== expectedIso) {
+      throw new ModuleStoreConflictError(
+        `Installation ${id} lease expiry changed`
+      );
+    }
+  }
+}
 
 type ModuleRow = typeof modules.$inferInsert;
 type ManifestRow = typeof moduleManifests.$inferInsert;

@@ -3,9 +3,12 @@ import { z } from "zod";
 import type {
   ModuleGatewayBinding,
   ModuleGatewayClose,
+  ModuleGatewayCloseCode,
+  ModuleGatewayFailureCode,
   ModuleGatewayHostFrame,
   ModuleGatewayInvocationFrame,
   ModuleGatewayProgramFrame,
+  ModuleGatewayReadyFrame,
   ModuleGatewayRuntimeDispatcher,
   ModuleGatewaySessionMode,
 } from "./types";
@@ -85,99 +88,45 @@ export function processProgramFrame(
   const maximumSeenRequestIds =
     options.maximumSeenRequestIds ?? DEFAULT_MAXIMUM_SEEN_REQUEST_IDS;
 
-  let frame: ModuleGatewayProgramFrame;
+  let frame: Exclude<ModuleGatewayProgramFrame, ModuleGatewayReadyFrame>;
   try {
     frame = parseProgramFrame(rawFrame, maximumFrameBytes);
   } catch (error) {
-    return Object.freeze({
-      effects: Object.freeze([
-        {
-          close: Object.freeze({
-            code: "protocol-error" as const,
-            reason:
-              error instanceof ModuleGatewayError
-                ? error.message
-                : "Gateway frame is invalid",
-          }),
-          kind: "close" as const,
-        },
-      ]),
+    return closeWith(
       state,
-    });
+      "protocol-error",
+      error instanceof ModuleGatewayError
+        ? error.message
+        : "Gateway frame is invalid"
+    );
   }
 
   if (frame.kind === "heartbeat") {
     if (frame.sequence !== state.heartbeatSequence) {
-      return Object.freeze({ effects: Object.freeze([]), state });
+      return transition(state);
     }
-    return Object.freeze({
-      effects: Object.freeze([]),
-      state: Object.freeze({ ...state, missedHeartbeats: 0 }),
-    });
+    return transition(Object.freeze({ ...state, missedHeartbeats: 0 }));
   }
 
   if (frame.kind === "shutdown") {
-    return Object.freeze({
-      effects: Object.freeze([
-        {
-          close: Object.freeze({
-            code: "requested" as const,
-            reason: normalizeCloseReason(frame.reason),
-          }),
-          kind: "close" as const,
-        },
-      ]),
-      state,
-    });
+    return closeWith(state, "requested", normalizeCloseReason(frame.reason));
   }
 
   if (state.mode === "development") {
-    return Object.freeze({
-      effects: Object.freeze([
-        {
-          close: Object.freeze({
-            code: "protocol-error" as const,
-            reason:
-              "Development Gateway sessions accept only heartbeat and shutdown frames",
-          }),
-          kind: "close" as const,
-        },
-      ]),
+    return closeWith(
       state,
-    });
-  }
-
-  if (frame.kind === "cancel") {
-    if (!state.inFlightRequestIds.includes(frame.id)) {
-      return Object.freeze({ effects: Object.freeze([]), state });
-    }
-    return Object.freeze({
-      effects: Object.freeze([{ id: frame.id, kind: "cancel" as const }]),
-      state,
-    });
-  }
-
-  if (frame.kind === "invoke") {
-    return beginInvocation(
-      state,
-      frame,
-      maximumInFlight,
-      maximumSeenRequestIds
+      "protocol-error",
+      "Development Gateway sessions accept only heartbeat and shutdown frames"
     );
   }
 
-  return Object.freeze({
-    effects: Object.freeze([
-      {
-        close: Object.freeze({
-          code: "protocol-error" as const,
-          reason: "Gateway frame is not accepted",
-        }),
-        kind: "close" as const,
-      },
-    ]),
-    state,
-  });
+  if (frame.kind === "cancel") {
+    return state.inFlightRequestIds.includes(frame.id)
+      ? transition(state, [{ id: frame.id, kind: "cancel" }])
+      : transition(state);
+  }
+
+  return beginInvocation(state, frame, maximumInFlight, maximumSeenRequestIds);
 }
 
 function beginInvocation(
@@ -190,20 +139,21 @@ function beginInvocation(
     state.inFlightRequestIds.includes(request.id) ||
     state.seenRequestIds.includes(request.id)
   ) {
-    return Object.freeze({
-      effects: Object.freeze([
-        {
-          frame: Object.freeze({
-            code: "duplicate-request" as const,
-            id: request.id,
-            kind: "failure" as const,
-            message: "Gateway request ID has already been used",
-          }),
-          kind: "send" as const,
-        },
-      ]),
+    return failRequest(
       state,
-    });
+      request.id,
+      "duplicate-request",
+      "Gateway request ID has already been used"
+    );
+  }
+
+  if (state.inFlightRequestIds.length >= maximumInFlight) {
+    return failRequest(
+      state,
+      request.id,
+      "capacity-exceeded",
+      "Gateway has reached its in-flight request limit"
+    );
   }
 
   const seenRequestIds = appendBounded(
@@ -211,32 +161,14 @@ function beginInvocation(
     request.id,
     maximumSeenRequestIds
   );
-
-  if (state.inFlightRequestIds.length >= maximumInFlight) {
-    return Object.freeze({
-      effects: Object.freeze([
-        {
-          frame: Object.freeze({
-            code: "capacity-exceeded" as const,
-            id: request.id,
-            kind: "failure" as const,
-            message: "Gateway has reached its in-flight request limit",
-          }),
-          kind: "send" as const,
-        },
-      ]),
-      state: Object.freeze({ ...state, seenRequestIds }),
-    });
-  }
-
   const inFlightRequestIds = Object.freeze([
     ...state.inFlightRequestIds,
     request.id,
   ]);
-  return Object.freeze({
-    effects: Object.freeze([{ kind: "invoke" as const, request }]),
-    state: Object.freeze({ ...state, inFlightRequestIds, seenRequestIds }),
-  });
+  return transition(
+    Object.freeze({ ...state, inFlightRequestIds, seenRequestIds }),
+    [{ kind: "invoke", request }]
+  );
 }
 
 export function completeGatewayRequest(
@@ -258,33 +190,17 @@ export function advanceGatewayHeartbeat(
   state: ModuleGatewaySessionState
 ): GatewayFrameTransition {
   if (state.missedHeartbeats >= 2) {
-    return Object.freeze({
-      effects: Object.freeze([
-        {
-          close: Object.freeze({
-            code: "protocol-error" as const,
-            reason: "Gateway heartbeat timed out",
-          }),
-          kind: "close" as const,
-        },
-      ]),
-      state,
-    });
+    return closeWith(state, "protocol-error", "Gateway heartbeat timed out");
   }
   const sequence = state.heartbeatSequence + 1;
-  return Object.freeze({
-    effects: Object.freeze([
-      {
-        frame: Object.freeze({ kind: "heartbeat" as const, sequence }),
-        kind: "send" as const,
-      },
-    ]),
-    state: Object.freeze({
+  return transition(
+    Object.freeze({
       ...state,
       heartbeatSequence: sequence,
       missedHeartbeats: state.missedHeartbeats + 1,
     }),
-  });
+    [{ frame: Object.freeze({ kind: "heartbeat", sequence }), kind: "send" }]
+  );
 }
 
 export async function dispatchGatewayInvocation(input: {
@@ -297,10 +213,8 @@ export async function dispatchGatewayInvocation(input: {
 }): Promise<void> {
   const { binding, request, runtimeDispatcher, send, signal } = input;
   const isCancelled = input.isCancelled ?? (() => signal.aborted);
-  const sendFailure = (
-    code: Extract<ModuleGatewayHostFrame, { readonly kind: "failure" }>["code"],
-    message: string
-  ) => send({ code, id: request.id, kind: "failure", message });
+  const sendFailure = (code: ModuleGatewayFailureCode, message: string) =>
+    send({ code, id: request.id, kind: "failure", message });
 
   if (binding.mode !== "runtime" || runtimeDispatcher === undefined) {
     await sendFailure(
@@ -360,7 +274,7 @@ export async function dispatchGatewayInvocation(input: {
 export function parseProgramFrame(
   value: unknown,
   maximumFrameBytes = DEFAULT_MAXIMUM_FRAME_BYTES
-): ModuleGatewayProgramFrame {
+): Exclude<ModuleGatewayProgramFrame, ModuleGatewayReadyFrame> {
   assertFrameSize(value, maximumFrameBytes);
   const result = programFrameSchema.safeParse(value);
   if (!result.success) {
@@ -399,6 +313,40 @@ export function assertFrameSize(
       "Gateway frame exceeds the configured byte limit"
     );
   }
+}
+
+function transition(
+  state: ModuleGatewaySessionState,
+  effects: readonly GatewayFrameEffect[] = []
+): GatewayFrameTransition {
+  return Object.freeze({
+    effects: Object.freeze(effects),
+    state,
+  });
+}
+
+function closeWith(
+  state: ModuleGatewaySessionState,
+  code: ModuleGatewayCloseCode,
+  reason: string
+): GatewayFrameTransition {
+  return transition(state, [
+    { close: Object.freeze({ code, reason }), kind: "close" },
+  ]);
+}
+
+function failRequest(
+  state: ModuleGatewaySessionState,
+  id: string,
+  code: ModuleGatewayFailureCode,
+  message: string
+): GatewayFrameTransition {
+  return transition(state, [
+    {
+      frame: Object.freeze({ code, id, kind: "failure", message }),
+      kind: "send",
+    },
+  ]);
 }
 
 function encodedFrameBytes(value: unknown): number {

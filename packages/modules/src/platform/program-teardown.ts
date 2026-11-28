@@ -140,6 +140,7 @@ export class ProgramTeardownTracker {
     reason: string,
     forgetActive: () => void
   ): Promise<void> {
+    active.stopRenewal?.();
     const failures: unknown[] = [];
     await attempt(() => active.session.close(reason), failures);
     const before = failures.length;

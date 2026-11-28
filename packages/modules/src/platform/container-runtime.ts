@@ -8,12 +8,14 @@ import type {
   ContainerSpecInput,
   Containers,
   MountSource,
+  NetworkPolicy,
 } from "@foundry/sandbox";
 import { createBackgroundTasks, type WaitUntil } from "../background-tasks";
 import type { InstallationId, ModuleVersion } from "../domain";
 import { ModuleStoreConflictError, ModuleStoreNotFoundError } from "../errors";
 import { moduleCapabilityAccessRequest, networkAccessRequest } from "../grants";
 import type { ModuleCommands } from "../modules";
+import { mergeContainerLifetime } from "./activation";
 import { rethrowAfterCleanup } from "./container-cleanup";
 import type {
   ModuleProgramResources,
@@ -46,9 +48,9 @@ export interface CreateContainerModuleProgramRuntimeOptions {
   readonly checkouts?: ModuleCheckouts;
   readonly containers: Pick<
     Containers,
-    "get" | "start" | "restart" | "open" | "remove"
+    "capabilities" | "get" | "start" | "restart" | "open" | "remove"
   > &
-    Partial<Pick<Containers, "capabilities" | "stop">>;
+    Partial<Pick<Containers, "stop">>;
   readonly fetch?: CreateModuleProgramRuntimeOptions["fetch"];
   readonly healthCheckTimeoutMs?: number;
   readonly image?: string;
@@ -73,6 +75,7 @@ export function createContainerModuleProgramRuntime(
     ...(options.healthCheckTimeoutMs === undefined
       ? {}
       : { healthCheckTimeoutMs: options.healthCheckTimeoutMs }),
+    now,
     ...(options.readiness === undefined
       ? {}
       : { readiness: options.readiness }),
@@ -81,59 +84,104 @@ export function createContainerModuleProgramRuntime(
       : { waitUntil: options.waitUntil }),
     async acquire(input) {
       const materialization = await planMaterialization(options, input);
-      const container = await openContainer(
+      const effectiveLifetime = mergeContainerLifetime(
+        options.lifetime,
+        input.launch.lifetime
+      );
+      const opened = await openContainer(
         options,
         input,
         materialization,
+        effectiveLifetime,
         now
       );
       try {
-        await assertMounted(container, materialization.mounts);
+        await assertMounted(opened.container, materialization.mounts);
         if (materialization.copyIn !== undefined) {
-          await container.files.copyIn(materialization.copyIn);
+          await opened.container.files.copyIn(materialization.copyIn);
         }
         return toProgramContainer(
-          container,
+          opened.container,
           options.containers,
-          mergeLifetime(options.lifetime, input.launch.lifetime)
+          effectiveLifetime,
+          opened.hasNetworkEgress
         );
       } catch (error) {
         return rethrowAfterCleanup(
           error,
-          () => container.close(),
+          () => opened.container.close(),
           "Module mount validation and cleanup failed"
         );
       }
     },
     async acquireExisting(input: ModuleProgramRuntimeAttachInput) {
-      const context = await options.store.loadGatewayContext(
-        input.installationId
+      await loadSelectedContext(options.store, {
+        containerId: input.containerId,
+        generation: input.generation,
+        installationId: input.installationId,
+        version: input.version,
+      });
+      const existingRow = await options.containers.get(input.containerId);
+      const persisted = parsePersistedSpec(existingRow?.spec);
+      const effectiveLifetime = mergeContainerLifetime(
+        options.lifetime,
+        persisted?.lifetime
       );
-      if (context === null) {
-        throw new ModuleStoreNotFoundError(input.installationId);
+      const containerHasNetwork =
+        persisted?.network !== undefined && persisted.network !== "none";
+
+      let networkPermit: Permit | undefined;
+      if (containerHasNetwork) {
+        const authorized = await authorizeNetworkEgress({
+          authorization: options.authorization ?? options.store.authorization,
+          generation: input.generation,
+          installationId: input.installationId,
+          manifest: input.version.manifest,
+          signal: input.signal,
+        });
+        if (authorized.permit === undefined) {
+          await options.containers
+            .stop?.(input.containerId)
+            .catch(() => undefined);
+          throw new ModuleProgramRuntimeError(
+            "network-unauthorized",
+            "Module network grant is no longer permitted; detached container egress has been cut"
+          );
+        }
+        networkPermit = authorized.permit;
       }
-      if (
-        context.installation.generation !== input.generation ||
-        context.installation.contentId !== input.version.contentId
-      ) {
-        throw new ModuleStoreConflictError(
-          "Installation selection or generation changed"
+
+      let container: Container;
+      try {
+        container = await options.containers.open(
+          input.containerId,
+          input.signal
         );
+      } catch (error) {
+        networkPermit?.release();
+        throw error;
       }
-      const container = await options.containers.open(
-        input.containerId,
-        input.signal
-      );
+
+      const bound =
+        networkPermit === undefined
+          ? container
+          : bindNetworkPermit(
+              container,
+              networkPermit,
+              options.containers,
+              options.waitUntil
+            );
       try {
         return toProgramContainer(
-          container,
+          bound,
           options.containers,
-          options.lifetime
+          effectiveLifetime,
+          containerHasNetwork
         );
       } catch (error) {
         return rethrowAfterCleanup(
           error,
-          () => container.close(),
+          () => bound.close(),
           "Module container attach cleanup failed"
         );
       }
@@ -144,7 +192,8 @@ export function createContainerModuleProgramRuntime(
 function toProgramContainer(
   container: Container,
   containers: CreateContainerModuleProgramRuntimeOptions["containers"],
-  lifetime: ContainerLifetime | undefined
+  lifetime: ContainerLifetime | undefined,
+  hasNetworkEgress: boolean
 ): ModuleProgramContainer {
   if (container.ports === undefined || container.services === undefined) {
     throw new ModuleProgramRuntimeError(
@@ -153,9 +202,19 @@ function toProgramContainer(
     );
   }
   const keepOnRelease = lifetime?.whenReleased === "keep";
+  const detachFailure = detachFailureReason(lifetime, hasNetworkEgress);
+  const assertDetachable = () => {
+    if (detachFailure !== undefined) {
+      throw new ModuleProgramRuntimeError("detach-unsupported", detachFailure);
+    }
+  };
   return {
+    assertDetachable,
     close: () => container.close(),
-    detach: () => container.close(),
+    detach: () => {
+      assertDetachable();
+      return container.close();
+    },
     id: container.id,
     ports: container.ports,
     services: container.services,
@@ -166,6 +225,111 @@ function toProgramContainer(
       }
     },
   };
+}
+
+function detachFailureReason(
+  lifetime: ContainerLifetime | undefined,
+  hasNetworkEgress: boolean
+): string | undefined {
+  if (lifetime?.whenReleased !== "keep") {
+    return 'Container cannot be non-destructively detached unless lifetime.whenReleased is "keep"';
+  }
+  if (
+    hasNetworkEgress &&
+    lifetime.ttlMs === undefined &&
+    lifetime.idleTimeoutMs === undefined
+  ) {
+    return "Detaching a container with network allowlist egress requires a bounded lifetime (ttlMs or idleTimeoutMs)";
+  }
+  return undefined;
+}
+
+async function loadSelectedContext(
+  store: CreateContainerModuleProgramRuntimeOptions["store"],
+  input: {
+    readonly containerId?: string;
+    readonly generation: number;
+    readonly installationId: InstallationId;
+    readonly version: Pick<ModuleVersion, "contentId">;
+  }
+) {
+  const context = await store.loadGatewayContext(input.installationId);
+  if (context === null) {
+    throw new ModuleStoreNotFoundError(input.installationId);
+  }
+  if (
+    context.installation.generation !== input.generation ||
+    context.installation.contentId !== input.version.contentId
+  ) {
+    throw new ModuleStoreConflictError(
+      "Installation selection or generation changed"
+    );
+  }
+  if (
+    input.containerId !== undefined &&
+    context.installation.containerId !== input.containerId
+  ) {
+    throw new ModuleStoreConflictError(
+      `Installation ${input.installationId} container is ${String(context.installation.containerId)}, not ${input.containerId}`
+    );
+  }
+  return context;
+}
+
+async function authorizeNetworkEgress(input: {
+  readonly authorization: Authorization;
+  readonly generation: number;
+  readonly installationId: InstallationId;
+  readonly manifest: ModuleVersion["manifest"];
+  readonly signal?: AbortSignal;
+}): Promise<{
+  readonly destinations:
+    | NonNullable<
+        Awaited<ReturnType<typeof networkAccessRequest>>
+      >["destinations"]
+    | null;
+  readonly permit: Permit | undefined;
+}> {
+  const network = await networkAccessRequest(input.manifest);
+  if (network === null) {
+    return { destinations: null, permit: undefined };
+  }
+  input.signal?.throwIfAborted();
+  const outcome = await input.authorization.authorize(
+    moduleCapabilityAccessRequest({
+      capability: network.capability,
+      constraintsDigest: network.constraintsDigest,
+      installationId: input.installationId,
+      version: network.version,
+    }),
+    `network:${input.installationId}:${input.generation}:${crypto.randomUUID()}`,
+    { openPending: false }
+  );
+  if (outcome.kind !== "permitted") {
+    return { destinations: null, permit: undefined };
+  }
+  return { destinations: network.destinations, permit: outcome.permit };
+}
+
+function parsePersistedSpec(
+  raw: string | undefined
+):
+  | { readonly lifetime?: ContainerLifetime; readonly network?: NetworkPolicy }
+  | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return typeof parsed === "object" && parsed !== null
+      ? (parsed as {
+          readonly lifetime?: ContainerLifetime;
+          readonly network?: NetworkPolicy;
+        })
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 interface MaterializationPlan {
@@ -270,6 +434,12 @@ function addInstallationFilesMaterialization(input: {
     });
     return;
   }
+  if (input.persistence === "installation") {
+    throw new ModuleProgramRuntimeError(
+      "mount-mismatch",
+      'Installation requires durable persistence ("installation"), but no durable host-directory or volume mount is supported'
+    );
+  }
   if (input.files.files !== undefined) {
     for (const [relativePath, content] of Object.entries(input.files.files)) {
       input.copyIn[`${MODULE_FILES_ROOT}/${relativePath}`] = content;
@@ -278,11 +448,8 @@ function addInstallationFilesMaterialization(input: {
 }
 
 function supportedMountKinds(
-  capabilities: Containers["capabilities"] | undefined
+  capabilities: Containers["capabilities"]
 ): readonly MountSource["kind"][] {
-  if (capabilities === undefined) {
-    return ["host-directory"];
-  }
   return capabilities.mounts ?? [];
 }
 
@@ -357,42 +524,24 @@ async function openContainer(
   options: CreateContainerModuleProgramRuntimeOptions,
   input: Parameters<ModuleProgramRuntimeAdapter["start"]>[0],
   materialization: MaterializationPlan,
+  lifetime: ContainerLifetime | undefined,
   now: () => Date
-): Promise<Container> {
-  const context = await options.store.loadGatewayContext(input.installationId);
-  if (context === null) {
-    throw new ModuleStoreNotFoundError(input.installationId);
-  }
-  if (
-    context.installation.generation !== input.generation ||
-    context.installation.contentId !== input.version.contentId
-  ) {
-    throw new ModuleStoreConflictError(
-      "Installation selection or generation changed"
-    );
-  }
-  const authorization = options.authorization ?? options.store.authorization;
-  const network = await networkAccessRequest(input.version.manifest);
-  let networkPermit: Permit | undefined;
-  let destinations: NonNullable<typeof network>["destinations"] | null = null;
-  if (network !== null) {
-    input.signal?.throwIfAborted();
-    const outcome = await authorization.authorize(
-      moduleCapabilityAccessRequest({
-        capability: network.capability,
-        constraintsDigest: network.constraintsDigest,
-        installationId: input.installationId,
-        version: network.version,
-      }),
-      `network:${input.installationId}:${input.generation}:${crypto.randomUUID()}`,
-      { openPending: false }
-    );
-    if (outcome.kind === "permitted") {
-      networkPermit = outcome.permit;
-      ({ destinations } = network);
-    }
-  }
-  const lifetime = mergeLifetime(options.lifetime, input.launch.lifetime);
+): Promise<{
+  readonly container: Container;
+  readonly hasNetworkEgress: boolean;
+}> {
+  const context = await loadSelectedContext(options.store, {
+    generation: input.generation,
+    installationId: input.installationId,
+    version: input.version,
+  });
+  const { destinations, permit: networkPermit } = await authorizeNetworkEgress({
+    authorization: options.authorization ?? options.store.authorization,
+    generation: input.generation,
+    installationId: input.installationId,
+    manifest: input.version.manifest,
+    ...(input.signal === undefined ? {} : { signal: input.signal }),
+  });
   const spec = moduleRuntimeSpec({
     ...(options.image === undefined ? {} : { image: options.image }),
     installationId: input.installationId,
@@ -444,15 +593,19 @@ async function openContainer(
     networkPermit?.release();
     throw error;
   }
-  if (networkPermit === undefined) {
-    return container;
-  }
-  return bindNetworkPermit(
-    container,
-    networkPermit,
-    options.containers,
-    options.waitUntil
-  );
+  const hasNetworkEgress = networkPermit !== undefined;
+  return {
+    container:
+      networkPermit === undefined
+        ? container
+        : bindNetworkPermit(
+            container,
+            networkPermit,
+            options.containers,
+            options.waitUntil
+          ),
+    hasNetworkEgress,
+  };
 }
 
 function bindNetworkPermit(
@@ -496,33 +649,6 @@ function bindNetworkPermit(
       return typeof value === "function" ? value.bind(target) : value;
     },
   });
-}
-
-function mergeLifetime(
-  base: ContainerLifetime | undefined,
-  override: ContainerLifetime | undefined
-): ContainerLifetime | undefined {
-  const merged: {
-    idleTimeoutMs?: number;
-    ttlMs?: number;
-    whenReleased?: "stop" | "keep";
-  } = {
-    ...(base?.idleTimeoutMs === undefined
-      ? {}
-      : { idleTimeoutMs: base.idleTimeoutMs }),
-    ...(base?.ttlMs === undefined ? {} : { ttlMs: base.ttlMs }),
-    ...(base?.whenReleased === undefined
-      ? {}
-      : { whenReleased: base.whenReleased }),
-    ...(override?.idleTimeoutMs === undefined
-      ? {}
-      : { idleTimeoutMs: override.idleTimeoutMs }),
-    ...(override?.ttlMs === undefined ? {} : { ttlMs: override.ttlMs }),
-    ...(override?.whenReleased === undefined
-      ? {}
-      : { whenReleased: override.whenReleased }),
-  };
-  return Object.keys(merged).length === 0 ? undefined : Object.freeze(merged);
 }
 
 function moduleRuntimeSpec(input: {

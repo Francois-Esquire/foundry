@@ -423,9 +423,15 @@ class Tables {
     if (preconditions === undefined) {
       return;
     }
-    for (const [id, expected] of Object.entries(
-      preconditions.installationGenerations ?? {}
-    )) {
+    this.#assertGenerationPreconditions(preconditions.installationGenerations);
+    this.#assertLeasePreconditions(preconditions.installationLeases);
+    this.#assertModulePreconditions(preconditions.moduleArtifactIds);
+  }
+
+  #assertGenerationPreconditions(
+    generations: ModuleStorePreconditions["installationGenerations"]
+  ): void {
+    for (const [id, expected] of Object.entries(generations ?? {})) {
       const actual =
         this.installations.get(id as InstallationId)?.record.installation
           .generation ?? null;
@@ -435,9 +441,40 @@ class Tables {
         );
       }
     }
-    for (const [id, expected] of Object.entries(
-      preconditions.moduleArtifactIds ?? {}
-    )) {
+  }
+
+  #assertLeasePreconditions(
+    leases: ModuleStorePreconditions["installationLeases"]
+  ): void {
+    for (const [id, expected] of Object.entries(leases ?? {})) {
+      const actual = this.installations.get(id as InstallationId)?.record
+        .installation;
+      if (actual === undefined || actual.generation !== expected.generation) {
+        throw new ModuleStoreConflictError(
+          `Installation ${id} generation is ${String(actual?.generation ?? null)}, not ${String(expected.generation)}`
+        );
+      }
+      if (expected.holder !== undefined && actual.holder !== expected.holder) {
+        throw new ModuleStoreConflictError(
+          `Installation ${id} holder is ${String(actual.holder)}, not ${String(expected.holder)}`
+        );
+      }
+      if (expected.leaseExpiresAt !== undefined) {
+        const actualMs = actual.leaseExpiresAt?.getTime() ?? null;
+        const expectedMs = expected.leaseExpiresAt?.getTime() ?? null;
+        if (actualMs !== expectedMs) {
+          throw new ModuleStoreConflictError(
+            `Installation ${id} lease expiry changed`
+          );
+        }
+      }
+    }
+  }
+
+  #assertModulePreconditions(
+    artifactIds: ModuleStorePreconditions["moduleArtifactIds"]
+  ): void {
+    for (const [id, expected] of Object.entries(artifactIds ?? {})) {
       const actual =
         this.modules.get(id as ModuleId)?.record.artifactId ?? null;
       if (actual !== expected) {

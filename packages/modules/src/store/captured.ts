@@ -4,6 +4,7 @@ import { isPlainObject } from "@foundry/lib/plain-json";
 import type {
   InstallationIdPageQuery,
   InstallationListQuery,
+  InstallationPrecondition,
   ManifestIdPageQuery,
   ManifestListQuery,
   ModuleIdPageQuery,
@@ -147,43 +148,80 @@ function installation(value: unknown, at: string) {
 
 function capturePreconditions(value: unknown): ModuleStorePreconditions {
   const record = plain(value, "preconditions");
-  const result: {
-    installationGenerations?: Record<string, number | null>;
-    moduleArtifactIds?: Record<string, string | null>;
-  } = {};
-  if (record.installationGenerations !== undefined) {
-    const generations = plain(
-      record.installationGenerations,
-      "preconditions.installationGenerations"
-    );
-    const copied: Record<string, number | null> = {};
-    for (const [id, expected] of Object.entries(generations)) {
-      if (expected !== null && typeof expected !== "number") {
-        throw new TypeError(
-          `preconditions.installationGenerations[${JSON.stringify(id)}] must be a number or null`
-        );
-      }
-      copied[id] = expected;
+  return {
+    ...(record.installationGenerations === undefined
+      ? {}
+      : {
+          installationGenerations: captureInstallationGenerations(
+            record.installationGenerations
+          ),
+        }),
+    ...(record.installationLeases === undefined
+      ? {}
+      : {
+          installationLeases: captureInstallationLeases(
+            record.installationLeases
+          ),
+        }),
+    ...(record.moduleArtifactIds === undefined
+      ? {}
+      : {
+          moduleArtifactIds: captureModuleArtifactIds(record.moduleArtifactIds),
+        }),
+  } as ModuleStorePreconditions;
+}
+
+function captureInstallationGenerations(
+  value: unknown
+): Record<string, number | null> {
+  const generations = plain(value, "preconditions.installationGenerations");
+  const copied: Record<string, number | null> = {};
+  for (const [id, expected] of Object.entries(generations)) {
+    if (expected !== null && typeof expected !== "number") {
+      throw new TypeError(
+        `preconditions.installationGenerations[${JSON.stringify(id)}] must be a number or null`
+      );
     }
-    result.installationGenerations = copied;
+    copied[id] = expected;
   }
-  if (record.moduleArtifactIds !== undefined) {
-    const artifactIds = plain(
-      record.moduleArtifactIds,
-      "preconditions.moduleArtifactIds"
-    );
-    const copied: Record<string, string | null> = {};
-    for (const [id, expected] of Object.entries(artifactIds)) {
-      if (expected !== null && typeof expected !== "string") {
-        throw new TypeError(
-          `preconditions.moduleArtifactIds[${JSON.stringify(id)}] must be text or null`
-        );
-      }
-      copied[id] = expected;
+  return copied;
+}
+
+function captureInstallationLeases(
+  value: unknown
+): Record<string, InstallationPrecondition> {
+  const leases = plain(value, "preconditions.installationLeases");
+  const copied: Record<string, InstallationPrecondition> = {};
+  for (const [id, expected] of Object.entries(leases)) {
+    const at = `preconditions.installationLeases[${JSON.stringify(id)}]`;
+    const fields = plain(expected, at);
+    copied[id] = {
+      generation: number(fields, "generation", at),
+      ...(fields.holder === undefined
+        ? {}
+        : { holder: nullableText(fields, "holder", at) }),
+      ...(fields.leaseExpiresAt === undefined
+        ? {}
+        : { leaseExpiresAt: nullableDate(fields, "leaseExpiresAt", at) }),
+    };
+  }
+  return copied;
+}
+
+function captureModuleArtifactIds(
+  value: unknown
+): Record<string, string | null> {
+  const artifactIds = plain(value, "preconditions.moduleArtifactIds");
+  const copied: Record<string, string | null> = {};
+  for (const [id, expected] of Object.entries(artifactIds)) {
+    if (expected !== null && typeof expected !== "string") {
+      throw new TypeError(
+        `preconditions.moduleArtifactIds[${JSON.stringify(id)}] must be text or null`
+      );
     }
-    result.moduleArtifactIds = copied;
+    copied[id] = expected;
   }
-  return result as ModuleStorePreconditions;
+  return copied;
 }
 
 function nullableText(
