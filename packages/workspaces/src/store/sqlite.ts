@@ -128,16 +128,12 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
   getWorkspace(
     selector: WorkspaceSelector
   ): Promise<WorkspaceRegistration | null> {
-    if (typeof selector !== "string") {
-      if ("path" in selector) {
-        return this.#oldest(selector.path, workspaces.sourcePath);
-      }
-      if ("sourceId" in selector) {
-        return this.#oldest(selector.sourceId, workspaces.sourceId);
-      }
-      return this.#getById(selector.id);
+    if (typeof selector === "string") {
+      return this.#getById(selector);
     }
-    return this.#getById(selector);
+    return "path" in selector
+      ? this.#oldest(selector.path, workspaces.sourcePath)
+      : this.#oldest(selector.sourceId, workspaces.sourceId);
   }
 
   #getById(workspaceId: WorkspaceId): Promise<WorkspaceRegistration | null> {

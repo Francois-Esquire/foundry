@@ -19,16 +19,8 @@ const FORBIDDEN_STORE_MUTATION = /^(?:create|update|delete|remove)(?:[A-Z]|$)/;
 const FORBIDDEN_LOAD_METHOD = /^load(?:[A-Z]|$)/;
 const FORBIDDEN_FIND_BY_METHOD = /^find[A-Za-z0-9]*By[A-Z]/;
 
-/**
- * Temporary ADR-0003 rollout exemption: `@foundry/tasks` is being refactored in a
- * separate parallel worktree (`refactor/tasks-update-api`). Remove once its
- * follow-up checklist in `docs/adr/0003-domain-crud-and-store-conventions.md` lands.
- */
 const TASKS_MIGRATION_EXEMPT = new Set(["@foundry/tasks"]);
 
-/**
- * Legitimate ADR-0003 Section 5 domain exemptions for live-handle attach verbs.
- */
 const ALLOWED_DOMAIN_LOAD_METHODS: Readonly<Record<string, readonly string[]>> =
   {
     "@foundry/workspaces": ["Workspaces.load"],

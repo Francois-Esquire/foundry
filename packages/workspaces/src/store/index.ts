@@ -17,7 +17,6 @@ export interface EntryPageQuery extends PageInput<number> {
 
 export type WorkspaceSelector =
   | WorkspaceId
-  | { readonly id: WorkspaceId }
   | { readonly path: string }
   | { readonly sourceId: string };
 

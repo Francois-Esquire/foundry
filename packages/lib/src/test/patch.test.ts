@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { applyNullablePatch, mergeMetadata } from "../patch";
+import {
+  applyNullablePatch,
+  cloneMetadataPatch,
+  mergeMetadata,
+} from "../patch";
 
 describe("patch", () => {
   it("merges metadata where undefined preserves and null deletes top-level keys", () => {
@@ -65,6 +69,19 @@ describe("patch", () => {
     expect(() => mergeMetadata({}, new Date() as never)).toThrow(TypeError);
     expect(() => mergeMetadata({}, { bad: Number.NaN })).toThrow(TypeError);
     expect(() => mergeMetadata({}, { bad: -0 })).toThrow(TypeError);
+  });
+
+  it("clones metadata patches preserving null deletions and omitting undefined", () => {
+    const nested = { keep: true };
+    const cloned = cloneMetadataPatch({
+      drop: null,
+      keep: undefined,
+      nested,
+    });
+    expect(cloned).toStrictEqual({ drop: null, nested: { keep: true } });
+    expect("keep" in cloned).toBe(false);
+    expect(cloned.nested).not.toBe(nested);
+    expect(() => cloneMetadataPatch({ bad: Number.NaN })).toThrow(TypeError);
   });
 
   it("applies nullable scalar patches", () => {

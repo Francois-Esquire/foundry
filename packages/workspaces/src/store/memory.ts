@@ -225,10 +225,6 @@ class Storage {
       const workspace = this.workspaces.get(selector);
       return workspace ? structuredClone(workspace) : null;
     }
-    if ("id" in selector) {
-      const workspace = this.workspaces.get(selector.id);
-      return workspace ? structuredClone(workspace) : null;
-    }
     if ("path" in selector) {
       return this.oldest(
         (workspace) => workspace.source.path === selector.path

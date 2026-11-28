@@ -33,7 +33,7 @@ export class ModuleStoreNotFoundError extends ModuleError {
   constructor(installationId: InstallationId, options?: DomainErrorOptions) {
     super("not_found", `Installation ${installationId} was not found`, {
       ...options,
-      details: { installationId, ...options?.details },
+      details: { ...options?.details, installationId },
     });
     this.installationId = installationId;
   }
@@ -45,7 +45,7 @@ export class ModuleNotFoundError extends ModuleError {
   constructor(moduleId: ModuleId, options?: DomainErrorOptions) {
     super("not_found", `Module ${moduleId} is not registered`, {
       ...options,
-      details: { moduleId, ...options?.details },
+      details: { ...options?.details, moduleId },
     });
     this.moduleId = moduleId;
   }

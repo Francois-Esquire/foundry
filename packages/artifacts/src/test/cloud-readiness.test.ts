@@ -209,7 +209,6 @@ describe("Artifacts cloud-readiness fixes", () => {
       });
       expect(multi.state).toBe("frozen");
 
-      // Direct freeze() CAS rejects stale expectedRevision
       const v3 = await artifacts.revise({
         artifactId: created.id,
         changes: { put: { "a.txt": { bytes: "v3" } } },

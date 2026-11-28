@@ -11,99 +11,10 @@ export interface MergeMetadataOptions {
   readonly label?: string;
 }
 
-function assertSafePlainContainer(
-  at: string,
-  value: unknown,
-  seen: Set<object>
-): asserts value is Record<string, unknown> {
-  if (!isPlainObject(value)) {
-    throw new TypeError(
-      `${at} must be a plain object whose own properties are all enumerable`
-    );
-  }
-  if (seen.has(value)) {
-    throw new TypeError(`${at} contains itself`);
-  }
-  seen.add(value);
-  try {
-    for (const key of Object.keys(value)) {
-      if (key === "__proto__") {
-        throw new TypeError(`${at} must not define own "__proto__" property`);
-      }
-      const descriptor = Object.getOwnPropertyDescriptor(value, key);
-      if (
-        descriptor === undefined ||
-        descriptor.get !== undefined ||
-        descriptor.set !== undefined
-      ) {
-        throw new TypeError(`${at}.${key} must be a plain data property`);
-      }
-      const entry = descriptor.value;
-      if (entry !== null && typeof entry === "object") {
-        assertSafeNested(`${at}.${key}`, entry, seen);
-      }
-    }
-  } finally {
-    seen.delete(value);
-  }
-}
-
-function assertSafeNested(at: string, value: object, seen: Set<object>): void {
-  if (Array.isArray(value)) {
-    if (seen.has(value)) {
-      throw new TypeError(`${at} contains itself`);
-    }
-    seen.add(value);
-    try {
-      for (let index = 0; index < value.length; index += 1) {
-        const descriptor = Object.getOwnPropertyDescriptor(value, index);
-        if (
-          descriptor !== undefined &&
-          (descriptor.get !== undefined || descriptor.set !== undefined)
-        ) {
-          throw new TypeError(`${at}[${index}] must be a plain data property`);
-        }
-        const item = descriptor?.value;
-        if (item !== null && typeof item === "object") {
-          assertSafeNested(`${at}[${index}]`, item, seen);
-        }
-      }
-    } finally {
-      seen.delete(value);
-    }
-    return;
-  }
-  assertSafePlainContainer(at, value, seen);
-}
-
-function assertSafeTopLevelObject(
-  at: string,
-  value: unknown
-): asserts value is Record<string, unknown> {
-  if (!isPlainObject(value)) {
-    throw new TypeError(
-      `${at} must be a plain object whose own properties are all enumerable`
-    );
-  }
-  for (const key of Object.keys(value)) {
-    if (key === "__proto__") {
-      throw new TypeError(`${at} must not define own "__proto__" property`);
-    }
-    const descriptor = Object.getOwnPropertyDescriptor(value, key);
-    if (
-      descriptor === undefined ||
-      descriptor.get !== undefined ||
-      descriptor.set !== undefined
-    ) {
-      throw new TypeError(`${at}.${key} must be a plain data property`);
-    }
-  }
-}
-
-function defineField(
-  target: Record<string, JsonValue>,
+function defineField<T>(
+  target: Record<string, T>,
   key: string,
-  value: JsonValue
+  value: T
 ): void {
   Object.defineProperty(target, key, {
     configurable: true,
@@ -113,46 +24,95 @@ function defineField(
   });
 }
 
-export function mergeMetadata(
-  base: MetadataRecord | undefined,
-  patch: MetadataPatch | undefined,
+function readOwnDataProperty(at: string, target: object, key: string): unknown {
+  if (key === "__proto__") {
+    throw new TypeError(`${at} must not define own "__proto__" property`);
+  }
+  const descriptor = Object.getOwnPropertyDescriptor(target, key);
+  if (
+    descriptor === undefined ||
+    descriptor.get !== undefined ||
+    descriptor.set !== undefined
+  ) {
+    throw new TypeError(`${at}.${key} must be a plain data property`);
+  }
+  return descriptor.value;
+}
+
+const STRICT_JSON_OPTIONS = {
+  forbidAccessors: true,
+  forbidProto: true,
+} as const;
+
+export function cloneMetadataPatch<T extends object = MetadataPatch>(
+  patch: T,
   options?: MergeMetadataOptions
-): Record<string, JsonValue> {
+): T {
   const label = options?.label ?? "metadata";
-  const result: Record<string, JsonValue> = {};
-
-  if (base !== undefined) {
-    assertSafePlainContainer(label, base, new Set());
-    for (const [key, value] of Object.entries(base)) {
-      defineField(
-        result,
-        key,
-        plainJson(`${label}.${key}`, value) as JsonValue
-      );
-    }
+  if (!isPlainObject(patch)) {
+    throw new TypeError(
+      `${label} must be a plain object whose own properties are all enumerable`
+    );
   }
-
-  if (patch === undefined) {
-    return result;
-  }
-
-  assertSafeTopLevelObject(label, patch);
+  const copy: Record<string, JsonValue | null> = {};
   for (const key of Object.keys(patch)) {
-    const value = Reflect.get(patch, key);
+    const value = readOwnDataProperty(label, patch, key);
     if (value === undefined) {
       continue;
     }
     if (value === null) {
+      defineField(copy, key, null);
+      continue;
+    }
+    defineField(
+      copy,
+      key,
+      plainJson(`${label}.${key}`, value, STRICT_JSON_OPTIONS) as JsonValue
+    );
+  }
+  return copy as T;
+}
+
+export function mergeMetadata<T extends object = Record<string, JsonValue>>(
+  base: T | undefined,
+  patch:
+    | Readonly<Record<string, unknown>>
+    | { readonly [K in keyof T]?: unknown }
+    | undefined,
+  options?: MergeMetadataOptions
+): T {
+  const label = options?.label ?? "metadata";
+  let result: Record<string, JsonValue> = {};
+
+  if (base !== undefined) {
+    if (!isPlainObject(base)) {
+      throw new TypeError(
+        `${label} must be a plain object whose own properties are all enumerable`
+      );
+    }
+    result = plainJson(label, base, STRICT_JSON_OPTIONS) as Record<
+      string,
+      JsonValue
+    >;
+  }
+
+  if (patch === undefined) {
+    return result as T;
+  }
+
+  const cloned = cloneMetadataPatch(patch, { label }) as Record<
+    string,
+    JsonValue | null
+  >;
+  for (const [key, value] of Object.entries(cloned)) {
+    if (value === null) {
       delete result[key];
       continue;
     }
-    if (typeof value === "object") {
-      assertSafeNested(`${label}.${key}`, value, new Set());
-    }
-    defineField(result, key, plainJson(`${label}.${key}`, value) as JsonValue);
+    defineField(result, key, value);
   }
 
-  return result;
+  return result as T;
 }
 
 export function applyNullablePatch<T>(

@@ -42,6 +42,20 @@ export interface WorkspaceContext {
   ) => Promise<T>;
 }
 
+export async function removeWorkspace(
+  context: WorkspaceContext,
+  workspaceId: WorkspaceId,
+  from?: Workspace
+): Promise<void> {
+  await context.serialize(workspaceId, async () => {
+    const result = await context.catalog.remove(workspaceId);
+    if (result.kind === "not-found") {
+      throw new WorkspaceNotFoundError(workspaceId);
+    }
+  });
+  await context.close(workspaceId, from);
+}
+
 export interface WorkspaceSummary {
   readonly createdAt: Timestamp;
   readonly fileCount: number;
@@ -143,14 +157,8 @@ export class Workspace {
     return this.remove();
   }
 
-  async remove(): Promise<void> {
-    await this.#serialize(async () => {
-      const result = await this.#context.catalog.remove(this.id);
-      if (result.kind === "not-found") {
-        throw new WorkspaceNotFoundError(this.id);
-      }
-    });
-    await this.#context.close(this.id, this);
+  remove(): Promise<void> {
+    return removeWorkspace(this.#context, this.id, this);
   }
 
   async files(): Promise<readonly WorkspaceFile[]> {

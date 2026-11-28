@@ -626,10 +626,9 @@ export class SqliteArtifactStore implements ArtifactStore {
       NonNullable<ArtifactStoreWrite["preconditions"]>["contentRevisions"]
     >
   ): Promise<void> {
-    const contentEntries = Object.entries(contentRevisions) as [
-      ContentId,
-      Revision,
-    ][];
+    const ids = (Object.keys(contentRevisions) as ContentId[]).filter(
+      storableText
+    );
     const byId = new Map<
       ContentId,
       {
@@ -639,11 +638,8 @@ export class SqliteArtifactStore implements ArtifactStore {
         readonly updatedAt: Timestamp;
       }
     >();
-    for (const [id] of contentEntries) {
-      if (!storableText(id)) {
-        continue;
-      }
-      const [row] = await transaction
+    for (const batch of rowBatches(ids, 1, this.#maxParameters, 1)) {
+      const rows = await transaction
         .select({
           artifactId: artifactContents.artifactId,
           id: artifactContents.id,
@@ -654,11 +650,11 @@ export class SqliteArtifactStore implements ArtifactStore {
         .where(
           and(
             eq(artifactContents.scope, this.#scope),
-            eq(artifactContents.id, id)
+            inArray(artifactContents.id, batch)
           )
         );
-      if (row !== undefined) {
-        byId.set(id, row);
+      for (const row of rows) {
+        byId.set(row.id, row);
       }
     }
     checkExpectedRevisions(

@@ -1,7 +1,12 @@
 import type { Page, PageInput } from "@foundry/core/pagination";
 import { storageTree } from "@foundry/core/storage";
 import { pageLimit, sliceRanked } from "@foundry/lib/pagination";
-import { systemClock, type Timestamp, toIsoString } from "@foundry/lib/time";
+import {
+  type Clock,
+  systemClock,
+  type Timestamp,
+  toIsoString,
+} from "@foundry/lib/time";
 import { nextWorkspaceObservation } from "./observation";
 import type {
   WorkspaceEntry,
@@ -51,14 +56,17 @@ export interface CatalogChangeInput {
 export class WorkspaceCatalog {
   private readonly store: WorkspaceStore;
   private readonly publish: (changes: readonly WorkspaceChange[]) => void;
+  private readonly clock: Clock;
   private queue: Promise<void> = Promise.resolve();
 
   constructor(
     store: WorkspaceStore,
-    publish: (changes: readonly WorkspaceChange[]) => void
+    publish: (changes: readonly WorkspaceChange[]) => void,
+    clock: Clock = systemClock
   ) {
     this.store = store;
     this.publish = publish;
+    this.clock = clock;
   }
 
   getWorkspace(
@@ -210,7 +218,7 @@ export class WorkspaceCatalog {
         ? entriesChanged(
             eventId,
             workspace.id,
-            input.updatedAt ?? systemClock(),
+            input.updatedAt ?? this.clock(),
             effect
           )
         : undefined;
@@ -277,7 +285,7 @@ export class WorkspaceCatalog {
       await store.commit({
         events: [
           {
-            at: toIsoString(systemClock()),
+            at: toIsoString(this.clock()),
             id: eventId,
             type: "workspace.removed",
             workspaceId,

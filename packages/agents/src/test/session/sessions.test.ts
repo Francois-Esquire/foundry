@@ -267,6 +267,62 @@ describe.each(sessionStoreKinds())("over %s", (_kind, open) => {
       });
     });
 
+    it("rejects invalid metadata patches on updateMessage without deleting existing keys or invoking getters", async () => {
+      const sessions = new Sessions({ store: await open() });
+      const session = await sessions.createSession();
+      const message = await sessions.appendMessage({
+        metadata: {
+          model: { id: "gpt-5" },
+          output: { ok: true },
+        },
+        parts: text("hello"),
+        role: "assistant",
+        sessionId: session.id,
+      });
+
+      await expect(
+        sessions.updateMessage(message.id, {
+          metadata: { output: Number.NaN },
+        })
+      ).rejects.toThrow(TypeError);
+
+      let getterInvoked = false;
+      const patchWithGetter = {};
+      Object.defineProperty(patchWithGetter, "output", {
+        enumerable: true,
+        get: () => {
+          getterInvoked = true;
+          return { replaced: true };
+        },
+      });
+      await expect(
+        sessions.updateMessage(message.id, {
+          metadata: patchWithGetter,
+        })
+      ).rejects.toThrow(TypeError);
+      expect(getterInvoked).toBe(false);
+
+      expect((await sessions.getMessage(message.id))?.metadata).toEqual({
+        model: { id: "gpt-5" },
+        output: { ok: true },
+      });
+
+      const preserved = await sessions.updateMessage(message.id, {
+        metadata: { output: undefined },
+      });
+      expect(preserved.metadata).toEqual({
+        model: { id: "gpt-5" },
+        output: { ok: true },
+      });
+
+      const cleared = await sessions.updateMessage(message.id, {
+        metadata: { output: null },
+      });
+      expect(cleared.metadata).toEqual({
+        model: { id: "gpt-5" },
+      });
+    });
+
     it("patches a session's title and status", async () => {
       const sessions = new Sessions({ store: await open() });
       const session = await sessions.createSession();
@@ -695,7 +751,10 @@ describe.each(sessionStoreKinds())("over %s", (_kind, open) => {
         appended
       );
 
-      const updated = await sessions.updateMessage(appended.id, handed());
+      const updated = await sessions.updateMessage(appended.id, {
+        metadata: KEPT.metadata,
+        parts: handed().parts,
+      });
       expect(updated).toMatchObject(KEPT);
       await expect(store.listMessages("s")).resolves.toStrictEqual([updated]);
       const output = (updated?.parts[1] as { output?: number } | undefined)

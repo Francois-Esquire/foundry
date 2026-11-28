@@ -1,8 +1,7 @@
 import type { Page } from "@foundry/core/pagination";
 import { generateId } from "@foundry/lib/id";
-import type { JsonValue } from "@foundry/lib/json";
 import { pageAfter } from "@foundry/lib/pagination";
-import { type MetadataRecord, mergeMetadata } from "@foundry/lib/patch";
+import { cloneMetadataPatch, mergeMetadata } from "@foundry/lib/patch";
 import { type Clock, systemClock } from "@foundry/lib/time";
 import { MessageNotFoundError, SessionNotFoundError } from "../errors";
 import type {
@@ -398,10 +397,7 @@ function keptPatch(id: string, patch: UpdateMessageInput): UpdateMessageInput {
             metadata:
               patch.metadata === null
                 ? null
-                : (keptValue(
-                    patch.metadata,
-                    "metadata"
-                  ) as MessageMetadataPatch),
+                : cloneMetadataPatch(patch.metadata, { label: "metadata" }),
           }),
       ...(patch.parts === undefined
         ? {}
@@ -537,11 +533,9 @@ export function patchSessionMessage(
   } else if (patch.metadata === null) {
     nextMetadata = undefined;
   } else {
-    nextMetadata = mergeMetadata(
-      currentMetadata as MetadataRecord | undefined,
-      patch.metadata as Readonly<Record<string, JsonValue | null | undefined>>,
-      { label: "metadata" }
-    ) as MessageMetadata;
+    nextMetadata = mergeMetadata(currentMetadata, patch.metadata, {
+      label: "metadata",
+    });
   }
   return {
     ...rest,

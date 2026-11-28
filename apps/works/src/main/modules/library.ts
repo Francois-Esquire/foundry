@@ -6,6 +6,7 @@ import {
 } from "@foundry/artifacts";
 import { JsonArtifactStore } from "@foundry/artifacts/node";
 import type { ArtifactStore } from "@foundry/artifacts/store";
+import { toIsoString } from "@foundry/lib/time";
 import {
   assertSemverTag,
   createModuleProjects,
@@ -68,7 +69,7 @@ export function createModuleLibrary(store: ArtifactStore): ModuleLibrary {
       artifactId: artifact.id,
       id: moduleIdSchema.parse(artifact.metadata.moduleId),
       name: artifact.name,
-      updatedAt: new Date(artifact.updatedAt).toISOString(),
+      updatedAt: toIsoString(artifact.updatedAt),
     };
   }
   async function requireSummary(id: string): Promise<ModuleSummary> {
@@ -267,5 +268,5 @@ function serializeBinding(binding: {
   revision: number;
   updatedAt: number;
 }): ModuleSourceRevision {
-  return { ...binding, updatedAt: new Date(binding.updatedAt).toISOString() };
+  return { ...binding, updatedAt: toIsoString(binding.updatedAt) };
 }

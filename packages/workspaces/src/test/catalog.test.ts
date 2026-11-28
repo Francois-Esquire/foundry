@@ -636,6 +636,46 @@ describe("WorkspaceCatalog change events", () => {
     });
     expect(events()).toHaveLength(1);
   });
+
+  test("stamps entries-changed and removal events with the injected clock", async () => {
+    const store = new MemoryWorkspaceStore();
+    const { intercept } = interceptCommits(store);
+    const ticks = [10_000, 20_000];
+    let index = 0;
+    const catalog = new WorkspaceCatalog(
+      store,
+      () => undefined,
+      () => {
+        const value = ticks[index] ?? 30_000;
+        index += 1;
+        return value;
+      }
+    );
+    const workspace = hostWorkspace({ path: newRoot("clocked") });
+    await catalog.create({ entries: [], workspace });
+    intercept.mockClear();
+
+    const added = fileRecord(workspace.id, { path: "note.md" });
+    await catalog.applyChange({
+      change: change({ inserted: [added] }),
+      workspaceId: workspace.id,
+    });
+    await catalog.remove(workspace.id);
+
+    const committed = intercept.mock.calls.flatMap(
+      ([write]) => write.events ?? []
+    );
+    expect(committed).toEqual([
+      expect.objectContaining({
+        at: new Date(10_000).toISOString(),
+        type: "workspace.entries.changed",
+      }),
+      expect.objectContaining({
+        at: new Date(20_000).toISOString(),
+        type: "workspace.removed",
+      }),
+    ]);
+  });
 });
 
 function onlyWrite(

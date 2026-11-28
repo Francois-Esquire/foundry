@@ -219,9 +219,10 @@ class Records {
   }
 
   apply(write: ArtifactStoreWrite): Promise<void> {
-    const conflict = this.#checkPreconditions(write.preconditions);
-    if (conflict !== undefined) {
-      return Promise.reject(conflict);
+    try {
+      this.#checkPreconditions(write.preconditions);
+    } catch (error) {
+      return Promise.reject(error);
     }
     this.#applyDeletes(write);
     this.#applyPuts(write);
@@ -271,21 +272,17 @@ class Records {
 
   #checkPreconditions(
     preconditions: ArtifactStoreWrite["preconditions"]
-  ): StaleContentError | undefined {
+  ): void {
     if (preconditions === undefined) {
       return;
     }
-    return (
-      this.#checkArtifactContentPreconditions(
-        preconditions.artifactContentIds
-      ) ??
-      this.#checkContentRevisionPreconditions(preconditions.contentRevisions)
-    );
+    this.#checkArtifactContentPreconditions(preconditions.artifactContentIds);
+    this.#checkContentRevisionPreconditions(preconditions.contentRevisions);
   }
 
   #checkArtifactContentPreconditions(
     expected: Readonly<Record<ArtifactId, ContentId | null>> | undefined
-  ): StaleContentError | undefined {
+  ): void {
     for (const [id, expectedContentId] of Object.entries(expected ?? {})) {
       const current = this.#artifacts.get(id as ArtifactId);
       if (current === undefined || current.contentId !== expectedContentId) {
@@ -293,7 +290,7 @@ class Records {
           current === undefined || current.contentId === null
             ? null
             : (this.#contents.get(current.contentId) ?? null);
-        return new StaleContentError(id as ArtifactId, {
+        throw new StaleContentError(id as ArtifactId, {
           contentId: current?.contentId ?? null,
           revision: currentContent?.revision ?? null,
           updatedAt: currentContent?.updatedAt ?? null,
@@ -304,30 +301,23 @@ class Records {
 
   #checkContentRevisionPreconditions(
     expected: Readonly<Record<ContentId, Revision>> | undefined
-  ): StaleContentError | undefined {
-    try {
-      checkExpectedRevisions(
-        expected,
-        (id) => this.#contents.get(id)?.revision,
-        ({ id }) => {
-          const current = this.#contents.get(id);
-          return new StaleContentError(
-            current?.artifactId ?? null,
-            {
-              contentId: current?.id ?? null,
-              revision: current?.revision ?? null,
-              updatedAt: current?.updatedAt ?? null,
-            },
-            id
-          );
-        }
-      );
-    } catch (error) {
-      if (error instanceof StaleContentError) {
-        return error;
+  ): void {
+    checkExpectedRevisions(
+      expected,
+      (id) => this.#contents.get(id)?.revision,
+      ({ id }) => {
+        const current = this.#contents.get(id);
+        return new StaleContentError(
+          current?.artifactId ?? null,
+          {
+            contentId: current?.id ?? null,
+            revision: current?.revision ?? null,
+            updatedAt: current?.updatedAt ?? null,
+          },
+          id
+        );
       }
-      throw error;
-    }
+    );
   }
 
   getArtifact(id: ArtifactId): Promise<Artifact | null> {

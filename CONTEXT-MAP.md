@@ -1,5 +1,7 @@
 # Context Map
 
+See [ADR-0001](./docs/adr/0001-package-architecture-and-runtime-boundaries.md) for package tiers and runtime boundaries, and [ADR-0003](./docs/adr/0003-domain-crud-and-store-conventions.md) for domain CRUD, store port, error, timestamp, and concurrency conventions.
+
 ## Contexts
 
 ### Primitives

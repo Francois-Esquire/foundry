@@ -26,7 +26,7 @@ import type { WorkspaceSourceAdapter } from "./source-adapter";
 import type { WorkspaceSelector, WorkspaceStore } from "./store";
 import { MemoryWorkspaceStore } from "./store/memory";
 import type { WorkspaceContext } from "./workspace";
-import { RECONCILE, Workspace } from "./workspace";
+import { RECONCILE, removeWorkspace, Workspace } from "./workspace";
 
 export interface WorkspacesOptions {
   readonly clock?: Clock;
@@ -89,14 +89,16 @@ export class Workspaces<
   readonly #queues = new KeyedQueue();
 
   constructor(options: WorkspacesOptions = {}) {
+    const clock = options.clock ?? systemClock;
     this.#context = {
       catalog: new WorkspaceCatalog(
         options.store ?? new MemoryWorkspaceStore(),
         (changes) => {
           this.#publish(changes);
-        }
+        },
+        clock
       ),
-      clock: options.clock ?? systemClock,
+      clock,
       close: (workspaceId, from) => this.#close(workspaceId, from),
       report: options.onError ?? reportError,
       serialize: (workspaceId, task) => this.#queues.run(workspaceId, task),
@@ -117,24 +119,12 @@ export class Workspaces<
     return this;
   }
 
-  async get(
-    selector: WorkspaceSelector
-  ): Promise<(Workspace & CapabilitiesOf<Extensions>) | null> {
-    const registration = await this.#context.catalog.getWorkspace(selector);
-    if (registration === null) {
-      return null;
-    }
-    return this.open(registration.id);
+  get(selector: WorkspaceSelector): Promise<WorkspaceRegistration | null> {
+    return this.#context.catalog.getWorkspace(selector);
   }
 
-  async delete(workspaceId: WorkspaceId): Promise<void> {
-    await this.#queues.run(workspaceId, async () => {
-      const result = await this.#context.catalog.remove(workspaceId);
-      if (result.kind === "not-found") {
-        throw new WorkspaceNotFoundError(workspaceId);
-      }
-    });
-    await this.#close(workspaceId);
+  delete(workspaceId: WorkspaceId): Promise<void> {
+    return removeWorkspace(this.#context, workspaceId);
   }
 
   open(
