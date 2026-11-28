@@ -410,7 +410,7 @@ async function createFixture() {
   await store.registerModule({ module });
   const installation = createDisabledInstallation({
     id: installationIdSchema.parse("installation-1"),
-    now: new Date("2026-08-09T00:00:00.000Z"),
+    now: Date.parse("2026-08-09T00:00:00.000Z"),
     version,
   });
   await store.createInstallation({

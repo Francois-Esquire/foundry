@@ -248,7 +248,7 @@ describe("authorized Module Gateway dispatch", () => {
     await fixture.store.settleInstallationStatus({
       expectedGeneration: fixture.runtime.generation,
       installationId: fixture.runtime.installationId,
-      now: new Date("2026-08-09T00:03:00.000Z"),
+      now: Date.parse("2026-08-09T00:03:00.000Z"),
       status: "failed",
     });
 
@@ -618,7 +618,7 @@ async function createFixture(input: { readonly grant?: boolean } = {}) {
   await store.registerModule({ module });
   const initial = createDisabledInstallation({
     id: installationIdSchema.parse("installation-1"),
-    now: new Date("2026-08-09T00:00:00.000Z"),
+    now: Date.parse("2026-08-09T00:00:00.000Z"),
     version,
   });
   await store.createInstallation({
@@ -629,7 +629,7 @@ async function createFixture(input: { readonly grant?: boolean } = {}) {
   const installation = await store.beginInstallationTransition({
     expectedGeneration: 0,
     installationId: initial.id,
-    now: new Date("2026-08-09T00:01:00.000Z"),
+    now: Date.parse("2026-08-09T00:01:00.000Z"),
     status: "starting",
   });
   if (input.grant !== false) {
@@ -646,7 +646,7 @@ async function createFixture(input: { readonly grant?: boolean } = {}) {
       }),
     });
   }
-  const context = await store.loadGatewayContext(installation.id);
+  const context = await store.getGatewayContext(installation.id);
   if (context === null) {
     throw new Error("missing context");
   }

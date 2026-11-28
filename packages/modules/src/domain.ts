@@ -5,6 +5,7 @@ import type {
   ContentId,
 } from "@foundry/artifacts";
 import type { StorageTree } from "@foundry/core/storage";
+import type { Timestamp } from "@foundry/lib/time";
 import { z } from "zod";
 import type { ModuleManifest } from "./manifest";
 import {
@@ -150,17 +151,17 @@ export function parseModuleVersionContent(input: {
 export function createDisabledInstallation(input: {
   readonly id: InstallationId;
   readonly version: Pick<ModuleVersion, "moduleId" | "contentId">;
-  readonly now: Date;
+  readonly now: Timestamp;
 }): Installation {
   return Object.freeze({
     containerId: null,
     contentId: input.version.contentId,
-    createdAt: new Date(input.now),
+    createdAt: input.now,
     generation: 0,
     id: installationIdSchema.parse(input.id),
     moduleId: input.version.moduleId,
     startAttempts: 0,
     status: "disabled",
-    updatedAt: new Date(input.now),
+    updatedAt: input.now,
   });
 }
