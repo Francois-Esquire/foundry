@@ -75,7 +75,6 @@ describe("facts", () => {
       loadout: { effort: "high", model: "opus" },
       outcome: "finished",
       steps: 2,
-      swapped: false,
       tokens: { input: 10_000, output: 1100 },
     });
   });
@@ -155,13 +154,6 @@ describe("rules", () => {
       );
     expect(at(160_000)).toContain("Light touch 20");
     expect(at(160_002)).not.toContain("Light touch 20");
-  });
-
-  test("light touch is withheld when the encounter switched to a fresh pairing", () => {
-    const items = labels(
-      scorecardOf(bare({ steps: [], swapped: true }), "accept", LIMIT)
-    );
-    expect(items).not.toContain("Light touch 20");
   });
 
   test("a skipped encounter banks nothing and has no rank", () => {

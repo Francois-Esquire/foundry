@@ -1,10 +1,20 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import type { Picks } from "@/model/rail";
+import type { Equip, Run } from "@/model/thread";
 
-export function useMission(): {
+interface Mission {
+  readonly picks: Picks;
+  readonly run: Run;
+}
+
+export function useMission(equip: Equip): {
   readonly begin: (picks: Picks) => void;
-  readonly picks: Picks | null;
+  readonly mission: Mission | null;
 } {
-  const [picks, begin] = useState<Picks | null>(null);
-  return { begin, picks };
+  const [mission, setMission] = useState<Mission | null>(null);
+  const begin = useCallback(
+    (picks: Picks) => setMission({ picks, run: equip(picks) }),
+    [equip]
+  );
+  return { begin, mission };
 }

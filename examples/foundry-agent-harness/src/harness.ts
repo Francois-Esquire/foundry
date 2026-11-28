@@ -18,12 +18,16 @@ import { initLogger } from "evlog";
 import { z } from "zod";
 import { backlog, serveBacklog } from "@/backlog";
 import type { Context, Loadout } from "@/model/context";
-import type { Encounter, Run, Step, Thread, Todo } from "@/model/thread";
+import type { Equip, Step, Thread, Todo } from "@/model/thread";
 import {
+  abandoned,
+  amendLastStep,
+  amendLatest,
+  amendTodo,
   emptyThread,
+  isOpen,
   latestEncounter,
   startEncounter,
-  stepsOf,
   todosOf,
 } from "@/model/thread";
 
@@ -60,13 +64,17 @@ export const context: Context = {
   skills,
 };
 
-const thread = structuredClone(emptyThread);
+let thread: Thread = emptyThread;
 let show: (thread: Thread) => void = () => undefined;
-const paint = () => show(structuredClone(thread));
+
+function publish(next: Thread) {
+  thread = next;
+  show(thread);
+}
 
 async function add(title: string): Promise<string> {
   const encounter = latestEncounter(thread);
-  if (!encounter || todosOf(thread).length >= LIMIT) {
+  if (!encounter || encounter.todos.length >= LIMIT) {
     return "The list is full. Finish the work inside this task.";
   }
   const previous = todosOf(thread).at(-1);
@@ -74,13 +82,15 @@ async function add(title: string): Promise<string> {
     dependsOn: previous ? [previous.id] : [],
     title,
   });
-  encounter.todos.push({
-    added: true,
-    id: task.id,
-    status: "pending",
-    title,
-  });
-  paint();
+  publish(
+    amendLatest(thread, (latest) => ({
+      ...latest,
+      todos: [
+        ...latest.todos,
+        { added: true, id: task.id, status: "pending", title },
+      ],
+    }))
+  );
   return `Added "${title}" to the end of the list.`;
 }
 
@@ -99,13 +109,22 @@ const planner = agent({
 
 const worker = agent({
   name: "harness-worker",
-  prompt: `Do the one task you are given and reply with the finished work in Markdown. Do not edit files. Load and follow these skills before you reply: ${skills.map((skill) => skill.name).join(", ") || "none"}. When the task shows necessary work the to-do list does not cover, add it with add_todo, at most once, and do not mention the list otherwise.`,
+  prompt: `Do the one task you are given and reply with the finished work in Markdown. The goal comes with it so the work meets what was asked; do not do the goal's other tasks. Do not edit files. Load and follow these skills before you reply: ${skills.map((skill) => skill.name).join(", ") || "none"}. When the task shows necessary work the to-do list does not cover, add it with add_todo, at most once, and do not mention the list otherwise.`,
 });
 
 const notes = artifact({ name: "Agent harness notes", type: "text/markdown" });
+const artifacts = new Artifacts({ store: new MemoryArtifactStore() });
 
-function equip({ effort, model }: Loadout) {
-  const engine = new Engine({
+function environment(): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(process.env).filter(
+      (entry): entry is [string, string] => entry[1] !== undefined
+    )
+  );
+}
+
+function engineWith({ effort, model }: Loadout): Engine {
+  return new Engine({
     artifacts,
     askable: false,
     containers: () => Promise.reject(new Error("no sandbox runtime here")),
@@ -126,7 +145,7 @@ function equip({ effort, model }: Loadout) {
               skills: skills.map((skill) => skill.name),
             },
           },
-          env: process.env as Record<string, string>,
+          env: environment(),
           models: [{ id: model, kind: "text", modelId: model }],
         }),
       ],
@@ -135,24 +154,30 @@ function equip({ effort, model }: Loadout) {
     sessions: new MemorySessionStore(),
     workspaceId: "foundry-agent-harness",
   });
-  return { engine, working: engine.agents.session(worker) };
 }
 
-type Equipped = ReturnType<typeof equip>;
-
-const artifacts = new Artifacts({ store: new MemoryArtifactStore() });
-const equipped = new Map<string, Equipped>();
-
-function pairing({ effort, model }: Loadout): string {
-  return `${model}/${effort}`;
+function opened<Session>(open: () => Promise<Session>): () => Promise<Session> {
+  let session: Promise<Session> | undefined;
+  return () => {
+    session ??= open().catch((error: unknown) => {
+      session = undefined;
+      throw error;
+    });
+    return session;
+  };
 }
 
-function equippedWith(loadout: Loadout): Equipped {
-  const key = pairing(loadout);
-  const kept = equipped.get(key) ?? equip(loadout);
-  equipped.set(key, kept);
-  return kept;
+function missionWith(loadout: Loadout) {
+  const engine = engineWith(loadout);
+  return {
+    engine,
+    loadout,
+    planning: opened(() => engine.agents.session(planner)),
+    working: opened(() => engine.agents.session(worker)),
+  };
 }
+
+type Mission = ReturnType<typeof missionWith>;
 
 function detail(input: unknown): string {
   const values = Object.values(
@@ -167,60 +192,88 @@ function failure(output: unknown): string {
   return (text ?? "").trim().split("\n")[0] ?? "";
 }
 
+function amendStep(change: (step: Step) => Step) {
+  publish(amendLatest(thread, (encounter) => amendLastStep(encounter, change)));
+}
+
+function mark(todo: Todo, status: Todo["status"]): Thread {
+  return amendTodo(thread, todo.id, (each) => ({ ...each, status }));
+}
+
 async function step(
   todo: Todo,
-  encounter: Encounter,
-  { working }: Equipped
+  goal: string,
+  { working }: Mission
 ): Promise<string> {
-  const worked: Step = {
-    streaming: true,
-    text: "",
-    title: todo.title,
-    tools: [],
-    usage: null,
-  };
-  encounter.steps.push(worked);
-  todo.status = "running";
-  paint();
+  publish(
+    amendLatest(mark(todo, "running"), (encounter) => ({
+      ...encounter,
+      steps: [
+        ...encounter.steps,
+        {
+          streaming: true,
+          text: "",
+          title: todo.title,
+          tools: [],
+          usage: null,
+        },
+      ],
+    }))
+  );
   await tasks.start(todo.id);
-  const session = await working;
-  const reply = await session.generate(todo.title, {
-    onText: (delta) => {
-      worked.text += delta;
-      paint();
-    },
-    onToolCall: ({ input, name, toolCallId }) => {
-      worked.tools.push({
-        detail: detail(input),
-        id: toolCallId,
-        name,
-        startedAt: Date.now(),
-        status: "running",
-      });
-      paint();
-    },
-    onToolResult: ({ isError, output, toolCallId }) => {
-      const tool = worked.tools.find((each) => each.id === toolCallId);
-      if (tool) {
-        tool.status = isError ? "error" : "success";
-        tool.error = isError ? failure(output) : undefined;
-      }
-      paint();
-    },
-  });
-  worked.text = reply.text;
-  worked.streaming = false;
-  worked.usage = {
-    input: reply.usage.inputTokens,
-    output: reply.usage.outputTokens,
-  };
+  const session = await working();
+  const reply = await session.generate(
+    `Goal: ${goal}\n\nYour task: ${todo.title}`,
+    {
+      onText: (delta) => {
+        amendStep((worked) => ({ ...worked, text: worked.text + delta }));
+      },
+      onToolCall: ({ input, name, toolCallId }) => {
+        amendStep((worked) => ({
+          ...worked,
+          tools: [
+            ...worked.tools,
+            {
+              detail: detail(input),
+              id: toolCallId,
+              name,
+              startedAt: Date.now(),
+              status: "running",
+            },
+          ],
+        }));
+      },
+      onToolResult: ({ isError, output, toolCallId }) => {
+        amendStep((worked) => ({
+          ...worked,
+          tools: worked.tools.map((tool) =>
+            tool.id === toolCallId
+              ? {
+                  ...tool,
+                  error: isError ? failure(output) : undefined,
+                  status: isError ? "error" : "success",
+                }
+              : tool
+          ),
+        }));
+      },
+    }
+  );
   await tasks.complete(todo.id);
-  todo.status = "success";
-  paint();
+  thread = mark(todo, "success");
+  amendStep((worked) => ({
+    ...worked,
+    streaming: false,
+    text: reply.text,
+    usage: {
+      input: reply.usage.inputTokens,
+      output: reply.usage.outputTokens,
+    },
+  }));
   return reply.text;
 }
 
-async function work(encounter: Encounter, using: Equipped): Promise<void> {
+async function work(goal: string, mission: Mission): Promise<void> {
   const kept: { path: string; text: string; title: string }[] = [];
   for (;;) {
     const [next] = (await tasks.ready({ limit: 1 })).items;
@@ -231,31 +284,31 @@ async function work(encounter: Encounter, using: Equipped): Promise<void> {
     const slug = todo.title.toLowerCase().replace(SLUG, "-").slice(0, 40);
     kept.push({
       path: `${kept.length + 1}-${slug}.md`,
-      text: `# ${todo.title}\n\n${await step(todo, encounter, using)}\n`,
+      text: `# ${todo.title}\n\n${await step(todo, goal, mission)}\n`,
       title: todo.title,
     });
   }
   if (kept.length === 0) {
     return;
   }
-  const version = await using.engine.artifacts.write(
+  const version = await mission.engine.artifacts.write(
     notes,
     Object.fromEntries(kept.map((note) => [note.path, note.text]))
   );
-  thread.notes = {
-    files: kept.map(({ path, title }) => ({ path, title })),
-    version: version.id.slice(0, 8),
-    versions: (thread.notes?.versions ?? 0) + 1,
+  thread = {
+    ...thread,
+    notes: {
+      files: kept.map(({ path, title }) => ({ path, title })),
+      version: version.id.slice(0, 8),
+      versions: (thread.notes?.versions ?? 0) + 1,
+    },
   };
 }
 
-async function plan(encounter: Encounter, { engine }: Equipped): Promise<void> {
-  const planning = await engine.agents.session(planner);
-  const reply = await planning.generate(encounter.goal);
-  encounter.plan = {
-    input: reply.usage.inputTokens,
-    output: reply.usage.outputTokens,
-  };
+async function plan(goal: string, { planning }: Mission): Promise<void> {
+  const session = await planning();
+  const reply = await session.generate(goal);
+  const planned: Todo[] = [];
   let previous = todosOf(thread).at(-1);
   for (const title of reply.output.tasks) {
     const task = await tasks.create({
@@ -263,59 +316,70 @@ async function plan(encounter: Encounter, { engine }: Equipped): Promise<void> {
       title,
     });
     previous = { added: false, id: task.id, status: "pending", title };
-    encounter.todos.push(previous);
+    planned.push(previous);
   }
+  thread = amendLatest(thread, (encounter) => ({
+    ...encounter,
+    plan: {
+      input: reply.usage.inputTokens,
+      output: reply.usage.outputTokens,
+    },
+    todos: [...encounter.todos, ...planned],
+  }));
 }
 
-async function abandon(): Promise<void> {
-  const open = todosOf(thread).filter(
-    (todo) => todo.status === "pending" || todo.status === "running"
-  );
-  for (const todo of open) {
-    todo.status = "error";
-  }
-  for (const each of stepsOf(thread)) {
-    each.streaming = false;
-    for (const tool of each.tools) {
-      tool.status = tool.status === "running" ? "error" : tool.status;
-    }
-  }
+async function abandon(error: unknown): Promise<void> {
+  const open = todosOf(thread).filter(isOpen);
+  thread = amendLatest(abandoned(thread), (encounter) => ({
+    ...encounter,
+    error: error instanceof Error ? error.message : String(error),
+    outcome: "failed",
+  }));
   await Promise.allSettled(open.map((todo) => tasks.cancel(todo.id)));
 }
 
-export const run: Run = async (goal, shown, loadout) => {
-  show = shown;
-  const encounter = startEncounter({
-    goal,
-    id: `encounter-${thread.encounters.length + 1}`,
-    loadout,
-    startedAt: Date.now(),
-    swapped: thread.encounters.length > 0 && !equipped.has(pairing(loadout)),
-  });
-  thread.encounters.push(encounter);
-  thread.phase = "planning";
-  paint();
-  try {
-    const using = equippedWith(loadout);
-    await plan(encounter, using);
-    thread.phase = "working";
-    paint();
-    await work(encounter, using);
-    encounter.outcome = "finished";
-  } catch (error) {
-    encounter.outcome = "failed";
-    encounter.error = error instanceof Error ? error.message : String(error);
-    await abandon();
-  } finally {
-    encounter.endedAt = Date.now();
-    thread.phase = "idle";
-    paint();
-  }
+let underway: Mission | undefined;
+
+export const equip: Equip = (loadout) => {
+  const equipped = missionWith(loadout);
+  underway = equipped;
+  return async (goal, shown) => {
+    show = shown;
+    publish({
+      ...thread,
+      encounters: [
+        ...thread.encounters,
+        startEncounter({
+          goal,
+          id: `encounter-${thread.encounters.length + 1}`,
+          loadout,
+          startedAt: Date.now(),
+        }),
+      ],
+      phase: "planning",
+    });
+    try {
+      await plan(goal, equipped);
+      publish({ ...thread, phase: "working" });
+      await work(goal, equipped);
+      thread = amendLatest(thread, (encounter) => ({
+        ...encounter,
+        outcome: "finished",
+      }));
+    } catch (error) {
+      await abandon(error);
+    } finally {
+      publish(
+        amendLatest({ ...thread, phase: "idle" }, (encounter) => ({
+          ...encounter,
+          endedAt: Date.now(),
+        }))
+      );
+    }
+  };
 };
 
 export async function close(): Promise<void> {
   await served.stop();
-  await Promise.all(
-    [...equipped.values()].map(({ engine }) => engine.dispose())
-  );
+  await underway?.engine.dispose();
 }

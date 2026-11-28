@@ -47,17 +47,12 @@ export const Narrow = story({
     }),
 });
 
+const equip = () => replay([threads.planning, threads.working, threads.done]);
+
 export const Mission = story({
   description:
     "The whole app: pick on the menu, press Enter, then type a goal to replay a sample thread.",
   name: "Menu into mission",
   render: (renderer) =>
-    renderFrame(
-      renderer,
-      <AppView
-        context={context}
-        run={replay([threads.planning, threads.working, threads.done])}
-      />,
-      tall
-    ),
+    renderFrame(renderer, <AppView context={context} equip={equip} />, tall),
 });

@@ -130,7 +130,6 @@ describe("encounters", () => {
       plan: { input: 0, output: 0 },
       startedAt: 1000,
       steps: [],
-      swapped: false,
       todos: [],
     });
     expect(isEnded(opened)).toBe(false);

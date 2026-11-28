@@ -13,7 +13,7 @@ import { avatars } from "@/model/avatars";
 import type { Context } from "@/model/context";
 import { occupancyOf } from "@/model/occupancy";
 import type { Picks } from "@/model/rail";
-import { amberTheme } from "@/model/theme";
+import { amberSetting } from "@/model/theme";
 import type { Run } from "@/model/thread";
 import {
   hasFailed,
@@ -25,26 +25,20 @@ import {
 } from "@/model/thread";
 import { LivePortrait } from "@/views/live-portrait";
 
-const THEME = { setTheme: () => undefined, theme: amberTheme };
-
 export function HarnessView({
   context,
   picks,
   run,
 }: {
   readonly context: Context;
-  readonly picks?: Picks;
+  readonly picks: Picks;
   readonly run: Run;
 }) {
   const { start, thread } = useThread(run);
   const { measure, size } = useViewport();
   const { portrait, stops } = hudGeometry(size);
   const rail = useRail(context, avatars.length, stops, picks);
-  const { effort, model } = rail;
-  const goal = useGoalDraft({
-    busy: isBusy(thread),
-    onGoal: (text) => start(text, { effort, model }),
-  });
+  const goal = useGoalDraft({ busy: isBusy(thread), onGoal: start });
   const latest = latestEncounter(thread);
   const verdicts = useVerdicts(latest, goal.draft === "");
   const scorecards = thread.encounters
@@ -58,7 +52,7 @@ export function HarnessView({
   const clock = useAnimationClock(isAnimating(thread));
   const avatar = avatars[rail.avatar] ?? avatars[0];
   return (
-    <ThemeContext.Provider value={THEME}>
+    <ThemeContext.Provider value={amberSetting}>
       <HudLayout
         avatar={avatar.name}
         clock={clock}

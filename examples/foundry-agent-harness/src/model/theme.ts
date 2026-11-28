@@ -26,3 +26,5 @@ export const amberTheme: Theme = {
   },
   name: "amber",
 };
+
+export const amberSetting = { setTheme: () => undefined, theme: amberTheme };

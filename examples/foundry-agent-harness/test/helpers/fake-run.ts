@@ -1,18 +1,25 @@
 import type { Loadout } from "../../src/model/context";
-import type { Run, Thread } from "../../src/model/thread";
+import type { Picks } from "../../src/model/rail";
+import type { Equip, Run, Thread } from "../../src/model/thread";
+
+export const PICKS: Picks = { avatar: 0, effort: "medium", model: "sonnet" };
 
 export function fakeRun(thread: Thread): {
+  readonly equip: Equip;
   readonly goals: string[];
-  readonly run: Run;
   readonly loadouts: Loadout[];
+  readonly run: Run;
 } {
   const goals: string[] = [];
   const loadouts: Loadout[] = [];
-  const run: Run = (goal, show, loadout) => {
+  const run: Run = (goal, show) => {
     goals.push(goal);
-    loadouts.push(loadout);
     show(thread);
     return Promise.resolve();
   };
-  return { goals, loadouts, run };
+  const equip: Equip = ({ effort, model }) => {
+    loadouts.push({ effort, model });
+    return run;
+  };
+  return { equip, goals, loadouts, run };
 }

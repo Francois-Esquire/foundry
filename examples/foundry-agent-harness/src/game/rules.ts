@@ -41,7 +41,7 @@ const RULES: readonly Rule[] = [
     label: "Clean run",
   },
   {
-    award: ({ left, swapped }) => (left >= LIGHT_TOUCH && !swapped ? 20 : 0),
+    award: ({ left }) => (left >= LIGHT_TOUCH ? 20 : 0),
     label: "Light touch",
   },
   {

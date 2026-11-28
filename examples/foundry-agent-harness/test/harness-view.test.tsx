@@ -2,13 +2,16 @@ import { afterEach, expect, test } from "vitest";
 import type { Thread } from "../src/model/thread";
 import { HarnessView } from "../src/views/harness";
 import { context, threads } from "../stories/fixtures/threads";
-import { fakeRun } from "./helpers/fake-run";
+import { fakeRun, PICKS } from "./helpers/fake-run";
 
 import { frameWith, mount, press, type, unmount } from "./helpers/render";
 
 function view(thread: Thread) {
   const fake = fakeRun(thread);
-  return { fake, node: <HarnessView context={context} run={fake.run} /> };
+  return {
+    fake,
+    node: <HarnessView context={context} picks={PICKS} run={fake.run} />,
+  };
 }
 
 async function asked(thread: Thread, size?: { height: number; width: number }) {
@@ -44,7 +47,6 @@ test("Enter hands over a trimmed goal once and clears the field", async () => {
   await press(ui, "RETURN");
 
   expect(fake.goals).toEqual(["list the files"]);
-  expect(fake.loadouts).toEqual([{ effort: "medium", model: "sonnet" }]);
   expect(ui.captureCharFrame()).toContain("Accept, reject or skip the result");
   expect(ui.captureCharFrame()).toContain("18.4k in · 912 out");
 });
@@ -82,7 +84,6 @@ test("the picked loadout and avatar stay for every goal and the arrows only brow
   await type(ui, "explain this example");
   await press(ui, "RETURN");
   expect(fake.goals).toEqual(["explain this example"]);
-  expect(fake.loadouts).toEqual([{ effort: "high", model: "opus" }]);
 });
 
 test("the arrows leave the goal being typed alone", async () => {

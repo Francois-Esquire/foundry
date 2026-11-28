@@ -9,10 +9,8 @@ import { useViewport } from "@/hooks/use-viewport";
 import { avatars } from "@/model/avatars";
 import { type Context, slotsOf } from "@/model/context";
 import type { Picks } from "@/model/rail";
-import { amberTheme } from "@/model/theme";
+import { amberSetting } from "@/model/theme";
 import { LivePortrait } from "@/views/live-portrait";
-
-const THEME = { setTheme: () => undefined, theme: amberTheme };
 
 export function BriefingView({
   context,
@@ -31,7 +29,7 @@ export function BriefingView({
     slotsOf(context).length
   );
   return (
-    <ThemeContext.Provider value={THEME}>
+    <ThemeContext.Provider value={amberSetting}>
       <BriefingLayout
         avatars={avatars}
         context={context}

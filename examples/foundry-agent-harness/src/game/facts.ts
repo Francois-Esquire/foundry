@@ -17,7 +17,6 @@ export interface Facts {
   readonly loadout: Loadout;
   readonly outcome: Outcome;
   readonly steps: number;
-  readonly swapped: boolean;
   readonly tokens: Tokens;
 }
 
@@ -32,7 +31,6 @@ export function factsOf(encounter: Encounter, limit: number): Facts {
     loadout: encounter.loadout,
     outcome: encounter.outcome,
     steps: encounter.todos.length,
-    swapped: encounter.swapped,
     tokens: tokensOf(encounter),
   };
 }

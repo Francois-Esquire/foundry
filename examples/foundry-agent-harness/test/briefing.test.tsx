@@ -9,7 +9,7 @@ import { AppView } from "../src/views/app";
 import { BriefingView } from "../src/views/briefing";
 import { context, threads } from "../stories/fixtures/threads";
 import { fakeRun } from "./helpers/fake-run";
-import { frameWith, mount, press, type, unmount } from "./helpers/render";
+import { frameWith, mount, press, unmount } from "./helpers/render";
 
 const TALL = { height: 44, width: 120 };
 
@@ -149,7 +149,10 @@ test("the menu fits the screen at every size without spilling", async () => {
 
 test("the app opens on the menu and carries the picks into the mission", async () => {
   const fake = fakeRun(threads.done);
-  const ui = await mount(<AppView context={context} run={fake.run} />, TALL);
+  const ui = await mount(
+    <AppView context={context} equip={fake.equip} />,
+    TALL
+  );
 
   expect(ui.captureCharFrame()).toContain("GET STARTED");
   await press(ui, "ARROW_RIGHT");
@@ -163,9 +166,6 @@ test("the app opens on the menu and carries the picks into the mission", async (
   expect(frame).toContain("OPUS");
   expect(frame).toContain("locked");
   expect(fake.goals).toEqual([]);
-
-  await type(ui, "explain this example");
-  await press(ui, "RETURN");
   expect(fake.loadouts).toEqual([{ effort: "medium", model: "opus" }]);
 });
 

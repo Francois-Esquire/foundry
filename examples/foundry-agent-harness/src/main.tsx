@@ -1,6 +1,6 @@
 import { createCliRenderer } from "@opentui/core";
 import { createRoot } from "@opentui/react";
-import { close, context, run } from "@/harness";
+import { close, context, equip } from "@/harness";
 import { AppView } from "@/views/app";
 
 const renderer = await createCliRenderer({
@@ -9,4 +9,4 @@ const renderer = await createCliRenderer({
     close().catch(() => undefined);
   },
 });
-createRoot(renderer).render(<AppView context={context} run={run} />);
+createRoot(renderer).render(<AppView context={context} equip={equip} />);
