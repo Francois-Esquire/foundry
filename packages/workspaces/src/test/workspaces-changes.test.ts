@@ -56,7 +56,7 @@ describe("workspace change delivery", () => {
     });
     workspaces.on("change", () => Promise.reject(new Error("async listener")));
     workspaces.on("change", ({ entry }) => {
-      entry.updatedAt.setTime(0);
+      Object.assign(entry, { updatedAt: 0 });
     });
     const events: WorkspaceChange[] = [];
     workspaces.on("change", (change) => {
@@ -70,7 +70,7 @@ describe("workspace change delivery", () => {
         entry,
       }))
     );
-    expect(events[0]?.entry.updatedAt.getTime()).toBeGreaterThan(0);
+    expect(events[0]?.entry.updatedAt).toBeGreaterThan(0);
     expect(errors.map((error) => (error as Error).message).sort()).toEqual([
       "async listener",
       "sync listener",

@@ -16,6 +16,8 @@ export const CONTENT_STATES = [
 
 const sha256DigestSchema = z.string().regex(/^[a-f0-9]{64}$/);
 const byteCountSchema = z.int().nonnegative();
+const epochMsSchema = z.int();
+const revisionSchema = z.int().positive();
 const nonBlankSchema = z.string().regex(/\S/);
 const nulFreeSchema = z.string().regex(/^[^\0]+$/);
 
@@ -159,7 +161,7 @@ export type BlobSource = z.infer<typeof blobSourceSchema>;
 
 const blobFields = {
   byteLength: byteCountSchema,
-  createdAt: z.date(),
+  createdAt: epochMsSchema,
   digest: sha256DigestSchema,
   id: blobIdSchema,
 };
@@ -175,16 +177,16 @@ export type Blob = z.infer<typeof blobSchema>;
 
 export const artifactSchema = z
   .strictObject({
-    archivedAt: z.date().nullable(),
+    archivedAt: epochMsSchema.nullable(),
     contentId: contentIdSchema.nullable(),
-    createdAt: z.date(),
+    createdAt: epochMsSchema,
     id: artifactIdSchema,
     metadata: artifactMetadataSchema,
     name: nonBlankSchema,
-    publishedAt: z.date().nullable(),
+    publishedAt: epochMsSchema.nullable(),
     status: artifactLifecycleStatusSchema,
     type: nonBlankSchema,
-    updatedAt: z.date(),
+    updatedAt: epochMsSchema,
   })
   .readonly();
 export type Artifact = z.infer<typeof artifactSchema>;
@@ -192,15 +194,16 @@ export type Artifact = z.infer<typeof artifactSchema>;
 export const contentSchema = z
   .strictObject({
     artifactId: artifactIdSchema,
-    createdAt: z.date(),
+    createdAt: epochMsSchema,
     digest: sha256DigestSchema,
-    frozenAt: z.date().nullable(),
+    frozenAt: epochMsSchema.nullable(),
     id: contentIdSchema,
     metadata: contentMetadataSchema,
+    revision: revisionSchema,
     state: contentStateSchema,
     tag: nonBlankSchema.nullable(),
     tree: contentTreeSchema,
-    updatedAt: z.date(),
+    updatedAt: epochMsSchema,
   })
   .readonly();
 export type Content = z.infer<typeof contentSchema>;

@@ -1,5 +1,5 @@
+import { INITIAL_REVISION } from "@foundry/lib/revision";
 import { describe, expect, it } from "vitest";
-
 import type { EventInput } from "../change";
 import type { ArtifactId, BlobId, ContentId } from "../ids";
 import { artifactIdSchema, blobIdSchema, contentIdSchema } from "../ids";
@@ -14,7 +14,7 @@ import { isTransactional } from "./transactional";
 
 const DIGEST = "a".repeat(64);
 const OTHER_DIGEST = "b".repeat(64);
-const AT = new Date("2026-01-01T00:00:00.000Z");
+const AT = Date.UTC(2026, 0, 1, 0, 0, 0, 0);
 
 const artifactId = (): ArtifactId =>
   artifactIdSchema.parse(crypto.randomUUID());
@@ -94,7 +94,7 @@ function removedEvent(): ArtifactEvent {
 function event(input: EventInput): ArtifactEvent {
   return {
     ...input,
-    at: AT.toISOString(),
+    at: new Date(AT).toISOString(),
     id: crypto.randomUUID(),
   } as ArtifactEvent;
 }
@@ -107,6 +107,7 @@ function content(owner: ArtifactId, blobs: readonly BlobId[] = []): Content {
     frozenAt: null,
     id: contentId(),
     metadata: { entry: "a.txt" },
+    revision: INITIAL_REVISION,
     state: "ready",
     tag: null,
     tree: Object.fromEntries(
@@ -177,9 +178,8 @@ function sorted<T extends { readonly id: string }>(rows: readonly T[]): T[] {
 
 function scramble(write: ArtifactStoreWrite, other: BlobId): void {
   for (const row of write.putArtifacts ?? []) {
-    Object.assign(row, { name: "changed" });
+    Object.assign(row, { createdAt: 0, name: "changed" });
     (row.metadata as { list: string[] }).list.push("changed");
-    row.createdAt.setTime(0);
   }
   for (const row of write.putContents ?? []) {
     for (const node of Object.values(row.tree)) {
@@ -333,9 +333,9 @@ export function describeArtifactStore(
       };
       await store.commit({ putBlobs: [inline, backed] });
       expect(await store.findBlobs(OTHER_DIGEST)).toEqual([backed]);
-      if (store.findBlobByPath !== undefined && backed.path !== undefined) {
-        expect(await store.findBlobByPath(backed.path)).toEqual(backed);
-        expect(await store.findBlobByPath("missing/path")).toBeNull();
+      if (store.getBlobByPath !== undefined && backed.path !== undefined) {
+        expect(await store.getBlobByPath(backed.path)).toEqual(backed);
+        expect(await store.getBlobByPath("missing/path")).toBeNull();
       }
       expect(sorted(await store.listBlobs())).toEqual(
         sorted([{ id: inline.id }, { id: backed.id, path: backed.path }])
@@ -355,7 +355,7 @@ export function describeArtifactStore(
         path: "objects/blob-2",
       };
       const blobC = { ...inlineBlob(), id: blobIdSchema.parse("blob-3") };
-      const at = (seconds: number) => new Date(AT.getTime() + seconds * 1000);
+      const at = (seconds: number) => AT + seconds * 1000;
       const c1: Content = {
         ...content(first.id, [blobA.id]),
         createdAt: at(1),
@@ -428,27 +428,27 @@ export function describeArtifactStore(
         );
       }
 
-      if (store.findContentByTag !== undefined) {
-        expect(await store.findContentByTag(first.id, "v1.0.0")).toEqual(c1);
-        expect(await store.findContentByTag(second.id, "v1.0.0")).toEqual(c3);
-        expect(await store.findContentByTag(first.id, "v2.0.0")).toBeNull();
+      if (store.getContentByTag !== undefined) {
+        expect(await store.getContentByTag(first.id, "v1.0.0")).toEqual(c1);
+        expect(await store.getContentByTag(second.id, "v1.0.0")).toEqual(c3);
+        expect(await store.getContentByTag(first.id, "v2.0.0")).toBeNull();
       }
 
-      if (store.findContent !== undefined) {
+      if (store.getContentByLookup !== undefined) {
         expect(
-          await store.findContent(first.id, {
+          await store.getContentByLookup(first.id, {
             messageId: "m1",
             sessionId: "s1",
           })
         ).toEqual(c2);
         expect(
-          await store.findContent(first.id, {
+          await store.getContentByLookup(first.id, {
             messageId: "m2",
             sessionId: "s2",
           })
         ).toBeNull();
         expect(
-          await store.findContent(second.id, {
+          await store.getContentByLookup(second.id, {
             messageId: "m2",
             sessionId: "s2",
           })
@@ -616,7 +616,7 @@ export function describeArtifactStore(
       const store = await fresh();
       await store
         .commit({
-          putArtifacts: [artifact({ createdAt: new Date(Number.NaN) })],
+          putArtifacts: [artifact({ createdAt: Number.NaN })],
         })
         .catch(() => undefined);
       const after = artifact();
@@ -663,7 +663,7 @@ export function describeArtifactStore(
         const queued = artifact();
         const waiting = store.commit({ putArtifacts: [queued] });
         const refused = store.commit({
-          putArtifacts: [artifact({ createdAt: new Date(Number.NaN) })],
+          putArtifacts: [artifact({ createdAt: Number.NaN })],
         });
         const last = artifact();
         const behind = store.commit({ putArtifacts: [last] });
@@ -716,7 +716,7 @@ export function describeArtifactStore(
 
     it("lists Artifacts by filter in creation order, paged by cursor", async () => {
       const store = await fresh();
-      const at = (seconds: number) => new Date(AT.getTime() + seconds * 1000);
+      const at = (seconds: number) => AT + seconds * 1000;
       const [early, tiedLow, tiedHigh, archived, other] = [
         artifact({ createdAt: at(1), name: "Early Notes" }),
         artifact({
@@ -847,7 +847,7 @@ export function describeArtifactStore(
 
     it("counts every match of the filter, whatever the cursor and limit", async () => {
       const store = await fresh();
-      const at = (seconds: number) => new Date(AT.getTime() + seconds * 1000);
+      const at = (seconds: number) => AT + seconds * 1000;
       const rows = [
         artifact({ createdAt: at(1), name: "Draft note" }),
         artifact({ createdAt: at(2), name: "Image note", type: "image/png" }),
@@ -892,7 +892,7 @@ export function describeArtifactStore(
       }
       const [low, ...higher] = sorted(rows);
       const byId = await store.listArtifacts({
-        after: { createdAt: new Date(Number.NaN), id: low?.id as ArtifactId },
+        after: { createdAt: Number.NaN, id: low?.id as ArtifactId },
         includeArchived: true,
         limit: 10,
       });
@@ -902,7 +902,7 @@ export function describeArtifactStore(
       }
       const afterInvalid = (id: string, limit: number) =>
         store.listArtifacts({
-          after: { createdAt: new Date(Number.NaN), id: id as ArtifactId },
+          after: { createdAt: Number.NaN, id: id as ArtifactId },
           includeArchived: true,
           limit,
         });
@@ -917,7 +917,7 @@ export function describeArtifactStore(
       "matches text holding a lone surrogate by code unit, within one field, and bounds it by limit",
       async () => {
         const store = await fresh();
-        const at = (seconds: number) => new Date(AT.getTime() + seconds * 1000);
+        const at = (seconds: number) => AT + seconds * 1000;
         const rows = [
           artifact({ createdAt: at(1), name: "😀 face" }),
           artifact({ createdAt: at(2), name: "😀 other" }),
@@ -1021,7 +1021,7 @@ export function describeArtifactStore(
 
     it("gives every field back exactly, set or null, of every record and source", async () => {
       const store = await fresh();
-      const later = new Date(AT.getTime() + 1234);
+      const later = AT + 1234;
       const owner = artifact({
         archivedAt: later,
         metadata: {
@@ -1332,7 +1332,7 @@ export function describeArtifactStore(
       async () => {
         const store = await fresh();
         const transaction = requireTransaction(store);
-        const at = (seconds: number) => new Date(AT.getTime() + seconds * 1000);
+        const at = (seconds: number) => AT + seconds * 1000;
         const rows = [1, 2, 3].map((seconds) =>
           artifact({ createdAt: at(seconds), name: `Note ${String(seconds)}` })
         );
@@ -1349,7 +1349,7 @@ export function describeArtifactStore(
         const query = { after, limit: 1, text: "note", type: "text/plain" };
         const listing = store.listArtifacts(query);
         Object.assign(query, { limit: 10, text: "other", type: "image/png" });
-        after.createdAt.setTime(0);
+        Object.assign(after, { createdAt: 0 });
         held.resolve();
         await running;
 

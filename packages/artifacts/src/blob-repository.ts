@@ -1,3 +1,4 @@
+import { type Clock, systemClock } from "@foundry/lib/time";
 import type {
   BlobFiles,
   ByteInput,
@@ -121,7 +122,7 @@ export async function* readBlob(
 export class BlobRepository implements BlobReader {
   readonly files: BlobFiles | undefined;
   readonly #change: ArtifactChange;
-  readonly #clock: () => Date;
+  readonly #clock: Clock;
   readonly #effects: BlobEffects;
   readonly #id: () => string;
   readonly #maxFileBytes: number;
@@ -131,7 +132,7 @@ export class BlobRepository implements BlobReader {
     change: ArtifactChange,
     effects: BlobEffects,
     options: {
-      readonly clock?: () => Date;
+      readonly clock?: Clock;
       readonly files?: BlobFiles;
       readonly id?: () => string;
       readonly maxFileBytes: number;
@@ -139,7 +140,7 @@ export class BlobRepository implements BlobReader {
     }
   ) {
     this.#change = change;
-    this.#clock = options.clock ?? (() => new Date());
+    this.#clock = options.clock ?? systemClock;
     this.#effects = effects;
     this.#id = options.id ?? (() => crypto.randomUUID());
     this.files = options.files;
@@ -173,7 +174,7 @@ export class BlobRepository implements BlobReader {
 
   async attach(path: string, input: ExternalBlobInput): Promise<Blob> {
     this.checkExternal(path, input);
-    const existingByPath = await this.#change.findBlobByPath(input.path);
+    const existingByPath = await this.#change.getBlobByPath(input.path);
     if (existingByPath !== null) {
       if (
         existingByPath.digest === input.digest &&

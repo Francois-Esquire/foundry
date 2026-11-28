@@ -15,22 +15,23 @@ export interface EntryPageQuery extends PageInput<number> {
   readonly type?: WorkspaceEntry["type"];
 }
 
+export type WorkspaceSelector =
+  | WorkspaceId
+  | { readonly path: string }
+  | { readonly sourceId: string };
+
 export interface WorkspaceStore {
   commit: (write: WorkspaceStoreWrite) => Promise<void>;
   countEntries?: (
     workspaceId: WorkspaceId,
     query?: EntryCountQuery
   ) => Promise<number>;
-  findWorkspaceByPath: (path: string) => Promise<WorkspaceRegistration | null>;
-  findWorkspaceBySourceId: (
-    sourceId: string
-  ) => Promise<WorkspaceRegistration | null>;
   getEntry: (
     workspaceId: WorkspaceId,
     entryId: WorkspaceEntryId
   ) => Promise<WorkspaceEntry | null>;
   getWorkspace: (
-    workspaceId: WorkspaceId
+    selector: WorkspaceSelector
   ) => Promise<WorkspaceRegistration | null>;
   listEntries: (workspaceId: WorkspaceId) => Promise<readonly WorkspaceEntry[]>;
   listEntriesPage?: (

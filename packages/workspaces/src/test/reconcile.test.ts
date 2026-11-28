@@ -10,8 +10,8 @@ import type {
 import type { ObservedFacts } from "../source-adapter";
 
 const WORKSPACE = "workspace-1" as WorkspaceId;
-const AT = new Date(5000);
-const BORN = new Date(1000);
+const AT = 5000;
+const BORN = 1000;
 
 function row(
   path: string,

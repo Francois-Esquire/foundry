@@ -60,7 +60,7 @@ export function feedReader(
     if (!isUsableContent(content)) {
       return;
     }
-    const version = `${content.id}:${content.updatedAt.toISOString()}`;
+    const version = `${content.id}:${String(content.revision)}:${String(content.updatedAt)}`;
     const cached = cache.get(artifact.id);
     if (cached?.version === version) {
       return cached.entry;
@@ -97,7 +97,7 @@ export function feedReader(
       ...(feed.input ? { input: inputSnapshot(feed.input) } : {}),
       kind: feed.kind,
       media,
-      postedAt: artifact.createdAt.toISOString(),
+      postedAt: new Date(artifact.createdAt).toISOString(),
       run: feed.run,
       step: feed.step,
       title: feed.title,

@@ -1,6 +1,7 @@
 import { isStoragePath } from "@foundry/core/storage";
 import { sha256Hex } from "@foundry/lib/digest";
 import { decodeText } from "@foundry/lib/encoding";
+import type { Clock, Timestamp } from "@foundry/lib/time";
 import type { WorkspaceCatalog } from "./catalog";
 import {
   InvalidWorkspaceInputError,
@@ -32,6 +33,7 @@ import type {
 
 export interface WorkspaceContext {
   readonly catalog: WorkspaceCatalog;
+  readonly clock: Clock;
   readonly close: (workspaceId: WorkspaceId, from?: Workspace) => Promise<void>;
   readonly report: (error: unknown) => void;
   readonly serialize: <T>(
@@ -40,14 +42,28 @@ export interface WorkspaceContext {
   ) => Promise<T>;
 }
 
+export async function removeWorkspace(
+  context: WorkspaceContext,
+  workspaceId: WorkspaceId,
+  from?: Workspace
+): Promise<void> {
+  await context.serialize(workspaceId, async () => {
+    const result = await context.catalog.remove(workspaceId);
+    if (result.kind === "not-found") {
+      throw new WorkspaceNotFoundError(workspaceId);
+    }
+  });
+  await context.close(workspaceId, from);
+}
+
 export interface WorkspaceSummary {
-  readonly createdAt: Date;
+  readonly createdAt: Timestamp;
   readonly fileCount: number;
   readonly id: WorkspaceId;
-  readonly lastReconciledAt: Date;
+  readonly lastReconciledAt: Timestamp;
   readonly name: string;
   readonly sourceKind: string;
-  readonly updatedAt: Date;
+  readonly updatedAt: Timestamp;
 }
 
 export interface WorkspaceView {
@@ -125,7 +141,7 @@ export class Workspace {
     const renamed = await this.#context.catalog.rename(
       this.id,
       normalizeWorkspaceName(name),
-      new Date()
+      this.#context.clock()
     );
     if (!renamed) {
       throw new WorkspaceNotFoundError(this.id);
@@ -137,14 +153,12 @@ export class Workspace {
     return this.#context.close(this.id, this);
   }
 
-  async remove(): Promise<void> {
-    await this.#serialize(async () => {
-      const result = await this.#context.catalog.remove(this.id);
-      if (result.kind === "not-found") {
-        throw new WorkspaceNotFoundError(this.id);
-      }
-    });
-    await this.#context.close(this.id, this);
+  delete(): Promise<void> {
+    return this.remove();
+  }
+
+  remove(): Promise<void> {
+    return removeWorkspace(this.#context, this.id, this);
   }
 
   async files(): Promise<readonly WorkspaceFile[]> {
@@ -283,7 +297,10 @@ export class Workspace {
     if (file.digest === snapshot.digest && file.bytes === snapshot.bytes) {
       return "current";
     }
-    const updatedAt = nextWorkspaceObservation(workspace.lastReconciledAt);
+    const updatedAt = nextWorkspaceObservation(
+      workspace.lastReconciledAt,
+      this.#context.clock()
+    );
     const result = await this.#context.catalog.applyChange({
       change: {
         deleted: [],
@@ -326,7 +343,10 @@ export class Workspace {
       throw error;
     }
 
-    const at = nextWorkspaceObservation(workspace.lastReconciledAt);
+    const at = nextWorkspaceObservation(
+      workspace.lastReconciledAt,
+      this.#context.clock()
+    );
     const change = diffCatalog({
       at,
       candidates,

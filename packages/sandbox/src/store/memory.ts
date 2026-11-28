@@ -22,7 +22,7 @@ export class MemoryContainerStore implements ContainerStore {
     );
   }
 
-  get(id: string): Promise<ContainerRow | undefined> {
+  get(id: string): Promise<ContainerRow | null> {
     return this.#turns.run(() => Promise.resolve(read(this.#rows, id)));
   }
 
@@ -88,9 +88,9 @@ function applied(rows: Rows, write: ContainerStoreWrite): Rows {
   return next;
 }
 
-function read(rows: Rows, id: string): ContainerRow | undefined {
+function read(rows: Rows, id: string): ContainerRow | null {
   const row = rows.get(id);
-  return row === undefined ? undefined : detached(row);
+  return row === undefined ? null : detached(row);
 }
 
 function readAll(rows: Rows): readonly ContainerRow[] {

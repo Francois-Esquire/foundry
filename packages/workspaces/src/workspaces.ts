@@ -1,6 +1,7 @@
 import type { Page, PageInput } from "@foundry/core/pagination";
 import { asyncScope } from "@foundry/lib/async-scope";
 import { KeyedQueue } from "@foundry/lib/keyed-queue";
+import { type Clock, systemClock } from "@foundry/lib/time";
 import { ReentrantCallError } from "@foundry/lib/turns";
 import type { WorkspaceChange } from "./catalog";
 import { WorkspaceCatalog } from "./catalog";
@@ -22,12 +23,13 @@ import { observe } from "./observation";
 import { initialEntries } from "./reconcile";
 import type { WorkspaceId, WorkspaceRegistration } from "./schema";
 import type { WorkspaceSourceAdapter } from "./source-adapter";
-import type { WorkspaceStore } from "./store";
+import type { WorkspaceSelector, WorkspaceStore } from "./store";
 import { MemoryWorkspaceStore } from "./store/memory";
 import type { WorkspaceContext } from "./workspace";
-import { RECONCILE, Workspace } from "./workspace";
+import { RECONCILE, removeWorkspace, Workspace } from "./workspace";
 
 export interface WorkspacesOptions {
+  readonly clock?: Clock;
   readonly onError?: (error: unknown) => void;
   readonly store?: WorkspaceStore;
 }
@@ -87,13 +89,16 @@ export class Workspaces<
   readonly #queues = new KeyedQueue();
 
   constructor(options: WorkspacesOptions = {}) {
+    const clock = options.clock ?? systemClock;
     this.#context = {
       catalog: new WorkspaceCatalog(
         options.store ?? new MemoryWorkspaceStore(),
         (changes) => {
           this.#publish(changes);
-        }
+        },
+        clock
       ),
+      clock,
       close: (workspaceId, from) => this.#close(workspaceId, from),
       report: options.onError ?? reportError,
       serialize: (workspaceId, task) => this.#queues.run(workspaceId, task),
@@ -112,6 +117,14 @@ export class Workspaces<
   ): Workspaces<[...Extensions, ...More]> {
     this.#extensions.push(...extensions);
     return this;
+  }
+
+  get(selector: WorkspaceSelector): Promise<WorkspaceRegistration | null> {
+    return this.#context.catalog.getWorkspace(selector);
+  }
+
+  delete(workspaceId: WorkspaceId): Promise<void> {
+    return removeWorkspace(this.#context, workspaceId);
   }
 
   open(
@@ -281,14 +294,14 @@ export class Workspaces<
     identity: WorkspaceIdentity,
     sourceOwner: AnyWorkspaceExtension
   ): Promise<Workspace & CapabilitiesOf<Extensions>> {
-    const existing = await this.#context.catalog.findWorkspaceByPath(
-      identity.source.path
-    );
+    const existing = await this.#context.catalog.getWorkspace({
+      path: identity.source.path,
+    });
     if (existing) {
       return this.#reconciled(existing.id, sourceOwner);
     }
 
-    const createdAt = new Date();
+    const createdAt = this.#context.clock();
     const registration: WorkspaceRegistration = {
       createdAt,
       id: crypto.randomUUID() as WorkspaceId,

@@ -33,7 +33,7 @@ describe.each(CONTAINER_STORES)(
         });
         const left = await gone.start(CONTAINER_SPEC);
         const row = await store.get(left.id);
-        if (row === undefined) {
+        if (row === null) {
           throw new Error("no row");
         }
         await store.commit({
@@ -72,7 +72,7 @@ describe.each(CONTAINER_STORES)(
         });
         const left = await gone.start(CONTAINER_SPEC);
         const row = await store.get(left.id);
-        if (row === undefined) {
+        if (row === null) {
           throw new Error("no row");
         }
         await store.commit({
@@ -93,7 +93,7 @@ describe.each(CONTAINER_STORES)(
             ? Promise.reject(new Error("already stopped"))
             : stop(name);
 
-        await next.remove(left.id);
+        await next.delete(left.id);
 
         expect(await store.list()).toEqual([]);
         expect(
@@ -115,7 +115,7 @@ describe.each(CONTAINER_STORES)(
         const vm = `${left.id}-1`;
         const leftRow = await store.get(left.id);
         const otherRow = await store.get(other.id);
-        if (leftRow === undefined || otherRow === undefined) {
+        if (leftRow === null || otherRow === null) {
           throw new Error("no rows");
         }
         await store.commit({
@@ -147,7 +147,7 @@ describe.each(CONTAINER_STORES)(
           nativeId: vm,
           status: "running",
         });
-        await expect(next.remove(left.id)).rejects.toThrow(vm);
+        await expect(next.delete(left.id)).rejects.toThrow(vm);
 
         await store.commit({ deleteContainers: [left.id] });
         expect(await next.sweep()).not.toContain(vm);
@@ -167,7 +167,7 @@ describe.each(CONTAINER_STORES)(
         const other = await gone.start(CONTAINER_SPEC);
         const row = await store.get(left.id);
         const otherRow = await store.get(other.id);
-        if (row === undefined || otherRow === undefined) {
+        if (row === null || otherRow === null) {
           throw new Error("no rows");
         }
         await store.commit({
@@ -285,7 +285,7 @@ describe.each(CONTAINER_STORES)(
         expect(instance?.removed).toBe(false);
 
         const row = await store.get(left.id);
-        if (row === undefined) {
+        if (row === null) {
           throw new Error("no row");
         }
         await store.commit({

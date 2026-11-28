@@ -16,7 +16,9 @@ export type {
 export { DIRECTORY_SOURCE, directory, directorySource } from "./directory";
 export {
   InvalidWorkspaceInputError,
+  WORKSPACE_ERROR_CODES,
   WorkspaceError,
+  type WorkspaceErrorCode,
   WorkspaceFileNotFoundError,
   WorkspaceNotFoundError,
   WorkspacePersistenceError,
@@ -61,6 +63,7 @@ export type {
 export type {
   EntryCountQuery,
   EntryPageQuery,
+  WorkspaceSelector,
   WorkspaceStore,
   WorkspaceStoreWrite,
 } from "./store";

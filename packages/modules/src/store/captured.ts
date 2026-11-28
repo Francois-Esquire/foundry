@@ -121,13 +121,13 @@ function installation(value: unknown, at: string) {
     installation: {
       containerId,
       contentId: text(fields, "contentId", fieldAt),
-      createdAt: date(fields, "createdAt", fieldAt),
+      createdAt: number(fields, "createdAt", fieldAt),
       generation: number(fields, "generation", fieldAt),
       id: text(fields, "id", fieldAt),
       moduleId: text(fields, "moduleId", fieldAt),
       startAttempts: number(fields, "startAttempts", fieldAt),
       status: text(fields, "status", fieldAt),
-      updatedAt: date(fields, "updatedAt", fieldAt),
+      updatedAt: number(fields, "updatedAt", fieldAt),
     },
   };
 }
@@ -152,18 +152,6 @@ function number(
   const value = record[field];
   if (typeof value !== "number") {
     throw new TypeError(`${at}.${field} must be a number`);
-  }
-  return value;
-}
-
-function date(
-  record: Readonly<Record<string, unknown>>,
-  field: string,
-  at: string
-): Date {
-  const value = record[field];
-  if (!(value instanceof Date)) {
-    throw new TypeError(`${at}.${field} must be a Date`);
   }
   return value;
 }

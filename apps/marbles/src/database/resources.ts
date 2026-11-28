@@ -95,9 +95,7 @@ export class ResourceView {
 
   async artifacts(): Promise<readonly Shown<Artifact>[]> {
     const shown = await this.#show("artifact", this.#artifacts());
-    return shown.sort(
-      (a, b) => b.value.createdAt.getTime() - a.value.createdAt.getTime()
-    );
+    return shown.sort((a, b) => b.value.createdAt - a.value.createdAt);
   }
 
   artifactFiles(ref: ResourceRef): Promise<readonly ArtifactFile[]> {

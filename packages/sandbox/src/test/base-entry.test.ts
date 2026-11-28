@@ -32,8 +32,8 @@ it("evaluates portable contracts, MemoryContainerStore, and tool schemas without
   expect(normalizeSandboxPath("notes.md")).toBe(
     `${DEFAULT_SANDBOX_WORKING_DIRECTORY}/notes.md`
   );
-  expect(new SandboxError("invalid-contract", "bad").code).toBe(
-    "invalid-contract"
+  expect(new SandboxError("invalid_contract", "bad").code).toBe(
+    "invalid_contract"
   );
   const store = new MemoryContainerStore();
   expect(await store.list()).toEqual([]);

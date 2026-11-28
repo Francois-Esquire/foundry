@@ -115,12 +115,12 @@ describe("Queue lifecycle", () => {
             expectedRevision: suspension.revision + 1,
           })
         );
-        const open = yield* Effect.flip(queue.removeJob(job.id));
+        const open = yield* Effect.flip(queue.deleteJob(job.id));
         yield* queue.resolveSuspension(suspension.id, "yes", {
           expectedRevision: suspension.revision,
         });
         yield* awaitJob(queue, job.id);
-        yield* queue.removeJob(job.id);
+        yield* queue.deleteJob(job.id);
         return {
           job: yield* queue.getJob(job.id),
           open,

@@ -1,3 +1,4 @@
+import { checkExpectedRevisions } from "@foundry/lib/revision";
 import { Turns } from "@foundry/lib/turns";
 import { AuthorizationRevisionError, AuthorizationStateError } from "../errors";
 import type {
@@ -189,16 +190,12 @@ class StoreTables {
   }
 
   applied(write: OwnedWrite): StoreTables {
-    for (const [id, expected] of Object.entries(write.expectedGrantRevisions)) {
-      const current = this.grants.get(id as GrantId);
-      if (current === undefined || current.revision !== expected) {
-        throw new AuthorizationRevisionError(
-          id as GrantId,
-          expected,
-          current?.revision ?? null
-        );
-      }
-    }
+    checkExpectedRevisions(
+      write.expectedGrantRevisions as Readonly<Record<GrantId, number>>,
+      (id) => this.grants.get(id)?.revision,
+      ({ actual, expected, id }) =>
+        new AuthorizationRevisionError(id, expected as number, actual)
+    );
     const next = new StoreTables(this);
     for (const claim of write.createClaims) {
       if (next.claims.has(claim.invocationId)) {

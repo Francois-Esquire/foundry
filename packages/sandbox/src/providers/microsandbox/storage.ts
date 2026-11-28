@@ -40,7 +40,7 @@ export function guestStorage(
     const result = await exec(argv);
     if (result.exitCode !== 0) {
       throw new SandboxError(
-        "provider-failed",
+        "provider_failed",
         result.stderr || `${argv[0]} failed`,
         { details: { command: argv[0], exitCode: result.exitCode } }
       );
@@ -75,7 +75,7 @@ export function guestStorage(
       const result = await run(["readlink", "-z", "--", path]);
       if (!result.endsWith("\0")) {
         throw new SandboxError(
-          "provider-failed",
+          "provider_failed",
           "Guest readlink returned no target"
         );
       }
@@ -85,7 +85,7 @@ export function guestStorage(
       const result = await run(["readlink", "-ez", "--", path]);
       if (!result.endsWith("\0")) {
         throw new SandboxError(
-          "provider-failed",
+          "provider_failed",
           "Guest readlink returned no canonical path"
         );
       }
@@ -94,7 +94,7 @@ export function guestStorage(
     async replaceFile(path, bytes) {
       if ((await inspect(path)).type !== "file") {
         throw new SandboxError(
-          "invalid-contract",
+          "invalid_contract",
           `Cannot replace a non-regular file: ${path}`,
           { details: { path } }
         );

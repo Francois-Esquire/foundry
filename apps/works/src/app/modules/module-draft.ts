@@ -5,6 +5,7 @@ const draftSchema = z.object({
   expected: z.object({
     artifactId: z.string(),
     contentId: z.string(),
+    revision: z.int().positive(),
     updatedAt: z.iso.datetime(),
   }),
   source: z.record(z.string(), z.string()),

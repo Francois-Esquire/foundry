@@ -33,7 +33,14 @@ export {
   type RuntimeInstanceId,
   runtimeInstanceIdSchema,
 } from "./domain";
-export { ModuleStoreConflictError, ModuleStoreNotFoundError } from "./errors";
+export {
+  MODULE_ERROR_CODES,
+  ModuleError,
+  type ModuleErrorCode,
+  ModuleNotFoundError,
+  ModuleStoreConflictError,
+  ModuleStoreNotFoundError,
+} from "./errors";
 export {
   approvedNetworkDestinations,
   carriedGrants,

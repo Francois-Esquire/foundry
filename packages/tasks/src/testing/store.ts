@@ -1,3 +1,5 @@
+import { INITIAL_REVISION } from "@foundry/lib/revision";
+import { toIsoString } from "@foundry/lib/time";
 import { describe, expect, test } from "vitest";
 import type {
   Task,
@@ -16,6 +18,14 @@ export interface TaskStoreCapabilities {
   readonly transactions?: boolean;
 }
 
+async function readAll(target: TaskStore): Promise<TaskSnapshot> {
+  const [tasks, dependencies] = await Promise.all([
+    target.list(),
+    target.listDependencies(),
+  ]);
+  return { dependencies, tasks };
+}
+
 export function describeTaskStore(
   name: string,
   open: () => ScopedTaskStores | Promise<ScopedTaskStores>,
@@ -29,7 +39,7 @@ export function describeTaskStore(
       ? items
       : [...items].sort((a, b) => {
           if (a.createdAt !== b.createdAt) {
-            return a.createdAt < b.createdAt ? -1 : 1;
+            return a.createdAt - b.createdAt;
           }
           if (a.id === b.id) {
             return 0;
@@ -65,7 +75,7 @@ export function describeTaskStore(
     test("an empty store has no tasks and no edges", async () => {
       const empty = await store();
       expect(await empty.get(id("missing"))).toBeNull();
-      expect(await empty.snapshot()).toEqual({ dependencies: [], tasks: [] });
+      expect(await readAll(empty)).toEqual({ dependencies: [], tasks: [] });
     });
 
     test("a commit puts tasks and edges, and reads return them whole", async () => {
@@ -75,7 +85,7 @@ export function describeTaskStore(
         description: "under root",
         metadata: { nested: { list: [1, "two", null, true] }, size: "m" },
         parentId: root.id,
-        settledAt: "2026-11-02T00:00:00.000Z",
+        settledAt: 1_793_577_600_000,
         status: "completed",
         tags: ["", "review", "Review"],
       });
@@ -84,7 +94,7 @@ export function describeTaskStore(
 
       expect(await target.get(root.id)).toEqual(root);
       expect(await target.get(child.id)).toEqual(child);
-      expect(normalizeSnapshot(await target.snapshot())).toEqual(
+      expect(normalizeSnapshot(await readAll(target))).toEqual(
         normalizeSnapshot({
           dependencies: [edge],
           tasks: [root, child],
@@ -106,7 +116,7 @@ export function describeTaskStore(
         putTasks: [renamed],
       });
 
-      const snapshot = normalizeSnapshot(await target.snapshot());
+      const snapshot = normalizeSnapshot(await readAll(target));
       expect(snapshot.tasks).toEqual(normalizeTasks([renamed, a, c]));
       expect(snapshot.dependencies).toEqual(
         normalizeEdges([dependency(b, a), dependency(a, c)])
@@ -128,7 +138,7 @@ export function describeTaskStore(
         putTasks: [again],
       });
 
-      expect(normalizeSnapshot(await target.snapshot())).toEqual(
+      expect(normalizeSnapshot(await readAll(target))).toEqual(
         normalizeSnapshot({
           dependencies: [dependency(b, c), dependency(a, b)],
           tasks: [b, c, again],
@@ -153,7 +163,7 @@ export function describeTaskStore(
       });
       await target.commit({ putTasks: [{ ...a, title: "a again" }] });
 
-      expect(normalizeSnapshot(await target.snapshot())).toEqual(
+      expect(normalizeSnapshot(await readAll(target))).toEqual(
         normalizeSnapshot({
           dependencies: [dependency(a, b), dependency(d, a), dependency(b, c)],
           tasks: [{ ...a, title: "a again" }, b, d, c],
@@ -174,7 +184,7 @@ export function describeTaskStore(
       });
 
       expect(await target.get(a.id)).toBeNull();
-      expect(await target.snapshot()).toEqual({
+      expect(await readAll(target)).toEqual({
         dependencies: [dependency(b, a)],
         tasks: [b],
       });
@@ -192,7 +202,7 @@ export function describeTaskStore(
         putTasks: [],
       });
 
-      expect(await target.snapshot()).toEqual({
+      expect(await readAll(target)).toEqual({
         dependencies: [],
         tasks: [a],
       });
@@ -202,7 +212,7 @@ export function describeTaskStore(
       const target = await store();
       const a = task("a");
       const event: TaskEvent = {
-        at: a.createdAt,
+        at: toIsoString(a.createdAt),
         dependencies: { added: [], removed: [] },
         id: "event-a",
         tasks: [{ after: a, before: null, id: a.id }],
@@ -210,7 +220,7 @@ export function describeTaskStore(
       };
       await target.commit({ events: [event], putTasks: [a] });
 
-      expect(await target.snapshot()).toEqual({
+      expect(await readAll(target)).toEqual({
         dependencies: [],
         tasks: [a],
       });
@@ -225,7 +235,7 @@ export function describeTaskStore(
           target.commit({ events: [unplain()], putTasks: [a] })
         ).rejects.toThrow(TypeError);
 
-        expect(await target.snapshot()).toEqual({
+        expect(await readAll(target)).toEqual({
           dependencies: [],
           tasks: [],
         });
@@ -248,7 +258,7 @@ export function describeTaskStore(
         })
       ).rejects.toThrow("unreadable");
 
-      expect(await target.snapshot()).toEqual({
+      expect(await readAll(target)).toEqual({
         dependencies: [edge],
         tasks: [kept],
       });
@@ -266,12 +276,12 @@ export function describeTaskStore(
       read.title = "changed";
       (read.metadata.list as string[]).push("y");
       (read.tags as string[]).push("u");
-      const snapshot = await target.snapshot();
+      const snapshot = await readAll(target);
       mutable(snapshot.tasks[0]).title = "changed";
       mutable(snapshot.dependencies[0]).dependsOnId = id("other");
 
       expect(await target.get(a.id)).toEqual(a);
-      expect(await target.snapshot()).toEqual({
+      expect(await readAll(target)).toEqual({
         dependencies: [dependency(a, a)],
         tasks: [a],
       });
@@ -289,7 +299,7 @@ export function describeTaskStore(
       (written.tags as string[]).push("u");
       mutable(edge).dependsOnId = id("other");
 
-      expect(await target.snapshot()).toEqual({
+      expect(await readAll(target)).toEqual({
         dependencies: [dependency(a, a)],
         tasks: [a],
       });
@@ -306,7 +316,7 @@ export function describeTaskStore(
       scramble(write, kept);
       await landing;
 
-      expect(normalizeSnapshot(await target.snapshot())).toEqual(
+      expect(normalizeSnapshot(await readAll(target))).toEqual(
         normalizeSnapshot(expected)
       );
     });
@@ -332,7 +342,7 @@ export function describeTaskStore(
         held.resolve();
         await Promise.all([running, landing]);
 
-        expect(normalizeSnapshot(await target.snapshot())).toEqual(
+        expect(normalizeSnapshot(await readAll(target))).toEqual(
           normalizeSnapshot(expected)
         );
       }
@@ -351,12 +361,12 @@ export function describeTaskStore(
           const committed = view.commit(write);
           scramble(write, kept);
           await committed;
-          expect(normalizeSnapshot(await view.snapshot())).toEqual(
+          expect(normalizeSnapshot(await readAll(view))).toEqual(
             normalizeSnapshot(expected)
           );
         });
 
-        expect(normalizeSnapshot(await target.snapshot())).toEqual(
+        expect(normalizeSnapshot(await readAll(target))).toEqual(
           normalizeSnapshot(expected)
         );
       }
@@ -373,7 +383,7 @@ export function describeTaskStore(
       });
 
       expect(await second.get(a.id)).toBeNull();
-      expect(await second.snapshot()).toEqual({ dependencies: [], tasks: [] });
+      expect(await readAll(second)).toEqual({ dependencies: [], tasks: [] });
 
       await second.commit({ putTasks: [b] });
       await second.commit({
@@ -382,7 +392,7 @@ export function describeTaskStore(
       });
 
       expect(await first.get(a.id)).toEqual(a);
-      expect(await first.snapshot()).toEqual({
+      expect(await readAll(first)).toEqual({
         dependencies: [dependency(a, a)],
         tasks: [a],
       });
@@ -400,7 +410,7 @@ export function describeTaskStore(
             putTasks: [a],
           });
           expect(await view.get(a.id)).toEqual(a);
-          expect(await view.snapshot()).toEqual({
+          expect(await readAll(view)).toEqual({
             dependencies: [dependency(a, a)],
             tasks: [a],
           });
@@ -425,7 +435,7 @@ export function describeTaskStore(
             throw new Error("work failed");
           })
         ).rejects.toThrow("work failed");
-        expect(await target.snapshot()).toEqual({
+        expect(await readAll(target)).toEqual({
           dependencies: [],
           tasks: [kept],
         });
@@ -475,7 +485,8 @@ export function describeTaskStore(
         const calls: Record<string, () => Promise<unknown>> = {
           commit: () => target.commit({ putTasks: [a] }),
           get: () => target.get(a.id),
-          snapshot: () => target.snapshot(),
+          list: () => target.list(),
+          listDependencies: () => target.listDependencies(),
           transaction: () => transactionOf(target)(() => Promise.resolve()),
         };
         const { promise: ended, resolve: end } = Promise.withResolvers<void>();
@@ -496,14 +507,14 @@ export function describeTaskStore(
           expect(outcome).toMatch(REFUSAL);
         }
         await later;
-        const ids = (await target.snapshot()).tasks.map((t) => t.id);
+        const ids = (await target.list()).map((t) => t.id);
         expect(insertionOrder ? ids : [...ids].sort()).toEqual(
           insertionOrder ? ["b", "a"] : ["a", "b"]
         );
       }
     );
 
-    test("optional indexed reads filter by status, parent, pathPrefix, and dependency endpoints", async () => {
+    test("indexed reads filter by status, parent, pathPrefix, and dependency endpoints", async () => {
       const target = await store();
       const root = task("root", { path: "000001", status: "active" });
       const childA = task("child-a", {
@@ -532,46 +543,40 @@ export function describeTaskStore(
         putTasks: [root, childA, grand, childB, other],
       });
 
-      if (target.list !== undefined) {
-        expect(normalizeTasks(await target.list())).toEqual(
-          normalizeTasks([root, childA, grand, childB, other])
-        );
-        expect(normalizeTasks(await target.list({ status: "open" }))).toEqual(
-          normalizeTasks([childA, grand, other])
-        );
-        expect(normalizeTasks(await target.list({ parentId: null }))).toEqual(
-          normalizeTasks([root, other])
-        );
-        expect(
-          normalizeTasks(
-            await target.list({ parentId: root.id, status: "completed" })
-          )
-        ).toEqual([childB]);
-        expect(
-          normalizeTasks(await target.list({ pathPrefix: "000001" }))
-        ).toEqual(normalizeTasks([root, childA, grand, childB]));
-        expect(
-          normalizeTasks(await target.list({ pathPrefix: "000001000001" }))
-        ).toEqual(normalizeTasks([childA, grand]));
-        expect(
-          normalizeTasks(await target.list({ pathPrefix: "000002" }))
-        ).toEqual([other]);
-      }
-      if (target.children !== undefined) {
-        expect(normalizeTasks(await target.children(root.id))).toEqual(
-          normalizeTasks([childA, childB])
-        );
-        expect(await target.children(other.id)).toEqual([]);
-      }
-      if (target.dependenciesOf !== undefined) {
-        expect(
-          normalizeEdges(await target.dependenciesOf([childA.id]))
-        ).toEqual(normalizeEdges([edgeA, edgeB]));
-        expect(normalizeEdges(await target.dependenciesOf([root.id]))).toEqual([
-          edgeA,
-        ]);
-        expect(await target.dependenciesOf([])).toEqual([]);
-      }
+      expect(normalizeTasks(await target.list())).toEqual(
+        normalizeTasks([root, childA, grand, childB, other])
+      );
+      expect(normalizeTasks(await target.list({ status: "open" }))).toEqual(
+        normalizeTasks([childA, grand, other])
+      );
+      expect(normalizeTasks(await target.list({ parentId: null }))).toEqual(
+        normalizeTasks([root, other])
+      );
+      expect(
+        normalizeTasks(
+          await target.list({ parentId: root.id, status: "completed" })
+        )
+      ).toEqual([childB]);
+      expect(
+        normalizeTasks(await target.list({ pathPrefix: "000001" }))
+      ).toEqual(normalizeTasks([root, childA, grand, childB]));
+      expect(
+        normalizeTasks(await target.list({ pathPrefix: "000001000001" }))
+      ).toEqual(normalizeTasks([childA, grand]));
+      expect(
+        normalizeTasks(await target.list({ pathPrefix: "000002" }))
+      ).toEqual([other]);
+      expect(normalizeTasks(await target.children(root.id))).toEqual(
+        normalizeTasks([childA, childB])
+      );
+      expect(await target.children(other.id)).toEqual([]);
+      expect(normalizeEdges(await target.dependenciesOf([childA.id]))).toEqual(
+        normalizeEdges([edgeA, edgeB])
+      );
+      expect(normalizeEdges(await target.dependenciesOf([root.id]))).toEqual([
+        edgeA,
+      ]);
+      expect(await target.dependenciesOf([])).toEqual([]);
     });
   });
 }
@@ -620,21 +625,24 @@ function id(value: string): TaskId {
   return value as TaskId;
 }
 
+const BASE_TIME = 1_793_491_200_000;
+
 function task(name: string, overrides: Partial<Task> = {}): Task {
   const path = overrides.path ?? "000001";
   return {
-    createdAt: "2026-11-01T00:00:00.000Z",
+    createdAt: BASE_TIME,
     depth: overrides.depth ?? path.length / 6 - 1,
     description: null,
     id: id(name),
     metadata: {},
     parentId: null,
     path,
+    revision: INITIAL_REVISION,
     settledAt: null,
     status: "open",
     tags: [],
     title: name,
-    updatedAt: "2026-11-01T00:00:00.000Z",
+    updatedAt: BASE_TIME,
     ...overrides,
   };
 }
@@ -674,7 +682,7 @@ function callerWrite(kept: Task) {
     deleteTasks: [] as TaskId[],
     events: [
       {
-        at: added.createdAt,
+        at: toIsoString(added.createdAt),
         dependencies: { added: [{ ...edge }], removed: [] },
         id: "event-added",
         tasks: [{ after: structuredClone(added), before: null, id: added.id }],

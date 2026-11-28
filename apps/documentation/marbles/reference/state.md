@@ -138,7 +138,7 @@ engine generations hosting it, a program hosting it itself, and the CLI and the 
 server. A change takes the database's write lock for its whole
 read-check-write, so two processes changing one workspace never lose
 either's update; one whose token went stale meanwhile is refused with
-`conflict`. A task command with no Marbles process hosting the workspace opens the
+`revision_conflict`. A task command with no Marbles process hosting the workspace opens the
 database itself for that one command. A read (`tasks list`, `ready`,
 `get`, `deps`, and the MCP tools that read) opens it read-only, and without
 a database finds no tasks and creates nothing. A change is a writer, and

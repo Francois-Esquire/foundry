@@ -190,7 +190,7 @@ export function describeArtifacts(
           artifactId: artifact.id,
           changes: { put: { "new.html": text("new bytes") }, replace: true },
           contentId: source.id,
-          expectedUpdatedAt: source.updatedAt,
+          expectedRevision: source.revision,
         })
       ).rejects.toBeInstanceOf(FilePointerError);
       expect(await artifacts.get(artifact.id)).toEqual(artifact);
@@ -199,7 +199,7 @@ export function describeArtifacts(
       const successor = await artifacts.revise({
         artifactId: artifact.id,
         contentId: source.id,
-        expectedUpdatedAt: source.updatedAt,
+        expectedRevision: source.revision,
       });
       expect(successor.id).not.toBe(source.id);
       expect(successor.state).toBe("ready");
@@ -221,7 +221,7 @@ export function describeArtifacts(
         artifacts.revise({
           artifactId: artifact.id,
           contentId: source.id,
-          expectedUpdatedAt: source.updatedAt,
+          expectedRevision: source.revision,
         })
       ).rejects.toBeInstanceOf(StaleContentError);
       await artifacts.freeze(successor.id);
@@ -235,16 +235,17 @@ export function describeArtifacts(
       await artifacts.revise({
         artifactId: artifact.id,
         contentId: frozen.id,
-        expectedUpdatedAt: frozen.updatedAt,
+        expectedRevision: frozen.revision,
       });
       expect(await artifacts.getContent(frozen.id)).toMatchObject({
         frozenAt: frozen.frozenAt,
         metadata: frozen.metadata,
+        revision: frozen.revision,
         tree: frozen.tree,
         updatedAt: frozen.updatedAt,
       });
     });
-    test("same-millisecond edits, metadata and freeze advance the Content fence", async () => {
+    test("same-millisecond edits, metadata and freeze advance the Content revision", async () => {
       const { artifacts } = await harness();
       vi.useFakeTimers({ toFake: ["Date"] });
       try {
@@ -255,34 +256,29 @@ export function describeArtifacts(
           type: "text/html",
         });
         const first = contentOf(created);
+        expect(first.revision).toBe(1);
         const edited = await artifacts.write({
           artifactId: created.id,
           changes: { put: { "index.html": text("second") } },
         });
-        expect(edited.updatedAt.getTime()).toBe(first.updatedAt.getTime() + 1);
+        expect(edited.revision).toBe(first.revision + 1);
         const metadata = await artifacts.setMetadata(first.id, {
           note: "changed",
         });
-        expect(metadata.updatedAt.getTime()).toBe(
-          edited.updatedAt.getTime() + 1
-        );
+        expect(metadata.revision).toBe(edited.revision + 1);
         const frozen = await artifacts.freeze(first.id);
-        expect(frozen.updatedAt.getTime()).toBe(
-          metadata.updatedAt.getTime() + 1
-        );
+        expect(frozen.revision).toBe(metadata.revision + 1);
         const labeled = await artifacts.setMetadata(first.id, {
           label: "Checkpoint",
         });
-        expect(labeled.updatedAt.getTime()).toBe(
-          frozen.updatedAt.getTime() + 1
-        );
+        expect(labeled.revision).toBe(frozen.revision + 1);
         expect(labeled.state).toBe("frozen");
         expect(labeled.tree).toEqual(frozen.tree);
         await expect(
           artifacts.write({
             artifactId: created.id,
             changes: {},
-            expectedUpdatedAt: first.updatedAt,
+            expectedRevision: first.revision,
           })
         ).rejects.toBeInstanceOf(StaleContentError);
       } finally {
@@ -335,7 +331,7 @@ export function describeArtifacts(
         artifactId: created.id,
         changes: { put: { "style.css": text("h1{color:red}", "text/css") } },
         contentId: published.id,
-        expectedUpdatedAt: published.updatedAt,
+        expectedRevision: published.revision,
       });
       expect(edited.id).not.toBe(firstId);
       expect(edited.state).toBe("ready");
@@ -374,7 +370,7 @@ export function describeArtifacts(
         artifactId: a.id,
         changes: { put: { "doc.md": text("# two", "text/markdown") } },
         contentId: v1,
-        expectedUpdatedAt: contentOf(a).updatedAt,
+        expectedRevision: contentOf(a).revision,
       });
       await artifacts.freeze(v2.id);
       await expect(artifacts.tag(v2.id, "v1")).rejects.toBeInstanceOf(
@@ -393,7 +389,7 @@ export function describeArtifacts(
         artifactId: a.id,
         changes: { put: { "notes.md": text("x", "text/markdown") } },
         contentId: v1,
-        expectedUpdatedAt: contentOf(a).updatedAt,
+        expectedRevision: contentOf(a).revision,
       });
       expect(v3.metadata.from).toBe(v1);
       expect(Object.keys(v3.tree).sort()).toEqual(["doc.md", "notes.md"]);
@@ -440,11 +436,20 @@ export function describeArtifacts(
       expect(await artifacts.readThumbnail(id)).toBeNull();
       expect(await artifacts.readFile(id, "nope")).toBeNull();
       expect(
-        (await artifacts.findContent(a.id, { messageId: "M", sessionId: "S" }))
-          ?.id
+        (
+          await artifacts.getContent({
+            artifactId: a.id,
+            messageId: "M",
+            sessionId: "S",
+          })
+        )?.id
       ).toBe(id);
       expect(
-        await artifacts.findContent(a.id, { messageId: "X", sessionId: "S" })
+        await artifacts.getContent({
+          artifactId: a.id,
+          messageId: "X",
+          sessionId: "S",
+        })
       ).toBeNull();
 
       await expect(
@@ -519,8 +524,10 @@ export function describeArtifacts(
         InvalidArtifactInputError
       );
 
-      expect(await artifacts.delete(a.id)).toBe(true);
-      expect(await artifacts.delete(a.id)).toBe(false);
+      await artifacts.delete(a.id);
+      await expect(artifacts.delete(a.id)).rejects.toBeInstanceOf(
+        ArtifactNotFoundError
+      );
       expect(await artifacts.get(a.id)).toBeNull();
       await expect(artifacts.rename(a.id, "x")).rejects.toBeInstanceOf(
         ArtifactNotFoundError
@@ -565,7 +572,7 @@ export function describeArtifacts(
           artifactId: original.id,
           changes: { put: { "file.txt": { bytes } } },
           expectedContentId: original.contentId,
-          expectedUpdatedAt: before.updatedAt,
+          expectedRevision: before.revision,
         });
       const [first, second] = await Promise.allSettled([
         write(crypto.randomUUID()),
@@ -592,7 +599,7 @@ export function describeArtifacts(
         artifacts.write({
           artifactId: original.id,
           changes: { put: { "file.txt": { bytes } } },
-          expectedUpdatedAt: contentOf(original).updatedAt,
+          expectedRevision: contentOf(original).revision,
         });
       const results = await Promise.allSettled([
         write(one, "one"),
@@ -734,7 +741,7 @@ export function describeArtifacts(
       await settle();
       paused.release();
       expect((await read)?.content?.id).toBe(created.contentId);
-      expect(await deleted).toBe(true);
+      await deleted;
       expect(await reader.get(created.id)).toBeNull();
     });
 
@@ -750,7 +757,7 @@ export function describeArtifacts(
       expect(page.items.map((item) => item.content?.id)).toEqual([
         created.contentId,
       ]);
-      expect(await deleted).toBe(true);
+      await deleted;
       expect((await reader.list()).items).toEqual([]);
     });
 
