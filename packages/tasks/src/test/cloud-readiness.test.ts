@@ -170,6 +170,44 @@ describe("Tasks cloud-readiness fixes", () => {
     }
   );
 
+  it("chunks SQLite store.list({ ids }) across maxParameters while preserving position order and filters", async () => {
+    const database = await databases.open();
+    const writer = new SqliteTaskStore({ database, scope: "tasks-chunked" });
+    const tasks = new Tasks({ store: writer });
+    const root = await tasks.create({ title: "Root" });
+    const created: TaskId[] = [];
+    const expectedOpenChildren: TaskId[] = [];
+    for (let index = 0; index < 20; index += 1) {
+      const status = index % 2 === 0 ? "open" : "active";
+      const parentId = index % 3 === 0 ? undefined : root.id;
+      const task = await tasks.create({
+        ...(parentId === undefined ? {} : { parentId }),
+        status,
+        title: `Task ${index}`,
+      });
+      created.push(task.id);
+      if (status === "open" && parentId !== undefined) {
+        expectedOpenChildren.push(task.id);
+      }
+    }
+
+    const narrow = new SqliteTaskStore({
+      database,
+      maxParameters: 5,
+      scope: "tasks-chunked",
+    });
+    const reversed = [...created].reverse();
+    const all = await narrow.list({ ids: reversed });
+    expect(all.map((task) => task.id)).toEqual(created);
+
+    const filtered = await narrow.list({
+      ids: [...reversed, root.id, "bad\u0000id" as TaskId],
+      parentId: root.id,
+      status: "open",
+    });
+    expect(filtered.map((task) => task.id)).toEqual(expectedOpenChildren);
+  });
+
   it("enforces parentGate on grandparents for batch update requireReady", async () => {
     const store = new MemoryTaskStore();
     const tasks = new Tasks({ parentGate: true, store });
@@ -279,4 +317,98 @@ describe("Tasks cloud-readiness fixes", () => {
 
     expect(taskPageSchema.parse({ items: [] })).toEqual({ items: [] });
   });
+
+  it.each(["memory", "sqlite"] as const)(
+    "rejects colliding generated and explicit IDs with conflict via expectedRevisions: null on %s store",
+    async (kind) => {
+      const store =
+        kind === "sqlite"
+          ? new SqliteTaskStore({
+              database: await databases.open(),
+              scope: `tasks-id-collision-${kind}`,
+            })
+          : new MemoryTaskStore();
+
+      const stuck = new Tasks({ id: () => "dup", store });
+      const first = await stuck.create({ title: "Original" });
+      expect(first.id).toBe("tk-dup");
+
+      await expect(
+        stuck.create({ title: "Generated collision" })
+      ).rejects.toMatchObject({ code: "conflict" });
+      expect((await stuck.get(first.id))?.title).toBe("Original");
+
+      await expect(
+        stuck.create({ id: first.id, title: "Explicit overwrite" })
+      ).rejects.toMatchObject({ code: "conflict" });
+      expect((await stuck.get(first.id))?.title).toBe("Original");
+
+      const sequence = ["intra", "intra", "intra-2", "ev-batch"];
+      let index = 0;
+      const batched = new Tasks({
+        id: () => {
+          const next = sequence[index] ?? `fallback-${index}`;
+          index += 1;
+          return next;
+        },
+        store,
+      });
+      const created = await batched.create([
+        { title: "First in batch" },
+        { title: "Second in batch" },
+      ]);
+      expect(created.map((task) => task.id)).toEqual([
+        "tk-intra",
+        "tk-intra-2",
+      ]);
+    }
+  );
+
+  it.each(["memory", "sqlite"] as const)(
+    "concurrent non-transactional task.create with same explicit ID conflicts on the second write in %s store",
+    async (kind) => {
+      const backing =
+        kind === "sqlite"
+          ? new SqliteTaskStore({
+              database: await databases.open(),
+              scope: `tasks-concurrent-create-${kind}`,
+            })
+          : new MemoryTaskStore();
+
+      let readsAtBarrier = 0;
+      const bothRead = Promise.withResolvers<void>();
+      const nonTransactionalStore: TaskStore = {
+        children: backing.children.bind(backing),
+        commit: backing.commit.bind(backing),
+        dependenciesOf: backing.dependenciesOf.bind(backing),
+        get: backing.get.bind(backing),
+        list: async (query?: TaskStoreListQuery) => {
+          const rows = await backing.list(query);
+          readsAtBarrier += 1;
+          if (readsAtBarrier === 2) {
+            bothRead.resolve();
+          }
+          await bothRead.promise;
+          return rows;
+        },
+        listDependencies: backing.listDependencies.bind(backing),
+      };
+
+      const writerA = new Tasks({ store: nonTransactionalStore });
+      const writerB = new Tasks({ store: nonTransactionalStore });
+
+      const results = await Promise.allSettled([
+        writerA.create({ id: "tk-race", title: "From A" }),
+        writerB.create({ id: "tk-race", title: "From B" }),
+      ]);
+
+      const fulfilled = results.filter((item) => item.status === "fulfilled");
+      const rejected = results.filter((item) => item.status === "rejected");
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(1);
+      expect(rejected[0]?.reason).toMatchObject({ code: "conflict" });
+      const stored = await backing.get("tk-race" as TaskId);
+      expect(stored?.title).toBe(fulfilled[0]?.value.title);
+    }
+  );
 });

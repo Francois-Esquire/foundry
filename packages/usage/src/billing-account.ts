@@ -47,6 +47,60 @@ interface CostPage<T> {
 
 const READ_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_BILLING_PAGES = 50;
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+const TRAILING_SLASHES = /\/+$/;
+
+export const validateBillingBaseUrl = (baseUrl: string): URL => {
+  if (
+    typeof baseUrl !== "string" ||
+    !baseUrl.trim() ||
+    baseUrl.includes("?") ||
+    baseUrl.includes("#")
+  ) {
+    throw new Error(
+      `Invalid billing baseUrl "${baseUrl}": must be a valid URL without a query string or fragment.`
+    );
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(baseUrl);
+  } catch (error) {
+    throw new Error(`Invalid billing baseUrl "${baseUrl}": not a valid URL.`, {
+      cause: error,
+    });
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error(
+      `Invalid billing baseUrl "${baseUrl}": embedded credentials are not allowed.`
+    );
+  }
+  if (parsed.search || parsed.hash) {
+    throw new Error(
+      `Invalid billing baseUrl "${baseUrl}": query strings and fragments are not allowed.`
+    );
+  }
+  if (
+    parsed.protocol !== "https:" &&
+    !(parsed.protocol === "http:" && LOOPBACK_HOSTS.has(parsed.hostname))
+  ) {
+    throw new Error(
+      `Invalid billing baseUrl "${baseUrl}": must use https: (or http: for localhost, 127.0.0.1, or [::1]).`
+    );
+  }
+  return parsed;
+};
+
+export const billingEndpointUrl = (
+  baseUrl: string | undefined,
+  defaultBase: string,
+  path: string
+): URL => {
+  const parsed = validateBillingBaseUrl(baseUrl ?? defaultBase);
+  const basePath = parsed.pathname.replace(TRAILING_SLASHES, "");
+  const url = new URL(parsed.origin);
+  url.pathname = `${basePath}${path}`;
+  return url;
+};
 
 export const billingSignal = (runtime: BillingReadRuntime): AbortSignal => {
   runtime.signal?.throwIfAborted();

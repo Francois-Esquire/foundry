@@ -3,7 +3,7 @@ import { hostUsage } from "~/authoring/runtime";
 
 export type MarblesUsage = Pick<
   Usage,
-  "add" | "budget" | "has" | "list" | "query" | "share"
+  "add" | "budget" | "has" | "list" | "query" | "queryAccount" | "share"
 >;
 
 const UNHOSTED_USAGE_KEY = Symbol.for("marbles.usage.unhosted.v1");
@@ -31,6 +31,8 @@ const facade: MarblesUsage = {
     (activeUsage().query as (...values: unknown[]) => unknown)(
       ...args
     )) as Usage["query"],
+  queryAccount: (account, options) =>
+    activeUsage().queryAccount(account, options),
   share: (name, span, options) => activeUsage().share(name, span, options),
 };
 
