@@ -168,15 +168,9 @@ export const titles = step("titles").do(async () => (await tasks.list()).items.m
     await client.connect(transport);
     const created = await client.callTool({
       arguments: {
-        operations: [
-          {
-            input: { tags: ["review", "api"], title: "From MCP" },
-            key: "mcp",
-            kind: "task.create",
-          },
-        ],
+        tasks: [{ tags: ["review", "api"], title: "From MCP" }],
       },
-      name: "change_tasks",
+      name: "create_tasks",
     });
     expect(created.isError, JSON.stringify(created)).not.toBe(true);
     expect(created.structuredContent).toMatchObject({
