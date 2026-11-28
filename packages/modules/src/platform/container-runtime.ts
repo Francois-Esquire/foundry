@@ -319,17 +319,21 @@ function parsePersistedSpec(
   if (raw === undefined) {
     return undefined;
   }
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(raw);
-    return typeof parsed === "object" && parsed !== null
-      ? (parsed as {
-          readonly lifetime?: ContainerLifetime;
-          readonly network?: NetworkPolicy;
-        })
-      : undefined;
-  } catch {
-    return undefined;
+    parsed = JSON.parse(raw);
+  } catch (cause) {
+    throw new Error("Persisted container specification is unreadable", {
+      cause,
+    });
   }
+  if (typeof parsed !== "object" || parsed === null) {
+    throw new Error("Persisted container specification is invalid");
+  }
+  return parsed as {
+    readonly lifetime?: ContainerLifetime;
+    readonly network?: NetworkPolicy;
+  };
 }
 
 interface MaterializationPlan {

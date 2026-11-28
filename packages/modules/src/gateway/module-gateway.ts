@@ -387,19 +387,19 @@ class DefaultModuleGatewaySession implements ModuleGatewaySession {
       }
       this.#requests.clear();
       let failure: unknown;
-      try {
-        await this.#iterator.return?.();
-      } catch (error) {
-        failure = error;
-      }
-      await this.#work.drain();
       if (closeTransport) {
         try {
           await this.#transport.close(close.reason);
         } catch (error) {
-          failure ??= error;
+          failure = error;
         }
       }
+      try {
+        await this.#iterator.return?.();
+      } catch (error) {
+        failure ??= error;
+      }
+      await this.#work.drain();
       this.#resolveClosed(Object.freeze(close));
       if (failure instanceof Error) {
         throw failure;

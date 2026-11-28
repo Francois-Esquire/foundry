@@ -24,6 +24,7 @@ import type {
 } from "./contracts";
 import type { ModuleInstallationFiles } from "./files";
 import {
+  canClaimInstallationLease,
   leaseExpiryAt,
   type ModuleOwnershipPolicy,
   type ResolvedModuleOwnership,
@@ -598,14 +599,25 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
       input.installationId,
       input.expectedGeneration
     );
-    if (installation.containerId !== null) {
-      await this.options.stopRetainedContainer(installation.containerId);
+    const startTime = this.#now();
+    if (
+      !canClaimInstallationLease(
+        installation,
+        this.#ownership.holder,
+        startTime
+      )
+    ) {
+      throw supervisorError(
+        "already-active",
+        `Installation ${input.installationId} is owned by active holder ${installation.holder ?? "unknown"}`
+      );
     }
     const baseGeneration = await this.#selectProposedVersion(input);
-    const startTime = this.#now();
     const startLeaseExpiry = leaseExpiryAt(this.#ownership, startTime);
     const activating = await this.options.store.beginInstallationTransition({
       expectedGeneration: baseGeneration,
+      expectedHolder: installation.holder,
+      expectedLeaseExpiresAt: installation.leaseExpiresAt,
       ...(this.#ownership.holder === null
         ? {}
         : { holder: this.#ownership.holder }),
@@ -617,6 +629,9 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
       resetStartAttempts: input.mode !== "automatic",
       status: "starting",
     });
+    if (installation.containerId !== null) {
+      await this.options.stopRetainedContainer(installation.containerId);
+    }
 
     let handle: ModuleProgramRuntimeHandle | undefined;
     let session: ModuleGatewaySession | undefined;
@@ -977,11 +992,4 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
   }
 }
 
-interface StartInput {
-  readonly contentId?: ContentId;
-  readonly expectedGeneration: number;
-  readonly installationId: InstallationId;
-  readonly launch: ModuleProgramLaunch;
-  readonly mode?: "user" | "automatic";
-  readonly signal?: AbortSignal;
-}
+type StartInput = Parameters<ModuleProgramSupervisor["start"]>[0];

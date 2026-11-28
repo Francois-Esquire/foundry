@@ -54,6 +54,7 @@ import type {
   StoredManifest,
 } from "./index";
 import {
+  assertAtomicNonTransactionalCommit,
   assertInstallationMatch,
   type InstallationExpectation,
   installationOf,
@@ -200,6 +201,7 @@ export class SqliteModuleStore implements ModuleStore {
           await this.#onCommit?.(transaction, owned);
         });
       }
+      assertAtomicNonTransactionalCommit(owned, rows, preconditions);
       return this.#applyCommit(this.#database, owned, rows, preconditions);
     });
   }

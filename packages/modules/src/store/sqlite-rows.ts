@@ -340,6 +340,30 @@ function checkComposite(value: object, at: string, ancestors: Set<object>) {
   }
 }
 
+export function assertAtomicNonTransactionalCommit(
+  write: ModuleStoreWrite,
+  rows: Rows,
+  preconditions: NormalizedPreconditions
+): void {
+  const preconditionCount =
+    preconditions.modules.size + preconditions.installations.size;
+  if (preconditionCount === 0) {
+    return;
+  }
+  const operationCount =
+    (write.deleteInstallations?.length ?? 0) +
+    (write.deleteManifests?.length ?? 0) +
+    (write.deleteModules?.length ?? 0) +
+    rows.installations.length +
+    rows.manifests.length +
+    rows.modules.length;
+  if (preconditionCount > 1 || operationCount > 1) {
+    throw new ModuleStoreConflictError(
+      "Non-transactional SQLite mode only supports atomic single-operation conditional commits"
+    );
+  }
+}
+
 function describe(value: unknown): string {
   if (typeof value === "number") {
     return describeNumber(value);

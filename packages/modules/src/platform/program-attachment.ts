@@ -56,14 +56,85 @@ export function startLeaseRenewal(input: {
   const { holder, renewIntervalMs } = ownership;
   let stopped = false;
   let inFlight = false;
+  let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const unrefTimer = (
+    handle: ReturnType<typeof setTimeout> | ReturnType<typeof setInterval>
+  ) => {
+    if (
+      typeof handle === "object" &&
+      handle !== null &&
+      "unref" in handle &&
+      typeof handle.unref === "function"
+    ) {
+      handle.unref();
+    }
+  };
+
+  const clearTimers = () => {
+    clearInterval(timer);
+    if (expiryTimer !== undefined) {
+      clearTimeout(expiryTimer);
+      expiryTimer = undefined;
+    }
+  };
+
+  const loseLease = () => {
+    if (stopped) {
+      return;
+    }
+    stopped = true;
+    clearTimers();
+    input.onLeaseLost(input.active);
+  };
+
+  const isExpiredAt = (now: Date): boolean => {
+    const expiresAt = input.active.leaseExpiresAt;
+    if (expiresAt === null) {
+      return false;
+    }
+    const ms = expiresAt.getTime();
+    return Number.isNaN(ms) || ms <= now.getTime();
+  };
+
+  const armExpiryTimer = () => {
+    if (expiryTimer !== undefined) {
+      clearTimeout(expiryTimer);
+      expiryTimer = undefined;
+    }
+    const expiresAt = input.active.leaseExpiresAt;
+    if (stopped || expiresAt === null) {
+      return;
+    }
+    const ms = expiresAt.getTime();
+    if (Number.isNaN(ms)) {
+      loseLease();
+      return;
+    }
+    const delayMs = Math.max(0, ms - input.now().getTime());
+    expiryTimer = setTimeout(() => {
+      expiryTimer = undefined;
+      if (!stopped && isExpiredAt(input.now())) {
+        loseLease();
+      }
+    }, delayMs);
+    unrefTimer(expiryTimer);
+  };
 
   const tick = () => {
-    if (stopped || inFlight) {
+    if (stopped) {
+      return;
+    }
+    const nextNow = input.now();
+    if (isExpiredAt(nextNow)) {
+      loseLease();
+      return;
+    }
+    if (inFlight) {
       return;
     }
     inFlight = true;
     const expectedLeaseExpiresAt = input.active.leaseExpiresAt;
-    const nextNow = input.now();
     const nextLeaseExpiresAt = leaseExpiryAt(ownership, nextNow);
     input.store
       .setInstallationLease({
@@ -80,6 +151,7 @@ export function startLeaseRenewal(input: {
         () => {
           if (!stopped) {
             input.active.leaseExpiresAt = nextLeaseExpiresAt;
+            armExpiryTimer();
           }
         },
         (error: unknown) => {
@@ -88,11 +160,10 @@ export function startLeaseRenewal(input: {
           }
           if (
             error instanceof ModuleStoreConflictError ||
-            error instanceof ModuleStoreNotFoundError
+            error instanceof ModuleStoreNotFoundError ||
+            isExpiredAt(input.now())
           ) {
-            stopped = true;
-            clearInterval(timer);
-            input.onLeaseLost(input.active);
+            loseLease();
           }
         }
       )
@@ -102,17 +173,11 @@ export function startLeaseRenewal(input: {
   };
 
   const timer = setInterval(tick, renewIntervalMs);
-  if (
-    typeof timer === "object" &&
-    timer !== null &&
-    "unref" in timer &&
-    typeof timer.unref === "function"
-  ) {
-    timer.unref();
-  }
+  unrefTimer(timer);
+  armExpiryTimer();
   return () => {
     stopped = true;
-    clearInterval(timer);
+    clearTimers();
   };
 }
 
