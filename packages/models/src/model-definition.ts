@@ -1,21 +1,10 @@
+import type { ModelCosts } from "@foundry/core/agents";
+
+export type { ModelCosts, ModelCostTier } from "@foundry/core/agents";
+
 export const MODEL_KINDS = ["text", "embedding", "image"] as const;
 
 export type ModelKind = (typeof MODEL_KINDS)[number];
-
-export interface ModelCostTier {
-  costPer1M: number;
-  maxTokens?: number;
-  minTokens: number;
-}
-
-export interface ModelCosts {
-  cachedInput?: number;
-  cacheWrite?: number;
-  input: number;
-  inputTiers?: ModelCostTier[];
-  output: number;
-  outputTiers?: ModelCostTier[];
-}
 
 export interface ModelLimits {
   maxInputTokens?: number;

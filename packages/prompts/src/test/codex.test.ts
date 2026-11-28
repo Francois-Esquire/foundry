@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { codex, Parser, prompts } from "..";
+import { assemble, Parser } from "..";
+import { codex } from "../providers/codex";
 
+const prompts = assemble({ dialects: { codex } });
 const parser = new Parser(codex);
 
 function kinds(text: string): string[] {
@@ -20,17 +22,17 @@ describe("codex dialect", () => {
   });
 
   it("invokes a custom prompt with /prompts: and keeps its arguments", () => {
-    const prompt = prompts.codex(
+    const rendered = prompts.codex(
       '/prompts:draftpr FILES="src/a.ts src/b.ts" PR_TITLE="Add hero"'
     );
-    expect(prompt.references).toEqual([
+    expect(rendered.references).toEqual([
       expect.objectContaining({
         arguments: 'FILES="src/a.ts src/b.ts" PR_TITLE="Add hero"',
         kind: "template",
         name: "draftpr",
       }),
     ]);
-    expect(prompt.tokens[0]?.text).toBe("/prompts:draftpr");
+    expect(rendered.tokens[0]?.text).toBe("/prompts:draftpr");
   });
 
   it("treats /name at the start as a command and validates it against the built-ins", () => {
@@ -44,17 +46,17 @@ describe("codex dialect", () => {
   });
 
   it("separates placeholders from skill mentions by shape", () => {
-    const prompt = prompts.codex(
+    const rendered = prompts.codex(
       "Stage $FILES then $1 and $ARGUMENTS, $ARGUMENTS[2]; use $review-skill"
     );
-    expect(prompt.references.map((r) => r.kind)).toEqual([
+    expect(rendered.references.map((r) => r.kind)).toEqual([
       "argument",
       "argument",
       "argument",
       "argument",
       "skill",
     ]);
-    expect(prompt.references[0]).toMatchObject({
+    expect(rendered.references[0]).toMatchObject({
       selector: { by: "name", name: "FILES" },
     });
   });
@@ -72,11 +74,11 @@ describe("codex dialect", () => {
   });
 
   it("reads a leading ! as a shell command the harness runs itself", () => {
-    const prompt = prompts.codex("!ls -la");
-    expect(prompt.references).toEqual([
+    const rendered = prompts.codex("!ls -la");
+    expect(rendered.references).toEqual([
       expect.objectContaining({ command: "ls -la", kind: "shell" }),
     ]);
-    expect(prompt.diagnostics.map((d) => d.code)).toEqual([
+    expect(rendered.diagnostics.map((d) => d.code)).toEqual([
       "consumed-by-harness",
     ]);
     expect(kinds("run it!ls")).toEqual([]);

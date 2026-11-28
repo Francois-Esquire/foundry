@@ -91,7 +91,7 @@ export function agent<OUTPUT extends Output.Output = never, INPUT = undefined>(
   const name = checkedName(given);
   const digest = sha256HexSync(
     canonicalizeJson(
-      typeof prompt === "string" ? [prompt] : ["portable", prompt.key]
+      typeof prompt === "string" ? [prompt] : ["prompt", prompt.fingerprint]
     )
   );
   const id = name ?? `agent-${digest.slice(0, 16)}`;

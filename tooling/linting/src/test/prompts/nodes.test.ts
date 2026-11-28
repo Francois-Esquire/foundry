@@ -1,5 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are TypeScript source under test, so `${…}` is meant literally.
-import { claudeCode } from "@foundry/prompts";
+import { foundry } from "@foundry/prompts";
+import { claudeCode } from "@foundry/prompts/providers/claude-code";
 import type { ESTree } from "@oxlint/plugins";
 import { parse } from "@typescript-eslint/parser";
 import { describe, expect, it } from "vitest";
@@ -66,5 +67,23 @@ describe("prompt source positions", () => {
     const last = ranges.at(-2);
     expect(last && source.slice(last[0], last[1])).toBe("$1");
     expect(elapsed).toBeLessThan(LINEAR_TIME_BUDGET_MS);
+  });
+
+  it("recognizes bare prompt tagged templates as Foundry dialect and ignores bare prompt() calls", () => {
+    const tagged = promptIn("prompt`Use $review on @AGENTS.md`;");
+    expect(tagged.dialect).toBe(foundry);
+    expect(tagged.chunks).toEqual(["Use $review on @AGENTS.md"]);
+
+    const source = 'prompt("unrelated browser prompt");';
+    const program = parse(source, { range: true });
+    const [statement] = program.body;
+    expect(
+      promptOf(
+        (statement as unknown as { expression: ESTree.CallExpression })
+          .expression,
+        { claude: claudeCode },
+        source
+      )
+    ).toBeNull();
   });
 });

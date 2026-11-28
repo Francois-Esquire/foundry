@@ -4,12 +4,19 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => {
   throw new Error("Claude Agent SDK unavailable");
 });
 
-it("loads shared usage and reads API key limits without the Claude Agent SDK", async () => {
-  const { anthropic, usage } = await import("../node");
+it("loads root usage and provider modules without eagerly importing the Claude Agent SDK", async () => {
+  const { createUsage } = await import("../index");
+  const { anthropic, anthropicBilling } = await import(
+    "../providers/anthropic"
+  );
 
-  expect(usage).toBeDefined();
-  await expect(anthropic({ apiKey: "test" }).limits()).resolves.toEqual({
-    limits: [],
-    unsupported: "An Anthropic API key has no limits to read.",
+  const usage = createUsage();
+  const billing = anthropicBilling({
+    adminKey: "sk-admin",
+    cap: 100,
+    name: "org",
   });
+  usage.add(billing);
+  expect(anthropic.id).toBe("anthropic");
+  expect(usage.has("org")).toBe(true);
 });

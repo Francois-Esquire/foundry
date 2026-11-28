@@ -15,7 +15,7 @@ import type {
   Query,
   WarmQuery,
 } from "ai-sdk-provider-claude-code";
-import { CLAUDE_CODE_FRESH } from "../cost";
+import { CLAUDE_CODE_FRESH } from "../claude-code-cost";
 import { deferredLanguageModel } from "../deferred-language-model";
 import type { ModelKind, ProviderModelDefinition } from "../model-definition";
 import type { Provider } from "../provider";

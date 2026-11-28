@@ -1,5 +1,4 @@
-import { holdModelsDev } from "@foundry/models/catalog/models-dev-source";
-import { vi } from "vitest";
+import { type ModelsDevCatalog, modelsDevCatalog } from "../../pricing";
 
 const PAYLOAD = {
   models: {
@@ -36,13 +35,4 @@ const PAYLOAD = {
   },
 };
 
-vi.stubGlobal(
-  "fetch",
-  vi.fn((url: string | URL) =>
-    String(url) === "https://models.dev/catalog.json"
-      ? Promise.resolve(Response.json(PAYLOAD))
-      : Promise.reject(new Error(`unexpected fetch of ${String(url)}`))
-  )
-);
-
-await holdModelsDev().loaded;
+export const TEST_CATALOG: ModelsDevCatalog = modelsDevCatalog(PAYLOAD) ?? {};

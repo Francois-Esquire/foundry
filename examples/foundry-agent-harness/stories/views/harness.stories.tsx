@@ -4,6 +4,7 @@ import { replay } from "../fixtures/run";
 import { context, threads } from "../fixtures/threads";
 import { renderFrame } from "../frame";
 
+const picks = { avatar: 0, effort: "medium", model: "sonnet" } as const;
 const size = { height: 30, padded: false, width: 120 };
 
 export default defineStories({
@@ -21,6 +22,7 @@ export const Succeeds = story({
       renderer,
       <HarnessView
         context={context}
+        picks={picks}
         run={replay([threads.planning, threads.working, threads.done])}
       />,
       size
@@ -35,6 +37,7 @@ export const Fails = story({
       renderer,
       <HarnessView
         context={context}
+        picks={picks}
         run={replay([threads.planning, threads.failed])}
       />,
       size
