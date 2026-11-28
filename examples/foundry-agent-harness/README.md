@@ -75,7 +75,7 @@ host with your tools, in the directory you start it from.
 | [`src/components/blocks`](./src/components/blocks) | The parts of the screen: the rail's cards, the portrait, the steps, the conversation, the results card, the goal bar, and the hint bar. |
 | [`src/main.tsx`](./src/main.tsx) | The renderer, `AppView`, and the engine's disposal when it closes. |
 | [`stories`](./stories) | Textbook stories for each block, the layout, and the view, and the sample threads they share with the tests. |
-| [`test`](./test) | The layout rendered from the sample threads, the view driven by keys, the hooks, the model, occupancy and the game's rules, the import and state rules, and every story rendered once. |
+| [`test`](./test) | The runner driven offline with Marbles mocked, the layout rendered from the sample threads, the view driven by keys, the hooks, the model, occupancy and the game's rules, the import and state rules, and every story rendered once. |
 | [`.claude/skills`](./.claude/skills) | The skills the worker gets. |
 | [`src/assets/avatars`](./src/assets/avatars) | One finished sheet per avatar: a 5 by 5 grid of whole portraits on black with 256-pixel cells, one column per health state and one row each for looking ahead, blinking, glancing left, glancing right and wincing (the Automaton's last row is its glowing grille). Every portrait sits at the same place in its cell, so a pose is drawn by copying its cell. Nothing builds them. |
 | `src/components/ui`, `src/hooks/use-theme.ts`, `src/lib` | [TermCN](https://www.termcn.dev) components, copied in by the shadcn CLI. |

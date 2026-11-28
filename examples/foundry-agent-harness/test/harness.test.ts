@@ -9,6 +9,11 @@ const seen = vi.hoisted(() => ({
   opened: [] as string[],
   prompts: [] as { agent: string; prompt: string }[],
   queue: [] as string[],
+  refuseCreate: "",
+}));
+
+const served = vi.hoisted(() => ({
+  add: (_title: string): Promise<string> => Promise.resolve(""),
 }));
 
 vi.mock("@foundry.sh/marbles", () => ({
@@ -26,6 +31,9 @@ vi.mock("@foundry.sh/marbles", () => ({
       return Promise.resolve();
     },
     create: ({ title }: { title: string }) => {
+      if (title === seen.refuseCreate) {
+        return Promise.reject(new Error("the list is locked"));
+      }
       const id = `task-${title}`;
       seen.queue.push(id);
       return Promise.resolve({ id });
@@ -76,7 +84,10 @@ vi.mock("@foundry.sh/marbles/engine", () => {
 
 vi.mock("../src/backlog", () => ({
   backlog: { description: "", name: "backlog", tools: [] },
-  serveBacklog: () => ({ stop: () => Promise.resolve(), url: "http://local" }),
+  serveBacklog: (add: (title: string) => Promise<string>) => {
+    served.add = add;
+    return { stop: () => Promise.resolve(), url: "http://local" };
+  },
 }));
 
 async function mission() {
@@ -94,6 +105,7 @@ beforeEach(() => {
   seen.opened.length = 0;
   seen.prompts.length = 0;
   seen.queue.length = 0;
+  seen.refuseCreate = "";
 });
 
 test("two goals share one planner and one worker conversation", async () => {
@@ -181,4 +193,35 @@ test("a failing goal closes its open work and the next goal still runs", async (
 
   await ask("draft");
   expect(shown.at(-1)?.encounters[1]?.outcome).toBe("finished");
+});
+
+test("a plan that fails midway cancels the to-dos it already made", async () => {
+  const { ask, shown } = await mission();
+  seen.refuseCreate = "draft two";
+
+  await ask("draft");
+
+  expect(shown.at(-1)?.encounters[0]).toMatchObject({
+    error: "the list is locked",
+    outcome: "failed",
+  });
+  expect(shown.at(-1)?.encounters[0]?.todos).toMatchObject([
+    { status: "error", title: "draft one" },
+  ]);
+  expect(seen.queue).toEqual([]);
+});
+
+test("the worker can add a to-do however long the thread's list already is", async () => {
+  const { ask, shown } = await mission();
+  for (const goal of ["one", "two", "three", "four"]) {
+    await ask(goal);
+  }
+
+  expect(await served.add("follow up")).toBe(
+    'Added "follow up" to the end of the list.'
+  );
+  expect(shown.at(-1)?.encounters.at(-1)?.todos.at(-1)).toMatchObject({
+    added: true,
+    title: "follow up",
+  });
 });

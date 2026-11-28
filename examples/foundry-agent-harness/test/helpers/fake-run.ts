@@ -17,8 +17,8 @@ export function fakeRun(thread: Thread): {
     show(thread);
     return Promise.resolve();
   };
-  const equip: Equip = ({ effort, model }) => {
-    loadouts.push({ effort, model });
+  const equip: Equip = (loadout) => {
+    loadouts.push(loadout);
     return run;
   };
   return { equip, goals, loadouts, run };

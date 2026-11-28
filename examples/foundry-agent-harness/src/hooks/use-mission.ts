@@ -13,7 +13,10 @@ export function useMission(equip: Equip): {
 } {
   const [mission, setMission] = useState<Mission | null>(null);
   const begin = useCallback(
-    (picks: Picks) => setMission({ picks, run: equip(picks) }),
+    (picks: Picks) => {
+      const { effort, model } = picks;
+      setMission({ picks, run: equip({ effort, model }) });
+    },
     [equip]
   );
   return { begin, mission };

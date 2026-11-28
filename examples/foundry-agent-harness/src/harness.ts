@@ -308,24 +308,27 @@ async function work(goal: string, mission: Mission): Promise<void> {
 async function plan(goal: string, { planning }: Mission): Promise<void> {
   const session = await planning();
   const reply = await session.generate(goal);
-  const planned: Todo[] = [];
-  let previous = todosOf(thread).at(-1);
-  for (const title of reply.output.tasks) {
-    const task = await tasks.create({
-      dependsOn: previous ? [previous.id] : [],
-      title,
-    });
-    previous = { added: false, id: task.id, status: "pending", title };
-    planned.push(previous);
-  }
   thread = amendLatest(thread, (encounter) => ({
     ...encounter,
     plan: {
       input: reply.usage.inputTokens,
       output: reply.usage.outputTokens,
     },
-    todos: [...encounter.todos, ...planned],
   }));
+  for (const title of reply.output.tasks) {
+    const previous = todosOf(thread).at(-1);
+    const task = await tasks.create({
+      dependsOn: previous ? [previous.id] : [],
+      title,
+    });
+    thread = amendLatest(thread, (encounter) => ({
+      ...encounter,
+      todos: [
+        ...encounter.todos,
+        { added: false, id: task.id, status: "pending", title },
+      ],
+    }));
+  }
 }
 
 async function abandon(error: unknown): Promise<void> {
