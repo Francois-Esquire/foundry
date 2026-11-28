@@ -174,7 +174,7 @@ describe("save", () => {
       id: file.id,
       path: "README.md",
     });
-    expect(row.updatedAt.getTime()).toBeGreaterThan(file.updatedAt.getTime());
+    expect(row.updatedAt).toBeGreaterThan(file.updatedAt);
     expect(row.createdAt).toEqual(file.createdAt);
   });
 
@@ -482,9 +482,6 @@ describe("catalog observation after write", () => {
         fault === "commit"
           ? Promise.reject(new Error("catalog write refused"))
           : inner.commit(write),
-      findWorkspaceByPath: (path) => inner.findWorkspaceByPath(path),
-      findWorkspaceBySourceId: (sourceId) =>
-        inner.findWorkspaceBySourceId(sourceId),
       getEntry: (workspaceId, entryId) => {
         if (fault === "missing-row") {
           entryReadsAfterFault += 1;

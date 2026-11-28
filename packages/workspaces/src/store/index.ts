@@ -1,4 +1,5 @@
 import type { Page, PageInput } from "@foundry/core/pagination";
+import type { Timestamp } from "@foundry/lib/time";
 import type {
   WorkspaceEntry,
   WorkspaceEntryId,
@@ -15,22 +16,23 @@ export interface EntryPageQuery extends PageInput<number> {
   readonly type?: WorkspaceEntry["type"];
 }
 
+export type WorkspaceSelector =
+  | WorkspaceId
+  | { readonly path: string }
+  | { readonly sourceId: string };
+
 export interface WorkspaceStore {
   commit: (write: WorkspaceStoreWrite) => Promise<void>;
   countEntries?: (
     workspaceId: WorkspaceId,
     query?: EntryCountQuery
   ) => Promise<number>;
-  findWorkspaceByPath: (path: string) => Promise<WorkspaceRegistration | null>;
-  findWorkspaceBySourceId: (
-    sourceId: string
-  ) => Promise<WorkspaceRegistration | null>;
   getEntry: (
     workspaceId: WorkspaceId,
     entryId: WorkspaceEntryId
   ) => Promise<WorkspaceEntry | null>;
   getWorkspace: (
-    workspaceId: WorkspaceId
+    selector: WorkspaceSelector
   ) => Promise<WorkspaceRegistration | null>;
   listEntries: (workspaceId: WorkspaceId) => Promise<readonly WorkspaceEntry[]>;
   listEntriesPage?: (
@@ -49,7 +51,7 @@ export interface WorkspaceSave {
   readonly createOnly?: boolean;
   readonly deleteEntries?: readonly WorkspaceEntryId[];
   readonly events?: readonly WorkspaceEvent[];
-  readonly expectedUpdatedAt?: Date;
+  readonly expectedUpdatedAt?: Timestamp;
   readonly putEntries?: readonly WorkspaceEntry[];
   readonly removeWorkspace?: never;
   readonly workspace: WorkspaceRegistration;
@@ -59,7 +61,7 @@ export interface WorkspaceRemoval {
   readonly createOnly?: never;
   readonly deleteEntries?: never;
   readonly events?: readonly WorkspaceEvent[];
-  readonly expectedUpdatedAt?: Date;
+  readonly expectedUpdatedAt?: Timestamp;
   readonly putEntries?: never;
   readonly removeWorkspace: WorkspaceId;
   readonly workspace?: never;

@@ -1,4 +1,5 @@
 import type { Page } from "@foundry/core/pagination";
+import type { Revision } from "@foundry/lib/revision";
 import type {
   CreateTaskInput,
   ReadyQuery,
@@ -18,7 +19,7 @@ interface TaskCommandInputs {
   readonly list: { readonly query: TaskQuery };
   readonly ready: { readonly query: ReadyQuery };
   readonly remove: {
-    readonly expectedUpdatedAt?: string;
+    readonly expectedRevision?: Revision;
     readonly id: string;
   };
   readonly update: { readonly updates: readonly TaskUpdateEntry[] };
@@ -31,7 +32,7 @@ interface TaskCommandResults {
   readonly inspect: TaskNode & TaskRelations;
   readonly list: Page<TaskNode, number>;
   readonly ready: Page<Task, number>;
-  readonly remove: Task;
+  readonly remove: { readonly id: string };
   readonly update: readonly Task[];
 }
 

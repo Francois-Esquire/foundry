@@ -187,7 +187,7 @@ export function createInventory(options: {
     }
     if (failure !== undefined) {
       throw new SandboxError(
-        "provider-failed",
+        "provider_failed",
         `could not remove ${candidates
           .filter(([name]) => abandoned.has(name))
           .map(([name]) => name)
@@ -242,7 +242,7 @@ export function createInventory(options: {
     }
     if (failure !== undefined) {
       throw new SandboxError(
-        "provider-failed",
+        "provider_failed",
         `could not remove ${candidates
           .filter(([name]) => abandoned.has(name))
           .map(([name]) => name)
@@ -433,7 +433,7 @@ export function createInventory(options: {
         continue;
       }
       if (
-        (await store.get(id)) !== undefined ||
+        (await store.get(id)) !== null ||
         (await recordedByAnother(resource.name))
       ) {
         continue;
@@ -545,7 +545,7 @@ async function enumerate(
     cursor = result.nextCursor;
   }
   throw new SandboxError(
-    "provider-failed",
+    "provider_failed",
     "container inventory did not terminate"
   );
 }

@@ -199,7 +199,7 @@ describe.each(CONTAINER_STORES)("container events over %s", (_name, open) => {
       await c.close();
       const removal = writes.length;
 
-      await Promise.all([first.remove(c.id), second.remove(c.id)]);
+      await Promise.all([first.delete(c.id), second.delete(c.id)]);
 
       expect(events(writes.slice(removal))).toEqual([
         ["sandbox.destroyed", c.id],

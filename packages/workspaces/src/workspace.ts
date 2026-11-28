@@ -2,6 +2,7 @@ import type { Page } from "@foundry/core/pagination";
 import { isStoragePath } from "@foundry/core/storage";
 import { sha256Hex } from "@foundry/lib/digest";
 import { decodeText } from "@foundry/lib/encoding";
+import type { Clock, Timestamp } from "@foundry/lib/time";
 import { isAbortError, isSignalAbort } from "./abort";
 import type { WorkspaceCatalog } from "./catalog";
 import {
@@ -36,7 +37,7 @@ import type { EntryPageQuery } from "./store";
 
 export interface WorkspaceContext {
   readonly catalog: WorkspaceCatalog;
-  readonly clock: () => Date;
+  readonly clock: Clock;
   readonly close: (workspaceId: WorkspaceId, from?: Workspace) => Promise<void>;
   readonly id: () => string;
   readonly report: (error: unknown) => void;
@@ -50,14 +51,28 @@ export interface WorkspaceOperationOptions {
   readonly signal?: AbortSignal;
 }
 
+export async function removeWorkspace(
+  context: WorkspaceContext,
+  workspaceId: WorkspaceId,
+  from?: Workspace
+): Promise<void> {
+  await context.serialize(workspaceId, async () => {
+    const result = await context.catalog.remove(workspaceId);
+    if (result.kind === "not-found") {
+      throw new WorkspaceNotFoundError(workspaceId);
+    }
+  });
+  await context.close(workspaceId, from);
+}
+
 export interface WorkspaceSummary {
-  readonly createdAt: Date;
+  readonly createdAt: Timestamp;
   readonly fileCount: number;
   readonly id: WorkspaceId;
-  readonly lastReconciledAt: Date;
+  readonly lastReconciledAt: Timestamp;
   readonly name: string;
   readonly sourceKind: string;
-  readonly updatedAt: Date;
+  readonly updatedAt: Timestamp;
 }
 
 export interface WorkspaceView {
@@ -81,8 +96,8 @@ type CatalogState = "current" | "refresh-required";
 
 export const RECONCILE = Symbol("workspace.reconcile");
 
-function latestDate(a: Date, b: Date): Date {
-  return a.getTime() >= b.getTime() ? a : b;
+function latestTimestamp(a: Timestamp, b: Timestamp): Timestamp {
+  return a >= b ? a : b;
 }
 
 export class Workspace {
@@ -150,7 +165,7 @@ export class Workspace {
     const renamed = await this.#context.catalog.rename(
       this.id,
       normalizeWorkspaceName(name),
-      this.#now()
+      this.#context.clock()
     );
     if (!renamed) {
       throw new WorkspaceNotFoundError(this.id);
@@ -162,14 +177,12 @@ export class Workspace {
     return this.#context.close(this.id, this);
   }
 
-  async remove(): Promise<void> {
-    await this.#serialize(async () => {
-      const result = await this.#context.catalog.remove(this.id);
-      if (result.kind === "not-found") {
-        throw new WorkspaceNotFoundError(this.id);
-      }
-    });
-    await this.#context.close(this.id, this);
+  delete(): Promise<void> {
+    return this.remove();
+  }
+
+  remove(): Promise<void> {
+    return removeWorkspace(this.#context, this.id, this);
   }
 
   async files(): Promise<readonly WorkspaceFile[]> {
@@ -349,8 +362,8 @@ export class Workspace {
       return "current";
     }
     const updatedAt = nextWorkspaceObservation(
-      latestDate(workspace.updatedAt, workspace.lastReconciledAt),
-      this.#now()
+      latestTimestamp(workspace.updatedAt, workspace.lastReconciledAt),
+      this.#context.clock()
     );
     const result = await this.#context.catalog.applyChange({
       change: {
@@ -405,8 +418,8 @@ export class Workspace {
 
     options?.signal?.throwIfAborted();
     const at = nextWorkspaceObservation(
-      latestDate(workspace.updatedAt, workspace.lastReconciledAt),
-      this.#now()
+      latestTimestamp(workspace.updatedAt, workspace.lastReconciledAt),
+      this.#context.clock()
     );
     const change = diffCatalog({
       at,
@@ -435,10 +448,6 @@ export class Workspace {
       throw new WorkspaceNotFoundError(workspace.id);
     }
     return { kind: "reconciled" };
-  }
-
-  #now(): Date {
-    return this.#context.clock();
   }
 
   #nextEntryId(): WorkspaceEntryId {

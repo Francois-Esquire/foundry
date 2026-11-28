@@ -6,6 +6,7 @@ import { base } from "../context";
 const revision = z.object({
   artifactId: z.string().min(1),
   contentId: z.string().min(1),
+  revision: z.int().positive(),
   updatedAt: z.iso.datetime(),
 });
 const source = z

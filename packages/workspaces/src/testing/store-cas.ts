@@ -75,7 +75,7 @@ export function describeCas(open: Open, transactions: boolean): void {
       const file = fileRecord(workspace.id, { path: "a.md" });
       await seed(store, workspace, [file]);
 
-      const nextUpdatedAt = new Date(workspace.updatedAt.getTime() + 1000);
+      const nextUpdatedAt = workspace.updatedAt + 1000;
       const updated = { ...workspace, name: "v2", updatedAt: nextUpdatedAt };
       const added = fileRecord(workspace.id, { path: "b.md" });
 
@@ -91,7 +91,7 @@ export function describeCas(open: Open, transactions: boolean): void {
       const stale = {
         ...updated,
         name: "stale",
-        updatedAt: new Date(nextUpdatedAt.getTime() + 1000),
+        updatedAt: nextUpdatedAt + 1000,
       };
       await expect(
         store.commit({
@@ -123,7 +123,7 @@ export function describeCas(open: Open, transactions: boolean): void {
 
       await expect(
         store.commit({
-          expectedUpdatedAt: new Date(workspace.updatedAt.getTime() + 500),
+          expectedUpdatedAt: workspace.updatedAt + 500,
           removeWorkspace: workspace.id,
         })
       ).rejects.toBeInstanceOf(WorkspaceConflictError);
@@ -174,7 +174,7 @@ export function describeCas(open: Open, transactions: boolean): void {
         await expect(
           store.transaction(async (view) => {
             await view.commit({
-              expectedUpdatedAt: new Date(workspace.updatedAt.getTime() + 1),
+              expectedUpdatedAt: workspace.updatedAt + 1,
               workspace: { ...workspace, name: "nope" },
             });
           })

@@ -43,7 +43,7 @@ export function createModulePlatform(options: CreateModulePlatformOptions) {
     id: string,
     act: () => Promise<void>
   ): Promise<void> => {
-    if ((await containers.get(id)) !== undefined) {
+    if ((await containers.get(id)) !== null) {
       await act();
     }
   };
@@ -65,7 +65,7 @@ export function createModulePlatform(options: CreateModulePlatformOptions) {
   const programs = createModuleProgramSupervisor({
     files,
     gateway,
-    removeContainer: (id) => ifRecorded(id, () => containers.remove(id)),
+    removeContainer: (id) => ifRecorded(id, () => containers.delete(id)),
     runtime: createContainerModuleProgramRuntime({
       ...(options.authorization === undefined
         ? {}

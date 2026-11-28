@@ -418,21 +418,20 @@ describe("lifecycle", () => {
     let findPathResolved: Deferred | undefined;
     let commitResolved: Deferred | undefined;
     let getWorkspaceGate: Gate | undefined;
-    const baseFind = store.findWorkspaceByPath.bind(store);
-    store.findWorkspaceByPath = async (path) => {
-      const found = await baseFind(path);
-      findPathResolved?.resolve();
-      return found;
-    };
     const baseGet = store.getWorkspace.bind(store);
-    store.getWorkspace = async (id) => {
+    store.getWorkspace = async (selector) => {
+      if (typeof selector === "object" && "path" in selector) {
+        const found = await baseGet(selector);
+        findPathResolved?.resolve();
+        return found;
+      }
       const gate = getWorkspaceGate;
       if (gate) {
         getWorkspaceGate = undefined;
         gate.entered.resolve();
         await gate.release.promise;
       }
-      return baseGet(id);
+      return baseGet(selector);
     };
     const baseTransaction = store.transaction.bind(store);
     store.transaction = async (work) => {

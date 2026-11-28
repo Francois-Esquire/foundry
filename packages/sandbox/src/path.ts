@@ -9,7 +9,7 @@ const PATH_PREFIX = /^path/;
 export function normalizeSandboxWorkingDirectory(path: string): string {
   if (!path.startsWith("/")) {
     throw new SandboxError(
-      "invalid-contract",
+      "invalid_contract",
       "sandbox working directory must be absolute",
       { details: { path } }
     );
@@ -27,7 +27,7 @@ export function normalizeSandboxPath(
 ): string {
   if (path.length === 0) {
     throw new SandboxError(
-      "invalid-contract",
+      "invalid_contract",
       "sandbox path must not be empty"
     );
   }
@@ -48,7 +48,7 @@ function invalidPath(
     throw error;
   }
   return new SandboxError(
-    "invalid-contract",
+    "invalid_contract",
     error.message.replace(PATH_PREFIX, label),
     {
       details: { path },

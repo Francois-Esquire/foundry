@@ -1,12 +1,13 @@
 import { byCodeUnit } from "@foundry/lib/ordering";
 import { pageLimit } from "@foundry/lib/pagination";
+import type { Timestamp } from "@foundry/lib/time";
 
 import type { ArtifactId, BlobId, ContentId } from "./ids";
 import type { Artifact, ContentState } from "./schema";
 import type { BlobPageQuery, ContentPageQuery } from "./store";
 
 export interface ArtifactCursor {
-  readonly createdAt: Date;
+  readonly createdAt: Timestamp;
   readonly id: ArtifactId;
 }
 
@@ -18,10 +19,10 @@ export interface ArtifactFilter {
 
 export function artifactCursor(record: {
   readonly id: ArtifactId;
-  readonly createdAt: Date;
+  readonly createdAt: Timestamp;
 }): ArtifactCursor {
   return Object.freeze({
-    createdAt: new Date(record.createdAt),
+    createdAt: record.createdAt,
     id: record.id,
   });
 }
@@ -70,10 +71,10 @@ export function isAfterCursor(
 const compareIds = byCodeUnit((value: { id: string }) => value.id);
 
 export function compareCreated(
-  a: { readonly createdAt: Date; readonly id: string },
-  b: { readonly createdAt: Date; readonly id: string }
+  a: { readonly createdAt: Timestamp; readonly id: string },
+  b: { readonly createdAt: Timestamp; readonly id: string }
 ): number {
-  return a.createdAt.getTime() - b.createdAt.getTime() || compareIds(a, b);
+  return a.createdAt - b.createdAt || compareIds(a, b);
 }
 
 export function byCodePoint(left: string, right: string): number {

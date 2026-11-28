@@ -50,7 +50,7 @@ export function prepareSandboxProcess(
       ) {
         child.kill("SIGKILL");
         throw new SandboxError(
-          "invalid-contract",
+          "invalid_contract",
           "Sandbox spawn hook requires Node byte streams"
         );
       }

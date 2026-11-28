@@ -269,16 +269,14 @@ describe("SqliteWorkspaceStore", () => {
     expect(await store.getWorkspace(workspace.id)).toBeNull();
   });
 
-  test("refuses an invalid Date, naming the field", async () => {
+  test("refuses an invalid timestamp, naming the field", async () => {
     const store = await storeOnMemory();
     const workspace = hostWorkspace({ path: newRoot("times") });
-    const invalid = new Date(Number.NaN);
+    const invalid = Number.NaN;
 
     await expect(
       store.commit({ workspace: { ...workspace, lastReconciledAt: invalid } })
-    ).rejects.toThrow(
-      "cannot store workspace.lastReconciledAt: a time that is not a valid Date"
-    );
+    ).rejects.toThrow("cannot store workspace.lastReconciledAt");
     await expect(
       store.commit({
         putEntries: [
@@ -317,8 +315,8 @@ describe("SqliteWorkspaceStore", () => {
         const id = key as WorkspaceId;
         const entryId = key as WorkspaceEntryId;
         expect(await store.getWorkspace(id)).toBeNull();
-        expect(await store.findWorkspaceByPath(key)).toBeNull();
-        expect(await store.findWorkspaceBySourceId(key)).toBeNull();
+        expect(await store.getWorkspace({ path: key })).toBeNull();
+        expect(await store.getWorkspace({ sourceId: key })).toBeNull();
         expect(await store.listEntries(id)).toEqual([]);
         expect(await store.getEntry(id, entryId)).toBeNull();
         expect(await store.getEntry("x" as WorkspaceId, entryId)).toBeNull();
@@ -390,8 +388,7 @@ describe("SqliteWorkspaceStore", () => {
         };
       };
       const change = (save: ReturnType<typeof saveOf>) => {
-        Object.assign(save.workspace, { name: "changed" });
-        save.workspace.updatedAt.setTime(0);
+        Object.assign(save.workspace, { name: "changed", updatedAt: 0 });
         for (const entry of save.putEntries) {
           Object.assign(entry, { path: "changed.md" });
         }
@@ -573,7 +570,7 @@ describe("WorkspaceCatalog over SqliteWorkspaceStore", () => {
       expect(
         await catalog.applyChange({
           change: { deleted: [], inserted: [], updated },
-          updatedAt: new Date(9000),
+          updatedAt: 9000,
           workspaceId: workspace.id,
         })
       ).toEqual({ kind: "committed" });
@@ -695,13 +692,13 @@ describe("SqliteWorkspaceStore query plans", () => {
       ["sqlite_autoindex_workspaces_1"],
     ],
     [
-      "findWorkspaceByPath",
-      (store: SqliteWorkspaceStore) => store.findWorkspaceByPath("/p"),
+      "getWorkspace by path",
+      (store: SqliteWorkspaceStore) => store.getWorkspace({ path: "/p" }),
       ["workspaces_scope_source_path"],
     ],
     [
-      "findWorkspaceBySourceId",
-      (store: SqliteWorkspaceStore) => store.findWorkspaceBySourceId("id"),
+      "getWorkspace by sourceId",
+      (store: SqliteWorkspaceStore) => store.getWorkspace({ sourceId: "id" }),
       ["workspaces_scope_source_id"],
     ],
     [
@@ -796,7 +793,7 @@ describe("SqliteWorkspaceStore reading a row it did not write", () => {
   const workspaceId = "w" as WorkspaceId;
   const base = {
     bytes: null,
-    createdAt: new Date(1),
+    createdAt: 1,
     digest: null,
     extension: null,
     id: "e" as WorkspaceEntryId,
@@ -806,7 +803,7 @@ describe("SqliteWorkspaceStore reading a row it did not write", () => {
     path: "e",
     scope: "s",
     target: null,
-    updatedAt: new Date(1),
+    updatedAt: 1,
     workspaceId,
   } satisfies Partial<typeof workspaceEntries.$inferInsert>;
   const file = {

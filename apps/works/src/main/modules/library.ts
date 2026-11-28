@@ -6,6 +6,7 @@ import {
 } from "@foundry/artifacts";
 import { JsonArtifactStore } from "@foundry/artifacts/node";
 import type { ArtifactStore } from "@foundry/artifacts/store";
+import { toIsoString } from "@foundry/lib/time";
 import {
   assertSemverTag,
   createModuleProjects,
@@ -68,7 +69,7 @@ export function createModuleLibrary(store: ArtifactStore): ModuleLibrary {
       artifactId: artifact.id,
       id: moduleIdSchema.parse(artifact.metadata.moduleId),
       name: artifact.name,
-      updatedAt: artifact.updatedAt.toISOString(),
+      updatedAt: toIsoString(artifact.updatedAt),
     };
   }
   async function requireSummary(id: string): Promise<ModuleSummary> {
@@ -81,7 +82,7 @@ export function createModuleLibrary(store: ArtifactStore): ModuleLibrary {
     return summary(found);
   }
   async function releases(id: string) {
-    const module = await modules.loadModule(moduleIdSchema.parse(id));
+    const module = await modules.getModule(moduleIdSchema.parse(id));
     if (!module) {
       return [];
     }
@@ -89,12 +90,10 @@ export function createModuleLibrary(store: ArtifactStore): ModuleLibrary {
       state: "frozen",
       tagged: true,
     });
-    const sorted = contents.toSorted(
-      (a, b) => b.updatedAt.getTime() - a.updatedAt.getTime()
-    );
+    const sorted = contents.toSorted((a, b) => b.updatedAt - a.updatedAt);
     const released = await Promise.all(
       sorted.map((content) =>
-        versions.load({ contentId: content.id, moduleId: module.id })
+        versions.get({ contentId: content.id, moduleId: module.id })
       )
     );
     return released.flatMap((version) =>
@@ -122,7 +121,7 @@ export function createModuleLibrary(store: ArtifactStore): ModuleLibrary {
       return requireSummary(id);
     },
     async details(id) {
-      const module = await modules.loadModule(moduleIdSchema.parse(id));
+      const module = await modules.getModule(moduleIdSchema.parse(id));
       if (!module) {
         return null;
       }
@@ -180,7 +179,7 @@ export function createModuleLibrary(store: ArtifactStore): ModuleLibrary {
         paths: Object.keys(files),
       });
       return artifacts.transaction(async (scoped) => {
-        const module = await modules.loadModule(moduleId);
+        const module = await modules.getModule(moduleId);
         if (!module) {
           throw new Error("Module not found");
         }
@@ -190,7 +189,8 @@ export function createModuleLibrary(store: ArtifactStore): ModuleLibrary {
           !content ||
           module.artifactId !== expected.artifactId ||
           content.id !== expected.contentId ||
-          content.updatedAt.getTime() !== Date.parse(expected.updatedAt)
+          content.revision !== expected.revision ||
+          content.updatedAt !== Date.parse(expected.updatedAt)
         ) {
           throw new ModuleStoreConflictError(
             "Module source changed during the build; save and build again"
@@ -209,7 +209,7 @@ export function createModuleLibrary(store: ArtifactStore): ModuleLibrary {
           await scoped.revise({
             artifactId: module.artifactId,
             contentId: content.id,
-            expectedUpdatedAt: content.updatedAt,
+            expectedRevision: content.revision,
           });
         }
         const current = await scoped.get(module.artifactId);
@@ -223,6 +223,7 @@ export function createModuleLibrary(store: ArtifactStore): ModuleLibrary {
           binding: serializeBinding({
             artifactId: module.artifactId,
             contentId: landed.id,
+            revision: landed.revision,
             updatedAt: landed.updatedAt,
           }),
           version: defineModuleVersion({
@@ -235,7 +236,7 @@ export function createModuleLibrary(store: ArtifactStore): ModuleLibrary {
       });
     },
     release(id, contentId) {
-      return versions.load({
+      return versions.get({
         contentId: contentIdSchema.parse(contentId),
         moduleId: moduleIdSchema.parse(id),
       });
@@ -256,14 +257,16 @@ function parseBinding(binding: ModuleSourceRevision) {
   return {
     artifactId: artifactIdSchema.parse(binding.artifactId),
     contentId: contentIdSchema.parse(binding.contentId),
-    updatedAt: new Date(binding.updatedAt),
+    revision: binding.revision,
+    updatedAt: Date.parse(binding.updatedAt),
   };
 }
 
 function serializeBinding(binding: {
   artifactId: string;
   contentId: string;
-  updatedAt: Date;
+  revision: number;
+  updatedAt: number;
 }): ModuleSourceRevision {
-  return { ...binding, updatedAt: binding.updatedAt.toISOString() };
+  return { ...binding, updatedAt: toIsoString(binding.updatedAt) };
 }

@@ -90,7 +90,7 @@ describe("stop", () => {
     failRemove.push(instance.id);
 
     await expect(containers.stop(handle.id)).rejects.toMatchObject({
-      code: "provider-failed",
+      code: "provider_failed",
     });
     expect((await containers.get(handle.id))?.status).toBe("running");
     await expect(containers.shutdown()).rejects.toThrow("could not remove");
@@ -108,7 +108,7 @@ describe("stop", () => {
     failListCalls.push(runtime.listed.length + 1);
 
     await expect(containers.stop(handle.id)).rejects.toMatchObject({
-      code: "provider-failed",
+      code: "provider_failed",
     });
     expect(instance.removed).toBe(false);
 
@@ -132,7 +132,7 @@ describe("stop", () => {
     await expect(containers.stop("unknown")).rejects.toThrow("does not exist");
     await handle.close();
     const row = await store.get(handle.id);
-    if (row === undefined) {
+    if (row === null) {
       throw new Error("expected a row");
     }
     await store.commit({
@@ -195,7 +195,7 @@ function booting() {
 }
 
 describe("a first boot in flight", () => {
-  it.each(["stop", "remove"] as const)("refuses %s", async (method) => {
+  it.each(["stop", "delete"] as const)("refuses %s", async (method) => {
     const { containers, inserted, resume, runtime, started } = booting();
     const { id } = await inserted();
 
@@ -299,7 +299,7 @@ describe("a first boot in flight", () => {
     }
 
     await containers.stop(row.id);
-    await containers.remove(row.id);
+    await containers.delete(row.id);
     expect(await containers.list()).toEqual([]);
     await containers.shutdown();
   });
@@ -315,7 +315,7 @@ describe("closing a handle again after its close failed", () => {
 
     expect(instance.removed).toBe(true);
     expect((await containers.get(handle.id))?.status).toBe("stopped");
-    await containers.remove(handle.id);
+    await containers.delete(handle.id);
     expect(await containers.list()).toEqual([]);
     await containers.shutdown();
   });
@@ -329,11 +329,11 @@ describe("closing a handle again after its close failed", () => {
 
     await expect(handle.close()).rejects.toThrow("could not be removed");
     await expect(handle.close()).rejects.toThrow("could not be removed");
-    await expect(containers.remove(handle.id)).rejects.toThrow("kept to retry");
+    await expect(containers.delete(handle.id)).rejects.toThrow("kept to retry");
     expect((await containers.get(handle.id))?.status).toBe("removing");
 
     failRemove.length = 0;
-    await containers.remove(handle.id);
+    await containers.delete(handle.id);
     await handle.close();
     expect(instance.removed).toBe(true);
     expect(await containers.list()).toEqual([]);

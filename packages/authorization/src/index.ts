@@ -58,6 +58,7 @@ export type {
   Scope,
   ScopeMatcher,
 } from "./scope";
+export type { RestrictionQuery } from "./store/index";
 
 export type Authorization = AuthorizationControlPlane;
 export const Authorization = AuthorizationControlPlane;

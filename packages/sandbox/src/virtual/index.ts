@@ -92,7 +92,7 @@ function virtualFilesystemFacet(
     } catch (error: unknown) {
       // biome-ignore lint/style/useErrorCause: SandboxError accepts ErrorOptions as its third argument.
       throw new SandboxError(
-        "provider-failed",
+        "provider_failed",
         `virtual file is not readable: ${target}`,
         { cause: error }
       );
@@ -172,7 +172,7 @@ function virtualFilesystemFacet(
       const stats = await fs.lstat(target);
       if (!stats.isFile || stats.isSymbolicLink) {
         throw new SandboxError(
-          "invalid-contract",
+          "invalid_contract",
           `Cannot replace a non-regular file: ${target}`,
           { details: { path: target } }
         );
@@ -255,7 +255,7 @@ async function virtualExec(
   const [line, args] = toExecArgs(command);
   if (line === "") {
     throw new SandboxError(
-      "invalid-contract",
+      "invalid_contract",
       "sandbox command must not be empty"
     );
   }

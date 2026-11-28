@@ -302,7 +302,7 @@ describe.each(STORE_KINDS)(
       const command = {
         artifactId: artifact.id,
         expectedContentId: artifact.contentId,
-        expectedUpdatedAt: required(artifact.content).updatedAt,
+        expectedRevision: required(artifact.content).revision,
       };
       const first = artifacts.write({
         ...command,
@@ -337,7 +337,7 @@ describe.each(STORE_KINDS)(
       await artifacts.revise({
         artifactId: revised.id,
         contentId: source.id,
-        expectedUpdatedAt: source.updatedAt,
+        expectedRevision: source.revision,
       });
       const forked = await create("Forked");
       await artifacts.fork({ contentId: required(forked.contentId) });

@@ -21,7 +21,7 @@ package's.
 
 A task has a `title`, an optional `description`, `tags`, and JSON
 `metadata` that you own. Its `status` is `open`, `active`, `completed`, or
-`cancelled`. `updatedAt` doubles as an optimistic token.
+`cancelled`. `revision` is its optimistic concurrency token.
 
 ```ts
 import { step, tasks } from "@foundry.sh/marbles";
@@ -29,7 +29,7 @@ import { step, tasks } from "@foundry.sh/marbles";
 step("next-task").do(async () => {
   const next = (await tasks.ready({ limit: 1, tags: { all: ["triage"] } })).items[0];
   if (!next) return "nothing ready";
-  await tasks.start(next.id, { expectedUpdatedAt: next.updatedAt });
+  await tasks.start(next.id, { expectedRevision: next.revision });
   await tasks.update(next.id, { metadata: { picked: true } });
   return next.title;
 });
@@ -41,7 +41,7 @@ step("next-task").do(async () => {
 | `ready(query)` | Open tasks nothing holds back, oldest first. |
 | `create(input \| inputs)` | Creates one task or an atomic batch (with optional `parentId`, `dependsOn`, and local `key` references). |
 | `update(id, patch)` / `update(entries)` | Updates fields, tags, metadata (merge; `null` deletes), status, `parentId`, and `dependsOn` atomically in one call or batch. |
-| `start`, `complete`, `cancel`, `reopen`, `move`, `addDependency`, `removeDependency`, `remove` | Granular mutations over the same atomic primitives. |
+| `start`, `complete`, `cancel`, `reopen`, `move`, `addDependency`, `removeDependency`, `delete` | Granular mutations over the same atomic primitives. |
 
 Use `tasks` in a step, an observer, or a monitor handler. A host refuses
 calls while its source loads. From the shell, `marbles tasks` has the same
@@ -62,12 +62,12 @@ token and readiness are checked together:
 
 ```ts
 await tasks.start(task.id, {
-  expectedUpdatedAt: task.updatedAt,
+  expectedRevision: task.revision,
   requireReady: true,
 });
 ```
 
-A stale token refuses the write with `TaskError` code `conflict`, and a
+A stale token refuses the write with `TaskError` code `revision_conflict`, and a
 task that is no longer ready with `not_ready`. Without `requireReady: true`,
 `start` checks only the token.
 

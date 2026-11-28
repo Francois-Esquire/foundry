@@ -282,7 +282,7 @@ describe.each(CONTAINER_STORES)("containers over %s", (_name, open) => {
       const c = await containers.start(CONTAINER_SPEC);
       await store.commit({ deleteContainers: [c.id] });
       await expect(c.close()).rejects.toThrow(MISSING_CONTAINER_ERROR);
-      expect(await store.get(c.id)).toBeUndefined();
+      expect(await store.get(c.id)).toBeNull();
     });
 
     it("commits a new row once, under its first native name, before the VM boots", async () => {
@@ -313,14 +313,14 @@ describe.each(CONTAINER_STORES)("containers over %s", (_name, open) => {
     it("remove deletes a closed row and refuses a live one", async () => {
       const { runtime, store, containers } = fixture();
       const c = await containers.start(CONTAINER_SPEC);
-      await expect(containers.remove(c.id)).rejects.toThrow(
+      await expect(containers.delete(c.id)).rejects.toThrow(
         LIVE_CONTAINER_ERROR
       );
       await c.close();
-      await containers.remove(c.id);
-      expect(await store.get(c.id)).toBeUndefined();
+      await containers.delete(c.id);
+      expect(await store.get(c.id)).toBeNull();
       expect(runtime.handles[0]?.removed).toBe(true);
-      await expect(containers.remove(c.id)).rejects.toThrow(
+      await expect(containers.delete(c.id)).rejects.toThrow(
         MISSING_CONTAINER_ERROR
       );
     });
@@ -571,7 +571,7 @@ describe.each(CONTAINER_STORES)("containers racing over %s", (_name, open) => {
       const gate = hold(
         (write) => write.deleteContainers?.includes(c.id) ?? false
       );
-      const removing = containers.remove(c.id);
+      const removing = containers.delete(c.id);
       await gate.caught;
       const opening = containers.open(c.id);
       const restarting = containers.restart(c.id, CONTAINER_SPEC);
@@ -580,7 +580,7 @@ describe.each(CONTAINER_STORES)("containers racing over %s", (_name, open) => {
       await expect(opening).rejects.toThrow(REMOVING_CONTAINER_ERROR);
       await expect(restarting).rejects.toThrow(REMOVING_CONTAINER_ERROR);
       await removing;
-      expect(await store.get(c.id)).toBeUndefined();
+      expect(await store.get(c.id)).toBeNull();
       expect(runtime.handles).toHaveLength(1);
     });
   });

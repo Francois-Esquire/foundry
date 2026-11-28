@@ -711,7 +711,7 @@ describe("sandboxes", () => {
     expect(instance?.spec.mounts ?? []).toEqual([]);
 
     await env.close();
-    await containers.remove(env.id);
+    await containers.delete(env.id);
     await a.scope.enter(a.frame);
     const fresh = await sandboxes.start({
       files: { "b.txt": "beta" },

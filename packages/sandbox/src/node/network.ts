@@ -54,7 +54,7 @@ function freeLoopbackPort(): Promise<number> {
           resolve(port);
         } else {
           reject(
-            new SandboxError("provider-failed", "could not reserve a host port")
+            new SandboxError("provider_failed", "could not reserve a host port")
           );
         }
       });

@@ -1,6 +1,12 @@
 import type { Page, PageInput } from "@foundry/core/pagination";
 import { storageTree } from "@foundry/core/storage";
 import { pageLimit, sliceRanked } from "@foundry/lib/pagination";
+import {
+  type Clock,
+  systemClock,
+  type Timestamp,
+  toIsoString,
+} from "@foundry/lib/time";
 import { assertPositiveLimit } from "./abort";
 import { InvalidWorkspaceInputError, WorkspaceConflictError } from "./errors";
 import { nextWorkspaceObservation } from "./observation";
@@ -12,7 +18,11 @@ import {
   type WorkspaceRegistration,
   workspaceEntrySchema,
 } from "./schema";
-import type { EntryPageQuery, WorkspaceStore } from "./store";
+import type {
+  EntryPageQuery,
+  WorkspaceSelector,
+  WorkspaceStore,
+} from "./store";
 import { byCodePointPathThenId, pageOffset } from "./store/order";
 
 export const DEFAULT_MAX_ENTRIES_PER_EVENT = 1000;
@@ -48,14 +58,14 @@ export type RemoveWorkspaceResult =
 
 export interface CatalogChangeInput {
   readonly change: WorkspaceCatalogChange;
-  readonly expectedUpdatedAt?: Date;
-  readonly lastReconciledAt?: Date;
-  readonly updatedAt?: Date;
+  readonly expectedUpdatedAt?: Timestamp;
+  readonly lastReconciledAt?: Timestamp;
+  readonly updatedAt?: Timestamp;
   readonly workspaceId: WorkspaceId;
 }
 
 export interface WorkspaceCatalogOptions {
-  readonly clock?: () => Date;
+  readonly clock?: Clock;
   readonly hasListeners?: () => boolean;
   readonly id?: () => string;
   readonly maxEntriesPerEvent?: number;
@@ -73,7 +83,7 @@ const UTF8_ENCODER = new TextEncoder();
 export class WorkspaceCatalog {
   private readonly store: WorkspaceStore;
   private readonly publish: (changes: readonly WorkspaceChange[]) => void;
-  private readonly clock: () => Date;
+  private readonly clock: Clock;
   private readonly hasListeners: () => boolean;
   private readonly nextId: () => string;
   private readonly maxEntriesPerEvent: number;
@@ -83,8 +93,12 @@ export class WorkspaceCatalog {
   constructor(
     store: WorkspaceStore,
     publish: (changes: readonly WorkspaceChange[]) => void,
-    options: WorkspaceCatalogOptions = {}
+    optionsOrClock: WorkspaceCatalogOptions | Clock = {}
   ) {
+    const options: WorkspaceCatalogOptions =
+      typeof optionsOrClock === "function"
+        ? { clock: optionsOrClock }
+        : optionsOrClock;
     const maxEntriesPerEvent =
       assertPositiveLimit("maxEntriesPerEvent", options.maxEntriesPerEvent) ??
       DEFAULT_MAX_ENTRIES_PER_EVENT;
@@ -93,7 +107,7 @@ export class WorkspaceCatalog {
       DEFAULT_MAX_EVENT_BYTES;
     this.store = store;
     this.publish = publish;
-    this.clock = options.clock ?? (() => new Date());
+    this.clock = options.clock ?? systemClock;
     this.hasListeners = options.hasListeners ?? (() => true);
     this.nextId = options.id ?? (() => crypto.randomUUID());
     this.maxEntriesPerEvent = maxEntriesPerEvent;
@@ -101,13 +115,9 @@ export class WorkspaceCatalog {
   }
 
   getWorkspace(
-    workspaceId: WorkspaceId
+    selector: WorkspaceSelector
   ): Promise<WorkspaceRegistration | null> {
-    return this.store.getWorkspace(workspaceId);
-  }
-
-  findWorkspaceByPath(path: string): Promise<WorkspaceRegistration | null> {
-    return this.store.findWorkspaceByPath(path);
+    return this.store.getWorkspace(selector);
   }
 
   listWorkspaces(
@@ -199,7 +209,7 @@ export class WorkspaceCatalog {
           createOnly: true,
           events: [
             {
-              at: workspace.createdAt.toISOString(),
+              at: toIsoString(workspace.createdAt),
               id: eventId,
               type: "workspace.created",
               workspaceId: workspace.id,
@@ -236,7 +246,7 @@ export class WorkspaceCatalog {
       }
       if (
         input.expectedUpdatedAt !== undefined &&
-        workspace.updatedAt.getTime() !== input.expectedUpdatedAt.getTime()
+        workspace.updatedAt !== input.expectedUpdatedAt
       ) {
         return {
           result: {
@@ -285,7 +295,7 @@ export class WorkspaceCatalog {
   rename(
     workspaceId: WorkspaceId,
     name: string,
-    updatedAt: Date
+    updatedAt: Timestamp
   ): Promise<WorkspaceRegistration | null> {
     const eventId = this.nextId();
     return this.mutation<WorkspaceRegistration | null>(async (store) => {
@@ -302,7 +312,7 @@ export class WorkspaceCatalog {
         await store.commit({
           events: [
             {
-              at: nextUpdatedAt.toISOString(),
+              at: toIsoString(nextUpdatedAt),
               id: eventId,
               type: "workspace.updated",
               workspaceId,
@@ -338,7 +348,7 @@ export class WorkspaceCatalog {
         await store.commit({
           events: [
             {
-              at: this.clock().toISOString(),
+              at: toIsoString(this.clock()),
               id: eventId,
               type: "workspace.removed",
               workspaceId,
@@ -411,7 +421,7 @@ function nextRegistration(
   workspace: WorkspaceRegistration,
   input: CatalogChangeInput,
   touched: boolean,
-  clock: () => Date
+  clock: Clock
 ): WorkspaceRegistration {
   return {
     ...workspace,
@@ -438,7 +448,7 @@ async function commitChange(
   store: WorkspaceStore,
   workspace: WorkspaceRegistration,
   saved: WorkspaceRegistration,
-  expectedUpdatedAt: Date,
+  expectedUpdatedAt: Timestamp,
   effect: WorkspaceCatalogChange,
   events: readonly WorkspaceEvent[]
 ): Promise<CommitChangeResult | undefined> {
@@ -602,9 +612,6 @@ function sameEntry(a: WorkspaceEntry, b: WorkspaceEntry): boolean {
   return keys.every((key) => {
     const left: unknown = Reflect.get(a, key);
     const right: unknown = Reflect.get(b, key);
-    if (left instanceof Date && right instanceof Date) {
-      return left.getTime() === right.getTime();
-    }
     return Object.hasOwn(b, key) && Object.is(left, right);
   });
 }
@@ -616,7 +623,7 @@ function utf8ByteLength(value: string): number {
 function entriesChangedEvents(
   nextId: () => string,
   workspaceId: WorkspaceId,
-  at: Date,
+  at: Timestamp,
   change: WorkspaceCatalogChange,
   maxEntriesPerEvent: number,
   maxEventBytes: number
@@ -641,7 +648,7 @@ function entriesChangedEvents(
   if (items.length === 0) {
     return [];
   }
-  const iso = at.toISOString();
+  const iso = toIsoString(at);
   const events: WorkspaceEvent[] = [];
 
   const startChunk = () => {
@@ -713,11 +720,11 @@ async function claimant(
   store: WorkspaceStore,
   workspace: WorkspaceRegistration
 ): Promise<WorkspaceRegistration | null> {
-  const byPath = await store.findWorkspaceByPath(workspace.source.path);
+  const byPath = await store.getWorkspace({ path: workspace.source.path });
   if (byPath || workspace.source.sourceId === null) {
     return byPath;
   }
-  return store.findWorkspaceBySourceId(workspace.source.sourceId);
+  return store.getWorkspace({ sourceId: workspace.source.sourceId });
 }
 
 function nextCatalog(

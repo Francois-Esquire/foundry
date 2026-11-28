@@ -290,7 +290,7 @@ describe("the stores an engine keeps beside its records", () => {
     DatabaseWorkspaceRecords.prototype.close = () =>
       Promise.reject(new Error("records cleanup failed"));
     try {
-      await database.records.taskStore.snapshot();
+      await database.records.taskStore.list();
       const read = database.usage.facts().catch((error: unknown) => error);
       await reading.promise;
       const closing = database.close();

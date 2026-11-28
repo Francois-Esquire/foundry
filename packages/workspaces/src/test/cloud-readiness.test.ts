@@ -284,11 +284,8 @@ describe("Workspaces cloud-native readiness", () => {
     const countedStore: WorkspaceStore = {
       commit: (write) => inner.commit(write),
       countEntries: (id, query) => inner.countEntries(id, query),
-      findWorkspaceByPath: (path) => inner.findWorkspaceByPath(path),
-      findWorkspaceBySourceId: (sourceId) =>
-        inner.findWorkspaceBySourceId(sourceId),
       getEntry: (id, entryId) => inner.getEntry(id, entryId),
-      getWorkspace: (id) => inner.getWorkspace(id),
+      getWorkspace: (selector) => inner.getWorkspace(selector),
       listEntries: (id) => {
         listEntriesCalls += 1;
         return inner.listEntries(id);
@@ -337,7 +334,7 @@ describe("Workspaces cloud-native readiness", () => {
 
     let seq = 0;
     const catalog = new WorkspaceCatalog(store, () => undefined, {
-      clock: () => new Date("2026-10-15T12:00:00.000Z"),
+      clock: () => Date.parse("2026-10-15T12:00:00.000Z"),
       id: () => {
         seq += 1;
         return `evt-${seq}`;
@@ -353,7 +350,7 @@ describe("Workspaces cloud-native readiness", () => {
     );
     const result = await catalog.applyChange({
       change: { deleted: [], inserted, updated: [] },
-      updatedAt: new Date("2026-10-15T12:00:05.000Z"),
+      updatedAt: Date.parse("2026-10-15T12:00:05.000Z"),
       workspaceId: workspace.id,
     });
     expect(result).toEqual({ kind: "committed" });
@@ -377,11 +374,8 @@ describe("Workspaces cloud-native readiness", () => {
     const backing = new MemoryWorkspaceStore();
     const nonTransactional: WorkspaceStore = {
       commit: (write) => backing.commit(write),
-      findWorkspaceByPath: (path) => backing.findWorkspaceByPath(path),
-      findWorkspaceBySourceId: (sourceId) =>
-        backing.findWorkspaceBySourceId(sourceId),
       getEntry: (id, entryId) => backing.getEntry(id, entryId),
-      getWorkspace: (id) => backing.getWorkspace(id),
+      getWorkspace: (selector) => backing.getWorkspace(selector),
       listEntries: (id) => backing.listEntries(id),
       listWorkspaces: (input) => backing.listWorkspaces(input),
     };
@@ -400,7 +394,7 @@ describe("Workspaces cloud-native readiness", () => {
           await peer.rename(
             workspace.id,
             "concurrent-rename",
-            new Date(workspace.updatedAt.getTime() + 1000)
+            workspace.updatedAt + 1000
           );
         }
         return nonTransactional.commit(write);
@@ -415,11 +409,11 @@ describe("Workspaces cloud-native readiness", () => {
           {
             ...file,
             bytes: 99,
-            updatedAt: new Date(workspace.updatedAt.getTime() + 2000),
+            updatedAt: workspace.updatedAt + 2000,
           },
         ],
       },
-      updatedAt: new Date(workspace.updatedAt.getTime() + 2000),
+      updatedAt: workspace.updatedAt + 2000,
       workspaceId: workspace.id,
     });
     expect(outcome).toMatchObject({ kind: "conflict" });
@@ -434,8 +428,8 @@ describe("Workspaces cloud-native readiness", () => {
       exactTotal: false,
       scope: "exact-total-off",
     });
-    const w1 = hostWorkspace({ createdAt: new Date(1), path: newRoot("w1") });
-    const w2 = hostWorkspace({ createdAt: new Date(2), path: newRoot("w2") });
+    const w1 = hostWorkspace({ createdAt: 1, path: newRoot("w1") });
+    const w2 = hostWorkspace({ createdAt: 2, path: newRoot("w2") });
     const f1 = fileRecord(w1.id, { path: "a.md" });
     const f2 = fileRecord(w1.id, { path: "b.md" });
     await store.commit({ putEntries: [f1, f2], workspace: w1 });
@@ -532,7 +526,7 @@ describe("Workspaces cloud-native readiness", () => {
     const workspaces = new Workspaces({
       clock: () => {
         tick += 1000;
-        return new Date(tick);
+        return tick;
       },
       id: () => {
         seq += 1;
@@ -553,9 +547,7 @@ describe("Workspaces cloud-native readiness", () => {
 
     const workspace = await workspaces.load({ path: "/det" });
     expect(workspace.id).toBe("det-1");
-    expect((await workspace.registration()).createdAt).toEqual(
-      new Date(1_700_000_001_000)
-    );
+    expect((await workspace.registration()).createdAt).toBe(1_700_000_001_000);
     expect(tracked.length).toBeGreaterThan(0);
     expect(finished).toBe(false);
 
@@ -675,7 +667,7 @@ describe("Workspaces cloud-native readiness", () => {
   });
 
   it("advances updatedAt strictly across fixed-clock saves and rejects stale scans after concurrent saves", async () => {
-    const fixedClock = () => new Date("2026-10-15T12:00:00.000Z");
+    const fixedClock = () => Date.parse("2026-10-15T12:00:00.000Z");
     const store = new MemoryWorkspaceStore();
     const { fs } = createConfinedMemoryFs(
       { "/ws/note.txt": "v0" },
@@ -690,9 +682,7 @@ describe("Workspaces cloud-native readiness", () => {
       throw new Error("expected file");
     }
 
-    const timestamps: number[] = [
-      (await workspace.registration()).updatedAt.getTime(),
-    ];
+    const timestamps: number[] = [(await workspace.registration()).updatedAt];
     let expectedDigest = file.digest;
     for (const nextText of ["v1", "v2", "v3"]) {
       const saved = await workspace.save({
@@ -704,16 +694,14 @@ describe("Workspaces cloud-native readiness", () => {
         throw new Error("expected saved");
       }
       expectedDigest = saved.snapshot.digest;
-      timestamps.push((await workspace.registration()).updatedAt.getTime());
+      timestamps.push((await workspace.registration()).updatedAt);
     }
     expect(timestamps[1]).toBeGreaterThan(timestamps[0] as number);
     expect(timestamps[2]).toBeGreaterThan(timestamps[1] as number);
     expect(timestamps[3]).toBeGreaterThan(timestamps[2] as number);
 
     const renamed = await workspace.rename("fixed-clock-rename");
-    expect(renamed.updatedAt.getTime()).toBeGreaterThan(
-      timestamps[3] as number
-    );
+    expect(renamed.updatedAt).toBeGreaterThan(timestamps[3] as number);
 
     const raceStore = new MemoryWorkspaceStore();
     const raceFs = createConfinedMemoryFs(
@@ -867,7 +855,7 @@ describe("Workspaces cloud-native readiness", () => {
     });
     const result = await catalog.applyChange({
       change: { deleted: [], inserted, updated: [] },
-      updatedAt: new Date("2026-10-15T12:00:05.000Z"),
+      updatedAt: Date.parse("2026-10-15T12:00:05.000Z"),
       workspaceId: workspace.id,
     });
     expect(result).toEqual({ kind: "committed" });

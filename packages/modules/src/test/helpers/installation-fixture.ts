@@ -57,7 +57,7 @@ export async function installationFixture(providers = [weatherProvider]) {
   });
   const installation = await ensureInstallation({
     installationId,
-    now: new Date(0),
+    now: 0,
     store: module.store,
     version: v1,
   });

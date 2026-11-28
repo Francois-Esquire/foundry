@@ -88,9 +88,8 @@ export function assertWritePreconditions(write: WorkspaceStoreWrite): void {
   }
   if (
     write.expectedUpdatedAt !== undefined &&
-    (!(write.expectedUpdatedAt instanceof Date) ||
-      Number.isNaN(write.expectedUpdatedAt.getTime()))
+    !Number.isSafeInteger(write.expectedUpdatedAt)
   ) {
-    throw new RangeError("expectedUpdatedAt must be a valid Date");
+    throw new RangeError("expectedUpdatedAt must be a valid timestamp");
   }
 }

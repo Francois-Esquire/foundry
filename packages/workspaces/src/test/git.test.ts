@@ -509,7 +509,7 @@ describe("git extension", () => {
       record,
       {
         catalog: new WorkspaceCatalog(store, () => undefined),
-        clock: () => new Date(),
+        clock: Date.now,
         close: () => Promise.resolve(),
         id: () => crypto.randomUUID(),
         report: () => undefined,

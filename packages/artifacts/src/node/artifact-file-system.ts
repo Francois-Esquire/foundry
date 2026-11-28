@@ -559,7 +559,8 @@ export function artifactFileSystem(
 function sameContent(a: ArtifactResolved, b: ArtifactResolved): boolean {
   return (
     a.contentId === b.contentId &&
-    a.content?.updatedAt.getTime() === b.content?.updatedAt.getTime()
+    a.content?.revision === b.content?.revision &&
+    a.content?.updatedAt === b.content?.updatedAt
   );
 }
 
@@ -617,7 +618,7 @@ function fenceOf(artifact: ArtifactResolved): WriteFence {
   return {
     expectedContentId: artifact.contentId,
     ...(artifact.content
-      ? { expectedUpdatedAt: artifact.content.updatedAt }
+      ? { expectedRevision: artifact.content.revision }
       : {}),
   };
 }

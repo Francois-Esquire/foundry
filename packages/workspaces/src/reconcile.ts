@@ -1,3 +1,4 @@
+import type { Timestamp } from "@foundry/lib/time";
 import type { WorkspaceCatalogChange } from "./catalog";
 import type { WorkspaceEntry, WorkspaceEntryId, WorkspaceId } from "./schema";
 import type { ObservedFacts } from "./source-adapter";
@@ -6,7 +7,7 @@ export function diffCatalog(input: {
   readonly workspaceId: WorkspaceId;
   readonly existing: readonly WorkspaceEntry[];
   readonly candidates: readonly ObservedFacts[];
-  readonly at: Date;
+  readonly at: Timestamp;
   readonly newEntryId: () => WorkspaceEntryId;
 }): WorkspaceCatalogChange {
   const existingByPath = new Map(input.existing.map((row) => [row.path, row]));
@@ -101,7 +102,7 @@ function differs(row: WorkspaceEntry, candidate: ObservedFacts): boolean {
 function observed(
   row: WorkspaceEntry,
   candidate: ObservedFacts,
-  at: Date
+  at: Timestamp
 ): WorkspaceEntry {
   return {
     createdAt: row.createdAt,
@@ -115,7 +116,7 @@ function observed(
 export function initialEntries(
   workspaceId: WorkspaceId,
   candidates: readonly ObservedFacts[],
-  createdAt: Date,
+  createdAt: Timestamp,
   makeEntryId: () => WorkspaceEntryId = newEntryId
 ): WorkspaceEntry[] {
   return candidates.map((candidate) =>
@@ -130,7 +131,7 @@ function newEntryId(): WorkspaceEntryId {
 function createEntryRecord(
   workspaceId: WorkspaceId,
   candidate: ObservedFacts,
-  at: Date,
+  at: Timestamp,
   id: WorkspaceEntryId
 ): WorkspaceEntry {
   return { id, workspaceId, ...candidate, createdAt: at, updatedAt: at };

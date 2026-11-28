@@ -122,7 +122,7 @@ describe("an engine over the Marbles database", () => {
     expect(files.map((file) => file.path)).toContain("docs/a.md");
 
     const stored = workspaceStores(machine.database.database, "ws");
-    const registration = await stored.workspaces.findWorkspaceByPath(root);
+    const registration = await stored.workspaces.getWorkspace({ path: root });
     if (registration === null) {
       throw new Error("the workspace was not registered in the database");
     }
@@ -132,7 +132,7 @@ describe("an engine over the Marbles database", () => {
       await workspaceStores(
         machine.database.database,
         "other"
-      ).workspaces.findWorkspaceByPath(root)
+      ).workspaces.getWorkspace({ path: root })
     ).toBeNull();
   });
 });

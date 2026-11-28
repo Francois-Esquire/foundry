@@ -2,6 +2,7 @@ import type {
   StorageObserver,
   StorageSubscription,
 } from "@foundry/core/storage";
+import { systemClock, type Timestamp } from "@foundry/lib/time";
 
 export function polling(intervalMs = 1000): StorageObserver {
   if (!Number.isFinite(intervalMs) || intervalMs <= 0) {
@@ -21,10 +22,10 @@ export function polling(intervalMs = 1000): StorageObserver {
 }
 
 export function nextWorkspaceObservation(
-  previous: Date,
-  requested: Date = new Date()
-): Date {
-  return new Date(Math.max(previous.getTime() + 1, requested.getTime()));
+  previous: Timestamp,
+  requested: Timestamp = systemClock()
+): Timestamp {
+  return Math.max(previous + 1, requested);
 }
 
 export interface ObserveOptions {

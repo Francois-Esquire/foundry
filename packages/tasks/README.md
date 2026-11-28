@@ -33,7 +33,7 @@ await tasks.ready(); // → items: [build]
 A runner loops over `ready()`, starts a task, hands the work to whatever
 executes it, and completes or cancels the task when that finishes. The task
 can change between the `ready()` read and the start; pass
-`{ expectedUpdatedAt, requireReady: true }` to `start()` or `update()` so
+`{ expectedRevision, requireReady: true }` to `start()` or `update()` so
 blocked or stale work is refused atomically.
 
 ## The record
@@ -49,9 +49,10 @@ interface Task {
   depth: number; // 0-based tree depth derived from path (path.length / 6 - 1)
   metadata: JsonObject; // host-owned, JSON-safe
   tags: readonly string[]; // exact strings, each once, in the order first given
-  createdAt: string; // ISO 8601
-  updatedAt: string; // the optimistic token
-  settledAt: string | null; // set on complete/cancel, cleared on reopen
+  revision: Revision; // starts at 1, increments on each domain mutation (optimistic token)
+  createdAt: Timestamp; // epoch milliseconds
+  updatedAt: Timestamp; // epoch milliseconds
+  settledAt: Timestamp | null; // epoch milliseconds; set on complete/cancel, cleared on reopen
 }
 ```
 
@@ -75,11 +76,12 @@ parent and fails with `TaskError("invalid_operation")` past `MAX_TASK_PATH_SEGME
 
 When a task moves from `oldPath` to a newly allocated `newPath` under its new
 parent, all descendants are atomically re-pathed
-(`newPath + descendant.path.slice(oldPath.length)`) with updated `depth` and
-the move's `updatedAt` timestamp in the same `store.commit(write)`. Re-pathed
-descendants are included in `putTasks`, `expectedUpdatedAt`, and
-`TaskEvent.tasks` (so stores and observers stay consistent), while `move()` /
-`update()` return only the caller's targeted task(s).
+(`newPath + descendant.path.slice(oldPath.length)`) with updated `depth`,
+incremented `revision`, and the move's `updatedAt` timestamp in the same
+`store.commit(write)`. Re-pathed descendants are included in `putTasks`,
+`expectedRevisions`, and `TaskEvent.tasks` (so stores and observers stay
+consistent), while `move()` / `update()` return only the caller's targeted
+task(s).
 
 `depth` is 0-based (`path.length / 6 - 1`), exposed as a plain serializable
 property on `Task`, and validated against `path` by `taskSchema`. SQLite stores
@@ -92,12 +94,12 @@ array given, `[]` clears them, and omitting `tags` keeps them. A record
 stored before tasks had tags reads as having none.
 
 Metadata is JSON the host owns, stored as a copy. A `__proto__` key at any
-depth, a getter, or a value JSON cannot hold is refused with
+depth, a getter, a cycle, or a value JSON cannot hold is refused with
 `invalid_operation`; the exported input schemas refuse the same. `update` merges
 top-level keys: each key in the patch is set over the stored metadata, a key
-whose value is `null` is removed, and a key left out is kept. A nested object
-replaces the stored value for its key whole, and `metadata: {}` leaves the
-metadata as it is.
+whose value is `null` is removed, and a key left out or set to `undefined` is
+kept. A nested object replaces the stored value for its key whole, and
+`metadata: {}` leaves the metadata as it is.
 
 ## Reads
 
@@ -174,7 +176,7 @@ Batch size is capped at `MAX_BATCH_SIZE` (`100`).
 
 ```ts
 const updated = await tasks.update(build.id, {
-  expectedUpdatedAt: build.updatedAt,
+  expectedRevision: build.revision,
   title: "Build API",
   tags: ["core"],
   metadata: { size: "l", draft: null },
@@ -185,20 +187,22 @@ const updated = await tasks.update(build.id, {
 });
 
 const [doneDesign, startedBuild] = await tasks.update([
-  { id: design.id, status: "completed", expectedUpdatedAt: design.updatedAt },
+  { id: design.id, status: "completed", expectedRevision: design.revision },
   { id: build.id, status: "active", requireReady: true },
 ]);
 ```
 
-Each entry checks `expectedUpdatedAt` **once** before composing its
+Each entry checks `expectedRevision` **once** before composing its
 sub-operations in deterministic order: field patch → dependency removals →
 dependency additions → move (and subtree re-path) → status transition (and
-`requireReady`). Sequential entries in a batch observe earlier entries in the
-same batch, and the return value contains the updated task(s) in caller order.
+`requireReady`), bumping `revision` at most once per entry. Sequential entries
+in a batch observe earlier entries in the same batch, and the return value
+contains the updated task(s) in caller order.
 
 No-op patches (where validated values match current state across all fields)
-do not bump `updatedAt`, do not write `putTasks`, and emit no `tasks.changed`
-event, while still enforcing `expectedUpdatedAt` and `requireReady`.
+do not bump `revision` or `updatedAt`, do not write `putTasks`, and emit no
+`tasks.changed` event, while still enforcing `expectedRevision` and
+`requireReady`.
 
 ### Granular methods
 
@@ -206,19 +210,20 @@ All granular methods delegate to the exact same domain primitives:
 
 | Call                                    | Does                                                      |
 | --------------------------------------- | --------------------------------------------------------- |
-| `start(id, { expectedUpdatedAt?, requireReady? })` | Moves status to `"active"` (optionally checking readiness). |
+| `start(id, { expectedRevision?, requireReady? })` | Moves status to `"active"` (optionally checking readiness). |
 | `complete(id, token?)`                  | Moves status to `"completed"` and sets `settledAt`.       |
 | `cancel(id, token?)`                    | Moves status to `"cancelled"` and sets `settledAt`.       |
 | `reopen(id, token?)`                    | Moves status to `"open"` and clears `settledAt`.          |
 | `move(id, parentId, token?)`            | Moves task (and re-paths subtree) under `parentId` or root (`null`). |
 | `addDependency(id, dependsOnId)`        | Adds directed edge `id -> dependsOnId` with cycle check.  |
 | `removeDependency(id, dependsOnId)`     | Removes directed edge `id -> dependsOnId`.                |
-| `remove(id, token?)`                    | Guards with `inUse` and zero children, then deletes task and incident edges. |
+| `delete(id, token?)`                    | Guards with `inUse` and zero children, then deletes task and incident edges (`Promise<void>`). |
 
-`remove(id, token)` refuses while children exist or while the host's `inUse(id)`
-answers true, then drops dependency edges in both directions. `inUse` is asked
-outside any store transaction, so it may use the store; the task, its token,
-and its children are checked again when the removal commits.
+`delete(id, token)` refuses while children exist or while the host's `inUse(id)`
+answers true, then drops dependency edges in both directions and resolves to
+`void`. `inUse` is asked outside any store transaction, so it may use the
+store; the task, its token, and its children are checked again when the removal
+commits.
 
 `createTaskInputSchema`, `createTasksInputSchema`, `taskUpdatePatchSchema`,
 `taskUpdateEntrySchema`, and `taskUpdateBatchSchema` on `@foundry/tasks`
@@ -226,27 +231,30 @@ validate mutation inputs at host boundaries such as CLI and MCP tools.
 
 ## Errors
 
-Every refusal is a `TaskError` with a stable `code`: `not_found`, `conflict`,
-`cycle`, `invalid_status`, `not_ready`, `invalid_placement`,
-`invalid_operation`, `task_in_use`. A `depth` that is not a non-negative integer
-is a caller bug, not a refusal, and throws a plain `RangeError`.
+Every refusal is a `TaskError` (extending `DomainError<TaskErrorCode>` from
+`@foundry/core/errors`) with a stable `code`: `not_found`, `conflict`,
+`revision_conflict`, `cycle`, `invalid_status`, `not_ready`,
+`invalid_placement`, `invalid_operation`, `task_in_use`. Typed subclasses
+`TaskNotFoundError`, `TaskConflictError`, and `TaskRevisionConflictError` carry
+structured `details`. A `depth` that is not a non-negative integer is a caller
+bug, not a refusal, and throws a plain `RangeError`.
 
 ## Persistence
 
-`TaskStore` on `@foundry/tasks/store` is the seam: `snapshot()`, `get(id)`,
-`commit(write)`, and optional indexed reads (`list`, `children`,
-`dependenciesOf`, `transaction`). `list` supports `ids`, `parentId`, `status`,
-and `pathPrefix` (backed by `(scope, path)` in SQLite). Stores that omit
-`transaction` are supported for single-writer use; multi-writer isolation across
-separate `Tasks` instances requires a store with `transaction` (both
-`MemoryTaskStore` and `SqliteTaskStore` implement it).
+`TaskStore` on `@foundry/tasks/store` is the seam: `get(id)`, `list(query?)`,
+`children(parentId)`, `dependenciesOf(ids)`, `listDependencies()`,
+`commit(write)`, and optional `transaction(work)`. `list` supports `ids`,
+`parentId`, `status`, and `pathPrefix` (backed by `(scope, path)` in SQLite).
+Stores that omit `transaction` are supported for single-writer use;
+multi-writer isolation across separate `Tasks` instances requires a store with
+`transaction` (both `MemoryTaskStore` and `SqliteTaskStore` implement it).
 
 | Path                           | Holds                                                     |
 | ------------------------------ | --------------------------------------------------------- |
 | `@foundry/tasks/store`         | `TaskStore` and the write and snapshot types.             |
 | `@foundry/tasks/store/memory`  | `MemoryTaskStore`, the default `Tasks` uses.              |
 | `@foundry/tasks/store/sqlite`  | `SqliteTaskStore`, over a host's Drizzle database.        |
-| `@foundry/tasks/store/tables`  | The Drizzle tables it uses: `tasks`, `task_dependencies`. |
+| `@foundry/tasks/store/tables`  | The Drizzle tables it uses: `tasks`, `taskDependencies`, `taskTables`. |
 | `@foundry/tasks/testing/store` | `describeTaskStore`, the suite every store passes.        |
 
 ## Scripts
