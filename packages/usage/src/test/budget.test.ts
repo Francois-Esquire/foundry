@@ -1,6 +1,9 @@
 import { spendCap, window } from "@foundry/usage/provider";
+import { anthropicBilling } from "@foundry/usage/providers/anthropic";
+import { openaiBilling } from "@foundry/usage/providers/openai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { billingAccount } from "../billing-account";
 import { createUsage } from "../usage";
 
 const NOW = new Date("2026-12-19T12:34:56Z");
@@ -72,7 +75,7 @@ describe("usage.budget", () => {
     expect(account.history).not.toHaveBeenCalled();
   });
 
-  it("returns undefined for unknown, allowance-only, failed, and expired readings", async () => {
+  it("rejects unknown accounts and provider errors, while returning undefined for allowance-only and expired readings", async () => {
     vi.setSystemTime(NOW);
     const usage = createUsage();
     usage.add(
@@ -90,9 +93,12 @@ describe("usage.budget", () => {
       })),
       name: "expired",
     });
-    for (const name of ["missing", "work", "failed", "expired"]) {
-      await expect(usage.budget(name)).resolves.toBeUndefined();
-    }
+    await expect(usage.budget("missing")).rejects.toThrow('"missing"');
+    await expect(usage.budget("failed")).rejects.toThrow(
+      "provider unavailable"
+    );
+    await expect(usage.budget("work")).resolves.toBeUndefined();
+    await expect(usage.budget("expired")).resolves.toBeUndefined();
   });
 
   it("reads one shared weekly budget without a provider and follows its reset", async () => {
@@ -105,10 +111,12 @@ describe("usage.budget", () => {
       startsAt: weekStart,
     });
     const usage = createUsage();
-    const name = usage.add({
-      billing: { cap: 500, readSpend },
-      name: "shared",
-    });
+    const name = usage.add(
+      billingAccount({
+        billing: { cap: 500, readSpend },
+        name: "shared",
+      })
+    );
     expect(readSpend).not.toHaveBeenCalled();
     await expect(usage.budget(name)).resolves.toMatchObject({
       remaining: 200,
@@ -138,6 +146,7 @@ describe("usage.budget", () => {
     vi.setSystemTime(NOW);
     const usage = createUsage();
     const account = fakeAccount(async () => ({ limits: [] }));
+    usage.use(account.provider);
     usage.add({ ...account, name: account.provider.id });
     const name = usage.add({
       billing: {
@@ -170,11 +179,14 @@ describe("usage.budget", () => {
       .mockResolvedValueOnce(openAICosts(54.75));
     vi.stubGlobal("fetch", fetch);
     const usage = createUsage();
-    const name = usage.add({
-      billing: { adminKey: "test-admin", cap: 500, projectId: "proj_work" },
-      name: "work",
-      provider: "openai",
-    });
+    const name = usage.add(
+      openaiBilling({
+        adminKey: "test-admin",
+        cap: 500,
+        name: "work",
+        projectId: "proj_work",
+      })
+    );
     expect(name).toBe("work");
     expect(fetch).not.toHaveBeenCalled();
     await expect(usage.budget(name)).resolves.toEqual({
@@ -215,11 +227,14 @@ describe("usage.budget", () => {
       .mockResolvedValueOnce(anthropicCosts("0", null));
     vi.stubGlobal("fetch", fetch);
     const usage = createUsage();
-    const name = usage.add({
-      billing: { adminKey: "test-admin", cap: 500, workspaceId: "wrkspc_work" },
-      name: "work",
-      provider: "anthropic",
-    });
+    const name = usage.add(
+      anthropicBilling({
+        adminKey: "test-admin",
+        cap: 500,
+        name: "work",
+        workspaceId: "wrkspc_work",
+      })
+    );
     const budget = await usage.budget(name);
     expect(budget?.spent).toBeCloseTo(412.801_234_56, 10);
     expect(budget?.remaining).toBeCloseTo(87.198_765_44, 10);
@@ -244,7 +259,7 @@ describe("usage.budget", () => {
     );
   });
 
-  it("never reports partial, malformed, or non-USD costs as spend", async () => {
+  it("rejects partial, malformed, or non-USD billing reports instead of hiding them", async () => {
     vi.setSystemTime(NOW);
     const fetch = vi
       .fn<typeof globalThis.fetch>()
@@ -254,13 +269,15 @@ describe("usage.budget", () => {
       .mockResolvedValueOnce(openAICosts(5, undefined, "eur"));
     vi.stubGlobal("fetch", fetch);
     const usage = createUsage();
-    const name = usage.add({
-      billing: { adminKey: "test-admin", cap: 500 },
-      name: "work",
-      provider: "openai",
-    });
-    await expect(usage.budget(name)).resolves.toBeUndefined();
-    await expect(usage.budget(name)).resolves.toBeUndefined();
-    await expect(usage.budget(name)).resolves.toBeUndefined();
+    const name = usage.add(
+      openaiBilling({
+        adminKey: "test-admin",
+        cap: 500,
+        name: "work",
+      })
+    );
+    await expect(usage.budget(name)).rejects.toThrow("HTTP 403");
+    await expect(usage.budget(name)).rejects.toThrow("cost data");
+    await expect(usage.budget(name)).rejects.toThrow("valid USD amounts");
   });
 });

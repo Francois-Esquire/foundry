@@ -18,6 +18,7 @@ import type {
   SandboxDefinition,
 } from "~/lib/definitions/types";
 import { sourceKey } from "~/lib/events/source";
+import { CLI_HARNESS_IDS } from "~/lib/managers/cli-harnesses";
 import type { ProviderPlugin } from "~/lib/providers/plugins";
 import type { Schedule } from "~/lib/schedule/triggers";
 import { sha256HexSync } from "~/lib/shared/hash";
@@ -44,7 +45,7 @@ export type {
 
 const DEFAULT_POOL = "default";
 const ORIGIN_LINE = /:\d+$/;
-const DEFAULT_PROVIDER_IDS = new Set(["claude-code", "codex", "pi"]);
+const DEFAULT_PROVIDER_IDS: ReadonlySet<string> = new Set(CLI_HARNESS_IDS);
 
 export class Catalog {
   readonly pools = new Map<
@@ -188,6 +189,10 @@ export class Catalog {
     }
     const meta = (agent as { [AGENT_META]?: AgentMeta })[AGENT_META];
     return meta?.root === undefined ? undefined : this.#agentIds.get(meta.root);
+  }
+
+  agentNames(): ReadonlySet<string> {
+    return new Set(this.agents.keys());
   }
 
   hasCollected(declaration: object): boolean {

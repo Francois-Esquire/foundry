@@ -1,7 +1,7 @@
 import { Dialect } from "../dialect";
 import { notation } from "../notation";
 
-const COMMANDS: readonly string[] = [
+export const CODEX_COMMANDS: readonly string[] = [
   "agents",
   "archive",
   "clear",
@@ -42,7 +42,7 @@ const COMMANDS: readonly string[] = [
 
 export const codex = new Dialect({
   id: "codex",
-  known: { command: COMMANDS },
+  known: { command: CODEX_COMMANDS },
   label: "Codex",
   notations: [
     notation.escape({ id: "codex/escape", sequence: "$$" }),

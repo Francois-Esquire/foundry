@@ -1,4 +1,13 @@
-export type { AdminKeySource, BillingAccountOptions } from "./billing-account";
+export type {
+  AdminKeySource,
+  BillingAccountOptions,
+  BillingReadRuntime,
+  ManagedBilling,
+  MeteredAccountOptions,
+  SpendReading,
+} from "./billing-account";
+// biome-ignore lint/performance/noBarrelFile: This is the exported @foundry/usage public API.
+export { billingAccount, meteredAccount } from "./billing-account";
 export type {
   Charge,
   Consumption,
@@ -17,7 +26,19 @@ export type {
   SpendCap,
   Window,
 } from "./limit";
-export type { Identity, ProviderDetails, Snapshot } from "./snapshot";
+export type {
+  CostBreakdown,
+  CostUsageCounts,
+  ModelCosts,
+  ModelCostTier,
+} from "./pricing";
+export { costFromUsage } from "./pricing";
+export type {
+  BillingModel,
+  Identity,
+  ProviderDetails,
+  Snapshot,
+} from "./snapshot";
 export type {
   Account,
   AccountCallOptions,
@@ -29,5 +50,4 @@ export type {
   Usage,
   UsageOptions,
 } from "./usage";
-// biome-ignore lint/performance/noBarrelFile: This is the exported @foundry/usage public API.
 export { createUsage } from "./usage";

@@ -1,13 +1,9 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are TypeScript and prompt source under test, so `${…}` is meant literally.
 import { readFileSync } from "node:fs";
-import {
-  claudeCode,
-  codex,
-  type Dialect,
-  HIGHLIGHT_SCOPES,
-  Parser,
-  pi,
-} from "@foundry/prompts";
+import { type Dialect, HIGHLIGHT_SCOPES, Parser } from "@foundry/prompts";
+import { claudeCode } from "@foundry/prompts/providers/claude-code";
+import { codex } from "@foundry/prompts/providers/codex";
+import { pi } from "@foundry/prompts/providers/pi";
 import { describe, expect, it } from "vitest";
 import { grammars } from "../grammar";
 import {

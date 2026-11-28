@@ -24,10 +24,12 @@ function findingsFor(node: Candidate, context: Context): readonly Located[] {
   }
   const resolved = resolveSettings(settings, context.cwd);
   const prompt = promptOf(node, resolved.dialects, context.sourceCode.text);
+  const siblings = [...new Set(Object.values(resolved.dialects))];
   const found: Located[] =
     prompt === null
       ? []
       : check(prompt.dialect, prompt.chunks, {
+          siblings,
           sources: resolved.sources,
           surface: resolved.surface,
         }).map((item: Diagnostic) => ({

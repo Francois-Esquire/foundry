@@ -1,4 +1,5 @@
-import { prompts, ref } from "@foundry/prompts";
+import { ref } from "@foundry/prompts";
+import { prompts } from "./prompts";
 
 // A built-in command opens the message; any other `/name` is a skill.
 export const clear = prompts.claude`/clear`;

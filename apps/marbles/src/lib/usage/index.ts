@@ -8,11 +8,15 @@ import type {
   SessionMessage,
   SessionUsage,
 } from "@foundry/agents/session";
-import type { ModelCosts, Models } from "@foundry/models";
-import { costFromUsage } from "@foundry/models";
-import { enrichFromModelsDev } from "@foundry/models/catalog/models-dev";
-import { loadedModelsDev } from "@foundry/models/catalog/models-dev-source";
-import { claudeCodeCallCost } from "@foundry/models/cost";
+import type { Models } from "@foundry/models";
+import { claudeCodeCallCost } from "@foundry/models";
+import type { BillingModel } from "@foundry/usage";
+import {
+  costFromUsage,
+  createCatalogPricing,
+  type ModelCosts,
+  type ModelsDevCatalogSource,
+} from "@foundry/usage/pricing";
 import { wrapLanguageModel } from "ai";
 
 import type { UsageStore } from "~/lib/usage/store";
@@ -50,6 +54,7 @@ export type UsageCost =
 
 interface FactBase {
   readonly agentId: string;
+  readonly billing?: BillingModel;
   readonly completedAt: number;
   readonly cost: UsageCost;
   readonly durationMs?: number;
@@ -89,7 +94,11 @@ export type PriceLookup = (
   model: string
 ) => PriceBasis | undefined;
 
-export function catalogPrices(models: Models): PriceLookup {
+export function catalogPrices(
+  models: Models,
+  catalog?: ModelsDevCatalogSource
+): PriceLookup {
+  const pricing = catalog ? createCatalogPricing(catalog) : undefined;
   return (provider, model) => {
     const row = models.providers
       .find((entry) => entry.id === provider)
@@ -100,14 +109,13 @@ export function catalogPrices(models: Models): PriceLookup {
         reference: `@foundry/models ${provider}/${model}`,
       };
     }
-    const catalog = loadedModelsDev();
-    if (!(row && catalog)) {
+    if (!(row && pricing)) {
       return;
     }
-    const [listed] = enrichFromModelsDev([row], catalog);
-    return listed?.costs
+    const rates = pricing.rates(row);
+    return rates
       ? {
-          rates: structuredClone(listed.costs),
+          rates,
           reference: `models.dev ${provider}/${model}`,
         }
       : undefined;
@@ -262,6 +270,7 @@ function scopeOf(
 
 export function usageFact(
   turn: {
+    readonly billing?: BillingModel;
     readonly message: SessionMessage;
     readonly reported?: ReportedCost;
     readonly route: {
@@ -286,6 +295,7 @@ export function usageFact(
   const timing = message.metadata?.timing;
   return {
     agentId: source.agentId,
+    ...(turn.billing === undefined ? {} : { billing: turn.billing }),
     completedAt: timing?.completedAt ?? message.updatedAt,
     cost: costOf(tokens, route, price, turn.reported),
     ...(timing ? { durationMs: timing.durationMs } : {}),

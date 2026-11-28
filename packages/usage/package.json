@@ -11,10 +11,10 @@
       "import": "./src/index.ts",
       "default": "./src/index.ts"
     },
-    "./node": {
-      "types": "./src/node.ts",
-      "import": "./src/node.ts",
-      "default": "./src/node.ts"
+    "./pricing": {
+      "types": "./src/pricing.ts",
+      "import": "./src/pricing.ts",
+      "default": "./src/pricing.ts"
     },
     "./provider": {
       "types": "./src/provider.ts",
@@ -41,8 +41,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@foundry/lib": "workspace:*",
-    "@foundry/models": "workspace:*"
+    "@foundry/core": "workspace:*",
+    "@foundry/lib": "workspace:*"
   },
   "devDependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.330",
