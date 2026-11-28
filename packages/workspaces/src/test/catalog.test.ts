@@ -154,7 +154,7 @@ describe("WorkspaceCatalog", () => {
       ...kept,
       bytes: 12,
       digest: EDITED_DIGEST,
-      updatedAt: new Date(5000),
+      updatedAt: 5000,
     };
     const src = directoryRecord(workspace.id, "src");
     const added = fileRecord(workspace.id, { path: "src/new.ts" });
@@ -166,8 +166,8 @@ describe("WorkspaceCatalog", () => {
           inserted: [src, added],
           updated: [edited],
         }),
-        lastReconciledAt: new Date(5000),
-        updatedAt: new Date(5000),
+        lastReconciledAt: 5000,
+        updatedAt: 5000,
         workspaceId: workspace.id,
       })
     ).toEqual({ kind: "committed" });
@@ -178,8 +178,8 @@ describe("WorkspaceCatalog", () => {
       added,
     ]);
     expect(await catalog.getWorkspace(workspace.id)).toMatchObject({
-      lastReconciledAt: new Date(5000),
-      updatedAt: new Date(5000),
+      lastReconciledAt: 5000,
+      updatedAt: 5000,
     });
     expect(published).toEqual([
       { action: "delete", entry: removed },
@@ -195,7 +195,7 @@ describe("WorkspaceCatalog", () => {
     const file = fileRecord(workspace.id, { path: "notes.md" });
     const sibling = fileRecord(workspace.id, { path: "other.md" });
     await catalog.create({ entries: [file, sibling], workspace });
-    const updatedAt = new Date(file.updatedAt.getTime() + 5000);
+    const updatedAt = file.updatedAt + 5000;
     const written = { ...file, bytes: 42, digest: EDITED_DIGEST, updatedAt };
 
     expect(
@@ -220,7 +220,7 @@ describe("WorkspaceCatalog", () => {
     await catalog.create({ entries: [], workspace });
     const input = {
       change: change({}),
-      lastReconciledAt: new Date(1001),
+      lastReconciledAt: 1001,
       workspaceId: workspace.id,
     };
 
@@ -229,11 +229,9 @@ describe("WorkspaceCatalog", () => {
     await catalog.applyChange(input);
     const second = await catalog.getWorkspace(workspace.id);
 
-    expect(first?.lastReconciledAt.getTime()).toBeGreaterThan(
-      workspace.lastReconciledAt.getTime()
-    );
-    expect(second?.lastReconciledAt.getTime()).toBeGreaterThan(
-      first?.lastReconciledAt.getTime() ?? 0
+    expect(first?.lastReconciledAt).toBeGreaterThan(workspace.lastReconciledAt);
+    expect(second?.lastReconciledAt).toBeGreaterThan(
+      first?.lastReconciledAt ?? 0
     );
   });
 
@@ -248,7 +246,7 @@ describe("WorkspaceCatalog", () => {
     const arrived: WorkspaceFile = {
       ...traveller,
       path: "README.md",
-      updatedAt: new Date(6000),
+      updatedAt: 6000,
     };
 
     expect(
@@ -283,8 +281,8 @@ describe("WorkspaceCatalog", () => {
       expect(
         await catalog.applyChange({
           change: refused,
-          lastReconciledAt: new Date(9000),
-          updatedAt: new Date(9000),
+          lastReconciledAt: 9000,
+          updatedAt: 9000,
           workspaceId: workspace.id,
         })
       ).toMatchObject({ kind: "conflict" });
@@ -359,15 +357,15 @@ describe("WorkspaceCatalog", () => {
     await catalog.create({ entries: [], workspace });
     published.length = 0;
 
-    expect(await catalog.rename(workspace.id, "alpha", new Date(9000))).toEqual(
+    expect(await catalog.rename(workspace.id, "alpha", 9000)).toEqual(
       workspace
     );
-    expect(await catalog.rename(workspace.id, "beta", new Date(9000))).toEqual({
+    expect(await catalog.rename(workspace.id, "beta", 9000)).toEqual({
       ...workspace,
       name: "beta",
-      updatedAt: new Date(9000),
+      updatedAt: 9000,
     });
-    expect(await catalog.rename(newWorkspaceId(), "x", new Date())).toBeNull();
+    expect(await catalog.rename(newWorkspaceId(), "x", Date.now())).toBeNull();
     expect(published).toEqual([]);
   });
 
@@ -453,7 +451,7 @@ describe("WorkspaceCatalog over a store shared with another catalog", () => {
     const root = newRoot("shared");
     const winner = hostWorkspace({ path: root });
     const loser = hostWorkspace({ path: root });
-    const paused = pauseAfterFirst(store, "findWorkspaceByPath");
+    const paused = pauseAfterFirst(store, "getWorkspace");
 
     const created = first.create({ entries: [], workspace: winner });
     await paused.reached;
@@ -495,7 +493,7 @@ describe("WorkspaceCatalog over a store shared with another catalog", () => {
 
 function pauseAfterFirst(
   store: WorkspaceStore,
-  method: "findWorkspaceByPath" | "listEntries"
+  method: "getWorkspace" | "listEntries"
 ) {
   type Read = (...args: unknown[]) => Promise<unknown>;
   const reached = Promise.withResolvers<undefined>();
@@ -547,21 +545,21 @@ describe("WorkspaceCatalog change events", () => {
     const edited = {
       ...file,
       digest: EDITED_DIGEST,
-      updatedAt: new Date(3000),
+      updatedAt: 3000,
     };
     const added = fileRecord(workspace.id, { path: "docs/b.md" });
     await catalog.applyChange({
       change: change({ deleted: [old], inserted: [added], updated: [edited] }),
-      updatedAt: new Date(3000),
+      updatedAt: 3000,
       workspaceId: workspace.id,
     });
-    await catalog.rename(workspace.id, "renamed", new Date(4000));
+    await catalog.rename(workspace.id, "renamed", 4000);
     await catalog.remove(workspace.id);
 
     const [created, entries, renamed, removed] = events();
     expect(created).toEqual([
       {
-        at: workspace.createdAt.toISOString(),
+        at: new Date(workspace.createdAt).toISOString(),
         id: expect.any(String),
         type: "workspace.created",
         workspaceId: workspace.id,
@@ -609,10 +607,10 @@ describe("WorkspaceCatalog change events", () => {
     await catalog.create({ entries: [], workspace });
     await catalog.applyChange({
       change: change({}),
-      lastReconciledAt: new Date(5000),
+      lastReconciledAt: 5000,
       workspaceId: workspace.id,
     });
-    await catalog.rename(workspace.id, workspace.name, new Date(6000));
+    await catalog.rename(workspace.id, workspace.name, 6000);
 
     expect(events()).toEqual([
       [expect.objectContaining({ type: "workspace.created" })],
@@ -629,7 +627,7 @@ describe("WorkspaceCatalog change events", () => {
     expect(
       await catalog.applyChange({
         change: change({ deleted: [stranger] }),
-        updatedAt: new Date(7000),
+        updatedAt: 7000,
         workspaceId: workspace.id,
       })
     ).toMatchObject({ kind: "conflict" });
@@ -667,7 +665,7 @@ describe("WorkspaceCatalog effective changes", () => {
     expect(
       await catalog.applyChange({
         change: change({ updated: [{ ...kept }] }),
-        updatedAt: new Date(9000),
+        updatedAt: 9000,
         workspaceId: workspace.id,
       })
     ).toEqual({ kind: "committed" });
@@ -692,7 +690,7 @@ describe("WorkspaceCatalog effective changes", () => {
         inserted: [added],
         updated: [{ ...kept }, changedFile],
       }),
-      updatedAt: new Date(9000),
+      updatedAt: 9000,
       workspaceId: workspace.id,
     });
 
@@ -722,7 +720,7 @@ describe("WorkspaceCatalog effective changes", () => {
         deleted: [kept, edited],
         inserted: [{ ...kept }, changedFile],
       }),
-      updatedAt: new Date(9000),
+      updatedAt: 9000,
       workspaceId: workspace.id,
     });
 
@@ -783,9 +781,6 @@ describe("WorkspaceCatalog countFiles and listEntriesPage", () => {
     const store: WorkspaceStore = {
       commit: (write) => base.commit(write),
       countEntries: (id, query) => base.countEntries(id, query),
-      findWorkspaceByPath: (path) => base.findWorkspaceByPath(path),
-      findWorkspaceBySourceId: (sourceId) =>
-        base.findWorkspaceBySourceId(sourceId),
       getEntry: (id, entryId) => base.getEntry(id, entryId),
       getWorkspace: (id) => base.getWorkspace(id),
       listEntries: (id) => {
@@ -824,9 +819,6 @@ describe("WorkspaceCatalog countFiles and listEntriesPage", () => {
     let listedOnPaged = 0;
     const pagedOnly: WorkspaceStore = {
       commit: (write) => base.commit(write),
-      findWorkspaceByPath: (path) => base.findWorkspaceByPath(path),
-      findWorkspaceBySourceId: (sourceId) =>
-        base.findWorkspaceBySourceId(sourceId),
       getEntry: (id, entryId) => base.getEntry(id, entryId),
       getWorkspace: (id) => base.getWorkspace(id),
       listEntries: (id) => {
@@ -853,9 +845,6 @@ describe("WorkspaceCatalog countFiles and listEntriesPage", () => {
 
     const minimal: WorkspaceStore = {
       commit: (write) => base.commit(write),
-      findWorkspaceByPath: (path) => base.findWorkspaceByPath(path),
-      findWorkspaceBySourceId: (sourceId) =>
-        base.findWorkspaceBySourceId(sourceId),
       getEntry: (id, entryId) => base.getEntry(id, entryId),
       getWorkspace: (id) => base.getWorkspace(id),
       listEntries: (id) => base.listEntries(id),

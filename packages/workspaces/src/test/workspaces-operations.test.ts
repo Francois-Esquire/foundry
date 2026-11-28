@@ -420,11 +420,11 @@ describe("Workspaces construction", () => {
     const store = new MemoryWorkspaceStore();
     const workspaces = new Workspaces({ store }).extend(directory());
     const first = hostWorkspace({
-      createdAt: new Date(1),
+      createdAt: 1,
       path: newRoot("first"),
     });
     const second = hostWorkspace({
-      createdAt: new Date(2),
+      createdAt: 2,
       path: newRoot("second"),
     });
     await seed(store, first);

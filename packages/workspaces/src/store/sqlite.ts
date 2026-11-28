@@ -24,6 +24,7 @@ import type {
   EntryCountQuery,
   EntryPageQuery,
   WorkspaceSave,
+  WorkspaceSelector,
   WorkspaceStore,
   WorkspaceStoreWrite,
 } from "./index";
@@ -125,8 +126,21 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
   }
 
   getWorkspace(
-    workspaceId: WorkspaceId
+    selector: WorkspaceSelector
   ): Promise<WorkspaceRegistration | null> {
+    if (typeof selector !== "string") {
+      if ("path" in selector) {
+        return this.#oldest(selector.path, workspaces.sourcePath);
+      }
+      if ("sourceId" in selector) {
+        return this.#oldest(selector.sourceId, workspaces.sourceId);
+      }
+      return this.#getById(selector.id);
+    }
+    return this.#getById(selector);
+  }
+
+  #getById(workspaceId: WorkspaceId): Promise<WorkspaceRegistration | null> {
     return this.#turns.run(async () => {
       if (!storableText(workspaceId)) {
         return null;
@@ -139,16 +153,6 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
         );
       return row ? registrationOf(row) : null;
     });
-  }
-
-  findWorkspaceByPath(path: string): Promise<WorkspaceRegistration | null> {
-    return this.#oldest(path, workspaces.sourcePath);
-  }
-
-  findWorkspaceBySourceId(
-    sourceId: string
-  ): Promise<WorkspaceRegistration | null> {
-    return this.#oldest(sourceId, workspaces.sourceId);
   }
 
   listWorkspaces(
@@ -599,9 +603,9 @@ function registrationPuts(at: string, workspace: WorkspaceRegistration): Put[] {
     [`${at}.source.kind`, workspace.source.kind, "text"],
     [`${at}.source.path`, workspace.source.path, "text"],
     [`${at}.source.sourceId`, workspace.source.sourceId, "text"],
-    [`${at}.createdAt`, workspace.createdAt, "time"],
-    [`${at}.updatedAt`, workspace.updatedAt, "time"],
-    [`${at}.lastReconciledAt`, workspace.lastReconciledAt, "time"],
+    [`${at}.createdAt`, workspace.createdAt, "integer"],
+    [`${at}.updatedAt`, workspace.updatedAt, "integer"],
+    [`${at}.lastReconciledAt`, workspace.lastReconciledAt, "integer"],
   ];
 }
 
@@ -612,8 +616,8 @@ function entryPuts(at: string, entry: WorkspaceEntry): Put[] {
     [`${at}.type`, entry.type, "text"],
     [`${at}.name`, entry.name, "text"],
     [`${at}.path`, entry.path, "text"],
-    [`${at}.createdAt`, entry.createdAt, "time"],
-    [`${at}.updatedAt`, entry.updatedAt, "time"],
+    [`${at}.createdAt`, entry.createdAt, "integer"],
+    [`${at}.updatedAt`, entry.updatedAt, "integer"],
   ];
   switch (entry.type) {
     case "file":

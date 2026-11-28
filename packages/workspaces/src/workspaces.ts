@@ -1,6 +1,7 @@
 import type { Page, PageInput } from "@foundry/core/pagination";
 import { asyncScope } from "@foundry/lib/async-scope";
 import { KeyedQueue } from "@foundry/lib/keyed-queue";
+import { type Clock, systemClock } from "@foundry/lib/time";
 import { ReentrantCallError } from "@foundry/lib/turns";
 import type { WorkspaceChange } from "./catalog";
 import { WorkspaceCatalog } from "./catalog";
@@ -22,12 +23,13 @@ import { observe } from "./observation";
 import { initialEntries } from "./reconcile";
 import type { WorkspaceId, WorkspaceRegistration } from "./schema";
 import type { WorkspaceSourceAdapter } from "./source-adapter";
-import type { WorkspaceStore } from "./store";
+import type { WorkspaceSelector, WorkspaceStore } from "./store";
 import { MemoryWorkspaceStore } from "./store/memory";
 import type { WorkspaceContext } from "./workspace";
 import { RECONCILE, Workspace } from "./workspace";
 
 export interface WorkspacesOptions {
+  readonly clock?: Clock;
   readonly onError?: (error: unknown) => void;
   readonly store?: WorkspaceStore;
 }
@@ -94,6 +96,7 @@ export class Workspaces<
           this.#publish(changes);
         }
       ),
+      clock: options.clock ?? systemClock,
       close: (workspaceId, from) => this.#close(workspaceId, from),
       report: options.onError ?? reportError,
       serialize: (workspaceId, task) => this.#queues.run(workspaceId, task),
@@ -112,6 +115,26 @@ export class Workspaces<
   ): Workspaces<[...Extensions, ...More]> {
     this.#extensions.push(...extensions);
     return this;
+  }
+
+  async get(
+    selector: WorkspaceSelector
+  ): Promise<(Workspace & CapabilitiesOf<Extensions>) | null> {
+    const registration = await this.#context.catalog.getWorkspace(selector);
+    if (registration === null) {
+      return null;
+    }
+    return this.open(registration.id);
+  }
+
+  async delete(workspaceId: WorkspaceId): Promise<void> {
+    await this.#queues.run(workspaceId, async () => {
+      const result = await this.#context.catalog.remove(workspaceId);
+      if (result.kind === "not-found") {
+        throw new WorkspaceNotFoundError(workspaceId);
+      }
+    });
+    await this.#close(workspaceId);
   }
 
   open(
@@ -281,14 +304,14 @@ export class Workspaces<
     identity: WorkspaceIdentity,
     sourceOwner: AnyWorkspaceExtension
   ): Promise<Workspace & CapabilitiesOf<Extensions>> {
-    const existing = await this.#context.catalog.findWorkspaceByPath(
-      identity.source.path
-    );
+    const existing = await this.#context.catalog.getWorkspace({
+      path: identity.source.path,
+    });
     if (existing) {
       return this.#reconciled(existing.id, sourceOwner);
     }
 
-    const createdAt = new Date();
+    const createdAt = this.#context.clock();
     const registration: WorkspaceRegistration = {
       createdAt,
       id: crypto.randomUUID() as WorkspaceId,

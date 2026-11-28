@@ -20,11 +20,13 @@ export function polling(intervalMs = 1000): StorageObserver {
   };
 }
 
+import { systemClock, type Timestamp } from "@foundry/lib/time";
+
 export function nextWorkspaceObservation(
-  previous: Date,
-  requested: Date = new Date()
-): Date {
-  return new Date(Math.max(previous.getTime() + 1, requested.getTime()));
+  previous: Timestamp,
+  requested: Timestamp = systemClock()
+): Timestamp {
+  return Math.max(previous + 1, requested);
 }
 
 export async function observe(

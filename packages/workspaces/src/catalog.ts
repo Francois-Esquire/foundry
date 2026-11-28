@@ -1,6 +1,7 @@
 import type { Page, PageInput } from "@foundry/core/pagination";
 import { storageTree } from "@foundry/core/storage";
 import { pageLimit, sliceRanked } from "@foundry/lib/pagination";
+import { systemClock, type Timestamp, toIsoString } from "@foundry/lib/time";
 import { nextWorkspaceObservation } from "./observation";
 import type {
   WorkspaceEntry,
@@ -9,7 +10,11 @@ import type {
   WorkspaceId,
   WorkspaceRegistration,
 } from "./schema";
-import type { EntryPageQuery, WorkspaceStore } from "./store";
+import type {
+  EntryPageQuery,
+  WorkspaceSelector,
+  WorkspaceStore,
+} from "./store";
 import { byCodePointPathThenId, pageOffset } from "./store/order";
 
 export interface WorkspaceChange {
@@ -38,8 +43,8 @@ export type RemoveWorkspaceResult =
 
 export interface CatalogChangeInput {
   readonly change: WorkspaceCatalogChange;
-  readonly lastReconciledAt?: Date;
-  readonly updatedAt?: Date;
+  readonly lastReconciledAt?: Timestamp;
+  readonly updatedAt?: Timestamp;
   readonly workspaceId: WorkspaceId;
 }
 
@@ -57,13 +62,9 @@ export class WorkspaceCatalog {
   }
 
   getWorkspace(
-    workspaceId: WorkspaceId
+    selector: WorkspaceSelector
   ): Promise<WorkspaceRegistration | null> {
-    return this.store.getWorkspace(workspaceId);
-  }
-
-  findWorkspaceByPath(path: string): Promise<WorkspaceRegistration | null> {
-    return this.store.findWorkspaceByPath(path);
+    return this.store.getWorkspace(selector);
   }
 
   listWorkspaces(
@@ -153,7 +154,7 @@ export class WorkspaceCatalog {
       await store.commit({
         events: [
           {
-            at: workspace.createdAt.toISOString(),
+            at: toIsoString(workspace.createdAt),
             id: eventId,
             type: "workspace.created",
             workspaceId: workspace.id,
@@ -209,7 +210,7 @@ export class WorkspaceCatalog {
         ? entriesChanged(
             eventId,
             workspace.id,
-            input.updatedAt ?? new Date(),
+            input.updatedAt ?? systemClock(),
             effect
           )
         : undefined;
@@ -242,7 +243,7 @@ export class WorkspaceCatalog {
   rename(
     workspaceId: WorkspaceId,
     name: string,
-    updatedAt: Date
+    updatedAt: Timestamp
   ): Promise<WorkspaceRegistration | null> {
     const eventId = crypto.randomUUID();
     return this.mutation<WorkspaceRegistration | null>(async (store) => {
@@ -254,7 +255,7 @@ export class WorkspaceCatalog {
       await store.commit({
         events: [
           {
-            at: updatedAt.toISOString(),
+            at: toIsoString(updatedAt),
             id: eventId,
             type: "workspace.updated",
             workspaceId,
@@ -276,7 +277,7 @@ export class WorkspaceCatalog {
       await store.commit({
         events: [
           {
-            at: new Date().toISOString(),
+            at: toIsoString(systemClock()),
             id: eventId,
             type: "workspace.removed",
             workspaceId,
@@ -364,9 +365,6 @@ function sameEntry(a: WorkspaceEntry, b: WorkspaceEntry): boolean {
   return keys.every((key) => {
     const left: unknown = Reflect.get(a, key);
     const right: unknown = Reflect.get(b, key);
-    if (left instanceof Date && right instanceof Date) {
-      return left.getTime() === right.getTime();
-    }
     return Object.hasOwn(b, key) && Object.is(left, right);
   });
 }
@@ -374,7 +372,7 @@ function sameEntry(a: WorkspaceEntry, b: WorkspaceEntry): boolean {
 function entriesChanged(
   id: string,
   workspaceId: WorkspaceId,
-  at: Date,
+  at: Timestamp,
   change: WorkspaceCatalogChange
 ): WorkspaceEvent | undefined {
   const ids = (entries: readonly WorkspaceEntry[]) =>
@@ -387,7 +385,7 @@ function entriesChanged(
   }
   return {
     added,
-    at: at.toISOString(),
+    at: toIsoString(at),
     changed,
     id,
     removed,
@@ -405,11 +403,11 @@ async function claimant(
   store: WorkspaceStore,
   workspace: WorkspaceRegistration
 ): Promise<WorkspaceRegistration | null> {
-  const byPath = await store.findWorkspaceByPath(workspace.source.path);
+  const byPath = await store.getWorkspace({ path: workspace.source.path });
   if (byPath || workspace.source.sourceId === null) {
     return byPath;
   }
-  return store.findWorkspaceBySourceId(workspace.source.sourceId);
+  return store.getWorkspace({ sourceId: workspace.source.sourceId });
 }
 
 function nextCatalog(
