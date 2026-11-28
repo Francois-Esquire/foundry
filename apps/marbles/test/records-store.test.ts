@@ -88,10 +88,12 @@ function creating(title: string): TaskStoreWrite & { events: TaskEvent[] } {
   const at = "2026-11-14T00:00:00.000Z";
   const task: Task = {
     createdAt: at,
+    depth: 0,
     description: null,
     id: taskId("tk-00000001"),
     metadata: {},
     parentId: null,
+    path: "000001",
     settledAt: null,
     status: "open",
     tags: [],

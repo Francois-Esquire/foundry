@@ -307,10 +307,10 @@ globalThis.__smokeResult = (async () => {
 
   const tasks = new Tasks({ store: new MemoryTaskStore() });
   const createdTask = await tasks.create({ title: "isolate task" });
-  const dependentTask = await tasks.create(
-    { title: "dependent task" },
-    { dependsOn: [{ id: createdTask.id }] }
-  );
+  const dependentTask = await tasks.create({
+    dependsOn: [createdTask.id],
+    title: "dependent task",
+  });
   const blockedAvail = await tasks.availability(dependentTask.id);
   const readyBefore = await tasks.ready();
   await tasks.remove(dependentTask.id);

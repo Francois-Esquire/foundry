@@ -11,14 +11,14 @@ describe("Tasks indexed store reads and injectable id seam", () => {
     const store = new MemoryTaskStore();
     const tasks = new Tasks({ clock, store });
     const root = await tasks.create({ title: "Root" });
-    const child = await tasks.create(
-      { title: "Child" },
-      { parent: { id: root.id } }
-    );
-    const dep = await tasks.create(
-      { title: "Dep" },
-      { dependsOn: [{ id: child.id }] }
-    );
+    const child = await tasks.create({
+      parentId: root.id,
+      title: "Child",
+    });
+    const dep = await tasks.create({
+      dependsOn: [child.id],
+      title: "Dep",
+    });
 
     const snapshotSpy = vi.spyOn(MemoryTaskStore.prototype, "snapshot");
     const listSpy = vi.spyOn(MemoryTaskStore.prototype, "list");
@@ -58,10 +58,11 @@ describe("Tasks indexed store reads and injectable id seam", () => {
     };
     const tasks = new Tasks({ clock, store: minimal });
     const root = await tasks.create({ title: "Root" });
-    const child = await tasks.create(
-      { title: "Child" },
-      { dependsOn: [{ id: root.id }], parent: { id: root.id } }
-    );
+    const child = await tasks.create({
+      dependsOn: [root.id],
+      parentId: root.id,
+      title: "Child",
+    });
 
     expect((await tasks.list({ parentId: root.id })).items).toEqual([child]);
     expect(await tasks.children(root.id)).toEqual([child]);
