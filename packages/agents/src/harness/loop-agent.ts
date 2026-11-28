@@ -168,6 +168,12 @@ export class LoopAgent extends ToolLoopAgent<never, ToolSet> {
     opts: LoopAgentStreamParameters<OUTPUT>
   ): Promise<StreamTextResult<ToolSet, Record<string, unknown>, OUTPUT>> {
     const observation = this.#open();
+    if (opts.abortSignal?.aborted) {
+      observation?.emit(undefined, "cancelled");
+      throw opts.abortSignal.reason instanceof Error
+        ? opts.abortSignal.reason
+        : new Error("Turn aborted.");
+    }
     const { smooth: turnSmooth, ...streamOpts } = opts;
     const smoothSetting = turnSmooth ?? this.#smooth;
     try {
