@@ -85,12 +85,14 @@ workflow goes through `marbles run <name> --dry-run`.
 | `enqueue_workflow` | `name`, optional `input`, optional `key` (non-blank idempotency key), optional `workspace` | Enqueues a named workflow or step and returns `{ id, kind, name, status }`. |
 | `dispatch_agent` | `prompt`, optional agent and execution options below, optional `workspace` | Starts agent work and returns `{ id, kind, name, status, session }`. |
 | `cancel_run` | `id`, optional `workspace` | Requests cancellation and returns the current run item shape. |
-| `change_tasks` | `operations`, optional `workspace` | Applies one atomic batch of task operations, the same as `marbles tasks change`. |
+| `create_tasks` | `tasks`, optional `workspace` | Atomically creates one or more tasks (with optional local `key` references for `parentId` and `dependsOn`). |
+| `update_tasks` | `updates`, optional `workspace` | Atomically updates one or more tasks (fields, status, `requireReady`, `parentId`, `dependsOn`, `expectedUpdatedAt`). |
+| `remove_task` | `id`, optional `expectedUpdatedAt`, optional `workspace` | Removes a single leaf task not in use and drops its dependency edges. |
 
 Every tool except `list` (`resource: "workspaces"`) takes an optional `workspace`:
 an id from `list` (`resource: "workspaces"`), defaulting to the server's own
-workspace. The task tools (`list`/`get` with `resource: "tasks"`/`"task"`, and
-`change_tasks`) reach any workspace recorded under the state root, even one whose
+workspace. The task tools (`list`/`get` with `resource: "tasks"`/`"task"`,
+`create_tasks`, `update_tasks`, and `remove_task`) reach any workspace recorded under the state root, even one whose
 checkout is gone; an id with no record is a refusal. A symlink under
 the state root is not a record, and the server's own workspace is refused
 when its state directory is a symlink. The hosted tools reach a workspace only

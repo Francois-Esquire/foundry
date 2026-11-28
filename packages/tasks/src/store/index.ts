@@ -12,6 +12,7 @@ export type { TaskSnapshot, TaskStoreWrite } from "../schema";
 export interface TaskStoreListQuery {
   readonly ids?: readonly TaskId[];
   readonly parentId?: TaskId | null;
+  readonly pathPrefix?: string;
   readonly status?: TaskStatus;
 }
 
