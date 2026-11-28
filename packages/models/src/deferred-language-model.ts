@@ -6,8 +6,16 @@ export function deferredLanguageModel(
   open: () => Promise<LanguageModelV4>
 ): LanguageModelV4 {
   let model: Promise<LanguageModelV4> | undefined;
-  const load = () => {
-    model ??= open();
+  const load = (): Promise<LanguageModelV4> => {
+    if (model === undefined) {
+      const pending = Promise.resolve().then(open);
+      model = pending;
+      pending.catch(() => {
+        if (model === pending) {
+          model = undefined;
+        }
+      });
+    }
     return model;
   };
   return {

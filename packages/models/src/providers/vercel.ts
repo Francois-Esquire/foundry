@@ -5,11 +5,26 @@ import {
 } from "ai";
 import type { ModelKind, ProviderModelDefinition } from "../model-definition";
 import type { Provider } from "../provider";
+import {
+  composeDiscoverySignal,
+  fetchWithDynamicHeaders,
+  type HttpDiscoveryOptions,
+  type HttpFetch,
+  type HttpHeaderSource,
+  hasConfiguredHeaders,
+  resolveHeaders,
+} from "./http";
 import { parseVercelRest } from "./vercel/listing";
+
+export type { HttpDiscoveryOptions, HttpFetch, HttpHeaderSource } from "./http";
 
 export interface VercelProviderConfig {
   apiKey?: string;
+  available?: boolean;
   baseURL?: string;
+  fetch?: HttpFetch;
+  headers?: HttpHeaderSource;
+  timeoutMs?: number;
 }
 
 export interface VercelProviderOptions {
@@ -24,20 +39,25 @@ const TRAILING_SLASHES = /\/+$/;
 
 export async function vercelModels(
   config: VercelProviderConfig = {},
-  { signal }: { readonly signal?: AbortSignal } = {}
+  options: HttpDiscoveryOptions = {}
 ): Promise<ProviderModelDefinition[]> {
   const url = new URL(config.baseURL ?? VERCEL_GATEWAY_BASE_URL);
   url.pathname = `${url.pathname.replace(TRAILING_SLASHES, "")}/models`;
-  const response = await fetch(url.toString(), {
-    headers: config.apiKey?.trim()
-      ? { Authorization: `Bearer ${config.apiKey}` }
-      : {},
+  const fetchImpl = options.fetch ?? config.fetch ?? globalThis.fetch;
+  const signal = composeDiscoverySignal(
+    options.signal,
+    options.timeoutMs ?? config.timeoutMs
+  );
+  const headers = await resolveHeaders(config.apiKey, config.headers);
+  const response = await fetchImpl(url.toString(), {
+    headers,
     ...(signal ? { signal } : {}),
   });
   if (!response.ok) {
     throw new Error(`GET /models answered ${response.status}`);
   }
   const payload: unknown = await response.json().catch(() => undefined);
+  options.signal?.throwIfAborted();
   signal?.throwIfAborted();
   const models = parseVercelRest(payload);
   if (models === undefined) {
@@ -52,7 +72,12 @@ export function vercelProvider(options: VercelProviderOptions = {}): Provider {
 
   return {
     get available() {
-      return Boolean(config.apiKey?.trim());
+      if (config.available !== undefined) {
+        return config.available;
+      }
+      return (
+        Boolean(config.apiKey?.trim()) || hasConfiguredHeaders(config.headers)
+      );
     },
     ...(options.defaults ? { defaults: options.defaults } : {}),
     embeddingModel: (modelId) => client.embeddingModel(modelId),
@@ -68,5 +93,16 @@ export function vercelProvider(options: VercelProviderOptions = {}): Provider {
 }
 
 function build(config: VercelProviderConfig) {
-  return createGateway({ apiKey: config.apiKey, baseURL: config.baseURL });
+  const fetch =
+    typeof config.headers === "function"
+      ? fetchWithDynamicHeaders(config.headers, config.fetch)
+      : (config.fetch as typeof globalThis.fetch | undefined);
+  return createGateway({
+    apiKey: config.apiKey,
+    baseURL: config.baseURL,
+    ...(fetch ? { fetch } : {}),
+    ...(config.headers !== undefined && typeof config.headers !== "function"
+      ? { headers: { ...config.headers } }
+      : {}),
+  });
 }

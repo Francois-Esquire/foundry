@@ -55,7 +55,15 @@ export const PI_DEFAULT_MODELS: ProviderModelDefinition[] = [
 export function piProvider(options: PiProviderOptions = {}): Provider {
   let client: ReturnType<typeof build> | undefined;
   const open = () => {
-    client ??= build(options.config ?? {});
+    if (client === undefined) {
+      const pending = build(options.config ?? {});
+      client = pending;
+      pending.catch(() => {
+        if (client === pending) {
+          client = undefined;
+        }
+      });
+    }
     return client;
   };
   return {

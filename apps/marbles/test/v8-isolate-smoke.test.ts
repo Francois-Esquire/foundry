@@ -56,7 +56,24 @@ import {
   spendCap,
   window as usageWindow,
 } from "@foundry/usage/provider";
-import { Models, formatSelection } from "@foundry/models";
+import {
+  configureModelObservability,
+  costFromUsage,
+  formatSelection,
+  Models,
+} from "@foundry/models";
+import {
+  enrichFromModelsDev,
+  indexModelsDev,
+} from "@foundry/models/catalog/models-dev";
+import { fetchModelsDevCatalog } from "@foundry/models/catalog/models-dev-source";
+import { createCodexDriver } from "@foundry/models/drivers/codex";
+import { createPiDriver } from "@foundry/models/drivers/pi";
+import {
+  gatewayModels,
+  gatewayProvider,
+} from "@foundry/models/providers/gateway";
+import { vercelModels, vercelProvider } from "@foundry/models/providers/vercel";
 import { Workspaces } from "@foundry/workspaces";
 import { MemoryWorkspaceStore } from "@foundry/workspaces/store/memory";
 import { Artifacts } from "@foundry/artifacts";
@@ -238,8 +255,122 @@ globalThis.__smokeResult = (async () => {
     snapshotName: usageSnapshot.name,
   };
 
-  const models = new Models();
+  const fetchedCatalog = await fetchModelsDevCatalog({
+    fetch: async () =>
+      new Response(
+        JSON.stringify({
+          models: { "openai/gpt-5-mini": { name: "GPT-5 mini" } },
+          providers: {
+            openai: {
+              models: { "gpt-5-mini": { cost: { input: 0.25, output: 2 } } },
+            },
+          },
+        }),
+        { headers: { "content-type": "application/json" }, status: 200 }
+      ),
+    timeoutMs: 5000,
+    url: "https://models.dev.test/catalog.json",
+  });
+  const modelsDevIndex = indexModelsDev(fetchedCatalog ?? {});
+  const [enrichedModel] = enrichFromModelsDev(
+    [{ id: "gpt-5-mini", kind: "text", modelId: "openai/gpt-5-mini" }],
+    modelsDevIndex
+  );
+  const usageCost = enrichedModel?.costs
+    ? costFromUsage(enrichedModel.costs, {
+        inputTokens: 1_000_000,
+        outputTokens: 500_000,
+      }).total
+    : -1;
+  const gwDiscovered = await gatewayModels(
+    {
+      baseURL: "https://gw.test/v1",
+      fetch: async (_url, init) => {
+        const auth = (init?.headers as Record<string, string> | undefined)?.["x-vpc-token"];
+        return new Response(
+          JSON.stringify({ data: auth === "ok" ? [{ id: "openai/gpt-5-mini" }] : [] }),
+          { headers: { "content-type": "application/json" }, status: 200 }
+        );
+      },
+      headers: async () => ({ "x-vpc-token": "ok" }),
+      timeoutMs: 5000,
+    }
+  );
+  const gwProvider = gatewayProvider({
+    config: {
+      baseURL: "https://gw.test/v1",
+      fetch: async () => new Response("{}", { status: 200 }),
+      headers: async () => ({ "x-vpc-token": "ok" }),
+    },
+    models: enrichedModel ? [enrichedModel] : gwDiscovered,
+  });
+  const vcDiscovered = await vercelModels(
+    {
+      baseURL: "https://vc.test/v1",
+      fetch: async () =>
+        new Response(
+          JSON.stringify({ data: [{ id: "openai/gpt-5-mini", type: "language" }] }),
+          { headers: { "content-type": "application/json" }, status: 200 }
+        ),
+      headers: async () => ({ "x-oidc": "tok" }),
+      timeoutMs: 5000,
+    }
+  );
+  const vcProvider = vercelProvider({
+    config: {
+      baseURL: "https://vc.test/v1",
+      fetch: async () => new Response("{}", { status: 200 }),
+      headers: async () => ({ "x-oidc": "tok" }),
+    },
+    models: vcDiscovered,
+  });
+  let observedEvents = 0;
+  configureModelObservability({
+    enabled: true,
+    logger: {
+      drain: () => {
+        observedEvents += 1;
+      },
+      silent: true,
+    },
+  });
+  const models = new Models({ providers: [gwProvider, vcProvider] });
+  const modelObs = models.beginTurnObservation({
+    model: "openai/gpt-5-mini",
+    provider: "gateway",
+  });
+  modelObs?.emit();
+  const codexDriver = createCodexDriver({
+    agentId: "iso-agent",
+    binPath: "/opt/codex",
+    cwd: "/workspace",
+    modelId: "gpt-5-mini",
+    spawn: async () => {
+      throw new Error("not spawned in smoke");
+    },
+  });
+  const piDriver = createPiDriver({
+    agentId: "iso-agent",
+    binPath: "/opt/pi",
+    cwd: "/workspace",
+    modelId: "openai/gpt-5-mini",
+    spawn: async () => {
+      throw new Error("not spawned in smoke");
+    },
+    writeExtension: async () => "/tmp/ext.mjs",
+  });
   const formattedModel = formatSelection({ model: "gpt-5", provider: "openai" });
+  const modelsChecks = {
+    codexDriverId: codexDriver.id,
+    enrichedLabel: enrichedModel?.label,
+    gatewayAvailable: gwProvider.available,
+    gatewayDiscovered: gwDiscovered.length,
+    observed: modelObs !== null && observedEvents === 1,
+    piDriverId: piDriver.id,
+    usageCost,
+    vercelAvailable: vcProvider.available,
+    vercelDiscovered: vcDiscovered.length,
+  };
 
   const workspaces = new Workspaces({ store: new MemoryWorkspaceStore() });
   const listedWorkspaces = await workspaces.list();
@@ -427,6 +558,7 @@ globalThis.__smokeResult = (async () => {
     libChecks,
     marblesItems: marblesWorkspace.input.definitions?.length ?? 0,
     marblesRunOutput,
+    modelsChecks,
     modelsReady: Array.isArray(models.providers),
     modulesCount: listedModules.items.length,
     pageItems: page.items,
@@ -630,6 +762,17 @@ describe("Non-Node V8 isolate smoke test", () => {
       },
       marblesItems: 2,
       marblesRunOutput: "hi v8",
+      modelsChecks: {
+        codexDriverId: "codex",
+        enrichedLabel: "GPT-5 mini",
+        gatewayAvailable: true,
+        gatewayDiscovered: 1,
+        observed: true,
+        piDriverId: "pi",
+        usageCost: 1.25,
+        vercelAvailable: true,
+        vercelDiscovered: 1,
+      },
       modelsReady: true,
       modulesCount: 0,
       pageItems: ["a", "b"],
