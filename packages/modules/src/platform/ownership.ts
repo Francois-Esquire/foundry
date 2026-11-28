@@ -91,8 +91,8 @@ export function resolveModuleOwnership(
 export function leaseExpiryAt(
   ownership: ResolvedModuleOwnership,
   now: Timestamp
-): Date | null {
-  return ownership.ttlMs === undefined ? null : new Date(now + ownership.ttlMs);
+): Timestamp | null {
+  return ownership.ttlMs === undefined ? null : now + ownership.ttlMs;
 }
 
 export function canClaimInstallationLease(
@@ -107,7 +107,7 @@ export function canClaimInstallationLease(
     return true;
   }
   if (installation.leaseExpiresAt !== null) {
-    return installation.leaseExpiresAt.getTime() <= now;
+    return installation.leaseExpiresAt <= now;
   }
   return false;
 }
@@ -124,7 +124,7 @@ export async function isInstallationOwnerDead(
   if (policy.kind === "process") {
     if (installation.holder === null) {
       if (installation.leaseExpiresAt !== null) {
-        return installation.leaseExpiresAt.getTime() <= now;
+        return installation.leaseExpiresAt <= now;
       }
       return true;
     }
@@ -139,12 +139,12 @@ export async function isInstallationOwnerDead(
       }
     }
     if (installation.leaseExpiresAt !== null) {
-      return installation.leaseExpiresAt.getTime() <= now;
+      return installation.leaseExpiresAt <= now;
     }
     return false;
   }
   if (installation.leaseExpiresAt !== null) {
-    return installation.leaseExpiresAt.getTime() <= now;
+    return installation.leaseExpiresAt <= now;
   }
   if (installation.holder !== null) {
     return false;

@@ -387,7 +387,7 @@ async function planMaterialization(
     }
   }
 
-  addInstallationFilesMaterialization({
+  await addInstallationFilesMaterialization({
     copyIn,
     files: input.files,
     installationId: input.installationId,
@@ -403,7 +403,7 @@ async function planMaterialization(
   };
 }
 
-function addInstallationFilesMaterialization(input: {
+async function addInstallationFilesMaterialization(input: {
   readonly copyIn: Record<string, string | Uint8Array>;
   readonly files: PreparedInstallationFiles;
   readonly installationId: InstallationId;
@@ -411,7 +411,7 @@ function addInstallationFilesMaterialization(input: {
   readonly persistence: ModuleFilesPersistence;
   readonly supportsHostDir: boolean;
   readonly supportsVolume: boolean;
-}): void {
+}): Promise<void> {
   if (input.supportsHostDir && input.files.hostPath !== undefined) {
     input.mounts.push({
       access: "read-write",
@@ -433,7 +433,7 @@ function addInstallationFilesMaterialization(input: {
         kind: "volume",
         name:
           input.files.volumeName ??
-          defaultInstallationVolumeName(input.installationId),
+          (await defaultInstallationVolumeName(input.installationId)),
       },
       target: MODULE_FILES_ROOT,
     });
@@ -458,12 +458,14 @@ function supportedMountKinds(
   return capabilities.mounts ?? [];
 }
 
-function defaultInstallationVolumeName(installationId: InstallationId): string {
+async function defaultInstallationVolumeName(
+  installationId: InstallationId
+): Promise<string> {
   const sanitized = installationId
     .toLowerCase()
     .replaceAll(/[^a-z0-9._-]/g, "-")
     .slice(0, 120);
-  return `foundry-module-files-${sanitized || "default"}`;
+  return `foundry-module-files-${sanitized || "default"}-${await sha256Hex(new TextEncoder().encode(installationId))}`;
 }
 
 async function loadProgramFiles(

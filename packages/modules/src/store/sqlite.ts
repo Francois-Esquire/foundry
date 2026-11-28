@@ -984,10 +984,7 @@ function installationWhere(
     conditions.push(
       expected.leaseExpiresAt === null
         ? isNull(moduleInstallations.leaseExpiresAt)
-        : eq(
-            moduleInstallations.leaseExpiresAt,
-            expected.leaseExpiresAt.toISOString()
-          )
+        : eq(moduleInstallations.leaseExpiresAt, expected.leaseExpiresAt)
     );
   }
   return and(...conditions);

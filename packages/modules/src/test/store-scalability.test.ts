@@ -82,7 +82,7 @@ describe("Store scalability, atomic SQL CAS, D1 non-interactive mode, and mainta
       expectedLeaseExpiresAt: null,
       holder: "replica-a",
       installationId: inst.id,
-      leaseExpiresAt: new Date("2026-11-28T01:00:00.000Z"),
+      leaseExpiresAt: Date.parse("2026-11-28T01:00:00.000Z"),
       now: Date.parse("2026-11-28T00:01:00.000Z"),
       runtimeInstanceId: runtimeInstanceIdSchema.parse("rt-hot"),
     });
@@ -171,8 +171,8 @@ describe("Store scalability, atomic SQL CAS, D1 non-interactive mode, and mainta
       },
     });
 
-    const t1 = new Date("2026-11-28T01:00:00.000Z");
-    const t2 = new Date("2026-11-28T02:00:00.000Z");
+    const t1 = Date.parse("2026-11-28T01:00:00.000Z");
+    const t2 = Date.parse("2026-11-28T02:00:00.000Z");
     await regA.setInstallationLease({
       expectedGeneration: created.generation,
       expectedHolder: null,

@@ -1,6 +1,7 @@
 import type { ArtifactId, ContentId } from "@foundry/artifacts";
 import type { AuthorizationStore } from "@foundry/authorization/store";
 import type { Page, PageInput } from "@foundry/core/pagination";
+import type { Timestamp } from "@foundry/lib/time";
 
 import type { InstallationId, ModuleId } from "../domain";
 import type { Module, StoredInstallation, StoredManifest } from "../records";
@@ -10,7 +11,7 @@ export type { Module, StoredInstallation, StoredManifest } from "../records";
 export interface InstallationPrecondition {
   readonly generation: number;
   readonly holder?: string | null;
-  readonly leaseExpiresAt?: Date | null;
+  readonly leaseExpiresAt?: Timestamp | null;
 }
 
 export interface ModuleStorePreconditions {

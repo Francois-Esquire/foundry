@@ -136,7 +136,7 @@ function installation(value: unknown, at: string) {
       generation: number(fields, "generation", fieldAt),
       holder: nullableText(fields, "holder", fieldAt),
       id: text(fields, "id", fieldAt),
-      leaseExpiresAt: nullableDate(fields, "leaseExpiresAt", fieldAt),
+      leaseExpiresAt: nullableTimestamp(fields, "leaseExpiresAt", fieldAt),
       moduleId: text(fields, "moduleId", fieldAt),
       runtimeInstanceId: nullableText(fields, "runtimeInstanceId", fieldAt),
       startAttempts: number(fields, "startAttempts", fieldAt),
@@ -202,7 +202,7 @@ function captureInstallationLeases(
         : { holder: nullableText(fields, "holder", at) }),
       ...(fields.leaseExpiresAt === undefined
         ? {}
-        : { leaseExpiresAt: nullableDate(fields, "leaseExpiresAt", at) }),
+        : { leaseExpiresAt: nullableTimestamp(fields, "leaseExpiresAt", at) }),
     };
   }
   return copied;
@@ -236,14 +236,17 @@ function nullableText(
   return value;
 }
 
-function nullableDate(
+function nullableTimestamp(
   record: Readonly<Record<string, unknown>>,
   field: string,
   at: string
-): Date | null {
+): number | null {
   const value = record[field];
-  if (value !== null && !(value instanceof Date)) {
-    throw new TypeError(`${at}.${field} must be a Date or null`);
+  if (
+    value !== null &&
+    (typeof value !== "number" || !Number.isSafeInteger(value))
+  ) {
+    throw new TypeError(`${at}.${field} must be an epoch timestamp or null`);
   }
   return value;
 }

@@ -32,7 +32,7 @@ import { attempt } from "./program-teardown";
 
 export interface ActiveProgramRecord {
   readonly handle: ModuleProgramRuntimeHandle;
-  leaseExpiresAt: Date | null;
+  leaseExpiresAt: Timestamp | null;
   readonly runtime: ModuleRuntimeIdentity;
   readonly session: ModuleGatewaySession;
   stopRenewal?: () => void;
@@ -94,7 +94,7 @@ export function startLeaseRenewal(input: {
     if (expiresAt === null) {
       return false;
     }
-    const ms = expiresAt.getTime();
+    const ms = expiresAt;
     return Number.isNaN(ms) || ms <= now;
   };
 
@@ -107,7 +107,7 @@ export function startLeaseRenewal(input: {
     if (stopped || expiresAt === null) {
       return;
     }
-    const ms = expiresAt.getTime();
+    const ms = expiresAt;
     if (Number.isNaN(ms)) {
       loseLease();
       return;
@@ -283,7 +283,6 @@ export async function detachLiveProgram(input: {
       .setInstallationLease({
         expectedGeneration: active.runtime.generation,
         expectedHolder: input.ownership.holder,
-        expectedLeaseExpiresAt: active.leaseExpiresAt,
         holder: null,
         installationId: input.installationId,
         leaseExpiresAt: detachedLeaseExpiry,
@@ -291,14 +290,7 @@ export async function detachLiveProgram(input: {
         runtimeInstanceId: active.runtime.runtimeInstanceId,
       })
       .catch((error: unknown) => {
-        if (
-          !(
-            error instanceof ModuleStoreConflictError ||
-            error instanceof ModuleStoreNotFoundError
-          )
-        ) {
-          failures.push(error);
-        }
+        failures.push(error);
       });
   }
   if (failures.length > 0) {
@@ -379,7 +371,7 @@ async function recordAttachedLease(
   },
   installation: Installation,
   runtimeInstanceId: RuntimeInstanceId
-): Promise<Date | null> {
+): Promise<Timestamp | null> {
   const { ownership } = input;
   const now = input.now();
   const nextLeaseExpiresAt = leaseExpiryAt(ownership, now);

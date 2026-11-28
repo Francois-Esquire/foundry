@@ -95,7 +95,7 @@ export interface CreateInstallationInput {
 export interface InstallationTransitionInput {
   readonly expectedGeneration: number;
   readonly expectedHolder?: string | null;
-  readonly expectedLeaseExpiresAt?: Date | null;
+  readonly expectedLeaseExpiresAt?: Timestamp | null;
   readonly installationId: InstallationId;
   readonly now: Timestamp;
 }
@@ -103,7 +103,7 @@ export interface InstallationTransitionInput {
 export interface BeginInstallationTransitionInput
   extends InstallationTransitionInput {
   readonly holder?: string | null;
-  readonly leaseExpiresAt?: Date | null;
+  readonly leaseExpiresAt?: Timestamp | null;
   readonly resetStartAttempts?: boolean;
   readonly runtimeInstanceId?: RuntimeInstanceId | null;
   readonly status: Extract<InstallationStatus, "starting" | "stopping">;
@@ -112,7 +112,7 @@ export interface BeginInstallationTransitionInput
 export interface SettleInstallationStatusInput
   extends InstallationTransitionInput {
   readonly holder?: string | null;
-  readonly leaseExpiresAt?: Date | null;
+  readonly leaseExpiresAt?: Timestamp | null;
   readonly runtimeInstanceId?: RuntimeInstanceId | null;
   readonly status: Extract<
     InstallationStatus,
@@ -132,7 +132,7 @@ export interface SetInstallationContainerIdInput
 
 export interface SetInstallationLeaseInput extends InstallationTransitionInput {
   readonly holder: string | null;
-  readonly leaseExpiresAt: Date | null;
+  readonly leaseExpiresAt: Timestamp | null;
   readonly runtimeInstanceId?: RuntimeInstanceId | null;
 }
 
@@ -852,8 +852,8 @@ function atPrecondition(
     );
   }
   if (target.expectedLeaseExpiresAt !== undefined) {
-    const actualMs = checked.installation.leaseExpiresAt?.getTime() ?? null;
-    const expectedMs = target.expectedLeaseExpiresAt?.getTime() ?? null;
+    const actualMs = checked.installation.leaseExpiresAt ?? null;
+    const expectedMs = target.expectedLeaseExpiresAt ?? null;
     if (actualMs !== expectedMs) {
       throw new ModuleStoreConflictError(
         `Installation ${target.installationId} lease expiry changed`
@@ -888,7 +888,7 @@ function settledLeasePatch(
   const terminal = owned.status === "disabled" || owned.status === "failed";
   const patch: {
     holder?: string | null;
-    leaseExpiresAt?: Date | null;
+    leaseExpiresAt?: Timestamp | null;
     runtimeInstanceId?: RuntimeInstanceId | null;
   } = {};
   if (owned.holder !== undefined) {

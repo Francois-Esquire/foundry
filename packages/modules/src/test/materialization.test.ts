@@ -35,6 +35,8 @@ import {
 } from "./helpers/cloud-runtime";
 import { STRICT_MANIFEST } from "./helpers/module-fixture";
 
+const LEASE_VOLUME_NAME = /^foundry-module-files-lease-keep-inst-[a-f0-9]{64}$/;
+
 describe("Materialization, driver capability preflight, lifetime wiring, and safe detach", () => {
   it("checks DriverCapabilities and non-durable installation persistence upfront in platform preflight", async () => {
     const manifest = parseModuleManifest(STRICT_MANIFEST);
@@ -387,7 +389,7 @@ describe("Materialization, driver capability preflight, lifetime wiring, and saf
         id: "installation-files",
         source: {
           kind: "volume",
-          name: "foundry-module-files-lease-keep-inst",
+          name: expect.stringMatching(LEASE_VOLUME_NAME),
         },
         target: MODULE_FILES_ROOT,
       },

@@ -79,7 +79,7 @@ export function describeModuleStoreCasAndManifestPaging(input: {
     async () => {
       const target = await input.store();
       const owner = input.module("cas");
-      const leaseAt = new Date("2026-11-28T01:00:00.000Z");
+      const leaseAt = Date.parse("2026-11-28T01:00:00.000Z");
       const initial = input.installation("inst", owner, {
         installation: {
           generation: 1,
@@ -99,7 +99,7 @@ export function describeModuleStoreCasAndManifestPaging(input: {
         installation: {
           generation: 2,
           holder: "replica-b",
-          leaseExpiresAt: new Date("2026-11-28T02:00:00.000Z"),
+          leaseExpiresAt: Date.parse("2026-11-28T02:00:00.000Z"),
         },
       });
       await expect(

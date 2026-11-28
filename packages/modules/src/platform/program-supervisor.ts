@@ -1,6 +1,7 @@
 import type { ContentId } from "@foundry/artifacts";
 import { withAbort } from "@foundry/lib/abort";
 import { KeyedQueue } from "@foundry/lib/keyed-queue";
+import type { Timestamp } from "@foundry/lib/time";
 import { type Clock, systemClock } from "@foundry/lib/time";
 import { createBackgroundTasks, type WaitUntil } from "../background-tasks";
 import type { Installation, InstallationId, ModuleVersion } from "../domain";
@@ -236,7 +237,7 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
     readonly installationId: InstallationId;
     readonly expectedGeneration?: number;
     readonly expectedHolder?: string | null;
-    readonly expectedLeaseExpiresAt?: Date | null;
+    readonly expectedLeaseExpiresAt?: Timestamp | null;
     readonly reason: string;
   }): Promise<void> {
     return this.#turns.run(request.installationId, async () => {

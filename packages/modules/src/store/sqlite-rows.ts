@@ -5,6 +5,7 @@ import {
   storableText,
   UNSTORABLE_TEXT,
 } from "@foundry/lib/sqlite";
+import type { Timestamp } from "@foundry/lib/time";
 
 import type { InstallationId, ModuleId } from "../domain";
 import { ModuleStoreConflictError } from "../errors";
@@ -74,10 +75,10 @@ function loadLeasePreconditions(
     if (
       expected.leaseExpiresAt !== undefined &&
       expected.leaseExpiresAt !== null &&
-      Number.isNaN(expected.leaseExpiresAt.getTime())
+      !storableNumber(expected.leaseExpiresAt)
     ) {
       throw new RangeError(
-        `preconditions.installationLeases[${JSON.stringify(id)}].leaseExpiresAt is not a valid Date`
+        `preconditions.installationLeases[${JSON.stringify(id)}].leaseExpiresAt is not a valid timestamp`
       );
     }
     const existing = target.get(id as InstallationId);
@@ -99,7 +100,7 @@ export function assertInstallationMatch(
     | {
         readonly generation: number;
         readonly holder: string | null;
-        readonly leaseExpiresAt: string | null;
+        readonly leaseExpiresAt: Timestamp | null;
       }
     | undefined,
   expected: InstallationExpectation
@@ -122,16 +123,13 @@ export function assertInstallationMatch(
       `Installation ${id} holder is ${String(row.holder)}, not ${String(expected.holder)}`
     );
   }
-  if (expected.leaseExpiresAt !== undefined) {
-    const expectedIso =
-      expected.leaseExpiresAt === null
-        ? null
-        : expected.leaseExpiresAt.toISOString();
-    if (row.leaseExpiresAt !== expectedIso) {
-      throw new ModuleStoreConflictError(
-        `Installation ${id} lease expiry changed`
-      );
-    }
+  if (
+    expected.leaseExpiresAt !== undefined &&
+    row.leaseExpiresAt !== expected.leaseExpiresAt
+  ) {
+    throw new ModuleStoreConflictError(
+      `Installation ${id} lease expiry changed`
+    );
   }
 }
 
@@ -193,7 +191,7 @@ function installationRow(
     leaseExpiresAt:
       installation.leaseExpiresAt === null
         ? null
-        : instant(installation.leaseExpiresAt, field("leaseExpiresAt")),
+        : integer(installation.leaseExpiresAt, field("leaseExpiresAt")),
     moduleId: text(installation.moduleId, field("moduleId")),
     runtimeInstanceId:
       installation.runtimeInstanceId === null
@@ -216,8 +214,7 @@ export function installationOf(
       generation: row.generation,
       holder: row.holder,
       id: row.id,
-      leaseExpiresAt:
-        row.leaseExpiresAt === null ? null : new Date(row.leaseExpiresAt),
+      leaseExpiresAt: row.leaseExpiresAt,
       moduleId: row.moduleId,
       runtimeInstanceId: row.runtimeInstanceId,
       startAttempts: row.startAttempts,
@@ -239,13 +236,6 @@ function text<T extends string>(value: T, field: string): T {
     throw unstorable(field, UNSTORABLE_TEXT);
   }
   return value;
-}
-
-function instant(value: Date, field: string): string {
-  if (!(value instanceof Date) || Number.isNaN(value.getTime())) {
-    throw unstorable(field, `${describe(value)} is not a valid Date`);
-  }
-  return value.toISOString();
 }
 
 function integer(value: number, field: string): number {
@@ -357,7 +347,16 @@ export function assertAtomicNonTransactionalCommit(
     rows.installations.length +
     rows.manifests.length +
     rows.modules.length;
-  if (preconditionCount > 1 || operationCount > 1) {
+  const installationId = preconditions.installations.keys().next().value;
+  const moduleId = preconditions.modules.keys().next().value;
+  const predicateConsumed =
+    (installationId !== undefined &&
+      (write.deleteInstallations?.includes(installationId) ||
+        rows.installations.some((row) => row.id === installationId))) ||
+    (moduleId !== undefined &&
+      (write.deleteModules?.includes(moduleId) ||
+        rows.modules.some((row) => row.id === moduleId)));
+  if (preconditionCount > 1 || operationCount > 1 || !predicateConsumed) {
     throw new ModuleStoreConflictError(
       "Non-transactional SQLite mode only supports atomic single-operation conditional commits"
     );

@@ -7,7 +7,13 @@ import { moduleIdSchema, runtimeInstanceIdSchema } from "../domain";
 import { ModuleStoreConflictError } from "../errors";
 import { createModuleGateway } from "../gateway/module-gateway";
 import type { ModuleTransport } from "../gateway/types";
+import { resolveModuleOwnership } from "../platform/ownership";
 import { createModulePlatform } from "../platform/platform";
+import {
+  type ActiveProgramRecord,
+  detachLiveProgram,
+  startLeaseRenewal,
+} from "../platform/program-attachment";
 import { createModuleProgramSupervisor } from "../platform/program-supervisor";
 import { type ModuleDatabase, SqliteModuleStore } from "../store/sqlite";
 import {
@@ -22,6 +28,164 @@ import { libsqlDatabases } from "./helpers/sqlite";
 const memoryDb = libsqlDatabases("memory");
 
 describe("C1 adversarial regression guards", () => {
+  it("relinquishes ownership while a committed renewal response is pending", async () => {
+    const fixture = await createCloudModuleFixture();
+    const runtimeInstanceId = runtimeInstanceIdSchema.parse("renewal-runtime");
+    const starting = await fixture.store.beginInstallationTransition({
+      expectedGeneration: 0,
+      holder: "a",
+      installationId: fixture.installationId,
+      leaseExpiresAt: 3000,
+      now: 0,
+      status: "starting",
+    });
+    await fixture.store.settleInstallationStatus({
+      expectedGeneration: starting.generation,
+      holder: "a",
+      installationId: fixture.installationId,
+      leaseExpiresAt: 3000,
+      now: 0,
+      runtimeInstanceId,
+      status: "active",
+    });
+    const runtime = {
+      contentId: fixture.version.contentId,
+      generation: starting.generation,
+      installationId: fixture.installationId,
+      runtimeInstanceId,
+    };
+    const { transport } = createIdleTransport();
+    const session = await createModuleGateway({ store: fixture.store }).connect(
+      { capabilities: [], runtime, transport }
+    );
+    const active: ActiveProgramRecord = {
+      handle: {
+        detach: () => Promise.resolve(),
+        runtimeInstanceId,
+        stop: () => Promise.resolve(),
+        transport,
+      },
+      leaseExpiresAt: 3000,
+      runtime,
+      session,
+    };
+    const committed = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<void>();
+    const store = {
+      setInstallationLease: async (
+        input: Parameters<typeof fixture.store.setInstallationLease>[0]
+      ) => {
+        const result = await fixture.store.setInstallationLease(input);
+        if (input.holder === "a") {
+          committed.resolve();
+          await response.promise;
+        }
+        return result;
+      },
+    };
+    const ownership = resolveModuleOwnership({
+      holder: "a",
+      kind: "lease",
+      renewIntervalMs: 1,
+      ttlMs: 3000,
+    });
+    active.stopRenewal = startLeaseRenewal({
+      active,
+      installationId: fixture.installationId,
+      now: () => 10,
+      onLeaseLost: () => undefined,
+      ownership,
+      store,
+    });
+    try {
+      await committed.promise;
+      await detachLiveProgram({
+        active,
+        installationId: fixture.installationId,
+        now: () => 10,
+        ownership,
+        reason: "handoff",
+        store,
+      });
+      expect(
+        (await fixture.store.getGatewayContext(fixture.installationId))
+          ?.installation.holder
+      ).toBeNull();
+    } finally {
+      active.stopRenewal();
+      response.resolve();
+      await session.close("test complete");
+    }
+  });
+  it("rejects a D1 condition on a different row before writing", async () => {
+    const store = new SqliteModuleStore({
+      database: await memoryDb.open(),
+      maintainPositions: false,
+      scope: "d1-unrelated-condition",
+      transactions: false,
+    });
+    const a = {
+      artifactId: "old" as ArtifactId,
+      id: moduleIdSchema.parse("a"),
+    };
+    const b = {
+      artifactId: "before" as ArtifactId,
+      id: moduleIdSchema.parse("b"),
+    };
+    await store.commit({ putModules: [a, b] });
+    await expect(
+      store.commit({
+        preconditions: { moduleArtifactIds: { [a.id]: a.artifactId } },
+        putModules: [{ ...b, artifactId: "after" as ArtifactId }],
+      })
+    ).rejects.toBeInstanceOf(ModuleStoreConflictError);
+    expect(await store.getModule(b.id)).toEqual(b);
+  });
+
+  it("keeps distinct installation IDs on distinct writable volumes", async () => {
+    const volumes: unknown[] = [];
+    for (const installationName of ["Tenant/A", "tenant-a"]) {
+      const fixture = await createCloudModuleFixture({ installationName });
+      const driver = createCloudFakeDriver();
+      const { startService, stopService } = createServiceSpies();
+      const containers = wrapContainerServices(
+        createContainers({
+          driver,
+          instanceLabel: "volume-collision",
+          mountTargetRoot: "/foundry",
+          store: new MemoryContainerStore(),
+        }),
+        startService,
+        stopService
+      );
+      const platform = createModulePlatform({
+        artifacts: fixture.artifacts,
+        containers,
+        fetch: vi.fn<typeof fetch>(() => Promise.resolve(new Response("ok"))),
+        files: createStubFiles(),
+        providers: [],
+        store: fixture.store,
+        transport: {
+          connect: () => Promise.resolve(createIdleTransport().transport),
+        },
+      });
+      try {
+        await platform.programs.start({
+          expectedGeneration: 0,
+          installationId: fixture.installationId,
+          launch: {
+            files: "installation",
+            resources: { cpus: 1, memoryBytes: 268_435_456 },
+          },
+        });
+        volumes.push(driver.handles[0]?.spec.mounts[0]?.source);
+      } finally {
+        await platform.programs.shutdown("test complete");
+      }
+    }
+    expect(volumes[0]).toBeDefined();
+    expect(volumes[0]).not.toEqual(volumes[1]);
+  });
   it("refuses start() without stopping a foreign holder's live container", async () => {
     const fixture = await createCloudModuleFixture({
       installationName: "live-foreign-start",
@@ -31,7 +195,7 @@ describe("C1 adversarial regression guards", () => {
       expectedGeneration: fixture.installation.generation,
       holder: "replica-a",
       installationId: fixture.installationId,
-      leaseExpiresAt: new Date("2026-11-28T01:00:00.000Z"),
+      leaseExpiresAt: Date.parse("2026-11-28T01:00:00.000Z"),
       now: Date.parse("2026-11-28T00:00:00.000Z"),
       status: "starting",
     });
@@ -45,7 +209,7 @@ describe("C1 adversarial regression guards", () => {
       expectedGeneration: active.generation,
       holder: "replica-a",
       installationId: fixture.installationId,
-      leaseExpiresAt: new Date("2026-11-28T01:00:00.000Z"),
+      leaseExpiresAt: Date.parse("2026-11-28T01:00:00.000Z"),
       now: Date.parse("2026-11-28T00:00:02.000Z"),
       runtimeInstanceId: runtimeInstanceIdSchema.parse("rt-a"),
       status: "active",

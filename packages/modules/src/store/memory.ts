@@ -460,8 +460,8 @@ class Tables {
         );
       }
       if (expected.leaseExpiresAt !== undefined) {
-        const actualMs = actual.leaseExpiresAt?.getTime() ?? null;
-        const expectedMs = expected.leaseExpiresAt?.getTime() ?? null;
+        const actualMs = actual.leaseExpiresAt ?? null;
+        const expectedMs = expected.leaseExpiresAt ?? null;
         if (actualMs !== expectedMs) {
           throw new ModuleStoreConflictError(
             `Installation ${id} lease expiry changed`

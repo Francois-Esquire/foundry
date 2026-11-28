@@ -40,7 +40,7 @@ export const installationSchema = z
     generation: z.number().int().nonnegative(),
     holder: z.string().min(1).nullable(),
     id: installationIdSchema,
-    leaseExpiresAt: z.date().nullable(),
+    leaseExpiresAt: z.int().nullable(),
     moduleId: moduleIdSchema,
     runtimeInstanceId: runtimeInstanceIdSchema.nullable(),
     startAttempts: z.number().int().nonnegative(),

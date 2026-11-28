@@ -66,7 +66,7 @@ export const moduleInstallations = sqliteTable(
     generation: integer("generation").notNull(),
     holder: text("holder"),
     id: text("id").$type<InstallationId>().notNull(),
-    leaseExpiresAt: text("lease_expires_at"),
+    leaseExpiresAt: integer("lease_expires_at"),
     moduleId: text("module_id").$type<ModuleId>().notNull(),
     position: integer("position").notNull(),
     runtimeInstanceId: text("runtime_instance_id").$type<RuntimeInstanceId>(),

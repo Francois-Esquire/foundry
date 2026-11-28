@@ -175,8 +175,7 @@ export function copyInstallation(value: Installation): Installation {
     generation: value.generation,
     holder: value.holder,
     id: value.id,
-    leaseExpiresAt:
-      value.leaseExpiresAt === null ? null : new Date(value.leaseExpiresAt),
+    leaseExpiresAt: value.leaseExpiresAt,
     moduleId: value.moduleId,
     runtimeInstanceId: value.runtimeInstanceId,
     startAttempts: value.startAttempts,

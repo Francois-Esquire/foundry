@@ -74,16 +74,14 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
     const initialLease = (
       await fixture.store.getGatewayContext(fixture.installationId)
     )?.installation.leaseExpiresAt;
-    expect(initialLease).toBeInstanceOf(Date);
+    expect(typeof initialLease).toBe("number");
 
     await new Promise((resolve) => setTimeout(resolve, 130));
 
     const renewedLease = (
       await fixture.store.getGatewayContext(fixture.installationId)
     )?.installation.leaseExpiresAt;
-    expect(renewedLease?.getTime()).toBeGreaterThan(
-      initialLease?.getTime() ?? 0
-    );
+    expect(renewedLease).toBeGreaterThan(initialLease ?? 0);
 
     const recovery = createModuleRuntimeRecovery({
       ownership: { holder: "replica-b", kind: "lease", ttlMs: 80 },
@@ -260,7 +258,7 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
       expectedGeneration: 0,
       holder: "replica-a",
       installationId,
-      leaseExpiresAt: new Date(nowMs - 1000),
+      leaseExpiresAt: nowMs - 1000,
       now: nowMs - 65_000,
       status: "starting",
     });
@@ -268,7 +266,7 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
       expectedGeneration: 1,
       holder: "replica-a",
       installationId,
-      leaseExpiresAt: new Date(nowMs - 1000),
+      leaseExpiresAt: nowMs - 1000,
       now: nowMs - 65_000,
       runtimeInstanceId: runtimeInstanceIdSchema.parse("rt-race"),
       status: "active",
@@ -283,10 +281,10 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
           await mod.store.setInstallationLease({
             expectedGeneration: 1,
             expectedHolder: "replica-a",
-            expectedLeaseExpiresAt: new Date(nowMs - 1000),
+            expectedLeaseExpiresAt: nowMs - 1000,
             holder: "replica-a",
             installationId,
-            leaseExpiresAt: new Date(nowMs + 60_000),
+            leaseExpiresAt: nowMs + 60_000,
             now: nowMs,
             runtimeInstanceId: runtimeInstanceIdSchema.parse("rt-race"),
           });
@@ -309,7 +307,7 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
     ).toMatchObject({
       generation: 1,
       holder: "replica-a",
-      leaseExpiresAt: new Date(nowMs + 60_000),
+      leaseExpiresAt: nowMs + 60_000,
       runtimeInstanceId: "rt-race",
       status: "active",
     });

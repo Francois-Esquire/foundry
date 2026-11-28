@@ -1,4 +1,5 @@
 import type { ContentId } from "@foundry/artifacts";
+import type { Timestamp } from "@foundry/lib/time";
 import type { ContainerLifetime } from "@foundry/sandbox";
 import type { ModuleAccess } from "../access";
 import type {
@@ -104,7 +105,7 @@ export interface ModuleProgramSupervisor {
     readonly installationId: InstallationId;
     readonly expectedGeneration?: number;
     readonly expectedHolder?: string | null;
-    readonly expectedLeaseExpiresAt?: Date | null;
+    readonly expectedLeaseExpiresAt?: Timestamp | null;
     readonly reason: string;
   }): Promise<void>;
   viewEndpoint(input: { readonly installationId: InstallationId }): Promise<{

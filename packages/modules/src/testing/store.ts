@@ -78,7 +78,7 @@ export function describeModuleStore(
           createdAt: Date.parse("2026-11-01T00:00:00.001Z"),
           generation: 7,
           holder: "replica-a",
-          leaseExpiresAt: new Date("2026-11-01T00:05:00.000Z"),
+          leaseExpiresAt: Date.parse("2026-11-01T00:05:00.000Z"),
           runtimeInstanceId: "runtime-1" as RuntimeInstanceId,
           startAttempts: 2,
           status: "active",
