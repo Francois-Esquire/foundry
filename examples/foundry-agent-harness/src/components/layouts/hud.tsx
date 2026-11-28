@@ -87,7 +87,10 @@ export function hudGeometry({ height, width }: Size, judged = false) {
   const results = judged && body - STEPS - GOAL - card >= CONVERSATION_MIN;
   return {
     main,
-    page: body - STEPS - GOAL - FRAME - PAGE_OVERLAP - (results ? card : 0),
+    page: Math.max(
+      1,
+      body - STEPS - GOAL - FRAME - PAGE_OVERLAP - (results ? card : 0)
+    ),
     portrait,
     rail,
     results,
@@ -197,7 +200,6 @@ export function HudLayout({
           <box flexDirection="column" flexShrink={0} width={RAIL_WIDTH}>
             <Plate icon="☻" meta={health} title={avatar.toUpperCase()}>
               <PortraitBay
-                focused={false}
                 portrait={portrait}
                 quip={quipFor(thread, health)}
                 size={geometry.portrait}

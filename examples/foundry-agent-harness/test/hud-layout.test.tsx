@@ -351,6 +351,11 @@ describe("the geometry", () => {
     expect(geometry.rows).toEqual(rows);
   });
 
+  test("the scroll page never drops below one row", () => {
+    expect(hudGeometry({ height: 13, width: 120 }).page).toBe(1);
+    expect(hudGeometry({ height: 8, width: 120 }).page).toBe(1);
+  });
+
   test("the results card takes its rows from the page when it fits", () => {
     const tall = { height: 44, width: 120 };
     expect(hudGeometry(tall, true).results).toBe(true);

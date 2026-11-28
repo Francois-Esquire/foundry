@@ -3,12 +3,10 @@ import { hud } from "@/model/palette";
 import type { PortraitSize } from "@/model/sprite";
 
 export function PortraitBay({
-  focused,
   portrait,
   quip,
   size,
 }: {
-  readonly focused: boolean;
   readonly portrait: ReactNode;
   readonly quip: string;
   readonly size: PortraitSize;
@@ -19,7 +17,6 @@ export function PortraitBay({
         {portrait}
         <box flexDirection="column" flexShrink={1} justifyContent="center">
           <text fg={hud.bright}>{`❝ ${quip} ❞`}</text>
-          {focused ? <text fg={hud.dim}>↑/↓ change avatar</text> : null}
         </box>
       </box>
     );
@@ -34,7 +31,7 @@ export function PortraitBay({
         justifyContent="center"
       >
         <text fg={hud.bright} wrapMode="none">
-          {focused ? `◂ ❝ ${quip} ❞ ▸` : `❝ ${quip} ❞`}
+          {`❝ ${quip} ❞`}
         </text>
       </box>
     </box>

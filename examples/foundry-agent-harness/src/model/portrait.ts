@@ -60,20 +60,13 @@ export interface PortraitScene {
   readonly dots: readonly Dot[];
   readonly flash: boolean;
   readonly health: Health;
-  readonly poses: readonly Pose[];
+  readonly pose: Pose | null;
   readonly shake: number;
 }
 
 function chance(a: number, b: number, salt: number): number {
   const wave = Math.sin(a * 127.1 + b * 311.7 + salt * 74.7) * 43_758.5453;
   return wave - Math.floor(wave);
-}
-
-function glance(avatar: Avatar, pose: Pose, at: number) {
-  if (!avatar.sheet.poses.includes(pose)) {
-    return at < BLINK_TICKS ? "blink" : null;
-  }
-  return at < GLANCE_TICKS ? pose : null;
 }
 
 function idlePose({ avatar, frame, seed }: PortraitMoment): Pose | null {
@@ -87,10 +80,10 @@ function idlePose({ avatar, frame, seed }: PortraitMoment): Pose | null {
     return at < BLINK_TICKS || second ? "blink" : null;
   }
   if (roll < GLANCE_LEFT) {
-    return glance(avatar, "left", at);
+    return at < GLANCE_TICKS ? "left" : null;
   }
   if (roll < GLANCE_RIGHT) {
-    return glance(avatar, "right", at);
+    return at < GLANCE_TICKS ? "right" : null;
   }
   if (avatar.flicker && roll < FLICKER) {
     const lit = chance(seed, Math.floor(frame / 2), 2) < FLICKER_ODDS;
@@ -183,13 +176,9 @@ export function portraitScene(moment: PortraitMoment): PortraitScene {
   const severity = HEALTH.indexOf(health);
   const since = hurtAt === null ? -1 : frame - hurtAt;
   const hurting = since >= 0 && since < HURT_TICKS;
-  const idle = idlePose(moment);
-  const face = hurting
-    ? (avatar.hurt[since % avatar.hurt.length] ?? [])
-    : [idle];
-  const poses = face.filter(
-    (pose): pose is Pose => pose !== null && avatar.sheet.poses.includes(pose)
-  );
+  const pose = hurting
+    ? (avatar.hurt[since % avatar.hurt.length] ?? null)
+    : idlePose(moment);
   const spray = hurting
     ? splatter(avatar.wound, seed + (hurtAt ?? 0), since, severity)
     : [];
@@ -198,7 +187,7 @@ export function portraitScene(moment: PortraitMoment): PortraitScene {
     dots: [...ambient(avatar.wound, seed, frame, severity), ...spray],
     flash: hurting && since === 0,
     health,
-    poses,
+    pose,
     shake: hurting && since < SHAKE_TICKS ? shift : 0,
   };
 }
@@ -248,23 +237,11 @@ export function paintPortrait(
   const { cell } = sheet;
   const stride = HEALTH.length * cell * 4;
   const column = HEALTH.indexOf(scene.health) * cell * 4;
+  const row = scene.pose === null ? 0 : sheet.poses.indexOf(scene.pose) + 1;
   const pixels = new Uint8Array(cell * cell * 4);
   for (let y = 0; y < cell; y += 1) {
-    const from = y * stride + column;
+    const from = (row * cell + y) * stride + column;
     pixels.set(atlas.subarray(from, from + cell * 4), y * cell * 4);
-  }
-  for (const pose of scene.poses) {
-    const top = (sheet.poses.indexOf(pose) + 1) * cell;
-    if (top === 0) {
-      continue;
-    }
-    for (let at = 0; at < pixels.length; at += 4) {
-      const y = Math.floor(at / (cell * 4));
-      const from = (top + y) * stride + column + (at % (cell * 4));
-      if (atlas[from + 3] === 255) {
-        pixels.set(atlas.subarray(from, from + 3), at);
-      }
-    }
   }
   for (const dot of scene.dots) {
     drawDot(pixels, cell, dot);

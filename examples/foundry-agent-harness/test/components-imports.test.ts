@@ -278,14 +278,17 @@ function parse(path: string, text: string): ts.SourceFile {
 }
 
 async function filesUnder(directory: string): Promise<ts.SourceFile[]> {
-  const names = await readdir(directory, { recursive: true });
+  const names = (await readdir(directory, { recursive: true })).filter((name) =>
+    SOURCE_FILE.test(name)
+  );
+  if (names.length === 0) {
+    throw new Error(`No source files under ${directory}`);
+  }
   return Promise.all(
-    names
-      .filter((name) => SOURCE_FILE.test(name))
-      .map(async (name) => {
-        const path = resolve(directory, name);
-        return parse(path, await readFile(path, "utf8"));
-      })
+    names.map(async (name) => {
+      const path = resolve(directory, name);
+      return parse(path, await readFile(path, "utf8"));
+    })
   );
 }
 

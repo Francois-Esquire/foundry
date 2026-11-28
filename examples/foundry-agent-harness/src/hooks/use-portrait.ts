@@ -63,11 +63,17 @@ export function usePortrait(moment: PortraitMoment): NativeImage | null {
   } | null>(null);
   useEffect(() => {
     let current = true;
-    atlasOf(sheet).then((atlas) => {
-      if (current) {
-        setLoaded({ atlas, sheet });
+    const load = async () => {
+      try {
+        const atlas = await atlasOf(sheet);
+        if (current) {
+          setLoaded({ atlas, sheet });
+        }
+      } catch {
+        atlases.delete(sheet.file);
       }
-    });
+    };
+    load();
     return () => {
       current = false;
     };

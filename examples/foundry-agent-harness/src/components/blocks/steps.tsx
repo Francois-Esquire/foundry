@@ -1,8 +1,7 @@
 import { hud } from "@/model/palette";
+import { spinnerFrame } from "@/model/spinner";
 import { type Chip, fitSteps } from "@/model/steps";
 import type { Todo } from "@/model/thread";
-
-const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 function look(step: Chip, frame: number) {
   if (step.status === "success") {
@@ -12,7 +11,7 @@ function look(step: Chip, frame: number) {
     return {
       bg: hud.amber,
       fg: hud.ink,
-      icon: SPINNER[frame % SPINNER.length] ?? "⠋",
+      icon: spinnerFrame(frame),
       link: hud.amber,
     };
   }
@@ -41,7 +40,7 @@ export function Steps({
   if (planning) {
     return (
       <text fg={hud.amber} wrapMode="none">
-        {`${SPINNER[frame % SPINNER.length]} Planning the goal into to-dos`}
+        {`${spinnerFrame(frame)} Planning the goal into to-dos`}
       </text>
     );
   }

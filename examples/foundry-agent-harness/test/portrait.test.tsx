@@ -10,7 +10,7 @@ import {
   paintPortrait,
   portraitScene,
 } from "../src/model/portrait";
-import { HEALTH, type Health } from "../src/model/sprite";
+import { HEALTH, type Health, type Pose } from "../src/model/sprite";
 import { frameWith, mount, unmount } from "./helpers/render";
 
 const HIT_AT = 40;
@@ -59,16 +59,15 @@ describe.each(everyAvatar)("$name", (avatar) => {
     portraitScene({ avatar, frame, health, hurtAt, seed: 3 });
 
   test("only strikes poses its sheet has", () => {
-    for (const pose of avatar.hurt.flat()) {
-      expect(avatar.sheet.poses).toContain(pose);
-    }
+    const struck = new Set<string | null>(avatar.hurt);
     for (const health of HEALTH) {
       for (let frame = 0; frame < 400; frame += 1) {
-        for (const pose of at(frame, HIT_AT, health).poses) {
-          expect(avatar.sheet.poses).toContain(pose);
-        }
+        struck.add(at(frame, HIT_AT, health).pose);
       }
     }
+    struck.delete(null);
+    expect(avatar.sheet.poses).toEqual(expect.arrayContaining([...struck]));
+    expect(struck.size).toBeGreaterThan(1);
   });
 
   test("moves while idle, the same way each time, and differs by seed", () => {
@@ -78,15 +77,13 @@ describe.each(everyAvatar)("$name", (avatar) => {
           portraitScene({ avatar, frame, health: "fresh", hurtAt: null, seed })
         )
       );
-    const moves = avatar.sheet.poses.length > 0;
-    expect(new Set(scenes(1)).size).toBeGreaterThan(moves ? 1 : 0);
+    expect(new Set(scenes(1)).size).toBeGreaterThan(1);
     expect(scenes(1)).toEqual(scenes(1));
-    expect(JSON.stringify(scenes(1)) !== JSON.stringify(scenes(2))).toBe(moves);
+    expect(scenes(1)).not.toEqual(scenes(2));
   });
 
   test("reacts to a hit for the hurt window and then recovers", () => {
-    const winces = avatar.hurt.length > 0 ? HURT_TICKS : 1;
-    for (let since = 0; since < winces; since += 1) {
+    for (let since = 0; since < HURT_TICKS; since += 1) {
       expect(at(HIT_AT + since, HIT_AT)).not.toEqual(at(HIT_AT + since, null));
     }
     expect(at(HIT_AT, HIT_AT).flash).toBe(true);
@@ -115,16 +112,23 @@ describe.each(everyAvatar)("$name", (avatar) => {
   });
 });
 
-test("a pose the sheet lacks leaves the picture alone", () => {
+test("a pose paints its own row and a pose the sheet lacks paints the resting one", () => {
   const [avatar] = avatars;
   const { cell } = avatar.sheet;
-  const atlas = new Uint8Array(
-    HEALTH.length * cell * (avatar.sheet.poses.length + 1) * cell * 4
-  ).fill(200);
+  const rows = avatar.sheet.poses.length + 1;
+  const row = HEALTH.length * cell * cell * 4;
+  const atlas = new Uint8Array(rows * row).fill(255);
+  for (let at = 0; at < rows; at += 1) {
+    atlas.fill(at * 40, at * row, (at + 1) * row);
+  }
   const scene = { dots: [], flash: false, health: "fresh", shake: 0 } as const;
-  expect(
-    paintPortrait(avatar.sheet, atlas, { ...scene, poses: ["glow"] })
-  ).toEqual(paintPortrait(avatar.sheet, atlas, { ...scene, poses: [] }));
+  const paint = (pose: Pose | null) =>
+    paintPortrait(avatar.sheet, atlas, { ...scene, pose });
+
+  expect(new Set(paint(null))).toEqual(new Set([0]));
+  expect(new Set(paint("blink"))).toEqual(new Set([40]));
+  expect(new Set(paint("wince"))).toEqual(new Set([160]));
+  expect(paint("glow")).toEqual(paint(null));
 });
 
 test("a portrait loads its picture and draws it", async () => {

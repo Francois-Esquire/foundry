@@ -22,6 +22,7 @@ async function asked(thread: Thread, size?: { height: number; width: number }) {
   return { fake, ui };
 }
 
+const DRAFTED = /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] a /;
 const PAGE_UP = "\u001B[5~";
 const PAGE_DOWN = "\u001B[6~";
 
@@ -165,6 +166,7 @@ test("the verdict keys go to the goal field while a goal runs", async () => {
 
   await press(ui, "a");
 
+  expect(ui.captureCharFrame()).toMatch(DRAFTED);
   expect(ui.captureCharFrame()).not.toContain("RESULTS");
   expect(ui.captureCharFrame()).toContain("LV 1");
 });
@@ -175,7 +177,7 @@ test("a narrow terminal drops the panel and ignores Tab", async () => {
   await press(ui, "TAB");
 
   expect(before).not.toContain("VITALS");
-  expect(before).not.toContain("Tab");
+  expect(before).not.toContain("Tools");
   expect(before.trimEnd().split("\n")).toHaveLength(24);
   expect(ui.captureCharFrame()).toBe(before);
 });

@@ -1,12 +1,12 @@
 import { hud } from "@/model/palette";
+import { spinnerFrame } from "@/model/spinner";
 import { type Tally, toolLabel } from "@/model/thread";
 
-const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const PIPS = 8;
 
 function mark(tally: Tally, frame: number) {
   if (tally.running) {
-    return { icon: SPINNER[frame % SPINNER.length] ?? "⠋", tone: hud.amber };
+    return { icon: spinnerFrame(frame), tone: hud.amber };
   }
   return tally.failed > 0
     ? { icon: "✗", tone: hud.red }
