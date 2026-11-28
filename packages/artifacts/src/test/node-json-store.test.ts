@@ -139,6 +139,13 @@ describe("JSON Artifact store persistence", () => {
     await artifacts.create({ name: "Kept", type: "text/plain" });
     await writeFile(path, "{ not json");
     await expect(artifacts.list({})).rejects.toThrow();
+    await writeFile(
+      path,
+      JSON.stringify({ artifacts: [], blobs: [], contents: [], version: 1 })
+    );
+    await expect(artifacts.list({})).rejects.toThrow(
+      "Unrecognized artifact records file"
+    );
   });
 
   it("captures query and lookup inputs before async deferral", async () => {

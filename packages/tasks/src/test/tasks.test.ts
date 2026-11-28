@@ -835,5 +835,61 @@ describe.each(stores)("Tasks over the %s store", (storeName, open) => {
       { ...mid, subtasks: [leaf] },
     ]);
     await expect(tasks.get(root.id, { depth: -1 })).rejects.toThrow(RangeError);
+    await expect(tasks.list({ depth: -1 })).rejects.toThrow(RangeError);
+    await expect(tasks.children(root.id, { depth: -1 })).rejects.toThrow(
+      RangeError
+    );
+    await expect(
+      tasks.getWithRelations(root.id, { depth: -1 })
+    ).rejects.toThrow(RangeError);
+  });
+
+  test("same-millisecond tasks preserve creation order in list, ready, children, and dependencies", async () => {
+    const fixed = Date.parse("2026-11-01T00:00:00.000Z");
+    const tasks = new Tasks({ clock: () => fixed, store: await open() });
+    const [parent, first, second, third] = await tasks.create([
+      { id: "tk-parent", title: "Parent" },
+      { id: "tk-z", parentId: "tk-parent", title: "First" },
+      { id: "tk-m", parentId: "tk-parent", title: "Second" },
+      { id: "tk-a", parentId: "tk-parent", title: "Third" },
+    ]);
+    if (!(parent && first && second && third)) {
+      throw new Error("expected created tasks");
+    }
+    await tasks.addDependency(parent.id, third.id);
+    await tasks.addDependency(parent.id, first.id);
+    await tasks.addDependency(parent.id, second.id);
+
+    expect((await tasks.list()).items.map((t) => t.id)).toEqual([
+      parent.id,
+      first.id,
+      second.id,
+      third.id,
+    ]);
+    expect((await tasks.ready()).items.map((t) => t.id)).toEqual([
+      first.id,
+      second.id,
+      third.id,
+    ]);
+    expect((await tasks.children(parent.id)).map((t) => t.id)).toEqual([
+      first.id,
+      second.id,
+      third.id,
+    ]);
+    expect(
+      (await tasks.dependencies(parent.id)).dependsOn.map((t) => t.id)
+    ).toEqual([first.id, second.id, third.id]);
+  });
+
+  test("batch updates targeting the same task multiple times bump revision once per commit", async () => {
+    const tasks = new Tasks({ clock: steppingClock(), store: await open() });
+    const task = await tasks.create({ title: "Initial" });
+    const [first, second] = await tasks.update([
+      { expectedRevision: task.revision, id: task.id, title: "Renamed" },
+      { id: task.id, status: "active" },
+    ]);
+    expect(first?.revision).toBe(task.revision + 1);
+    expect(second?.revision).toBe(task.revision + 1);
+    expect((await tasks.get(task.id))?.revision).toBe(task.revision + 1);
   });
 });

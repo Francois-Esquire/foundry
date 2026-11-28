@@ -253,7 +253,7 @@ export function patchTaskFields(
     ...current,
     description: nextDescription,
     metadata: nextMetadata,
-    revision: nextRevision(current.revision),
+    revision: committedRevision(graph, current),
     tags: nextTags,
     title: nextTitle,
     updatedAt: now,
@@ -287,7 +287,7 @@ export function transitionStatus(
   const now = ctx.now();
   const updated: Task = {
     ...current,
-    revision: nextRevision(current.revision),
+    revision: committedRevision(graph, current),
     settledAt: isSettled(status) ? now : null,
     status,
     updatedAt: now,
@@ -326,7 +326,7 @@ export function moveTask(
     depth: depthOfPath(newPath),
     parentId,
     path: newPath,
-    revision: nextRevision(current.revision),
+    revision: committedRevision(graph, current),
     updatedAt: now,
   };
   const updatedTasks: Task[] = [moved];
@@ -340,7 +340,7 @@ export function moveTask(
         ...candidate,
         depth: depthOfPath(nextPath),
         path: nextPath,
-        revision: nextRevision(candidate.revision),
+        revision: committedRevision(graph, candidate),
         updatedAt: now,
       });
     }
@@ -485,9 +485,11 @@ export function applyTaskUpdate(
   id: TaskId,
   patch: TaskUpdatePatch
 ): TransitionResult<Task> {
-  const checked = checkExpectedRevision(graph, id, patch.expectedRevision);
-  let current = checked.graph;
-  const before = checked.value;
+  let { graph: current } = checkExpectedRevision(
+    graph,
+    id,
+    patch.expectedRevision
+  );
   const entryCtx = withSharedEntryClock(ctx);
   const fieldPatch = extractFieldPatch(patch);
   if (fieldPatch !== undefined) {
@@ -512,17 +514,9 @@ export function applyTaskUpdate(
   } else if (patch.requireReady === true) {
     assertTaskReady(current, entryCtx, id);
   }
-  let after = requireTaskInGraph(current, id);
-  const singleBump = nextRevision(before.revision);
-  if (after !== before && after.revision !== singleBump) {
-    after = { ...after, revision: singleBump };
-    const tasks = new Map(current.tasks);
-    tasks.set(id, after);
-    current = { ...current, tasks };
-  }
   return {
     graph: current,
-    value: after,
+    value: requireTaskInGraph(current, id),
   };
 }
 
@@ -741,6 +735,13 @@ export function buildCommitWrite(
     ...(deleteDependencies.length > 0 ? { deleteDependencies } : {}),
     ...(event === undefined ? {} : { events: [event] }),
   };
+}
+
+function committedRevision(graph: TaskGraph, task: Task): Revision {
+  const original = graph.originalById.get(task.id);
+  return original === undefined
+    ? INITIAL_REVISION
+    : nextRevision(original.revision);
 }
 
 function committedTaskInGraph(graph: TaskGraph, id: TaskId): Task {

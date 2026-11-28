@@ -94,13 +94,7 @@ type ChildrenIndex = ReadonlyMap<TaskId, readonly Task[]>;
 const MAX_DEPTH = 64;
 
 function compareCreation(a: Task, b: Task): number {
-  if (a.createdAt !== b.createdAt) {
-    return a.createdAt < b.createdAt ? -1 : 1;
-  }
-  if (a.id === b.id) {
-    return 0;
-  }
-  return a.id < b.id ? -1 : 1;
+  return a.createdAt - b.createdAt;
 }
 
 export function ordered(tasks: readonly Task[]): Task[] {

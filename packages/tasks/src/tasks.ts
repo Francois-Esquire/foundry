@@ -156,7 +156,7 @@ export class Tasks {
     });
   }
 
-  children(
+  async children(
     id: string,
     options: DepthOptions = {}
   ): Promise<readonly TaskNode[]> {
@@ -183,7 +183,7 @@ export class Tasks {
     });
   }
 
-  getWithRelations(
+  async getWithRelations(
     id: string,
     options: DepthOptions = {}
   ): Promise<(TaskNode & TaskRelations) | null> {

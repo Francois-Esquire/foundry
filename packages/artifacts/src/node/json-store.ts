@@ -26,7 +26,7 @@ import type {
 import { MemoryArtifactStore } from "../store/memory";
 import { ownedWrite } from "../store/owned";
 
-const FORMAT_VERSION = 1;
+const FORMAT_VERSION = 2;
 const DEFAULT_LOCK_TIMEOUT_MS = 10_000;
 const REENTRY =
   "JsonArtifactStore was called from inside its own transaction; use the view passed to the transaction's work instead";
@@ -283,10 +283,9 @@ async function fileVersion(path: string): Promise<string | undefined> {
   }
 }
 
-const DATE_TAG = "$date";
 const BYTES_TAG = "$bytes";
 const OBJECT_TAG = "$object";
-const TAGS: ReadonlySet<string> = new Set([BYTES_TAG, DATE_TAG, OBJECT_TAG]);
+const TAGS: ReadonlySet<string> = new Set([BYTES_TAG, OBJECT_TAG]);
 
 interface StoredRecords extends ArtifactRecords {
   readonly version: number;
@@ -318,9 +317,6 @@ function decodeRecords(text: string): ArtifactRecords {
 }
 
 function encodeValue(value: unknown): unknown {
-  if (value instanceof Date) {
-    return { [DATE_TAG]: value.toISOString() };
-  }
   if (value instanceof Uint8Array) {
     return { [BYTES_TAG]: bytesToBase64(value) };
   }
@@ -353,9 +349,6 @@ function decodeValue(value: unknown): unknown {
     const [tag, inner] = first;
     if (tag === OBJECT_TAG && isRecord(inner)) {
       return decodeEntries(Object.entries(inner));
-    }
-    if (tag === DATE_TAG && typeof inner === "string") {
-      return new Date(inner);
     }
     if (tag === BYTES_TAG && typeof inner === "string") {
       return base64ToBytes(inner);

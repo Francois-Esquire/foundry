@@ -231,7 +231,7 @@ for (let round = 0; round < ${String(rounds)}; round += 1) {
       });
       break;
     } catch (error) {
-      if (error?.code !== "revision_conflict" && error?.code !== "conflict") throw error;
+      if (error?.code !== "revision_conflict") throw error;
       refused += 1;
     }
   }

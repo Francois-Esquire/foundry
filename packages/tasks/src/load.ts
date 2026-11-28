@@ -1,4 +1,3 @@
-import { INITIAL_REVISION } from "@foundry/lib/revision";
 import type { CreateTaskInput, TaskUpdateEntry } from "./operations";
 import { ordered, type TaskRelations } from "./queries";
 import type { Task, TaskDependency, TaskId, TaskSnapshot } from "./schema";
@@ -144,12 +143,11 @@ export async function loadRelationsFor(
     .filter((edge) => edge.taskId === id)
     .map((edge) => edge.dependsOnId);
   const uniqueIds = [...new Set([...dependentIds, ...dependsOnIds])];
-  const fetched = await fetchTasksByIds(store, uniqueIds);
-  const byId = new Map<TaskId, Task>(
-    fetched.map((task) => [task.id, normalizeTask(task)])
-  );
-  const pick = (ids: readonly TaskId[]): readonly Task[] =>
-    ordered(ids.flatMap((item) => byId.get(item) ?? []));
+  const fetched = (await fetchTasksByIds(store, uniqueIds)).map(normalizeTask);
+  const pick = (ids: readonly TaskId[]): readonly Task[] => {
+    const wanted = new Set(ids);
+    return ordered(fetched.filter((task) => wanted.has(task.id)));
+  };
   return {
     dependents: pick(dependentIds),
     dependsOn: pick(dependsOnIds),
@@ -159,8 +157,7 @@ export async function loadRelationsFor(
 export function normalizeTask(task: Task): Task {
   const tagsPresent = Array.isArray(task.tags);
   const depthPresent = typeof task.depth === "number";
-  const revisionPresent = typeof task.revision === "number";
-  if (tagsPresent && depthPresent && revisionPresent) {
+  if (tagsPresent && depthPresent) {
     return task;
   }
   return {
@@ -173,7 +170,6 @@ export function normalizeTask(task: Task): Task {
               ? depthOfPath(task.path)
               : 0,
         }),
-    ...(revisionPresent ? {} : { revision: INITIAL_REVISION }),
     ...(tagsPresent ? {} : { tags: [] }),
   };
 }
