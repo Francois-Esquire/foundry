@@ -2,7 +2,6 @@ import { ownedEvents } from "@foundry/lib/plain-json";
 import {
   joinFieldPath,
   RecordFault,
-  storableNumber,
   storableText,
   UNSTORABLE_TEXT,
 } from "@foundry/lib/sqlite";
@@ -11,6 +10,7 @@ import type {
   SessionMessage,
   SessionRecord,
 } from "../../schema";
+import { validateExpectedRevision } from "../expected-revision";
 import type { SessionStoreWrite } from "../index";
 import type { agentMessages, agentSessions } from "../tables";
 import { keptMessage, keptSession } from "./records";
@@ -204,7 +204,13 @@ export function captured(write: SessionStoreWrite): SessionStoreWrite {
     write.expectedRevision === undefined
       ? undefined
       : stored("expectedRevision", () =>
-          keptExpectedRevision(write.expectedRevision)
+          validateExpectedRevision(write.expectedRevision, {
+            checkKey: (sessionId) =>
+              storableText(sessionId) ? undefined : UNSTORABLE_TEXT,
+            onFault: (fault) => {
+              throw new RecordFault(fault.path, fault.reason);
+            },
+          })
         );
   const events = ownedEvents<SessionChangeEvent>(write.events);
   return {
@@ -213,34 +219,6 @@ export function captured(write: SessionStoreWrite): SessionStoreWrite {
     ...(messages === undefined ? {} : { putMessages: messages }),
     ...(sessions === undefined ? {} : { putSessions: sessions }),
   };
-}
-
-function keptExpectedRevision(
-  value: unknown
-): Readonly<Record<string, number | null>> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new RecordFault("", "must be a record of session revisions");
-  }
-  const out: Record<string, number | null> = {};
-  for (const [sessionId, revision] of Object.entries(value)) {
-    if (!storableText(sessionId)) {
-      throw new RecordFault(sessionId, UNSTORABLE_TEXT);
-    }
-    if (
-      revision !== null &&
-      (typeof revision !== "number" ||
-        !storableNumber(revision) ||
-        !Number.isSafeInteger(revision) ||
-        revision < 0)
-    ) {
-      throw new RecordFault(
-        sessionId,
-        "must be null or a non-negative safe integer"
-      );
-    }
-    out[sessionId] = revision;
-  }
-  return out;
 }
 
 function stored<T>(at: string, keep: () => T): T {

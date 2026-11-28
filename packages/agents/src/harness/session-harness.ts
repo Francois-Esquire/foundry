@@ -42,7 +42,8 @@ import {
 import { isDeferredQuestionResult, isHarnessQuestionTool } from "./question";
 import type { StreamSource } from "./stream-transform";
 import { transformStream } from "./stream-transform";
-import type { TurnLease, TurnLeaseHandle } from "./turn-gate";
+import type { TurnLease } from "./turn-gate";
+import { createTurnLeaseScope } from "./turn-gate";
 
 export type SessionHarnessSettings = AgentHarnessSettings &
   PartPolicy & {
@@ -158,6 +159,21 @@ export class SessionHarness {
     input: SessionInput,
     options: TurnOptions<OUTPUT> = {}
   ): SessionStream<OUTPUT> {
+    return this.#streamTurn(input, options, false);
+  }
+
+  generate<OUTPUT extends Output.Output = never>(
+    input: SessionInput,
+    options: TurnOptions<OUTPUT> = {}
+  ): Promise<SessionMessage> {
+    return this.#streamTurn(input, options, true).message;
+  }
+
+  #streamTurn<OUTPUT extends Output.Output = never>(
+    input: SessionInput,
+    options: TurnOptions<OUTPUT>,
+    discardEvents: boolean
+  ): SessionStream<OUTPUT> {
     if (this.#lifecycle === "closed") {
       throw new Error("Session harness is closed.");
     }
@@ -178,25 +194,13 @@ export class SessionHarness {
     const maxBuffer = options.maxBuffer ?? this.#maxBuffer;
 
     let appended = false;
-    let lease: TurnLeaseHandle | undefined;
+    let budgetYielded = false;
     let checkpointedId: string | undefined;
-
-    const releaseLease = async () => {
-      const held = lease;
-      lease = undefined;
-      if (held !== undefined) {
-        await held.release().catch(() => undefined);
-      }
-    };
+    const lease = createTurnLeaseScope(this.#turnLease, this.#clock);
 
     const started = (async () => {
       signal.throwIfAborted();
-      if (this.#turnLease !== undefined) {
-        lease = await this.#turnLease.acquire({
-          sessionId: this.sessionId,
-          signal,
-        });
-      }
+      await lease.acquire(this.sessionId, signal);
       try {
         const inputParts = normalizeInput(input);
         await this.#validateApprovalResponses(inputParts);
@@ -219,7 +223,10 @@ export class SessionHarness {
           callSettings.stopWhen ?? this.#baseStopWhen,
           this.#clock,
           deadlineMs,
-          this.#hasQuestionTool
+          this.#hasQuestionTool,
+          () => {
+            budgetYielded = true;
+          }
         );
 
         return await this.#harness.stream<OUTPUT>({
@@ -230,7 +237,7 @@ export class SessionHarness {
           ...(providerOptions ? { providerOptions } : {}),
         });
       } catch (error) {
-        await releaseLease();
+        await lease.release();
         throw error;
       }
     })();
@@ -287,7 +294,7 @@ export class SessionHarness {
           status: message.status,
         });
       } finally {
-        await releaseLease();
+        await lease.release();
       }
     };
 
@@ -295,8 +302,9 @@ export class SessionHarness {
       ...(checkpoint === undefined ? {} : { checkpoint }),
       clock: this.#clock,
       commit,
-      ...(deadlineMs === undefined ? {} : { deadlineMs }),
+      ...(discardEvents ? { discardEvents: true } : {}),
       handlers: options,
+      isYielded: () => budgetYielded,
       ...(maxBuffer === undefined ? {} : { maxBuffer }),
       model: this.route,
       onCancel: () => {
@@ -324,13 +332,6 @@ export class SessionHarness {
     });
 
     return sessionStream;
-  }
-
-  generate<OUTPUT extends Output.Output = never>(
-    input: SessionInput,
-    options: TurnOptions<OUTPUT> = {}
-  ): Promise<SessionMessage> {
-    return this.stream(input, options).message;
   }
 
   async detach(): Promise<void> {
@@ -469,7 +470,8 @@ function composeStopConditions(
   existing: StopCondition<ToolSet> | StopCondition<ToolSet>[] | undefined,
   clock: () => number,
   deadlineMs: number | undefined,
-  hasQuestionTool: boolean
+  hasQuestionTool: boolean,
+  onBudgetYield: () => void
 ): StopCondition<ToolSet> | StopCondition<ToolSet>[] | undefined {
   if (deadlineMs === undefined && !hasQuestionTool) {
     return existing;
@@ -486,7 +488,13 @@ function composeStopConditions(
     });
   }
   if (deadlineMs !== undefined) {
-    list.push(() => clock() >= deadlineMs);
+    list.push(() => {
+      if (clock() >= deadlineMs) {
+        onBudgetYield();
+        return true;
+      }
+      return false;
+    });
   }
   return list.length === 1 ? list[0] : list;
 }

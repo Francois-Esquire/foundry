@@ -11,6 +11,7 @@ const MARBLES_DIST_LIB = resolve(import.meta.dirname, "../dist/lib.js");
 const VIRTUAL_ENTRY = resolve(import.meta.dirname, "__v8-isolate-smoke__.ts");
 
 const SMOKE_ENTRY = `
+import type { HarnessTurnDriver } from "@foundry/core/agents";
 import {
   isHarnessQuestionTool,
   markHarnessQuestionExecutor,
@@ -385,21 +386,11 @@ globalThis.__smokeResult = (async () => {
 
   const driverStore = new MemorySessionStore();
   const seenNativeIds: (string | undefined)[] = [];
-  const makeIsoDriver = () => ({
+  const makeIsoDriver = (): HarnessTurnDriver => ({
     capabilities: { detach: true, interruption: true, resume: true, steering: false },
     detach: async () => undefined,
     id: "iso-driver",
-    async run(opts: {
-      nativeSessionId?: string;
-      onActivity: (a: {
-        id: string;
-        kind: "watch";
-        lifetime: "sandbox";
-        status: "running";
-        title: string;
-      }) => Promise<void>;
-      onSessionId: (id: string) => Promise<void>;
-    }) {
+    async run(opts) {
       seenNativeIds.push(opts.nativeSessionId);
       await opts.onSessionId(opts.nativeSessionId ?? "iso-native-1");
       await opts.onActivity({
@@ -431,10 +422,10 @@ globalThis.__smokeResult = (async () => {
     sessionId: "iso-driver-session",
     store: driverStore,
   };
-  const driverSession1 = createDriverSession(driverSettings, makeIsoDriver() as never);
+  const driverSession1 = createDriverSession(driverSettings, makeIsoDriver());
   await driverSession1.generate("first driver turn");
   await driverSession1.detach?.();
-  const driverSession2 = createDriverSession(driverSettings, makeIsoDriver() as never);
+  const driverSession2 = createDriverSession(driverSettings, makeIsoDriver());
   await driverSession2.generate("second driver turn");
   await driverSession2.detach?.();
   const sandboxActivityStatus = reduceHarnessActivities(

@@ -6,10 +6,8 @@ export interface EventQueueOptions {
 export interface EventQueue<T> {
   readonly cancelled: boolean;
   close(): void;
-  readonly dropped: number;
   enqueue(item: T): Promise<boolean>;
   iterator(): AsyncIterator<T>;
-  push(item: T): boolean;
 }
 
 export function createEventQueue<T>(
@@ -25,7 +23,6 @@ export function createEventQueue<T>(
   let closed = false;
   let cancelled = false;
   let cancelNotified = false;
-  let dropped = 0;
 
   const notifyCancel = () => {
     if (cancelNotified) {
@@ -82,9 +79,6 @@ export function createEventQueue<T>(
       closed = true;
       finishWaiters();
     },
-    get dropped() {
-      return dropped;
-    },
     enqueue(item) {
       if (closed || cancelled) {
         return Promise.resolve(false);
@@ -123,22 +117,6 @@ export function createEventQueue<T>(
           return Promise.resolve({ done: true, value: undefined });
         },
       };
-    },
-    push(item) {
-      if (closed || cancelled) {
-        return false;
-      }
-      const reader = readWaiters.shift();
-      if (reader) {
-        reader({ done: false, value: item });
-        return true;
-      }
-      if (maxBuffer !== undefined && items.length >= maxBuffer) {
-        items.shift();
-        dropped += 1;
-      }
-      items.push(item);
-      return true;
     },
   };
 }

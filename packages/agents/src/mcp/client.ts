@@ -167,25 +167,61 @@ function redactError(
 }
 
 async function withTimeout<T>(
-  work: Promise<T>,
+  work: (signal: AbortSignal) => Promise<T>,
   timeoutMs: number | undefined,
-  label: string
+  label: string,
+  onTimeout?: () => void
 ): Promise<T> {
+  const controller = new AbortController();
   if (timeoutMs === undefined || !Number.isFinite(timeoutMs)) {
-    return work;
+    return work(controller.signal);
   }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => {
-      reject(new Error(`${label} timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => {
+      onTimeout?.();
+      reject(
+        controller.signal.reason instanceof Error
+          ? controller.signal.reason
+          : new Error(`${label} timed out after ${timeoutMs}ms`)
+      );
+    };
+    controller.signal.addEventListener("abort", onAbort, { once: true });
   });
+  const timer = setTimeout(() => {
+    controller.abort(new Error(`${label} timed out after ${timeoutMs}ms`));
+  }, timeoutMs);
   try {
-    return await Promise.race([work, timeout]);
+    return await Promise.race([work(controller.signal), aborted]);
   } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
+    clearTimeout(timer);
+    if (onAbort !== undefined) {
+      controller.signal.removeEventListener("abort", onAbort);
     }
+  }
+}
+
+function requestTimeoutOptions(
+  signal: AbortSignal,
+  timeoutMs: number
+): { readonly signal: AbortSignal; readonly timeout?: number } {
+  return Number.isFinite(timeoutMs)
+    ? { signal, timeout: timeoutMs }
+    : { signal };
+}
+
+async function closeIfTimedOut(
+  pending: Promise<MCPClient>,
+  state: { readonly timedOut: boolean }
+): Promise<void> {
+  let lateClient: MCPClient;
+  try {
+    lateClient = await pending;
+  } catch {
+    return;
+  }
+  if (state.timedOut) {
+    await lateClient.close().catch(() => undefined);
   }
 }
 
@@ -221,7 +257,6 @@ export class McpClient extends McpEmitter<McpClientEvents> {
   readonly #resolveHeaders: ResolveMcpHeaders | undefined;
   readonly #spawnStdio: SpawnStdio | undefined;
   readonly #retryCooldownMs: number;
-  readonly #pendingRelists = new Set<Promise<void>>();
   #definition: McpServerDefinition;
   #status: McpClientStatus = "off";
   #error: string | undefined;
@@ -331,8 +366,12 @@ export class McpClient extends McpEmitter<McpClientEvents> {
   }
 
   async listResources(): Promise<McpResource[]> {
+    const client = this.#connected();
     const result = await withTimeout(
-      this.#connected().listResources(),
+      (signal) =>
+        client.listResources({
+          options: requestTimeoutOptions(signal, this.#requestTimeoutMs),
+        }),
       this.#requestTimeoutMs,
       `MCP listResources on "${this.id}"`
     );
@@ -345,8 +384,13 @@ export class McpClient extends McpEmitter<McpClientEvents> {
   }
 
   async readResource(uri: string): Promise<McpResourceContent[]> {
+    const client = this.#connected();
     const result = await withTimeout(
-      this.#connected().readResource({ uri }),
+      (signal) =>
+        client.readResource({
+          options: requestTimeoutOptions(signal, this.#requestTimeoutMs),
+          uri,
+        }),
       this.#requestTimeoutMs,
       `MCP readResource("${uri}") on "${this.id}"`
     );
@@ -368,8 +412,12 @@ export class McpClient extends McpEmitter<McpClientEvents> {
   }
 
   async listPrompts(): Promise<McpPrompt[]> {
+    const client = this.#connected();
     const result = await withTimeout(
-      this.#connected().experimental_listPrompts(),
+      (signal) =>
+        client.experimental_listPrompts({
+          options: requestTimeoutOptions(signal, this.#requestTimeoutMs),
+        }),
       this.#requestTimeoutMs,
       `MCP listPrompts on "${this.id}"`
     );
@@ -388,11 +436,14 @@ export class McpClient extends McpEmitter<McpClientEvents> {
     name: string,
     args?: Record<string, string>
   ): Promise<McpPromptMessage[]> {
+    const client = this.#connected();
     const result = await withTimeout(
-      this.#connected().experimental_getPrompt({
-        arguments: args,
-        name,
-      }),
+      (signal) =>
+        client.experimental_getPrompt({
+          arguments: args,
+          name,
+          options: requestTimeoutOptions(signal, this.#requestTimeoutMs),
+        }),
       this.#requestTimeoutMs,
       `MCP getPrompt("${name}") on "${this.id}"`
     );
@@ -461,9 +512,6 @@ export class McpClient extends McpEmitter<McpClientEvents> {
     } finally {
       this.#resolvedSecrets = [];
     }
-    if (this.#pendingRelists.size > 0) {
-      await Promise.allSettled([...this.#pendingRelists]);
-    }
     if (this.#status !== "off") {
       this.#setStatus("off");
     }
@@ -471,7 +519,7 @@ export class McpClient extends McpEmitter<McpClientEvents> {
 
   async #relist(client: MCPClient): Promise<void> {
     const raw = await withTimeout(
-      client.tools(),
+      () => client.tools(),
       this.#requestTimeoutMs,
       `MCP tools listing on "${this.id}"`
     );
@@ -498,7 +546,7 @@ export class McpClient extends McpEmitter<McpClientEvents> {
           return;
         }
         const epoch = this.#epoch;
-        const relist = this.#serialize(async () => {
+        this.#serialize(async () => {
           if (this.#epoch !== epoch || this.#client !== client) {
             return;
           }
@@ -513,10 +561,6 @@ export class McpClient extends McpEmitter<McpClientEvents> {
               redactError(this.#definition, err, this.#resolvedSecrets)
             );
           }
-        });
-        this.#pendingRelists.add(relist);
-        relist.finally(() => {
-          this.#pendingRelists.delete(relist);
         });
         return;
       }
@@ -568,7 +612,7 @@ export class McpClient extends McpEmitter<McpClientEvents> {
       this.#resolveHeaders === undefined
         ? undefined
         : await withTimeout(
-            Promise.resolve(this.#resolveHeaders(this.#definition)),
+            () => Promise.resolve(this.#resolveHeaders?.(this.#definition)),
             this.#connectTimeoutMs,
             `MCP resolveHeaders on "${this.id}"`
           );
@@ -595,21 +639,46 @@ export class McpClient extends McpEmitter<McpClientEvents> {
     this.#epoch += 1;
     const epoch = this.#epoch;
     this.#setStatus("connecting");
+    let stdio: MCPTransport | undefined;
+    let openedClient: MCPClient | undefined;
+    let stdioClosed = false;
+    const closeStdio = async () => {
+      if (stdio === undefined || stdioClosed) {
+        return;
+      }
+      stdioClosed = true;
+      await stdio.close?.().catch(() => undefined);
+    };
     try {
-      const { stdio, transportConfig } = await this.#prepareTransport();
+      const { stdio: preparedStdio, transportConfig } =
+        await this.#prepareTransport();
+      stdio = preparedStdio;
+      const connectState = { timedOut: false };
       const client = await withTimeout(
-        createMCPClient({
-          capabilities: { elicitation: {} },
-          transport: transportConfig,
-        }),
+        (signal) => {
+          const pendingClient = createMCPClient({
+            capabilities: { elicitation: {} },
+            initializationOptions: requestTimeoutOptions(
+              signal,
+              this.#connectTimeoutMs
+            ),
+            transport: transportConfig,
+          });
+          closeIfTimedOut(pendingClient, connectState);
+          return pendingClient;
+        },
         this.#connectTimeoutMs,
-        `MCP connect to "${this.id}"`
+        `MCP connect to "${this.id}"`,
+        () => {
+          connectState.timedOut = true;
+          closeStdio().catch(() => undefined);
+        }
       );
+      openedClient = client;
       if (this.#epoch !== epoch) {
         await client.close().catch(() => undefined);
         return;
       }
-      this.#client = client;
       if (stdio) {
         tapNotifications(stdio, (n) => {
           this.#onNotification(n);
@@ -629,10 +698,16 @@ export class McpClient extends McpEmitter<McpClientEvents> {
         await client.close().catch(() => undefined);
         return;
       }
+      this.#client = client;
       this.#instructions = client.instructions;
       this.#failedAt = undefined;
       this.#setStatus("connected");
     } catch (err) {
+      if (openedClient === undefined) {
+        await closeStdio();
+      } else {
+        await openedClient.close().catch(() => undefined);
+      }
       if (this.#epoch !== epoch) {
         return;
       }

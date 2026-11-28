@@ -27,8 +27,14 @@ export type HarnessQuestionResult =
   | {
       outcome: "declined";
       reason: string;
-      deferred?: boolean;
-      questionId?: string;
+      deferred?: false;
+      questionId?: undefined;
+    }
+  | {
+      outcome: "declined";
+      deferred: true;
+      questionId: string;
+      reason: string;
     };
 
 export type HarnessQuestionCallback = (

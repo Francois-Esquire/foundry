@@ -15,30 +15,31 @@ export async function listActiveMessages(
   );
 }
 
-export async function listRoleMessages(
+export async function listActiveRoleMessages(
   store: SessionStore,
   sessionId: string,
   role: SessionRole
 ): Promise<SessionMessage[]> {
-  if (store.listMessagesPage === undefined) {
-    return (await store.listMessages(sessionId)).filter(
-      (message) => message.role === role
-    );
-  }
-  const results: SessionMessage[] = [];
-  let cursor: string | undefined;
-  for (;;) {
-    const page = await store.listMessagesPage(sessionId, {
-      ...(cursor === undefined ? {} : { cursor }),
-      limit: ROLE_PAGE_LIMIT,
-      role,
-    });
-    results.push(...page.items);
-    if (page.nextCursor === undefined) {
-      return results;
+  if (store.listMessagesPage !== undefined) {
+    const results: SessionMessage[] = [];
+    let cursor: string | undefined;
+    for (;;) {
+      const page = await store.listMessagesPage(sessionId, {
+        ...(cursor === undefined ? {} : { cursor }),
+        limit: ROLE_PAGE_LIMIT,
+        role,
+        summarized: false,
+      });
+      results.push(...page.items);
+      if (page.nextCursor === undefined) {
+        return results;
+      }
+      cursor = page.nextCursor;
     }
-    cursor = page.nextCursor;
   }
+  return (await listActiveMessages(store, sessionId)).filter(
+    (message) => message.role === role
+  );
 }
 
 export async function listFoldHistory(

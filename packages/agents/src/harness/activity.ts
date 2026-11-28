@@ -3,7 +3,7 @@ import type {
   HarnessActivityEvent,
 } from "@foundry/core/agents";
 import type { SessionMessage } from "../schema";
-import { listRoleMessages } from "../session/queries";
+import { listActiveRoleMessages } from "../session/queries";
 import { Sessions } from "../session/sessions";
 import type { SessionStore } from "../store";
 import { redactHarnessSummary } from "./permission";
@@ -51,7 +51,7 @@ export function createHarnessActivityRecorder(settings: {
   return (activity) => {
     const pending = sharedWrites.get(key) ?? Promise.resolve();
     const write = pending.then(async () => {
-      const history = await listRoleMessages(
+      const history = await listActiveRoleMessages(
         settings.store,
         settings.sessionId,
         "system"

@@ -268,6 +268,10 @@ describe("McpClient transports", () => {
 
     expect(createMCPClient).toHaveBeenCalledWith({
       capabilities: { elicitation: {} },
+      initializationOptions: expect.objectContaining({
+        signal: expect.any(AbortSignal),
+        timeout: 30_000,
+      }),
       transport: { redirect: "error", type: "http", url: "http://x/mcp" },
     });
   });
@@ -290,6 +294,10 @@ describe("McpClient transports", () => {
 
     expect(createMCPClient).toHaveBeenCalledWith({
       capabilities: { elicitation: {} },
+      initializationOptions: expect.objectContaining({
+        signal: expect.any(AbortSignal),
+        timeout: 30_000,
+      }),
       transport: {
         authProvider,
         headers: { Authorization: "Bearer t" },

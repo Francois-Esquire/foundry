@@ -4,6 +4,7 @@ import { ownedEvents } from "@foundry/lib/plain-json";
 import { Turns } from "@foundry/lib/turns";
 import { SessionRevisionError } from "../errors";
 import type { SessionMessage, SessionRecord } from "../schema";
+import { validateExpectedRevision } from "./expected-revision";
 import type {
   MessagePageQuery,
   SessionStore,
@@ -174,35 +175,15 @@ interface Copied {
 
 function copyOf(write: SessionStoreWrite): Copied {
   ownedEvents(write.events);
-  const expectedRevision = copyExpectedRevision(write.expectedRevision);
+  const expectedRevision =
+    write.expectedRevision === undefined
+      ? undefined
+      : Object.entries(validateExpectedRevision(write.expectedRevision));
   return {
     ...(expectedRevision === undefined ? {} : { expectedRevision }),
     messages: (write.putMessages ?? []).map((m) => structuredClone(m)),
     sessions: (write.putSessions ?? []).map((s) => structuredClone(s)),
   };
-}
-
-function copyExpectedRevision(
-  expected: SessionStoreWrite["expectedRevision"]
-): readonly (readonly [string, number | null])[] | undefined {
-  if (expected === undefined) {
-    return undefined;
-  }
-  const entries: [string, number | null][] = [];
-  for (const [sessionId, revision] of Object.entries(expected)) {
-    if (
-      revision !== null &&
-      (typeof revision !== "number" ||
-        !Number.isSafeInteger(revision) ||
-        revision < 0)
-    ) {
-      throw new RangeError(
-        `expectedRevision[${JSON.stringify(sessionId)}] must be null or a non-negative safe integer`
-      );
-    }
-    entries.push([sessionId, revision]);
-  }
-  return entries;
 }
 
 function matchesMessageQuery(

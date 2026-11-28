@@ -17,7 +17,7 @@ import {
 import type { Capability } from "../authorization/capability";
 import type { SessionPart } from "../schema";
 import type { AgentApprovalRequest } from "../session/events";
-import { listRoleMessages } from "../session/queries";
+import { listActiveRoleMessages } from "../session/queries";
 import { Sessions } from "../session/sessions";
 import type { HarnessAuthoritySettings } from "./harness-session";
 import { applyHarnessProfile } from "./permission-profile";
@@ -189,7 +189,6 @@ export function createHarnessPermission(
       evictSettledSessions(appliedSessions, MAX_APPLIED_SESSIONS);
       entry = created;
     } else {
-      // Refresh LRU position on hit
       appliedSessions.delete(authoritySessionId);
       appliedSessions.set(authoritySessionId, entry);
     }
@@ -494,7 +493,11 @@ export async function resolveHarnessApproval(
       "Approval does not belong to this harness agent generation."
     );
   }
-  const history = await listRoleMessages(settings.store, sessionId, "system");
+  const history = await listActiveRoleMessages(
+    settings.store,
+    sessionId,
+    "system"
+  );
   const part = history
     .flatMap((message) => message.parts)
     .find(

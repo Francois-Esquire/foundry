@@ -11,6 +11,92 @@ export interface TurnLease {
   }): Promise<TurnLeaseHandle>;
 }
 
+export interface TurnLeaseScope {
+  acquire(sessionId: string, signal: AbortSignal): Promise<void>;
+  release(): Promise<void>;
+}
+
+const DEFAULT_LEASE_RENEWAL_MS = 15_000;
+const MIN_LEASE_RENEWAL_MS = 50;
+
+export function createTurnLeaseScope(
+  turnLease: TurnLease | undefined,
+  clock: () => number
+): TurnLeaseScope {
+  let handle: TurnLeaseHandle | undefined;
+  let released = false;
+  let stopRenewal: (() => void) | undefined;
+
+  return {
+    async acquire(sessionId, signal) {
+      if (turnLease === undefined) {
+        return;
+      }
+      const acquired = await turnLease.acquire({ sessionId, signal });
+      if (released) {
+        await acquired.release().catch(() => undefined);
+        return;
+      }
+      handle = acquired;
+      stopRenewal = startLeaseRenewal(acquired, clock);
+    },
+    async release() {
+      released = true;
+      stopRenewal?.();
+      stopRenewal = undefined;
+      const held = handle;
+      handle = undefined;
+      if (held !== undefined) {
+        await held.release().catch(() => undefined);
+      }
+    },
+  };
+}
+
+function startLeaseRenewal(
+  handle: TurnLeaseHandle,
+  clock: () => number
+): (() => void) | undefined {
+  const { renew } = handle;
+  if (renew === undefined) {
+    return undefined;
+  }
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const delayMs = () =>
+    handle.expiresAt === undefined
+      ? DEFAULT_LEASE_RENEWAL_MS
+      : Math.max(
+          MIN_LEASE_RENEWAL_MS,
+          Math.floor((handle.expiresAt - clock()) / 2)
+        );
+  const schedule = () => {
+    if (stopped) {
+      return;
+    }
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (stopped) {
+        return;
+      }
+      Promise.resolve()
+        .then(() => renew.call(handle))
+        .catch(() => undefined)
+        .finally(() => {
+          schedule();
+        });
+    }, delayMs());
+  };
+  schedule();
+  return () => {
+    stopped = true;
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  };
+}
+
 interface ActiveTurn {
   controller: AbortController;
   message?: Promise<unknown>;

@@ -90,11 +90,20 @@ export async function applyPartPolicy(
     return part;
   }
   let current: SessionPart = part;
-  if (
-    policy.redactToolPart !== undefined &&
-    (current.type === "tool_call" || current.type === "tool_result")
-  ) {
-    current = await policy.redactToolPart(current);
+  if (policy.redactToolPart !== undefined) {
+    if (current.type === "tool_call" || current.type === "tool_result") {
+      current = await policy.redactToolPart(current);
+    } else if (current.type === "tool_approval_request") {
+      const redacted = await policy.redactToolPart({
+        input: current.input,
+        name: current.name,
+        toolCallId: current.toolCallId,
+        type: "tool_call",
+      });
+      if (redacted.type === "tool_call") {
+        current = { ...current, input: redacted.input };
+      }
+    }
   }
   const { maxPartBytes } = policy;
   if (maxPartBytes === undefined) {
@@ -110,14 +119,28 @@ export async function applyPartPolicy(
     return current;
   }
   if (policy.externalizePart !== undefined) {
-    return await policy.externalizePart({
+    const externalized = await policy.externalizePart({
       byteLength,
       maxPartBytes,
       part: current,
       sessionId,
     });
+    const finalBytes = serializedPartBytes(externalized);
+    if (finalBytes > maxPartBytes) {
+      throw new RangeError(
+        `externalizePart returned a part of ${finalBytes} bytes, exceeding maxPartBytes (${maxPartBytes}).`
+      );
+    }
+    return externalized;
   }
-  return truncatePart(current, byteLength, maxPartBytes);
+  const truncated = truncatePart(current, byteLength, maxPartBytes);
+  const finalBytes = serializedPartBytes(truncated);
+  if (finalBytes > maxPartBytes) {
+    throw new RangeError(
+      `Part of type "${current.type}" cannot fit within maxPartBytes (${maxPartBytes}); minimum serialized size is ${finalBytes} bytes.`
+    );
+  }
+  return truncated;
 }
 
 function truncatePart(
@@ -127,14 +150,11 @@ function truncatePart(
 ): SessionPart {
   switch (part.type) {
     case "text":
-    case "reasoning": {
-      const overhead = serializedPartBytes({ text: "", type: part.type });
-      const budget = Math.max(0, maxPartBytes - overhead);
+    case "reasoning":
       return {
-        text: truncateUtf8(part.text, budget),
+        text: truncateJsonText(part.type, part.text, maxPartBytes),
         type: part.type,
       };
-    }
     case "tool_result": {
       const compact: Extract<SessionPart, { type: "tool_result" }> = {
         ...(part.isError === undefined ? {} : { isError: part.isError }),
@@ -156,33 +176,53 @@ function truncatePart(
       };
       return compact;
     }
+    case "tool_approval_request": {
+      const compact: Extract<SessionPart, { type: "tool_approval_request" }> = {
+        ...part,
+        input: { originalBytes, truncated: true },
+      };
+      return compact;
+    }
     default:
       return part;
   }
 }
 
-function truncateUtf8(text: string, maxBytes: number): string {
-  const suffixBytes = utf8ByteLength(TRUNCATED_SUFFIX);
-  if (maxBytes <= suffixBytes) {
-    return TRUNCATED_SUFFIX.slice(0, maxBytes);
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd8_00 && code <= 0xdb_ff;
+}
+
+function truncateJsonText(
+  type: "text" | "reasoning",
+  text: string,
+  maxPartBytes: number
+): string {
+  const fits = (candidate: string) =>
+    serializedPartBytes({ text: candidate, type }) <= maxPartBytes;
+  if (!fits(TRUNCATED_SUFFIX)) {
+    let low = 0;
+    let high = TRUNCATED_SUFFIX.length;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      if (fits(TRUNCATED_SUFFIX.slice(0, mid))) {
+        low = mid;
+      } else {
+        high = mid - 1;
+      }
+    }
+    return TRUNCATED_SUFFIX.slice(0, low);
   }
-  const limit = maxBytes - suffixBytes;
   let low = 0;
   let high = text.length;
   while (low < high) {
     const mid = Math.ceil((low + high) / 2);
-    if (utf8ByteLength(text.slice(0, mid)) <= limit) {
+    if (fits(`${text.slice(0, mid)}${TRUNCATED_SUFFIX}`)) {
       low = mid;
     } else {
       high = mid - 1;
     }
   }
-  // Avoid splitting a UTF-16 surrogate pair
-  if (
-    low > 0 &&
-    text.charCodeAt(low - 1) >= 0xd8_00 &&
-    text.charCodeAt(low - 1) <= 0xdb_ff
-  ) {
+  if (low > 0 && isHighSurrogate(text.charCodeAt(low - 1))) {
     low -= 1;
   }
   return `${text.slice(0, low)}${TRUNCATED_SUFFIX}`;

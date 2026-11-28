@@ -68,6 +68,8 @@ export interface SessionsOptions {
   readonly store?: SessionStore;
 }
 
+const MAX_APPEND_RETRIES = 16;
+
 export class Sessions {
   readonly #clock: () => number;
   readonly #id: () => string;
@@ -194,19 +196,35 @@ export class Sessions {
       return Promise.reject(error);
     }
     const appended = messagesAppended(message, this.#id());
-    return this.#mutation(async (store) => {
-      const session = await store.getSession(message.sessionId);
-      if (!session) {
-        throw new Error(`[sessions] unknown session: ${message.sessionId}`);
+    return this.#serialized(async () => {
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          return await this.#transaction(async (store) => {
+            const session = await store.getSession(message.sessionId);
+            if (!session) {
+              throw new Error(
+                `[sessions] unknown session: ${message.sessionId}`
+              );
+            }
+            const expected = session.revision ?? 0;
+            await store.commit({
+              events: [appended],
+              expectedRevision: { [session.id]: expected },
+              putMessages: [message],
+              putSessions: [touched(session, message)],
+            });
+            return message;
+          });
+        } catch (error) {
+          if (
+            error instanceof SessionRevisionError &&
+            attempt < MAX_APPEND_RETRIES
+          ) {
+            continue;
+          }
+          throw error;
+        }
       }
-      const expected = session.revision ?? 0;
-      await store.commit({
-        events: [appended],
-        expectedRevision: { [session.id]: expected },
-        putMessages: [message],
-        putSessions: [touched(session, message)],
-      });
-      return message;
     });
   }
 
@@ -226,7 +244,7 @@ export class Sessions {
       if (!session) {
         throw new Error(`[sessions] unknown session: ${message.sessionId}`);
       }
-      if (!admits(await store.listMessages(message.sessionId))) {
+      if (!admits(await listActiveMessages(store, message.sessionId))) {
         return;
       }
       const expected = session.revision ?? 0;

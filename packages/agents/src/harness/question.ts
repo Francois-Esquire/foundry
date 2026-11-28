@@ -11,6 +11,8 @@ import { withAbort } from "@foundry/lib/abort";
 import type { Tool } from "ai";
 import { tool } from "ai";
 import { z } from "zod";
+import type { SessionMessage } from "../schema";
+import { listActiveMessages } from "../session/queries";
 import { Sessions } from "../session/sessions";
 import type { SessionStore } from "../store";
 
@@ -85,13 +87,9 @@ interface QuestionCallbackSettings extends CoreHarnessQuestionToolSettings {
   signal?: AbortSignal | (() => AbortSignal | undefined);
 }
 
-export function isDeferredQuestionResult(value: unknown): value is Extract<
-  HarnessQuestionResult,
-  { outcome: "declined" }
-> & {
-  deferred: true;
-  questionId: string;
-} {
+export function isDeferredQuestionResult(
+  value: unknown
+): value is Extract<HarnessQuestionResult, { deferred: true }> {
   return (
     typeof value === "object" &&
     value !== null &&
@@ -111,12 +109,87 @@ export interface ResolveHarnessQuestionSettings {
   readonly store: SessionStore;
 }
 
+interface PendingQuestionState {
+  deferred: boolean;
+  matchedToolCallId: string | undefined;
+  resolved: boolean;
+}
+
+function observeQuestionPart(
+  state: PendingQuestionState,
+  part: SessionMessage["parts"][number],
+  questionId: string
+): void {
+  if (part.type === "tool_result") {
+    if (
+      isDeferredQuestionResult(part.output) &&
+      part.output.questionId === questionId
+    ) {
+      state.deferred = true;
+      state.matchedToolCallId = part.toolCallId;
+      return;
+    }
+    if (
+      state.deferred &&
+      state.matchedToolCallId !== undefined &&
+      part.toolCallId === state.matchedToolCallId &&
+      !isDeferredQuestionResult(part.output)
+    ) {
+      state.resolved = true;
+    }
+    return;
+  }
+  if (part.type !== "harness_question" || part.toolCallId !== questionId) {
+    return;
+  }
+  if (part.outcome === "deferred") {
+    state.deferred = true;
+    state.matchedToolCallId ??= part.toolCallId;
+  } else if (
+    part.outcome === "answered" ||
+    part.outcome === "declined" ||
+    part.outcome === "interrupted"
+  ) {
+    state.resolved = true;
+  }
+}
+
+function findPendingDeferredQuestion(
+  history: readonly SessionMessage[],
+  questionId: string
+): string {
+  const state: PendingQuestionState = {
+    deferred: false,
+    matchedToolCallId: undefined,
+    resolved: false,
+  };
+  for (const message of history) {
+    for (const part of message.parts) {
+      observeQuestionPart(state, part, questionId);
+    }
+  }
+  if (!state.deferred) {
+    throw new Error(
+      `No pending deferred question found for questionId "${questionId}".`
+    );
+  }
+  if (state.resolved) {
+    throw new Error(`Question "${questionId}" has already been resolved.`);
+  }
+  return state.matchedToolCallId ?? questionId;
+}
+
 export async function resolveHarnessQuestion(
   settings: ResolveHarnessQuestionSettings,
   sessionId: string,
   questionId: string,
   result: HarnessQuestionResult
 ): Promise<HarnessQuestionResult> {
+  if (isDeferredQuestionResult(result)) {
+    throw new Error(
+      "Cannot resolve a deferred question with another deferred result."
+    );
+  }
   const questionList = settings.questions ? [...settings.questions] : undefined;
   if (questionList) {
     validateAnswer(
@@ -149,23 +222,39 @@ export async function resolveHarnessQuestion(
   const questionCount =
     questionList?.length ??
     (result.outcome === "answered" ? Object.keys(result.answers).length : 0);
-  await new Sessions({ store: settings.store }).appendMessage({
-    parts: [
-      {
-        ...(settings.activityId === undefined
-          ? {}
-          : { activityId: settings.activityId }),
-        ...(answerCount === undefined ? {} : { answerCount }),
-        harness: settings.harness,
-        outcome: result.outcome,
-        questionCount,
-        toolCallId: questionId,
-        type: "harness_question",
-      },
-    ],
-    role: "system",
-    sessionId,
-  });
+  const activeHistory = await listActiveMessages(settings.store, sessionId);
+  const resolvedToolCallId = findPendingDeferredQuestion(
+    activeHistory,
+    questionId
+  );
+  await new Sessions({ store: settings.store }).appendMessageIf(
+    {
+      parts: [
+        {
+          ...(settings.activityId === undefined
+            ? {}
+            : { activityId: settings.activityId }),
+          ...(answerCount === undefined ? {} : { answerCount }),
+          harness: settings.harness,
+          outcome: result.outcome,
+          questionCount,
+          toolCallId: questionId,
+          type: "harness_question",
+        },
+        {
+          output: result,
+          toolCallId: resolvedToolCallId,
+          type: "tool_result",
+        },
+      ],
+      role: "system",
+      sessionId,
+    },
+    (history) => {
+      findPendingDeferredQuestion(history, questionId);
+      return true;
+    }
+  );
   return result;
 }
 

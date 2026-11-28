@@ -54,7 +54,9 @@ export interface TransformOptions<OUTPUT extends Output.Output = never> {
   clock?: () => number;
   commit?: (message: SessionMessage) => Promise<SessionMessage>;
   deadlineMs?: number;
+  discardEvents?: boolean;
   handlers?: StreamHandlers;
+  isYielded?: () => boolean;
   maxBuffer?: number;
   model?: ModelRoute;
   onCancel?: () => void;
@@ -68,6 +70,8 @@ export interface TransformOptions<OUTPUT extends Output.Output = never> {
 
 type AccumulatingPart = Extract<SessionPart, { type: "text" | "reasoning" }>;
 
+const CANCELLED = Symbol("stream-cancelled");
+
 export function transformStream<OUTPUT extends Output.Output = never>(
   source: StreamSource,
   options: TransformOptions<OUTPUT> = {}
@@ -75,13 +79,28 @@ export function transformStream<OUTPUT extends Output.Output = never>(
   const clock = options.clock ?? Date.now;
   let cancelled = false;
   let activeIterator: AsyncIterator<StreamPart> | undefined;
+  let iteratorReturned = false;
+  let resolveCancelled!: (value: typeof CANCELLED) => void;
+  const cancelledPromise = new Promise<typeof CANCELLED>((resolve) => {
+    resolveCancelled = resolve;
+  });
+  const returnIterator = (
+    iterator: AsyncIterator<StreamPart> | undefined
+  ): Promise<unknown> | undefined => {
+    if (iterator === undefined || iteratorReturned) {
+      return undefined;
+    }
+    iteratorReturned = true;
+    return iterator.return?.()?.catch(() => undefined);
+  };
   const cancelUpstream = () => {
     if (cancelled) {
       return;
     }
     cancelled = true;
+    resolveCancelled(CANCELLED);
     options.onCancel?.();
-    activeIterator?.return?.()?.catch(() => undefined);
+    returnIterator(activeIterator);
   };
   const queue = createEventQueue<SessionEvent>({
     ...(options.maxBuffer === undefined
@@ -89,7 +108,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       : { maxBuffer: options.maxBuffer }),
     onCancel: cancelUpstream,
   });
-  const parser = createOutputParser(options.output, options.maxBuffer);
+  const parser = createOutputParser(options.output);
 
   let resolveText!: (value: string) => void;
   let resolveUsage!: (value: SessionUsage) => void;
@@ -119,7 +138,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
   structured.catch(() => undefined);
 
   const { handlers } = options;
-  const emit = (event: SessionEvent) => {
+  const emit = async (event: SessionEvent): Promise<void> => {
     switch (event.type) {
       case "text-delta":
         handlers?.onText?.(event.delta);
@@ -168,7 +187,10 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       default:
         break;
     }
-    queue.push(event);
+    if (options.discardEvents === true) {
+      return;
+    }
+    await queue.enqueue(event);
   };
 
   const drive = async () => {
@@ -252,10 +274,14 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       resolveMessage(committed);
       settleOutput(parsed);
       resolveOutcome(
-        outcomeOf(kept, { hasApprovalRequest, hasDeferredQuestion, yielded })
+        outcomeOf(kept, {
+          hasApprovalRequest,
+          hasDeferredQuestion,
+          yielded: yielded || options.isYielded?.() === true,
+        })
       );
       for (const event of terminalEvents(kept, status, error, usageAcc)) {
-        emit(event);
+        await emit(event);
       }
       return committed;
     };
@@ -276,7 +302,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
         call.provenance = provenance;
       }
       const stored = await append(call);
-      emit({
+      await emit({
         input: stored.type === "tool_call" ? stored.input : input,
         name: toolName,
         provenance,
@@ -309,7 +335,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
         approval.agentGeneration = part.agentGeneration;
       }
       hasApprovalRequest = true;
-      await append({
+      const stored = await append({
         approvalId,
         capability,
         input: call.input,
@@ -318,7 +344,12 @@ export function transformStream<OUTPUT extends Output.Output = never>(
         toolCallId: call.toolCallId,
         type: "tool_approval_request",
       });
-      emit({ ...approval, type: "tool-approval-request" });
+      await emit({
+        ...approval,
+        input:
+          stored.type === "tool_approval_request" ? stored.input : call.input,
+        type: "tool-approval-request",
+      });
     };
 
     const toolError = async (
@@ -335,7 +366,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
         toolCallId,
         type: "tool_result",
       });
-      emit({
+      await emit({
         isError: true,
         output: stored.type === "tool_result" ? stored.output : output,
         toolCallId,
@@ -362,16 +393,32 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       }
     };
 
+    const emitPreliminaryToolResult = async (
+      part: Extract<SdkStreamPart, { type: "tool-result" }>
+    ) => {
+      const processed = await applyPartPolicy(
+        {
+          output: part.output,
+          toolCallId: part.toolCallId,
+          type: "tool_result",
+        },
+        sessionId,
+        options.partPolicy
+      );
+      await emit({
+        output:
+          processed.type === "tool_result" ? processed.output : part.output,
+        preliminary: true,
+        toolCallId: part.toolCallId,
+        type: "tool-result",
+      });
+    };
+
     const toolResult = async (
       part: Extract<SdkStreamPart, { type: "tool-result" }>
     ) => {
       if (part.preliminary) {
-        emit({
-          output: part.output,
-          preliminary: true,
-          toolCallId: part.toolCallId,
-          type: "tool-result",
-        });
+        await emitPreliminaryToolResult(part);
         return;
       }
       if (isDeferredQuestionResult(part.output)) {
@@ -381,34 +428,58 @@ export function transformStream<OUTPUT extends Output.Output = never>(
         unkept ??= error;
       });
       const stored = await append(kept);
-      const emittedOutput =
+      const replacedOutput =
         stored !== kept && stored.type === "tool_result"
           ? stored.output
-          : part.output;
-      emit(
+          : undefined;
+      await emit(
         kept.isError === true
           ? {
               isError: true,
-              output:
-                stored !== kept && stored.type === "tool_result"
-                  ? stored.output
-                  : kept.output,
+              output: replacedOutput ?? kept.output,
               toolCallId: part.toolCallId,
               type: "tool-result",
             }
           : {
-              output: emittedOutput,
+              output: replacedOutput ?? part.output,
               toolCallId: part.toolCallId,
               type: "tool-result",
             }
       );
     };
 
+    const harnessApprovalRequest = async (
+      part: Extract<StreamPart, { type: "harness-approval-request" }>
+    ) => {
+      let emittedInput = part.input;
+      if (options.partPolicy !== undefined) {
+        const processed = await applyPartPolicy(
+          {
+            approvalId: part.approvalId,
+            capability: part.capability,
+            input: part.input,
+            name: part.toolName,
+            toolCallId: part.toolCallId,
+            type: "tool_approval_request",
+          },
+          sessionId,
+          options.partPolicy
+        );
+        if (processed.type === "tool_approval_request") {
+          emittedInput = processed.input;
+        }
+      }
+      await emit({
+        ...part,
+        input: emittedInput,
+        type: "tool-approval-request",
+      });
+    };
+
     const finishStep = async (): Promise<boolean> => {
       await checkpointStep();
       if (options.deadlineMs !== undefined && clock() >= options.deadlineMs) {
         yielded = true;
-        return false;
       }
       return true;
     };
@@ -421,13 +492,13 @@ export function transformStream<OUTPUT extends Output.Output = never>(
             accumulate("text", part.text);
             textBuf += part.text;
             parser.text(part.text);
-            emit({ delta: part.text, type: "text-delta" });
+            await emit({ delta: part.text, type: "text-delta" });
           }
           break;
         case "reasoning-delta":
           if (part.text) {
             accumulate("reasoning", part.text);
-            emit({ delta: part.text, type: "reasoning-delta" });
+            await emit({ delta: part.text, type: "reasoning-delta" });
           }
           break;
         case "text-end":
@@ -449,20 +520,20 @@ export function transformStream<OUTPUT extends Output.Output = never>(
           await approvalRequest(part);
           break;
         case "harness-approval-request":
-          emit({ ...part, type: "tool-approval-request" });
+          await harnessApprovalRequest(part);
           break;
         case "harness-question-request":
           hasDeferredQuestion = true;
-          emit(part);
+          await emit(part);
           break;
         case "harness-activity":
         case "harness-tool":
-          emit(part);
+          await emit(part);
           break;
         case "error": {
           const error = toError(part.error);
           await append({ message: error.message, type: "error" });
-          emit({ error, type: "error" });
+          await emit({ error, type: "error" });
           break;
         }
         case "abort":
@@ -483,27 +554,58 @@ export function transformStream<OUTPUT extends Output.Output = never>(
     };
     // biome-ignore-end lint/suspicious/noUnnecessaryConditions: see above
 
+    const readNext = (
+      iterator: AsyncIterator<StreamPart>
+    ): Promise<IteratorResult<StreamPart> | typeof CANCELLED> =>
+      Promise.race([iterator.next(), cancelledPromise]);
+
+    const closeIterator = async (
+      iterator: AsyncIterator<StreamPart>,
+      streamDone: boolean
+    ) => {
+      activeIterator = undefined;
+      if (streamDone) {
+        return;
+      }
+      const closing = returnIterator(iterator);
+      if (!cancelled) {
+        await closing;
+      }
+    };
+
+    const acquireStream = async (): Promise<
+      AsyncIterable<StreamPart> | undefined
+    > => {
+      const sourcePromise = Promise.resolve(source);
+      sourcePromise.catch(() => undefined);
+      const resolved = await Promise.race([sourcePromise, cancelledPromise]);
+      return resolved === CANCELLED || cancelled ? undefined : resolved;
+    };
+
     const pumpStream = async () => {
-      const stream = await source;
-      const iterator = stream[Symbol.asyncIterator]();
+      const resolved = await acquireStream();
+      if (resolved === undefined) {
+        return;
+      }
+      const iterator = resolved[Symbol.asyncIterator]();
       activeIterator = iterator;
       let streamDone = false;
       try {
         while (!cancelled) {
-          const next = await iterator.next();
+          const next = await readNext(iterator);
+          if (next === CANCELLED || cancelled) {
+            break;
+          }
           if (next.done) {
             streamDone = true;
             break;
           }
-          if (cancelled || !(await consume(next.value))) {
+          if (!(await consume(next.value))) {
             break;
           }
         }
       } finally {
-        activeIterator = undefined;
-        if (!streamDone) {
-          await iterator.return?.().catch(() => undefined);
-        }
+        await closeIterator(iterator, streamDone);
       }
     };
 
@@ -553,13 +655,8 @@ interface OutputParser {
   text(delta: string): void;
 }
 
-function createOutputParser(
-  output: Output.Output | undefined,
-  maxBuffer?: number
-): OutputParser {
-  const partials = createEventQueue<unknown>(
-    maxBuffer === undefined ? {} : { maxBuffer }
-  );
+function createOutputParser(output: Output.Output | undefined): OutputParser {
+  const partials = createEventQueue<unknown>();
   let stepText = "";
   let last: unknown;
   let pending: Promise<void> = Promise.resolve();
@@ -601,7 +698,7 @@ function createOutputParser(
       .catch(() => undefined);
     if (result && !isDeepEqualData(result.partial, last)) {
       last = result.partial;
-      partials.push(result.partial);
+      await partials.enqueue(result.partial);
     }
   }
 }

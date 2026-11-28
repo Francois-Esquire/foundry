@@ -15,6 +15,7 @@ import {
 } from "../harness/activity";
 import { createDriverSession } from "../harness/driver-session";
 import { createEventQueue } from "../harness/event-queue";
+import { applyPartPolicy } from "../harness/part-policy";
 import {
   createHarnessPermission,
   resolveHarnessApproval,
@@ -30,6 +31,7 @@ import { McpClient } from "../mcp/client";
 import { validateRemoteMcpUrl } from "../mcp/url-guard";
 import type { SessionPart } from "../schema";
 import { compact } from "../session/compactor";
+import { toModelMessages } from "../session/converter";
 import { Sessions } from "../session/sessions";
 import type { SessionStore } from "../store";
 import { MemorySessionStore } from "../store/memory";
@@ -226,6 +228,155 @@ describe("Deliverable 1: Hot-path query pushdown", () => {
     const active = await sessions.activeMessages("min");
     expect(active.map((m) => m.role)).toEqual(["summary", "user"]);
   });
+
+  it("scans zero summarized messages across 500 summarized system messages on activity, permission, and driver-session hot paths", async () => {
+    const inner = new MemorySessionStore();
+    const sessions = new Sessions({ store: inner });
+    await sessions.createSession({ id: "s-500" });
+    for (let i = 0; i < 500; i += 1) {
+      await sessions.appendMessage({
+        parts: [
+          {
+            event: {
+              agentId: "coder",
+              harness: "native",
+              id: `old-act-${i}`,
+              kind: "task",
+              lifetime: "session",
+              revision: 1,
+              sessionId: "s-500",
+              status: "complete",
+              title: `Old ${i}`,
+            },
+            type: "harness_activity",
+          },
+        ],
+        role: "system",
+        sessionId: "s-500",
+        summarized: true,
+      });
+    }
+    await sessions.appendMessage({
+      parts: [
+        {
+          harness: "native",
+          nativeSessionId: "active-native-1",
+          type: "harness_session",
+        },
+      ],
+      role: "system",
+      sessionId: "s-500",
+    });
+
+    let summarizedScanned = 0;
+    let fullListCalls = 0;
+    const auditedStore: SessionStore = {
+      commit: (write) => inner.commit(write),
+      getMessage: (id) => inner.getMessage(id),
+      getMessages: (ids) => inner.getMessages(ids),
+      getSession: (id) => inner.getSession(id),
+      listActiveMessages: async (sessionId) => {
+        const rows = await inner.listActiveMessages(sessionId);
+        summarizedScanned += rows.filter((m) => m.summarized === true).length;
+        return rows;
+      },
+      listMessages: async (sessionId) => {
+        fullListCalls += 1;
+        const rows = await inner.listMessages(sessionId);
+        summarizedScanned += rows.filter((m) => m.summarized === true).length;
+        return rows;
+      },
+      listMessagesPage: async (sessionId, query) => {
+        const page = await inner.listMessagesPage(sessionId, query);
+        summarizedScanned += page.items.filter(
+          (m) => m.summarized === true
+        ).length;
+        return page;
+      },
+      transaction: (work) => inner.transaction(work),
+    };
+
+    const recordActivity = createHarnessActivityRecorder({
+      agentId: "coder",
+      harness: "native",
+      sessionId: "s-500",
+      store: auditedStore,
+    });
+    await recordActivity({
+      id: "live-act",
+      kind: "task",
+      lifetime: "session",
+      status: "running",
+      title: "Live",
+    });
+
+    const authorization = createMemoryAuthorization();
+    const permission = createHarnessPermission({
+      agentId: "coder",
+      authorization,
+      profile: {
+        allowedTools: [],
+        disallowedTools: [],
+        maxSteps: 10,
+        mode: "scheduled",
+        unresolved: "ask",
+      },
+      store: auditedStore,
+    });
+    await permission({
+      input: {},
+      sessionId: "s-500",
+      signal: new AbortController().signal,
+      toolCallId: "tc-500",
+      toolName: "Bash",
+    });
+    const [grant] = await authorization.listGrants({ state: "pending" });
+    if (!grant) {
+      throw new Error("Expected pending grant");
+    }
+    await resolveHarnessApproval(
+      { agentId: "coder", authorization, store: auditedStore },
+      "s-500",
+      grant.id,
+      { approved: true, lifetime: "session" }
+    );
+
+    const seenNativeIds: (string | undefined)[] = [];
+    const driverSession = createDriverSession(
+      {
+        agentId: "coder",
+        authorization,
+        model: { harness: "native", id: "model" },
+        profile: {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 10,
+          mode: "scheduled",
+          unresolved: "deny",
+        },
+        sessionId: "s-500",
+        store: auditedStore,
+      },
+      {
+        capabilities: { detach: true, interruption: true, steering: false },
+        id: "native",
+        async run(options) {
+          seenNativeIds.push(options.nativeSessionId);
+          return {
+            async *[Symbol.asyncIterator]() {
+              yield textDelta("ok");
+            },
+          };
+        },
+      }
+    );
+    await driverSession.generate("ping");
+    await driverSession.detach?.();
+
+    expect(seenNativeIds).toEqual(["active-native-1"]);
+    expect(fullListCalls).toBe(0);
+    expect(summarizedScanned).toBe(0);
+  });
 });
 
 describe("Deliverable 2: Cross-isolate CAS fencing, TurnLease, and detach()", () => {
@@ -268,6 +419,53 @@ describe("Deliverable 2: Cross-isolate CAS fencing, TurnLease, and detach()", ()
     expect(fulfilled).toHaveLength(1);
     expect(rejected).toHaveLength(1);
     expect(rejected[0]?.reason).toBeInstanceOf(SessionRevisionError);
+  });
+
+  it("allows concurrent commutative appendMessage calls across separate Sessions instances on a transactionless store", async () => {
+    const inner = new MemorySessionStore();
+    let releaseRead!: () => void;
+    const readBarrier = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    let initialReads = 0;
+    const base = nonTransactionalStore(inner);
+    const racedStore: SessionStore = {
+      ...base,
+      getSession: async (id) => {
+        const result = await base.getSession(id);
+        if (result !== null && (result.revision ?? 0) === 0) {
+          initialReads += 1;
+          if (initialReads === 2) {
+            releaseRead();
+          }
+          await readBarrier;
+        }
+        return result;
+      },
+    };
+    await new Sessions({ store: base }).createSession({ id: "s-append-race" });
+
+    const isolateA = new Sessions({ store: racedStore });
+    const isolateB = new Sessions({ store: racedStore });
+    const [msgA, msgB] = await Promise.all([
+      isolateA.appendMessage({
+        parts: [{ text: "from-A", type: "text" }],
+        role: "user",
+        sessionId: "s-append-race",
+      }),
+      isolateB.appendMessage({
+        parts: [{ text: "from-B", type: "text" }],
+        role: "user",
+        sessionId: "s-append-race",
+      }),
+    ]);
+
+    expect(msgA.id).toBeTruthy();
+    expect(msgB.id).toBeTruthy();
+    const messages = await inner.listMessages("s-append-race");
+    expect(messages).toHaveLength(2);
+    const session = await inner.getSession("s-append-race");
+    expect(session?.revision).toBe(2);
   });
 
   it("enforces TurnLease across two SessionHarness isolates sharing a store", async () => {
@@ -413,6 +611,96 @@ describe("Deliverable 2: Cross-isolate CAS fencing, TurnLease, and detach()", ()
     expect(activities.find((a) => a.id === "sess-1")?.status).toBe("unknown");
     expect(() => session.stream("after detach")).toThrow("closed");
   });
+
+  it("keeps TurnLease held in createDriverSession until assistant message commit settles and renews while active", async () => {
+    const inner = new MemorySessionStore();
+    const lease = createMemoryTurnLease();
+    let renewals = 0;
+    const renewingLease: TurnLease = {
+      async acquire(options) {
+        const handle = await lease.acquire(options);
+        return {
+          expiresAt: Date.now() + 120,
+          release: () => handle.release(),
+          renew: async () => {
+            renewals += 1;
+          },
+        };
+      },
+    };
+
+    let releaseAssistantCommit!: () => void;
+    let commitStarted!: () => void;
+    const assistantCommitGate = new Promise<void>((resolve) => {
+      releaseAssistantCommit = resolve;
+    });
+    const assistantCommitStarted = new Promise<void>((resolve) => {
+      commitStarted = resolve;
+    });
+
+    const blockingStore: SessionStore = {
+      commit: async (write) => {
+        const isAssistant = write.putMessages?.some(
+          (m) => m.role === "assistant"
+        );
+        if (isAssistant) {
+          commitStarted();
+          await assistantCommitGate;
+        }
+        return inner.commit(write);
+      },
+      getMessage: (id) => inner.getMessage(id),
+      getMessages: (ids) => inner.getMessages(ids),
+      getSession: (id) => inner.getSession(id),
+      listActiveMessages: (sessionId) => inner.listActiveMessages(sessionId),
+      listMessages: (sessionId) => inner.listMessages(sessionId),
+      listMessagesPage: (sessionId, query) =>
+        inner.listMessagesPage(sessionId, query),
+    };
+
+    const driver: HarnessTurnDriver = {
+      capabilities: { detach: true, interruption: true, steering: false },
+      id: "leased-driver",
+      async run() {
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield textDelta("hello");
+          },
+        };
+      },
+    };
+
+    const session = createDriverSession(
+      {
+        agentId: "coder",
+        authorization: createMemoryAuthorization(),
+        model: { harness: "leased-driver", id: "model" },
+        profile: {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 10,
+          mode: "scheduled",
+          unresolved: "deny",
+        },
+        sessionId: "s-driver-lease",
+        store: blockingStore,
+        turnLease: renewingLease,
+      },
+      driver
+    );
+
+    const turnPromise = session.generate("go");
+    await assistantCommitStarted;
+    await new Promise((resolve) => setTimeout(resolve, 130));
+    expect(lease.activeSessions.has("s-driver-lease")).toBe(true);
+    expect(renewals).toBeGreaterThan(0);
+
+    releaseAssistantCommit();
+    const reply = await turnPromise;
+    expect(reply.status).toBe("complete");
+    expect(lease.activeSessions.size).toBe(0);
+    expect(lease.releases).toEqual(["s-driver-lease"]);
+  });
 });
 
 describe("Deliverable 3: Streaming cancellation, backpressure, checkpointing, budget yield, and part policy", () => {
@@ -437,12 +725,105 @@ describe("Deliverable 3: Streaming cancellation, backpressure, checkpointing, bu
     expect(await iter.return?.()).toEqual({ done: true, value: undefined });
     expect(onCancel).toHaveBeenCalledOnce();
     expect(queue.cancelled).toBe(true);
-    expect(queue.push(4)).toBe(false);
     expect(await queue.enqueue(5)).toBe(false);
   });
 
-  it("stops upstream iterator cleanly when consumer breaks out of transformStream", async () => {
+  it("delivers all events with zero drops under maxBuffer: 1 and completes generate() without deadlock", async () => {
+    const source: AsyncIterable<
+      | ReturnType<typeof textDelta>
+      | {
+          input: { q: string };
+          toolCallId: string;
+          toolName: string;
+          type: "tool-call";
+        }
+    > = {
+      async *[Symbol.asyncIterator]() {
+        for (let i = 1; i <= 5; i += 1) {
+          yield textDelta(`d${i}`);
+        }
+        yield {
+          input: { q: "keep" },
+          toolCallId: "tc-1",
+          toolName: "lookup",
+          type: "tool-call",
+        };
+      },
+    };
+
+    const stream = transformStream(source, { maxBuffer: 1 });
+    const received: string[] = [];
+    for await (const event of stream) {
+      await Promise.resolve();
+      if (event.type === "text-delta") {
+        received.push(event.delta);
+      } else if (event.type === "tool-call") {
+        received.push(`tool:${event.name}`);
+      }
+    }
+    expect(received).toEqual(["d1", "d2", "d3", "d4", "d5", "tool:lookup"]);
+    expect((await stream.message).status).toBe("complete");
+
+    const store = new MemorySessionStore();
+    const harness = new SessionHarness({
+      maxBuffer: 1,
+      model: createScriptedMockModel({
+        stream: [textStreamResult("backpressured-generate")],
+      }),
+      sessionId: "s-gen-maxbuf",
+      store,
+    });
+    const generated = await harness.generate("hello");
+    expect(generated.status).toBe("complete");
+    expect(generated.parts).toContainEqual({
+      text: "backpressured-generate",
+      type: "text",
+    });
+
+    const driverSession = createDriverSession(
+      {
+        agentId: "coder",
+        authorization: createMemoryAuthorization(),
+        maxBuffer: 1,
+        model: { harness: "bp", id: "model" },
+        profile: {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 10,
+          mode: "scheduled",
+          unresolved: "deny",
+        },
+        sessionId: "s-driver-maxbuf",
+        store: new MemorySessionStore(),
+      },
+      {
+        capabilities: { detach: true, interruption: true, steering: false },
+        id: "bp",
+        async run() {
+          return {
+            async *[Symbol.asyncIterator]() {
+              for (let i = 1; i <= 5; i += 1) {
+                yield textDelta(`p${i}`);
+              }
+            },
+          };
+        },
+      }
+    );
+    const driverReply = await driverSession.generate("go");
+    expect(driverReply.status).toBe("complete");
+    expect(driverReply.parts).toContainEqual({
+      text: "p1p2p3p4p5",
+      type: "text",
+    });
+  });
+
+  it("stops upstream iterator cleanly when consumer breaks out of transformStream even if second next() never resolves", async () => {
     let upstreamClosed = false;
+    let secondNextStarted!: () => void;
+    const waitingOnSecondNext = new Promise<void>((resolve) => {
+      secondNextStarted = resolve;
+    });
     const onCancel = vi.fn();
     const source: AsyncIterable<ReturnType<typeof textDelta>> = {
       [Symbol.asyncIterator]() {
@@ -453,6 +834,7 @@ describe("Deliverable 3: Streaming cancellation, backpressure, checkpointing, bu
             if (count === 1) {
               return Promise.resolve({ done: false, value: textDelta("a") });
             }
+            secondNextStarted();
             return new Promise(() => undefined);
           },
           return() {
@@ -464,11 +846,11 @@ describe("Deliverable 3: Streaming cancellation, backpressure, checkpointing, bu
     };
 
     const stream = transformStream(source, { onCancel });
-    for await (const event of stream) {
-      if (event.type === "text-delta") {
-        break;
-      }
-    }
+    const iter = stream[Symbol.asyncIterator]();
+    const first = await iter.next();
+    expect(first.done).toBe(false);
+    await waitingOnSecondNext;
+    await iter.return?.();
     expect(onCancel).toHaveBeenCalledOnce();
     expect(upstreamClosed).toBe(true);
     expect((await stream.message).status).toBe("error");
@@ -491,7 +873,20 @@ describe("Deliverable 3: Streaming cancellation, backpressure, checkpointing, bu
 
     const model = createScriptedMockModel({
       stream: [
-        toolCallStreamResult("call-1", "echo", { q: "step1" }),
+        toolCallStreamResult(
+          "call-1",
+          "echo",
+          { q: "step1" },
+          {
+            inputTokens: {
+              cacheRead: 0,
+              cacheWrite: 0,
+              noCache: 11,
+              total: 11,
+            },
+            outputTokens: { reasoning: 0, text: 7, total: 7 },
+          }
+        ),
         toolCallStreamResult("call-2", "echo", { q: "step2" }),
         textStreamResult("never reached due to budget"),
       ],
@@ -542,6 +937,16 @@ describe("Deliverable 3: Streaming cancellation, backpressure, checkpointing, bu
 
     expect(outcome).toBe("yielded");
     expect(message.status).toBe("complete");
+    expect(await turn.usage).toMatchObject({
+      inputTokens: 11,
+      outputTokens: 7,
+      totalTokens: 18,
+    });
+    expect(message.metadata?.usage).toMatchObject({
+      inputTokens: 11,
+      outputTokens: 7,
+      totalTokens: 18,
+    });
     expect(model.doStreamCalls).toHaveLength(1);
     expect(externalized).toHaveLength(1);
     expect(externalized[0]?.sessionId).toBe("s-step");
@@ -563,7 +968,7 @@ describe("Deliverable 3: Streaming cancellation, backpressure, checkpointing, bu
     });
     const harness = new SessionHarness({
       authorization: await createPermissiveAuthorization(),
-      maxPartBytes: 180,
+      maxPartBytes: 300,
       model: createScriptedMockModel({
         stream: [
           toolCallStreamResult("c1", "big", {}),
@@ -583,6 +988,103 @@ describe("Deliverable 3: Streaming cancellation, backpressure, checkpointing, bu
     expect(resultPart?.output).toEqual(
       expect.objectContaining({ truncated: true })
     );
+  });
+
+  it("redacts preliminary tool results and tool approval request inputs, and enforces final serialized maxPartBytes", async () => {
+    const encoder = new TextEncoder();
+    const emitted: unknown[] = [];
+    const redactToolPart = (
+      part: Extract<SessionPart, { type: "tool_call" | "tool_result" }>
+    ) => {
+      if (part.type === "tool_call") {
+        return {
+          ...part,
+          input: JSON.parse(
+            JSON.stringify(part.input).replaceAll("sk-secret", "[redacted]")
+          ),
+        };
+      }
+      return {
+        ...part,
+        output: JSON.parse(
+          JSON.stringify(part.output).replaceAll("sk-secret", "[redacted]")
+        ),
+      };
+    };
+
+    const stream = transformStream(
+      {
+        async *[Symbol.asyncIterator]() {
+          yield {
+            approvalId: "ap-1",
+            capability: { kind: "tool.call", source: "declared", tool: "run" },
+            toolCall: {
+              input: { token: "sk-secret" },
+              toolCallId: "tc-ap",
+              toolName: "run",
+              type: "tool-call",
+            },
+            type: "tool-approval-request",
+          };
+          yield {
+            input: {},
+            output: { partial: "sk-secret" },
+            preliminary: true,
+            toolCallId: "tc-pre",
+            toolName: "run",
+            type: "tool-result",
+          };
+        },
+      },
+      { partPolicy: { redactToolPart } }
+    );
+    for await (const event of stream) {
+      emitted.push(event);
+    }
+    const msg = await stream.message;
+    expect(JSON.stringify(emitted)).not.toContain("sk-secret");
+    expect(JSON.stringify(msg)).not.toContain("sk-secret");
+    expect(emitted).toContainEqual(
+      expect.objectContaining({
+        input: { token: "[redacted]" },
+        type: "tool-approval-request",
+      })
+    );
+    expect(emitted).toContainEqual(
+      expect.objectContaining({
+        output: { partial: "[redacted]" },
+        preliminary: true,
+        type: "tool-result",
+      })
+    );
+
+    const quoteHeavy = await applyPartPolicy(
+      { text: '"'.repeat(40), type: "text" },
+      "s-bytes",
+      { maxPartBytes: 64 }
+    );
+    expect(
+      encoder.encode(JSON.stringify(quoteHeavy)).byteLength
+    ).toBeLessThanOrEqual(64);
+
+    await expect(
+      applyPartPolicy({ text: "x".repeat(200), type: "text" }, "s-bytes", {
+        externalizePart: ({ part }) => part,
+        maxPartBytes: 64,
+      })
+    ).rejects.toThrow(RangeError);
+
+    await expect(
+      applyPartPolicy(
+        {
+          output: "z".repeat(200),
+          toolCallId: "very-long-tool-call-id",
+          type: "tool_result",
+        },
+        "s-bytes",
+        { maxPartBytes: 64 }
+      )
+    ).rejects.toThrow(RangeError);
   });
 });
 
@@ -621,6 +1123,15 @@ describe("Deliverable 4: Deferred questions, expired session recovery, and MCP h
     expect(requested[0]?.questionId).toBe("q-call-1");
     await harness1.detach();
 
+    await expect(
+      resolveHarnessQuestion(
+        { harness: "builtin", questions: requested[0]?.questions, store },
+        "s-q",
+        "unknown-question-id",
+        { answers: { env: ["staging"] }, outcome: "answered" }
+      )
+    ).rejects.toThrow("No pending deferred question");
+
     await resolveHarnessQuestion(
       {
         harness: "builtin",
@@ -632,6 +1143,22 @@ describe("Deliverable 4: Deferred questions, expired session recovery, and MCP h
       { answers: { env: ["staging"] }, outcome: "answered" }
     );
 
+    await expect(
+      resolveHarnessQuestion(
+        { harness: "builtin", questions: requested[0]?.questions, store },
+        "s-q",
+        "q-call-1",
+        { answers: { env: ["prod"] }, outcome: "answered" }
+      )
+    ).rejects.toThrow("already been resolved");
+
+    const modelMessages = await toModelMessages(
+      await new Sessions({ store }).activeMessages("s-q"),
+      { ask_user: askTool }
+    );
+    expect(JSON.stringify(modelMessages)).toContain('"staging"');
+    expect(JSON.stringify(modelMessages)).toContain('"answered"');
+
     const model2 = createScriptedMockModel({
       stream: [textStreamResult("Deploying to staging now.")],
     });
@@ -641,13 +1168,78 @@ describe("Deliverable 4: Deferred questions, expired session recovery, and MCP h
       store,
       tools: { ask_user: askTool },
     });
-    const turn2 = await harness2.generate("Answer: staging");
+    const turn2 = await harness2.generate("Continue");
     expect(turn2.status).toBe("complete");
     expect(turn2.parts).toContainEqual({
       text: "Deploying to staging now.",
       type: "text",
     });
+    expect(JSON.stringify(model2.doStreamCalls[0]?.prompt)).toContain(
+      '"staging"'
+    );
     await harness2.detach();
+  });
+
+  it("refuses SessionExpiredError retry after a driver has already emitted output", async () => {
+    const store = new MemorySessionStore();
+    const sessions = new Sessions({ store });
+    await sessions.createSession({ id: "s-exp-partial" });
+    await sessions.appendMessage({
+      parts: [
+        {
+          harness: "remote",
+          nativeSessionId: "stale-native-partial",
+          type: "harness_session",
+        },
+      ],
+      role: "system",
+      sessionId: "s-exp-partial",
+    });
+
+    const attempts: (string | undefined)[] = [];
+    const driver: HarnessTurnDriver = {
+      capabilities: {
+        detach: true,
+        interruption: true,
+        resume: true,
+        steering: false,
+      },
+      id: "remote",
+      async run(options) {
+        attempts.push(options.nativeSessionId);
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield textDelta("partial-output");
+            throw new SessionExpiredError("stale-native-partial");
+          },
+        };
+      },
+    };
+
+    const session = createDriverSession(
+      {
+        agentId: "coder",
+        authorization: createMemoryAuthorization(),
+        model: { harness: "remote", id: "model" },
+        profile: {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 10,
+          mode: "scheduled",
+          unresolved: "deny",
+        },
+        sessionId: "s-exp-partial",
+        store,
+      },
+      driver
+    );
+
+    const reply = await session.generate("go");
+    expect(reply.status).toBe("error");
+    expect(attempts).toEqual(["stale-native-partial"]);
+    expect(reply.parts.filter((p) => p.type === "text")).toEqual([
+      { text: "partial-output", type: "text" },
+    ]);
   });
 
   it("recovers from SessionExpiredError in createDriverSession without losing state or duplicating user input", async () => {
@@ -739,12 +1331,24 @@ describe("Deliverable 4: Deferred questions, expired session recovery, and MCP h
       "http://127.0.0.1/mcp",
       "http://169.254.169.254/latest/meta-data/",
       "http://10.0.0.5/mcp",
+      "http://198.18.0.1/mcp",
+      "http://198.19.255.254/mcp",
       "http://[::1]/mcp",
+      "http://[::127.0.0.1]/mcp",
       "http://[::ffff:169.254.169.254]/mcp",
+      "http://[::ffff:0:7f00:1]/mcp",
+      "http://[64:ff9b::7f00:1]/mcp",
+      "http://[fec0::1]/mcp",
       "https://metadata.google.internal/mcp",
     ]) {
       expect(() => validateRemoteMcpUrl(blocked)).toThrow();
     }
+    expect(
+      validateRemoteMcpUrl("https://[2001:4860:4860::8888]/mcp").hostname
+    ).toBe("[2001:4860:4860::8888]");
+    expect(validateRemoteMcpUrl("https://198.20.0.1/mcp").hostname).toBe(
+      "198.20.0.1"
+    );
     expect(
       validateRemoteMcpUrl("http://127.0.0.1:8080/mcp", {
         allowPrivateHosts: true,
@@ -831,7 +1435,42 @@ describe("Deliverable 4: Deferred questions, expired session recovery, and MCP h
     );
     await capped.close();
 
-    // Tracked #relist cleanup on close: stale notification relist must not overwrite closed state
+    createMCPClient.mockReset();
+    let resolveLateClient!: (client: {
+      close: ReturnType<typeof vi.fn>;
+      onElicitationRequest: ReturnType<typeof vi.fn>;
+      tools: () => Promise<Record<string, unknown>>;
+    }) => void;
+    const stdioClose = vi.fn(() => Promise.resolve());
+    createMCPClient.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveLateClient = resolve;
+        })
+    );
+    const timedOutStdio = new McpClient(
+      {
+        enabled: true,
+        id: "slow-stdio",
+        transport: { command: "node", kind: "stdio" },
+      },
+      {
+        connectTimeoutMs: 25,
+        spawnStdio: () => ({ close: stdioClose }) as never,
+      }
+    );
+    await timedOutStdio.connect();
+    expect(timedOutStdio.status).toBe("failed");
+    expect(timedOutStdio.error).toContain("timed out");
+    expect(stdioClose).toHaveBeenCalledTimes(1);
+    const lateClose = vi.fn(() => Promise.resolve());
+    resolveLateClient({
+      close: lateClose,
+      onElicitationRequest: vi.fn(),
+      tools: () => Promise.resolve({}),
+    });
+    await vi.waitFor(() => expect(lateClose).toHaveBeenCalledTimes(1));
+
     createMCPClient.mockReset();
     let resolveRelist!: (tools: Record<string, unknown>) => void;
     let toolsCallCount = 0;
@@ -879,5 +1518,33 @@ describe("Deliverable 4: Deferred questions, expired session recovery, and MCP h
     expect(stdioClient.status).toBe("off");
     expect(stdioClient.tools()).toEqual({});
     expect(toolsEvents).not.toHaveBeenCalled();
+
+    createMCPClient.mockReset();
+    let syncTransport: { onmessage?: (msg: unknown) => void } = {};
+    createMCPClient.mockResolvedValueOnce({
+      close: vi.fn(async () => {
+        syncTransport.onmessage?.({
+          method: "notifications/tools/list_changed",
+        });
+      }),
+      onElicitationRequest: vi.fn(),
+      tools: () => Promise.resolve({}),
+    });
+    const syncCloseClient = new McpClient(
+      {
+        enabled: true,
+        id: "sync-relist-close",
+        transport: { command: "node", kind: "stdio" },
+      },
+      {
+        spawnStdio: () => {
+          syncTransport = {};
+          return syncTransport as never;
+        },
+      }
+    );
+    await syncCloseClient.connect();
+    await syncCloseClient.close();
+    expect(syncCloseClient.status).toBe("off");
   });
 });

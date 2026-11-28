@@ -8,7 +8,12 @@ const BLOCKED_HOSTNAMES = new Set([
 
 const BLOCKED_SUFFIXES = [".localhost", ".local", ".internal"];
 const IPV4_OCTET = /^\d{1,3}$/;
+const IPV6_GROUP = /^[0-9a-f]{1,4}$/;
 
+/**
+ * Portable literal-host SSRF defense-in-depth for remote MCP URLs.
+ * Does not perform DNS resolution; pair with an injectable `fetch` for egress IP validation.
+ */
 export function validateRemoteMcpUrl(
   rawUrl: string,
   options: { readonly allowPrivateHosts?: boolean } = {}
@@ -109,54 +114,166 @@ function isBlockedIpv4(
   if (a === 100 && b >= 64 && b <= 127) {
     return true;
   }
+  if (a === 198 && b >= 18 && b <= 19) {
+    return true;
+  }
   return a >= 224;
 }
 
-function isBlockedMappedIpv4(mapped: string): boolean | undefined {
-  const ipv4 = parseIpv4(mapped);
-  if (ipv4 !== undefined) {
-    return isBlockedIpv4(ipv4);
-  }
-  const hexParts = mapped.split(":");
-  if (hexParts.length !== 2) {
-    return undefined;
-  }
-  const hi = Number.parseInt(hexParts[0] ?? "", 16);
-  const lo = Number.parseInt(hexParts[1] ?? "", 16);
-  if (!(Number.isFinite(hi) && Number.isFinite(lo))) {
-    return undefined;
-  }
-  return isBlockedIpv4([
+function embeddedIpv4(
+  hi: number,
+  lo: number
+): readonly [number, number, number, number] {
+  return [
     Math.floor(hi / 256) % 256,
     hi % 256,
     Math.floor(lo / 256) % 256,
     lo % 256,
-  ]);
+  ];
+}
+
+function parseIpv6Half(side: string): number[] | undefined {
+  if (side.length === 0) {
+    return [];
+  }
+  const tokens = side.split(":");
+  const groups: number[] = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index] ?? "";
+    if (token.includes(".")) {
+      if (index !== tokens.length - 1) {
+        return undefined;
+      }
+      const ipv4 = parseIpv4(token);
+      if (ipv4 === undefined) {
+        return undefined;
+      }
+      groups.push(ipv4[0] * 256 + ipv4[1], ipv4[2] * 256 + ipv4[3]);
+      continue;
+    }
+    if (!IPV6_GROUP.test(token)) {
+      return undefined;
+    }
+    groups.push(Number.parseInt(token, 16));
+  }
+  return groups;
+}
+
+function parseIpv6(
+  host: string
+):
+  | readonly [number, number, number, number, number, number, number, number]
+  | undefined {
+  const zoneStripped = host.split("%")[0] ?? host;
+  const halves = zoneStripped.split("::");
+  if (halves.length > 2) {
+    return undefined;
+  }
+  if (halves.length === 1) {
+    const full = parseIpv6Half(halves[0] ?? "");
+    if (full?.length !== 8) {
+      return undefined;
+    }
+    return full as unknown as readonly [
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+    ];
+  }
+  const left = parseIpv6Half(halves[0] ?? "");
+  const right = parseIpv6Half(halves[1] ?? "");
+  if (left === undefined || right === undefined) {
+    return undefined;
+  }
+  const missing = 8 - left.length - right.length;
+  if (missing < 1) {
+    return undefined;
+  }
+  const expanded = [...left, ...new Array<number>(missing).fill(0), ...right];
+  return expanded as unknown as readonly [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+}
+
+type Ipv6Groups = readonly [
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+];
+
+function extractEmbeddedIpv4(
+  groups: Ipv6Groups
+): readonly [number, number, number, number] | undefined {
+  const [h0, h1, h2, h3, h4, h5, h6, h7] = groups;
+  const zeroHigh4 = h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0;
+  if (
+    zeroHigh4 &&
+    ((h4 === 0 && (h5 === 0 || h5 === 0xff_ff)) || (h4 === 0xff_ff && h5 === 0))
+  ) {
+    return embeddedIpv4(h6, h7);
+  }
+  if (
+    h0 === 0x00_64 &&
+    h1 === 0xff_9b &&
+    h2 === 0 &&
+    h3 === 0 &&
+    h4 === 0 &&
+    h5 === 0
+  ) {
+    return embeddedIpv4(h6, h7);
+  }
+  if (h0 === 0x20_02) {
+    return embeddedIpv4(h1, h2);
+  }
+  return undefined;
 }
 
 function isBlockedIpv6(host: string): boolean {
-  const zoneStripped = host.split("%")[0] ?? host;
-  if (zoneStripped === "::" || zoneStripped === "::1") {
+  const groups = parseIpv6(host);
+  if (groups === undefined) {
     return true;
   }
-  if (zoneStripped.startsWith("::ffff:")) {
-    const mapped = isBlockedMappedIpv4(zoneStripped.slice("::ffff:".length));
-    if (mapped !== undefined) {
-      return mapped;
-    }
-  }
-  const firstSegment = zoneStripped.split(":")[0] ?? "";
-  if (firstSegment.length === 0) {
-    return zoneStripped === "::" || zoneStripped === "::1";
-  }
-  const first = Number.parseInt(firstSegment, 16);
-  if (!Number.isFinite(first)) {
+  const [h0, h1, h2, h3, h4, h5, h6, h7] = groups;
+  if (
+    h0 === 0 &&
+    h1 === 0 &&
+    h2 === 0 &&
+    h3 === 0 &&
+    h4 === 0 &&
+    h5 === 0 &&
+    h6 === 0 &&
+    (h7 === 0 || h7 === 1)
+  ) {
     return true;
   }
-  // fc00::/7 (unique local), fe80::/10 (link-local), ff00::/8 (multicast)
+  const embedded = extractEmbeddedIpv4(groups);
+  if (embedded !== undefined) {
+    return isBlockedIpv4(embedded);
+  }
+  if (h0 === 0x00_64 && h1 === 0xff_9b && h2 === 0x00_01) {
+    return true;
+  }
   return (
-    (first >= 0xfc_00 && first <= 0xfd_ff) ||
-    (first >= 0xfe_80 && first <= 0xfe_bf) ||
-    (first >= 0xff_00 && first <= 0xff_ff)
+    (h0 >= 0xfc_00 && h0 <= 0xfd_ff) ||
+    (h0 >= 0xfe_80 && h0 <= 0xfe_bf) ||
+    (h0 >= 0xfe_c0 && h0 <= 0xfe_ff) ||
+    (h0 >= 0xff_00 && h0 <= 0xff_ff)
   );
 }
