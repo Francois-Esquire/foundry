@@ -43,7 +43,7 @@ export class ProcessController
         if (!this.settled) {
           this.fail(
             new SandboxError(
-              "provider-failed",
+              "provider_failed",
               "Process output closed before completion"
             )
           );

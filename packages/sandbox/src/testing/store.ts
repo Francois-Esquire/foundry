@@ -308,7 +308,7 @@ export function describeContainerStore(
     it("starts empty", async () => {
       const empty = await store();
       expect(await empty.list()).toEqual([]);
-      expect(await empty.get("c1")).toBeUndefined();
+      expect(await empty.get("c1")).toBeNull();
     });
 
     it("reads back every field of a row it keeps, exactly", async () => {
@@ -389,7 +389,7 @@ export function describeContainerStore(
       const target = await store();
       await target.commit({ putContainers: [row("c1"), row("c2")] });
       await target.commit({ deleteContainers: ["c1", "missing"] });
-      expect(await target.get("c1")).toBeUndefined();
+      expect(await target.get("c1")).toBeNull();
       expect(ids(await target.list())).toEqual(["c2"]);
     });
 
@@ -418,7 +418,7 @@ export function describeContainerStore(
         })
       ).rejects.toThrow("spec cannot be read");
       expect(await target.list()).toStrictEqual([row("kept")]);
-      expect(await target.get("c1")).toBeUndefined();
+      expect(await target.get("c1")).toBeNull();
     });
 
     it("keeps every row of a write that fails while reading its deletes", async () => {
@@ -526,7 +526,7 @@ export function describeContainerStore(
       const stores = await open();
       const [first, second] = [stores("scope-a"), stores("scope-b")];
       await first.commit({ putContainers: [row("c1")] });
-      expect(await second.get("c1")).toBeUndefined();
+      expect(await second.get("c1")).toBeNull();
       expect(await second.list()).toEqual([]);
 
       await second.commit({

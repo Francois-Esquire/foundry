@@ -105,7 +105,7 @@ async function places(
 async function storedTitles(state: string): Promise<string[]> {
   const records = machine.records(state);
   try {
-    return (await records.taskStore.snapshot()).tasks.map((task) => task.title);
+    return (await records.taskStore.list()).map((task) => task.title);
   } finally {
     await records.close();
   }
@@ -514,7 +514,7 @@ describe("observing tasks", () => {
     const b = await tasks.create({ title: "B" });
     await tasks.addDependency(a.id, b.id);
     await tasks.update(a.id, { status: "open" });
-    await tasks.remove(a.id);
+    await tasks.delete(a.id);
     await vi.waitFor(() => expect(seen).toHaveLength(4));
     await engine.stop();
 
@@ -837,13 +837,14 @@ describe("delivery lifecycle", () => {
     await new Tasks({ store: second.taskStore }).create({
       title: "From second",
     });
-    expect(
-      (await first.taskStore.snapshot()).tasks.map((task) => task.title)
-    ).toEqual(["From first", "From second"]);
+    expect((await first.taskStore.list()).map((task) => task.title)).toEqual([
+      "From first",
+      "From second",
+    ]);
 
     await shutDown(first);
-    await expect(first.taskStore.snapshot()).rejects.toThrow(CLOSED);
-    expect((await second.taskStore.snapshot()).tasks).toHaveLength(2);
+    await expect(first.taskStore.list()).rejects.toThrow(CLOSED);
+    expect(await second.taskStore.list()).toHaveLength(2);
   });
 
   it("stopping waits for the running handler before delivery is given up", async () => {

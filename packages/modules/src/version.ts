@@ -24,22 +24,22 @@ export type ModuleVersionArtifacts = Pick<
 >;
 
 export interface ModuleVersions {
+  get(input: {
+    readonly moduleId: ModuleId;
+    readonly contentId: ContentId;
+  }): Promise<ModuleVersion | null>;
   list(input: {
     readonly moduleId: ModuleId;
     readonly page?: PageInput;
   }): Promise<Page<ModuleVersion>>;
-  load(input: {
-    readonly moduleId: ModuleId;
-    readonly contentId: ContentId;
-  }): Promise<ModuleVersion | null>;
 }
 
 export function createModuleVersions(options: {
   readonly artifacts: ModuleVersionArtifacts;
-  readonly store: Pick<ModuleCommands, "loadModule" | "loadRetainedManifest">;
+  readonly store: Pick<ModuleCommands, "getModule" | "getRetainedManifest">;
 }): ModuleVersions {
-  const load: ModuleVersions["load"] = async ({ moduleId, contentId }) => {
-    const module = await options.store.loadModule(moduleId);
+  const get: ModuleVersions["get"] = async ({ moduleId, contentId }) => {
+    const module = await options.store.getModule(moduleId);
     if (module === null) {
       return null;
     }
@@ -55,8 +55,9 @@ export function createModuleVersions(options: {
     });
   };
   const resolver: ModuleVersions = {
+    get,
     async list({ moduleId, page: pageInput }) {
-      const module = await options.store.loadModule(moduleId);
+      const module = await options.store.getModule(moduleId);
       if (module === null) {
         return page([], pageInput ?? {}, identity, copy);
       }
@@ -66,7 +67,7 @@ export function createModuleVersions(options: {
         { state: "frozen", tagged: true }
       )) {
         try {
-          const version = await load({ contentId: summary.id, moduleId });
+          const version = await get({ contentId: summary.id, moduleId });
           if (version !== null) {
             versions.push(version);
           }
@@ -79,7 +80,6 @@ export function createModuleVersions(options: {
       versions.sort(byCodeUnit((version) => version.contentId));
       return page(versions, pageInput ?? {}, identity, copy);
     },
-    load,
   };
   return Object.freeze(resolver);
 }
@@ -129,7 +129,7 @@ async function contentManifest(
   options: Parameters<typeof createModuleVersions>[0],
   contentId: ContentId
 ): Promise<ModuleManifest> {
-  const retained = await options.store.loadRetainedManifest(contentId);
+  const retained = await options.store.getRetainedManifest(contentId);
   if (retained !== null) {
     return retained;
   }

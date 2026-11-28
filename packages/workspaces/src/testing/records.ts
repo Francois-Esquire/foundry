@@ -1,3 +1,4 @@
+import type { Timestamp } from "@foundry/lib/time";
 import type {
   WorkspaceEntry,
   WorkspaceEntryId,
@@ -20,20 +21,20 @@ export function newWorkspaceEntryId(): WorkspaceEntryId {
 }
 
 export interface WorkspaceOverrides {
-  readonly createdAt?: Date;
+  readonly createdAt?: Timestamp;
   readonly id?: WorkspaceId;
   readonly kind?: string;
-  readonly lastReconciledAt?: Date;
+  readonly lastReconciledAt?: Timestamp;
   readonly name?: string;
   readonly path: string;
   readonly sourceId?: string | null;
-  readonly updatedAt?: Date;
+  readonly updatedAt?: Timestamp;
 }
 
 export function hostWorkspace(
   overrides: WorkspaceOverrides
 ): WorkspaceRegistration {
-  const createdAt = overrides.createdAt ?? new Date(1000);
+  const createdAt = overrides.createdAt ?? 1000;
   return {
     createdAt,
     id: overrides.id ?? newWorkspaceId(),
@@ -60,12 +61,12 @@ export function directoryRecord(
   path: string
 ): WorkspaceEntry {
   return {
-    createdAt: new Date(1000),
+    createdAt: 1000,
     id: newWorkspaceEntryId(),
     name: path.slice(path.lastIndexOf("/") + 1),
     path,
     type: "directory",
-    updatedAt: new Date(1000),
+    updatedAt: 1000,
     workspaceId,
   };
 }
@@ -74,7 +75,7 @@ export function fileRecord(
   workspaceId: WorkspaceId,
   overrides: Partial<WorkspaceFile> & { path: string }
 ): WorkspaceFile {
-  const createdAt = overrides.createdAt ?? new Date(1000);
+  const createdAt = overrides.createdAt ?? 1000;
   return {
     bytes: 4,
     createdAt,

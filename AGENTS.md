@@ -34,7 +34,7 @@ Do not run clean concurrently with builds, tests, or typechecking.
 
 ## Package architecture and runtime seams
 
-See [ADR-0001](./docs/adr/0001-package-architecture-and-runtime-boundaries.md) and [CONTEXT-MAP.md](./CONTEXT-MAP.md) for the full architecture and domain map.
+See [ADR-0001](./docs/adr/0001-package-architecture-and-runtime-boundaries.md), [ADR-0003](./docs/adr/0003-domain-crud-and-store-conventions.md), and [CONTEXT-MAP.md](./CONTEXT-MAP.md) for the full architecture, domain CRUD/store conventions, and domain map.
 
 - **Three tiers (`packages/*`)**: **Primitives** (`core`, `lib`), **Tools / Engines** (`prompts`, `usage`, `models`), and **Domains** (`workspaces`, `artifacts`, `tasks`, `modules`, `agents`, `sandbox`, `workflows`, `queue`, `scheduling`). Dependencies are strictly acyclic across tiers (`Primitives` ← `Tools / Engines` ← `Domains`); tools never depend on domains, and shared contracts move down to `@foundry/core`.
 - **Naming**: Primary Domain entry points use plural domain nouns (`Workspaces`, `Artifacts`, `Tasks`, `Modules`, `Sessions`, and `Containers` in `@foundry/sandbox/node` alongside the portable `Sandbox` interface in `@foundry/sandbox`); documented exemptions are collective/Effect/DSL nouns (`Queue`, `Scheduler`, `Workflow`, `Step`). Never use `*Manager` or `*System` in `packages/*` (`*Manager` is reserved for host facades in `apps/*/src/lib/managers/`). Name in-memory store adapters `Memory<Domain>Store` (not `InMemory*Store`). In `@foundry/artifacts`, the port interface is `ArtifactSubstrate` so `Artifacts` names the concrete class.

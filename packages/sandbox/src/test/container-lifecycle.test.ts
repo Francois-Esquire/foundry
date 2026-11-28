@@ -24,7 +24,7 @@ describe("get", () => {
       id: handle.id,
       status: "running",
     });
-    expect(await containers.get("unknown")).toBeUndefined();
+    expect(await containers.get("unknown")).toBeNull();
     expect(list).not.toHaveBeenCalled();
     await containers.shutdown();
   });
@@ -60,7 +60,7 @@ describe("a restart of a row another instance is removing", () => {
     const handle = await containers.start(CONTAINER_SPEC);
     await handle.close();
     const row = await store.get(handle.id);
-    if (row === undefined) {
+    if (row === null) {
       throw new Error("expected a row");
     }
     const claimed = { ...row, holder: "another", status: "removing" } as const;

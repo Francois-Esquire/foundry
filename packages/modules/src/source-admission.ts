@@ -1,3 +1,5 @@
+import type { DomainErrorOptions } from "@foundry/core/errors";
+import { ModuleError } from "./errors";
 import { isPortableRelativePath } from "./manifest";
 import { MODULE_SETTING_HOST_POLICY } from "./settings";
 
@@ -14,8 +16,10 @@ export type ModuleSourceLimits = {
   readonly [Limit in keyof typeof MODULE_SOURCE_LIMITS]: number;
 };
 
-export class ModuleSourceAdmissionError extends Error {
-  override readonly name = "ModuleSourceAdmissionError";
+export class ModuleSourceAdmissionError extends ModuleError {
+  constructor(message: string, options?: DomainErrorOptions) {
+    super("source_admission", message, options);
+  }
 }
 
 const encoder = new TextEncoder();

@@ -85,7 +85,7 @@ for (const kind of KINDS) {
 }
 
 function creating(title: string): TaskStoreWrite & { events: TaskEvent[] } {
-  const at = "2026-11-14T00:00:00.000Z";
+  const at = 1_794_614_400_000;
   const task: Task = {
     createdAt: at,
     depth: 0,
@@ -94,6 +94,7 @@ function creating(title: string): TaskStoreWrite & { events: TaskEvent[] } {
     metadata: {},
     parentId: null,
     path: "000001",
+    revision: 1,
     settledAt: null,
     status: "open",
     tags: [],
@@ -103,7 +104,7 @@ function creating(title: string): TaskStoreWrite & { events: TaskEvent[] } {
   return {
     events: [
       {
-        at: task.createdAt,
+        at: new Date(task.createdAt).toISOString(),
         dependencies: { added: [], removed: [] },
         id: `event-${task.id}`,
         tasks: [{ after: structuredClone(task), before: null, id: task.id }],
@@ -126,7 +127,7 @@ function tamper(write: TaskStoreWrite & { events: TaskEvent[] }): void {
 }
 
 async function kept(records: WorkspaceRecords) {
-  const { tasks } = await records.taskStore.snapshot();
+  const tasks = await records.taskStore.list();
   const changes = await records.log.read({ after: 0, source: "tasks" });
   return {
     changes: changes.map(

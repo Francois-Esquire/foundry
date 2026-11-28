@@ -61,16 +61,16 @@ const change = workflow("factory-change")
     )
   );
 
-async function claim(id: string, updatedAt: string): Promise<void> {
+async function claim(id: string, revision: number): Promise<void> {
   try {
     await tasks.start(id, {
-      expectedUpdatedAt: updatedAt,
+      expectedRevision: revision,
       requireReady: true,
     });
   } catch (error) {
     if (
       error instanceof TaskError &&
-      ["conflict", "not_ready"].includes(error.code)
+      ["revision_conflict", "not_ready"].includes(error.code)
     ) {
       return;
     }
@@ -86,6 +86,6 @@ observe(tasks, async function dispatchFactory() {
       { task: task.id },
       { key: `factory-change:${task.id}:attempt-${attempt}` }
     );
-    await claim(task.id, task.updatedAt);
+    await claim(task.id, task.revision);
   }
 });

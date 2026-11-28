@@ -71,7 +71,7 @@ describe("cloud-native driver portability", () => {
 
     await reconnected.close();
     await workerB.stop(first.id);
-    await workerB.remove(first.id);
+    await workerB.delete(first.id);
     expect(driver.handles[0]?.removed).toBe(true);
   });
 
@@ -132,7 +132,7 @@ describe("cloud-native driver portability", () => {
 
     await resumed.close();
     await containers.stop(container.id);
-    await containers.remove(container.id);
+    await containers.delete(container.id);
   });
 
   it("fails closed when a spec requests capabilities the cloud driver does not support", async () => {
@@ -387,7 +387,7 @@ describe("cloud-native driver portability", () => {
             timeoutMs: 60,
           },
         })
-      ).rejects.toMatchObject({ code: "provider-failed" });
+      ).rejects.toMatchObject({ code: "provider_failed" });
       expect(fetchMock).not.toHaveBeenCalled();
 
       const svc = await container.services?.start({

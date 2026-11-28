@@ -7,6 +7,7 @@ import { type CommitEffects, runAfterCommit } from "@foundry/core/storage";
 import { canonicalizeJson } from "@foundry/lib/json";
 import { byCodeUnit } from "@foundry/lib/ordering";
 import { pageLimit } from "@foundry/lib/pagination";
+import type { Timestamp } from "@foundry/lib/time";
 import { ReentrantCallError, Turns } from "@foundry/lib/turns";
 
 import type {
@@ -18,7 +19,11 @@ import type {
   ModuleVersion,
 } from "./domain";
 import { createDisabledInstallation } from "./domain";
-import { ModuleStoreConflictError, ModuleStoreNotFoundError } from "./errors";
+import {
+  ModuleNotFoundError,
+  ModuleStoreConflictError,
+  ModuleStoreNotFoundError,
+} from "./errors";
 import {
   installationGrantsFrom,
   MODULE_CAPABILITY_ACTION,
@@ -67,14 +72,14 @@ export interface ListInstallationsInput extends PageInput {
 
 export interface CreateInstallationInput {
   readonly id: InstallationId;
-  readonly now: Date;
+  readonly now: Timestamp;
   readonly version: SelectedVersion;
 }
 
 export interface InstallationTransitionInput {
   readonly expectedGeneration: number;
   readonly installationId: InstallationId;
-  readonly now: Date;
+  readonly now: Timestamp;
 }
 
 export interface BeginInstallationTransitionInput
@@ -324,7 +329,7 @@ export class Modules {
     });
   }
 
-  async loadRetainedManifest(
+  async getRetainedManifest(
     contentId: ContentId
   ): Promise<ModuleManifest | null> {
     return (await this.#store.getManifest(contentId))?.manifest ?? null;
@@ -343,7 +348,7 @@ export class Modules {
     );
   }
 
-  async loadModule(moduleId: ModuleId): Promise<Module | null> {
+  async getModule(moduleId: ModuleId): Promise<Module | null> {
     const module = await this.#store.getModule(moduleId);
     return module === null ? null : copyModule(module);
   }
@@ -381,9 +386,7 @@ export class Modules {
     });
     return await this.#exclusive(async (store) => {
       if ((await store.getModule(moduleId)) === null) {
-        throw new ModuleStoreConflictError(
-          `Module ${moduleId} is not registered`
-        );
+        throw new ModuleNotFoundError(moduleId);
       }
       const [selecting] = (
         await store.listInstallations({ limit: 1, moduleId })
@@ -565,7 +568,7 @@ export class Modules {
     });
   }
 
-  async loadGatewayContext(
+  async getGatewayContext(
     installationId: InstallationId
   ): Promise<ModuleGatewayContext | null> {
     const stored = await this.#store.getInstallation(installationId);
@@ -854,12 +857,12 @@ function copyInstallation(value: Installation): Installation {
   return Object.freeze({
     containerId: value.containerId,
     contentId: value.contentId,
-    createdAt: new Date(value.createdAt),
+    createdAt: value.createdAt,
     generation: value.generation,
     id: value.id,
     moduleId: value.moduleId,
     startAttempts: value.startAttempts,
     status: value.status,
-    updatedAt: new Date(value.updatedAt),
+    updatedAt: value.updatedAt,
   });
 }

@@ -666,13 +666,13 @@ function installationOf(
     installation: {
       containerId: row.containerId,
       contentId: row.contentId,
-      createdAt: new Date(row.createdAt),
+      createdAt: row.createdAt,
       generation: row.generation,
       id: row.id,
       moduleId: row.moduleId,
       startAttempts: row.startAttempts,
       status: row.status,
-      updatedAt: new Date(row.updatedAt),
+      updatedAt: row.updatedAt,
     },
   };
 }
@@ -691,11 +691,8 @@ function text<T extends string>(value: T, field: string): T {
   return value;
 }
 
-function instant(value: Date, field: string): string {
-  if (!(value instanceof Date) || Number.isNaN(value.getTime())) {
-    throw unstorable(field, `${describe(value)} is not a valid Date`);
-  }
-  return value.toISOString();
+function instant(value: number, field: string): number {
+  return integer(value, field);
 }
 
 function integer(value: number, field: string): number {

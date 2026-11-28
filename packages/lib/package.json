@@ -32,6 +32,11 @@
       "import": "./src/encoding.ts",
       "default": "./src/encoding.ts"
     },
+    "./errors": {
+      "types": "./dist/errors.d.ts",
+      "import": "./src/errors.ts",
+      "default": "./src/errors.ts"
+    },
     "./exactly": {
       "types": "./dist/exactly.d.ts",
       "import": "./src/exactly.ts",
@@ -112,6 +117,11 @@
       "import": "./src/pagination.ts",
       "default": "./src/pagination.ts"
     },
+    "./patch": {
+      "types": "./dist/patch.d.ts",
+      "import": "./src/patch.ts",
+      "default": "./src/patch.ts"
+    },
     "./paths": {
       "types": "./dist/paths.d.ts",
       "import": "./src/paths.ts",
@@ -126,6 +136,11 @@
       "types": "./dist/process-identity.d.ts",
       "import": "./src/process-identity.ts",
       "default": "./src/process-identity.ts"
+    },
+    "./revision": {
+      "types": "./dist/revision.d.ts",
+      "import": "./src/revision.ts",
+      "default": "./src/revision.ts"
     },
     "./sqlite": {
       "types": "./dist/sqlite.d.ts",
@@ -151,6 +166,11 @@
       "types": "./dist/testing/sqlite-process.d.ts",
       "import": "./src/testing/sqlite-process.ts",
       "default": "./src/testing/sqlite-process.ts"
+    },
+    "./time": {
+      "types": "./dist/time.d.ts",
+      "import": "./src/time.ts",
+      "default": "./src/time.ts"
     },
     "./turns": {
       "types": "./dist/turns.d.ts",

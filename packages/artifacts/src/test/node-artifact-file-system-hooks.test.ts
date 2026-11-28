@@ -494,7 +494,7 @@ describe.each(STORE_KINDS)("%s store: conflicting disk edits", (storeKind) => {
       artifactId: created.id,
       changes: { put: { "notes.md": { bytes: encoder.encode("revised") } } },
       contentId: required(created.contentId),
-      expectedUpdatedAt: required(created.content).updatedAt,
+      expectedRevision: required(created.content).revision,
     });
     const conflicts: ArtifactDiskConflict[] = [];
     const after = artifactFileSystem({

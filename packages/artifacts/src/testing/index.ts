@@ -10,13 +10,13 @@ export function interceptCommits(
   store: ArtifactStore,
   intercept: CommitInterceptor
 ): ArtifactStore {
-  const { findBlobByPath } = store;
+  const { getBlobByPath } = store;
   const wrapped: ArtifactStore = {
     commit: (write) => intercept(write, (landing) => store.commit(landing)),
     ...(store.durability === undefined ? {} : { durability: store.durability }),
-    ...(findBlobByPath === undefined
+    ...(getBlobByPath === undefined
       ? {}
-      : { findBlobByPath: (path) => findBlobByPath.call(store, path) }),
+      : { getBlobByPath: (path) => getBlobByPath.call(store, path) }),
     findBlobs: (digest) => store.findBlobs(digest),
     findReferences: (id) => store.findReferences(id),
     getArtifact: (id) => store.getArtifact(id),

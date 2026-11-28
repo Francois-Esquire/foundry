@@ -106,7 +106,7 @@ describe("Artifact record schema", () => {
     expect(content?.metadata.failure).toStrictEqual(failure);
   });
 
-  test("returns own __proto__ keys the store keeps", async () => {
+  test("returns own __proto__ keys the store keeps while metadata patches reject own __proto__", async () => {
     const store = new MemoryArtifactStore();
     const artifacts = new Artifacts({ store });
     const created = await artifacts.create({
@@ -114,13 +114,10 @@ describe("Artifact record schema", () => {
         { "index.html": { bytes: "<h1>Hi</h1>", mime: "text/html" } },
         { type: "directory" }
       ),
-      metadata: withOwnProto(
-        {
-          entries: withOwnProto({ home: "index.html" }, "index.html"),
-          entry: "index.html",
-        },
-        { nested: true }
-      ),
+      metadata: {
+        entries: { home: "index.html" },
+        entry: "index.html",
+      },
       name: "Page",
       type: "text/html",
     });
@@ -128,16 +125,48 @@ describe("Artifact record schema", () => {
     if (contentId === undefined) {
       throw new Error("Expected Content");
     }
-    await artifacts.setMetadata(contentId, {
-      failure: withOwnProto(
-        { code: "failed", message: "why", retryAfter: 30 },
-        "cause"
-      ),
+    await expect(
+      artifacts.setMetadata(
+        contentId,
+        withOwnProto({ entry: "index.html" }, { nested: true })
+      )
+    ).rejects.toThrow(TypeError);
+    await expect(
+      artifacts.patchArtifactMetadata(
+        created.id,
+        withOwnProto({ sessionId: "s" }, 1)
+      )
+    ).rejects.toThrow(TypeError);
+
+    const storedArtifact = await store.getArtifact(created.id);
+    const storedContent = await store.getContent(contentId);
+    if (storedArtifact === null || storedContent === null) {
+      throw new Error("Expected stored artifact and content");
+    }
+    await store.commit({
+      putArtifacts: [
+        {
+          ...storedArtifact,
+          metadata: withOwnProto({ sessionId: "s" }, 1),
+        },
+      ],
+      putContents: [
+        {
+          ...storedContent,
+          metadata: withOwnProto(
+            {
+              entries: withOwnProto({ home: "index.html" }, "index.html"),
+              entry: "index.html",
+              failure: withOwnProto(
+                { code: "failed", message: "why", retryAfter: 30 },
+                "cause"
+              ),
+            },
+            { nested: true }
+          ),
+        },
+      ],
     });
-    await artifacts.patchArtifactMetadata(
-      created.id,
-      withOwnProto({ sessionId: "s" }, 1)
-    );
     const records = await store.records();
     const [stored] = records.contents;
     expect(ownProto(stored?.tree)).toStrictEqual({ type: "directory" });

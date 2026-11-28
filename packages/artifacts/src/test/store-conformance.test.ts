@@ -55,7 +55,7 @@ describe("MemoryArtifactStore's starting records", () => {
           {
             byteLength: 1,
             bytes,
-            createdAt: new Date(0),
+            createdAt: 0,
             digest: "a".repeat(64),
             id,
           },

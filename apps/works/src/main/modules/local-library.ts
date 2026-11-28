@@ -24,6 +24,7 @@ const markerSchema = z.object({
     .object({
       artifactId: z.string(),
       contentId: z.string(),
+      revision: z.int().positive(),
       updatedAt: z.iso.datetime(),
     })
     .nullable(),

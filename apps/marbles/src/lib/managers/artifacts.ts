@@ -162,7 +162,7 @@ export class ArtifactsManager implements ScopedArtifacts {
       artifactId: id,
       changes: { put: entries, replace: options?.replace ?? true },
       contentId: existing.content.id,
-      expectedUpdatedAt: existing.content.updatedAt,
+      expectedRevision: existing.content.revision,
       metadata,
     });
     return versionOf(revised);

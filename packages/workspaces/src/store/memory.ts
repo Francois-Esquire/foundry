@@ -12,6 +12,7 @@ import type {
   EntryCountQuery,
   EntryPageQuery,
   WorkspaceSave,
+  WorkspaceSelector,
   WorkspaceStore,
   WorkspaceStoreWrite,
 } from "./index";
@@ -65,14 +66,10 @@ export class MemoryWorkspaceStore implements WorkspaceStore {
             storage.countEntries(workspaceId, owned)
           );
         },
-        findWorkspaceByPath: (path) =>
-          onStaged((storage) => storage.findWorkspaceByPath(path)),
-        findWorkspaceBySourceId: (sourceId) =>
-          onStaged((storage) => storage.findWorkspaceBySourceId(sourceId)),
         getEntry: (workspaceId, entryId) =>
           onStaged((storage) => storage.getEntry(workspaceId, entryId)),
-        getWorkspace: (workspaceId) =>
-          onStaged((storage) => storage.getWorkspace(workspaceId)),
+        getWorkspace: (selector) =>
+          onStaged((storage) => storage.getWorkspace(selector)),
         listEntries: (workspaceId) =>
           onStaged((storage) => storage.listEntries(workspaceId)),
         listEntriesPage: (workspaceId, input) => {
@@ -100,19 +97,9 @@ export class MemoryWorkspaceStore implements WorkspaceStore {
   }
 
   getWorkspace(
-    workspaceId: WorkspaceId
+    selector: WorkspaceSelector
   ): Promise<WorkspaceRegistration | null> {
-    return this.inTurn((storage) => storage.getWorkspace(workspaceId));
-  }
-
-  findWorkspaceByPath(path: string): Promise<WorkspaceRegistration | null> {
-    return this.inTurn((storage) => storage.findWorkspaceByPath(path));
-  }
-
-  findWorkspaceBySourceId(
-    sourceId: string
-  ): Promise<WorkspaceRegistration | null> {
-    return this.inTurn((storage) => storage.findWorkspaceBySourceId(sourceId));
+    return this.inTurn((storage) => storage.getWorkspace(selector));
   }
 
   listWorkspaces(
@@ -233,17 +220,19 @@ class Storage {
     }
   }
 
-  getWorkspace(workspaceId: WorkspaceId): WorkspaceRegistration | null {
-    const workspace = this.workspaces.get(workspaceId);
-    return workspace ? structuredClone(workspace) : null;
-  }
-
-  findWorkspaceByPath(path: string): WorkspaceRegistration | null {
-    return this.oldest((workspace) => workspace.source.path === path);
-  }
-
-  findWorkspaceBySourceId(sourceId: string): WorkspaceRegistration | null {
-    return this.oldest((workspace) => workspace.source.sourceId === sourceId);
+  getWorkspace(selector: WorkspaceSelector): WorkspaceRegistration | null {
+    if (typeof selector === "string") {
+      const workspace = this.workspaces.get(selector);
+      return workspace ? structuredClone(workspace) : null;
+    }
+    if ("path" in selector) {
+      return this.oldest(
+        (workspace) => workspace.source.path === selector.path
+      );
+    }
+    return this.oldest(
+      (workspace) => workspace.source.sourceId === selector.sourceId
+    );
   }
 
   listWorkspaces(
@@ -336,6 +325,6 @@ function byCreatedAtThenId(
   a: WorkspaceRegistration,
   b: WorkspaceRegistration
 ): number {
-  const byTime = a.createdAt.getTime() - b.createdAt.getTime();
+  const byTime = a.createdAt - b.createdAt;
   return byTime === 0 ? byCodePoint(a.id, b.id) : byTime;
 }

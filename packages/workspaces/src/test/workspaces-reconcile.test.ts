@@ -298,9 +298,6 @@ describe("reconciliation", () => {
         }
         return store.commit(write);
       },
-      findWorkspaceByPath: (path) => store.findWorkspaceByPath(path),
-      findWorkspaceBySourceId: (sourceId) =>
-        store.findWorkspaceBySourceId(sourceId),
       getEntry: (workspaceId, entryId) => store.getEntry(workspaceId, entryId),
       getWorkspace: (workspaceId) => store.getWorkspace(workspaceId),
       listEntries: (workspaceId) => store.listEntries(workspaceId),
@@ -380,9 +377,6 @@ describe("reconciliation", () => {
     let reads = 0;
     const refusing: WorkspaceStore = {
       commit: (write) => store.commit(write),
-      findWorkspaceByPath: (path) => store.findWorkspaceByPath(path),
-      findWorkspaceBySourceId: (sourceId) =>
-        store.findWorkspaceBySourceId(sourceId),
       getEntry: (workspaceId, entryId) => store.getEntry(workspaceId, entryId),
       getWorkspace: (workspaceId) => store.getWorkspace(workspaceId),
       listEntries: async (workspaceId) => {
