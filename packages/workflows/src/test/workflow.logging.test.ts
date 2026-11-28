@@ -1,14 +1,15 @@
 import { describe, expect, test } from "vitest";
-import { createEvlogSink } from "../evlog-sink";
 import type { StepContext } from "../step-context";
 import type { AuditOutcome, LogSink, TelemetryLogEntry } from "../telemetry";
 import { Workflow } from "../workflow";
 
 describe("Workflow logging", () => {
-  test("ctx.log lands path-scoped in state telemetry", async () => {
+  test("ctx.log lands path-scoped in state telemetry synchronously", async () => {
+    let logsSeenImmediately = 0;
     const workflow = Workflow.create<void, "ok">({
       execute: (_input, context: StepContext<void, "ok">) => {
         context.log("info", "starting work", { phase: "begin" });
+        logsSeenImmediately = workflow.state.telemetry.logs.length;
         context.log("warn", "heads up");
         return Promise.resolve("ok" as const);
       },
@@ -18,6 +19,7 @@ describe("Workflow logging", () => {
 
     await workflow.run();
 
+    expect(logsSeenImmediately).toBe(1);
     const { logs } = workflow.state.telemetry;
     const info = logs.find((entry) => entry.message === "starting work");
     expect(logs).toHaveLength(2);
@@ -59,19 +61,38 @@ describe("Workflow logging", () => {
     ]);
   });
 
-  test("the evlog sink can be installed without changing execution", async () => {
+  test("injectable now controls timestamps across Workflow, Snapshot, Channels, and Telemetry", async () => {
+    let tick = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const now = () => {
+      const current = tick;
+      tick += 1000;
+      return current;
+    };
+
     const workflow = Workflow.create<void, "ok">({
       execute: (_input, context: StepContext<void, "ok">) => {
-        context.log("info", "audited line", { user: "u1" });
+        context.log("info", "deterministic");
         return Promise.resolve("ok" as const);
       },
       input: undefined,
-      name: "evlog-run",
+      name: "clocked",
+      now,
     });
-    workflow.setAuditSink(
-      createEvlogSink({ name: workflow.name, runId: workflow.root.id })
-    );
 
-    await expect(workflow.run()).resolves.toBe("ok");
+    await workflow.run();
+
+    expect(workflow.state.createdAt.startsWith("2026-01-01T00:00:")).toBe(true);
+    expect(workflow.state.completedAt?.startsWith("2026-01-01T00:00:")).toBe(
+      true
+    );
+    expect(
+      workflow.state.telemetry.logs[0]?.at.startsWith("2026-01-01T00:00:")
+    ).toBe(true);
+    expect(
+      workflow.root.state.steps.clocked?.startedAt?.startsWith(
+        "2026-01-01T00:00:"
+      )
+    ).toBe(true);
+    await workflow.dispose();
   });
 });

@@ -9,6 +9,7 @@ import {
   Scope as ScopeMod,
   SubscriptionRef,
 } from "effect";
+import { type ClockNow, type ClockSlot, isoTimestamp } from "./clock";
 import { compileWorkflowDefinition } from "./definition/compiler";
 import type { WorkflowDefinitionPlan } from "./definition/plan";
 import {
@@ -30,7 +31,7 @@ import { errorToShape, resolveInput, runEffectPromise } from "./effect-interop";
 import type { ErrorShape } from "./schema";
 import type { SuspensionState } from "./slices/channels";
 import type { BaseContext } from "./slices/executable";
-import { isSuspendSignal } from "./slices/executable";
+import { isSuspendSignal, isTurnYieldSignal } from "./slices/executable";
 import type {
   SnapshotState,
   WorkflowSnapshot,
@@ -138,6 +139,7 @@ export interface WorkflowObservationCallbacks {
 
 /** @internal */
 interface WorkflowRuntime<I, O, X extends BaseContext> {
+  readonly clock: ClockSlot;
   readonly persistence?: WorkflowPersistence;
   readonly result: Deferred.Deferred<WorkflowResult<O>>;
   readonly root: Step<I, O, X>;
@@ -176,7 +178,7 @@ export abstract class Workflow<
     this.name = args.root.name;
     this.persistence = args.persistence ?? { results: "retained" };
     args.root.channels.setLogCallback((entry) => {
-      Effect.runFork(this.#appendLog(entry));
+      this.#appendLog(entry);
       this.#auditSink.record(entry);
       this.#observationCallbacks?.onLog(entry);
     });
@@ -345,10 +347,12 @@ export abstract class Workflow<
     input: Input,
     persistence?: WorkflowPersistence
   ): Workflow<Input, Output, Context> {
-    const now = new Date().toISOString();
+    const { clock } = root;
+    const readNow: ClockNow = () => clock.current();
+    const now = isoTimestamp(readNow);
     const scope = Effect.runSync(ScopeMod.make());
     const status = Effect.runSync(SubscriptionRef.make<RunStatus>("queued"));
-    const telemetry = new Telemetry();
+    const telemetry = new Telemetry({ now: readNow });
 
     const tree = deriveWorkflowTree(root, input);
 
@@ -388,7 +392,7 @@ export abstract class Workflow<
             ...row,
             status: next,
             ...(next === "running" && row.startedAt === undefined
-              ? { startedAt: new Date().toISOString() }
+              ? { startedAt: isoTimestamp(readNow) }
               : {}),
           }))
         ),
@@ -397,6 +401,7 @@ export abstract class Workflow<
     );
 
     return new RuntimeWorkflow({
+      clock,
       result,
       root,
       scope,
@@ -467,16 +472,13 @@ export abstract class Workflow<
     readonly at?: string;
     readonly stepId?: string;
     readonly path?: readonly string[];
-  }): Effect.Effect<void> {
-    return Effect.sync(() => {
-      this.#telemetry.appendLog(args);
-    }).pipe(
-      Effect.flatMap(() =>
-        SubscriptionRef.update(this.#state, (row) => ({
-          ...row,
-          telemetry: this.#telemetry.snapshot(),
-        }))
-      )
+  }): void {
+    this.#telemetry.appendLog(args);
+    Effect.runSync(
+      SubscriptionRef.update(this.#state, (row) => ({
+        ...row,
+        telemetry: this.#telemetry.snapshot(),
+      }))
     );
   }
 
@@ -489,7 +491,7 @@ export abstract class Workflow<
   }): Effect.Effect<void> {
     const self = this;
     return Effect.gen(function* () {
-      const at = new Date().toISOString();
+      const at = isoTimestamp(self.#requireRuntime().clock.current);
       yield* SubscriptionRef.update(self.#state, (row) => ({
         ...row,
         completedAt: row.completedAt ?? at,
@@ -535,8 +537,17 @@ export abstract class Workflow<
       }).pipe(
         Effect.catchAll((err) =>
           Effect.gen(function* () {
+            if (isTurnYieldSignal(err)) {
+              yield* SubscriptionRef.update(self.#state, (row) => ({
+                ...row,
+                status: "queued" as const,
+              }));
+              yield* SubscriptionRef.set(self.#status, "queued");
+              return yield* Effect.fail(err);
+            }
+
             if (isSuspendSignal(err)) {
-              const at = new Date().toISOString();
+              const at = isoTimestamp(self.#requireRuntime().clock.current);
               yield* SubscriptionRef.update(self.#state, (row) => ({
                 ...row,
                 status: "suspended" as const,
@@ -758,6 +769,12 @@ export abstract class Workflow<
           )
         ),
       run: (input, context) => this.#run(input, context),
+      setDefaultClock: (now) => {
+        const runtime = this.#requireRuntime();
+        if (!runtime.clock.explicit) {
+          runtime.clock.current = now;
+        }
+      },
       state: SubscriptionRef.get(this.#state),
     };
   }

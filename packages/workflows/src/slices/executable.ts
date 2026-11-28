@@ -2,6 +2,7 @@ import type { Schedule, Scope } from "effect";
 
 import { Effect, HashMap, Option, Ref } from "effect";
 import { z } from "zod";
+import { type ClockNow, isoTimestamp } from "../clock";
 import {
   errorToShape,
   resolveInput,
@@ -11,9 +12,9 @@ import { isJsonValue } from "../json-value";
 import { parseDuration, toSchedule } from "../retry-schedule";
 import type { Step, StepContext } from "../step";
 import type { Bail, Duration, RetryPolicy, Unsubscribe } from "../types";
-import { isBail, StepBailError } from "../types";
+import { isBail, isNonSerializableValueError, StepBailError } from "../types";
 import type { Channels, SuspensionRequest, SuspensionState } from "./channels";
-import type { Composer, ParallelEntry } from "./composer";
+import type { Composer, ParallelEntry, ParallelOptions } from "./composer";
 
 export interface BaseContext {
   readonly name: string;
@@ -44,6 +45,23 @@ export class SuspendSignal extends Error {
 
 export const isSuspendSignal = (e: unknown): e is SuspendSignal =>
   e instanceof SuspendSignal;
+
+export class TurnYieldSignal extends Error {
+  readonly path: readonly string[];
+  constructor(path: readonly string[]) {
+    super(`Turn budget exceeded before step "${path.join(".")}"`);
+    this.name = "TurnYieldSignal";
+    this.path = path;
+  }
+}
+
+export const isTurnYieldSignal = (e: unknown): e is TurnYieldSignal =>
+  e instanceof TurnYieldSignal;
+
+export interface TurnHooks {
+  readonly afterStep?: (path: readonly string[]) => Effect.Effect<void, Error>;
+  readonly beforeStep?: (path: readonly string[]) => Effect.Effect<void, Error>;
+}
 
 export function suspensionOccurrenceKey(
   stepPath: readonly string[],
@@ -161,7 +179,9 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
   readonly config: ExecutableConfig;
   readonly #controller: AbortController;
   readonly #disarmScopeAbort: () => void;
+  readonly #now: ClockNow;
   readonly #resolutions: Ref.Ref<HashMap.HashMap<string, unknown>>;
+  readonly #turnHooks: { current: TurnHooks | undefined };
 
   private constructor(args: {
     input: I;
@@ -171,7 +191,9 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
     config: ExecutableConfig;
     controller: AbortController;
     disarmScopeAbort: () => void;
+    now: ClockNow;
     resolutions: Ref.Ref<HashMap.HashMap<string, unknown>>;
+    turnHooks: { current: TurnHooks | undefined };
   }) {
     this.input = args.input;
     this.name = args.name;
@@ -180,12 +202,15 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
     this.config = args.config;
     this.#controller = args.controller;
     this.#disarmScopeAbort = args.disarmScopeAbort;
+    this.#now = args.now;
     this.#resolutions = args.resolutions;
+    this.#turnHooks = args.turnHooks;
   }
 
   static make<Input, Context extends BaseContext = BaseContext>(args: {
     readonly input: Input;
     readonly name: string;
+    readonly now?: ClockNow;
     readonly seed?: Omit<Context, "name">;
     readonly config?: Partial<ExecutableConfig>;
   }): Effect.Effect<Executable<Input, Context>, never, Scope.Scope> {
@@ -209,8 +234,10 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
         },
         input: args.input,
         name: args.name,
+        now: args.now ?? Date.now,
         path: [args.name],
         resolutions,
+        turnHooks: { current: undefined },
       });
     });
   }
@@ -218,6 +245,17 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
   /** @internal */
   disarmScopeAbort(): void {
     this.#disarmScopeAbort();
+  }
+
+  /** @internal */
+  setTurnHooks(hooks: TurnHooks | undefined): void {
+    this.#turnHooks.current = hooks;
+  }
+
+  /** @internal */
+  notifyStepSettled(): Effect.Effect<void, Error> {
+    const afterStep = this.#turnHooks.current?.afterStep;
+    return afterStep === undefined ? Effect.void : afterStep(this.path);
   }
 
   fork<NewI = unknown>(args: {
@@ -232,8 +270,10 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
       disarmScopeAbort: this.#disarmScopeAbort,
       input: resolveInput(args.input, this.input as unknown as NewI),
       name: args.name,
+      now: this.#now,
       path: [...this.path, args.name],
       resolutions: this.#resolutions,
+      turnHooks: this.#turnHooks,
     });
   }
 
@@ -299,6 +339,7 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
 
   suspend<T>(args: SuspensionRequest, occurrence = 0): Effect.Effect<T, Error> {
     const ref = this.#resolutions;
+    const readNow = this.#now;
     const originPath = [...this.path];
     const key = suspensionOccurrenceKey(
       originPath,
@@ -336,7 +377,7 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
         reason: args.reason,
         request,
         stepPath: originPath,
-        suspendedAt: new Date().toISOString(),
+        suspendedAt: isoTimestamp(readNow),
       };
       return yield* Effect.fail(new SuspendSignal(suspension, originPath));
     });
@@ -392,7 +433,12 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
               );
             }
           } else {
-            yield* runChild.pipe(Effect.catchAll(() => Effect.void));
+            yield* runChild.pipe(
+              Effect.catchIf(
+                (err) => !isTurnYieldSignal(err),
+                () => Effect.void
+              )
+            );
           }
         }
       });
@@ -423,8 +469,10 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
         invoke: (child: Step, input: unknown, as?: string) =>
           (witness.composer ?? step.composer).invoke(child, input, as),
         log: step.log.bind(step),
-        parallel: (specs: Record<string, ParallelEntry>, name?: string) =>
-          (witness.composer ?? step.composer).parallel(specs, name),
+        parallel: (
+          specs: Record<string, ParallelEntry>,
+          nameOrOptions?: string | ParallelOptions
+        ) => (witness.composer ?? step.composer).parallel(specs, nameOrOptions),
         path: step.path,
         race: (specs: Record<string, ParallelEntry>, name?: string) =>
           (witness.composer ?? step.composer).race(specs, name),
@@ -510,6 +558,11 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
         }
       }
 
+      const beforeStep = self.#turnHooks.current?.beforeStep;
+      if (beforeStep !== undefined) {
+        yield* beforeStep(self.path);
+      }
+
       const ctx = buildCtx();
       const attemptRef = yield* Ref.make(0);
 
@@ -574,7 +627,13 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
         ? oneAttempt.pipe(
             Effect.retry({
               schedule,
-              while: (error) => !isSuspendSignal(error),
+              while: (error) =>
+                !(
+                  isSuspendSignal(error) ||
+                  isTurnYieldSignal(error) ||
+                  isNonSerializableValueError(error) ||
+                  self.aborted
+                ),
             })
           )
         : oneAttempt;
@@ -583,6 +642,9 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
         Effect.tapError((err) =>
           Effect.gen(function* () {
             const attempt = yield* Ref.get(attemptRef);
+            if (isTurnYieldSignal(err)) {
+              return;
+            }
             if (isSuspendSignal(err)) {
               if (
                 err.originPath.length === self.path.length &&
@@ -621,6 +683,10 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
         return result;
       }
 
+      if (self.aborted) {
+        return result;
+      }
+
       opts?.assertResult?.(result);
 
       yield* drainChildren(false);
@@ -630,6 +696,7 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
       }
 
       witness.channels.complete(self.path, self.name, finalAttempt, result);
+      yield* self.notifyStepSettled();
       return result;
     });
   }

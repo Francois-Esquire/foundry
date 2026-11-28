@@ -8,6 +8,7 @@ import {
   type Executable,
   type ExecutableConfig,
   isSuspendSignal,
+  isTurnYieldSignal,
   type Witness,
 } from "./executable";
 
@@ -18,6 +19,31 @@ export interface BaseScope {
 export interface ParallelEntry<I = unknown, O = unknown> {
   readonly input: I;
   readonly step: Step<I, O>;
+}
+
+export interface ParallelOptions {
+  readonly concurrency?: number | "unbounded";
+  readonly name?: string;
+}
+
+function resolveParallelOptions(nameOrOptions?: string | ParallelOptions): {
+  readonly concurrency: number | "unbounded";
+  readonly name: string;
+} {
+  if (typeof nameOrOptions === "string") {
+    return { concurrency: "unbounded", name: nameOrOptions };
+  }
+  const name = nameOrOptions?.name ?? "parallel";
+  const concurrency = nameOrOptions?.concurrency ?? "unbounded";
+  if (
+    typeof concurrency === "number" &&
+    (!Number.isInteger(concurrency) || concurrency < 1)
+  ) {
+    throw new RangeError(
+      `parallel concurrency must be a positive integer or "unbounded", got ${String(concurrency)}`
+    );
+  }
+  return { concurrency, name };
 }
 
 export type ParallelOut<Specs extends Record<string, ParallelEntry>> = {
@@ -116,8 +142,17 @@ export class Composer<S extends BaseScope = BaseScope> {
 
   #parallel<Specs extends Record<string, ParallelEntry>>(
     specs: Specs,
-    name = "parallel"
+    nameOrOptions?: string | ParallelOptions
   ): Effect.Effect<ParallelOut<Specs>, Error> {
+    let resolved: ReturnType<typeof resolveParallelOptions>;
+    try {
+      resolved = resolveParallelOptions(nameOrOptions);
+    } catch (error) {
+      return Effect.fail(
+        error instanceof Error ? error : new Error(String(error))
+      );
+    }
+    const { concurrency, name } = resolved;
     return this.#wrap(name, (wrapper) =>
       Effect.gen(function* () {
         const entries = Object.entries(specs);
@@ -127,7 +162,7 @@ export class Composer<S extends BaseScope = BaseScope> {
             .drive(child.#witness(), spec.step)
             .pipe(Effect.map((v) => [k, v] as const));
         });
-        const out = yield* Effect.all(tasks, { concurrency: "unbounded" });
+        const out = yield* Effect.all(tasks, { concurrency });
         return Object.fromEntries(out) as ParallelOut<Specs>;
       })
     );
@@ -221,9 +256,9 @@ export class Composer<S extends BaseScope = BaseScope> {
 
   parallel<Specs extends Record<string, ParallelEntry>>(
     specs: Specs,
-    name = "parallel"
+    nameOrOptions?: string | ParallelOptions
   ): Promise<ParallelOut<Specs>> {
-    return runEffectPromise(this.#parallel<Specs>(specs, name));
+    return runEffectPromise(this.#parallel<Specs>(specs, nameOrOptions));
   }
 
   race<Specs extends Record<string, ParallelEntry>>(
@@ -280,11 +315,11 @@ export class Composer<S extends BaseScope = BaseScope> {
         Effect.tap((value) =>
           Effect.sync(() => {
             wrapper.complete(value);
-          })
+          }).pipe(Effect.zipRight(wrapper.executable.notifyStepSettled()))
         ),
         Effect.tapError((err) =>
           Effect.sync(() => {
-            if (isSuspendSignal(err)) {
+            if (isSuspendSignal(err) || isTurnYieldSignal(err)) {
               return;
             }
             wrapper.fail(err instanceof Error ? err : new Error(String(err)));

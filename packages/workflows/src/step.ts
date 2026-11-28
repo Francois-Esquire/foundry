@@ -1,5 +1,6 @@
 import { generateId } from "@foundry/lib/id";
 import { Effect, Exit, Scope, Stream } from "effect";
+import { type ClockNow, type ClockSlot, createClockSlot } from "./clock";
 import type { LeafDefinitionPlan } from "./definition/plan";
 import {
   createLeafDefinitionPlan,
@@ -39,7 +40,7 @@ import type {
 import { Snapshot } from "./slices/snapshot";
 import type { StepContext, StepSpec } from "./step-context";
 import type { Bail, Unsubscribe } from "./types";
-import { isBail, StepBailError } from "./types";
+import { isBail, NonSerializableValueError, StepBailError } from "./types";
 
 export type { StepContext, StepSpec } from "./step-context";
 // biome-ignore lint/performance/noBarrelFile: Preserve the declared @foundry/workflows/step compatibility API.
@@ -50,6 +51,8 @@ function optionalMetadata(value: unknown): string | undefined {
 }
 
 interface StepRuntime<I, X extends BaseContext> {
+  readonly channelHistoryCapacity: number | undefined;
+  readonly clock: ClockSlot;
   readonly config: Partial<ExecutableConfig> | undefined;
   readonly id: string;
   readonly input: I;
@@ -158,6 +161,8 @@ export abstract class Step<
       return;
     }
     this.#runtime = {
+      channelHistoryCapacity: spec.channelHistoryCapacity,
+      clock: createClockSlot(spec.now),
       config: spec.config,
       id: spec.id ?? generateId({ prefix: spec.name }),
       input: spec.input,
@@ -267,17 +272,27 @@ export abstract class Step<
     }
 
     const self = this;
+    const runtime = this.#requireRuntime();
+    const readNow: ClockNow = () => runtime.clock.current();
     const built =
       parent === null
         ? Effect.runSync(
             Effect.gen(function* () {
               const scope = yield* Scope.make();
               const slices = yield* Effect.gen(function* () {
-                const snapshot = yield* Snapshot.make();
-                const channels = yield* ChannelsClass.make(snapshot);
+                const snapshot = yield* Snapshot.make(undefined, {
+                  now: readNow,
+                });
+                const channels = yield* ChannelsClass.make(snapshot, {
+                  ...(runtime.channelHistoryCapacity === undefined
+                    ? {}
+                    : { historyCapacity: runtime.channelHistoryCapacity }),
+                  now: readNow,
+                });
                 const executable = yield* ExecutableClass.make<I, X>({
                   input: self.#specInput,
                   name: self.#specName,
+                  now: readNow,
                   ...(self.#specSeed === undefined
                     ? {}
                     : { seed: self.#specSeed }),
@@ -378,6 +393,11 @@ export abstract class Step<
   get children(): readonly Step[] {
     this.#ensureSubstrate();
     return this.#children;
+  }
+
+  /** @internal */
+  get clock(): ClockSlot {
+    return this.#requireRuntime().clock;
   }
 
   /** @internal */
@@ -672,7 +692,7 @@ export abstract class Step<
     fields?: Record<string, unknown>
   ): void {
     this.#s.channels.emitLog({
-      at: new Date().toISOString(),
+      at: this.#s.channels.nowIso(),
       level,
       message,
       path: this.path,
@@ -691,7 +711,7 @@ export abstract class Step<
     }
     if (typeof value === "string") {
       this.#s.channels.chunks.push({
-        at: new Date().toISOString(),
+        at: this.#s.channels.nowIso(),
         path: this.path,
         payload: { kind: "text", text: value },
         stepId: this.name,
@@ -700,7 +720,7 @@ export abstract class Step<
     }
     Step.#assertSerializable(value, `${this.name}.write`);
     this.#s.channels.chunks.push({
-      at: new Date().toISOString(),
+      at: this.#s.channels.nowIso(),
       path: this.path,
       payload: { data: value, kind: "data" },
       stepId: this.name,
@@ -753,12 +773,6 @@ export abstract class Step<
 
   /** @internal */
   static #assertSerializable(value: unknown, where: string): void {
-    if (
-      typeof process !== "undefined" &&
-      process.env?.NODE_ENV === "production"
-    ) {
-      return;
-    }
     if (value === undefined) {
       return;
     }
@@ -766,7 +780,7 @@ export abstract class Step<
       JSON.stringify(value);
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
-      throw new TypeError(
+      throw new NonSerializableValueError(
         `${where}: value is not JSON-serializable (${reason})`,
         { cause: err }
       );
