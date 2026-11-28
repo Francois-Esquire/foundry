@@ -26,7 +26,7 @@ describe("mutation input schemas", () => {
     const first = {
       dependsOn: { add: ["tk-2"], remove: ["tk-3"] },
       description: null,
-      expectedUpdatedAt: "2026-10-29T00:00:00.000Z",
+      expectedRevision: 1,
       id: "tk-1",
       metadata: { gone: null, n: 2 },
       parentId: null,
@@ -48,6 +48,14 @@ describe("mutation input schemas", () => {
     expect(taskUpdatePatchSchema.parse(patch)).toEqual(patch);
   });
 
+  test("preserves omitted and undefined metadata patch keys while keeping null deletions", () => {
+    const parsed = taskUpdatePatchSchema.parse({
+      metadata: { kept: 1, removed: null, skipped: undefined },
+    });
+    expect(parsed.metadata).toEqual({ kept: 1, removed: null });
+    expect("skipped" in (parsed.metadata ?? {})).toBe(false);
+  });
+
   test("rejects unknown fields, invalid ids, non-JSON metadata, and empty batches", () => {
     const rejectedCreates = [
       [],
@@ -67,7 +75,10 @@ describe("mutation input schemas", () => {
       [{ id: "" }],
       [{ id: "x", status: "done" }],
       [{ id: "x", parentId: "" }],
-      [{ expectedUpdatedAt: "yesterday", id: "x" }],
+      [{ expectedRevision: 0, id: "x" }],
+      [{ expectedRevision: 1.5, id: "x" }],
+      [{ expectedRevision: "1", id: "x" }],
+      [{ expectedUpdatedAt: "2026-10-29T00:00:00.000Z", id: "x" }],
       [{ extra: true, id: "x" }],
       [{ dependsOn: { add: [""] }, id: "x" }],
       [{ id: "x", title: "" }],
@@ -80,6 +91,8 @@ describe("mutation input schemas", () => {
   test("refuses metadata that would not survive as plain JSON", () => {
     const proto = JSON.parse('{"__proto__":{"owner":"alice"}}');
     const nested = JSON.parse('{"nested":{"list":[{"__proto__":1}]}}');
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
     let reads = 0;
     const getter = {
       get late() {
@@ -88,21 +101,23 @@ describe("mutation input schemas", () => {
       },
     };
     const refusals: [unknown, string][] = [
-      [proto, '"__proto__" is not allowed as a metadata key'],
-      [nested, '"__proto__" is not allowed as a metadata key'],
-      [getter, "A getter is not JSON data"],
-      [{ list: new Array(2) }, "Invalid input"],
-      [{ n: Number.NaN }, "Invalid input"],
+      [proto, 'must not define own "__proto__" property'],
+      [nested, 'must not define own "__proto__" property'],
+      [getter, "must be a plain data property"],
+      [cyclic, "contains itself"],
+      [{ list: new Array(2) }, "is a hole in an array"],
+      [{ n: Number.NaN }, "must be a finite number other than -0"],
       [[], "expected record"],
     ];
     for (const [metadata, message] of refusals) {
       const parsed = taskUpdateBatchSchema.safeParse([{ id: "t", metadata }]);
+      expect(parsed.success).toBe(false);
       expect(parsed.error?.issues[0]?.message).toContain(message);
     }
     expect(
-      taskUpdateBatchSchema.safeParse([{ id: "t", metadata: nested }]).error
-        ?.issues[0]?.path
-    ).toEqual([0, "metadata", "nested", "list", 0, "__proto__"]);
+      createTaskInputSchema.safeParse({ metadata: cyclic, title: "cyclic" })
+        .success
+    ).toBe(false);
   });
 
   test("reads metadata into a copy, so the input can change afterwards", () => {

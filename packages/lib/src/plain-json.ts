@@ -8,11 +8,33 @@ export function ownedEvents<E>(events: unknown): readonly E[] | undefined {
   return plainJson("events", events) as E[];
 }
 
-export function plainJson(at: string, value: unknown): unknown {
-  return copied(at, value, new Set());
+export interface PlainJsonOptions {
+  readonly forbidAccessors?: boolean;
+  readonly forbidProto?: boolean;
 }
 
-function copied(at: string, value: unknown, ancestors: Set<object>): unknown {
+export function plainJson(
+  at: string,
+  value: unknown,
+  options?: PlainJsonOptions
+): unknown {
+  return copied(at, value, new Set(), {
+    forbidAccessors: options?.forbidAccessors === true,
+    forbidProto: options?.forbidProto === true,
+  });
+}
+
+interface ResolvedPlainJsonOptions {
+  readonly forbidAccessors: boolean;
+  readonly forbidProto: boolean;
+}
+
+function copied(
+  at: string,
+  value: unknown,
+  ancestors: Set<object>,
+  options: ResolvedPlainJsonOptions
+): unknown {
   switch (typeof value) {
     case "boolean":
     case "string":
@@ -36,7 +58,7 @@ function copied(at: string, value: unknown, ancestors: Set<object>): unknown {
   ancestors.add(value);
   try {
     if (Array.isArray(value)) {
-      return plainArray(at, value, ancestors);
+      return plainArray(at, value, ancestors, options);
     }
     if (!isPlainObject(value)) {
       throw new TypeError(
@@ -45,10 +67,27 @@ function copied(at: string, value: unknown, ancestors: Set<object>): unknown {
     }
     const copy: Record<string, unknown> = {};
     for (const key of Object.keys(value)) {
+      if (options.forbidProto && key === "__proto__") {
+        throw new TypeError(`${at} must not define own "__proto__" property`);
+      }
+      let entry: unknown;
+      if (options.forbidAccessors) {
+        const descriptor = Object.getOwnPropertyDescriptor(value, key);
+        if (
+          descriptor === undefined ||
+          descriptor.get !== undefined ||
+          descriptor.set !== undefined
+        ) {
+          throw new TypeError(`${at}.${key} must be a plain data property`);
+        }
+        entry = descriptor.value;
+      } else {
+        entry = Reflect.get(value, key);
+      }
       Object.defineProperty(copy, key, {
         configurable: true,
         enumerable: true,
-        value: copied(`${at}.${key}`, Reflect.get(value, key), ancestors),
+        value: copied(`${at}.${key}`, entry, ancestors, options),
         writable: true,
       });
     }
@@ -73,7 +112,8 @@ export function isPlainObject(value: unknown): value is object {
 function plainArray(
   at: string,
   value: readonly unknown[],
-  ancestors: Set<object>
+  ancestors: Set<object>,
+  options: ResolvedPlainJsonOptions
 ): unknown[] {
   if (
     Object.getPrototypeOf(value) !== Array.prototype ||
@@ -82,10 +122,23 @@ function plainArray(
     throw new TypeError(`${at} must be a plain array holding only its entries`);
   }
   const copy = Array.from({ length: value.length }, (_, index) => {
-    if (!Object.hasOwn(value, index)) {
-      throw new TypeError(`${at}[${index}] is a hole in an array`);
+    let item: unknown;
+    if (options.forbidAccessors) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, index);
+      if (descriptor === undefined) {
+        throw new TypeError(`${at}[${index}] is a hole in an array`);
+      }
+      if (descriptor.get !== undefined || descriptor.set !== undefined) {
+        throw new TypeError(`${at}[${index}] must be a plain data property`);
+      }
+      item = descriptor.value;
+    } else {
+      if (!Object.hasOwn(value, index)) {
+        throw new TypeError(`${at}[${index}] is a hole in an array`);
+      }
+      item = value[index];
     }
-    return copied(`${at}[${index}]`, value[index], ancestors);
+    return copied(`${at}[${index}]`, item, ancestors, options);
   });
   if (Object.getOwnPropertyNames(value).length !== copy.length + 1) {
     throw new TypeError(`${at} must be a plain array holding only its entries`);

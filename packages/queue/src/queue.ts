@@ -376,7 +376,7 @@ const makeQueue = (options: QueueOptions) =>
         return cancelled.suspension;
       });
 
-    const removeJob = (id: JobId) =>
+    const deleteJob = (id: JobId) =>
       Effect.gen(function* () {
         const job = yield* requireJob(id);
         if (!isTerminalJob(job.state)) {
@@ -540,6 +540,7 @@ const makeQueue = (options: QueueOptions) =>
       cancelSuspension: (suspensionId, reason) =>
         mutate(cancelSuspension(suspensionId, reason)),
       configurePool: (pool) => mutate(configurePool(pool)),
+      deleteJob: (id) => mutate(deleteJob(id)),
       drain,
       drainUntilIdle,
       getJob: store.getJob,
@@ -568,7 +569,6 @@ const makeQueue = (options: QueueOptions) =>
         }),
       register: (name, handler) =>
         Effect.zipLeft(locked(register(name, handler)), nudge),
-      removeJob: (id) => mutate(removeJob(id)),
       resolveSuspension: (suspensionId, value, resolveOptions) =>
         mutate(resolveSuspension(suspensionId, value, resolveOptions)),
       resume: Effect.zipLeft(

@@ -136,7 +136,7 @@ it("keeps every write of separate processes over one database file, and what the
     expect(
       registrations.items.map((registration) => registration.source.path).sort()
     ).toEqual([...labels.map((label) => join(roots, label)), shared].sort());
-    const common = await stores.workspaces.findWorkspaceByPath(shared);
+    const common = await stores.workspaces.getWorkspace({ path: shared });
     if (common === null) {
       throw new Error("the shared workspace was not registered");
     }

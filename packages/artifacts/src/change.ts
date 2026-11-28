@@ -1,5 +1,7 @@
 import type { Page } from "@foundry/core/pagination";
 import { collectPages, pageFromRows, pageLimit } from "@foundry/lib/pagination";
+import type { Revision } from "@foundry/lib/revision";
+import { type Clock, systemClock, toIsoString } from "@foundry/lib/time";
 import type { ArtifactId, BlobId, ContentId } from "./ids";
 import type { ArtifactCursor, ArtifactFilter } from "./listing";
 import {
@@ -37,9 +39,9 @@ interface ChangeState {
   readonly artifactContentPreconditions: Map<ArtifactId, ContentId | null>;
   readonly artifacts: Pending<ArtifactId, Artifact>;
   readonly blobs: Pending<BlobId, Blob>;
-  readonly clock: () => Date;
+  readonly clock: Clock;
+  readonly contentRevisionPreconditions: Map<ContentId, Revision>;
   readonly contents: Pending<ContentId, Content>;
-  readonly contentUpdatedAtPreconditions: Map<ContentId, Date>;
   readonly events: ArtifactEvent[];
   failure: { readonly error: unknown } | undefined;
   readonly id: () => string;
@@ -48,7 +50,7 @@ interface ChangeState {
 }
 
 export interface ArtifactChangeOptions {
-  readonly clock?: () => Date;
+  readonly clock?: Clock;
   readonly id?: () => string;
   readonly readOnly?: boolean;
 }
@@ -74,9 +76,9 @@ export class ArtifactChange {
       artifactContentPreconditions: new Map(),
       artifacts: new Map(),
       blobs: new Map(),
-      clock: options.clock ?? (() => new Date()),
+      clock: options.clock ?? systemClock,
+      contentRevisionPreconditions: new Map(),
       contents: new Map(),
-      contentUpdatedAtPreconditions: new Map(),
       events: [],
       failure: undefined,
       id: options.id ?? (() => crypto.randomUUID()),
@@ -141,17 +143,14 @@ export class ArtifactChange {
     }
   }
 
-  expectContentUpdatedAt(contentId: ContentId, updatedAt: Date): void {
+  expectContentRevision(contentId: ContentId, revision: Revision): void {
     if (
       !(
         this.#state.contents.has(contentId) ||
-        this.#state.contentUpdatedAtPreconditions.has(contentId)
+        this.#state.contentRevisionPreconditions.has(contentId)
       )
     ) {
-      this.#state.contentUpdatedAtPreconditions.set(
-        contentId,
-        new Date(updatedAt.getTime())
-      );
+      this.#state.contentRevisionPreconditions.set(contentId, revision);
     }
   }
 
@@ -165,7 +164,7 @@ export class ArtifactChange {
       return;
     }
     const hasArtifactPre = this.#state.artifactContentPreconditions.size > 0;
-    const hasContentPre = this.#state.contentUpdatedAtPreconditions.size > 0;
+    const hasContentPre = this.#state.contentRevisionPreconditions.size > 0;
     const preconditions =
       hasArtifactPre || hasContentPre
         ? {
@@ -178,9 +177,9 @@ export class ArtifactChange {
               : {}),
             ...(hasContentPre
               ? {
-                  contentUpdatedAt: Object.fromEntries(
-                    this.#state.contentUpdatedAtPreconditions
-                  ) as Readonly<Record<ContentId, Date>>,
+                  contentRevisions: Object.fromEntries(
+                    this.#state.contentRevisionPreconditions
+                  ) as Readonly<Record<ContentId, Revision>>,
                 }
               : {}),
           }
@@ -203,7 +202,7 @@ export class ArtifactChange {
     this.assertWritable();
     this.#state.events.push({
       ...event,
-      at: this.#state.clock().toISOString(),
+      at: toIsoString(this.#state.clock()),
       id: this.#state.id(),
     } as ArtifactEvent);
     this.#wrote();
@@ -315,12 +314,12 @@ export class ArtifactChange {
       .sort(compareCreated);
   }
 
-  async findContent(
+  async getContentByLookup(
     artifactId: ArtifactId,
     by: ContentLookup
   ): Promise<Content | null> {
     this.#assertActive();
-    const lookup = this.#state.store.findContent;
+    const lookup = this.#state.store.getContentByLookup;
     if (lookup === undefined) {
       return (
         [...(await this.listContents(artifactId))]
@@ -358,7 +357,7 @@ export class ArtifactChange {
     return candidates.sort(compareCreated).at(-1) ?? null;
   }
 
-  async findContentByTag(
+  async getContentByTag(
     artifactId: ArtifactId,
     tag: string,
     excludeId?: ContentId
@@ -374,7 +373,7 @@ export class ArtifactChange {
         return structuredClone(pending);
       }
     }
-    const lookup = this.#state.store.findContentByTag;
+    const lookup = this.#state.store.getContentByTag;
     if (lookup !== undefined) {
       const stored = await lookup.call(this.#state.store, artifactId, tag);
       if (stored === null) {
@@ -433,7 +432,7 @@ export class ArtifactChange {
     return pending ? structuredClone(pending) : null;
   }
 
-  async findBlobByPath(path: string): Promise<Blob | null> {
+  async getBlobByPath(path: string): Promise<Blob | null> {
     this.#assertActive();
     const pending = [...this.#state.blobs.values()].find(
       (blob) => blob?.path === path
@@ -441,8 +440,8 @@ export class ArtifactChange {
     if (pending) {
       return structuredClone(pending);
     }
-    if (this.#state.store.findBlobByPath !== undefined) {
-      const stored = await this.#state.store.findBlobByPath(path);
+    if (this.#state.store.getBlobByPath !== undefined) {
+      const stored = await this.#state.store.getBlobByPath(path);
       return stored && !this.#state.blobs.has(stored.id) ? stored : null;
     }
     const listed = (await this.#storedBlobs()).find(
@@ -547,8 +546,8 @@ export class ArtifactChange {
         return true;
       }
     }
-    if (this.#state.store.findBlobByPath !== undefined) {
-      const stored = await this.#state.store.findBlobByPath(path);
+    if (this.#state.store.getBlobByPath !== undefined) {
+      const stored = await this.#state.store.getBlobByPath(path);
       return (
         stored !== null && stored.id !== id && !this.#state.blobs.has(stored.id)
       );

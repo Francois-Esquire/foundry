@@ -385,8 +385,8 @@ export class RunQueue {
     }
   }
 
-  removeJob(id: JobId): Promise<void> {
-    return surfacing(this.#client.removeJob(id));
+  deleteJob(id: JobId): Promise<void> {
+    return surfacing(this.#client.deleteJob(id));
   }
 
   async suspensions(query: {

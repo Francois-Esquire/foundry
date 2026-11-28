@@ -1,3 +1,4 @@
+import type { DomainErrorOptions } from "@foundry/core/errors";
 import {
   DESTINATION_PORTS_MAX,
   DNS_HOST_NAME_MAX_LENGTH,
@@ -7,6 +8,7 @@ import {
 } from "@foundry/lib/network";
 import { byCodeUnit } from "@foundry/lib/ordering";
 import { z } from "zod";
+import { ModuleError } from "./errors";
 
 import {
   isResourceSettingKey,
@@ -465,10 +467,9 @@ function settingRequestProblems(
   return problems;
 }
 
-export class ModuleManifestValidationError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = "ModuleManifestValidationError";
+export class ModuleManifestValidationError extends ModuleError {
+  constructor(message: string, options?: DomainErrorOptions) {
+    super("validation", message, options);
   }
 }
 

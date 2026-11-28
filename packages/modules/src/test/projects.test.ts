@@ -81,12 +81,12 @@ describe("Module projects", () => {
       await expect(
         projects.create({ id, name: "Notes", source })
       ).rejects.toThrow("simulated Artifact commit failure");
-      expect(await store.loadModule(id)).toBeNull();
+      expect(await store.getModule(id)).toBeNull();
 
       failing.fail = false;
       const created = await projects.create({ id, name: "Notes", source });
       expect(created.idempotent).toBe(false);
-      expect(await store.loadModule(id)).toEqual(created.module);
+      expect(await store.getModule(id)).toEqual(created.module);
       expect(await failing.artifacts.get(created.artifactId)).not.toBeNull();
     });
 
@@ -106,7 +106,7 @@ describe("Module projects", () => {
       await expect(
         projects.create({ id, name: "Notes", source })
       ).rejects.toThrow("registry unavailable");
-      expect(await registry.loadModule(id)).toBeNull();
+      expect(await registry.getModule(id)).toBeNull();
       const [orphan] = (await artifacts.list({ includeArchived: true })).items;
       expect(orphan?.status).toBe("archived");
 
@@ -131,7 +131,7 @@ describe("Module projects", () => {
         })
       ).rejects.toBeInstanceOf(ModuleCrossStoreError);
 
-      expect(await store.loadModule(id)).toBeNull();
+      expect(await store.getModule(id)).toBeNull();
       expect((await artifacts.list({ includeArchived: true })).items).toEqual(
         []
       );
@@ -153,12 +153,12 @@ describe("Module projects", () => {
           await registry.transaction(work);
           throw new Error("acknowledgment lost after the commit");
         },
-      } as ModuleUnit<"loadModule" | "registerModule">;
+      } as ModuleUnit<"getModule" | "registerModule">;
       const projects = createModuleProjects({ artifacts, store });
 
       const created = await projects.create({ id, name: "Notes", source });
       expect(created.idempotent).toBe(false);
-      expect(await registry.loadModule(id)).toEqual(created.module);
+      expect(await registry.getModule(id)).toEqual(created.module);
       expect((await artifacts.get(created.artifactId))?.status).not.toBe(
         "archived"
       );
@@ -176,10 +176,10 @@ describe("Module projects", () => {
       const registry = new Modules();
       const unreadable: { on: boolean } = { on: false };
       const store = faultyRegistry(registry, (commands) => ({
-        loadModule: (moduleId) =>
+        getModule: (moduleId) =>
           unreadable.on
             ? Promise.reject(new Error("registry unreadable"))
-            : commands.loadModule(moduleId),
+            : commands.getModule(moduleId),
         registerModule: () => {
           unreadable.on = true;
           return Promise.reject(new Error("registration failed"));
@@ -265,7 +265,7 @@ describe("Module projects", () => {
     await expect(
       projects.create({ id: other, name: "Oversized", source: oversized })
     ).rejects.toThrow(ModuleSourceAdmissionError);
-    expect(await store.loadModule(other)).toBeNull();
+    expect(await store.getModule(other)).toBeNull();
 
     const opened = await projects.workspaceSource({ moduleId: id });
     await expect(
@@ -304,9 +304,7 @@ describe("Module projects", () => {
     ).toBeInstanceOf(ModuleStoreConflictError);
     const saved = await projects.workspaceSource({ moduleId: id });
     expect(saved.source).toEqual(first);
-    expect(saved.binding.updatedAt.getTime()).toBeGreaterThan(
-      opened.binding.updatedAt.getTime()
-    );
+    expect(saved.binding.revision).toBeGreaterThan(opened.binding.revision);
     expect((await artifacts.getContent(saved.binding.contentId))?.state).toBe(
       "ready"
     );
@@ -324,7 +322,8 @@ describe("Module projects", () => {
     const content = await artifacts.getContent(saved.contentId);
     expect(content?.metadata).toMatchObject({ origin: { runId: "rn-1" } });
     expect(content?.metadata.entry).toBeUndefined();
-    expect(content?.updatedAt.getTime()).toBe(saved.updatedAt.getTime());
+    expect(content?.updatedAt).toBe(saved.updatedAt);
+    expect(content?.revision).toBe(saved.revision);
     expect(await artifacts.listContents(project.artifactId)).toHaveLength(1);
   });
 

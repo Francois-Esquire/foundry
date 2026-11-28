@@ -51,7 +51,7 @@ async function storedRecords() {
   });
   const created = await store.createInstallation({
     id: installationIdSchema.parse("installation-1"),
-    now: new Date("2026-08-08T00:00:00.000Z"),
+    now: Date.parse("2026-08-08T00:00:00.000Z"),
     version,
   });
   await store.authorization.grant({
@@ -69,16 +69,16 @@ async function storedRecords() {
   const started = await store.beginInstallationTransition({
     expectedGeneration: created.generation,
     installationId: created.id,
-    now: new Date("2026-08-08T00:02:00.000Z"),
+    now: Date.parse("2026-08-08T00:02:00.000Z"),
     status: "starting",
   });
   await store.setInstallationContainerId({
     containerId: "container-1",
     expectedGeneration: started.generation,
     installationId: created.id,
-    now: new Date("2026-08-08T00:03:00.000Z"),
+    now: Date.parse("2026-08-08T00:03:00.000Z"),
   });
-  const context = await store.loadGatewayContext(created.id);
+  const context = await store.getGatewayContext(created.id);
   return {
     context,
     module,

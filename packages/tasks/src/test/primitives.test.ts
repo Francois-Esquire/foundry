@@ -31,7 +31,7 @@ describe("composable domain primitives", () => {
       },
       now: () => {
         instant += 1000;
-        return new Date(instant).toISOString();
+        return instant;
       },
     };
 
@@ -84,13 +84,19 @@ describe("composable domain primitives", () => {
     expect(write.putTasks).toHaveLength(3);
     expect(write.putDependencies).toBeUndefined();
     expect(write.events).toHaveLength(1);
+    expect(write.expectedRevisions).toEqual({
+      [root.id]: null,
+      [child.id]: null,
+      [other.id]: null,
+    });
 
     const committed = createTaskGraph({
       dependencies: [],
       tasks: [...graph.tasks.values()],
     });
+    const beforeRevision = committed.tasks.get(child.id)?.revision ?? 0;
     const patched = applyTaskUpdate(committed, ctx, child.id, {
-      expectedUpdatedAt: committed.tasks.get(child.id)?.updatedAt,
+      expectedRevision: beforeRevision,
       parentId: null,
       status: "completed",
       title: "Done",
@@ -100,12 +106,9 @@ describe("composable domain primitives", () => {
     expect(patched.value.depth).toBe(0);
     expect(patched.value.status).toBe("completed");
     expect(patched.value.settledAt).toBe(patched.value.updatedAt);
+    expect(patched.value.revision).toBe(beforeRevision + 1);
 
-    const removed = removeTask(
-      patched.graph,
-      child.id,
-      patched.value.updatedAt
-    );
+    const removed = removeTask(patched.graph, child.id, patched.value.revision);
     expect(removed.graph.tasks.has(child.id)).toBe(false);
     expect(buildCommitWrite(removed.graph, ctx).deleteTasks).toEqual([
       child.id,

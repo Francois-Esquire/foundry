@@ -211,7 +211,7 @@ describe("Module program checkouts", () => {
     const ready = await system.revise({
       artifactId: content.artifactId,
       contentId: content.id,
-      expectedUpdatedAt: content.updatedAt,
+      expectedRevision: content.revision,
     });
     await expect(
       checkouts.ensure({

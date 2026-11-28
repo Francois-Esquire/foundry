@@ -1,10 +1,11 @@
 import type { ArtifactSubstrate } from "@foundry/artifacts";
+import type { DomainErrorOptions } from "@foundry/core/errors";
 import { ReentrantCallError } from "@foundry/lib/turns";
+import { ModuleError } from "./errors";
 
-export class ModuleCrossStoreError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = "ModuleCrossStoreError";
+export class ModuleCrossStoreError extends ModuleError {
+  constructor(message: string, options?: DomainErrorOptions) {
+    super("cross_store", message, options);
   }
 }
 

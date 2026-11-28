@@ -62,9 +62,11 @@ export {
   resolveContainerSpec,
 } from "./containers/spec";
 export {
+  SandboxConflictError,
   SandboxError,
   type SandboxErrorCode,
   type SandboxErrorOptions,
+  SandboxNotFoundError,
 } from "./errors";
 export {
   DEFAULT_SANDBOX_WORKING_DIRECTORY,

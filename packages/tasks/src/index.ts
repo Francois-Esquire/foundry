@@ -5,7 +5,14 @@ export type {
 } from "./availability";
 // biome-ignore lint/performance/noBarrelFile: This is a declared package entry point; preserve its public exports.
 export { deriveAvailability, isSettled } from "./availability";
-export { TASK_ERROR_CODES, TaskError, type TaskErrorCode } from "./errors";
+export {
+  TASK_ERROR_CODES,
+  TaskConflictError,
+  TaskError,
+  type TaskErrorCode,
+  TaskNotFoundError,
+  TaskRevisionConflictError,
+} from "./errors";
 export type {
   CreateTaskInput,
   StartOptions,

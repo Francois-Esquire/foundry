@@ -1,41 +1,26 @@
+import { DomainError, type DomainErrorOptions } from "@foundry/core/errors";
+
 export type SandboxErrorCode =
   | "cancelled"
-  | "invalid-contract"
-  | "invalid-transition"
-  | "provider-failed"
+  | "conflict"
+  | "invalid_contract"
+  | "invalid_transition"
+  | "not_found"
+  | "provider_failed"
   | "unsupported";
 
-export interface SandboxErrorOptions {
-  readonly cause?: unknown;
-  readonly details?: Readonly<Record<string, unknown>>;
+export type SandboxErrorOptions = DomainErrorOptions;
+
+export class SandboxError extends DomainError<SandboxErrorCode> {}
+
+export class SandboxNotFoundError extends SandboxError {
+  constructor(message: string, options?: SandboxErrorOptions) {
+    super("not_found", message, options);
+  }
 }
 
-export class SandboxError extends Error {
-  readonly code: SandboxErrorCode;
-  readonly details?: Readonly<Record<string, unknown>>;
-
-  constructor(
-    code: SandboxErrorCode,
-    message: string,
-    options: SandboxErrorOptions = {}
-  ) {
-    super(message, { cause: options.cause });
-    this.name = "SandboxError";
-    this.code = code;
-    this.details = options.details;
-  }
-
-  toJSON(): {
-    readonly name: string;
-    readonly code: SandboxErrorCode;
-    readonly message: string;
-    readonly details?: Readonly<Record<string, unknown>>;
-  } {
-    return {
-      code: this.code,
-      message: this.message,
-      name: this.name,
-      ...(this.details === undefined ? {} : { details: this.details }),
-    };
+export class SandboxConflictError extends SandboxError {
+  constructor(message: string, options?: SandboxErrorOptions) {
+    super("conflict", message, options);
   }
 }

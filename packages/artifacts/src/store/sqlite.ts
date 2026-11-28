@@ -1,5 +1,6 @@
 import type { Page } from "@foundry/core/pagination";
 import { pageFromRows } from "@foundry/lib/pagination";
+import { checkExpectedRevisions, type Revision } from "@foundry/lib/revision";
 import {
   assertScope,
   batches,
@@ -12,6 +13,7 @@ import {
   storableText,
   whyUnstorable,
 } from "@foundry/lib/sqlite";
+import type { Timestamp } from "@foundry/lib/time";
 import { Turns } from "@foundry/lib/turns";
 import type { SQL } from "drizzle-orm";
 import {
@@ -235,7 +237,7 @@ export class SqliteArtifactStore implements ArtifactStore {
     });
   }
 
-  findBlobByPath(path: string): Promise<Blob | null> {
+  getBlobByPath(path: string): Promise<Blob | null> {
     return this.#run(async () => {
       if (!storableText(path)) {
         return null;
@@ -272,7 +274,7 @@ export class SqliteArtifactStore implements ArtifactStore {
     });
   }
 
-  findContent(
+  getContentByLookup(
     artifactId: ArtifactId,
     by: ContentLookup
   ): Promise<Content | null> {
@@ -323,7 +325,7 @@ export class SqliteArtifactStore implements ArtifactStore {
     });
   }
 
-  findContentByTag(
+  getContentByTag(
     artifactId: ArtifactId,
     tag: string
   ): Promise<Content | null> {
@@ -566,9 +568,22 @@ export class SqliteArtifactStore implements ArtifactStore {
     if (preconditions === undefined) {
       return;
     }
-    for (const [id, expectedContentId] of Object.entries(
-      preconditions.artifactContentIds ?? {}
-    )) {
+    const { artifactContentIds, contentRevisions } = preconditions;
+    if (artifactContentIds !== undefined) {
+      await this.#checkArtifactContentIds(transaction, artifactContentIds);
+    }
+    if (contentRevisions !== undefined) {
+      await this.#checkContentRevisions(transaction, contentRevisions);
+    }
+  }
+
+  async #checkArtifactContentIds(
+    transaction: ArtifactDatabaseTransaction,
+    artifactContentIds: NonNullable<
+      NonNullable<ArtifactStoreWrite["preconditions"]>["artifactContentIds"]
+    >
+  ): Promise<void> {
+    for (const [id, expectedContentId] of Object.entries(artifactContentIds)) {
       const [row] = await transaction
         .select({ contentId: artifacts.contentId })
         .from(artifacts)
@@ -579,55 +594,85 @@ export class SqliteArtifactStore implements ArtifactStore {
           )
         );
       if (row === undefined || row.contentId !== expectedContentId) {
-        let updatedAt: Date | null = null;
-        if (row !== undefined && row.contentId !== null) {
-          const [contentRow] = await transaction
-            .select({ updatedAt: artifactContents.updatedAt })
-            .from(artifactContents)
-            .where(
-              and(
-                eq(artifactContents.scope, this.#scope),
-                eq(artifactContents.id, row.contentId)
-              )
-            );
-          updatedAt = contentRow?.updatedAt ?? null;
-        }
+        const contentRow =
+          row !== undefined && row.contentId !== null
+            ? (
+                await transaction
+                  .select({
+                    revision: artifactContents.revision,
+                    updatedAt: artifactContents.updatedAt,
+                  })
+                  .from(artifactContents)
+                  .where(
+                    and(
+                      eq(artifactContents.scope, this.#scope),
+                      eq(artifactContents.id, row.contentId)
+                    )
+                  )
+              )[0]
+            : undefined;
         throw new StaleContentError(id as ArtifactId, {
           contentId: row?.contentId ?? null,
-          updatedAt,
+          revision: contentRow?.revision ?? null,
+          updatedAt: contentRow?.updatedAt ?? null,
         });
       }
     }
-    for (const [id, expectedUpdatedAt] of Object.entries(
-      preconditions.contentUpdatedAt ?? {}
-    )) {
-      const [row] = await transaction
+  }
+
+  async #checkContentRevisions(
+    transaction: ArtifactDatabaseTransaction,
+    contentRevisions: NonNullable<
+      NonNullable<ArtifactStoreWrite["preconditions"]>["contentRevisions"]
+    >
+  ): Promise<void> {
+    const ids = (Object.keys(contentRevisions) as ContentId[]).filter(
+      storableText
+    );
+    const byId = new Map<
+      ContentId,
+      {
+        readonly artifactId: ArtifactId;
+        readonly id: ContentId;
+        readonly revision: Revision;
+        readonly updatedAt: Timestamp;
+      }
+    >();
+    for (const batch of rowBatches(ids, 1, this.#maxParameters, 1)) {
+      const rows = await transaction
         .select({
           artifactId: artifactContents.artifactId,
           id: artifactContents.id,
+          revision: artifactContents.revision,
           updatedAt: artifactContents.updatedAt,
         })
         .from(artifactContents)
         .where(
           and(
             eq(artifactContents.scope, this.#scope),
-            eq(artifactContents.id, id as ContentId)
+            inArray(artifactContents.id, batch)
           )
         );
-      if (
-        row === undefined ||
-        row.updatedAt.getTime() !== expectedUpdatedAt.getTime()
-      ) {
-        throw new StaleContentError(
-          row?.artifactId ?? null,
-          {
-            contentId: row?.id ?? null,
-            updatedAt: row?.updatedAt ?? null,
-          },
-          id as ContentId
-        );
+      for (const row of rows) {
+        byId.set(row.id, row);
       }
     }
+    checkExpectedRevisions(
+      contentRevisions,
+      (id) => byId.get(id)?.revision,
+      ({ id }) => {
+        const current = byId.get(id);
+        return new StaleContentError(
+          current?.artifactId ?? null,
+          {
+            contentId: current?.id ?? null,
+            revision: current?.revision ?? null,
+            updatedAt: current?.updatedAt ?? null,
+          },
+          id
+        );
+      }
+    );
   }
 
   async #apply(
@@ -807,6 +852,7 @@ function writeRows(scope: string, write: ArtifactStoreWrite): WriteRows {
       frozenAt: content.frozenAt,
       id: content.id,
       metadata: content.metadata,
+      revision: content.revision,
       scope,
       state: content.state,
       tag: content.tag,
@@ -879,7 +925,7 @@ function textMatch(needle: string): SQL | undefined {
 }
 
 function afterCursor(cursor: ArtifactCursor): SQL {
-  const time = cursor.createdAt.getTime();
+  const time = cursor.createdAt;
   const order = codeUnitOrder(cursor.id);
   return Number.isFinite(time)
     ? sql`(${artifacts.createdAt}, ${artifacts.idOrder}) > (${time}, ${order})`
@@ -963,10 +1009,10 @@ function artifactPuts(at: string, artifact: Artifact): Put[] {
     [`${at}.type`, artifact.type, "text"],
     [`${at}.status`, artifact.status, "text"],
     [`${at}.contentId`, artifact.contentId, "text"],
-    [`${at}.createdAt`, artifact.createdAt, "time"],
-    [`${at}.updatedAt`, artifact.updatedAt, "time"],
-    [`${at}.archivedAt`, artifact.archivedAt, "time"],
-    [`${at}.publishedAt`, artifact.publishedAt, "time"],
+    [`${at}.createdAt`, artifact.createdAt, "integer"],
+    [`${at}.updatedAt`, artifact.updatedAt, "integer"],
+    [`${at}.archivedAt`, artifact.archivedAt, "integer"],
+    [`${at}.publishedAt`, artifact.publishedAt, "integer"],
     [`${at}.metadata`, artifact.metadata, "json"],
   ];
 }
@@ -978,9 +1024,10 @@ function contentPuts(at: string, content: Content): Put[] {
     [`${at}.digest`, content.digest, "text"],
     [`${at}.state`, content.state, "text"],
     [`${at}.tag`, content.tag, "text"],
-    [`${at}.createdAt`, content.createdAt, "time"],
-    [`${at}.updatedAt`, content.updatedAt, "time"],
-    [`${at}.frozenAt`, content.frozenAt, "time"],
+    [`${at}.revision`, content.revision, "integer"],
+    [`${at}.createdAt`, content.createdAt, "integer"],
+    [`${at}.updatedAt`, content.updatedAt, "integer"],
+    [`${at}.frozenAt`, content.frozenAt, "integer"],
     [`${at}.metadata`, content.metadata, "json"],
     [`${at}.tree`, content.tree, "json"],
     ...Object.entries(content.tree).flatMap(([path, node]): Put[] =>
@@ -997,7 +1044,7 @@ function blobPuts(at: string, blob: Blob): Put[] {
     [`${at}.digest`, blob.digest, "text"],
     [`${at}.path`, blob.path, "text"],
     [`${at}.byteLength`, blob.byteLength, "integer"],
-    [`${at}.createdAt`, blob.createdAt, "time"],
+    [`${at}.createdAt`, blob.createdAt, "integer"],
     [`${at}.chunks`, blob.chunks, "json"],
     ...(blob.chunks ?? []).map(
       (id, index): Put => [`${at}.chunks[${index}]`, id, "text"]

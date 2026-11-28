@@ -267,7 +267,7 @@ it("rejects a wait on a run whose job another queue cancelled and removed", asyn
     });
     const waiting = executions.settled("rn-removed");
     await elsewhere.cancel(job.id, "gone");
-    await elsewhere.removeJob(job.id);
+    await elsewhere.deleteJob(job.id);
     await expect(waiting).rejects.toThrow();
   } finally {
     executions.detach();

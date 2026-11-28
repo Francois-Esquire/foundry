@@ -1,5 +1,6 @@
 import type { Page } from "@foundry/core/pagination";
 import { pageFromRows } from "@foundry/lib/pagination";
+import { checkExpectedRevisions, type Revision } from "@foundry/lib/revision";
 import { Turns } from "@foundry/lib/turns";
 import { StaleContentError } from "../errors";
 import type { ArtifactId, BlobId, ContentId } from "../ids";
@@ -72,17 +73,16 @@ export class MemoryArtifactStore implements ArtifactStore {
             })
           ),
         durability: "host",
-        findBlobByPath: (path) =>
-          read((records) => records.findBlobByPath(path)),
         findBlobs: (digest) => read((records) => records.findBlobs(digest)),
-        findContent: (artifactId, by) =>
-          read((records) => records.findContent(artifactId, by)),
-        findContentByTag: (artifactId, tag) =>
-          read((records) => records.findContentByTag(artifactId, tag)),
         findReferences: (id) => read((records) => records.findReferences(id)),
         getArtifact: (id) => read((records) => records.getArtifact(id)),
         getBlob: (id) => read((records) => records.getBlob(id)),
+        getBlobByPath: (path) => read((records) => records.getBlobByPath(path)),
         getContent: (id) => read((records) => records.getContent(id)),
+        getContentByLookup: (artifactId, by) =>
+          read((records) => records.getContentByLookup(artifactId, by)),
+        getContentByTag: (artifactId, tag) =>
+          read((records) => records.getContentByTag(artifactId, tag)),
         listArtifacts: (query) =>
           listed(query, (copy) =>
             read((records) => records.listArtifacts(copy))
@@ -111,26 +111,26 @@ export class MemoryArtifactStore implements ArtifactStore {
     });
   }
 
-  findBlobByPath(path: string): Promise<Blob | null> {
-    return this.#records.findBlobByPath(path);
+  getBlobByPath(path: string): Promise<Blob | null> {
+    return this.#records.getBlobByPath(path);
   }
 
   findBlobs(digest: string): Promise<readonly Blob[]> {
     return this.#records.findBlobs(digest);
   }
 
-  findContent(
+  getContentByLookup(
     artifactId: ArtifactId,
     by: ContentLookup
   ): Promise<Content | null> {
-    return this.#records.findContent(artifactId, by);
+    return this.#records.getContentByLookup(artifactId, by);
   }
 
-  findContentByTag(
+  getContentByTag(
     artifactId: ArtifactId,
     tag: string
   ): Promise<Content | null> {
-    return this.#records.findContentByTag(artifactId, tag);
+    return this.#records.getContentByTag(artifactId, tag);
   }
 
   findReferences(id: BlobId): Promise<BlobReferences> {
@@ -219,9 +219,10 @@ class Records {
   }
 
   apply(write: ArtifactStoreWrite): Promise<void> {
-    const conflict = this.#checkPreconditions(write.preconditions);
-    if (conflict !== undefined) {
-      return Promise.reject(conflict);
+    try {
+      this.#checkPreconditions(write.preconditions);
+    } catch (error) {
+      return Promise.reject(error);
     }
     this.#applyDeletes(write);
     this.#applyPuts(write);
@@ -271,21 +272,17 @@ class Records {
 
   #checkPreconditions(
     preconditions: ArtifactStoreWrite["preconditions"]
-  ): StaleContentError | undefined {
+  ): void {
     if (preconditions === undefined) {
       return;
     }
-    return (
-      this.#checkArtifactContentPreconditions(
-        preconditions.artifactContentIds
-      ) ??
-      this.#checkContentUpdatedAtPreconditions(preconditions.contentUpdatedAt)
-    );
+    this.#checkArtifactContentPreconditions(preconditions.artifactContentIds);
+    this.#checkContentRevisionPreconditions(preconditions.contentRevisions);
   }
 
   #checkArtifactContentPreconditions(
     expected: Readonly<Record<ArtifactId, ContentId | null>> | undefined
-  ): StaleContentError | undefined {
+  ): void {
     for (const [id, expectedContentId] of Object.entries(expected ?? {})) {
       const current = this.#artifacts.get(id as ArtifactId);
       if (current === undefined || current.contentId !== expectedContentId) {
@@ -293,33 +290,34 @@ class Records {
           current === undefined || current.contentId === null
             ? null
             : (this.#contents.get(current.contentId) ?? null);
-        return new StaleContentError(id as ArtifactId, {
+        throw new StaleContentError(id as ArtifactId, {
           contentId: current?.contentId ?? null,
+          revision: currentContent?.revision ?? null,
           updatedAt: currentContent?.updatedAt ?? null,
         });
       }
     }
   }
 
-  #checkContentUpdatedAtPreconditions(
-    expected: Readonly<Record<ContentId, Date>> | undefined
-  ): StaleContentError | undefined {
-    for (const [id, expectedUpdatedAt] of Object.entries(expected ?? {})) {
-      const current = this.#contents.get(id as ContentId);
-      if (
-        current === undefined ||
-        current.updatedAt.getTime() !== expectedUpdatedAt.getTime()
-      ) {
+  #checkContentRevisionPreconditions(
+    expected: Readonly<Record<ContentId, Revision>> | undefined
+  ): void {
+    checkExpectedRevisions(
+      expected,
+      (id) => this.#contents.get(id)?.revision,
+      ({ id }) => {
+        const current = this.#contents.get(id);
         return new StaleContentError(
           current?.artifactId ?? null,
           {
             contentId: current?.id ?? null,
+            revision: current?.revision ?? null,
             updatedAt: current?.updatedAt ?? null,
           },
-          id as ContentId
+          id
         );
       }
-    }
+    );
   }
 
   getArtifact(id: ArtifactId): Promise<Artifact | null> {
@@ -334,7 +332,7 @@ class Records {
     return detached(this.#contents.get(id) ?? null);
   }
 
-  findBlobByPath(path: string): Promise<Blob | null> {
+  getBlobByPath(path: string): Promise<Blob | null> {
     const id = this.#blobsByPath.get(path);
     return detached(id === undefined ? null : (this.#blobs.get(id) ?? null));
   }
@@ -345,7 +343,7 @@ class Records {
     );
   }
 
-  findContent(
+  getContentByLookup(
     artifactId: ArtifactId,
     by: ContentLookup
   ): Promise<Content | null> {
@@ -367,7 +365,7 @@ class Records {
     return detached(matches.at(-1) ?? null);
   }
 
-  findContentByTag(
+  getContentByTag(
     artifactId: ArtifactId,
     tag: string
   ): Promise<Content | null> {
