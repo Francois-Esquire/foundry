@@ -25,8 +25,8 @@ const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 const text = (t: string): SessionPart[] => [{ text: t, type: "text" }];
 
-function req<T>(value: T | undefined): T {
-  if (value === undefined) {
+function req<T>(value: T | null | undefined): T {
+  if (value === undefined || value === null) {
     throw new Error("expected a value");
   }
   return value;
@@ -219,11 +219,108 @@ describe.each(sessionStoreKinds())("over %s", (_kind, open) => {
       expect(updated?.parts).toEqual([{ text: "done", type: "text" }]);
     });
 
-    it("returns null when updating a message that does not exist", async () => {
+    it("throws MessageNotFoundError when updating a message that does not exist", async () => {
       const sessions = new Sessions({ store: await open() });
-      expect(
-        await sessions.updateMessage("nope", { status: "complete" })
-      ).toBeNull();
+      await expect(
+        sessions.updateMessage("nope", { status: "complete" })
+      ).rejects.toMatchObject({
+        code: "not_found",
+        name: "MessageNotFoundError",
+      });
+    });
+
+    it("throws SessionNotFoundError when updating a session that does not exist", async () => {
+      const sessions = new Sessions({ store: await open() });
+      await expect(
+        sessions.updateSession("nope", { title: "Missing" })
+      ).rejects.toMatchObject({
+        code: "not_found",
+        name: "SessionNotFoundError",
+      });
+    });
+
+    it("gets a message by id and merges metadata where null deletes keys", async () => {
+      const sessions = new Sessions({ store: await open() });
+      const session = await sessions.createSession();
+      const message = await sessions.appendMessage({
+        metadata: {
+          model: { id: "gpt-5" },
+          output: { ok: true },
+        },
+        parts: text("hello"),
+        role: "assistant",
+        sessionId: session.id,
+      });
+
+      expect(await sessions.getMessage(message.id)).toEqual(message);
+      expect(await sessions.getMessage("nope")).toBeNull();
+
+      const updated = await sessions.updateMessage(message.id, {
+        metadata: {
+          output: null,
+          timing: { completedAt: 20, durationMs: 10, startedAt: 10 },
+        },
+      });
+      expect(updated.metadata).toEqual({
+        model: { id: "gpt-5" },
+        timing: { completedAt: 20, durationMs: 10, startedAt: 10 },
+      });
+    });
+
+    it("rejects invalid metadata patches on updateMessage without deleting existing keys or invoking getters", async () => {
+      const sessions = new Sessions({ store: await open() });
+      const session = await sessions.createSession();
+      const message = await sessions.appendMessage({
+        metadata: {
+          model: { id: "gpt-5" },
+          output: { ok: true },
+        },
+        parts: text("hello"),
+        role: "assistant",
+        sessionId: session.id,
+      });
+
+      await expect(
+        sessions.updateMessage(message.id, {
+          metadata: { output: Number.NaN },
+        })
+      ).rejects.toThrow(TypeError);
+
+      let getterInvoked = false;
+      const patchWithGetter = {};
+      Object.defineProperty(patchWithGetter, "output", {
+        enumerable: true,
+        get: () => {
+          getterInvoked = true;
+          return { replaced: true };
+        },
+      });
+      await expect(
+        sessions.updateMessage(message.id, {
+          metadata: patchWithGetter,
+        })
+      ).rejects.toThrow(TypeError);
+      expect(getterInvoked).toBe(false);
+
+      expect((await sessions.getMessage(message.id))?.metadata).toEqual({
+        model: { id: "gpt-5" },
+        output: { ok: true },
+      });
+
+      const preserved = await sessions.updateMessage(message.id, {
+        metadata: { output: undefined },
+      });
+      expect(preserved.metadata).toEqual({
+        model: { id: "gpt-5" },
+        output: { ok: true },
+      });
+
+      const cleared = await sessions.updateMessage(message.id, {
+        metadata: { output: null },
+      });
+      expect(cleared.metadata).toEqual({
+        model: { id: "gpt-5" },
+      });
     });
 
     it("patches a session's title and status", async () => {
@@ -654,7 +751,10 @@ describe.each(sessionStoreKinds())("over %s", (_kind, open) => {
         appended
       );
 
-      const updated = await sessions.updateMessage(appended.id, handed());
+      const updated = await sessions.updateMessage(appended.id, {
+        metadata: KEPT.metadata,
+        parts: handed().parts,
+      });
       expect(updated).toMatchObject(KEPT);
       await expect(store.listMessages("s")).resolves.toStrictEqual([updated]);
       const output = (updated?.parts[1] as { output?: number } | undefined)
@@ -1122,7 +1222,7 @@ describe("Sessions change events", () => {
       { parts: text("no"), role: "user", sessionId: "s" },
       () => false
     );
-    expect(refused).toBeUndefined();
+    expect(refused).toBeNull();
     expect(writes).toHaveLength(before);
 
     const landed = await sessions.appendMessageIf(

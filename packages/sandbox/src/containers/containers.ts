@@ -1,4 +1,9 @@
-import { SandboxError } from "../errors";
+import { systemClock } from "@foundry/lib/time";
+import {
+  SandboxConflictError,
+  SandboxError,
+  SandboxNotFoundError,
+} from "../errors";
 import { assertNotAborted } from "../sandbox-adapter";
 import type { ContainerStore } from "../store/index";
 import { MemoryContainerStore } from "../store/memory";
@@ -40,6 +45,7 @@ interface Live {
 
 export function createContainers(options: CreateContainersOptions): Containers {
   const { driver } = options;
+  const clock = options.clock ?? systemClock;
   const store = options.store ?? new MemoryContainerStore();
   const holder = options.holder ?? globalThis.crypto.randomUUID();
   const capabilities = Object.freeze({ ...driver.capabilities });
@@ -66,11 +72,10 @@ export function createContainers(options: CreateContainersOptions): Containers {
     view: ContainerStore = store
   ): Promise<ContainerRow> => {
     const row = await view.get(id);
-    if (row === undefined) {
-      throw new SandboxError(
-        "invalid-contract",
-        `container ${id} does not exist`
-      );
+    if (row === null) {
+      throw new SandboxNotFoundError(`container ${id} does not exist`, {
+        details: { containerId: id },
+      });
     }
     return row;
   };
@@ -99,7 +104,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
         ...current,
         ...(typeof patch === "function" ? patch(current) : patch),
         holder,
-        updatedAt: Date.now(),
+        updatedAt: clock(),
       });
       const entered = enteredEvent(current, next);
       if (
@@ -107,7 +112,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
         isForeignNativeName(next.id, next.nativeId)
       ) {
         throw new SandboxError(
-          "invalid-contract",
+          "invalid_contract",
           `container ${next.id} records the native name ${next.nativeId}, which is not one of its own`
         );
       }
@@ -126,13 +131,12 @@ export function createContainers(options: CreateContainersOptions): Containers {
   const insert = (id: string, input: ContainerSpecInput) => {
     const eventId = globalThis.crypto.randomUUID();
     return serialized(async (view): Promise<ContainerRow> => {
-      if ((await view.get(id)) !== undefined) {
-        throw new SandboxError(
-          "invalid-contract",
-          `container ${id} already exists`
-        );
+      if ((await view.get(id)) !== null) {
+        throw new SandboxConflictError(`container ${id} already exists`, {
+          details: { containerId: id },
+        });
       }
-      const now = Date.now();
+      const now = clock();
       const row: ContainerRow = Object.freeze({
         createdAt: now,
         holder,
@@ -242,7 +246,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
     assertNotAborted(signal, "container open was cancelled");
     if (await inventory.isForeignReference(row.id, row.nativeId)) {
       throw new SandboxError(
-        "invalid-contract",
+        "invalid_contract",
         `container ${row.id} records resource ${row.nativeId}, which is owned by another record`
       );
     }
@@ -266,13 +270,13 @@ export function createContainers(options: CreateContainersOptions): Containers {
       claimed = await serialized(async (view) => {
         const current = await view.get(row.id);
         if (
-          current === undefined ||
+          current === null ||
           current.status !== row.status ||
           current.nativeId !== row.nativeId ||
           current.updatedAt !== row.updatedAt
         ) {
           throw new SandboxError(
-            "invalid-transition",
+            "invalid_transition",
             `container ${row.id} changed while reconnecting`
           );
         }
@@ -282,11 +286,11 @@ export function createContainers(options: CreateContainersOptions): Containers {
           holder,
           nativeId: handle.id,
           status: "running",
-          updatedAt: Date.now(),
+          updatedAt: clock(),
         });
         if (isForeignNativeName(next.id, handle.id)) {
           throw new SandboxError(
-            "invalid-contract",
+            "invalid_contract",
             `container ${next.id} records the native name ${handle.id}, which is not one of its own`
           );
         }
@@ -381,7 +385,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
       return;
     }
     await inReleaseTurn(id, async () => {
-      if ((await store.get(id)) !== undefined) {
+      if ((await store.get(id)) !== null) {
         await stopRow(id);
       }
     });
@@ -451,7 +455,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
   const assertNotRemoving = (id: string): void => {
     if (removing.has(id)) {
       throw new SandboxError(
-        "invalid-transition",
+        "invalid_transition",
         `container ${id} is being removed`
       );
     }
@@ -460,7 +464,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
   const assertNotClaimedElsewhere = (row: ContainerRow): void => {
     if (row.status === "removing" && row.holder !== holder) {
       throw new SandboxError(
-        "invalid-transition",
+        "invalid_transition",
         `container ${row.id} is being removed`
       );
     }
@@ -468,7 +472,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
 
   const assertOpen = (): void => {
     if (stopped) {
-      throw new SandboxError("invalid-transition", "containers have shut down");
+      throw new SandboxError("invalid_transition", "containers have shut down");
     }
   };
 
@@ -479,7 +483,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
     serialized(async (view) => {
       const current = await view.get(id);
       if (
-        current === undefined ||
+        current === null ||
         (judged !== undefined &&
           (current.holder !== judged.holder ||
             current.updatedAt !== judged.updatedAt))
@@ -490,7 +494,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
         ...current,
         holder,
         status: "removing",
-        updatedAt: Date.now(),
+        updatedAt: clock(),
       });
       await view.commit({ putContainers: [claimed] });
       return claimed;
@@ -502,7 +506,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
       if ((await view.get(id))?.holder === holder) {
         await view.commit({
           deleteContainers: [id],
-          events: [sandboxEvent("sandbox.destroyed", eventId, id, Date.now())],
+          events: [sandboxEvent("sandbox.destroyed", eventId, id, clock())],
         });
       }
     });
@@ -531,7 +535,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
         inventory.retryByName(row.nativeId, id);
       }
       throw new SandboxError(
-        "provider-failed",
+        "provider_failed",
         `container ${id}: its resources could not be checked; stop it again to retry`
       );
     }
@@ -540,13 +544,13 @@ export function createContainers(options: CreateContainersOptions): Containers {
     }
     if (conflicts.length > 0) {
       throw new SandboxError(
-        "invalid-contract",
+        "invalid_contract",
         `container ${id}: resources ${conflicts.join(", ")} are not provably owned by this store, so they were left alone (${conflicts.map(inventory.hint).join(", ")})`
       );
     }
     if (stuck.length > 0) {
       throw new SandboxError(
-        "provider-failed",
+        "provider_failed",
         `container ${id}: resources ${stuck.map((each) => each.name).join(", ")} could not be removed; stop it again to retry`
       );
     }
@@ -561,6 +565,42 @@ export function createContainers(options: CreateContainersOptions): Containers {
 
   const containers: Containers = {
     capabilities,
+
+    async delete(id) {
+      assertOpen();
+      if (live.has(id) || pending.has(id)) {
+        throw new SandboxError(
+          "invalid_transition",
+          `container ${id} is live; close every handle before removing it`
+        );
+      }
+      assertNotRemoving(id);
+      removing.add(id);
+      try {
+        await released(id);
+        const claimed = await claimForRemoval(id);
+        if (claimed === undefined) {
+          throw new SandboxNotFoundError(`container ${id} does not exist`, {
+            details: { containerId: id },
+          });
+        }
+        const taken = await removeClaimed(claimed);
+        if (taken.conflicts.length > 0) {
+          throw new SandboxError(
+            "invalid_contract",
+            `container ${id}: resources ${taken.conflicts.join(", ")} are owned by another record; left alone`
+          );
+        }
+        if (!taken.removed) {
+          throw new SandboxError(
+            "provider_failed",
+            `container ${id}: resource ${String(claimed.nativeId)} could not be removed; kept to retry`
+          );
+        }
+      } finally {
+        removing.delete(id);
+      }
+    },
 
     get: (id) => store.get(id),
 
@@ -616,7 +656,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
               holder,
               nativeId: nextNativeName(current),
               status: "starting",
-              updatedAt: Date.now(),
+              updatedAt: clock(),
             });
             await view.commit({ putContainers: [claimed] });
             return claimed;
@@ -647,7 +687,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
         const run = async (): Promise<void> => {
           if (live.get(id) !== entry) {
             throw new SandboxError(
-              "invalid-transition",
+              "invalid_transition",
               `container ${id} was closed before it could be paused`
             );
           }
@@ -677,7 +717,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
       assertNotClaimedElsewhere(row);
       if (row.status !== "running" || row.nativeId === undefined) {
         throw new SandboxError(
-          "invalid-transition",
+          "invalid_transition",
           `container ${id} is ${row.status} and cannot be paused`
         );
       }
@@ -729,43 +769,6 @@ export function createContainers(options: CreateContainersOptions): Containers {
       });
     },
 
-    async remove(id) {
-      assertOpen();
-      if (live.has(id) || pending.has(id)) {
-        throw new SandboxError(
-          "invalid-transition",
-          `container ${id} is live; close every handle before removing it`
-        );
-      }
-      assertNotRemoving(id);
-      removing.add(id);
-      try {
-        await released(id);
-        const claimed = await claimForRemoval(id);
-        if (claimed === undefined) {
-          throw new SandboxError(
-            "invalid-contract",
-            `container ${id} does not exist`
-          );
-        }
-        const taken = await removeClaimed(claimed);
-        if (taken.conflicts.length > 0) {
-          throw new SandboxError(
-            "invalid-contract",
-            `container ${id}: resources ${taken.conflicts.join(", ")} are owned by another record; left alone`
-          );
-        }
-        if (!taken.removed) {
-          throw new SandboxError(
-            "provider-failed",
-            `container ${id}: resource ${String(claimed.nativeId)} could not be removed; kept to retry`
-          );
-        }
-      } finally {
-        removing.delete(id);
-      }
-    },
-
     async restart(id, spec, signal) {
       assertOpen();
       const entry = live.get(id);
@@ -794,7 +797,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
       const assertStillLive = (): void => {
         if (live.get(id) !== entry) {
           throw new SandboxError(
-            "invalid-transition",
+            "invalid_transition",
             `container ${id} was closed before its restart finished`
           );
         }
@@ -846,7 +849,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
       const running = live.get(id);
       if (running !== undefined) {
         throw new SandboxError(
-          "invalid-transition",
+          "invalid_transition",
           `container ${id} is running, not paused`
         );
       }
@@ -858,7 +861,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
           const existing = await rowOrThrow(id);
           if (existing.status !== "paused") {
             throw new SandboxError(
-              "invalid-transition",
+              "invalid_transition",
               `container ${id} is ${existing.status}, not paused`
             );
           }
@@ -867,7 +870,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
           const reconnected = await tryReconnect(existing, parsed, signal);
           if (reconnected === undefined) {
             throw new SandboxError(
-              "provider-failed",
+              "provider_failed",
               `paused container ${id} could not be reattached`
             );
           }
@@ -906,7 +909,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
       assertOpen();
       if (live.has(id) || pending.has(id)) {
         throw new SandboxError(
-          "invalid-transition",
+          "invalid_transition",
           `container ${id} is live; close every handle before stopping it`
         );
       }

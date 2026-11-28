@@ -1,4 +1,5 @@
 import type { Page, PageInput } from "@foundry/core/pagination";
+import type { Revision } from "@foundry/lib/revision";
 import type { ArtifactId, BlobId, ContentId } from "../ids";
 import type { ArtifactCursor, ArtifactFilter } from "../listing";
 import type {
@@ -48,7 +49,7 @@ export type TransactionalArtifactStore = ArtifactStore &
 
 export interface ArtifactStorePreconditions {
   readonly artifactContentIds?: Readonly<Record<ArtifactId, ContentId | null>>;
-  readonly contentUpdatedAt?: Readonly<Record<ContentId, Date>>;
+  readonly contentRevisions?: Readonly<Record<ContentId, Revision>>;
 }
 
 export interface ArtifactStoreWrite {
@@ -65,20 +66,20 @@ export interface ArtifactStoreWrite {
 export interface ArtifactStore {
   commit(write: ArtifactStoreWrite): Promise<void>;
   readonly durability?: ArtifactStoreDurability;
-  findBlobByPath?(path: string): Promise<Blob | null>;
   findBlobs(digest: string): Promise<readonly Blob[]>;
-  findContent?(
-    artifactId: ArtifactId,
-    by: ContentLookup
-  ): Promise<Content | null>;
-  findContentByTag?(
-    artifactId: ArtifactId,
-    tag: string
-  ): Promise<Content | null>;
   findReferences(id: BlobId): Promise<BlobReferences>;
   getArtifact(id: ArtifactId): Promise<Artifact | null>;
   getBlob(id: BlobId): Promise<Blob | null>;
+  getBlobByPath?(path: string): Promise<Blob | null>;
   getContent(id: ContentId): Promise<Content | null>;
+  getContentByLookup?(
+    artifactId: ArtifactId,
+    by: ContentLookup
+  ): Promise<Content | null>;
+  getContentByTag?(
+    artifactId: ArtifactId,
+    tag: string
+  ): Promise<Content | null>;
   listArtifacts(query: ArtifactListQuery): Promise<ArtifactListing>;
   listBlobs(): Promise<readonly BlobListing[]>;
   listBlobsPage?(query?: BlobPageQuery): Promise<Page<BlobListing, BlobId>>;

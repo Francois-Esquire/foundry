@@ -1,4 +1,5 @@
 import type { Storage, StorageObserver } from "@foundry/core/storage";
+import type { Clock } from "@foundry/lib/time";
 import type {
   Sandbox,
   SandboxFilesystemFacet,
@@ -31,6 +32,7 @@ export interface ContainerQuery {
 }
 
 export interface CreateContainersOptions {
+  readonly clock?: Clock;
   readonly defaults?: ContainerDefaults;
   readonly driver: Driver;
   readonly fetch?: typeof globalThis.fetch;
@@ -43,7 +45,8 @@ export interface CreateContainersOptions {
 
 export interface Containers {
   readonly capabilities: DriverCapabilities;
-  get(id: string): Promise<ContainerRow | undefined>;
+  delete(id: string): Promise<void>;
+  get(id: string): Promise<ContainerRow | null>;
   list(query?: ContainerQuery): Promise<readonly ContainerRow[]>;
   open(id: string, signal?: AbortSignal): Promise<Container>;
   pause(id: string): Promise<void>;
@@ -51,7 +54,6 @@ export interface Containers {
     left: (row: ContainerRow) => boolean | Promise<boolean>,
     signal?: AbortSignal
   ): Promise<ContainerRecovery>;
-  remove(id: string): Promise<void>;
   restart(
     id: string,
     spec?: ContainerSpecInput,

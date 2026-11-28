@@ -18,7 +18,7 @@ import { required } from "./helpers/required";
 import { libsqlDatabases } from "./helpers/sqlite";
 
 const LOCKED = /locked|busy/i;
-const AT = new Date("2026-01-01T00:00:00.000Z");
+const AT = Date.UTC(2026, 0, 1, 0, 0, 0, 0);
 const files = libsqlDatabases("file");
 const roots: string[] = [];
 afterAll(() =>
@@ -41,7 +41,7 @@ function artifact(id: string, name = id): Artifact {
 }
 
 function insertArtifact(id: string): string {
-  const at = AT.getTime();
+  const at = AT;
   const order = [...id]
     .map((unit) => unit.charCodeAt(0).toString(16).padStart(4, "0"))
     .join("");

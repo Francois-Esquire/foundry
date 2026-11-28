@@ -67,7 +67,7 @@ observe(tasks, async function dispatch() {
   const ready = await tasks.ready({ tags: { all: ["checks"] } });
   for (const task of ready.items) {
     await checkTask.enqueue({ task: task.id }, { key: `check:${task.id}` });
-    await tasks.start(task.id, { expectedUpdatedAt: task.updatedAt });
+    await tasks.start(task.id, { expectedRevision: task.revision });
   }
 });
 ```

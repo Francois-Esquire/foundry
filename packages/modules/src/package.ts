@@ -6,6 +6,7 @@ import type {
   EntryInputs,
 } from "@foundry/artifacts";
 import { artifactIdSchema, digestTree } from "@foundry/artifacts";
+import type { DomainErrorOptions } from "@foundry/core/errors";
 import type { StorageTree } from "@foundry/core/storage";
 import {
   isStoragePath,
@@ -20,6 +21,7 @@ import {
   decodeUtf8,
 } from "@foundry/lib/encoding";
 import { canonicalizeJson } from "@foundry/lib/json";
+import { toIsoString } from "@foundry/lib/time";
 import { z } from "zod";
 import { assertOwnsArtifactCommit } from "./artifact-commit";
 import type { Module, ModuleId, ModuleVersion } from "./domain";
@@ -30,7 +32,7 @@ import {
   moduleIdSchema,
   parseModuleVersionContent,
 } from "./domain";
-import { ModuleStoreConflictError } from "./errors";
+import { ModuleError, ModuleStoreConflictError } from "./errors";
 import type { ModuleManifest } from "./manifest";
 import { parseModuleManifestSourceText } from "./manifest";
 import type { ModuleUnit } from "./modules";
@@ -42,10 +44,9 @@ const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_EXPANDED_BYTES = MAX_PACKAGE_BYTES;
 const MAX_TREE_PATH_LENGTH = 1024;
 
-export class ModulePackageError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = "ModulePackageError";
+export class ModulePackageError extends ModuleError {
+  constructor(message: string, options?: DomainErrorOptions) {
+    super("package_invalid", message, options);
   }
 }
 
@@ -132,7 +133,7 @@ export async function encodeModulePackage(input: {
     },
     content: {
       blobs,
-      createdAt: input.content.createdAt.toISOString(),
+      createdAt: toIsoString(input.content.createdAt),
       digest: input.content.digest,
       manifest,
       manifestDigest: await digestJson(manifest),
@@ -171,7 +172,7 @@ type ModulePackageOperations = Pick<
 export async function importModulePackage(input: {
   readonly artifacts: ModulePackageArtifacts;
   readonly modules: ModuleUnit<
-    "loadModule" | "registerModule" | "retainManifest"
+    "getModule" | "registerModule" | "retainManifest"
   >;
   readonly encoded: string;
 }): Promise<ModuleVersion> {
@@ -182,7 +183,7 @@ export async function importModulePackage(input: {
   return await input.modules.transaction(async (modules) => {
     const version = await input.artifacts.transaction(async (artifacts) => {
       if ((await artifacts.get(artifact.id)) === null) {
-        const registered = await modules.loadModule(module.id);
+        const registered = await modules.getModule(module.id);
         if (registered !== null) {
           throw new ModuleStoreConflictError(
             `Module ${module.id} already belongs to another Artifact`
@@ -256,7 +257,7 @@ async function landContent(
       artifactId: artifact.id,
       changes: { put: content.entries, replace: true },
       contentId: existing.content.id,
-      expectedUpdatedAt: existing.content.updatedAt,
+      expectedRevision: existing.content.revision,
     });
     return artifacts.freeze(successor.id, { tag: content.tag });
   }

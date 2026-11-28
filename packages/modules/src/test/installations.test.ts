@@ -27,7 +27,7 @@ describe("Module installation lifecycle", () => {
     expect(
       await ensureInstallation({
         installationId,
-        now: new Date(1),
+        now: 1,
         store,
         version: v1,
       })
@@ -56,7 +56,7 @@ describe("Module installation lifecycle", () => {
     });
     expect(checkout).toEqual([`swap ${v2.contentId}`]);
     expect(
-      (await store.loadGatewayContext(installationId))?.grants.map(
+      (await store.getGatewayContext(installationId))?.grants.map(
         (grant) => grant.capability
       )
     ).toEqual([WEATHER]);
@@ -80,7 +80,7 @@ describe("Module installation lifecycle", () => {
     await expect(
       installations.selectVersion({ installation, version: v2 })
     ).rejects.toThrow("store unavailable");
-    const context = await store.loadGatewayContext(installationId);
+    const context = await store.getGatewayContext(installationId);
     expect(context?.installation.contentId).toBe(v1.contentId);
     expect(context?.grants).toEqual([]);
     expect(checkout).toEqual([`swap ${v2.contentId}`, "restore"]);
@@ -95,7 +95,7 @@ describe("Module installation lifecycle", () => {
       installations.selectVersion({ installation, version: v1 })
     ).rejects.toThrow("generation");
     expect(
-      (await store.loadGatewayContext(installationId))?.installation.contentId
+      (await store.getGatewayContext(installationId))?.installation.contentId
     ).toBe(v2.contentId);
   });
 
@@ -112,7 +112,7 @@ describe("Module installation lifecycle", () => {
     } = await installationFixture();
     await access.approve({ capability: WEATHER, installation, version: v1 });
     await installations.start({ installation, launch, settings, version: v1 });
-    const active = await store.loadGatewayContext(installationId);
+    const active = await store.getGatewayContext(installationId);
     const v2 = await publish("2.0.0", [weatherRequest(["Rome"])]);
 
     await expect(
@@ -121,7 +121,7 @@ describe("Module installation lifecycle", () => {
         version: v2,
       })
     ).rejects.toMatchObject({ code: "already-active" });
-    const after = await store.loadGatewayContext(installationId);
+    const after = await store.getGatewayContext(installationId);
     expect(after?.installation).toMatchObject({
       contentId: v1.contentId,
       status: "active",
@@ -163,7 +163,7 @@ describe("Module installation lifecycle", () => {
     await expect(started).resolves.toBeDefined();
     await expect(selected).rejects.toMatchObject({ code: "stale-generation" });
     expect(
-      (await store.loadGatewayContext(installationId))?.installation.status
+      (await store.getGatewayContext(installationId))?.installation.status
     ).toBe("active");
   });
 
@@ -205,7 +205,7 @@ describe("Module installation lifecycle", () => {
     await expect(started).resolves.toBeDefined();
     await expect(selected).rejects.toMatchObject({ code: "stale-generation" });
     expect(
-      (await store.loadGatewayContext(installationId))?.installation.status
+      (await store.getGatewayContext(installationId))?.installation.status
     ).toBe("active");
   });
 
@@ -224,7 +224,7 @@ describe("Module installation lifecycle", () => {
     await started;
     await expect(stopped).resolves.toBeUndefined();
     expect(
-      (await store.loadGatewayContext(installationId))?.installation.status
+      (await store.getGatewayContext(installationId))?.installation.status
     ).toBe("disabled");
     expect(await programs.active(installationId)).toBeNull();
   });
@@ -236,7 +236,7 @@ describe("Module installation lifecycle", () => {
       persistence: { files: "none" },
       resources: { memoryBytes: 512 * 1024 * 1024 },
     });
-    const selected = (await store.loadGatewayContext(installationId))
+    const selected = (await store.getGatewayContext(installationId))
       ?.installation;
     if (!selected) {
       throw new Error("expected the Installation");
@@ -330,7 +330,7 @@ describe("Module installation lifecycle", () => {
       await rejected;
       await programs.stop({ installationId, reason: "after cancelled policy" });
       expect(
-        (await store.loadGatewayContext(installationId))?.installation
+        (await store.getGatewayContext(installationId))?.installation
       ).toMatchObject({ generation: 0, status: "disabled" });
       policy.resolve({ constraintsDigest: "late result" });
       await policy.promise;
@@ -368,7 +368,7 @@ describe("Module installation lifecycle", () => {
       await rejected;
       expect(checkout).toEqual([`swap ${v1.contentId}`, "restore"]);
       expect(
-        (await store.loadGatewayContext(installationId))?.installation
+        (await store.getGatewayContext(installationId))?.installation
       ).toMatchObject({
         contentId: v1.contentId,
         generation: 0,
@@ -391,7 +391,7 @@ describe("Module installation lifecycle", () => {
       })
     ).rejects.toThrow(ModuleActivationRefusedError);
     expect(
-      (await store.loadGatewayContext(installationId))?.installation.generation
+      (await store.getGatewayContext(installationId))?.installation.generation
     ).toBe(0);
     await expect(
       programs.start({
@@ -400,9 +400,7 @@ describe("Module installation lifecycle", () => {
         launch,
       })
     ).resolves.toBeDefined();
-    expect((await store.loadGatewayContext(installationId))?.grants).toEqual(
-      []
-    );
+    expect((await store.getGatewayContext(installationId))?.grants).toEqual([]);
   });
 
   it("refuses to start an unapproved required Capability before acquiring anything", async () => {
@@ -431,13 +429,13 @@ describe("Module installation lifecycle", () => {
       settings,
       version: v1,
     });
-    const started = await store.loadGatewayContext(installationId);
+    const started = await store.getGatewayContext(installationId);
     expect(started?.installation.status).toBe("active");
     expect(runtime.generation).toBe(started?.installation.generation);
 
     await installations.stop({ installationId, reason: "Closed" });
     expect(
-      (await store.loadGatewayContext(installationId))?.installation.status
+      (await store.getGatewayContext(installationId))?.installation.status
     ).toBe("disabled");
     await expect(
       installations.stop({
@@ -475,16 +473,16 @@ describe("Module installation lifecycle", () => {
     await store.beginInstallationTransition({
       expectedGeneration: installation.generation,
       installationId,
-      now: new Date(1),
+      now: 1,
       status: "starting",
     });
-    const before = await store.loadGatewayContext(installationId);
+    const before = await store.getGatewayContext(installationId);
     const recovery = createModuleRuntimeRecovery({
       store,
       supervisor: programs,
     });
     await recovery.stopInterrupted("Host restarted");
-    const after = await store.loadGatewayContext(installationId);
+    const after = await store.getGatewayContext(installationId);
     expect(after?.installation.status).toBe("disabled");
     expect(after?.installation.generation).toBeGreaterThan(
       before?.installation.generation ?? 0

@@ -115,7 +115,7 @@ describe.each(STORE_KINDS)("%s store: staged blob bytes", (kind) => {
     const writing = writer.write({
       artifactId: seed.id,
       changes: { put: { "file.txt": { source: gate.source } } },
-      expectedUpdatedAt: required(seed.content).updatedAt,
+      expectedRevision: required(seed.content).revision,
     });
     try {
       expect(await within(gate.waiting)).toBe("resolved");
@@ -524,7 +524,7 @@ describe.each(STORE_KINDS)("%s store: more staged inputs", (kind) => {
       artifactId: seed.id,
       changes: { put: { "file.txt": { source: gate.source } } },
       contentId: source.id,
-      expectedUpdatedAt: source.updatedAt,
+      expectedRevision: source.revision,
     });
     try {
       expect(await within(gate.waiting)).toBe("resolved");

@@ -1,8 +1,11 @@
+import { INITIAL_REVISION } from "@foundry/lib/revision";
 import { SQLITE_D1_MAX_PARAMETERS } from "@foundry/lib/sqlite";
+import { toIsoString } from "@foundry/lib/time";
 import { eq, getTableColumns, sql } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { describe, expect, expectTypeOf, test } from "vitest";
 import type { z } from "zod";
+import { loadSnapshot } from "../load";
 import type {
   Task,
   TaskDependency,
@@ -12,11 +15,12 @@ import type {
 } from "../schema";
 import { taskDependencySchema, taskObjectSchema } from "../schema";
 import { SqliteTaskStore } from "../store/sqlite";
-import { taskDependencies, tasks } from "../store/tables";
+import { taskDependencies, tasks, taskTables } from "../store/tables";
 import { Tasks } from "../tasks";
 import { libsqlDatabases } from "./helpers/sqlite";
 
-const clock = () => new Date("2026-11-01T00:00:00.000Z");
+const BASE_TIME = Date.parse("2026-11-01T00:00:00.000Z");
+const clock = () => BASE_TIME;
 const id = (value: string) => value as TaskId;
 
 const UNSTORABLE: [string, (plain: string) => string][] = [
@@ -28,18 +32,19 @@ const UNSTORABLE: [string, (plain: string) => string][] = [
 function taskRecord(name: string, overrides: Partial<Task> = {}): Task {
   const path = overrides.path ?? "000001";
   return {
-    createdAt: "2026-11-01T00:00:00.000Z",
+    createdAt: BASE_TIME,
     depth: overrides.depth ?? path.length / 6 - 1,
     description: null,
     id: id(name),
     metadata: {},
     parentId: null,
     path,
+    revision: INITIAL_REVISION,
     settledAt: null,
     status: "open",
     tags: [],
     title: name,
-    updatedAt: "2026-11-01T00:00:00.000Z",
+    updatedAt: BASE_TIME,
     ...overrides,
   };
 }
@@ -78,7 +83,7 @@ describe("SqliteTaskStore", () => {
       });
       const backlog = new Tasks({ clock, store });
       const kept = await backlog.create({ title: "kept" });
-      const before = await store.snapshot();
+      const before = await loadSnapshot(store);
       const refusals: [TaskStoreWrite, string][] = [
         [{ putTasks: [{ ...kept, title: bad("title") }] }, "putTasks[0].title"],
         [
@@ -90,10 +95,7 @@ describe("SqliteTaskStore", () => {
           { putTasks: [{ ...kept, parentId: id(bad("parent")) }] },
           "putTasks[0].parentId",
         ],
-        [
-          { putTasks: [{ ...kept, createdAt: bad("2026") }] },
-          "putTasks[0].createdAt",
-        ],
+        [{ putTasks: [{ ...kept, path: bad("000001") }] }, "putTasks[0].path"],
         [
           {
             deleteTasks: [kept.id],
@@ -115,7 +117,7 @@ describe("SqliteTaskStore", () => {
       );
 
       expect(committed).toBe(1);
-      expect(await store.snapshot()).toEqual(before);
+      expect(await loadSnapshot(store)).toEqual(before);
       const json = await backlog.create({
         metadata: { note: bad("m") },
         tags: [bad("t")],
@@ -148,7 +150,7 @@ describe("SqliteTaskStore", () => {
         deleteDependencies: [{ dependsOnId: key, taskId: key }],
         deleteTasks: [key, id(bad(""))],
       });
-      expect(await store.snapshot()).toEqual({
+      expect(await loadSnapshot(store)).toEqual({
         dependencies: edges,
         tasks: lookalikes,
       });
@@ -187,7 +189,7 @@ describe("SqliteTaskStore", () => {
     expect(seen[0]?.write.putTasks).toEqual([created]);
     const [recorded] = await database.select().from(changes);
     expect(recorded?.event).toEqual({
-      at: created.createdAt,
+      at: toIsoString(created.createdAt),
       dependencies: { added: [], removed: [] },
       id: expect.any(String),
       tasks: [{ after: created, before: null, id: created.id }],
@@ -215,7 +217,7 @@ describe("SqliteTaskStore", () => {
         return {
           events: [
             {
-              at: record.createdAt,
+              at: toIsoString(record.createdAt),
               dependencies: { added: [], removed: [] },
               id: `event-${name}`,
               tasks: [{ after: { ...record }, before: null, id: record.id }],
@@ -260,7 +262,7 @@ describe("SqliteTaskStore", () => {
       expect(received).toEqual(expected);
       expect(received[0]).not.toBe(queued);
       expect(received[1]).not.toBe(viewed);
-      expect((await store.snapshot()).tasks).toEqual(
+      expect(await store.list()).toEqual(
         received.flatMap((write) => write.putTasks ?? [])
       );
     }
@@ -304,7 +306,8 @@ describe("SqliteTaskStore", () => {
       onCommit: async (transaction) => {
         const outer = store as SqliteTaskStore;
         await attempt(() => outer.get(id("a")));
-        await attempt(() => outer.snapshot());
+        await attempt(() => outer.list());
+        await attempt(() => outer.listDependencies());
         await attempt(() => outer.commit({}));
         await attempt(() => outer.transaction(() => Promise.resolve()));
         await transaction.select().from(tasks);
@@ -314,7 +317,7 @@ describe("SqliteTaskStore", () => {
 
     const created = await new Tasks({ clock, store }).create({ title: "a" });
 
-    expect(outcomes).toHaveLength(4);
+    expect(outcomes).toHaveLength(5);
     for (const outcome of outcomes) {
       expect(outcome).toContain("ReentrantCallError");
       expect(outcome).toContain("the transaction passed to onCommit");
@@ -338,7 +341,7 @@ describe("SqliteTaskStore", () => {
     await expect(
       new Tasks({ clock, store }).create({ title: "a" })
     ).rejects.toThrow("host refused");
-    expect(await store.snapshot()).toEqual({ dependencies: [], tasks: [] });
+    expect(await loadSnapshot(store)).toEqual({ dependencies: [], tasks: [] });
     expect(await database.select().from(changes)).toEqual([]);
   });
 
@@ -358,7 +361,7 @@ describe("SqliteTaskStore", () => {
       })
     ).rejects.toThrow("host rolled back");
     expect(
-      await new SqliteTaskStore({ database, scope: "s" }).snapshot()
+      await loadSnapshot(new SqliteTaskStore({ database, scope: "s" }))
     ).toEqual({ dependencies: [], tasks: [] });
   });
 
@@ -368,25 +371,26 @@ describe("SqliteTaskStore", () => {
       scope: "s",
     });
     const records = Array.from({ length: 4000 }, (_, index) => ({
-      createdAt: "2026-11-01T00:00:00.000Z",
+      createdAt: BASE_TIME,
       depth: 0,
       description: null,
       id: `t${index}` as TaskId,
       metadata: {},
       parentId: null,
-      path: String(index + 1).padStart(4, "0"),
+      path: String(index + 1).padStart(6, "0"),
+      revision: INITIAL_REVISION,
       settledAt: null,
       status: "open" as const,
       tags: [],
       title: `t${index}`,
-      updatedAt: "2026-11-01T00:00:00.000Z",
+      updatedAt: BASE_TIME,
     }));
     const edges = records.slice(1).map((task) => ({
       dependsOnId: records[0]?.id as TaskId,
       taskId: task.id,
     }));
     await store.commit({ putDependencies: edges, putTasks: records });
-    const stored = await store.snapshot();
+    const stored = await loadSnapshot(store);
     expect(stored.tasks.map((task) => task.id)).toEqual(
       records.map((task) => task.id)
     );
@@ -396,7 +400,7 @@ describe("SqliteTaskStore", () => {
       deleteTasks: records.map((task) => task.id),
     });
 
-    expect(await store.snapshot()).toEqual({ dependencies: [], tasks: [] });
+    expect(await loadSnapshot(store)).toEqual({ dependencies: [], tasks: [] });
   });
 
   test("batches writes, dependency lookups, and deletes within maxParameters (D1 100-param cap)", async () => {
@@ -422,7 +426,7 @@ describe("SqliteTaskStore", () => {
       deleteDependencies: edges,
       deleteTasks: records.map((task) => task.id),
     });
-    expect(await store.snapshot()).toEqual({ dependencies: [], tasks: [] });
+    expect(await loadSnapshot(store)).toEqual({ dependencies: [], tasks: [] });
   });
 
   test("a file database keeps its records for the next connection", async () => {
@@ -435,7 +439,9 @@ describe("SqliteTaskStore", () => {
     const b = await tasksOnFile.create({ dependsOn: [a.id], title: "b" });
     const reopened = await files.reopen(first);
     expect(
-      await new SqliteTaskStore({ database: reopened, scope: "s" }).snapshot()
+      await loadSnapshot(
+        new SqliteTaskStore({ database: reopened, scope: "s" })
+      )
     ).toEqual({
       dependencies: [{ dependsOnId: a.id, taskId: b.id }],
       tasks: [a, b],
@@ -444,7 +450,8 @@ describe("SqliteTaskStore", () => {
 });
 
 describe("task tables", () => {
-  test("hold each persisted record field (depth is derived from path on hydration), plus scope and position", () => {
+  test("hold each persisted record field (depth is derived from path on hydration), plus scope and position, and export taskTables", () => {
+    expect(taskTables).toEqual([tasks, taskDependencies]);
     const { depth: _depth, ...persistedShape } = taskObjectSchema.shape;
     expect(columnsOf(tasks)).toEqual(fieldsOf(persistedShape));
     expect(columnsOf(taskDependencies)).toEqual(

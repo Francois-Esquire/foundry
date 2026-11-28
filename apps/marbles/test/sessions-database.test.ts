@@ -407,7 +407,7 @@ describe("the sessions of an engine that opens its own database", () => {
   it("keeps the handle for a session written after its records close, and closes it with the rest", async () => {
     const state = temporaryDirectory("marbles-sessions-order-");
     const database = openWorkspaceDatabase({ state, workspaceId: "ws" });
-    await database.records.taskStore.snapshot();
+    await database.records.taskStore.list();
     await database.records.close();
     await database.sessions.commit({ putSessions: [session("late")] });
     const identity = fileIdentity(stateDatabase(state));

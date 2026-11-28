@@ -19,7 +19,13 @@ export type {
   TaskUpdateEntry,
   TaskUpdatePatch,
 } from "@foundry/tasks";
-export { TaskError, Tasks } from "@foundry/tasks";
+export {
+  TaskConflictError,
+  TaskError,
+  TaskNotFoundError,
+  TaskRevisionConflictError,
+  Tasks,
+} from "@foundry/tasks";
 export { MemoryTaskStore } from "@foundry/tasks/store/memory";
 export type {
   Balance,

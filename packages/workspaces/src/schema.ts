@@ -31,14 +31,16 @@ export const workspaceSourceSchema = z
   .readonly();
 export type WorkspaceSource = z.infer<typeof workspaceSourceSchema>;
 
+const epochMs = z.int();
+
 export const workspaceRegistrationSchema = z
   .strictObject({
-    createdAt: z.date(),
+    createdAt: epochMs,
     id: workspaceIdSchema,
-    lastReconciledAt: z.date(),
+    lastReconciledAt: epochMs,
     name: z.string(),
     source: workspaceSourceSchema,
-    updatedAt: z.date(),
+    updatedAt: epochMs,
   })
   .readonly();
 export type WorkspaceRegistration = z.infer<typeof workspaceRegistrationSchema>;
@@ -69,11 +71,11 @@ function storageNode(entry: StorageEntry): StorageNode {
 }
 
 const entryRecord = {
-  createdAt: z.date(),
+  createdAt: epochMs,
   id: workspaceEntryIdSchema,
   name: z.string(),
   path: z.string(),
-  updatedAt: z.date(),
+  updatedAt: epochMs,
   workspaceId: workspaceIdSchema,
 };
 

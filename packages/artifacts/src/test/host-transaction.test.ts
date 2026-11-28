@@ -367,7 +367,7 @@ describe.each([
         await setup(databases);
       const [only] = (await durable.list({})).items;
       await inHost("rollback", async (joined) => {
-        expect(await joined.delete(required(only).id)).toBe(true);
+        await joined.delete(required(only).id);
       });
 
       expect(await read()).toBe("before");
@@ -383,7 +383,7 @@ describe.each([
         artifactId: artifact.id,
         changes: { put: { "b.txt": { bytes: "second only" } } },
         contentId: first.id,
-        expectedUpdatedAt: first.updatedAt,
+        expectedRevision: first.revision,
       });
       await durable.select({ artifactId: artifact.id, contentId: first.id });
       const readSecond = async () => {
@@ -394,7 +394,7 @@ describe.each([
 
       await inHost("rollback", async (joined) => {
         const swept = await joined.sweep({
-          olderThan: new Date(Date.now() + 60_000),
+          olderThan: Date.now() + 60_000,
         });
         expect(swept.contents).toBe(1);
         expect(swept.blobs).toBeGreaterThan(0);

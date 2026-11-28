@@ -4,6 +4,7 @@ import { validateStorageTree } from "@foundry/core/storage";
 import { sha256Hex } from "@foundry/lib/digest";
 import { canonicalizeJson } from "@foundry/lib/json";
 import { byCodeUnit } from "@foundry/lib/ordering";
+import { mergeMetadata as mergePatchMetadata } from "@foundry/lib/patch";
 
 import { FilePointerError } from "./errors";
 import type { ContentMetadata, ContentState } from "./schema";
@@ -28,11 +29,7 @@ export function mergeMetadata(
   base: ContentMetadata,
   patch?: Readonly<Record<string, unknown>>
 ): ContentMetadata {
-  return Object.fromEntries(
-    Object.entries({ ...base, ...patch }).filter(
-      ([, value]) => value !== undefined
-    )
-  );
+  return mergePatchMetadata(base, patch, { label: "metadata" });
 }
 
 export function successorMetadata(source: {

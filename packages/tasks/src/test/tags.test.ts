@@ -1,3 +1,4 @@
+import { INITIAL_REVISION } from "@foundry/lib/revision";
 import { describe, expect, test } from "vitest";
 import { createTasksInputSchema, taskUpdateBatchSchema } from "../operations";
 import type { Task } from "../schema";
@@ -5,11 +6,19 @@ import { taskId } from "../schema";
 import { MemoryTaskStore } from "../store/memory";
 import { Tasks } from "../tasks";
 
-const clock = () => new Date("2026-10-29T00:00:00.000Z");
+const BASE_TIME = Date.parse("2026-10-29T00:00:00.000Z");
+
+function makeClock(start = BASE_TIME): () => number {
+  let now = start;
+  return () => {
+    now += 1;
+    return now;
+  };
+}
 
 describe("task tags", () => {
   test("create stores exact strings once, in first order; omission is none", async () => {
-    const tasks = new Tasks({ clock });
+    const tasks = new Tasks({ clock: makeClock() });
     const tagged = await tasks.create({
       tags: ["review", "", "Review", "review", "api"],
       title: "Tagged",
@@ -22,7 +31,7 @@ describe("task tags", () => {
   });
 
   test("update replaces tags, [] clears them, and omission keeps them", async () => {
-    const tasks = new Tasks({ clock });
+    const tasks = new Tasks({ clock: makeClock() });
     const task = await tasks.create({ tags: ["a", "b"], title: "T" });
 
     const kept = await tasks.update(task.id, { title: "Renamed" });
@@ -47,7 +56,7 @@ describe("task tags", () => {
       ).toBe(false);
     }
 
-    const tasks = new Tasks({ clock });
+    const tasks = new Tasks({ clock: makeClock() });
     const [created] = await tasks.create(createTasksInputSchema.parse(creates));
     const [cleared] = await tasks.update(
       taskUpdateBatchSchema.parse([{ id: created?.id ?? "", tags: [] }])
@@ -56,7 +65,7 @@ describe("task tags", () => {
   });
 
   test("list and ready filter by all and any, before paging", async () => {
-    const tasks = new Tasks({ clock });
+    const tasks = new Tasks({ clock: makeClock() });
     const both = await tasks.create({ tags: ["review", "api"], title: "1" });
     const urgent = await tasks.create({
       tags: ["review", "urgent"],
@@ -96,7 +105,7 @@ describe("task tags", () => {
 
   test("records stored before tags read, filter, and change as untagged", async () => {
     const store = new MemoryTaskStore();
-    const at = "2026-10-28T00:00:00.000Z";
+    const at = Date.parse("2026-10-28T00:00:00.000Z");
     const legacy = {
       createdAt: at,
       depth: 0,
@@ -105,18 +114,22 @@ describe("task tags", () => {
       metadata: {},
       parentId: null,
       path: "000001",
+      revision: INITIAL_REVISION,
       settledAt: null,
       status: "open",
       title: "Old",
       updatedAt: at,
     } as unknown as Task;
     await store.commit({ putTasks: [legacy] });
-    const tasks = new Tasks({ clock, store });
+    const tasks = new Tasks({ clock: makeClock(), store });
 
-    expect((await tasks.get("tk-legacy"))?.tags).toEqual([]);
+    const loaded = await tasks.get("tk-legacy");
+    expect(loaded?.tags).toEqual([]);
+    expect(loaded?.revision).toBe(INITIAL_REVISION);
     expect((await tasks.list()).items[0]?.tags).toEqual([]);
     expect((await tasks.ready({ tags: { any: ["x"] } })).items).toEqual([]);
     const updated = await tasks.update("tk-legacy", { title: "Kept" });
     expect(updated.tags).toEqual([]);
+    expect(updated.revision).toBe(INITIAL_REVISION + 1);
   });
 });

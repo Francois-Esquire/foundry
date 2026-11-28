@@ -72,17 +72,17 @@ export function describeModuleStore(
       const running = installation("running", tasks, {
         installation: {
           containerId: "container-1",
-          createdAt: new Date("2026-11-01T00:00:00.001Z"),
+          createdAt: Date.parse("2026-11-01T00:00:00.001Z"),
           generation: 7,
           startAttempts: 2,
           status: "active",
-          updatedAt: new Date("+275760-09-13T00:00:00.000Z"),
+          updatedAt: 8.64e15,
         },
       });
       const idle = installation("idle", tasks, {
         installation: {
-          createdAt: new Date(-62_198_755_200_000),
-          updatedAt: new Date(0),
+          createdAt: -62_198_755_200_000,
+          updatedAt: 0,
         },
       });
       await target.commit({
@@ -95,8 +95,8 @@ export function describeModuleStore(
       expect(await target.getManifest(retained.contentId)).toEqual(retained);
       const read = await target.getInstallation(running.installation.id);
       expect(read).toEqual(running);
-      expect(read?.installation.createdAt).toBeInstanceOf(Date);
-      expect(read?.installation.updatedAt.getTime()).toBe(8.64e15);
+      expect(typeof read?.installation.createdAt).toBe("number");
+      expect(read?.installation.updatedAt).toBe(8.64e15);
       expect(await target.getInstallation(idle.installation.id)).toEqual(idle);
       const actualHeld = await held(target);
       const expectedHeld: Held = {
@@ -315,11 +315,11 @@ export function describeModuleStore(
           {
             putInstallations: [
               installation("i", kept, {
-                installation: { updatedAt: "2026" as unknown as Date },
+                installation: { updatedAt: "2026" as unknown as number },
               }),
             ],
           },
-          "putInstallations[0].installation.updatedAt must be a Date",
+          "putInstallations[0].installation.updatedAt must be a number",
         ],
         [
           { putManifests: [manifest("m", kept, { when: new Date(0) })] },
@@ -395,14 +395,16 @@ export function describeModuleStore(
         await target.getInstallation(stored.installation.id)
       );
       mutable(readInstallation.installation).generation = 99;
-      readInstallation.installation.createdAt.setTime(0);
+      mutable(readInstallation.installation).createdAt = 0;
       const readManifest = mutable(
         await target.getManifest(retained.contentId)
       );
       nestedList(readManifest.manifest).push("changed");
       const listed = await held(target);
       mutable(listed.modules[0]).id = moduleId("changed");
-      listed.installations[0]?.installation.updatedAt.setTime(0);
+      if (listed.installations[0] !== undefined) {
+        mutable(listed.installations[0].installation).updatedAt = 0;
+      }
       nestedList(listed.manifests[0]?.manifest).push("changed");
 
       expect(await held(target)).toEqual({
@@ -1039,13 +1041,13 @@ function installation(
     installation: {
       containerId: null,
       contentId: contentId(`content-${id}`),
-      createdAt: new Date("2026-11-01T00:00:00.000Z"),
+      createdAt: Date.parse("2026-11-01T00:00:00.000Z"),
       generation: 0,
       id: installationId(id),
       moduleId: owner.id,
       startAttempts: 0,
       status: "disabled",
-      updatedAt: new Date("2026-11-01T00:00:00.000Z"),
+      updatedAt: Date.parse("2026-11-01T00:00:00.000Z"),
       ...overrides.installation,
     },
   };
@@ -1076,7 +1078,7 @@ function scramble(write: ReturnType<typeof callerWrite>): void {
   }
   for (const put of write.putInstallations) {
     mutable(put.installation).status = "failed";
-    put.installation.createdAt.setTime(0);
+    mutable(put.installation).createdAt = 0;
   }
   for (const put of write.putManifests) {
     nestedList(put.manifest).push("changed");

@@ -59,9 +59,9 @@ type QueueReads = Pick<
   | "awaitJob"
   | "getJob"
   | "getRun"
+  | "deleteJob"
   | "listJobs"
   | "listRuns"
-  | "removeJob"
   | "subscribe"
 >;
 
@@ -404,7 +404,7 @@ export class Executions implements ExecutionRuns {
       }
       try {
         await this.#removed(run);
-        await queue.removeJob(run.jobId as JobId);
+        await queue.deleteJob(run.jobId as JobId);
         removed.push(run);
       } catch (error) {
         if (!removedElsewhere(error)) {

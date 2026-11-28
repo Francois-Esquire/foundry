@@ -163,8 +163,8 @@ describe("Workspace registration identity and freshness", () => {
     expect(renamed.name).toBe("Focused Work");
     expect(refreshed.workspace.name).toBe("Focused Work");
     expect(refreshed.workspace.updatedAt).toEqual(afterRename.updatedAt);
-    expect(refreshed.workspace.lastReconciledAt.getTime()).toBeGreaterThan(
-      before.lastReconciledAt.getTime()
+    expect(refreshed.workspace.lastReconciledAt).toBeGreaterThan(
+      before.lastReconciledAt
     );
   });
 

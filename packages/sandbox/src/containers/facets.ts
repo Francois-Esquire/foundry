@@ -94,7 +94,7 @@ function createGuestAdapter(
   const active = (operation: string): DriverHandle => {
     if (lifetime.aborted) {
       throw new SandboxError(
-        "invalid-transition",
+        "invalid_transition",
         `Cannot ${operation}: sandbox ${handle.id} has been removed`
       );
     }
@@ -145,7 +145,7 @@ function createGuestAdapter(
     async copyOut(path: string): Promise<Record<string, Uint8Array>> {
       const type = await active("copyOut").stat(path);
       if (type === undefined) {
-        throw new SandboxError("invalid-contract", `No file found at ${path}`, {
+        throw new SandboxError("invalid_contract", `No file found at ${path}`, {
           details: { path },
         });
       }
@@ -444,7 +444,7 @@ function createVolumesFacet(
       const mount = state.mounts.get(id);
       if (!mount) {
         throw new SandboxError(
-          "invalid-contract",
+          "invalid_contract",
           `sandbox mount "${id}" does not belong to this container`
         );
       }
@@ -477,7 +477,7 @@ function createServicesFacet(
       validateServiceInput(input);
       if (state.services.has(input.id)) {
         throw new SandboxError(
-          "invalid-contract",
+          "invalid_contract",
           `sandbox service "${input.id}" already exists`
         );
       }
@@ -558,7 +558,7 @@ function createServicesFacet(
       const service = state.services.get(id);
       if (service === undefined) {
         throw new SandboxError(
-          "invalid-contract",
+          "invalid_contract",
           `sandbox service "${id}" does not belong to this container`
         );
       }
@@ -571,13 +571,13 @@ function createServicesFacet(
 function validateServiceInput(input: SandboxStartServiceInput): void {
   if (!CONTAINER_PORTABLE_ID_PATTERN.test(input.id)) {
     throw new SandboxError(
-      "invalid-contract",
+      "invalid_contract",
       "sandbox service id must be a lowercase portable identifier"
     );
   }
   if (input.argv.length === 0 || input.argv.some((part) => part.length === 0)) {
     throw new SandboxError(
-      "invalid-contract",
+      "invalid_contract",
       "sandbox service argv must contain non-empty values"
     );
   }
@@ -586,14 +586,14 @@ function validateServiceInput(input: SandboxStartServiceInput): void {
     input.argv.some((part) => part.length > 8192)
   ) {
     throw new SandboxError(
-      "invalid-contract",
+      "invalid_contract",
       "sandbox service argv exceeds its bounded contract"
     );
   }
   const graceMs = input.terminationGraceMs ?? DEFAULT_TERMINATION_GRACE_MS;
   if (!isIntegerBetween(graceMs, 0, MAX_TERMINATION_GRACE_MS)) {
     throw new SandboxError(
-      "invalid-contract",
+      "invalid_contract",
       "sandbox service termination grace must be between 0 and 30000ms"
     );
   }
@@ -611,7 +611,7 @@ function validateServiceInput(input: SandboxStartServiceInput): void {
       )
     ) {
       throw new SandboxError(
-        "invalid-contract",
+        "invalid_contract",
         "sandbox service environment exceeds its bounded portable contract"
       );
     }
@@ -627,7 +627,7 @@ function validateServiceInput(input: SandboxStartServiceInput): void {
     )
   ) {
     throw new SandboxError(
-      "invalid-contract",
+      "invalid_contract",
       `sandbox service ${readiness.kind.toUpperCase()} readiness is invalid or unbounded`
     );
   }
@@ -646,7 +646,7 @@ async function waitForServiceReadiness(
   const endpoint = await guest.endpoint(readiness.port);
   if (endpoint === undefined) {
     throw new SandboxError(
-      "invalid-contract",
+      "invalid_contract",
       `sandbox service readiness port ${String(readiness.port)} is not exposed`
     );
   }
@@ -671,7 +671,7 @@ async function waitForServiceReadiness(
     }
     if (outcome === "exited") {
       throw new SandboxError(
-        "provider-failed",
+        "provider_failed",
         `sandbox service "${input.id}" exited before readiness`
       );
     }
@@ -681,7 +681,7 @@ async function waitForServiceReadiness(
     await delay(Math.min(intervalMs, Math.max(0, deadline - Date.now())));
   }
   throw new SandboxError(
-    "provider-failed",
+    "provider_failed",
     `sandbox service "${input.id}" did not become ready before timeout`
   );
 }

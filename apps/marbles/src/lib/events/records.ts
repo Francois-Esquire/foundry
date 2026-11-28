@@ -83,27 +83,20 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
       dependenciesOf: (ids) => this.#gate.run(() => store.dependenciesOf(ids)),
       get: (id) => this.#gate.run(() => store.get(id)),
       list: (query) => this.#gate.run(() => store.list(query)),
-      snapshot: () => this.#gate.run(() => store.snapshot()),
+      listDependencies: () => this.#gate.run(() => store.listDependencies()),
       transaction: (work) =>
         this.#gate.run(async () => {
           const facts: RecordedFact[] = [];
-          const result = await store.transaction((view) => {
-            const { children, dependenciesOf, list } = view;
-            return work({
-              ...(children === undefined
-                ? {}
-                : { children: (parentId) => children.call(view, parentId) }),
+          const result = await store.transaction((view) =>
+            work({
+              children: (parentId) => view.children(parentId),
               commit: (write) => owning(write, recorded(view, facts)),
-              ...(dependenciesOf === undefined
-                ? {}
-                : { dependenciesOf: (ids) => dependenciesOf.call(view, ids) }),
+              dependenciesOf: (ids) => view.dependenciesOf(ids),
               get: (id) => view.get(id),
-              ...(list === undefined
-                ? {}
-                : { list: (query) => list.call(view, query) }),
-              snapshot: () => view.snapshot(),
-            });
-          });
+              list: (query) => view.list(query),
+              listDependencies: () => view.listDependencies(),
+            })
+          );
           settle(facts);
           return result;
         }),

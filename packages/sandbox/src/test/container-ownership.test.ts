@@ -384,7 +384,7 @@ describe("an old VM whose stop fails", () => {
     const { containers, failStop, id, runtime, store } = await reopened();
     failStop.push(`${id}-1`);
 
-    await expect(containers.remove(id)).rejects.toThrow("kept to retry");
+    await expect(containers.delete(id)).rejects.toThrow("kept to retry");
     expect(await store.get(id)).toMatchObject({ status: "removing" });
     expect(remaining(runtime)).toEqual([`${id}-1`]);
     failStop.length = 0;
@@ -401,7 +401,7 @@ describe("an old VM whose stop fails", () => {
       removed: [id],
       swept: [],
     });
-    expect(await store.get(id)).toBeUndefined();
+    expect(await store.get(id)).toBeNull();
     expect(remaining(runtime)).toEqual([]);
     await next.shutdown();
   });

@@ -103,7 +103,7 @@ describe("Module persistence over Artifact metadata", () => {
       "fulfilled",
       "rejected",
     ]);
-    expect(await persistence.modules.loadRetainedManifest(contentId)).toEqual(
+    expect(await persistence.modules.getRetainedManifest(contentId)).toEqual(
       manifestOf("/first")
     );
   });
@@ -122,7 +122,7 @@ describe("Module persistence over Artifact metadata", () => {
       });
       return {
         artifact: await persistence.artifacts.get(created.id),
-        module: await persistence.modules.loadModule(id),
+        module: await persistence.modules.getModule(id),
       };
     });
 
@@ -131,7 +131,7 @@ describe("Module persistence over Artifact metadata", () => {
       artifactId: seen.artifact?.id,
       id,
     });
-    expect(await persistence.modules.loadModule(id)).toEqual(seen.module);
+    expect(await persistence.modules.getModule(id)).toEqual(seen.module);
   });
 
   it("rolls back the whole transaction when a joined call fails, even if the callback catches it", async () => {
@@ -161,7 +161,7 @@ describe("Module persistence over Artifact metadata", () => {
 
     expect(caught).toBeInstanceOf(ModuleStoreConflictError);
     expect((await persistence.artifacts.get(created.id))?.name).toBe("Before");
-    expect(await persistence.modules.loadModule(id)).toBeNull();
+    expect(await persistence.modules.getModule(id)).toBeNull();
   });
 
   it("does not join work scheduled during a transaction after it settles", async () => {
