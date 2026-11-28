@@ -1,8 +1,8 @@
 import type { Page, PageInput } from "@foundry/core/pagination";
-import { withAbort } from "@foundry/lib/abort";
 import { asyncScope } from "@foundry/lib/async-scope";
 import { KeyedQueue } from "@foundry/lib/keyed-queue";
 import { ReentrantCallError } from "@foundry/lib/turns";
+import { assertPositiveLimit, awaitWithSignal, isSignalAbort } from "./abort";
 import type { WorkspaceChange } from "./catalog";
 import { WorkspaceCatalog } from "./catalog";
 import {
@@ -34,12 +34,19 @@ import { RECONCILE, Workspace } from "./workspace";
 
 export interface WorkspacesOptions {
   readonly clock?: () => Date;
+  readonly drainTimeoutMs?: number;
   readonly id?: () => string;
   readonly maxEntriesPerEvent?: number;
+  readonly maxEventBytes?: number;
   readonly observe?: boolean;
   readonly onError?: (error: unknown) => void;
   readonly store?: WorkspaceStore;
   readonly waitUntil?: (promise: Promise<unknown>) => void;
+}
+
+export interface DrainOptions {
+  readonly signal?: AbortSignal;
+  readonly timeoutMs?: number;
 }
 
 export interface OpenWorkspaceOptions {
@@ -49,6 +56,12 @@ export interface OpenWorkspaceOptions {
 
 export interface LoadWorkspaceOptions extends OpenWorkspaceOptions {
   readonly reconcile?: boolean;
+}
+
+interface OpenIntent {
+  readonly observe: boolean;
+  readonly reconcile: boolean;
+  readonly signal: AbortSignal | undefined;
 }
 
 type ChangeListener = (change: WorkspaceChange) => void | Promise<void>;
@@ -96,11 +109,11 @@ interface OpenedWorkspace<Extensions extends readonly AnyWorkspaceExtension[]>
   readonly workspace: Workspace & CapabilitiesOf<Extensions>;
 }
 
-function awaitWithSignal<T>(
-  work: Promise<T>,
-  signal: AbortSignal | undefined
-): Promise<T> {
-  return signal === undefined ? work : withAbort(work, signal);
+interface OpeningState<Extensions extends readonly AnyWorkspaceExtension[]> {
+  aborted: boolean;
+  readonly controller: AbortController;
+  readonly promise: Promise<OpenedWorkspace<Extensions>>;
+  waiters: number;
 }
 
 export class Workspaces<
@@ -110,6 +123,7 @@ export class Workspaces<
   readonly #clock: () => Date;
   readonly #id: () => string;
   readonly #defaultObserve: boolean;
+  readonly #drainTimeoutMs: number | undefined;
   readonly #waitUntil: ((promise: Promise<unknown>) => void) | undefined;
   readonly #listeners = new Set<ChangeListener>();
   readonly #inflight = new Set<Promise<void>>();
@@ -119,13 +133,18 @@ export class Workspaces<
     WorkspaceId,
     Promise<OpenedWorkspace<Extensions>>
   >();
+  readonly #opening = new Map<WorkspaceId, OpeningState<Extensions>>();
   readonly #starting = new Map<WorkspaceId, StartingWorkspace>();
   readonly #queues = new KeyedQueue();
 
   constructor(options: WorkspacesOptions = {}) {
     this.#clock = options.clock ?? (() => new Date());
     this.#id = options.id ?? (() => crypto.randomUUID());
-    this.#defaultObserve = options.observe ?? true;
+    this.#defaultObserve = options.observe ?? false;
+    this.#drainTimeoutMs = assertPositiveLimit(
+      "drainTimeoutMs",
+      options.drainTimeoutMs
+    );
     this.#waitUntil = options.waitUntil;
     this.#context = {
       catalog: new WorkspaceCatalog(
@@ -140,6 +159,9 @@ export class Workspaces<
           ...(options.maxEntriesPerEvent === undefined
             ? {}
             : { maxEntriesPerEvent: options.maxEntriesPerEvent }),
+          ...(options.maxEventBytes === undefined
+            ? {}
+            : { maxEventBytes: options.maxEventBytes }),
         }
       ),
       clock: this.#clock,
@@ -179,13 +201,11 @@ export class Workspaces<
     options?: OpenWorkspaceOptions
   ): Promise<Workspace & CapabilitiesOf<Extensions>> {
     options?.signal?.throwIfAborted();
-    const shouldObserve = options?.observe ?? this.#defaultObserve;
-    const entry = await this.#openEntry(
-      workspaceId,
-      undefined,
-      shouldObserve,
-      options?.signal
-    );
+    const entry = await this.#openEntry(workspaceId, undefined, {
+      observe: options?.observe ?? this.#defaultObserve,
+      reconcile: false,
+      signal: options?.signal,
+    });
     return entry.workspace;
   }
 
@@ -193,9 +213,32 @@ export class Workspaces<
     return this.#close(workspaceId);
   }
 
-  async drain(): Promise<void> {
-    while (this.#inflight.size > 0) {
-      await Promise.all([...this.#inflight]);
+  async drain(options: DrainOptions = {}): Promise<void> {
+    const { signal } = options;
+    signal?.throwIfAborted();
+    const timeoutMs = assertPositiveLimit("timeoutMs", options.timeoutMs);
+    if (this.#inflight.size === 0) {
+      return;
+    }
+    const loop = (async () => {
+      while (this.#inflight.size > 0) {
+        await Promise.all([...this.#inflight]);
+      }
+    })();
+    if (timeoutMs === undefined) {
+      await awaitWithSignal(loop, signal);
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, timeoutMs);
+    });
+    try {
+      await awaitWithSignal(Promise.race([loop, timedOut]), signal);
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
     }
   }
 
@@ -261,10 +304,19 @@ export class Workspaces<
     return stopping;
   }
 
-  async closeAll(): Promise<void> {
+  async closeAll(options?: DrainOptions): Promise<void> {
+    const cancelled: Promise<unknown>[] = [];
+    for (const [id, state] of [...this.#opening.entries()]) {
+      this.#cancelOpening(id, state, new Error("Workspaces closing"));
+      cancelled.push(state.promise.catch(() => undefined));
+    }
     const ids = new Set([...this.#opened.keys(), ...this.#closing.keys()]);
-    await Promise.all([...ids].map((id) => this.close(id)));
-    await this.drain();
+    await Promise.all([...cancelled, ...[...ids].map((id) => this.close(id))]);
+    const timeoutMs = options?.timeoutMs ?? this.#drainTimeoutMs;
+    await this.drain({
+      ...(options?.signal === undefined ? {} : { signal: options.signal }),
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    });
   }
 
   async list(
@@ -308,11 +360,12 @@ export class Workspaces<
       Promise.resolve(sourceExtension.identify(ref)),
       options?.signal
     );
-    const workspace = await this.#register(identity, sourceExtension, {
+    const intent: OpenIntent = {
       observe: options?.observe ?? this.#defaultObserve,
       reconcile: options?.reconcile ?? true,
       signal: options?.signal,
-    });
+    };
+    const workspace = await this.#register(identity, sourceExtension, intent);
     return workspace as Workspace &
       CapabilitiesOf<Extensions> &
       SourceCapabilitiesFor<Extensions, R>;
@@ -321,14 +374,26 @@ export class Workspaces<
   async #openEntry(
     workspaceId: WorkspaceId,
     prematched: MatchedExtensions | undefined,
-    shouldObserve: boolean,
-    signal: AbortSignal | undefined
+    intent: OpenIntent
   ): Promise<OpenedWorkspace<Extensions>> {
+    const { observe: shouldObserve, signal } = intent;
     signal?.throwIfAborted();
     const closing = this.#closing.get(workspaceId);
     if (closing) {
       await awaitWithSignal(closing, signal);
-      return this.#openEntry(workspaceId, prematched, shouldObserve, signal);
+      return this.#openEntry(workspaceId, prematched, intent);
+    }
+    const activeOpening = this.#opening.get(workspaceId);
+    if (activeOpening) {
+      const entry = await this.#awaitOpening(
+        workspaceId,
+        activeOpening,
+        signal
+      );
+      if (shouldObserve) {
+        await awaitWithSignal(entry.ensureObserving(), signal);
+      }
+      return entry;
     }
     const running = this.#opened.get(workspaceId);
     if (running) {
@@ -339,61 +404,148 @@ export class Workspaces<
       return entry;
     }
 
-    return awaitWithSignal(
-      this.#trackOpening(workspaceId, async () => {
-        const registration =
-          await this.#context.catalog.getWorkspace(workspaceId);
-        if (!registration) {
-          throw new WorkspaceNotFoundError(workspaceId);
-        }
-        const composed = prematched
-          ? await this.#attachMatched(
-              registration,
-              prematched.matched,
-              prematched.sourceOwner
-            )
-          : await this.#compose(registration);
-        const started = await this.#start(composed, shouldObserve);
-        return {
-          ...started,
-          sourceOwner: composed.sourceOwner,
-          workspace: composed.workspace,
-        };
-      }),
-      signal
-    );
+    const opening = this.#trackOpening(workspaceId, async (state) => {
+      const registration = await awaitWithSignal(
+        this.#context.catalog.getWorkspace(workspaceId),
+        state.controller.signal
+      );
+      if (!registration) {
+        throw new WorkspaceNotFoundError(workspaceId);
+      }
+      if (state.aborted) {
+        throw state.controller.signal.reason;
+      }
+      const composed = prematched
+        ? await this.#attachMatched(
+            registration,
+            prematched.matched,
+            prematched.sourceOwner
+          )
+        : await this.#compose(registration);
+      if (state.aborted) {
+        throw state.controller.signal.reason;
+      }
+      const started = await this.#start(
+        composed,
+        shouldObserve,
+        () => state.aborted
+      );
+      return {
+        ...started,
+        sourceOwner: composed.sourceOwner,
+        workspace: composed.workspace,
+      };
+    });
+    return this.#awaitOpening(workspaceId, opening, signal);
   }
 
   #trackOpening(
     workspaceId: WorkspaceId,
-    run: () => Promise<OpenedWorkspace<Extensions>>
-  ): Promise<OpenedWorkspace<Extensions>> {
-    const opening = Promise.resolve().then(run);
+    run: (
+      state: OpeningState<Extensions>
+    ) => Promise<OpenedWorkspace<Extensions>>
+  ): OpeningState<Extensions> {
+    const controller = new AbortController();
+    let state!: OpeningState<Extensions>;
+    const opening = Promise.resolve()
+      .then(() => run(state))
+      .then(async (entry) => {
+        if (state.aborted) {
+          try {
+            await entry.stop();
+          } catch (error) {
+            this.#safeReport(error);
+          }
+          throw (
+            controller.signal.reason ??
+            new Error(`Workspace open aborted: ${workspaceId}`)
+          );
+        }
+        return entry;
+      });
+    state = {
+      aborted: false,
+      controller,
+      promise: opening,
+      waiters: 0,
+    };
     this.#opened.set(workspaceId, opening);
-    opening.catch(() => {
-      if (this.#opened.get(workspaceId) === opening) {
-        this.#opened.delete(workspaceId);
+    this.#opening.set(workspaceId, state);
+    opening.then(
+      () => {
+        if (this.#opening.get(workspaceId) === state) {
+          this.#opening.delete(workspaceId);
+        }
+      },
+      () => {
+        if (this.#opening.get(workspaceId) === state) {
+          this.#opening.delete(workspaceId);
+        }
+        if (this.#opened.get(workspaceId) === opening) {
+          this.#opened.delete(workspaceId);
+        }
       }
-    });
-    return opening;
+    );
+    return state;
+  }
+
+  async #awaitOpening(
+    workspaceId: WorkspaceId,
+    state: OpeningState<Extensions>,
+    signal: AbortSignal | undefined
+  ): Promise<OpenedWorkspace<Extensions>> {
+    signal?.throwIfAborted();
+    state.waiters += 1;
+    let settled = false;
+    try {
+      const entry = await awaitWithSignal(state.promise, signal);
+      settled = true;
+      return entry;
+    } catch (error) {
+      if (!settled && isSignalAbort(error, signal)) {
+        state.waiters -= 1;
+        if (state.waiters === 0) {
+          this.#cancelOpening(workspaceId, state, error);
+        }
+      }
+      throw error;
+    } finally {
+      if (settled) {
+        state.waiters -= 1;
+      }
+    }
+  }
+
+  #cancelOpening(
+    workspaceId: WorkspaceId,
+    state: OpeningState<Extensions>,
+    reason: unknown
+  ): void {
+    if (state.aborted) {
+      return;
+    }
+    state.aborted = true;
+    state.controller.abort(reason);
+    if (this.#opened.get(workspaceId) === state.promise) {
+      this.#opened.delete(workspaceId);
+    }
+    if (this.#opening.get(workspaceId) === state) {
+      this.#opening.delete(workspaceId);
+    }
   }
 
   async #register(
     identity: WorkspaceIdentity,
     sourceOwner: AnyWorkspaceExtension,
-    options: {
-      readonly observe: boolean;
-      readonly reconcile: boolean;
-      readonly signal: AbortSignal | undefined;
-    }
+    intent: OpenIntent
   ): Promise<Workspace & CapabilitiesOf<Extensions>> {
-    const { observe: shouldObserve, reconcile, signal } = options;
+    const { observe: shouldObserve, signal } = intent;
     signal?.throwIfAborted();
     const existing = await this.#context.catalog.findWorkspaceByPath(
       identity.source.path
     );
     if (existing) {
-      return this.#reconciled(existing.id, sourceOwner, options);
+      return this.#reconciled(existing.id, sourceOwner, intent);
     }
 
     const createdAt = this.#clock();
@@ -418,11 +570,15 @@ export class Workspaces<
     );
 
     const committed = Promise.withResolvers<boolean>();
-    const opening = this.#trackOpening(registration.id, async () => {
-      if (!(await committed.promise)) {
+    const opening = this.#trackOpening(registration.id, async (state) => {
+      if (!(await committed.promise) || state.aborted) {
         throw new WorkspaceNotFoundError(registration.id);
       }
-      const started = await this.#start(composed, shouldObserve);
+      const started = await this.#start(
+        composed,
+        shouldObserve,
+        () => state.aborted
+      );
       return {
         ...started,
         sourceOwner: composed.sourceOwner,
@@ -438,35 +594,37 @@ export class Workspaces<
       });
     } catch (error) {
       committed.resolve(false);
-      await opening.catch(() => undefined);
+      await opening.promise.catch(() => undefined);
       throw error;
     }
 
     if (result.kind === "workspace-exists") {
       committed.resolve(false);
-      await opening.catch(() => undefined);
-      return this.#reconciled(result.existingId, sourceOwner, {
-        observe: shouldObserve,
-        reconcile,
-        signal,
-      });
+      await opening.promise.catch(() => undefined);
+      return this.#reconciled(result.existingId, sourceOwner, intent);
+    }
+
+    if (signal?.aborted === true) {
+      if (opening.waiters === 0) {
+        committed.resolve(false);
+        this.#cancelOpening(registration.id, opening, signal.reason);
+      } else {
+        committed.resolve(true);
+      }
+      throw signal.reason;
     }
 
     committed.resolve(true);
-    const entry = await opening;
+    const entry = await this.#awaitOpening(registration.id, opening, signal);
     return entry.workspace;
   }
 
   async #reconciled(
     workspaceId: WorkspaceId,
     expectedOwner: AnyWorkspaceExtension,
-    options: {
-      readonly observe: boolean;
-      readonly reconcile: boolean;
-      readonly signal: AbortSignal | undefined;
-    }
+    intent: OpenIntent
   ): Promise<Workspace & CapabilitiesOf<Extensions>> {
-    const { observe: shouldObserve, reconcile, signal } = options;
+    const { observe: shouldObserve, reconcile, signal } = intent;
     signal?.throwIfAborted();
     while (this.#closing.has(workspaceId)) {
       const closing = this.#closing.get(workspaceId);
@@ -475,8 +633,14 @@ export class Workspaces<
       }
     }
     let entry: OpenedWorkspace<Extensions>;
+    const activeOpening = this.#opening.get(workspaceId);
     const running = this.#opened.get(workspaceId);
-    if (running) {
+    if (activeOpening) {
+      entry = await this.#awaitOpening(workspaceId, activeOpening, signal);
+      if (shouldObserve) {
+        await awaitWithSignal(entry.ensureObserving(), signal);
+      }
+    } else if (running) {
       entry = await awaitWithSignal(running, signal);
       if (shouldObserve) {
         await awaitWithSignal(entry.ensureObserving(), signal);
@@ -491,12 +655,7 @@ export class Workspaces<
         registration,
         expectedOwner
       );
-      entry = await this.#openEntry(
-        workspaceId,
-        prematched,
-        shouldObserve,
-        signal
-      );
+      entry = await this.#openEntry(workspaceId, prematched, intent);
     }
     if (entry.sourceOwner !== expectedOwner) {
       throw new WorkspaceSourceUnsupportedError(entry.workspace.source.kind);
@@ -584,10 +743,11 @@ export class Workspaces<
 
   async #start(
     composed: ComposedWorkspace<Extensions>,
-    shouldObserve: boolean
+    shouldObserve: boolean,
+    isAborted: () => boolean = () => false
   ): Promise<StartedHandle> {
     const { adapter, hooks, workspace } = composed;
-    if (this.#closing.has(workspace.id)) {
+    if (isAborted() || this.#closing.has(workspace.id)) {
       return {
         ensureObserving: () => Promise.resolve(),
         stop: () => Promise.resolve(),
@@ -604,7 +764,12 @@ export class Workspaces<
     let observation: Promise<void> | undefined;
 
     const ensureObserving = (): Promise<void> => {
-      if (stopped || state.closed || adapter.watch === undefined) {
+      if (
+        stopped ||
+        state.closed ||
+        isAborted() ||
+        adapter.watch === undefined
+      ) {
         return Promise.resolve();
       }
       observation ??= (async () => {
@@ -623,7 +788,7 @@ export class Workspaces<
             },
           }
         );
-        if (subscription && (stopped || state.closed)) {
+        if (subscription && (stopped || state.closed || isAborted())) {
           await subscription.close();
         } else if (subscription) {
           cleanups.push(() => subscription.close());
@@ -641,7 +806,7 @@ export class Workspaces<
         await ensureObserving();
       }
       for (const hook of hooks) {
-        if (state.closed || this.#closing.has(workspace.id)) {
+        if (state.closed || isAborted() || this.#closing.has(workspace.id)) {
           break;
         }
         if (hook.stop) {
@@ -650,6 +815,13 @@ export class Workspaces<
         await startupScope.run({ id: workspace.id, owner: this }, () =>
           hook.start?.(workspace)
         );
+      }
+      if (isAborted()) {
+        stopped = true;
+        await observation?.catch(() => undefined);
+        for (const cleanupError of await runCleanups(cleanups)) {
+          this.#safeReport(cleanupError);
+        }
       }
     } catch (startupError) {
       stopped = true;

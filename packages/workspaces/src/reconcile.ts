@@ -123,7 +123,7 @@ export function initialEntries(
   );
 }
 
-export function newEntryId(): WorkspaceEntryId {
+function newEntryId(): WorkspaceEntryId {
   return crypto.randomUUID() as WorkspaceEntryId;
 }
 

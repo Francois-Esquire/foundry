@@ -1,4 +1,5 @@
 import type {
+  DirectoryEntry,
   EntryStats,
   StorageObserver,
   StorageReader,
@@ -8,7 +9,6 @@ import {
   StorageApplicationError,
   StorageConflictError,
 } from "@foundry/core/storage";
-import { withAbort } from "@foundry/lib/abort";
 import { sha256Hex } from "@foundry/lib/digest";
 import { decodeText, decodeUtf8 } from "@foundry/lib/encoding";
 import { isTextMime } from "@foundry/lib/mime";
@@ -17,6 +17,7 @@ import {
   joinFilesystemPath,
   lastPathSegment,
 } from "@foundry/lib/paths";
+import { awaitWithSignal, isSignalAbort } from "./abort";
 import {
   errorCode,
   InvalidWorkspaceInputError,
@@ -55,20 +56,6 @@ export interface DirectoryCapabilities {
 
 export interface DirectoryRef {
   readonly path: string;
-}
-
-function awaitWithSignal<T>(
-  work: Promise<T>,
-  signal: AbortSignal | undefined
-): Promise<T> {
-  return signal === undefined ? work : withAbort(work, signal);
-}
-
-function isSignalAbort(
-  error: unknown,
-  signal: AbortSignal | undefined
-): boolean {
-  return signal?.aborted === true && error === signal.reason;
 }
 
 export function directorySource<Ref extends object = DirectoryRef>(
@@ -296,7 +283,7 @@ function failure(
 }
 
 async function checkRootFailure(
-  filesystem: Pick<StorageReader, "lstat" | "realpath"> &
+  filesystem: Pick<StorageReader, "lstat" | "realpath" | "separator"> &
     Pick<WorkspaceFileSystem, "capabilities">,
   root: string,
   signal: AbortSignal | undefined
@@ -377,15 +364,133 @@ function validateEntryStats(
   if (stats.type === "symlink") {
     return failure(
       "symlink",
-      expect.expectedType === "file"
-        ? `Refusing to follow a symlink at ${relativePath}`
-        : expect.nonMatchingReason
+      `Refusing to follow a symlink at ${relativePath || "."}`
     );
   }
   if (stats.type !== expect.expectedType) {
     return failure("not-regular", expect.nonMatchingReason);
   }
   return undefined;
+}
+
+async function statSegment(
+  filesystem: Pick<StorageReader, "lstat" | "readDirectory" | "separator">,
+  parent: string,
+  segment: string,
+  signal: AbortSignal | undefined
+): Promise<{ readonly absolute: string; readonly stats: EntryStats } | null> {
+  const direct = joinFilesystemPath(parent, segment, filesystem.separator);
+  try {
+    const stats = await awaitWithSignal(filesystem.lstat(direct), signal);
+    return { absolute: direct, stats };
+  } catch (error) {
+    if (isSignalAbort(error, signal)) {
+      throw error;
+    }
+  }
+  let entries: readonly DirectoryEntry[];
+  try {
+    entries = await awaitWithSignal(filesystem.readDirectory(parent), signal);
+  } catch (error) {
+    if (isSignalAbort(error, signal)) {
+      throw error;
+    }
+    return null;
+  }
+  const spelled = entries.find(
+    (entry) => entry.name.normalize("NFC") === segment
+  );
+  if (!spelled) {
+    return null;
+  }
+  const resolved = joinFilesystemPath(
+    parent,
+    spelled.name,
+    filesystem.separator
+  );
+  try {
+    const stats = await awaitWithSignal(filesystem.lstat(resolved), signal);
+    return { absolute: resolved, stats };
+  } catch (error) {
+    if (isSignalAbort(error, signal)) {
+      throw error;
+    }
+    return null;
+  }
+}
+
+function validateIntermediateSegment(
+  stats: EntryStats,
+  prefixRelative: string,
+  missingReason: string
+): ResolveFailure | undefined {
+  if (stats.type === "symlink") {
+    return failure(
+      "symlink",
+      `Refusing to follow a symlink at ${prefixRelative}`
+    );
+  }
+  return stats.type === "directory"
+    ? undefined
+    : failure("missing", missingReason);
+}
+
+async function locateRootEntry(
+  filesystem: Pick<StorageReader, "lstat">,
+  root: string,
+  expect: LocateExpectation,
+  signal: AbortSignal | undefined
+): Promise<ConfinedLocation> {
+  try {
+    const stats = await awaitWithSignal(filesystem.lstat(root), signal);
+    return (
+      validateEntryStats(stats, "", expect) ?? { kind: "ok", resolved: root }
+    );
+  } catch (error) {
+    if (isSignalAbort(error, signal)) {
+      throw error;
+    }
+    return failure("missing", expect.missingReason);
+  }
+}
+
+async function locateWithoutRealpath(
+  filesystem: Pick<StorageReader, "lstat" | "readDirectory" | "separator">,
+  root: string,
+  relativePath: string,
+  expect: LocateExpectation,
+  signal: AbortSignal | undefined
+): Promise<ConfinedLocation> {
+  if (relativePath === "") {
+    return locateRootEntry(filesystem, root, expect, signal);
+  }
+  const segments = relativePath.split("/");
+  let current = root;
+  for (let index = 0; index < segments.length; index += 1) {
+    signal?.throwIfAborted();
+    const step = await statSegment(
+      filesystem,
+      current,
+      segments[index] as string,
+      signal
+    );
+    if (step === null) {
+      return failure("missing", expect.missingReason);
+    }
+    const invalid =
+      index < segments.length - 1
+        ? validateIntermediateSegment(
+            step.stats,
+            segments.slice(0, index + 1).join("/"),
+            expect.missingReason
+          )
+        : validateEntryStats(step.stats, relativePath, expect);
+    if (invalid !== undefined) {
+      return invalid;
+    }
+    current = step.absolute;
+  }
+  return { kind: "ok", resolved: current };
 }
 
 async function locateFastConfined(
@@ -443,6 +548,16 @@ async function locateConfined(
     return rootFailure;
   }
 
+  if (filesystem.realpath === undefined) {
+    return locateWithoutRealpath(
+      filesystem,
+      root,
+      relativePath,
+      expect,
+      signal
+    );
+  }
+
   const absolute =
     relativePath === ""
       ? root
@@ -463,10 +578,6 @@ async function locateConfined(
   const invalid = validateEntryStats(stats, relativePath, expect);
   if (invalid !== undefined) {
     return invalid;
-  }
-
-  if (filesystem.realpath === undefined) {
-    return { kind: "ok", resolved: absolute };
   }
 
   let resolved: string;

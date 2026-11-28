@@ -8,7 +8,11 @@ export type {
   WorkspaceChange,
 } from "./catalog";
 // biome-ignore lint/performance/noBarrelFile: This is a declared package entry point; preserve its public exports.
-export { DEFAULT_MAX_ENTRIES_PER_EVENT, WorkspaceCatalog } from "./catalog";
+export {
+  DEFAULT_MAX_ENTRIES_PER_EVENT,
+  DEFAULT_MAX_EVENT_BYTES,
+  WorkspaceCatalog,
+} from "./catalog";
 export type {
   DirectoryCapabilities,
   DirectoryOptions,
@@ -91,6 +95,7 @@ export type {
 } from "./workspace";
 export { Workspace } from "./workspace";
 export type {
+  DrainOptions,
   LoadWorkspaceOptions,
   OpenWorkspaceOptions,
   WorkspacesOptions,

@@ -1,15 +1,16 @@
 import type {
   DirectoryEntry,
+  EntryStats,
   StorageNode,
   StorageReader,
   StorageTree,
 } from "@foundry/core/storage";
 import { validateStorageTree } from "@foundry/core/storage";
-import { withAbort } from "@foundry/lib/abort";
 import { sha256Hex } from "@foundry/lib/digest";
 import { classifyFile } from "@foundry/lib/file-classification";
 import { byCodeUnit } from "@foundry/lib/ordering";
 import { joinFilesystemPath, lastPathSegment } from "@foundry/lib/paths";
+import { assertPositiveLimit, awaitWithSignal, isSignalAbort } from "./abort";
 import {
   InvalidWorkspaceInputError,
   rootIssueFor,
@@ -19,9 +20,10 @@ import {
 import type { WorkspaceFileSystem } from "./file-system";
 import type { ObservedFacts } from "./source-adapter";
 import type { WalkedEntry } from "./traverse";
-import { walkEntries } from "./traverse";
+import { walkValidatedEntries } from "./traverse";
 
 const DEFAULT_SCAN_CONCURRENCY = 16;
+const MULTIPLE_SLASHES = /\/+/g;
 
 export interface ScanLimits {
   readonly concurrency?: number;
@@ -35,6 +37,9 @@ export interface ScanOptions extends ScanLimits {
 }
 
 type ConfinedHint = Pick<WorkspaceFileSystem, "capabilities">;
+type RootFileSystem = Pick<StorageReader, "lstat" | "realpath"> &
+  Partial<Pick<StorageReader, "separator">> &
+  ConfinedHint;
 
 export function isConfinedFileSystem(
   filesystem: ConfinedHint | undefined
@@ -42,44 +47,142 @@ export function isConfinedFileSystem(
   return filesystem?.capabilities?.confined === true;
 }
 
-function assertPositiveLimit(
-  name: string,
-  value: number | undefined
-): number | undefined {
-  if (value === undefined) {
-    return undefined;
+function normalizeRootPath(selected: string, separator: "/" | "\\"): string {
+  if (selected === "") {
+    return "";
   }
-  if (!Number.isSafeInteger(value) || value <= 0) {
-    throw new InvalidWorkspaceInputError(
-      `${name} must be a positive safe integer`
-    );
+  const collapsed =
+    separator === "/" ? selected.replace(MULTIPLE_SLASHES, "/") : selected;
+  let end = collapsed.length;
+  while (end > 1 && collapsed[end - 1] === separator) {
+    if (separator === "\\" && end === 3 && collapsed[1] === ":") {
+      break;
+    }
+    end -= 1;
   }
-  return value;
+  return collapsed.slice(0, end);
 }
 
-function awaitWithSignal<T>(
-  work: Promise<T>,
-  signal: AbortSignal | undefined
-): Promise<T> {
-  return signal === undefined ? work : withAbort(work, signal);
+function ancestorPrefixes(path: string, separator: "/" | "\\"): string[] {
+  if (path === "" || path === separator) {
+    return [];
+  }
+  if (separator === "\\" && path.length >= 2 && path[1] === ":") {
+    const drive = `${path.slice(0, 2)}\\`;
+    const rest = path.slice(2).split("\\").filter(Boolean);
+    const prefixes: string[] = [];
+    for (let index = 0; index < rest.length - 1; index += 1) {
+      prefixes.push(`${drive}${rest.slice(0, index + 1).join("\\")}`);
+    }
+    return prefixes;
+  }
+  const absolute = path.startsWith(separator);
+  const parts = path.split(separator).filter(Boolean);
+  const prefixes: string[] = [];
+  for (let index = 0; index < parts.length - 1; index += 1) {
+    const joined = parts.slice(0, index + 1).join(separator);
+    prefixes.push(absolute ? `${separator}${joined}` : joined);
+  }
+  return prefixes;
 }
 
-function isSignalAbort(
-  error: unknown,
-  signal: AbortSignal | undefined
-): boolean {
-  return signal?.aborted === true && error === signal.reason;
+async function assertNoSymlinkAncestors(
+  filesystem: Pick<StorageReader, "lstat">,
+  canonical: string,
+  separator: "/" | "\\",
+  signal: AbortSignal | undefined,
+  mode: "invalid-input" | "unavailable"
+): Promise<void> {
+  for (const prefix of ancestorPrefixes(canonical, separator)) {
+    signal?.throwIfAborted();
+    let stats: EntryStats;
+    try {
+      stats = await awaitWithSignal(filesystem.lstat(prefix), signal);
+    } catch (error) {
+      if (isSignalAbort(error, signal)) {
+        throw error;
+      }
+      if (mode === "invalid-input") {
+        throw new InvalidWorkspaceInputError("Selected root is not readable", {
+          cause: error,
+        });
+      }
+      throw new WorkspaceSourceUnavailableError(
+        "The Workspace source directory could not be inspected",
+        { cause: error, issue: rootIssueFor(error) }
+      );
+    }
+    if (stats.type === "symlink") {
+      if (mode === "invalid-input") {
+        throw new InvalidWorkspaceInputError(
+          "Selected root contains a symbolic link"
+        );
+      }
+      throw new WorkspaceSourceUnavailableError(
+        "The Workspace source directory contains a symbolic link",
+        { issue: "unavailable" }
+      );
+    }
+    if (stats.type !== "directory") {
+      if (mode === "invalid-input") {
+        throw new InvalidWorkspaceInputError(
+          "Selected root is not a directory"
+        );
+      }
+      throw new WorkspaceSourceUnavailableError(
+        "The Workspace source is no longer a directory",
+        { issue: "unavailable" }
+      );
+    }
+  }
+}
+
+interface ValidatedLimits {
+  readonly concurrency: number;
+  readonly maxDepth?: number;
+  readonly maxEntries?: number;
+  readonly maxFileBytes?: number;
+}
+
+function validateScanLimits(options: ScanLimits): ValidatedLimits {
+  const concurrency =
+    assertPositiveLimit("concurrency", options.concurrency) ??
+    DEFAULT_SCAN_CONCURRENCY;
+  const maxDepth = assertPositiveLimit("maxDepth", options.maxDepth);
+  const maxEntries = assertPositiveLimit("maxEntries", options.maxEntries);
+  const maxFileBytes = assertPositiveLimit(
+    "maxFileBytes",
+    options.maxFileBytes
+  );
+  return {
+    concurrency,
+    ...(maxDepth === undefined ? {} : { maxDepth }),
+    ...(maxEntries === undefined ? {} : { maxEntries }),
+    ...(maxFileBytes === undefined ? {} : { maxFileBytes }),
+  };
 }
 
 export async function canonicalizeRoot(
-  filesystem: Pick<StorageReader, "lstat" | "realpath"> & ConfinedHint,
+  filesystem: RootFileSystem,
   selected: string,
   signal?: AbortSignal
 ): Promise<string> {
   signal?.throwIfAborted();
 
+  const separator = filesystem.separator ?? "/";
   let canonical = selected;
-  if (!isConfinedFileSystem(filesystem) && filesystem.realpath !== undefined) {
+  if (isConfinedFileSystem(filesystem)) {
+    canonical = normalizeRootPath(selected, separator);
+  } else if (filesystem.realpath === undefined) {
+    canonical = normalizeRootPath(selected, separator);
+    await assertNoSymlinkAncestors(
+      filesystem,
+      canonical,
+      separator,
+      signal,
+      "invalid-input"
+    );
+  } else {
     try {
       canonical = await awaitWithSignal(filesystem.realpath(selected), signal);
     } catch (error) {
@@ -95,7 +198,7 @@ export async function canonicalizeRoot(
     }
   }
 
-  let stats: Awaited<ReturnType<typeof filesystem.lstat>>;
+  let stats: EntryStats;
   try {
     stats = await awaitWithSignal(filesystem.lstat(canonical), signal);
   } catch (error) {
@@ -109,6 +212,11 @@ export async function canonicalizeRoot(
       cause: error,
     });
   }
+  if (stats.type === "symlink") {
+    throw new InvalidWorkspaceInputError(
+      "Selected root contains a symbolic link"
+    );
+  }
   if (stats.type !== "directory") {
     throw new InvalidWorkspaceInputError("Selected root is not a directory");
   }
@@ -116,37 +224,48 @@ export async function canonicalizeRoot(
 }
 
 export async function verifyRoot(
-  filesystem: Pick<StorageReader, "lstat" | "realpath"> & ConfinedHint,
+  filesystem: RootFileSystem,
   canonicalRoot: string,
   signal?: AbortSignal
 ): Promise<void> {
   signal?.throwIfAborted();
 
-  if (!isConfinedFileSystem(filesystem) && filesystem.realpath !== undefined) {
-    let resolved: string;
-    try {
-      resolved = await awaitWithSignal(
-        filesystem.realpath(canonicalRoot),
-        signal
+  const separator = filesystem.separator ?? "/";
+  if (!isConfinedFileSystem(filesystem)) {
+    if (filesystem.realpath === undefined) {
+      await assertNoSymlinkAncestors(
+        filesystem,
+        canonicalRoot,
+        separator,
+        signal,
+        "unavailable"
       );
-    } catch (error) {
-      if (isSignalAbort(error, signal)) {
-        throw error;
+    } else {
+      let resolved: string;
+      try {
+        resolved = await awaitWithSignal(
+          filesystem.realpath(canonicalRoot),
+          signal
+        );
+      } catch (error) {
+        if (isSignalAbort(error, signal)) {
+          throw error;
+        }
+        throw new WorkspaceSourceUnavailableError(
+          "The Workspace source directory could not be resolved",
+          { cause: error, issue: rootIssueFor(error) }
+        );
       }
-      throw new WorkspaceSourceUnavailableError(
-        "The Workspace source directory could not be resolved",
-        { cause: error, issue: rootIssueFor(error) }
-      );
-    }
-    if (resolved !== canonicalRoot) {
-      throw new WorkspaceSourceUnavailableError(
-        "The Workspace source directory no longer resolves to its own root",
-        { issue: "unavailable" }
-      );
+      if (resolved !== canonicalRoot) {
+        throw new WorkspaceSourceUnavailableError(
+          "The Workspace source directory no longer resolves to its own root",
+          { issue: "unavailable" }
+        );
+      }
     }
   }
 
-  let stats: Awaited<ReturnType<typeof filesystem.lstat>>;
+  let stats: EntryStats;
   try {
     stats = await awaitWithSignal(filesystem.lstat(canonicalRoot), signal);
   } catch (error) {
@@ -156,6 +275,12 @@ export async function verifyRoot(
     throw new WorkspaceSourceUnavailableError(
       "The Workspace source directory could not be inspected",
       { cause: error, issue: rootIssueFor(error) }
+    );
+  }
+  if (stats.type === "symlink") {
+    throw new WorkspaceSourceUnavailableError(
+      "The Workspace source directory contains a symbolic link",
+      { issue: "unavailable" }
     );
   }
   if (stats.type !== "directory") {
@@ -227,15 +352,15 @@ export async function scanSource(
   options: ScanOptions = {}
 ): Promise<readonly ObservedFacts[]> {
   options.signal?.throwIfAborted();
+  const limits = validateScanLimits(options);
   if (!filesystem.tree) {
-    return scanDirectory(filesystem, canonicalRoot, options);
+    return scanDirectoryWithLimits(
+      filesystem,
+      canonicalRoot,
+      limits,
+      options.signal
+    );
   }
-  const maxDepth = assertPositiveLimit("maxDepth", options.maxDepth);
-  const maxEntries = assertPositiveLimit("maxEntries", options.maxEntries);
-  const maxFileBytes = assertPositiveLimit(
-    "maxFileBytes",
-    options.maxFileBytes
-  );
   let tree: StorageTree;
   try {
     tree = await awaitWithSignal(
@@ -254,42 +379,51 @@ export async function scanSource(
       { cause, issue: "scan-failed" }
     );
   }
-  assertTreeLimits(tree, { maxDepth, maxEntries, maxFileBytes });
+  assertTreeLimits(tree, limits);
   return factsOf(tree);
 }
 
-export async function scanDirectory(
+export function scanDirectory(
   filesystem: StorageReader & ConfinedHint,
   canonicalRoot: string,
   options: ScanOptions = {}
 ): Promise<readonly ObservedFacts[]> {
-  const concurrency =
-    assertPositiveLimit("concurrency", options.concurrency) ??
-    DEFAULT_SCAN_CONCURRENCY;
-  const maxDepth = assertPositiveLimit("maxDepth", options.maxDepth);
-  const maxEntries = assertPositiveLimit("maxEntries", options.maxEntries);
-  const maxFileBytes = assertPositiveLimit(
-    "maxFileBytes",
-    options.maxFileBytes
+  const limits = validateScanLimits(options);
+  return scanDirectoryWithLimits(
+    filesystem,
+    canonicalRoot,
+    limits,
+    options.signal
   );
-  const { signal } = options;
+}
+
+async function scanDirectoryWithLimits(
+  filesystem: StorageReader & ConfinedHint,
+  canonicalRoot: string,
+  limits: ValidatedLimits,
+  signal: AbortSignal | undefined
+): Promise<readonly ObservedFacts[]> {
   signal?.throwIfAborted();
 
   await verifyRoot(filesystem, canonicalRoot, signal);
-  const walked = await walkEntries(filesystem, canonicalRoot, {
-    ...(maxDepth === undefined ? {} : { maxDepth }),
-    ...(maxEntries === undefined ? {} : { maxEntries }),
-    ...(maxFileBytes === undefined ? {} : { maxFileBytes }),
+  const walked = await walkValidatedEntries(filesystem, canonicalRoot, {
+    ...(limits.maxDepth === undefined ? {} : { maxDepth: limits.maxDepth }),
+    ...(limits.maxEntries === undefined
+      ? {}
+      : { maxEntries: limits.maxEntries }),
+    ...(limits.maxFileBytes === undefined
+      ? {}
+      : { maxFileBytes: limits.maxFileBytes }),
     ...(signal === undefined ? {} : { signal }),
   });
 
   const nodes = await mapConcurrent(
     walked,
-    concurrency,
+    limits.concurrency,
     signal,
     async (entry, workerSignal): Promise<[string, StorageNode]> => [
       entry.relativePath,
-      await readNode(filesystem, entry, maxFileBytes, workerSignal),
+      await readNode(filesystem, entry, limits.maxFileBytes, workerSignal),
     ]
   );
   return factsOf(Object.fromEntries(nodes));
@@ -350,6 +484,64 @@ async function mapConcurrent<T, R>(
   return results;
 }
 
+async function readSymlinkNode(
+  filesystem: StorageReader,
+  entry: WalkedEntry,
+  signal: AbortSignal | undefined
+): Promise<StorageNode> {
+  if (filesystem.readLink === undefined) {
+    throw new WorkspaceSourceUnavailableError(
+      `Storage does not support reading symbolic link ${entry.relativePath}`,
+      { issue: "unreadable" }
+    );
+  }
+  try {
+    const target = await awaitWithSignal(
+      filesystem.readLink(entry.absolutePath),
+      signal
+    );
+    return { target, type: "symlink" };
+  } catch (cause) {
+    if (isSignalAbort(cause, signal)) {
+      throw cause;
+    }
+    throw new WorkspaceSourceUnavailableError(
+      `Could not read link ${entry.relativePath}`,
+      { cause }
+    );
+  }
+}
+
+async function assertPreReadFileSize(
+  filesystem: Pick<StorageReader, "lstat">,
+  entry: WalkedEntry,
+  maxFileBytes: number,
+  signal: AbortSignal | undefined
+): Promise<void> {
+  let knownBytes = entry.bytes;
+  if (knownBytes === undefined) {
+    try {
+      knownBytes = (
+        await awaitWithSignal(filesystem.lstat(entry.absolutePath), signal)
+      ).bytes;
+    } catch (error) {
+      if (isSignalAbort(error, signal)) {
+        throw error;
+      }
+      throw new WorkspaceSourceUnavailableError(
+        `Could not read ${entry.relativePath}`,
+        { cause: error, issue: sourceIssueFor(error) }
+      );
+    }
+  }
+  if (knownBytes !== undefined && knownBytes > maxFileBytes) {
+    throw new WorkspaceSourceUnavailableError(
+      `File ${entry.relativePath} exceeds maximum size limit (${maxFileBytes} bytes)`,
+      { issue: "scan-failed" }
+    );
+  }
+}
+
 async function readNode(
   filesystem: StorageReader,
   entry: WalkedEntry,
@@ -357,31 +549,14 @@ async function readNode(
   signal: AbortSignal | undefined
 ): Promise<StorageNode> {
   signal?.throwIfAborted();
-  const path = entry.relativePath;
   if (entry.type === "symlink") {
-    if (filesystem.readLink === undefined) {
-      throw new WorkspaceSourceUnavailableError(
-        `Storage does not support reading symbolic link ${path}`,
-        { issue: "unreadable" }
-      );
-    }
-    try {
-      const target = await awaitWithSignal(
-        filesystem.readLink(entry.absolutePath),
-        signal
-      );
-      return { target, type: "symlink" };
-    } catch (cause) {
-      if (isSignalAbort(cause, signal)) {
-        throw cause;
-      }
-      throw new WorkspaceSourceUnavailableError(`Could not read link ${path}`, {
-        cause,
-      });
-    }
+    return readSymlinkNode(filesystem, entry, signal);
   }
   if (entry.type !== "file") {
     return { type: entry.type };
+  }
+  if (maxFileBytes !== undefined) {
+    await assertPreReadFileSize(filesystem, entry, maxFileBytes, signal);
   }
   let bytes: Uint8Array;
   try {
@@ -393,14 +568,14 @@ async function readNode(
     if (isSignalAbort(error, signal)) {
       throw error;
     }
-    throw new WorkspaceSourceUnavailableError(`Could not read ${path}`, {
-      cause: error,
-      issue: sourceIssueFor(error),
-    });
+    throw new WorkspaceSourceUnavailableError(
+      `Could not read ${entry.relativePath}`,
+      { cause: error, issue: sourceIssueFor(error) }
+    );
   }
   if (maxFileBytes !== undefined && bytes.byteLength > maxFileBytes) {
     throw new WorkspaceSourceUnavailableError(
-      `File ${path} exceeds maximum size limit (${maxFileBytes} bytes)`,
+      `File ${entry.relativePath} exceeds maximum size limit (${maxFileBytes} bytes)`,
       { issue: "scan-failed" }
     );
   }

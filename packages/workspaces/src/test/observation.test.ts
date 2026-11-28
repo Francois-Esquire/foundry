@@ -21,7 +21,7 @@ function fixture() {
     nextScan = undefined;
     return pending ? pending() : Promise.resolve(entries);
   });
-  const workspaces = new Workspaces().extend({
+  const workspaces = new Workspaces({ observe: true }).extend({
     applies: () => true,
     identify: () => ({
       name: "test",

@@ -2,9 +2,11 @@ import type { Page } from "@foundry/core/pagination";
 import { isStoragePath } from "@foundry/core/storage";
 import { sha256Hex } from "@foundry/lib/digest";
 import { decodeText } from "@foundry/lib/encoding";
+import { isAbortError, isSignalAbort } from "./abort";
 import type { WorkspaceCatalog } from "./catalog";
 import {
   InvalidWorkspaceInputError,
+  WorkspaceConflictError,
   WorkspaceFileNotFoundError,
   WorkspaceNotFoundError,
   WorkspacePersistenceError,
@@ -12,7 +14,7 @@ import {
   WorkspaceSourceUnsupportedError,
 } from "./errors";
 import { nextWorkspaceObservation } from "./observation";
-import { diffCatalog, isEmptyChange, newEntryId } from "./reconcile";
+import { diffCatalog, isEmptyChange } from "./reconcile";
 import type {
   WorkspaceEntry,
   WorkspaceEntryId,
@@ -26,7 +28,6 @@ import type {
   FileTextSnapshot,
   ObservedFacts,
   SaveFileResult,
-  SourceOperationOptions,
   WorkspaceSourceAdapter,
   WorkspaceSourceStatus,
   WriteOutcome,
@@ -35,9 +36,9 @@ import type { EntryPageQuery } from "./store";
 
 export interface WorkspaceContext {
   readonly catalog: WorkspaceCatalog;
-  readonly clock?: () => Date;
+  readonly clock: () => Date;
   readonly close: (workspaceId: WorkspaceId, from?: Workspace) => Promise<void>;
-  readonly id?: () => string;
+  readonly id: () => string;
   readonly report: (error: unknown) => void;
   readonly serialize: <T>(
     workspaceId: WorkspaceId,
@@ -80,10 +81,8 @@ type CatalogState = "current" | "refresh-required";
 
 export const RECONCILE = Symbol("workspace.reconcile");
 
-function sourceOptionsOf(
-  options: WorkspaceOperationOptions | undefined
-): SourceOperationOptions | undefined {
-  return options?.signal === undefined ? undefined : { signal: options.signal };
+function latestDate(a: Date, b: Date): Date {
+  return a.getTime() >= b.getTime() ? a : b;
 }
 
 export class Workspace {
@@ -117,10 +116,7 @@ export class Workspace {
     if (options?.signal?.aborted === true) {
       return Promise.reject(options.signal.reason);
     }
-    const sourceOptions = sourceOptionsOf(options);
-    return sourceOptions === undefined
-      ? this.#adapter.scan()
-      : this.#adapter.scan(sourceOptions);
+    return this.#adapter.scan(options);
   }
 
   registration(): Promise<WorkspaceRegistration> {
@@ -212,10 +208,7 @@ export class Workspace {
       );
     }
     options?.signal?.throwIfAborted();
-    const sourceOptions = sourceOptionsOf(options);
-    return sourceOptions === undefined
-      ? this.#adapter.readFile(entry)
-      : this.#adapter.readFile(entry, sourceOptions);
+    return this.#adapter.readFile(entry, options);
   }
 
   save(
@@ -238,7 +231,6 @@ export class Workspace {
           "writing files"
         );
       }
-      const sourceOptions = sourceOptionsOf(options);
       return this.#write(
         file.path,
         command.text,
@@ -249,14 +241,12 @@ export class Workspace {
               "writing files"
             );
           }
-          return sourceOptions === undefined
-            ? this.#adapter.writeFile(file, bytes, command.expectedDigest)
-            : this.#adapter.writeFile(
-                file,
-                bytes,
-                command.expectedDigest,
-                sourceOptions
-              );
+          return this.#adapter.writeFile(
+            file,
+            bytes,
+            command.expectedDigest,
+            options
+          );
         },
         (snapshot) => this.#recordWrite(workspace, file, snapshot),
         options?.signal
@@ -283,7 +273,6 @@ export class Workspace {
           "creating files"
         );
       }
-      const sourceOptions = sourceOptionsOf(options);
       return this.#write(
         command.path,
         command.text,
@@ -294,9 +283,7 @@ export class Workspace {
               "creating files"
             );
           }
-          return sourceOptions === undefined
-            ? this.#adapter.insertFile(command.path, bytes)
-            : this.#adapter.insertFile(command.path, bytes, sourceOptions);
+          return this.#adapter.insertFile(command.path, bytes, options);
         },
         async () =>
           (await this.#observeSource(workspace, options)).kind === "reconciled"
@@ -343,7 +330,12 @@ export class Workspace {
       };
     }
     const catalog = await record(snapshot).catch(
-      (): CatalogState => "refresh-required"
+      (error: unknown): CatalogState => {
+        if (isSignalAbort(error, signal) || isAbortError(error)) {
+          throw error;
+        }
+        return "refresh-required";
+      }
     );
     return { catalog, kind: "saved", snapshot };
   }
@@ -357,7 +349,7 @@ export class Workspace {
       return "current";
     }
     const updatedAt = nextWorkspaceObservation(
-      workspace.lastReconciledAt,
+      latestDate(workspace.updatedAt, workspace.lastReconciledAt),
       this.#now()
     );
     const result = await this.#context.catalog.applyChange({
@@ -373,6 +365,7 @@ export class Workspace {
           },
         ],
       },
+      expectedUpdatedAt: workspace.updatedAt,
       updatedAt,
       workspaceId: this.id,
     });
@@ -412,7 +405,7 @@ export class Workspace {
 
     options?.signal?.throwIfAborted();
     const at = nextWorkspaceObservation(
-      workspace.lastReconciledAt,
+      latestDate(workspace.updatedAt, workspace.lastReconciledAt),
       this.#now()
     );
     const change = diffCatalog({
@@ -424,11 +417,15 @@ export class Workspace {
     });
     const result = await this.#context.catalog.applyChange({
       change,
+      expectedUpdatedAt: workspace.updatedAt,
       lastReconciledAt: at,
       ...(isEmptyChange(change) ? {} : { updatedAt: at }),
       workspaceId: workspace.id,
     });
     if (result.kind === "conflict") {
+      if (result.stale === true) {
+        throw new WorkspaceConflictError(workspace.id, result.reason);
+      }
       throw new WorkspacePersistenceError(
         `Could not reconcile Workspace ${workspace.id}`,
         { cause: result.reason }
@@ -441,15 +438,11 @@ export class Workspace {
   }
 
   #now(): Date {
-    return this.#context.clock === undefined
-      ? new Date()
-      : this.#context.clock();
+    return this.#context.clock();
   }
 
   #nextEntryId(): WorkspaceEntryId {
-    return this.#context.id === undefined
-      ? newEntryId()
-      : (this.#context.id() as WorkspaceEntryId);
+    return this.#context.id() as WorkspaceEntryId;
   }
 
   async #catalogEntry(entryId: WorkspaceEntryId): Promise<WorkspaceEntry> {

@@ -45,8 +45,40 @@ export async function observe(
   let ready = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let running: Promise<void> | undefined;
+  let cycle: ReturnType<typeof Promise.withResolvers<void>> | undefined;
 
-  async function drain() {
+  function ensureCycle(): void {
+    if (cycle === undefined) {
+      cycle = Promise.withResolvers<void>();
+      options.waitUntil?.(cycle.promise);
+    }
+  }
+
+  function finishCycleIfIdle(): void {
+    if (
+      cycle !== undefined &&
+      running === undefined &&
+      timer === undefined &&
+      !dirty
+    ) {
+      const done = cycle;
+      cycle = undefined;
+      done.resolve();
+    }
+  }
+
+  function schedule(): void {
+    if (stopped || timer !== undefined) {
+      return;
+    }
+    ensureCycle();
+    timer = setTimeout(() => {
+      timer = undefined;
+      run();
+    }, 50);
+  }
+
+  async function drain(): Promise<void> {
     if (stopped) {
       return;
     }
@@ -60,30 +92,33 @@ export async function observe(
 
   function run(): Promise<void> {
     if (running === undefined) {
+      ensureCycle();
       running = drain().finally(() => {
         running = undefined;
-        if (dirty) {
-          changed();
+        if (!stopped && dirty) {
+          schedule();
+        } else {
+          dirty = false;
+          finishCycleIfIdle();
         }
       });
-      options.waitUntil?.(running);
     }
     return running;
   }
 
-  function changed() {
+  function changed(): void {
     if (stopped) {
       return;
     }
     dirty = true;
     // biome-ignore lint/suspicious/noUnnecessaryConditions: Provider callbacks can run before or after subscription initialization.
-    if (!ready || running || timer !== undefined) {
+    if (!ready) {
       return;
     }
-    timer = setTimeout(() => {
-      timer = undefined;
-      run();
-    }, 50);
+    ensureCycle();
+    if (running === undefined && timer === undefined) {
+      schedule();
+    }
   }
 
   const subscription = await subscribe(changed, failed);
@@ -98,11 +133,16 @@ export async function observe(
     close() {
       closing ??= (async () => {
         stopped = true;
-        clearTimeout(timer);
+        dirty = false;
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
         try {
           await subscription.close();
         } finally {
           await running;
+          finishCycleIfIdle();
         }
       })();
       return closing;

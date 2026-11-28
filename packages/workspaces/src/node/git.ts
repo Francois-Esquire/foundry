@@ -26,7 +26,7 @@ export interface GitOptions {
   readonly run?: GitRun;
 }
 
-class GitExecError extends Error {
+export class GitExecError extends Error {
   readonly code: string | undefined;
   readonly exitCode: number | null;
   readonly stderr: string;

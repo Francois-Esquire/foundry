@@ -3,7 +3,6 @@ import type {
   StorageNode,
   StorageReader,
 } from "@foundry/core/storage";
-import { withAbort } from "@foundry/lib/abort";
 import { byCodeUnit } from "@foundry/lib/ordering";
 import {
   joinFilesystemPath,
@@ -12,11 +11,8 @@ import {
 } from "@foundry/lib/paths";
 import type { Ignore } from "ignore";
 import ignore from "ignore";
-import {
-  InvalidWorkspaceInputError,
-  sourceIssueFor,
-  WorkspaceSourceUnavailableError,
-} from "./errors";
+import { assertPositiveLimit, awaitWithSignal, isSignalAbort } from "./abort";
+import { sourceIssueFor, WorkspaceSourceUnavailableError } from "./errors";
 
 const BASELINE_IGNORE_PATTERNS: readonly string[] = [
   ".git/",
@@ -34,6 +30,7 @@ interface IgnoreScope {
 
 export interface WalkedEntry {
   readonly absolutePath: string;
+  readonly bytes?: number;
   readonly relativePath: string;
   readonly type: StorageNode["type"];
 }
@@ -45,34 +42,11 @@ export interface WalkOptions {
   readonly signal?: AbortSignal;
 }
 
-function assertPositiveLimit(
-  name: string,
-  value: number | undefined
-): number | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-  if (!Number.isSafeInteger(value) || value <= 0) {
-    throw new InvalidWorkspaceInputError(
-      `${name} must be a positive safe integer`
-    );
-  }
-  return value;
-}
-
-function awaitWithSignal<T>(
-  work: Promise<T>,
-  signal: AbortSignal | undefined
-): Promise<T> {
-  return signal === undefined ? work : withAbort(work, signal);
-}
-
-function isSignalAbort(
-  error: unknown,
-  signal: AbortSignal | undefined
-): boolean {
-  return signal?.aborted === true && error === signal.reason;
-}
+type WalkFileSystem = Pick<
+  StorageReader,
+  "readDirectory" | "readFile" | "separator"
+> &
+  Partial<Pick<StorageReader, "lstat">>;
 
 function baselineIgnoreScope(): IgnoreScope {
   return {
@@ -116,8 +90,8 @@ function scopedPath(base: string, relativePath: string): string | null {
     : null;
 }
 
-export async function walkEntries(
-  filesystem: Pick<StorageReader, "readDirectory" | "readFile" | "separator">,
+export function walkEntries(
+  filesystem: WalkFileSystem,
   root: string,
   options: WalkOptions = {}
 ): Promise<readonly WalkedEntry[]> {
@@ -127,8 +101,20 @@ export async function walkEntries(
     "maxFileBytes",
     options.maxFileBytes
   );
-  const { signal } = options;
-  signal?.throwIfAborted();
+  return walkValidatedEntries(filesystem, root, {
+    ...(maxDepth === undefined ? {} : { maxDepth }),
+    ...(maxEntries === undefined ? {} : { maxEntries }),
+    ...(maxFileBytes === undefined ? {} : { maxFileBytes }),
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
+  });
+}
+
+export async function walkValidatedEntries(
+  filesystem: WalkFileSystem,
+  root: string,
+  options: WalkOptions = {}
+): Promise<readonly WalkedEntry[]> {
+  options.signal?.throwIfAborted();
 
   const collected: WalkedEntry[] = [];
   await walkDirectory(
@@ -138,7 +124,7 @@ export async function walkEntries(
     0,
     [baselineIgnoreScope()],
     collected,
-    { maxDepth, maxEntries, maxFileBytes, signal }
+    options
   );
   collected.sort(byCodeUnit((file: WalkedEntry) => file.relativePath));
   assertDistinctPaths(collected, filesystem.separator);
@@ -161,8 +147,43 @@ function assertDistinctPaths(
   }
 }
 
+function assertWalkEntryLimits(
+  entry: DirectoryEntry,
+  relativePath: string,
+  childDepth: number,
+  collectedCount: number,
+  options: WalkOptions
+): void {
+  if (options.maxDepth !== undefined && childDepth > options.maxDepth) {
+    throw new WorkspaceSourceUnavailableError(
+      `Workspace exceeds maximum directory depth (${options.maxDepth})`,
+      { issue: "scan-failed" }
+    );
+  }
+  if (
+    options.maxEntries !== undefined &&
+    collectedCount >= options.maxEntries
+  ) {
+    throw new WorkspaceSourceUnavailableError(
+      `Workspace exceeds maximum entry limit (${options.maxEntries})`,
+      { issue: "scan-failed" }
+    );
+  }
+  if (
+    entry.type === "file" &&
+    options.maxFileBytes !== undefined &&
+    entry.bytes !== undefined &&
+    entry.bytes > options.maxFileBytes
+  ) {
+    throw new WorkspaceSourceUnavailableError(
+      `File ${relativePath} exceeds maximum size limit (${options.maxFileBytes} bytes)`,
+      { issue: "scan-failed" }
+    );
+  }
+}
+
 async function walkDirectory(
-  filesystem: Pick<StorageReader, "readDirectory" | "readFile" | "separator">,
+  filesystem: WalkFileSystem,
   absoluteDirectory: string,
   relativeDirectory: string,
   depth: number,
@@ -170,7 +191,7 @@ async function walkDirectory(
   collected: WalkedEntry[],
   options: WalkOptions
 ): Promise<void> {
-  const { maxDepth, maxEntries, maxFileBytes, signal } = options;
+  const { maxFileBytes, signal } = options;
   signal?.throwIfAborted();
 
   let entries: readonly DirectoryEntry[];
@@ -202,36 +223,35 @@ async function walkDirectory(
 
   for (const entry of ordered) {
     signal?.throwIfAborted();
+    if (entry.type === "unknown") {
+      continue;
+    }
     const relativePath = normalizeStoragePath(
       joinFilesystemPath(relativeDirectory, entry.name)
     );
+    if (isIgnored(scopes, relativePath, entry.type === "directory")) {
+      continue;
+    }
     const absolutePath = joinFilesystemPath(
       absoluteDirectory,
       entry.name,
       filesystem.separator
     );
-    if (entry.type === "unknown") {
-      continue;
-    }
-    if (isIgnored(scopes, relativePath, entry.type === "directory")) {
-      continue;
-    }
-
     const childDepth = depth + 1;
-    if (maxDepth !== undefined && childDepth > maxDepth) {
-      throw new WorkspaceSourceUnavailableError(
-        `Workspace exceeds maximum directory depth (${maxDepth})`,
-        { issue: "scan-failed" }
-      );
-    }
-    if (maxEntries !== undefined && collected.length >= maxEntries) {
-      throw new WorkspaceSourceUnavailableError(
-        `Workspace exceeds maximum entry limit (${maxEntries})`,
-        { issue: "scan-failed" }
-      );
-    }
+    assertWalkEntryLimits(
+      entry,
+      relativePath,
+      childDepth,
+      collected.length,
+      options
+    );
 
-    collected.push({ absolutePath, relativePath, type: entry.type });
+    collected.push({
+      absolutePath,
+      ...(entry.bytes === undefined ? {} : { bytes: entry.bytes }),
+      relativePath,
+      type: entry.type,
+    });
     if (entry.type === "directory") {
       await walkDirectory(
         filesystem,
@@ -246,8 +266,41 @@ async function walkDirectory(
   }
 }
 
+async function assertGitignoreSize(
+  filesystem: Partial<Pick<StorageReader, "lstat">>,
+  declaration: DirectoryEntry,
+  absolutePath: string,
+  displayPath: string,
+  maxFileBytes: number,
+  signal: AbortSignal | undefined
+): Promise<void> {
+  let knownBytes = declaration.bytes;
+  if (knownBytes === undefined && filesystem.lstat !== undefined) {
+    try {
+      knownBytes = (
+        await awaitWithSignal(filesystem.lstat(absolutePath), signal)
+      ).bytes;
+    } catch (error) {
+      if (isSignalAbort(error, signal)) {
+        throw error;
+      }
+      throw new WorkspaceSourceUnavailableError(
+        `Could not read ${displayPath}`,
+        { cause: error, issue: sourceIssueFor(error) }
+      );
+    }
+  }
+  if (knownBytes !== undefined && knownBytes > maxFileBytes) {
+    throw new WorkspaceSourceUnavailableError(
+      `File ${displayPath} exceeds maximum size limit (${maxFileBytes} bytes)`,
+      { issue: "scan-failed" }
+    );
+  }
+}
+
 async function extendScopes(
-  filesystem: Pick<StorageReader, "readFile" | "separator">,
+  filesystem: Pick<StorageReader, "readFile" | "separator"> &
+    Partial<Pick<StorageReader, "lstat">>,
   absoluteDirectory: string,
   relativeDirectory: string,
   entries: readonly DirectoryEntry[],
@@ -263,30 +316,37 @@ async function extendScopes(
   }
 
   signal?.throwIfAborted();
-  let bytes: Uint8Array;
-  try {
-    bytes = await awaitWithSignal(
-      filesystem.readFile(
-        joinFilesystemPath(
-          absoluteDirectory,
-          ".gitignore",
-          filesystem.separator
-        )
-      ),
+  const displayPath = `${relativeDirectory === "" ? "" : `${relativeDirectory}/`}.gitignore`;
+  const absolutePath = joinFilesystemPath(
+    absoluteDirectory,
+    ".gitignore",
+    filesystem.separator
+  );
+  if (maxFileBytes !== undefined) {
+    await assertGitignoreSize(
+      filesystem,
+      declaration,
+      absolutePath,
+      displayPath,
+      maxFileBytes,
       signal
     );
+  }
+  let bytes: Uint8Array;
+  try {
+    bytes = await awaitWithSignal(filesystem.readFile(absolutePath), signal);
   } catch (error) {
     if (isSignalAbort(error, signal)) {
       throw error;
     }
-    throw new WorkspaceSourceUnavailableError(
-      `Could not read ${relativeDirectory === "" ? "" : `${relativeDirectory}/`}.gitignore`,
-      { cause: error, issue: sourceIssueFor(error) }
-    );
+    throw new WorkspaceSourceUnavailableError(`Could not read ${displayPath}`, {
+      cause: error,
+      issue: sourceIssueFor(error),
+    });
   }
   if (maxFileBytes !== undefined && bytes.byteLength > maxFileBytes) {
     throw new WorkspaceSourceUnavailableError(
-      `File ${relativeDirectory === "" ? "" : `${relativeDirectory}/`}.gitignore exceeds maximum size limit (${maxFileBytes} bytes)`,
+      `File ${displayPath} exceeds maximum size limit (${maxFileBytes} bytes)`,
       { issue: "scan-failed" }
     );
   }

@@ -11,10 +11,14 @@ import { sha256Hex } from "@foundry/lib/digest";
 import { describe, expect, it, vi } from "vitest";
 import { WorkspaceCatalog } from "../catalog";
 import { directory } from "../directory";
-import { WorkspaceSourceUnavailableError } from "../errors";
+import {
+  InvalidWorkspaceInputError,
+  WorkspaceConflictError,
+  WorkspaceSourceUnavailableError,
+} from "../errors";
 import type { WorkspaceFileSystem } from "../file-system";
 import { scanDirectory } from "../scanner";
-import { workspaceEventSchema } from "../schema";
+import { type WorkspaceEntryId, workspaceEventSchema } from "../schema";
 import type { WorkspaceStore } from "../store";
 import { MemoryWorkspaceStore } from "../store/memory";
 import { SqliteWorkspaceStore } from "../store/sqlite";
@@ -249,31 +253,25 @@ describe("Workspaces cloud-native readiness", () => {
       }),
     };
 
-    const stateless = new Workspaces({ observe: false, store }).extend(
-      extension
-    );
-    const loaded = await stateless.load({ mem: "one" }, { observe: false });
+    const stateless = new Workspaces({ store }).extend(extension);
+    const loaded = await stateless.load({ mem: "one" });
     expect(watchCalls).not.toHaveBeenCalled();
     expect(scanCalls).toHaveBeenCalledTimes(1);
 
-    // Pure read without touching adapters or spawning watchers
     const regs = await stateless.listRegistrations();
     expect(regs.items.map((row) => row.id)).toEqual([loaded.id]);
     expect(watchCalls).not.toHaveBeenCalled();
 
-    // Reload with reconcile: false skips redundant scan/write
-    await stateless.load({ mem: "one" }, { observe: false, reconcile: false });
+    await stateless.load({ mem: "one" }, { reconcile: false });
     expect(scanCalls).toHaveBeenCalledTimes(1);
     expect(watchCalls).not.toHaveBeenCalled();
 
-    // Explicit opt-in upgrade to observe: true starts watching once
     await stateless.open(loaded.id, { observe: true });
     expect(watchCalls).toHaveBeenCalledTimes(1);
 
     await stateless[Symbol.asyncDispose]();
     expect(closedCalls).toHaveBeenCalledTimes(1);
 
-    // Workspace Symbol.asyncDispose closes handle cleanly
     const reopened = await stateless.open(loaded.id, { observe: true });
     expect(watchCalls).toHaveBeenCalledTimes(2);
     await reopened[Symbol.asyncDispose]();
@@ -329,7 +327,6 @@ describe("Workspaces cloud-native readiness", () => {
     expect(saved).toMatchObject({ catalog: "current", kind: "saved" });
     expect(listEntriesCalls).toBe(0);
 
-    // Removing with zero change listeners skips listEntries completely
     await workspace.remove();
     expect(listEntriesCalls).toBe(0);
   });
@@ -489,7 +486,6 @@ describe("Workspaces cloud-native readiness", () => {
       "dir/deep/file.txt",
     ]);
 
-    // Pre-aborted signal rejects with the abort reason without wrapping
     const controller = new AbortController();
     const abortReason = new Error("cancelled scan");
     controller.abort(abortReason);
@@ -604,23 +600,368 @@ describe("Workspaces cloud-native readiness", () => {
       )
     ).rejects.toBe(reason);
 
-    // Ensure non-aborted read still works and returns cleanly
     expect(await workspace.read(file.id)).toMatchObject({
       kind: "text",
       text: "hello",
     });
 
-    // Mid-flight abort during refresh
     const mid = new AbortController();
     const midReason = new Error("mid-flight");
     const pending = workspace.refresh({ signal: mid.signal });
     setTimeout(() => mid.abort(midReason), 5);
     await expect(pending).rejects.toBe(midReason);
 
-    // Source unavailability still maps cleanly (not confused with abort)
     const missingFs = createConfinedMemoryFs({}, { extraDirs: [] });
     await expect(scanDirectory(missingFs.fs, "/gone")).rejects.toBeInstanceOf(
       WorkspaceSourceUnavailableError
     );
+  });
+
+  it("blocks symlink traversal on non-confined storage without realpath and normalizes confined root slashes", async () => {
+    const written = new Map<string, Uint8Array>();
+    const nonConfinedNoRealpath: WorkspaceFileSystem = {
+      async createFile(path, bytes) {
+        written.set(path, new Uint8Array(bytes));
+      },
+      async lstat(path) {
+        if (path === "/ws" || path === "/outside" || path === "/outside/sub") {
+          return { type: "directory" };
+        }
+        if (path === "/ws/link") {
+          return { type: "symlink" };
+        }
+        if (path === "/ws/link/sub") {
+          return { type: "directory" };
+        }
+        throw Object.assign(new Error(`missing ${path}`), { code: "ENOENT" });
+      },
+      async readDirectory(path) {
+        if (path === "/ws") {
+          return [{ name: "link", type: "symlink" }];
+        }
+        return [];
+      },
+      readFile: () => Promise.reject(new Error("unexpected read")),
+      readLink: () => Promise.resolve("/outside"),
+      replaceFile: () => Promise.reject(new Error("unexpected replace")),
+      separator: "/",
+    };
+
+    const workspaces = new Workspaces().extend(
+      directory({ filesystem: nonConfinedNoRealpath })
+    );
+    const workspace = await workspaces.load({ path: "/ws" });
+    const outcome = await workspace.createFile({
+      path: "link/sub/evil.txt",
+      text: "escape",
+    });
+    expect(outcome).toMatchObject({ kind: "failed" });
+    if (outcome.kind === "failed") {
+      expect(outcome.reason.toLowerCase()).toContain("symlink");
+    }
+    expect(written.size).toBe(0);
+
+    const confined = createConfinedMemoryFs(
+      { "/ws/a.txt": "hello" },
+      { confined: true, extraDirs: ["/ws"], omitRealpath: true }
+    );
+    const confinedRuntime = new Workspaces().extend(
+      directory({ filesystem: confined.fs })
+    );
+    const first = await confinedRuntime.load({ path: "/ws" });
+    const second = await confinedRuntime.load({ path: "/ws/" });
+    expect(second.id).toBe(first.id);
+    expect((await confinedRuntime.listRegistrations()).items).toHaveLength(1);
+  });
+
+  it("advances updatedAt strictly across fixed-clock saves and rejects stale scans after concurrent saves", async () => {
+    const fixedClock = () => new Date("2026-10-15T12:00:00.000Z");
+    const store = new MemoryWorkspaceStore();
+    const { fs } = createConfinedMemoryFs(
+      { "/ws/note.txt": "v0" },
+      { extraDirs: ["/ws"], omitRealpath: true }
+    );
+    const runtime = new Workspaces({ clock: fixedClock, store }).extend(
+      directory({ filesystem: fs })
+    );
+    const workspace = await runtime.load({ path: "/ws" });
+    const [file] = await workspace.files();
+    if (!file) {
+      throw new Error("expected file");
+    }
+
+    const timestamps: number[] = [
+      (await workspace.registration()).updatedAt.getTime(),
+    ];
+    let expectedDigest = file.digest;
+    for (const nextText of ["v1", "v2", "v3"]) {
+      const saved = await workspace.save({
+        expectedDigest,
+        fileId: file.id,
+        text: nextText,
+      });
+      if (saved.kind !== "saved") {
+        throw new Error("expected saved");
+      }
+      expectedDigest = saved.snapshot.digest;
+      timestamps.push((await workspace.registration()).updatedAt.getTime());
+    }
+    expect(timestamps[1]).toBeGreaterThan(timestamps[0] as number);
+    expect(timestamps[2]).toBeGreaterThan(timestamps[1] as number);
+    expect(timestamps[3]).toBeGreaterThan(timestamps[2] as number);
+
+    const renamed = await workspace.rename("fixed-clock-rename");
+    expect(renamed.updatedAt.getTime()).toBeGreaterThan(
+      timestamps[3] as number
+    );
+
+    const raceStore = new MemoryWorkspaceStore();
+    const raceFs = createConfinedMemoryFs(
+      { "/race/doc.txt": "old" },
+      { extraDirs: ["/race"], omitRealpath: true }
+    );
+    const scanCaptured = Promise.withResolvers<void>();
+    const resumeScan = Promise.withResolvers<void>();
+    let holdOnce = true;
+    const pausedFs: WorkspaceFileSystem = {
+      ...raceFs.fs,
+      async readFile(path) {
+        const bytes = await raceFs.fs.readFile(path);
+        if (holdOnce && path === "/race/doc.txt") {
+          holdOnce = false;
+          scanCaptured.resolve();
+          await resumeScan.promise;
+        }
+        return bytes;
+      },
+    };
+
+    const writerRuntime = new Workspaces({
+      clock: fixedClock,
+      store: raceStore,
+    }).extend(directory({ filesystem: raceFs.fs }));
+    const readerRuntime = new Workspaces({
+      clock: fixedClock,
+      store: raceStore,
+    }).extend(directory({ filesystem: pausedFs }));
+
+    const writer = await writerRuntime.load({ path: "/race" });
+    const [raceFile] = await writer.files();
+    if (!raceFile) {
+      throw new Error("expected race file");
+    }
+    const reader = await readerRuntime.open(writer.id);
+
+    const staleRefresh = reader.refresh();
+    await scanCaptured.promise;
+
+    const concurrentSave = await writer.save({
+      expectedDigest: raceFile.digest,
+      fileId: raceFile.id,
+      text: "new",
+    });
+    expect(concurrentSave).toMatchObject({ catalog: "current", kind: "saved" });
+
+    resumeScan.resolve();
+    await expect(staleRefresh).rejects.toBeInstanceOf(WorkspaceConflictError);
+
+    const stored = await raceStore.getEntry(writer.id, raceFile.id);
+    expect(stored).toMatchObject({
+      bytes: 3,
+      digest: await sha256Hex(new TextEncoder().encode("new")),
+      type: "file",
+    });
+  });
+
+  it("cancels aborted open() without leaking watchers and drains debounced observation refreshes", async () => {
+    const store = new MemoryWorkspaceStore();
+    const attachEntered = Promise.withResolvers<void>();
+    const releaseAttach = Promise.withResolvers<void>();
+    let pendingAttachGate: Promise<void> | undefined;
+    let watches = 0;
+    let closed = 0;
+    let triggerWatch: (() => void) | undefined;
+    let scans = 0;
+
+    const extension = {
+      applies: () => true,
+      async attach() {
+        const waitFor = pendingAttachGate;
+        if (waitFor !== undefined) {
+          pendingAttachGate = undefined;
+          attachEntered.resolve();
+          await waitFor;
+        }
+        return {};
+      },
+      identify: ({ mem }: { readonly mem: string }) => ({
+        name: mem,
+        source: { kind: "mem", path: `mem:${mem}`, sourceId: null },
+      }),
+      name: "mem",
+      ref: "mem",
+      source: () => ({
+        scan: () => {
+          scans += 1;
+          return Promise.resolve([]);
+        },
+        watch(changed: () => void): Promise<StorageSubscription> {
+          watches += 1;
+          triggerWatch = changed;
+          return Promise.resolve({
+            close: () => {
+              closed += 1;
+              return Promise.resolve();
+            },
+          });
+        },
+      }),
+    };
+
+    const runtime = new Workspaces({ store }).extend(extension);
+    const seeded = await runtime.load({ mem: "abort-open" });
+    await runtime.close(seeded.id);
+
+    pendingAttachGate = releaseAttach.promise;
+    const controller = new AbortController();
+    const abortReason = new Error("open aborted");
+    const opening = runtime.open(seeded.id, {
+      observe: true,
+      signal: controller.signal,
+    });
+    await attachEntered.promise;
+    controller.abort(abortReason);
+    await expect(opening).rejects.toBe(abortReason);
+
+    releaseAttach.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect({ closed, watches }).toEqual({ closed: 0, watches: 0 });
+
+    const observed = await runtime.open(seeded.id, { observe: true });
+    expect(watches).toBe(1);
+    const scansBefore = scans;
+    triggerWatch?.();
+    await runtime.drain();
+    expect(scans).toBeGreaterThan(scansBefore);
+
+    const wedged = Promise.withResolvers<void>();
+    runtime.on("change", () => wedged.promise);
+    await runtime.closeAll({ timeoutMs: 25 });
+    expect(closed).toBe(1);
+    expect(observed.id).toBe(seeded.id);
+    wedged.resolve();
+  });
+
+  it("packs workspace.entries.changed events within a strict UTF-8 byte budget under 1 MiB", async () => {
+    const store = new MemoryWorkspaceStore();
+    const { intercept } = interceptCommits(store);
+    const catalog = new WorkspaceCatalog(store, () => undefined);
+    const workspace = hostWorkspace({ path: newRoot("byte-budget") });
+    await catalog.create({ entries: [], workspace });
+    intercept.mockClear();
+
+    const inserted = Array.from({ length: 1000 }, (_, index) => {
+      const id =
+        `${String(index).padStart(4, "0")}-${"x".repeat(1095)}` as WorkspaceEntryId;
+      return fileRecord(workspace.id, { id, path: `f-${index}.txt` });
+    });
+    const result = await catalog.applyChange({
+      change: { deleted: [], inserted, updated: [] },
+      updatedAt: new Date("2026-10-15T12:00:05.000Z"),
+      workspaceId: workspace.id,
+    });
+    expect(result).toEqual({ kind: "committed" });
+
+    const events = intercept.mock.calls[0]?.[0]?.events ?? [];
+    expect(events.length).toBeGreaterThan(1);
+    const encoder = new TextEncoder();
+    for (const event of events) {
+      expect(workspaceEventSchema.parse(event)).toEqual(event);
+      expect(encoder.encode(JSON.stringify(event)).byteLength).toBeLessThan(
+        1024 * 1024
+      );
+    }
+    const delivered = events.flatMap((event) =>
+      event.type === "workspace.entries.changed" ? event.added : []
+    );
+    expect(delivered).toEqual(inserted.map((entry) => entry.id));
+
+    const tinyBudget = new WorkspaceCatalog(store, () => undefined, {
+      maxEventBytes: 64,
+    });
+    await expect(
+      tinyBudget.applyChange({
+        change: {
+          deleted: [],
+          inserted: [fileRecord(workspace.id, { path: "too-big-event.txt" })],
+          updated: [],
+        },
+        workspaceId: workspace.id,
+      })
+    ).rejects.toBeInstanceOf(InvalidWorkspaceInputError);
+  });
+
+  it("enforces maxFileBytes before calling readFile when EntryStats.bytes is reported", async () => {
+    const readFile = vi.fn(() => {
+      throw new Error("readFile must not be called for oversized file");
+    });
+    const fs: WorkspaceFileSystem = {
+      capabilities: { confined: true },
+      async lstat(path) {
+        if (path === "/sized") {
+          return { type: "directory" };
+        }
+        return { bytes: 10_000, type: "file" };
+      },
+      async readDirectory(path) {
+        if (path === "/sized") {
+          return [{ name: "huge.bin", type: "file" }];
+        }
+        return [];
+      },
+      readFile,
+      replaceFile: () => Promise.reject(new Error("unused")),
+      separator: "/",
+    };
+
+    await expect(
+      scanDirectory(fs, "/sized", { maxFileBytes: 100 })
+    ).rejects.toMatchObject({ issue: "scan-failed" });
+    expect(readFile).not.toHaveBeenCalled();
+  });
+
+  it("preserves AbortSignal rejection during createFile reconciliation", async () => {
+    const { fs } = createConfinedMemoryFs(
+      { "/abort-create/a.txt": "a" },
+      { extraDirs: ["/abort-create"], omitRealpath: true }
+    );
+    const controller = new AbortController();
+    const reason = new Error("createFile reconcile aborted");
+    let onNextReadDir: (() => void) | undefined;
+    const abortingFs: WorkspaceFileSystem = {
+      ...fs,
+      async readDirectory(path) {
+        const trigger = onNextReadDir;
+        if (trigger !== undefined) {
+          onNextReadDir = undefined;
+          trigger();
+        }
+        return fs.readDirectory(path);
+      },
+    };
+    const runtime = new Workspaces().extend(
+      directory({ filesystem: abortingFs })
+    );
+    const workspace = await runtime.load({ path: "/abort-create" });
+    onNextReadDir = () => {
+      controller.abort(reason);
+    };
+
+    await expect(
+      workspace.createFile(
+        { path: "b.txt", text: "b" },
+        { signal: controller.signal }
+      )
+    ).rejects.toBe(reason);
   });
 });

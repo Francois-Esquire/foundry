@@ -28,12 +28,15 @@ function entryStats(stats: {
   isFIFO(): boolean;
   isBlockDevice(): boolean;
   isCharacterDevice(): boolean;
+  size?: number;
 }): EntryStats {
   if (stats.isSymbolicLink()) {
     return { type: "symlink" };
   }
   if (stats.isFile()) {
-    return { type: "file" };
+    return stats.size === undefined
+      ? { type: "file" }
+      : { bytes: stats.size, type: "file" };
   }
   if (stats.isDirectory()) {
     return { type: "directory" };

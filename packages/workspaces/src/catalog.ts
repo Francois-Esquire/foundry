@@ -1,23 +1,22 @@
 import type { Page, PageInput } from "@foundry/core/pagination";
-import {
-  type StorageNode,
-  storageTree,
-  withParentDirectories,
-} from "@foundry/core/storage";
+import { storageTree } from "@foundry/core/storage";
 import { pageLimit, sliceRanked } from "@foundry/lib/pagination";
+import { assertPositiveLimit } from "./abort";
 import { InvalidWorkspaceInputError, WorkspaceConflictError } from "./errors";
 import { nextWorkspaceObservation } from "./observation";
-import type {
-  WorkspaceEntry,
-  WorkspaceEntryId,
-  WorkspaceEvent,
-  WorkspaceId,
-  WorkspaceRegistration,
+import {
+  type WorkspaceEntry,
+  type WorkspaceEntryId,
+  type WorkspaceEvent,
+  type WorkspaceId,
+  type WorkspaceRegistration,
+  workspaceEntrySchema,
 } from "./schema";
 import type { EntryPageQuery, WorkspaceStore } from "./store";
 import { byCodePointPathThenId, pageOffset } from "./store/order";
 
 export const DEFAULT_MAX_ENTRIES_PER_EVENT = 1000;
+export const DEFAULT_MAX_EVENT_BYTES = 512 * 1024;
 
 export interface WorkspaceChange {
   readonly action: "add" | "change" | "delete";
@@ -37,7 +36,11 @@ export type CommitCreateResult =
 export type CommitChangeResult =
   | { readonly kind: "committed" }
   | { readonly kind: "workspace-not-found" }
-  | { readonly kind: "conflict"; readonly reason: string };
+  | {
+      readonly kind: "conflict";
+      readonly reason: string;
+      readonly stale?: boolean;
+    };
 
 export type RemoveWorkspaceResult =
   | { readonly kind: "removed" }
@@ -45,6 +48,7 @@ export type RemoveWorkspaceResult =
 
 export interface CatalogChangeInput {
   readonly change: WorkspaceCatalogChange;
+  readonly expectedUpdatedAt?: Date;
   readonly lastReconciledAt?: Date;
   readonly updatedAt?: Date;
   readonly workspaceId: WorkspaceId;
@@ -55,6 +59,7 @@ export interface WorkspaceCatalogOptions {
   readonly hasListeners?: () => boolean;
   readonly id?: () => string;
   readonly maxEntriesPerEvent?: number;
+  readonly maxEventBytes?: number;
 }
 
 const EMPTY_CHANGE: WorkspaceCatalogChange = {
@@ -63,6 +68,8 @@ const EMPTY_CHANGE: WorkspaceCatalogChange = {
   updated: [],
 };
 
+const UTF8_ENCODER = new TextEncoder();
+
 export class WorkspaceCatalog {
   private readonly store: WorkspaceStore;
   private readonly publish: (changes: readonly WorkspaceChange[]) => void;
@@ -70,6 +77,7 @@ export class WorkspaceCatalog {
   private readonly hasListeners: () => boolean;
   private readonly nextId: () => string;
   private readonly maxEntriesPerEvent: number;
+  private readonly maxEventBytes: number;
   private queue: Promise<void> = Promise.resolve();
 
   constructor(
@@ -78,18 +86,18 @@ export class WorkspaceCatalog {
     options: WorkspaceCatalogOptions = {}
   ) {
     const maxEntriesPerEvent =
-      options.maxEntriesPerEvent ?? DEFAULT_MAX_ENTRIES_PER_EVENT;
-    if (!Number.isSafeInteger(maxEntriesPerEvent) || maxEntriesPerEvent <= 0) {
-      throw new InvalidWorkspaceInputError(
-        "maxEntriesPerEvent must be a positive safe integer"
-      );
-    }
+      assertPositiveLimit("maxEntriesPerEvent", options.maxEntriesPerEvent) ??
+      DEFAULT_MAX_ENTRIES_PER_EVENT;
+    const maxEventBytes =
+      assertPositiveLimit("maxEventBytes", options.maxEventBytes) ??
+      DEFAULT_MAX_EVENT_BYTES;
     this.store = store;
     this.publish = publish;
     this.clock = options.clock ?? (() => new Date());
     this.hasListeners = options.hasListeners ?? (() => true);
     this.nextId = options.id ?? (() => crypto.randomUUID());
     this.maxEntriesPerEvent = maxEntriesPerEvent;
+    this.maxEventBytes = maxEventBytes;
   }
 
   getWorkspace(
@@ -170,8 +178,8 @@ export class WorkspaceCatalog {
     return this.mutation<CommitCreateResult>(async (store) => {
       const { workspace, entries } = input;
       const incumbent =
-        (await store.getWorkspace(workspace.id)) ??
-        (await claimant(store, workspace));
+        (await claimant(store, workspace)) ??
+        (await store.getWorkspace(workspace.id));
       if (incumbent) {
         return {
           result: { existingId: incumbent.id, kind: "workspace-exists" },
@@ -203,8 +211,8 @@ export class WorkspaceCatalog {
       } catch (error) {
         if (error instanceof WorkspaceConflictError) {
           const winner =
-            (await store.getWorkspace(workspace.id)) ??
-            (await claimant(store, workspace));
+            (await claimant(store, workspace)) ??
+            (await store.getWorkspace(workspace.id));
           if (winner) {
             return {
               result: { existingId: winner.id, kind: "workspace-exists" },
@@ -226,6 +234,18 @@ export class WorkspaceCatalog {
       if (!workspace) {
         return { result: { kind: "workspace-not-found" } };
       }
+      if (
+        input.expectedUpdatedAt !== undefined &&
+        workspace.updatedAt.getTime() !== input.expectedUpdatedAt.getTime()
+      ) {
+        return {
+          result: {
+            kind: "conflict",
+            reason: "Workspace changed before commit",
+            stale: true,
+          },
+        };
+      }
 
       const effect = await computeEffect(store, workspace.id, input.change);
       if (typeof effect === "string") {
@@ -233,20 +253,22 @@ export class WorkspaceCatalog {
       }
 
       const touched = hasEntries(effect);
-      const saved = nextRegistration(workspace, input, touched);
+      const saved = nextRegistration(workspace, input, touched, this.clock);
       const events = touched
         ? entriesChangedEvents(
             this.nextId,
             workspace.id,
-            input.updatedAt ?? this.clock(),
+            saved.updatedAt,
             effect,
-            this.maxEntriesPerEvent
+            this.maxEntriesPerEvent,
+            this.maxEventBytes
           )
         : [];
       const conflict = await commitChange(
         store,
         workspace,
         saved,
+        input.expectedUpdatedAt ?? workspace.updatedAt,
         effect,
         events
       );
@@ -271,12 +293,16 @@ export class WorkspaceCatalog {
       if (!workspace || workspace.name === name) {
         return { result: workspace };
       }
-      const renamed = { ...workspace, name, updatedAt };
+      const nextUpdatedAt = nextWorkspaceObservation(
+        workspace.updatedAt,
+        updatedAt
+      );
+      const renamed = { ...workspace, name, updatedAt: nextUpdatedAt };
       try {
         await store.commit({
           events: [
             {
-              at: updatedAt.toISOString(),
+              at: nextUpdatedAt.toISOString(),
               id: eventId,
               type: "workspace.updated",
               workspaceId,
@@ -384,13 +410,19 @@ function hasEntries(change: WorkspaceCatalogChange): boolean {
 function nextRegistration(
   workspace: WorkspaceRegistration,
   input: CatalogChangeInput,
-  touched: boolean
+  touched: boolean,
+  clock: () => Date
 ): WorkspaceRegistration {
   return {
     ...workspace,
-    ...(input.updatedAt === undefined || !touched
-      ? {}
-      : { updatedAt: input.updatedAt }),
+    ...(touched
+      ? {
+          updatedAt: nextWorkspaceObservation(
+            workspace.updatedAt,
+            input.updatedAt ?? clock()
+          ),
+        }
+      : {}),
     ...(input.lastReconciledAt === undefined
       ? {}
       : {
@@ -406,6 +438,7 @@ async function commitChange(
   store: WorkspaceStore,
   workspace: WorkspaceRegistration,
   saved: WorkspaceRegistration,
+  expectedUpdatedAt: Date,
   effect: WorkspaceCatalogChange,
   events: readonly WorkspaceEvent[]
 ): Promise<CommitChangeResult | undefined> {
@@ -413,7 +446,7 @@ async function commitChange(
     await store.commit({
       deleteEntries: effect.deleted.map((entry) => entry.id),
       ...(events.length === 0 ? {} : { events }),
-      expectedUpdatedAt: workspace.updatedAt,
+      expectedUpdatedAt,
       putEntries: [...effect.updated, ...effect.inserted],
       workspace: saved,
     });
@@ -423,7 +456,7 @@ async function commitChange(
       const stillPresent = await store.getWorkspace(workspace.id);
       return stillPresent === null
         ? { kind: "workspace-not-found" }
-        : { kind: "conflict", reason: error.message };
+        : { kind: "conflict", reason: error.message, stale: true };
     }
     throw error;
   }
@@ -504,10 +537,9 @@ async function trySingleUpdate(
   if (existing.path !== candidate.path || existing.type !== candidate.type) {
     return undefined;
   }
-  try {
-    withParentDirectories({ [candidate.path]: storageNodeOf(candidate) });
-  } catch (error) {
-    return String(error);
+  const validated = workspaceEntrySchema.safeParse(candidate);
+  if (!validated.success) {
+    return validated.error.message;
   }
   return sameEntry(existing, candidate)
     ? EMPTY_CHANGE
@@ -526,22 +558,6 @@ async function trySingleDelete(
   return existing.type === "directory"
     ? undefined
     : { deleted: [existing], inserted: [], updated: [] };
-}
-
-function storageNodeOf(entry: WorkspaceEntry): StorageNode {
-  switch (entry.type) {
-    case "file":
-      return {
-        bytes: entry.bytes,
-        digest: entry.digest,
-        mime: entry.mime,
-        type: "file",
-      };
-    case "symlink":
-      return { target: entry.target, type: "symlink" };
-    default:
-      return { type: entry.type };
-  }
 }
 
 function effectOf(
@@ -593,12 +609,17 @@ function sameEntry(a: WorkspaceEntry, b: WorkspaceEntry): boolean {
   });
 }
 
+function utf8ByteLength(value: string): number {
+  return UTF8_ENCODER.encode(value).byteLength;
+}
+
 function entriesChangedEvents(
   nextId: () => string,
   workspaceId: WorkspaceId,
   at: Date,
   change: WorkspaceCatalogChange,
-  maxEntriesPerEvent: number
+  maxEntriesPerEvent: number,
+  maxEventBytes: number
 ): readonly WorkspaceEvent[] {
   const items: {
     readonly id: WorkspaceEntryId;
@@ -622,20 +643,12 @@ function entriesChangedEvents(
   }
   const iso = at.toISOString();
   const events: WorkspaceEvent[] = [];
-  for (let start = 0; start < items.length; start += maxEntriesPerEvent) {
+
+  const startChunk = () => {
     const added: WorkspaceEntryId[] = [];
     const changed: WorkspaceEntryId[] = [];
     const removed: WorkspaceEntryId[] = [];
-    for (const item of items.slice(start, start + maxEntriesPerEvent)) {
-      if (item.kind === "added") {
-        added.push(item.id);
-      } else if (item.kind === "changed") {
-        changed.push(item.id);
-      } else {
-        removed.push(item.id);
-      }
-    }
-    events.push({
+    const event: WorkspaceEvent = {
       added,
       at: iso,
       changed,
@@ -643,7 +656,50 @@ function entriesChangedEvents(
       removed,
       type: "workspace.entries.changed",
       workspaceId,
-    });
+    };
+    return {
+      added,
+      bytes: utf8ByteLength(JSON.stringify(event)),
+      changed,
+      count: 0,
+      event,
+      removed,
+    };
+  };
+
+  let chunk = startChunk();
+  for (const item of items) {
+    const itemBytes = utf8ByteLength(JSON.stringify(item.id));
+    const bucketFor = (current: typeof chunk): WorkspaceEntryId[] => {
+      if (item.kind === "added") {
+        return current.added;
+      }
+      return item.kind === "changed" ? current.changed : current.removed;
+    };
+
+    let bucket = bucketFor(chunk);
+    let additionBytes = bucket.length === 0 ? itemBytes : itemBytes + 1;
+    if (
+      chunk.count > 0 &&
+      (chunk.count >= maxEntriesPerEvent ||
+        chunk.bytes + additionBytes > maxEventBytes)
+    ) {
+      events.push(chunk.event);
+      chunk = startChunk();
+      bucket = bucketFor(chunk);
+      additionBytes = itemBytes;
+    }
+    if (chunk.bytes + additionBytes > maxEventBytes) {
+      throw new InvalidWorkspaceInputError(
+        `Single workspace.entries.changed entry exceeds maxEventBytes (${maxEventBytes})`
+      );
+    }
+    bucket.push(item.id);
+    chunk.bytes += additionBytes;
+    chunk.count += 1;
+  }
+  if (chunk.count > 0) {
+    events.push(chunk.event);
   }
   return events;
 }

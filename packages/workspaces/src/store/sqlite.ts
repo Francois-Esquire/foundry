@@ -13,7 +13,16 @@ import {
   whyUnstorable,
 } from "@foundry/lib/sqlite";
 import { Turns } from "@foundry/lib/turns";
-import { and, asc, count, eq, getTableColumns, inArray } from "drizzle-orm";
+import {
+  and,
+  asc,
+  count,
+  eq,
+  getTableColumns,
+  inArray,
+  ne,
+  or,
+} from "drizzle-orm";
 import { WorkspaceConflictError } from "../errors";
 import type {
   WorkspaceEntry,
@@ -338,13 +347,14 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
     write: WorkspaceSave
   ): Promise<void> {
     if (write.createOnly === true) {
-      await this.#assertAbsent(transaction, write.workspace);
-    } else if (write.expectedUpdatedAt !== undefined) {
-      await this.#assertUpdatedAt(
+      await this.#createWorkspace(transaction, write.workspace);
+    } else if (write.expectedUpdatedAt === undefined) {
+      await this.#putWorkspace(transaction, write.workspace);
+    } else {
+      await this.#updateWorkspaceIfVersion(
         transaction,
-        write.workspace.id,
-        write.expectedUpdatedAt,
-        "Workspace changed before commit"
+        write.workspace,
+        write.expectedUpdatedAt
       );
     }
     await this.#deleteEntries(
@@ -353,7 +363,6 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
       (write.deleteEntries ?? []).filter(storableText)
     );
     await this.#putEntries(transaction, write.putEntries ?? []);
-    await this.#putWorkspace(transaction, write.workspace);
   }
 
   async #remove(
@@ -368,12 +377,31 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
           "Workspace changed before removal"
         );
       }
-      await this.#assertUpdatedAt(
-        transaction,
-        workspaceId,
-        write.expectedUpdatedAt,
-        "Workspace changed before removal"
-      );
+      const removed = await transaction
+        .delete(workspaces)
+        .where(
+          and(
+            eq(workspaces.scope, this.#scope),
+            eq(workspaces.id, workspaceId),
+            eq(workspaces.updatedAt, write.expectedUpdatedAt)
+          )
+        )
+        .returning({ id: workspaces.id });
+      if (removed.length === 0) {
+        throw new WorkspaceConflictError(
+          workspaceId,
+          "Workspace changed before removal"
+        );
+      }
+      await transaction
+        .delete(workspaceEntries)
+        .where(
+          and(
+            eq(workspaceEntries.scope, this.#scope),
+            eq(workspaceEntries.workspaceId, workspaceId)
+          )
+        );
+      return;
     }
     if (!storableText(workspaceId)) {
       return;
@@ -393,77 +421,76 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
       );
   }
 
-  async #assertAbsent(
+  async #createWorkspace(
     transaction: WorkspaceTransaction,
     workspace: WorkspaceRegistration
   ): Promise<void> {
-    const [byId] = await transaction
-      .select({ id: workspaces.id })
-      .from(workspaces)
-      .where(
-        and(eq(workspaces.scope, this.#scope), eq(workspaces.id, workspace.id))
-      )
-      .limit(1);
-    if (byId !== undefined) {
+    const inserted = await transaction
+      .insert(workspaces)
+      .values(rowOfWorkspace(this.#scope, workspace))
+      .onConflictDoNothing({ target: [workspaces.scope, workspaces.id] })
+      .returning({ id: workspaces.id });
+    if (inserted.length === 0) {
       throw new WorkspaceConflictError(
         workspace.id,
         "Workspace already exists"
       );
     }
-    const [byPath] = await transaction
+    const duplicateClaim =
+      workspace.source.sourceId === null
+        ? eq(workspaces.sourcePath, workspace.source.path)
+        : or(
+            eq(workspaces.sourcePath, workspace.source.path),
+            eq(workspaces.sourceId, workspace.source.sourceId)
+          );
+    const [incumbent] = await transaction
       .select({ id: workspaces.id })
       .from(workspaces)
       .where(
         and(
           eq(workspaces.scope, this.#scope),
-          eq(workspaces.sourcePath, workspace.source.path)
+          ne(workspaces.id, workspace.id),
+          duplicateClaim
         )
       )
       .limit(1);
-    if (byPath !== undefined) {
+    if (incumbent !== undefined) {
       throw new WorkspaceConflictError(
         workspace.id,
         "Workspace already exists"
       );
     }
-    if (workspace.source.sourceId !== null) {
-      const [bySourceId] = await transaction
-        .select({ id: workspaces.id })
-        .from(workspaces)
-        .where(
-          and(
-            eq(workspaces.scope, this.#scope),
-            eq(workspaces.sourceId, workspace.source.sourceId)
-          )
-        )
-        .limit(1);
-      if (bySourceId !== undefined) {
-        throw new WorkspaceConflictError(
-          workspace.id,
-          "Workspace already exists"
-        );
-      }
-    }
   }
 
-  async #assertUpdatedAt(
+  async #updateWorkspaceIfVersion(
     transaction: WorkspaceTransaction,
-    workspaceId: WorkspaceId,
-    expectedUpdatedAt: Date,
-    reason: string
+    workspace: WorkspaceRegistration,
+    expectedUpdatedAt: Date
   ): Promise<void> {
-    const [existing] = await transaction
-      .select({ updatedAt: workspaces.updatedAt })
-      .from(workspaces)
+    const updated = await transaction
+      .update(workspaces)
+      .set({
+        createdAt: workspace.createdAt,
+        lastReconciledAt: workspace.lastReconciledAt,
+        name: workspace.name,
+        sourceId: workspace.source.sourceId,
+        sourceKind: workspace.source.kind,
+        sourcePath: workspace.source.path,
+        updatedAt: workspace.updatedAt,
+      })
       .where(
-        and(eq(workspaces.scope, this.#scope), eq(workspaces.id, workspaceId))
+        and(
+          eq(workspaces.scope, this.#scope),
+          eq(workspaces.id, workspace.id),
+          eq(workspaces.updatedAt, expectedUpdatedAt)
+        )
       )
-      .limit(1);
-    if (
-      existing === undefined ||
-      existing.updatedAt.getTime() !== expectedUpdatedAt.getTime()
-    ) {
-      throw new WorkspaceConflictError(workspaceId, reason);
+      .returning({ id: workspaces.id });
+    if (updated.length === 0) {
+      throw new WorkspaceConflictError(
+        workspace.id,
+        "Workspace changed before commit"
+      );
     }
   }
 

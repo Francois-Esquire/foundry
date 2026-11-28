@@ -14,7 +14,6 @@ export interface ResolvedSource {
 
 export interface WorkspaceFileSystemCapabilities {
   readonly confined?: boolean;
-  readonly symlinks?: boolean;
 }
 
 export interface WorkspaceFileSystem<

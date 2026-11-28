@@ -269,7 +269,7 @@ describe("lifecycle", () => {
     }
 
     const adapter = new StatefulAdapter();
-    const workspaces = new Workspaces().extend({
+    const workspaces = new Workspaces({ observe: true }).extend({
       applies: () => true,
       identify: ({ stateful }: { readonly stateful: string }) => ({
         name: stateful,

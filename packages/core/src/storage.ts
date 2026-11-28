@@ -145,6 +145,7 @@ export function storageTree(entries: Iterable<StorageEntry>): StorageTree {
 }
 
 export interface EntryStats {
+  readonly bytes?: number;
   readonly type: StorageNode["type"] | "unknown";
 }
 

@@ -170,6 +170,32 @@ describe("sandbox coding tools", () => {
     );
   });
 
+  it("falls back to container.files.realpath when container.storage omits realpath", async () => {
+    const { container, contents, links } = fixture();
+    links.set("/workspace/outside", "/etc");
+    contents.set("/etc/secret", new TextEncoder().encode("outside secret"));
+    const mixed: CodingToolsContainer = {
+      ...container,
+      storage: {
+        lstat: async () => ({ type: "file" }),
+        readDirectory: async () => [],
+        readFile: container.files.readFile,
+        replaceFile: async () => undefined,
+        separator: "/",
+        writeFile: container.files.writeFile,
+      },
+    };
+    const tools = createCodingTools(mixed);
+    await expect(
+      call(tools, "read", { file_path: "outside/secret" })
+    ).rejects.toThrow("escapes");
+    await expect(
+      call(tools, "write", { content: "nope", file_path: "outside/new.txt" })
+    ).rejects.toThrow("escapes");
+    expect(container.files.readFile).not.toHaveBeenCalled();
+    expect(container.files.writeFile).not.toHaveBeenCalled();
+  });
+
   it("runs shell commands in the VM workspace and forwards turn cancellation", async () => {
     const { tools, container } = fixture();
     const { signal } = new AbortController();
