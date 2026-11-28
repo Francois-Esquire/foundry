@@ -32,21 +32,21 @@ describe("C1 adversarial regression guards", () => {
       holder: "replica-a",
       installationId: fixture.installationId,
       leaseExpiresAt: new Date("2026-11-28T01:00:00.000Z"),
-      now: new Date("2026-11-28T00:00:00.000Z"),
+      now: Date.parse("2026-11-28T00:00:00.000Z"),
       status: "starting",
     });
     await fixture.store.setInstallationContainerId({
       containerId: "ctr-live-a",
       expectedGeneration: active.generation,
       installationId: fixture.installationId,
-      now: new Date("2026-11-28T00:00:01.000Z"),
+      now: Date.parse("2026-11-28T00:00:01.000Z"),
     });
     const settled = await fixture.store.settleInstallationStatus({
       expectedGeneration: active.generation,
       holder: "replica-a",
       installationId: fixture.installationId,
       leaseExpiresAt: new Date("2026-11-28T01:00:00.000Z"),
-      now: new Date("2026-11-28T00:00:02.000Z"),
+      now: Date.parse("2026-11-28T00:00:02.000Z"),
       runtimeInstanceId: runtimeInstanceIdSchema.parse("rt-a"),
       status: "active",
     });
@@ -58,7 +58,7 @@ describe("C1 adversarial regression guards", () => {
     const supervisorB = createModuleProgramSupervisor({
       files: createStubFiles(),
       gateway: createModuleGateway({ store: fixture.store }),
-      now: () => new Date("2026-11-28T00:10:00.000Z"),
+      now: () => Date.parse("2026-11-28T00:10:00.000Z"),
       ownership: { holder: "replica-b", kind: "lease", ttlMs: 60_000 },
       removeContainer: () => Promise.resolve(),
       runtime: { start: startRuntime },
@@ -143,7 +143,7 @@ describe("C1 adversarial regression guards", () => {
     expect(await platform.programs.active(fixture.installationId)).toBeNull();
 
     mode = "hang";
-    const current = await fixture.store.loadGatewayContext(
+    const current = await fixture.store.getGatewayContext(
       fixture.installationId
     );
     if (current === null) {
@@ -154,7 +154,7 @@ describe("C1 adversarial regression guards", () => {
       holder: null,
       installationId: fixture.installationId,
       leaseExpiresAt: null,
-      now: new Date(),
+      now: Date.now(),
       status: "disabled",
     });
     await platform.programs.start({
@@ -183,7 +183,7 @@ describe("C1 adversarial regression guards", () => {
       expectedGeneration: fixture.installation.generation,
       holder: "replica-a",
       installationId: fixture.installationId,
-      now: new Date(),
+      now: Date.now(),
       status: "starting",
     });
     const runtimeInstanceId = runtimeInstanceIdSchema.parse("rt-gw-close");
@@ -191,7 +191,7 @@ describe("C1 adversarial regression guards", () => {
       expectedGeneration: starting.generation,
       holder: "replica-a",
       installationId: fixture.installationId,
-      now: new Date(),
+      now: Date.now(),
       runtimeInstanceId,
       status: "active",
     });

@@ -1,6 +1,12 @@
 import type { CommitEffects } from "@foundry/core/storage";
 import { sha256Hex } from "@foundry/lib/digest";
 import { canonicalizeJson } from "@foundry/lib/json";
+import {
+  assertExpectedRevision,
+  INITIAL_REVISION,
+  nextRevision,
+} from "@foundry/lib/revision";
+import { type Clock, systemClock } from "@foundry/lib/time";
 import { Turns } from "@foundry/lib/turns";
 import {
   AuthorizationDeniedError,
@@ -57,6 +63,7 @@ import { matchesPrincipal, narrows } from "./scope";
 import type {
   AuthorizationStore,
   AuthorizationStoreDurability,
+  RestrictionQuery,
 } from "./store/index";
 
 export type Outcome =
@@ -69,7 +76,7 @@ export type Outcome =
     };
 
 export interface AuthorizationOptions {
-  readonly clock?: () => number;
+  readonly clock?: Clock;
   readonly generateId?: (prefix: "grt" | "rst") => string;
   readonly isNarrowerDigest?: NarrowOptions["isNarrowerDigest"];
   readonly store: AuthorizationStore;
@@ -109,7 +116,7 @@ type AuthorizationTransactionResult =
 export class Authorization {
   readonly durability: AuthorizationStoreDurability;
   readonly #store: AuthorizationStore;
-  readonly #clock: () => number;
+  readonly #clock: Clock;
   readonly #generateId: (prefix: "grt" | "rst") => string;
   readonly #narrowOptions?: NarrowOptions;
   readonly #hub: EventHub;
@@ -119,7 +126,7 @@ export class Authorization {
   constructor(options: AuthorizationOptions, binding?: InternalBinding) {
     this.#store = options.store;
     this.durability = options.store.durability ?? "commit";
-    this.#clock = options.clock ?? (() => Date.now());
+    this.#clock = options.clock ?? systemClock;
     this.#generateId =
       options.generateId ?? ((prefix) => `${prefix}_${crypto.randomUUID()}`);
     if (options.isNarrowerDigest !== undefined) {
@@ -474,7 +481,7 @@ export class Authorization {
           at: now,
           reason: input.reason,
         },
-        revision: existing.revision + 1,
+        revision: nextRevision(existing.revision),
         state: "denied",
         updatedAt: now,
       };
@@ -516,7 +523,7 @@ export class Authorization {
         expectedGrantRevisions[grant.id] = grant.revision;
         return {
           ...grant,
-          revision: grant.revision + 1,
+          revision: nextRevision(grant.revision),
           revokedAt: now,
           ...(options.reason === undefined
             ? {}
@@ -562,7 +569,7 @@ export class Authorization {
       id: input.id ?? this.#nextRestrictionId(),
       kind: input.kind,
       reason: input.reason,
-      revision: 1,
+      revision: INITIAL_REVISION,
       scope: input.scope,
       updatedAt: now,
     };
@@ -610,12 +617,16 @@ export class Authorization {
     return this.#store.getGrant(id);
   }
 
+  getRestriction(id: RestrictionId): Promise<Restriction | null> {
+    return this.#store.getRestriction(id);
+  }
+
   listGrants(query?: GrantQuery): Promise<readonly Grant[]> {
     return this.#store.listGrants(query);
   }
 
-  listRestrictions(): Promise<readonly Restriction[]> {
-    return this.#store.listRestrictions();
+  listRestrictions(query?: RestrictionQuery): Promise<readonly Restriction[]> {
+    return this.#store.listRestrictions(query);
   }
 
   watch(listener: (event: AuthorizationEvent) => void): () => void {
@@ -806,7 +817,7 @@ export class Authorization {
       const remaining = member.usesRemaining - 1;
       updatedGrants.push({
         ...member,
-        revision: member.revision + 1,
+        revision: nextRevision(member.revision),
         state: remaining === 0 ? "exhausted" : "active",
         updatedAt: now,
         usesRemaining: remaining,
@@ -1039,7 +1050,7 @@ export class Authorization {
         ? {}
         : { expiresAt: tightened.expiresAt }),
       parentIds,
-      revision: existing.revision + 1,
+      revision: nextRevision(existing.revision),
       scope: tightened.scope,
       ...(tightened.sessionId === undefined
         ? {}
@@ -1386,7 +1397,7 @@ function buildGrant(fields: BuildGrantFields): Grant {
     ...(fields.reason === undefined ? {} : { reason: fields.reason }),
     requestedBy: fields.requestedBy,
     requiredApprovals: fields.requiredApprovals,
-    revision: 1,
+    revision: INITIAL_REVISION,
     scope: fields.scope,
     ...(fields.sessionId === undefined ? {} : { sessionId: fields.sessionId }),
     state: fields.state,
@@ -1509,16 +1520,12 @@ async function selectRevocationTargets(
     if (grant === null) {
       throw new AuthorizationNotFoundError("grant", target.grantId);
     }
-    if (
-      target.expectedRevision !== undefined &&
-      grant.revision !== target.expectedRevision
-    ) {
-      throw new AuthorizationRevisionError(
-        grant.id,
-        target.expectedRevision,
-        grant.revision
-      );
-    }
+    assertExpectedRevision(
+      grant.revision,
+      target.expectedRevision,
+      ({ actual, expected }) =>
+        new AuthorizationRevisionError(grant.id, expected as number, actual)
+    );
     return isRevocableState(grant.state) ? [grant] : [];
   }
   if (target.kind === "issuance") {

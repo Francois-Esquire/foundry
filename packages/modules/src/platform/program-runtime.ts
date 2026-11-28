@@ -1,3 +1,4 @@
+import { type Clock, systemClock } from "@foundry/lib/time";
 import type {
   SandboxEndpoint,
   SandboxServiceReadiness,
@@ -78,7 +79,7 @@ export interface CreateModuleProgramRuntimeOptions {
   ) => Promise<ModuleProgramContainer>;
   readonly fetch?: typeof globalThis.fetch;
   readonly healthCheckTimeoutMs?: number;
-  readonly now?: () => Date;
+  readonly now?: Clock;
   readonly readiness?: SandboxServiceReadiness;
   readonly transport: {
     connect(input: {
@@ -124,8 +125,7 @@ export function createModuleProgramRuntime(
 ): ModuleProgramRuntimeAdapter {
   const fetchImplementation = options.fetch ?? globalThis.fetch;
   const healthCheckTimeoutMs = options.healthCheckTimeoutMs ?? 5000;
-  const nowMs = () =>
-    options.now === undefined ? Date.now() : options.now().getTime();
+  const nowMs = options.now ?? systemClock;
   const readiness = options.readiness ?? DEFAULT_READINESS;
   const { acquireExisting } = options;
   if (

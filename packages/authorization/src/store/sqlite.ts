@@ -1,3 +1,4 @@
+import { checkExpectedRevisions } from "@foundry/lib/revision";
 import {
   assertScope,
   describeNumber,
@@ -348,16 +349,12 @@ export class SqliteAuthorizationStore implements AuthorizationStore {
         actualById.set(row.id, row.revision);
       }
     }
-    for (const [id, expectedRevision] of entries) {
-      const actual = actualById.get(id);
-      if (actual === undefined || actual !== expectedRevision) {
-        throw new AuthorizationRevisionError(
-          id as GrantId,
-          expectedRevision,
-          actual ?? null
-        );
-      }
-    }
+    checkExpectedRevisions(
+      expected as Readonly<Record<GrantId, number>>,
+      (id) => actualById.get(id),
+      ({ actual, expected: expectedRevision, id }) =>
+        new AuthorizationRevisionError(id, expectedRevision as number, actual)
+    );
   }
 
   async #createClaims(

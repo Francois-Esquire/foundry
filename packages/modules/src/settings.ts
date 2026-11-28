@@ -1,4 +1,5 @@
 import { byCodeUnit } from "@foundry/lib/ordering";
+import { ModuleError } from "./errors";
 
 const KIB = 1024;
 const MIB = 1024 * KIB;
@@ -92,14 +93,15 @@ export type ModuleSettingsResolution =
   | { readonly effective: EffectiveModuleSettings; readonly ok: true }
   | { readonly ok: false; readonly problems: readonly ModuleSettingProblem[] };
 
-export class ModuleSettingsError extends Error {
+export class ModuleSettingsError extends ModuleError {
   readonly problems: readonly ModuleSettingProblem[];
 
   constructor(problems: readonly ModuleSettingProblem[]) {
     super(
-      `Module settings cannot be met: ${problems.map((problem) => problem.message).join("; ")}`
+      "settings_invalid",
+      `Module settings cannot be met: ${problems.map((problem) => problem.message).join("; ")}`,
+      { details: { problems } }
     );
-    this.name = "ModuleSettingsError";
     this.problems = problems;
   }
 }

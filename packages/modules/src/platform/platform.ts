@@ -1,5 +1,6 @@
 import type { ArtifactSubstrate } from "@foundry/artifacts";
 import type { Authorization } from "@foundry/authorization";
+import type { Clock } from "@foundry/lib/time";
 import type { ContainerLifetime, Containers, Driver } from "@foundry/sandbox";
 import type { WaitUntil } from "../background-tasks";
 import type { InstallationId } from "../domain";
@@ -33,7 +34,7 @@ export interface CreateModulePlatformOptions {
   readonly fetch?: CreateContainerModuleProgramRuntimeOptions["fetch"];
   readonly files: ModuleInstallationFiles;
   readonly lifetime?: ContainerLifetime;
-  readonly now?: () => Date;
+  readonly now?: Clock;
   readonly observeInvocation?: (record: ModuleGatewayInvocationRecord) => void;
   readonly onSettledTransition?: (installationId: InstallationId) => void;
   readonly ownership?: ModuleOwnershipPolicy;
@@ -50,7 +51,7 @@ export function createModulePlatform(options: CreateModulePlatformOptions) {
     id: string,
     act: () => Promise<void>
   ): Promise<void> => {
-    if ((await containers.get(id)) !== undefined) {
+    if ((await containers.get(id)) !== null) {
       await act();
     }
   };
@@ -88,7 +89,7 @@ export function createModulePlatform(options: CreateModulePlatformOptions) {
     ...(options.ownership === undefined
       ? {}
       : { ownership: options.ownership }),
-    removeContainer: (id) => ifRecorded(id, () => containers.remove(id)),
+    removeContainer: (id) => ifRecorded(id, () => containers.delete(id)),
     runtime: createContainerModuleProgramRuntime({
       artifacts,
       ...(options.authorization === undefined

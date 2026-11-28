@@ -26,7 +26,7 @@ import type {
 import { MemoryArtifactStore } from "../store/memory";
 import { ownedWrite } from "../store/owned";
 
-const FORMAT_VERSION = 1;
+const FORMAT_VERSION = 2;
 const DEFAULT_LOCK_TIMEOUT_MS = 10_000;
 const REENTRY =
   "JsonArtifactStore was called from inside its own transaction; use the view passed to the transaction's work instead";
@@ -85,24 +85,25 @@ export class JsonArtifactStore implements ArtifactStore {
           return read((records) => records.commit(copy));
         },
         durability: "host",
-        findBlobByPath: (path) =>
-          read((records) => records.findBlobByPath(path)),
         findBlobs: (digest) => read((records) => records.findBlobs(digest)),
-        findContent: (artifactId, by) => {
+        findReferences: (id) => read((records) => records.findReferences(id)),
+        getArtifact: (id) => read((records) => records.getArtifact(id)),
+        getBlob: (id) => read((records) => records.getBlob(id)),
+        getBlobByPath: (path) => read((records) => records.getBlobByPath(path)),
+        getContent: (id) => read((records) => records.getContent(id)),
+        getContentByLookup: (artifactId, by) => {
           let owned: ContentLookup;
           try {
             owned = ownedContentLookup(by);
           } catch (error) {
             return Promise.reject(error);
           }
-          return read((records) => records.findContent(artifactId, owned));
+          return read((records) =>
+            records.getContentByLookup(artifactId, owned)
+          );
         },
-        findContentByTag: (artifactId, tag) =>
-          read((records) => records.findContentByTag(artifactId, tag)),
-        findReferences: (id) => read((records) => records.findReferences(id)),
-        getArtifact: (id) => read((records) => records.getArtifact(id)),
-        getBlob: (id) => read((records) => records.getBlob(id)),
-        getContent: (id) => read((records) => records.getContent(id)),
+        getContentByTag: (artifactId, tag) =>
+          read((records) => records.getContentByTag(artifactId, tag)),
         listArtifacts: (query) => {
           let owned: ArtifactListQuery;
           try {
@@ -147,27 +148,27 @@ export class JsonArtifactStore implements ArtifactStore {
     });
   }
 
-  async findBlobByPath(path: string): Promise<Blob | null> {
-    return (await this.#current()).findBlobByPath(path);
+  async getBlobByPath(path: string): Promise<Blob | null> {
+    return (await this.#current()).getBlobByPath(path);
   }
 
   async findBlobs(digest: string): Promise<readonly Blob[]> {
     return (await this.#current()).findBlobs(digest);
   }
 
-  async findContent(
+  async getContentByLookup(
     artifactId: ArtifactId,
     by: ContentLookup
   ): Promise<Content | null> {
     const owned = ownedContentLookup(by);
-    return (await this.#current()).findContent(artifactId, owned);
+    return (await this.#current()).getContentByLookup(artifactId, owned);
   }
 
-  async findContentByTag(
+  async getContentByTag(
     artifactId: ArtifactId,
     tag: string
   ): Promise<Content | null> {
-    return (await this.#current()).findContentByTag(artifactId, tag);
+    return (await this.#current()).getContentByTag(artifactId, tag);
   }
 
   async findReferences(id: BlobId): Promise<BlobReferences> {
@@ -282,10 +283,9 @@ async function fileVersion(path: string): Promise<string | undefined> {
   }
 }
 
-const DATE_TAG = "$date";
 const BYTES_TAG = "$bytes";
 const OBJECT_TAG = "$object";
-const TAGS: ReadonlySet<string> = new Set([BYTES_TAG, DATE_TAG, OBJECT_TAG]);
+const TAGS: ReadonlySet<string> = new Set([BYTES_TAG, OBJECT_TAG]);
 
 interface StoredRecords extends ArtifactRecords {
   readonly version: number;
@@ -317,9 +317,6 @@ function decodeRecords(text: string): ArtifactRecords {
 }
 
 function encodeValue(value: unknown): unknown {
-  if (value instanceof Date) {
-    return { [DATE_TAG]: value.toISOString() };
-  }
   if (value instanceof Uint8Array) {
     return { [BYTES_TAG]: bytesToBase64(value) };
   }
@@ -352,9 +349,6 @@ function decodeValue(value: unknown): unknown {
     const [tag, inner] = first;
     if (tag === OBJECT_TAG && isRecord(inner)) {
       return decodeEntries(Object.entries(inner));
-    }
-    if (tag === DATE_TAG && typeof inner === "string") {
-      return new Date(inner);
     }
     if (tag === BYTES_TAG && typeof inner === "string") {
       return base64ToBytes(inner);

@@ -17,6 +17,15 @@ export type {
   ResolveAgentContext,
 } from "./agents/preset";
 export { createAgentPreset, resolveAgent } from "./agents/preset";
+export {
+  MessageNotFoundError,
+  SESSION_ERROR_CODES,
+  SessionConflictError,
+  SessionError,
+  type SessionErrorCode,
+  SessionNotFoundError,
+  SessionValidationError,
+} from "./errors";
 export type {
   AgentHarnessSettings,
   AgentHarnessStream,

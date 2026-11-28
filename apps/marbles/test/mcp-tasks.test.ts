@@ -21,7 +21,11 @@ import {
 
 vi.mock("bun", () => ({ plugin: vi.fn() }));
 
-const clock = () => new Date("2026-10-29T00:00:00.000Z");
+let tick = Date.parse("2026-10-29T00:00:00.000Z");
+const clock = () => {
+  tick += 1;
+  return tick;
+};
 const MAX_PAGE = 200;
 
 const open: (() => Promise<void>)[] = [];
@@ -69,7 +73,9 @@ const taskShape = z
   })
   .loose();
 const batchResult = z.object({
-  tasks: z.array(taskShape.extend({ updatedAt: z.string() })),
+  tasks: z.array(
+    taskShape.extend({ revision: z.number(), updatedAt: z.number() })
+  ),
 });
 const page = z.object({
   items: z.array(z.object({ id: z.string(), title: z.string() }).loose()),
@@ -139,7 +145,7 @@ it("commits, returns, and filters tags over a workspace's own records", async ()
   const retagged = await call(client, "update_tasks", {
     updates: [
       {
-        expectedUpdatedAt: tagged?.updatedAt,
+        expectedRevision: tagged?.revision,
         id: tagged?.id,
         tags: [],
       },
@@ -170,9 +176,7 @@ it("publishes metadata as a JSON object and refuses a __proto__ key in it", asyn
     updates: [{ id: task.id, metadata }],
   });
   expect(result.isError).toBe(true);
-  expect(textOf(result)).toContain(
-    '"__proto__" is not allowed as a metadata key'
-  );
+  expect(textOf(result)).toContain('must not define own "__proto__" property');
   expect((await tasks.get(task.id))?.metadata).toEqual({ keep: 1 });
 });
 
@@ -241,7 +245,7 @@ it("creates, reads, updates, and removes tasks atomically", async () => {
   const done = await call(client, "update_tasks", {
     updates: [
       {
-        expectedUpdatedAt: design.updatedAt,
+        expectedRevision: design.revision,
         id: design.id,
         status: "completed",
       },
@@ -254,11 +258,11 @@ it("creates, reads, updates, and removes tasks atomically", async () => {
   expect(nowReady.items.map(({ id }) => id)).toEqual([epic.id, build.id]);
 
   const removed = await call(client, "remove_task", {
-    expectedUpdatedAt: build.updatedAt,
+    expectedRevision: build.revision,
     id: build.id,
   });
   expect(removed.isError).not.toBe(true);
-  expect(removed.structuredContent).toMatchObject({ task: { id: build.id } });
+  expect(removed.structuredContent).toEqual({ id: build.id });
   expect(await tasks.get(build.id)).toBeNull();
 });
 
@@ -277,14 +281,14 @@ it("refuses a stale token or an invalid batch and leaves the backlog unchanged",
       updates: [
         { id: second.id, title: "Lost update" },
         {
-          expectedUpdatedAt: first.updatedAt,
+          expectedRevision: first.revision,
           id: first.id,
           title: "Overwrite",
         },
       ],
     })
   );
-  expect(stale.code).toBe("conflict");
+  expect(stale.code).toBe("revision_conflict");
   expect(await tasks.list({ depth: 1 })).toEqual(before);
 
   const cycle = refused(
@@ -309,7 +313,7 @@ it("refuses a stale token or an invalid batch and leaves the backlog unchanged",
   const current = await call(client, "update_tasks", {
     updates: [
       {
-        expectedUpdatedAt: updated.updatedAt,
+        expectedRevision: updated.revision,
         id: first.id,
         status: "active",
       },
@@ -338,7 +342,7 @@ it("validates input before running anything, and answers refusals with a code", 
       {
         updates: [
           {
-            expectedUpdatedAt: "yesterday",
+            expectedRevision: "yesterday",
             id: "x",
             status: "open",
           },

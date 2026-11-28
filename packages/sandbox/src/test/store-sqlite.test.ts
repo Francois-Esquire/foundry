@@ -356,8 +356,8 @@ describe("the SQLite container store", () => {
       await store.commit({ putContainers: lookalikes });
       const key = bad("x").slice(0, 2);
 
-      expect(await store.get(key)).toBeUndefined();
-      expect(await store.get(bad(""))).toBeUndefined();
+      expect(await store.get(key)).toBeNull();
+      expect(await store.get(bad(""))).toBeNull();
       await store.commit({ deleteContainers: [key, bad("")] });
       expect(await store.list()).toStrictEqual(lookalikes);
     }

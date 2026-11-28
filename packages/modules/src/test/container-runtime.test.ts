@@ -38,7 +38,7 @@ async function fixture(manifest: object = VALID_MANIFEST) {
   const module = defineModule({ artifact, id: moduleIdSchema.parse("notes") });
   const store = new Modules();
   await store.registerModule({ module });
-  const version = await createModuleVersions({ artifacts, store }).load({
+  const version = await createModuleVersions({ artifacts, store }).get({
     contentId: content.id,
     moduleId: module.id,
   });
@@ -48,7 +48,7 @@ async function fixture(manifest: object = VALID_MANIFEST) {
   const installationId = installationIdSchema.parse("installation-runtime");
   await store.createInstallation({
     id: installationId,
-    now: new Date(),
+    now: Date.now(),
     version,
   });
   const root = await realpath(await mkdtemp(join(tmpdir(), "module-runtime-")));
@@ -257,14 +257,14 @@ describe("Module container runtime", () => {
       const { generation } = await f.options.store.beginInstallationTransition({
         expectedGeneration: 0,
         installationId,
-        now: new Date(),
+        now: Date.now(),
         status: "starting",
       });
       await f.options.store.setInstallationContainerId({
         containerId: retained.id,
         expectedGeneration: generation,
         installationId,
-        now: new Date(),
+        now: Date.now(),
       });
       const platform = createNodeModulePlatform({
         artifacts: f.artifacts,
@@ -295,7 +295,7 @@ describe("Module container runtime", () => {
       const runtime = createContainerModuleProgramRuntime(f.options);
       const handle = await runtime.start(f.input);
       const row = (
-        await f.options.store.loadGatewayContext(f.input.installationId)
+        await f.options.store.getGatewayContext(f.input.installationId)
       )?.installation;
       expect(row?.containerId).toBe(handle.runtimeInstanceId);
       expect(f.native.handles[0]?.spec).toMatchObject({
@@ -360,20 +360,20 @@ describe("Module container runtime", () => {
           },
         },
         contentId: f.input.version.contentId,
-        expectedUpdatedAt: current.updatedAt,
+        expectedRevision: current.revision,
       });
       const next = await f.artifacts.freeze(ready.id, { tag: "2.0.0" });
       const version = await createModuleVersions({
         artifacts: f.artifacts,
         store: f.options.store,
-      }).load({ contentId: next.id, moduleId: f.module.id });
+      }).get({ contentId: next.id, moduleId: f.module.id });
       if (version === null) {
         throw new Error("Expected next version");
       }
       const selected = await f.options.store.selectInstallationVersion({
         expectedGeneration: 0,
         installationId: f.input.installationId,
-        now: new Date(),
+        now: Date.now(),
         version,
       });
       const again = await runtime.start({
@@ -528,7 +528,7 @@ describe("Module container runtime", () => {
       const runtime = createContainerModuleProgramRuntime(f.options);
       const first = await runtime.start(f.input);
       await first.stop("stopped");
-      await f.registry.remove(first.runtimeInstanceId);
+      await f.registry.delete(first.runtimeInstanceId);
       const restart = vi.spyOn(f.options.containers, "restart");
 
       const second = await runtime.start(f.input);
@@ -539,7 +539,7 @@ describe("Module container runtime", () => {
         second.runtimeInstanceId,
       ]);
       expect(
-        (await f.options.store.loadGatewayContext(f.input.installationId))
+        (await f.options.store.getGatewayContext(f.input.installationId))
           ?.installation.containerId
       ).toBe(second.runtimeInstanceId);
       await second.stop("complete");
@@ -555,7 +555,7 @@ describe("Module container runtime", () => {
       const first = await runtime.start(f.input);
       await first.stop("stopped");
       const failure = new SandboxError(
-        "invalid-contract",
+        "invalid_contract",
         `container ${first.runtimeInstanceId} does not exist`
       );
       vi.spyOn(f.options.containers, "restart").mockRejectedValueOnce(failure);
@@ -568,7 +568,7 @@ describe("Module container runtime", () => {
         first.runtimeInstanceId,
       ]);
       expect(
-        (await f.options.store.loadGatewayContext(f.input.installationId))
+        (await f.options.store.getGatewayContext(f.input.installationId))
           ?.installation.containerId
       ).toBe(first.runtimeInstanceId);
     } finally {
@@ -596,16 +596,16 @@ describe("Module container runtime", () => {
     try {
       const containers = {
         ...f.options.containers,
-        remove: vi
-          .fn<Containers["remove"]>()
+        delete: vi
+          .fn<Containers["delete"]>()
           .mockRejectedValueOnce(new Error("row cleanup failed"))
-          .mockImplementation((id) => f.registry.remove(id)),
+          .mockImplementation((id) => f.registry.delete(id)),
         start: async (...args: Parameters<Containers["start"]>) => {
           const handle = await f.options.containers.start(...args);
           await f.options.store.beginInstallationTransition({
             expectedGeneration: 0,
             installationId: f.input.installationId,
-            now: new Date(),
+            now: Date.now(),
             status: "starting",
           });
           return handle;
@@ -629,7 +629,7 @@ describe("Module container runtime", () => {
       await failure.cleanup();
       expect(await f.registry.list()).toEqual([]);
       expect(
-        (await f.options.store.loadGatewayContext(f.input.installationId))
+        (await f.options.store.getGatewayContext(f.input.installationId))
           ?.installation.containerId
       ).toBeNull();
     } finally {

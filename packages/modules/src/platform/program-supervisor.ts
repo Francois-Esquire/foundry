@@ -1,6 +1,7 @@
 import type { ContentId } from "@foundry/artifacts";
 import { withAbort } from "@foundry/lib/abort";
 import { KeyedQueue } from "@foundry/lib/keyed-queue";
+import { type Clock, systemClock } from "@foundry/lib/time";
 import { createBackgroundTasks, type WaitUntil } from "../background-tasks";
 import type { Installation, InstallationId, ModuleVersion } from "../domain";
 import type {
@@ -58,7 +59,7 @@ export {
 export interface CreateModuleProgramSupervisorOptions {
   readonly files: ModuleInstallationFiles;
   readonly gateway: ModuleGateway;
-  readonly now?: () => Date;
+  readonly now?: Clock;
   readonly onSettledTransition?: (installationId: InstallationId) => void;
   readonly ownership?: ModuleOwnershipPolicy;
   readonly removeContainer: (containerId: string) => Promise<void>;
@@ -67,7 +68,7 @@ export interface CreateModuleProgramSupervisorOptions {
   readonly stopRetainedContainer: (containerId: string) => Promise<void>;
   readonly store: ModuleCommands;
   readonly teardownObservationMs?: number;
-  readonly versions: Pick<ModuleVersions, "load">;
+  readonly versions: Pick<ModuleVersions, "get">;
   readonly waitUntil?: WaitUntil;
 }
 
@@ -86,7 +87,7 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
   readonly #closing = new AbortController();
   readonly #background;
   readonly #ownership: ResolvedModuleOwnership;
-  readonly #now: () => Date;
+  readonly #now: Clock;
   readonly #notifySettled: (installationId: InstallationId) => void;
   private readonly options: CreateModuleProgramSupervisorOptions;
 
@@ -94,7 +95,7 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
     this.options = options;
     this.#ownership = resolveModuleOwnership(options.ownership);
     this.#background = createBackgroundTasks(options.waitUntil);
-    this.#now = options.now ?? (() => new Date());
+    this.#now = options.now ?? systemClock;
     this.#notifySettled = settledTransitionNotifier(
       options.onSettledTransition
     );
@@ -241,7 +242,7 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
     return this.#turns.run(request.installationId, async () => {
       const current =
         request.expectedGeneration === undefined
-          ? await this.options.store.loadGatewayContext(request.installationId)
+          ? await this.options.store.getGatewayContext(request.installationId)
           : undefined;
       const expectedGeneration =
         request.expectedGeneration ?? current?.installation.generation;
@@ -536,7 +537,7 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
     if (active === undefined) {
       return Promise.resolve(null);
     }
-    return resolveActiveViewEndpoint(active, this.#now().getTime());
+    return resolveActiveViewEndpoint(active, this.#now());
   }
 
   async shutdown(reason: string): Promise<void> {
@@ -838,7 +839,7 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
   ): Promise<ModuleVersion> {
     let version: ModuleVersion | null;
     try {
-      version = await this.options.versions.load({
+      version = await this.options.versions.get({
         contentId,
         moduleId: installation.moduleId,
       });
@@ -888,7 +889,7 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
     installationId: InstallationId,
     expectedGeneration: number
   ): Promise<Installation> {
-    const context = await this.options.store.loadGatewayContext(installationId);
+    const context = await this.options.store.getGatewayContext(installationId);
     if (context === null) {
       throw supervisorError(
         "installation-not-found",
@@ -907,9 +908,9 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
   async #startingAt(
     installationId: InstallationId,
     generation: number,
-    registry: Pick<ModuleCommands, "loadGatewayContext"> = this.options.store
+    registry: Pick<ModuleCommands, "getGatewayContext"> = this.options.store
   ): Promise<boolean> {
-    const context = await registry.loadGatewayContext(installationId);
+    const context = await registry.getGatewayContext(installationId);
     return (
       context?.installation.generation === generation &&
       context.installation.status === "starting"

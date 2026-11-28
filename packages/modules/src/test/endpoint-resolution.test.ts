@@ -279,7 +279,7 @@ describe("Remote SandboxEndpoint resolution, proxied paths, IPv6, and viewEndpoi
           },
         }),
       fetch: vi.fn<typeof fetch>(() => Promise.resolve(new Response("ok"))),
-      now: () => new Date(currentTimeMs),
+      now: () => currentTimeMs,
       transport: {
         connect: () => Promise.resolve(createIdleTransport().transport),
       },
@@ -291,7 +291,7 @@ describe("Remote SandboxEndpoint resolution, proxied paths, IPv6, and viewEndpoi
     const supervisor = createModuleProgramSupervisor({
       files: createStubFiles(),
       gateway,
-      now: () => new Date(currentTimeMs),
+      now: () => currentTimeMs,
       removeContainer: () => Promise.resolve(),
       runtime,
       stopRetainedContainer: () => Promise.resolve(),

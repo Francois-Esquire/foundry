@@ -1,4 +1,5 @@
 import type { ContentId } from "@foundry/artifacts";
+import type { Clock, Timestamp } from "@foundry/lib/time";
 import type {
   Installation,
   InstallationId,
@@ -40,7 +41,7 @@ export interface ActiveProgramRecord {
 export function startLeaseRenewal(input: {
   readonly active: ActiveProgramRecord;
   readonly installationId: InstallationId;
-  readonly now: () => Date;
+  readonly now: Clock;
   readonly onLeaseLost: (active: ActiveProgramRecord) => void;
   readonly ownership: ResolvedModuleOwnership;
   readonly store: Pick<ModuleCommands, "setInstallationLease">;
@@ -88,13 +89,13 @@ export function startLeaseRenewal(input: {
     input.onLeaseLost(input.active);
   };
 
-  const isExpiredAt = (now: Date): boolean => {
+  const isExpiredAt = (now: Timestamp): boolean => {
     const expiresAt = input.active.leaseExpiresAt;
     if (expiresAt === null) {
       return false;
     }
     const ms = expiresAt.getTime();
-    return Number.isNaN(ms) || ms <= now.getTime();
+    return Number.isNaN(ms) || ms <= now;
   };
 
   const armExpiryTimer = () => {
@@ -111,7 +112,7 @@ export function startLeaseRenewal(input: {
       loseLease();
       return;
     }
-    const delayMs = Math.max(0, ms - input.now().getTime());
+    const delayMs = Math.max(0, ms - input.now());
     expiryTimer = setTimeout(() => {
       expiryTimer = undefined;
       if (!stopped && isExpiredAt(input.now())) {
@@ -189,13 +190,13 @@ export async function attachLiveProgram(input: {
     installation: Installation,
     contentId: ContentId
   ) => Promise<ModuleVersion>;
-  readonly now: () => Date;
+  readonly now: Clock;
   readonly ownership: ResolvedModuleOwnership;
   readonly runtime: ModuleProgramRuntimeAdapter;
   readonly signal: AbortSignal;
   readonly store: Pick<
     ModuleCommands,
-    "loadGatewayContext" | "setInstallationLease"
+    "getGatewayContext" | "setInstallationLease"
   >;
 }): Promise<ActiveProgramRecord> {
   const attachRuntime = input.runtime.attach;
@@ -254,7 +255,7 @@ export async function attachLiveProgram(input: {
 export async function detachLiveProgram(input: {
   readonly active: ActiveProgramRecord;
   readonly installationId: InstallationId;
-  readonly now: () => Date;
+  readonly now: Clock;
   readonly ownership: ResolvedModuleOwnership;
   readonly reason: string;
   readonly store: Pick<ModuleCommands, "setInstallationLease">;
@@ -316,11 +317,11 @@ async function loadAttachTarget(input: {
     installation: Installation,
     contentId: ContentId
   ) => Promise<ModuleVersion>;
-  readonly now: () => Date;
+  readonly now: Clock;
   readonly ownership: ResolvedModuleOwnership;
-  readonly store: Pick<ModuleCommands, "loadGatewayContext">;
+  readonly store: Pick<ModuleCommands, "getGatewayContext">;
 }) {
-  const context = await input.store.loadGatewayContext(input.installationId);
+  const context = await input.store.getGatewayContext(input.installationId);
   if (context === null) {
     throw supervisorError(
       "installation-not-found",
@@ -372,7 +373,7 @@ async function loadAttachTarget(input: {
 
 async function recordAttachedLease(
   input: {
-    readonly now: () => Date;
+    readonly now: Clock;
     readonly ownership: ResolvedModuleOwnership;
     readonly store: Pick<ModuleCommands, "setInstallationLease">;
   },

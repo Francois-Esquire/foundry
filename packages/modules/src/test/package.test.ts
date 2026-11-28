@@ -148,7 +148,7 @@ describe("Module Package", () => {
       })
     ).rejects.toThrow("must be a file or directory");
     expect(await artifacts.get(source.artifact.id)).toBeNull();
-    expect(await modules.loadModule(source.module.id)).toBeNull();
+    expect(await modules.getModule(source.module.id)).toBeNull();
   });
 
   it("preserves source links and empty output directories", async () => {
@@ -209,12 +209,12 @@ describe("Module Package", () => {
         }))
       ),
     });
-    expect(await modules.loadModule(source.module.id)).toEqual(source.module);
-    expect(await modules.loadRetainedManifest(imported.contentId)).toEqual(
+    expect(await modules.getModule(source.module.id)).toEqual(source.module);
+    expect(await modules.getRetainedManifest(imported.contentId)).toEqual(
       imported.manifest
     );
     expect(
-      await createModuleVersions({ artifacts: target, store: modules }).load({
+      await createModuleVersions({ artifacts: target, store: modules }).get({
         contentId: imported.contentId,
         moduleId: source.module.id,
       })
@@ -232,10 +232,10 @@ describe("Module Package", () => {
       modules,
     });
 
-    expect(await modules.loadModule(source.module.id)).toEqual(source.module);
+    expect(await modules.getModule(source.module.id)).toEqual(source.module);
     expect(await modules.listRetainedManifests()).toEqual([]);
     expect(
-      await createModuleVersions({ artifacts: target, store: modules }).load({
+      await createModuleVersions({ artifacts: target, store: modules }).get({
         contentId: imported.contentId,
         moduleId: source.module.id,
       })
@@ -276,7 +276,7 @@ describe("Module Package", () => {
       const reloaded = await createModuleVersions({
         artifacts: target,
         store: modules,
-      }).load({ contentId: imported.contentId, moduleId: source.module.id });
+      }).get({ contentId: imported.contentId, moduleId: source.module.id });
       expect(reloaded).toEqual(imported);
     }
   );
@@ -292,7 +292,7 @@ describe("Module Package", () => {
       modules,
     });
 
-    expect(await modules.loadRetainedManifest(imported.contentId)).toEqual(
+    expect(await modules.getRetainedManifest(imported.contentId)).toEqual(
       source.version.manifest
     );
   });
@@ -313,7 +313,7 @@ describe("Module Package", () => {
       })
     ).rejects.toThrow("disagrees with its embedded source");
     expect(await target.get(source.artifact.id)).toBeNull();
-    expect(await modules.loadModule(source.module.id)).toBeNull();
+    expect(await modules.getModule(source.module.id)).toBeNull();
     expect(await modules.listRetainedManifests()).toEqual([]);
   });
 
@@ -664,9 +664,9 @@ describe("Module Package", () => {
 
       expect(await state(target.system, "shared-artifact")).toEqual(before);
       expect(
-        await registry.loadModule(moduleIdSchema.parse("foreign"))
+        await registry.getModule(moduleIdSchema.parse("foreign"))
       ).toBeNull();
-      expect(await registry.loadModule(owner.id)).toEqual(owner);
+      expect(await registry.getModule(owner.id)).toEqual(owner);
     });
 
     it("a Module id registered on another Artifact", async () => {
@@ -712,7 +712,7 @@ describe("Module Package", () => {
       ).rejects.toBeInstanceOf(ModuleCrossStoreError);
       expect(await state(target.system, "shared-artifact")).toEqual(before);
       expect(
-        await registry.loadModule(moduleIdSchema.parse("joined"))
+        await registry.getModule(moduleIdSchema.parse("joined"))
       ).toBeNull();
     });
   });
@@ -730,7 +730,7 @@ describe("Module Package", () => {
       importModulePackage({ artifacts, encoded: text, modules })
     ).rejects.toThrow("injected Module persistence failure");
     expect(await artifacts.get(source.artifact.id)).not.toBeNull();
-    expect(await registry.loadModule(source.module.id)).toBeNull();
+    expect(await registry.getModule(source.module.id)).toBeNull();
 
     refusing.on = false;
     const imported = await importModulePackage({
@@ -738,8 +738,8 @@ describe("Module Package", () => {
       encoded: text,
       modules,
     });
-    expect(await registry.loadModule(source.module.id)).toEqual(source.module);
-    expect(await registry.loadRetainedManifest(imported.contentId)).toEqual(
+    expect(await registry.getModule(source.module.id)).toEqual(source.module);
+    expect(await registry.getRetainedManifest(imported.contentId)).toEqual(
       imported.manifest
     );
   });
@@ -756,7 +756,7 @@ describe("Module Package", () => {
         modules: registry,
       })
     ).rejects.toThrow("simulated Artifact commit failure");
-    expect(await registry.loadModule(source.module.id)).toBeNull();
+    expect(await registry.getModule(source.module.id)).toBeNull();
 
     failing.fail = false;
     const imported = await importModulePackage({
@@ -764,7 +764,7 @@ describe("Module Package", () => {
       encoded: text,
       modules: registry,
     });
-    expect(await registry.loadModule(source.module.id)).toEqual(source.module);
+    expect(await registry.getModule(source.module.id)).toEqual(source.module);
     expect(
       await failing.artifacts.getContent(imported.contentId)
     ).not.toBeNull();

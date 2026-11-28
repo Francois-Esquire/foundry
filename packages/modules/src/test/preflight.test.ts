@@ -68,7 +68,7 @@ function grant(constraintsDigest: string): InstallationGrant {
   return {
     capability: "host.network.fetch",
     constraintsDigest,
-    createdAt: new Date(0),
+    createdAt: 0,
     version: 1,
   };
 }

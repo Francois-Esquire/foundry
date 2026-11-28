@@ -120,7 +120,13 @@ async function serve(
   hostedIds: readonly string[] = ["own"]
 ): Promise<Recorded> {
   const calls: unknown[][] = [];
-  const tasks = new Tasks({ clock: () => new Date("2026-10-29T00:00:00Z") });
+  let now = Date.parse("2026-10-29T00:00:00Z");
+  const tasks = new Tasks({
+    clock: () => {
+      now += 1;
+      return now;
+    },
+  });
   const queued = new Map<string, DispatchInfo>();
   const workspace = {
     cancelRun: (runId: string) => {
@@ -410,6 +416,7 @@ it("lists tasks offline with updatedAt by default, projecting nested subtasks", 
       {
         id: epic.id,
         parentId: null,
+        revision: epic.revision,
         status: "open",
         tags: ["big"],
         title: "Epic",
@@ -418,6 +425,7 @@ it("lists tasks offline with updatedAt by default, projecting nested subtasks", 
       {
         id: child.id,
         parentId: epic.id,
+        revision: child.revision,
         status: "open",
         tags: [],
         title: "Child",
@@ -720,6 +728,7 @@ it("gets a definition by name, a task with opt-in dependencies, and a run's full
     "metadata",
     "parentId",
     "path",
+    "revision",
     "settledAt",
     "status",
     "tags",

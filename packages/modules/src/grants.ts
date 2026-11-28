@@ -145,7 +145,7 @@ export function grantToInstallationGrant(
   return Object.freeze({
     capability,
     constraintsDigest: grant.scope.constraintsDigest,
-    createdAt: new Date(grant.createdAt),
+    createdAt: grant.createdAt,
     version,
   });
 }

@@ -1,10 +1,11 @@
 import type { InstanceIdentity } from "@foundry/lib/instance-identity";
 import type { JsonValue } from "@foundry/lib/json";
+import type { Timestamp } from "@foundry/lib/time";
 import { Data } from "effect";
 
 export type ScheduleId = string;
 export type OccurrenceId = `${ScheduleId}:${number}`;
-export type Instant = number;
+export type Instant = Timestamp;
 
 export type Weekday = "sun" | "mon" | "tue" | "wed" | "thu" | "fri" | "sat";
 

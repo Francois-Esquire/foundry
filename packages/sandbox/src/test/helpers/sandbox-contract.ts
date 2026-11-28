@@ -114,7 +114,7 @@ export function runSandboxContract(options: SandboxContractOptions): void {
         );
         await expect(
           sandbox.files.writeFile("../../host.txt", "blocked")
-        ).rejects.toMatchObject({ code: "invalid-contract" });
+        ).rejects.toMatchObject({ code: "invalid_contract" });
       }));
   });
 }

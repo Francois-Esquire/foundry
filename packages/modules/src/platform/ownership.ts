@@ -2,6 +2,7 @@ import {
   type OwnerLiveness,
   ownerStateOf,
 } from "@foundry/lib/process-identity";
+import type { Timestamp } from "@foundry/lib/time";
 import type { Installation } from "../domain";
 import { decodeProcessHolder, encodeProcessHolder } from "./program-teardown";
 
@@ -89,17 +90,15 @@ export function resolveModuleOwnership(
 
 export function leaseExpiryAt(
   ownership: ResolvedModuleOwnership,
-  now: Date
+  now: Timestamp
 ): Date | null {
-  return ownership.ttlMs === undefined
-    ? null
-    : new Date(now.getTime() + ownership.ttlMs);
+  return ownership.ttlMs === undefined ? null : new Date(now + ownership.ttlMs);
 }
 
 export function canClaimInstallationLease(
   installation: Installation,
   claimantHolder: string | null,
-  now: Date
+  now: Timestamp
 ): boolean {
   if (installation.holder === null) {
     return true;
@@ -108,7 +107,7 @@ export function canClaimInstallationLease(
     return true;
   }
   if (installation.leaseExpiresAt !== null) {
-    return installation.leaseExpiresAt.getTime() <= now.getTime();
+    return installation.leaseExpiresAt.getTime() <= now;
   }
   return false;
 }
@@ -116,7 +115,7 @@ export function canClaimInstallationLease(
 export async function isInstallationOwnerDead(
   ownership: ResolvedModuleOwnership,
   installation: Installation,
-  now: Date
+  now: Timestamp
 ): Promise<boolean> {
   const { policy } = ownership;
   if (policy.kind === "custom") {
@@ -125,7 +124,7 @@ export async function isInstallationOwnerDead(
   if (policy.kind === "process") {
     if (installation.holder === null) {
       if (installation.leaseExpiresAt !== null) {
-        return installation.leaseExpiresAt.getTime() <= now.getTime();
+        return installation.leaseExpiresAt.getTime() <= now;
       }
       return true;
     }
@@ -140,12 +139,12 @@ export async function isInstallationOwnerDead(
       }
     }
     if (installation.leaseExpiresAt !== null) {
-      return installation.leaseExpiresAt.getTime() <= now.getTime();
+      return installation.leaseExpiresAt.getTime() <= now;
     }
     return false;
   }
   if (installation.leaseExpiresAt !== null) {
-    return installation.leaseExpiresAt.getTime() <= now.getTime();
+    return installation.leaseExpiresAt.getTime() <= now;
   }
   if (installation.holder !== null) {
     return false;

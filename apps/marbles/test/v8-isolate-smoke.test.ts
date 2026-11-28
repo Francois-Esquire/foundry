@@ -273,10 +273,10 @@ globalThis.__smokeResult = (async () => {
     artifactId: createdArtifact.id,
     changes: { put: { "hello.txt": { bytes: "world-2" } } },
     contentId: createdArtifact.content!.id,
-    expectedUpdatedAt: createdArtifact.content!.updatedAt,
+    expectedRevision: createdArtifact.content!.revision,
   });
   const frozen = await artifacts.freeze(revised.id, {
-    expectedUpdatedAt: revised.updatedAt,
+    expectedRevision: revised.revision,
     tag: "v1",
   });
   const rawBytes = new Uint8Array([1, 2, 3]);
@@ -323,7 +323,7 @@ globalThis.__smokeResult = (async () => {
   });
   const blockedAvail = await tasks.availability(dependentTask.id);
   const readyBefore = await tasks.ready();
-  await tasks.remove(dependentTask.id);
+  await tasks.delete(dependentTask.id);
   const taskChecks = {
     blockedKind: blockedAvail?.kind,
     readyCount: readyBefore.items.length,
@@ -347,7 +347,7 @@ globalThis.__smokeResult = (async () => {
     type: MODULE_MIME,
   });
   const modFrozen = await moduleArtifacts.freeze(modArtifact.content!.id, {
-    expectedUpdatedAt: modArtifact.content!.updatedAt,
+    expectedRevision: modArtifact.content!.revision,
     tag: "1.0.0",
   });
   const modRecord = defineModule({
@@ -364,14 +364,14 @@ globalThis.__smokeResult = (async () => {
     artifacts: moduleArtifacts,
     store: modules,
   });
-  const modVersion = await modVersions.load({
+  const modVersion = await modVersions.get({
     contentId: modFrozen.id,
     moduleId: modRecord.id,
   });
   const modInstId = installationIdSchema.parse("smoke-inst-1");
   await modules.createInstallation({
     id: modInstId,
-    now: new Date("2026-11-28T00:00:00.000Z"),
+    now: Date.parse("2026-11-28T00:00:00.000Z"),
     version: modVersion!,
   });
   const listedModules = await modules.listModules();

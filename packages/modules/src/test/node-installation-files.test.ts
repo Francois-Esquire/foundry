@@ -604,12 +604,12 @@ describe("Module Installation files", () => {
       }) as ModuleProgramRuntimeAdapter["start"] as never);
       await ensureInstallation({
         installationId,
-        now: new Date(0),
+        now: 0,
         store: module.store,
         version,
       });
       const generation = async () =>
-        (await module.store.loadGatewayContext(installationId))?.installation
+        (await module.store.getGatewayContext(installationId))?.installation
           .generation ?? -1;
       return { ...module, directory, ephemeral, generation, seen, stop };
     }

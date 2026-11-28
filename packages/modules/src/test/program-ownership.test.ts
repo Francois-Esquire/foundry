@@ -72,14 +72,14 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
     });
 
     const initialLease = (
-      await fixture.store.loadGatewayContext(fixture.installationId)
+      await fixture.store.getGatewayContext(fixture.installationId)
     )?.installation.leaseExpiresAt;
     expect(initialLease).toBeInstanceOf(Date);
 
     await new Promise((resolve) => setTimeout(resolve, 130));
 
     const renewedLease = (
-      await fixture.store.loadGatewayContext(fixture.installationId)
+      await fixture.store.getGatewayContext(fixture.installationId)
     )?.installation.leaseExpiresAt;
     expect(renewedLease?.getTime()).toBeGreaterThan(
       initialLease?.getTime() ?? 0
@@ -93,7 +93,7 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
     await recovery.normalizeInterrupted();
 
     expect(
-      (await fixture.store.loadGatewayContext(fixture.installationId))
+      (await fixture.store.getGatewayContext(fixture.installationId))
         ?.installation
     ).toMatchObject({
       generation: 1,
@@ -138,7 +138,7 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
       stopService
     );
     let nowMs = Date.parse("2026-11-28T12:00:00.000Z");
-    const clock = () => new Date(nowMs);
+    const clock = () => nowMs;
 
     const platformA = createModulePlatform({
       artifacts: fixture.artifacts,
@@ -199,7 +199,7 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
 
     await platformB.recovery.normalizeInterrupted();
     expect(
-      (await fixture.store.loadGatewayContext(fixture.installationId))
+      (await fixture.store.getGatewayContext(fixture.installationId))
         ?.installation
     ).toMatchObject({
       generation: 1,
@@ -212,7 +212,7 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
     });
     expect(attached).toEqual(started);
     expect(
-      (await fixture.store.loadGatewayContext(fixture.installationId))
+      (await fixture.store.getGatewayContext(fixture.installationId))
         ?.installation
     ).toMatchObject({
       generation: 1,
@@ -230,7 +230,7 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
     });
     expect(reattached).toEqual(started);
     expect(
-      (await fixture.store.loadGatewayContext(fixture.installationId))
+      (await fixture.store.getGatewayContext(fixture.installationId))
         ?.installation
     ).toMatchObject({
       generation: 1,
@@ -253,7 +253,7 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
 
     await mod.store.createInstallation({
       id: installationId,
-      now: new Date(nowMs - 65_000),
+      now: nowMs - 65_000,
       version: v1,
     });
     await mod.store.beginInstallationTransition({
@@ -261,7 +261,7 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
       holder: "replica-a",
       installationId,
       leaseExpiresAt: new Date(nowMs - 1000),
-      now: new Date(nowMs - 65_000),
+      now: nowMs - 65_000,
       status: "starting",
     });
     await mod.store.settleInstallationStatus({
@@ -269,7 +269,7 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
       holder: "replica-a",
       installationId,
       leaseExpiresAt: new Date(nowMs - 1000),
-      now: new Date(nowMs - 65_000),
+      now: nowMs - 65_000,
       runtimeInstanceId: runtimeInstanceIdSchema.parse("rt-race"),
       status: "active",
     });
@@ -287,7 +287,7 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
             holder: "replica-a",
             installationId,
             leaseExpiresAt: new Date(nowMs + 60_000),
-            now: new Date(nowMs),
+            now: nowMs,
             runtimeInstanceId: runtimeInstanceIdSchema.parse("rt-race"),
           });
         }
@@ -296,7 +296,7 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
     );
 
     const recovery = createModuleRuntimeRecovery({
-      now: () => new Date(nowMs),
+      now: () => nowMs,
       ownership: { holder: "replica-b", kind: "lease", ttlMs: 60_000 },
       store: mod.store,
       supervisor: mod.programs,
@@ -305,7 +305,7 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
     await recovery.normalizeInterrupted();
 
     expect(
-      (await mod.store.loadGatewayContext(installationId))?.installation
+      (await mod.store.getGatewayContext(installationId))?.installation
     ).toMatchObject({
       generation: 1,
       holder: "replica-a",
@@ -330,47 +330,47 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
     const portableInst = installationIdSchema.parse("portable-inst");
     await mod.store.createInstallation({
       id: portableInst,
-      now: new Date(nowMs),
+      now: nowMs,
       version: v1,
     });
     await mod.store.beginInstallationTransition({
       expectedGeneration: 0,
       holder: encodedPortable,
       installationId: portableInst,
-      now: new Date(nowMs),
+      now: nowMs,
       status: "starting",
     });
 
     const remoteHolderInst = installationIdSchema.parse("remote-holder-inst");
     await mod.store.createInstallation({
       id: remoteHolderInst,
-      now: new Date(nowMs),
+      now: nowMs,
       version: v1,
     });
     await mod.store.beginInstallationTransition({
       expectedGeneration: 0,
       holder: "replica-without-lease",
       installationId: remoteHolderInst,
-      now: new Date(nowMs),
+      now: nowMs,
       status: "starting",
     });
 
     const defaultRecovery = createModuleRuntimeRecovery({
-      now: () => new Date(nowMs),
+      now: () => nowMs,
       store: mod.store,
       supervisor: mod.programs,
     });
     await defaultRecovery.normalizeInterrupted();
 
     expect(
-      (await mod.store.loadGatewayContext(portableInst))?.installation
+      (await mod.store.getGatewayContext(portableInst))?.installation
     ).toMatchObject({
       generation: 1,
       holder: encodedPortable,
       status: "starting",
     });
     expect(
-      (await mod.store.loadGatewayContext(remoteHolderInst))?.installation
+      (await mod.store.getGatewayContext(remoteHolderInst))?.installation
     ).toMatchObject({
       generation: 1,
       holder: "replica-without-lease",
@@ -378,14 +378,14 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
     });
 
     const portableRecovery = createModuleRuntimeRecovery({
-      now: () => new Date(nowMs),
+      now: () => nowMs,
       ownership: { kind: "process", liveness: PORTABLE_OWNER_LIVENESS },
       store: mod.store,
       supervisor: mod.programs,
     });
     await portableRecovery.normalizeInterrupted();
     expect(
-      (await mod.store.loadGatewayContext(portableInst))?.installation
+      (await mod.store.getGatewayContext(portableInst))?.installation
     ).toMatchObject({
       generation: 1,
       holder: encodedPortable,
@@ -397,14 +397,14 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
     const deadInst = installationIdSchema.parse("dead-pid-inst");
     await mod.store.createInstallation({
       id: deadInst,
-      now: new Date(nowMs),
+      now: nowMs,
       version: v1,
     });
     await mod.store.beginInstallationTransition({
       expectedGeneration: 0,
       holder: encodedDead,
       installationId: deadInst,
-      now: new Date(nowMs),
+      now: nowMs,
       status: "starting",
     });
     const liveness: OwnerLiveness = {
@@ -412,14 +412,14 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
       isGone: (owner) => owner.started === deadOwner.started,
     };
     const processRecovery = createModuleRuntimeRecovery({
-      now: () => new Date(nowMs),
+      now: () => nowMs,
       ownership: { kind: "process", liveness },
       store: mod.store,
       supervisor: mod.programs,
     });
     await processRecovery.normalizeInterrupted();
     expect(
-      (await mod.store.loadGatewayContext(deadInst))?.installation
+      (await mod.store.getGatewayContext(deadInst))?.installation
     ).toMatchObject({
       generation: 2,
       holder: null,
@@ -435,12 +435,12 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
     const instB = installationIdSchema.parse("race-b");
     await mod.store.createInstallation({
       id: instA,
-      now: new Date(),
+      now: Date.now(),
       version: v1,
     });
     await mod.store.createInstallation({
       id: instB,
-      now: new Date(),
+      now: Date.now(),
       version: v1,
     });
 
@@ -542,7 +542,7 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
     await Promise.all(tracked);
     await supervisor.shutdown("done");
     expect(
-      (await mod.store.loadGatewayContext(instA))?.installation.status
+      (await mod.store.getGatewayContext(instA))?.installation.status
     ).toBe("failed");
   });
 });

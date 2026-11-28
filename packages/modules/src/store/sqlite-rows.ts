@@ -183,7 +183,7 @@ function installationRow(
         ? null
         : text(installation.containerId, field("containerId")),
     contentId: text(installation.contentId, field("contentId")),
-    createdAt: instant(installation.createdAt, field("createdAt")),
+    createdAt: integer(installation.createdAt, field("createdAt")),
     generation: integer(installation.generation, field("generation")),
     holder:
       installation.holder === null
@@ -201,7 +201,7 @@ function installationRow(
         : text(installation.runtimeInstanceId, field("runtimeInstanceId")),
     startAttempts: integer(installation.startAttempts, field("startAttempts")),
     status: text(installation.status, field("status")),
-    updatedAt: instant(installation.updatedAt, field("updatedAt")),
+    updatedAt: integer(installation.updatedAt, field("updatedAt")),
   };
 }
 
@@ -212,7 +212,7 @@ export function installationOf(
     installation: {
       containerId: row.containerId,
       contentId: row.contentId,
-      createdAt: new Date(row.createdAt),
+      createdAt: row.createdAt,
       generation: row.generation,
       holder: row.holder,
       id: row.id,
@@ -222,7 +222,7 @@ export function installationOf(
       runtimeInstanceId: row.runtimeInstanceId,
       startAttempts: row.startAttempts,
       status: row.status,
-      updatedAt: new Date(row.updatedAt),
+      updatedAt: row.updatedAt,
     },
   };
 }

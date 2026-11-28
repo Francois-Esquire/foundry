@@ -121,7 +121,7 @@ export async function createCloudModuleFixture(
   });
   await store.registerModule({ module: mod });
   const versions = createModuleVersions({ artifacts, store });
-  const version = await versions.load({
+  const version = await versions.get({
     contentId: content.id,
     moduleId: mod.id,
   });
@@ -133,7 +133,7 @@ export async function createCloudModuleFixture(
   );
   const installation = await store.createInstallation({
     id: installationId,
-    now: new Date("2026-11-28T00:00:00.000Z"),
+    now: Date.parse("2026-11-28T00:00:00.000Z"),
     version,
   });
   return {

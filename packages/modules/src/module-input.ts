@@ -171,7 +171,7 @@ export function copyInstallation(value: Installation): Installation {
   return Object.freeze({
     containerId: value.containerId,
     contentId: value.contentId,
-    createdAt: new Date(value.createdAt),
+    createdAt: value.createdAt,
     generation: value.generation,
     holder: value.holder,
     id: value.id,
@@ -181,6 +181,6 @@ export function copyInstallation(value: Installation): Installation {
     runtimeInstanceId: value.runtimeInstanceId,
     startAttempts: value.startAttempts,
     status: value.status,
-    updatedAt: new Date(value.updatedAt),
+    updatedAt: value.updatedAt,
   });
 }

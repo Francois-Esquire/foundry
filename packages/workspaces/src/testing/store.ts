@@ -458,8 +458,8 @@ function describeReads(open: Open, exactTotal: boolean): void {
       expect(await store.getWorkspace(absent)).toBeNull();
       expect(await store.getEntry(absent, newWorkspaceEntryId())).toBeNull();
       expect(await store.listEntries(absent)).toEqual([]);
-      expect(await store.findWorkspaceByPath(newRoot("absent"))).toBeNull();
-      expect(await store.findWorkspaceBySourceId("absent")).toBeNull();
+      expect(await store.getWorkspace({ path: newRoot("absent") })).toBeNull();
+      expect(await store.getWorkspace({ sourceId: "absent" })).toBeNull();
       expectWorkspacePage(
         await store.listWorkspaces(),
         { items: [], total: 0 },
@@ -494,12 +494,12 @@ function describeReads(open: Open, exactTotal: boolean): void {
     test("keep every value as written, at the edges of each field", async () => {
       const store = (await open())(SCOPE);
       const workspace: WorkspaceRegistration = {
-        createdAt: new Date(-8.64e15),
+        createdAt: -8.64e15,
         id: newWorkspaceId(),
-        lastReconciledAt: new Date(8.64e15),
+        lastReconciledAt: 8.64e15,
         name: "\u{1F600} Ａ \t\n",
         source: { kind: "", path: newRoot("edges"), sourceId: "" },
-        updatedAt: new Date(0),
+        updatedAt: 0,
       };
       const unnamed = hostWorkspace({ path: newRoot("unnamed") });
       const entries: WorkspaceEntry[] = [
@@ -511,12 +511,12 @@ function describeReads(open: Open, exactTotal: boolean): void {
         }),
         fileRecord(workspace.id, {
           bytes: Number.MAX_SAFE_INTEGER,
-          createdAt: new Date(-1),
+          createdAt: -1,
           extension: "",
           kind: "other",
           mime: "",
           path: "huge.bin",
-          updatedAt: new Date(8.64e15),
+          updatedAt: 8.64e15,
         }),
         {
           ...directoryRecord(workspace.id, "link"),
@@ -532,7 +532,7 @@ function describeReads(open: Open, exactTotal: boolean): void {
 
       expect(await store.getWorkspace(workspace.id)).toEqual(workspace);
       expect(await store.getWorkspace(unnamed.id)).toEqual(unnamed);
-      expect(await store.findWorkspaceBySourceId("")).toEqual(workspace);
+      expect(await store.getWorkspace({ sourceId: "" })).toEqual(workspace);
       expect(await store.listEntries(workspace.id)).toEqual(
         [...entries].sort((a, b) => (a.path < b.path ? -1 : 1))
       );
@@ -545,7 +545,7 @@ function describeReads(open: Open, exactTotal: boolean): void {
       const store = (await open())(SCOPE);
       const created = Array.from({ length: 201 }, (_, index) =>
         hostWorkspace({
-          createdAt: new Date(index),
+          createdAt: index,
           path: newRoot(String(index)),
         })
       );
@@ -602,14 +602,18 @@ function describeReads(open: Open, exactTotal: boolean): void {
       const older = otherSourceWorkspace(artifactId, newRoot("older"));
       const newer = {
         ...otherSourceWorkspace(artifactId, newRoot("newer")),
-        createdAt: new Date(2000),
+        createdAt: 2000,
       };
       await seed(store, newer);
       await seed(store, older);
 
-      expect(await store.findWorkspaceByPath(newer.source.path)).toEqual(newer);
-      expect(await store.findWorkspaceByPath(older.source.path)).toEqual(older);
-      expect(await store.findWorkspaceBySourceId(artifactId)).toEqual(older);
+      expect(await store.getWorkspace({ path: newer.source.path })).toEqual(
+        newer
+      );
+      expect(await store.getWorkspace({ path: older.source.path })).toEqual(
+        older
+      );
+      expect(await store.getWorkspace({ sourceId: artifactId })).toEqual(older);
     });
 
     test("break a creation-time tie by id when finding the oldest", async () => {
@@ -621,8 +625,8 @@ function describeReads(open: Open, exactTotal: boolean): void {
       await seed(store, second);
       await seed(store, first);
 
-      expect(await store.findWorkspaceByPath(root)).toEqual(first);
-      expect(await store.findWorkspaceBySourceId("same")).toEqual(first);
+      expect(await store.getWorkspace({ path: root })).toEqual(first);
+      expect(await store.getWorkspace({ sourceId: "same" })).toEqual(first);
     });
 
     test("list registrations by creation time, then id, one page at a time", async () => {
@@ -633,17 +637,17 @@ function describeReads(open: Open, exactTotal: boolean): void {
         newWorkspaceId(),
       ].sort();
       const first = hostWorkspace({
-        createdAt: new Date(1000),
+        createdAt: 1000,
         id: high,
         path: newRoot("first"),
       });
       const tiedLow = hostWorkspace({
-        createdAt: new Date(2000),
+        createdAt: 2000,
         id: low,
         path: newRoot("tied-low"),
       });
       const tiedHigh = hostWorkspace({
-        createdAt: new Date(2000),
+        createdAt: 2000,
         id: middle,
         path: newRoot("tied-high"),
       });
@@ -801,7 +805,7 @@ function describeWrites(open: Open, exactTotal: boolean): void {
       const kept = fileRecord(workspace.id, { path: "a.md" });
       const removed = fileRecord(workspace.id, { path: "b.md" });
       await seed(store, workspace, [kept, removed]);
-      const renamed = { ...workspace, name: "beta", updatedAt: new Date(5) };
+      const renamed = { ...workspace, name: "beta", updatedAt: 5 };
       const edited = { ...kept, bytes: 9 };
       const added = fileRecord(workspace.id, { path: "c.md" });
 
@@ -857,7 +861,7 @@ function describeWrites(open: Open, exactTotal: boolean): void {
       await store.commit({ removeWorkspace: first.id });
 
       expect(await store.getWorkspace(first.id)).toBeNull();
-      expect(await store.findWorkspaceByPath(first.source.path)).toBeNull();
+      expect(await store.getWorkspace({ path: first.source.path })).toBeNull();
       expect(await store.listEntries(first.id)).toEqual([]);
       expectWorkspacePage(
         await store.listWorkspaces(),
@@ -974,11 +978,11 @@ function describeAtomicity(open: Open, exactTotal: boolean): void {
             { ...kept, bytes: 9 },
             fileRecord(workspace.id, { path: "c.md" }),
             fileRecord(workspace.id, {
-              createdAt: unstorableDate(),
+              createdAt: unstorableTimestamp(),
               path: "d.md",
             }),
           ],
-          workspace: { ...workspace, name: "beta", updatedAt: new Date(5) },
+          workspace: { ...workspace, name: "beta", updatedAt: 5 },
         })
       ).rejects.toThrow();
 
@@ -995,7 +999,7 @@ function describeAtomicity(open: Open, exactTotal: boolean): void {
             fileRecord(workspace.id, { path: "a.md" }),
             fileRecord(workspace.id, {
               path: "b.md",
-              updatedAt: unstorableDate(),
+              updatedAt: unstorableTimestamp(),
             }),
           ],
           workspace,
@@ -1011,7 +1015,9 @@ function describeAtomicity(open: Open, exactTotal: boolean): void {
         },
         exactTotal
       );
-      expect(await store.findWorkspaceByPath(workspace.source.path)).toBeNull();
+      expect(
+        await store.getWorkspace({ path: workspace.source.path })
+      ).toBeNull();
     });
   });
 }
@@ -1051,8 +1057,8 @@ function describeDetachment(open: Open, exactTotal: boolean): void {
       const sourceId = workspace.source.sourceId ?? "";
 
       const reads = {
-        byPath: await store.findWorkspaceByPath(path),
-        bySourceId: await store.findWorkspaceBySourceId(sourceId),
+        byPath: await store.getWorkspace({ path }),
+        bySourceId: await store.getWorkspace({ sourceId }),
         entries: await store.listEntries(workspace.id),
         entry: await store.getEntry(workspace.id, file.id),
         list: await store.listWorkspaces(),
@@ -1077,8 +1083,8 @@ function describeDetachment(open: Open, exactTotal: boolean): void {
       (reads.entries as WorkspaceEntry[]).length = 0;
 
       expect(await store.getWorkspace(workspace.id)).toEqual(workspace);
-      expect(await store.findWorkspaceByPath(path)).toEqual(workspace);
-      expect(await store.findWorkspaceBySourceId(sourceId)).toEqual(workspace);
+      expect(await store.getWorkspace({ path })).toEqual(workspace);
+      expect(await store.getWorkspace({ sourceId })).toEqual(workspace);
       expectWorkspacePage(
         await store.listWorkspaces(),
         {
@@ -1161,7 +1167,7 @@ function describeTransactions(open: Open, exactTotal: boolean): void {
       expect(await store.getEntry(existing.id, doomed.id)).toEqual(doomed);
       expect(await store.getWorkspace(added.id)).toBeNull();
       expect(await store.listEntries(added.id)).toEqual([]);
-      expect(await store.findWorkspaceByPath(added.source.path)).toBeNull();
+      expect(await store.getWorkspace({ path: added.source.path })).toBeNull();
     });
 
     test("reads through the view see the transaction's own commits", async ({
@@ -1184,10 +1190,10 @@ function describeTransactions(open: Open, exactTotal: boolean): void {
         await view.commit({ putEntries: [file], workspace: added });
         await view.commit({ removeWorkspace: removed.id });
         return {
-          byPath: await view.findWorkspaceByPath(added.source.path),
-          bySourceId: await view.findWorkspaceBySourceId(
-            added.source.sourceId ?? ""
-          ),
+          byPath: await view.getWorkspace({ path: added.source.path }),
+          bySourceId: await view.getWorkspace({
+            sourceId: added.source.sourceId ?? "",
+          }),
           entries: await view.listEntries(added.id),
           entry: await view.getEntry(added.id, file.id),
           gone: await view.getEntry(removed.id, gone.id),
@@ -1277,10 +1283,10 @@ function describeOrdering(open: Open): void {
       await seed(store, fullwidth);
 
       expect((await store.listWorkspaces()).items).toEqual([fullwidth, astral]);
-      expect(await store.findWorkspaceByPath(fullwidth.source.path)).toEqual(
+      expect(await store.getWorkspace({ path: fullwidth.source.path })).toEqual(
         fullwidth
       );
-      expect(await store.findWorkspaceBySourceId("tied")).toEqual(fullwidth);
+      expect(await store.getWorkspace({ sourceId: "tied" })).toEqual(fullwidth);
       const first = await store.listWorkspaces({ limit: 1 });
       expect(first.items).toEqual([fullwidth]);
       expect(
@@ -1345,9 +1351,9 @@ function describeScopes(open: Open, exactTotal: boolean): void {
       expect(await second.getEntry(workspace.id, readme.id)).toBeNull();
       expect(await second.listEntries(workspace.id)).toEqual([]);
       expect(
-        await second.findWorkspaceByPath(workspace.source.path)
+        await second.getWorkspace({ path: workspace.source.path })
       ).toBeNull();
-      expect(await second.findWorkspaceBySourceId("shared")).toBeNull();
+      expect(await second.getWorkspace({ sourceId: "shared" })).toBeNull();
       expectWorkspacePage(
         await second.listWorkspaces(),
         { items: [], total: 0 },
@@ -1424,8 +1430,6 @@ function describeReentry(open: Open): void {
               countEntries: () =>
                 store.countEntries?.(workspace.id) ?? Promise.resolve(0),
             }),
-        findWorkspaceByPath: () => store.findWorkspaceByPath("/x"),
-        findWorkspaceBySourceId: () => store.findWorkspaceBySourceId("x"),
         getEntry: () => store.getEntry(workspace.id, readme.id),
         getWorkspace: () => store.getWorkspace(workspace.id),
         listEntries: () => store.listEntries(workspace.id),
@@ -1508,7 +1512,7 @@ function describeFailedTurns(open: Open): void {
       const waiting = seed(store, queued);
       const refused = store.commit({
         workspace: hostWorkspace({
-          createdAt: unstorableDate(),
+          createdAt: unstorableTimestamp(),
           path: newRoot("refused"),
         }),
       });
@@ -1583,7 +1587,7 @@ function describeOwnership(
       const save = {
         deleteEntries: [] as WorkspaceEntry["id"][],
         putEntries: [fileRecord(workspace.id, { path: "c.md" })],
-        workspace: { ...workspace, name: "saved", updatedAt: new Date(5) },
+        workspace: { ...workspace, name: "saved", updatedAt: 5 },
       };
       const expected = structuredClone({
         entries: [kept, doomed, ...save.putEntries],
@@ -1683,7 +1687,7 @@ function describeOwnership(
       const store = (await open())(SCOPE);
       const created = [0, 1, 2].map((index) =>
         hostWorkspace({
-          createdAt: new Date(index),
+          createdAt: index,
           path: newRoot(String(index)),
         })
       );
@@ -1710,7 +1714,7 @@ function describeOwnership(
         }
         const created = [0, 1, 2].map((index) =>
           hostWorkspace({
-            createdAt: new Date(index),
+            createdAt: index,
             path: newRoot(String(index)),
           })
         );
@@ -1773,35 +1777,32 @@ function expectEverything(
   expectWorkspacePage(actual.list, expected.list, exactTotal);
 }
 
-function unstorableDate(): Date {
-  const refuse = (): never => {
+function unstorableTimestamp(): number {
+  return (() => {
     throw new Error("This timestamp cannot be stored");
-  };
-  return {
-    [Symbol.toPrimitive]: refuse,
-    getTime: refuse,
-    toISOString: refuse,
-    toJSON: refuse,
-    valueOf: refuse,
-  } as unknown as Date;
+  }) as unknown as number;
 }
 
 function scribbleWorkspace(workspace: WorkspaceRegistration): void {
   const writable = workspace as {
+    createdAt: number;
+    lastReconciledAt: number;
     name: string;
     source: { path: string; sourceId: string | null };
+    updatedAt: number;
   };
-  workspace.createdAt.setTime(0);
-  workspace.lastReconciledAt.setTime(0);
-  workspace.updatedAt.setTime(0);
+  writable.createdAt = 0;
+  writable.lastReconciledAt = 0;
+  writable.updatedAt = 0;
   writable.name = "scribbled";
   writable.source.path = "/scribbled";
   writable.source.sourceId = "scribbled";
 }
 
 function scribbleEntry(entry: WorkspaceEntry): void {
-  entry.createdAt.setTime(0);
-  entry.updatedAt.setTime(0);
+  const writable = entry as { createdAt: number; updatedAt: number };
+  writable.createdAt = 0;
+  writable.updatedAt = 0;
   (entry as { name: string; path: string }).name = "scribbled";
   (entry as { name: string; path: string }).path = "scribbled";
 }

@@ -50,7 +50,7 @@ describe.each(STORES)("Create, import and delete over %s", (_name, open) => {
     await expect(
       projects.create({ id, name: "Notes", source })
     ).rejects.toThrow("simulated Artifact commit failure");
-    expect(await registry.loadModule(id)).toBeNull();
+    expect(await registry.getModule(id)).toBeNull();
     failing.fail = false;
     const { module } = await projects.create({ id, name: "Notes", source });
     await expect(
@@ -63,10 +63,10 @@ describe.each(STORES)("Create, import and delete over %s", (_name, open) => {
     await expect(management.deleteModule({ moduleId: id })).rejects.toThrow(
       "simulated Artifact commit failure"
     );
-    expect(await registry.loadModule(id)).toEqual(module);
+    expect(await registry.getModule(id)).toEqual(module);
     failing.fail = false;
     await management.deleteModule({ moduleId: id });
-    expect(await registry.loadModule(id)).toBeNull();
+    expect(await registry.getModule(id)).toBeNull();
     expect((await failing.artifacts.get(module.artifactId))?.status).toBe(
       "archived"
     );

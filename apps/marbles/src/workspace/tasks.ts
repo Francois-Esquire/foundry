@@ -4,6 +4,7 @@ import {
   depthOptionsSchema,
   readyQuerySchema,
   TaskError,
+  TaskNotFoundError,
   taskQuerySchema,
   taskUpdateBatchSchema,
 } from "@foundry/tasks";
@@ -28,7 +29,7 @@ const RUN: {
   get: async (tasks, { depth, id }) => {
     const task = await tasks.get(id, depth === undefined ? {} : { depth });
     if (task === null) {
-      throw new TaskError("not_found", `Task ${id} not found`);
+      throw new TaskNotFoundError(id);
     }
     return task;
   },
@@ -38,17 +39,19 @@ const RUN: {
       depth === undefined ? {} : { depth }
     );
     if (task === null) {
-      throw new TaskError("not_found", `Task ${id} not found`);
+      throw new TaskNotFoundError(id);
     }
     return task;
   },
   list: (tasks, { query }) => tasks.list(query),
   ready: (tasks, { query }) => tasks.ready(query),
-  remove: (tasks, { expectedUpdatedAt, id }) =>
-    tasks.remove(
+  remove: async (tasks, { expectedRevision, id }) => {
+    await tasks.delete(
       id,
-      expectedUpdatedAt === undefined ? undefined : { expectedUpdatedAt }
-    ),
+      expectedRevision === undefined ? undefined : { expectedRevision }
+    );
+    return { id };
+  },
   update: (tasks, { updates }) => tasks.update(updates),
 };
 
@@ -102,7 +105,7 @@ export const taskCommandSchema: z.ZodType<TaskCommand> = z.discriminatedUnion(
     z.strictObject({ kind: z.literal("list"), query: taskQuerySchema }),
     z.strictObject({ kind: z.literal("ready"), query: readyQuerySchema }),
     z.strictObject({
-      expectedUpdatedAt: z.iso.datetime().optional(),
+      expectedRevision: z.int().min(1).optional(),
       id: z.string().min(1),
       kind: z.literal("remove"),
     }),

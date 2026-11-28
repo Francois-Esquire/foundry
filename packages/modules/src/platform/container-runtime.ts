@@ -1,6 +1,7 @@
 import type { ArtifactSubstrate } from "@foundry/artifacts";
 import type { Authorization, Permit } from "@foundry/authorization";
 import { sha256Hex } from "@foundry/lib/digest";
+import { type Clock, systemClock } from "@foundry/lib/time";
 import type {
   Container,
   ContainerLifetime,
@@ -48,18 +49,18 @@ export interface CreateContainerModuleProgramRuntimeOptions {
   readonly checkouts?: ModuleCheckouts;
   readonly containers: Pick<
     Containers,
-    "capabilities" | "get" | "start" | "restart" | "open" | "remove"
+    "capabilities" | "get" | "start" | "restart" | "open" | "delete"
   > &
     Partial<Pick<Containers, "stop">>;
   readonly fetch?: CreateModuleProgramRuntimeOptions["fetch"];
   readonly healthCheckTimeoutMs?: number;
   readonly image?: string;
   readonly lifetime?: ContainerLifetime;
-  readonly now?: () => Date;
+  readonly now?: Clock;
   readonly readiness?: CreateModuleProgramRuntimeOptions["readiness"];
   readonly store: Pick<
     ModuleCommands,
-    "authorization" | "loadGatewayContext" | "setInstallationContainerId"
+    "authorization" | "getGatewayContext" | "setInstallationContainerId"
   >;
   readonly transport: CreateModuleProgramRuntimeOptions["transport"];
   readonly waitUntil?: WaitUntil;
@@ -68,7 +69,7 @@ export interface CreateContainerModuleProgramRuntimeOptions {
 export function createContainerModuleProgramRuntime(
   options: CreateContainerModuleProgramRuntimeOptions
 ): ModuleProgramRuntimeAdapter {
-  const now = options.now ?? (() => new Date());
+  const now = options.now ?? systemClock;
   return createModuleProgramRuntime({
     transport: options.transport,
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
@@ -253,7 +254,7 @@ async function loadSelectedContext(
     readonly version: Pick<ModuleVersion, "contentId">;
   }
 ) {
-  const context = await store.loadGatewayContext(input.installationId);
+  const context = await store.getGatewayContext(input.installationId);
   if (context === null) {
     throw new ModuleStoreNotFoundError(input.installationId);
   }
@@ -529,7 +530,7 @@ async function openContainer(
   input: Parameters<ModuleProgramRuntimeAdapter["start"]>[0],
   materialization: MaterializationPlan,
   lifetime: ContainerLifetime | undefined,
-  now: () => Date
+  now: Clock
 ): Promise<{
   readonly container: Container;
   readonly hasNetworkEgress: boolean;
@@ -567,7 +568,7 @@ async function openContainer(
     const existing = context.installation.containerId;
     if (
       existing !== null &&
-      (await options.containers.get(existing)) !== undefined
+      (await options.containers.get(existing)) !== null
     ) {
       await options.containers.restart(existing, spec, input.signal);
       container = await options.containers.open(existing, input.signal);
@@ -585,8 +586,8 @@ async function openContainer(
           error,
           async () => {
             await container.close();
-            if ((await options.containers.get(container.id)) !== undefined) {
-              await options.containers.remove(container.id);
+            if ((await options.containers.get(container.id)) !== null) {
+              await options.containers.delete(container.id);
             }
           },
           "Module container linking and cleanup failed"

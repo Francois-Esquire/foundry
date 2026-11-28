@@ -89,6 +89,7 @@ export interface QueueService {
   readonly configurePool: (
     pool: ConcurrencyPool
   ) => Effect.Effect<void, InvalidPoolLimitError | QueueError>;
+  readonly deleteJob: (id: JobId) => Effect.Effect<void, QueueError>;
   readonly drain: (graceMs?: number) => Effect.Effect<void, QueueError>;
   readonly drainUntilIdle: (
     graceMs?: number
@@ -116,7 +117,6 @@ export interface QueueService {
     name: string,
     handler: RunHandler
   ) => Effect.Effect<void, HandlerAlreadyRegisteredError>;
-  readonly removeJob: (id: JobId) => Effect.Effect<void, QueueError>;
   readonly resolveSuspension: (
     suspensionId: SuspensionId,
     value: JsonValue,

@@ -62,7 +62,7 @@ export const moduleInstallations = sqliteTable(
   {
     containerId: text("container_id"),
     contentId: text("content_id").$type<ContentId>().notNull(),
-    createdAt: text("created_at").notNull(),
+    createdAt: integer("created_at").notNull(),
     generation: integer("generation").notNull(),
     holder: text("holder"),
     id: text("id").$type<InstallationId>().notNull(),
@@ -73,7 +73,7 @@ export const moduleInstallations = sqliteTable(
     scope: text("scope").notNull(),
     startAttempts: integer("start_attempts").notNull(),
     status: text("status", { enum: INSTALLATION_STATUSES }).notNull(),
-    updatedAt: text("updated_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
   },
   (table) => [
     primaryKey({ columns: [table.scope, table.id] }),

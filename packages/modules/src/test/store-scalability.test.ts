@@ -63,7 +63,7 @@ describe("Store scalability, atomic SQL CAS, D1 non-interactive mode, and mainta
     }
     const inst = await registry.createInstallation({
       id: installationIdSchema.parse("hot-inst"),
-      now: new Date("2026-11-28T00:00:00.000Z"),
+      now: Date.parse("2026-11-28T00:00:00.000Z"),
       version: {
         artifactId: firstOwner.artifactId,
         contentId: "c-00" as ContentId,
@@ -83,7 +83,7 @@ describe("Store scalability, atomic SQL CAS, D1 non-interactive mode, and mainta
       holder: "replica-a",
       installationId: inst.id,
       leaseExpiresAt: new Date("2026-11-28T01:00:00.000Z"),
-      now: new Date("2026-11-28T00:01:00.000Z"),
+      now: Date.parse("2026-11-28T00:01:00.000Z"),
       runtimeInstanceId: runtimeInstanceIdSchema.parse("rt-hot"),
     });
     const [afterUpdatePos] = await database
@@ -163,7 +163,7 @@ describe("Store scalability, atomic SQL CAS, D1 non-interactive mode, and mainta
     await regA.registerModule({ module: mod });
     const created = await regA.createInstallation({
       id: installationIdSchema.parse("inst-d1"),
-      now: new Date("2026-11-28T00:00:00.000Z"),
+      now: Date.parse("2026-11-28T00:00:00.000Z"),
       version: {
         artifactId: mod.artifactId,
         contentId: "c-d1" as ContentId,
@@ -180,7 +180,7 @@ describe("Store scalability, atomic SQL CAS, D1 non-interactive mode, and mainta
       holder: "replica-a",
       installationId: created.id,
       leaseExpiresAt: t1,
-      now: new Date("2026-11-28T00:01:00.000Z"),
+      now: Date.parse("2026-11-28T00:01:00.000Z"),
       runtimeInstanceId: runtimeInstanceIdSchema.parse("rt-d1"),
     });
 
@@ -192,7 +192,7 @@ describe("Store scalability, atomic SQL CAS, D1 non-interactive mode, and mainta
         holder: "replica-b",
         installationId: created.id,
         leaseExpiresAt: t2,
-        now: new Date("2026-11-28T00:02:00.000Z"),
+        now: Date.parse("2026-11-28T00:02:00.000Z"),
         runtimeInstanceId: runtimeInstanceIdSchema.parse("rt-d1"),
       })
     ).rejects.toBeInstanceOf(ModuleStoreConflictError);
@@ -204,7 +204,7 @@ describe("Store scalability, atomic SQL CAS, D1 non-interactive mode, and mainta
       holder: "replica-a",
       installationId: created.id,
       leaseExpiresAt: t2,
-      now: new Date("2026-11-28T00:03:00.000Z"),
+      now: Date.parse("2026-11-28T00:03:00.000Z"),
       runtimeInstanceId: runtimeInstanceIdSchema.parse("rt-d1"),
     });
 
@@ -237,7 +237,7 @@ describe("Store scalability, atomic SQL CAS, D1 non-interactive mode, and mainta
     await regA.registerModule({ module: mod });
     const created = await regA.createInstallation({
       id: installationIdSchema.parse("inst-cas"),
-      now: new Date(0),
+      now: 0,
       version: {
         artifactId: mod.artifactId,
         contentId: "c-cas" as ContentId,
@@ -248,13 +248,13 @@ describe("Store scalability, atomic SQL CAS, D1 non-interactive mode, and mainta
       regA.beginInstallationTransition({
         expectedGeneration: created.generation,
         installationId: created.id,
-        now: new Date(1),
+        now: 1,
         status: "starting",
       }),
       regB.beginInstallationTransition({
         expectedGeneration: created.generation,
         installationId: created.id,
-        now: new Date(2),
+        now: 2,
         status: "starting",
       }),
     ]);

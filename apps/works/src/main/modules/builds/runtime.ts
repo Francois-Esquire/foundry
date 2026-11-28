@@ -63,7 +63,7 @@ export async function createBuildRuntime(
       );
       async function close() {
         await container.close();
-        await containers.remove(container.id);
+        await containers.delete(container.id);
         cleanup.delete(container.id);
       }
       cleanup.set(container.id, close);

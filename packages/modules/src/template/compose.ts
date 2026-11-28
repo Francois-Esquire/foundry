@@ -1,4 +1,6 @@
+import type { DomainErrorOptions } from "@foundry/core/errors";
 import { digestJson } from "@foundry/lib/digest";
+import { ModuleError } from "../errors";
 import {
   isPortableRelativePath,
   MODULE_MANIFEST_SOURCE_PATH,
@@ -60,10 +62,9 @@ export interface ComposeModuleTemplateInput {
   readonly sdk: ModuleSdkPack;
 }
 
-export class ModuleTemplateCompositionError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = "ModuleTemplateCompositionError";
+export class ModuleTemplateCompositionError extends ModuleError {
+  constructor(message: string, options?: DomainErrorOptions) {
+    super("template_composition", message, options);
   }
 }
 

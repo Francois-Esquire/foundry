@@ -122,7 +122,7 @@ describe("Module management", () => {
     const ready = await artifacts.revise({
       artifactId: module.artifactId,
       contentId: content.id,
-      expectedUpdatedAt: content.updatedAt,
+      expectedRevision: content.revision,
     });
     await expect(
       management.createInstallation({
@@ -149,7 +149,7 @@ describe("Module management", () => {
         },
       },
       contentId: content.id,
-      expectedUpdatedAt: content.updatedAt,
+      expectedRevision: content.revision,
     });
     expect(await management.views({ installationId: installation.id })).toEqual(
       [{ id: "home", path: "/", title: "Home" }]
@@ -162,7 +162,7 @@ describe("Module management", () => {
     const ready = await artifacts.revise({
       artifactId: module.artifactId,
       contentId: content.id,
-      expectedUpdatedAt: content.updatedAt,
+      expectedRevision: content.revision,
     });
     const next = await artifacts.freeze(ready.id, { tag: "2.0.0" });
     const selected = await management.selectVersion({
@@ -206,7 +206,7 @@ describe("Module management", () => {
     );
     await management.deleteModule({ moduleId: module.id });
     expect(files.delete).toHaveBeenCalledTimes(3);
-    expect(await store.loadModule(module.id)).toBeNull();
+    expect(await store.getModule(module.id)).toBeNull();
     expect((await artifacts.get(module.artifactId))?.status).toBe("archived");
     expect((await store.listInstallations()).items).toEqual([]);
   });
@@ -220,9 +220,9 @@ describe("Module management", () => {
       await expect(
         management.deleteModule({ moduleId: module.id })
       ).rejects.toThrow("archive failed");
-      expect(await store.loadModule(module.id)).toEqual(module);
+      expect(await store.getModule(module.id)).toEqual(module);
       await management.deleteModule({ moduleId: module.id });
-      expect(await store.loadModule(module.id)).toBeNull();
+      expect(await store.getModule(module.id)).toBeNull();
       expect((await artifacts.get(module.artifactId))?.status).toBe("archived");
     } finally {
       archive.mockRestore();
@@ -255,14 +255,14 @@ describe("Module management", () => {
     await expect(
       management.deleteModule({ moduleId: module.id })
     ).rejects.toThrow("simulated Artifact commit failure");
-    expect(await store.loadModule(module.id)).toEqual(module);
+    expect(await store.getModule(module.id)).toEqual(module);
     expect((await failing.artifacts.get(module.artifactId))?.status).not.toBe(
       "archived"
     );
 
     failing.fail = false;
     await management.deleteModule({ moduleId: module.id });
-    expect(await store.loadModule(module.id)).toBeNull();
+    expect(await store.getModule(module.id)).toBeNull();
     expect((await failing.artifacts.get(module.artifactId))?.status).toBe(
       "archived"
     );
@@ -276,13 +276,13 @@ describe("Module management", () => {
     await expect(
       management.deleteModule({ moduleId: module.id })
     ).rejects.toThrow("registry unavailable");
-    expect(await store.loadModule(module.id)).toEqual(module);
+    expect(await store.getModule(module.id)).toEqual(module);
     const archived = await artifacts.get(module.artifactId);
     expect(archived?.status).toBe("archived");
 
     retire.mockRestore();
     await management.deleteModule({ moduleId: module.id });
-    expect(await store.loadModule(module.id)).toBeNull();
+    expect(await store.getModule(module.id)).toBeNull();
     expect(await artifacts.get(module.artifactId)).toMatchObject({
       archivedAt: archived?.archivedAt,
       status: "archived",
@@ -298,7 +298,7 @@ describe("Module management", () => {
         throw new Error("host rollback");
       })
     ).rejects.toBeInstanceOf(ModuleCrossStoreError);
-    expect(await store.loadModule(module.id)).toEqual(module);
+    expect(await store.getModule(module.id)).toEqual(module);
     expect(await artifacts.get(module.artifactId)).toEqual(before);
     expect((await store.listInstallations()).items).toHaveLength(1);
     expect(files.delete).not.toHaveBeenCalled();
@@ -326,7 +326,7 @@ describe("Module management", () => {
     const ready = await artifacts.revise({
       artifactId: module.artifactId,
       contentId: content.id,
-      expectedUpdatedAt: content.updatedAt,
+      expectedRevision: content.revision,
     });
     const next = await artifacts.freeze(ready.id, { tag: "2.0.0" });
     await management.selectVersion({
@@ -346,7 +346,7 @@ describe("Module management", () => {
     await expect(
       management.deleteModule({ moduleId: module.id })
     ).rejects.toThrow("writers still live");
-    expect(await store.loadModule(module.id)).toEqual(module);
+    expect(await store.getModule(module.id)).toEqual(module);
     expect((await artifacts.get(module.artifactId))?.status).toBe("published");
     expect((await store.listInstallations()).items).toHaveLength(1);
   });

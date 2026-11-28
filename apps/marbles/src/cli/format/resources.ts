@@ -144,7 +144,7 @@ export async function resourceItems(
         owner: shown.ref.owner,
         status: shown.value.status,
         type: shown.value.type,
-        updatedAt: shown.value.updatedAt.toISOString(),
+        updatedAt: new Date(shown.value.updatedAt).toISOString(),
       }));
     case "run":
       return (await view.runs()).map((shown) => {

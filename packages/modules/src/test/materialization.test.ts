@@ -508,7 +508,7 @@ describe("Materialization, driver capability preflight, lifetime wiring, and saf
     });
 
     const currentGen =
-      (await fixture.store.loadGatewayContext(fixture.installationId))
+      (await fixture.store.getGatewayContext(fixture.installationId))
         ?.installation.generation ?? 0;
     const started = await boundedPlatformA.programs.start({
       expectedGeneration: currentGen,

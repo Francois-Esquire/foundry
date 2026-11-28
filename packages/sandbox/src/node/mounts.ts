@@ -20,7 +20,7 @@ export async function resolveHostMountSpecs(
   }
   if (allowedRoots.length === 0) {
     throw new SandboxError(
-      "invalid-contract",
+      "invalid_contract",
       "Host directory mounts require a trusted host-root allowlist"
     );
   }
@@ -28,7 +28,7 @@ export async function resolveHostMountSpecs(
     allowedRoots.map(async (root) => {
       if (!isAbsolute(root)) {
         throw new SandboxError(
-          "invalid-contract",
+          "invalid_contract",
           "Host mount roots must be absolute"
         );
       }
@@ -45,7 +45,7 @@ export async function resolveHostMountSpecs(
     }
     if (!isAbsolute(mount.source.path)) {
       throw new SandboxError(
-        "invalid-contract",
+        "invalid_contract",
         `sandbox mount "${mount.id}" source must be absolute`
       );
     }
@@ -53,13 +53,13 @@ export async function resolveHostMountSpecs(
     const metadata = await stat(source);
     if (!metadata.isDirectory()) {
       throw new SandboxError(
-        "invalid-contract",
+        "invalid_contract",
         `sandbox mount "${mount.id}" source must be a directory`
       );
     }
     if (!roots.some((root) => isWithin(root, source))) {
       throw new SandboxError(
-        "invalid-contract",
+        "invalid_contract",
         `sandbox mount "${mount.id}" escapes the trusted host roots`
       );
     }

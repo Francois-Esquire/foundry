@@ -1,9 +1,11 @@
 import { artifactIdSchema } from "@foundry/artifacts";
+import type { Timestamp } from "@foundry/lib/time";
 import { describe, expect, it } from "vitest";
 
 import type { InstallationId, ModuleVersion } from "../../domain";
 import { installationIdSchema, moduleIdSchema } from "../../domain";
 import {
+  ModuleNotFoundError,
   ModuleStoreConflictError,
   ModuleStoreNotFoundError,
 } from "../../errors";
@@ -16,7 +18,7 @@ export interface ModulesHarness {
   readonly installation: {
     readonly id: InstallationId;
     readonly version: ModuleVersion;
-    readonly now: Date;
+    readonly now: Timestamp;
   };
   readonly reopen: () => Promise<Modules>;
   readonly store: Modules;
@@ -35,7 +37,7 @@ function settled(promise: Promise<unknown>): Promise<string> {
 const REFUSAL = /ReentrantCallError: .*use the/;
 
 const T = (minute: number) =>
-  new Date(`2026-08-09T00:${String(minute).padStart(2, "0")}:00.000Z`);
+  Date.parse(`2026-08-09T00:${String(minute).padStart(2, "0")}:00.000Z`);
 
 const FETCH = {
   capability: "host.network.fetch",
@@ -74,7 +76,7 @@ export function describeModules(
         expect(outcome).toMatch(NESTED_REFUSAL);
         expect(ran).toBe(false);
         expect(
-          await harness.store.loadGatewayContext(harness.installation.id)
+          await harness.store.getGatewayContext(harness.installation.id)
         ).toBeNull();
       } finally {
         await harness.dispose?.();
@@ -103,7 +105,7 @@ export function describeModules(
         const outcome = harness.store.transaction(async (registry, effects) => {
           await registry.createInstallation(harness.installation);
           effects.afterCommit(async () => {
-            const context = await harness.store.loadGatewayContext(
+            const context = await harness.store.getGatewayContext(
               harness.installation.id
             );
             seen.push(context === null ? "missing" : "committed");
@@ -146,7 +148,7 @@ export function describeModules(
 
         expect(seen).toEqual([]);
         expect(
-          await harness.store.loadGatewayContext(harness.installation.id)
+          await harness.store.getGatewayContext(harness.installation.id)
         ).toBeNull();
         expect(() => late.afterCommit(() => Promise.resolve())).toThrow(
           "has settled"
@@ -178,7 +180,7 @@ export function describeModules(
 
         expect(reads).toBe(1);
         expect(
-          await harness.store.loadRetainedManifest(version.contentId)
+          await harness.store.getRetainedManifest(version.contentId)
         ).toEqual(version.manifest);
       } finally {
         await harness.dispose?.();
@@ -201,7 +203,7 @@ export function describeModules(
         await harness.store.deleteModule(
           inherited({ moduleId: version.moduleId })
         );
-        expect(await harness.store.loadModule(version.moduleId)).toBeNull();
+        expect(await harness.store.getModule(version.moduleId)).toBeNull();
       } finally {
         await harness.dispose?.();
       }
@@ -212,7 +214,7 @@ export function describeModules(
       try {
         const outcome = await harness.store.transaction(async (registry) => {
           const refused = await Promise.race([
-            harness.store.loadGatewayContext(harness.installation.id).then(
+            harness.store.getGatewayContext(harness.installation.id).then(
               () => "resolved",
               (error: unknown) => String(error)
             ),
@@ -225,7 +227,7 @@ export function describeModules(
         });
         expect(outcome).toMatch(REFUSAL);
         expect(
-          await harness.store.loadGatewayContext(harness.installation.id)
+          await harness.store.getGatewayContext(harness.installation.id)
         ).not.toBeNull();
       } finally {
         await harness.dispose?.();
@@ -244,12 +246,14 @@ export function describeModules(
         await entered.promise;
         const input = {
           id: harness.installation.id,
-          now: new Date(harness.installation.now),
+          now: harness.installation.now,
           version: { ...harness.installation.version },
         };
         const created = harness.store.createInstallation(input);
-        input.now.setTime(0);
-        Object.assign(input, { id: installationIdSchema.parse("changed") });
+        Object.assign(input, {
+          id: installationIdSchema.parse("changed"),
+          now: 0,
+        });
         Object.assign(input.version, {
           moduleId: moduleIdSchema.parse("changed"),
         });
@@ -292,7 +296,7 @@ export function describeModules(
         await Promise.all([holding, retaining]);
 
         expect(
-          await harness.store.loadRetainedManifest(version.contentId)
+          await harness.store.getRetainedManifest(version.contentId)
         ).toEqual(version.manifest);
       } finally {
         await harness.dispose?.();
@@ -345,10 +349,10 @@ export function describeModules(
 
         const reopened = await harness.reopen();
         await expect(
-          reopened.loadGatewayContext(installation.id)
+          reopened.getGatewayContext(installation.id)
         ).resolves.toEqual({ grants: [], installation });
         expect(
-          await reopened.loadGatewayContext(
+          await reopened.getGatewayContext(
             installationIdSchema.parse("missing")
           )
         ).toBeNull();
@@ -381,7 +385,7 @@ export function describeModules(
           updatedAt: T(2),
         });
         const reopened = await harness.reopen();
-        expect(await reopened.loadGatewayContext(created.id)).toEqual({
+        expect(await reopened.getGatewayContext(created.id)).toEqual({
           grants: [],
           installation: linked,
         });
@@ -395,7 +399,7 @@ export function describeModules(
           })
         ).rejects.toBeInstanceOf(ModuleStoreConflictError);
         expect(
-          (await reopened.loadGatewayContext(created.id))?.installation
+          (await reopened.getGatewayContext(created.id))?.installation
         ).toEqual(linked);
         await expect(
           reopened.setInstallationContainerId({
@@ -417,7 +421,7 @@ export function describeModules(
           updatedAt: T(4),
         });
         expect(
-          (await reopened.loadGatewayContext(created.id))?.installation
+          (await reopened.getGatewayContext(created.id))?.installation
         ).toEqual(cleared);
       } finally {
         await harness.dispose?.();
@@ -495,7 +499,7 @@ export function describeModules(
 
         const reopened = await harness.reopen();
         await expect(
-          reopened.loadGatewayContext(created.id)
+          reopened.getGatewayContext(created.id)
         ).resolves.toMatchObject({
           installation: { generation: 2, status: "disabled" },
         });
@@ -605,7 +609,7 @@ export function describeModules(
 
         const reopened = await harness.reopen();
         await expect(
-          reopened.loadGatewayContext(created.id)
+          reopened.getGatewayContext(created.id)
         ).resolves.toMatchObject({
           installation: {
             contentId: harness.alternateVersion.contentId,
@@ -653,7 +657,7 @@ export function describeModules(
           },
         });
 
-        const context = await harness.store.loadGatewayContext(created.id);
+        const context = await harness.store.getGatewayContext(created.id);
         expect(context?.installation.generation).toBe(0);
         expect(context?.grants).toMatchObject([FILES, FETCH]);
 
@@ -668,7 +672,7 @@ export function describeModules(
 
         const reopened = await harness.reopen();
         await expect(
-          reopened.loadGatewayContext(created.id)
+          reopened.getGatewayContext(created.id)
         ).resolves.toMatchObject({
           grants: [],
           installation: { generation: 0 },
@@ -709,7 +713,7 @@ export function describeModules(
           expectedGeneration: 0,
           installationId: created.id,
         });
-        expect(await harness.store.loadGatewayContext(created.id)).toBeNull();
+        expect(await harness.store.getGatewayContext(created.id)).toBeNull();
         expect(
           await harness.store.authorization.listGrants({
             principal: { id: created.id, kind: "module.installation" },
@@ -724,7 +728,7 @@ export function describeModules(
         ).rejects.toBeInstanceOf(ModuleStoreNotFoundError);
 
         const reopened = await harness.reopen();
-        expect(await reopened.loadGatewayContext(created.id)).toBeNull();
+        expect(await reopened.getGatewayContext(created.id)).toBeNull();
         expect((await reopened.listInstallations()).items).toEqual([]);
       } finally {
         await harness.dispose?.();
@@ -747,7 +751,7 @@ export function describeModules(
           })
         ).rejects.toThrow("injected transaction failure");
         expect(
-          await harness.store.loadGatewayContext(installationId)
+          await harness.store.getGatewayContext(installationId)
         ).toBeNull();
       } finally {
         await harness.dispose?.();
@@ -797,9 +801,9 @@ export function describeModules(
           "injected concurrent transaction failure"
         );
         await outside;
-        expect(await harness.store.loadGatewayContext(rolledBackId)).toBeNull();
+        expect(await harness.store.getGatewayContext(rolledBackId)).toBeNull();
         expect(
-          await harness.store.loadGatewayContext(survivingId)
+          await harness.store.getGatewayContext(survivingId)
         ).not.toBeNull();
       } finally {
         await harness.dispose?.();
@@ -906,7 +910,7 @@ export function describeModules(
         const { version } = harness.installation;
         const module = { artifactId: version.artifactId, id: version.moduleId };
         expect(
-          await harness.store.loadRetainedManifest(version.contentId)
+          await harness.store.getRetainedManifest(version.contentId)
         ).toBeNull();
         expect(await harness.store.listRetainedManifests()).toEqual([]);
 
@@ -932,7 +936,7 @@ export function describeModules(
         });
 
         const reopened = await harness.reopen();
-        expect(await reopened.loadRetainedManifest(version.contentId)).toEqual(
+        expect(await reopened.getRetainedManifest(version.contentId)).toEqual(
           version.manifest
         );
         expect(await reopened.listRetainedManifests()).toEqual(
@@ -944,7 +948,7 @@ export function describeModules(
         await reopened.dropRetainedManifest(version.contentId);
         await reopened.dropRetainedManifest(version.contentId);
         expect(
-          await reopened.loadRetainedManifest(version.contentId)
+          await reopened.getRetainedManifest(version.contentId)
         ).toBeNull();
         expect(
           (await reopened.listRetainedManifests()).map(
@@ -972,9 +976,9 @@ export function describeModules(
         await expect(
           harness.store.deleteModule({ moduleId: version.moduleId })
         ).rejects.toBeInstanceOf(ModuleStoreConflictError);
-        expect(await harness.store.loadModule(version.moduleId)).not.toBeNull();
+        expect(await harness.store.getModule(version.moduleId)).not.toBeNull();
         expect(
-          await harness.store.loadRetainedManifest(version.contentId)
+          await harness.store.getRetainedManifest(version.contentId)
         ).not.toBeNull();
 
         await harness.store.deleteInstallation({
@@ -983,15 +987,15 @@ export function describeModules(
         });
         await harness.store.deleteModule({ moduleId: version.moduleId });
 
-        expect(await harness.store.loadModule(version.moduleId)).toBeNull();
+        expect(await harness.store.getModule(version.moduleId)).toBeNull();
         expect(
-          await harness.store.loadRetainedManifest(version.contentId)
+          await harness.store.getRetainedManifest(version.contentId)
         ).toBeNull();
         const reopened = await harness.reopen();
-        expect(await reopened.loadModule(version.moduleId)).toBeNull();
+        expect(await reopened.getModule(version.moduleId)).toBeNull();
         await expect(
           reopened.deleteModule({ moduleId: version.moduleId })
-        ).rejects.toBeInstanceOf(ModuleStoreConflictError);
+        ).rejects.toBeInstanceOf(ModuleNotFoundError);
       } finally {
         await harness.dispose?.();
       }

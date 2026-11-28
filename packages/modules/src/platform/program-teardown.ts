@@ -32,7 +32,7 @@ export class ProgramTeardownTracker {
     status: "disabled"
   ) => Promise<unknown>;
   readonly #stopRetainedContainer: (containerId: string) => Promise<void>;
-  readonly #store: Pick<ModuleCommands, "loadGatewayContext">;
+  readonly #store: Pick<ModuleCommands, "getGatewayContext">;
 
   constructor(options: {
     readonly background: BackgroundTasks;
@@ -44,7 +44,7 @@ export class ProgramTeardownTracker {
       status: "disabled"
     ) => Promise<unknown>;
     readonly stopRetainedContainer: (containerId: string) => Promise<void>;
-    readonly store: Pick<ModuleCommands, "loadGatewayContext">;
+    readonly store: Pick<ModuleCommands, "getGatewayContext">;
   }) {
     this.#background = options.background;
     this.#files = options.files;
@@ -159,7 +159,7 @@ export class ProgramTeardownTracker {
   }
 
   async #releaseRetained(installationId: InstallationId): Promise<void> {
-    const context = await this.#store.loadGatewayContext(installationId);
+    const context = await this.#store.getGatewayContext(installationId);
     const containerId = context?.installation.containerId ?? null;
     if (containerId !== null) {
       try {

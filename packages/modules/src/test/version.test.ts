@@ -59,7 +59,7 @@ async function fixture(entries: FileInputs = built(), tag = "1.0.0") {
       artifactId: artifact.id,
       changes: { put: nextEntries, replace: true },
       contentId: latest.id,
-      expectedUpdatedAt: latest.updatedAt,
+      expectedRevision: latest.revision,
     });
     latest = await artifacts.freeze(
       successor.id,
@@ -82,7 +82,7 @@ describe("Module versions", () => {
   it("resolves a pinned Content from its embedded manifest source", async () => {
     const { content, module, versions } = await fixture();
     expect(
-      await versions.load({ contentId: content.id, moduleId: module.id })
+      await versions.get({ contentId: content.id, moduleId: module.id })
     ).toEqual({
       artifactId: module.artifactId,
       contentId: content.id,
@@ -99,7 +99,7 @@ describe("Module versions", () => {
       "2.0.0",
       built({ ...VALID_MANIFEST, views: { next: { path: "/next" } } })
     );
-    const pinned = await versions.load({
+    const pinned = await versions.get({
       contentId: content.id,
       moduleId: module.id,
     });
@@ -114,7 +114,7 @@ describe("Module versions", () => {
       manifest: RETAINED_MANIFEST,
       module,
     });
-    const version = await versions.load({
+    const version = await versions.get({
       contentId: content.id,
       moduleId: module.id,
     });
@@ -127,7 +127,7 @@ describe("Module versions", () => {
   it("resolves an output-only Content from its retained manifest and refuses it without one", async () => {
     const { content, module, store, versions } = await fixture(PROGRAM_FILES);
     await expect(
-      versions.load({ contentId: content.id, moduleId: module.id })
+      versions.get({ contentId: content.id, moduleId: module.id })
     ).rejects.toThrow("carries no Module manifest");
     await store.retainManifest({
       contentId: content.id,
@@ -135,7 +135,7 @@ describe("Module versions", () => {
       module,
     });
     expect(
-      (await versions.load({ contentId: content.id, moduleId: module.id }))
+      (await versions.get({ contentId: content.id, moduleId: module.id }))
         ?.manifest
     ).toEqual(parseModuleManifest(VALID_MANIFEST));
   });
@@ -143,13 +143,13 @@ describe("Module versions", () => {
   it("returns null for a missing Module or Content", async () => {
     const { content, module, versions } = await fixture();
     expect(
-      await versions.load({
+      await versions.get({
         contentId: content.id,
         moduleId: moduleIdSchema.parse("missing"),
       })
     ).toBeNull();
     expect(
-      await versions.load({
+      await versions.get({
         contentId: contentIdSchema.parse("missing"),
         moduleId: module.id,
       })
@@ -169,7 +169,7 @@ describe("Module versions", () => {
       throw new Error("Fixture requires Content");
     }
     await expect(
-      versions.load({ contentId: foreign.content.id, moduleId: module.id })
+      versions.get({ contentId: foreign.content.id, moduleId: module.id })
     ).rejects.toBeInstanceOf(ModuleManifestValidationError);
   });
 
@@ -179,20 +179,20 @@ describe("Module versions", () => {
       artifactId: artifact.id,
       changes: { put: built(), replace: true },
       contentId: content.id,
-      expectedUpdatedAt: content.updatedAt,
+      expectedRevision: content.revision,
     });
     await expect(
-      versions.load({ contentId: ready.id, moduleId: module.id })
+      versions.get({ contentId: ready.id, moduleId: module.id })
     ).rejects.toThrow("must be frozen");
     const untagged = await artifacts.freeze(ready.id);
     await expect(
-      versions.load({ contentId: untagged.id, moduleId: module.id })
+      versions.get({ contentId: untagged.id, moduleId: module.id })
     ).rejects.toThrow("has no SemVer tag");
 
     const other = await fixture(built(), "1.0.0");
     const named = await other.release("nightly");
     await expect(
-      other.versions.load({ contentId: named.id, moduleId: other.module.id })
+      other.versions.get({ contentId: named.id, moduleId: other.module.id })
     ).rejects.toBeInstanceOf(ModuleManifestValidationError);
   });
 
@@ -204,7 +204,7 @@ describe("Module versions", () => {
       })
     );
     await expect(
-      missing.versions.load({
+      missing.versions.get({
         contentId: missing.content.id,
         moduleId: missing.module.id,
       })
@@ -215,7 +215,7 @@ describe("Module versions", () => {
       [MODULE_CONTENT_MANIFEST_PATH]: { bytes: "{ not json" },
     });
     await expect(
-      broken.versions.load({
+      broken.versions.get({
         contentId: broken.content.id,
         moduleId: broken.module.id,
       })
@@ -290,12 +290,12 @@ describe("Module versions", () => {
         )
       );
     }
-    expect(await store.loadRetainedManifest(disagreeing.id)).toEqual(
+    expect(await store.getRetainedManifest(disagreeing.id)).toEqual(
       RETAINED_MANIFEST
     );
     const versions = createModuleVersions({ artifacts, store });
     expect(
-      (await versions.load({ contentId: content.id, moduleId: module.id }))
+      (await versions.get({ contentId: content.id, moduleId: module.id }))
         ?.manifest
     ).toEqual(equal);
   });

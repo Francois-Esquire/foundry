@@ -146,7 +146,7 @@ describe("observing every source", () => {
         step: "s",
       }
     );
-    const now = new Date();
+    const now = Date.now();
     await new WorkspaceCatalog(stores.workspaces, () => undefined).create({
       entries: [],
       workspace: {
@@ -305,7 +305,7 @@ describe("a write the recorder hands a store", () => {
     const SPEC = {
       image: "docker.io/oven/bun:1",
     } as const;
-    const now = new Date();
+    const now = Date.now();
     const workspaceRecord = (id: string) => ({
       createdAt: now,
       id: id as WorkspaceId,
@@ -359,7 +359,7 @@ describe("a write the recorder hands a store", () => {
         name: "sandboxes",
         plain: (scope) => new SqliteContainerStore({ database, scope }),
         present: async (store: ContainerStore, id) =>
-          (await store.get(id)) !== undefined,
+          (await store.get(id)) !== null,
         recorded: (scope) =>
           Promise.resolve(workspaceStores(database, scope).containers),
         seed: async (store: ContainerStore) => {
