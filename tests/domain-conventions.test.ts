@@ -19,8 +19,6 @@ const FORBIDDEN_STORE_MUTATION = /^(?:create|update|delete|remove)(?:[A-Z]|$)/;
 const FORBIDDEN_LOAD_METHOD = /^load(?:[A-Z]|$)/;
 const FORBIDDEN_FIND_BY_METHOD = /^find[A-Za-z0-9]*By[A-Z]/;
 
-const TASKS_MIGRATION_EXEMPT = new Set(["@foundry/tasks"]);
-
 const ALLOWED_DOMAIN_LOAD_METHODS: Readonly<Record<string, readonly string[]>> =
   {
     "@foundry/workspaces": ["Workspaces.load"],
@@ -182,11 +180,7 @@ describe("ADR-0003 domain CRUD, store port, and error conventions", () => {
               `${name}: ${iface.name.text}.${member.name} violates atomic commit(write) rule`
             );
           }
-          if (
-            member.name === "snapshot" &&
-            !member.optional &&
-            !TASKS_MIGRATION_EXEMPT.has(name)
-          ) {
+          if (member.name === "snapshot" && !member.optional) {
             violations.push(
               `${name}: ${iface.name.text}.snapshot() must not be required on a store port`
             );
@@ -265,9 +259,6 @@ describe("ADR-0003 domain CRUD, store port, and error conventions", () => {
     const violations: string[] = [];
 
     for (const { dir, name } of domains) {
-      if (TASKS_MIGRATION_EXEMPT.has(name)) {
-        continue;
-      }
       const errorsPath = join(dir, "src/errors.ts");
       const domainPath = join(dir, "src/domain.ts");
       let targetPath: string | null = null;

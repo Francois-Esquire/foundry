@@ -1,3 +1,4 @@
+import { INITIAL_REVISION } from "@foundry/lib/revision";
 import type { CreateTaskInput, TaskUpdateEntry } from "./operations";
 import { ordered, type TaskRelations } from "./queries";
 import type { Task, TaskDependency, TaskId, TaskSnapshot } from "./schema";
@@ -18,17 +19,17 @@ interface UpdateLoadPlan {
 }
 
 export async function loadSnapshot(store: TaskStore): Promise<TaskSnapshot> {
-  const snapshot = await store.snapshot();
-  return { ...snapshot, tasks: snapshot.tasks.map(normalizeTask) };
+  const [tasks, dependencies] = await Promise.all([
+    store.list(),
+    store.listDependencies(),
+  ]);
+  return { dependencies, tasks: tasks.map(normalizeTask) };
 }
 
 export async function loadSubtree(
   store: TaskStore,
   root: Task
 ): Promise<readonly Task[]> {
-  if (store.list === undefined) {
-    return (await loadSnapshot(store)).tasks;
-  }
   const rows = (await store.list({ pathPrefix: root.path })).map(normalizeTask);
   if (!rows.some((row) => row.id === root.id)) {
     return [root, ...rows];
@@ -40,9 +41,6 @@ export async function loadReadySnapshot(
   store: TaskStore,
   parentGate: boolean
 ): Promise<TaskSnapshot> {
-  if (store.list === undefined || store.dependenciesOf === undefined) {
-    return loadSnapshot(store);
-  }
   const openTasks = (await store.list({ status: "open" })).map(normalizeTask);
   if (openTasks.length === 0) {
     return { dependencies: [], tasks: [] };
@@ -59,10 +57,7 @@ export async function loadAvailabilitySnapshot(
     seedTasks.map((task) => [task.id, normalizeTask(task)])
   );
   const seedIds = [...byId.keys()];
-  const allEdges =
-    store.dependenciesOf === undefined
-      ? []
-      : await store.dependenciesOf(seedIds);
+  const allEdges = await store.dependenciesOf(seedIds);
   const seedSet = new Set(seedIds);
   const outgoingEdges = allEdges.filter((edge) => seedSet.has(edge.taskId));
   const missingDepIds = outgoingEdges
@@ -84,9 +79,6 @@ export async function loadSnapshotForCreate(
   store: TaskStore,
   inputs: readonly CreateTaskInput[]
 ): Promise<TaskSnapshot> {
-  if (store.list === undefined) {
-    return loadSnapshot(store);
-  }
   const { siblingParents, targetedIds } = collectCreateTargets(inputs);
   const byId = new Map<TaskId, Task>();
   for (const task of await fetchTasksByIds(store, [...targetedIds])) {
@@ -106,7 +98,7 @@ export async function loadSnapshotForUpdate(
   parentGate: boolean
 ): Promise<TaskSnapshot> {
   const plan = planUpdateLoad(updates);
-  if (requiresFullUpdateSnapshot(plan, store)) {
+  if (plan.needsAddDep) {
     return loadSnapshot(store);
   }
   const byId = new Map<TaskId, Task>();
@@ -127,9 +119,6 @@ export async function loadSnapshotForRemove(
   store: TaskStore,
   id: TaskId
 ): Promise<TaskSnapshot> {
-  if (store.children === undefined || store.dependenciesOf === undefined) {
-    return loadSnapshot(store);
-  }
   const task = await store.get(id);
   if (task === null) {
     return { dependencies: [], tasks: [] };
@@ -147,7 +136,7 @@ export async function loadRelationsFor(
   store: TaskStore,
   id: TaskId
 ): Promise<TaskRelations> {
-  const edges = (await store.dependenciesOf?.([id])) ?? [];
+  const edges = await store.dependenciesOf([id]);
   const dependentIds = edges
     .filter((edge) => edge.dependsOnId === id)
     .map((edge) => edge.taskId);
@@ -170,7 +159,8 @@ export async function loadRelationsFor(
 export function normalizeTask(task: Task): Task {
   const tagsPresent = Array.isArray(task.tags);
   const depthPresent = typeof task.depth === "number";
-  if (tagsPresent && depthPresent) {
+  const revisionPresent = typeof task.revision === "number";
+  if (tagsPresent && depthPresent && revisionPresent) {
     return task;
   }
   return {
@@ -183,21 +173,9 @@ export function normalizeTask(task: Task): Task {
               ? depthOfPath(task.path)
               : 0,
         }),
+    ...(revisionPresent ? {} : { revision: INITIAL_REVISION }),
     ...(tagsPresent ? {} : { tags: [] }),
   };
-}
-
-export function latestInstant(snapshot: TaskSnapshot): number {
-  let latest = 0;
-  for (const task of snapshot.tasks) {
-    for (const value of [task.createdAt, task.updatedAt]) {
-      const parsed = Date.parse(value);
-      if (Number.isFinite(parsed)) {
-        latest = Math.max(latest, parsed);
-      }
-    }
-  }
-  return latest;
 }
 
 async function loadUpdateReadyContext(
@@ -305,28 +283,12 @@ function planUpdateLoad(updates: readonly TaskUpdateEntry[]): UpdateLoadPlan {
   };
 }
 
-function requiresFullUpdateSnapshot(
-  plan: UpdateLoadPlan,
-  store: TaskStore
-): boolean {
-  if (plan.needsAddDep) {
-    return true;
-  }
-  if (
-    (plan.removeDepTaskIds.size > 0 || plan.readyCheckIds.size > 0) &&
-    store.dependenciesOf === undefined
-  ) {
-    return true;
-  }
-  return plan.moveTargets.length > 0 && store.list === undefined;
-}
-
 async function loadMoveContext(
   store: TaskStore,
   byId: Map<TaskId, Task>,
   moveTargets: readonly MoveTarget[]
 ): Promise<void> {
-  if (moveTargets.length === 0 || store.list === undefined) {
+  if (moveTargets.length === 0) {
     return;
   }
   const siblingParents = new Set<TaskId | null>();
@@ -359,7 +321,7 @@ async function loadRemovedDependencyEdges(
   edgeByKey: Map<string, TaskDependency>,
   removeDepTaskIds: ReadonlySet<TaskId>
 ): Promise<void> {
-  if (removeDepTaskIds.size === 0 || store.dependenciesOf === undefined) {
+  if (removeDepTaskIds.size === 0) {
     return;
   }
   for (const edge of await store.dependenciesOf([...removeDepTaskIds])) {
@@ -375,11 +337,7 @@ async function fetchTasksByIds(
   if (unique.length === 0) {
     return [];
   }
-  if (store.list !== undefined) {
-    return await store.list({ ids: unique });
-  }
-  const fetched = await Promise.all(unique.map((id) => store.get(id)));
-  return fetched.filter((task): task is Task => task !== null);
+  return await store.list({ ids: unique });
 }
 
 async function loadParentChains(

@@ -304,7 +304,7 @@ globalThis.__smokeResult = (async () => {
   });
   const blockedAvail = await tasks.availability(dependentTask.id);
   const readyBefore = await tasks.ready();
-  await tasks.remove(dependentTask.id);
+  await tasks.delete(dependentTask.id);
   const taskChecks = {
     blockedKind: blockedAvail?.kind,
     readyCount: readyBefore.items.length,

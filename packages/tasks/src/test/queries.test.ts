@@ -17,7 +17,7 @@ import {
 import { taskSchema } from "../schema";
 import { Tasks } from "../tasks";
 
-const clock = () => new Date("2026-10-29T00:00:00.000Z");
+const clock = () => Date.parse("2026-10-29T00:00:00.000Z");
 
 async function backlog() {
   const tasks = new Tasks({ clock });

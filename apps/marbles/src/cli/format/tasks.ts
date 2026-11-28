@@ -1,4 +1,5 @@
 import type { Page } from "@foundry/core/pagination";
+import { toIsoString } from "@foundry/lib/time";
 import type { Task, TaskNode, TaskRelations } from "@foundry/tasks";
 import type {
   TaskCommand,
@@ -39,11 +40,11 @@ function detailLines(task: TaskNode): string[] {
   const lines = [
     taskLine(task),
     `parent: ${task.parentId ?? "none"}`,
-    `created: ${task.createdAt}`,
-    `updated: ${task.updatedAt}`,
+    `created: ${toIsoString(task.createdAt)}`,
+    `updated: ${toIsoString(task.updatedAt)}`,
   ];
   if (task.settledAt !== null) {
-    lines.push(`settled: ${task.settledAt}`);
+    lines.push(`settled: ${toIsoString(task.settledAt)}`);
   }
   if (task.description !== null) {
     lines.push(`description: ${task.description}`);
@@ -82,7 +83,7 @@ const TEXT: {
   inspect: (result) => [...detailLines(result), ...relationLines(result)],
   list: pageLines,
   ready: pageLines,
-  remove: (task) => [taskLine(task)],
+  remove: ({ id }) => [id],
   update: taskListLines,
 };
 

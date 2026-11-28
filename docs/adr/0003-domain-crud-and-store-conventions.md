@@ -85,19 +85,7 @@ The baseline optimizes for consistency, not forced uniformity where a domain has
 | **`@foundry/scheduling`** | Effect-native service (`Context.Tag`, `Effect.Effect`, `Data.TaggedError`) with a Promise facade in `./client`. Uses `register` (upsert) and `unregister` (delete, failing with `ScheduleNotFoundError`), whole-body canonical JSON CAS (`expectedSchedules`, `expectedCursors`) for schedule/cursor transitions, and `T \| undefined` for missing reads (`get`, `cursor`, `latestOccurrence`, store `get*`) in line with Effect idioms (no `null` ambiguity inside Effect channels). |
 | **`@foundry/queue`** | Effect-native service (`Context.Tag`, `Effect.Effect`, `Data.TaggedError`) with a Promise facade in `./client`. Uses `submit` (idempotent enqueue), `deleteJob` (deleting a settled job; fails with `JobNotFoundError` / `JobNotSettledError`), 0-based integer `revision` on `Run` and `Suspension`, and `T \| undefined` for missing reads (`getJob`, `getRun`, `getSuspension`). |
 | **`@foundry/workflows`** | Execution DSL and runtime kernel with no store port (durability delegates to `@foundry/queue` checkpoints). Exempt from CRUD and store port rules; aligning its ISO-string telemetry/snapshot timestamps with epoch milliseconds is a separate follow-up. |
-| **`@foundry/tasks`** | Materialized-path tree and dependency-graph domain with hierarchical `children`, `dependencies`, `ready`, and transactional `change` batches. **Untouched in the initial ADR-0003 rollout** due to parallel work on `refactor/tasks-update-api`; see the follow-up migration checklist below. |
-
-### Follow-Up Migration Checklist for `@foundry/tasks`
-
-Once `refactor/tasks-update-api` merges into `main`, bring `@foundry/tasks` onto ADR-0003 and `@foundry/lib` primitives:
-
-1. **Single-argument `create(input)`**: Fold any 2nd `CreateOptions` argument (`parentId`, placement, etc.) into the single `CreateTaskInput` object.
-2. **Standard `delete(id)`**: Replace `remove(id, token?): Promise<Task>` with `delete(id, options?): Promise<void>`, throwing `not_found` when missing (keeping tree/in-use guards).
-3. **Standard Read Triad & Store Port**: Remove the required full-table `snapshot()` method from `TaskStore` in favor of targeted `get*` / `list*` / `children` / `dependenciesOf` reads (and optional `find?`), and export a `taskTables` array from `./store/tables`.
-4. **Epoch Millisecond Timestamps (`@foundry/lib/time`)**: Migrate `Task.{createdAt, updatedAt, settledAt}`, `TaskEvent.at`, `TasksOptions.clock`, and SQLite `tasks` timestamp columns from ISO `text` strings to integer epoch milliseconds, removing the `#lastInstant` monotonic clock workaround.
-5. **Integer Revisions (`@foundry/lib/revision`)**: Replace `expectedUpdatedAt` timestamp CAS with `Task.revision: number` (`INITIAL_REVISION`, `nextRevision`, `expectedRevision?: number`, `checkExpectedRevisions`).
-6. **Metadata Patching (`@foundry/lib/patch`)**: Ensure `update` metadata patching uses `mergeMetadata` (`{ k: null }` deletes keys; `undefined` preserves).
-7. **Unified Errors (`@foundry/core/errors`, `@foundry/lib/errors`)**: Rebase `TaskError` onto `DomainError<TaskErrorCode>` with typed subclasses (`TaskNotFoundError`, `TaskConflictError`, `TaskRevisionConflictError`, `TaskValidationError`, `TaskStateError`) and remove the `@foundry/tasks` exemption from `tests/domain-conventions.test.ts`.
+| **`@foundry/tasks`** | Materialized-path tree and dependency-graph domain with hierarchical `children`, `dependencies`, `getWithRelations`, `availability`, `ready`, single/batch `create` & `update`, `delete(id, token?)` (`Promise<void>`), `revision`/`expectedRevision` CAS, epoch ms timestamps, `TaskError` hierarchy (`DomainError`), and targeted `TaskStore` reads (`get`, `list`, `children`, `dependenciesOf`, `listDependencies`). |
 
 ## 6. Enforcement
 
@@ -105,9 +93,9 @@ Mechanical aspects of this ADR are enforced by the root `tests/` Vitest suite (`
 
 - `tests/domain-conventions.test.ts` checks across `packages/*`:
   - Domain store ports (`./store`) use `commit(...)` for mutations and do not declare per-entity `create*`, `update*`, or `delete*` methods.
-  - Domain store ports do not require a full-table `snapshot()` method (with a temporary documented exemption for `@foundry/tasks`).
+  - Domain store ports do not require a full-table `snapshot()` method.
   - Domain entry points and store ports do not expose `load*` or single-item `find*By*` lookup methods (enforcing the `get` / `list` / `find` Read Triad).
-  - Domain error definitions use `DomainError` (`@foundry/core/errors` / `@foundry/lib/errors`) or Effect `Data.TaggedError`, with `snake_case` error codes (with a temporary documented exemption for `@foundry/tasks`).
+  - Domain error definitions use `DomainError` (`@foundry/core/errors` / `@foundry/lib/errors`) or Effect `Data.TaggedError`, with `snake_case` error codes.
 
 ## Considered Options
 

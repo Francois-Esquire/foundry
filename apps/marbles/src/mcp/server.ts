@@ -40,7 +40,7 @@ const tasksBatchOutput = z.strictObject({
 });
 
 const removedTaskOutput = z.strictObject({
-  task: taskSchema,
+  id: z.string().min(1),
 });
 
 function launched({ runId, ...run }: DispatchInfo): Record<string, unknown> {
@@ -59,7 +59,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     "list",
     {
       annotations: { readOnlyHint: true },
-      description: `List one resource of a Marbles workspace: workspaces (every workspace the Marbles process hosts, or those kept under the state root, each stopped), definitions (launchable workflows and steps), tasks (oldest first; filter.ready true lists what is next), or runs (agent and workflow runs, newest first). filter takes only the keys its resource names; fields picks top-level fields and always keeps the identity field. Paginated: pass the returned nextCursor as cursor (runs cursors are offsets into the current newest-first list). A task's updatedAt is the expectedUpdatedAt token for update_tasks and remove_task. ${OFFLINE} Refusals return {error: {code, message}}.`,
+      description: `List one resource of a Marbles workspace: workspaces (every workspace the Marbles process hosts, or those kept under the state root, each stopped), definitions (launchable workflows and steps), tasks (oldest first; filter.ready true lists what is next), or runs (agent and workflow runs, newest first). filter takes only the keys its resource names; fields picks top-level fields and always keeps the identity field. Paginated: pass the returned nextCursor as cursor (runs cursors are offsets into the current newest-first list). A task's revision is the expectedRevision token for update_tasks and remove_task. ${OFFLINE} Refusals return {error: {code, message}}.`,
       inputSchema: listInput,
       outputSchema: listOutput,
     },
@@ -150,7 +150,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     {
       annotations: { destructiveHint: false, readOnlyHint: false },
       description:
-        "Atomically update one or more tasks in order. Each entry targets a task by id and may set title, description, tags (replaces stored tags), metadata (shallow merge; null deletes a key), parentId (null detaches to root and re-paths descendants), dependsOn ({add, remove}), status (open, active, completed, cancelled; requireReady refuses with not_ready unless ready after the entry's graph updates), and expectedUpdatedAt (checked once against the task before applying the entry). Every update applies or none does; a refusal returns {error: {code, message}}.",
+        "Atomically update one or more tasks in order. Each entry targets a task by id and may set title, description, tags (replaces stored tags), metadata (shallow merge; null deletes a key), parentId (null detaches to root and re-paths descendants), dependsOn ({add, remove}), status (open, active, completed, cancelled; requireReady refuses with not_ready unless ready after the entry's graph updates), and expectedRevision (checked once against the task before applying the entry). Every update applies or none does; a refusal returns {error: {code, message}}.",
       inputSchema: z.strictObject({
         updates: taskUpdateBatchSchema,
         workspace: WORKSPACE_INPUT,
@@ -170,25 +170,25 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     {
       annotations: { destructiveHint: true, readOnlyHint: false },
       description:
-        "Remove a single task that has no children and is not in use, dropping its dependency edges. Pass expectedUpdatedAt to refuse removal if the task moved on. A refusal returns {error: {code, message}}.",
+        "Remove a single task that has no children and is not in use, dropping its dependency edges. Pass expectedRevision to refuse removal if the task moved on. A refusal returns {error: {code, message}}.",
       inputSchema: z.strictObject({
-        expectedUpdatedAt: z.iso.datetime().optional(),
+        expectedRevision: z.int().min(1).optional(),
         id: z.string().min(1),
         workspace: WORKSPACE_INPUT,
       }),
       outputSchema: removedTaskOutput,
     },
-    ({ expectedUpdatedAt, id, workspace }) =>
-      answered(async () => ({
-        task: await options.tasks(
+    ({ expectedRevision, id, workspace }) =>
+      answered(() =>
+        options.tasks(
           {
-            ...(expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt }),
+            ...(expectedRevision === undefined ? {} : { expectedRevision }),
             id,
             kind: "remove",
           },
           requireWorkspaceId(workspace, options.id)
-        ),
-      }))
+        )
+      )
   );
   return server;
 }

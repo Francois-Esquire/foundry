@@ -26,7 +26,7 @@ The module has four parts:
   task id, so every run says which task it belongs to.
 - **`claim`** moves a task from `open` to `active` in one atomic change.
   `requireReady: true` refuses a task whose dependencies are not settled,
-  and `expectedUpdatedAt` refuses a task that changed since it was read. A
+  and `expectedRevision` refuses a task that changed since it was read. A
   refused claim means another pass, another writer, or the run itself got
   there first.
 - **`dispatchChecks`** runs after every committed task change. It asks

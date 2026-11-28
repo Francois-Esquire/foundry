@@ -119,7 +119,10 @@ async function storedTasks(machine: Layout, id: string) {
     });
     return {
       changes: (await records.log.read({ after: 0, source: "tasks" })).length,
-      snapshot: await records.taskStore.snapshot(),
+      snapshot: {
+        dependencies: await records.taskStore.listDependencies(),
+        tasks: await records.taskStore.list(),
+      },
     };
   });
 }
