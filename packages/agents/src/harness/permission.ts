@@ -17,6 +17,7 @@ import {
 import type { Capability } from "../authorization/capability";
 import type { SessionPart } from "../schema";
 import type { AgentApprovalRequest } from "../session/events";
+import { listRoleMessages } from "../session/queries";
 import { Sessions } from "../session/sessions";
 import type { HarnessAuthoritySettings } from "./harness-session";
 import { applyHarnessProfile } from "./permission-profile";
@@ -139,6 +140,8 @@ function accessRequestFor(
   return { accessRequest, capability, invocationId, requestedBy };
 }
 
+const MAX_APPLIED_SESSIONS = 256;
+
 export function createHarnessPermission(
   settings: HarnessAuthoritySettings
 ): HarnessPermissionCallback {
@@ -147,14 +150,21 @@ export function createHarnessPermission(
     settings.profile.mode === "attended" &&
     settings.profile.unresolved === "ask" &&
     settings.approve !== undefined;
-  const appliedSessions = new Map<string, Promise<void>>();
+  const appliedSessions = new Map<
+    string,
+    { readonly pending: Promise<void>; settled: boolean }
+  >();
 
   return async (request) => {
     request.signal.throwIfAborted();
     const authoritySessionId = settings.authoritySessionId ?? request.sessionId;
-    let applying = appliedSessions.get(authoritySessionId);
-    if (applying === undefined) {
-      const pending = applyHarnessProfile(
+    let entry = appliedSessions.get(authoritySessionId);
+    if (entry === undefined) {
+      const created = {
+        pending: Promise.resolve(),
+        settled: false,
+      };
+      created.pending = applyHarnessProfile(
         settings.authorization,
         settings.profile,
         {
@@ -164,16 +174,26 @@ export function createHarnessPermission(
           sessionId: authoritySessionId,
         }
       ).then(
-        () => undefined,
+        () => {
+          created.settled = true;
+          evictSettledSessions(appliedSessions, MAX_APPLIED_SESSIONS);
+        },
         (error: unknown) => {
-          appliedSessions.delete(authoritySessionId);
+          if (appliedSessions.get(authoritySessionId) === created) {
+            appliedSessions.delete(authoritySessionId);
+          }
           throw error;
         }
       );
-      appliedSessions.set(authoritySessionId, pending);
-      applying = pending;
+      appliedSessions.set(authoritySessionId, created);
+      evictSettledSessions(appliedSessions, MAX_APPLIED_SESSIONS);
+      entry = created;
+    } else {
+      // Refresh LRU position on hit
+      appliedSessions.delete(authoritySessionId);
+      appliedSessions.set(authoritySessionId, entry);
     }
-    await applying;
+    await entry.pending;
 
     const { accessRequest, capability, invocationId, requestedBy } =
       accessRequestFor(settings, request, waitsForApproval);
@@ -474,7 +494,7 @@ export async function resolveHarnessApproval(
       "Approval does not belong to this harness agent generation."
     );
   }
-  const history = await settings.store.listMessages(sessionId);
+  const history = await listRoleMessages(settings.store, sessionId, "system");
   const part = history
     .flatMap((message) => message.parts)
     .find(
@@ -519,5 +539,22 @@ export async function resolveHarnessApproval(
       });
     }
     throw error;
+  }
+}
+
+function evictSettledSessions(
+  cache: Map<string, { readonly pending: Promise<void>; settled: boolean }>,
+  limit: number
+): void {
+  if (cache.size <= limit) {
+    return;
+  }
+  for (const [key, value] of cache) {
+    if (cache.size <= limit) {
+      break;
+    }
+    if (value.settled) {
+      cache.delete(key);
+    }
   }
 }

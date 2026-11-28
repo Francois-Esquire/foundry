@@ -1,6 +1,7 @@
 import type { Page } from "@foundry/core/pagination";
 import { generateId } from "@foundry/lib/id";
 import { pageAfter } from "@foundry/lib/pagination";
+import { SessionRevisionError } from "../errors";
 import type {
   MessageMetadata,
   MessageStatus,
@@ -14,6 +15,7 @@ import type {
 import type { MessagePageQuery, SessionStore } from "../store";
 import { MemorySessionStore } from "../store/memory";
 import { metadataFault, partsFault } from "../store/message-shape";
+import { listActiveMessages, listFoldHistory } from "./queries";
 import { keptValue } from "./serialize";
 
 export interface CreateSessionInput {
@@ -111,7 +113,7 @@ export class Sessions {
   }
 
   async activeMessages(sessionId: string): Promise<SessionMessage[]> {
-    return activeView(await this.#store.listMessages(sessionId));
+    return activeView(await listActiveMessages(this.#store, sessionId));
   }
 
   createSession(input: CreateSessionInput = {}): Promise<SessionRecord> {
@@ -129,8 +131,22 @@ export class Sessions {
       if (existing) {
         return existing;
       }
-      await store.commit({ events: [created], putSessions: [record] });
-      return record;
+      try {
+        await store.commit({
+          events: [created],
+          expectedRevision: { [record.id]: null },
+          putSessions: [record],
+        });
+        return record;
+      } catch (error) {
+        if (error instanceof SessionRevisionError) {
+          const raced = await store.getSession(record.id);
+          if (raced) {
+            return raced;
+          }
+        }
+        throw error;
+      }
     });
   }
 
@@ -148,9 +164,11 @@ export class Sessions {
       if (!current) {
         return null;
       }
-      const next = keptSession(
-        patchSessionRecord(current, taken, this.#clock())
-      );
+      const expected = current.revision ?? 0;
+      const next = keptSession({
+        ...patchSessionRecord(current, taken, this.#clock()),
+        revision: expected + 1,
+      });
       const changed =
         next.title !== current.title || next.status !== current.status;
       await store.commit({
@@ -161,6 +179,7 @@ export class Sessions {
               ],
             }
           : {}),
+        expectedRevision: { [id]: expected },
         putSessions: [next],
       });
       return next;
@@ -180,8 +199,10 @@ export class Sessions {
       if (!session) {
         throw new Error(`[sessions] unknown session: ${message.sessionId}`);
       }
+      const expected = session.revision ?? 0;
       await store.commit({
         events: [appended],
+        expectedRevision: { [session.id]: expected },
         putMessages: [message],
         putSessions: [touched(session, message)],
       });
@@ -208,8 +229,10 @@ export class Sessions {
       if (!admits(await store.listMessages(message.sessionId))) {
         return;
       }
+      const expected = session.revision ?? 0;
       await store.commit({
         events: [appended],
+        expectedRevision: { [session.id]: expected },
         putMessages: [message],
         putSessions: [touched(session, message)],
       });
@@ -268,9 +291,12 @@ export class Sessions {
     const appended = messagesAppended(summary, this.#id());
     return this.#mutation(async (store) => {
       const session = await store.getSession(sessionId);
-      const messages = await store.listMessages(sessionId);
+      if (!session) {
+        return null;
+      }
+      const messages = await listFoldHistory(store, sessionId, messageId);
       const fold = foldSet(messages, messageId);
-      if (!session || fold.length === 0) {
+      if (fold.length === 0) {
         return null;
       }
       const now = this.#clock();
@@ -280,8 +306,10 @@ export class Sessions {
           parts: false,
         })
       );
+      const expected = session.revision ?? 0;
       await store.commit({
         events: [appended],
+        expectedRevision: { [session.id]: expected },
         putMessages: [...folded, summary],
         putSessions: [touched(session, summary)],
       });
@@ -338,6 +366,7 @@ function touched(
 ): SessionRecord {
   return keptSession({
     ...session,
+    revision: (session.revision ?? 0) + 1,
     updatedAt: Math.max(session.updatedAt, message.createdAt),
   });
 }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { SessionRevisionError } from "../errors";
 
 import type {
   SessionChangeEvent,
@@ -244,6 +245,72 @@ export function describeSessionStore(
       await expect(store.listMessagesPage("s", { limit: 0 })).rejects.toThrow(
         RangeError
       );
+    });
+
+    it("lists only unsummarized messages in order when listActiveMessages is implemented", async () => {
+      const store = await fresh();
+      if (store.listActiveMessages === undefined) {
+        return;
+      }
+      await store.commit({
+        putMessages: [
+          message("m1", "s", 1, { role: "user", summarized: true }),
+          message("m2", "s", 2, { role: "assistant", summarized: true }),
+          message("m3", "s", 3, { role: "summary", summarized: false }),
+          message("m4", "s", 4, { role: "user" }),
+          message("m5", "s", 5, { role: "assistant", summarized: false }),
+        ],
+        putSessions: [session("s")],
+      });
+
+      const active = await store.listActiveMessages("s");
+      expect(active.map((m) => m.id)).toEqual(["m3", "m4", "m5"]);
+      await expect(store.listActiveMessages("missing")).resolves.toEqual([]);
+    });
+
+    it("enforces expectedRevision CAS preconditions atomically on commit", async () => {
+      const store = await fresh();
+      await expect(
+        store.commit({
+          expectedRevision: { s: 0 },
+          putSessions: [session("s", { revision: 1 })],
+        })
+      ).rejects.toBeInstanceOf(SessionRevisionError);
+      await expect(store.getSession("s")).resolves.toBeNull();
+
+      await store.commit({
+        expectedRevision: { s: null },
+        putSessions: [session("s")],
+      });
+      await expect(
+        store.commit({
+          expectedRevision: { s: null },
+          putSessions: [session("s", { title: "clobbered" })],
+        })
+      ).rejects.toBeInstanceOf(SessionRevisionError);
+
+      await store.commit({
+        expectedRevision: { s: 0 },
+        putMessages: [message("m1", "s", 1)],
+        putSessions: [session("s", { revision: 1, title: "v1" })],
+      });
+      await expect(store.getSession("s")).resolves.toMatchObject({
+        revision: 1,
+        title: "v1",
+      });
+
+      await expect(
+        store.commit({
+          expectedRevision: { s: 0 },
+          putMessages: [message("m2", "s", 2)],
+          putSessions: [session("s", { revision: 2, title: "stale" })],
+        })
+      ).rejects.toBeInstanceOf(SessionRevisionError);
+      await expect(store.getSession("s")).resolves.toMatchObject({
+        revision: 1,
+        title: "v1",
+      });
+      await expect(ids(store, "s")).resolves.toEqual(["m1"]);
     });
 
     it("reads a message by id from any session", async () => {

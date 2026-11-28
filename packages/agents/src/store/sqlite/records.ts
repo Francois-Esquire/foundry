@@ -19,7 +19,7 @@ const LINK_LEFT_OUT =
   "a field left out reads back from SQLite as null, which the record tells apart; write null for a root session";
 
 const SESSION_FIELDS = {
-  optional: ["recursionDepth"],
+  optional: ["recursionDepth", "revision"],
   required: [
     "createdAt",
     "id",
@@ -59,6 +59,9 @@ export function keptSession(value: unknown): SessionRecord {
     parentSessionId: nullableTextOf("parentSessionId", fields.parentSessionId),
     ...(Object.hasOwn(fields, "recursionDepth")
       ? { recursionDepth: integerOf("recursionDepth", fields.recursionDepth) }
+      : {}),
+    ...(Object.hasOwn(fields, "revision")
+      ? { revision: integerOf("revision", fields.revision) }
       : {}),
     status: enumOf("status", fields.status, SESSION_STATUSES, "session status"),
     title: nullableTextOf("title", fields.title),

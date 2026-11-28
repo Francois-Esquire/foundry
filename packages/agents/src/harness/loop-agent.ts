@@ -18,6 +18,11 @@ import type {
 } from "ai";
 import { smoothStream, ToolLoopAgent } from "ai";
 
+export interface SmoothStreamSettings {
+  readonly chunking?: "line" | "word";
+  readonly delayInMs?: number | null;
+}
+
 export type LoopAgentSettings = Omit<
   ToolLoopAgentSettings<never, ToolSet>,
   "model" | "onFinish"
@@ -25,6 +30,7 @@ export type LoopAgentSettings = Omit<
   model: AgentModel;
   observe?: ObserveTurn;
   onFinish?: (result: unknown) => void;
+  smooth?: boolean | SmoothStreamSettings;
 };
 
 type CallSettings = Pick<
@@ -47,7 +53,9 @@ export type TurnSettings = Pick<
   | "toolChoice"
   | "topK"
   | "topP"
->;
+> & {
+  smooth?: boolean | SmoothStreamSettings;
+};
 
 export const TURN_SETTINGS = [
   "activeTools",
@@ -57,6 +65,7 @@ export const TURN_SETTINGS = [
   "providerOptions",
   "reasoning",
   "seed",
+  "smooth",
   "stopSequences",
   "stopWhen",
   "temperature",
@@ -144,29 +153,34 @@ export class LoopAgent extends ToolLoopAgent<never, ToolSet> {
   readonly #model: AgentModel;
   readonly #observe: ObserveTurn | undefined;
   readonly #sessionId: string;
+  readonly #smooth: boolean | SmoothStreamSettings | undefined;
 
   constructor(settings: LoopAgentSettings, context: TurnContext) {
-    const { observe, ...rest } = settings;
+    const { observe, smooth, ...rest } = settings;
     super(rest);
     this.#model = settings.model;
     this.#observe = observe;
     this.#sessionId = context.sessionId;
+    this.#smooth = smooth;
   }
 
   override async stream<OUTPUT extends Output.Output = never>(
     opts: LoopAgentStreamParameters<OUTPUT>
   ): Promise<StreamTextResult<ToolSet, Record<string, unknown>, OUTPUT>> {
     const observation = this.#open();
+    const { smooth: turnSmooth, ...streamOpts } = opts;
+    const smoothSetting = turnSmooth ?? this.#smooth;
     try {
       const result = (await super.stream({
-        ...opts,
+        ...streamOpts,
         ...(observation ? observedCall(observation, this.#model) : {}),
-        ...(opts.output
+        ...(streamOpts.output || !smoothSetting
           ? {}
           : {
               experimental_transform: smoothStream({
                 chunking: "line",
                 delayInMs: 20,
+                ...(typeof smoothSetting === "object" ? smoothSetting : {}),
               }),
             }),
       })) as unknown as StreamTextResult<

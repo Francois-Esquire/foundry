@@ -14,9 +14,22 @@ export interface HarnessQuestionRequest {
   toolCallId: string;
 }
 
+export interface DeferredQuestionRequest {
+  activityId?: string;
+  questionId: string;
+  questions: HarnessQuestion[];
+  sessionId: string;
+  toolCallId: string;
+}
+
 export type HarnessQuestionResult =
   | { outcome: "answered"; answers: Record<string, string[]> }
-  | { outcome: "declined"; reason: string };
+  | {
+      outcome: "declined";
+      reason: string;
+      deferred?: boolean;
+      questionId?: string;
+    };
 
 export type HarnessQuestionCallback = (
   request: HarnessQuestionRequest
@@ -27,6 +40,10 @@ const HARNESS_QUESTION_EXECUTOR = Symbol.for(
 );
 
 export interface HarnessQuestionToolSettings {
+  mode?: "live" | "deferred";
+  onQuestionRequest?: (
+    request: DeferredQuestionRequest
+  ) => void | Promise<void>;
   question?: HarnessQuestionCallback;
   sessionId: string;
 }

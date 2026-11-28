@@ -1,5 +1,9 @@
 import type { SessionMessage, SessionRecord } from "@foundry/agents/session";
-import type { SessionStore, SessionStoreWrite } from "@foundry/agents/store";
+import type {
+  MessagePageQuery,
+  SessionStore,
+  SessionStoreWrite,
+} from "@foundry/agents/store";
 import type {
   MessageTally,
   SessionTransaction,
@@ -8,6 +12,7 @@ import {
   capturedSessionWrite,
   SqliteSessionStore,
 } from "@foundry/agents/store/sqlite";
+import type { Page } from "@foundry/core/pagination";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { busyError } from "~/database/busy";
 import { ChangeRecorder } from "~/database/changes";
@@ -62,12 +67,27 @@ export class DatabaseSessionStore implements ListedSessionStore {
     return asMarbles(() => this.#store.getMessage(id));
   }
 
+  getMessages(ids: readonly string[]): Promise<SessionMessage[]> {
+    return asMarbles(() => this.#store.getMessages(ids));
+  }
+
   getSession(id: string): Promise<SessionRecord | null> {
     return asMarbles(() => this.#store.getSession(id));
   }
 
+  listActiveMessages(sessionId: string): Promise<SessionMessage[]> {
+    return asMarbles(() => this.#store.listActiveMessages(sessionId));
+  }
+
   listMessages(sessionId: string): Promise<SessionMessage[]> {
     return asMarbles(() => this.#store.listMessages(sessionId));
+  }
+
+  listMessagesPage(
+    sessionId: string,
+    query?: MessagePageQuery
+  ): Promise<Page<SessionMessage, string>> {
+    return asMarbles(() => this.#store.listMessagesPage(sessionId, query));
   }
 
   getSessions(ids: readonly string[]): Promise<SessionRecord[]> {
@@ -116,7 +136,7 @@ function committing(
 }
 
 function raisingLeft(view: SessionStore): SessionStore {
-  return {
+  const store: SessionStore = {
     commit: (write) =>
       committing(
         write,
@@ -134,6 +154,19 @@ function raisingLeft(view: SessionStore): SessionStore {
         ? work(raisingLeft(view))
         : view.transaction((inner) => work(raisingLeft(inner))),
   };
+  const { getMessages, listActiveMessages, listMessagesPage } = view;
+  if (getMessages !== undefined) {
+    store.getMessages = (ids) => getMessages.call(view, ids);
+  }
+  if (listActiveMessages !== undefined) {
+    store.listActiveMessages = (sessionId) =>
+      listActiveMessages.call(view, sessionId);
+  }
+  if (listMessagesPage !== undefined) {
+    store.listMessagesPage = (sessionId, query) =>
+      listMessagesPage.call(view, sessionId, query);
+  }
+  return store;
 }
 
 async function withLeftSessions(
@@ -141,11 +174,16 @@ async function withLeftSessions(
   write: SessionStoreWrite
 ): Promise<void> {
   const put = new Set((write.putSessions ?? []).map((session) => session.id));
+  const messages = write.putMessages ?? [];
+  const existing = await existingMessagesById(
+    view,
+    messages.map((message) => message.id)
+  );
   const left = new Set<string>();
-  for (const message of write.putMessages ?? []) {
-    const filed = await view.getMessage(message.id);
+  for (const message of messages) {
+    const filed = existing.get(message.id);
     if (
-      filed !== null &&
+      filed !== undefined &&
       filed.sessionId !== message.sessionId &&
       !put.has(filed.sessionId)
     ) {
@@ -164,6 +202,29 @@ async function withLeftSessions(
       ? write
       : { ...write, putSessions: [...(write.putSessions ?? []), ...again] }
   );
+}
+
+async function existingMessagesById(
+  view: SessionStore,
+  ids: readonly string[]
+): Promise<Map<string, SessionMessage>> {
+  const byId = new Map<string, SessionMessage>();
+  if (ids.length === 0) {
+    return byId;
+  }
+  if (view.getMessages !== undefined) {
+    for (const message of await view.getMessages(ids)) {
+      byId.set(message.id, message);
+    }
+    return byId;
+  }
+  for (const id of new Set(ids)) {
+    const filed = await view.getMessage(id);
+    if (filed !== null) {
+      byId.set(filed.id, filed);
+    }
+  }
+  return byId;
 }
 
 async function raiseRevisions(

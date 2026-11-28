@@ -149,7 +149,7 @@ describe.each(sessionStoreKinds())("over %s", (_kind, open) => {
 
       await expect(
         sessions.createSession({ id: "known", title: "Other" })
-      ).resolves.toEqual({ ...first, updatedAt: kept.createdAt });
+      ).resolves.toEqual({ ...first, revision: 1, updatedAt: kept.createdAt });
       await expect(sessions.listMessages("known")).resolves.toHaveLength(1);
     });
 

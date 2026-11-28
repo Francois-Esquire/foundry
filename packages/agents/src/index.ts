@@ -6,6 +6,7 @@ export type {
   ObserveTurn,
   TurnObservation,
 } from "@foundry/core/agents";
+export { SessionExpiredError } from "@foundry/core/agents";
 export type {
   AgentExecutionContext,
   AgentPreset,
@@ -17,6 +18,7 @@ export type {
   ResolveAgentContext,
 } from "./agents/preset";
 export { createAgentPreset, resolveAgent } from "./agents/preset";
+export { SessionRevisionError } from "./errors";
 export type {
   AgentHarnessSettings,
   AgentHarnessStream,
@@ -25,11 +27,17 @@ export { AgentHarness } from "./harness/agent-harness";
 export { composeTools } from "./harness/compose-tools";
 export type { HarnessSession } from "./harness/harness-session";
 export type {
+  ExternalizePartContext,
+  PartPolicy,
+  ToolSessionPart,
+} from "./harness/part-policy";
+export type {
   CompactionSettings,
   SessionHarnessSettings,
   TurnOptions,
 } from "./harness/session-harness";
 export { SessionHarness } from "./harness/session-harness";
+export type { TurnLease, TurnLeaseHandle } from "./harness/turn-gate";
 export type {
   SessionMessage,
   SessionPart,

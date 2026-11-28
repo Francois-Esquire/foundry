@@ -99,8 +99,12 @@ describe("SessionHarness — session identity", () => {
     );
     const carried = writes.flatMap((write) => write.putSessions ?? []);
     expect(carried).toHaveLength(2);
-    for (const record of carried) {
-      expect(record).toEqual({ ...filed, updatedAt: record.updatedAt });
+    for (const [index, record] of carried.entries()) {
+      expect(record).toEqual({
+        ...filed,
+        revision: index + 1,
+        updatedAt: record.updatedAt,
+      });
     }
     expect(await store.getSession("filed")).toMatchObject({ title: "host" });
     expect((await store.listMessages("filed")).map((m) => m.role)).toEqual([

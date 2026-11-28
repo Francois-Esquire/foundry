@@ -1,5 +1,6 @@
 import type { MCPTransport } from "@ai-sdk/mcp";
 import type { McpStdioTransportConfig } from "@foundry/core/agents";
+import type { McpServerDefinition } from "./server-definition";
 
 export interface StdioTransportHooks {
   onExit?: (code: number | null, signal: string | null) => void;
@@ -10,6 +11,10 @@ export type SpawnStdio = (
   config: McpStdioTransportConfig,
   hooks: StdioTransportHooks
 ) => MCPTransport;
+
+export type ResolveMcpHeaders = (
+  server: McpServerDefinition
+) => Record<string, string> | Promise<Record<string, string>>;
 
 interface McpElicitationRequest {
   message: string;
@@ -33,6 +38,12 @@ export interface McpLogMessage {
 }
 
 export interface McpClientOptions {
+  allowPrivateHosts?: boolean;
+  connectTimeoutMs?: number;
+  fetch?: typeof fetch;
+  maxResourceBytes?: number;
+  requestTimeoutMs?: number;
+  resolveHeaders?: ResolveMcpHeaders;
   retryCooldownMs?: number;
   spawnStdio?: SpawnStdio;
 }

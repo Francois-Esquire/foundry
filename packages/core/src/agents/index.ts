@@ -16,6 +16,7 @@ export type {
   DomainCommandCapability,
   ToolSource,
 } from "./capability";
+export { SessionExpiredError } from "./errors";
 export type {
   McpClientStatus,
   McpPrompt,
@@ -46,6 +47,7 @@ export type {
 } from "./permission";
 export { validateHarnessProfile } from "./permission";
 export type {
+  DeferredQuestionRequest,
   HarnessQuestion,
   HarnessQuestionCallback,
   HarnessQuestionRequest,

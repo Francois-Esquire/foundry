@@ -1017,6 +1017,7 @@ describe("SqliteSessionStore onCommit", () => {
       events: [
         expect.objectContaining({ sessionId: "a", type: "session.created" }),
       ],
+      expectedRevision: { a: null },
       putSessions: [created],
     });
     expect(seen[1]?.rows).toBe(1);
@@ -1317,6 +1318,7 @@ describe("SqliteSessionStore query plans", () => {
   const SESSION_KEY = String.raw`SEARCH agent_sessions USING INDEX sqlite_autoindex_agent_sessions_1 \(scope=\? AND id=\?\)`;
   const MESSAGE_KEY = String.raw`SEARCH agent_messages USING INDEX sqlite_autoindex_agent_messages_1 \(scope=\? AND id=\?\)`;
   const SESSION_RUN = String.raw`SEARCH agent_messages USING (COVERING )?INDEX agent_messages_scope_session_position \(scope=\? AND session_id=\?\)`;
+  const ACTIVE_RUN = String.raw`SEARCH agent_messages USING INDEX agent_messages_scope_session_(?:summarized_)?position \(scope=\? AND session_id=\?`;
 
   it.each([
     [
@@ -1333,6 +1335,11 @@ describe("SqliteSessionStore query plans", () => {
       "listMessages",
       (store: SqliteSessionStore) => store.listMessages("a"),
       [SESSION_RUN],
+    ],
+    [
+      "listActiveMessages",
+      (store: SqliteSessionStore) => store.listActiveMessages("a"),
+      [`${ACTIVE_RUN}.*`],
     ],
     [
       "commit",
@@ -1384,6 +1391,7 @@ describe("SqliteSessionStore on a file", () => {
 
     await expect(reopened.getSession("a")).resolves.toStrictEqual({
       ...created,
+      revision: 1,
       updatedAt: appended.createdAt,
     });
     await expect(reopened.listMessages("a")).resolves.toStrictEqual([appended]);

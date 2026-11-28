@@ -44,9 +44,14 @@ export function createBuiltinCodingHarness(
       harness.stream(input, { ...options, signal })
     );
   return {
-    capabilities: { interruption: true, steering: false },
+    capabilities: { detach: true, interruption: true, steering: false },
     async close() {
       await gate.close();
+      await harness.close();
+    },
+    async detach() {
+      await gate.close();
+      await harness.detach();
     },
     generate: (input, options) => stream(input, options).message,
     interrupt() {

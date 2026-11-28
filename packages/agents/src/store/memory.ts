@@ -2,6 +2,7 @@ import type { Page } from "@foundry/core/pagination";
 import { pageAfter } from "@foundry/lib/pagination";
 import { ownedEvents } from "@foundry/lib/plain-json";
 import { Turns } from "@foundry/lib/turns";
+import { SessionRevisionError } from "../errors";
 import type { SessionMessage, SessionRecord } from "../schema";
 import type {
   MessagePageQuery,
@@ -51,10 +52,41 @@ export class MemorySessionStore implements SessionStore {
     });
   }
 
+  getMessages(ids: readonly string[]): Promise<SessionMessage[]> {
+    return this.#turns.run(() => {
+      const found: SessionMessage[] = [];
+      const seen = new Set<string>();
+      for (const id of ids) {
+        if (seen.has(id)) {
+          continue;
+        }
+        seen.add(id);
+        const owner = this.#owners.get(id);
+        const message =
+          owner === undefined
+            ? undefined
+            : this.#messages.get(owner)?.find((m) => m.id === id);
+        if (message !== undefined) {
+          found.push(structuredClone(message));
+        }
+      }
+      return Promise.resolve(found);
+    });
+  }
+
   getSession(id: string): Promise<SessionRecord | null> {
     return this.#turns.run(() => {
       const session = this.#sessions.get(id);
       return Promise.resolve(session ? structuredClone(session) : null);
+    });
+  }
+
+  listActiveMessages(sessionId: string): Promise<SessionMessage[]> {
+    return this.#turns.run(() => {
+      const messages = (this.#messages.get(sessionId) ?? []).filter(
+        (m) => m.summarized !== true
+      );
+      return Promise.resolve(messages.map((m) => structuredClone(m)));
     });
   }
 
@@ -93,7 +125,16 @@ export class MemorySessionStore implements SessionStore {
     replaceEntries(this.#owners, source.#owners);
   }
 
-  #apply({ messages, sessions }: Copied): void {
+  #apply({ expectedRevision, messages, sessions }: Copied): void {
+    if (expectedRevision !== undefined) {
+      for (const [sessionId, expected] of expectedRevision) {
+        const current = this.#sessions.get(sessionId);
+        const actual = current === undefined ? null : (current.revision ?? 0);
+        if (actual !== expected) {
+          throw new SessionRevisionError(sessionId, expected, actual);
+        }
+      }
+    }
     for (const session of sessions) {
       this.#sessions.set(session.id, session);
     }
@@ -126,16 +167,42 @@ export class MemorySessionStore implements SessionStore {
 }
 
 interface Copied {
+  readonly expectedRevision?: readonly (readonly [string, number | null])[];
   readonly messages: readonly SessionMessage[];
   readonly sessions: readonly SessionRecord[];
 }
 
 function copyOf(write: SessionStoreWrite): Copied {
   ownedEvents(write.events);
+  const expectedRevision = copyExpectedRevision(write.expectedRevision);
   return {
+    ...(expectedRevision === undefined ? {} : { expectedRevision }),
     messages: (write.putMessages ?? []).map((m) => structuredClone(m)),
     sessions: (write.putSessions ?? []).map((s) => structuredClone(s)),
   };
+}
+
+function copyExpectedRevision(
+  expected: SessionStoreWrite["expectedRevision"]
+): readonly (readonly [string, number | null])[] | undefined {
+  if (expected === undefined) {
+    return undefined;
+  }
+  const entries: [string, number | null][] = [];
+  for (const [sessionId, revision] of Object.entries(expected)) {
+    if (
+      revision !== null &&
+      (typeof revision !== "number" ||
+        !Number.isSafeInteger(revision) ||
+        revision < 0)
+    ) {
+      throw new RangeError(
+        `expectedRevision[${JSON.stringify(sessionId)}] must be null or a non-negative safe integer`
+      );
+    }
+    entries.push([sessionId, revision]);
+  }
+  return entries;
 }
 
 function matchesMessageQuery(

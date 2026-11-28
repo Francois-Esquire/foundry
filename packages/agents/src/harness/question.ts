@@ -1,5 +1,7 @@
 import type {
   HarnessQuestionToolSettings as CoreHarnessQuestionToolSettings,
+  DeferredQuestionRequest,
+  HarnessQuestion,
   HarnessQuestionCallback,
   HarnessQuestionRequest,
   HarnessQuestionResult,
@@ -9,6 +11,8 @@ import { withAbort } from "@foundry/lib/abort";
 import type { Tool } from "ai";
 import { tool } from "ai";
 import { z } from "zod";
+import { Sessions } from "../session/sessions";
+import type { SessionStore } from "../store";
 
 export type { HarnessQuestionToolSettings } from "@foundry/core/agents";
 // biome-ignore lint/performance/noBarrelFile: Preserve @foundry/agents/harness question predicate re-export.
@@ -65,7 +69,12 @@ export function createHarnessQuestionTool(
   return result;
 }
 
-type QuestionOutcome = "requested" | "answered" | "declined" | "interrupted";
+type QuestionOutcome =
+  | "requested"
+  | "answered"
+  | "declined"
+  | "interrupted"
+  | "deferred";
 
 interface QuestionCallbackSettings extends CoreHarnessQuestionToolSettings {
   record?: (
@@ -76,19 +85,97 @@ interface QuestionCallbackSettings extends CoreHarnessQuestionToolSettings {
   signal?: AbortSignal | (() => AbortSignal | undefined);
 }
 
+export function isDeferredQuestionResult(value: unknown): value is Extract<
+  HarnessQuestionResult,
+  { outcome: "declined" }
+> & {
+  deferred: true;
+  questionId: string;
+} {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "outcome" in value &&
+    value.outcome === "declined" &&
+    "deferred" in value &&
+    value.deferred === true &&
+    "questionId" in value &&
+    typeof value.questionId === "string"
+  );
+}
+
+export interface ResolveHarnessQuestionSettings {
+  readonly activityId?: string;
+  readonly harness: string;
+  readonly questions?: readonly HarnessQuestion[];
+  readonly store: SessionStore;
+}
+
+export async function resolveHarnessQuestion(
+  settings: ResolveHarnessQuestionSettings,
+  sessionId: string,
+  questionId: string,
+  result: HarnessQuestionResult
+): Promise<HarnessQuestionResult> {
+  const questionList = settings.questions ? [...settings.questions] : undefined;
+  if (questionList) {
+    validateAnswer(
+      {
+        questions: questionList,
+        sessionId,
+        signal: new AbortController().signal,
+        toolCallId: questionId,
+      },
+      result
+    );
+  } else if (result.outcome === "declined") {
+    if (typeof result.reason !== "string" || result.reason.length === 0) {
+      throw new Error("A declined question needs a reason.");
+    }
+  } else if (
+    result.outcome !== "answered" ||
+    !result.answers ||
+    typeof result.answers !== "object"
+  ) {
+    throw new Error("Invalid host question response.");
+  }
+  const answerCount =
+    result.outcome === "answered"
+      ? Object.values(result.answers).reduce(
+          (count, answers) => count + answers.length,
+          0
+        )
+      : undefined;
+  const questionCount =
+    questionList?.length ??
+    (result.outcome === "answered" ? Object.keys(result.answers).length : 0);
+  await new Sessions({ store: settings.store }).appendMessage({
+    parts: [
+      {
+        ...(settings.activityId === undefined
+          ? {}
+          : { activityId: settings.activityId }),
+        ...(answerCount === undefined ? {} : { answerCount }),
+        harness: settings.harness,
+        outcome: result.outcome,
+        questionCount,
+        toolCallId: questionId,
+        type: "harness_question",
+      },
+    ],
+    role: "system",
+    sessionId,
+  });
+  return result;
+}
+
 export function createHarnessQuestionCallback(
   settings: QuestionCallbackSettings
 ): HarnessQuestionCallback {
   return async (input) => {
-    const hostSignal =
-      typeof settings.signal === "function"
-        ? settings.signal()
-        : settings.signal;
-    const signal = hostSignal
-      ? AbortSignal.any([hostSignal, input.signal])
-      : input.signal;
+    const signal = combineQuestionSignal(settings.signal, input.signal);
     signal.throwIfAborted();
-    const request = {
+    const request: HarnessQuestionRequest = {
       ...input,
       ...questionsSchema.parse(input),
       sessionId: settings.sessionId,
@@ -97,27 +184,10 @@ export function createHarnessQuestionCallback(
     try {
       await settings.record?.(request, "requested");
       signal.throwIfAborted();
-      const { question } = settings;
-      const result = question
-        ? await waitForAnswer(
-            Promise.resolve().then(() => question(request)),
-            signal
-          )
-        : {
-            outcome: "declined" as const,
-            reason: "No host question handler is configured.",
-          };
-      signal.throwIfAborted();
-      validateAnswer(request, result);
-      const answerCount =
-        result.outcome === "answered"
-          ? Object.values(result.answers).reduce(
-              (count, answers) => count + answers.length,
-              0
-            )
-          : undefined;
-      await settings.record?.(request, result.outcome, answerCount);
-      return result;
+      if (settings.mode === "deferred") {
+        return await deferQuestion(settings, request);
+      }
+      return await resolveLiveQuestion(settings, request, signal);
     } catch (error) {
       await settings.record?.(
         request,
@@ -126,6 +196,83 @@ export function createHarnessQuestionCallback(
       throw error;
     }
   };
+}
+
+function combineQuestionSignal(
+  configured: QuestionCallbackSettings["signal"],
+  inputSignal: AbortSignal
+): AbortSignal {
+  const hostSignal =
+    typeof configured === "function" ? configured() : configured;
+  return hostSignal ? AbortSignal.any([hostSignal, inputSignal]) : inputSignal;
+}
+
+function toDeferredRequest(
+  request: HarnessQuestionRequest,
+  questionId: string
+): DeferredQuestionRequest {
+  return {
+    ...(request.activityId === undefined
+      ? {}
+      : { activityId: request.activityId }),
+    questionId,
+    questions: request.questions,
+    sessionId: request.sessionId,
+    toolCallId: request.toolCallId,
+  };
+}
+
+async function deferQuestion(
+  settings: QuestionCallbackSettings,
+  request: HarnessQuestionRequest
+): Promise<HarnessQuestionResult> {
+  const questionId = request.toolCallId;
+  await settings.record?.(request, "deferred");
+  await settings.onQuestionRequest?.(toDeferredRequest(request, questionId));
+  return {
+    deferred: true,
+    outcome: "declined",
+    questionId,
+    reason:
+      "Question deferred for a future turn. Wait for the user's answer before continuing.",
+  };
+}
+
+async function resolveLiveQuestion(
+  settings: QuestionCallbackSettings,
+  request: HarnessQuestionRequest,
+  signal: AbortSignal
+): Promise<HarnessQuestionResult> {
+  const { question } = settings;
+  const result = question
+    ? await waitForAnswer(
+        Promise.resolve().then(() => question(request)),
+        signal
+      )
+    : {
+        outcome: "declined" as const,
+        reason: "No host question handler is configured.",
+      };
+  signal.throwIfAborted();
+  validateAnswer(request, result);
+  const answerCount =
+    result.outcome === "answered"
+      ? Object.values(result.answers).reduce(
+          (count, answers) => count + answers.length,
+          0
+        )
+      : undefined;
+  const isDeferred = result.outcome === "declined" && result.deferred === true;
+  await settings.record?.(
+    request,
+    isDeferred ? "deferred" : result.outcome,
+    answerCount
+  );
+  if (isDeferred) {
+    const questionId = result.questionId ?? request.toolCallId;
+    await settings.onQuestionRequest?.(toDeferredRequest(request, questionId));
+  }
+  return result;
 }
 
 function validateAnswer(

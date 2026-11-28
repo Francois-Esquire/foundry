@@ -1,3 +1,16 @@
+export interface TurnLeaseHandle {
+  readonly expiresAt?: number;
+  release(): Promise<void>;
+  renew?(): Promise<void>;
+}
+
+export interface TurnLease {
+  acquire(options: {
+    readonly sessionId: string;
+    readonly signal?: AbortSignal;
+  }): Promise<TurnLeaseHandle>;
+}
+
 interface ActiveTurn {
   controller: AbortController;
   message?: Promise<unknown>;
