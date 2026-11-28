@@ -512,16 +512,8 @@ describe("observing tasks", () => {
     await engine.start();
     const a = await tasks.create({ title: "A" });
     const b = await tasks.create({ title: "B" });
-    await tasks.change({
-      operations: [
-        { dependsOn: { id: b.id }, kind: "dependency.add", task: { id: a.id } },
-      ],
-    });
-    await tasks.change({
-      operations: [
-        { kind: "task.set_status", status: "open", task: { id: a.id } },
-      ],
-    });
+    await tasks.addDependency(a.id, b.id);
+    await tasks.update(a.id, { status: "open" });
     await tasks.remove(a.id);
     await vi.waitFor(() => expect(seen).toHaveLength(4));
     await engine.stop();

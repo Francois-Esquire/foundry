@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { taskChangeSchema } from "../operations";
+import { createTasksInputSchema, taskUpdateBatchSchema } from "../operations";
 import type { Task } from "../schema";
 import { taskId } from "../schema";
 import { MemoryTaskStore } from "../store/memory";
@@ -33,38 +33,26 @@ describe("task tags", () => {
     expect(cleared.tags).toEqual([]);
   });
 
-  test("the batch language carries tags through the same schema", async () => {
-    const change = {
-      operations: [
-        {
-          input: { tags: ["x", "y"], title: "a" },
-          key: "a",
-          kind: "task.create",
-        },
-        { kind: "task.update", patch: { tags: [] }, task: { key: "a" } },
-      ],
-    };
-    expect(taskChangeSchema.parse(change)).toEqual(change);
+  test("create and update schemas validate tags", async () => {
+    const creates = [{ tags: ["x", "y"], title: "a" }];
+    expect(createTasksInputSchema.parse(creates)).toEqual(creates);
+    const updates = [{ id: "tk-1", tags: [] }];
+    expect(taskUpdateBatchSchema.parse(updates)).toEqual(updates);
     for (const tags of [[42], "x", [null]]) {
       expect(
-        taskChangeSchema.safeParse({
-          operations: [
-            { input: { tags, title: "a" }, key: "a", kind: "task.create" },
-          ],
-        }).success
+        createTasksInputSchema.safeParse([{ tags, title: "a" }]).success
       ).toBe(false);
       expect(
-        taskChangeSchema.safeParse({
-          operations: [
-            { kind: "task.update", patch: { tags }, task: { id: "tk-1" } },
-          ],
-        }).success
+        taskUpdateBatchSchema.safeParse([{ id: "tk-1", tags }]).success
       ).toBe(false);
     }
 
     const tasks = new Tasks({ clock });
-    const result = await tasks.change(taskChangeSchema.parse(change));
-    expect(result.tasks[0]?.tags).toEqual([]);
+    const [created] = await tasks.create(createTasksInputSchema.parse(creates));
+    const [cleared] = await tasks.update(
+      taskUpdateBatchSchema.parse([{ id: created?.id ?? "", tags: [] }])
+    );
+    expect(cleared?.tags).toEqual([]);
   });
 
   test("list and ready filter by all and any, before paging", async () => {
@@ -76,10 +64,11 @@ describe("task tags", () => {
     });
     const api = await tasks.create({ tags: ["api"], title: "3" });
     const none = await tasks.create({ title: "4" });
-    await tasks.create(
-      { tags: ["review", "api"], title: "blocked" },
-      { dependsOn: [{ id: none.id }] }
-    );
+    await tasks.create({
+      dependsOn: [none.id],
+      tags: ["review", "api"],
+      title: "blocked",
+    });
 
     const ids = (items: readonly Task[]) => items.map((task) => task.id);
     const listed = async (query: Parameters<Tasks["list"]>[0]) =>
@@ -110,10 +99,12 @@ describe("task tags", () => {
     const at = "2026-10-28T00:00:00.000Z";
     const legacy = {
       createdAt: at,
+      depth: 0,
       description: null,
       id: taskId("tk-legacy"),
       metadata: {},
       parentId: null,
+      path: "000001",
       settledAt: null,
       status: "open",
       title: "Old",

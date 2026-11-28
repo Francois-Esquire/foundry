@@ -491,11 +491,16 @@ class ManagedWorkspaceRecords implements WorkspaceRecords {
           if (inner.list !== undefined) {
             return inner.list(query);
           }
+          const idSet =
+            query?.ids === undefined ? undefined : new Set(query.ids);
           return (await inner.snapshot()).tasks.filter(
             (task) =>
+              (idSet === undefined || idSet.has(task.id)) &&
               (query?.status === undefined || task.status === query.status) &&
               (query?.parentId === undefined ||
-                task.parentId === query.parentId)
+                task.parentId === query.parentId) &&
+              (query?.pathPrefix === undefined ||
+                task.path.startsWith(query.pathPrefix))
           );
         }),
       snapshot: () => this.#gate.run(async () => (await store()).snapshot()),
