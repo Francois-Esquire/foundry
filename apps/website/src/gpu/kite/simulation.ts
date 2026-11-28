@@ -1,9 +1,9 @@
 import type { Vec3 } from "./camera";
 import type { KiteSettings } from "./params";
 
-export const STRING_NODES = 44;
-export const TAIL_NODES = 12;
-export const TOTAL_NODES = STRING_NODES + TAIL_NODES;
+const STRING_NODES = 44;
+const TAIL_NODES = 12;
+const TOTAL_NODES = STRING_NODES + TAIL_NODES;
 
 const SIMULATION_STEP = 1 / 120;
 
@@ -13,7 +13,7 @@ export const FENCE_ANCHOR: Vec3 = { x: 0.98, y: 0.85, z: -0.58 };
 /** Resting 3D world position of the kite high in Fold 1's open sky. */
 const KITE_HOME: Vec3 = { x: 1.42, y: 3.85, z: 0.58 };
 
-export interface KiteState {
+interface KiteState {
   bank: number;
   pitch: number;
   pos: Vec3;

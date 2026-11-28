@@ -36,7 +36,7 @@ export function createCamera(
   };
 }
 
-export function clampPitch(pitch: number): number {
+function clampPitch(pitch: number): number {
   return Math.max(MIN_PITCH, Math.min(MAX_PITCH, pitch));
 }
 

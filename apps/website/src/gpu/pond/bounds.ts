@@ -1,7 +1,7 @@
 import type { PondSettings } from "./params";
 
-export const POND_RADIUS = 3.8;
-export const SAILING_RADIUS = 2.65;
+const POND_RADIUS = 3.8;
+const SAILING_RADIUS = 2.65;
 export const WATER_PROJECTION = 0.6;
 export const WATER_OFFSET = 0.35;
 const TURN_BUFFER = 0.65;

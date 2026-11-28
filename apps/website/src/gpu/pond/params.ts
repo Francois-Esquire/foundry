@@ -1,4 +1,4 @@
-export type WaterMode = "Circular pond" | "Full canvas";
+type WaterMode = "Circular pond" | "Full canvas";
 
 export interface PondSettings {
   /** sRGB hex matching the surrounding warm paper background. */

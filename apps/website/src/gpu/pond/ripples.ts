@@ -10,7 +10,7 @@ import type { FloatState } from "./buoyancy";
 import type { Boat } from "./motion";
 import { configureWind, createWind, sampleWind } from "./wind";
 
-export const RIPPLE_SIZE = 96;
+const RIPPLE_SIZE = 96;
 const RIPPLE_SPAN = 8.6;
 export const SIMULATION_STEP = 1 / 120;
 const WAVE_STEP = (1.45 * SIMULATION_STEP) ** 2;

@@ -6,8 +6,7 @@ export const site = {
 };
 
 export const navigation = [
-  { href: "/marbles/", label: "Marbles" },
-  { href: "/spyglass/", label: "Spyglass" },
-  { href: "/works/", label: "Works" },
-  { href: site.docs, label: "Docs" },
+  { href: "/#tools", label: "Tools" },
+  { href: "/#products", label: "Products" },
+  { href: "/#research", label: "Research" },
 ];

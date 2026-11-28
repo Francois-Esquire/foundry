@@ -7,8 +7,8 @@ const MARBLES_SNIPPET: FileContents = {
 
 const triage = agent({ provider: "codex", prompt: "Summarize new incidents." });
 const assess = step("assess").do(async ({ agents, report }) => {
-  const session = await agents.session(triage);
-  return report.artifact("brief.md", (await session.generate("Check incidents.md")).text);
+  const { text } = await (await agents.session(triage)).generate("Check log.");
+  return report.artifact("brief.md", text);
 });
 monitor("incidents.md").every("1m").do(() => assess({}));`,
   name: ".foundry/marbles/assess.ts",
