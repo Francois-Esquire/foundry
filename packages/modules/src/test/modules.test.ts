@@ -99,7 +99,7 @@ import { createModuleInstallations } from "@foundry/modules/platform";
 import type { ModuleStore } from "@foundry/modules/store";
 import { MemoryModuleStore } from "@foundry/modules/store/memory";
 import { SqliteModuleStore } from "@foundry/modules/store/sqlite";
-import { describeModuleStore } from "@foundry/modules/testing/store";
+import { describeModuleStore } from "@foundry/modules/testing";
 import { describe, expect, it } from "vitest";
 import { failingArtifacts } from "./helpers/failing-artifacts";
 import {

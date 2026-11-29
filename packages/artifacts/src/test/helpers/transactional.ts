@@ -1,4 +1,4 @@
-import type { ArtifactStore, TransactionalArtifactStore } from "../store";
+import type { ArtifactStore, TransactionalArtifactStore } from "../../store";
 
 export function isTransactional(
   store: ArtifactStore

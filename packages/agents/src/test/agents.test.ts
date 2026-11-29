@@ -73,7 +73,7 @@ import {
   SqliteSessionStore,
   type SqliteSessionStoreOptions,
 } from "@foundry/agents/store/sqlite";
-import { describeSessionStore } from "@foundry/agents/testing/store";
+import { describeSessionStore } from "@foundry/agents/testing";
 import { Output, type ToolSet, tool } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { asc, sql } from "drizzle-orm";
@@ -121,7 +121,7 @@ const ECHO_SERVER = {
   id: "echo",
   transport: {
     args: [
-      fileURLToPath(new URL("./helpers/echo-mcp-server.ts", import.meta.url)),
+      fileURLToPath(new URL("./fixtures/echo-mcp-server.ts", import.meta.url)),
     ],
     command: process.execPath,
     kind: "stdio" as const,

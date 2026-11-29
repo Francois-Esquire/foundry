@@ -31,24 +31,15 @@ import {
   createModuleProgramSupervisor,
   type ModuleProgramRuntimeAdapter,
 } from "@foundry/modules/platform";
-import { afterAll } from "vitest";
+import { onTestFinished } from "vitest";
 
 import { publishedModule } from "./published-module";
 
 export const installationId = installationIdSchema.parse("installation-1");
 
-const hostBases: string[] = [];
-afterAll(async () => {
-  await Promise.all(
-    hostBases.map((directory) =>
-      rm(directory, { force: true, recursive: true })
-    )
-  );
-});
-
 export async function temporaryDirectory(prefix: string) {
   const directory = await mkdtemp(path.join(tmpdir(), prefix));
-  hostBases.push(directory);
+  onTestFinished(() => rm(directory, { force: true, recursive: true }));
   return directory;
 }
 

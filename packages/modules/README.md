@@ -131,7 +131,7 @@ The package publishes explicit canonical subpaths with no wildcards. The `.` roo
 | `@foundry/modules/node`           | `createNodeModulePlatform`, disk source capture, digest-named and selected checkouts, Installation files and backup, and recovery observation                         |
 | `@foundry/modules/sdk`            | Emitted `@foundry/module-sdk` pack builder                                                                                                                            |
 | `@foundry/modules/template`       | Compose a Module workspace from a `ModuleBase` and upgrade composed workspaces                                                                                        |
-| `@foundry/modules/testing/store`  | Run the shared `ModuleStore` conformance suite against a store                                                                                                        |
+| `@foundry/modules/testing`        | Test helpers, including the shared `ModuleStore` conformance suite to run against a store                                                                             |
 
 The package has no sandbox backend or network provider; the host supplies the runtime
 and provider implementations. See [Storage](#storage) for where Module records live.

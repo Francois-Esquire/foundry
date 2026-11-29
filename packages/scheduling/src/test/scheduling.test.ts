@@ -44,7 +44,7 @@ import {
   makeSqliteScheduleStore,
   SqliteScheduleStore,
 } from "@foundry/scheduling/store/sqlite";
-import { describeScheduleStore } from "@foundry/scheduling/testing/store";
+import { describeScheduleStore } from "@foundry/scheduling/testing";
 import {
   Context,
   Deferred,

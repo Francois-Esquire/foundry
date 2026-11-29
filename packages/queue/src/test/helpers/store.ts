@@ -9,7 +9,7 @@ import type {
   RunId,
   Suspension,
   SuspensionId,
-} from "../domain";
+} from "../../domain";
 import {
   claimRun,
   enqueueJob,
@@ -17,8 +17,8 @@ import {
   saveRunCheckpoint,
   settleRun,
   yieldRun,
-} from "../stateless";
-import type { QueueStoreService, QueueWrite } from "../store/index";
+} from "../../stateless";
+import type { QueueStoreService, QueueWrite } from "../../store/index";
 
 type Open = () => QueueStoreService | Promise<QueueStoreService>;
 

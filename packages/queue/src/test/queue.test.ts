@@ -30,7 +30,7 @@ import {
 } from "@foundry/queue/node";
 import { QueueStore, type QueueStoreService } from "@foundry/queue/store";
 import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
-import { describeQueueStore } from "@foundry/queue/testing/store";
+import { describeQueueStore } from "@foundry/queue/testing";
 import {
   Clock,
   Deferred,

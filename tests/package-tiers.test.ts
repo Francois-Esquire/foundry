@@ -276,7 +276,7 @@ describe("package tiers and dependency graph", () => {
     const modulesSrc = join(PACKAGES_DIR, "modules/src");
     const violations = sourceFiles(modulesSrc, {
       extensions: [".ts", ".tsx"],
-      skipDirs: [...SKIP_DIRS, "test", "testing"],
+      skipDirs: [...SKIP_DIRS, "test"],
     }).flatMap((file) => {
       const rel = relative(modulesSrc, file).replaceAll("\\", "/");
       return parseModuleImports(file)
@@ -352,7 +352,7 @@ describe("package tiers and dependency graph", () => {
       const srcDir = join(dir, "src");
       for (const file of sourceFiles(srcDir, {
         extensions: [".ts", ".tsx"],
-        skipDirs: [...SKIP_DIRS, "test", "testing"],
+        skipDirs: [...SKIP_DIRS, "test"],
       })) {
         const rel = relative(REPO_ROOT, file).replaceAll("\\", "/");
         if (rel === "packages/lib/src/node/async-scope.ts") {
