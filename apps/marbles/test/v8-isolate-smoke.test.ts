@@ -52,13 +52,21 @@ import {
 import { Turns } from "@foundry/lib/turns";
 import {
   assemble,
-  claudeCode,
-  codex,
+  direct,
+  foundry,
   Prompt,
-  pi,
-  prompts,
+  prompt,
 } from "@foundry/prompts";
-import { createUsage } from "@foundry/usage";
+import { claudeCode } from "@foundry/prompts/providers/claude-code";
+import { codex } from "@foundry/prompts/providers/codex";
+import { pi } from "@foundry/prompts/providers/pi";
+import { billingAccount, createUsage, meteredAccount } from "@foundry/usage";
+import {
+  costFromUsage,
+  createCatalogPricing,
+  createModelsDevFeed,
+  modelsDevCatalog,
+} from "@foundry/usage/pricing";
 import {
   defineProvider,
   spendCap,
@@ -188,10 +196,12 @@ globalThis.__smokeResult = (async () => {
     turnRan,
   };
 
-  const renderedPrompt = prompts.claude("hello isolate").text;
+  const composedPrompt = prompt\`hello $isolate\`;
+  const renderedPrompt = composedPrompt.render(claudeCode).text;
+  const plainPromptText = composedPrompt.render(direct).text;
   const promptApiType = typeof Prompt;
   const customPrompts = assemble({
-    dialects: { claude: claudeCode, codex, pi },
+    dialects: { claude: claudeCode, codex, foundry, pi },
     sources: [{ skill: ["inspect"] }],
   });
   const plainLayer = { skill: ["extra"] };
@@ -199,17 +209,36 @@ globalThis.__smokeResult = (async () => {
   const plainLayerRemoved = customPrompts.remove(plainLayer);
 
   const usageClock = () => new Date("2026-10-15T12:00:00Z");
-  const usage = createUsage({
-    clock: usageClock,
-    fetch: async () =>
-      new Response(
-        JSON.stringify({
-          data: [{ results: [{ amount: { currency: "usd", value: 12.5 } }] }],
-          has_more: false,
-        }),
-        { headers: { "content-type": "application/json" }, status: 200 }
-      ),
+  const smokeFeed = createModelsDevFeed({ url: "" });
+  const smokeCatalog = modelsDevCatalog({
+    models: { "anthropic/claude-sonnet-4-5": {} },
+    providers: {
+      anthropic: {
+        models: { "claude-sonnet-4-5": { cost: { input: 3, output: 15 } } },
+      },
+    },
   });
+  const smokePricing = createCatalogPricing(smokeCatalog ?? {});
+  const smokeCost = costFromUsage(
+    smokePricing.rates({
+      modelId: "claude-sonnet-4-5",
+      vendor: "anthropic",
+    }) ?? { input: 0, output: 0 },
+    { inputTokens: 1_000_000, outputTokens: 0 }
+  );
+  if (smokeCost.total !== 3) {
+    throw new Error(\`unexpected smoke cost: \${smokeCost.total}\`);
+  }
+  smokeFeed.dispose();
+  const usage = createUsage({
+    catalog: smokeFeed.current,
+    clock: usageClock,
+  });
+  usage.add(meteredAccount({ name: "vercel" }));
+  const meteredSnap = await usage.query("vercel");
+  if (meteredSnap.billing !== "metered") {
+    throw new Error(\`expected metered billing, got \${meteredSnap.billing}\`);
+  }
   const smokeProvider = defineProvider({
     credential: ({ id }: { readonly id: string }) => id,
     id: "smoke-provider",
@@ -233,14 +262,19 @@ globalThis.__smokeResult = (async () => {
   const usageSnapshot = await usage.query(accountName);
   const usageShare = await usage.share(accountName, "weekly");
   const usageBudget = await usage.budget(accountName);
-  usage.add({
-    billing: {
-      adminKey: async () => " sk-smoke-admin ",
-      cap: 50,
-    },
-    name: "smoke-billed",
-    provider: "openai",
-  });
+  usage.add(
+    billingAccount({
+      billing: {
+        cap: 50,
+        readSpend: () => ({
+          resetsAt: new Date("2026-11-01T00:00:00Z"),
+          spent: 12.5,
+          startsAt: new Date("2026-10-01T00:00:00Z"),
+        }),
+      },
+      name: "smoke-billed",
+    })
+  );
   const billedBudget = await usage.budget("smoke-billed");
   const usageChecks = {
     billedRemaining: billedBudget?.remaining,
@@ -639,6 +673,7 @@ globalThis.__smokeResult = (async () => {
     parsedArgvCount: parsedArgv.length,
     pathsMarbles: paths.marbles,
     plainLayerRemoved,
+    plainPromptText,
     promptApiType,
     queueResult,
     renderedPrompt,
@@ -843,6 +878,7 @@ describe("Non-Node V8 isolate smoke test", () => {
       parsedArgvCount: 2,
       pathsMarbles: "/virtual/marbles",
       plainLayerRemoved: true,
+      plainPromptText: 'hello skill "isolate"',
       promptApiType: "function",
       queueResult: {
         decidedCount: 1,
@@ -850,7 +886,7 @@ describe("Non-Node V8 isolate smoke test", () => {
         expiredCount: 1,
         soonest: 2000,
       },
-      renderedPrompt: "hello isolate",
+      renderedPrompt: "hello /isolate",
       sandboxPath: "/workspace/src/index.ts",
       sandboxRows: 0,
       taskChecks: {

@@ -4,6 +4,8 @@ import type {
   Provider,
   ProviderModelDefinition,
 } from "@foundry/models";
+import type { Dialect } from "@foundry/prompts";
+import { createUsage, type Usage } from "@foundry/usage";
 import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
@@ -78,6 +80,7 @@ export interface ProviderConfigurationOptions {
   readonly models: Models;
   readonly plugins: readonly ProviderPlugin[];
   readonly store?: ProviderStore;
+  readonly usage?: Usage;
   readonly workspace?: ProviderWorkspace;
 }
 
@@ -124,9 +127,12 @@ export class ProviderConfiguration {
   readonly #listings = new Map<string, Listing>();
   readonly #listed = new Map<string, number>();
   readonly #lists = new AbortController();
+  readonly #usage: Usage;
+  #managedAccounts = new Set<string>();
 
   constructor(options: ProviderConfigurationOptions) {
     this.#options = options;
+    this.#usage = options.usage ?? createUsage();
     this.#plugins = new Map(
       options.plugins.map((plugin) => [plugin.id, plugin])
     );
@@ -358,6 +364,28 @@ export class ProviderConfiguration {
     this.#built = built;
     this.#instances = instances;
     this.#identities = identities;
+    this.#reconcileUsage(used);
+  }
+
+  #reconcileUsage(
+    used: readonly (Built & { readonly instance: ProviderInstance })[]
+  ): void {
+    const usage = this.#usage;
+    const nextAccounts = used.flatMap((each) =>
+      each.instance.usage === undefined ? [] : [each.instance.usage]
+    );
+    const nextNames = new Set(nextAccounts.map((account) => account.name));
+    const preserved = usage
+      .list()
+      .filter(
+        (account) =>
+          !(
+            this.#managedAccounts.has(account.name) ||
+            nextNames.has(account.name)
+          )
+      );
+    usage.setAccounts([...preserved, ...nextAccounts]);
+    this.#managedAccounts = nextNames;
   }
 
   async refresh(): Promise<readonly string[]> {
@@ -460,8 +488,26 @@ export class ProviderConfiguration {
     ];
   }
 
+  get usage(): Usage {
+    return this.#usage;
+  }
+
   instance(id: string): ProviderInstance | undefined {
     return this.#instances.get(id);
+  }
+
+  dialectOf(id: string): Dialect | undefined {
+    return this.#instances.get(id)?.dialect;
+  }
+
+  dialects(): readonly Dialect[] {
+    return [
+      ...new Set(
+        [...this.#instances.values()].flatMap((instance) =>
+          instance.dialect === undefined ? [] : [instance.dialect]
+        )
+      ),
+    ];
   }
 
   identityOf(id: string): string | undefined {

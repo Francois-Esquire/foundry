@@ -1,4 +1,5 @@
 import { PI_DEFAULT_MODELS, piProvider } from "@foundry/models/providers/pi";
+import { pi as piDialect } from "@foundry/prompts/providers/pi";
 import { which } from "~/host/which";
 import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
 import type { ProviderPlugin } from "~/lib/providers/plugins";
@@ -40,6 +41,7 @@ export const pi: ProviderPlugin<Bin> = Object.defineProperty(
     create: ({ defaults, env, id, models, settings }) => {
       const path = cli("pi", settings, env);
       return {
+        dialect: piDialect,
         execution: guestOf("pi", env, path),
         provider: piProvider({
           config: {

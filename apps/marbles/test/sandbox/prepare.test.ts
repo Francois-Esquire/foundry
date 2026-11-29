@@ -30,7 +30,7 @@ describe("guest CLI preparation", () => {
         },
       ],
       packageName: "@anthropic-ai/claude-agent-sdk-linux-arm64",
-      version: "0.3.205",
+      version: "0.3.330",
     });
     const codex = guestArtifact("codex", "x86_64");
     expect(codex).toMatchObject({

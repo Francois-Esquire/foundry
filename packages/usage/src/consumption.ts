@@ -1,8 +1,5 @@
-import { enrichFromModelsDev } from "@foundry/models/catalog/models-dev";
-import { loadedModelsDev } from "@foundry/models/catalog/models-dev-source";
-import { costFromUsage } from "@foundry/models/cost";
-
 import type { Credits, Money } from "./limit";
+import { createCatalogPricing, type ModelsDevCatalogSource } from "./pricing";
 
 export interface Quantities {
   readonly cachedInputTokens?: number;
@@ -46,38 +43,30 @@ export type Price = (
   quantities: Quantities
 ) => Charge | undefined;
 
-type Rates = Parameters<typeof costFromUsage>[0];
-
-export const listPrices = (vendor: string): Price => {
-  const rates = new Map<string, Rates | undefined>();
-  const ratesOf = (model: string): Rates | undefined => {
-    const catalog = loadedModelsDev();
-    if (!catalog) {
-      return;
-    }
-    if (!rates.has(model)) {
-      const [row] = enrichFromModelsDev(
-        [{ id: model, kind: "text", modelId: model, vendor }],
-        catalog
-      );
-      rates.set(model, row?.costs);
-    }
-    return rates.get(model);
-  };
+export const listPrices = (
+  vendor: string,
+  catalog: ModelsDevCatalogSource
+): Price => {
+  const pricing = createCatalogPricing(catalog);
   return (model, counts) => {
-    const costs = ratesOf(model);
-    if (!costs) {
-      return;
-    }
-    const cached = counts.cachedInputTokens ?? 0;
-    const written = counts.cacheWriteTokens ?? 0;
-    const { total } = costFromUsage(costs, {
-      cacheReadTokens: cached,
-      cacheWriteTokens: written,
-      inputTokens: (counts.inputTokens ?? 0) + cached + written,
-      outputTokens: counts.outputTokens ?? 0,
-    });
-    return { amount: { amount: total, unit: "usd" }, basis: "priced" };
+    const outputTokens = counts.outputTokens ?? 0;
+    const extraReasoning = Math.max(
+      0,
+      (counts.reasoningTokens ?? 0) - outputTokens
+    );
+    const breakdown = pricing.price(
+      { modelId: model, vendor },
+      {
+        cacheReadTokens: counts.cachedInputTokens ?? 0,
+        cacheWriteTokens: counts.cacheWriteTokens ?? 0,
+        outputTokens,
+        reasoningTokens: extraReasoning,
+        uncachedInputTokens: counts.inputTokens ?? 0,
+      }
+    );
+    return breakdown
+      ? { amount: { amount: breakdown.total, unit: "usd" }, basis: "priced" }
+      : undefined;
   };
 };
 
@@ -108,14 +97,14 @@ const addCharge = (
 export const consumptionOf = (
   works: Iterable<Work>,
   since: Date,
-  price: Price,
+  price: Price | undefined,
   basis: Charge["basis"]
 ): Consumption => {
   const entries = new Map<string, SessionConsumption>();
   for (const work of works) {
     const key = JSON.stringify([work.session, work.model]);
-    const listed = work.standardSpeed
-      ? price(work.model, work.quantities)
+    const listed: Charge | undefined = work.standardSpeed
+      ? price?.(work.model, work.quantities)
       : undefined;
     const charge: Charge | undefined = listed && { ...listed, basis };
     const entry = entries.get(key);

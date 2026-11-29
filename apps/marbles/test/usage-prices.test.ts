@@ -50,12 +50,8 @@ const message: SessionMessage = {
   updatedAt: 0,
 };
 
-async function pricing() {
-  vi.resetModules();
-  const source = await import("@foundry/models/catalog/models-dev-source");
-  const usage = await import("~/lib/usage");
-  return { ...source, ...usage };
-}
+import { createModelsDevFeed } from "@foundry/usage/pricing";
+import { catalogPrices, costMeter, usageFact } from "~/lib/usage";
 
 beforeEach(() => {
   vi.stubEnv("FOUNDRY_MODELS_DEV_URL", "http://models-dev.test/catalog.json");
@@ -71,8 +67,10 @@ afterEach(() => {
 });
 
 it("estimates a turn the catalog has no price for at the models.dev rate, once it has loaded", async () => {
-  const { catalogPrices, holdModelsDev, usageFact } = await pricing();
-  const price = catalogPrices(manager(ROW));
+  const feed = createModelsDevFeed({
+    url: "http://models-dev.test/catalog.json",
+  });
+  const price = catalogPrices(manager(ROW), feed.current);
   const record = () =>
     usageFact(
       {
@@ -89,7 +87,7 @@ it("estimates a turn the catalog has no price for at the models.dev rate, once i
     reason: "no list price for codex/gpt-5-mini",
   });
 
-  await holdModelsDev().loaded;
+  await feed.loaded;
   expect(record()).toEqual({
     amount: 2.25,
     currency: "USD",
@@ -99,18 +97,23 @@ it("estimates a turn the catalog has no price for at the models.dev rate, once i
       reference: "models.dev codex/gpt-5-mini",
     },
   });
+  feed.dispose();
 });
 
 it("keeps the catalog's own price over models.dev's", async () => {
-  const { catalogPrices, holdModelsDev } = await pricing();
-  await holdModelsDev().loaded;
+  const feed = createModelsDevFeed({
+    url: "http://models-dev.test/catalog.json",
+  });
+  await feed.loaded;
   const basis = catalogPrices(
-    manager({ ...ROW, costs: { input: 1, output: 1 } })
+    manager({ ...ROW, costs: { input: 1, output: 1 } }),
+    feed.current
   )("codex", "gpt-5-mini");
   expect(basis).toEqual({
     rates: { input: 1, output: 1 },
     reference: "@foundry/models codex/gpt-5-mini",
   });
+  feed.dispose();
 });
 
 it("prices nothing when models.dev cannot be read, and throws nothing", async () => {
@@ -118,11 +121,14 @@ it("prices nothing when models.dev cannot be read, and throws nothing", async ()
     "fetch",
     vi.fn(() => Promise.reject(new Error("offline")))
   );
-  const { catalogPrices, holdModelsDev } = await pricing();
-  const hold = holdModelsDev();
-  await expect(hold.loaded).resolves.toBeUndefined();
-  expect(catalogPrices(manager(ROW))("codex", "gpt-5-mini")).toBeUndefined();
-  hold.release();
+  const feed = createModelsDevFeed({
+    url: "http://models-dev.test/catalog.json",
+  });
+  await expect(feed.loaded).resolves.toBeUndefined();
+  expect(
+    catalogPrices(manager(ROW), feed.current)("codex", "gpt-5-mini")
+  ).toBeUndefined();
+  feed.dispose();
 });
 
 function hangingFetch() {
@@ -277,7 +283,6 @@ it("records no Claude Code cost when the settings resume a session", async () =>
 });
 
 it("a meter gives a turn the marked figure only when the turn made exactly one call", async () => {
-  const { costMeter } = await pricing();
   const marked = {
     "claude-code": { costUsd: 0.12 },
     foundry: { claudeCodeFresh: true },

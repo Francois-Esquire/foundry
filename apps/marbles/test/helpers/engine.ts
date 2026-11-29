@@ -20,6 +20,7 @@ import { guestAuth } from "~/host/guest/credentials";
 import { FIRST_PARTY_DRIVERS } from "~/host/guest/drivers";
 import { prepareGuest } from "~/host/guest/prepare";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
+import { workspacePromptSources } from "~/host/prompt-sources";
 import { skillResolver } from "~/host/skills";
 import { ensureWorktreeDir, nodeGitAt } from "~/host/workspaces";
 import { Registry } from "~/lib/definitions/registry";
@@ -109,6 +110,7 @@ export function testEngine(options: TestEngineOptions = {}): Engine {
     ...(given.state === undefined
       ? {}
       : { outputSink: new FileRunOutputSink(given.state) }),
+    promptSources: workspacePromptSources({ home }),
     readFeedMedia,
     resolveFeedMedia,
     root,

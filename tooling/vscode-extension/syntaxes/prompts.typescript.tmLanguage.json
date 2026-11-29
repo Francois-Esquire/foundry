@@ -15,6 +15,12 @@
       "include": "#codex-call"
     },
     {
+      "include": "#foundry-template"
+    },
+    {
+      "include": "#foundry-call"
+    },
+    {
       "include": "#pi-template"
     },
     {
@@ -227,6 +233,98 @@
         },
         {
           "include": "text.prompt#codex-message"
+        }
+      ]
+    },
+    "foundry-template": {
+      "begin": "(?:\\b((?:[$_A-Za-z][$\\w]*\\s*\\??\\.\\s*)+)|\\b)(prompt)\\s*(`)",
+      "beginCaptures": {
+        "1": {
+          "name": "variable.other.object.ts"
+        },
+        "2": {
+          "name": "entity.name.function.tagged-template.ts"
+        },
+        "3": {
+          "name": "string.template.ts punctuation.definition.string.template.begin.ts"
+        }
+      },
+      "contentName": "string.template.ts meta.prompt.foundry",
+      "end": "`",
+      "endCaptures": {
+        "0": {
+          "name": "string.template.ts punctuation.definition.string.template.end.ts"
+        }
+      },
+      "patterns": [
+        {
+          "captures": {
+            "1": {
+              "name": "keyword.control.command.prompt"
+            }
+          },
+          "match": "\\G\\s*(/(?>[A-Za-z0-9](?:[\\w-]*[A-Za-z0-9])?(?::[A-Za-z0-9](?:[\\w-]*[A-Za-z0-9])?)*)(?!/))"
+        },
+        {
+          "include": "text.prompt#escaped-variable"
+        },
+        {
+          "include": "text.prompt#escaped-inline-shell"
+        },
+        {
+          "include": "#escape"
+        },
+        {
+          "include": "source.ts#template-substitution-element"
+        },
+        {
+          "include": "text.prompt#foundry-message"
+        }
+      ]
+    },
+    "foundry-call": {
+      "begin": "\\b((?:[$_A-Za-z][$\\w]*\\s*\\??\\.\\s*)+)(prompt)\\s*(\\()\\s*([\"'])",
+      "beginCaptures": {
+        "1": {
+          "name": "variable.other.object.ts"
+        },
+        "2": {
+          "name": "entity.name.function.ts"
+        },
+        "3": {
+          "name": "meta.brace.round.ts"
+        },
+        "4": {
+          "name": "string.quoted.ts punctuation.definition.string.begin.ts"
+        }
+      },
+      "contentName": "string.quoted.ts meta.prompt.foundry",
+      "end": "\\4",
+      "endCaptures": {
+        "0": {
+          "name": "string.quoted.ts punctuation.definition.string.end.ts"
+        }
+      },
+      "patterns": [
+        {
+          "captures": {
+            "1": {
+              "name": "keyword.control.command.prompt"
+            }
+          },
+          "match": "\\G\\s*(/(?>[A-Za-z0-9](?:[\\w-]*[A-Za-z0-9])?(?::[A-Za-z0-9](?:[\\w-]*[A-Za-z0-9])?)*)(?!/))"
+        },
+        {
+          "include": "text.prompt#variable"
+        },
+        {
+          "include": "text.prompt#inline-shell"
+        },
+        {
+          "include": "#escape"
+        },
+        {
+          "include": "text.prompt#foundry-message"
         }
       ]
     },

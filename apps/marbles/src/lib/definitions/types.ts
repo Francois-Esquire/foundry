@@ -26,6 +26,7 @@ import type {
   FileResolved,
 } from "@foundry/artifacts";
 import type { Authorization, GrantId } from "@foundry/authorization";
+import type { Prompt, Referenceable } from "@foundry/prompts";
 import type {
   Container,
   ContainerSpecInput,
@@ -73,6 +74,8 @@ export interface AgentRoute {
   readonly provider?: string;
 }
 
+export type TurnInput = SessionInput | Prompt;
+
 export interface AgentDefinition<OUTPUT extends Output.Output = never>
   extends AgentRoute {
   readonly id: string;
@@ -81,7 +84,7 @@ export interface AgentDefinition<OUTPUT extends Output.Output = never>
   readonly prompt: string;
   readonly settings?: AgentSettings<OUTPUT>;
   readonly skills?: SkillSet;
-  readonly [AGENT_PROMPT]?: (harness: string) => string;
+  readonly [AGENT_PROMPT]?: Prompt;
 }
 
 export interface WorkspaceDefinition {
@@ -192,24 +195,24 @@ export type SessionReply<OUTPUT extends Output.Output = never> =
 
 export interface Session<DEFAULT extends Output.Output = never> {
   generate<OUTPUT extends Output.Output = DEFAULT>(
-    input: SessionInput,
+    input: TurnInput,
     options?: TurnOptions<OUTPUT>
   ): Promise<SessionReply<OUTPUT>>;
   readonly harness: SessionHarness | HarnessSession;
   readonly ref: SessionRef;
   stream<OUTPUT extends Output.Output = DEFAULT>(
-    input: SessionInput,
+    input: TurnInput,
     options?: TurnOptions<OUTPUT>
   ): SessionStream<OUTPUT>;
 }
 
 interface AgentCalls<DEFAULT extends Output.Output> {
   generate<OUTPUT extends Output.Output = DEFAULT>(
-    input: SessionInput,
+    input: TurnInput,
     options?: TurnOptions<OUTPUT>
   ): Promise<SessionReply<OUTPUT>>;
   stream<OUTPUT extends Output.Output = DEFAULT>(
-    input: SessionInput,
+    input: TurnInput,
     options?: TurnOptions<OUTPUT>
   ): SessionStream<OUTPUT>;
 }
@@ -221,7 +224,8 @@ type AgentChanges<OUTPUT extends Output.Output> = Pick<
 
 export interface Agent<DEFAULT extends Output.Output = never>
   extends AgentDefinition<DEFAULT>,
-    AgentCalls<DEFAULT> {
+    AgentCalls<DEFAULT>,
+    Referenceable<"agent"> {
   extend<OUTPUT extends Output.Output = DEFAULT>(
     changes: AgentChanges<OUTPUT>
   ): Agent<OUTPUT>;
@@ -233,7 +237,8 @@ export interface DeferredAgent<
   DEFAULT extends Output.Output = never,
   INPUT = undefined,
 > extends AgentRoute,
-    AgentCalls<DEFAULT> {
+    AgentCalls<DEFAULT>,
+    Referenceable<"agent"> {
   extend<OUTPUT extends Output.Output = DEFAULT>(
     changes: AgentChanges<OUTPUT> & { readonly input?: INPUT }
   ): DeferredAgent<OUTPUT, INPUT>;

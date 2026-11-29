@@ -10,9 +10,9 @@ import {
   type ClaudeQuery,
   claudeReading,
 } from "../../providers/anthropic/limits";
-import { createUsage } from "../../usage";
 import LIVE from "../fixtures/claude-usage.json";
 import { tempHome, touch, writeJsonl } from "../helpers/home";
+import { TEST_CATALOG } from "../helpers/setup";
 
 const HOUR = 3_600_000;
 const HANG = Symbol("hang");
@@ -234,33 +234,35 @@ describe("Claude reads through a credential", () => {
     });
   });
 
-  it("routes another login to its own config dir", async () => {
+  it("routes another login to its own config dir and respects scoped binPath and env", async () => {
     const { calls, home, provider } = await setup();
-    const work = provider({ configDir: "~/.claude-work", name: "work" });
+    const work = provider({
+      binPath: "/opt/bin/claude-custom",
+      configDir: "~/.claude-work",
+      name: "work",
+    });
     await work.limits();
 
     expect(work.name).toBe("work");
     expect("credential" in work).toBe(false);
+    expect(calls.options?.pathToClaudeCodeExecutable).toBe(
+      "/opt/bin/claude-custom"
+    );
     expect(calls.options?.env?.CLAUDE_CONFIG_DIR).toBe(
       join(home, ".claude-work")
     );
   });
 
-  it("reads an API key as unsupported with no history, and never shows the key", async () => {
-    const { calls, provider } = await setup();
-    const usage = createUsage();
-    usage.add(provider({ apiKey: "sk-ant-secret", name: "api" }));
-    const snapshot = await usage.query("api");
-
-    expect(snapshot).toMatchObject({
-      limits: [],
-      unsupported: "An Anthropic API key has no limits to read.",
+  it("accepts per-account scoped env with CLAUDE_CONFIG_DIR", async () => {
+    const { calls, home, provider } = await setup();
+    const customDir = join(home, "scoped-claude");
+    const scoped = provider({
+      env: { CLAUDE_CONFIG_DIR: customDir, HOME: home, PATH: "/custom/bin" },
+      name: "claude-work",
     });
-    expect(snapshot).not.toHaveProperty("failed");
-    expect(snapshot.consumption).toBeUndefined();
-    expect(JSON.stringify(snapshot)).not.toContain("secret");
-    expect(() => provider({ apiKey: undefined, name: "api" })).toThrow("unset");
-    expect(calls.options).toBeUndefined();
+    await scoped.limits();
+    expect(calls.options?.env?.CLAUDE_CONFIG_DIR).toBe(customDir);
+    expect(calls.options?.env?.PATH).toBe("/custom/bin");
   });
 
   it("reads a login that uses an API key as unsupported without asking for usage", async () => {
@@ -378,7 +380,7 @@ describe("Claude history", () => {
       [assistant("8", "claude-sonnet-4-5")],
       new Date("2026-10-01T00:00:00Z")
     );
-    const provider = createAnthropic({ env: {}, home });
+    const provider = createAnthropic({ catalog: TEST_CATALOG, env: {}, home });
     return { consumption: await provider().history(SINCE) };
   };
 
@@ -425,7 +427,7 @@ describe("Claude history", () => {
 
   it("prices standard work at list price as notional; fast or unlisted work has no charge", async () => {
     const { consumption } = await readHistory();
-    const listed = listPrices("anthropic")("claude-sonnet-4-5", {
+    const listed = listPrices("anthropic", TEST_CATALOG)("claude-sonnet-4-5", {
       cachedInputTokens: 1e6,
       cacheWriteTokens: 1e6,
       inputTokens: 1e6,
@@ -449,7 +451,7 @@ describe("Claude history", () => {
 
   it("reads a login with no history yet as no work", async () => {
     const home = await tempHome();
-    const provider = createAnthropic({ env: {}, home });
+    const provider = createAnthropic({ catalog: TEST_CATALOG, env: {}, home });
 
     const consumption = await provider().history(SINCE);
     expect(consumption?.bySession).toEqual([]);
@@ -465,7 +467,7 @@ describe("Claude history", () => {
     await writeJsonl(join(locked, "s2.jsonl"), [
       assistant("2", "claude-sonnet-4-5"),
     ]);
-    const provider = createAnthropic({ env: {}, home });
+    const provider = createAnthropic({ catalog: TEST_CATALOG, env: {}, home });
 
     await chmod(locked, 0o000);
     try {
@@ -480,7 +482,7 @@ describe("Claude history", () => {
   it("fails a history root that is not a directory", async () => {
     const home = await tempHome();
     await touch(join(home, ".claude", "projects"));
-    const provider = createAnthropic({ env: {}, home });
+    const provider = createAnthropic({ catalog: TEST_CATALOG, env: {}, home });
 
     await expect(provider().history(SINCE)).rejects.toMatchObject({
       code: "ENOTDIR",
