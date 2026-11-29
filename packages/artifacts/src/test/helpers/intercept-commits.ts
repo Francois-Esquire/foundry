@@ -1,4 +1,7 @@
-import type { ArtifactStore, ArtifactStoreWrite } from "../../store";
+import type {
+  ArtifactStore,
+  ArtifactStoreWrite,
+} from "@foundry/artifacts/store";
 import { isTransactional } from "./transactional";
 
 export type CommitInterceptor = (

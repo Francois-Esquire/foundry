@@ -1,14 +1,14 @@
-import type { Container, Containers, SandboxService } from "@foundry/sandbox";
-import { vi } from "vitest";
 import {
+  createModuleVersions,
   defineModule,
   installationIdSchema,
+  Modules,
   moduleIdSchema,
-} from "../../domain";
-import type { ModuleTransport } from "../../gateway/types";
-import { Modules } from "../../modules";
-import type { ModuleInstallationFiles } from "../../platform/files";
-import { createModuleVersions } from "../../version";
+} from "@foundry/modules";
+import type { ModuleTransport } from "@foundry/modules/gateway";
+import type { ModuleInstallationFiles } from "@foundry/modules/platform";
+import type { Container, Containers, SandboxService } from "@foundry/sandbox";
+import { vi } from "vitest";
 import { moduleFixture, PROGRAM_FILES, VALID_MANIFEST } from "./module-fixture";
 
 export function createIdleTransport() {

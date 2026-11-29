@@ -1,12 +1,15 @@
-import { describe, expect, test } from "vitest";
 import type {
   WorkspaceEntry,
   WorkspaceEvent,
   WorkspaceFile,
   WorkspaceId,
   WorkspaceRegistration,
-} from "../../schema";
-import type { WorkspaceStore, WorkspaceStoreWrite } from "../../store";
+} from "@foundry/workspaces";
+import type {
+  WorkspaceStore,
+  WorkspaceStoreWrite,
+} from "@foundry/workspaces/store";
+import { describe, expect, test } from "vitest";
 import {
   directoryEntry as directoryRecord,
   fileEntry as fileRecord,

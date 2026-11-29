@@ -1,12 +1,10 @@
-import { describe, expect, test, vi } from "vitest";
-
 import type {
   ArtifactOperations,
   ArtifactResolved,
   Content,
   ContentId,
   StoredFile,
-} from "../../index";
+} from "@foundry/artifacts";
 import {
   ArtifactNotFoundError,
   Artifacts,
@@ -15,8 +13,9 @@ import {
   FilePointerError,
   InvalidArtifactInputError,
   StaleContentError,
-} from "../../index";
-import type { ArtifactStore } from "../../store";
+} from "@foundry/artifacts";
+import type { ArtifactStore } from "@foundry/artifacts/store";
+import { describe, expect, test, vi } from "vitest";
 import { interceptCommits } from "./intercept-commits";
 import { isTransactional } from "./transactional";
 

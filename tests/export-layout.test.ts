@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
-import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import {
+  exportedNames,
   PACKAGES_DIR,
   packageDirs,
   parseSourceFile,
@@ -56,52 +56,6 @@ function mirroredTargets(subpath: string): string[] {
     return [TESTING_TARGET];
   }
   return [`./src/${subpath.slice(2)}.ts`, `./src/${subpath.slice(2)}/index.ts`];
-}
-
-function bindingNames(name: ts.BindingName): string[] {
-  if (ts.isIdentifier(name)) {
-    return [name.text];
-  }
-  return name.elements.flatMap((element) =>
-    ts.isBindingElement(element) ? bindingNames(element.name) : []
-  );
-}
-
-function exportedNames(sourceFile: ts.SourceFile): string[] {
-  return sourceFile.statements.flatMap((statement) => {
-    if (ts.isExportDeclaration(statement)) {
-      const { exportClause } = statement;
-      if (exportClause && ts.isNamedExports(exportClause)) {
-        return exportClause.elements.map((element) => element.name.text);
-      }
-      return exportClause && ts.isNamespaceExport(exportClause)
-        ? [exportClause.name.text]
-        : [];
-    }
-    const isExported =
-      ts.canHaveModifiers(statement) &&
-      (ts.getModifiers(statement) ?? []).some(
-        (modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword
-      );
-    if (!isExported) {
-      return [];
-    }
-    if (ts.isVariableStatement(statement)) {
-      return statement.declarationList.declarations.flatMap((declaration) =>
-        bindingNames(declaration.name)
-      );
-    }
-    if (
-      ts.isClassDeclaration(statement) ||
-      ts.isFunctionDeclaration(statement) ||
-      ts.isInterfaceDeclaration(statement) ||
-      ts.isTypeAliasDeclaration(statement) ||
-      ts.isEnumDeclaration(statement)
-    ) {
-      return statement.name ? [statement.name.text] : [];
-    }
-    return [];
-  });
 }
 
 describe("package export layout and naming", () => {

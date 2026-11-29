@@ -1,12 +1,12 @@
-import { Effect } from "effect";
-import { describe, expect, test } from "vitest";
 import type {
   DispatchTarget,
   Occurrence,
   Schedule,
   ScheduleCursor,
-} from "../../domain";
-import type { ScheduleStoreService } from "../../store/index";
+} from "@foundry/scheduling";
+import type { ScheduleStoreService } from "@foundry/scheduling/store";
+import { Effect } from "effect";
+import { describe, expect, test } from "vitest";
 
 type Open = () => ScheduleStoreService | Promise<ScheduleStoreService>;
 

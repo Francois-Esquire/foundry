@@ -1,12 +1,12 @@
-import { describe, expect, test } from "vitest";
 import type {
   Grant,
   GrantId,
   InvocationClaim,
   Restriction,
-} from "../../schema";
-import { grantId, restrictionId } from "../../schema";
-import type { AuthorizationStore } from "../../store/index";
+} from "@foundry/authorization";
+import { grantId, restrictionId } from "@foundry/authorization";
+import type { AuthorizationStore } from "@foundry/authorization/store";
+import { describe, expect, test } from "vitest";
 
 export type ScopedAuthorizationStores = (scope: string) => AuthorizationStore;
 
