@@ -1,21 +1,9 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import {
-  type AdminKeySource,
-  billingSignal,
-  markBillingAccount,
-  readPaginatedCosts,
-  resolveAdminKey,
-  utcMonthWindow,
-  validateAdminKey,
-  validateBillingCap,
-} from "../billing-account";
 import { consumptionOf, listPrices } from "../consumption";
-import { spendCap } from "../limit";
 import type { ModelsDevCatalogSource } from "../pricing";
 import { defineProvider } from "../provider";
-import type { Account, AccountCallOptions } from "../usage";
 import { readClaudeHistory } from "./anthropic/history";
 import {
   type ClaudeQuery,
@@ -51,13 +39,6 @@ export interface AnthropicMachine {
   readonly usageTimeoutMs?: number;
 }
 
-export interface AnthropicBillingOptions {
-  readonly adminKey: AdminKeySource;
-  readonly cap: number;
-  readonly name?: string;
-  readonly workspaceId?: string;
-}
-
 interface AnthropicCredential {
   readonly auth: "login" | "env";
   readonly binPath?: string;
@@ -70,7 +51,6 @@ interface AnthropicCredential {
 
 const DEFAULT_INIT_TIMEOUT_MS = 10_000;
 const DEFAULT_USAGE_TIMEOUT_MS = 5000;
-const ANTHROPIC_AMOUNT = /^-?\d+(?:\.\d+)?$/;
 const FOREIGN_AUTH = [
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_AUTH_TOKEN",
@@ -185,64 +165,3 @@ export const createAnthropic = (machine: AnthropicMachine = {}) => {
 export type AnthropicProvider = ReturnType<typeof createAnthropic>;
 
 export const anthropic: AnthropicProvider = createAnthropic();
-
-export const anthropicBilling = (options: AnthropicBillingOptions): Account => {
-  const name = options.name ?? anthropic.id;
-  validateBillingCap(name, options.cap);
-  validateAdminKey(name, options.adminKey, options.workspaceId);
-  return markBillingAccount({
-    billing: "metered",
-    history: async () => undefined,
-    limits: async (callOptions: AccountCallOptions = {}) => {
-      const at = callOptions.clock ? callOptions.clock() : new Date();
-      const { resetsAt, startsAt } = utcMonthWindow(at);
-      const signal = billingSignal(callOptions);
-      const resolvedKey = await resolveAdminKey(options.adminKey, signal);
-      const url = new URL(
-        "https://api.anthropic.com/v1/organizations/analytics/cost"
-      );
-      url.searchParams.set("starting_at", startsAt.toISOString());
-      url.searchParams.set("ending_at", at.toISOString());
-      if (options.workspaceId !== undefined) {
-        url.searchParams.set("workspace_ids[]", options.workspaceId);
-      }
-      const { reportedThrough, total } = await readPaginatedCosts<{
-        cost: { amount: string; currency: string };
-      }>(
-        url,
-        {
-          "anthropic-beta": "analytics-usage-cost-2026-08-24",
-          "anthropic-version": "2023-06-01",
-          "x-api-key": resolvedKey,
-        },
-        ({ cost }) =>
-          cost.currency === "USD" &&
-          typeof cost.amount === "string" &&
-          ANTHROPIC_AMOUNT.test(cost.amount)
-            ? Number(cost.amount) / 100
-            : Number.NaN,
-        callOptions,
-        signal
-      );
-      if (!(reportedThrough && reportedThrough > startsAt)) {
-        return {
-          limits: [],
-          unsupported: "Billing data for this month is unavailable.",
-        };
-      }
-      return {
-        limits: [
-          spendCap({
-            cap: options.cap,
-            reportedThrough,
-            resetsAt,
-            startsAt,
-            used: total,
-          }),
-        ],
-      };
-    },
-    name,
-    provider: anthropic,
-  });
-};
