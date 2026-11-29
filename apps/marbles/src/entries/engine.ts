@@ -11,6 +11,7 @@ import { guestAuth } from "~/host/guest/credentials";
 import { FIRST_PARTY_DRIVERS } from "~/host/guest/drivers";
 import { prepareGuest } from "~/host/guest/prepare";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
+import { workspacePromptSources } from "~/host/prompt-sources";
 import { skillResolver } from "~/host/skills";
 import {
   ensureWorktreeDir,
@@ -39,6 +40,7 @@ function withNodeDefaults(
     environment: environmentSnapshot(),
     gitAt: nodeGitAt(options.git),
     liveness: NODE_OWNER_LIVENESS,
+    promptSources: workspacePromptSources({ home }),
     readFeedMedia,
     resolveFeedMedia,
     sandboxGuest: {
