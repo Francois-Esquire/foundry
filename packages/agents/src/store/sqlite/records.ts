@@ -61,7 +61,7 @@ export function keptSession(value: unknown): SessionRecord {
       ? { recursionDepth: integerOf("recursionDepth", fields.recursionDepth) }
       : {}),
     ...(Object.hasOwn(fields, "revision")
-      ? { revision: integerOf("revision", fields.revision) }
+      ? { revision: revisionOf("revision", fields.revision) }
       : {}),
     status: enumOf("status", fields.status, SESSION_STATUSES, "session status"),
     title: nullableTextOf("title", fields.title),
@@ -184,6 +184,17 @@ function booleanOf(path: string, value: unknown): boolean {
     throw new RecordFault(path, `holds ${describe(value)}, not a boolean`);
   }
   return value;
+}
+
+function revisionOf(path: string, value: unknown): number {
+  const revision = integerOf(path, value);
+  if (!Number.isSafeInteger(revision) || revision < 0) {
+    throw new RecordFault(
+      path,
+      `holds ${describe(value)}, not a non-negative safe integer`
+    );
+  }
+  return revision;
 }
 
 function integerOf(path: string, value: unknown): number {

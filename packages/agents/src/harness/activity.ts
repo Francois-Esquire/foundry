@@ -40,7 +40,10 @@ export function createHarnessActivityRecorder(settings: {
   sessionId: string;
   store: SessionStore;
   onActivity?: (event: HarnessActivityEvent) => void | Promise<void>;
-}): (activity: HarnessActivity) => Promise<HarnessActivityEvent | undefined> {
+}): (
+  activity: HarnessActivity,
+  options?: { readonly expectedRevision?: number }
+) => Promise<HarnessActivityEvent | undefined> {
   let writes = activityWrites.get(settings.store);
   if (!writes) {
     writes = new Map();
@@ -48,7 +51,7 @@ export function createHarnessActivityRecorder(settings: {
   }
   const key = JSON.stringify([settings.sessionId, settings.harness]);
   const sharedWrites = writes;
-  return (activity) => {
+  return (activity, options) => {
     const pending = sharedWrites.get(key) ?? Promise.resolve();
     const write = pending.then(async () => {
       const history = await listActiveRoleMessages(
@@ -60,6 +63,14 @@ export function createHarnessActivityRecorder(settings: {
         (candidate) =>
           candidate.harness === settings.harness && candidate.id === activity.id
       );
+      if (
+        options?.expectedRevision !== undefined &&
+        (previous === undefined ||
+          previous.revision !== options.expectedRevision ||
+          !isActivityActive(previous))
+      ) {
+        return;
+      }
       if (previous && isLateProgress(previous, activity)) {
         return;
       }

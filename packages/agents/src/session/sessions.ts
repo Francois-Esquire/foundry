@@ -282,6 +282,10 @@ export class Sessions {
       if (!current) {
         throw new MessageNotFoundError(id);
       }
+      const session = await store.getSession(current.sessionId);
+      if (!session) {
+        throw new SessionNotFoundError(current.sessionId);
+      }
       const next = keptMessage(
         patchSessionMessage(current, taken, this.#clock()),
         {
@@ -289,7 +293,12 @@ export class Sessions {
           parts: taken.parts !== undefined,
         }
       );
-      await store.commit({ putMessages: [next] });
+      const expected = session.revision ?? 0;
+      await store.commit({
+        expectedRevision: { [session.id]: expected },
+        putMessages: [next],
+        putSessions: [keptSession({ ...session, revision: expected + 1 })],
+      });
       return next;
     });
   }

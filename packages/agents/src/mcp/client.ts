@@ -146,24 +146,54 @@ function summarizeServer(c: McpServerDefinition): McpServerSummary {
       };
 }
 
+const REGEX_SPECIAL_CHARS = /[.*+?^${}()|[\]\\]/g;
+
+function escapeRegex(value: string): string {
+  return value.replace(REGEX_SPECIAL_CHARS, "\\$&");
+}
+
 function redactError(
   server: McpServerDefinition,
   err: unknown,
   extraSecrets: readonly string[] = []
 ): string {
-  let message = err instanceof Error ? err.message : String(err);
-  const values = [
-    ...(server.transport.kind === "stdio"
-      ? Object.values(server.transport.env ?? {})
-      : Object.values(server.transport.headers ?? {})),
-    ...extraSecrets,
-  ];
-  for (const value of values) {
-    if (value.length > 0) {
-      message = message.replaceAll(value, "[redacted]");
+  const message = err instanceof Error ? err.message : String(err);
+  const secrets = [
+    ...new Set(
+      [
+        ...(server.transport.kind === "stdio"
+          ? Object.values(server.transport.env ?? {})
+          : Object.values(server.transport.headers ?? {})),
+        ...extraSecrets,
+      ].filter((value) => value.length > 0)
+    ),
+  ].sort((a, b) => b.length - a.length);
+  if (secrets.length === 0) {
+    return message;
+  }
+  const pattern = new RegExp(secrets.map(escapeRegex).join("|"), "g");
+  return message.replace(pattern, "[redacted]");
+}
+
+function mergeHeaders(
+  staticHeaders: Readonly<Record<string, string>> | undefined,
+  dynamicHeaders: Readonly<Record<string, string>> | undefined
+): Record<string, string> | undefined {
+  if (staticHeaders === undefined && dynamicHeaders === undefined) {
+    return undefined;
+  }
+  const merged = new Map<string, readonly [string, string]>();
+  for (const source of [staticHeaders, dynamicHeaders]) {
+    if (source === undefined) {
+      continue;
+    }
+    for (const [key, value] of Object.entries(source)) {
+      const normalized = key.toLowerCase();
+      merged.delete(normalized);
+      merged.set(normalized, [key, value]);
     }
   }
-  return message;
+  return Object.fromEntries(merged.values());
 }
 
 async function withTimeout<T>(
@@ -360,8 +390,10 @@ export class McpClient extends McpEmitter<McpClientEvents> {
   refresh(): Promise<void> {
     return this.#serialize(async () => {
       const client = this.#connected();
-      await this.#relist(client);
-      this.emit("tools", this);
+      const epoch = this.#epoch;
+      if (await this.#relist(client, epoch)) {
+        this.emit("tools", this);
+      }
     });
   }
 
@@ -492,6 +524,14 @@ export class McpClient extends McpEmitter<McpClientEvents> {
     await this.#open();
   }
 
+  async #closeClient(client: MCPClient): Promise<void> {
+    await withTimeout(
+      () => client.close(),
+      this.#requestTimeoutMs,
+      `MCP close on "${this.id}"`
+    );
+  }
+
   async #close(): Promise<void> {
     this.#epoch += 1;
     const client = this.#client;
@@ -501,7 +541,7 @@ export class McpClient extends McpEmitter<McpClientEvents> {
     this.#failedAt = undefined;
     try {
       if (client) {
-        await client.close();
+        await this.#closeClient(client);
       }
     } catch (err) {
       this.emit("log", {
@@ -517,17 +557,44 @@ export class McpClient extends McpEmitter<McpClientEvents> {
     }
   }
 
-  async #relist(client: MCPClient): Promise<void> {
+  async #relist(client: MCPClient, epoch: number): Promise<boolean> {
     const raw = await withTimeout(
-      () => client.tools(),
+      async (signal) => {
+        if (
+          typeof client.listTools === "function" &&
+          typeof client.toolsFromDefinitions === "function"
+        ) {
+          const tools: Awaited<ReturnType<MCPClient["listTools"]>>["tools"] =
+            [];
+          let cursor: string | undefined;
+          do {
+            const page = await client.listTools({
+              options: requestTimeoutOptions(signal, this.#requestTimeoutMs),
+              ...(cursor === undefined ? {} : { params: { cursor } }),
+            });
+            tools.push(...page.tools);
+            cursor = page.nextCursor;
+          } while (cursor !== undefined);
+          return client.toolsFromDefinitions({ tools });
+        }
+        return client.tools();
+      },
       this.#requestTimeoutMs,
       `MCP tools listing on "${this.id}"`
     );
+    if (this.#epoch !== epoch) {
+      return false;
+    }
     this.#tools = toTaggedTools(this.#definition, raw);
+    return true;
   }
 
-  #onStdioExit(code: number | null, signal: string | null): void {
-    if (!this.#client) {
+  #onStdioExit(
+    epoch: number,
+    code: number | null,
+    signal: string | null
+  ): void {
+    if (this.#epoch !== epoch || !this.#client) {
       return;
     }
     this.#epoch += 1;
@@ -538,30 +605,44 @@ export class McpClient extends McpEmitter<McpClientEvents> {
     this.#setStatus("failed", `MCP server "${this.id}" exited (${why})`);
   }
 
-  #onNotification(notification: Notification): void {
+  #scheduleRelist(epoch: number, client: MCPClient): void {
+    this.#serialize(async () => {
+      if (this.#epoch !== epoch || this.#client !== client) {
+        return;
+      }
+      if (
+        (await this.#relist(client, epoch)) &&
+        this.#epoch === epoch &&
+        this.#client === client
+      ) {
+        this.emit("tools", this);
+      }
+    }).catch((err: unknown) => {
+      if (this.#epoch === epoch && this.#client === client) {
+        this.#setStatus(
+          "failed",
+          redactError(this.#definition, err, this.#resolvedSecrets)
+        );
+      }
+    });
+  }
+
+  #onNotification(
+    epoch: number,
+    notification: Notification,
+    onPendingStartupRelist?: () => void
+  ): void {
+    if (this.#epoch !== epoch) {
+      return;
+    }
     switch (notification.method) {
       case "notifications/tools/list_changed": {
         const client = this.#client;
         if (!client) {
+          onPendingStartupRelist?.();
           return;
         }
-        const epoch = this.#epoch;
-        this.#serialize(async () => {
-          if (this.#epoch !== epoch || this.#client !== client) {
-            return;
-          }
-          await this.#relist(client);
-          if (this.#epoch === epoch && this.#client === client) {
-            this.emit("tools", this);
-          }
-        }).catch((err: unknown) => {
-          if (this.#epoch === epoch && this.#client === client) {
-            this.#setStatus(
-              "failed",
-              redactError(this.#definition, err, this.#resolvedSecrets)
-            );
-          }
-        });
+        this.#scheduleRelist(epoch, client);
         return;
       }
       case "notifications/message": {
@@ -579,7 +660,7 @@ export class McpClient extends McpEmitter<McpClientEvents> {
     }
   }
 
-  async #prepareTransport(): Promise<{
+  async #prepareTransport(epoch: number): Promise<{
     readonly stdio?: MCPTransport;
     readonly transportConfig: MCPClientConfig["transport"];
   }> {
@@ -592,9 +673,12 @@ export class McpClient extends McpEmitter<McpClientEvents> {
       }
       const stdio = this.#spawnStdio(transport, {
         onExit: (code, signal) => {
-          this.#onStdioExit(code, signal);
+          this.#onStdioExit(epoch, code, signal);
         },
         onStderr: (line) => {
+          if (this.#epoch !== epoch) {
+            return;
+          }
           this.emit("log", {
             data: line,
             level: "error",
@@ -617,10 +701,7 @@ export class McpClient extends McpEmitter<McpClientEvents> {
             `MCP resolveHeaders on "${this.id}"`
           );
     this.#resolvedSecrets = Object.values(dynamicHeaders ?? {});
-    const mergedHeaders =
-      transport.headers !== undefined || dynamicHeaders !== undefined
-        ? { ...transport.headers, ...dynamicHeaders }
-        : undefined;
+    const mergedHeaders = mergeHeaders(transport.headers, dynamicHeaders);
     return {
       transportConfig: {
         ...(transport.authProvider === undefined
@@ -642,6 +723,7 @@ export class McpClient extends McpEmitter<McpClientEvents> {
     let stdio: MCPTransport | undefined;
     let openedClient: MCPClient | undefined;
     let stdioClosed = false;
+    let pendingStartupRelist = false;
     const closeStdio = async () => {
       if (stdio === undefined || stdioClosed) {
         return;
@@ -651,7 +733,7 @@ export class McpClient extends McpEmitter<McpClientEvents> {
     };
     try {
       const { stdio: preparedStdio, transportConfig } =
-        await this.#prepareTransport();
+        await this.#prepareTransport(epoch);
       stdio = preparedStdio;
       const connectState = { timedOut: false };
       const client = await withTimeout(
@@ -676,12 +758,14 @@ export class McpClient extends McpEmitter<McpClientEvents> {
       );
       openedClient = client;
       if (this.#epoch !== epoch) {
-        await client.close().catch(() => undefined);
+        await this.#closeClient(client).catch(() => undefined);
         return;
       }
       if (stdio) {
         tapNotifications(stdio, (n) => {
-          this.#onNotification(n);
+          this.#onNotification(epoch, n, () => {
+            pendingStartupRelist = true;
+          });
         });
       }
       client.onElicitationRequest(ElicitationRequestSchema, (request) =>
@@ -693,20 +777,23 @@ export class McpClient extends McpEmitter<McpClientEvents> {
             })
           : Promise.resolve({ action: "decline" as const })
       );
-      await this.#relist(client);
-      if (this.#epoch !== epoch) {
-        await client.close().catch(() => undefined);
+      const relisted = await this.#relist(client, epoch);
+      if (!relisted || this.#epoch !== epoch) {
+        await this.#closeClient(client).catch(() => undefined);
         return;
       }
       this.#client = client;
       this.#instructions = client.instructions;
       this.#failedAt = undefined;
       this.#setStatus("connected");
+      if (pendingStartupRelist) {
+        this.#scheduleRelist(epoch, client);
+      }
     } catch (err) {
       if (openedClient === undefined) {
         await closeStdio();
       } else {
-        await openedClient.close().catch(() => undefined);
+        await this.#closeClient(openedClient).catch(() => undefined);
       }
       if (this.#epoch !== epoch) {
         return;

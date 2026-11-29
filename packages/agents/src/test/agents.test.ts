@@ -2916,26 +2916,49 @@ function spyStore(inner: MemorySessionStore) {
     listMessages: 0,
     listMessagesPage: 0,
   };
-  const store: SessionStore = {
-    commit: (write) => inner.commit(write),
-    getMessage: (id) => inner.getMessage(id),
-    getMessages: (ids) => inner.getMessages(ids),
-    getSession: (id) => inner.getSession(id),
-    listActiveMessages: (sessionId) => {
-      calls.listActiveMessages += 1;
-      return inner.listActiveMessages(sessionId);
-    },
+  const wrap = (target: SessionStore): SessionStore => ({
+    commit: (write) => target.commit(write),
+    getMessage: (id) => target.getMessage(id),
+    ...(target.getMessages
+      ? {
+          getMessages: (ids) =>
+            target.getMessages?.(ids) ?? Promise.resolve([]),
+        }
+      : {}),
+    getSession: (id) => target.getSession(id),
+    ...(target.listActiveMessages
+      ? {
+          listActiveMessages: (sessionId) => {
+            calls.listActiveMessages += 1;
+            return (
+              target.listActiveMessages?.(sessionId) ?? Promise.resolve([])
+            );
+          },
+        }
+      : {}),
     listMessages: (sessionId) => {
       calls.listMessages += 1;
-      return inner.listMessages(sessionId);
+      return target.listMessages(sessionId);
     },
-    listMessagesPage: (sessionId, query) => {
-      calls.listMessagesPage += 1;
-      return inner.listMessagesPage(sessionId, query);
-    },
-    transaction: (work) => inner.transaction(work),
-  };
-  return { calls, store };
+    ...(target.listMessagesPage
+      ? {
+          listMessagesPage: (sessionId, query) => {
+            calls.listMessagesPage += 1;
+            return (
+              target.listMessagesPage?.(sessionId, query) ??
+              Promise.resolve({ items: [] })
+            );
+          },
+        }
+      : {}),
+    ...(target.transaction
+      ? {
+          transaction: <T>(work: (view: SessionStore) => Promise<T>) =>
+            target.transaction?.((view) => work(wrap(view))) as Promise<T>,
+        }
+      : {}),
+  });
+  return { calls, store: wrap(inner) };
 }
 
 describe("hot-path query pushdown", () => {
@@ -3091,31 +3114,57 @@ describe("hot-path query pushdown", () => {
 
     let summarizedScanned = 0;
     let fullListCalls = 0;
-    const auditedStore: SessionStore = {
-      commit: (write) => inner.commit(write),
-      getMessage: (id) => inner.getMessage(id),
-      getMessages: (ids) => inner.getMessages(ids),
-      getSession: (id) => inner.getSession(id),
-      listActiveMessages: async (sessionId) => {
-        const rows = await inner.listActiveMessages(sessionId);
-        summarizedScanned += rows.filter((m) => m.summarized === true).length;
-        return rows;
-      },
+    const wrapAudited = (target: SessionStore): SessionStore => ({
+      commit: (write) => target.commit(write),
+      getMessage: (id) => target.getMessage(id),
+      ...(target.getMessages
+        ? {
+            getMessages: (ids) =>
+              target.getMessages?.(ids) ?? Promise.resolve([]),
+          }
+        : {}),
+      getSession: (id) => target.getSession(id),
+      ...(target.listActiveMessages
+        ? {
+            listActiveMessages: async (sessionId) => {
+              const rows = (await target.listActiveMessages?.(sessionId)) ?? [];
+              summarizedScanned += rows.filter(
+                (m) => m.summarized === true
+              ).length;
+              return rows;
+            },
+          }
+        : {}),
       listMessages: async (sessionId) => {
         fullListCalls += 1;
-        const rows = await inner.listMessages(sessionId);
+        const rows = await target.listMessages(sessionId);
         summarizedScanned += rows.filter((m) => m.summarized === true).length;
         return rows;
       },
-      listMessagesPage: async (sessionId, query) => {
-        const page = await inner.listMessagesPage(sessionId, query);
-        summarizedScanned += page.items.filter(
-          (m) => m.summarized === true
-        ).length;
-        return page;
-      },
-      transaction: (work) => inner.transaction(work),
-    };
+      ...(target.listMessagesPage
+        ? {
+            listMessagesPage: async (sessionId, query) => {
+              const page = (await target.listMessagesPage?.(
+                sessionId,
+                query
+              )) ?? { items: [] };
+              summarizedScanned += page.items.filter(
+                (m) => m.summarized === true
+              ).length;
+              return page;
+            },
+          }
+        : {}),
+      ...(target.transaction
+        ? {
+            transaction: <T>(work: (view: SessionStore) => Promise<T>) =>
+              target.transaction?.((view) =>
+                work(wrapAudited(view))
+              ) as Promise<T>,
+          }
+        : {}),
+    });
+    const auditedStore = wrapAudited(inner);
 
     const recordActivity = createHarnessActivityRecorder({
       agentId: "coder",
@@ -3405,6 +3454,7 @@ describe("streaming backpressure, checkpointing, budget yield, and part policy",
       ],
     });
 
+    const { store: recordedStore, writes } = recordingStore(store);
     const harness = new SessionHarness({
       authorization: await createPermissiveAuthorization(),
       checkpointSteps: true,
@@ -3439,7 +3489,7 @@ describe("streaming backpressure, checkpointing, budget yield, and part policy",
         return part;
       },
       sessionId: "s-step",
-      store,
+      store: recordedStore,
       tools: { echo },
       turnBudgetMs: 400,
     });
@@ -3447,6 +3497,17 @@ describe("streaming backpressure, checkpointing, budget yield, and part policy",
     const turn = harness.stream("run");
     const message = await turn.message;
     const outcome = await turn.outcome;
+
+    const streamingCheckpoints = writes
+      .flatMap((write) => write.putMessages ?? [])
+      .filter((m) => m.role === "assistant" && m.status === "streaming");
+    expect(
+      streamingCheckpoints.length,
+      "persisted streaming checkpoint row"
+    ).toBeGreaterThanOrEqual(1);
+    expect(streamingCheckpoints[0]?.id, "checkpoint updated in place").toBe(
+      message.id
+    );
 
     expect(outcome, "budget yield outcome").toBe("yielded");
     expect(message.status, "yielded turn complete").toBe("complete");

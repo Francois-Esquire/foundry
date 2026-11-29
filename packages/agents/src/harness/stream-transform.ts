@@ -56,16 +56,19 @@ export interface TransformOptions<OUTPUT extends Output.Output = never> {
   deadlineMs?: number;
   discardEvents?: boolean;
   handlers?: StreamHandlers;
+  isQuestionTool?: (toolName: string) => boolean;
   isYielded?: () => boolean;
   maxBuffer?: number;
   model?: ModelRoute;
   onCancel?: () => void;
+  onDeadlineExceeded?: () => Promise<void> | void;
   output?: OUTPUT;
   partPolicy?: PartPolicy;
   result?: Promise<
     StreamTextResult<ToolSet, Record<string, unknown>, OUTPUT> | undefined
   >;
   sessionId?: string;
+  signal?: AbortSignal;
 }
 
 type AccumulatingPart = Extract<SessionPart, { type: "text" | "reasoning" }>;
@@ -80,10 +83,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
   let cancelled = false;
   let activeIterator: AsyncIterator<StreamPart> | undefined;
   let iteratorReturned = false;
-  let resolveCancelled!: (value: typeof CANCELLED) => void;
-  const cancelledPromise = new Promise<typeof CANCELLED>((resolve) => {
-    resolveCancelled = resolve;
-  });
+  let wakeCancelled: (() => void) | undefined;
   const returnIterator = (
     iterator: AsyncIterator<StreamPart> | undefined
   ): Promise<unknown> | undefined => {
@@ -98,7 +98,9 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       return;
     }
     cancelled = true;
-    resolveCancelled(CANCELLED);
+    const wake = wakeCancelled;
+    wakeCancelled = undefined;
+    wake?.();
     options.onCancel?.();
     returnIterator(activeIterator);
   };
@@ -107,6 +109,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       ? {}
       : { maxBuffer: options.maxBuffer }),
     onCancel: cancelUpstream,
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
   });
   const parser = createOutputParser(options.output);
 
@@ -207,7 +210,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
     let yielded = false;
     let unkept: Error | undefined;
 
-    const flushOpen = async () => {
+    const flushOpen = async (bestEffort = false) => {
       if (open === undefined || options.partPolicy === undefined) {
         open = undefined;
         return;
@@ -224,18 +227,24 @@ export function transformStream<OUTPUT extends Output.Output = never>(
           );
         } catch (error) {
           parts.splice(index, 1);
-          throw error;
+          if (!bestEffort) {
+            throw error;
+          }
         }
       }
     };
-    const append = async (part: SessionPart): Promise<SessionPart> => {
+    const append = async <P extends SessionPart>(part: P): Promise<P> => {
       await flushOpen();
       const stored = await applyPartPolicy(part, sessionId, options.partPolicy);
       parts.push(stored);
       return stored;
     };
-    const accumulate = (type: AccumulatingPart["type"], delta: string) => {
+    const accumulate = async (
+      type: AccumulatingPart["type"],
+      delta: string
+    ) => {
       if (open?.type !== type) {
+        await flushOpen();
         const part: AccumulatingPart = { text: "", type };
         parts.push(part);
         open = part;
@@ -252,7 +261,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       status: MessageStatus,
       error?: Error
     ): Promise<SessionMessage> => {
-      await flushOpen();
+      await flushOpen(status === "error");
       const metadata = buildMetadata(options.model, usageAcc, startedAt, clock);
       const assembled = assembleMessage(
         parts,
@@ -308,7 +317,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       }
       const stored = await append(call);
       await emit({
-        input: stored.type === "tool_call" ? stored.input : input,
+        input: stored.input,
         name: toolName,
         provenance,
         toolCallId,
@@ -351,8 +360,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       });
       await emit({
         ...approval,
-        input:
-          stored.type === "tool_approval_request" ? stored.input : call.input,
+        input: stored.input,
         type: "tool-approval-request",
       });
     };
@@ -373,7 +381,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       });
       await emit({
         isError: true,
-        output: stored.type === "tool_result" ? stored.output : output,
+        output: stored.output,
         toolCallId,
         type: "tool-result",
       });
@@ -411,8 +419,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
         options.partPolicy
       );
       await emit({
-        output:
-          processed.type === "tool_result" ? processed.output : part.output,
+        output: processed.output,
         preliminary: true,
         toolCallId: part.toolCallId,
         type: "tool-result",
@@ -426,16 +433,19 @@ export function transformStream<OUTPUT extends Output.Output = never>(
         await emitPreliminaryToolResult(part);
         return;
       }
-      if (isDeferredQuestionResult(part.output)) {
+      if (
+        options.isQuestionTool?.(part.toolName) === true &&
+        isDeferredQuestionResult(part.output)
+      ) {
         hasDeferredQuestion = true;
       }
       const kept = keptToolResult(part, (error) => {
         unkept ??= error;
       });
       const stored = await append(kept);
-      const replaced = stored !== kept && stored.type === "tool_result";
       const fallbackOutput = kept.isError === true ? kept.output : part.output;
-      const emittedOutput = replaced ? stored.output : fallbackOutput;
+      const emittedOutput =
+        options.partPolicy === undefined ? fallbackOutput : stored.output;
       await emit(
         kept.isError === true
           ? {
@@ -469,9 +479,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
           sessionId,
           options.partPolicy
         );
-        if (processed.type === "tool_approval_request") {
-          emittedInput = processed.input;
-        }
+        emittedInput = processed.input;
       }
       await emit({
         ...part,
@@ -484,6 +492,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       await checkpointStep();
       if (options.deadlineMs !== undefined && clock() >= options.deadlineMs) {
         yielded = true;
+        await options.onDeadlineExceeded?.();
       }
       return true;
     };
@@ -493,7 +502,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       switch (part.type) {
         case "text-delta":
           if (part.text) {
-            accumulate("text", part.text);
+            await accumulate("text", part.text);
             textBuf += part.text;
             parser.text(part.text);
             await emit({ delta: part.text, type: "text-delta" });
@@ -501,7 +510,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
           break;
         case "reasoning-delta":
           if (part.text) {
-            accumulate("reasoning", part.text);
+            await accumulate("reasoning", part.text);
             await emit({ delta: part.text, type: "reasoning-delta" });
           }
           break;
@@ -558,10 +567,39 @@ export function transformStream<OUTPUT extends Output.Output = never>(
     };
     // biome-ignore-end lint/suspicious/noUnnecessaryConditions: see above
 
+    const raceCancel = <T>(
+      promise: Promise<T>
+    ): Promise<T | typeof CANCELLED> => {
+      if (cancelled) {
+        return Promise.resolve(CANCELLED);
+      }
+      return new Promise<T | typeof CANCELLED>((resolve, reject) => {
+        let settled = false;
+        const finishRace = (cb: () => void) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          if (wakeCancelled === onCancel) {
+            wakeCancelled = undefined;
+          }
+          cb();
+        };
+        const onCancel = () => {
+          finishRace(() => resolve(CANCELLED));
+        };
+        wakeCancelled = onCancel;
+        promise.then(
+          (value) => finishRace(() => resolve(value)),
+          (error) => finishRace(() => reject(error))
+        );
+      });
+    };
+
     const readNext = (
       iterator: AsyncIterator<StreamPart>
     ): Promise<IteratorResult<StreamPart> | typeof CANCELLED> =>
-      Promise.race([iterator.next(), cancelledPromise]);
+      raceCancel(iterator.next());
 
     const closeIterator = async (
       iterator: AsyncIterator<StreamPart>,
@@ -582,7 +620,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
     > => {
       const sourcePromise = Promise.resolve(source);
       sourcePromise.catch(() => undefined);
-      const resolved = await Promise.race([sourcePromise, cancelledPromise]);
+      const resolved = await raceCancel(sourcePromise);
       return resolved === CANCELLED || cancelled ? undefined : resolved;
     };
 
@@ -614,23 +652,26 @@ export function transformStream<OUTPUT extends Output.Output = never>(
     };
 
     try {
-      await pumpStream();
-      if (cancelled) {
-        const error = new Error("Stream cancelled by consumer.");
+      try {
+        await pumpStream();
+        if (cancelled) {
+          const error = new Error("Stream cancelled by consumer.");
+          parts.push({ message: error.message, type: "error" });
+          await finalize("error", error);
+        } else {
+          if (unkept) {
+            throw unkept;
+          }
+          await finalize("complete");
+        }
+      } catch (err) {
+        const error = toError(err);
         parts.push({ message: error.message, type: "error" });
         await finalize("error", error);
-      } else {
-        if (unkept) {
-          throw unkept;
-        }
-        await finalize("complete");
       }
-    } catch (err) {
-      const error = toError(err);
-      parts.push({ message: error.message, type: "error" });
-      await finalize("error", error);
+    } finally {
+      queue.close();
     }
-    queue.close();
   };
 
   drive();

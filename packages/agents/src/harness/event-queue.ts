@@ -1,6 +1,7 @@
 export interface EventQueueOptions {
   readonly maxBuffer?: number;
   readonly onCancel?: () => void;
+  readonly signal?: AbortSignal;
 }
 
 export interface EventQueue<T> {
@@ -22,7 +23,27 @@ export function createEventQueue<T>(
   }[] = [];
   let closed = false;
   let cancelled = false;
+  let aborted = options.signal?.aborted === true;
   let cancelNotified = false;
+
+  const rejectWriteWaiters = () => {
+    let writer = writeWaiters.shift();
+    while (writer) {
+      writer.resolve(false);
+      writer = writeWaiters.shift();
+    }
+  };
+
+  const onAbort = () => {
+    aborted = true;
+    rejectWriteWaiters();
+  };
+  if (options.signal && !aborted) {
+    options.signal.addEventListener("abort", onAbort, { once: true });
+  }
+  const detachSignal = () => {
+    options.signal?.removeEventListener("abort", onAbort);
+  };
 
   const notifyCancel = () => {
     if (cancelNotified) {
@@ -41,7 +62,7 @@ export function createEventQueue<T>(
       if (!next) {
         break;
       }
-      if (closed || cancelled) {
+      if (closed || cancelled || aborted) {
         next.resolve(false);
         continue;
       }
@@ -61,11 +82,7 @@ export function createEventQueue<T>(
       reader({ done: true, value: undefined });
       reader = readWaiters.shift();
     }
-    let writer = writeWaiters.shift();
-    while (writer) {
-      writer.resolve(false);
-      writer = writeWaiters.shift();
-    }
+    rejectWriteWaiters();
   };
 
   return {
@@ -77,10 +94,11 @@ export function createEventQueue<T>(
         return;
       }
       closed = true;
+      detachSignal();
       finishWaiters();
     },
     enqueue(item) {
-      if (closed || cancelled) {
+      if (closed || cancelled || aborted) {
         return Promise.resolve(false);
       }
       const reader = readWaiters.shift();
@@ -112,6 +130,7 @@ export function createEventQueue<T>(
         return(): Promise<IteratorResult<T>> {
           cancelled = true;
           items.length = 0;
+          detachSignal();
           finishWaiters();
           notifyCancel();
           return Promise.resolve({ done: true, value: undefined });
@@ -121,7 +140,9 @@ export function createEventQueue<T>(
   };
 }
 
-function validateMaxBuffer(value: number | undefined): number | undefined {
+export function validateMaxBuffer(
+  value: number | undefined
+): number | undefined {
   if (value === undefined) {
     return undefined;
   }

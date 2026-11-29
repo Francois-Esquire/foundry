@@ -13,32 +13,59 @@ export interface TurnLease {
 
 export interface TurnLeaseScope {
   acquire(sessionId: string, signal: AbortSignal): Promise<void>;
+  assertActive(): void;
   release(): Promise<void>;
 }
 
 const DEFAULT_LEASE_RENEWAL_MS = 15_000;
-const MIN_LEASE_RENEWAL_MS = 50;
 
 export function createTurnLeaseScope(
   turnLease: TurnLease | undefined,
-  clock: () => number
+  clock: () => number,
+  onLost?: (error: Error) => void
 ): TurnLeaseScope {
   let handle: TurnLeaseHandle | undefined;
   let released = false;
+  let lostError: Error | undefined;
   let stopRenewal: (() => void) | undefined;
+
+  const markLost = (error: Error) => {
+    if (released || lostError !== undefined) {
+      return;
+    }
+    lostError = error;
+    stopRenewal?.();
+    stopRenewal = undefined;
+    onLost?.(error);
+  };
 
   return {
     async acquire(sessionId, signal) {
       if (turnLease === undefined) {
         return;
       }
-      const acquired = await turnLease.acquire({ sessionId, signal });
+      signal.throwIfAborted();
       if (released) {
+        throw new Error("Turn lease scope was released before acquisition.");
+      }
+      const acquired = await turnLease.acquire({ sessionId, signal });
+      if (released || signal.aborted) {
         await acquired.release().catch(() => undefined);
-        return;
+        signal.throwIfAborted();
+        throw new Error("Turn lease scope was released during acquisition.");
       }
       handle = acquired;
-      stopRenewal = startLeaseRenewal(acquired, clock);
+      stopRenewal = startLeaseMonitor(acquired, clock, markLost);
+    },
+    assertActive() {
+      if (lostError !== undefined) {
+        throw lostError;
+      }
+      if (handle?.expiresAt !== undefined && clock() >= handle.expiresAt) {
+        const error = new Error("Turn lease expired before commit.");
+        markLost(error);
+        throw error;
+      }
     },
     async release() {
       released = true;
@@ -53,25 +80,48 @@ export function createTurnLeaseScope(
   };
 }
 
-function startLeaseRenewal(
+function startLeaseMonitor(
   handle: TurnLeaseHandle,
-  clock: () => number
+  clock: () => number,
+  onLost: (error: Error) => void
 ): (() => void) | undefined {
   const { renew } = handle;
-  if (renew === undefined) {
+  if (renew === undefined && handle.expiresAt === undefined) {
     return undefined;
   }
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const delayMs = () =>
-    handle.expiresAt === undefined
-      ? DEFAULT_LEASE_RENEWAL_MS
-      : Math.max(
-          MIN_LEASE_RENEWAL_MS,
-          Math.floor((handle.expiresAt - clock()) / 2)
-        );
+  const clear = () => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  };
   const schedule = () => {
     if (stopped) {
+      return;
+    }
+    if (handle.expiresAt !== undefined) {
+      const remaining = handle.expiresAt - clock();
+      if (remaining <= 0) {
+        onLost(new Error("Turn lease expired."));
+        return;
+      }
+      const delay = renew === undefined ? remaining : Math.floor(remaining / 2);
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (stopped) {
+          return;
+        }
+        if (renew === undefined) {
+          onLost(new Error("Turn lease expired."));
+          return;
+        }
+        runRenew();
+      }, delay);
+      return;
+    }
+    if (renew === undefined) {
       return;
     }
     timer = setTimeout(() => {
@@ -79,21 +129,32 @@ function startLeaseRenewal(
       if (stopped) {
         return;
       }
-      Promise.resolve()
-        .then(() => renew.call(handle))
-        .catch(() => undefined)
-        .finally(() => {
+      runRenew();
+    }, DEFAULT_LEASE_RENEWAL_MS);
+  };
+  const runRenew = () => {
+    Promise.resolve()
+      .then(() => renew?.call(handle))
+      .then(
+        () => {
           schedule();
-        });
-    }, delayMs());
+        },
+        (error: unknown) => {
+          if (stopped) {
+            return;
+          }
+          onLost(
+            error instanceof Error
+              ? error
+              : new Error(`Turn lease renewal failed: ${String(error)}`)
+          );
+        }
+      );
   };
   schedule();
   return () => {
     stopped = true;
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      timer = undefined;
-    }
+    clear();
   };
 }
 

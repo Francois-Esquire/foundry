@@ -18,7 +18,7 @@ import {
   reduceHarnessActivities,
 } from "./activity";
 import type { EventQueue } from "./event-queue";
-import { createEventQueue } from "./event-queue";
+import { createEventQueue, validateMaxBuffer } from "./event-queue";
 import type { DriverSessionSettings, HarnessSession } from "./harness-session";
 import {
   compactPartPolicy,
@@ -53,16 +53,20 @@ export function createDriverSession(
   });
   const recordActivity = async (
     activity: HarnessActivity,
-    queue?: EventQueue<DriverQueuePart>
+    queue?: EventQueue<DriverQueuePart>,
+    options?: { readonly expectedRevision?: number }
   ) => {
-    const event = await persistActivity({
-      ...activity,
-      ...(activity.parentId === undefined &&
-      activity.id !== settings.parentActivityId &&
-      settings.parentActivityId !== undefined
-        ? { parentId: settings.parentActivityId }
-        : {}),
-    });
+    const event = await persistActivity(
+      {
+        ...activity,
+        ...(activity.parentId === undefined &&
+        activity.id !== settings.parentActivityId &&
+        settings.parentActivityId !== undefined
+          ? { parentId: settings.parentActivityId }
+          : {}),
+      },
+      options
+    );
     if (event) {
       await queue?.enqueue({ event, type: "harness-activity" });
     }
@@ -76,14 +80,18 @@ export function createDriverSession(
   ): SessionStream<OUTPUT> => {
     const consumerAbort = new AbortController();
     const signal = AbortSignal.any([turn.signal, consumerAbort.signal]);
-    const maxBuffer = options.maxBuffer ?? settings.maxBuffer;
+    const maxBuffer = validateMaxBuffer(
+      options.maxBuffer ?? settings.maxBuffer
+    );
     const deadlineMs = resolveTurnDeadline(
       clock,
       options.deadlineMs,
       options.turnBudgetMs ?? settings.turnBudgetMs
     );
     const partPolicy = mergePartPolicy(basePartPolicy, options);
-    const lease = createTurnLeaseScope(settings.turnLease, clock);
+    const lease = createTurnLeaseScope(settings.turnLease, clock, (error) => {
+      consumerAbort.abort(error);
+    });
     const queue = createEventQueue<DriverQueuePart>({
       ...(maxBuffer === undefined ? {} : { maxBuffer }),
       onCancel: () => {
@@ -237,6 +245,7 @@ export function createDriverSession(
           nativeSessionId,
           sessionId,
         });
+        signal.throwIfAborted();
         const freshProgress: TurnProgress = { emitted: false };
         const freshSource = await runDriverAttempt(
           replacement ?? input,
@@ -248,10 +257,17 @@ export function createDriverSession(
       }
     };
 
+    let resolveStartup!: () => void;
+    const startupDone = new Promise<void>((resolve) => {
+      resolveStartup = resolve;
+    });
+    let appendedInput = false;
+
     const drive = async () => {
       try {
         signal.throwIfAborted();
         await lease.acquire(sessionId, signal);
+        signal.throwIfAborted();
         if (!(await sessions.getSession(sessionId))) {
           await sessions.createSession({ id: sessionId });
         }
@@ -260,6 +276,7 @@ export function createDriverSession(
           sessionId,
           driver.id
         );
+        lease.assertActive();
         await sessions.appendMessage({
           parts:
             typeof input === "string"
@@ -268,15 +285,19 @@ export function createDriverSession(
           role: "user",
           sessionId,
         });
+        appendedInput = true;
+        resolveStartup();
         const rawFormat = await options.output?.responseFormat;
         const responseFormat =
           rawFormat?.type === "json" ? rawFormat : undefined;
         await executeWithRecovery(nativeSessionId, responseFormat);
       } catch (error) {
+        resolveStartup();
         if (!queue.cancelled) {
           await queue.enqueue({ error, type: "driver-error" });
         }
       } finally {
+        resolveStartup();
         queue.close();
       }
     };
@@ -304,6 +325,11 @@ export function createDriverSession(
       clock,
       commit: async (message) => {
         try {
+          await startupDone;
+          if (!appendedInput) {
+            return { ...message, sessionId };
+          }
+          lease.assertActive();
           return await sessions.appendMessage({
             metadata: message.metadata,
             parts: message.parts,
@@ -315,7 +341,13 @@ export function createDriverSession(
           await lease.release();
         }
       },
-      ...(deadlineMs === undefined ? {} : { deadlineMs }),
+      ...(deadlineMs !== undefined && driver.interrupt
+        ? {
+            deadlineMs,
+            onDeadlineExceeded: () =>
+              driver.interrupt?.().catch(() => undefined),
+          }
+        : {}),
       ...(discardEvents ? { discardEvents: true } : {}),
       handlers: options,
       ...(maxBuffer === undefined ? {} : { maxBuffer }),
@@ -326,6 +358,7 @@ export function createDriverSession(
       ...(options.output ? { output: options.output } : {}),
       ...(partPolicy === undefined ? {} : { partPolicy }),
       sessionId,
+      signal,
     });
     return result;
   };
@@ -353,7 +386,9 @@ export function createDriverSession(
         event.harness === driver.id && lifetimes.includes(event.lifetime)
     )) {
       if (isActivityActive(activity)) {
-        await recordActivity({ ...activity, status: "unknown" });
+        await recordActivity({ ...activity, status: "unknown" }, undefined, {
+          expectedRevision: activity.revision,
+        });
       }
     }
   };
@@ -438,11 +473,21 @@ async function pumpDriverParts(
   progress: TurnProgress
 ): Promise<void> {
   const iterator = source[Symbol.asyncIterator]();
+  let exhausted = false;
+  let returned = false;
+  const closeOnce = () => {
+    if (returned) {
+      return;
+    }
+    returned = true;
+    return iterator.return?.().catch(() => undefined);
+  };
   try {
     for (;;) {
       signal.throwIfAborted();
       const next = await withAbort(iterator.next(), signal);
       if (next.done) {
+        exhausted = true;
         return;
       }
       signal.throwIfAborted();
@@ -453,13 +498,16 @@ async function pumpDriverParts(
       progress.emitted = true;
       const accepted = await queue.enqueue(part);
       if (!accepted) {
-        await iterator.return?.().catch(() => undefined);
+        await closeOnce();
         return;
       }
     }
   } finally {
-    if (signal.aborted || queue.cancelled) {
-      iterator.return?.().catch(() => undefined);
+    if (!exhausted) {
+      const closing = closeOnce();
+      if (!(signal.aborted || queue.cancelled)) {
+        await closing;
+      }
     }
   }
 }

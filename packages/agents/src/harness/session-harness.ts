@@ -31,6 +31,7 @@ import type { SessionStore } from "../store";
 import { MemorySessionStore } from "../store/memory";
 import type { AgentHarnessSettings } from "./agent-harness";
 import { AgentHarness } from "./agent-harness";
+import { validateMaxBuffer } from "./event-queue";
 import type { LoopAgent, TurnCallSettings, TurnContext } from "./loop-agent";
 import { TURN_SETTINGS } from "./loop-agent";
 import type { PartPolicy } from "./part-policy";
@@ -103,7 +104,7 @@ export class SessionHarness {
     | StopCondition<ToolSet>
     | StopCondition<ToolSet>[]
     | undefined;
-  readonly #hasQuestionTool: boolean;
+  readonly #questionToolNames: ReadonlySet<string>;
   readonly #baseProviderOptions:
     | Record<string, Record<string, unknown>>
     | undefined;
@@ -149,8 +150,10 @@ export class SessionHarness {
     this.#turnBudgetMs = turnBudgetMs;
     this.#turnLease = turnLease;
     this.#baseStopWhen = settings.stopWhen;
-    this.#hasQuestionTool = Object.values(settings.tools ?? {}).some((tool) =>
-      isHarnessQuestionTool(tool)
+    this.#questionToolNames = new Set(
+      Object.entries(settings.tools ?? {})
+        .filter(([, tool]) => isHarnessQuestionTool(tool))
+        .map(([name]) => name)
     );
     this.#baseProviderOptions = settings.providerOptions;
   }
@@ -191,57 +194,59 @@ export class SessionHarness {
       options.turnBudgetMs ?? this.#turnBudgetMs
     );
     const partPolicy = mergePartPolicy(this.#partPolicy, options);
-    const maxBuffer = options.maxBuffer ?? this.#maxBuffer;
+    const maxBuffer = validateMaxBuffer(options.maxBuffer ?? this.#maxBuffer);
 
     let appended = false;
     let budgetYielded = false;
     let checkpointedId: string | undefined;
-    const lease = createTurnLeaseScope(this.#turnLease, this.#clock);
+    const lease = createTurnLeaseScope(
+      this.#turnLease,
+      this.#clock,
+      (error) => {
+        turnController.abort(error);
+      }
+    );
 
     const started = (async () => {
       signal.throwIfAborted();
       await lease.acquire(this.sessionId, signal);
-      try {
-        const inputParts = normalizeInput(input);
-        await this.#validateApprovalResponses(inputParts);
-        await this.#ensureSession();
-        await this.#sessions.appendMessage({
-          parts: inputParts,
-          role: inputRole(inputParts),
-          sessionId: this.sessionId,
-        });
-        appended = true;
-        if (!signal.aborted) {
-          await this.#maybeCompact();
-        }
-        const history = await this.#sessions.activeMessages(this.sessionId);
-        const messages = await toModelMessages(history, this.agent.tools);
-        const providerOptions = this.#applyCacheDirectives(
-          messages,
-          options.providerOptions
-        );
-        const callSettings = turnSettings(options);
-        const stopWhen = composeStopConditions(
-          callSettings.stopWhen ?? this.#baseStopWhen,
-          this.#clock,
-          deadlineMs,
-          this.#hasQuestionTool,
-          () => {
-            budgetYielded = true;
-          }
-        );
-
-        return await this.#harness.stream<OUTPUT>({
-          abortSignal: signal,
-          messages,
-          ...callSettings,
-          ...(stopWhen === undefined ? {} : { stopWhen }),
-          ...(providerOptions ? { providerOptions } : {}),
-        });
-      } catch (error) {
-        await lease.release();
-        throw error;
+      const inputParts = normalizeInput(input);
+      await this.#validateApprovalResponses(inputParts);
+      await this.#ensureSession();
+      lease.assertActive();
+      await this.#sessions.appendMessage({
+        parts: inputParts,
+        role: inputRole(inputParts),
+        sessionId: this.sessionId,
+      });
+      appended = true;
+      if (!signal.aborted) {
+        await this.#maybeCompact();
       }
+      const history = await this.#sessions.activeMessages(this.sessionId);
+      const messages = await toModelMessages(history, this.agent.tools);
+      const providerOptions = this.#applyCacheDirectives(
+        messages,
+        options.providerOptions
+      );
+      const callSettings = turnSettings(options);
+      const stopWhen = composeStopConditions(
+        callSettings.stopWhen ?? this.#baseStopWhen,
+        this.#clock,
+        deadlineMs,
+        this.#questionToolNames,
+        () => {
+          budgetYielded = true;
+        }
+      );
+
+      return await this.#harness.stream<OUTPUT>({
+        abortSignal: signal,
+        messages,
+        ...callSettings,
+        ...(stopWhen === undefined ? {} : { stopWhen }),
+        ...(providerOptions ? { providerOptions } : {}),
+      });
     })();
     const source: StreamSource = started.then(({ parts }) => parts);
 
@@ -252,6 +257,7 @@ export class SessionHarness {
           if (!appended) {
             return undefined;
           }
+          lease.assertActive();
           if (checkpointedId === undefined) {
             const saved = await this.#sessions.appendMessage({
               metadata: snapshot.metadata,
@@ -279,6 +285,7 @@ export class SessionHarness {
         if (!appended) {
           return { ...message, sessionId };
         }
+        lease.assertActive();
         if (checkpointedId !== undefined) {
           const updated = await this.#sessions.updateMessage(checkpointedId, {
             metadata: message.metadata,
@@ -307,6 +314,7 @@ export class SessionHarness {
       commit,
       ...(discardEvents ? { discardEvents: true } : {}),
       handlers: options,
+      isQuestionTool: (toolName) => this.#questionToolNames.has(toolName),
       isYielded: () => budgetYielded,
       ...(maxBuffer === undefined ? {} : { maxBuffer }),
       model: this.route,
@@ -320,6 +328,7 @@ export class SessionHarness {
         () => undefined
       ),
       sessionId: this.sessionId,
+      signal,
     });
 
     const active = {
@@ -473,19 +482,21 @@ function composeStopConditions(
   existing: StopCondition<ToolSet> | StopCondition<ToolSet>[] | undefined,
   clock: () => number,
   deadlineMs: number | undefined,
-  hasQuestionTool: boolean,
+  questionToolNames: ReadonlySet<string>,
   onBudgetYield: () => void
 ): StopCondition<ToolSet> | StopCondition<ToolSet>[] | undefined {
-  if (deadlineMs === undefined && !hasQuestionTool) {
+  if (deadlineMs === undefined && questionToolNames.size === 0) {
     return existing;
   }
   const list = initialStopConditions(existing);
-  if (hasQuestionTool) {
+  if (questionToolNames.size > 0) {
     list.push(({ steps }) => {
       const last = steps.at(-1);
       return (
-        last?.toolResults?.some((result) =>
-          isDeferredQuestionResult(result.output)
+        last?.toolResults?.some(
+          (result) =>
+            questionToolNames.has(result.toolName) &&
+            isDeferredQuestionResult(result.output)
         ) ?? false
       );
     });

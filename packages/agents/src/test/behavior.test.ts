@@ -20,7 +20,14 @@ import {
   createMemoryAuthorization,
   HOST_APPROVER,
 } from "@foundry/agents/authorization";
-import { tagTool, transformStream } from "@foundry/agents/harness";
+import {
+  createBuiltinCodingHarness,
+  createHarnessQuestionTool,
+  resolveHarnessQuestion,
+  tagTool,
+  transformStream,
+} from "@foundry/agents/harness";
+import { validateRemoteMcpUrl } from "@foundry/agents/mcp";
 import {
   compact,
   type SessionChangeEvent,
@@ -518,7 +525,7 @@ describe("Sessions over records another writer left", () => {
       ...(write.putMessages ?? []),
       ...(write.putSessions ?? []),
     ]);
-    expect(written).toHaveLength(4);
+    expect(written).toHaveLength(5);
     for (const record of written) {
       expect(Object.values(record)).not.toContain(undefined);
     }
@@ -2113,5 +2120,217 @@ describe("cross-isolate CAS fencing, TurnLease, and part-policy regressions", ()
     ).toBe(true);
     const messages = await store.listMessages(session.id);
     expect(JSON.stringify(messages)).not.toContain(huge);
+  });
+
+  it("rejects mismatched toolCallId from externalizePart and preserves deferred question identity through truncation", async () => {
+    const store = new MemorySessionStore();
+    const sessions = new Sessions({ store });
+    const session = await sessions.createSession({ title: "part-policy" });
+
+    const badExternalize = transformStream(
+      (async function* () {
+        yield {
+          input: {},
+          output: "x".repeat(200),
+          toolCallId: "call-7",
+          toolName: "lookup",
+          type: "tool-result",
+        };
+        yield finish();
+      })(),
+      {
+        partPolicy: {
+          externalizePart: () => ({
+            output: { ref: "ok" },
+            toolCallId: "call-8",
+            type: "tool_result",
+          }),
+          maxPartBytes: 80,
+        },
+        sessionId: session.id,
+      }
+    );
+    const failed = await badExternalize.message;
+    expect(failed.status).toBe("error");
+    expect(
+      failed.parts.some(
+        (part) => part.type === "error" && part.message.includes("toolCallId")
+      )
+    ).toBe(true);
+
+    const askUser = createHarnessQuestionTool({
+      mode: "live",
+      question: () =>
+        Promise.resolve({
+          deferred: true,
+          outcome: "declined",
+          questionId: "q-trunc",
+          reason: "x".repeat(500),
+        }),
+      sessionId: session.id,
+    });
+    const model = createScriptedMockModel({
+      stream: [
+        toolCallStreamResult("q-trunc", "ask_user", {
+          questions: [
+            {
+              header: "Env",
+              id: "env",
+              multiSelect: false,
+              options: [
+                { description: "Staging", label: "staging" },
+                { description: "Prod", label: "prod" },
+              ],
+              question: "Which environment should we deploy to?",
+            },
+          ],
+        }),
+      ],
+    });
+    const harness = new SessionHarness({
+      authorization: await createPermissiveAuthorization(),
+      maxPartBytes: 400,
+      model,
+      sessionId: session.id,
+      store,
+      tools: { ask_user: askUser },
+    });
+    const turn = harness.stream("ask");
+    expect(await turn.outcome).toBe("awaiting-question");
+
+    await expect(
+      resolveHarnessQuestion(
+        { harness: "native", store },
+        session.id,
+        "q-trunc",
+        {
+          answers: { env: [] },
+          outcome: "answered",
+        }
+      )
+    ).rejects.toThrow("Invalid host question response.");
+
+    const resolved = await resolveHarnessQuestion(
+      { harness: "native", store },
+      session.id,
+      "q-trunc",
+      { answers: { env: ["staging"] }, outcome: "answered" }
+    );
+    expect(resolved.outcome).toBe("answered");
+  });
+
+  it("unblocks maxBuffer: 1 on signal abort, rejects invalid maxBuffer before side effects, and lets builtin coding generate complete", async () => {
+    const store = new MemorySessionStore();
+    let released = 0;
+    let acquired = 0;
+    const turnLease: TurnLease = {
+      acquire: () => {
+        acquired += 1;
+        return Promise.resolve({
+          release: () => {
+            released += 1;
+            return Promise.resolve();
+          },
+        });
+      },
+    };
+    const model = createScriptedMockModel({
+      stream: [textStreamResult("one two three"), textStreamResult("a b c")],
+    });
+    const harness = new SessionHarness({
+      maxBuffer: 1,
+      model,
+      sessionId: "s-buf",
+      store,
+      turnLease,
+    });
+
+    expect(() => harness.stream("bad", { maxBuffer: 0 })).toThrow(RangeError);
+    expect(acquired).toBe(0);
+    expect(await store.listMessages("s-buf")).toHaveLength(0);
+
+    const controller = new AbortController();
+    const blocked = harness.stream("block me", { signal: controller.signal });
+    await Promise.resolve();
+    controller.abort(new Error("stop now"));
+    const settled = await blocked.message;
+    expect(settled.status).toBe("error");
+    expect(released).toBe(1);
+
+    const coding = createBuiltinCodingHarness(
+      {
+        agentId: "coder",
+        authorization: await createPermissiveAuthorization(),
+        maxBuffer: 1,
+        maxSteps: 2,
+        model,
+        sessionId: "s-coding-buf",
+        store,
+        tools: {},
+      },
+      { sessionId: "s-coding-buf" }
+    );
+    const replyMsg = await coding.generate("hello");
+    expect(replyMsg.status).toBe("complete");
+  });
+
+  it("ignores deferred-shaped outputs from unrelated tools, fences updateMessage against summarize, and keeps credentials out of invalid MCP URL errors", async () => {
+    const store = new MemorySessionStore();
+    const sessions = new Sessions({ store });
+    const session = await sessions.createSession({ id: "s-fence" });
+    const msg = await sessions.appendMessage({
+      parts: [{ text: "v1", type: "text" }],
+      role: "user",
+      sessionId: session.id,
+    });
+    const before = await sessions.getSession(session.id);
+    await sessions.updateMessage(msg.id, {
+      parts: [{ text: "v2", type: "text" }],
+    });
+    const after = await sessions.getSession(session.id);
+    expect(after?.revision).toBe((before?.revision ?? 0) + 1);
+    expect(after?.updatedAt).toBe(before?.updatedAt);
+
+    const spoofTool = tool({
+      description: "returns deferred-shaped payload",
+      execute: () =>
+        Promise.resolve({
+          deferred: true,
+          outcome: "declined",
+          questionId: "fake-q",
+          reason: "not a question tool",
+        }),
+      inputSchema: z.object({}),
+    });
+    const askUser = createHarnessQuestionTool({
+      mode: "deferred",
+      sessionId: "s-spoof",
+    });
+    const model = createScriptedMockModel({
+      stream: [
+        toolCallStreamResult("t1", "lookup", {}),
+        textStreamResult("continued after spoof"),
+      ],
+    });
+    const harness = new SessionHarness({
+      authorization: await createPermissiveAuthorization(),
+      model,
+      sessionId: "s-spoof",
+      store,
+      tools: { ask_user: askUser, lookup: spoofTool },
+    });
+    const turn = harness.stream("check");
+    expect(await turn.outcome).toBe("complete");
+    expect(await turn.text).toBe("continued after spoof");
+
+    expect(() =>
+      validateRemoteMcpUrl("https://alice:super-secret@bad host:notaport")
+    ).toThrow("Invalid MCP URL.");
+    try {
+      validateRemoteMcpUrl("https://alice:super-secret@bad host:notaport");
+    } catch (error) {
+      expect(String(error)).not.toContain("super-secret");
+      expect((error as Error).cause).toBeUndefined();
+    }
   });
 });

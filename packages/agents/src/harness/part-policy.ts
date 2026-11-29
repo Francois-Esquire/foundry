@@ -1,4 +1,5 @@
 import type { SessionPart } from "../schema";
+import { isDeferredQuestionResult } from "./question";
 
 export type ToolSessionPart = Extract<
   SessionPart,
@@ -81,18 +82,20 @@ function serializedPartBytes(part: SessionPart): number {
   return utf8ByteLength(JSON.stringify(part));
 }
 
-export async function applyPartPolicy(
-  part: SessionPart,
+export async function applyPartPolicy<P extends SessionPart>(
+  part: P,
   sessionId: string,
   policy: PartPolicy | undefined
-): Promise<SessionPart> {
+): Promise<P> {
   if (policy === undefined) {
     return part;
   }
   let current: SessionPart = part;
   if (policy.redactToolPart !== undefined) {
     if (current.type === "tool_call" || current.type === "tool_result") {
-      current = await policy.redactToolPart(current);
+      const redacted = await policy.redactToolPart(current);
+      assertPreservedPartIdentity(current, redacted, "redactToolPart");
+      current = redacted;
     } else if (current.type === "tool_approval_request") {
       const redacted = await policy.redactToolPart({
         input: current.input,
@@ -100,23 +103,25 @@ export async function applyPartPolicy(
         toolCallId: current.toolCallId,
         type: "tool_call",
       });
-      if (redacted.type === "tool_call") {
-        current = { ...current, input: redacted.input };
+      if (
+        redacted.type !== "tool_call" ||
+        redacted.toolCallId !== current.toolCallId
+      ) {
+        throw new TypeError(
+          `redactToolPart must return a "tool_call" part with matching toolCallId "${current.toolCallId}" for tool approval requests.`
+        );
       }
+      current = { ...current, input: redacted.input };
     }
   }
   const { maxPartBytes } = policy;
   if (maxPartBytes === undefined) {
-    return current;
+    return current as P;
   }
-  if (!Number.isSafeInteger(maxPartBytes) || maxPartBytes < 64) {
-    throw new RangeError(
-      "maxPartBytes must be a safe integer of at least 64 bytes."
-    );
-  }
+  assertValidMaxPartBytes(maxPartBytes);
   const byteLength = serializedPartBytes(current);
   if (byteLength <= maxPartBytes) {
-    return current;
+    return current as P;
   }
   if (policy.externalizePart !== undefined) {
     const externalized = await policy.externalizePart({
@@ -125,13 +130,14 @@ export async function applyPartPolicy(
       part: current,
       sessionId,
     });
+    assertPreservedPartIdentity(current, externalized, "externalizePart");
     const finalBytes = serializedPartBytes(externalized);
     if (finalBytes > maxPartBytes) {
       throw new RangeError(
         `externalizePart returned a part of ${finalBytes} bytes, exceeding maxPartBytes (${maxPartBytes}).`
       );
     }
-    return externalized;
+    return externalized as P;
   }
   const truncated = truncatePart(current, byteLength, maxPartBytes);
   const finalBytes = serializedPartBytes(truncated);
@@ -140,7 +146,45 @@ export async function applyPartPolicy(
       `Part of type "${current.type}" cannot fit within maxPartBytes (${maxPartBytes}); minimum serialized size is ${finalBytes} bytes.`
     );
   }
-  return truncated;
+  return truncated as P;
+}
+
+function assertValidMaxPartBytes(maxPartBytes: number): void {
+  if (!Number.isSafeInteger(maxPartBytes) || maxPartBytes < 64) {
+    throw new RangeError(
+      "maxPartBytes must be a safe integer of at least 64 bytes."
+    );
+  }
+}
+
+function assertPreservedPartIdentity(
+  original: SessionPart,
+  replacement: SessionPart,
+  source: string
+): void {
+  if (replacement.type !== original.type) {
+    throw new TypeError(
+      `${source} must preserve part type "${original.type}", received "${replacement.type}".`
+    );
+  }
+  if (
+    "toolCallId" in original &&
+    "toolCallId" in replacement &&
+    replacement.toolCallId !== original.toolCallId
+  ) {
+    throw new TypeError(
+      `${source} must preserve toolCallId "${original.toolCallId}".`
+    );
+  }
+  if (
+    "approvalId" in original &&
+    "approvalId" in replacement &&
+    replacement.approvalId !== original.approvalId
+  ) {
+    throw new TypeError(
+      `${source} must preserve approvalId "${original.approvalId}".`
+    );
+  }
 }
 
 function truncatePart(
@@ -152,13 +196,36 @@ function truncatePart(
     case "text":
     case "reasoning":
       return {
-        text: truncateJsonText(part.type, part.text, maxPartBytes),
+        text: truncateJsonStringField(
+          (candidate) => ({ text: candidate, type: part.type }),
+          part.text,
+          maxPartBytes
+        ),
         type: part.type,
       };
+    case "error":
+      return {
+        message: truncateJsonStringField(
+          (candidate) => ({ message: candidate, type: "error" }),
+          part.message,
+          maxPartBytes
+        ),
+        type: "error",
+      };
     case "tool_result": {
+      const output = isDeferredQuestionResult(part.output)
+        ? {
+            deferred: true,
+            originalBytes,
+            outcome: "declined",
+            questionId: part.output.questionId,
+            reason: "",
+            truncated: true,
+          }
+        : { originalBytes, truncated: true };
       const compact: Extract<SessionPart, { type: "tool_result" }> = {
         ...(part.isError === undefined ? {} : { isError: part.isError }),
-        output: { originalBytes, truncated: true },
+        output,
         toolCallId: part.toolCallId,
         type: "tool_result",
       };
@@ -192,13 +259,13 @@ function isHighSurrogate(code: number): boolean {
   return code >= 0xd8_00 && code <= 0xdb_ff;
 }
 
-function truncateJsonText(
-  type: "text" | "reasoning",
+function truncateJsonStringField(
+  build: (candidate: string) => SessionPart,
   text: string,
   maxPartBytes: number
 ): string {
   const fits = (candidate: string) =>
-    serializedPartBytes({ text: candidate, type }) <= maxPartBytes;
+    serializedPartBytes(build(candidate)) <= maxPartBytes;
   if (!fits(TRUNCATED_SUFFIX)) {
     let low = 0;
     let high = TRUNCATED_SUFFIX.length;

@@ -53,7 +53,10 @@ export function createBuiltinCodingHarness(
       await gate.close();
       await harness.detach();
     },
-    generate: (input, options) => stream(input, options).message,
+    generate: (input, options = {}) =>
+      gate.run(options.signal, ({ signal }) => ({
+        message: harness.generate(input, { ...options, signal }),
+      })).message,
     interrupt() {
       gate.interrupt();
       return Promise.resolve();

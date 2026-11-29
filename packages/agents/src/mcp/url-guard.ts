@@ -10,6 +10,12 @@ const BLOCKED_SUFFIXES = [".localhost", ".local", ".internal"];
 const IPV4_OCTET = /^\d{1,3}$/;
 const IPV6_GROUP = /^[0-9a-f]{1,4}$/;
 
+/**
+ * Lexical pre-flight guard for remote MCP URLs (scheme, credentials, and
+ * literal/hostname private-host checks). Because this module is Web-standard
+ * portable, DNS-resolved IP / rebinding enforcement belongs at the host
+ * `fetch` or egress layer.
+ */
 export function validateRemoteMcpUrl(
   rawUrl: string,
   options: { readonly allowPrivateHosts?: boolean } = {}
@@ -17,8 +23,9 @@ export function validateRemoteMcpUrl(
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
-  } catch (cause) {
-    throw new Error(`Invalid MCP URL: ${rawUrl}`, { cause });
+  } catch {
+    // biome-ignore lint/style/useErrorCause: Original URL parse error may include credentials from rawUrl.
+    throw new Error("Invalid MCP URL.");
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error(

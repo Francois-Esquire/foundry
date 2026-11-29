@@ -98,7 +98,9 @@ export function isDeferredQuestionResult(
     "deferred" in value &&
     value.deferred === true &&
     "questionId" in value &&
-    typeof value.questionId === "string"
+    typeof value.questionId === "string" &&
+    "reason" in value &&
+    typeof value.reason === "string"
   );
 }
 
@@ -208,7 +210,16 @@ export async function resolveHarnessQuestion(
   } else if (
     result.outcome !== "answered" ||
     !result.answers ||
-    typeof result.answers !== "object"
+    typeof result.answers !== "object" ||
+    Object.keys(result.answers).length === 0 ||
+    Object.values(result.answers).some(
+      (answers) =>
+        !Array.isArray(answers) ||
+        answers.length === 0 ||
+        answers.some(
+          (answer) => typeof answer !== "string" || answer.length === 0
+        )
+    )
   ) {
     throw new Error("Invalid host question response.");
   }
@@ -227,7 +238,9 @@ export async function resolveHarnessQuestion(
     activeHistory,
     questionId
   );
-  await new Sessions({ store: settings.store }).appendMessageIf(
+  const appended = await new Sessions({
+    store: settings.store,
+  }).appendMessageIf(
     {
       parts: [
         {
@@ -250,11 +263,14 @@ export async function resolveHarnessQuestion(
       role: "system",
       sessionId,
     },
-    (history) => {
-      findPendingDeferredQuestion(history, questionId);
-      return true;
-    }
+    (history) =>
+      findPendingDeferredQuestion(history, questionId) === resolvedToolCallId
   );
+  if (appended === null) {
+    throw new Error(
+      `Question "${questionId}" changed before its resolution was recorded.`
+    );
+  }
   return result;
 }
 
@@ -311,13 +327,29 @@ function toDeferredRequest(
   };
 }
 
+async function notifyDeferredQuestion(
+  settings: QuestionCallbackSettings,
+  request: HarnessQuestionRequest,
+  questionId: string
+): Promise<void> {
+  if (settings.onQuestionRequest === undefined) {
+    return;
+  }
+  await withAbort(
+    Promise.resolve(
+      settings.onQuestionRequest(toDeferredRequest(request, questionId))
+    ),
+    request.signal
+  );
+}
+
 async function deferQuestion(
   settings: QuestionCallbackSettings,
   request: HarnessQuestionRequest
 ): Promise<HarnessQuestionResult> {
   const questionId = request.toolCallId;
   await settings.record?.(request, "deferred");
-  await settings.onQuestionRequest?.(toDeferredRequest(request, questionId));
+  await notifyDeferredQuestion(settings, request, questionId);
   return {
     deferred: true,
     outcome: "declined",
@@ -359,7 +391,7 @@ async function resolveLiveQuestion(
   );
   if (isDeferred) {
     const questionId = result.questionId ?? request.toolCallId;
-    await settings.onQuestionRequest?.(toDeferredRequest(request, questionId));
+    await notifyDeferredQuestion(settings, request, questionId);
   }
   return result;
 }
