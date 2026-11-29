@@ -1,13 +1,13 @@
 import { join } from "node:path";
 
 import {
+  billingAccount,
   defineProvider,
   listPrices,
   spendCap,
   window,
 } from "@foundry/usage/provider";
-import { openaiBilling } from "@foundry/usage/providers/openai";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { jsonLines } from "../providers/machine";
 import { createUsage, mapWithConcurrency } from "../usage";
@@ -23,10 +23,16 @@ describe("usage cloud-readiness fixes", () => {
       limits: async () => ({ limits: [] }),
     });
     const custom = provider({ name: "c", secret: "top-secret" });
-    const billed = openaiBilling({
-      adminKey: "sk-openai-super-secret",
-      cap: 100,
-      name: "oai",
+    const hiddenToken = "billing-top-secret";
+    const billed = billingAccount({
+      billing: {
+        cap: 100,
+        readSpend: () =>
+          hiddenToken.length > 0
+            ? undefined
+            : { resetsAt: FIXED_NOW, spent: 0, startsAt: FIXED_NOW },
+      },
+      name: "billed",
     });
     for (const account of [custom, billed]) {
       expect("credential" in account).toBe(false);
@@ -34,89 +40,57 @@ describe("usage cloud-readiness fixes", () => {
     }
   });
 
-  it("validates UsageOptions upfront and injects clock, fetch, maxBillingPages, billingTimeoutMs, and async adminKey", async () => {
-    for (const bad of [0, -1, 1.5, Number.NaN]) {
-      expect(() => createUsage({ maxBillingPages: bad })).toThrow(RangeError);
-    }
+  it("validates UsageOptions upfront and injects clock, billingTimeoutMs, and signal into billingAccount", async () => {
     for (const bad of [0, -5, Number.NaN]) {
       expect(() => createUsage({ billingTimeoutMs: bad })).toThrow(RangeError);
     }
 
-    const authHeaders: (string | null)[] = [];
     const seenSignals: (AbortSignal | undefined)[] = [];
-    const fakeFetch = vi.fn(
-      async (input: string | URL | Request, init?: RequestInit) => {
-        const url = typeof input === "string" ? input : input.toString();
-        authHeaders.push(new Headers(init?.headers).get("authorization"));
-        const page = new URL(url).searchParams.get("page");
-        return Response.json({
-          data: [
-            {
-              results: [
-                { amount: { currency: "usd", value: page ? 7.5 : 12.5 } },
-              ],
-            },
-          ],
-          has_more: !page,
-          next_page: page ? null : "p2",
-        });
-      }
-    ) as unknown as typeof globalThis.fetch;
-
     const usage = createUsage({
       billingTimeoutMs: 50,
       clock: () => FIXED_NOW,
-      fetch: fakeFetch,
-      maxBillingPages: 5,
     });
     usage.add(
-      openaiBilling({
-        adminKey: async (options) => {
-          seenSignals.push(options?.signal);
-          return "  sk-trimmed-secret\n";
+      billingAccount({
+        billing: {
+          cap: 100,
+          readSpend: async (options) => {
+            seenSignals.push(options?.signal);
+            return {
+              resetsAt: new Date("2026-11-01T00:00:00Z"),
+              spent: 20,
+              startsAt: new Date("2026-10-01T00:00:00Z"),
+            };
+          },
         },
-        cap: 100,
-        name: "org-openai",
-        projectId: "proj-1",
+        name: "org-billing",
       })
     );
 
-    await expect(usage.budget("org-openai")).resolves.toMatchObject({
+    await expect(usage.budget("org-billing")).resolves.toMatchObject({
       asOf: FIXED_NOW,
       cap: 100,
       remaining: 80,
       spent: 20,
     });
-    expect(authHeaders).toEqual([
-      "Bearer sk-trimmed-secret",
-      "Bearer sk-trimmed-secret",
-    ]);
     expect(seenSignals[0]).toBeInstanceOf(AbortSignal);
 
-    const capped = createUsage({
-      clock: () => FIXED_NOW,
-      fetch: fakeFetch,
-      maxBillingPages: 1,
-    });
-    capped.add(
-      openaiBilling({
-        adminKey: "sk-static",
-        cap: 100,
-        name: "capped",
-      })
-    );
-    expect((await capped.query("capped")).failed).toContain(
-      "maximum page limit of 1"
-    );
+    const aborted = new AbortController();
+    aborted.abort(new Error("caller-aborted"));
+    await expect(
+      usage.budget("org-billing", { signal: aborted.signal })
+    ).rejects.toThrow("caller-aborted");
 
     usage.add(
-      openaiBilling({
-        adminKey: () => new Promise<string>(() => undefined),
-        cap: 100,
-        name: "slow-key",
+      billingAccount({
+        billing: {
+          cap: 100,
+          readSpend: () => new Promise(() => undefined),
+        },
+        name: "slow-billing",
       })
     );
-    expect((await usage.query("slow-key")).failed).toBeDefined();
+    expect((await usage.query("slow-billing")).failed).toBeDefined();
   });
 
   it("propagates AbortSignal in query(), budget(), and share()", async () => {

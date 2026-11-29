@@ -24,8 +24,6 @@ export interface AccountCallOptions {
   readonly billingTimeoutMs?: number;
   readonly catalog?: ModelsDevCatalogSource;
   readonly clock?: () => Date;
-  readonly fetch?: typeof globalThis.fetch;
-  readonly maxBillingPages?: number;
   readonly signal?: AbortSignal;
 }
 
@@ -62,8 +60,6 @@ export interface UsageOptions {
   readonly catalog?: ModelsDevCatalogSource;
   readonly clock?: () => Date;
   readonly concurrency?: number;
-  readonly fetch?: typeof globalThis.fetch;
-  readonly maxBillingPages?: number;
 }
 
 export interface Budget {
@@ -250,14 +246,6 @@ const validateUsageOptions = (options: UsageOptions): void => {
     );
   }
   if (
-    options.maxBillingPages !== undefined &&
-    (!Number.isInteger(options.maxBillingPages) || options.maxBillingPages < 1)
-  ) {
-    throw new RangeError(
-      "Usage option `maxBillingPages` must be a finite integer >= 1."
-    );
-  }
-  if (
     options.billingTimeoutMs !== undefined &&
     (!Number.isFinite(options.billingTimeoutMs) ||
       options.billingTimeoutMs <= 0)
@@ -278,10 +266,6 @@ export const createUsage = (options: UsageOptions = {}): Usage => {
       : { billingTimeoutMs: options.billingTimeoutMs }),
     ...(options.catalog === undefined ? {} : { catalog: options.catalog }),
     clock,
-    ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-    ...(options.maxBillingPages === undefined
-      ? {}
-      : { maxBillingPages: options.maxBillingPages }),
   };
 
   const providers = new Map<string, Provider>();
