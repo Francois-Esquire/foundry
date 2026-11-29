@@ -15,7 +15,7 @@ const RUN_PARENT =
 
 const USER_HOME = "user";
 
-export default async function setup(
+export async function startSuiteRun(
   project: TestProject
 ): Promise<() => Promise<void>> {
   privateBase(RUN_PARENT);
