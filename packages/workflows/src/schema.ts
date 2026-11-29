@@ -55,7 +55,7 @@ function isDictionary(
 
 const unknownRecord = recordOf(z.unknown());
 
-export const JSON_VALUE_MESSAGE = "Expected a finite, acyclic JSON value";
+const JSON_VALUE_MESSAGE = "Expected a finite, acyclic JSON value";
 
 export const JsonValueSchema = z.custom<JsonValue>(
   isJsonValue,
@@ -93,7 +93,7 @@ export type WorkflowStepNode = z.infer<
   readonly children?: readonly WorkflowStepNode[];
 };
 
-export interface WorkflowStepNodeShape
+interface WorkflowStepNodeShape
   extends Readonly<typeof workflowStepNodeFields> {
   readonly children: z.ZodOptional<
     ReadonlyArraySchema<WorkflowStepNodeObjectSchema>
