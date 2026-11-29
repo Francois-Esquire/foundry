@@ -2,6 +2,8 @@ import {
   gatewayModels,
   gatewayProvider,
 } from "@foundry/models/providers/gateway";
+import { direct } from "@foundry/prompts";
+import { meteredAccount } from "@foundry/usage";
 import { z } from "zod";
 import type { ProviderPlugin } from "~/lib/providers/plugins";
 
@@ -25,12 +27,14 @@ function gatewayConfig(
 export const gateway: ProviderPlugin<z.infer<typeof GATEWAY>> = {
   catalog: () => [],
   create: ({ defaults, env, id, models, settings }) => ({
+    dialect: direct,
     provider: gatewayProvider({
       config: gatewayConfig(settings, env),
       id,
       models: [...models],
       ...(defaults ? { defaults } : {}),
     }),
+    usage: meteredAccount({ name: id }),
   }),
   id: "gateway",
   label: "OpenAI-compatible gateway",

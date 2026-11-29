@@ -1,40 +1,37 @@
 import { createUsage, type Usage } from "@foundry/usage";
+import { hostUsage } from "~/authoring/runtime";
 
-interface UsageState {
-  active: Usage;
-}
+export type MarblesUsage = Pick<
+  Usage,
+  "add" | "budget" | "has" | "list" | "query" | "share"
+>;
 
-const USAGE_STATE_KEY = Symbol.for("marbles.usage.state.v1");
+const UNHOSTED_USAGE_KEY = Symbol.for("marbles.usage.unhosted.v1");
 
-function usageState(): UsageState {
-  const holder = globalThis as Record<symbol, UsageState | undefined>;
-  let state = holder[USAGE_STATE_KEY];
-  if (state === undefined) {
-    state = { active: createUsage() };
-    holder[USAGE_STATE_KEY] = state;
+function unhostedUsage(): Usage {
+  const holder = globalThis as Record<symbol, Usage | undefined>;
+  let instance = holder[UNHOSTED_USAGE_KEY];
+  if (instance === undefined) {
+    instance = createUsage();
+    holder[UNHOSTED_USAGE_KEY] = instance;
   }
-  return state;
+  return instance;
 }
 
-export function setUsage(instance: Usage): void {
-  usageState().active = instance;
+function activeUsage(): Usage {
+  return hostUsage() ?? unhostedUsage();
 }
 
-export function resetUsage(): void {
-  usageState().active = createUsage();
-}
-
-const facade: Usage = {
-  add: (account) => usageState().active.add(account),
-  budget: (name, options) => usageState().active.budget(name, options),
-  initialize: () => usageState().active.initialize(),
+const facade: MarblesUsage = {
+  add: (account) => activeUsage().add(account),
+  budget: (name, options) => activeUsage().budget(name, options),
+  has: (name) => activeUsage().has(name),
+  list: () => activeUsage().list(),
   query: ((...args: Parameters<Usage["query"]>) =>
-    (usageState().active.query as (...values: unknown[]) => unknown)(
+    (activeUsage().query as (...values: unknown[]) => unknown)(
       ...args
     )) as Usage["query"],
-  share: (name, span, options) =>
-    usageState().active.share(name, span, options),
-  use: (provider) => usageState().active.use(provider),
+  share: (name, span, options) => activeUsage().share(name, span, options),
 };
 
-export const usage: Usage = Object.freeze(facade);
+export const usage: MarblesUsage = Object.freeze(facade);

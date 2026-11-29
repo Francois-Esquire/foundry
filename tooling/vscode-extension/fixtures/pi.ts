@@ -1,4 +1,4 @@
-import { prompts } from "@foundry/prompts";
+import { prompts } from "./prompts";
 
 // Pi loads a skill with `/skill:name`; any other `/name` is a prompt template
 // unless it is a built-in command.

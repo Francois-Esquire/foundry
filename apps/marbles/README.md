@@ -99,9 +99,9 @@ continues with an edit-and-rerun cycle and result inspection.
 
 `agent.extend({ model?, provider?, settings? })` gives the same agent another
 route or settings and keeps its ID, so approvals and triggers carry over.
-`usage` reports each signed-in account's limits; Marbles adds the Claude
-Code (`anthropic`) and Codex (`openai`) logins when it starts. This step
-reviews on Claude unless its weekly window is used up:
+`usage` reports each signed-in account's limits; Marbles registers the Claude
+Code (`claude-code`) and Codex (`codex`) accounts from configured providers.
+This step reviews on Claude unless its weekly window is used up:
 
 ```ts
 import { agent, step, usage } from "@foundry.sh/marbles";
@@ -111,7 +111,7 @@ export const reviewer = agent({
 });
 
 export const review = step("review").do(async ({ agents }) => {
-  const claude = await usage.query("anthropic");
+  const claude = await usage.query("claude-code");
   const route = claude.weekly?.exhausted
     ? reviewer.extend({ provider: "codex" })
     : reviewer.extend({ provider: "claude-code" });

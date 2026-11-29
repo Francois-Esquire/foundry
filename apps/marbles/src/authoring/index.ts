@@ -1,6 +1,38 @@
 // biome-ignore lint/performance/noBarrelFile: This is the public package entry point for authoring imports.
 export { defineSkill } from "@foundry/agents/skills";
-export { assemble, Prompt, PromptError, prompts, ref } from "@foundry/prompts";
+export type {
+  Diagnostic,
+  DiagnosticCode,
+  DiagnosticSeverity,
+  Dialect,
+  Interpolation,
+  LocatedPromptReference,
+  PromptNames,
+  PromptReference,
+  PromptReferenceKind,
+  PromptSegment,
+  PromptSource,
+  Prompts,
+  Reference,
+  Referenceable,
+  ReferenceKind,
+  ReferenceSource,
+  RenderOptions,
+  Surface,
+} from "@foundry/prompts";
+export {
+  assemble,
+  direct,
+  foundry,
+  isPrompt,
+  isReferenceable,
+  Prompt,
+  PromptError,
+  prompt,
+  REFERENCE,
+  RenderedPrompt,
+  ref,
+} from "@foundry/prompts";
 export type {
   CreateTaskInput,
   DepthOptions,
@@ -28,8 +60,9 @@ export {
 } from "@foundry/tasks";
 export { MemoryTaskStore } from "@foundry/tasks/store/memory";
 export type {
+  Account,
   Balance,
-  BillingAccountOptions,
+  BillingModel,
   Budget,
   Charge,
   Consumption,
@@ -41,6 +74,7 @@ export type {
   Identity,
   Limit,
   Money,
+  ProviderDetails,
   Quantities,
   QueryAllOptions,
   QueryOptions,
@@ -94,6 +128,7 @@ export type {
   SessionReply,
   SkillSet,
   Stream,
+  TurnInput,
   TurnOptions,
   WorkspaceDefinition,
   WorkspaceHandle,
