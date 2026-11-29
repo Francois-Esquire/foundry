@@ -89,10 +89,6 @@ export interface Usage {
   list(): readonly Account[];
   query(name: string, options?: QueryOptions): Promise<Snapshot>;
   query(options?: QueryAllOptions): Promise<readonly Snapshot[]>;
-  queryAccount(
-    account: Account | BillingAccountOptions,
-    options?: QueryOptions
-  ): Promise<Snapshot>;
   remove(name: string): boolean;
   setAccounts(accounts: readonly (Account | BillingAccountOptions)[]): void;
   share(
@@ -391,17 +387,6 @@ export const createUsage = (options: UsageOptions = {}): Usage => {
     },
     list: () => [...accounts.values()],
     query: query as Usage["query"],
-    queryAccount: (input, queryOptions = {}) => {
-      queryOptions.signal?.throwIfAborted();
-      return read(normalize(input), {
-        callOptions: callOptionsOf(
-          queryOptions.signal ? { signal: queryOptions.signal } : undefined
-        ),
-        clock,
-        history: queryOptions.history ?? true,
-        since: sinceDate(queryOptions.since, clock),
-      });
-    },
     remove: (name) => accounts.delete(name),
     setAccounts,
     share: async (name, span?: Span, callOptions?: AccountCallOptions) => {

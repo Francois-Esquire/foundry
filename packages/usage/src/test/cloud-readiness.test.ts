@@ -6,7 +6,6 @@ import {
   spendCap,
   window,
 } from "@foundry/usage/provider";
-import { anthropicBilling } from "@foundry/usage/providers/anthropic";
 import { openaiBilling } from "@foundry/usage/providers/openai";
 import { describe, expect, it, vi } from "vitest";
 
@@ -172,7 +171,7 @@ describe("usage cloud-readiness fixes", () => {
     expect(items).toEqual([]);
   });
 
-  it("skips history when history: false, supports queryAccount(), and caps concurrency", async () => {
+  it("skips history when history: false and caps concurrency", async () => {
     for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(() => createUsage({ concurrency: bad })).toThrow(RangeError);
       await expect(
@@ -243,99 +242,6 @@ describe("usage cloud-readiness fixes", () => {
     expect(usage.remove("a")).toBe(true);
     expect(usage.remove("a")).toBe(false);
     await expect(usage.query("a")).rejects.toThrow('"a"');
-
-    const stateless = await usage.queryAccount(account, { history: false });
-    expect(stateless.name).toBe("a");
-    expect(stateless.weekly?.usedPercent).toBe(25);
-  });
-
-  it("validates and routes custom billing baseUrl on openaiBilling and anthropicBilling", async () => {
-    for (const badUrl of [
-      "not-a-url",
-      "http://billing.example.com",
-      "http://localhost.evil.test",
-      "ftp://api.openai.com",
-      "https://user:pass@api.openai.com",
-      "https://api.openai.com?foo=bar",
-      "https://api.openai.com?",
-      "https://api.openai.com#section",
-      "https://api.openai.com#",
-    ]) {
-      expect(() =>
-        openaiBilling({ adminKey: "sk-test", baseUrl: badUrl, cap: 10 })
-      ).toThrow();
-      expect(() =>
-        anthropicBilling({ adminKey: "sk-test", baseUrl: badUrl, cap: 10 })
-      ).toThrow();
-    }
-
-    const seenUrls: string[] = [];
-    const fakeFetch = vi.fn(async (input: string | URL | Request) => {
-      const url = typeof input === "string" ? input : input.toString();
-      seenUrls.push(url);
-      if (url.includes("/v1/organization/costs")) {
-        return Response.json({
-          data: [{ results: [{ amount: { currency: "usd", value: 4 } }] }],
-          has_more: false,
-          next_page: null,
-        });
-      }
-      return Response.json({
-        data: [{ cost: { amount: "1250", currency: "USD" } }],
-        data_refreshed_at: FIXED_NOW.toISOString(),
-        has_more: false,
-        next_page: null,
-      });
-    }) as unknown as typeof globalThis.fetch;
-
-    const usage = createUsage({ clock: () => FIXED_NOW, fetch: fakeFetch });
-    usage.add(
-      openaiBilling({
-        adminKey: "sk-oai",
-        baseUrl: "https://billing-proxy.example.test/prefix///",
-        cap: 10,
-        name: "oai-proxy",
-      })
-    );
-    usage.add(
-      openaiBilling({
-        adminKey: "sk-oai",
-        baseUrl: "http://127.0.0.1:8787/",
-        cap: 10,
-        name: "oai-loopback",
-      })
-    );
-    usage.add(
-      anthropicBilling({
-        adminKey: "sk-ant",
-        baseUrl: "http://[::1]:8787/proxy/",
-        cap: 50,
-        name: "ant-loopback",
-      })
-    );
-
-    await expect(usage.budget("oai-proxy")).resolves.toMatchObject({
-      spent: 4,
-    });
-    await expect(usage.budget("oai-loopback")).resolves.toMatchObject({
-      spent: 4,
-    });
-    await expect(usage.budget("ant-loopback")).resolves.toMatchObject({
-      spent: 12.5,
-    });
-    expect(
-      seenUrls[0]?.startsWith(
-        "https://billing-proxy.example.test/prefix/v1/organization/costs?"
-      )
-    ).toBe(true);
-    expect(
-      seenUrls[1]?.startsWith("http://127.0.0.1:8787/v1/organization/costs?")
-    ).toBe(true);
-    expect(
-      seenUrls[2]?.startsWith(
-        "http://[::1]:8787/proxy/v1/organizations/analytics/cost?"
-      )
-    ).toBe(true);
   });
 
   it("supports injectable catalog in listPrices and mid-flight AbortSignal cancellation", async () => {

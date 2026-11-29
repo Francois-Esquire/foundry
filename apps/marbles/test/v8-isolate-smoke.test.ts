@@ -291,9 +291,6 @@ globalThis.__smokeResult = (async () => {
   const smokeAccount = smokeProvider({ id: "acct-1", name: "smoke-account" });
   const accountName = usage.add(smokeAccount);
   const usageSnapshot = await usage.query(accountName, { history: false });
-  const directSnapshot = await usage.queryAccount(smokeAccount, {
-    history: false,
-  });
   const usageShare = await usage.share(accountName, "weekly");
   const usageBudget = await usage.budget(accountName);
   usage.add(
@@ -323,7 +320,6 @@ globalThis.__smokeResult = (async () => {
   const usageChecks = {
     billedRemaining: billedBudget?.remaining,
     budgetRemaining: usageBudget?.remaining,
-    directName: directSnapshot.name,
     noCredentialExposed: !("credential" in smokeAccount),
     pricedUsd: sampleCharge?.amount.amount,
     removed: usageRemoved,
@@ -891,7 +887,6 @@ describe("Non-Node V8 isolate smoke test", () => {
       usageChecks: {
         billedRemaining: 37.5,
         budgetRemaining: 60,
-        directName: "smoke-account",
         noCredentialExposed: true,
         pricedUsd: 6,
         removed: true,

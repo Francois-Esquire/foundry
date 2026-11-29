@@ -8,14 +8,12 @@ import {
 
 import {
   type AdminKeySource,
-  billingEndpointUrl,
   billingSignal,
   markBillingAccount,
   readPaginatedCosts,
   resolveAdminKey,
   utcMonthWindow,
   validateAdminKey,
-  validateBillingBaseUrl,
   validateBillingCap,
 } from "../billing-account";
 import { consumptionOf, listPrices } from "../consumption";
@@ -59,7 +57,6 @@ export interface OpenAIMachine {
 
 export interface OpenAIBillingOptions {
   readonly adminKey: AdminKeySource;
-  readonly baseUrl?: string;
   readonly cap: number;
   readonly name?: string;
   readonly projectId?: string;
@@ -81,7 +78,6 @@ interface Amount {
 }
 
 const DEFAULT_TIMEOUT_MS = 5000;
-const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com";
 const FOREIGN_AUTH = ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_HOME"];
 const ENV_AUTH_STRIP = ["CODEX_HOME"];
 
@@ -184,9 +180,6 @@ export const openaiBilling = (options: OpenAIBillingOptions): Account => {
   const name = options.name ?? openai.id;
   validateBillingCap(name, options.cap);
   validateAdminKey(name, options.adminKey, options.projectId);
-  if (options.baseUrl !== undefined) {
-    validateBillingBaseUrl(options.baseUrl);
-  }
   return markBillingAccount({
     billing: "metered",
     history: async () => undefined,
@@ -195,11 +188,7 @@ export const openaiBilling = (options: OpenAIBillingOptions): Account => {
       const { resetsAt, startsAt } = utcMonthWindow(at);
       const signal = billingSignal(callOptions);
       const resolvedKey = await resolveAdminKey(options.adminKey, signal);
-      const url = billingEndpointUrl(
-        options.baseUrl,
-        DEFAULT_OPENAI_BASE_URL,
-        "/v1/organization/costs"
-      );
+      const url = new URL("https://api.openai.com/v1/organization/costs");
       url.searchParams.set("start_time", String(startsAt.getTime() / 1000));
       url.searchParams.set("end_time", String(Math.floor(at.getTime() / 1000)));
       url.searchParams.set("limit", "31");

@@ -3,14 +3,12 @@ import { join } from "node:path";
 
 import {
   type AdminKeySource,
-  billingEndpointUrl,
   billingSignal,
   markBillingAccount,
   readPaginatedCosts,
   resolveAdminKey,
   utcMonthWindow,
   validateAdminKey,
-  validateBillingBaseUrl,
   validateBillingCap,
 } from "../billing-account";
 import { consumptionOf, listPrices } from "../consumption";
@@ -55,7 +53,6 @@ export interface AnthropicMachine {
 
 export interface AnthropicBillingOptions {
   readonly adminKey: AdminKeySource;
-  readonly baseUrl?: string;
   readonly cap: number;
   readonly name?: string;
   readonly workspaceId?: string;
@@ -73,7 +70,6 @@ interface AnthropicCredential {
 
 const DEFAULT_INIT_TIMEOUT_MS = 10_000;
 const DEFAULT_USAGE_TIMEOUT_MS = 5000;
-const DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com";
 const ANTHROPIC_AMOUNT = /^-?\d+(?:\.\d+)?$/;
 const FOREIGN_AUTH = [
   "ANTHROPIC_API_KEY",
@@ -194,9 +190,6 @@ export const anthropicBilling = (options: AnthropicBillingOptions): Account => {
   const name = options.name ?? anthropic.id;
   validateBillingCap(name, options.cap);
   validateAdminKey(name, options.adminKey, options.workspaceId);
-  if (options.baseUrl !== undefined) {
-    validateBillingBaseUrl(options.baseUrl);
-  }
   return markBillingAccount({
     billing: "metered",
     history: async () => undefined,
@@ -205,10 +198,8 @@ export const anthropicBilling = (options: AnthropicBillingOptions): Account => {
       const { resetsAt, startsAt } = utcMonthWindow(at);
       const signal = billingSignal(callOptions);
       const resolvedKey = await resolveAdminKey(options.adminKey, signal);
-      const url = billingEndpointUrl(
-        options.baseUrl,
-        DEFAULT_ANTHROPIC_BASE_URL,
-        "/v1/organizations/analytics/cost"
+      const url = new URL(
+        "https://api.anthropic.com/v1/organizations/analytics/cost"
       );
       url.searchParams.set("starting_at", startsAt.toISOString());
       url.searchParams.set("ending_at", at.toISOString());
