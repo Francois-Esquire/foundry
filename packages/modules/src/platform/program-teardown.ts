@@ -134,6 +134,21 @@ export class ProgramTeardownTracker {
     return observed;
   }
 
+  async boundedClose(
+    session: Pick<ActiveProgramRecord["session"], "close">,
+    reason: string,
+    failures: unknown[]
+  ): Promise<TeardownObservation> {
+    const closing = session.close(reason);
+    const observed = await observeTeardown(closing, this.#observationMs);
+    if (observed.kind === "failed") {
+      failures.push(observed.error);
+    } else if (observed.kind === "pending") {
+      this.#background.track(closing);
+    }
+    return observed;
+  }
+
   async #teardownActive(
     installationId: InstallationId,
     active: ActiveProgramRecord,
@@ -142,7 +157,7 @@ export class ProgramTeardownTracker {
   ): Promise<void> {
     active.stopRenewal?.();
     const failures: unknown[] = [];
-    await attempt(() => active.session.close(reason), failures);
+    await this.boundedClose(active.session, reason, failures);
     const before = failures.length;
     await attempt(() => active.handle.stop(reason), failures);
     if (failures.length === before) {
@@ -176,7 +191,7 @@ export class ProgramTeardownTracker {
   }
 }
 
-function observeTeardown(
+export function observeTeardown(
   task: Promise<void>,
   timeoutMs: number
 ): Promise<TeardownObservation> {

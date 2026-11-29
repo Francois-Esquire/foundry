@@ -76,6 +76,8 @@ export interface ModuleProgramSupervisor {
   failStart(input: {
     readonly installationId: InstallationId;
     readonly expectedGeneration: number;
+    readonly expectedHolder?: string | null;
+    readonly expectedLeaseExpiresAt?: Timestamp | null;
   }): Promise<void>;
   release(input: {
     readonly installationId: InstallationId;

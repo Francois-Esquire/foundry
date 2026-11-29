@@ -82,6 +82,9 @@ describe("C1 adversarial regression guards", () => {
         }
         return result;
       },
+      settleInstallationStatus: (
+        input: Parameters<typeof fixture.store.settleInstallationStatus>[0]
+      ) => fixture.store.settleInstallationStatus(input),
     };
     const ownership = resolveModuleOwnership({
       holder: "a",

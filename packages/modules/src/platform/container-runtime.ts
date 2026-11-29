@@ -141,13 +141,7 @@ export function createContainerModuleProgramRuntime(
           signal: input.signal,
         });
         if (authorized.permit === undefined) {
-          await options.containers
-            .stop?.(input.containerId)
-            .catch(() => undefined);
-          throw new ModuleProgramRuntimeError(
-            "network-unauthorized",
-            "Module network grant is no longer permitted; detached container egress has been cut"
-          );
+          return await cutRevokedEgress(options.containers, input.containerId);
         }
         networkPermit = authorized.permit;
       }
@@ -166,12 +160,11 @@ export function createContainerModuleProgramRuntime(
       const bound =
         networkPermit === undefined
           ? container
-          : bindNetworkPermit(
-              container,
-              networkPermit,
-              options.containers,
-              options.waitUntil
-            );
+          : bindNetworkPermit(container, networkPermit, {
+              containers: options.containers,
+              keepOnRelease: effectiveLifetime?.whenReleased === "keep",
+              waitUntil: options.waitUntil,
+            });
       try {
         return toProgramContainer(
           bound,
@@ -212,20 +205,66 @@ function toProgramContainer(
   return {
     assertDetachable,
     close: () => container.close(),
-    detach: () => {
+    detach: async () => {
       assertDetachable();
-      return container.close();
+      await container.close();
     },
     id: container.id,
     ports: container.ports,
     services: container.services,
-    stop: async () => {
-      await container.close();
-      if (keepOnRelease) {
-        await containers.stop?.(container.id);
-      }
-    },
+    stop: keepOnRelease
+      ? () => closeAndStopRetained(container, containers)
+      : () => container.close(),
   };
+}
+
+async function closeAndStopRetained(
+  container: Container,
+  containers: CreateContainerModuleProgramRuntimeOptions["containers"]
+): Promise<void> {
+  const failures: unknown[] = [];
+  await container.close().catch((error: unknown) => {
+    failures.push(error);
+  });
+  await containers.stop?.(container.id).catch((error: unknown) => {
+    failures.push(error);
+  });
+  if (failures.length === 1) {
+    throw failures[0];
+  }
+  if (failures.length > 1) {
+    throw new AggregateError(
+      failures,
+      "Module container close and stop both failed"
+    );
+  }
+}
+
+async function cutRevokedEgress(
+  containers: CreateContainerModuleProgramRuntimeOptions["containers"],
+  containerId: string
+): Promise<never> {
+  if (containers.stop === undefined) {
+    throw new ModuleProgramRuntimeError(
+      "network-unauthorized",
+      `Module network grant is no longer permitted, and containment failed: the container driver cannot stop detached container ${containerId}`
+    );
+  }
+  const stopFailure = await containers.stop(containerId).then(
+    () => undefined,
+    (error: unknown) => ({ error })
+  );
+  if (stopFailure !== undefined) {
+    throw new ModuleProgramRuntimeError(
+      "network-unauthorized",
+      `Module network grant is no longer permitted, and containment failed: stopping detached container ${containerId} did not succeed`,
+      { cause: stopFailure.error }
+    );
+  }
+  throw new ModuleProgramRuntimeError(
+    "network-unauthorized",
+    "Module network grant is no longer permitted; detached container egress has been cut"
+  );
 }
 
 function detachFailureReason(
@@ -605,12 +644,11 @@ async function openContainer(
     container:
       networkPermit === undefined
         ? container
-        : bindNetworkPermit(
-            container,
-            networkPermit,
-            options.containers,
-            options.waitUntil
-          ),
+        : bindNetworkPermit(container, networkPermit, {
+            containers: options.containers,
+            keepOnRelease: lifetime?.whenReleased === "keep",
+            waitUntil: options.waitUntil,
+          }),
     hasNetworkEgress,
   };
 }
@@ -618,10 +656,13 @@ async function openContainer(
 function bindNetworkPermit(
   container: Container,
   permit: Permit,
-  containers: CreateContainerModuleProgramRuntimeOptions["containers"],
-  waitUntil?: WaitUntil
+  options: {
+    readonly containers: CreateContainerModuleProgramRuntimeOptions["containers"];
+    readonly keepOnRelease: boolean;
+    readonly waitUntil: WaitUntil | undefined;
+  }
 ): Container {
-  const background = createBackgroundTasks(waitUntil);
+  const background = createBackgroundTasks(options.waitUntil);
   let closed = false;
   const cutEgress = () => {
     if (closed) {
@@ -632,8 +673,17 @@ function bindNetworkPermit(
     background.track(
       Promise.allSettled([
         container.close(),
-        containers.stop?.(container.id) ?? Promise.resolve(),
-      ])
+        stopAfterRevocation(container.id, options),
+      ]).then((results) => {
+        for (const result of results) {
+          if (result.status === "rejected") {
+            console.warn(
+              `[module-program] ${container.id} egress cut after network permit revocation failed:`,
+              result.reason
+            );
+          }
+        }
+      })
     );
   };
   if (permit.signal.aborted) {
@@ -656,6 +706,26 @@ function bindNetworkPermit(
       return typeof value === "function" ? value.bind(target) : value;
     },
   });
+}
+
+function stopAfterRevocation(
+  containerId: string,
+  options: {
+    readonly containers: CreateContainerModuleProgramRuntimeOptions["containers"];
+    readonly keepOnRelease: boolean;
+  }
+): Promise<void> {
+  if (options.containers.stop !== undefined) {
+    return options.containers.stop(containerId);
+  }
+  if (options.keepOnRelease) {
+    return Promise.reject(
+      new Error(
+        `Container driver cannot stop retained container ${containerId}; it may still have network egress`
+      )
+    );
+  }
+  return Promise.resolve();
 }
 
 function moduleRuntimeSpec(input: {

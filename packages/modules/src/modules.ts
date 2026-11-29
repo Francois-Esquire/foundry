@@ -116,7 +116,7 @@ export interface SettleInstallationStatusInput
   readonly runtimeInstanceId?: RuntimeInstanceId | null;
   readonly status: Extract<
     InstallationStatus,
-    "active" | "disabled" | "failed"
+    "active" | "detached" | "disabled" | "failed"
   >;
 }
 
@@ -756,8 +756,12 @@ export class Modules {
               },
             }
           : {
-              installationGenerations: {
-                [target.installationId]: target.expectedGeneration,
+              installationLeases: {
+                [target.installationId]: {
+                  generation: target.expectedGeneration,
+                  holder: stored.installation.holder,
+                  leaseExpiresAt: stored.installation.leaseExpiresAt ?? null,
+                },
               },
             },
         putInstallations: [next],

@@ -186,10 +186,7 @@ export function createModuleProgramRuntime(
             } catch (error) {
               return rethrowAfterCleanup(
                 error,
-                () =>
-                  container.detach === undefined
-                    ? Promise.resolve()
-                    : container.detach().catch(() => undefined),
+                () => releaseAfterFailedAttach(container),
                 "Module attach and cleanup failed"
               );
             }
@@ -311,7 +308,11 @@ function createProgramHandle(input: {
       if (detachPromise !== undefined) {
         return detachPromise;
       }
-      assertDetachable();
+      try {
+        assertDetachable();
+      } catch (error) {
+        return Promise.reject(error);
+      }
       onStopping?.();
       detachPromise = detachProgramRuntime(
         container,
@@ -523,6 +524,24 @@ async function probeProgramHealth(
     "Module Program did not answer its private health endpoint",
     lastFailure
   );
+}
+
+function releaseAfterFailedAttach(
+  container: ModuleProgramContainer
+): Promise<void> {
+  if (container.detach !== undefined && isDetachable(container)) {
+    return container.detach();
+  }
+  return container.close();
+}
+
+function isDetachable(container: ModuleProgramContainer): boolean {
+  try {
+    container.assertDetachable?.();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function detachProgramRuntime(

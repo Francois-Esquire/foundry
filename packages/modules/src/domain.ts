@@ -40,6 +40,7 @@ export const INSTALLATION_STATUSES = [
   "disabled",
   "starting",
   "active",
+  "detached",
   "stopping",
   "failed",
 ] as const;

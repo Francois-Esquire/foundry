@@ -8,6 +8,7 @@ import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
 import { createCloudFakeDriver } from "@foundry/sandbox/testing";
 import { describe, expect, it, vi } from "vitest";
 import { installationIdSchema, runtimeInstanceIdSchema } from "../domain";
+import type { ModuleOwnershipPolicy } from "../platform/ownership";
 import { createModulePlatform } from "../platform/platform";
 import { createModuleProgramSupervisor } from "../platform/program-supervisor";
 import {
@@ -24,6 +25,63 @@ import {
   wrapContainerServices,
 } from "./helpers/cloud-runtime";
 import { publishedModule } from "./helpers/published-module";
+
+const liveA = createPortableProcess({ id: () => "live-a", now: () => 1 });
+const liveB = createPortableProcess({ id: () => "live-b", now: () => 2 });
+
+const handoffLaunch = {
+  files: "installation",
+  resources: { cpus: 1, memoryBytes: 256 * 1024 * 1024 },
+} as const;
+
+async function createHandoff(
+  name: string,
+  ownershipA: ModuleOwnershipPolicy,
+  ownershipB: ModuleOwnershipPolicy
+) {
+  const fixture = await createCloudModuleFixture({
+    installationName: `${name}-inst`,
+    moduleName: `${name}-mod`,
+  });
+  const driver = createCloudFakeDriver();
+  const containerStore = new MemoryContainerStore();
+  const { startService, stopService } = createServiceSpies();
+  let nowMs = Date.parse("2026-11-28T12:00:00.000Z");
+  const platformFor = (holder: string, ownership: ModuleOwnershipPolicy) =>
+    createModulePlatform({
+      artifacts: fixture.artifacts,
+      containers: wrapContainerServices(
+        createContainers({
+          driver,
+          holder,
+          instanceLabel: `${name}-test`,
+          mountTargetRoot: "/foundry",
+          store: containerStore,
+        }),
+        startService,
+        stopService
+      ),
+      fetch: vi.fn<typeof fetch>(() => Promise.resolve(new Response("ok"))),
+      files: createStubFiles(),
+      lifetime: { ttlMs: 300_000, whenReleased: "keep" },
+      now: () => nowMs,
+      ownership,
+      providers: [],
+      store: fixture.store,
+      transport: {
+        connect: () => Promise.resolve(createIdleTransport().transport),
+      },
+    });
+  return {
+    advance: (ms: number) => {
+      nowMs += ms;
+    },
+    containerStopped: () => driver.handles[0]?.stopped,
+    fixture,
+    platformA: platformFor(`${name}-a`, ownershipA),
+    platformB: platformFor(`${name}-b`, ownershipB),
+  };
+}
 
 describe("Ownership policy union, active lease renewal, holder CAS, and safe recovery", () => {
   it("actively renews live leases past initial ttlMs so recovery does not clobber live replicas", async () => {
@@ -52,8 +110,8 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
       ownership: {
         holder: "replica-a",
         kind: "lease",
-        renewIntervalMs: 20,
-        ttlMs: 80,
+        renewIntervalMs: 50,
+        ttlMs: 600,
       },
       providers: [],
       store: fixture.store,
@@ -76,15 +134,19 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
     )?.installation.leaseExpiresAt;
     expect(typeof initialLease).toBe("number");
 
-    await new Promise((resolve) => setTimeout(resolve, 130));
-
-    const renewedLease = (
-      await fixture.store.getGatewayContext(fixture.installationId)
-    )?.installation.leaseExpiresAt;
-    expect(renewedLease).toBeGreaterThan(initialLease ?? 0);
+    await vi.waitFor(
+      async () => {
+        const renewedLease = (
+          await fixture.store.getGatewayContext(fixture.installationId)
+        )?.installation.leaseExpiresAt;
+        expect(Date.now()).toBeGreaterThan(initialLease ?? 0);
+        expect(renewedLease).toBeGreaterThan(initialLease ?? 0);
+      },
+      { interval: 20, timeout: 5000 }
+    );
 
     const recovery = createModuleRuntimeRecovery({
-      ownership: { holder: "replica-b", kind: "lease", ttlMs: 80 },
+      ownership: { holder: "replica-b", kind: "lease", ttlMs: 600 },
       store: fixture.store,
       supervisor: platform.programs,
     });
@@ -202,7 +264,8 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
     ).toMatchObject({
       generation: 1,
       holder: null,
-      status: "active",
+      leaseExpiresAt: null,
+      status: "detached",
     });
 
     const attached = await platformB.programs.attach({
@@ -241,6 +304,136 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
       installationId: fixture.installationId,
       reason: "done-a",
     });
+  });
+
+  it.each([
+    {
+      a: { holder: "iso-a", kind: "lease", ttlMs: 60_000 },
+      b: { holder: "iso-b", kind: "lease", ttlMs: 60_000 },
+      holderB: "iso-b",
+      mode: "lease",
+    },
+    {
+      a: {
+        holder: "proc-a",
+        kind: "process",
+        liveness: { identity: () => liveA, isGone: () => false },
+      },
+      b: {
+        holder: "proc-b",
+        kind: "process",
+        liveness: { identity: () => liveB, isGone: () => false },
+      },
+      holderB: "proc-b",
+      mode: "process",
+    },
+    {
+      a: { kind: "single-host" },
+      b: { kind: "single-host" },
+      holderB: null,
+      mode: "single-host",
+    },
+  ] satisfies readonly {
+    readonly a: ModuleOwnershipPolicy;
+    readonly b: ModuleOwnershipPolicy;
+    readonly holderB: string | null;
+    readonly mode: string;
+  }[])(
+    "keeps a cleanly detached $mode Installation out of recovery, even after its lease would lapse, and lets another replica attach it",
+    async ({ a, b, holderB, mode }) => {
+      const handoff = await createHandoff(mode, a, b);
+      const { fixture, platformA, platformB } = handoff;
+      const row = async () =>
+        (await fixture.store.getGatewayContext(fixture.installationId))
+          ?.installation;
+      const started = await platformA.programs.start({
+        expectedGeneration: 0,
+        installationId: fixture.installationId,
+        launch: handoffLaunch,
+      });
+      await platformA.programs.detach({
+        installationId: fixture.installationId,
+        reason: "turn-end",
+      });
+      const detached = {
+        generation: started.generation,
+        holder: null,
+        leaseExpiresAt: null,
+        runtimeInstanceId: started.runtimeInstanceId,
+        status: "detached",
+      };
+      expect(await row()).toMatchObject(detached);
+
+      await platformB.recovery.normalizeInterrupted();
+      expect(
+        await platformB.recovery.recoverEnabled({
+          launch: () => Promise.resolve(handoffLaunch),
+        })
+      ).toEqual([]);
+      expect(await row()).toMatchObject(detached);
+
+      handoff.advance(65_000);
+      await platformB.recovery.normalizeInterrupted();
+      expect(
+        await platformB.recovery.recoverEnabled({
+          launch: () => Promise.resolve(handoffLaunch),
+        })
+      ).toEqual([]);
+      await platformB.recovery.stopInterrupted("Host restarted");
+      expect(await row()).toMatchObject(detached);
+      expect(handoff.containerStopped()).toBe(false);
+
+      const attached = await platformB.programs.attach({
+        installationId: fixture.installationId,
+      });
+      expect(attached).toEqual(started);
+      expect(await row()).toMatchObject({
+        generation: started.generation,
+        holder: holderB,
+        runtimeInstanceId: started.runtimeInstanceId,
+        status: "active",
+      });
+
+      await platformB.programs.stop({
+        installationId: fixture.installationId,
+        reason: "done",
+      });
+      expect(await row()).toMatchObject({ status: "disabled" });
+      await platformA.programs.shutdown("done-a");
+      await platformB.programs.shutdown("done-b");
+    }
+  );
+
+  it("stops the live container of a detached Installation without attaching it first", async () => {
+    const handoff = await createHandoff(
+      "detached-stop",
+      { holder: "iso-a", kind: "lease", ttlMs: 60_000 },
+      { holder: "iso-b", kind: "lease", ttlMs: 60_000 }
+    );
+    const { fixture, platformA, platformB } = handoff;
+    await platformA.programs.start({
+      expectedGeneration: 0,
+      installationId: fixture.installationId,
+      launch: handoffLaunch,
+    });
+    await platformA.programs.detach({
+      installationId: fixture.installationId,
+      reason: "turn-end",
+    });
+    expect(handoff.containerStopped()).toBe(false);
+
+    await platformB.programs.stop({
+      installationId: fixture.installationId,
+      reason: "operator disabled",
+    });
+
+    expect(
+      (await fixture.store.getGatewayContext(fixture.installationId))
+        ?.installation
+    ).toMatchObject({ holder: null, status: "disabled" });
+    expect(handoff.containerStopped()).toBe(true);
+    await platformA.programs.shutdown("done-a");
+    await platformB.programs.shutdown("done-b");
   });
 
   it("fences recovery CAS cleanly when a holder renews its lease between snapshot read and recovery commit", async () => {

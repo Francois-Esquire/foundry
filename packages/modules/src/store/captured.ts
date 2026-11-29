@@ -175,7 +175,7 @@ function captureInstallationGenerations(
   value: unknown
 ): Record<string, number | null> {
   const generations = plain(value, "preconditions.installationGenerations");
-  const copied: Record<string, number | null> = {};
+  const copied: Record<string, number | null> = Object.create(null);
   for (const [id, expected] of Object.entries(generations)) {
     if (expected !== null && typeof expected !== "number") {
       throw new TypeError(
@@ -191,7 +191,7 @@ function captureInstallationLeases(
   value: unknown
 ): Record<string, InstallationPrecondition> {
   const leases = plain(value, "preconditions.installationLeases");
-  const copied: Record<string, InstallationPrecondition> = {};
+  const copied: Record<string, InstallationPrecondition> = Object.create(null);
   for (const [id, expected] of Object.entries(leases)) {
     const at = `preconditions.installationLeases[${JSON.stringify(id)}]`;
     const fields = plain(expected, at);
@@ -212,7 +212,7 @@ function captureModuleArtifactIds(
   value: unknown
 ): Record<string, string | null> {
   const artifactIds = plain(value, "preconditions.moduleArtifactIds");
-  const copied: Record<string, string | null> = {};
+  const copied: Record<string, string | null> = Object.create(null);
   for (const [id, expected] of Object.entries(artifactIds)) {
     if (expected !== null && typeof expected !== "string") {
       throw new TypeError(

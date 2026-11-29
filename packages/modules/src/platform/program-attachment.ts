@@ -28,7 +28,13 @@ import {
   ModuleProgramSupervisorError,
   supervisorError,
 } from "./program-supervisor-errors";
-import { attempt } from "./program-teardown";
+import { attempt, type TeardownObservation } from "./program-teardown";
+
+export type SessionCloser = (
+  session: Pick<ModuleGatewaySession, "close">,
+  reason: string,
+  failures: unknown[]
+) => Promise<TeardownObservation>;
 
 export interface ActiveProgramRecord {
   readonly handle: ModuleProgramRuntimeHandle;
@@ -183,6 +189,7 @@ export function startLeaseRenewal(input: {
 }
 
 export async function attachLiveProgram(input: {
+  readonly closeSession: SessionCloser;
   readonly expectedGeneration?: number;
   readonly gateway: ModuleGateway;
   readonly installationId: InstallationId;
@@ -196,7 +203,7 @@ export async function attachLiveProgram(input: {
   readonly signal: AbortSignal;
   readonly store: Pick<
     ModuleCommands,
-    "getGatewayContext" | "setInstallationLease"
+    "getGatewayContext" | "setInstallationLease" | "settleInstallationStatus"
   >;
 }): Promise<ActiveProgramRecord> {
   const attachRuntime = input.runtime.attach;
@@ -240,14 +247,30 @@ export async function attachLiveProgram(input: {
     );
     return { handle, leaseExpiresAt, runtime, session };
   } catch (error) {
-    await cleanupFailedAttach(session, handle);
-    if (error instanceof ModuleProgramSupervisorError) {
-      throw error;
+    const cleanupFailures = await cleanupFailedAttach(
+      session,
+      handle,
+      input.closeSession
+    );
+    const failure =
+      error instanceof ModuleProgramSupervisorError
+        ? error
+        : supervisorError(
+            "attach-failed",
+            `Could not attach to Installation ${input.installationId}: ${error instanceof Error ? error.message : String(error)}`,
+            error
+          );
+    if (cleanupFailures.length === 0) {
+      throw failure;
     }
     throw supervisorError(
-      "attach-failed",
-      `Could not attach to Installation ${input.installationId}: ${error instanceof Error ? error.message : String(error)}`,
-      error
+      failure.code,
+      failure.message,
+      new AggregateError(
+        [error, ...cleanupFailures],
+        "Module attach and cleanup failed",
+        { cause: error }
+      )
     );
   }
 }
@@ -258,7 +281,7 @@ export async function detachLiveProgram(input: {
   readonly now: Clock;
   readonly ownership: ResolvedModuleOwnership;
   readonly reason: string;
-  readonly store: Pick<ModuleCommands, "setInstallationLease">;
+  readonly store: Pick<ModuleCommands, "settleInstallationStatus">;
 }): Promise<void> {
   const { active } = input;
   assertHandleDetachable(input.installationId, active.handle);
@@ -273,26 +296,22 @@ export async function detachLiveProgram(input: {
         : active.handle.detach(input.reason),
     failures
   );
-  if (input.ownership.holder !== null) {
-    const detachNow = input.now();
-    const detachedLeaseExpiry =
-      input.ownership.ttlMs === undefined
-        ? active.leaseExpiresAt
-        : leaseExpiryAt(input.ownership, detachNow);
-    await input.store
-      .setInstallationLease({
-        expectedGeneration: active.runtime.generation,
-        expectedHolder: input.ownership.holder,
-        holder: null,
-        installationId: input.installationId,
-        leaseExpiresAt: detachedLeaseExpiry,
-        now: detachNow,
-        runtimeInstanceId: active.runtime.runtimeInstanceId,
-      })
-      .catch((error: unknown) => {
-        failures.push(error);
-      });
-  }
+  await input.store
+    .settleInstallationStatus({
+      expectedGeneration: active.runtime.generation,
+      ...(input.ownership.holder === null
+        ? {}
+        : { expectedHolder: input.ownership.holder }),
+      holder: null,
+      installationId: input.installationId,
+      leaseExpiresAt: null,
+      now: input.now(),
+      runtimeInstanceId: active.runtime.runtimeInstanceId,
+      status: "detached",
+    })
+    .catch((error: unknown) => {
+      failures.push(error);
+    });
   if (failures.length > 0) {
     throw supervisorError(
       "teardown-failed",
@@ -330,7 +349,7 @@ async function loadAttachTarget(input: {
       `Installation generation is ${installation.generation}, not ${input.expectedGeneration}`
     );
   }
-  if (installation.status !== "active") {
+  if (installation.status !== "active" && installation.status !== "detached") {
     throw supervisorError(
       "attach-failed",
       `Installation ${input.installationId} is ${installation.status} and cannot be attached`
@@ -367,7 +386,10 @@ async function recordAttachedLease(
   input: {
     readonly now: Clock;
     readonly ownership: ResolvedModuleOwnership;
-    readonly store: Pick<ModuleCommands, "setInstallationLease">;
+    readonly store: Pick<
+      ModuleCommands,
+      "setInstallationLease" | "settleInstallationStatus"
+    >;
   },
   installation: Installation,
   runtimeInstanceId: RuntimeInstanceId
@@ -375,6 +397,20 @@ async function recordAttachedLease(
   const { ownership } = input;
   const now = input.now();
   const nextLeaseExpiresAt = leaseExpiryAt(ownership, now);
+  if (installation.status === "detached") {
+    await input.store.settleInstallationStatus({
+      expectedGeneration: installation.generation,
+      expectedHolder: installation.holder,
+      expectedLeaseExpiresAt: installation.leaseExpiresAt,
+      holder: ownership.holder,
+      installationId: installation.id,
+      leaseExpiresAt: nextLeaseExpiresAt,
+      now,
+      runtimeInstanceId,
+      status: "active",
+    });
+    return nextLeaseExpiresAt;
+  }
   if (
     ownership.holder === null &&
     nextLeaseExpiresAt === null &&
@@ -477,14 +513,26 @@ export async function fenceLostActiveProgram(
 
 async function cleanupFailedAttach(
   session: ModuleGatewaySession | undefined,
-  handle: ModuleProgramRuntimeHandle | undefined
-): Promise<void> {
-  await session?.close("Program attach failed").catch(() => undefined);
-  if (handle === undefined) {
-    return;
+  handle: ModuleProgramRuntimeHandle | undefined,
+  closeSession: SessionCloser
+): Promise<unknown[]> {
+  const reason = "Program attach failed";
+  const failures: unknown[] = [];
+  if (session !== undefined) {
+    await closeSession(session, reason, failures);
   }
-  await (handle.detach === undefined
-    ? handle.transport.close("Program attach failed")
-    : handle.detach("Program attach failed")
-  ).catch(() => undefined);
+  if (handle === undefined) {
+    return failures;
+  }
+  if (handle.detach !== undefined) {
+    const detached = await handle.detach(reason).then(
+      () => true,
+      () => false
+    );
+    if (detached) {
+      return failures;
+    }
+  }
+  await attempt(() => handle.transport.close(reason), failures);
+  return failures;
 }

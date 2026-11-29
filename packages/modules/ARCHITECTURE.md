@@ -236,6 +236,9 @@ create -> disabled, generation 0
 disabled/failed -> begin starting, generation + 1
 starting        -> settle active or failed, generation unchanged
 active          -> begin stopping, generation + 1
+active          -> settle detached on clean detach, generation unchanged
+detached        -> settle active on attach, generation unchanged
+detached        -> begin stopping, generation + 1
 stopping        -> settle disabled, generation unchanged
 
 select version  -> generation + 1, start attempts reset
@@ -245,7 +248,8 @@ The registry uses optimistic concurrency. Each transition, Grant change, version
 selection, or deletion presents `expectedGeneration`. A stale generation fails with
 `ModuleStoreConflictError`. Beginning a user-requested start may reset failed attempts;
 automatic recovery does not. Active settlement and version selection also reset the
-counter.
+counter. A `detached` Installation keeps its runtime instance ID but has no holder or
+lease, and recovery leaves it for a later attach or stop.
 
 The registry does not enforce an allowed-state transition matrix. The platform supervisor
 owns ordering and the `MAX_START_ATTEMPTS` recovery policy. Its per-installation queue

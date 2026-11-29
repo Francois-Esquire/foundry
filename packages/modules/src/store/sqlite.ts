@@ -146,9 +146,14 @@ export class SqliteModuleStore implements ModuleStore {
         "SqliteModuleStore onCommit requires interactive transactions"
       );
     }
+    if (!transactions && options.maintainPositions === true) {
+      throw new RangeError(
+        "SqliteModuleStore maintainPositions requires interactive transactions"
+      );
+    }
     this.durability = joined ? "host" : (options.durability ?? "commit");
     this.#database = options.database;
-    this.#maintainPositions = options.maintainPositions ?? true;
+    this.#maintainPositions = options.maintainPositions ?? transactions;
     this.#maxParameters = resolveMaxParameters(options.maxParameters);
     this.#scope = options.scope;
     this.#onCommit = options.onCommit;
