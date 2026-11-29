@@ -24,6 +24,7 @@ import {
 } from "drizzle-orm";
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 
+import { SessionRevisionError } from "../errors";
 import type { SessionMessage, SessionRecord } from "../schema";
 import type {
   MessagePageQuery,
@@ -69,6 +70,7 @@ const sessionColumns = {
   parentMessageId: raw(agentSessions.parentMessageId),
   parentSessionId: raw(agentSessions.parentSessionId),
   recursionDepth: raw(agentSessions.recursionDepth),
+  revision: raw(agentSessions.revision),
   status: raw(agentSessions.status),
   title: raw(agentSessions.title),
   updatedAt: raw(agentSessions.updatedAt),
@@ -128,6 +130,9 @@ export class SqliteSessionStore implements SessionStore {
     }
     return this.#turns.run(() =>
       this.#database.transaction(async (transaction) => {
+        if (taken.expectedRevision !== undefined) {
+          await this.#checkRevisions(transaction, taken.expectedRevision);
+        }
         await this.#putSessions(transaction, taken.sessions);
         await this.#putMessages(transaction, taken.messages);
         await this.#onCommit?.(transaction, taken.write);
@@ -242,6 +247,54 @@ export class SqliteSessionStore implements SessionStore {
     });
   }
 
+  getMessages(ids: readonly string[]): Promise<SessionMessage[]> {
+    return this.#turns.run(async () => {
+      const messages: SessionMessage[] = [];
+      for (const batch of rowBatches(
+        [...new Set(ids.filter(storableText))],
+        1,
+        this.#maxParameters,
+        1
+      )) {
+        const rows = await this.#database
+          .select(messageColumns)
+          .from(agentMessages)
+          .where(
+            and(
+              eq(agentMessages.scope, this.#scope),
+              inArray(agentMessages.id, batch)
+            )
+          );
+        messages.push(...rows.map((row) => messageOf(row, this.#scope)));
+      }
+      return messages;
+    });
+  }
+
+  listActiveMessages(sessionId: string): Promise<SessionMessage[]> {
+    return this.#turns.run(async () => {
+      if (!storableText(sessionId)) {
+        return [];
+      }
+      const unsummarized = or(
+        isNull(agentMessages.summarized),
+        eq(agentMessages.summarized, false)
+      );
+      const rows = await this.#database
+        .select(messageColumns)
+        .from(agentMessages)
+        .where(
+          and(
+            eq(agentMessages.scope, this.#scope),
+            eq(agentMessages.sessionId, sessionId),
+            unsummarized
+          )
+        )
+        .orderBy(agentMessages.position);
+      return rows.map((row) => messageOf(row, this.#scope));
+    });
+  }
+
   listMessages(sessionId: string): Promise<SessionMessage[]> {
     return this.#turns.run(async () => {
       if (!storableText(sessionId)) {
@@ -304,6 +357,44 @@ export class SqliteSessionStore implements SessionStore {
       throw new RangeError("Page cursor is invalid");
     }
     return anchor.position;
+  }
+
+  async #checkRevisions(
+    transaction: SessionTransaction,
+    expectedRevision: Readonly<Record<string, number | null>>
+  ): Promise<void> {
+    const entries = Object.entries(expectedRevision);
+    if (entries.length === 0) {
+      return;
+    }
+    const current = new Map<string, number>();
+    for (const batch of rowBatches(
+      entries.map(([id]) => id),
+      1,
+      this.#maxParameters,
+      1
+    )) {
+      const rows = await transaction
+        .select({ id: agentSessions.id, revision: agentSessions.revision })
+        .from(agentSessions)
+        .where(
+          and(
+            eq(agentSessions.scope, this.#scope),
+            inArray(agentSessions.id, batch)
+          )
+        );
+      for (const row of rows) {
+        current.set(row.id, row.revision ?? 0);
+      }
+    }
+    for (const [sessionId, expected] of entries) {
+      const actual = current.has(sessionId)
+        ? (current.get(sessionId) ?? 0)
+        : null;
+      if (actual !== expected) {
+        throw new SessionRevisionError(sessionId, expected, actual);
+      }
+    }
   }
 
   async #putSessions(

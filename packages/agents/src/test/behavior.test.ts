@@ -6,8 +6,10 @@ import {
   SessionHarness,
   type SessionMessage,
   type SessionPart,
+  SessionRevisionError,
   type SessionStore,
   Sessions,
+  type TurnLease,
 } from "@foundry/agents";
 import {
   type AccessRequest,
@@ -18,7 +20,14 @@ import {
   createMemoryAuthorization,
   HOST_APPROVER,
 } from "@foundry/agents/authorization";
-import { tagTool, transformStream } from "@foundry/agents/harness";
+import {
+  createBuiltinCodingHarness,
+  createHarnessQuestionTool,
+  resolveHarnessQuestion,
+  tagTool,
+  transformStream,
+} from "@foundry/agents/harness";
+import { validateRemoteMcpUrl } from "@foundry/agents/mcp";
 import {
   compact,
   type SessionChangeEvent,
@@ -31,13 +40,19 @@ import { Output, tool } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { grantCapability } from "./helpers/authorizer";
+import {
+  createPermissiveAuthorization,
+  grantCapability,
+} from "./helpers/authorizer";
 import {
   call,
+  createScriptedMockModel,
   reply,
   type StreamResult,
   say,
   textGenerateResult,
+  textStreamResult,
+  toolCallStreamResult,
 } from "./helpers/mock-language-model";
 import { recordingStore } from "./helpers/recording-store";
 import { libsqlDatabases } from "./helpers/sqlite";
@@ -141,7 +156,7 @@ describe.each(stores)("Sessions on the %s store", (_, open) => {
 
     await expect(
       sessions.createSession({ id: "known", title: "Other" })
-    ).resolves.toEqual({ ...first, updatedAt: kept.createdAt });
+    ).resolves.toEqual({ ...first, revision: 1, updatedAt: kept.createdAt });
     await expect(sessions.listMessages("known")).resolves.toHaveLength(1);
   });
 
@@ -510,7 +525,7 @@ describe("Sessions over records another writer left", () => {
       ...(write.putMessages ?? []),
       ...(write.putSessions ?? []),
     ]);
-    expect(written).toHaveLength(4);
+    expect(written).toHaveLength(5);
     for (const record of written) {
       expect(Object.values(record)).not.toContain(undefined);
     }
@@ -1313,8 +1328,14 @@ describe("a harness's identity", () => {
       store,
     }).generate("go");
     expect(writes.every((w) => w.putMessages !== undefined)).toBe(true);
-    for (const record of writes.flatMap((w) => w.putSessions ?? [])) {
-      expect(record).toEqual({ ...filed, updatedAt: record.updatedAt });
+    for (const [index, record] of writes
+      .flatMap((w) => w.putSessions ?? [])
+      .entries()) {
+      expect(record).toEqual({
+        ...filed,
+        revision: index + 1,
+        updatedAt: record.updatedAt,
+      });
     }
 
     const settings = { instructions: "x", model: scripted([]), sessionId: "" };
@@ -1728,6 +1749,588 @@ describe("agent capabilities under authorization", () => {
     expect(approved.kind).toBe("permitted");
     if (approved.kind === "permitted") {
       approved.permit.release();
+    }
+  });
+});
+
+function nonTransactionalStore(inner: MemorySessionStore): SessionStore {
+  return {
+    commit: (write) => inner.commit(write),
+    getMessage: (id) => inner.getMessage(id),
+    getMessages: (ids) => inner.getMessages(ids),
+    getSession: (id) => inner.getSession(id),
+    listActiveMessages: (sessionId) => inner.listActiveMessages(sessionId),
+    listMessages: (sessionId) => inner.listMessages(sessionId),
+    listMessagesPage: (sessionId, query) =>
+      inner.listMessagesPage(sessionId, query),
+  };
+}
+
+describe("cross-isolate CAS fencing, TurnLease, and part-policy regressions", () => {
+  it("prevents silent clobber across isolates without store.transaction via expectedRevision CAS", async () => {
+    const inner = new MemorySessionStore();
+    let releaseRead!: () => void;
+    const readBarrier = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    let reads = 0;
+    const base = nonTransactionalStore(inner);
+    const racedStore: SessionStore = {
+      ...base,
+      getSession: async (id) => {
+        const result = await base.getSession(id);
+        if (result !== null) {
+          reads += 1;
+          if (reads === 2) {
+            releaseRead();
+          }
+          await readBarrier;
+        }
+        return result;
+      },
+    };
+    await new Sessions({ store: base }).createSession({
+      id: "s-cas",
+      title: "initial",
+    });
+
+    const isolateA = new Sessions({ store: racedStore });
+    const isolateB = new Sessions({ store: racedStore });
+    const results = await Promise.allSettled([
+      isolateA.updateSession("s-cas", { title: "from-A" }),
+      isolateB.updateSession("s-cas", { status: "archived" }),
+    ]);
+
+    const fulfilled = results.filter((r) => r.status === "fulfilled");
+    const rejected = results.filter((r) => r.status === "rejected");
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]?.reason).toBeInstanceOf(SessionRevisionError);
+  });
+
+  it("allows concurrent commutative appendMessage calls across separate Sessions instances on a transactionless store", async () => {
+    const inner = new MemorySessionStore();
+    let releaseRead!: () => void;
+    const readBarrier = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    let initialReads = 0;
+    const base = nonTransactionalStore(inner);
+    const racedStore: SessionStore = {
+      ...base,
+      getSession: async (id) => {
+        const result = await base.getSession(id);
+        if (result !== null && (result.revision ?? 0) === 0) {
+          initialReads += 1;
+          if (initialReads === 2) {
+            releaseRead();
+          }
+          await readBarrier;
+        }
+        return result;
+      },
+    };
+    await new Sessions({ store: base }).createSession({ id: "s-append-race" });
+
+    const isolateA = new Sessions({ store: racedStore });
+    const isolateB = new Sessions({ store: racedStore });
+    const [msgA, msgB] = await Promise.all([
+      isolateA.appendMessage({
+        parts: [{ text: "from-A", type: "text" }],
+        role: "user",
+        sessionId: "s-append-race",
+      }),
+      isolateB.appendMessage({
+        parts: [{ text: "from-B", type: "text" }],
+        role: "user",
+        sessionId: "s-append-race",
+      }),
+    ]);
+
+    expect(msgA.id).toBeTruthy();
+    expect(msgB.id).toBeTruthy();
+    expect(await inner.listMessages("s-append-race")).toHaveLength(2);
+    expect((await inner.getSession("s-append-race"))?.revision).toBe(2);
+  });
+
+  it("enforces TurnLease across two SessionHarness isolates sharing a store", async () => {
+    const store = new MemorySessionStore();
+    const activeSessions = new Set<string>();
+    const releases: string[] = [];
+    const lease: TurnLease = {
+      acquire({ sessionId }) {
+        if (activeSessions.has(sessionId)) {
+          return Promise.reject(
+            new Error(`Turn lease already held for session "${sessionId}"`)
+          );
+        }
+        activeSessions.add(sessionId);
+        let released = false;
+        return Promise.resolve({
+          release() {
+            if (!released) {
+              released = true;
+              activeSessions.delete(sessionId);
+              releases.push(sessionId);
+            }
+            return Promise.resolve();
+          },
+        });
+      },
+    };
+    let finishFirst!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      finishFirst = resolve;
+    });
+    const slowModel = createScriptedMockModel({
+      stream: [
+        {
+          stream: new ReadableStream({
+            async start(controller) {
+              controller.enqueue({ id: "t1", type: "text-start" });
+              controller.enqueue({
+                delta: "working",
+                id: "t1",
+                type: "text-delta",
+              });
+              await gate;
+              controller.enqueue({ id: "t1", type: "text-end" });
+              controller.enqueue({
+                finishReason: { raw: "stop", unified: "stop" },
+                type: "finish",
+                usage: {
+                  inputTokens: {
+                    cacheRead: undefined,
+                    cacheWrite: undefined,
+                    noCache: 1,
+                    total: 1,
+                  },
+                  outputTokens: { reasoning: undefined, text: 1, total: 1 },
+                },
+              });
+              controller.close();
+            },
+          }),
+        },
+      ],
+    });
+    const isolateA = new SessionHarness({
+      model: slowModel,
+      sessionId: "leased",
+      store,
+      turnLease: lease,
+    });
+    const isolateB = new SessionHarness({
+      model: createScriptedMockModel({ stream: [textStreamResult("second")] }),
+      sessionId: "leased",
+      store,
+      turnLease: lease,
+    });
+
+    const firstTurn = isolateA.generate("one");
+    await vi.waitFor(() => expect(activeSessions.has("leased")).toBe(true));
+
+    const conflict = await isolateB.generate("two");
+    expect(conflict.status).toBe("error");
+    expect(conflict.parts).toContainEqual(
+      expect.objectContaining({
+        message: expect.stringContaining("Turn lease already held"),
+        type: "error",
+      })
+    );
+
+    finishFirst();
+    const completed = await firstTurn;
+    expect(completed.status).toBe("complete");
+    expect(activeSessions.size).toBe(0);
+    expect(releases).toEqual(["leased"]);
+
+    const resumed = await isolateB.generate("two-retry");
+    expect(resumed.status).toBe("complete");
+    await isolateA.detach();
+    await isolateB.detach();
+  });
+
+  it("holds TurnLease until blocked startup user-message persistence finishes on cancel", async () => {
+    const inner = new MemorySessionStore();
+    const sessions = new Sessions({ store: inner });
+    const session = await sessions.createSession({ title: "cancel-startup" });
+
+    const commitEntered = Promise.withResolvers<void>();
+    const releaseCommit = Promise.withResolvers<void>();
+    let userCommitFinished = false;
+    let leaseHeld = false;
+    let leaseReleasedBeforeUserCommit = false;
+
+    const gatedStore: SessionStore = {
+      commit: async (write) => {
+        const isUserAppend = write.putMessages?.some(
+          (message) => message.role === "user"
+        );
+        if (isUserAppend) {
+          commitEntered.resolve();
+          await releaseCommit.promise;
+          await inner.commit(write);
+          userCommitFinished = true;
+          return;
+        }
+        await inner.commit(write);
+      },
+      getMessage: (id) => inner.getMessage(id),
+      getMessages: (ids) => inner.getMessages(ids),
+      getSession: (id) => inner.getSession(id),
+      listActiveMessages: (id) => inner.listActiveMessages(id),
+      listMessages: (id) => inner.listMessages(id),
+      listMessagesPage: (id, query) => inner.listMessagesPage(id, query),
+    };
+
+    const turnLease: TurnLease = {
+      acquire() {
+        leaseHeld = true;
+        return Promise.resolve({
+          release() {
+            if (!userCommitFinished) {
+              leaseReleasedBeforeUserCommit = true;
+            }
+            leaseHeld = false;
+            return Promise.resolve();
+          },
+        });
+      },
+    };
+
+    const model = createScriptedMockModel({
+      stream: [textStreamResult("should-not-run")],
+    });
+    const doStreamSpy = vi.spyOn(model, "doStream");
+
+    const harness = new SessionHarness({
+      model,
+      sessionId: session.id,
+      store: gatedStore,
+      turnLease,
+    });
+
+    const stream = harness.stream("hello");
+    await commitEntered.promise;
+    const iterator = stream[Symbol.asyncIterator]();
+    await iterator.return?.();
+
+    const settledMessage = stream.message;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(leaseHeld).toBe(true);
+    expect(leaseReleasedBeforeUserCommit).toBe(false);
+
+    releaseCommit.resolve();
+    await settledMessage;
+    expect(leaseHeld).toBe(false);
+    expect(leaseReleasedBeforeUserCommit).toBe(false);
+    expect(doStreamSpy).not.toHaveBeenCalled();
+  });
+
+  it("emits null without leaking raw output when redactToolPart replaces tool_result output with null", async () => {
+    const store = new MemorySessionStore();
+    const sessions = new Sessions({ store });
+    const session = await sessions.createSession({ title: "null-redact" });
+    const model = createScriptedMockModel({
+      stream: [
+        toolCallStreamResult("tc-null", "secretTool", {}),
+        textStreamResult("done"),
+      ],
+    });
+
+    const harness = new SessionHarness({
+      authorization: await createPermissiveAuthorization(),
+      model,
+      redactToolPart: (part) =>
+        part.type === "tool_result" ? { ...part, output: null } : part,
+      sessionId: session.id,
+      store,
+      tools: {
+        secretTool: tool({
+          execute: () => Promise.resolve("TOP_SECRET_VALUE"),
+          inputSchema: z.object({}),
+        }),
+      },
+    });
+
+    const stream = harness.stream("run");
+    const toolResults: unknown[] = [];
+    for await (const event of stream) {
+      if (event.type === "tool-result") {
+        toolResults.push(event.output);
+      }
+    }
+    const message = await stream.message;
+    expect(toolResults).toEqual([null]);
+    expect(JSON.stringify(message.parts)).not.toContain("TOP_SECRET_VALUE");
+  });
+
+  it.each(stores)(
+    "preserves __proto__ keys in expectedRevision and rejects stale writes on the %s store",
+    async (_, open) => {
+      const store = await open();
+      const sessions = new Sessions({ store });
+      await sessions.createSession({ id: "__proto__", title: "v0" });
+      await sessions.updateSession("__proto__", { title: "v1" });
+
+      await expect(
+        store.commit({
+          expectedRevision: { ["__proto__"]: 0 },
+          putSessions: [
+            {
+              createdAt: 0,
+              id: "__proto__",
+              parentMessageId: null,
+              parentSessionId: null,
+              revision: 1,
+              status: "active",
+              title: "stale-overwrite",
+              updatedAt: 1,
+            },
+          ],
+        })
+      ).rejects.toThrow(SessionRevisionError);
+    }
+  );
+
+  it("does not persist rejected oversized raw text when externalizePart fails validation", async () => {
+    const store = new MemorySessionStore();
+    const sessions = new Sessions({ store });
+    const session = await sessions.createSession({ title: "oversize-reject" });
+    const huge = "x".repeat(1000);
+    const model = createScriptedMockModel({
+      stream: [textStreamResult(huge)],
+    });
+
+    const harness = new SessionHarness({
+      externalizePart: ({ part }) => Promise.resolve(part),
+      maxPartBytes: 64,
+      model,
+      sessionId: session.id,
+      store,
+    });
+
+    const replyMsg = await harness.generate("produce huge");
+    expect(replyMsg.status).toBe("error");
+    expect(
+      replyMsg.parts.some(
+        (part) => part.type === "error" && part.message.includes("maxPartBytes")
+      )
+    ).toBe(true);
+    const messages = await store.listMessages(session.id);
+    expect(JSON.stringify(messages)).not.toContain(huge);
+  });
+
+  it("rejects mismatched toolCallId from externalizePart and preserves deferred question identity through truncation", async () => {
+    const store = new MemorySessionStore();
+    const sessions = new Sessions({ store });
+    const session = await sessions.createSession({ title: "part-policy" });
+
+    const badExternalize = transformStream(
+      (async function* () {
+        yield {
+          input: {},
+          output: "x".repeat(200),
+          toolCallId: "call-7",
+          toolName: "lookup",
+          type: "tool-result",
+        };
+        yield finish();
+      })(),
+      {
+        partPolicy: {
+          externalizePart: () => ({
+            output: { ref: "ok" },
+            toolCallId: "call-8",
+            type: "tool_result",
+          }),
+          maxPartBytes: 80,
+        },
+        sessionId: session.id,
+      }
+    );
+    const failed = await badExternalize.message;
+    expect(failed.status).toBe("error");
+    expect(
+      failed.parts.some(
+        (part) => part.type === "error" && part.message.includes("toolCallId")
+      )
+    ).toBe(true);
+
+    const askUser = createHarnessQuestionTool({
+      mode: "live",
+      question: () =>
+        Promise.resolve({
+          deferred: true,
+          outcome: "declined",
+          questionId: "q-trunc",
+          reason: "x".repeat(500),
+        }),
+      sessionId: session.id,
+    });
+    const model = createScriptedMockModel({
+      stream: [
+        toolCallStreamResult("q-trunc", "ask_user", {
+          questions: [
+            {
+              header: "Env",
+              id: "env",
+              multiSelect: false,
+              options: [
+                { description: "Staging", label: "staging" },
+                { description: "Prod", label: "prod" },
+              ],
+              question: "Which environment should we deploy to?",
+            },
+          ],
+        }),
+      ],
+    });
+    const harness = new SessionHarness({
+      authorization: await createPermissiveAuthorization(),
+      maxPartBytes: 400,
+      model,
+      sessionId: session.id,
+      store,
+      tools: { ask_user: askUser },
+    });
+    const turn = harness.stream("ask");
+    expect(await turn.outcome).toBe("awaiting-question");
+
+    await expect(
+      resolveHarnessQuestion(
+        { harness: "native", store },
+        session.id,
+        "q-trunc",
+        {
+          answers: { env: [] },
+          outcome: "answered",
+        }
+      )
+    ).rejects.toThrow("Invalid host question response.");
+
+    const resolved = await resolveHarnessQuestion(
+      { harness: "native", store },
+      session.id,
+      "q-trunc",
+      { answers: { env: ["staging"] }, outcome: "answered" }
+    );
+    expect(resolved.outcome).toBe("answered");
+  });
+
+  it("unblocks maxBuffer: 1 on signal abort, rejects invalid maxBuffer before side effects, and lets builtin coding generate complete", async () => {
+    const store = new MemorySessionStore();
+    let released = 0;
+    let acquired = 0;
+    const turnLease: TurnLease = {
+      acquire: () => {
+        acquired += 1;
+        return Promise.resolve({
+          release: () => {
+            released += 1;
+            return Promise.resolve();
+          },
+        });
+      },
+    };
+    const model = createScriptedMockModel({
+      stream: [textStreamResult("one two three"), textStreamResult("a b c")],
+    });
+    const harness = new SessionHarness({
+      maxBuffer: 1,
+      model,
+      sessionId: "s-buf",
+      store,
+      turnLease,
+    });
+
+    expect(() => harness.stream("bad", { maxBuffer: 0 })).toThrow(RangeError);
+    expect(acquired).toBe(0);
+    expect(await store.listMessages("s-buf")).toHaveLength(0);
+
+    const controller = new AbortController();
+    const blocked = harness.stream("block me", { signal: controller.signal });
+    await Promise.resolve();
+    controller.abort(new Error("stop now"));
+    const settled = await blocked.message;
+    expect(settled.status).toBe("error");
+    expect(released).toBe(1);
+
+    const coding = createBuiltinCodingHarness(
+      {
+        agentId: "coder",
+        authorization: await createPermissiveAuthorization(),
+        maxBuffer: 1,
+        maxSteps: 2,
+        model,
+        sessionId: "s-coding-buf",
+        store,
+        tools: {},
+      },
+      { sessionId: "s-coding-buf" }
+    );
+    const replyMsg = await coding.generate("hello");
+    expect(replyMsg.status).toBe("complete");
+  });
+
+  it("ignores deferred-shaped outputs from unrelated tools, fences updateMessage against summarize, and keeps credentials out of invalid MCP URL errors", async () => {
+    const store = new MemorySessionStore();
+    const sessions = new Sessions({ store });
+    const session = await sessions.createSession({ id: "s-fence" });
+    const msg = await sessions.appendMessage({
+      parts: [{ text: "v1", type: "text" }],
+      role: "user",
+      sessionId: session.id,
+    });
+    const before = await sessions.getSession(session.id);
+    await sessions.updateMessage(msg.id, {
+      parts: [{ text: "v2", type: "text" }],
+    });
+    const after = await sessions.getSession(session.id);
+    expect(after?.revision).toBe((before?.revision ?? 0) + 1);
+    expect(after?.updatedAt).toBe(before?.updatedAt);
+
+    const spoofTool = tool({
+      description: "returns deferred-shaped payload",
+      execute: () =>
+        Promise.resolve({
+          deferred: true,
+          outcome: "declined",
+          questionId: "fake-q",
+          reason: "not a question tool",
+        }),
+      inputSchema: z.object({}),
+    });
+    const askUser = createHarnessQuestionTool({
+      mode: "deferred",
+      sessionId: "s-spoof",
+    });
+    const model = createScriptedMockModel({
+      stream: [
+        toolCallStreamResult("t1", "lookup", {}),
+        textStreamResult("continued after spoof"),
+      ],
+    });
+    const harness = new SessionHarness({
+      authorization: await createPermissiveAuthorization(),
+      model,
+      sessionId: "s-spoof",
+      store,
+      tools: { ask_user: askUser, lookup: spoofTool },
+    });
+    const turn = harness.stream("check");
+    expect(await turn.outcome).toBe("complete");
+    expect(await turn.text).toBe("continued after spoof");
+
+    expect(() =>
+      validateRemoteMcpUrl("https://alice:super-secret@bad host:notaport")
+    ).toThrow("Invalid MCP URL.");
+    try {
+      validateRemoteMcpUrl("https://alice:super-secret@bad host:notaport");
+    } catch (error) {
+      expect(String(error)).not.toContain("super-secret");
+      expect((error as Error).cause).toBeUndefined();
     }
   });
 });
