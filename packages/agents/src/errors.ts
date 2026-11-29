@@ -48,6 +48,36 @@ export class SessionConflictError extends SessionError {
   }
 }
 
+export class SessionRevisionError extends SessionError {
+  readonly actualRevision: number | null;
+  readonly expectedRevision: number | null;
+  readonly sessionId: string;
+
+  constructor(
+    sessionId: string,
+    expectedRevision: number | null,
+    actualRevision: number | null,
+    options?: DomainErrorOptions
+  ) {
+    super(
+      "revision_conflict",
+      `Session "${sessionId}" revision conflict: expected ${String(expectedRevision)}, got ${String(actualRevision)}`,
+      {
+        ...options,
+        details: {
+          ...(options?.details ?? {}),
+          actualRevision,
+          expectedRevision,
+          sessionId,
+        },
+      }
+    );
+    this.sessionId = sessionId;
+    this.expectedRevision = expectedRevision;
+    this.actualRevision = actualRevision;
+  }
+}
+
 export class SessionValidationError extends SessionError {
   constructor(message: string, options?: DomainErrorOptions) {
     super("validation", message, options);

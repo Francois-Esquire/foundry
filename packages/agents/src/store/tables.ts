@@ -21,6 +21,7 @@ export const agentSessions = sqliteTable(
     parentMessageId: text("parent_message_id"),
     parentSessionId: text("parent_session_id"),
     recursionDepth: integer("recursion_depth"),
+    revision: integer("revision"),
     scope: text("scope").notNull(),
     status: text("status", { enum: SESSION_STATUSES }).notNull(),
     title: text("title"),
@@ -49,6 +50,12 @@ export const agentMessages = sqliteTable(
     index("agent_messages_scope_session_position").on(
       table.scope,
       table.sessionId,
+      table.position
+    ),
+    index("agent_messages_scope_session_summarized_position").on(
+      table.scope,
+      table.sessionId,
+      table.summarized,
       table.position
     ),
   ]

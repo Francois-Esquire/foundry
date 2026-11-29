@@ -11,6 +11,7 @@ const MARBLES_DIST_LIB = resolve(import.meta.dirname, "../dist/lib.js");
 const VIRTUAL_ENTRY = resolve(import.meta.dirname, "__v8-isolate-smoke__.ts");
 
 const SMOKE_ENTRY = `
+import type { HarnessTurnDriver } from "@foundry/core/agents";
 import {
   isHarnessQuestionTool,
   markHarnessQuestionExecutor,
@@ -96,7 +97,15 @@ import { Authorization, withPermit } from "@foundry/authorization";
 import { MemoryAuthorizationStore } from "@foundry/authorization/store/memory";
 import { deriveAvailability, Tasks } from "@foundry/tasks";
 import { MemoryTaskStore } from "@foundry/tasks/store/memory";
-import { Sessions } from "@foundry/agents";
+import { SessionHarness, Sessions } from "@foundry/agents";
+import {
+  createDriverSession,
+  createHarnessPermission,
+  reduceHarnessActivities,
+} from "@foundry/agents/harness";
+import { McpClient } from "@foundry/agents/mcp";
+import { compact } from "@foundry/agents/session";
+import { createSkillRegistry, defineSkill } from "@foundry/agents/skills";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
 import { normalizeSandboxPath } from "@foundry/sandbox";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
@@ -548,8 +557,236 @@ globalThis.__smokeResult = (async () => {
     readyCount: readyBefore.items.length,
   };
 
-  const sessions = new Sessions({ store: new MemorySessionStore() });
+  const agentStore = new MemorySessionStore();
+  const sessions = new Sessions({ store: agentStore });
   const session = await sessions.createSession({ title: "isolate session" });
+
+  const makeMockModel = (replyText: string) => ({
+    doGenerate: async () => ({
+      content: [{ text: replyText, type: "text" as const }],
+      finishReason: { raw: "stop", unified: "stop" as const },
+      usage: {
+        inputTokens: { cacheRead: undefined, cacheWrite: undefined, noCache: 5, total: 5 },
+        outputTokens: { reasoning: undefined, text: 5, total: 5 },
+      },
+      warnings: [],
+    }),
+    doStream: async () => ({
+      stream: new ReadableStream({
+        start(controller) {
+          controller.enqueue({ id: "t1", type: "text-start" });
+          controller.enqueue({ delta: replyText, id: "t1", type: "text-delta" });
+          controller.enqueue({ id: "t1", type: "text-end" });
+          controller.enqueue({
+            finishReason: { raw: "stop", unified: "stop" },
+            type: "finish",
+            usage: {
+              inputTokens: { cacheRead: undefined, cacheWrite: undefined, noCache: 5, total: 5 },
+              outputTokens: { reasoning: undefined, text: 5, total: 5 },
+            },
+          });
+          controller.close();
+        },
+      }),
+    }),
+    modelId: "iso-model",
+    provider: "iso",
+    specificationVersion: "v4" as const,
+    supportedUrls: {},
+  });
+
+  type SmokeModel = ConstructorParameters<typeof SessionHarness>[0]["model"];
+  const mockModel = (replyText: string): SmokeModel =>
+    makeMockModel(replyText) as unknown as SmokeModel;
+
+  const harnessTurn1 = new SessionHarness({
+    model: mockModel("hello from isolate 1"),
+    sessionId: session.id,
+    store: agentStore,
+  });
+  const reply1 = await harnessTurn1.generate("turn 1");
+  await harnessTurn1.detach();
+
+  const harnessTurn2 = new SessionHarness({
+    model: mockModel("hello from isolate 2"),
+    sessionId: session.id,
+    store: agentStore,
+  });
+  const reply2 = await harnessTurn2.generate("turn 2");
+  await harnessTurn2.detach();
+
+  const compacted = await compact(
+    agentStore,
+    { summarize: async () => "isolate summary" },
+    session.id,
+    reply2.id
+  );
+  const activeAfterCompact = await sessions.activeMessages(session.id);
+
+  const driverStore = new MemorySessionStore();
+  const seenNativeIds: (string | undefined)[] = [];
+  const makeIsoDriver = (): HarnessTurnDriver => ({
+    capabilities: { detach: true, interruption: true, resume: true, steering: false },
+    detach: async () => undefined,
+    id: "iso-driver",
+    async run(opts) {
+      seenNativeIds.push(opts.nativeSessionId);
+      await opts.onSessionId(opts.nativeSessionId ?? "iso-native-1");
+      await opts.onActivity({
+        id: "sb-watch",
+        kind: "watch",
+        lifetime: "sandbox",
+        status: "running",
+        title: "Watch",
+      });
+      return {
+        async *[Symbol.asyncIterator]() {
+          yield { id: "d1", text: "driver-ok", type: "text-delta" as const };
+        },
+      };
+    },
+  });
+  const driverAuth = new Authorization({ store: new MemoryAuthorizationStore() });
+  const driverSettings = {
+    agentId: "iso-agent",
+    authorization: driverAuth,
+    model: { harness: "iso-driver", id: "iso-model" },
+    profile: {
+      allowedTools: [],
+      disallowedTools: [],
+      maxSteps: 8,
+      mode: "scheduled" as const,
+      unresolved: "ask" as const,
+    },
+    sessionId: "iso-driver-session",
+    store: driverStore,
+  };
+  const driverSession1 = createDriverSession(driverSettings, makeIsoDriver());
+  await driverSession1.generate("first driver turn");
+  await driverSession1.detach?.();
+  const driverSession2 = createDriverSession(driverSettings, makeIsoDriver());
+  await driverSession2.generate("second driver turn");
+  await driverSession2.detach?.();
+  const sandboxActivityStatus = reduceHarnessActivities(
+    await driverStore.listMessages("iso-driver-session")
+  )[0]?.status;
+
+  const permCheck = createHarnessPermission(driverSettings);
+  const permDecision = await permCheck({
+    input: { cmd: "ls" },
+    sessionId: "iso-driver-session",
+    signal: new AbortController().signal,
+    toolCallId: "iso-tc-1",
+    toolName: "Bash",
+  });
+
+  const skillRegistry = createSkillRegistry([
+    defineSkill({
+      manifest: "---\\nname: iso-skill\\ndescription: Isolate test skill\\n---\\nRun checks.",
+    }),
+  ]);
+  const loadedSkill = skillRegistry.get("iso-skill");
+
+  let mcpToolNames: string[] = [];
+  let mcpStatus = "off";
+  const mockMcpFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url.startsWith("https://mcp.isolate.test/")) {
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "GET") {
+        return new Response(null, { status: 405 });
+      }
+      const bodyText = typeof init?.body === "string" ? init.body : "";
+      if (!bodyText) {
+        return new Response(null, { status: 204 });
+      }
+      const rpc = JSON.parse(bodyText) as {
+        id?: number | string;
+        method?: string;
+        params?: { protocolVersion?: string };
+      };
+      const jsonResponse = (payload: unknown) => {
+        const text = JSON.stringify(payload);
+        return {
+          headers: new Headers({ "content-type": "application/json" }),
+          json: async () => JSON.parse(text),
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          text: async () => text,
+        } as unknown as Response;
+      };
+      if (rpc.method === "initialize") {
+        return jsonResponse({
+          id: rpc.id,
+          jsonrpc: "2.0",
+          result: {
+            capabilities: { tools: {} },
+            protocolVersion: rpc.params?.protocolVersion ?? "2026-07-28",
+            serverInfo: { name: "iso-mcp", version: "1.0.0" },
+          },
+        });
+      }
+      if (rpc.method === "tools/list") {
+        return jsonResponse({
+          id: rpc.id,
+          jsonrpc: "2.0",
+          result: {
+            tools: [
+              {
+                description: "Ping",
+                inputSchema: { properties: {}, type: "object" },
+                name: "ping",
+              },
+            ],
+          },
+        });
+      }
+      if (rpc.id !== undefined) {
+        return jsonResponse({
+          error: { code: -32601, message: "Method not found" },
+          id: rpc.id,
+          jsonrpc: "2.0",
+        });
+      }
+      return new Response(null, { status: 202 });
+    }
+    throw new Error(\`Unexpected MCP fetch URL: \${url}\`);
+  }) as typeof fetch;
+  const mcp = new McpClient(
+    {
+      enabled: true,
+      id: "iso",
+      transport: {
+        kind: "remote",
+        protocol: "http",
+        url: "https://mcp.isolate.test/mcp",
+      },
+    },
+    {
+      connectTimeoutMs: 5000,
+      fetch: mockMcpFetch,
+      requestTimeoutMs: 5000,
+      resolveHeaders: async () => ({ Authorization: "Bearer iso-token" }),
+    }
+  );
+  await mcp.connect();
+  mcpStatus = mcp.status;
+  mcpToolNames = Object.keys(mcp.tools());
+  await mcp.close();
+
+  const agentsChecks = {
+    activeRolesAfterCompact: activeAfterCompact.map((m) => m.role),
+    compactedCount: compacted?.summarizedIds.length ?? 0,
+    driverResumedNativeIds: seenNativeIds,
+    mcpStatus,
+    mcpToolNames,
+    permBehavior: permDecision.behavior,
+    reply1Status: reply1.status,
+    reply2Status: reply2.status,
+    sandboxActivityStatus,
+    skillLoadedName: loadedSkill?.name,
+  };
 
   const sandboxStore = new MemoryContainerStore();
   const sandboxPath = normalizeSandboxPath("src/index.ts");
@@ -845,6 +1082,7 @@ globalThis.__smokeResult = (async () => {
   await marblesEngine.dispose();
 
   return {
+    agentsChecks,
     artifactChecks,
     artifactId: createdArtifact.id,
     artifactTablesOk,
@@ -1031,6 +1269,18 @@ describe("Non-Node V8 isolate smoke test", () => {
     const result = runInNodeV8Isolate(code);
 
     expect(result).toMatchObject({
+      agentsChecks: {
+        activeRolesAfterCompact: ["summary", "assistant"],
+        compactedCount: 3,
+        driverResumedNativeIds: [null, "iso-native-1"],
+        mcpStatus: "connected",
+        mcpToolNames: ["iso__ping"],
+        permBehavior: "deny",
+        reply1Status: "complete",
+        reply2Status: "complete",
+        sandboxActivityStatus: "running",
+        skillLoadedName: "iso-skill",
+      },
       artifactChecks: {
         deliveredStatus: 200,
         deliveredText: "world-2",
