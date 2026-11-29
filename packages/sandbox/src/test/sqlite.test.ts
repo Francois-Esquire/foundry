@@ -1,10 +1,7 @@
 import { copyFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
-import {
-  type ChildScript,
-  startScript,
-} from "@foundry/lib/testing/child-script";
+import { type ChildScript, startScript } from "@foundry/lib/testing";
 import { createContainers } from "@foundry/sandbox";
 import type { ContainerRow, ContainerStoreWrite } from "@foundry/sandbox/store";
 import { SqliteContainerStore } from "@foundry/sandbox/store/sqlite";

@@ -21,7 +21,7 @@ import {
   withFileLock,
 } from "@foundry/lib/node/file-lock";
 import { thisProcess } from "@foundry/lib/node/process-identity";
-import { anotherStart } from "@foundry/lib/testing/process-identity";
+import { anotherStart } from "@foundry/lib/testing";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { exitedPid, lockedBy } from "./helpers/locks";
 

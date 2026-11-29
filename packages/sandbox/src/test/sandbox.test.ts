@@ -1,4 +1,4 @@
-import { storageChecks } from "@foundry/core/testing/storage";
+import { storageChecks } from "@foundry/core/testing";
 import {
   createContainers,
   normalizeSandboxPath,

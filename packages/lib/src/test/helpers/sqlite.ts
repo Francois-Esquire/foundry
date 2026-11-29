@@ -9,8 +9,8 @@ import type { LibSQLDatabase } from "drizzle-orm/libsql";
 import { drizzle } from "drizzle-orm/libsql";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import { getTableConfig, SQLiteColumn } from "drizzle-orm/sqlite-core";
-import { afterAll, afterEach } from "vitest";
-import type { SqliteDatabase } from "../sqlite";
+import { onTestFinished } from "vitest";
+import type { SqliteDatabase } from "../../sqlite";
 
 export type TestDatabase = SqliteDatabase;
 
@@ -43,7 +43,6 @@ export function libsqlDatabases(
   location: DatabaseLocation,
   { name, tables }: LibsqlDatabasesOptions
 ): LibsqlDatabases {
-  const clients: Client[] = [];
   const connections = new WeakMap<
     LibSQLDatabase,
     { readonly client: Client; readonly url: string }
@@ -51,25 +50,29 @@ export function libsqlDatabases(
   let directory: Promise<string> | undefined;
   let count = 0;
 
-  afterEach(() => {
-    for (const client of clients.splice(0)) {
-      client.close();
-    }
-  });
-  afterAll(async () => {
+  function temporaryDirectory(): Promise<string> {
     if (directory !== undefined) {
-      await rm(await directory, { force: true, recursive: true });
+      return directory;
     }
-  });
+    onTestFinished(async () => {
+      const created = directory;
+      directory = undefined;
+      if (created !== undefined) {
+        await rm(await created, { force: true, recursive: true });
+      }
+    });
+    directory = mkdtemp(join(tmpdir(), `foundry-${name}-`));
+    return directory;
+  }
 
   async function url(): Promise<string> {
     if (location === "memory") {
       return ":memory:";
     }
-    directory ??= mkdtemp(join(tmpdir(), `foundry-${name}-`));
+    const created = temporaryDirectory();
     count += 1;
     const file = `${name}-${count}.db`;
-    return `file:${join(await directory, file)}`;
+    return `file:${join(await created, file)}`;
   }
 
   function connect(at: string, options: ConnectOptions = {}): LibSQLDatabase {
@@ -78,7 +81,7 @@ export function libsqlDatabases(
       url: at,
       ...(busyTimeout === undefined ? {} : { timeout: busyTimeout }),
     });
-    clients.push(client);
+    onTestFinished(() => client.close());
     const database =
       onQuery === undefined
         ? drizzle(client)

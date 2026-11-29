@@ -4,7 +4,7 @@ import {
   StorageApplicationError,
   StorageConflictError,
 } from "@foundry/core/storage";
-import { storageChecks } from "@foundry/core/testing/storage";
+import { storageChecks } from "@foundry/core/testing";
 import {
   InvalidWorkspaceInputError,
   polling,

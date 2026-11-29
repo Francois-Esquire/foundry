@@ -13,7 +13,7 @@ import {
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { storageChecks } from "@foundry/core/testing/storage";
+import { storageChecks } from "@foundry/core/testing";
 import {
   type Container,
   type ContainerSpecInput,

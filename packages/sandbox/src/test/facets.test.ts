@@ -7,7 +7,7 @@ import {
   createCloudFakeDriver,
   createFakeDriver,
 } from "@foundry/sandbox/testing";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { fakeFetch } from "./helpers/fetch";
 
 const SPEC: ContainerSpecInput = {
@@ -84,6 +84,7 @@ describe("a container's facets", () => {
       },
     });
     const root = await mkdtemp(join(tmpdir(), "sandbox-facets-"));
+    onTestFinished(() => rm(root, { force: true, recursive: true }));
     const containers = createContainers({
       driver: runtime,
       instanceLabel: "closed",
@@ -162,7 +163,6 @@ describe("a container's facets", () => {
       ).rejects.toMatchObject({ code: "invalid_transition" });
     }
     await containers.shutdown();
-    await rm(root, { force: true, recursive: true });
   });
 
   it.each(["close", "restart", "shutdown"] as const)(
@@ -268,6 +268,7 @@ describe("a container's facets", () => {
 
   it("scopes unmounting to the container's own mounts, and gives no volumes without mounts", async () => {
     const root = await mkdtemp(join(tmpdir(), "sandbox-mounts-"));
+    onTestFinished(() => rm(root, { force: true, recursive: true }));
     const containers = createContainers({
       driver: createFakeDriver(),
       instanceLabel: "mounts",
@@ -294,6 +295,5 @@ describe("a container's facets", () => {
       "no mounts, no volumes"
     ).toBeUndefined();
     await containers.shutdown();
-    await rm(root, { force: true, recursive: true });
   });
 });

@@ -388,7 +388,7 @@ events once, in order, as they were when `commit` was called, and none for
 a commit that fails. The package runs it against
 the memory store and against the SQLite store on libSQL, in memory and on a
 file, with tables created from `./store/tables` by `createTables` from
-`@foundry/lib/testing/sqlite`.
+`@foundry/lib/testing`.
 
 Tests live in `src/test/`. The build emits declarations; runtime exports resolve
 to TypeScript source. Run lint and formatting checks from the repository root.

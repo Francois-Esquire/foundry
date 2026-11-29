@@ -15,8 +15,8 @@ native inventory includes `created`, `starting`, and `paused` states. The
 `Containers` instance stops active VMs before removing them. Install a matching
 0.7.16 native runtime; 0.6 runtimes cannot launch the 0.7 SDK's `msb machine`
 entry point. The driver checks the embedded executable version and its
-`install()` method uses `installRuntime` with the pinned version. Integration
-setup requires an isolated `MSB_HOME` and installs the same runtime.
+`install()` method uses `installRuntime` with the pinned version. The
+integration run installs the same runtime into an isolated `MSB_HOME`.
 Denied network requests keep the previous dropped-connection behavior; the
 adapter disables the SDK's new HTTP 403 denial responses.
 
@@ -668,17 +668,20 @@ bun run validate
 Integration tests are uncached and require the native runtime and local port
 access. Turbo forwards `MSB_HOME` when a separate runtime home is configured.
 
-To install the SDK's matching runtime in a separate directory, set `MSB_HOME`
-to an absolute path and keep it set for the test run:
+The integration project checks for the SDK's matching runtime before any test
+runs (`src/test/setup.integration.ts`, which calls `ensureMicrosandboxRuntime`
+from the test helpers). When the runtime is missing and
+`MSB_HOME` is set to an absolute path, the run installs it there:
 
 ```sh
 export MSB_HOME="$HOME/.microsandbox-foundry-integration"
-bun run --cwd packages/sandbox setup:integration
 bun run --cwd packages/sandbox test:integration
 ```
 
-Setup downloads the runtime binaries. It requires `MSB_HOME` explicitly to avoid
-replacing the shared runtime installation.
+Installing downloads the runtime binaries. The run installs only into an
+explicit `MSB_HOME`, so it never replaces the shared runtime installation.
+Without `MSB_HOME` and without a matching runtime, the run stops before the
+first test.
 
 `integration/stdio.test.ts` mounts this package read-only and checks `ls`,
 `cat`, command errors, and interactive output before the next input is sent.

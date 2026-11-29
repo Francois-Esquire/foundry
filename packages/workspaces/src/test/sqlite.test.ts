@@ -1,5 +1,5 @@
 import { SQLITE_D1_MAX_PARAMETERS } from "@foundry/lib/sqlite";
-import { execInAnotherProcess } from "@foundry/lib/testing/sqlite-process";
+import { execInAnotherProcess } from "@foundry/lib/testing";
 import {
   WorkspaceCatalog,
   type WorkspaceEntry,

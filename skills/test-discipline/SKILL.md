@@ -240,9 +240,12 @@ whatever a run starts, the run also stops.
   test in the run. Anything a single suite needs goes in that suite's
   `beforeEach`.
 
-A setup file may call helpers. The rule that helpers register no hooks
-still holds: the setup file registers the hook and calls the helper inside
-it.
+A setup file holds no logic of its own. The work is an exported function in
+`helpers/`, and the setup file only says when it runs. For setup around
+each test, it registers the hook and calls the helper inside it. For setup
+that happens once per run, such as installing a runtime, it exports the
+`setup` and `teardown` functions Vitest calls and has them call the helper.
+Helpers still register no hooks.
 
 ## Setup and helpers
 

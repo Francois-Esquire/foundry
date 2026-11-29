@@ -15,6 +15,7 @@ export default defineConfig({
       },
       {
         test: {
+          globalSetup: ["src/test/setup.integration.ts"],
           globals: true,
           include: ["src/test/integration/**/*.test.ts"],
           name: "integration",

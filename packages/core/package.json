@@ -36,10 +36,10 @@
       "import": "./src/storage.ts",
       "default": "./src/storage.ts"
     },
-    "./testing/storage": {
-      "types": "./dist/testing/storage.d.ts",
-      "import": "./src/testing/storage.ts",
-      "default": "./src/testing/storage.ts"
+    "./testing": {
+      "types": "./dist/test/helpers/index.d.ts",
+      "import": "./src/test/helpers/index.ts",
+      "default": "./src/test/helpers/index.ts"
     }
   },
   "files": [

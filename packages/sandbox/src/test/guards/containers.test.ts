@@ -1,6 +1,7 @@
 import {
   CONTAINER_STORE_LABEL,
   type ContainerSpecInput,
+  createContainers,
 } from "@foundry/sandbox";
 import type { ContainerStore } from "@foundry/sandbox/store";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
@@ -17,6 +18,7 @@ import {
   relabel,
   remaining,
 } from "../helpers/containers";
+import { fakeFetch } from "../helpers/fetch";
 import { RecordingStore } from "../helpers/recording-store";
 import { libsqlDatabases } from "../helpers/sqlite";
 
@@ -472,5 +474,137 @@ describe.each(STORES)("containers over the %s store", (_name, opener) => {
       ]);
       await reopened.close();
     });
+  });
+});
+
+describe("services and watchers over time", () => {
+  it("waits for readiness, gives up on time, settles exits, and stops polling when the container goes", async () => {
+    vi.useFakeTimers();
+    let listening = false;
+    const containers = createContainers({
+      driver: createFakeDriver({ probePort: () => listening }),
+      fetch: fakeFetch(() => Promise.reject(new Error("connection refused"))),
+      instanceLabel: "clock",
+    });
+    const container = await containers.start({ expose: [{ port: 3000 }] });
+    const { services } = container;
+    if (services === undefined) {
+      throw new Error("expected services");
+    }
+
+    const slow = services.start({
+      argv: ["serve"],
+      id: "slow",
+      readiness: { intervalMs: 100, kind: "tcp", port: 3000, timeoutMs: 1000 },
+    });
+    await vi.advanceTimersByTimeAsync(250);
+    expect((await services.list())[0]?.status, "still starting").toBe(
+      "starting"
+    );
+    listening = true;
+    await vi.advanceTimersByTimeAsync(100);
+    const ready = await slow;
+    expect(
+      [ready.status, typeof ready.readyAt],
+      "ready once it listens"
+    ).toEqual(["ready", "number"]);
+
+    const late = services.start({
+      argv: ["serve"],
+      id: "late",
+      readiness: { kind: "http", port: 3000, timeoutMs: 300 },
+      terminationGraceMs: 0,
+    });
+    const refused = expect(late, "never ready").rejects.toThrow(
+      "did not become ready before timeout"
+    );
+    await vi.advanceTimersByTimeAsync(1000);
+    await refused;
+    expect(
+      (await services.list()).map((each) => each.id),
+      "a service that never came up is forgotten"
+    ).toEqual(["slow"]);
+
+    let changes = 0;
+    await container.files.watch?.(
+      ".",
+      () => {
+        changes += 1;
+      },
+      () => undefined
+    );
+    const closed = await container.files.watch?.(
+      ".",
+      () => {
+        changes += 100;
+      },
+      () => undefined
+    );
+    await closed?.close();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(changes, "guest storage is polled").toBe(2);
+    await container.close();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(changes, "polling ends with the container").toBe(2);
+
+    const settling = createContainers({
+      driver: createFakeDriver({
+        process: (argv) => {
+          if (argv[0] === "lost") {
+            throw new Error("exec session ended without exit event");
+          }
+          return argv[0] === "crash"
+            ? { exitCode: 1, stderr: "boom", stdout: "" }
+            : new Promise<never>(() => undefined);
+        },
+      }),
+      instanceLabel: "settling",
+    });
+    const host = await settling.start({ expose: [{ port: 3000 }] });
+    const crashing = host.services?.start({
+      argv: ["crash"],
+      id: "crash",
+      readiness: { kind: "http", port: 3000, timeoutMs: 1000 },
+    });
+    const exited = expect(crashing, "exits before readiness").rejects.toThrow(
+      "exited before readiness"
+    );
+    await vi.advanceTimersByTimeAsync(10);
+    await exited;
+    const lost = await host.services?.start({
+      argv: ["lost"],
+      id: "lost",
+      readiness: { kind: "started" },
+    });
+    expect(
+      await lost?.wait(),
+      "a lost session settles as killed"
+    ).toMatchObject({
+      exitCode: 137,
+      terminationRequested: false,
+    });
+    expect(lost?.status, "lost").toBe("exited");
+    expect(
+      await lost?.terminate(),
+      "terminating a settled service"
+    ).toMatchObject({ exitCode: 137 });
+    const done = await host.services?.start({
+      argv: ["crash"],
+      id: "done",
+      readiness: { kind: "started" },
+    });
+    expect(await done?.wait(), "output kept apart from control").toMatchObject({
+      exitCode: 1,
+      stderr: "boom",
+      terminationRequested: false,
+    });
+    const quick = await host.processes?.start(["crash"]);
+    expect(
+      [await quick?.wait(), quick?.status],
+      "a process that exits"
+    ).toEqual([{ exitCode: 1, stderr: "boom", stdout: "" }, "exited"]);
+    await quick?.terminate();
+    await settling.shutdown();
+    await containers.shutdown();
   });
 });
