@@ -78,11 +78,13 @@ export async function runningInstallation(
     now: initial.createdAt,
     version,
   });
-  const installation = await store.beginInstallationTransition({
+  const installation = await store.startInstallation({
+    by: "user",
     expectedGeneration: 0,
+    holder: "host",
     installationId: initial.id,
+    leaseExpiresAt: null,
     now: START + 60_000,
-    status: "starting",
   });
   const grants = new Map<string, GrantId>();
   for (const selection of selections) {

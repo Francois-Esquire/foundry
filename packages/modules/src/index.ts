@@ -103,10 +103,11 @@ export {
   moduleManifestJsonSchema,
 } from "./manifest-schema";
 export {
-  type BeginInstallationTransitionInput,
+  type AttachInstallationInput,
   type CreateInstallationInput,
   type DeleteInstallationInput,
   type DeleteModuleInput,
+  type HeldInstallationInput,
   type InstallationGrant,
   type InstallationTransitionInput,
   type ListInstallationsInput,
@@ -118,13 +119,16 @@ export {
   type ModulesOptions,
   type ModuleUnit,
   type RegisterModuleInput,
+  type RenewInstallationLeaseInput,
   type RetainedManifest,
   type RetainManifestInput,
   type SelectedVersion,
   type SelectInstallationVersionInput,
   type SetInstallationContainerIdInput,
-  type SetInstallationLeaseInput,
-  type SettleInstallationStatusInput,
+  type SettleInstallationInput,
+  type StartInstallationInput,
+  type StopInstallationCause,
+  type StopInstallationInput,
 } from "./modules";
 export {
   encodeModulePackage,

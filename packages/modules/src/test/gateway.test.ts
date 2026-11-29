@@ -760,11 +760,13 @@ describe("the Module Gateway serving a Program", () => {
       { invoked: invoked(), refusedEffects },
       "only admitted requests reach a provider"
     ).toEqual({ invoked: ["e", "f"], refusedEffects: [] });
-    await host.store.settleInstallationStatus({
+    await host.store.stopInstallation({
+      by: "user",
       expectedGeneration: host.runtime.generation,
+      holder: "host",
       installationId: host.runtime.installationId,
+      leaseExpiresAt: null,
       now: START + 180_000,
-      status: "failed",
     });
     transport.push(invoke("z", "notify", { title: "Hi" }));
     expect(await transport.reply("z"), "stopped Installation").toMatchObject({

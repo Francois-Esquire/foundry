@@ -1,7 +1,3 @@
-import {
-  isProcessIdentity,
-  type ProcessIdentity,
-} from "@foundry/lib/process-identity";
 import type { BackgroundTasks } from "../background-tasks";
 import type { InstallationId } from "../domain";
 import type { ModuleCommands } from "../modules";
@@ -14,11 +10,6 @@ export interface TeardownRecord {
   generation: number;
   readonly retry: () => Promise<void>;
   readonly task: Promise<void>;
-}
-
-interface LateTeardown {
-  readonly failed?: (generation: number) => Promise<unknown>;
-  readonly settled?: (generation: number) => Promise<unknown>;
 }
 
 export type TeardownObservation =
@@ -48,8 +39,8 @@ export class ProgramTeardownTracker {
     this.#store = options.store;
   }
 
-  has(installationId: InstallationId): boolean {
-    return this.#records.has(installationId);
+  get(installationId: InstallationId): TeardownRecord | undefined {
+    return this.#records.get(installationId);
   }
 
   entries(): [InstallationId, TeardownRecord][] {
@@ -107,30 +98,42 @@ export class ProgramTeardownTracker {
   async observe(
     installationId: InstallationId,
     record: TeardownRecord,
-    late: LateTeardown = {}
+    onSettled: (generation: number) => Promise<unknown>
   ): Promise<TeardownObservation> {
     const observed = await observeTeardown(record.task, this.#observationMs);
     if (observed.kind === "settled") {
-      this.#records.delete(installationId);
-    } else if (observed.kind === "pending") {
+      return await this.#settle(installationId, record, onSettled);
+    }
+    if (observed.kind === "pending") {
       this.#background.track(
         record.task.then(
           async () => {
             if (this.#records.get(installationId) !== record) {
               return;
             }
-            this.#records.delete(installationId);
-            await late.settled?.(record.generation);
+            await this.#settle(installationId, record, onSettled);
           },
-          async () => {
-            if (this.#records.get(installationId) === record) {
-              await late.failed?.(record.generation);
-            }
-          }
+          () => undefined
         )
       );
     }
     return observed;
+  }
+
+  async #settle(
+    installationId: InstallationId,
+    record: TeardownRecord,
+    onSettled: (generation: number) => Promise<unknown>
+  ): Promise<TeardownObservation> {
+    try {
+      await onSettled(record.generation);
+    } catch (error) {
+      return { error, kind: "failed" };
+    }
+    if (this.#records.get(installationId) === record) {
+      this.#records.delete(installationId);
+    }
+    return { kind: "settled" };
   }
 
   async boundedClose(
@@ -238,33 +241,4 @@ export function settledTransitionNotifier(
       );
     }
   };
-}
-
-const PROCESS_HOLDER_PREFIX = "proc:";
-const DIGITS = /^\d+$/;
-
-export function encodeProcessHolder(identity: ProcessIdentity): string {
-  return `${PROCESS_HOLDER_PREFIX}${String(identity.pid)}:${identity.started ?? ""}`;
-}
-
-export function decodeProcessHolder(holder: string): ProcessIdentity | null {
-  if (!holder.startsWith(PROCESS_HOLDER_PREFIX)) {
-    return null;
-  }
-  const rest = holder.slice(PROCESS_HOLDER_PREFIX.length);
-  const separator = rest.indexOf(":");
-  if (separator <= 0) {
-    return null;
-  }
-  const pidText = rest.slice(0, separator);
-  if (!DIGITS.test(pidText)) {
-    return null;
-  }
-  const pid = Number(pidText);
-  const startedText = rest.slice(separator + 1);
-  const candidate: ProcessIdentity = {
-    pid,
-    started: startedText.length === 0 ? null : startedText,
-  };
-  return isProcessIdentity(candidate) ? candidate : null;
 }
