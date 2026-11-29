@@ -5,10 +5,10 @@ import { MemorySessionStore } from "@foundry/agents/store/memory";
 import { Artifacts } from "@foundry/artifacts";
 import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import { stopOrphans } from "@foundry/lib/node/orphans";
-import { holdModelsDev } from "@foundry/models/catalog/models-dev-source";
 import { createContainers } from "@foundry/sandbox/node";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
 import { createFakeDriver } from "@foundry/sandbox/testing";
+import { createModelsDevFeed } from "@foundry/usage/pricing";
 import { workspaces } from "@foundry/workspaces/node";
 import { type GitRun, git } from "@foundry/workspaces/node/git";
 import { Catalog, type CollectInput } from "~/authoring/catalog";
@@ -21,6 +21,7 @@ import { guestAuth } from "~/host/guest/credentials";
 import { FIRST_PARTY_DRIVERS } from "~/host/guest/drivers";
 import { prepareGuest } from "~/host/guest/prepare";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
+import { workspacePromptSources } from "~/host/prompt-sources";
 import { skillResolver } from "~/host/skills";
 import { ensureWorktreeDir, nodeGitAt } from "~/host/workspaces";
 import { Registry } from "~/lib/definitions/registry";
@@ -98,19 +99,30 @@ export function testEngine(options: TestEngineOptions = {}): Engine {
   const root = given.root ?? process.cwd();
   const workspaceId = given.workspaceId ?? "test";
   const home = given.home ?? NO_HOME;
+  const environment = given.environment ?? environmentSnapshot();
+  const modelsDevUrl = Object.hasOwn(environment, "FOUNDRY_MODELS_DEV_URL")
+    ? environment.FOUNDRY_MODELS_DEV_URL
+    : undefined;
   const instances = testInstances(options);
   const engineOptions: EngineOptions = {
     commandRunner,
     createMcpClient: createNodeMcpClient,
     ensureWorktreeDir,
-    environment: environmentSnapshot(),
+    environment,
     gitAt: nodeGitAt(instances.git),
-    holdModelsDev,
     home,
     liveness: NODE_OWNER_LIVENESS,
     ...(given.state === undefined
       ? {}
       : { outputSink: new FileRunOutputSink(given.state) }),
+    ...(given.priceFeed === undefined
+      ? {
+          priceFeed: createModelsDevFeed(
+            modelsDevUrl === undefined ? {} : { url: modelsDevUrl }
+          ),
+        }
+      : {}),
+    promptSources: workspacePromptSources({ home }),
     readFeedMedia,
     resolveFeedMedia,
     root,

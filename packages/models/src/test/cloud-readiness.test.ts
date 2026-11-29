@@ -2,15 +2,6 @@ import type { LanguageModelV4, LanguageModelV4Usage } from "@ai-sdk/provider";
 import { generateText } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  enrichFromModelsDev,
-  indexModelsDev,
-  type ModelsDevCatalog,
-} from "../catalog/models-dev";
-import {
-  fetchModelsDevCatalog,
-  loadedModelsDev,
-} from "../catalog/models-dev-source";
 import { deferredLanguageModel } from "../deferred-language-model";
 import { createCodexDriver } from "../drivers/codex";
 import { createPiDriver } from "../drivers/pi";
@@ -191,70 +182,6 @@ describe("per-instance Models observability isolation", () => {
     expect(
       disabledModels.beginTurnObservation({}, { enabled: true })
     ).not.toBeNull();
-  });
-});
-
-describe("stateless fetchModelsDevCatalog & pre-indexed enrichFromModelsDev", () => {
-  it("fetches with injected fetch without mutating singleton state or scheduling retry timers", async () => {
-    vi.useFakeTimers();
-    const seenUrls: string[] = [];
-    const failingFetch = vi.fn(async (input: RequestInfo | URL) => {
-      seenUrls.push(String(input));
-      throw new Error("network down");
-    });
-
-    const failed = await fetchModelsDevCatalog({
-      fetch: failingFetch,
-      timeoutMs: 1000,
-      url: "https://mirror.example/catalog.json",
-    });
-    expect(failed).toBeUndefined();
-    expect(seenUrls).toEqual(["https://mirror.example/catalog.json"]);
-    expect(vi.getTimerCount()).toBe(0);
-    expect(loadedModelsDev()).toBeUndefined();
-
-    const okFetch = vi.fn(async () =>
-      Response.json({
-        models: { "openai/gpt-5-mini": { name: "GPT-5 mini" } },
-        providers: {
-          openai: {
-            models: { "gpt-5-mini": { cost: { input: 0.25, output: 2 } } },
-          },
-        },
-      })
-    );
-    const catalog = await fetchModelsDevCatalog({
-      fetch: okFetch,
-      timeoutMs: 1000,
-    });
-    expect(catalog?.["openai/gpt-5-mini"]?.cost).toEqual({
-      input: 0.25,
-      output: 2,
-    });
-    expect(loadedModelsDev()).toBeUndefined();
-  });
-
-  it("enriches from a pre-built ModelsDevIndex without re-indexing", () => {
-    const catalog: ModelsDevCatalog = {
-      "openai/gpt-5-mini": {
-        cost: { input: 0.25, output: 2 },
-        name: "GPT-5 mini",
-        reasoning: true,
-      },
-    };
-    const index = indexModelsDev(catalog);
-    const [enriched] = enrichFromModelsDev(
-      [{ id: "gpt-5-mini", kind: "text", modelId: "openai/gpt-5-mini" }],
-      index
-    );
-    expect(enriched).toEqual({
-      capabilities: { reasoning: true },
-      costs: { input: 0.25, output: 2 },
-      id: "gpt-5-mini",
-      kind: "text",
-      label: "GPT-5 mini",
-      modelId: "openai/gpt-5-mini",
-    });
   });
 });
 

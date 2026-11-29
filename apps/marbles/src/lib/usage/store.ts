@@ -83,6 +83,7 @@ const cost = z.discriminatedUnion("kind", [
 
 const base = z.object({
   agentId: text,
+  billing: z.enum(["allowance", "metered", "prepaid", "credits"]).optional(),
   completedAt: count,
   cost,
   durationMs: count.optional(),

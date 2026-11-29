@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { assemble, claudeCode, Parser, prompts } from "..";
+import { assemble, Parser } from "..";
+import { claudeCode } from "../providers/claude-code";
 
+const prompts = assemble({ dialects: { claude: claudeCode } });
 const parser = new Parser(claudeCode);
 const LONG_PUNCTUATION_RUN = 50_000;
 const EMPTY_SHELL_MARKERS = 120_000;
@@ -20,15 +22,15 @@ function kinds(text: string): string[] {
 
 describe("claude-code dialect", () => {
   it("reads a skill invocation with its arguments when it opens the message", () => {
-    const prompt = prompts.claude("/code-review ultra 123");
-    expect(prompt.references).toEqual([
+    const rendered = prompts.claude("/code-review ultra 123");
+    expect(rendered.references).toEqual([
       expect.objectContaining({
         arguments: "ultra 123",
         kind: "skill",
         name: "code-review",
       }),
     ]);
-    expect(prompt.tokens[0]?.text).toBe("/code-review");
+    expect(rendered.tokens[0]?.text).toBe("/code-review");
   });
 
   it("reads a skill named anywhere in the text, and plugin namespaces", () => {
@@ -68,21 +70,21 @@ describe("claude-code dialect", () => {
   });
 
   it("mentions a subagent in its quoted form", () => {
-    const prompt = prompts.claude(
+    const rendered = prompts.claude(
       '@"code-reviewer (agent)" look at the changes'
     );
-    expect(prompt.references).toEqual([
+    expect(rendered.references).toEqual([
       expect.objectContaining({ kind: "agent", name: "code-reviewer" }),
     ]);
-    expect(prompt.tokens[0]?.text).toBe('@"code-reviewer (agent)"');
+    expect(rendered.tokens[0]?.text).toBe('@"code-reviewer (agent)"');
   });
 
   it("reads argument placeholders, variables, and inline shell in a template", () => {
-    const prompt = template.claude(
+    const rendered = template.claude(
       // biome-ignore lint/suspicious/noTemplateCurlyInString: harness variable syntax, not a JS placeholder.
       "Migrate $ARGUMENTS[0] from $1 to $target in ${CLAUDE_SKILL_DIR}. Diff: !`gh pr diff` and $ARGUMENTS."
     );
-    expect(prompt.references.map((reference) => reference.kind)).toEqual([
+    expect(rendered.references.map((reference) => reference.kind)).toEqual([
       "argument",
       "argument",
       "argument",
@@ -90,39 +92,39 @@ describe("claude-code dialect", () => {
       "shell",
       "argument",
     ]);
-    expect(prompt.references[0]).toMatchObject({
+    expect(rendered.references[0]).toMatchObject({
       selector: { by: "position", index: 0 },
     });
-    expect(prompt.references[1]).toMatchObject({
+    expect(rendered.references[1]).toMatchObject({
       selector: { by: "position", index: 1 },
     });
-    expect(prompt.references[2]).toMatchObject({
+    expect(rendered.references[2]).toMatchObject({
       selector: { by: "name", name: "target" },
     });
-    expect(prompt.references[3]).toMatchObject({ name: "CLAUDE_SKILL_DIR" });
-    expect(prompt.references[4]).toMatchObject({ command: "gh pr diff" });
-    expect(prompt.references[5]).toMatchObject({ selector: { by: "all" } });
-    expect(prompt.diagnostics).toEqual([]);
+    expect(rendered.references[3]).toMatchObject({ name: "CLAUDE_SKILL_DIR" });
+    expect(rendered.references[4]).toMatchObject({ command: "gh pr diff" });
+    expect(rendered.references[5]).toMatchObject({ selector: { by: "all" } });
+    expect(rendered.diagnostics).toEqual([]);
   });
 
   it("warns when template-only notation appears in a message", () => {
     // biome-ignore lint/suspicious/noTemplateCurlyInString: harness variable syntax, not a JS placeholder.
-    const prompt = prompts.claude("Log $ARGUMENTS to ${CLAUDE_SESSION_ID}");
-    expect(prompt.diagnostics.map((d) => [d.code, d.severity])).toEqual([
+    const rendered = prompts.claude("Log $ARGUMENTS to ${CLAUDE_SESSION_ID}");
+    expect(rendered.diagnostics.map((d) => [d.code, d.severity])).toEqual([
       ["template-only", "warning"],
       ["template-only", "warning"],
     ]);
-    expect(prompt.ok).toBe(true);
+    expect(rendered.ok).toBe(true);
   });
 
   it("flags a variable the harness does not provide", () => {
     // biome-ignore lint/suspicious/noTemplateCurlyInString: harness variable syntax, not a JS placeholder.
-    const prompt = template.claude("${NOPE}");
-    expect(prompt.diagnostics[0]).toMatchObject({
+    const rendered = template.claude("${NOPE}");
+    expect(rendered.diagnostics[0]).toMatchObject({
       code: "unresolved-reference",
       severity: "error",
     });
-    expect(prompt.ok).toBe(false);
+    expect(rendered.ok).toBe(false);
   });
 
   it("warns that a command is consumed by the harness", () => {

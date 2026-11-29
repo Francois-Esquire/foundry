@@ -1,13 +1,14 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are TypeScript and prompt source under test, so `${…}` is meant literally.
 import { readFileSync } from "node:fs";
 import {
-  claudeCode,
-  codex,
   type Dialect,
+  foundry,
   HIGHLIGHT_SCOPES,
   Parser,
-  pi,
 } from "@foundry/prompts";
+import { claudeCode } from "@foundry/prompts/providers/claude-code";
+import { codex } from "@foundry/prompts/providers/codex";
+import { pi } from "@foundry/prompts/providers/pi";
 import { describe, expect, it } from "vitest";
 import { grammars } from "../grammar";
 import {
@@ -75,6 +76,17 @@ const DIALECTS = [
     tag: "codex",
   },
   {
+    dialect: foundry,
+    samples: [
+      'Use $tdd and $plugin:skill on @src/auth.ts, then ask @"reviewer (agent)".',
+      "/review the diff",
+      "$ARGUMENTS $ARGUMENTS[1] $1 $FILE costs $$5",
+      "$$${amount}",
+      "say /review is plain mid-message",
+    ],
+    tag: "prompt",
+  },
+  {
     dialect: pi,
     samples: [
       "/skill:review the diff",
@@ -102,6 +114,16 @@ describe("tagged templates highlight what the parser reads", () => {
 });
 
 describe("tagged templates in TypeScript", () => {
+  it("highlights bare prompt tagged templates as Foundry dialect", async () => {
+    const source =
+      'const p = prompt`Use $tdd on @AGENTS.md and ask @"reviewer (agent)"`;';
+    expect(await highlight("typescript", source)).toEqual([
+      { kind: "skill", text: "$tdd" },
+      { kind: "file", text: "@AGENTS.md" },
+      { kind: "agent", text: '@"reviewer (agent)"' },
+    ]);
+  });
+
   it("reads any qualifier before the dialect member", async () => {
     const source = "const p = this.mine.codex`use $review`;";
     expect(await highlight("typescript", source)).toEqual([

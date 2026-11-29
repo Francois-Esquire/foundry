@@ -5,10 +5,11 @@ import type { Authorization } from "@foundry/authorization";
 import type { AuthorizationStore } from "@foundry/authorization/store";
 import type { ProcessIdentity } from "@foundry/lib/process-identity";
 import type { Models } from "@foundry/models";
-import type { ModelsDevHold } from "@foundry/models/catalog/models-dev-source";
 import type { Containers } from "@foundry/sandbox";
 import type { ContainerStore } from "@foundry/sandbox/store";
 import type { TaskStore } from "@foundry/tasks";
+import { createUsage, type Usage } from "@foundry/usage";
+import type { PriceFeed } from "@foundry/usage/pricing";
 import type { ChannelMessage } from "@foundry/workflows/channels";
 import type { BaseContext } from "@foundry/workflows/executable";
 import type { Output } from "ai";
@@ -105,6 +106,7 @@ import type { UsageStore } from "~/lib/usage/store";
 
 export interface CatalogIdentity {
   agentIdOf(agent: AgentLike<Output.Output>): string | undefined;
+  agentNames?(): ReadonlySet<string>;
   structuralIdentityOf(definition: AnyDefinition): string | undefined;
 }
 
@@ -131,7 +133,6 @@ export interface EngineOptions {
   };
   readonly gitAt?: (root: string) => WorkspaceGit | undefined;
   readonly handlerTimeout?: number;
-  readonly holdModelsDev?: () => ModelsDevHold;
   readonly home?: string;
   readonly leaseTtlMs?: number;
   readonly liveness?: OwnerLiveness;
@@ -139,8 +140,11 @@ export interface EngineOptions {
   readonly models: Models;
   readonly outputSink?: RunOutputSink;
   readonly pools?: Readonly<Record<string, PoolConfig>>;
+  readonly priceFeed?: PriceFeed;
   readonly print?: (line: string) => void;
+  readonly promptSources?: AgentsDeps["promptSources"];
   readonly providers?: ProviderConfiguration;
+  readonly providerUsage?: Usage;
   readonly readFeedMedia?: (path: string) => Promise<Uint8Array>;
   readonly records?: WorkspaceRecords;
   readonly recoveryLog?: RecoveryLog;
@@ -149,7 +153,7 @@ export interface EngineOptions {
   readonly runs?: RunStore;
   readonly sandboxGuest?: SandboxGuestSetup;
   readonly sessions: SessionStore;
-  readonly skills?: (set?: SkillSet) => Promise<Skill[]>;
+  readonly skills?: (set?: SkillSet, workspace?: string) => Promise<Skill[]>;
   readonly spawned?: string;
   readonly state?: string;
   readonly stopOrphans?: CrashRecoveryOptions["stopOrphans"];
@@ -174,6 +178,7 @@ export class Engine {
   readonly interactions: HarnessInteractions;
   readonly models: Models;
   readonly providers: ProviderConfiguration | undefined;
+  readonly providerUsage: Usage;
   readonly root: string;
   readonly sandboxes: SandboxesManager;
   readonly scopes: ReadonlyRunScopes;
@@ -233,7 +238,7 @@ export class Engine {
   #disposing: Promise<void> | undefined;
   readonly #unwatch: () => void;
   readonly #unwatchRecords: () => void;
-  readonly #prices: ModelsDevHold | undefined;
+  readonly #prices: PriceFeed | undefined;
 
   static worktreesFor(state: string): string {
     return joinPath(state, "worktrees");
@@ -250,6 +255,26 @@ export class Engine {
     };
   }
 
+  private static resolveProviderUsage(
+    options: EngineOptions,
+    prices: PriceFeed | undefined
+  ): Usage {
+    if (
+      options.providers !== undefined &&
+      options.providerUsage !== undefined &&
+      options.providers.usage !== options.providerUsage
+    ) {
+      throw new Error(
+        "Engine received both providers and a separate providerUsage; pass usage to ProviderConfiguration instead."
+      );
+    }
+    return (
+      options.providerUsage ??
+      options.providers?.usage ??
+      createUsage(prices === undefined ? {} : { catalog: prices.current })
+    );
+  }
+
   constructor(options: EngineOptions) {
     const { models, root, sessions, workspaceId } = options;
     const { spawned, state } = Engine.persistence(options);
@@ -257,8 +282,9 @@ export class Engine {
     const askable = options.askable ?? false;
     const { containers } = options;
     this.models = models;
-    this.#prices = options.holdModelsDev?.();
+    this.#prices = options.priceFeed;
     this.providers = options.providers;
+    this.providerUsage = Engine.resolveProviderUsage(options, this.#prices);
     this.#unwatch =
       options.providers?.watch((problem) => print(`[providers] ${problem}`)) ??
       (() => undefined);
@@ -290,11 +316,14 @@ export class Engine {
     const resolveAgentId = (
       agent: AgentLike<Output.Output>
     ): string | undefined => this.#catalog?.agentIdOf(agent);
+    const declaredAgents = (): ReadonlySet<string> | undefined =>
+      this.#catalog?.agentNames?.();
     this.workspaceId = workspaceId;
     this.context = contextOf(
       options,
       spawned,
       () => (this.disposed ? undefined : models),
+      () => (this.disposed ? undefined : this.providerUsage),
       resolveAgentId
     );
     this.worktrees =
@@ -392,7 +421,9 @@ export class Engine {
       agentIdOf: resolveAgentId,
       authorization: this.authorization,
       automations: this.automations,
+      ...(this.#prices === undefined ? {} : { catalog: this.#prices.current }),
       context: this.context,
+      declaredAgents,
       executions: this.#executions,
       interactions: this.interactions,
       sandboxes,
@@ -951,7 +982,7 @@ export class Engine {
     await close(() => this.workspaces.close());
     await close(() => this.sandboxes.close());
     this.#unwatch();
-    this.#prices?.release();
+    this.#prices?.dispose();
     await close(async () => {
       await this.providers?.dispose();
     });

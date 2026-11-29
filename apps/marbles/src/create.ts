@@ -13,12 +13,13 @@ import type { AuthorizationStore } from "@foundry/authorization/store";
 import { stopOrphans } from "@foundry/lib/node/orphans";
 import type { Provider } from "@foundry/models";
 import { Models } from "@foundry/models";
-import { holdModelsDev } from "@foundry/models/catalog/models-dev-source";
 import { DEFAULT_POOL } from "@foundry/queue";
 import type { Containers, Driver } from "@foundry/sandbox";
 import { createContainers } from "@foundry/sandbox";
 import type { ContainerStore } from "@foundry/sandbox/store";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
+import { createUsage } from "@foundry/usage";
+import { createModelsDevFeed, type PriceFeed } from "@foundry/usage/pricing";
 import type { WorkspaceStore } from "@foundry/workspaces/store";
 import { Catalog } from "~/authoring/catalog";
 import {
@@ -46,6 +47,7 @@ import { FIRST_PARTY_DRIVERS } from "~/host/guest/drivers";
 import { prepareGuest } from "~/host/guest/prepare";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { allowedMountRoots } from "~/host/mounts";
+import { workspacePromptSources } from "~/host/prompt-sources";
 import { skillResolver } from "~/host/skills";
 import {
   ensureWorktreeDir,
@@ -81,7 +83,6 @@ import type { LogLevel, LogOrigin } from "~/lib/shared/log";
 import type { UsageStore } from "~/lib/usage/store";
 import { DEFAULT_PROVIDERS } from "~/providers/defaults";
 import { FileRunOutputSink } from "~/state/output";
-import { initializeUsage } from "~/workspace/node-usage";
 
 installNodeContextRuntime();
 
@@ -273,17 +274,26 @@ function modelsFor(
   fallback?: ProviderStore
 ): {
   readonly models: Models;
+  readonly priceFeed: PriceFeed;
   readonly providers: ProviderConfiguration;
 } {
   const models = new Models();
+  const environment = options.environment ?? environmentSnapshot();
+  const modelsDevUrl = Object.hasOwn(environment, "FOUNDRY_MODELS_DEV_URL")
+    ? environment.FOUNDRY_MODELS_DEV_URL
+    : undefined;
+  const priceFeed = createModelsDevFeed(
+    modelsDevUrl === undefined ? {} : { url: modelsDevUrl }
+  );
   const fixed = options.providers;
   const providers = new ProviderConfiguration({
-    environment: options.environment ?? environmentSnapshot(),
+    environment,
     ...(fixed ? { fixed } : {}),
     liveEnv: () => process.env,
     models,
     plugins: pluginsFor(options),
     store: providerStoreFor(options, fallback),
+    usage: createUsage({ catalog: priceFeed.current }),
     ...(options.stateDir
       ? {
           workspace: {
@@ -297,7 +307,7 @@ function modelsFor(
   if (providers.configured) {
     providers.load();
   }
-  return { models, providers };
+  return { models, priceFeed, providers };
 }
 
 function injectedRecords(injected: WorkspaceStoreBundle) {
@@ -517,13 +527,13 @@ export function createEngine(options: CreateEngineOptions): Engine {
     createMcpClient: createNodeMcpClient,
     ensureWorktreeDir,
     gitAt: nodeGitAt(),
-    holdModelsDev,
     home,
     ...hostRuntimeOptions(options),
     ...(outputSink === undefined ? {} : { outputSink }),
     ...(options.log ? { log: options.log } : {}),
     ...modelsFor(options, assembled?.providers),
     print,
+    promptSources: workspacePromptSources({ home }),
     readFeedMedia,
     resolveFeedMedia,
     ...kept,
@@ -613,10 +623,7 @@ export function installDefaultRuntime(): void {
     return;
   }
   setDefaultRuntime(async () => {
-    const [engine] = await Promise.all([
-      Promise.resolve(createDefaultEngine()),
-      initializeUsage(),
-    ]);
+    const engine = createDefaultEngine();
     const problems =
       (await engine.providers
         ?.refresh()

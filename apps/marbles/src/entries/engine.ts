@@ -2,7 +2,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createNodeMcpClient } from "@foundry/agents/node";
 import { stopOrphans } from "@foundry/lib/node/orphans";
-import { holdModelsDev } from "@foundry/models/catalog/models-dev-source";
+import { createModelsDevFeed } from "@foundry/usage/pricing";
 import { withWorkspaceDatabase } from "~/database/managed";
 import { installNodeContextRuntime } from "~/host/async-context";
 import { commandRunner } from "~/host/command";
@@ -12,6 +12,7 @@ import { guestAuth } from "~/host/guest/credentials";
 import { FIRST_PARTY_DRIVERS } from "~/host/guest/drivers";
 import { prepareGuest } from "~/host/guest/prepare";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
+import { workspacePromptSources } from "~/host/prompt-sources";
 import { skillResolver } from "~/host/skills";
 import {
   ensureWorktreeDir,
@@ -30,6 +31,10 @@ function withNodeDefaults(
   state: string | undefined
 ): EngineOptions {
   const home = options.home ?? homedir();
+  const environment = options.environment ?? environmentSnapshot();
+  const modelsDevUrl = Object.hasOwn(environment, "FOUNDRY_MODELS_DEV_URL")
+    ? environment.FOUNDRY_MODELS_DEV_URL
+    : undefined;
   const outputSink =
     options.outputSink ??
     (state === undefined ? undefined : new FileRunOutputSink(state));
@@ -37,10 +42,17 @@ function withNodeDefaults(
     commandRunner,
     createMcpClient: createNodeMcpClient,
     ensureWorktreeDir,
-    environment: environmentSnapshot(),
+    environment,
     gitAt: nodeGitAt(options.git),
-    holdModelsDev,
     liveness: NODE_OWNER_LIVENESS,
+    ...(options.priceFeed === undefined
+      ? {
+          priceFeed: createModelsDevFeed(
+            modelsDevUrl === undefined ? {} : { url: modelsDevUrl }
+          ),
+        }
+      : {}),
+    promptSources: workspacePromptSources({ home }),
     readFeedMedia,
     resolveFeedMedia,
     sandboxGuest: {

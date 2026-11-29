@@ -1,13 +1,9 @@
 import { readdirSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
-import {
-  claudeCode,
-  codex,
-  type Dialect,
-  type PromptNames,
-  pi,
-  type Surface,
-} from "@foundry/prompts";
+import type { Dialect, PromptNames, Surface } from "@foundry/prompts";
+import { claudeCode } from "@foundry/prompts/providers/claude-code";
+import { codex } from "@foundry/prompts/providers/codex";
+import { pi } from "@foundry/prompts/providers/pi";
 
 const STOCK_DIALECTS: Readonly<Record<string, Dialect>> = {
   claude: claudeCode,
