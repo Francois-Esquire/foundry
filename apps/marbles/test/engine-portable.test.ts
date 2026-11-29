@@ -66,82 +66,89 @@ describe("portable Engine execution", () => {
       },
     } as unknown as Containers;
 
-    const engine = new Engine({
-      artifacts: new Artifacts({ store: new MemoryArtifactStore() }),
-      commandRunner: () => execSpy,
-      containers: fakeContainers,
-      createQueueClient: queueFactory,
-      environment: { PORTABLE_MODE: "1" },
-      leaseTtlMs: 30_000,
-      liveness,
-      models: new Models(),
-      outputSink,
-      print: () => undefined,
-      readFeedMedia: async () => new Uint8Array(),
-      records: new MemoryWorkspaceRecords(),
-      root: "/virtual/workspace",
-      sessions: new MemorySessionStore(),
-      skills: skillsSpy,
-      workspaceId: "ws-portable",
-      worktrees: "/virtual/worktrees",
-    });
-    engines.push(engine);
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      const engine = new Engine({
+        artifacts: new Artifacts({ store: new MemoryArtifactStore() }),
+        commandRunner: () => execSpy,
+        containers: fakeContainers,
+        createQueueClient: queueFactory,
+        environment: { PORTABLE_MODE: "1" },
+        leaseTtlMs: 30_000,
+        liveness,
+        models: new Models(),
+        outputSink,
+        print: () => undefined,
+        readFeedMedia: async () => new Uint8Array(),
+        records: new MemoryWorkspaceRecords(),
+        root: "/virtual/workspace",
+        sessions: new MemorySessionStore(),
+        skills: skillsSpy,
+        workspaceId: "ws-portable",
+        worktrees: "/virtual/worktrees",
+      });
+      engines.push(engine);
+      expect(fetchSpy).not.toHaveBeenCalled();
 
-    const runStep = step("greet").do(async (ctx) => {
-      const result = await ctx.exec(["echo", "hello"]);
-      return `ok:${result.stdout.trim()}`;
-    });
-    const wf = workflow("portable-wf").do(() => runStep());
-    engine.define(runStep);
-    engine.define(wf);
-    await engine.start();
+      const runStep = step("greet").do(async (ctx) => {
+        const result = await ctx.exec(["echo", "hello"]);
+        return `ok:${result.stdout.trim()}`;
+      });
+      const wf = workflow("portable-wf").do(() => runStep());
+      engine.define(runStep);
+      engine.define(wf);
+      await engine.start();
+      expect(fetchSpy).not.toHaveBeenCalled();
 
-    expect(queueFactory).toHaveBeenCalledTimes(1);
-    const queueCall = queueFactory.mock.calls[0]?.[0];
-    expect(queueCall?.leaseTtlMs).toBe(30_000);
-    expect(queueCall?.identity).toEqual(customIdentity);
+      expect(queueFactory).toHaveBeenCalledTimes(1);
+      const queueCall = queueFactory.mock.calls[0]?.[0];
+      expect(queueCall?.leaseTtlMs).toBe(30_000);
+      expect(queueCall?.identity).toEqual(customIdentity);
 
-    const launched = await engine.launch<string>("portable-wf", undefined);
-    const value = await launched.result;
-    expect(value).toBe("ok:from-injected-exec");
-    expect(execSpy).toHaveBeenCalledTimes(1);
+      const launched = await engine.launch<string>("portable-wf", undefined);
+      const value = await launched.result;
+      expect(value).toBe("ok:from-injected-exec");
+      expect(execSpy).toHaveBeenCalledTimes(1);
 
-    const records = outputSink.read(launched.id);
-    expect(records[0]).toMatchObject({
-      name: "portable-wf",
-      pid: 0,
-      runId: launched.id,
-      started: "worker:portable-1",
-      type: "start",
-    });
-    expect(records.at(-1)).toMatchObject({
-      status: "completed",
-      type: "end",
-    });
+      const records = outputSink.read(launched.id);
+      expect(records[0]).toMatchObject({
+        name: "portable-wf",
+        pid: 0,
+        runId: launched.id,
+        started: "worker:portable-1",
+        type: "start",
+      });
+      expect(records.at(-1)).toMatchObject({
+        status: "completed",
+        type: "end",
+      });
 
-    const controller = new AbortController();
-    engine.schedule({
-      input: null,
-      key: "portable-sched",
-      kind: "schedule",
-      label: "portable-sched",
-      trigger: { kind: "interval", ms: 60_000 },
-      workflow: "portable-wf",
-    });
-    const loop = runScheduler(engine, {
-      claimTtlMs: 15_000,
-      createClient: schedulerFactory,
-      liveness,
-      print: () => undefined,
-      signal: controller.signal,
-    });
-    await vi.waitFor(() => expect(schedulerFactory).toHaveBeenCalledTimes(1));
-    controller.abort();
-    await loop;
+      const controller = new AbortController();
+      engine.schedule({
+        input: null,
+        key: "portable-sched",
+        kind: "schedule",
+        label: "portable-sched",
+        trigger: { kind: "interval", ms: 60_000 },
+        workflow: "portable-wf",
+      });
+      const loop = runScheduler(engine, {
+        claimTtlMs: 15_000,
+        createClient: schedulerFactory,
+        liveness,
+        print: () => undefined,
+        signal: controller.signal,
+      });
+      await vi.waitFor(() => expect(schedulerFactory).toHaveBeenCalledTimes(1));
+      controller.abort();
+      await loop;
 
-    const schedCall = schedulerFactory.mock.calls[0]?.[0];
-    expect(schedCall?.claimTtlMs).toBe(15_000);
-    expect(schedCall?.identity).toEqual(customIdentity);
+      const schedCall = schedulerFactory.mock.calls[0]?.[0];
+      expect(schedCall?.claimTtlMs).toBe(15_000);
+      expect(schedCall?.identity).toEqual(customIdentity);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it("createMcpServer bundles with zero Node built-ins for non-Node runtimes", async () => {

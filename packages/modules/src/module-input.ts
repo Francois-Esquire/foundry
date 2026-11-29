@@ -1,6 +1,12 @@
 import type { ModuleId } from "./domain";
 import { ModuleStoreConflictError } from "./errors";
-import type { Installation, Module, StoredManifest } from "./records";
+import type {
+  Installation,
+  InstallationFields,
+  Module,
+  StoredManifest,
+} from "./records";
+import { installationSchema } from "./records";
 import type {
   ModuleStore,
   ModuleStoreDurability,
@@ -26,8 +32,6 @@ export const TARGET_SHAPE = {
 } as const;
 export const TRANSITION_SHAPE = {
   ...TARGET_SHAPE,
-  expectedHolder: "value",
-  expectedLeaseExpiresAt: "value",
   now: "value",
 } as const;
 export const VERSION_SHAPE = {
@@ -167,19 +171,22 @@ export function copyModule(value: Module): Module {
   return Object.freeze({ artifactId: value.artifactId, id: value.id });
 }
 
-export function copyInstallation(value: Installation): Installation {
-  return Object.freeze({
-    containerId: value.containerId,
-    contentId: value.contentId,
-    createdAt: value.createdAt,
-    generation: value.generation,
-    holder: value.holder,
-    id: value.id,
-    leaseExpiresAt: value.leaseExpiresAt,
-    moduleId: value.moduleId,
-    runtimeInstanceId: value.runtimeInstanceId,
-    startAttempts: value.startAttempts,
-    status: value.status,
-    updatedAt: value.updatedAt,
-  });
+export function copyInstallation(value: InstallationFields): Installation {
+  return Object.freeze(
+    installationSchema.parse({
+      containerId: value.containerId,
+      contentId: value.contentId,
+      createdAt: value.createdAt,
+      enabled: value.enabled,
+      generation: value.generation,
+      holder: value.holder,
+      id: value.id,
+      leaseExpiresAt: value.leaseExpiresAt,
+      moduleId: value.moduleId,
+      runtimeInstanceId: value.runtimeInstanceId,
+      startAttempts: value.startAttempts,
+      status: value.status,
+      updatedAt: value.updatedAt,
+    })
+  );
 }

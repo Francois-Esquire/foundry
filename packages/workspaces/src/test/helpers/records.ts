@@ -15,11 +15,11 @@ export function newRoot(label: string): string {
   return `/src/${crypto.randomUUID()}/${label}`;
 }
 
-function newWorkspaceId(): WorkspaceId {
+export function newWorkspaceId(): WorkspaceId {
   return crypto.randomUUID() as WorkspaceId;
 }
 
-function newEntryId(): WorkspaceEntryId {
+export function newEntryId(): WorkspaceEntryId {
   return crypto.randomUUID() as WorkspaceEntryId;
 }
 
@@ -50,6 +50,13 @@ export function registration(
     },
     updatedAt: overrides.updatedAt ?? createdAt,
   };
+}
+
+export function otherSourceWorkspace(
+  artifactId: string,
+  path: string
+): WorkspaceRegistration {
+  return registration({ kind: "artifact", path, sourceId: artifactId });
 }
 
 export function directoryEntry(

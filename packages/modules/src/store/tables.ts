@@ -63,6 +63,7 @@ export const moduleInstallations = sqliteTable(
     containerId: text("container_id"),
     contentId: text("content_id").$type<ContentId>().notNull(),
     createdAt: integer("created_at").notNull(),
+    enabled: integer("enabled", { mode: "boolean" }).notNull(),
     generation: integer("generation").notNull(),
     holder: text("holder"),
     id: text("id").$type<InstallationId>().notNull(),

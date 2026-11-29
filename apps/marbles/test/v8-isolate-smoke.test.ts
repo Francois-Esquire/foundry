@@ -69,7 +69,18 @@ import {
   spendCap,
   window as usageWindow,
 } from "@foundry/usage/provider";
-import { Models, formatSelection } from "@foundry/models";
+import {
+  configureModelObservability,
+  formatSelection,
+  Models,
+} from "@foundry/models";
+import { createCodexDriver } from "@foundry/models/drivers/codex";
+import { createPiDriver } from "@foundry/models/drivers/pi";
+import {
+  gatewayModels,
+  gatewayProvider,
+} from "@foundry/models/providers/gateway";
+import { vercelModels, vercelProvider } from "@foundry/models/providers/vercel";
 import { Workspaces } from "@foundry/workspaces";
 import { MemoryWorkspaceStore } from "@foundry/workspaces/store/memory";
 import { Artifacts, runArtifactTransaction } from "@foundry/artifacts";
@@ -327,8 +338,94 @@ globalThis.__smokeResult = (async () => {
     snapshotName: usageSnapshot.name,
   };
 
-  const models = new Models();
+  const gwDiscovered = await gatewayModels(
+    {
+      baseURL: "https://gw.test/v1",
+      fetch: async (_url, init) => {
+        const auth = (init?.headers as Record<string, string> | undefined)?.["x-vpc-token"];
+        return new Response(
+          JSON.stringify({ data: auth === "ok" ? [{ id: "openai/gpt-5-mini" }] : [] }),
+          { headers: { "content-type": "application/json" }, status: 200 }
+        );
+      },
+      headers: async () => ({ "x-vpc-token": "ok" }),
+      timeoutMs: 5000,
+    }
+  );
+  const gwProvider = gatewayProvider({
+    config: {
+      baseURL: "https://gw.test/v1",
+      fetch: async () => new Response("{}", { status: 200 }),
+      headers: async () => ({ "x-vpc-token": "ok" }),
+    },
+    models: gwDiscovered,
+  });
+  const vcDiscovered = await vercelModels(
+    {
+      baseURL: "https://vc.test/v1",
+      fetch: async () =>
+        new Response(
+          JSON.stringify({ data: [{ id: "openai/gpt-5-mini", type: "language" }] }),
+          { headers: { "content-type": "application/json" }, status: 200 }
+        ),
+      headers: async () => ({ "x-oidc": "tok" }),
+      timeoutMs: 5000,
+    }
+  );
+  const vcProvider = vercelProvider({
+    config: {
+      apiKey: "vc-key",
+      baseURL: "https://vc.test/v1",
+      fetch: async () => new Response("{}", { status: 200 }),
+      headers: async () => ({ "x-oidc": "tok" }),
+    },
+    models: vcDiscovered,
+  });
+  let observedEvents = 0;
+  configureModelObservability({
+    enabled: true,
+    logger: {
+      drain: () => {
+        observedEvents += 1;
+      },
+      silent: true,
+    },
+  });
+  const models = new Models({ providers: [gwProvider, vcProvider] });
+  const modelObs = models.beginTurnObservation({
+    model: "openai/gpt-5-mini",
+    provider: "gateway",
+  });
+  modelObs?.emit();
+  const codexDriver = createCodexDriver({
+    agentId: "iso-agent",
+    binPath: "/opt/codex",
+    cwd: "/workspace",
+    modelId: "gpt-5-mini",
+    spawn: async () => {
+      throw new Error("not spawned in smoke");
+    },
+  });
+  const piDriver = createPiDriver({
+    agentId: "iso-agent",
+    binPath: "/opt/pi",
+    cwd: "/workspace",
+    modelId: "openai/gpt-5-mini",
+    spawn: async () => {
+      throw new Error("not spawned in smoke");
+    },
+    writeExtension: async () => "/tmp/ext.mjs",
+  });
   const formattedModel = formatSelection({ model: "gpt-5", provider: "openai" });
+  const modelsChecks = {
+    codexDriverId: codexDriver.id,
+    gatewayAvailable: gwProvider.available,
+    gatewayDiscovered: gwDiscovered.length,
+    observed: modelObs !== null && observedEvents === 1,
+    piDriverId: piDriver.id,
+    vercelAvailable: vcProvider.available,
+    vercelDiscovered: vcDiscovered.length,
+  };
 
   const workspaces = new Workspaces({ store: new MemoryWorkspaceStore() });
   const listedWorkspaces = await workspaces.list();
@@ -759,6 +856,7 @@ globalThis.__smokeResult = (async () => {
     libChecks,
     marblesItems: marblesWorkspace.input.definitions?.length ?? 0,
     marblesRunOutput,
+    modelsChecks,
     modelsReady: Array.isArray(models.providers),
     pageItems: page.items,
     parsedArgvCount: parsedArgv.length,
@@ -973,6 +1071,15 @@ describe("Non-Node V8 isolate smoke test", () => {
       },
       marblesItems: 2,
       marblesRunOutput: "hi v8",
+      modelsChecks: {
+        codexDriverId: "codex",
+        gatewayAvailable: true,
+        gatewayDiscovered: 1,
+        observed: true,
+        piDriverId: "pi",
+        vercelAvailable: true,
+        vercelDiscovered: 1,
+      },
       modelsReady: true,
       pageItems: ["a", "b"],
       parsedArgvCount: 2,

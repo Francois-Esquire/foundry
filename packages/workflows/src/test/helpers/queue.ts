@@ -1,7 +1,4 @@
-import {
-  type DatabaseLocation,
-  libsqlDatabases,
-} from "@foundry/lib/testing/sqlite";
+import { type DatabaseLocation, libsqlDatabases } from "@foundry/lib/testing";
 import {
   type Job,
   type JobId,

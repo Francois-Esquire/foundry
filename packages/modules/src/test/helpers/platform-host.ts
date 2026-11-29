@@ -477,12 +477,22 @@ export async function interruptInstallation(
   status: "starting" | "stopping",
   withContainer: boolean
 ): Promise<string | null> {
-  const begun = await h.registry.beginInstallationTransition({
+  const held = { holder: "crashed-host", installationId, now: 1 } as const;
+  const started = await h.registry.startInstallation({
+    ...held,
+    by: "user",
     expectedGeneration: h.installation.generation,
-    installationId,
-    now: 1,
-    status,
+    leaseExpiresAt: null,
   });
+  const begun =
+    status === "starting"
+      ? started
+      : await h.registry.stopInstallation({
+          ...held,
+          by: "release",
+          expectedGeneration: started.generation,
+          leaseExpiresAt: null,
+        });
   if (!withContainer) {
     return null;
   }

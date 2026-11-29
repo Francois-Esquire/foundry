@@ -1,5 +1,5 @@
 import { SQLITE_D1_MAX_PARAMETERS } from "@foundry/lib/sqlite";
-import { execInAnotherProcess } from "@foundry/lib/testing/sqlite-process";
+import { execInAnotherProcess } from "@foundry/lib/testing";
 import {
   WorkspaceCatalog,
   type WorkspaceEntry,
@@ -81,7 +81,7 @@ describe("SqliteWorkspaceStore", () => {
   });
 
   test.each(UNSTORABLE)(
-    "text holding %s is refused in every write field, by name, and matches no row on a read or delete",
+    "refuses text holding %s in every write field, by name, and matches no row for it on a read or delete",
     async (_kind, bad) => {
       let committed = 0;
       const store = new SqliteWorkspaceStore({
@@ -273,7 +273,7 @@ describe("SqliteWorkspaceStore", () => {
     expect(await store.getWorkspace(workspace.id), "nothing landed").toBeNull();
   });
 
-  test("onCommit runs inside the commit after the store's statements, with the whole write, and may not call its own store", async () => {
+  test("runs onCommit inside the commit after the store's statements, with the whole write, and refuses its call to its own store", async () => {
     const database = await withChanges();
     const seen: { rows: number; write: WorkspaceStoreWrite }[] = [];
     const outcomes: string[] = [];
@@ -400,7 +400,7 @@ describe("SqliteWorkspaceStore", () => {
     }
   );
 
-  test("a throwing onCommit rolls back a save larger than one batch, and its own statements", async () => {
+  test("rolls back a save larger than one batch, and onCommit's own statements, when onCommit throws", async () => {
     const database = await withChanges();
     const store = new SqliteWorkspaceStore({
       database,
@@ -425,7 +425,7 @@ describe("SqliteWorkspaceStore", () => {
     expect(await database.select().from(changes), "hook rows").toEqual([]);
   });
 
-  test("a host transaction can be the database, so a commit joins it", async () => {
+  test("joins a host transaction given as the database", async () => {
     const database = await memory.open();
     const workspace = registration({ path: newRoot("joined") });
 
@@ -453,7 +453,7 @@ describe("SqliteWorkspaceStore", () => {
     });
   });
 
-  test("a file database keeps its records for the next connection", async () => {
+  test("keeps a file database's records for the next connection", async () => {
     const first = await files.open();
     const workspace = registration({ path: newRoot("kept") });
     const entries = rootFiles(workspace.id, 3);
@@ -477,7 +477,7 @@ describe("SqliteWorkspaceStore", () => {
     ).toEqual(entries);
   });
 
-  test("every kind of entry reads back as written, so an update as given or as read emits and publishes nothing", async () => {
+  test("reads every kind of entry back as written, so an update as given or as read emits and publishes nothing", async () => {
     const events: unknown[] = [];
     const published: unknown[] = [];
     const store = new SqliteWorkspaceStore({
@@ -532,7 +532,7 @@ describe("SqliteWorkspaceStore", () => {
     expect(await store.listEntries(workspace.id), "entries").toEqual(stored);
   });
 
-  test("writes, reads, deletes, and removals larger than maxParameters (D1 100-param cap) land whole or not at all", async () => {
+  test("lands writes, reads, deletes, and removals larger than maxParameters (D1 100-param cap) whole or not at all", async () => {
     const database = await memory.open();
     let refuseRemoval = true;
     const removals: WorkspaceStoreWrite[] = [];
@@ -618,7 +618,7 @@ describe("SqliteWorkspaceStore", () => {
     );
   });
 
-  test("every read and a removal search their indexes, with no scan and no sort", async () => {
+  test("searches an index for every read and a removal, with no scan and no sort", async () => {
     const database = await files.open();
     const queries: string[] = [];
     const store = new SqliteWorkspaceStore({
@@ -802,7 +802,7 @@ describe.each([
 ] as const)(
   "two catalogs over one SqliteWorkspaceStore (%s)",
   (_location, databases) => {
-    test("cannot both register one root", async () => {
+    test("lets only one of two catalogs register a root", async () => {
       const store = new SqliteWorkspaceStore({
         database: await databases.open(),
         scope: "s",
@@ -832,7 +832,7 @@ describe.each([
 );
 
 describe("another connection to the same file", () => {
-  test("cannot land a commit between a list's count and its page", async () => {
+  test("keeps a commit from another connection from landing between a list's count and its page", async () => {
     const database = await files.open();
     let attempted: string | undefined;
     const reader = files.connect(database, {
@@ -859,7 +859,7 @@ describe("another connection to the same file", () => {
     expect(page, "page").toEqual({ items: [workspace], total: 1 });
   });
 
-  test("is refused during a transaction, and lands nothing", async () => {
+  test("refuses a commit from another connection during a transaction, and lands nothing of it", async () => {
     const database = await files.open();
     const store = new SqliteWorkspaceStore({ database, scope: "s" });
     const elsewhere = new SqliteWorkspaceStore({

@@ -13,13 +13,12 @@ import { ReentrantCallError, Turns } from "@foundry/lib/turns";
 import type {
   Installation,
   InstallationId,
-  InstallationStatus,
   Module,
   ModuleId,
   ModuleVersion,
   RuntimeInstanceId,
 } from "./domain";
-import { createDisabledInstallation } from "./domain";
+import { createDisabledInstallation, MAX_START_ATTEMPTS } from "./domain";
 import {
   ModuleNotFoundError,
   ModuleStoreConflictError,
@@ -47,7 +46,9 @@ import {
 } from "./module-input";
 import { page } from "./page";
 import type {
+  InstallationFields,
   InstallationGrant,
+  InstallationIn,
   RetainedManifest,
   StoredInstallation,
 } from "./records";
@@ -94,30 +95,47 @@ export interface CreateInstallationInput {
 
 export interface InstallationTransitionInput {
   readonly expectedGeneration: number;
-  readonly expectedHolder?: string | null;
-  readonly expectedLeaseExpiresAt?: Timestamp | null;
   readonly installationId: InstallationId;
   readonly now: Timestamp;
 }
 
-export interface BeginInstallationTransitionInput
-  extends InstallationTransitionInput {
-  readonly holder?: string | null;
-  readonly leaseExpiresAt?: Timestamp | null;
-  readonly resetStartAttempts?: boolean;
-  readonly runtimeInstanceId?: RuntimeInstanceId | null;
-  readonly status: Extract<InstallationStatus, "starting" | "stopping">;
+export interface HeldInstallationInput extends InstallationTransitionInput {
+  readonly holder: string;
 }
 
-export interface SettleInstallationStatusInput
-  extends InstallationTransitionInput {
-  readonly holder?: string | null;
-  readonly leaseExpiresAt?: Timestamp | null;
-  readonly runtimeInstanceId?: RuntimeInstanceId | null;
-  readonly status: Extract<
-    InstallationStatus,
-    "active" | "detached" | "disabled" | "failed"
-  >;
+export interface StartInstallationInput extends HeldInstallationInput {
+  readonly by: "user" | "automatic";
+  readonly leaseExpiresAt: Timestamp | null;
+}
+
+export type StopInstallationCause = "user" | "release" | "failure" | "takeover";
+
+export interface StopInstallationInput extends HeldInstallationInput {
+  readonly by: StopInstallationCause;
+  readonly expectedHolder?: string | null;
+  readonly expectedLeaseExpiresAt?: Timestamp | null;
+  readonly leaseExpiresAt: Timestamp | null;
+}
+
+export type SettleInstallationInput = HeldInstallationInput &
+  (
+    | {
+        readonly to: "active";
+        readonly leaseExpiresAt: Timestamp | null;
+        readonly runtimeInstanceId: RuntimeInstanceId;
+      }
+    | { readonly to: "detached" | "stopped" }
+  );
+
+export interface AttachInstallationInput extends HeldInstallationInput {
+  readonly expectedHolder: string | null;
+  readonly expectedLeaseExpiresAt: Timestamp | null;
+  readonly leaseExpiresAt: Timestamp | null;
+  readonly runtimeInstanceId: RuntimeInstanceId;
+}
+
+export interface RenewInstallationLeaseInput extends HeldInstallationInput {
+  readonly leaseExpiresAt: Timestamp | null;
 }
 
 export interface SelectInstallationVersionInput
@@ -128,12 +146,6 @@ export interface SelectInstallationVersionInput
 export interface SetInstallationContainerIdInput
   extends InstallationTransitionInput {
   readonly containerId: string | null;
-}
-
-export interface SetInstallationLeaseInput extends InstallationTransitionInput {
-  readonly holder: string | null;
-  readonly leaseExpiresAt: Timestamp | null;
-  readonly runtimeInstanceId?: RuntimeInstanceId | null;
 }
 
 export interface DeleteInstallationInput {
@@ -543,6 +555,99 @@ export class Modules {
     });
   }
 
+  async startInstallation(
+    input: StartInstallationInput
+  ): Promise<Installation> {
+    const owned = ownedInput<StartInstallationInput>(input, HELD_LEASE);
+    return await this.#change(owned, ({ installation }) => {
+      const user = owned.by === "user";
+      const startable = user
+        ? installation.status === "idle" || installation.status === "failed"
+        : installation.status === "idle" && installation.enabled;
+      if (!startable) {
+        throw notFrom(installation, `start (${owned.by})`);
+      }
+      return {
+        ...unowned(installation),
+        enabled: true,
+        generation: installation.generation + 1,
+        holder: owned.holder,
+        leaseExpiresAt: owned.leaseExpiresAt,
+        startAttempts: user ? 0 : installation.startAttempts,
+        status: "starting",
+        updatedAt: owned.now,
+      };
+    });
+  }
+
+  async stopInstallation(input: StopInstallationInput): Promise<Installation> {
+    const owned = ownedInput<StopInstallationInput>(input, {
+      ...HELD_LEASE,
+      expectedHolder: "value",
+      expectedLeaseExpiresAt: "value",
+    });
+    return await this.#change(owned, ({ installation }) =>
+      stopped(installation, owned)
+    );
+  }
+
+  async settleInstallation(
+    input: SettleInstallationInput
+  ): Promise<Installation> {
+    const owned = ownedInput<SettleInstallationInput>(input, {
+      ...HELD,
+      leaseExpiresAt: "value",
+      runtimeInstanceId: "value",
+      to: "value",
+    });
+    return await this.#change(owned, ({ installation }) =>
+      settled(installation, owned)
+    );
+  }
+
+  async attachInstallation(
+    input: AttachInstallationInput
+  ): Promise<Installation> {
+    const owned = ownedInput<AttachInstallationInput>(input, {
+      ...HELD_LEASE,
+      expectedHolder: "value",
+      expectedLeaseExpiresAt: "value",
+      runtimeInstanceId: "value",
+    });
+    return await this.#change(owned, ({ installation }) => {
+      if (
+        installation.status !== "detached" &&
+        installation.status !== "active"
+      ) {
+        throw notFrom(installation, "attach");
+      }
+      assertObservedOwner(installation, owned);
+      return {
+        ...installation,
+        enabled: true,
+        holder: owned.holder,
+        leaseExpiresAt: owned.leaseExpiresAt,
+        runtimeInstanceId: owned.runtimeInstanceId,
+        status: "active",
+        updatedAt: owned.now,
+      };
+    });
+  }
+
+  async renewInstallationLease(
+    input: RenewInstallationLeaseInput
+  ): Promise<Installation> {
+    const owned = ownedInput<RenewInstallationLeaseInput>(input, HELD_LEASE);
+    return await this.#change(owned, ({ installation }) => {
+      const held = heldBy(installation, owned.holder, "renew its lease");
+      return {
+        ...held,
+        leaseExpiresAt: owned.leaseExpiresAt,
+        updatedAt: owned.now,
+      };
+    });
+  }
+
   async setInstallationContainerId(
     input: SetInstallationContainerIdInput
   ): Promise<Installation> {
@@ -550,82 +655,11 @@ export class Modules {
       ...TRANSITION,
       containerId: "value",
     });
-    return await this.#change(owned, (stored) =>
-      patched(stored, { containerId: owned.containerId, updatedAt: owned.now })
-    );
-  }
-
-  async setInstallationLease(
-    input: SetInstallationLeaseInput
-  ): Promise<Installation> {
-    const owned = ownedInput<SetInstallationLeaseInput>(input, {
-      ...TRANSITION,
-      holder: "value",
-      leaseExpiresAt: "value",
-      runtimeInstanceId: "value",
-    });
-    return await this.#change(owned, (stored) =>
-      patched(stored, {
-        holder: owned.holder,
-        leaseExpiresAt: owned.leaseExpiresAt,
-        ...(owned.runtimeInstanceId === undefined
-          ? {}
-          : { runtimeInstanceId: owned.runtimeInstanceId }),
-        updatedAt: owned.now,
-      })
-    );
-  }
-
-  async beginInstallationTransition(
-    input: BeginInstallationTransitionInput
-  ): Promise<Installation> {
-    const owned = ownedInput<BeginInstallationTransitionInput>(input, {
-      ...TRANSITION,
-      holder: "value",
-      leaseExpiresAt: "value",
-      resetStartAttempts: "value",
-      runtimeInstanceId: "value",
-      status: "value",
-    });
-    return await this.#change(owned, (stored) =>
-      patched(stored, {
-        generation: stored.installation.generation + 1,
-        ...(owned.holder === undefined ? {} : { holder: owned.holder }),
-        ...(owned.leaseExpiresAt === undefined
-          ? {}
-          : { leaseExpiresAt: owned.leaseExpiresAt }),
-        ...(owned.runtimeInstanceId === undefined
-          ? {}
-          : { runtimeInstanceId: owned.runtimeInstanceId }),
-        status: owned.status,
-        ...(owned.resetStartAttempts === true ? { startAttempts: 0 } : {}),
-        updatedAt: owned.now,
-      })
-    );
-  }
-
-  async settleInstallationStatus(
-    input: SettleInstallationStatusInput
-  ): Promise<Installation> {
-    const owned = ownedInput<SettleInstallationStatusInput>(input, {
-      ...TRANSITION,
-      holder: "value",
-      leaseExpiresAt: "value",
-      runtimeInstanceId: "value",
-      status: "value",
-    });
-    const leasePatch = settledLeasePatch(owned);
-    return await this.#change(owned, (stored) =>
-      patched(stored, {
-        ...leasePatch,
-        startAttempts: settledStartAttempts(
-          owned.status,
-          stored.installation.startAttempts
-        ),
-        status: owned.status,
-        updatedAt: owned.now,
-      })
-    );
+    return await this.#change(owned, ({ installation }) => ({
+      ...installation,
+      containerId: owned.containerId,
+      updatedAt: owned.now,
+    }));
   }
 
   async selectInstallationVersion(
@@ -636,30 +670,38 @@ export class Modules {
       version: VERSION,
     });
     await this.#assertContent(owned.version);
-    return await this.#change(owned, async (stored, store) => {
+    return await this.#change(owned, async ({ installation }, store) => {
       await assertModuleVersion(store, owned.version);
-      if (stored.installation.moduleId !== owned.version.moduleId) {
+      if (installation.moduleId !== owned.version.moduleId) {
         throw new ModuleStoreConflictError(
-          `Content ${owned.version.contentId} does not belong to Installation ${stored.installation.id}'s Module`
+          `Content ${owned.version.contentId} does not belong to Installation ${installation.id}'s Module`
         );
       }
-      return patched(stored, {
+      if (installation.status !== "idle" && installation.status !== "failed") {
+        throw notFrom(installation, "select a version");
+      }
+      return {
+        ...installation,
         contentId: owned.version.contentId,
-        generation: stored.installation.generation + 1,
+        generation: installation.generation + 1,
         startAttempts: 0,
+        status: "idle",
         updatedAt: owned.now,
-      });
+      };
     });
   }
 
   async deleteInstallation(input: DeleteInstallationInput): Promise<void> {
     const owned = ownedInput<DeleteInstallationInput>(input, TARGET);
     if (BOUND.has(this)) {
-      atGeneration(
+      const { installation } = atGeneration(
         await this.#store.getInstallation(owned.installationId),
         owned.installationId,
         owned.expectedGeneration
       );
+      if (installation.status !== "idle" && installation.status !== "failed") {
+        throw notFrom(installation, "delete");
+      }
       await this.authorization.revoke(
         {
           kind: "principal",
@@ -718,44 +760,36 @@ export class Modules {
     }
   }
 
-  #change<Result>(
+  #change(
     target: Pick<
       InstallationTransitionInput,
-      | "expectedGeneration"
-      | "expectedHolder"
-      | "expectedLeaseExpiresAt"
-      | "installationId"
+      "expectedGeneration" | "installationId"
     >,
     rule: (
       stored: StoredInstallation,
       store: ModuleStore
-    ) => InstallationChange<Result> | Promise<InstallationChange<Result>>
-  ): Promise<Result> {
+    ) => InstallationFields | Promise<InstallationFields>
+  ): Promise<Installation> {
     return this.#exclusive(async (store) => {
-      const stored = atPrecondition(
+      const stored = atGeneration(
         await store.getInstallation(target.installationId),
-        target
+        target.installationId,
+        target.expectedGeneration
       );
-      const { next, result } = await rule(stored, store);
+      const installation = copyInstallation(await rule(stored, store));
       await store.commit({
         preconditions: {
           installationLeases: {
             [target.installationId]: {
               generation: target.expectedGeneration,
-              holder:
-                target.expectedHolder === undefined
-                  ? stored.installation.holder
-                  : target.expectedHolder,
-              leaseExpiresAt:
-                target.expectedLeaseExpiresAt === undefined
-                  ? (stored.installation.leaseExpiresAt ?? null)
-                  : target.expectedLeaseExpiresAt,
+              holder: stored.installation.holder,
+              leaseExpiresAt: stored.installation.leaseExpiresAt,
             },
           },
         },
-        putInstallations: [next],
+        putInstallations: [{ ...stored, installation }],
       });
-      return result;
+      return installation;
     });
   }
 
@@ -773,11 +807,6 @@ export class Modules {
       ? work(store)
       : store.transaction(work);
   }
-}
-
-interface InstallationChange<Result> {
-  readonly next: StoredInstallation;
-  readonly result: Result;
 }
 
 interface Registration {
@@ -821,41 +850,6 @@ async function assertModuleVersion(
   }
 }
 
-function atPrecondition(
-  stored: StoredInstallation | null,
-  target: Pick<
-    InstallationTransitionInput,
-    | "expectedGeneration"
-    | "expectedHolder"
-    | "expectedLeaseExpiresAt"
-    | "installationId"
-  >
-): StoredInstallation {
-  const checked = atGeneration(
-    stored,
-    target.installationId,
-    target.expectedGeneration
-  );
-  if (
-    target.expectedHolder !== undefined &&
-    checked.installation.holder !== target.expectedHolder
-  ) {
-    throw new ModuleStoreConflictError(
-      `Installation ${target.installationId} holder is ${String(checked.installation.holder)}, not ${String(target.expectedHolder)}`
-    );
-  }
-  if (target.expectedLeaseExpiresAt !== undefined) {
-    const actualMs = checked.installation.leaseExpiresAt ?? null;
-    const expectedMs = target.expectedLeaseExpiresAt ?? null;
-    if (actualMs !== expectedMs) {
-      throw new ModuleStoreConflictError(
-        `Installation ${target.installationId} lease expiry changed`
-      );
-    }
-  }
-  return checked;
-}
-
 function atGeneration(
   stored: StoredInstallation | null,
   installationId: InstallationId,
@@ -873,55 +867,167 @@ function atGeneration(
   return stored;
 }
 
-function settledLeasePatch(
-  owned: SettleInstallationStatusInput
-): Partial<
-  Pick<Installation, "holder" | "leaseExpiresAt" | "runtimeInstanceId">
-> {
-  const terminal = owned.status === "disabled" || owned.status === "failed";
-  const patch: {
-    holder?: string | null;
-    leaseExpiresAt?: Timestamp | null;
-    runtimeInstanceId?: RuntimeInstanceId | null;
-  } = {};
-  if (owned.holder !== undefined) {
-    patch.holder = owned.holder;
-  } else if (terminal) {
-    patch.holder = null;
-  }
-  if (owned.leaseExpiresAt !== undefined) {
-    patch.leaseExpiresAt = owned.leaseExpiresAt;
-  } else if (terminal) {
-    patch.leaseExpiresAt = null;
-  }
-  if (owned.runtimeInstanceId !== undefined) {
-    patch.runtimeInstanceId = owned.runtimeInstanceId;
-  } else if (terminal) {
-    patch.runtimeInstanceId = null;
-  }
-  return patch;
+const HELD = { ...TRANSITION, holder: "value" } as const;
+const HELD_LEASE = { ...HELD, by: "value", leaseExpiresAt: "value" } as const;
+
+function notFrom(
+  installation: Installation,
+  command: string
+): ModuleStoreConflictError {
+  return new ModuleStoreConflictError(
+    `Installation ${installation.id} is ${installation.status} and cannot ${command}`
+  );
 }
 
-function settledStartAttempts(
-  status: SettleInstallationStatusInput["status"],
-  startAttempts: number
-): number {
-  if (status === "active") {
-    return 0;
-  }
-  if (status === "failed") {
-    return startAttempts + 1;
-  }
-  return startAttempts;
-}
-
-function patched(
-  stored: StoredInstallation,
-  patch: Partial<Installation>
-): InstallationChange<Installation> {
-  const installation = copyInstallation({ ...stored.installation, ...patch });
+function unowned(installation: InstallationFields): InstallationFields {
   return {
-    next: { ...stored, installation },
-    result: copyInstallation(installation),
+    ...installation,
+    holder: null,
+    leaseExpiresAt: null,
+    runtimeInstanceId: null,
+  };
+}
+
+function heldBy(
+  installation: Installation,
+  holder: string,
+  command: string
+): InstallationIn<"starting" | "active" | "stopping"> {
+  if (
+    (installation.status !== "starting" &&
+      installation.status !== "active" &&
+      installation.status !== "stopping") ||
+    installation.holder !== holder
+  ) {
+    throw new ModuleStoreConflictError(
+      `Installation ${installation.id} is ${installation.status} under ${String(installation.holder)}, so ${holder} cannot ${command}`
+    );
+  }
+  return installation;
+}
+
+function assertObservedOwner(
+  installation: Installation,
+  observed: {
+    readonly expectedHolder?: string | null;
+    readonly expectedLeaseExpiresAt?: Timestamp | null;
+  }
+): void {
+  if (
+    (observed.expectedHolder !== undefined &&
+      installation.holder !== observed.expectedHolder) ||
+    (observed.expectedLeaseExpiresAt !== undefined &&
+      installation.leaseExpiresAt !== observed.expectedLeaseExpiresAt)
+  ) {
+    throw new ModuleStoreConflictError(
+      `Installation ${installation.id} ownership changed since it was observed`
+    );
+  }
+}
+
+function stopped(
+  installation: Installation,
+  input: StopInstallationInput
+): InstallationFields {
+  const base = { ...installation, updatedAt: input.now };
+  if (input.by === "user") {
+    if (installation.status === "idle" || installation.status === "failed") {
+      return {
+        ...unowned(base),
+        enabled: false,
+        generation: installation.generation + 1,
+        status: "idle",
+      };
+    }
+    if (installation.status === "stopping") {
+      return {
+        ...installation,
+        enabled: false,
+        generation: installation.generation + 1,
+        updatedAt: input.now,
+      };
+    }
+    return {
+      ...base,
+      enabled: false,
+      generation: installation.generation + 1,
+      holder: input.holder,
+      leaseExpiresAt: input.leaseExpiresAt,
+      status: "stopping",
+    };
+  }
+  const claim = {
+    ...base,
+    generation: installation.generation + 1,
+    holder: input.holder,
+    leaseExpiresAt: input.leaseExpiresAt,
+    status: "stopping" as const,
+  };
+  if (input.by === "takeover") {
+    if (
+      installation.status !== "starting" &&
+      installation.status !== "active" &&
+      installation.status !== "stopping"
+    ) {
+      throw notFrom(installation, "be taken over");
+    }
+    assertObservedOwner(installation, input);
+    return {
+      ...claim,
+      startAttempts:
+        installation.startAttempts +
+        (installation.status === "starting" ? 1 : 0),
+    };
+  }
+  if (input.by === "release" && installation.status === "detached") {
+    return claim;
+  }
+  const held = heldBy(installation, input.holder, input.by);
+  if (held.status === "stopping") {
+    throw notFrom(installation, input.by);
+  }
+  return {
+    ...claim,
+    startAttempts: held.startAttempts + (input.by === "failure" ? 1 : 0),
+  };
+}
+
+function settled(
+  installation: Installation,
+  input: SettleInstallationInput
+): InstallationFields {
+  const held = heldBy(installation, input.holder, `settle ${input.to}`);
+  if (input.to === "active") {
+    if (held.status !== "starting") {
+      throw notFrom(installation, "settle active");
+    }
+    return {
+      ...held,
+      leaseExpiresAt: input.leaseExpiresAt,
+      runtimeInstanceId: input.runtimeInstanceId,
+      status: "active",
+      updatedAt: input.now,
+    };
+  }
+  if (input.to === "detached") {
+    if (held.status !== "active") {
+      throw notFrom(installation, "settle detached");
+    }
+    return {
+      ...held,
+      holder: null,
+      leaseExpiresAt: null,
+      status: "detached",
+      updatedAt: input.now,
+    };
+  }
+  if (held.status !== "stopping") {
+    throw notFrom(installation, "settle stopped");
+  }
+  const exhausted = held.enabled && held.startAttempts >= MAX_START_ATTEMPTS;
+  return {
+    ...unowned(held),
+    status: exhausted ? "failed" : "idle",
+    updatedAt: input.now,
   };
 }

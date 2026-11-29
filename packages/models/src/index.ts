@@ -13,6 +13,7 @@ export type {
 export type { ModelsEventListener, ModelsOptions } from "./models";
 export { Models, ModelsEventEmitter } from "./models";
 export type {
+  BeginTurnObservationOptions,
   ModelObservabilityOptions,
   TurnObservation,
 } from "./observability";

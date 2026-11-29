@@ -1,7 +1,6 @@
 import type { ContentId } from "@foundry/artifacts";
 import { withAbort } from "@foundry/lib/abort";
 import { KeyedQueue } from "@foundry/lib/keyed-queue";
-import type { Timestamp } from "@foundry/lib/time";
 import { type Clock, systemClock } from "@foundry/lib/time";
 import { createBackgroundTasks, type WaitUntil } from "../background-tasks";
 import type { Installation, InstallationId, ModuleVersion } from "../domain";
@@ -29,9 +28,6 @@ import type {
 } from "./contracts";
 import type { ModuleInstallationFiles } from "./files";
 import {
-  canClaimInstallationLease,
-  isUnownedInstallation,
-  leaseExpiryAt,
   type ModuleOwnershipPolicy,
   type ResolvedModuleOwnership,
   resolveModuleOwnership,
@@ -87,6 +83,7 @@ export function createModuleProgramSupervisor(
 const CLOSED_CLAIM_ATTEMPTS = 3;
 
 class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
+  readonly ownership: ResolvedModuleOwnership;
   readonly #active = new Map<InstallationId, ActiveProgramRecord>();
   readonly #detaching = new Map<InstallationId, Promise<void>>();
   readonly #observationMs: number;
@@ -94,14 +91,13 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
   readonly #turns = new KeyedQueue<InstallationId>();
   readonly #closing = new AbortController();
   readonly #background;
-  readonly #ownership: ResolvedModuleOwnership;
   readonly #now: Clock;
   readonly #notifySettled: (installationId: InstallationId) => void;
   private readonly options: CreateModuleProgramSupervisorOptions;
 
   constructor(options: CreateModuleProgramSupervisorOptions) {
     this.options = options;
-    this.#ownership = resolveModuleOwnership(options.ownership);
+    this.ownership = resolveModuleOwnership(options.ownership);
     this.#background = createBackgroundTasks(options.waitUntil);
     this.#now = options.now ?? systemClock;
     this.#notifySettled = settledTransitionNotifier(
@@ -160,7 +156,7 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
         loadVersion: (installation, contentId) =>
           this.#version(installation, contentId),
         now: this.#now,
-        ownership: this.#ownership,
+        ownership: this.ownership,
         runtime: this.options.runtime,
         signal,
         store: this.options.store,
@@ -191,9 +187,9 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
       this.#active.delete(input.installationId);
       const detaching = detachLiveProgram({
         active,
+        holder: this.ownership.holder,
         installationId: input.installationId,
         now: this.#now,
-        ownership: this.#ownership,
         reason: input.reason,
         store: this.options.store,
       });
@@ -258,83 +254,9 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
   stop(request: {
     readonly installationId: InstallationId;
     readonly expectedGeneration?: number;
-    readonly expectedHolder?: string | null;
-    readonly expectedLeaseExpiresAt?: Timestamp | null;
     readonly reason: string;
   }): Promise<void> {
-    return this.#turns.run(request.installationId, async () => {
-      const current =
-        request.expectedGeneration === undefined
-          ? await this.options.store.getGatewayContext(request.installationId)
-          : undefined;
-      const expectedGeneration =
-        request.expectedGeneration ?? current?.installation.generation;
-      if (expectedGeneration === undefined) {
-        return;
-      }
-      const input = { ...request, expectedGeneration };
-      const installation = await this.#installationAt(
-        input.installationId,
-        input.expectedGeneration
-      );
-      if (
-        installation.status === "disabled" &&
-        !this.#teardowns.has(input.installationId)
-      ) {
-        return;
-      }
-      const active = this.#active.get(input.installationId);
-      if (
-        active !== undefined &&
-        active.runtime.generation !== input.expectedGeneration
-      ) {
-        throw supervisorError(
-          "stale-generation",
-          `Runtime Instance generation is ${active.runtime.generation}, not ${input.expectedGeneration}`
-        );
-      }
-      const stopping = await this.options.store.beginInstallationTransition({
-        expectedGeneration: input.expectedGeneration,
-        ...(input.expectedHolder === undefined
-          ? {}
-          : { expectedHolder: input.expectedHolder }),
-        ...(input.expectedLeaseExpiresAt === undefined
-          ? {}
-          : { expectedLeaseExpiresAt: input.expectedLeaseExpiresAt }),
-        installationId: input.installationId,
-        now: this.#now(),
-        status: "stopping",
-      });
-      const observed = await this.#teardowns.observe(
-        input.installationId,
-        this.#beginTeardown(
-          input.installationId,
-          stopping.generation,
-          active,
-          input.reason
-        ),
-        {
-          settled: (generation) =>
-            this.#settle(input.installationId, generation, "disabled"),
-        }
-      );
-      if (observed.kind === "settled") {
-        await this.#settle(
-          input.installationId,
-          stopping.generation,
-          "disabled"
-        );
-        return;
-      }
-      if (observed.kind === "pending") {
-        throw supervisorError(
-          "cleanup-pending",
-          `Installation ${input.installationId} cleanup is still pending`
-        );
-      }
-      await this.#settle(input.installationId, stopping.generation, "failed");
-      throw observed.error;
-    });
+    return this.#turns.run(request.installationId, () => this.#stop(request));
   }
 
   failStart(
@@ -342,8 +264,12 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
   ): Promise<void> {
     return this.#turns.run(input.installationId, async () => {
       this.#assertOpen();
-      const { installationId, expectedGeneration } = input;
-      if (!(await this.#startingAt(installationId, expectedGeneration))) {
+      const { installationId } = input;
+      const installation = await this.#installationAt(
+        installationId,
+        input.expectedGeneration
+      );
+      if (installation.status !== "idle" || !installation.enabled) {
         return;
       }
       if (this.#active.has(installationId)) {
@@ -352,36 +278,41 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
           `Installation ${installationId} already has another Runtime Instance`
         );
       }
-      const claimed = await this.#claimAbandonedStart(input);
-      const observed = await this.#teardowns.observe(
-        installationId,
-        this.#beginTeardown(
-          installationId,
-          claimed.generation,
-          undefined,
-          "Automatic start abandoned"
-        ),
-        {
-          failed: (generation) =>
-            this.#endAbandonedStart(installationId, generation, false),
-          settled: (generation) =>
-            this.#endAbandonedStart(installationId, generation, true),
+      const stopping = await this.options.store.transaction(
+        async (registry) => {
+          const starting = await registry.startInstallation({
+            ...this.#held(installationId, installation.generation),
+            by: "automatic",
+          });
+          return await registry.stopInstallation({
+            ...this.#held(installationId, starting.generation),
+            by: "failure",
+          });
         }
       );
-      if (observed.kind !== "pending") {
-        await this.#endAbandonedStart(
-          installationId,
-          claimed.generation,
-          observed.kind === "settled"
-        );
-      }
-      if (observed.kind !== "settled") {
+      await this.#tearDown(stopping, undefined, "Automatic start abandoned");
+    });
+  }
+
+  takeOver(
+    input: Parameters<ModuleProgramSupervisor["takeOver"]>[0]
+  ): Promise<void> {
+    return this.#turns.run(input.installation.id, async () => {
+      this.#assertOpen();
+      const { installation } = input;
+      if (this.#active.has(installation.id)) {
         throw supervisorError(
-          observed.kind === "pending" ? "cleanup-pending" : "teardown-failed",
-          `Installation ${installationId} cleanup is incomplete`,
-          observed.kind === "failed" ? observed.error : undefined
+          "already-active",
+          `Installation ${installation.id} is still run by this host`
         );
       }
+      const stopping = await this.options.store.stopInstallation({
+        ...this.#held(installation.id, installation.generation),
+        by: "takeover",
+        expectedHolder: installation.holder,
+        expectedLeaseExpiresAt: installation.leaseExpiresAt,
+      });
+      await this.#tearDown(stopping, undefined, input.reason);
     });
   }
 
@@ -390,65 +321,43 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
     readonly expectedGeneration: number;
     readonly reason: string;
   }): Promise<void> {
-    return this.#turns.run(input.installationId, async () => {
-      await this.#release(input, true);
-    });
+    return this.#turns.run(input.installationId, () => this.#release(input));
   }
 
-  async #release(
-    input: {
-      readonly installationId: InstallationId;
-      readonly expectedGeneration: number;
-      readonly reason: string;
-    },
-    handBack = false
-  ): Promise<number> {
-    await this.#installationAt(input.installationId, input.expectedGeneration);
+  async #release(input: {
+    readonly installationId: InstallationId;
+    readonly expectedGeneration: number;
+    readonly reason: string;
+  }): Promise<void> {
     const active = this.#active.get(input.installationId);
-    if (active === undefined && !this.#teardowns.has(input.installationId)) {
-      return input.expectedGeneration;
+    const pending = this.#teardowns.get(input.installationId);
+    if (active === undefined) {
+      if (pending !== undefined) {
+        await this.#finishTeardown(input.installationId, pending.generation);
+      }
+      return;
     }
-    if (
-      active !== undefined &&
-      active.runtime.generation !== input.expectedGeneration
-    ) {
+    if (active.runtime.generation !== input.expectedGeneration) {
       throw supervisorError(
         "stale-generation",
         `Runtime Instance generation is ${active.runtime.generation}, not ${input.expectedGeneration}`
       );
     }
-    const generation = await this.#claimRelease(input, active);
-    if (generation === null) {
-      return input.expectedGeneration;
-    }
-    const observed = await this.#teardowns.observe(
-      input.installationId,
-      this.#beginTeardown(
-        input.installationId,
-        generation,
-        active,
-        input.reason
-      ),
-      handBack
-        ? {
-            settled: (settledGeneration) =>
-              this.#releaseOwnership(input.installationId, settledGeneration),
-          }
-        : {}
-    );
-    if (observed.kind === "settled") {
-      if (handBack) {
-        await this.#releaseOwnership(input.installationId, generation);
+    active.stopRenewal?.();
+    let stopping: Installation;
+    try {
+      stopping = await this.options.store.stopInstallation({
+        ...this.#held(input.installationId, active.runtime.generation),
+        by: "release",
+      });
+    } catch (error) {
+      this.#fenceLostLease(input.installationId, active);
+      if (isOwnershipConflict(error)) {
+        return;
       }
-      return generation;
+      throw error;
     }
-    if (observed.kind === "pending") {
-      throw supervisorError(
-        "cleanup-pending",
-        `Installation ${input.installationId} cleanup is still pending`
-      );
-    }
-    throw observed.error;
+    await this.#tearDown(stopping, active, input.reason);
   }
 
   selectVersion(
@@ -461,14 +370,15 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
         input.expectedGeneration
       );
       if (
-        installation.status !== "disabled" &&
-        installation.status !== "failed"
+        (installation.status !== "idle" && installation.status !== "failed") ||
+        this.#active.has(input.installationId)
       ) {
         throw supervisorError(
           "already-active",
           "Stop the Installation before selecting a version"
         );
       }
+      this.#assertNoPendingCleanup(input.installationId);
       const signal = this.#turnSignal(input.signal);
       signal.throwIfAborted();
       const version = input.selection
@@ -476,7 +386,6 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
         : undefined;
       const select = async () => {
         signal.throwIfAborted();
-        await this.#release({ ...input, reason: "Selecting Module version" });
         if (installation.containerId !== null) {
           await this.options.stopRetainedContainer(installation.containerId);
         }
@@ -518,33 +427,20 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
   }): Promise<void> {
     return this.#turns.run(input.installationId, async () => {
       this.#assertOpen();
-      await this.#installationAt(
+      let installation = await this.#installationAt(
         input.installationId,
         input.expectedGeneration
       );
-      const released = await this.#release({
-        ...input,
-        reason: "Deleting Module Installation",
-      });
-      let installation = await this.#installationAt(
-        input.installationId,
-        released
-      );
       if (
-        installation.status !== "disabled" &&
-        installation.status !== "failed"
+        installation.status !== "idle" ||
+        this.#teardowns.get(input.installationId) !== undefined
       ) {
-        installation = await this.options.store.beginInstallationTransition({
-          expectedGeneration: released,
+        await this.#stop({
+          expectedGeneration: installation.generation,
           installationId: input.installationId,
-          now: this.#now(),
-          status: "stopping",
+          reason: "Deleting Module Installation",
         });
-        await this.#settle(
-          input.installationId,
-          installation.generation,
-          "disabled"
-        );
+        installation = await this.#current(input.installationId);
       }
       if (installation.containerId !== null) {
         await this.options.removeContainer(installation.containerId);
@@ -579,24 +475,20 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
 
   async shutdown(reason: string): Promise<void> {
     this.#closing.abort(new Error(reason));
-    for (const active of this.#active.values()) {
-      active.stopRenewal?.();
-    }
     await this.#turns.idle();
     const failures: unknown[] = [];
-    for (const [installationId, teardown] of this.#teardowns.entries()) {
-      await this.release({
+    const releases = [
+      ...this.#teardowns.entries().map(([installationId, teardown]) => ({
         expectedGeneration: teardown.generation,
         installationId,
-        reason,
-      }).catch((error: unknown) => failures.push(error));
-    }
-    for (const [installationId, active] of [...this.#active]) {
-      await this.release({
+      })),
+      ...[...this.#active].map(([installationId, active]) => ({
         expectedGeneration: active.runtime.generation,
         installationId,
-        reason,
-      }).catch((error: unknown) => {
+      })),
+    ];
+    for (const release of releases) {
+      await this.release({ ...release, reason }).catch((error: unknown) => {
         failures.push(error);
       });
     }
@@ -632,35 +524,16 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
       input.installationId,
       input.expectedGeneration
     );
-    const startTime = this.#now();
-    if (
-      !canClaimInstallationLease(
-        installation,
-        this.#ownership.holder,
-        startTime
-      )
-    ) {
+    if (installation.status !== "idle" && installation.status !== "failed") {
       throw supervisorError(
         "already-active",
-        `Installation ${input.installationId} is owned by active holder ${installation.holder ?? "unknown"}`
+        `Installation ${input.installationId} is ${installation.status}${installation.holder === null ? "" : ` under ${installation.holder}`}`
       );
     }
     const baseGeneration = await this.#selectProposedVersion(input);
-    const startLeaseExpiry = leaseExpiryAt(this.#ownership, startTime);
-    const activating = await this.options.store.beginInstallationTransition({
-      expectedGeneration: baseGeneration,
-      expectedHolder: installation.holder,
-      expectedLeaseExpiresAt: installation.leaseExpiresAt,
-      ...(this.#ownership.holder === null
-        ? {}
-        : { holder: this.#ownership.holder }),
-      installationId: input.installationId,
-      ...(startLeaseExpiry === null
-        ? {}
-        : { leaseExpiresAt: startLeaseExpiry }),
-      now: startTime,
-      resetStartAttempts: input.mode !== "automatic",
-      status: "starting",
+    const starting = await this.options.store.startInstallation({
+      ...this.#held(input.installationId, baseGeneration),
+      by: input.mode === "automatic" ? "automatic" : "user",
     });
 
     let handle: ModuleProgramRuntimeHandle | undefined;
@@ -671,7 +544,7 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
       }
       const version = await this.#loadSelection(
         input.installationId,
-        activating.generation
+        starting.generation
       );
       input.signal?.throwIfAborted();
       const files = await this.options.files.prepare({
@@ -682,7 +555,7 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
       await this.options.files.restoreBackup(input.installationId);
       handle = await this.options.runtime.start({
         files,
-        generation: activating.generation,
+        generation: starting.generation,
         installationId: input.installationId,
         launch: input.launch,
         version,
@@ -691,7 +564,7 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
       input.signal?.throwIfAborted();
       const runtime: ModuleRuntimeIdentity = Object.freeze({
         contentId: version.contentId,
-        generation: activating.generation,
+        generation: starting.generation,
         installationId: input.installationId,
         runtimeInstanceId: handle.runtimeInstanceId,
       });
@@ -700,33 +573,23 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
         runtime,
         transport: handle.transport,
       });
-      await this.#loadSelection(input.installationId, activating.generation);
+      await this.#loadSelection(input.installationId, starting.generation);
       input.signal?.throwIfAborted();
       await this.options.files.discardBackup(input.installationId);
       const activeTime = this.#now();
-      const activeLeaseExpiry = leaseExpiryAt(this.#ownership, activeTime);
-      await this.options.store.settleInstallationStatus({
-        expectedGeneration: activating.generation,
-        ...(this.#ownership.holder === null
-          ? {}
-          : { expectedHolder: this.#ownership.holder }),
-        ...(startLeaseExpiry === null
-          ? {}
-          : { expectedLeaseExpiresAt: startLeaseExpiry }),
-        ...(this.#ownership.holder === null
-          ? {}
-          : { holder: this.#ownership.holder }),
+      const leaseExpiresAt = this.ownership.leaseExpiry(activeTime);
+      await this.options.store.settleInstallation({
+        expectedGeneration: starting.generation,
+        holder: this.ownership.holder,
         installationId: input.installationId,
-        ...(activeLeaseExpiry === null
-          ? {}
-          : { leaseExpiresAt: activeLeaseExpiry }),
+        leaseExpiresAt,
         now: activeTime,
         runtimeInstanceId: handle.runtimeInstanceId,
-        status: "active",
+        to: "active",
       });
       const active: ActiveProgramRecord = {
         handle,
-        leaseExpiresAt: activeLeaseExpiry,
+        leaseExpiresAt,
         runtime,
         session,
       };
@@ -736,9 +599,21 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
     } catch (error) {
       let runtimeCleanup =
         error instanceof ModuleRuntimeCleanupError ? error.cleanup : undefined;
+      const interrupted =
+        this.#closing.signal.aborted || input.signal?.aborted === true;
+      const claimStopping = () =>
+        this.options.store
+          .stopInstallation({
+            ...this.#held(input.installationId, starting.generation),
+            by: interrupted ? "release" : "failure",
+          })
+          .catch((claimError: unknown) =>
+            isOwnershipConflict(claimError) ? null : undefined
+          );
+      let stopping = await claimStopping();
       const cleanup = this.#teardowns.record(
         input.installationId,
-        activating.generation,
+        stopping?.generation ?? starting.generation,
         // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: A retryable cleanup clears each released resource from the enclosing start's state, so a retry repeats only what is still live.
         async () => {
           const failures: unknown[] = [];
@@ -779,20 +654,18 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
       const observed = await this.#teardowns.observe(
         input.installationId,
         cleanup,
-        {
-          failed: (generation) =>
-            this.#endFailedStart(input.installationId, generation, false),
-          settled: (generation) =>
-            this.#endFailedStart(input.installationId, generation, true),
+        async () => {
+          if (stopping === undefined) {
+            stopping = await claimStopping();
+          }
+          if (stopping) {
+            await this.#settleStopped(
+              input.installationId,
+              stopping.generation
+            );
+          }
         }
       );
-      if (observed.kind !== "pending") {
-        await this.#endFailedStart(
-          input.installationId,
-          activating.generation,
-          observed.kind === "settled"
-        );
-      }
       if (observed.kind !== "settled") {
         throw supervisorError(
           observed.kind === "pending" ? "cleanup-pending" : "teardown-failed",
@@ -815,6 +688,134 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
     }
   }
 
+  async #stop(request: {
+    readonly installationId: InstallationId;
+    readonly expectedGeneration?: number;
+    readonly reason: string;
+  }): Promise<void> {
+    const installation =
+      request.expectedGeneration === undefined
+        ? await this.#currentOrNull(request.installationId)
+        : await this.#installationAt(
+            request.installationId,
+            request.expectedGeneration
+          );
+    if (installation === null) {
+      return;
+    }
+    const active = this.#active.get(request.installationId);
+    if (
+      active !== undefined &&
+      active.runtime.generation !== installation.generation
+    ) {
+      throw supervisorError(
+        "stale-generation",
+        `Runtime Instance generation is ${active.runtime.generation}, not ${installation.generation}`
+      );
+    }
+    if (installation.status === "idle" && !installation.enabled) {
+      return;
+    }
+    const stopped = await this.options.store.stopInstallation({
+      ...this.#held(request.installationId, installation.generation),
+      by: "user",
+    });
+    if (stopped.status !== "stopping") {
+      this.#notifySettled(request.installationId);
+      return;
+    }
+    if (stopped.holder !== this.ownership.holder) {
+      return;
+    }
+    await this.#tearDown(stopped, active, request.reason);
+  }
+
+  async #tearDown(
+    stopping: Installation,
+    active: ActiveProgramRecord | undefined,
+    reason: string
+  ): Promise<void> {
+    const installationId = stopping.id;
+    const record = this.#teardowns.begin({
+      active,
+      forgetActive: () => {
+        if (
+          active !== undefined &&
+          this.#active.get(installationId) === active
+        ) {
+          active.stopRenewal?.();
+          this.#active.delete(installationId);
+        }
+      },
+      generation: stopping.generation,
+      installationId,
+      reason,
+    });
+    const observed = await this.#teardowns.observe(
+      installationId,
+      record,
+      (generation) => this.#settleStopped(installationId, generation)
+    );
+    if (observed.kind === "pending") {
+      throw supervisorError(
+        "cleanup-pending",
+        `Installation ${installationId} cleanup is still pending`
+      );
+    }
+    if (observed.kind === "failed") {
+      throw observed.error;
+    }
+  }
+
+  async #finishTeardown(
+    installationId: InstallationId,
+    generation: number
+  ): Promise<void> {
+    const installation = await this.#installationAt(installationId, generation);
+    await this.#tearDown(installation, undefined, "Retrying cleanup");
+  }
+
+  async #settleStopped(
+    installationId: InstallationId,
+    generation: number
+  ): Promise<void> {
+    const settle = (expectedGeneration: number) =>
+      this.options.store.settleInstallation({
+        expectedGeneration,
+        holder: this.ownership.holder,
+        installationId,
+        now: this.#now(),
+        to: "stopped",
+      });
+    try {
+      await settle(generation);
+    } catch (error) {
+      if (!isOwnershipConflict(error)) {
+        throw error;
+      }
+      const current = await this.#currentOrNull(installationId);
+      if (
+        current?.status !== "stopping" ||
+        current.holder !== this.ownership.holder
+      ) {
+        return;
+      }
+      await settle(current.generation);
+    }
+    this.#notifySettled(installationId);
+  }
+
+  #held(installationId: InstallationId, expectedGeneration: number) {
+    const now = this.#now();
+    return {
+      expectedGeneration,
+      holder: this.ownership.holder,
+      installationId,
+      leaseExpiresAt: this.ownership.leaseExpiry(now),
+      now,
+    };
+  }
+
   #activateLocal(
     installationId: InstallationId,
     active: ActiveProgramRecord
@@ -826,95 +827,22 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
       onLeaseLost: (lost) => {
         this.#fenceLostLease(installationId, lost);
       },
-      ownership: this.#ownership,
+      ownership: this.ownership,
       store: this.options.store,
     });
     this.#active.set(installationId, active);
     this.#observeUnexpectedClose(installationId, active);
   }
 
-  async #claimRelease(
-    input: {
-      readonly installationId: InstallationId;
-      readonly expectedGeneration: number;
-    },
-    active: ActiveProgramRecord | undefined
-  ): Promise<number | null> {
-    if (active === undefined) {
-      return input.expectedGeneration;
-    }
-    let claimed: Installation | null;
-    try {
-      claimed = await this.#claimOwnedTeardown(
-        input.installationId,
-        active,
-        "starting"
-      );
-    } catch (error) {
-      this.#fenceLostLease(input.installationId, active);
-      throw error;
-    }
-    if (claimed === null) {
-      this.#fenceLostLease(input.installationId, active);
-      return null;
-    }
-    return claimed.generation;
-  }
-
   #assertNoPendingCleanup(installationId: InstallationId): void {
     if (
-      this.#teardowns.has(installationId) ||
+      this.#teardowns.get(installationId) !== undefined ||
       this.#detaching.has(installationId)
     ) {
       throw supervisorError(
         "cleanup-pending",
         `Installation ${installationId} cleanup is still pending`
       );
-    }
-  }
-
-  async #claimOwnedTeardown(
-    installationId: InstallationId,
-    active: ActiveProgramRecord,
-    status: "starting" | "stopping"
-  ): Promise<Installation | null> {
-    active.stopRenewal?.();
-    const { holder, ttlMs } = this.#ownership;
-    const claim = (leaseExpiresAt: Installation["leaseExpiresAt"]) =>
-      this.options.store.beginInstallationTransition({
-        expectedGeneration: active.runtime.generation,
-        ...(holder === null ? {} : { expectedHolder: holder }),
-        ...(ttlMs === undefined
-          ? {}
-          : { expectedLeaseExpiresAt: leaseExpiresAt }),
-        installationId,
-        now: this.#now(),
-        status,
-      });
-    try {
-      return await claim(active.leaseExpiresAt);
-    } catch (error) {
-      if (!isOwnershipConflict(error)) {
-        throw error;
-      }
-    }
-    const current = (await this.options.store.getGatewayContext(installationId))
-      ?.installation;
-    if (
-      current === undefined ||
-      current.generation !== active.runtime.generation ||
-      (holder !== null && current.holder !== holder) ||
-      (current.leaseExpiresAt !== null && current.leaseExpiresAt <= this.#now())
-    ) {
-      return null;
-    }
-    try {
-      return await claim(current.leaseExpiresAt);
-    } catch (error) {
-      if (isOwnershipConflict(error)) {
-        return null;
-      }
-      throw error;
     }
   }
 
@@ -1012,47 +940,32 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
     installationId: InstallationId,
     expectedGeneration: number
   ): Promise<Installation> {
-    const context = await this.options.store.getGatewayContext(installationId);
-    if (context === null) {
+    const installation = await this.#current(installationId);
+    if (installation.generation !== expectedGeneration) {
+      throw supervisorError(
+        "stale-generation",
+        `Installation generation is ${installation.generation}, not ${expectedGeneration}`
+      );
+    }
+    return installation;
+  }
+
+  async #current(installationId: InstallationId): Promise<Installation> {
+    const installation = await this.#currentOrNull(installationId);
+    if (installation === null) {
       throw supervisorError(
         "installation-not-found",
         `Installation ${installationId} was not found`
       );
     }
-    if (context.installation.generation !== expectedGeneration) {
-      throw supervisorError(
-        "stale-generation",
-        `Installation generation is ${context.installation.generation}, not ${expectedGeneration}`
-      );
-    }
-    return context.installation;
+    return installation;
   }
 
-  async #startingAt(
-    installationId: InstallationId,
-    generation: number,
-    registry: Pick<ModuleCommands, "getGatewayContext"> = this.options.store
-  ): Promise<boolean> {
-    const context = await registry.getGatewayContext(installationId);
-    return (
-      context?.installation.generation === generation &&
-      context.installation.status === "starting"
-    );
-  }
-
-  async #settle(
-    installationId: InstallationId,
-    expectedGeneration: number,
-    status: "active" | "disabled" | "failed"
-  ): Promise<Installation> {
-    const settled = await this.options.store.settleInstallationStatus({
-      expectedGeneration,
-      installationId,
-      now: this.#now(),
-      status,
-    });
-    this.#notifySettled(installationId);
-    return settled;
+  async #currentOrNull(
+    installationId: InstallationId
+  ): Promise<Installation | null> {
+    const context = await this.options.store.getGatewayContext(installationId);
+    return context?.installation ?? null;
   }
 
   #observeUnexpectedClose(
@@ -1084,17 +997,21 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
     }
     if (attempt === 1) {
       console.warn(
-        `[module-program] ${installationId} Gateway session closed unexpectedly (${close.code}): ${close.reason}; settling failed`
+        `[module-program] ${installationId} Gateway session closed unexpectedly (${close.code}): ${close.reason}; tearing it down as a failure`
       );
     }
-    let claimed: Installation | null;
+    active.stopRenewal?.();
+    let stopping: Installation;
     try {
-      claimed = await this.#claimOwnedTeardown(
-        installationId,
-        active,
-        "stopping"
-      );
+      stopping = await this.options.store.stopInstallation({
+        ...this.#held(installationId, active.runtime.generation),
+        by: "failure",
+      });
     } catch (error) {
+      if (isOwnershipConflict(error)) {
+        this.#fenceLostLease(installationId, active);
+        return;
+      }
       if (attempt >= CLOSED_CLAIM_ATTEMPTS) {
         console.warn(
           `[module-program] ${installationId} could not claim its closed Program after ${attempt} attempts; closing only its own connection:`,
@@ -1106,25 +1023,7 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
       this.#retryUnexpectedlyClosed(installationId, active, close, attempt + 1);
       return;
     }
-    if (claimed === null) {
-      this.#fenceLostLease(installationId, active);
-      return;
-    }
-    const settleFailed = (generation: number) =>
-      this.#settle(installationId, generation, "failed").catch(() => undefined);
-    const observed = await this.#teardowns.observe(
-      installationId,
-      this.#beginTeardown(
-        installationId,
-        claimed.generation,
-        active,
-        close.reason
-      ),
-      { failed: settleFailed, settled: settleFailed }
-    );
-    if (observed.kind !== "pending") {
-      await settleFailed(claimed.generation);
-    }
+    await this.#tearDown(stopping, active, close.reason).catch(() => undefined);
   }
 
   #retryUnexpectedlyClosed(
@@ -1142,133 +1041,6 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
         )
       )
     );
-  }
-
-  async #endFailedStart(
-    installationId: InstallationId,
-    generation: number,
-    tornDown: boolean
-  ): Promise<void> {
-    if (!this.#closing.signal.aborted) {
-      await this.#settle(installationId, generation, "failed").catch(
-        () => undefined
-      );
-      return;
-    }
-    if (tornDown) {
-      await this.#releaseOwnership(installationId, generation);
-    }
-  }
-
-  async #endAbandonedStart(
-    installationId: InstallationId,
-    generation: number,
-    tornDown: boolean
-  ): Promise<void> {
-    if (this.#closing.signal.aborted) {
-      if (tornDown) {
-        await this.#releaseOwnership(installationId, generation);
-      }
-      return;
-    }
-    const settled = await this.options.store.transaction(async (registry) => {
-      if (!(await this.#startingAt(installationId, generation, registry))) {
-        return false;
-      }
-      await registry.settleInstallationStatus({
-        expectedGeneration: generation,
-        installationId,
-        now: this.#now(),
-        status: "failed",
-      });
-      return true;
-    });
-    if (settled) {
-      this.#notifySettled(installationId);
-    }
-  }
-
-  async #releaseOwnership(
-    installationId: InstallationId,
-    generation: number
-  ): Promise<void> {
-    const installation = (
-      await this.options.store.getGatewayContext(installationId)
-    )?.installation;
-    if (
-      installation === undefined ||
-      installation.generation !== generation ||
-      installation.status !== "starting" ||
-      installation.holder !== this.#ownership.holder ||
-      (isUnownedInstallation(installation) &&
-        installation.runtimeInstanceId === null)
-    ) {
-      return;
-    }
-    try {
-      await this.options.store.setInstallationLease({
-        expectedGeneration: generation,
-        expectedHolder: installation.holder,
-        expectedLeaseExpiresAt: installation.leaseExpiresAt,
-        holder: null,
-        installationId,
-        leaseExpiresAt: null,
-        now: this.#now(),
-        runtimeInstanceId: null,
-      });
-    } catch (error) {
-      if (!isOwnershipConflict(error)) {
-        throw error;
-      }
-    }
-  }
-
-  #claimAbandonedStart(
-    input: Parameters<ModuleProgramSupervisor["failStart"]>[0]
-  ): Promise<Installation> {
-    const claimTime = this.#now();
-    const claimLeaseExpiry = leaseExpiryAt(this.#ownership, claimTime);
-    return this.options.store.beginInstallationTransition({
-      expectedGeneration: input.expectedGeneration,
-      ...(input.expectedHolder === undefined
-        ? {}
-        : { expectedHolder: input.expectedHolder }),
-      ...(input.expectedLeaseExpiresAt === undefined
-        ? {}
-        : { expectedLeaseExpiresAt: input.expectedLeaseExpiresAt }),
-      ...(this.#ownership.holder === null
-        ? {}
-        : { holder: this.#ownership.holder }),
-      installationId: input.installationId,
-      ...(claimLeaseExpiry === null
-        ? {}
-        : { leaseExpiresAt: claimLeaseExpiry }),
-      now: claimTime,
-      status: "starting",
-    });
-  }
-
-  #beginTeardown(
-    installationId: InstallationId,
-    generation: number,
-    active: ActiveProgramRecord | undefined,
-    reason: string
-  ) {
-    return this.#teardowns.begin({
-      active,
-      forgetActive: () => {
-        if (
-          active !== undefined &&
-          this.#active.get(installationId) === active
-        ) {
-          active.stopRenewal?.();
-          this.#active.delete(installationId);
-        }
-      },
-      generation,
-      installationId,
-      reason,
-    });
   }
 }
 

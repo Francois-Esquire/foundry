@@ -2,7 +2,7 @@ import {
   type DatabaseLocation,
   type LibsqlDatabases,
   libsqlDatabases as openLibsqlDatabases,
-} from "@foundry/lib/testing/sqlite";
+} from "@foundry/lib/testing";
 import { queueTables } from "@foundry/queue/store/tables";
 
 export function libsqlDatabases(location: DatabaseLocation): LibsqlDatabases {

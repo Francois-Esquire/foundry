@@ -1,5 +1,5 @@
 import type { ProcessIdentity } from "@foundry/lib/node/process-identity";
-import { anotherStart } from "@foundry/lib/testing/process-identity";
+import { anotherStart } from "@foundry/lib/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StoreDatabase } from "~/database/open";
 import { marblesDeliveryClaims } from "~/database/tables";

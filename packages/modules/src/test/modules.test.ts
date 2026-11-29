@@ -33,6 +33,7 @@ import {
   defineModuleVersion,
   encodeModulePackage,
   ensureInstallation,
+  type Installation,
   importModulePackage,
   installationIdSchema,
   installationPrincipal,
@@ -40,6 +41,7 @@ import {
   isGranted,
   isModuleBuildOutputPath,
   isStrictModuleManifest,
+  MAX_START_ATTEMPTS,
   MODULE_CAPABILITY_ACTION,
   MODULE_CONTENT_MANIFEST_PATH,
   MODULE_HOST_PRINCIPAL,
@@ -78,6 +80,8 @@ import {
   pruneRetainedManifests,
   requireModuleSettings,
   resolveModuleSettings,
+  runtimeInstanceIdSchema,
+  type StopInstallationCause,
   validateModuleManifestBuild,
   validateModuleSourceProposal,
   withModuleSettingDefaults,
@@ -390,10 +394,11 @@ describe.each(STORES)(
           containerId: null,
           contentId: v1.contentId,
           createdAt: 1000,
+          enabled: false,
           generation: 0,
           id: "forecast-1",
           startAttempts: 0,
-          status: "disabled",
+          status: "idle",
         });
         expect(
           await management.views({ installationId: installation.id }),
@@ -570,8 +575,9 @@ describe.each(STORES)(
           await management.getInstallation({ installationId: installation.id })
         )?.installation;
         expect(stopped, "stopped").toMatchObject({
+          enabled: false,
           generation: 2,
-          status: "disabled",
+          status: "idle",
         });
         expect(machine.services[0]?.stopped, "program stopped").toBe(true);
         await expect(
@@ -611,8 +617,9 @@ describe.each(STORES)(
         });
         expect(upgraded, "upgraded").toMatchObject({
           contentId: v2.contentId,
+          enabled: false,
           generation: 3,
-          status: "disabled",
+          status: "idle",
         });
         expect(snapshots, "database backed up before the upgrade").toEqual([
           join(filesRoot, installation.id, "data.sqlite"),
@@ -691,11 +698,11 @@ describe.each(STORES)(
           "registered on another host"
         ).toEqual(project.module);
 
-        await platform.recovery.releaseAll("Host shutting down");
+        await platform.programs.shutdown("Host shutting down");
         expect(
           (await registry.getGatewayContext(installation.id))?.installation,
-          "left active for the next boot"
-        ).toMatchObject({ generation: 5, status: "starting" });
+          "released for the next boot"
+        ).toMatchObject({ enabled: true, holder: null, status: "idle" });
         await expect(
           platform.programs.start({
             expectedGeneration: 4,
@@ -711,8 +718,7 @@ describe.each(STORES)(
           opened.authorizationStore
         );
         const after = platformOver(reopened);
-        await after.recovery.normalizeInterrupted();
-        const recovered = await after.recovery.recoverEnabled({
+        const recovered = await after.recovery.recover({
           launch: () => Promise.resolve(launch),
         });
         expect(recovered, "recovered at boot").toEqual([
@@ -723,7 +729,7 @@ describe.each(STORES)(
         });
         expect(survived?.installation, "after a restart").toMatchObject({
           contentId: v2.contentId,
-          generation: 7,
+          generation: 6,
           status: "active",
         });
         expect(survived?.grants, "Grants after a restart").toMatchObject([
@@ -749,13 +755,14 @@ describe.each(STORES)(
         });
         const rolledBack = await after.programs.selectVersion({
           contentId: v1.contentId,
-          expectedGeneration: 8,
+          expectedGeneration: 7,
           installationId: installation.id,
         });
         expect(rolledBack, "rolled back without Grant review").toMatchObject({
           contentId: v1.contentId,
-          generation: 9,
-          status: "disabled",
+          enabled: false,
+          generation: 8,
+          status: "idle",
         });
 
         await after.modules.deleteModule({ moduleId });
@@ -800,6 +807,8 @@ for (const location of ["memory", "file"] as const) {
 
 const T = (minute: number) =>
   Date.parse(`2026-08-09T00:${String(minute).padStart(2, "0")}:00.000Z`);
+const LEASE = T(50);
+const RUNTIME = runtimeInstanceIdSchema.parse("runtime-1");
 
 async function registered(kind: StoreKind) {
   const opened = await kind.open();
@@ -888,6 +897,7 @@ describe.each(STORES)("the Module registry over the $name store", (kind) => {
       containerId: null,
       contentId: version.contentId,
       createdAt: T(0),
+      enabled: false,
       generation: 0,
       holder: null,
       id,
@@ -895,35 +905,73 @@ describe.each(STORES)("the Module registry over the $name store", (kind) => {
       moduleId: module.id,
       runtimeInstanceId: null,
       startAttempts: 0,
-      status: "disabled",
+      status: "idle",
       updatedAt: T(0),
     });
-    const begin = (
-      generation: number,
-      status: "starting" | "stopping",
-      reset?: boolean
-    ) =>
-      registry.beginInstallationTransition({
-        expectedGeneration: generation,
+    let clock = 0;
+    const held = (installation: Installation, holder = "replica-a") => {
+      clock += 1;
+      return {
+        expectedGeneration: installation.generation,
+        holder,
         installationId: id,
-        now: T(generation + 1),
-        ...(reset === undefined ? {} : { resetStartAttempts: reset }),
-        status,
+        now: T(clock),
+      };
+    };
+    const start = (
+      installation: Installation,
+      by: "user" | "automatic",
+      holder?: string
+    ) =>
+      registry.startInstallation({
+        ...held(installation, holder),
+        by,
+        leaseExpiresAt: LEASE,
+      });
+    const activate = (installation: Installation, holder?: string) =>
+      registry.settleInstallation({
+        ...held(installation, holder),
+        leaseExpiresAt: LEASE,
+        runtimeInstanceId: RUNTIME,
+        to: "active",
+      });
+    const stop = (
+      installation: Installation,
+      by: StopInstallationCause,
+      holder?: string
+    ) =>
+      registry.stopInstallation({
+        ...held(installation, holder),
+        by,
+        expectedHolder: installation.holder,
+        expectedLeaseExpiresAt: installation.leaseExpiresAt,
+        leaseExpiresAt: LEASE,
       });
     const settle = (
-      generation: number,
-      status: "active" | "disabled" | "failed"
-    ) =>
-      registry.settleInstallationStatus({
-        expectedGeneration: generation,
-        installationId: id,
-        now: T(generation + 1),
-        status,
-      });
-    expect(await begin(0, "starting"), "starting").toMatchObject({
+      installation: Installation,
+      to: "detached" | "stopped",
+      holder?: string
+    ) => registry.settleInstallation({ ...held(installation, holder), to });
+
+    const starting = await start(created, "automatic").catch(
+      (error: unknown) => error
+    );
+    expect(starting, "an automatic start of a disabled one").toBeInstanceOf(
+      ModuleStoreConflictError
+    );
+    const claimed = await start(created, "user");
+    expect(claimed, "a user start").toMatchObject({
+      enabled: true,
       generation: 1,
+      holder: "replica-a",
+      leaseExpiresAt: LEASE,
+      runtimeInstanceId: null,
       status: "starting",
     });
+    await expect(
+      start(claimed, "user", "replica-b"),
+      "a second claimant"
+    ).rejects.toBeInstanceOf(ModuleStoreConflictError);
     expect(
       await registry.setInstallationContainerId({
         containerId: "container-1",
@@ -932,51 +980,206 @@ describe.each(STORES)("the Module registry over the $name store", (kind) => {
         now: T(2),
       }),
       "linked"
-    ).toMatchObject({
-      containerId: "container-1",
+    ).toMatchObject({ containerId: "container-1", generation: 1 });
+    await expect(
+      activate(claimed, "replica-b"),
+      "another holder's settle"
+    ).rejects.toBeInstanceOf(ModuleStoreConflictError);
+    const active = await activate(claimed);
+    expect(active, "active").toMatchObject({
       generation: 1,
-      updatedAt: T(2),
-    });
-    expect((await settle(1, "failed")).startAttempts, "first failure").toBe(1);
-    await begin(1, "starting");
-    expect((await settle(2, "failed")).startAttempts, "second failure").toBe(2);
-    expect(
-      (await begin(2, "starting", true)).startAttempts,
-      "a user start resets"
-    ).toBe(0);
-    expect(await settle(3, "active"), "active").toMatchObject({
-      generation: 3,
-      startAttempts: 0,
+      holder: "replica-a",
+      runtimeInstanceId: RUNTIME,
       status: "active",
     });
-    await begin(3, "stopping");
-    expect(await settle(4, "failed"), "failed while stopping").toMatchObject({
-      generation: 4,
-      startAttempts: 1,
-    });
-    expect(
-      await registry.selectInstallationVersion({
-        expectedGeneration: 4,
+    await expect(
+      registry.deleteInstallation({
+        expectedGeneration: 1,
         installationId: id,
-        now: T(9),
+      }),
+      "a delete while running"
+    ).rejects.toBeInstanceOf(ModuleStoreConflictError);
+    await expect(
+      registry.selectInstallationVersion({
+        expectedGeneration: 1,
+        installationId: id,
+        now: T(3),
         version: next,
       }),
-      "selected"
-    ).toMatchObject({
-      contentId: next.contentId,
-      generation: 5,
+      "a version selection while running"
+    ).rejects.toBeInstanceOf(ModuleStoreConflictError);
+    expect(
+      await registry.renewInstallationLease({
+        ...held(active),
+        leaseExpiresAt: LEASE + 1,
+      }),
+      "renewed"
+    ).toMatchObject({ generation: 1, leaseExpiresAt: LEASE + 1 });
+    const detached = await settle(active, "detached");
+    expect(detached, "detached").toMatchObject({
+      generation: 1,
+      holder: null,
+      leaseExpiresAt: null,
+      runtimeInstanceId: RUNTIME,
+      status: "detached",
+    });
+    const attach = (installation: Installation, holder: string) =>
+      registry.attachInstallation({
+        ...held(installation, holder),
+        expectedHolder: installation.holder,
+        expectedLeaseExpiresAt: installation.leaseExpiresAt,
+        leaseExpiresAt: LEASE,
+        runtimeInstanceId: RUNTIME,
+      });
+    const attached = await attach(detached, "replica-b");
+    expect(attached, "attached by another host").toMatchObject({
+      generation: 1,
+      holder: "replica-b",
+      status: "active",
+    });
+    const reclaimed = await attach(attached, "replica-a");
+    expect(reclaimed, "attached over a dead holder").toMatchObject({
+      generation: 1,
+      holder: "replica-a",
+      status: "active",
+    });
+    const abandoned = await stop(reclaimed, "takeover", "replica-b");
+    expect(abandoned, "a dead holder's Program taken over").toMatchObject({
+      enabled: true,
+      generation: 2,
+      holder: "replica-b",
       startAttempts: 0,
+      status: "stopping",
+    });
+    const recovered = await settle(abandoned, "stopped", "replica-b");
+    expect(recovered, "settled after a take-over").toMatchObject({
+      enabled: true,
+      holder: null,
+      runtimeInstanceId: null,
+      startAttempts: 0,
+      status: "idle",
+    });
+
+    const releasing = await stop(
+      await start(recovered, "automatic", "replica-b"),
+      "release",
+      "replica-b"
+    );
+    expect(releasing, "a released start").toMatchObject({
+      enabled: true,
+      startAttempts: 0,
+      status: "stopping",
+    });
+    const released = await settle(await stop(releasing, "takeover"), "stopped");
+    expect(released, "a dead holder's teardown taken over").toMatchObject({
+      enabled: true,
+      startAttempts: 0,
+      status: "idle",
+    });
+
+    const failing = await stop(
+      await start(released, "automatic", "replica-b"),
+      "failure",
+      "replica-b"
+    );
+    expect(failing, "a failed start").toMatchObject({
+      startAttempts: 1,
+      status: "stopping",
+    });
+    const retried = await start(
+      await settle(failing, "stopped", "replica-b"),
+      "automatic",
+      "replica-b"
+    );
+    const takenOver = await stop(retried, "takeover");
+    expect(takenOver, "a dead holder's start taken over").toMatchObject({
+      holder: "replica-a",
+      startAttempts: 2,
+      status: "stopping",
+    });
+    const lastTry = await activate(
+      await start(await settle(takenOver, "stopped"), "automatic")
+    );
+    const spent = await settle(await stop(lastTry, "failure"), "stopped");
+    expect(spent, "budget spent").toMatchObject({
+      enabled: true,
+      holder: null,
+      startAttempts: MAX_START_ATTEMPTS,
       status: "failed",
     });
-    expect(
-      await registry.setInstallationContainerId({
-        containerId: null,
-        expectedGeneration: 5,
+    await expect(
+      start(spent, "automatic"),
+      "no automatic start once failed"
+    ).rejects.toBeInstanceOf(ModuleStoreConflictError);
+    const restarted = await start(spent, "user");
+    expect(restarted, "a user start resets the budget").toMatchObject({
+      startAttempts: 0,
+      status: "starting",
+    });
+    const failedAgain = await settle(
+      await stop(restarted, "failure"),
+      "stopped"
+    );
+
+    const selected = await registry.selectInstallationVersion({
+      expectedGeneration: failedAgain.generation,
+      installationId: id,
+      now: T(30),
+      version: next,
+    });
+    expect(selected, "selected").toMatchObject({
+      contentId: next.contentId,
+      generation: failedAgain.generation + 1,
+      startAttempts: 0,
+      status: "idle",
+    });
+    const userStopping = await stop(
+      await start(selected, "user"),
+      "user",
+      "replica-b"
+    );
+    expect(userStopping, "a user stop pre-empts the holder").toMatchObject({
+      enabled: false,
+      holder: "replica-b",
+      status: "stopping",
+    });
+    const stoppedAgain = await stop(userStopping, "user");
+    expect(stoppedAgain, "a second user stop").toMatchObject({
+      enabled: false,
+      generation: userStopping.generation + 1,
+      holder: "replica-b",
+      status: "stopping",
+    });
+    const stopped = await settle(stoppedAgain, "stopped", "replica-b");
+    expect(stopped, "stopped by the user").toMatchObject({
+      enabled: false,
+      holder: null,
+      status: "idle",
+    });
+    await expect(
+      registry.deleteInstallation({
+        expectedGeneration: userStopping.generation,
         installationId: id,
-        now: T(10),
       }),
-      "unlinked"
-    ).toMatchObject({ containerId: null, generation: 5 });
+      "a stale delete"
+    ).rejects.toBeInstanceOf(ModuleStoreConflictError);
+    const quiet = await stop(stopped, "user");
+    expect(quiet, "a user stop of a stopped one").toMatchObject({
+      enabled: false,
+      generation: stopped.generation + 1,
+      holder: null,
+      status: "idle",
+    });
+    const last = await registry.setInstallationContainerId({
+      containerId: null,
+      expectedGeneration: quiet.generation,
+      installationId: id,
+      now: T(40),
+    });
+    expect(last, "unlinked").toMatchObject({
+      containerId: null,
+      generation: quiet.generation,
+    });
 
     await registry.retainManifest({
       contentId: version.contentId,
@@ -1018,8 +1221,9 @@ describe.each(STORES)("the Module registry over the $name store", (kind) => {
       ],
       installation: {
         contentId: next.contentId,
-        generation: 5,
-        status: "failed",
+        enabled: false,
+        generation: last.generation,
+        status: "idle",
       },
     });
     expect(
@@ -1074,7 +1278,7 @@ describe.each(STORES)("the Module registry over the $name store", (kind) => {
       });
     }
     await again.deleteInstallation({
-      expectedGeneration: 5,
+      expectedGeneration: last.generation,
       installationId: id,
     });
     expect(await again.getGatewayContext(id), "deleted").toBeNull();
@@ -1179,17 +1383,58 @@ describe.each(STORES)("the Module registry over the $name store", (kind) => {
         "ModuleStoreConflictError",
       ],
       [
-        "a stale begin",
+        "a stale start",
         () =>
-          registry.beginInstallationTransition({
+          registry.startInstallation({
             ...at(1),
-            status: "starting",
+            by: "user",
+            holder: "host",
+            leaseExpiresAt: null,
           }),
         "ModuleStoreConflictError",
       ],
       [
-        "a stale settle",
-        () => registry.settleInstallationStatus({ ...at(1), status: "failed" }),
+        "a stale stop",
+        () =>
+          registry.stopInstallation({
+            ...at(1),
+            by: "user",
+            holder: "host",
+            leaseExpiresAt: null,
+          }),
+        "ModuleStoreConflictError",
+      ],
+      [
+        "a settle of an Installation nothing holds",
+        () =>
+          registry.settleInstallation({
+            ...at(0),
+            holder: "host",
+            to: "stopped",
+          }),
+        "ModuleStoreConflictError",
+      ],
+      [
+        "an attach with no running Program",
+        () =>
+          registry.attachInstallation({
+            ...at(0),
+            expectedHolder: null,
+            expectedLeaseExpiresAt: null,
+            holder: "host",
+            leaseExpiresAt: null,
+            runtimeInstanceId: runtimeInstanceIdSchema.parse("runtime-1"),
+          }),
+        "ModuleStoreConflictError",
+      ],
+      [
+        "a lease renewal by no holder",
+        () =>
+          registry.renewInstallationLease({
+            ...at(0),
+            holder: "host",
+            leaseExpiresAt: null,
+          }),
         "ModuleStoreConflictError",
       ],
       [
@@ -1208,11 +1453,13 @@ describe.each(STORES)("the Module registry over the $name store", (kind) => {
         "ModuleStoreConflictError",
       ],
       [
-        "a missing begin",
+        "a missing start",
         () =>
-          registry.beginInstallationTransition({
+          registry.startInstallation({
             ...at(0, missing),
-            status: "starting",
+            by: "user",
+            holder: "host",
+            leaseExpiresAt: null,
           }),
         "ModuleStoreNotFoundError",
       ],
@@ -1370,11 +1617,13 @@ describe.each(STORES)("the Module registry over the $name store", (kind) => {
     let late: { afterCommit(effect: () => Promise<void>): void } | undefined;
     await expect(
       registry.transaction(async (bound, effects) => {
-        await bound.beginInstallationTransition({
+        await bound.startInstallation({
+          by: "user",
           expectedGeneration: 0,
+          holder: "host",
           installationId: id,
+          leaseExpiresAt: null,
           now: T(1),
-          status: "starting",
         });
         await grantTo(bound, id, "host.agents.run");
         effects.afterCommit(() => {
@@ -1396,17 +1645,19 @@ describe.each(STORES)("the Module registry over the $name store", (kind) => {
       "nothing landed"
     ).toMatchObject({
       grants: [],
-      installation: { generation: 0, status: "disabled" },
+      installation: { enabled: false, generation: 0, status: "idle" },
     });
 
     const failure = new Error("effect failed");
     await expect(
       registry.transaction(async (bound, effects) => {
-        await bound.beginInstallationTransition({
+        await bound.startInstallation({
+          by: "user",
           expectedGeneration: 0,
+          holder: "host",
           installationId: id,
+          leaseExpiresAt: null,
           now: T(1),
-          status: "starting",
         });
         effects.afterCommit(async () => {
           const context = await registry.getGatewayContext(id);
@@ -2708,8 +2959,9 @@ describe.each(SOURCE_STORES)("Module source over %s", (_name, open) => {
       "disabled installation"
     ).toMatchObject({
       contentId: first.version.contentId,
+      enabled: false,
       generation: 0,
-      status: "disabled",
+      status: "idle",
     });
 
     const firstPackage = await encodeVersion(

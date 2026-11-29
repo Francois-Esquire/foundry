@@ -29,9 +29,9 @@ import { INITIAL_REVISION } from "@foundry/lib/revision";
 import { SQLITE_D1_MAX_PARAMETERS } from "@foundry/lib/sqlite";
 import {
   type ChildScript,
+  execInAnotherProcess,
   startScript,
-} from "@foundry/lib/testing/child-script";
-import { execInAnotherProcess } from "@foundry/lib/testing/sqlite-process";
+} from "@foundry/lib/testing";
 import { eq, sql } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { afterAll, describe, expect, test } from "vitest";

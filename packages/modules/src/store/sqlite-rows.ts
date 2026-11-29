@@ -9,6 +9,7 @@ import type { Timestamp } from "@foundry/lib/time";
 
 import type { InstallationId, ModuleId } from "../domain";
 import { ModuleStoreConflictError } from "../errors";
+import type { Installation } from "../records";
 import type {
   InstallationPrecondition,
   ModuleStorePreconditions,
@@ -182,6 +183,7 @@ function installationRow(
         : text(installation.containerId, field("containerId")),
     contentId: text(installation.contentId, field("contentId")),
     createdAt: integer(installation.createdAt, field("createdAt")),
+    enabled: boolean(installation.enabled, field("enabled")),
     generation: integer(installation.generation, field("generation")),
     holder:
       installation.holder === null
@@ -211,6 +213,7 @@ export function installationOf(
       containerId: row.containerId,
       contentId: row.contentId,
       createdAt: row.createdAt,
+      enabled: row.enabled,
       generation: row.generation,
       holder: row.holder,
       id: row.id,
@@ -220,7 +223,7 @@ export function installationOf(
       startAttempts: row.startAttempts,
       status: row.status,
       updatedAt: row.updatedAt,
-    },
+    } as Installation,
   };
 }
 
@@ -234,6 +237,13 @@ function text<T extends string>(value: T, field: string): T {
   }
   if (!storableText(value)) {
     throw unstorable(field, UNSTORABLE_TEXT);
+  }
+  return value;
+}
+
+function boolean(value: boolean, field: string): boolean {
+  if (typeof value !== "boolean") {
+    throw unstorable(field, `${describe(value)} is not a boolean`);
   }
   return value;
 }

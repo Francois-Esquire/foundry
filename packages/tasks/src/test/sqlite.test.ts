@@ -4,17 +4,25 @@ import { INITIAL_REVISION } from "@foundry/lib/revision";
 import { SQLITE_D1_MAX_PARAMETERS } from "@foundry/lib/sqlite";
 import {
   type ChildScript,
+  execInAnotherProcess,
   startScript,
-} from "@foundry/lib/testing/child-script";
-import { execInAnotherProcess } from "@foundry/lib/testing/sqlite-process";
+} from "@foundry/lib/testing";
 import { toIsoString } from "@foundry/lib/time";
-import { type Task, type TaskEvent, type TaskId, Tasks } from "@foundry/tasks";
+import {
+  type Task,
+  type TaskEvent,
+  type TaskId,
+  Tasks,
+  taskId,
+} from "@foundry/tasks";
 import type { TaskStore, TaskStoreWrite } from "@foundry/tasks/store";
 import { SqliteTaskStore } from "@foundry/tasks/store/sqlite";
 import { tasks as taskRows } from "@foundry/tasks/store/tables";
 import { eq, sql } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { describe, expect, test } from "vitest";
+import { steppingClock } from "./helpers/clock";
+import { ids } from "./helpers/ids";
 import { libsqlDatabases } from "./helpers/sqlite";
 
 const LOCKED = /locked|busy/i;
@@ -136,7 +144,7 @@ describe("SqliteTaskStore", () => {
   );
 
   test.each(UNSTORABLE)(
-    "a read or delete by a key holding %s touches no other row",
+    "touches no other row for a read or delete by a key holding %s",
     async (_kind, bad) => {
       const store = new SqliteTaskStore({
         database: await memory.open(),
@@ -172,7 +180,7 @@ describe("SqliteTaskStore", () => {
     ).toThrow(RangeError);
   });
 
-  test("onCommit runs inside the commit, after the store's statements, with the whole write", async () => {
+  test("runs onCommit inside the commit, after the store's statements, with the whole write", async () => {
     const database = await withChanges();
     const seen: { readonly rows: number; readonly write: TaskStoreWrite }[] =
       [];
@@ -276,7 +284,7 @@ describe("SqliteTaskStore", () => {
     }
   );
 
-  test("onCommit runs for a write that changed nothing, which has no events", async () => {
+  test("runs onCommit for a write that changed nothing, which has no events", async () => {
     const writes: TaskStoreWrite[] = [];
     const store = new SqliteTaskStore({
       database: await memory.open(),
@@ -294,7 +302,7 @@ describe("SqliteTaskStore", () => {
     expect(writes[1]).not.toHaveProperty("events");
   });
 
-  test("onCommit calling the store it belongs to is refused at once", async () => {
+  test("refuses an onCommit that calls its own store", async () => {
     const outcomes: string[] = [];
     let store: SqliteTaskStore | undefined;
     const attempt = async (call: () => Promise<unknown>) => {
@@ -333,7 +341,7 @@ describe("SqliteTaskStore", () => {
     expect(await store.get(created.id)).toEqual(created);
   });
 
-  test("a throwing onCommit rolls back the store's statements and its own", async () => {
+  test("rolls back the store's statements and onCommit's own when onCommit throws", async () => {
     const database = await withChanges();
     const store = new SqliteTaskStore({
       database,
@@ -353,7 +361,7 @@ describe("SqliteTaskStore", () => {
     expect(await database.select().from(changes)).toEqual([]);
   });
 
-  test("a host transaction can be the database, so a commit joins it", async () => {
+  test("joins a host transaction passed as the database", async () => {
     const database = await memory.open();
     const task = await new Tasks({ clock }).create({ title: "a" });
 
@@ -373,7 +381,7 @@ describe("SqliteTaskStore", () => {
     ).toEqual({ dependencies: [], tasks: [] });
   });
 
-  test("one write can carry thousands of tasks and edges", async () => {
+  test("carries thousands of tasks and edges in one write", async () => {
     const store = new SqliteTaskStore({
       database: await memory.open(),
       scope: "s",
@@ -437,7 +445,7 @@ describe("SqliteTaskStore", () => {
     expect(await loadSnapshot(store)).toEqual({ dependencies: [], tasks: [] });
   });
 
-  test("a file database keeps its records for the next connection", async () => {
+  test("keeps a file database's records for the next connection", async () => {
     const first = await files.open();
     const tasksOnFile = new Tasks({
       clock,
@@ -481,7 +489,7 @@ describe.each([
 ] as const)(
   "two Tasks over one SqliteTaskStore (%s)",
   (_location, databases) => {
-    test("cannot close a cycle between them", async () => {
+    test("refuses a dependency cycle closed across the two", async () => {
       const store = new SqliteTaskStore({
         database: await databases.open(),
         scope: "s",
@@ -508,8 +516,8 @@ describe.each([
   }
 );
 
-describe("a snapshot read in a transaction against another connection to its file", () => {
-  test("is one state: a commit cannot land between its two reads", async () => {
+describe("snapshot reads across connections to one file", () => {
+  test("reads one state, with no commit landing between its two reads", async () => {
     const database = await files.open();
     let attempted: string | undefined;
     const reader = files.connect(database, {
@@ -541,8 +549,8 @@ describe("a snapshot read in a transaction against another connection to its fil
   });
 });
 
-describe("a transaction against another connection to its file", () => {
-  test("a second client in this process is refused, and lands nothing", async () => {
+describe("transactions across connections to one file", () => {
+  test("refuses a second client in this process, landing nothing", async () => {
     const database = await files.open();
     const store = new SqliteTaskStore({ database, scope: "s" });
     const elsewhere = new SqliteTaskStore({
@@ -569,7 +577,7 @@ describe("a transaction against another connection to its file", () => {
     expect(await elsewhere.get(a.id)).toEqual(storedTask("a", "inside"));
   });
 
-  test("another process's write is held off, then lands after it commits", async () => {
+  test("holds off another process's write until the transaction commits", async () => {
     const database = files.connect(await files.open(), { busyTimeout: 5000 });
     const store = new SqliteTaskStore({ database, scope: "s" });
     const a = storedTask("a");
@@ -624,3 +632,63 @@ await transaction.commit();
 db.close();
 console.log("written");
 `;
+
+describe("large plans", () => {
+  test("pages its queries under a small parameter budget and refuses text SQLite cannot keep", async () => {
+    const committed: number[] = [];
+    const store = new SqliteTaskStore({
+      database: await memory.open(),
+      maxParameters: 32,
+      onCommit: (_transaction, write) => {
+        committed.push(write.putTasks?.length ?? 0);
+        return Promise.resolve();
+      },
+      scope: "big",
+    });
+    const tasks = new Tasks({ clock: steppingClock(), store });
+    await tasks.create({ id: "root", title: "Root" });
+    const leaves = Array.from({ length: 40 }, (_unused, i) => ({
+      dependsOn: i === 0 ? [] : [`leaf-${i - 1}`],
+      id: `leaf-${i}`,
+      parentId: "root",
+      title: `Leaf ${i}`,
+    }));
+    await tasks.create(leaves);
+    expect(committed, "commit hook").toEqual([1, 40]);
+
+    expect(
+      (await tasks.children("root")).length,
+      "children across batches"
+    ).toBe(40);
+    expect(ids((await tasks.ready()).items), "ready across batches").toEqual([
+      "leaf-0",
+      "root",
+    ]);
+    await tasks.update(
+      leaves.slice(0, 20).map((leaf) => ({ id: leaf.id, status: "completed" }))
+    );
+    expect(
+      await tasks.availability("leaf-20"),
+      "unblocked after bulk update"
+    ).toEqual({ kind: "ready" });
+    expect(
+      (await tasks.dependencies("leaf-20")).dependsOn.map((t) => t.id),
+      "relations across batches"
+    ).toEqual(["leaf-19"]);
+    await tasks.move("leaf-39", null);
+    expect(
+      (await tasks.get("root", { depth: 1 }))?.subtasks?.length,
+      "subtree"
+    ).toBe(39);
+
+    await expect(
+      tasks.create({ title: "nul\u0000byte" }),
+      "NUL in title"
+    ).rejects.toThrow(RangeError);
+    expect(await tasks.get("\uD800"), "lone surrogate id").toBeNull();
+    expect(
+      (await tasks.list({ parentId: taskId("\uD800") })).items,
+      "lone surrogate parent"
+    ).toEqual([]);
+  });
+});

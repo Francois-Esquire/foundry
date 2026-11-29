@@ -25,6 +25,11 @@ export interface ModelObservabilityOptions {
   logger?: LoggerConfig;
 }
 
+export interface BeginTurnObservationOptions {
+  readonly cost?: Readonly<Record<string, ModelCost>>;
+  readonly enabled?: boolean;
+}
+
 export function configureModelObservability(
   options: ModelObservabilityOptions = {}
 ): void {
@@ -46,14 +51,17 @@ export function isModelObservabilityEnabled(): boolean {
 export type { TurnObservation } from "@foundry/core/agents";
 
 export function beginTurnObservation(
-  context: Record<string, unknown> = {}
+  context: Record<string, unknown> = {},
+  options: BeginTurnObservationOptions = {}
 ): TurnObservation | null {
-  if (!enabled) {
+  const active = options.enabled ?? enabled;
+  if (!active) {
     return null;
   }
 
+  const cost = options.cost === undefined ? costMap : { ...options.cost };
   const log = createLogger({ ...context, task: "models.inference" });
-  const ai = createAILogger(log, { cost: costMap });
+  const ai = createAILogger(log, { cost });
   const telemetry: TelemetryOptions = {
     integrations: [createEvlogIntegration(ai)],
     isEnabled: true,

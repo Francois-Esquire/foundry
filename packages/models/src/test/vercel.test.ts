@@ -1,4 +1,8 @@
-import { vercelModels, vercelProvider } from "@foundry/models/providers/vercel";
+import {
+  type VercelProviderConfig,
+  vercelModels,
+  vercelProvider,
+} from "@foundry/models/providers/vercel";
 import {
   afterAll,
   afterEach,
@@ -10,12 +14,15 @@ import {
 } from "vitest";
 import { type FakeApi, fakeApi, reply, vercelGateway } from "./helpers/http";
 
+const MODELS = [{ id: "m", kind: "text" as const, modelId: "m" }];
+
 let api: FakeApi;
 beforeAll(async () => {
   api = await fakeApi(vercelGateway);
 });
 afterAll(() => api.close());
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   api.answer = vercelGateway;
 });
@@ -156,14 +163,233 @@ describe("vercel discovery", () => {
     ).rejects.toBe(reason);
   });
 
-  it("is available only with a key and starts with no catalog", () => {
+  it("supports injectable fetch, dynamic headers, ambient env auth, case-insensitive Authorization, and header timeouts", async () => {
+    const jsonReply = (text: string) =>
+      Response.json({
+        content: [{ text, type: "text" }],
+        finishReason: { raw: "stop", unified: "stop" },
+        usage: {
+          inputTokens: { noCache: 1, total: 1 },
+          outputTokens: { text: 1, total: 1 },
+        },
+      });
+    const prompt = [
+      {
+        content: [{ text: "hello", type: "text" as const }],
+        role: "user" as const,
+      },
+    ];
+
+    let discoverySignal: AbortSignal | undefined;
+    let discoveryHeaders: HeadersInit | undefined;
+    const discoveryFetch = vi.fn(
+      async (_url: RequestInfo | URL, init?: RequestInit) => {
+        discoverySignal = init?.signal ?? undefined;
+        discoveryHeaders = init?.headers;
+        return Response.json({
+          data: [{ id: "openai/gpt-5", type: "language" }],
+        });
+      }
+    );
+    const listed = await vercelModels({
+      baseURL: "https://vc.test/v1",
+      fetch: discoveryFetch,
+      headers: async () => ({ "x-oidc": "oidc-1" }),
+      timeoutMs: 2500,
+    });
+    expect(listed, "dynamic header discovery").toEqual([
+      { id: "openai/gpt-5", kind: "text", modelId: "openai/gpt-5" },
+    ]);
+    expect(discoveryHeaders, "dynamic discovery headers").toEqual({
+      "x-oidc": "oidc-1",
+    });
+    expect(discoverySignal, "discovery timeout signal").toBeInstanceOf(
+      AbortSignal
+    );
+
+    const seenAuth: string[] = [];
+    let tokenIndex = 0;
+    const dynamicProvider = vercelProvider({
+      config: {
+        apiKey: "placeholder",
+        baseURL: "https://vc.test/v1",
+        fetch: async (_input, init) => {
+          seenAuth.push(new Headers(init?.headers).get("x-tenant-auth") ?? "");
+          return jsonReply("hi");
+        },
+        headers: async () => {
+          tokenIndex += 1;
+          return { "x-tenant-auth": `tok-${tokenIndex}` };
+        },
+      },
+      models: MODELS,
+    });
+    const dynamicModel = dynamicProvider.languageModel("m");
+    await dynamicModel.doGenerate({ prompt });
+    await dynamicModel.doGenerate({ prompt });
+    expect(seenAuth, "per-request dynamic headers").toEqual(["tok-1", "tok-2"]);
+
+    vi.stubEnv("AI_GATEWAY_API_KEY", "");
+    vi.stubEnv("VERCEL_OIDC_TOKEN", "");
+    const unauthFetch = vi.fn(async () => jsonReply("never"));
+    const missingAuthProvider = vercelProvider({
+      config: {
+        available: true,
+        baseURL: "https://vc.test/v1",
+        fetch: unauthFetch,
+        headers: async () => ({ "x-trace": "1" }),
+      },
+      models: MODELS,
+    });
+    await expect(
+      missingAuthProvider.languageModel("m").doGenerate({ prompt }),
+      "missing credentials fail instead of bypassing SDK auth"
+    ).rejects.toThrow();
+    expect(unauthFetch).not.toHaveBeenCalled();
+
+    const discoveryAuthSeen: Headers[] = [];
+    await vercelModels({
+      apiKey: "old",
+      baseURL: "https://vc.test/v1",
+      fetch: async (_url, init) => {
+        discoveryAuthSeen.push(new Headers(init?.headers));
+        return Response.json({ data: [{ id: "m1", type: "language" }] });
+      },
+      headers: { authorization: "Bearer fresh" },
+    });
     expect(
-      [undefined, "", "   ", "k"].map(
-        (apiKey) =>
-          vercelProvider(apiKey === undefined ? {} : { config: { apiKey } })
-            .available
+      discoveryAuthSeen[0]?.get("authorization"),
+      "case-insensitive Authorization in discovery"
+    ).toBe("Bearer fresh");
+
+    const generateAuthSeen: Headers[] = [];
+    const overrideProvider = vercelProvider({
+      config: {
+        apiKey: "old",
+        baseURL: "https://vc.test/v1",
+        fetch: async (_url, init) => {
+          generateAuthSeen.push(new Headers(init?.headers));
+          return jsonReply("ok");
+        },
+        headers: { authorization: "Bearer fresh" },
+      },
+      models: MODELS,
+    });
+    await overrideProvider.languageModel("m").doGenerate({ prompt });
+    expect(
+      generateAuthSeen[0]?.get("authorization"),
+      "case-insensitive Authorization in generation"
+    ).toBe("Bearer fresh");
+
+    vi.stubEnv("AI_GATEWAY_API_KEY", "env-gateway-key");
+    const envHeaders: Headers[] = [];
+    let envSignal: AbortSignal | null | undefined;
+    const envProvider = vercelProvider({
+      config: {
+        baseURL: "https://vc.test/v1",
+        fetch: async (_input, init) => {
+          envHeaders.push(new Headers(init?.headers));
+          envSignal = init?.signal;
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          return jsonReply("streamed-ok");
+        },
+        headers: { "x-trace": "1" },
+        timeoutMs: 25,
+      },
+      models: MODELS,
+    });
+    expect(envProvider.available, "non-auth static header is not auth").toBe(
+      false
+    );
+    const envResult = await envProvider
+      .languageModel("m")
+      .doGenerate({ prompt });
+    expect(envResult.content, "generation outlives header timeoutMs").toEqual([
+      { text: "streamed-ok", type: "text" },
+    ]);
+    expect(
+      [
+        envHeaders[0]?.get("authorization"),
+        envHeaders[0]?.get("x-trace"),
+        envSignal?.aborted ?? false,
+      ],
+      "env auth preserved alongside non-auth static headers"
+    ).toEqual(["Bearer env-gateway-key", "1", false]);
+
+    const envDynamicHeaders: Headers[] = [];
+    const envDynamicProvider = vercelProvider({
+      config: {
+        available: true,
+        baseURL: "https://vc.test/v1",
+        fetch: async (_input, init) => {
+          envDynamicHeaders.push(new Headers(init?.headers));
+          return jsonReply("dynamic-env-ok");
+        },
+        headers: async () => ({ "x-trace": "2" }),
+      },
+      models: MODELS,
+    });
+    await envDynamicProvider.languageModel("m").doGenerate({ prompt });
+    expect(
+      [
+        envDynamicHeaders[0]?.get("authorization"),
+        envDynamicHeaders[0]?.get("x-trace"),
+      ],
+      "env auth preserved alongside dynamic non-auth headers and available: true"
+    ).toEqual(["Bearer env-gateway-key", "2"]);
+
+    const neverHeaders = () =>
+      new Promise<Record<string, string>>(() => undefined);
+    const unusedFetch = vi.fn(async () => Response.json({ data: [] }));
+    await expect(
+      vercelModels(
+        {
+          baseURL: "https://vc.test/v1",
+          fetch: unusedFetch,
+          headers: neverHeaders,
+        },
+        { timeoutMs: 40 }
+      ),
+      "hung discovery headers abort within timeoutMs"
+    ).rejects.toThrow();
+
+    const timedOutProvider = vercelProvider({
+      config: {
+        baseURL: "https://vc.test/v1",
+        fetch: unusedFetch,
+        headers: neverHeaders,
+        timeoutMs: 40,
+      },
+      models: MODELS,
+    });
+    await expect(
+      timedOutProvider.languageModel("m").doGenerate({ prompt }),
+      "hung generation headers abort within timeoutMs"
+    ).rejects.toThrow();
+    expect(
+      unusedFetch,
+      "fetch not called on header timeout"
+    ).not.toHaveBeenCalled();
+  });
+
+  it("checks availability from apiKey and explicit overrides, and starts with no catalog", () => {
+    const rows: [VercelProviderConfig | undefined, boolean][] = [
+      [undefined, false],
+      [{ apiKey: "" }, false],
+      [{ apiKey: "   " }, false],
+      [{ apiKey: "k" }, true],
+      [{ headers: { "x-trace": "1" } }, false],
+      [{ headers: { Authorization: "Bearer k" } }, false],
+      [{ headers: async () => ({ "x-tenant-auth": "tok" }) }, false],
+      [{ available: true }, true],
+      [{ apiKey: "k", available: false }, false],
+    ];
+    expect(
+      rows.map(
+        ([config]) =>
+          vercelProvider(config === undefined ? {} : { config }).available
       )
-    ).toEqual([false, false, false, true]);
+    ).toEqual(rows.map(([, available]) => available));
     const provider = vercelProvider();
     expect([provider.id, provider.models, provider.defaults]).toEqual([
       "vercel",

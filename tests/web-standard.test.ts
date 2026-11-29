@@ -25,7 +25,7 @@ const NODE_IMPORT_META = new Set(["dirname", "filename"]);
 
 const EXTRA_WEB_STANDARD_SUBPATHS: Readonly<Record<string, readonly string[]>> =
   {
-    core: ["./testing/storage"],
+    core: ["./testing"],
     models: ["./providers/gateway", "./providers/vercel"],
   };
 
