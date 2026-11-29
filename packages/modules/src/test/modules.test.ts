@@ -13,6 +13,7 @@ import { Modules, type ModulesOptions } from "../modules";
 import type { ModuleStore } from "../store";
 import { MemoryModuleStore } from "../store/memory";
 import { SqliteModuleStore } from "../store/sqlite";
+import { describeInstallationLifecycle } from "./helpers/describe-installation-lifecycle";
 import { describeModules } from "./helpers/describe-modules";
 import { moduleFixture, VALID_MANIFEST } from "./helpers/module-fixture";
 import { libsqlDatabases } from "./helpers/sqlite";
@@ -27,6 +28,7 @@ interface StoreRun {
 
 const memoryDatabases = libsqlDatabases("memory");
 const fileDatabases = libsqlDatabases("file");
+const HOLDER_ISSUE = /holder/;
 
 const RUNS: readonly StoreRun[] = [
   {
@@ -102,7 +104,7 @@ for (const run of RUNS) {
     return { alternateVersion, installation, module, store, version };
   }
 
-  describeModules(run.name, async () => {
+  async function harness() {
     const { installation, version, alternateVersion, store } = await fixture();
     const reopen = opened?.reopen;
     return {
@@ -117,9 +119,38 @@ for (const run of RUNS) {
         reopen === undefined ? store : new Modules({ store: await reopen() }),
       store,
     };
-  });
+  }
+
+  describeModules(run.name, harness);
+  describeInstallationLifecycle(run.name, harness);
 
   describe(`Modules over ${run.name}`, () => {
+    it("refuses to return or change an Installation record the lifecycle forbids", async () => {
+      const { installation, module, store } = await fixture();
+      await opened?.store.commit({
+        putInstallations: [
+          {
+            installation: {
+              ...installation,
+              holder: "ghost-host",
+            } as typeof installation,
+          },
+        ],
+        putModules: [module],
+      });
+      await expect(store.getGatewayContext(installation.id)).rejects.toThrow(
+        HOLDER_ISSUE
+      );
+      await expect(
+        store.setInstallationContainerId({
+          containerId: "container-1",
+          expectedGeneration: installation.generation,
+          installationId: installation.id,
+          now: installation.createdAt + 1,
+        })
+      ).rejects.toThrow(HOLDER_ISSUE);
+    });
+
     it("with artifactOfContent, refuses a version whose Content is unknown or another Artifact's", async () => {
       const { artifact, content } = await moduleFixture();
       const other = await moduleFixture();
@@ -260,11 +291,13 @@ for (const run of RUNS) {
 
       await expect(
         store.transaction(async (registry) => {
-          await registry.beginInstallationTransition({
+          await registry.startInstallation({
+            by: "user",
             expectedGeneration: 0,
+            holder: "host",
             installationId: installation.id,
+            leaseExpiresAt: null,
             now: Date.parse("2026-08-08T00:01:00.000Z"),
-            status: "starting",
           });
           await registry.authorization.grant({
             holder: {
@@ -283,7 +316,7 @@ for (const run of RUNS) {
       ).rejects.toThrow("injected lifecycle failure");
       expect(await store.getGatewayContext(installation.id)).toMatchObject({
         grants: [],
-        installation: { generation: 0, status: "disabled" },
+        installation: { enabled: false, generation: 0, status: "idle" },
       });
     });
   });

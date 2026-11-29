@@ -313,6 +313,7 @@ export function describeModules(
           containerId: null,
           contentId: harness.installation.version.contentId,
           createdAt: harness.installation.now,
+          enabled: false,
           generation: 0,
           holder: null,
           id: harness.installation.id,
@@ -320,7 +321,7 @@ export function describeModules(
           moduleId: harness.installation.version.moduleId,
           runtimeInstanceId: null,
           startAttempts: 0,
-          status: "disabled",
+          status: "idle",
           updatedAt: harness.installation.now,
         });
         await expect(
@@ -367,11 +368,13 @@ export function describeModules(
         const created = await harness.store.createInstallation(
           harness.installation
         );
-        const starting = await harness.store.beginInstallationTransition({
+        const starting = await harness.store.startInstallation({
+          by: "user",
           expectedGeneration: 0,
+          holder: "replica-a",
           installationId: created.id,
+          leaseExpiresAt: null,
           now: T(1),
-          status: "starting",
         });
         const linked = await harness.store.setInstallationContainerId({
           containerId: harness.containerId,
@@ -423,200 +426,6 @@ export function describeModules(
         expect(
           (await reopened.getGatewayContext(created.id))?.installation
         ).toEqual(cleared);
-      } finally {
-        await harness.dispose?.();
-      }
-    });
-
-    it("bumps the generation on begin transitions and keeps it on settlement", async () => {
-      const harness = await createHarness();
-      try {
-        const created = await harness.store.createInstallation(
-          harness.installation
-        );
-        const starting = await harness.store.beginInstallationTransition({
-          expectedGeneration: 0,
-          installationId: created.id,
-          now: T(1),
-          status: "starting",
-        });
-        expect(starting).toMatchObject({
-          createdAt: created.createdAt,
-          generation: 1,
-          status: "starting",
-          updatedAt: T(1),
-        });
-        const active = await harness.store.settleInstallationStatus({
-          expectedGeneration: 1,
-          installationId: created.id,
-          now: T(2),
-          status: "active",
-        });
-        expect(active).toMatchObject({ generation: 1, status: "active" });
-        const stopping = await harness.store.beginInstallationTransition({
-          expectedGeneration: 1,
-          installationId: created.id,
-          now: T(3),
-          status: "stopping",
-        });
-        expect(stopping).toMatchObject({ generation: 2, status: "stopping" });
-        const disabled = await harness.store.settleInstallationStatus({
-          expectedGeneration: 2,
-          installationId: created.id,
-          now: T(4),
-          status: "disabled",
-        });
-        expect(disabled).toMatchObject({
-          generation: 2,
-          status: "disabled",
-          updatedAt: T(4),
-        });
-
-        await expect(
-          harness.store.beginInstallationTransition({
-            expectedGeneration: 1,
-            installationId: created.id,
-            now: T(5),
-            status: "starting",
-          })
-        ).rejects.toBeInstanceOf(ModuleStoreConflictError);
-        await expect(
-          harness.store.settleInstallationStatus({
-            expectedGeneration: 1,
-            installationId: created.id,
-            now: T(5),
-            status: "failed",
-          })
-        ).rejects.toBeInstanceOf(ModuleStoreConflictError);
-        await expect(
-          harness.store.beginInstallationTransition({
-            expectedGeneration: 0,
-            installationId: installationIdSchema.parse("missing"),
-            now: T(5),
-            status: "starting",
-          })
-        ).rejects.toBeInstanceOf(ModuleStoreNotFoundError);
-
-        const reopened = await harness.reopen();
-        await expect(
-          reopened.getGatewayContext(created.id)
-        ).resolves.toMatchObject({
-          installation: { generation: 2, status: "disabled" },
-        });
-      } finally {
-        await harness.dispose?.();
-      }
-    });
-
-    it("counts failed starts until an active settlement, a user enable, or a version change", async () => {
-      const harness = await createHarness();
-      try {
-        const created = await harness.store.createInstallation(
-          harness.installation
-        );
-        const fail = async (generation: number): Promise<number> => {
-          await harness.store.beginInstallationTransition({
-            expectedGeneration: generation,
-            installationId: created.id,
-            now: T(1),
-            status: "starting",
-          });
-          const failed = await harness.store.settleInstallationStatus({
-            expectedGeneration: generation + 1,
-            installationId: created.id,
-            now: T(2),
-            status: "failed",
-          });
-          expect(failed.status).toBe("failed");
-          return failed.startAttempts;
-        };
-        expect(await fail(0)).toBe(1);
-        expect(await fail(1)).toBe(2);
-
-        const reset = await harness.store.beginInstallationTransition({
-          expectedGeneration: 2,
-          installationId: created.id,
-          now: T(3),
-          resetStartAttempts: true,
-          status: "starting",
-        });
-        expect(reset).toMatchObject({ generation: 3, startAttempts: 0 });
-        const failedAgain = await harness.store.settleInstallationStatus({
-          expectedGeneration: 3,
-          installationId: created.id,
-          now: T(4),
-          status: "failed",
-        });
-        expect(failedAgain.startAttempts).toBe(1);
-
-        await harness.store.beginInstallationTransition({
-          expectedGeneration: 3,
-          installationId: created.id,
-          now: T(5),
-          status: "starting",
-        });
-        const active = await harness.store.settleInstallationStatus({
-          expectedGeneration: 4,
-          installationId: created.id,
-          now: T(6),
-          status: "active",
-        });
-        expect(active.startAttempts).toBe(0);
-
-        expect(await fail(4)).toBe(1);
-        const selected = await harness.store.selectInstallationVersion({
-          expectedGeneration: 5,
-          installationId: created.id,
-          now: T(7),
-          version: harness.alternateVersion,
-        });
-        expect(selected).toMatchObject({
-          contentId: harness.alternateVersion.contentId,
-          generation: 6,
-          startAttempts: 0,
-          status: "failed",
-        });
-        await expect(
-          harness.store.selectInstallationVersion({
-            expectedGeneration: 5,
-            installationId: created.id,
-            now: T(8),
-            version: harness.installation.version,
-          })
-        ).rejects.toBeInstanceOf(ModuleStoreConflictError);
-        await expect(
-          harness.store.selectInstallationVersion({
-            expectedGeneration: 6,
-            installationId: created.id,
-            now: T(8),
-            version: {
-              ...harness.alternateVersion,
-              artifactId: artifactIdSchema.parse("foreign-artifact"),
-            },
-          })
-        ).rejects.toBeInstanceOf(ModuleStoreConflictError);
-        await expect(
-          harness.store.selectInstallationVersion({
-            expectedGeneration: 6,
-            installationId: created.id,
-            now: T(8),
-            version: {
-              ...harness.alternateVersion,
-              moduleId: moduleIdSchema.parse("unregistered-module"),
-            },
-          })
-        ).rejects.toBeInstanceOf(ModuleStoreConflictError);
-
-        const reopened = await harness.reopen();
-        await expect(
-          reopened.getGatewayContext(created.id)
-        ).resolves.toMatchObject({
-          installation: {
-            contentId: harness.alternateVersion.contentId,
-            generation: 6,
-            startAttempts: 0,
-          },
-        });
       } finally {
         await harness.dispose?.();
       }

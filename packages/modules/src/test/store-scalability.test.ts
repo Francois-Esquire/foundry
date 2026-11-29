@@ -2,11 +2,7 @@ import type { ArtifactId, ContentId } from "@foundry/artifacts";
 import { SQLITE_D1_MAX_PARAMETERS } from "@foundry/lib/sqlite";
 import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
-import {
-  installationIdSchema,
-  moduleIdSchema,
-  runtimeInstanceIdSchema,
-} from "../domain";
+import { installationIdSchema, moduleIdSchema } from "../domain";
 import { ModuleStoreConflictError } from "../errors";
 import { parseModuleManifest } from "../manifest";
 import { Modules } from "../modules";
@@ -76,15 +72,13 @@ describe("Store scalability, atomic SQL CAS, D1 non-interactive mode, and mainta
       .where(eq(modulePositions.scope, "d1"));
     expect(afterInsertPos?.next).toBe((beforePos?.next ?? 0) + 1);
 
-    await registry.setInstallationLease({
+    await registry.startInstallation({
+      by: "user",
       expectedGeneration: inst.generation,
-      expectedHolder: null,
-      expectedLeaseExpiresAt: null,
       holder: "replica-a",
       installationId: inst.id,
       leaseExpiresAt: Date.parse("2026-11-28T01:00:00.000Z"),
       now: Date.parse("2026-11-28T00:01:00.000Z"),
-      runtimeInstanceId: runtimeInstanceIdSchema.parse("rt-hot"),
     });
     const [afterUpdatePos] = await database
       .select({ next: modulePositions.next })
@@ -173,39 +167,31 @@ describe("Store scalability, atomic SQL CAS, D1 non-interactive mode, and mainta
 
     const t1 = Date.parse("2026-11-28T01:00:00.000Z");
     const t2 = Date.parse("2026-11-28T02:00:00.000Z");
-    await regA.setInstallationLease({
+    const started = await regA.startInstallation({
+      by: "user",
       expectedGeneration: created.generation,
-      expectedHolder: null,
-      expectedLeaseExpiresAt: null,
       holder: "replica-a",
       installationId: created.id,
       leaseExpiresAt: t1,
       now: Date.parse("2026-11-28T00:01:00.000Z"),
-      runtimeInstanceId: runtimeInstanceIdSchema.parse("rt-d1"),
     });
 
     await expect(
-      regB.setInstallationLease({
-        expectedGeneration: created.generation,
-        expectedHolder: null,
-        expectedLeaseExpiresAt: null,
+      regB.renewInstallationLease({
+        expectedGeneration: started.generation,
         holder: "replica-b",
         installationId: created.id,
         leaseExpiresAt: t2,
         now: Date.parse("2026-11-28T00:02:00.000Z"),
-        runtimeInstanceId: runtimeInstanceIdSchema.parse("rt-d1"),
       })
     ).rejects.toBeInstanceOf(ModuleStoreConflictError);
 
-    await regA.setInstallationLease({
-      expectedGeneration: created.generation,
-      expectedHolder: "replica-a",
-      expectedLeaseExpiresAt: t1,
+    await regA.renewInstallationLease({
+      expectedGeneration: started.generation,
       holder: "replica-a",
       installationId: created.id,
       leaseExpiresAt: t2,
       now: Date.parse("2026-11-28T00:03:00.000Z"),
-      runtimeInstanceId: runtimeInstanceIdSchema.parse("rt-d1"),
     });
 
     const page = await regA.listInstallations({ limit: 10 });
@@ -245,17 +231,21 @@ describe("Store scalability, atomic SQL CAS, D1 non-interactive mode, and mainta
       },
     });
     const outcomes = await Promise.allSettled([
-      regA.beginInstallationTransition({
+      regA.startInstallation({
+        by: "user",
         expectedGeneration: created.generation,
+        holder: "replica-a",
         installationId: created.id,
+        leaseExpiresAt: null,
         now: 1,
-        status: "starting",
       }),
-      regB.beginInstallationTransition({
+      regB.startInstallation({
+        by: "user",
         expectedGeneration: created.generation,
+        holder: "replica-b",
         installationId: created.id,
+        leaseExpiresAt: null,
         now: 2,
-        status: "starting",
       }),
     ]);
     expect(outcomes.filter((o) => o.status === "fulfilled")).toHaveLength(1);

@@ -245,11 +245,13 @@ describe("authorized Module Gateway dispatch", () => {
       providers: [provider({ invoke })],
       store: fixture.store,
     });
-    await fixture.store.settleInstallationStatus({
+    await fixture.store.stopInstallation({
+      by: "user",
       expectedGeneration: fixture.runtime.generation,
+      holder: "host",
       installationId: fixture.runtime.installationId,
+      leaseExpiresAt: null,
       now: Date.parse("2026-08-09T00:03:00.000Z"),
-      status: "failed",
     });
 
     await expect(
@@ -626,11 +628,13 @@ async function createFixture(input: { readonly grant?: boolean } = {}) {
     now: initial.createdAt,
     version,
   });
-  const installation = await store.beginInstallationTransition({
+  const installation = await store.startInstallation({
+    by: "user",
     expectedGeneration: 0,
+    holder: "host",
     installationId: initial.id,
+    leaseExpiresAt: null,
     now: Date.parse("2026-08-09T00:01:00.000Z"),
-    status: "starting",
   });
   if (input.grant !== false) {
     await store.authorization.grant({

@@ -1,7 +1,7 @@
 import type { ArtifactId, ContentId } from "@foundry/artifacts";
 import { describe, expect, test } from "vitest";
 
-import type { InstallationId, ModuleId } from "../domain";
+import type { InstallationId, ModuleId, RuntimeInstanceId } from "../domain";
 import { ModuleStoreConflictError } from "../errors";
 import { Modules } from "../modules";
 import type { Module, StoredInstallation } from "../records";
@@ -25,6 +25,7 @@ function installation(id: string, owner: Module): StoredInstallation {
       containerId: null,
       contentId: "content" as ContentId,
       createdAt: 0,
+      enabled: false,
       generation: 0,
       holder: null,
       id: id as InstallationId,
@@ -32,7 +33,7 @@ function installation(id: string, owner: Module): StoredInstallation {
       moduleId: owner.id,
       runtimeInstanceId: null,
       startAttempts: 0,
-      status: "disabled",
+      status: "idle",
       updatedAt: 0,
     },
   };
@@ -82,7 +83,8 @@ async function seeded(store: ModuleStore): Promise<Modules> {
       moduleId: owner.id,
     },
   });
-  await modules.setInstallationLease({
+  await modules.startInstallation({
+    by: "user",
     expectedGeneration: 0,
     holder: "a",
     installationId: "inst" as InstallationId,
@@ -118,7 +120,7 @@ describe("SqliteModuleStore without transactions", () => {
   });
 });
 
-describe("Modules installation changes without a lease expectation", () => {
+describe("Modules installation changes against the owner they read", () => {
   test.each([
     ["MemoryModuleStore", () => Promise.resolve(new MemoryModuleStore())],
     ["SqliteModuleStore without transactions", () => d1Store()],
@@ -127,7 +129,7 @@ describe("Modules installation changes without a lease expectation", () => {
     const modules = await seeded(withoutTransaction(store));
     const updated = await modules.setInstallationContainerId({
       containerId: "container",
-      expectedGeneration: 0,
+      expectedGeneration: 1,
       installationId: "inst" as InstallationId,
       now: 2,
     });
@@ -155,60 +157,13 @@ describe("Modules installation changes without a lease expectation", () => {
       });
       const update = updater.setInstallationContainerId({
         containerId: "container",
-        expectedGeneration: 0,
+        expectedGeneration: 1,
         installationId: "inst" as InstallationId,
         now: 3,
       });
       await read.promise;
-      await renewer.setInstallationLease({
-        expectedGeneration: 0,
-        expectedHolder: "a",
-        expectedLeaseExpiresAt: 1000,
-        holder: "a",
-        installationId: "inst" as InstallationId,
-        leaseExpiresAt: 5000,
-        now: 2,
-      });
-      gate.resolve();
-      await expect(update).rejects.toBeInstanceOf(ModuleStoreConflictError);
-      const stored = await store.getInstallation("inst" as InstallationId);
-      expect(stored?.installation.leaseExpiresAt).toBe(5000);
-      expect(stored?.installation.containerId).toBeNull();
-    }
-  );
-});
-
-describe("Modules installation changes with a partial lease expectation", () => {
-  test.each([
-    ["MemoryModuleStore", () => Promise.resolve(new MemoryModuleStore())],
-    ["SqliteModuleStore without transactions", () => d1Store()],
-  ])(
-    "a holder-only expectation does not overwrite a concurrent renewal on %s",
-    async (_, open) => {
-      const store = await open();
-      const renewer = await seeded(withoutTransaction(store));
-      const read = Promise.withResolvers<void>();
-      const gate = Promise.withResolvers<void>();
-      const updater = new Modules({
-        store: withoutTransaction(store, async (id) => {
-          const stored = await store.getInstallation(id);
-          read.resolve();
-          await gate.promise;
-          return stored;
-        }),
-      });
-      const update = updater.setInstallationContainerId({
-        containerId: "container",
-        expectedGeneration: 0,
-        expectedHolder: "a",
-        installationId: "inst" as InstallationId,
-        now: 3,
-      });
-      await read.promise;
-      await renewer.setInstallationLease({
-        expectedGeneration: 0,
-        expectedHolder: "a",
-        expectedLeaseExpiresAt: 1000,
+      await renewer.renewInstallationLease({
+        expectedGeneration: 1,
         holder: "a",
         installationId: "inst" as InstallationId,
         leaseExpiresAt: 5000,
@@ -226,10 +181,19 @@ describe("Modules installation changes with a partial lease expectation", () => 
     ["MemoryModuleStore", () => Promise.resolve(new MemoryModuleStore())],
     ["SqliteModuleStore without transactions", () => d1Store()],
   ])(
-    "an expiry-only expectation does not overwrite a concurrent holder change on %s",
+    "a container update does not overwrite a concurrent attach by another holder on %s",
     async (_, open) => {
       const store = await open();
-      const renewer = await seeded(withoutTransaction(store));
+      const owner = await seeded(withoutTransaction(store));
+      await owner.settleInstallation({
+        expectedGeneration: 1,
+        holder: "a",
+        installationId: "inst" as InstallationId,
+        leaseExpiresAt: 1000,
+        now: 2,
+        runtimeInstanceId: "runtime" as RuntimeInstanceId,
+        to: "active",
+      });
       const read = Promise.withResolvers<void>();
       const gate = Promise.withResolvers<void>();
       const updater = new Modules({
@@ -242,26 +206,87 @@ describe("Modules installation changes with a partial lease expectation", () => 
       });
       const update = updater.setInstallationContainerId({
         containerId: "container",
-        expectedGeneration: 0,
-        expectedLeaseExpiresAt: 1000,
+        expectedGeneration: 1,
         installationId: "inst" as InstallationId,
         now: 3,
       });
       await read.promise;
-      await renewer.setInstallationLease({
-        expectedGeneration: 0,
+      await owner.attachInstallation({
+        expectedGeneration: 1,
         expectedHolder: "a",
         expectedLeaseExpiresAt: 1000,
         holder: "b",
         installationId: "inst" as InstallationId,
         leaseExpiresAt: 1000,
-        now: 2,
+        now: 4,
+        runtimeInstanceId: "runtime" as RuntimeInstanceId,
       });
       gate.resolve();
       await expect(update).rejects.toBeInstanceOf(ModuleStoreConflictError);
       const stored = await store.getInstallation("inst" as InstallationId);
       expect(stored?.installation.holder).toBe("b");
       expect(stored?.installation.containerId).toBeNull();
+    }
+  );
+});
+
+describe("A user stop racing its holder's settlement", () => {
+  test.each([
+    ["MemoryModuleStore", () => Promise.resolve(new MemoryModuleStore())],
+    ["SqliteModuleStore without transactions", () => d1Store()],
+  ])(
+    "keeps the user's stop when the holder settles from an earlier read on %s",
+    async (_, open) => {
+      const store = await open();
+      const owner = await seeded(withoutTransaction(store));
+      await owner.settleInstallation({
+        expectedGeneration: 1,
+        holder: "a",
+        installationId: "inst" as InstallationId,
+        leaseExpiresAt: 1000,
+        now: 2,
+        runtimeInstanceId: "runtime" as RuntimeInstanceId,
+        to: "active",
+      });
+      const stopping = await owner.stopInstallation({
+        by: "release",
+        expectedGeneration: 1,
+        holder: "a",
+        installationId: "inst" as InstallationId,
+        leaseExpiresAt: 1000,
+        now: 3,
+      });
+      const read = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      const settler = new Modules({
+        store: withoutTransaction(store, async (id) => {
+          const stored = await store.getInstallation(id);
+          read.resolve();
+          await gate.promise;
+          return stored;
+        }),
+      });
+      const settle = settler.settleInstallation({
+        expectedGeneration: stopping.generation,
+        holder: "a",
+        installationId: "inst" as InstallationId,
+        now: 5,
+        to: "stopped",
+      });
+      await read.promise;
+      await owner.stopInstallation({
+        by: "user",
+        expectedGeneration: stopping.generation,
+        holder: "b",
+        installationId: "inst" as InstallationId,
+        leaseExpiresAt: null,
+        now: 4,
+      });
+      gate.resolve();
+      await expect(settle).rejects.toBeInstanceOf(ModuleStoreConflictError);
+      expect(
+        (await store.getInstallation("inst" as InstallationId))?.installation
+      ).toMatchObject({ enabled: false, holder: "a", status: "stopping" });
     }
   );
 });

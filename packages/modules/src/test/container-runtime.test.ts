@@ -225,7 +225,7 @@ describe("Module container runtime", () => {
             installationId: f.input.installationId,
           })
         )?.installation
-      ).toMatchObject({ generation: 2, status: "disabled" });
+      ).toMatchObject({ generation: 2, status: "idle" });
       await system.modules.delete({
         expectedGeneration: 2,
         installationId: f.input.installationId,
@@ -235,7 +235,7 @@ describe("Module container runtime", () => {
           installationId: f.input.installationId,
         })
       ).toBeNull();
-      await system.recovery.releaseAll("shutdown");
+      await system.programs.shutdown("shutdown");
       expect(f.native.handles[0]?.removed).toBe(false);
       await unrelated.close();
     } finally {
@@ -254,11 +254,13 @@ describe("Module container runtime", () => {
       vi.spyOn(instance, "remove").mockRejectedValueOnce(new Error("stuck"));
       await expect(retained.close()).rejects.toThrow("stuck");
       const { installationId } = f.input;
-      const { generation } = await f.options.store.beginInstallationTransition({
+      const { generation } = await f.options.store.startInstallation({
+        by: "user",
         expectedGeneration: 0,
+        holder: "host",
         installationId,
+        leaseExpiresAt: null,
         now: Date.now(),
-        status: "starting",
       });
       await f.options.store.setInstallationContainerId({
         containerId: retained.id,
@@ -280,7 +282,7 @@ describe("Module container runtime", () => {
         transport: f.options.transport,
       });
 
-      await platform.recovery.stopInterrupted("Host restarted");
+      await platform.recovery.recover();
 
       expect(instance.removed).toBe(true);
       expect((await f.registry.get(retained.id))?.status).toBe("stopped");
@@ -602,11 +604,13 @@ describe("Module container runtime", () => {
           .mockImplementation((id) => f.registry.delete(id)),
         start: async (...args: Parameters<Containers["start"]>) => {
           const handle = await f.options.containers.start(...args);
-          await f.options.store.beginInstallationTransition({
+          await f.options.store.startInstallation({
+            by: "user",
             expectedGeneration: 0,
+            holder: "host",
             installationId: f.input.installationId,
+            leaseExpiresAt: null,
             now: Date.now(),
-            status: "starting",
           });
           return handle;
         },

@@ -22,7 +22,7 @@ describe("Module installation lifecycle", () => {
     expect(installation).toMatchObject({
       contentId: v1.contentId,
       generation: 0,
-      status: "disabled",
+      status: "idle",
     });
     expect(
       await ensureInstallation({
@@ -225,7 +225,7 @@ describe("Module installation lifecycle", () => {
     await expect(stopped).resolves.toBeUndefined();
     expect(
       (await store.getGatewayContext(installationId))?.installation.status
-    ).toBe("disabled");
+    ).toBe("idle");
     expect(await programs.active(installationId)).toBeNull();
   });
 
@@ -331,7 +331,7 @@ describe("Module installation lifecycle", () => {
       await programs.stop({ installationId, reason: "after cancelled policy" });
       expect(
         (await store.getGatewayContext(installationId))?.installation
-      ).toMatchObject({ generation: 0, status: "disabled" });
+      ).toMatchObject({ generation: 0, status: "idle" });
       policy.resolve({ constraintsDigest: "late result" });
       await policy.promise;
       expect(start).not.toHaveBeenCalled();
@@ -372,7 +372,7 @@ describe("Module installation lifecycle", () => {
       ).toMatchObject({
         contentId: v1.contentId,
         generation: 0,
-        status: "disabled",
+        status: "idle",
       });
       policy.resolve({ constraintsDigest: "late result" });
       await policy.promise;
@@ -436,7 +436,7 @@ describe("Module installation lifecycle", () => {
     await installations.stop({ installationId, reason: "Closed" });
     expect(
       (await store.getGatewayContext(installationId))?.installation.status
-    ).toBe("disabled");
+    ).toBe("idle");
     await expect(
       installations.stop({
         installationId: installationIdSchema.parse("missing"),
@@ -467,23 +467,30 @@ describe("Module installation lifecycle", () => {
     expect(start).not.toHaveBeenCalled();
   });
 
-  it("stops occurrences a previous process left starting instead of restarting them", async () => {
+  it("settles what a previous process left starting without restarting it or changing whether it should run", async () => {
     const { installation, programs, start, store } =
       await installationFixture();
-    await store.beginInstallationTransition({
+    await store.startInstallation({
+      by: "user",
       expectedGeneration: installation.generation,
+      holder: "previous-process",
       installationId,
+      leaseExpiresAt: null,
       now: 1,
-      status: "starting",
     });
     const before = await store.getGatewayContext(installationId);
     const recovery = createModuleRuntimeRecovery({
       store,
       supervisor: programs,
     });
-    await recovery.stopInterrupted("Host restarted");
+    await recovery.recover();
     const after = await store.getGatewayContext(installationId);
-    expect(after?.installation.status).toBe("disabled");
+    expect(after?.installation).toMatchObject({
+      enabled: true,
+      holder: null,
+      startAttempts: 1,
+      status: "idle",
+    });
     expect(after?.installation.generation).toBeGreaterThan(
       before?.installation.generation ?? 0
     );

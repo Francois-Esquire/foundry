@@ -1,3 +1,4 @@
+import type { Artifacts } from "@foundry/artifacts";
 import {
   createPortableProcess,
   type OwnerLiveness,
@@ -7,14 +8,24 @@ import { createContainers } from "@foundry/sandbox";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
 import { createCloudFakeDriver } from "@foundry/sandbox/testing";
 import { describe, expect, it, vi } from "vitest";
-import { installationIdSchema, runtimeInstanceIdSchema } from "../domain";
-import type { ModuleOwnershipPolicy } from "../platform/ownership";
-import { createModulePlatform } from "../platform/platform";
-import { createModuleProgramSupervisor } from "../platform/program-supervisor";
+import {
+  type InstallationId,
+  installationIdSchema,
+  runtimeInstanceIdSchema,
+} from "../domain";
+import type { ModuleGateway } from "../gateway/types";
+import type { Modules } from "../modules";
+import type {
+  ModuleProgramRuntimeAdapter,
+  ModuleProgramRuntimeHandle,
+} from "../platform/contracts";
 import {
   decodeProcessHolder,
   encodeProcessHolder,
-} from "../platform/program-teardown";
+  type ModuleOwnershipPolicy,
+} from "../platform/ownership";
+import { createModulePlatform } from "../platform/platform";
+import { createModuleProgramSupervisor } from "../platform/program-supervisor";
 import { createModuleRuntimeRecovery } from "../platform/runtime-recovery";
 import { createModuleVersions } from "../version";
 import {
@@ -33,6 +44,80 @@ const handoffLaunch = {
   files: "installation",
   resources: { cpus: 1, memoryBytes: 256 * 1024 * 1024 },
 } as const;
+
+const noFilesLaunch = {
+  files: "none",
+  resources: { cpus: 1, memoryBytes: 256 * 1024 * 1024 },
+} as const;
+
+const idleGateway: ModuleGateway = {
+  connect: () =>
+    Promise.resolve({
+      close: () => Promise.resolve(),
+      closed: new Promise<never>(() => undefined),
+      mode: "runtime" as const,
+      publishCatalogChange: () => Promise.resolve(),
+    }),
+  connectDevelopment: () => Promise.reject(new Error("unused")),
+};
+
+let runtimeCount = 0;
+
+function detachableRuntime(
+  gates: {
+    readonly started?: Promise<void>;
+    readonly stopped?: Promise<void>;
+  } = {}
+): ModuleProgramRuntimeAdapter {
+  const handle = (
+    runtimeInstanceId: ModuleProgramRuntimeHandle["runtimeInstanceId"]
+  ): ModuleProgramRuntimeHandle => ({
+    detach: () => Promise.resolve(),
+    programOrigin: "http://program.test",
+    runtimeInstanceId,
+    stop: () => gates.stopped ?? Promise.resolve(),
+    transport: createIdleTransport().transport,
+  });
+  return {
+    attach: ({ runtimeInstanceId }) =>
+      Promise.resolve(handle(runtimeInstanceId)),
+    start: async () => {
+      await gates.started;
+      runtimeCount += 1;
+      return handle(
+        runtimeInstanceIdSchema.parse(`rt-ownership-${String(runtimeCount)}`)
+      );
+    },
+  };
+}
+
+function supervisorFor(
+  host: { readonly artifacts: Artifacts; readonly store: Modules },
+  input: {
+    readonly now?: () => number;
+    readonly ownership?: ModuleOwnershipPolicy;
+    readonly runtime?: ModuleProgramRuntimeAdapter;
+  } = {}
+) {
+  return createModuleProgramSupervisor({
+    files: createStubFiles(),
+    gateway: idleGateway,
+    ...(input.now === undefined ? {} : { now: input.now }),
+    ...(input.ownership === undefined ? {} : { ownership: input.ownership }),
+    removeContainer: () => Promise.resolve(),
+    runtime: input.runtime ?? detachableRuntime(),
+    stopRetainedContainer: () => Promise.resolve(),
+    store: host.store,
+    versions: createModuleVersions({
+      artifacts: host.artifacts,
+      store: host.store,
+    }),
+  });
+}
+
+async function rowOf(store: Modules, installationId: InstallationId) {
+  return (await store.getGatewayContext(installationId))?.installation;
+}
 
 async function createHandoff(
   name: string,
@@ -84,7 +169,7 @@ async function createHandoff(
 }
 
 describe("Ownership policy union, active lease renewal, holder CAS, and safe recovery", () => {
-  it("actively renews live leases past initial ttlMs so recovery does not clobber live replicas", async () => {
+  it("renews a live lease past its initial ttlMs so recovery by another replica leaves the live row alone", async () => {
     const fixture = await createCloudModuleFixture({
       installationName: "renew-inst",
       moduleName: "renew-mod",
@@ -123,39 +208,34 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
     await platform.programs.start({
       expectedGeneration: 0,
       installationId: fixture.installationId,
-      launch: {
-        files: "installation",
-        resources: { cpus: 1, memoryBytes: 256 * 1024 * 1024 },
-      },
+      launch: handoffLaunch,
     });
 
-    const initialLease = (
-      await fixture.store.getGatewayContext(fixture.installationId)
-    )?.installation.leaseExpiresAt;
+    const initialLease = (await rowOf(fixture.store, fixture.installationId))
+      ?.leaseExpiresAt;
     expect(typeof initialLease).toBe("number");
 
     await vi.waitFor(
       async () => {
         const renewedLease = (
-          await fixture.store.getGatewayContext(fixture.installationId)
-        )?.installation.leaseExpiresAt;
+          await rowOf(fixture.store, fixture.installationId)
+        )?.leaseExpiresAt;
         expect(Date.now()).toBeGreaterThan(initialLease ?? 0);
         expect(renewedLease).toBeGreaterThan(initialLease ?? 0);
       },
       { interval: 20, timeout: 5000 }
     );
 
-    const recovery = createModuleRuntimeRecovery({
+    const replicaB = supervisorFor(fixture, {
       ownership: { holder: "replica-b", kind: "lease", ttlMs: 600 },
-      store: fixture.store,
-      supervisor: platform.programs,
     });
-    await recovery.normalizeInterrupted();
+    expect(replicaB.ownership.holder).toBe("replica-b");
+    await createModuleRuntimeRecovery({
+      store: fixture.store,
+      supervisor: replicaB,
+    }).recover();
 
-    expect(
-      (await fixture.store.getGatewayContext(fixture.installationId))
-        ?.installation
-    ).toMatchObject({
+    expect(await rowOf(fixture.store, fixture.installationId)).toMatchObject({
       generation: 1,
       holder: "replica-a",
       status: "active",
@@ -165,103 +245,41 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
       installationId: fixture.installationId,
       reason: "done",
     });
+    await replicaB.shutdown("done");
   });
 
-  it("rejects Replica B attach while Replica A holds a live lease, allows after clean detach or expiry, and keeps cleanly detached live programs safe from recovery", async () => {
-    const fixture = await createCloudModuleFixture({
-      installationName: "handoff-inst",
-      moduleName: "handoff-mod",
-    });
-    const driver = createCloudFakeDriver();
-    const containerStore = new MemoryContainerStore();
-    const { startService, stopService } = createServiceSpies();
-    const containersA = wrapContainerServices(
-      createContainers({
-        driver,
-        holder: "iso-a",
-        instanceLabel: "handoff-test",
-        mountTargetRoot: "/foundry",
-        store: containerStore,
-      }),
-      startService,
-      stopService
-    );
-    const containersB = wrapContainerServices(
-      createContainers({
-        driver,
-        holder: "iso-b",
-        instanceLabel: "handoff-test",
-        mountTargetRoot: "/foundry",
-        store: containerStore,
-      }),
-      startService,
-      stopService
-    );
-    let nowMs = Date.parse("2026-11-28T12:00:00.000Z");
-    const clock = () => nowMs;
-
-    const platformA = createModulePlatform({
-      artifacts: fixture.artifacts,
-      containers: containersA,
-      fetch: vi.fn<typeof fetch>(() => Promise.resolve(new Response("ok"))),
-      files: createStubFiles(),
-      lifetime: { ttlMs: 300_000, whenReleased: "keep" },
-      now: clock,
-      ownership: {
+  it("rejects Replica B attach while Replica A holds a live lease, lets B claim the row after A detaches, and lets A claim it back once B's lease expires", async () => {
+    const handoff = await createHandoff(
+      "handoff",
+      {
         holder: "iso-a",
         kind: "lease",
         renewIntervalMs: 30_000,
         ttlMs: 60_000,
       },
-      providers: [],
-      store: fixture.store,
-      transport: {
-        connect: () => Promise.resolve(createIdleTransport().transport),
-      },
-    });
-    const platformB = createModulePlatform({
-      artifacts: fixture.artifacts,
-      containers: containersB,
-      fetch: vi.fn<typeof fetch>(() => Promise.resolve(new Response("ok"))),
-      files: createStubFiles(),
-      lifetime: { ttlMs: 300_000, whenReleased: "keep" },
-      now: clock,
-      ownership: {
-        holder: "iso-b",
-        kind: "lease",
-        renewIntervalMs: 30_000,
-        ttlMs: 60_000,
-      },
-      providers: [],
-      store: fixture.store,
-      transport: {
-        connect: () => Promise.resolve(createIdleTransport().transport),
-      },
-    });
+      { holder: "iso-b", kind: "lease", renewIntervalMs: 30_000, ttlMs: 60_000 }
+    );
+    const { fixture, platformA, platformB } = handoff;
+    const row = () => rowOf(fixture.store, fixture.installationId);
 
     const started = await platformA.programs.start({
       expectedGeneration: 0,
       installationId: fixture.installationId,
-      launch: {
-        files: "installation",
-        resources: { cpus: 1, memoryBytes: 256 * 1024 * 1024 },
-      },
+      launch: handoffLaunch,
     });
 
     await expect(
       platformB.programs.attach({ installationId: fixture.installationId })
     ).rejects.toMatchObject({ code: "attach-failed" });
+    expect(await row()).toMatchObject({ holder: "iso-a", status: "active" });
 
     await platformA.programs.detach({
       installationId: fixture.installationId,
       reason: "turn-end",
     });
 
-    await platformB.recovery.normalizeInterrupted();
-    expect(
-      (await fixture.store.getGatewayContext(fixture.installationId))
-        ?.installation
-    ).toMatchObject({
+    await platformB.recovery.recover();
+    expect(await row()).toMatchObject({
       generation: 1,
       holder: null,
       leaseExpiresAt: null,
@@ -272,10 +290,7 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
       installationId: fixture.installationId,
     });
     expect(attached).toEqual(started);
-    expect(
-      (await fixture.store.getGatewayContext(fixture.installationId))
-        ?.installation
-    ).toMatchObject({
+    expect(await row()).toMatchObject({
       generation: 1,
       holder: "iso-b",
       status: "active",
@@ -285,21 +300,19 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
       platformA.programs.attach({ installationId: fixture.installationId })
     ).rejects.toMatchObject({ code: "attach-failed" });
 
-    nowMs += 65_000;
+    handoff.advance(65_000);
     const reattached = await platformA.programs.attach({
       installationId: fixture.installationId,
     });
     expect(reattached).toEqual(started);
-    expect(
-      (await fixture.store.getGatewayContext(fixture.installationId))
-        ?.installation
-    ).toMatchObject({
+    expect(await row()).toMatchObject({
       generation: 1,
       holder: "iso-a",
       status: "active",
     });
 
     await platformB.programs.shutdown("done-b");
+    expect(await row()).toMatchObject({ holder: "iso-a", status: "active" });
     await platformA.programs.stop({
       installationId: fixture.installationId,
       reason: "done-a",
@@ -310,7 +323,6 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
     {
       a: { holder: "iso-a", kind: "lease", ttlMs: 60_000 },
       b: { holder: "iso-b", kind: "lease", ttlMs: 60_000 },
-      holderB: "iso-b",
       mode: "lease",
     },
     {
@@ -322,28 +334,26 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
         kind: "process",
         liveness: { identity: () => liveB, isGone: () => false },
       },
-      holderB: encodeProcessHolder(liveB),
       mode: "process",
     },
     {
       a: { kind: "single-host" },
       b: { kind: "single-host" },
-      holderB: null,
       mode: "single-host",
     },
   ] satisfies readonly {
     readonly a: ModuleOwnershipPolicy;
     readonly b: ModuleOwnershipPolicy;
-    readonly holderB: string | null;
     readonly mode: string;
   }[])(
-    "keeps a cleanly detached $mode Installation out of recovery, even after its lease would lapse, and lets another replica attach it",
-    async ({ a, b, holderB, mode }) => {
+    "leaves a detached $mode Installation, with no holder or lease, to an attach by another replica, even after any lease would lapse",
+    async ({ a, b, mode }) => {
       const handoff = await createHandoff(mode, a, b);
       const { fixture, platformA, platformB } = handoff;
-      const row = async () =>
-        (await fixture.store.getGatewayContext(fixture.installationId))
-          ?.installation;
+      const row = () => rowOf(fixture.store, fixture.installationId);
+      const holderB = platformB.programs.ownership.holder;
+      expect(holderB).not.toBe(platformA.programs.ownership.holder);
+
       const started = await platformA.programs.start({
         expectedGeneration: 0,
         installationId: fixture.installationId,
@@ -354,6 +364,7 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
         reason: "turn-end",
       });
       const detached = {
+        enabled: true,
         generation: started.generation,
         holder: null,
         leaseExpiresAt: null,
@@ -362,22 +373,20 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
       };
       expect(await row()).toMatchObject(detached);
 
-      await platformB.recovery.normalizeInterrupted();
       expect(
-        await platformB.recovery.recoverEnabled({
+        await platformB.recovery.recover({
           launch: () => Promise.resolve(handoffLaunch),
         })
       ).toEqual([]);
       expect(await row()).toMatchObject(detached);
 
       handoff.advance(65_000);
-      await platformB.recovery.normalizeInterrupted();
       expect(
-        await platformB.recovery.recoverEnabled({
+        await platformB.recovery.recover({
           launch: () => Promise.resolve(handoffLaunch),
         })
       ).toEqual([]);
-      await platformB.recovery.stopInterrupted("Host restarted");
+      expect(await platformB.recovery.recover()).toEqual([]);
       expect(await row()).toMatchObject(detached);
       expect(handoff.containerStopped()).toBe(false);
 
@@ -396,13 +405,17 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
         installationId: fixture.installationId,
         reason: "done",
       });
-      expect(await row()).toMatchObject({ status: "disabled" });
+      expect(await row()).toMatchObject({
+        enabled: false,
+        holder: null,
+        status: "idle",
+      });
       await platformA.programs.shutdown("done-a");
       await platformB.programs.shutdown("done-b");
     }
   );
 
-  it("stops the live container of a detached Installation without attaching it first", async () => {
+  it("stops the live container of a detached Installation from another replica without attaching it first, ending idle and not enabled", async () => {
     const handoff = await createHandoff(
       "detached-stop",
       { holder: "iso-a", kind: "lease", ttlMs: 60_000 },
@@ -425,16 +438,18 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
       reason: "operator disabled",
     });
 
-    expect(
-      (await fixture.store.getGatewayContext(fixture.installationId))
-        ?.installation
-    ).toMatchObject({ holder: null, status: "disabled" });
+    expect(await rowOf(fixture.store, fixture.installationId)).toMatchObject({
+      enabled: false,
+      holder: null,
+      runtimeInstanceId: null,
+      status: "idle",
+    });
     expect(handoff.containerStopped()).toBe(true);
     await platformA.programs.shutdown("done-a");
     await platformB.programs.shutdown("done-b");
   });
 
-  it("fences recovery CAS cleanly when a holder renews its lease between snapshot read and recovery commit", async () => {
+  it("loses a recovery take-over cleanly when the holder renews its lease between the snapshot read and the take-over commit", async () => {
     const mod = await publishedModule();
     const v1 = await mod.publish("1.0.0");
     const installationId = installationIdSchema.parse("cas-race-inst");
@@ -445,69 +460,102 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
       now: nowMs - 65_000,
       version: v1,
     });
-    await mod.store.beginInstallationTransition({
+    await mod.store.startInstallation({
+      by: "user",
       expectedGeneration: 0,
       holder: "replica-a",
       installationId,
       leaseExpiresAt: nowMs - 1000,
       now: nowMs - 65_000,
-      status: "starting",
     });
-    await mod.store.settleInstallationStatus({
+    await mod.store.settleInstallation({
       expectedGeneration: 1,
       holder: "replica-a",
       installationId,
       leaseExpiresAt: nowMs - 1000,
       now: nowMs - 65_000,
       runtimeInstanceId: runtimeInstanceIdSchema.parse("rt-race"),
-      status: "active",
+      to: "active",
     });
 
     let renewedBetweenReadAndCommit = false;
-    const originalBegin = mod.store.beginInstallationTransition.bind(mod.store);
-    vi.spyOn(mod.store, "beginInstallationTransition").mockImplementation(
-      async (input) => {
+    const originalStop = mod.store.stopInstallation.bind(mod.store);
+    const stopSpy = vi
+      .spyOn(mod.store, "stopInstallation")
+      .mockImplementation(async (input) => {
         if (!renewedBetweenReadAndCommit) {
           renewedBetweenReadAndCommit = true;
-          await mod.store.setInstallationLease({
+          await mod.store.renewInstallationLease({
             expectedGeneration: 1,
-            expectedHolder: "replica-a",
-            expectedLeaseExpiresAt: nowMs - 1000,
             holder: "replica-a",
             installationId,
             leaseExpiresAt: nowMs + 60_000,
             now: nowMs,
-            runtimeInstanceId: runtimeInstanceIdSchema.parse("rt-race"),
           });
         }
-        return originalBegin(input);
-      }
-    );
+        return originalStop(input);
+      });
 
-    const recovery = createModuleRuntimeRecovery({
+    const replicaB = supervisorFor(mod, {
       now: () => nowMs,
       ownership: { holder: "replica-b", kind: "lease", ttlMs: 60_000 },
-      store: mod.store,
-      supervisor: mod.programs,
     });
+    await expect(
+      createModuleRuntimeRecovery({
+        now: () => nowMs,
+        store: mod.store,
+        supervisor: replicaB,
+      }).recover()
+    ).resolves.toEqual([]);
 
-    await recovery.normalizeInterrupted();
-
-    expect(
-      (await mod.store.getGatewayContext(installationId))?.installation
-    ).toMatchObject({
+    expect(stopSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        by: "takeover",
+        expectedHolder: "replica-a",
+        expectedLeaseExpiresAt: nowMs - 1000,
+        holder: "replica-b",
+      })
+    );
+    expect(await rowOf(mod.store, installationId)).toMatchObject({
       generation: 1,
       holder: "replica-a",
       leaseExpiresAt: nowMs + 60_000,
       runtimeInstanceId: "rt-race",
       status: "active",
     });
+    await replicaB.shutdown("done");
   });
 
-  it("treats unknown liveness or unverified holders as alive instead of failing open to dead", async () => {
+  it("treats unknown process liveness, an undecodable holder, and a holder without a lease as alive, and takes over only a holder whose process is gone", async () => {
     const mod = await publishedModule();
     const v1 = await mod.publish("1.0.0");
     const nowMs = Date.parse("2026-11-28T12:00:00.000Z");
+    const startedBy = async (name: string, holder: string) => {
+      const installationId = installationIdSchema.parse(name);
+      await mod.store.createInstallation({
+        id: installationId,
+        now: nowMs,
+        version: v1,
+      });
+      await mod.store.startInstallation({
+        by: "user",
+        expectedGeneration: 0,
+        holder,
+        installationId,
+        leaseExpiresAt: null,
+        now: nowMs,
+      });
+      return installationId;
+    };
+    const recoverWith = async (ownership: ModuleOwnershipPolicy) => {
+      const supervisor = supervisorFor(mod, { now: () => nowMs, ownership });
+      await createModuleRuntimeRecovery({
+        now: () => nowMs,
+        store: mod.store,
+        supervisor,
+      }).recover();
+      return supervisor;
+    };
 
     const portableOwner = createPortableProcess({
       id: () => "portable-alive",
@@ -516,107 +564,59 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
     const encodedPortable = encodeProcessHolder(portableOwner);
     expect(decodeProcessHolder(encodedPortable)).toEqual(portableOwner);
 
-    const portableInst = installationIdSchema.parse("portable-inst");
-    await mod.store.createInstallation({
-      id: portableInst,
-      now: nowMs,
-      version: v1,
-    });
-    await mod.store.beginInstallationTransition({
-      expectedGeneration: 0,
-      holder: encodedPortable,
-      installationId: portableInst,
-      now: nowMs,
-      status: "starting",
-    });
+    const portableInst = await startedBy("portable-inst", encodedPortable);
+    const remoteHolderInst = await startedBy(
+      "remote-holder-inst",
+      "replica-without-lease"
+    );
+    const stillStarting = async (
+      installationId: InstallationId,
+      holder: string
+    ) =>
+      expect(await rowOf(mod.store, installationId)).toMatchObject({
+        generation: 1,
+        holder,
+        status: "starting",
+      });
 
-    const remoteHolderInst = installationIdSchema.parse("remote-holder-inst");
-    await mod.store.createInstallation({
-      id: remoteHolderInst,
-      now: nowMs,
-      version: v1,
+    const portable = await recoverWith({
+      kind: "process",
+      liveness: PORTABLE_OWNER_LIVENESS,
     });
-    await mod.store.beginInstallationTransition({
-      expectedGeneration: 0,
-      holder: "replica-without-lease",
-      installationId: remoteHolderInst,
-      now: nowMs,
-      status: "starting",
-    });
+    expect(portable.ownership.holder).not.toBe(encodedPortable);
+    await stillStarting(portableInst, encodedPortable);
+    await stillStarting(remoteHolderInst, "replica-without-lease");
 
-    const defaultRecovery = createModuleRuntimeRecovery({
-      now: () => nowMs,
-      store: mod.store,
-      supervisor: mod.programs,
+    const leased = await recoverWith({
+      holder: "replica-b",
+      kind: "lease",
+      ttlMs: 60_000,
     });
-    await defaultRecovery.normalizeInterrupted();
-
-    expect(
-      (await mod.store.getGatewayContext(portableInst))?.installation
-    ).toMatchObject({
-      generation: 1,
-      holder: encodedPortable,
-      status: "starting",
-    });
-    expect(
-      (await mod.store.getGatewayContext(remoteHolderInst))?.installation
-    ).toMatchObject({
-      generation: 1,
-      holder: "replica-without-lease",
-      status: "starting",
-    });
-
-    const portableRecovery = createModuleRuntimeRecovery({
-      now: () => nowMs,
-      ownership: { kind: "process", liveness: PORTABLE_OWNER_LIVENESS },
-      store: mod.store,
-      supervisor: mod.programs,
-    });
-    await portableRecovery.normalizeInterrupted();
-    expect(
-      (await mod.store.getGatewayContext(portableInst))?.installation
-    ).toMatchObject({
-      generation: 1,
-      holder: encodedPortable,
-      status: "starting",
-    });
+    expect(leased.ownership.holder).toBe("replica-b");
+    await stillStarting(portableInst, encodedPortable);
+    await stillStarting(remoteHolderInst, "replica-without-lease");
 
     const deadOwner = createPortableProcess({ id: () => "dead", now: () => 2 });
     const encodedDead = encodeProcessHolder(deadOwner);
-    const deadInst = installationIdSchema.parse("dead-pid-inst");
-    await mod.store.createInstallation({
-      id: deadInst,
-      now: nowMs,
-      version: v1,
-    });
-    await mod.store.beginInstallationTransition({
-      expectedGeneration: 0,
-      holder: encodedDead,
-      installationId: deadInst,
-      now: nowMs,
-      status: "starting",
-    });
+    const deadInst = await startedBy("dead-pid-inst", encodedDead);
     const liveness: OwnerLiveness = {
-      identity: () => portableOwner,
+      identity: () => liveA,
       isGone: (owner) => owner.started === deadOwner.started,
     };
-    const processRecovery = createModuleRuntimeRecovery({
-      now: () => nowMs,
-      ownership: { kind: "process", liveness },
-      store: mod.store,
-      supervisor: mod.programs,
-    });
-    await processRecovery.normalizeInterrupted();
-    expect(
-      (await mod.store.getGatewayContext(deadInst))?.installation
-    ).toMatchObject({
+    await recoverWith({ kind: "process", liveness });
+
+    expect(await rowOf(mod.store, deadInst)).toMatchObject({
+      enabled: true,
       generation: 2,
       holder: null,
-      status: "starting",
+      startAttempts: 1,
+      status: "idle",
     });
+    await stillStarting(portableInst, encodedPortable);
+    await stillStarting(remoteHolderInst, "replica-without-lease");
   });
 
-  it("does not deadlock when detach races with an unexpected-close background task and tracks waitUntil", async () => {
+  it("does not deadlock when detach races an unexpected-close failure, tracks it with waitUntil, and settles the failed Program idle with one attempt spent", async () => {
     const tracked: Promise<unknown>[] = [];
     const mod = await publishedModule();
     const v1 = await mod.publish("1.0.0");
@@ -695,19 +695,15 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
       },
     });
 
-    const launch = {
-      files: "none" as const,
-      resources: { cpus: 1, memoryBytes: 256 * 1024 * 1024 },
-    };
     await supervisor.start({
       expectedGeneration: 0,
       installationId: instA,
-      launch,
+      launch: noFilesLaunch,
     });
     await supervisor.start({
       expectedGeneration: 0,
       installationId: instB,
-      launch,
+      launch: noFilesLaunch,
     });
 
     sessionClosedA.resolve({
@@ -726,12 +722,242 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
         ),
       ])
     ).resolves.toBeUndefined();
+    expect(await rowOf(mod.store, instB)).toMatchObject({
+      holder: null,
+      status: "detached",
+    });
 
     stopGateA.resolve();
     await Promise.all(tracked);
     await supervisor.shutdown("done");
+    expect(await rowOf(mod.store, instA)).toMatchObject({
+      enabled: true,
+      holder: null,
+      startAttempts: 1,
+      status: "idle",
+    });
+  });
+
+  it("gives two single-host supervisors over one store different holders, so recovery from B takes over the row A left while B's own live row stays untouched", async () => {
+    const mod = await publishedModule();
+    const v1 = await mod.publish("1.0.0");
+    const nowMs = Date.parse("2026-11-28T12:00:00.000Z");
+    const supervisorA = supervisorFor(mod);
+    const supervisorB = supervisorFor(mod);
+    const holderA = supervisorA.ownership.holder;
+    const holderB = supervisorB.ownership.holder;
+    expect(holderA).not.toBe(holderB);
+
+    const instA = installationIdSchema.parse("single-host-a");
+    const instB = installationIdSchema.parse("single-host-b");
+    for (const id of [instA, instB]) {
+      await mod.store.createInstallation({ id, now: nowMs, version: v1 });
+    }
+    await supervisorA.start({
+      expectedGeneration: 0,
+      installationId: instA,
+      launch: noFilesLaunch,
+    });
+    await supervisorB.start({
+      expectedGeneration: 0,
+      installationId: instB,
+      launch: noFilesLaunch,
+    });
+    expect(await rowOf(mod.store, instA)).toMatchObject({
+      holder: holderA,
+      status: "active",
+    });
+    const rowB = await rowOf(mod.store, instB);
+    expect(rowB).toMatchObject({ holder: holderB, status: "active" });
+
+    const recovery = createModuleRuntimeRecovery({
+      store: mod.store,
+      supervisor: supervisorB,
+    });
+    await recovery.recover();
+
+    expect(await rowOf(mod.store, instA)).toMatchObject({
+      enabled: true,
+      generation: 2,
+      holder: null,
+      runtimeInstanceId: null,
+      startAttempts: 0,
+      status: "idle",
+    });
+    expect(await rowOf(mod.store, instB)).toEqual(rowB);
+
     expect(
-      (await mod.store.getGatewayContext(instA))?.installation.status
-    ).toBe("failed");
+      await recovery.recover({ launch: () => Promise.resolve(noFilesLaunch) })
+    ).toEqual([{ installationId: instA, kind: "started" }]);
+    expect(await rowOf(mod.store, instA)).toMatchObject({
+      generation: 3,
+      holder: holderB,
+      status: "active",
+    });
+    expect(await rowOf(mod.store, instB)).toEqual(rowB);
+
+    await supervisorA.shutdown("stale boot");
+    expect(await rowOf(mod.store, instA)).toMatchObject({
+      generation: 3,
+      holder: holderB,
+      status: "active",
+    });
+    await supervisorB.shutdown("done");
+  });
+
+  it.each([
+    { ownership: { kind: "single-host" } },
+    {
+      ownership: {
+        holder: "lease-host",
+        kind: "lease",
+        renewIntervalMs: 30_000,
+        ttlMs: 60_000,
+      },
+    },
+    {
+      ownership: {
+        kind: "process",
+        liveness: { identity: () => liveA, isGone: () => false },
+      },
+    },
+    {
+      ownership: {
+        holder: "custom-host",
+        isOwnerDead: () => false,
+        kind: "custom",
+      },
+    },
+  ] satisfies readonly { readonly ownership: ModuleOwnershipPolicy }[])(
+    "writes the supervisor's non-null holder on every starting, active, and stopping row under the $ownership.kind policy, and none on idle or detached rows",
+    async ({ ownership }) => {
+      const mod = await publishedModule();
+      const v1 = await mod.publish("1.0.0");
+      const installationId = installationIdSchema.parse(
+        `holder-${ownership.kind}`
+      );
+      await mod.store.createInstallation({
+        id: installationId,
+        now: Date.now(),
+        version: v1,
+      });
+      const startGate = Promise.withResolvers<void>();
+      const stopGate = Promise.withResolvers<void>();
+      const supervisor = supervisorFor(mod, {
+        ownership,
+        runtime: detachableRuntime({
+          started: startGate.promise,
+          stopped: stopGate.promise,
+        }),
+      });
+      const { holder } = supervisor.ownership;
+      expect(typeof holder).toBe("string");
+      expect(holder.length).toBeGreaterThan(0);
+      const row = () => rowOf(mod.store, installationId);
+
+      const starting = supervisor.start({
+        expectedGeneration: 0,
+        installationId,
+        launch: noFilesLaunch,
+      });
+      await vi.waitFor(async () => {
+        expect(await row()).toMatchObject({ holder, status: "starting" });
+      });
+      startGate.resolve();
+      await starting;
+      expect(await row()).toMatchObject({ holder, status: "active" });
+
+      await supervisor.detach({ installationId, reason: "turn-end" });
+      expect(await row()).toMatchObject({
+        holder: null,
+        leaseExpiresAt: null,
+        status: "detached",
+      });
+
+      await supervisor.attach({ installationId });
+      expect(await row()).toMatchObject({ holder, status: "active" });
+
+      const stopping = supervisor.stop({ installationId, reason: "done" });
+      await vi.waitFor(async () => {
+        expect(await row()).toMatchObject({ holder, status: "stopping" });
+      });
+      stopGate.resolve();
+      await stopping;
+      expect(await row()).toMatchObject({
+        holder: null,
+        leaseExpiresAt: null,
+        status: "idle",
+      });
+      await supervisor.shutdown("done");
+    }
+  );
+
+  it("makes a restarted lease replica with the same holder name wait for its old lease to expire before recovery takes the row over", async () => {
+    const mod = await publishedModule();
+    const v1 = await mod.publish("1.0.0");
+    const installationId = installationIdSchema.parse("same-holder-inst");
+    let nowMs = Date.parse("2026-11-28T12:00:00.000Z");
+    const oldLease = nowMs + 60_000;
+
+    await mod.store.createInstallation({
+      id: installationId,
+      now: nowMs,
+      version: v1,
+    });
+    await mod.store.startInstallation({
+      by: "user",
+      expectedGeneration: 0,
+      holder: "replica-a",
+      installationId,
+      leaseExpiresAt: oldLease,
+      now: nowMs,
+    });
+    await mod.store.settleInstallation({
+      expectedGeneration: 1,
+      holder: "replica-a",
+      installationId,
+      leaseExpiresAt: oldLease,
+      now: nowMs,
+      runtimeInstanceId: runtimeInstanceIdSchema.parse("rt-old-boot"),
+      to: "active",
+    });
+
+    const restarted = supervisorFor(mod, {
+      now: () => nowMs,
+      ownership: {
+        holder: "replica-a",
+        kind: "lease",
+        renewIntervalMs: 30_000,
+        ttlMs: 60_000,
+      },
+    });
+    expect(restarted.ownership.holder).toBe("replica-a");
+    const recovery = createModuleRuntimeRecovery({
+      now: () => nowMs,
+      store: mod.store,
+      supervisor: restarted,
+    });
+
+    nowMs += 30_000;
+    await recovery.recover();
+    expect(await rowOf(mod.store, installationId)).toMatchObject({
+      generation: 1,
+      holder: "replica-a",
+      leaseExpiresAt: oldLease,
+      runtimeInstanceId: "rt-old-boot",
+      status: "active",
+    });
+
+    nowMs += 31_000;
+    await recovery.recover();
+    expect(await rowOf(mod.store, installationId)).toMatchObject({
+      enabled: true,
+      generation: 2,
+      holder: null,
+      leaseExpiresAt: null,
+      runtimeInstanceId: null,
+      status: "idle",
+    });
+    await restarted.shutdown("done");
   });
 });

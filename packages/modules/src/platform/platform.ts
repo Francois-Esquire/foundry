@@ -139,9 +139,6 @@ export function createModulePlatform(options: CreateModulePlatformOptions) {
     programs,
     recovery: createModuleRuntimeRecovery({
       ...(options.now === undefined ? {} : { now: options.now }),
-      ...(options.ownership === undefined
-        ? {}
-        : { ownership: options.ownership }),
       store,
       supervisor: programs,
     }),

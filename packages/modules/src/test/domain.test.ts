@@ -79,10 +79,11 @@ describe("target Module domain", () => {
     expect(installation).toMatchObject({
       containerId: null,
       contentId: content.id,
+      enabled: false,
       generation: 0,
       moduleId: module.id,
       startAttempts: 0,
-      status: "disabled",
+      status: "idle",
     });
   });
 

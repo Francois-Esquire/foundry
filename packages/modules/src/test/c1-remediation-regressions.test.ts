@@ -28,25 +28,25 @@ import { libsqlDatabases } from "./helpers/sqlite";
 const memoryDb = libsqlDatabases("memory");
 
 describe("C1 adversarial regression guards", () => {
-  it("relinquishes ownership while a committed renewal response is pending", async () => {
+  it("detaches with no holder left on the row while a committed renewal response is pending", async () => {
     const fixture = await createCloudModuleFixture();
     const runtimeInstanceId = runtimeInstanceIdSchema.parse("renewal-runtime");
-    const starting = await fixture.store.beginInstallationTransition({
-      expectedGeneration: 0,
+    const starting = await fixture.store.startInstallation({
+      by: "user",
+      expectedGeneration: fixture.installation.generation,
       holder: "a",
       installationId: fixture.installationId,
       leaseExpiresAt: 3000,
       now: 0,
-      status: "starting",
     });
-    await fixture.store.settleInstallationStatus({
+    await fixture.store.settleInstallation({
       expectedGeneration: starting.generation,
       holder: "a",
       installationId: fixture.installationId,
       leaseExpiresAt: 3000,
       now: 0,
       runtimeInstanceId,
-      status: "active",
+      to: "active",
     });
     const runtime = {
       contentId: fixture.version.contentId,
@@ -72,19 +72,19 @@ describe("C1 adversarial regression guards", () => {
     const committed = Promise.withResolvers<void>();
     const response = Promise.withResolvers<void>();
     const store = {
-      setInstallationLease: async (
-        input: Parameters<typeof fixture.store.setInstallationLease>[0]
+      renewInstallationLease: async (
+        input: Parameters<typeof fixture.store.renewInstallationLease>[0]
       ) => {
-        const result = await fixture.store.setInstallationLease(input);
+        const result = await fixture.store.renewInstallationLease(input);
         if (input.holder === "a") {
           committed.resolve();
           await response.promise;
         }
         return result;
       },
-      settleInstallationStatus: (
-        input: Parameters<typeof fixture.store.settleInstallationStatus>[0]
-      ) => fixture.store.settleInstallationStatus(input),
+      settleInstallation: (
+        input: Parameters<typeof fixture.store.settleInstallation>[0]
+      ) => fixture.store.settleInstallation(input),
     };
     const ownership = resolveModuleOwnership({
       holder: "a",
@@ -104,16 +104,22 @@ describe("C1 adversarial regression guards", () => {
       await committed.promise;
       await detachLiveProgram({
         active,
+        holder: ownership.holder,
         installationId: fixture.installationId,
         now: () => 10,
-        ownership,
         reason: "handoff",
         store,
       });
       expect(
         (await fixture.store.getGatewayContext(fixture.installationId))
-          ?.installation.holder
-      ).toBeNull();
+          ?.installation
+      ).toMatchObject({
+        enabled: true,
+        holder: null,
+        leaseExpiresAt: null,
+        runtimeInstanceId,
+        status: "detached",
+      });
     } finally {
       active.stopRenewal();
       response.resolve();
@@ -194,13 +200,13 @@ describe("C1 adversarial regression guards", () => {
       installationName: "live-foreign-start",
       moduleName: "live-foreign-mod",
     });
-    const active = await fixture.store.beginInstallationTransition({
+    const active = await fixture.store.startInstallation({
+      by: "user",
       expectedGeneration: fixture.installation.generation,
       holder: "replica-a",
       installationId: fixture.installationId,
       leaseExpiresAt: Date.parse("2026-11-28T01:00:00.000Z"),
       now: Date.parse("2026-11-28T00:00:00.000Z"),
-      status: "starting",
     });
     await fixture.store.setInstallationContainerId({
       containerId: "ctr-live-a",
@@ -208,14 +214,14 @@ describe("C1 adversarial regression guards", () => {
       installationId: fixture.installationId,
       now: Date.parse("2026-11-28T00:00:01.000Z"),
     });
-    const settled = await fixture.store.settleInstallationStatus({
+    const settled = await fixture.store.settleInstallation({
       expectedGeneration: active.generation,
       holder: "replica-a",
       installationId: fixture.installationId,
       leaseExpiresAt: Date.parse("2026-11-28T01:00:00.000Z"),
       now: Date.parse("2026-11-28T00:00:02.000Z"),
       runtimeInstanceId: runtimeInstanceIdSchema.parse("rt-a"),
-      status: "active",
+      to: "active",
     });
 
     const stopRetainedContainer = vi.fn(() => Promise.resolve());
@@ -247,6 +253,10 @@ describe("C1 adversarial regression guards", () => {
     ).rejects.toMatchObject({ code: "already-active" });
     expect(stopRetainedContainer).not.toHaveBeenCalled();
     expect(startRuntime).not.toHaveBeenCalled();
+    expect(
+      (await fixture.store.getGatewayContext(fixture.installationId))
+        ?.installation
+    ).toEqual(settled);
   });
 
   it("fences a live supervisor handle locally when lease expires during store outages or hung renewals", async () => {
@@ -269,7 +279,7 @@ describe("C1 adversarial regression guards", () => {
     );
 
     let mode: "error" | "hang" = "error";
-    vi.spyOn(fixture.store, "setInstallationLease").mockImplementation(() =>
+    vi.spyOn(fixture.store, "renewInstallationLease").mockImplementation(() =>
       mode === "error"
         ? Promise.reject(new Error("transient database outage"))
         : new Promise(() => undefined)
@@ -316,14 +326,22 @@ describe("C1 adversarial regression guards", () => {
     if (current === null) {
       throw new Error("Expected installation");
     }
-    const reseeded = await fixture.store.settleInstallationStatus({
+    const released = await fixture.store.stopInstallation({
+      by: "release",
       expectedGeneration: current.installation.generation,
-      holder: null,
+      holder: "replica-a",
       installationId: fixture.installationId,
       leaseExpiresAt: null,
       now: Date.now(),
-      status: "disabled",
     });
+    const reseeded = await fixture.store.settleInstallation({
+      expectedGeneration: released.generation,
+      holder: "replica-a",
+      installationId: fixture.installationId,
+      now: Date.now(),
+      to: "stopped",
+    });
+    expect(reseeded).toMatchObject({ enabled: true, status: "idle" });
     await platform.programs.start({
       expectedGeneration: reseeded.generation,
       installationId: fixture.installationId,
@@ -346,21 +364,23 @@ describe("C1 adversarial regression guards", () => {
       installationName: "gw-close-order",
       moduleName: "gw-close-mod",
     });
-    const starting = await fixture.store.beginInstallationTransition({
+    const starting = await fixture.store.startInstallation({
+      by: "user",
       expectedGeneration: fixture.installation.generation,
       holder: "replica-a",
       installationId: fixture.installationId,
+      leaseExpiresAt: null,
       now: Date.now(),
-      status: "starting",
     });
     const runtimeInstanceId = runtimeInstanceIdSchema.parse("rt-gw-close");
-    await fixture.store.settleInstallationStatus({
+    await fixture.store.settleInstallation({
       expectedGeneration: starting.generation,
       holder: "replica-a",
       installationId: fixture.installationId,
+      leaseExpiresAt: null,
       now: Date.now(),
       runtimeInstanceId,
-      status: "active",
+      to: "active",
     });
 
     const transportClosed = Promise.withResolvers<void>();

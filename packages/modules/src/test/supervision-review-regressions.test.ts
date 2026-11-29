@@ -1,8 +1,11 @@
 import { createPortableProcess } from "@foundry/lib/process-identity";
 import { describe, expect, it, vi } from "vitest";
 import {
+  type Installation,
   type InstallationId,
   installationIdSchema,
+  MAX_START_ATTEMPTS,
+  type RuntimeInstanceId,
   runtimeInstanceIdSchema,
 } from "../domain";
 import { ModuleStoreConflictError } from "../errors";
@@ -10,12 +13,14 @@ import type {
   ModuleGatewayClose,
   ModuleGatewaySession,
 } from "../gateway/types";
+import type { ModuleCommands } from "../modules";
 import type {
   ModuleProgramRuntimeAdapter,
   ModuleProgramRuntimeHandle,
   ModuleProgramSupervisor,
 } from "../platform/contracts";
 import {
+  encodeProcessHolder,
   type ModuleOwnershipPolicy,
   resolveModuleOwnership,
 } from "../platform/ownership";
@@ -23,7 +28,6 @@ import {
   type CreateModuleProgramSupervisorOptions,
   createModuleProgramSupervisor,
 } from "../platform/program-supervisor";
-import { encodeProcessHolder } from "../platform/program-teardown";
 import { createModuleRuntimeRecovery } from "../platform/runtime-recovery";
 import { createModuleVersions } from "../version";
 import { createIdleTransport, createStubFiles } from "./helpers/cloud-runtime";
@@ -64,14 +68,90 @@ function within<T>(promise: Promise<T>, ms = 1000): Promise<T> {
   ]);
 }
 
-function releasedAt(generation: number) {
+function idleAt(generation: number, startAttempts = 0) {
   return {
+    enabled: true,
     generation,
     holder: null,
     leaseExpiresAt: null,
     runtimeInstanceId: null,
-    status: "starting",
+    startAttempts,
+    status: "idle",
   };
+}
+
+type Commands = Pick<
+  ModuleCommands,
+  | "settleInstallation"
+  | "setInstallationContainerId"
+  | "startInstallation"
+  | "stopInstallation"
+>;
+
+function startUnder(
+  store: Commands,
+  input: {
+    readonly expectedGeneration?: number;
+    readonly holder: string;
+    readonly installationId: InstallationId;
+    readonly leaseExpiresAt?: number | null;
+    readonly now?: number;
+  }
+): Promise<Installation> {
+  return store.startInstallation({
+    by: "user",
+    expectedGeneration: input.expectedGeneration ?? 0,
+    holder: input.holder,
+    installationId: input.installationId,
+    leaseExpiresAt: input.leaseExpiresAt ?? null,
+    now: input.now ?? Date.now(),
+  });
+}
+
+async function activeUnder(
+  store: Commands,
+  input: {
+    readonly holder: string;
+    readonly installationId: InstallationId;
+    readonly leaseExpiresAt: number | null;
+    readonly now: number;
+    readonly runtimeInstanceId: RuntimeInstanceId;
+  }
+): Promise<Installation> {
+  const starting = await startUnder(store, input);
+  return store.settleInstallation({
+    expectedGeneration: starting.generation,
+    holder: input.holder,
+    installationId: input.installationId,
+    leaseExpiresAt: input.leaseExpiresAt,
+    now: input.now,
+    runtimeInstanceId: input.runtimeInstanceId,
+    to: "active",
+  });
+}
+
+async function idleEnabled(
+  store: Commands,
+  installationId: InstallationId
+): Promise<Installation> {
+  const now = Date.now();
+  const holder = "seed-host";
+  const starting = await startUnder(store, { holder, installationId, now });
+  const stopping = await store.stopInstallation({
+    by: "release",
+    expectedGeneration: starting.generation,
+    holder,
+    installationId,
+    leaseExpiresAt: null,
+    now,
+  });
+  return store.settleInstallation({
+    expectedGeneration: stopping.generation,
+    holder,
+    installationId,
+    now,
+    to: "stopped",
+  });
 }
 
 function gatewaySession(
@@ -150,8 +230,9 @@ async function harness(
       ...overrides,
     });
   const supervisor = supervisorFor();
-  const row = async () =>
-    (await mod.store.getGatewayContext(installationId))?.installation;
+  const rowOf = async (id: InstallationId) =>
+    (await mod.store.getGatewayContext(id))?.installation;
+  const row = () => rowOf(installationId);
   return {
     dropSession: drop,
     files,
@@ -159,6 +240,7 @@ async function harness(
     installationId,
     release,
     row,
+    rowOf,
     session,
     stopRetainedContainer,
     store: mod.store,
@@ -184,7 +266,7 @@ describe("Bounded supervisor waits", () => {
     ).rejects.toMatchObject({ code: "cleanup-pending" });
   });
 
-  it("stops the container and settles disabled when the Gateway session close never settles", async () => {
+  it("stops the container and settles idle and not enabled when the Gateway session close never settles", async () => {
     const { handle, installationId, row, supervisor } = await harness({
       closeSession: never,
     });
@@ -197,13 +279,17 @@ describe("Bounded supervisor waits", () => {
     );
 
     await vi.waitFor(async () => {
-      expect(await row()).toMatchObject({ status: "disabled" });
+      expect(await row()).toMatchObject({
+        enabled: false,
+        holder: null,
+        status: "idle",
+      });
     });
     expect(handle.stop).toHaveBeenCalled();
     await within(supervisor.shutdown("done"));
   });
 
-  it("reports a detach whose session close never settles as cleanup-pending and writes detached only once it finishes", async () => {
+  it("writes detached before a detach whose session close never settles, and refuses the row until the close finishes", async () => {
     const closing = Promise.withResolvers<void>();
     const fixture = await harness({
       attach: () => Promise.resolve(fixture.handle),
@@ -221,9 +307,14 @@ describe("Bounded supervisor waits", () => {
       within(supervisor.detach({ installationId, reason: "turn-end" }))
     ).rejects.toMatchObject({ code: "cleanup-pending" });
     expect(await row()).toMatchObject({
-      holder: LEASE.holder,
-      status: "active",
+      enabled: true,
+      generation: started.generation,
+      holder: null,
+      leaseExpiresAt: null,
+      runtimeInstanceId: started.runtimeInstanceId,
+      status: "detached",
     });
+    expect(fixture.handle.detach).not.toHaveBeenCalled();
     await expect(supervisor.attach({ installationId })).rejects.toMatchObject({
       code: "cleanup-pending",
     });
@@ -237,11 +328,11 @@ describe("Bounded supervisor waits", () => {
 
     closing.resolve();
     await vi.waitFor(async () => {
-      expect(await row()).toMatchObject({ holder: null, status: "detached" });
+      await expect(supervisor.attach({ installationId })).resolves.toEqual(
+        started
+      );
     });
-    await expect(supervisor.attach({ installationId })).resolves.toEqual(
-      started
-    );
+    expect(fixture.handle.detach).toHaveBeenCalled();
     await within(supervisor.shutdown("done"));
   });
 });
@@ -263,6 +354,7 @@ async function detachedRow() {
     reason: "turn-end",
   });
   const detached = {
+    enabled: true,
     generation: started.generation,
     holder: null,
     leaseExpiresAt: null,
@@ -403,10 +495,7 @@ describe("Attach claims the row before it connects", () => {
     }
     expect(await fixture.row()).toMatchObject({
       generation: fixture.started.generation,
-      holder:
-        winners[0]?.ownership.kind === "lease"
-          ? winners[0].ownership.holder
-          : "",
+      holder: winners[0]?.supervisor.ownership.holder,
       status: "active",
     });
     for (const { supervisor } of replicas) {
@@ -415,7 +504,7 @@ describe("Attach claims the row before it connects", () => {
     await within(fixture.supervisor.shutdown("done-a"));
   });
 
-  it("puts a detached row back to detached and unowned when the Program socket cannot be opened", async () => {
+  it("settles a claimed detached row back to detached and unowned when the Program socket cannot be opened", async () => {
     const fixture = await detachedRow();
     const seen: unknown[] = [];
     const replica = fixture.supervisorFor(LEASE_B, {
@@ -445,26 +534,17 @@ describe("Attach claims the row before it connects", () => {
     await within(replica.shutdown("done-b"));
     await within(fixture.supervisor.shutdown("done-a"));
   });
-  it("restores an expired holder's active row when the Program socket cannot be opened", async () => {
+
+  it("leaves an expired holder's active row detached for the next attach when the Program socket cannot be opened", async () => {
     const fixture = await harness({ ownership: LEASE });
     const nowMs = Date.now();
     const liveId = runtimeInstanceIdSchema.parse("rt-live");
-    const starting = await fixture.store.beginInstallationTransition({
-      expectedGeneration: 0,
-      holder: "replica-gone",
-      installationId: fixture.installationId,
-      leaseExpiresAt: nowMs - 1,
-      now: nowMs - 60_000,
-      status: "starting",
-    });
-    const observed = await fixture.store.settleInstallationStatus({
-      expectedGeneration: starting.generation,
+    const observed = await activeUnder(fixture.store, {
       holder: "replica-gone",
       installationId: fixture.installationId,
       leaseExpiresAt: nowMs - 1,
       now: nowMs - 60_000,
       runtimeInstanceId: liveId,
-      status: "active",
     });
     const seen: unknown[] = [];
     const replica = fixture.supervisorFor(LEASE_B, {
@@ -489,11 +569,12 @@ describe("Attach claims the row before it connects", () => {
       }),
     ]);
     expect(await fixture.row()).toMatchObject({
+      enabled: true,
       generation: observed.generation,
-      holder: "replica-gone",
-      leaseExpiresAt: nowMs - 1,
+      holder: null,
+      leaseExpiresAt: null,
       runtimeInstanceId: liveId,
-      status: "active",
+      status: "detached",
     });
     await within(replica.shutdown("done-b"));
     await within(fixture.supervisor.shutdown("done-a"));
@@ -548,7 +629,7 @@ describe("Failed attach cleanup", () => {
     await within(fixture.supervisor.shutdown("done-a"));
   });
 
-  it("stops a handle that cannot detach and leaves the row unowned and starting so recovery restarts it", async () => {
+  it("stops a handle that cannot detach and settles the row idle and still enabled so recovery restarts it", async () => {
     const fixture = await detachedRow();
     const handle = attachHandle(fixture, {
       assertDetachable: () => {
@@ -568,16 +649,15 @@ describe("Failed attach cleanup", () => {
     expect(handle.detach).not.toHaveBeenCalled();
     expect(handle.transport.close).not.toHaveBeenCalled();
     expect(await fixture.row()).toMatchObject(
-      releasedAt(fixture.started.generation + 1)
+      idleAt(fixture.started.generation + 1)
     );
     const restarting = fixture.supervisorFor(LEASE_B);
     const recovery = createModuleRuntimeRecovery({
-      ownership: LEASE_B,
       store: fixture.store,
       supervisor: restarting,
     });
     expect(
-      await recovery.recoverEnabled({ launch: () => Promise.resolve(launch) })
+      await recovery.recover({ launch: () => Promise.resolve(launch) })
     ).toEqual([{ installationId: fixture.installationId, kind: "started" }]);
     await within(restarting.shutdown("done-b"));
     await within(supervisor.shutdown("done-b"));
@@ -641,7 +721,7 @@ describe("Ownership-fenced teardown", () => {
       launch,
     });
     const current = await fixture.row();
-    await fixture.store.setInstallationLease({
+    await fixture.store.attachInstallation({
       expectedGeneration: started.generation,
       expectedHolder: LEASE.holder,
       expectedLeaseExpiresAt: current?.leaseExpiresAt ?? null,
@@ -669,7 +749,7 @@ describe("Ownership-fenced teardown", () => {
     await within(supervisor.shutdown("done"));
   });
 
-  it("settles failed at a fenced generation when it still owns the dropped session", async () => {
+  it("settles a dropped session it still owns idle and enabled at the fenced generation with one spent attempt", async () => {
     const fixture = await harness({ ownership: LEASE });
     const started = await fixture.supervisor.start({
       expectedGeneration: 0,
@@ -680,19 +760,15 @@ describe("Ownership-fenced teardown", () => {
     fixture.dropSession("Socket dropped");
 
     await vi.waitFor(async () => {
-      expect(await fixture.row()).toMatchObject({
-        generation: started.generation + 1,
-        holder: null,
-        leaseExpiresAt: null,
-        runtimeInstanceId: null,
-        status: "failed",
-      });
+      expect(await fixture.row()).toMatchObject(
+        idleAt(started.generation + 1, 1)
+      );
     });
     expect(fixture.handle.stop).toHaveBeenCalled();
     await within(fixture.supervisor.shutdown("done"));
   });
 
-  it("keeps holding a dropped session's row as stopping until its teardown settles, then settles failed unowned", async () => {
+  it("keeps holding a dropped session's row as stopping until its teardown settles, then settles it idle with one spent attempt", async () => {
     const stopping = Promise.withResolvers<void>();
     const fixture = await harness({
       handle: { stop: vi.fn(() => stopping.promise) },
@@ -711,45 +787,38 @@ describe("Ownership-fenced teardown", () => {
     await elapse(OBSERVATION_MS * 3);
 
     expect(await fixture.row()).toMatchObject({
+      enabled: true,
       generation: started.generation + 1,
       holder: LEASE.holder,
+      startAttempts: 1,
       status: "stopping",
     });
     stopping.resolve();
     await vi.waitFor(async () => {
-      expect(await fixture.row()).toMatchObject({
-        generation: started.generation + 1,
-        holder: null,
-        leaseExpiresAt: null,
-        runtimeInstanceId: null,
-        status: "failed",
-      });
+      expect(await fixture.row()).toMatchObject(
+        idleAt(started.generation + 1, 1)
+      );
     });
     await within(fixture.supervisor.shutdown("done"));
   });
 
-  it("retries claiming a dropped session's row after a store error and settles it failed unowned once the store answers", async () => {
+  it("retries claiming a dropped session's row after a store error and settles it idle with one spent attempt once the store answers", async () => {
     const fixture = await harness({ ownership: LEASE });
     const started = await fixture.supervisor.start({
       expectedGeneration: 0,
       installationId: fixture.installationId,
       launch,
     });
-    vi.spyOn(
-      fixture.store,
-      "beginInstallationTransition"
-    ).mockRejectedValueOnce(new Error("store unavailable"));
+    vi.spyOn(fixture.store, "stopInstallation").mockRejectedValueOnce(
+      new Error("store unavailable")
+    );
 
     fixture.dropSession("Socket dropped");
 
     await vi.waitFor(async () => {
-      expect(await fixture.row()).toMatchObject({
-        generation: started.generation + 1,
-        holder: null,
-        leaseExpiresAt: null,
-        runtimeInstanceId: null,
-        status: "failed",
-      });
+      expect(await fixture.row()).toMatchObject(
+        idleAt(started.generation + 1, 1)
+      );
     });
     expect(fixture.handle.stop).toHaveBeenCalled();
     expect(await fixture.supervisor.active(fixture.installationId)).toBeNull();
@@ -765,24 +834,23 @@ describe("Ownership-fenced teardown", () => {
     });
     const current = await fixture.row();
     const taken = Promise.withResolvers<unknown>();
-    vi.spyOn(
-      fixture.store,
-      "beginInstallationTransition"
-    ).mockImplementationOnce(async () => {
-      taken.resolve(
-        await fixture.store.setInstallationLease({
-          expectedGeneration: started.generation,
-          expectedHolder: LEASE.holder,
-          expectedLeaseExpiresAt: current?.leaseExpiresAt ?? null,
-          holder: "replica-b",
-          installationId: fixture.installationId,
-          leaseExpiresAt: Date.now() + 60_000,
-          now: Date.now(),
-          runtimeInstanceId: started.runtimeInstanceId,
-        })
-      );
-      throw new Error("store unavailable");
-    });
+    vi.spyOn(fixture.store, "stopInstallation").mockImplementationOnce(
+      async () => {
+        taken.resolve(
+          await fixture.store.attachInstallation({
+            expectedGeneration: started.generation,
+            expectedHolder: LEASE.holder,
+            expectedLeaseExpiresAt: current?.leaseExpiresAt ?? null,
+            holder: "replica-b",
+            installationId: fixture.installationId,
+            leaseExpiresAt: Date.now() + 60_000,
+            now: Date.now(),
+            runtimeInstanceId: started.runtimeInstanceId,
+          })
+        );
+        throw new Error("store unavailable");
+      }
+    );
 
     fixture.dropSession("Socket dropped");
     const owned = await taken.promise;
@@ -806,6 +874,53 @@ describe("Ownership-fenced teardown", () => {
     expect(handle.stop).not.toHaveBeenCalled();
     expect(await row()).toEqual(owned);
   });
+
+  it("fences a live holder that a user stop pre-empted: its renewal conflicts and it closes only its own connection", async () => {
+    const renewing = { ...LEASE, renewIntervalMs: 10 } as const;
+    const fixture = await harness({ ownership: renewing });
+    const started = await fixture.supervisor.start({
+      expectedGeneration: 0,
+      installationId: fixture.installationId,
+      launch,
+    });
+    const renew = vi.spyOn(fixture.store, "renewInstallationLease");
+    const stopper = fixture.supervisorFor(LEASE_B);
+
+    await within(
+      stopper.stop({
+        installationId: fixture.installationId,
+        reason: "user stop elsewhere",
+      })
+    );
+
+    expect(await fixture.row()).toMatchObject({
+      enabled: false,
+      generation: started.generation + 1,
+      holder: null,
+      runtimeInstanceId: null,
+      status: "idle",
+    });
+    await vi.waitFor(async () => {
+      expect(
+        await fixture.supervisor.active(fixture.installationId)
+      ).toBeNull();
+    });
+    await expect(renew.mock.results.at(-1)?.value).rejects.toBeInstanceOf(
+      ModuleStoreConflictError
+    );
+    await vi.waitFor(() => {
+      expect(fixture.handle.detach).toHaveBeenCalled();
+    });
+    expect(fixture.session.close).toHaveBeenCalled();
+    expect(fixture.handle.stop).not.toHaveBeenCalled();
+    await within(fixture.supervisor.shutdown("done-a"));
+    await within(stopper.shutdown("done-b"));
+    expect(await fixture.row()).toMatchObject({
+      enabled: false,
+      generation: started.generation + 1,
+      status: "idle",
+    });
+  });
 });
 
 describe("Release end state", () => {
@@ -817,7 +932,7 @@ describe("Release end state", () => {
     readonly mode: string;
     readonly ownership: ModuleOwnershipPolicy;
   }[])(
-    "hands a cleanly shut down $mode Installation back unowned so recovery starts it again at once",
+    "leaves a cleanly shut down $mode Installation idle and enabled so recovery starts it again at once",
     async ({ ownership }) => {
       const fixture = await harness({ ownership });
       const started = await fixture.supervisor.start({
@@ -829,28 +944,59 @@ describe("Release end state", () => {
       await within(fixture.supervisor.shutdown("host closing"));
 
       expect(fixture.handle.stop).toHaveBeenCalled();
-      expect(await fixture.row()).toMatchObject(
-        releasedAt(started.generation + 1)
-      );
+      expect(await fixture.row()).toMatchObject(idleAt(started.generation + 1));
       const next = fixture.supervisorFor(ownership);
       const recovery = createModuleRuntimeRecovery({
-        ownership,
         store: fixture.store,
         supervisor: next,
       });
       expect(
-        await recovery.recoverEnabled({ launch: () => Promise.resolve(launch) })
+        await recovery.recover({ launch: () => Promise.resolve(launch) })
       ).toEqual([{ installationId: fixture.installationId, kind: "started" }]);
       expect(await fixture.row()).toMatchObject({
         generation: started.generation + 2,
-        holder: resolveModuleOwnership(ownership).holder,
+        holder: next.ownership.holder,
         status: "active",
       });
       await within(next.shutdown("done"));
     }
   );
 
-  it("releases ownership after an explicit release so the same supervisor can recover it", async () => {
+  it("leaves every Installation a shutdown released idle, enabled, and without a holder", async () => {
+    const fixture = await harness({
+      start: ({ installationId }) =>
+        Promise.resolve({
+          detach: vi.fn(() => Promise.resolve()),
+          runtimeInstanceId: runtimeInstanceIdSchema.parse(
+            `rt-${installationId}`
+          ),
+          stop: vi.fn(() => Promise.resolve()),
+          transport: createIdleTransport().transport,
+        }),
+    });
+    const second = installationIdSchema.parse("supervised-2");
+    await fixture.store.createInstallation({
+      id: second,
+      now: Date.now(),
+      version: fixture.version,
+    });
+    const ids = [fixture.installationId, second];
+    for (const installationId of ids) {
+      await fixture.supervisor.start({
+        expectedGeneration: 0,
+        installationId,
+        launch,
+      });
+    }
+
+    await within(fixture.supervisor.shutdown("host closing"));
+
+    for (const installationId of ids) {
+      expect(await fixture.rowOf(installationId)).toMatchObject(idleAt(2));
+    }
+  });
+
+  it("settles an explicitly released Installation idle and enabled so the same supervisor can recover it", async () => {
     const fixture = await harness({ ownership: LEASE });
     const started = await fixture.supervisor.start({
       expectedGeneration: 0,
@@ -865,21 +1011,18 @@ describe("Release end state", () => {
     });
 
     expect(await fixture.supervisor.active(fixture.installationId)).toBeNull();
-    expect(await fixture.row()).toMatchObject(
-      releasedAt(started.generation + 1)
-    );
+    expect(await fixture.row()).toMatchObject(idleAt(started.generation + 1));
     const recovery = createModuleRuntimeRecovery({
-      ownership: LEASE,
       store: fixture.store,
       supervisor: fixture.supervisor,
     });
     expect(
-      await recovery.recoverEnabled({ launch: () => Promise.resolve(launch) })
+      await recovery.recover({ launch: () => Promise.resolve(launch) })
     ).toEqual([{ installationId: fixture.installationId, kind: "started" }]);
     await within(fixture.supervisor.shutdown("done"));
   });
 
-  it("keeps the holder while a release teardown is pending and releases it once the teardown settles", async () => {
+  it("keeps the row stopping under its holder while a release teardown is pending and settles it idle once the teardown ends", async () => {
     const stopping = Promise.withResolvers<void>();
     const fixture = await harness({
       handle: { stop: vi.fn(() => stopping.promise) },
@@ -896,19 +1039,18 @@ describe("Release end state", () => {
     ).rejects.toMatchObject({ code: "cleanup-pending" });
 
     expect(await fixture.row()).toMatchObject({
+      enabled: true,
       generation: started.generation + 1,
       holder: LEASE.holder,
-      status: "starting",
+      status: "stopping",
     });
     stopping.resolve();
     await vi.waitFor(async () => {
-      expect(await fixture.row()).toMatchObject(
-        releasedAt(started.generation + 1)
-      );
+      expect(await fixture.row()).toMatchObject(idleAt(started.generation + 1));
     });
   });
 
-  it("keeps the holder when a release teardown fails", async () => {
+  it("keeps the row stopping under its holder when a release teardown fails", async () => {
     const fixture = await harness({
       handle: {
         stop: vi.fn(() => Promise.reject(new Error("container stuck"))),
@@ -926,13 +1068,83 @@ describe("Release end state", () => {
     ).rejects.toMatchObject({ code: "teardown-failed" });
 
     expect(await fixture.row()).toMatchObject({
+      enabled: true,
       generation: started.generation + 1,
       holder: LEASE.holder,
-      status: "starting",
+      startAttempts: 0,
+      status: "stopping",
     });
   });
 
-  it("releases a start that shutdown interrupted once its cleanup settles", async () => {
+  it("finishes a release teardown a crashed host left stopping through a take-over and settles it idle and enabled", async () => {
+    const fixture = await harness({ ownership: LEASE });
+    const nowMs = Date.now();
+    const gone = {
+      holder: "replica-gone",
+      installationId: fixture.installationId,
+      leaseExpiresAt: nowMs - 1,
+      now: nowMs - 60_000,
+    };
+    let starting = await fixture.store.startInstallation({
+      ...gone,
+      by: "user",
+      expectedGeneration: 0,
+    });
+    for (let spent = 1; spent < MAX_START_ATTEMPTS; spent += 1) {
+      const failing = await fixture.store.stopInstallation({
+        ...gone,
+        by: "failure",
+        expectedGeneration: starting.generation,
+      });
+      const retry = await fixture.store.settleInstallation({
+        ...gone,
+        expectedGeneration: failing.generation,
+        to: "stopped",
+      });
+      starting = await fixture.store.startInstallation({
+        ...gone,
+        by: "automatic",
+        expectedGeneration: retry.generation,
+      });
+    }
+    const active = await fixture.store.settleInstallation({
+      ...gone,
+      expectedGeneration: starting.generation,
+      runtimeInstanceId: runtimeInstanceIdSchema.parse("rt-crashed"),
+      to: "active",
+    });
+    expect(active.startAttempts).toBe(MAX_START_ATTEMPTS - 1);
+    const releasing = await fixture.store.stopInstallation({
+      by: "release",
+      expectedGeneration: active.generation,
+      holder: "replica-gone",
+      installationId: fixture.installationId,
+      leaseExpiresAt: nowMs - 1,
+      now: nowMs - 30_000,
+    });
+    await fixture.store.setInstallationContainerId({
+      containerId: "container-crashed",
+      expectedGeneration: releasing.generation,
+      installationId: fixture.installationId,
+      now: nowMs - 30_000,
+    });
+    const recovery = createModuleRuntimeRecovery({
+      store: fixture.store,
+      supervisor: fixture.supervisor,
+    });
+
+    expect(await recovery.recover()).toEqual([]);
+
+    expect(fixture.stopRetainedContainer).toHaveBeenCalledWith(
+      "container-crashed"
+    );
+    expect(await fixture.row()).toMatchObject(
+      idleAt(releasing.generation + 1, MAX_START_ATTEMPTS - 1)
+    );
+    await within(fixture.supervisor.shutdown("done"));
+  });
+
+  it("settles a start that shutdown interrupted idle and enabled without spending an attempt once its cleanup settles", async () => {
     const entered = Promise.withResolvers<void>();
     const fixture = await harness({
       ownership: LEASE,
@@ -957,10 +1169,10 @@ describe("Release end state", () => {
     await within(fixture.supervisor.shutdown("host closing"));
 
     expect(await starting).toMatchObject({ code: "startup-failed" });
-    expect(await fixture.row()).toMatchObject(releasedAt(1));
+    expect(await fixture.row()).toMatchObject(idleAt(2, 0));
   });
 
-  it("releases an abandoned start that shutdown interrupted once its teardown settles", async () => {
+  it("settles a failed automatic start that shutdown interrupted idle with one spent attempt once its teardown settles", async () => {
     const entered = Promise.withResolvers<void>();
     const gate = Promise.withResolvers<void>();
     const fixture = await harness({
@@ -970,12 +1182,9 @@ describe("Release end state", () => {
         return gate.promise;
       },
     });
-    const nowMs = Date.now();
-    const starting = await abandonedStart(fixture, nowMs);
+    const idle = await retainedIdle(fixture);
     const failing = fixture.supervisor.failStart({
-      expectedGeneration: starting.generation,
-      expectedHolder: "replica-gone",
-      expectedLeaseExpiresAt: nowMs - 1,
+      expectedGeneration: idle.generation,
       installationId: fixture.installationId,
     });
     await entered.promise;
@@ -985,9 +1194,7 @@ describe("Release end state", () => {
     await within(failing);
     await within(closing);
 
-    expect(await fixture.row()).toMatchObject(
-      releasedAt(starting.generation + 1)
-    );
+    expect(await fixture.row()).toMatchObject(idleAt(idle.generation + 2, 1));
   });
 });
 
@@ -995,90 +1202,85 @@ async function abandonedStart(
   fixture: Awaited<ReturnType<typeof harness>>,
   nowMs: number
 ) {
-  const starting = await fixture.store.beginInstallationTransition({
-    expectedGeneration: 0,
+  const starting = await startUnder(fixture.store, {
     holder: "replica-gone",
     installationId: fixture.installationId,
     leaseExpiresAt: nowMs - 1,
     now: nowMs - 60_000,
-    status: "starting",
   });
-  await fixture.store.setInstallationContainerId({
+  return fixture.store.setInstallationContainerId({
     containerId: "container-gone",
     expectedGeneration: starting.generation,
     installationId: fixture.installationId,
     now: nowMs - 60_000,
   });
-  return starting;
+}
+
+async function retainedIdle(fixture: Awaited<ReturnType<typeof harness>>) {
+  const idle = await idleEnabled(fixture.store, fixture.installationId);
+  return fixture.store.setInstallationContainerId({
+    containerId: "container-gone",
+    expectedGeneration: idle.generation,
+    installationId: fixture.installationId,
+    now: Date.now(),
+  });
 }
 
 describe("Abandoned start end state", () => {
-  it("settles an abandoned start failed with ownership cleared", async () => {
+  it("takes over a dead holder's start, stops its container, and settles it idle with one spent attempt", async () => {
     const fixture = await harness({ ownership: LEASE });
-    const nowMs = Date.now();
-    const starting = await abandonedStart(fixture, nowMs);
+    const starting = await abandonedStart(fixture, Date.now());
 
-    await fixture.supervisor.failStart({
-      expectedGeneration: starting.generation,
-      expectedHolder: "replica-gone",
-      expectedLeaseExpiresAt: nowMs - 1,
-      installationId: fixture.installationId,
+    await fixture.supervisor.takeOver({
+      installation: starting,
+      reason: "Recovering an abandoned Program",
     });
 
     expect(fixture.stopRetainedContainer).toHaveBeenCalledWith(
       "container-gone"
     );
-    expect(await fixture.row()).toMatchObject({
-      generation: starting.generation + 1,
-      holder: null,
-      leaseExpiresAt: null,
-      runtimeInstanceId: null,
-      status: "failed",
-    });
+    expect(await fixture.row()).toMatchObject(
+      idleAt(starting.generation + 1, 1)
+    );
     await within(fixture.supervisor.shutdown("done"));
   });
 
-  it("keeps holding an abandoned start while its teardown is pending, then settles it failed unowned", async () => {
+  it("keeps holding a taken-over start as stopping while its teardown is pending, then settles it idle with one spent attempt", async () => {
     const gate = Promise.withResolvers<void>();
     const fixture = await harness({
       ownership: LEASE,
       stopRetainedContainer: () => gate.promise,
     });
-    const nowMs = Date.now();
-    const starting = await abandonedStart(fixture, nowMs);
+    const starting = await abandonedStart(fixture, Date.now());
 
     await expect(
-      fixture.supervisor.failStart({
-        expectedGeneration: starting.generation,
-        expectedHolder: "replica-gone",
-        expectedLeaseExpiresAt: nowMs - 1,
-        installationId: fixture.installationId,
+      fixture.supervisor.takeOver({
+        installation: starting,
+        reason: "Recovering an abandoned Program",
       })
     ).rejects.toMatchObject({ code: "cleanup-pending" });
 
     expect(await fixture.row()).toMatchObject({
       generation: starting.generation + 1,
       holder: LEASE.holder,
-      status: "starting",
+      startAttempts: 1,
+      status: "stopping",
     });
     gate.resolve();
     await vi.waitFor(async () => {
-      expect(await fixture.row()).toMatchObject({
-        generation: starting.generation + 1,
-        holder: null,
-        leaseExpiresAt: null,
-        runtimeInstanceId: null,
-        status: "failed",
-      });
+      expect(await fixture.row()).toMatchObject(
+        idleAt(starting.generation + 1, 1)
+      );
     });
     await within(fixture.supervisor.shutdown("done"));
   });
 
-  it("touches no store state when another replica took over the abandoned start", async () => {
+  it("touches no store state when another replica took over the abandoned start first", async () => {
     const fixture = await harness({ ownership: LEASE });
     const nowMs = Date.now();
     const starting = await abandonedStart(fixture, nowMs);
-    const taken = await fixture.store.setInstallationLease({
+    const taken = await fixture.store.stopInstallation({
+      by: "takeover",
       expectedGeneration: starting.generation,
       expectedHolder: "replica-gone",
       expectedLeaseExpiresAt: nowMs - 1,
@@ -1089,11 +1291,9 @@ describe("Abandoned start end state", () => {
     });
 
     await expect(
-      fixture.supervisor.failStart({
-        expectedGeneration: starting.generation,
-        expectedHolder: "replica-gone",
-        expectedLeaseExpiresAt: nowMs - 1,
-        installationId: fixture.installationId,
+      fixture.supervisor.takeOver({
+        installation: starting,
+        reason: "Recovering an abandoned Program",
       })
     ).rejects.toBeInstanceOf(ModuleStoreConflictError);
 
@@ -1104,7 +1304,7 @@ describe("Abandoned start end state", () => {
 });
 
 describe("Start cleanup", () => {
-  it("settles failed and releases files when stopping the retained container rejects, keeping the container ID", async () => {
+  it("settles idle with one spent attempt and releases files when stopping the retained container rejects, keeping the container ID", async () => {
     const { installationId, release, row, store, supervisor } = await harness({
       stopRetainedContainer: () => Promise.reject(new Error("driver down")),
     });
@@ -1120,15 +1320,14 @@ describe("Start cleanup", () => {
     ).rejects.toMatchObject({ code: "startup-failed" });
 
     expect(await row()).toMatchObject({
+      ...idleAt(2, 1),
       containerId: "retained-1",
-      holder: null,
-      status: "failed",
     });
     expect(release).toHaveBeenCalledWith(installationId);
     await within(supervisor.shutdown("done"));
   });
 
-  it("keeps holding a failed start while its cleanup is pending, then settles it failed unowned", async () => {
+  it("keeps a failed start stopping under its holder while cleanup is pending, then settles it idle with startAttempts 1 in the background", async () => {
     const stopping = Promise.withResolvers<void>();
     const fixture = await harness({
       handle: { stop: vi.fn(() => stopping.promise) },
@@ -1150,37 +1349,29 @@ describe("Start cleanup", () => {
     ).rejects.toMatchObject({ code: "cleanup-pending" });
 
     expect(await fixture.row()).toMatchObject({
-      generation: 1,
+      enabled: true,
+      generation: 2,
       holder: LEASE.holder,
-      status: "starting",
+      startAttempts: 1,
+      status: "stopping",
     });
     stopping.resolve();
     await vi.waitFor(async () => {
-      expect(await fixture.row()).toMatchObject({
-        generation: 1,
-        holder: null,
-        leaseExpiresAt: null,
-        runtimeInstanceId: null,
-        status: "failed",
-      });
+      expect(await fixture.row()).toMatchObject(idleAt(2, 1));
     });
     await within(supervisor.shutdown("done"));
   });
 
-  it("does not tear down a start whose original starter is still alive when recovery abandons it", async () => {
-    const fixture = await harness({
-      ownership: { ...LEASE, holder: "replica-b" },
-    });
+  it("leaves a start alone when its starter renews the lease before recovery's take-over lands", async () => {
+    const fixture = await harness({ ownership: LEASE_B });
     const { installationId, row, store, stopRetainedContainer, supervisor } =
       fixture;
     const nowMs = Date.now();
-    const starting = await store.beginInstallationTransition({
-      expectedGeneration: 0,
+    const starting = await startUnder(store, {
       holder: "replica-a",
       installationId,
       leaseExpiresAt: nowMs - 1,
       now: nowMs - 60_000,
-      status: "starting",
     });
     await store.setInstallationContainerId({
       containerId: "container-a",
@@ -1189,46 +1380,48 @@ describe("Start cleanup", () => {
       now: nowMs - 60_000,
     });
     const recovery = createModuleRuntimeRecovery({
-      ownership: { ...LEASE, holder: "replica-b" },
       store,
-      supervisor,
-    });
-
-    const results = await recovery.recoverEnabled({
-      launch: async () => {
-        await store.setInstallationLease({
-          expectedGeneration: starting.generation,
-          expectedHolder: "replica-a",
-          expectedLeaseExpiresAt: nowMs - 1,
-          holder: "replica-a",
-          installationId,
-          leaseExpiresAt: nowMs + 60_000,
-          now: nowMs,
-        });
-        throw new Error("no launch");
+      supervisor: {
+        active: (id) => supervisor.active(id),
+        failStart: (input) => supervisor.failStart(input),
+        ownership: supervisor.ownership,
+        start: (input) => supervisor.start(input),
+        takeOver: async (input) => {
+          await store.renewInstallationLease({
+            expectedGeneration: starting.generation,
+            holder: "replica-a",
+            installationId,
+            leaseExpiresAt: nowMs + 60_000,
+            now: nowMs,
+          });
+          return supervisor.takeOver(input);
+        },
       },
     });
 
-    expect(results).toEqual([
-      { error: new Error("no launch"), installationId, kind: "failed" },
-    ]);
+    expect(
+      await recovery.recover({ launch: () => Promise.resolve(launch) })
+    ).toEqual([]);
+
     expect(stopRetainedContainer).not.toHaveBeenCalled();
     expect(await row()).toMatchObject({
       generation: starting.generation,
       holder: "replica-a",
       leaseExpiresAt: nowMs + 60_000,
+      startAttempts: 0,
       status: "starting",
     });
     await within(supervisor.shutdown("done"));
   });
 });
 
-describe("Interrupted start recovery", () => {
-  async function startingRows(
+describe("Dead-holder recovery", () => {
+  async function seededRows(
     rows: readonly {
       readonly holder: string | null;
       readonly name: string;
-    }[]
+    }[],
+    isOwnerDead: (installation: Installation) => boolean
   ) {
     const mod = await publishedModule();
     const version = await mod.publish("1.0.0");
@@ -1236,22 +1429,25 @@ describe("Interrupted start recovery", () => {
     for (const { holder, name } of rows) {
       const id = installationIdSchema.parse(name);
       await mod.store.createInstallation({ id, now: 0, version });
-      await mod.store.beginInstallationTransition({
-        expectedGeneration: 0,
-        ...(holder === null ? {} : { holder }),
-        installationId: id,
-        now: 1,
-        status: "starting",
-      });
+      if (holder === null) {
+        await idleEnabled(mod.store, id);
+      } else {
+        await startUnder(mod.store, { holder, installationId: id, now: 1 });
+      }
       ids.push(id);
     }
     const supervisor = {
+      active: vi.fn<ModuleProgramSupervisor["active"]>(() =>
+        Promise.resolve(null)
+      ),
       failStart: vi.fn<ModuleProgramSupervisor["failStart"]>(() =>
         Promise.resolve()
       ),
-      shutdown: vi.fn<ModuleProgramSupervisor["shutdown"]>(() =>
-        Promise.resolve()
-      ),
+      ownership: resolveModuleOwnership({
+        holder: "replica-a",
+        isOwnerDead,
+        kind: "custom",
+      }),
       start: vi.fn<ModuleProgramSupervisor["start"]>((input) =>
         Promise.resolve({
           contentId: version.contentId,
@@ -1260,78 +1456,89 @@ describe("Interrupted start recovery", () => {
           runtimeInstanceId: runtimeInstanceIdSchema.parse("rt-recovered"),
         })
       ),
-      stop: vi.fn<ModuleProgramSupervisor["stop"]>(() => Promise.resolve()),
+      takeOver: vi.fn<ModuleProgramSupervisor["takeOver"]>(() =>
+        Promise.resolve()
+      ),
     };
-    return { ids, store: mod.store, supervisor };
+    return { contentId: version.contentId, ids, store: mod.store, supervisor };
   }
 
-  it("keeps stopping later interrupted starts after a stale one and reports the real failures", async () => {
-    const { ids, store, supervisor } = await startingRows([
-      { holder: null, name: "a-stale" },
-      { holder: null, name: "b-broken" },
-      { holder: null, name: "c-fine" },
-    ]);
-    supervisor.stop
+  it("keeps taking over later dead holders after a stale one and reports the real failures", async () => {
+    const { ids, store, supervisor } = await seededRows(
+      [
+        { holder: "gone-a", name: "a-stale" },
+        { holder: "gone-b", name: "b-broken" },
+        { holder: "gone-c", name: "c-fine" },
+      ],
+      () => true
+    );
+    supervisor.takeOver
       .mockRejectedValueOnce(new ModuleStoreConflictError("moved on"))
       .mockRejectedValueOnce(new Error("container still running"));
     const recovery = createModuleRuntimeRecovery({ store, supervisor });
 
-    await expect(recovery.stopInterrupted("Host restarted")).rejects.toThrow(
-      "container still running"
-    );
+    await expect(recovery.recover()).rejects.toThrow("container still running");
 
     expect(
-      supervisor.stop.mock.calls.map(([input]) => input.installationId)
+      supervisor.takeOver.mock.calls.map(([input]) => input.installation.id)
     ).toEqual(ids);
   });
 
-  it("recovers a start that recovery fenced even when a custom policy calls its owner alive", async () => {
-    const { ids, store, supervisor } = await startingRows([
-      { holder: null, name: "a-fenced" },
-      { holder: "elsewhere", name: "b-held" },
-    ]);
-    const isOwnerDead = vi.fn(() => false);
-    const recovery = createModuleRuntimeRecovery({
-      ownership: { holder: "replica-a", isOwnerDead, kind: "custom" },
-      store,
-      supervisor,
-    });
+  it("never takes over a start whose holder a custom policy calls alive and starts only enabled idle rows", async () => {
+    const isOwnerDead = vi.fn((_installation: Installation) => false);
+    const { ids, store, supervisor } = await seededRows(
+      [
+        { holder: null, name: "a-idle" },
+        { holder: "elsewhere", name: "b-held" },
+      ],
+      isOwnerDead
+    );
+    const recovery = createModuleRuntimeRecovery({ store, supervisor });
 
     expect(
-      await recovery.recoverEnabled({ launch: () => Promise.resolve(launch) })
+      await recovery.recover({ launch: () => Promise.resolve(launch) })
     ).toEqual([{ installationId: ids[0], kind: "started" }]);
-    await recovery.stopInterrupted("Host restarted");
 
-    expect(
-      supervisor.stop.mock.calls.map(([input]) => input.installationId)
-    ).toEqual([ids[0]]);
+    expect(supervisor.takeOver).not.toHaveBeenCalled();
     expect(isOwnerDead).toHaveBeenCalledWith(
       expect.objectContaining({ id: ids[1] })
     );
   });
 
-  it("never asks a custom policy about an unowned start, which no live custom start can write", async () => {
-    const { ids, store, supervisor } = await startingRows([
-      { holder: null, name: "a-released" },
-      { holder: "elsewhere", name: "b-held" },
-    ]);
-    const isOwnerDead = vi.fn(() => false);
-    const recovery = createModuleRuntimeRecovery({
-      ownership: { holder: "replica-a", isOwnerDead, kind: "custom" },
-      store,
-      supervisor,
-    });
+  it("never asks a custom policy about an idle row or one this process runs, but asks about a row that only carries its holder name", async () => {
+    const isOwnerDead = vi.fn((_installation: Installation) => false);
+    const { contentId, ids, store, supervisor } = await seededRows(
+      [
+        { holder: null, name: "a-idle" },
+        { holder: "replica-a", name: "b-running" },
+        { holder: "elsewhere", name: "c-held" },
+        { holder: "replica-a", name: "d-same-name" },
+      ],
+      isOwnerDead
+    );
+    supervisor.active.mockImplementation((installationId) =>
+      Promise.resolve(
+        installationId === ids[1]
+          ? {
+              contentId,
+              generation: 1,
+              installationId,
+              runtimeInstanceId: runtimeInstanceIdSchema.parse("rt-local"),
+            }
+          : null
+      )
+    );
+    const recovery = createModuleRuntimeRecovery({ store, supervisor });
 
-    await recovery.normalizeInterrupted();
     expect(
-      await recovery.recoverEnabled({ launch: () => Promise.resolve(launch) })
+      await recovery.recover({ launch: () => Promise.resolve(launch) })
     ).toEqual([{ installationId: ids[0], kind: "started" }]);
 
-    expect(isOwnerDead).not.toHaveBeenCalledWith(
-      expect.objectContaining({ id: ids[0] })
-    );
     expect(
-      (await store.getGatewayContext(ids[1] as InstallationId))?.installation
+      isOwnerDead.mock.calls.map(([installation]) => installation.id)
+    ).toEqual([ids[2], ids[3]]);
+    expect(
+      (await store.getGatewayContext(ids[2] as InstallationId))?.installation
     ).toMatchObject({ holder: "elsewhere", status: "starting" });
   });
 });

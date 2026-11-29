@@ -9,6 +9,7 @@ import type { ModuleManifest } from "../manifest";
 import { Modules } from "../modules";
 import type {
   Installation,
+  InstallationFields,
   Module,
   StoredInstallation,
   StoredManifest,
@@ -61,7 +62,7 @@ function installation(
   id: string,
   owner: Module,
   overrides: {
-    readonly installation?: Partial<Installation>;
+    readonly installation?: Partial<InstallationFields>;
   } = {}
 ): StoredInstallation {
   return {
@@ -69,6 +70,7 @@ function installation(
       containerId: null,
       contentId: `content-${id}` as ContentId,
       createdAt: at("2026-11-01T00:00:00.000Z"),
+      enabled: false,
       generation: 0,
       holder: null,
       id: id as InstallationId,
@@ -76,10 +78,10 @@ function installation(
       moduleId: owner.id,
       runtimeInstanceId: null,
       startAttempts: 0,
-      status: "disabled",
+      status: "idle",
       updatedAt: at("2026-11-01T00:00:00.000Z"),
       ...overrides.installation,
-    },
+    } as Installation,
   };
 }
 
@@ -762,7 +764,9 @@ describe("module tables", () => {
       fieldsOf(storedManifestSchema.unwrap().shape)
     );
     expect(columnsOf(moduleInstallations)).toEqual(
-      fieldsOf(installationSchema.unwrap().shape)
+      fieldsOfAny(
+        installationSchema.unwrap().options.map((option) => option.shape)
+      )
     );
   });
 });
@@ -775,6 +779,18 @@ function columnsOf(
   return Object.fromEntries(
     Object.entries(columns).map(([key, column]) => [key, !column.notNull])
   );
+}
+
+function fieldsOfAny(
+  shapes: readonly Readonly<Record<string, z.ZodType>>[]
+): Record<string, boolean> {
+  const nullable: Record<string, boolean> = {};
+  for (const shape of shapes) {
+    for (const [key, accepts] of Object.entries(fieldsOf(shape))) {
+      nullable[key] = (nullable[key] ?? false) || accepts;
+    }
+  }
+  return nullable;
 }
 
 function fieldsOf(shape: Readonly<Record<string, z.ZodType>>) {

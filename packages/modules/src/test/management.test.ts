@@ -95,7 +95,7 @@ describe("Module management", () => {
       contentId: content.id,
       generation: 0,
       moduleId: module.id,
-      status: "disabled",
+      status: "idle",
     });
     expect(
       await management.getInstallation({ installationId: installation.id })
@@ -173,7 +173,7 @@ describe("Module management", () => {
     expect(selected).toMatchObject({
       contentId: next.id,
       generation: 1,
-      status: "disabled",
+      status: "idle",
     });
     expect(files.backup).toHaveBeenCalledOnce();
     await expect(

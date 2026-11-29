@@ -17,6 +17,7 @@ function installation(id: InstallationId, owner: Module): StoredInstallation {
       containerId: null,
       contentId: "content" as ContentId,
       createdAt: 0,
+      enabled: false,
       generation: 0,
       holder: null,
       id,
@@ -24,7 +25,7 @@ function installation(id: InstallationId, owner: Module): StoredInstallation {
       moduleId: owner.id,
       runtimeInstanceId: null,
       startAttempts: 0,
-      status: "disabled",
+      status: "idle",
       updatedAt: 0,
     },
   };
