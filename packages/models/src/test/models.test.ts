@@ -1,4 +1,5 @@
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import type { LanguageModelV4, LanguageModelV4Usage } from "@ai-sdk/provider";
 import {
   beginTurnObservation,
   claudeCodeCallCost,
@@ -17,6 +18,7 @@ import {
 import { gatewayProvider } from "@foundry/models/providers/gateway";
 import { vercelProvider } from "@foundry/models/providers/vercel";
 import { embedMany, generateImage, generateText, streamText } from "ai";
+import { MockLanguageModelV4 } from "ai/test";
 import { EvlogError } from "evlog";
 import {
   afterAll,
@@ -628,6 +630,109 @@ describe("observability", () => {
       ["m", undefined, "plain failure"],
       ["m", undefined, '{"reason":"structured"}'],
     ]);
+  });
+
+  it("isolates per-instance cost tables and enabled state from module globals", async () => {
+    const usage: LanguageModelV4Usage = {
+      inputTokens: {
+        cacheRead: undefined,
+        cacheWrite: undefined,
+        noCache: 1_000_000,
+        total: 1_000_000,
+      },
+      outputTokens: { reasoning: undefined, text: 1_000_000, total: 1_000_000 },
+    };
+    const mockModel = (modelId: string): LanguageModelV4 =>
+      new MockLanguageModelV4({
+        doGenerate: () =>
+          Promise.resolve({
+            content: [{ text: "ok", type: "text" }],
+            finishReason: { raw: undefined, unified: "stop" },
+            usage,
+            warnings: [],
+          }),
+        modelId,
+      });
+
+    const events: {
+      ai?: { estimatedCost?: number; model?: string };
+      tenant?: string;
+    }[] = [];
+    configureModelObservability({
+      enabled: true,
+      logger: {
+        drain: (ctx) => {
+          events.push(
+            ctx.event as {
+              ai?: { estimatedCost?: number; model?: string };
+              tenant?: string;
+            }
+          );
+        },
+      },
+    });
+
+    const providerFor = (input: number, output: number): Provider => ({
+      available: true,
+      id: "custom",
+      languageModel: (modelId) => mockModel(modelId),
+      models: [
+        {
+          costs: { input, output },
+          id: "shared-model",
+          kind: "text",
+          modelId: "shared-model",
+        },
+      ],
+    });
+
+    const tenantA = new Models({ providers: [providerFor(1, 2)] });
+    const tenantB = new Models({ providers: [providerFor(10, 20)] });
+
+    const obsA = tenantA.beginTurnObservation({ tenant: "a" });
+    const obsB = tenantB.beginTurnObservation({ tenant: "b" });
+    const obsGlobal = beginTurnObservation({ tenant: "global" });
+    if (!(obsA && obsB && obsGlobal)) {
+      throw new Error("expected observations");
+    }
+
+    for (const [obs, prompt] of [
+      [obsA, "a"],
+      [obsB, "b"],
+      [obsGlobal, "global"],
+    ] as const) {
+      await generateText({
+        experimental_telemetry: obs.telemetry,
+        model: obs.wrap(mockModel("shared-model")),
+        prompt,
+      });
+      obs.emit();
+    }
+
+    expect(
+      events.map((event) => event.ai?.estimatedCost),
+      "per-instance cost tables stay isolated"
+    ).toEqual([3, 30, undefined]);
+
+    configureModelObservability({ enabled: false });
+    const defaultModels = new Models();
+    const enabledModels = new Models({ observability: { enabled: true } });
+    const disabledModels = new Models({ observability: { enabled: false } });
+    expect(
+      [
+        beginTurnObservation() !== null,
+        beginTurnObservation({}, { enabled: true }) !== null,
+        defaultModels.beginTurnObservation() !== null,
+        enabledModels.beginTurnObservation() !== null,
+        enabledModels.observeAgentTurn({
+          model: { id: "m", provider: "p" },
+          sessionId: "s",
+        }) !== null,
+        disabledModels.beginTurnObservation() !== null,
+        disabledModels.beginTurnObservation({}, { enabled: true }) !== null,
+      ],
+      "per-instance enabled isolation"
+    ).toEqual([false, true, true, true, true, false, true]);
   });
 });
 
