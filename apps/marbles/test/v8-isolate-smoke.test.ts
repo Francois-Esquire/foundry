@@ -372,6 +372,7 @@ globalThis.__smokeResult = (async () => {
   );
   const vcProvider = vercelProvider({
     config: {
+      apiKey: "vc-key",
       baseURL: "https://vc.test/v1",
       fetch: async () => new Response("{}", { status: 200 }),
       headers: async () => ({ "x-oidc": "tok" }),
