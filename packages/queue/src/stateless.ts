@@ -37,8 +37,8 @@ import { makeSettlement } from "./settlement";
 import type { QueueStoreService } from "./store/index";
 import {
   availableAt,
-  bump,
   cancellation,
+  delayOf,
   heldBy,
   leaseExpiry,
   queuedRun,
@@ -47,12 +47,10 @@ import {
   starting,
   submission,
   suspensionCancellation,
+  yielding,
 } from "./transitions";
 
 const isJobId = (id: JobId | RunId): id is JobId => id.startsWith("jb-");
-
-const delayOf = (delayMs: number | undefined) =>
-  delayMs !== undefined && Number.isFinite(delayMs) ? Math.max(0, delayMs) : 0;
 
 const ephemeralOwner = (): QueueOwner => ({
   ...portableProcess(),
@@ -906,24 +904,21 @@ export const yieldRun = (
         return false;
       }
       const now = yield* Clock.currentTimeMillis;
-      const nextRun = bump(
-        options.checkpoint === undefined
-          ? run
-          : { ...run, checkpoint: options.checkpoint },
-        {
-          availableAt: now + delayOf(options.delayMs),
-          kind: "queued",
+      yield* ledger.commit(
+        now,
+        yielding({
+          ...(options.checkpoint === undefined
+            ? {}
+            : { checkpoint: options.checkpoint }),
+          ...(options.delayMs === undefined
+            ? {}
+            : { delayMs: options.delayMs }),
           ...(options.owner === undefined ? {} : { owner: options.owner }),
-          queuedAt: now,
-        }
+          job,
+          now,
+          run,
+        })
       );
-      yield* ledger.commit(now, {
-        facts: [{ run: nextRun, type: "run.queued" }],
-        write: {
-          jobs: [{ ...job, state: { kind: "pending" } }],
-          runs: [nextRun],
-        },
-      });
       return true;
     })
   );
