@@ -166,7 +166,7 @@ export function narrows(
   );
 }
 
-export function boundNarrows(
+function boundNarrows(
   child: ConstraintBound,
   parent: ConstraintBound
 ): boolean {
