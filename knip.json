@@ -69,6 +69,7 @@
       "entry": ["src/cli.ts", "src/extension-cli.ts", "src/prepare.ts"]
     },
     "tooling/vscode-extension": {
+      "entry": ["src/extension.ts", "src/server.ts"],
       "ignore": ["fixtures/**"]
     },
     ".": {

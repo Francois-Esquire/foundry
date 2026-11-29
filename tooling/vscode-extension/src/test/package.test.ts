@@ -23,12 +23,15 @@ test("the installable VSIX has the Marketplace identity and only its runtime and
   );
   const packaged = JSON.parse(unzip("-p", archive, "extension/package.json"));
   expect(packaged).toMatchObject({
+    activationEvents: workspace.activationEvents,
     contributes: workspace.contributes,
     engines: workspace.engines,
+    main: "./dist/extension.cjs",
     name: "prompts",
     publisher: "foundry-sh",
     version: workspace.version,
   });
+  expect(packaged).not.toHaveProperty("type");
   expect(packaged).not.toHaveProperty("devDependencies");
   expect(packaged).not.toHaveProperty("scripts");
   expect(packaged).not.toHaveProperty("private");
@@ -38,6 +41,8 @@ test("the installable VSIX has the Marketplace identity and only its runtime and
       `extension/${grammar.path.replace(RELATIVE_PREFIX, "")}`
     );
   }
+  expect(files).toContain("extension/dist/extension.cjs");
+  expect(files).toContain("extension/dist/server.cjs");
   expect(files).toContain("extension/LICENSE.txt");
   expect(files).toContain("extension/readme.md");
   expect(files.includes("extension/changelog.md")).toBe(
