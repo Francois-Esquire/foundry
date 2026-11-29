@@ -133,9 +133,14 @@ preload bridge is absent, and checks Stop and navigation cleanup.
 `test:module-runtime` repeats rendering with a real Bun Module in Microsandbox
 and requires the installed runtime and its Bun image (which may be pulled).
 These tests need a desktop session and remain separate
-from `test`. The runner removes inherited Electron Node-mode and dev-server
-flags. Its CommonJS launchers point `import.meta.dirname` at the built main
-directory so the window loads the built renderer and preload.
+from `test`: they are the `electron` Vitest project, whose setup builds the app
+and bundles the programs in `test/fixtures/` that
+`test/integration/electron.test.ts` launches. `test:module-build` and
+`test:module-runtime` set `WORKS_ELECTRON_BUILD=1` and
+`WORKS_ELECTRON_RUNTIME=1`. The launch removes inherited Electron Node-mode
+and dev-server flags, `NODE_ENV`, and `VITEST*` variables. The CommonJS launchers point
+`import.meta.dirname` at the built main directory so the window loads the built
+renderer and preload.
 
 ## Window chrome
 

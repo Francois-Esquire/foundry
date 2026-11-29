@@ -39,7 +39,7 @@
       ]
     },
     "apps/works": {
-      "entry": ["electron-builder.config.mjs", "test/electron/*.smoke.ts"],
+      "entry": ["electron-builder.config.mjs", "test/fixtures/*.smoke.ts"],
       "ignore": ["src/app/**/*.css"],
       "ignoreDependencies": ["tailwindcss", "tw-animate-css"]
     },
