@@ -1,4 +1,4 @@
-import { nodeStartedAt } from "../../node/process-identity";
+import { nodeStartedAt } from "@foundry/lib/node/process-identity";
 
 export function stopLeftover(pid: number, started: string): void {
   if (nodeStartedAt(pid) === started) {

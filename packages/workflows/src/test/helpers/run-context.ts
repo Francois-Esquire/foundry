@@ -1,5 +1,5 @@
 import type { RunContext } from "@foundry/queue";
-import { Duration, Effect, Schedule } from "effect";
+import { Effect } from "effect";
 
 const TEST_JOB_BASE = {
   createdAt: 0,
@@ -40,15 +40,4 @@ export function makeRunContext(
     signal: new AbortController().signal,
     ...overrides,
   };
-}
-
-export async function scheduleDelaysMs(
-  schedule: Schedule.Schedule<unknown>,
-  n: number
-): Promise<number[]> {
-  const inputs = Array.from({ length: n }, () => undefined);
-  const out = await Effect.runPromise(
-    Schedule.run(Schedule.delays(schedule), 0, inputs)
-  );
-  return Array.from(out).map((d) => Duration.toMillis(d));
 }

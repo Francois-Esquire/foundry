@@ -7,30 +7,55 @@ import {
 } from "@foundry/lib/node/spawn-record";
 
 import { consumptionOf, listPrices } from "../consumption";
+import type { ModelsDevCatalogSource } from "../pricing";
 import { defineProvider } from "../provider";
 import { childEnv, type Env, exists, expandHome } from "./machine";
 import { readCodexHistory } from "./openai/history";
-import { readCodexLimits, type SpawnCodex } from "./openai/limits";
+import {
+  detectOpenAIEnvBilling,
+  type OpenAIEnvBillingDetection,
+  readCodexLimits,
+  type SpawnCodex,
+} from "./openai/limits";
 
-export type { OpenAIDetails } from "./openai/limits";
+export type {
+  OpenAIDetails,
+  OpenAIEnvBillingDetection,
+} from "./openai/limits";
+// biome-ignore lint/performance/noBarrelFile: Provider subpath exposes its pure env billing detector.
+export { detectOpenAIEnvBilling } from "./openai/limits";
 
-export type OpenAIOptions =
-  | { readonly apiKey?: undefined; readonly home?: string }
-  | { readonly apiKey: string; readonly home?: undefined };
-
-type OpenAICredential =
-  | { readonly home: string; readonly kind: "login" }
-  | { readonly kind: "api-key" };
+export interface OpenAIOptions {
+  readonly auth?: "login" | "env";
+  readonly binPath?: string;
+  readonly catalog?: ModelsDevCatalogSource;
+  readonly configDir?: string;
+  readonly env?: Env;
+}
 
 export interface OpenAIMachine {
+  readonly auth?: "login" | "env";
+  readonly binPath?: string;
+  readonly catalog?: ModelsDevCatalogSource;
   readonly env?: Env;
   readonly home?: string;
   readonly spawn?: SpawnCodex;
   readonly timeoutMs?: number;
 }
 
+interface OpenAICredential {
+  readonly auth: "login" | "env";
+  readonly binPath?: string;
+  readonly catalog?: ModelsDevCatalogSource;
+  readonly configDir: string;
+  readonly detected?: OpenAIEnvBillingDetection;
+  readonly env?: Env;
+  readonly home: string;
+}
+
 const DEFAULT_TIMEOUT_MS = 5000;
 const FOREIGN_AUTH = ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_HOME"];
+const ENV_AUTH_STRIP = ["CODEX_HOME"];
 
 const spawnCodex: SpawnCodex = (command, args, options) => {
   const child = nodeSpawn(command, args, {
@@ -43,57 +68,78 @@ const spawnCodex: SpawnCodex = (command, args, options) => {
 };
 
 export const createOpenAI = (machine: OpenAIMachine = {}) => {
-  const envOf = () => machine.env ?? process.env;
-  const homeOf = () => machine.home ?? homedir();
-  const codexHomeOf = (codexHome?: string) => {
-    const home = homeOf();
-    return expandHome(
-      codexHome ?? (envOf().CODEX_HOME?.trim() || join(home, ".codex")),
+  const envOf = (override?: Env): Env => override ?? machine.env ?? process.env;
+  const homeOf = (override?: Env): string =>
+    machine.home ?? (override?.HOME?.trim() || homedir());
+  const codexDirOf = (configDir: string | undefined, env: Env, home: string) =>
+    expandHome(
+      configDir ?? (env.CODEX_HOME?.trim() || join(home, ".codex")),
       home
     );
-  };
 
   return defineProvider({
+    billing: (credential) => credential.detected?.billing,
     credential: (options: OpenAIOptions): OpenAICredential => {
-      if ("apiKey" in options && !options.apiKey?.trim()) {
-        throw new Error("The OpenAI API key given is empty or unset.");
-      }
-      return options.apiKey === undefined
-        ? { home: codexHomeOf(options.home), kind: "login" }
-        : { kind: "api-key" };
+      const env = envOf(options.env);
+      const home = homeOf(options.env);
+      const auth = options.auth ?? machine.auth ?? "login";
+      const catalog = options.catalog ?? machine.catalog;
+      const detected = auth === "env" ? detectOpenAIEnvBilling(env) : undefined;
+      return {
+        auth,
+        binPath: options.binPath ?? machine.binPath,
+        ...(catalog === undefined ? {} : { catalog }),
+        configDir: codexDirOf(options.configDir, env, home),
+        ...(detected === undefined ? {} : { detected }),
+        ...(options.env ? { env: options.env } : {}),
+        home,
+      };
     },
     detect: async () => {
-      const codexHome = codexHomeOf();
-      return (await exists(join(codexHome, "auth.json"))) ||
-        (await exists(join(codexHome, "sessions")))
+      const env = envOf();
+      const home = homeOf();
+      const codexDir = codexDirOf(undefined, env, home);
+      return (await exists(join(codexDir, "auth.json"))) ||
+        (await exists(join(codexDir, "sessions")))
         ? {}
         : undefined;
     },
     history: async (credential, since, callOptions) => {
       callOptions?.signal?.throwIfAborted();
-      if (credential.kind === "api-key") {
-        return;
-      }
       const works = await readCodexHistory(
-        credential.home,
+        credential.configDir,
         since,
         callOptions?.signal
       );
       callOptions?.signal?.throwIfAborted();
-      return consumptionOf(works, since, listPrices("openai"), "notional");
+      const catalog = credential.catalog ?? callOptions?.catalog;
+      const basis =
+        credential.detected?.billing === "metered" ? "priced" : "notional";
+      return consumptionOf(
+        works,
+        since,
+        catalog ? listPrices("openai", catalog) : undefined,
+        basis
+      );
     },
     id: "openai",
     limits: async (credential, callOptions) => {
       callOptions?.signal?.throwIfAborted();
-      if (credential.kind === "api-key") {
+      if (credential.detected?.billing === "metered") {
         return {
+          billing: "metered",
           limits: [],
-          unsupported: "An OpenAI API key has no limits to read.",
+          unsupported: credential.detected.reason,
         };
       }
       return readCodexLimits({
-        cwd: homeOf(),
-        env: childEnv(envOf(), FOREIGN_AUTH, { CODEX_HOME: credential.home }),
+        ...(credential.binPath ? { binPath: credential.binPath } : {}),
+        cwd: credential.home,
+        env: childEnv(
+          envOf(credential.env),
+          credential.auth === "env" ? ENV_AUTH_STRIP : FOREIGN_AUTH,
+          { CODEX_HOME: credential.configDir }
+        ),
         ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
         spawn: machine.spawn ?? spawnCodex,
         timeoutMs: machine.timeoutMs ?? DEFAULT_TIMEOUT_MS,

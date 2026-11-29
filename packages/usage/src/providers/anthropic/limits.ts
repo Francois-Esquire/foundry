@@ -118,7 +118,91 @@ export const readClaudeLimits = async (
   }
 };
 
+export interface EnvBillingDetection {
+  readonly billing: "allowance" | "metered";
+  readonly reason: string;
+}
+
+const isTruthyEnv = (value: string | undefined): boolean => {
+  const normalized = value?.trim().toLowerCase();
+  return normalized === "1" || normalized === "true";
+};
+
+const isNonEmptyEnv = (value: string | undefined): boolean =>
+  Boolean(value?.trim());
+
+const isCustomOrigin = (
+  raw: string | undefined,
+  firstPartyOrigin: string
+): boolean => {
+  const trimmed = raw?.trim();
+  if (!trimmed) {
+    return false;
+  }
+  try {
+    return new URL(trimmed).origin !== firstPartyOrigin;
+  } catch {
+    return true;
+  }
+};
+
+export const detectAnthropicEnvBilling = (
+  env: Readonly<Record<string, string | undefined>>
+): EnvBillingDetection | undefined => {
+  if (isTruthyEnv(env.CLAUDE_CODE_USE_BEDROCK)) {
+    return {
+      billing: "metered",
+      reason:
+        "This Claude Code instance uses Amazon Bedrock, which has no plan limits.",
+    };
+  }
+  if (isTruthyEnv(env.CLAUDE_CODE_USE_VERTEX)) {
+    return {
+      billing: "metered",
+      reason:
+        "This Claude Code instance uses Google Vertex AI, which has no plan limits.",
+    };
+  }
+  if (isTruthyEnv(env.CLAUDE_CODE_USE_FOUNDRY)) {
+    return {
+      billing: "metered",
+      reason:
+        "This Claude Code instance uses Azure Foundry, which has no plan limits.",
+    };
+  }
+  if (isCustomOrigin(env.ANTHROPIC_BASE_URL, "https://api.anthropic.com")) {
+    return {
+      billing: "metered",
+      reason:
+        "This Claude Code instance uses a custom Anthropic base URL, which has no plan limits.",
+    };
+  }
+  if (
+    isNonEmptyEnv(env.ANTHROPIC_API_KEY) ||
+    isNonEmptyEnv(env.ANTHROPIC_AUTH_TOKEN)
+  ) {
+    return {
+      billing: "metered",
+      reason:
+        "This Claude Code instance uses an API key, which has no plan limits.",
+    };
+  }
+  if (isNonEmptyEnv(env.CLAUDE_CODE_OAUTH_TOKEN)) {
+    return {
+      billing: "allowance",
+      reason: "This Claude Code instance uses an OAuth subscription token.",
+    };
+  }
+  return undefined;
+};
+
 const unsupported = (why: string): Reading => ({
+  limits: [],
+  unsupported: why,
+});
+
+const meteredUnsupported = (why: string): Reading => ({
+  billing: "metered",
   limits: [],
   unsupported: why,
 });
@@ -126,13 +210,13 @@ const unsupported = (why: string): Reading => ({
 const refusal = (account: Record<string, unknown>): Reading | undefined => {
   const apiProvider = text(account.apiProvider);
   if (apiProvider && apiProvider !== "firstParty") {
-    return unsupported(
+    return meteredUnsupported(
       `This Claude Code login uses ${apiProvider}, which has no plan limits.`
     );
   }
   const keySource = text(account.apiKeySource);
   if (keySource && keySource !== "none") {
-    return unsupported(
+    return meteredUnsupported(
       `This Claude Code login uses an API key (${keySource}), which has no plan limits.`
     );
   }
@@ -194,9 +278,14 @@ const modelWindowsOf = (scoped: unknown): ReportedLimit[] => {
   const found = new Map<string, ReportedLimit>();
   for (const entry of (Array.isArray(scoped) ? scoped : []).map(record)) {
     const model = text(entry.display_name);
-    const scopedWindow =
-      model && windowOf((fields) => window.weekly({ ...fields, model }), entry);
-    if (model && scopedWindow && !found.has(model)) {
+    if (!model || found.has(model)) {
+      continue;
+    }
+    const scopedWindow = windowOf(
+      (fields) => window.weekly({ ...fields, model }),
+      entry
+    );
+    if (scopedWindow) {
       found.set(model, scopedWindow);
     }
   }
@@ -216,10 +305,7 @@ const detailsOf = (extraUsage: unknown): AnthropicDetails => {
     : {};
 };
 
-export const claudeReading = (
-  accountValue: unknown,
-  usageValue: unknown
-): Reading => {
+const claudeReading = (accountValue: unknown, usageValue: unknown): Reading => {
   const account = record(accountValue);
   const usage = record(usageValue);
   const email = text(account.email);

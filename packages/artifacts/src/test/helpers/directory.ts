@@ -1,16 +1,15 @@
-import { mkdtemp, readdir, realpath, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { directory, Workspaces } from "@foundry/workspaces";
-import { MemoryWorkspaceStore } from "@foundry/workspaces/store/memory";
-import { onTestFinished } from "vitest";
-import { Artifacts } from "../../artifacts";
+import { Artifacts, type EntryInputs } from "@foundry/artifacts";
 import {
   type ArtifactFileSystemOptions,
   artifactFileSystem,
   blobFiles,
-} from "../../node";
-import type { EntryInputs } from "../../substrate";
+} from "@foundry/artifacts/node";
+import { directory, Workspaces } from "@foundry/workspaces";
+import { MemoryWorkspaceStore } from "@foundry/workspaces/store/memory";
+import { onTestFinished } from "vitest";
 import { openStore, type StoreKind } from "./stores";
 
 export async function fixture(
@@ -52,10 +51,4 @@ export async function fixture(
     store,
     system,
   };
-}
-
-export async function publishedFiles(root: string): Promise<string[]> {
-  return (await readdir(join(root, ".blobs"))).filter(
-    (name) => name !== ".staging"
-  );
 }

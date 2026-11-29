@@ -1,4 +1,4 @@
-import type { ModuleBase } from "../../template/compose";
+import type { ModuleBase } from "@foundry/modules/template";
 
 export const reactModuleBase: ModuleBase = {
   files: {

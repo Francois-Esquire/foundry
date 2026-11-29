@@ -1,57 +1,57 @@
+import { assemble, ref } from "@foundry/prompts";
+import { PI_COMMANDS, pi } from "@foundry/prompts/providers/pi";
 import { describe, expect, it } from "vitest";
 
-import { pi, prompts } from "..";
+const prompts = assemble({ dialects: { pi } });
 
-describe("pi dialect", () => {
-  it("loads a skill with /skill: and keeps its arguments", () => {
-    const prompt = prompts.pi("/skill:pdf-tools extract");
-    expect(prompt.references).toEqual([
-      expect.objectContaining({
-        arguments: "extract",
-        kind: "skill",
-        name: "pdf-tools",
-      }),
-    ]);
-    expect(prompt.tokens[0]?.text).toBe("/skill:pdf-tools");
-  });
+describe("Pi", () => {
+  it("reads messages the way Pi does", () => {
+    const skill = prompts.pi("/skill:pdf-tools extract");
+    expect(skill.references[0], "skill").toMatchObject({
+      arguments: "extract",
+      kind: "skill",
+      name: "pdf-tools",
+    });
+    expect(skill.tokens[0]?.text, "skill token").toBe("/skill:pdf-tools");
 
-  it("expands /name as a prompt template unless it is a built-in command", () => {
     expect(
-      prompts.pi('/component Button "click handler"').references[0]
+      prompts.pi('/component Button "click handler"').references[0],
+      "prompt template"
     ).toMatchObject({
       arguments: 'Button "click handler"',
       kind: "template",
       name: "component",
     });
-    expect(prompts.pi("/model").references[0]).toMatchObject({
-      kind: "command",
-      name: "model",
-    });
-  });
+    for (const name of PI_COMMANDS) {
+      expect(prompts.pi(`/${name}`).references[0]?.kind, `/${name}`).toBe(
+        "command"
+      );
+    }
+    expect(
+      prompts.pi("please /skill:foo and /review").references,
+      "invocations only open a message"
+    ).toEqual([]);
 
-  it("only recognizes invocations that open the message", () => {
-    expect(prompts.pi("please /skill:foo and /review").references).toEqual([]);
-  });
-
-  it("reads positional and rest placeholders", () => {
-    expect(prompts.pi("Create $1 with features: $@").references).toEqual([
-      expect.objectContaining({ selector: { by: "position", index: 1 } }),
-      expect.objectContaining({ selector: { by: "all" } }),
-    ]);
-  });
-
-  it("writes an all-arguments reference as $@", () => {
-    expect(pi.write({ kind: "argument", selector: { by: "all" } })).toBe("$@");
-  });
-
-  it("mentions files and runs leading ! in the shell", () => {
-    expect(prompts.pi("@README.md summarize").references[0]).toMatchObject({
-      kind: "file",
-      path: "README.md",
-    });
-    expect(prompts.pi("!npm run lint").references[0]).toMatchObject({
+    expect(
+      prompts
+        .pi("Create $1 with features: $@")
+        .references.map((item) => item.kind === "argument" && item.selector),
+      "placeholders"
+    ).toEqual([{ by: "position", index: 1 }, { by: "all" }]);
+    expect(
+      prompts.pi("@README.md summarize").references[0],
+      "file"
+    ).toMatchObject({ kind: "file", path: "README.md" });
+    expect(prompts.pi("!npm run lint").references[0], "shell").toMatchObject({
       command: "npm run lint",
       kind: "shell",
     });
+
+    expect(pi.write(ref.argument()), "all arguments").toBe("$@");
+    expect(
+      prompts.pi`${ref.skill("pdf", "now")}`.text,
+      "skill written at the start"
+    ).toBe("/skill:pdf now");
+    expect(pi.known.variable, "no variables").toBeUndefined();
   });
 });

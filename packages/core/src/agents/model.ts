@@ -7,6 +7,21 @@ export interface ModelRoute {
   readonly provider?: string;
 }
 
+export interface ModelCostTier {
+  costPer1M: number;
+  maxTokens?: number;
+  minTokens: number;
+}
+
+export interface ModelCosts {
+  cachedInput?: number;
+  cacheWrite?: number;
+  input: number;
+  inputTiers?: ModelCostTier[];
+  output: number;
+  outputTiers?: ModelCostTier[];
+}
+
 export interface ModelLimits {
   readonly contextWindow?: number;
   readonly maxOutputTokens?: number;

@@ -2,27 +2,51 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { consumptionOf, listPrices } from "../consumption";
+import type { ModelsDevCatalogSource } from "../pricing";
 import { defineProvider } from "../provider";
 import { readClaudeHistory } from "./anthropic/history";
-import { type ClaudeQuery, readClaudeLimits } from "./anthropic/limits";
+import {
+  type ClaudeQuery,
+  detectAnthropicEnvBilling,
+  type EnvBillingDetection,
+  readClaudeLimits,
+} from "./anthropic/limits";
 import { childEnv, type Env, exists, expandHome, which } from "./machine";
 
-export type { AnthropicDetails } from "./anthropic/limits";
+export type {
+  AnthropicDetails,
+  EnvBillingDetection,
+} from "./anthropic/limits";
+// biome-ignore lint/performance/noBarrelFile: Provider subpath exposes its pure env billing detector.
+export { detectAnthropicEnvBilling } from "./anthropic/limits";
 
-export type AnthropicOptions =
-  | { readonly apiKey?: undefined; readonly configDir?: string }
-  | { readonly apiKey: string; readonly configDir?: undefined };
-
-type AnthropicCredential =
-  | { readonly configDir: string; readonly kind: "login" }
-  | { readonly kind: "api-key" };
+export interface AnthropicOptions {
+  readonly auth?: "login" | "env";
+  readonly binPath?: string;
+  readonly catalog?: ModelsDevCatalogSource;
+  readonly configDir?: string;
+  readonly env?: Env;
+}
 
 export interface AnthropicMachine {
+  readonly auth?: "login" | "env";
+  readonly binPath?: string;
+  readonly catalog?: ModelsDevCatalogSource;
   readonly env?: Env;
   readonly home?: string;
   readonly initTimeoutMs?: number;
   readonly query?: ClaudeQuery;
   readonly usageTimeoutMs?: number;
+}
+
+interface AnthropicCredential {
+  readonly auth: "login" | "env";
+  readonly binPath?: string;
+  readonly catalog?: ModelsDevCatalogSource;
+  readonly configDir: string;
+  readonly detected?: EnvBillingDetection;
+  readonly env?: Env;
+  readonly home: string;
 }
 
 const DEFAULT_INIT_TIMEOUT_MS = 10_000;
@@ -33,77 +57,100 @@ const FOREIGN_AUTH = [
   "CLAUDE_CODE_OAUTH_TOKEN",
   "CLAUDE_CONFIG_DIR",
 ];
+const ENV_AUTH_STRIP = ["CLAUDE_CONFIG_DIR"];
 
 export const createAnthropic = (machine: AnthropicMachine = {}) => {
-  const envOf = () => machine.env ?? process.env;
-  const homeOf = () => machine.home ?? homedir();
-  const claudeDirOf = (home = homeOf()) => join(home, ".claude");
+  const envOf = (override?: Env): Env => override ?? machine.env ?? process.env;
+  const homeOf = (override?: Env): string =>
+    machine.home ?? (override?.HOME?.trim() || homedir());
+  const claudeDirOf = (home: string) => join(home, ".claude");
 
-  const routedEnv = (configDir: string) =>
-    childEnv(
-      envOf(),
-      FOREIGN_AUTH,
-      configDir === claudeDirOf() ? {} : { CLAUDE_CONFIG_DIR: configDir }
-    );
-
-  const looksUsed = async (configDir: string) => {
-    const home = homeOf();
-    return (
-      (await exists(join(configDir, ".credentials.json"))) ||
-      (await exists(
-        configDir === claudeDirOf(home)
-          ? join(home, ".claude.json")
-          : join(configDir, ".claude.json")
-      )) ||
-      exists(join(configDir, "projects"))
+  const routedEnv = (credential: AnthropicCredential) => {
+    const env = envOf(credential.env);
+    return childEnv(
+      env,
+      credential.auth === "env" ? ENV_AUTH_STRIP : FOREIGN_AUTH,
+      credential.configDir === claudeDirOf(credential.home)
+        ? {}
+        : { CLAUDE_CONFIG_DIR: credential.configDir }
     );
   };
 
-  const configDirOf = (configDir?: string) => {
-    const home = homeOf();
-    return expandHome(
-      configDir ?? (envOf().CLAUDE_CONFIG_DIR?.trim() || claudeDirOf(home)),
+  const looksUsed = async (configDir: string, home: string) =>
+    (await exists(join(configDir, ".credentials.json"))) ||
+    (await exists(
+      configDir === claudeDirOf(home)
+        ? join(home, ".claude.json")
+        : join(configDir, ".claude.json")
+    )) ||
+    exists(join(configDir, "projects"));
+
+  const configDirOf = (configDir: string | undefined, env: Env, home: string) =>
+    expandHome(
+      configDir ?? (env.CLAUDE_CONFIG_DIR?.trim() || claudeDirOf(home)),
       home
     );
-  };
 
   return defineProvider({
+    billing: (credential) => credential.detected?.billing,
     credential: (options: AnthropicOptions): AnthropicCredential => {
-      if ("apiKey" in options && !options.apiKey?.trim()) {
-        throw new Error("The Anthropic API key given is empty or unset.");
-      }
-      return options.apiKey === undefined
-        ? { configDir: configDirOf(options.configDir), kind: "login" }
-        : { kind: "api-key" };
+      const env = envOf(options.env);
+      const home = homeOf(options.env);
+      const auth = options.auth ?? machine.auth ?? "login";
+      const catalog = options.catalog ?? machine.catalog;
+      const detected =
+        auth === "env" ? detectAnthropicEnvBilling(env) : undefined;
+      return {
+        auth,
+        binPath: options.binPath ?? machine.binPath,
+        ...(catalog === undefined ? {} : { catalog }),
+        configDir: configDirOf(options.configDir, env, home),
+        ...(detected === undefined ? {} : { detected }),
+        ...(options.env ? { env: options.env } : {}),
+        home,
+      };
     },
-    detect: async () => ((await looksUsed(configDirOf())) ? {} : undefined),
+    detect: async () => {
+      const env = envOf();
+      const home = homeOf();
+      return (await looksUsed(configDirOf(undefined, env, home), home))
+        ? {}
+        : undefined;
+    },
     history: async (credential, since, callOptions) => {
       callOptions?.signal?.throwIfAborted();
-      if (credential.kind === "api-key") {
-        return;
-      }
       const works = await readClaudeHistory(
         credential.configDir,
         since,
         callOptions?.signal
       );
       callOptions?.signal?.throwIfAborted();
-      return consumptionOf(works, since, listPrices("anthropic"), "notional");
+      const catalog = credential.catalog ?? callOptions?.catalog;
+      const basis =
+        credential.detected?.billing === "metered" ? "priced" : "notional";
+      return consumptionOf(
+        works,
+        since,
+        catalog ? listPrices("anthropic", catalog) : undefined,
+        basis
+      );
     },
     id: "anthropic",
     limits: async (credential, callOptions) => {
       callOptions?.signal?.throwIfAborted();
-      if (credential.kind === "api-key") {
+      if (credential.detected?.billing === "metered") {
         return {
+          billing: "metered",
           limits: [],
-          unsupported: "An Anthropic API key has no limits to read.",
+          unsupported: credential.detected.reason,
         };
       }
-      const childEnvironment = routedEnv(credential.configDir);
-      const executable = await which("claude", childEnvironment);
+      const childEnvironment = routedEnv(credential);
+      const executable =
+        credential.binPath ?? (await which("claude", childEnvironment));
       callOptions?.signal?.throwIfAborted();
       return readClaudeLimits({
-        cwd: homeOf(),
+        cwd: credential.home,
         env: childEnvironment,
         executable,
         initTimeoutMs: machine.initTimeoutMs ?? DEFAULT_INIT_TIMEOUT_MS,

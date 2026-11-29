@@ -3,7 +3,7 @@ import {
   type LibsqlDatabases,
   libsqlDatabases as openLibsqlDatabases,
 } from "@foundry/lib/testing/sqlite";
-import { workspaceEntries, workspaces } from "../../store/tables";
+import { workspaceEntries, workspaces } from "@foundry/workspaces/store/tables";
 
 export type {
   DatabaseLocation,

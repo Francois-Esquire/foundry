@@ -16,12 +16,28 @@ import {
 import path from "node:path";
 import { KeyedQueue } from "@foundry/lib/keyed-queue";
 import type { InstallationId } from "../domain";
-import type { ModuleInstallationFiles } from "../platform/files";
+import type {
+  ModuleFilesPersistence,
+  ModuleInstallationFiles,
+} from "../platform/files";
 
 export type {
   ModuleInstallationFiles,
   PreparedInstallationFiles,
 } from "../platform/files";
+
+interface NodePreparedInstallationFiles {
+  readonly hostPath: string;
+  readonly installationId: InstallationId;
+}
+
+export interface NodeModuleInstallationFiles extends ModuleInstallationFiles {
+  prepare(input: {
+    readonly installationId: InstallationId;
+    readonly persistence: ModuleFilesPersistence;
+    readonly signal?: AbortSignal;
+  }): Promise<NodePreparedInstallationFiles>;
+}
 
 const DATABASE_FILE = "data.sqlite";
 const DATABASE_SIDECARS = ["-wal", "-shm"] as const;
@@ -54,7 +70,7 @@ export class ModuleInstallationFilesError extends Error {
 
 export function createModuleInstallationFiles(
   options: CreateModuleInstallationFilesOptions
-): ModuleInstallationFiles {
+): NodeModuleInstallationFiles {
   const root = path.resolve(options.root);
   const legacyRoot =
     options.legacyRoot === undefined
@@ -188,7 +204,7 @@ export function createModuleInstallationFiles(
     return directory;
   }
 
-  const files: ModuleInstallationFiles = {
+  const files: NodeModuleInstallationFiles = {
     backup: (installationId) =>
       turns.run(installationId, async () => {
         const directory = await ensureDirectory(installationId);

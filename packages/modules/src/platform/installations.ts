@@ -14,9 +14,6 @@ import type {
 import type { ModuleProgramLaunch, ModuleProgramSupervisor } from "./contracts";
 import type { ModuleSelectedCheckouts } from "./files";
 
-// biome-ignore lint/performance/noBarrelFile: Preserve the facade's existing public error identity while activation owns its policy.
-export { ModuleActivationRefusedError } from "./activation";
-
 export interface ModuleInstallations {
   selectVersion(input: {
     readonly installation: Installation;

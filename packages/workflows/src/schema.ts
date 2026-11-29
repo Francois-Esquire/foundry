@@ -1,7 +1,5 @@
 import { z } from "zod";
 
-import type { JsonValue } from "./json-value";
-import { isJsonValue } from "./json-value";
 import { defineOwnEntry } from "./own-entry";
 
 const anyNumber = z.union([
@@ -55,13 +53,6 @@ function isDictionary(
 
 const unknownRecord = recordOf(z.unknown());
 
-export const JSON_VALUE_MESSAGE = "Expected a finite, acyclic JSON value";
-
-export const JsonValueSchema = z.custom<JsonValue>(
-  isJsonValue,
-  JSON_VALUE_MESSAGE
-);
-
 export const ErrorShapeSchema = z.object({
   message: z.string(),
   name: z.string(),
@@ -93,7 +84,7 @@ export type WorkflowStepNode = z.infer<
   readonly children?: readonly WorkflowStepNode[];
 };
 
-export interface WorkflowStepNodeShape
+interface WorkflowStepNodeShape
   extends Readonly<typeof workflowStepNodeFields> {
   readonly children: z.ZodOptional<
     ReadonlyArraySchema<WorkflowStepNodeObjectSchema>

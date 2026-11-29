@@ -13,7 +13,7 @@ import {
   moduleManifests,
   modulePositions,
   modules,
-} from "../../store/tables";
+} from "@foundry/modules/store/tables";
 
 export type {
   DatabaseLocation,

@@ -3,7 +3,7 @@ import { agent, monitor, tasks, usage } from "@foundry.sh/marbles";
 type Release = { tag_name?: string } | null;
 
 const patrol = agent("release-patrol", async ({ provider }) => {
-  const left = await usage.share("anthropic");
+  const left = await usage.share("claude-code");
   return {
     prompt:
       "Read the release notes and this repository. List the changes the repository needs, or reply with exactly: none. Do not edit files.",

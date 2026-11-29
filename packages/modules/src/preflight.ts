@@ -15,7 +15,11 @@ import {
   moduleSettingRequests,
 } from "./manifest";
 import type { InstallationGrant } from "./modules";
-import type { ModuleSettingsHostPolicy, ModuleSettingValues } from "./settings";
+import type {
+  ModuleSandboxSettings,
+  ModuleSettingsHostPolicy,
+  ModuleSettingValues,
+} from "./settings";
 import { resolveModuleSettings } from "./settings";
 
 export interface ModuleRuntimeSupport {
@@ -58,6 +62,7 @@ export async function preflightModuleActivation(input: {
   readonly grants?: readonly InstallationGrant[];
   readonly runtime?: ModuleRuntimeSupport;
   readonly settings?: {
+    readonly sandbox?: ModuleSandboxSettings;
     readonly user?: ModuleSettingValues;
     readonly policy?: ModuleSettingsHostPolicy;
   };
@@ -177,6 +182,7 @@ export function unsupportedModuleRequirements(input: {
   readonly manifest: ModuleVersion["manifest"];
   readonly runtime?: ModuleRuntimeSupport;
   readonly settings?: {
+    readonly sandbox?: ModuleSandboxSettings;
     readonly user?: ModuleSettingValues;
     readonly policy?: ModuleSettingsHostPolicy;
   };
@@ -198,6 +204,9 @@ export function unsupportedModuleRequirements(input: {
   }
   const settings = resolveModuleSettings({
     requests: moduleSettingRequests(manifest),
+    ...(input.settings?.sandbox === undefined
+      ? {}
+      : { sandbox: input.settings.sandbox }),
     ...(input.settings?.user === undefined
       ? {}
       : { user: input.settings.user }),

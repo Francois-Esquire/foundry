@@ -344,25 +344,32 @@ an object takes `name` as a field instead.
 
 ## Write one prompt for several harnesses
 
-Set the agent's `prompt` to a `prompts.portable` template. After resolving the
-session's model and provider, Marbles renders the template for the harness
-that will run it.
+Use the composable `prompt` template tag for an agent's system `prompt` or
+for any user turn (`agent.generate`, `agent.stream`, `session.generate`,
+`session.stream`). After resolving the session's model and provider instance,
+Marbles renders the prompt using that provider's dialect (or semantic prose
+for direct API providers).
 
 ```ts
-import { agent, prompts, ref } from "@foundry.sh/marbles";
+import { agent, prompt, ref } from "@foundry.sh/marbles";
 
 const reviewer = agent({
-  prompt: prompts.portable`Use ${ref.skill("inspect")} to review ${ref.file("AGENTS.md")}.`,
+  name: "reviewer",
+  prompt: prompt`Use ${ref.skill("inspect")} to review ${ref.file("AGENTS.md")}.`,
 });
 
 const claudeReviewer = reviewer.extend({ model: "claude-code/sonnet" });
 const codexReviewer = reviewer.extend({ provider: "codex" });
+
+await claudeReviewer.generate(
+  prompt`Check ${ref.file("src/auth.ts")} with ${reviewer}.`
+);
 ```
 
-Claude Code sees `/inspect` and Codex sees `$inspect`. Marbles renders the
-interpolated references and keeps the authored text as written. A provider
-without a prompt dialect receives the names and paths as plain text.
-The same template works as the prompt returned by a deferred agent.
+Claude Code sees `/inspect` and `@"reviewer (agent)"`, Codex sees `$inspect`
+and `agent "reviewer"`, and direct API providers see semantic prose
+(`skill "inspect"`, `` `AGENTS.md` ``). Prompts compose cleanly by nesting
+(`` prompt`${header}\n${body}` ``) and work identically in deferred agents.
 
 ## Structured output
 

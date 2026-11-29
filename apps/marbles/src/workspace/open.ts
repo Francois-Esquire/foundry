@@ -23,7 +23,6 @@ import type { LogLevel, LogOrigin } from "~/lib/shared/log";
 import type { Workspace } from "~/state/workspace";
 import { insideState, workspaceAt, workspaceState } from "~/state/workspace";
 import { openLoadSession, realPathOf } from "~/workspace/loader";
-import { initializeUsage } from "~/workspace/node-usage";
 import {
   DEFAULT_SOURCE,
   resolveSource,
@@ -296,7 +295,6 @@ export async function hostEngine(
   workspace: OpenedWorkspace,
   options: WorkspaceEngineOptions
 ): Promise<Engine> {
-  await initializeUsage(options.print);
   const engine = workspaceEngine(args, workspace, options);
   setHost(engine, workspace.catalog);
   return engine;

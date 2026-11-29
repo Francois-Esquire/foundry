@@ -1,4 +1,23 @@
 import {
+  DispatchError,
+  type DispatchRequest,
+  type DispatchStatus,
+  type DispatchTarget,
+  type Instant,
+  type JobOutcome,
+  type Schedule,
+  ScheduleDispatch,
+  type ScheduleDispatchService,
+  Scheduler,
+  type SchedulerOptions,
+  type SchedulerService,
+  type StoreError,
+} from "@foundry/scheduling";
+import {
+  ScheduleStore,
+  type ScheduleStoreService,
+} from "@foundry/scheduling/store";
+import {
   Clock,
   Context,
   Effect,
@@ -7,29 +26,12 @@ import {
   type Scope,
   TestContext,
 } from "effect";
-import {
-  type DispatchRequest,
-  type DispatchStatus,
-  ScheduleDispatch,
-} from "../../dispatch";
-import {
-  DispatchError,
-  type DispatchTarget,
-  type Instant,
-  type JobOutcome,
-} from "../../domain";
-import {
-  Scheduler,
-  type SchedulerOptions,
-  type SchedulerService,
-} from "../../scheduler";
-import { ScheduleStore, type ScheduleStoreService } from "../../store/index";
-import { MemoryScheduleStore } from "../../store/memory";
 
 export interface FakeDispatch {
   readonly cancelled: Ref.Ref<readonly string[]>;
   readonly failNext: Ref.Ref<number>;
   readonly layer: Layer.Layer<ScheduleDispatch>;
+  readonly service: ScheduleDispatchService;
   readonly settle: (
     jobId: string,
     outcome: JobOutcome,
@@ -38,26 +40,27 @@ export interface FakeDispatch {
   readonly submitted: Ref.Ref<readonly DispatchRequest[]>;
 }
 
-export const fakeDispatch = Effect.gen(function* () {
-  const submitted = yield* Ref.make<readonly DispatchRequest[]>([]);
-  const cancelled = yield* Ref.make<readonly string[]>([]);
-  const statuses = yield* Ref.make(new Map<string, DispatchStatus>());
-  const failNext = yield* Ref.make(0);
-  const layer = Layer.succeed(
-    ScheduleDispatch,
-    ScheduleDispatch.of({
+export const fakeDispatch: Effect.Effect<FakeDispatch> = Effect.gen(
+  function* () {
+    const submitted = yield* Ref.make<readonly DispatchRequest[]>([]);
+    const cancelled = yield* Ref.make<readonly string[]>([]);
+    const statuses = yield* Ref.make(new Map<string, DispatchStatus>());
+    const failNext = yield* Ref.make(0);
+    const settle = (jobId: string, outcome: JobOutcome, settledAt?: Instant) =>
+      Effect.flatMap(Clock.currentTimeMillis, (now) =>
+        Ref.update(statuses, (all) =>
+          new Map(all).set(jobId, {
+            kind: "settled",
+            outcome,
+            settledAt: settledAt ?? now,
+          })
+        )
+      );
+    const service = ScheduleDispatch.of({
       cancel: (jobId) =>
         Effect.zipRight(
           Ref.update(cancelled, (all) => [...all, jobId]),
-          Effect.flatMap(Clock.currentTimeMillis, (settledAt) =>
-            Ref.update(statuses, (all) =>
-              new Map(all).set(jobId, {
-                kind: "settled",
-                outcome: "cancelled",
-                settledAt,
-              })
-            )
-          )
+          settle(jobId, "cancelled")
         ),
       status: (jobId) =>
         Effect.zipWith(
@@ -84,64 +87,36 @@ export const fakeDispatch = Effect.gen(function* () {
           );
           return { jobId };
         }),
-    })
-  );
-  return {
-    cancelled,
-    failNext,
-    layer,
-    settle: (jobId: string, outcome: JobOutcome, settledAt?: Instant) =>
-      Effect.flatMap(Clock.currentTimeMillis, (now) =>
-        Ref.update(statuses, (all) =>
-          new Map(all).set(jobId, {
-            kind: "settled",
-            outcome,
-            settledAt: settledAt ?? now,
-          })
-        )
-      ),
-    submitted,
-  } satisfies FakeDispatch;
-});
-
-export const testScheduler = <A, E>(
-  body: (
-    scheduler: SchedulerService,
-    dispatch: FakeDispatch
-  ) => Effect.Effect<A, E, Scope.Scope | ScheduleStore>,
-  options: SchedulerOptions = {},
-  store: Layer.Layer<ScheduleStore> = MemoryScheduleStore
-): Promise<A> =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const dispatch = yield* fakeDispatch;
-      return yield* Effect.scoped(
-        Effect.flatMap(Scheduler, (scheduler) => body(scheduler, dispatch))
-      ).pipe(
-        Effect.provide(
-          Scheduler.layer(options).pipe(
-            Layer.provide(dispatch.layer),
-            Layer.provideMerge(store)
-          )
-        )
-      );
-    }).pipe(Effect.provide(TestContext.TestContext))
-  );
+    });
+    return {
+      cancelled,
+      failNext,
+      layer: Layer.succeed(ScheduleDispatch, service),
+      service,
+      settle,
+      submitted,
+    };
+  }
+);
 
 export const target: DispatchTarget = {
   handler: { name: "sync" },
   input: { full: true },
 };
 
+export const keys = (
+  requests: readonly { readonly idempotencyKey: string }[]
+): string[] => requests.map((request) => request.idempotencyKey);
+
 export const startScheduler = (
   store: ScheduleStoreService,
-  dispatch: FakeDispatch,
+  dispatch: Layer.Layer<ScheduleDispatch>,
   options: SchedulerOptions = {}
 ): Effect.Effect<SchedulerService, never, Scope.Scope> =>
   Effect.map(
     Layer.build(
       Scheduler.layer(options).pipe(
-        Layer.provide(dispatch.layer),
+        Layer.provide(dispatch),
         Layer.provide(Layer.succeed(ScheduleStore, store))
       )
     ),
@@ -154,3 +129,19 @@ export const inTestContext = <A, E>(
   Effect.runPromise(
     Effect.scoped(body).pipe(Effect.provide(TestContext.TestContext))
   );
+
+export const soonestDue = (
+  store: ScheduleStoreService,
+  after?: Instant
+): Effect.Effect<Instant | undefined, StoreError> =>
+  store.nextDueAt === undefined
+    ? Effect.dieMessage("the store keeps no due index")
+    : store.nextDueAt(after);
+
+export const dueSchedules = (
+  store: ScheduleStoreService,
+  now: Instant
+): Effect.Effect<readonly Schedule[], StoreError> =>
+  store.listDueSchedules === undefined
+    ? Effect.dieMessage("the store keeps no due index")
+    : store.listDueSchedules(now);

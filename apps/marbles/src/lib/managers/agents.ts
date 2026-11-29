@@ -11,7 +11,6 @@ import {
   type McpServerDefinition,
 } from "@foundry/agents/mcp";
 import type {
-  SessionInput,
   SessionMessage,
   SessionStream,
   SessionUsage,
@@ -23,8 +22,12 @@ import type { Authorization } from "@foundry/authorization";
 import { canonicalizeJson } from "@foundry/lib/json";
 import type { ModelSelection, Models, Resolution } from "@foundry/models";
 import { observeAgentTurn } from "@foundry/models";
+import type { Dialect, Prompt, PromptSource } from "@foundry/prompts";
+import { direct, PromptError } from "@foundry/prompts";
 import type { Container } from "@foundry/sandbox";
 import { DEFAULT_SANDBOX_WORKING_DIRECTORY } from "@foundry/sandbox";
+import type { BillingModel } from "@foundry/usage";
+import type { ModelsDevCatalogSource } from "@foundry/usage/pricing";
 import type { Output } from "ai";
 import type { AutomationService } from "~/lib/automation";
 import type { ManagerArgs } from "~/lib/definitions/bindings";
@@ -47,6 +50,7 @@ import type {
   SessionRef,
   SessionReply,
   SkillSet,
+  TurnInput,
 } from "~/lib/definitions/types";
 import type { ExecutionObservation } from "~/lib/executions";
 import type { RecordObservation } from "~/lib/executions/observations";
@@ -92,11 +96,22 @@ import {
   TurnLimitUnsupportedError,
 } from "./session-options";
 
+interface WorkspacePromptContext {
+  readonly cwd: string;
+  readonly sandbox?: boolean;
+}
+
+export type PromptSourcesResolver = (
+  context: WorkspacePromptContext
+) => Promise<PromptSource | undefined> | PromptSource | undefined;
+
 export interface AgentsDeps {
   readonly activities: HarnessActivities;
   readonly agentIdOf?: (agent: AgentLike<Output.Output>) => string | undefined;
   readonly authorization: Authorization;
   readonly automations: AutomationService;
+  readonly billingOf?: (provider: string) => BillingModel | undefined;
+  readonly catalog?: ModelsDevCatalogSource;
   readonly containerOf: (sandbox: SandboxHandle) => Container;
   readonly context?: ExecutionContext;
   readonly createMcpClient?: (
@@ -104,17 +119,21 @@ export interface AgentsDeps {
     options?: McpClientOptions
   ) => McpClient;
   readonly cwd: string;
+  readonly declaredAgents?: () => ReadonlySet<string> | undefined;
   readonly defaultExecutor: () => TurnExecutorRef;
+  readonly dialectOf?: (provider: string) => Dialect | undefined;
+  readonly dialects?: () => readonly Dialect[];
   readonly executionOf?: (provider: string) => Execution | null | undefined;
   readonly implementationOf?: (provider: string) => string | undefined;
   readonly instanceOf?: (provider: string) => string | undefined;
   readonly interactions: HarnessInteractions;
   readonly models: Models;
   readonly observe?: (runId: string, observation: ExecutionObservation) => void;
+  readonly promptSources?: PromptSourcesResolver;
   readonly requireProviders?: () => void;
   readonly sandboxGuest?: SandboxGuestSetup;
   readonly sessions: SessionStore;
-  readonly skills: (set?: SkillSet) => Promise<Skill[]>;
+  readonly skills: (set?: SkillSet, workspace?: string) => Promise<Skill[]>;
   readonly undefinedProvider?: (id: string) => string | undefined;
   readonly usage?: {
     readonly ledger: UsageLedger;
@@ -136,14 +155,136 @@ interface RecordedTurn {
 export interface AgentTurns {
   generate<OUTPUT extends Output.Output>(
     definition: AgentLike<Output.Output>,
-    input: SessionInput,
+    input: TurnInput,
     options?: TurnOptions<OUTPUT>
   ): Promise<SessionReply<OUTPUT>>;
   stream<OUTPUT extends Output.Output>(
     definition: AgentLike<Output.Output>,
-    input: SessionInput,
+    input: TurnInput,
     options?: TurnOptions<OUTPUT>
   ): SessionStream<OUTPUT>;
+}
+
+function dialectFor(deps: AgentsDeps, providerId: string): Dialect {
+  return deps.dialectOf?.(providerId) ?? direct;
+}
+
+function promptSourcesOf(
+  deps: AgentsDeps,
+  input: {
+    readonly explicitSkills: boolean;
+    readonly mcp: readonly McpClient[];
+    readonly skills: readonly Skill[];
+    readonly workspace?: PromptSource;
+  }
+): PromptSource | undefined {
+  const { explicitSkills, mcp, skills, workspace } = input;
+  const declaredAgents = deps.declaredAgents?.();
+  const skillNames = explicitSkills
+    ? new Set(skills.map((skill) => skill.name))
+    : undefined;
+  const mcpIds =
+    mcp.length > 0 ? new Set(mcp.map((client) => client.id)) : undefined;
+
+  if (
+    workspace === undefined &&
+    skillNames === undefined &&
+    declaredAgents === undefined &&
+    mcpIds === undefined
+  ) {
+    return undefined;
+  }
+
+  return {
+    covers(kind) {
+      if (kind === "skill") {
+        return (
+          skillNames !== undefined || (workspace?.covers("skill") ?? false)
+        );
+      }
+      if (kind === "agent") {
+        return (
+          declaredAgents !== undefined || (workspace?.covers("agent") ?? false)
+        );
+      }
+      if (kind === "mcp") {
+        return mcpIds !== undefined || (workspace?.covers("mcp") ?? false);
+      }
+      return workspace?.covers(kind) ?? false;
+    },
+    has(kind, name) {
+      if (kind === "skill") {
+        return skillNames === undefined
+          ? (workspace?.has("skill", name) ?? false)
+          : skillNames.has(name);
+      }
+      if (kind === "agent") {
+        return (
+          (declaredAgents?.has(name) ?? false) ||
+          (workspace?.has("agent", name) ?? false)
+        );
+      }
+      if (kind === "mcp") {
+        return (
+          (mcpIds?.has(name) ?? false) || (workspace?.has("mcp", name) ?? false)
+        );
+      }
+      return workspace?.has(kind, name) ?? false;
+    },
+  };
+}
+
+function sessionCwd(site: SessionSite, options: SessionOptions): string {
+  return options.sandbox
+    ? workingDirectory(site.cwd)
+    : (options.cwd ?? workingDirectory(site.cwd));
+}
+
+function promptCompiler(
+  deps: AgentsDeps,
+  provider: string,
+  input: {
+    readonly explicitSkills: boolean;
+    readonly mcp: readonly McpClient[];
+    readonly skills: readonly Skill[];
+    readonly workspace?: PromptSource;
+  }
+): (authored: Prompt) => string {
+  const dialect = dialectFor(deps, provider);
+  const siblings = deps.dialects?.() ?? [];
+  const sources = promptSourcesOf(deps, input);
+  return (authored: Prompt): string =>
+    compilePrompt(authored, dialect, {
+      siblings,
+      ...(sources === undefined ? {} : { sources }),
+      warn: deps.warn,
+    });
+}
+
+function compilePrompt(
+  authored: Prompt,
+  dialect: Dialect,
+  options: {
+    readonly siblings: readonly Dialect[];
+    readonly sources?: PromptSource;
+    readonly warn: (message: string) => void;
+  }
+): string {
+  const rendered = authored.render(dialect, {
+    siblings: options.siblings,
+    ...(options.sources === undefined ? {} : { sources: options.sources }),
+  });
+  const { diagnostics } = rendered;
+  const errors = diagnostics.filter((item) => item.severity === "error");
+  if (errors.length > 0) {
+    throw new PromptError(rendered, diagnostics);
+  }
+  for (const warning of diagnostics) {
+    if (warning.severity === "warning") {
+      options.warn(`prompt (${dialect.label}): ${warning.message}`);
+    }
+  }
+  return rendered.text;
 }
 const DIRECT = "direct";
 
@@ -194,12 +335,16 @@ function consumer(
   if (!usage) {
     return;
   }
-  const price = catalogPrices(deps.models);
+  const price = catalogPrices(deps.models, deps.catalog);
   return async (message, counted, route, reported) => {
     let fact: RecordedUsageFact;
     try {
+      const providerName = message.metadata?.model?.provider ?? route.provider;
+      const billing =
+        providerName === undefined ? undefined : deps.billingOf?.(providerName);
       fact = usageFact(
         {
+          ...(billing === undefined ? {} : { billing }),
           message,
           ...(reported ? { reported } : {}),
           route,
@@ -805,6 +950,17 @@ async function openBuilt<OUTPUT extends Output.Output>(
     options.sandbox || options.maxTurns === undefined
       ? undefined
       : resolveTurnLimit(options.maxTurns, turnLimitMode(resolution));
+  const cwd = sessionCwd(site, options);
+  const [resolvedSkills, workspaceSources] = await Promise.all([
+    deps.skills(definition.skills, cwd),
+    deps.promptSources?.({ cwd, sandbox: Boolean(options.sandbox) }),
+  ]);
+  const compile = promptCompiler(deps, resolution.provider, {
+    explicitSkills: definition.skills !== undefined,
+    mcp,
+    skills: resolvedSkills,
+    ...(workspaceSources === undefined ? {} : { workspace: workspaceSources }),
+  });
   const opening: Opening = {
     definition,
     execution,
@@ -813,11 +969,13 @@ async function openBuilt<OUTPUT extends Output.Output>(
     limit,
     mcp,
     options,
-    prompt: definition[AGENT_PROMPT]?.(executor.harness) ?? definition.prompt,
+    prompt: definition[AGENT_PROMPT]
+      ? compile(definition[AGENT_PROMPT])
+      : definition.prompt,
     resolution,
     route,
     site,
-    skills: await deps.skills(definition.skills),
+    skills: resolvedSkills,
   };
   const meter = site.consume && !options.sandbox ? costMeter() : undefined;
   const harness = options.sandbox
@@ -830,7 +988,7 @@ async function openBuilt<OUTPUT extends Output.Output>(
   return retainSession(
     harness,
     id,
-    site,
+    { ...site, compileInput: compile },
     {
       ...definition.settings,
       ...(limit?.kind === "steps" ? { stopWhen: limit.stopWhen } : {}),

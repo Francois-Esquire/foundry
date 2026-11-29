@@ -14,6 +14,7 @@ export type {
   ClaimedRun,
   ClaimRunOptions,
   EnqueueJobOptions,
+  NextWakeAtOptions,
   RecoverExpiredLeasesOptions,
   RenewLeaseOptions,
   SaveRunCheckpointOptions,
@@ -21,10 +22,14 @@ export type {
 } from "./stateless";
 export {
   cancelJob,
+  cancelSuspension,
   claimRun,
+  deleteJob,
   enqueueJob,
+  nextWakeAt,
   recoverExpiredLeases,
   renewLease,
+  resolveSuspension,
   saveRunCheckpoint,
   settleRun,
   yieldRun,

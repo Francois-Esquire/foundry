@@ -199,18 +199,21 @@ export const yielding = ({
   delayMs,
   job,
   now,
+  owner,
   run,
 }: {
   readonly checkpoint?: JsonValue;
   readonly delayMs?: number;
   readonly job: Job;
   readonly now: Instant;
+  readonly owner?: QueueOwner;
   readonly run: Run;
 }): Change => {
   const updatedRun = checkpoint === undefined ? run : { ...run, checkpoint };
   const queued = bump(updatedRun, {
     availableAt: now + delayOf(delayMs),
     kind: "queued",
+    ...(owner === undefined ? {} : { owner }),
     queuedAt: now,
   });
   return {

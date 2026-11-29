@@ -2,13 +2,23 @@ import { afterEach, expect, test } from "vitest";
 import type { Thread } from "../src/model/thread";
 import { HarnessView } from "../src/views/harness";
 import { context, threads } from "../stories/fixtures/threads";
-import { fakeRun } from "./helpers/fake-run";
+import { fakeRun, PICKS } from "./helpers/fake-run";
 
-import { frameWith, mount, press, type, unmount } from "./helpers/render";
+import {
+  capture,
+  frameWith,
+  mount,
+  press,
+  type,
+  unmount,
+} from "./helpers/render";
 
 function view(thread: Thread) {
   const fake = fakeRun(thread);
-  return { fake, node: <HarnessView context={context} run={fake.run} /> };
+  return {
+    fake,
+    node: <HarnessView context={context} picks={PICKS} run={fake.run} />,
+  };
 }
 
 async function asked(thread: Thread, size?: { height: number; width: number }) {
@@ -19,17 +29,19 @@ async function asked(thread: Thread, size?: { height: number; width: number }) {
   return { fake, ui };
 }
 
+const DRAFTED = /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] a /;
 const PAGE_UP = "\u001B[5~";
 const PAGE_DOWN = "\u001B[6~";
 
 afterEach(unmount);
 
 test("a new view shows the welcome and an empty panel", async () => {
-  const frame = (await mount(view(threads.idle).node)).captureCharFrame();
+  const frame = await capture(await mount(view(threads.idle).node));
 
   expect(frame).toContain("Give the harness a goal. It will:");
-  expect(frame).toContain("To-dos 0/0");
-  expect(frame).toContain("New thread · claude-code/sonnet");
+  expect(frame).toContain("No to-dos yet.");
+  expect(frame).toContain("0/0 · New thread");
+  expect(frame).toContain("SONNET");
 });
 
 test("Enter hands over a trimmed goal once and clears the field", async () => {
@@ -38,54 +50,74 @@ test("Enter hands over a trimmed goal once and clears the field", async () => {
 
   await press(ui, "RETURN");
   await type(ui, "  list the files  ");
-  expect(ui.captureCharFrame()).toContain("list the files");
+  expect(await capture(ui)).toContain("list the files");
   await press(ui, "RETURN");
   await press(ui, "RETURN");
 
   expect(fake.goals).toEqual(["list the files"]);
-  expect(ui.captureCharFrame()).toContain("Give the harness a goal");
-  expect(ui.captureCharFrame()).toContain("18.4k in · 912 out");
+  expect(await capture(ui)).toContain("Accept, reject or skip the result");
+  expect(await capture(ui)).toContain("18.4k in · 912 out");
 });
 
 test("Enter does nothing while a goal is running", async () => {
   const { fake, ui } = await asked(threads.planning);
 
-  expect(ui.captureCharFrame()).toContain("Planning the goal into to-dos");
+  expect(await capture(ui)).toContain("Planning the goal into to-dos");
   await type(ui, "another goal");
   await press(ui, "RETURN");
 
   expect(fake.goals).toEqual(["explain this example"]);
-  expect(ui.captureCharFrame()).toContain("another goal");
+  expect(await capture(ui)).toContain("another goal");
 });
 
-test("Tab and Shift+Tab move through the panel's tabs", async () => {
-  const { ui } = await asked(threads.done);
+test("the picked loadout and avatar stay for every goal and the arrows only browse the toolkit", async () => {
+  const fake = fakeRun(threads.done);
+  const ui = await mount(
+    <HarnessView
+      context={context}
+      picks={{ avatar: 1, effort: "high", model: "opus" }}
+      run={fake.run}
+    />,
+    { height: 44, width: 120 }
+  );
 
+  expect(await capture(ui)).toContain("WELDER");
   await press(ui, "TAB");
-  expect(ui.captureCharFrame()).toContain("version 3f9a1c2e · 1 kept");
-  await press(ui, "TAB");
-  expect(ui.captureCharFrame()).toContain("◆ task-notes");
-  await press(ui, "TAB");
-  expect(ui.captureCharFrame()).toContain("› add_todo");
-  await press(ui, "TAB");
-  expect(ui.captureCharFrame()).toContain("✓ Write the run instructions");
-  await press(ui, "TAB", { shift: true });
-  expect(ui.captureCharFrame()).toContain("› add_todo");
+  await press(ui, "ARROW_DOWN");
+  expect(await capture(ui)).toContain("OPUS");
+  expect(await capture(ui)).toContain("▮▮▮");
+  expect(await capture(ui)).toContain("WELDER");
+  expect(await capture(ui)).toContain("▶ 02 backlog");
+
+  await type(ui, "explain this example");
+  await press(ui, "RETURN");
+  expect(fake.goals).toEqual(["explain this example"]);
+});
+
+test("the arrows leave the goal being typed alone", async () => {
+  const { node } = view(threads.idle);
+  const ui = await mount(node, { height: 44, width: 120 });
+
+  await type(ui, "list the files");
+  await press(ui, "ARROW_DOWN");
+
+  expect(await capture(ui)).toContain("› list the files");
+  expect(await capture(ui)).toContain("SONNET");
 });
 
 test("PgUp and PgDn scroll the conversation", async () => {
-  const { ui } = await asked(threads.done, { height: 12, width: 120 });
-  const top = "│ You ";
+  const { ui } = await asked(threads.done, { height: 16, width: 120 });
+  const top = "You";
   const bottom = await frameWith(ui, "bun run start");
 
   expect(bottom).not.toContain(top);
-  for (let page = 0; page < 6; page += 1) {
+  for (let page = 0; page < 8; page += 1) {
     await press(ui, PAGE_UP);
   }
   const scrolled = await frameWith(ui, top);
   expect(scrolled).toContain(top);
   expect(scrolled).not.toContain("bun run start");
-  for (let page = 0; page < 6; page += 1) {
+  for (let page = 0; page < 8; page += 1) {
     await press(ui, PAGE_DOWN);
   }
   const back = await frameWith(ui, "bun run start");
@@ -93,15 +125,68 @@ test("PgUp and PgDn scroll the conversation", async () => {
   expect(back).not.toContain(top);
 });
 
+test("A accepts the finished goal and hands the keys back to the goal field", async () => {
+  const { ui } = await asked(threads.done, { height: 44, width: 120 });
+
+  expect(await frameWith(ui, "awaiting verdict")).toContain("A  Accept");
+  expect(await capture(ui)).toContain("LV 1");
+  await press(ui, "a");
+
+  const frame = await frameWith(ui, "RANK S");
+  expect(frame).toContain("RANK S · +175 XP");
+  expect(frame).toContain("LV 2");
+  expect(frame).toContain("75/200 xp");
+  expect(frame).not.toContain("A  Accept");
+  await type(ui, "a rare goal");
+  expect(await capture(ui)).toContain("› a rare goal");
+  expect(await capture(ui)).toContain("RANK S · +175 XP");
+});
+
+test("R rejects the finished goal and banks nothing", async () => {
+  const { ui } = await asked(threads.done, { height: 44, width: 120 });
+
+  await press(ui, "r");
+
+  const frame = await frameWith(ui, "Rejected");
+  expect(frame).toContain("Rejected · nothing banked");
+  expect(frame).toContain("LV 1");
+  expect(frame).toContain("0/100 xp");
+});
+
+test("Escape skips the verdict, hides the card and banks nothing", async () => {
+  const { ui } = await asked(threads.done, { height: 44, width: 120 });
+
+  await frameWith(ui, "awaiting verdict");
+  await type(ui, "hello");
+  expect(await capture(ui)).not.toContain("› hello");
+  await press(ui, "ESCAPE");
+
+  const frame = await capture(ui);
+  expect(frame).not.toContain("RESULTS");
+  expect(frame).toContain("0/100 xp");
+  await type(ui, "next");
+  expect(await capture(ui)).toContain("› next");
+});
+
+test("the verdict keys go to the goal field while a goal runs", async () => {
+  const { ui } = await asked(threads.working, { height: 44, width: 120 });
+
+  await press(ui, "a");
+
+  expect(await capture(ui)).toMatch(DRAFTED);
+  expect(await capture(ui)).not.toContain("RESULTS");
+  expect(await capture(ui)).toContain("LV 1");
+});
+
 test("a narrow terminal drops the panel and ignores Tab", async () => {
   const { ui } = await asked(threads.done, { height: 24, width: 60 });
   const before = await frameWith(ui, "bun run start");
   await press(ui, "TAB");
 
-  expect(before).not.toContain("To-dos");
-  expect(before).not.toContain("Tab panel");
+  expect(before).not.toContain("VITALS");
+  expect(before).not.toContain("Tools");
   expect(before.trimEnd().split("\n")).toHaveLength(24);
-  expect(ui.captureCharFrame()).toBe(before);
+  expect(await capture(ui)).toBe(before);
 });
 
 test("the view lays out against its own box inside a larger terminal", async () => {
@@ -117,5 +202,5 @@ test("the view lays out against its own box inside a larger terminal", async () 
 
   expect(lines.slice(24).join("").trim()).toBe("");
   expect(Math.max(...lines.map((line) => line.trimEnd().length))).toBe(100);
-  expect(lines.join("\n")).toContain("To-dos 3/3");
+  expect(lines.join("\n")).toContain("3/3 · ");
 });

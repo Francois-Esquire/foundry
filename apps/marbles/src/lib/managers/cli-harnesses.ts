@@ -57,7 +57,7 @@ export interface CliHarnessDescriptor<H extends CliHarness> {
   readonly stateDir: string;
 }
 
-const CLAUDE_SDK_VERSION = "0.3.205";
+const CLAUDE_SDK_VERSION = "0.3.330";
 const CLAUDE_CLI_VERSION = "2.1.205";
 const CODEX_VERSION = "0.144.6";
 const PI_VERSION = "1.3.0";
