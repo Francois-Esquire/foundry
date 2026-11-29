@@ -116,14 +116,15 @@ function observed(
 export function initialEntries(
   workspaceId: WorkspaceId,
   candidates: readonly ObservedFacts[],
-  createdAt: Timestamp
+  createdAt: Timestamp,
+  makeEntryId: () => WorkspaceEntryId = newEntryId
 ): WorkspaceEntry[] {
   return candidates.map((candidate) =>
-    createEntryRecord(workspaceId, candidate, createdAt, newEntryId())
+    createEntryRecord(workspaceId, candidate, createdAt, makeEntryId())
   );
 }
 
-export function newEntryId(): WorkspaceEntryId {
+function newEntryId(): WorkspaceEntryId {
   return crypto.randomUUID() as WorkspaceEntryId;
 }
 

@@ -307,11 +307,11 @@ describe.each(STORE_KINDS)("an Artifact directory on the %s store", (kind) => {
       "symlink on disk"
     ).toBe(join(workspace.root, "docs", "guide.md"));
     expect(
-      await filesystem.realpath(join(workspace.root, "link")),
+      await required(filesystem.realpath)(join(workspace.root, "link")),
       "link resolved"
     ).toBe(join(workspace.root, "docs", "guide.md"));
     expect(
-      await filesystem.readLink(join(workspace.root, "link")),
+      await required(filesystem.readLink)(join(workspace.root, "link")),
       "link target"
     ).toBe("docs/guide.md");
     expect(
@@ -625,7 +625,9 @@ describe("an Artifact directory", () => {
     expect(await filesystem.lstat(at("docs")), "entry stats").toEqual({
       type: "directory",
     });
-    expect(await filesystem.realpath(path), "root realpath").toBe(path);
+    expect(await required(filesystem.realpath)(path), "root realpath").toBe(
+      path
+    );
     expect(
       decoder.decode(await filesystem.readFile(at("notes.md"))),
       "file bytes"
@@ -719,17 +721,17 @@ describe("an Artifact directory", () => {
       ],
       [
         "a file read as a link",
-        () => filesystem.readLink(at("notes.md")),
+        () => required(filesystem.readLink)(at("notes.md")),
         "Artifact entry is not a symlink",
       ],
       [
         "a missing entry resolved",
-        () => filesystem.realpath(at("missing.md")),
+        () => required(filesystem.realpath)(at("missing.md")),
         "Artifact entry does not exist",
       ],
       [
         "a link escaping its Artifact",
-        () => filesystem.realpath(at("escape")),
+        () => required(filesystem.realpath)(at("escape")),
         "Link escapes Artifact root",
       ],
       [

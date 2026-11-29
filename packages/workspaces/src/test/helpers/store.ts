@@ -20,6 +20,7 @@ import {
   otherSourceWorkspace,
   seed,
 } from "./records";
+import { describeCas } from "./store-cas";
 
 export type ScopedWorkspaceStores = (scope: string) => WorkspaceStore;
 
@@ -37,8 +38,9 @@ export type WorkspaceStoreMode =
     };
 
 export interface WorkspaceStoreCapabilities {
+  readonly cas?: boolean;
   readonly exactTotal?: boolean;
-  readonly largeWrites?: boolean;
+  readonly largeWrites?: boolean | number;
   readonly reentrancyGuard?: boolean;
   readonly transactions?: boolean;
 }
@@ -49,6 +51,7 @@ export function describeWorkspaceStore(
   mode: WorkspaceStoreMode,
   capabilities: WorkspaceStoreCapabilities = {}
 ): void {
+  const cas = capabilities.cas ?? true;
   const exactTotal = capabilities.exactTotal ?? true;
   const largeWrites = capabilities.largeWrites ?? true;
   const transactions = capabilities.transactions ?? true;
@@ -61,12 +64,19 @@ export function describeWorkspaceStore(
     describeReads(open, exactTotal);
     describeOrdering(open);
     describeWrites(open, exactTotal);
+    if (cas) {
+      describeCas(open, transactions);
+    }
     describeScopes(open, exactTotal);
     describeAtomicity(open, exactTotal);
     describeDetachment(open, exactTotal);
     describeOwnership(open, exactTotal, transactions);
-    if (largeWrites) {
-      describeLargeWrites(open, exactTotal);
+    if (largeWrites !== false) {
+      describeLargeWrites(
+        open,
+        exactTotal,
+        typeof largeWrites === "number" ? largeWrites : 5000
+      );
     }
     if (transactions) {
       describeTransactions(open, exactTotal);
@@ -501,6 +511,7 @@ function describeReads(open: Open, exactTotal: boolean): void {
         id: newWorkspaceId(),
         lastReconciledAt: 8.64e15,
         name: "\u{1F600} Ａ \t\n",
+        revision: Number.MAX_SAFE_INTEGER,
         source: { kind: "", path: newRoot("edges"), sourceId: "" },
         updatedAt: 0,
       };
@@ -1385,17 +1396,22 @@ function describeScopes(open: Open, exactTotal: boolean): void {
   });
 }
 
-function describeLargeWrites(open: Open, exactTotal: boolean): void {
+function describeLargeWrites(
+  open: Open,
+  exactTotal: boolean,
+  batchSize: number
+): void {
   describe("large writes", () => {
     test("one save can put and delete thousands of entries", async () => {
       const store = (await open())(SCOPE);
       const workspace = hostWorkspace({ path: newRoot("large") });
-      const first = manyFiles(workspace.id, "a", 5000);
+      const first = manyFiles(workspace.id, "a", batchSize);
       await seed(store, workspace, first);
-      expect(await store.listEntries(workspace.id)).toHaveLength(5000);
+      expect(await store.listEntries(workspace.id)).toHaveLength(batchSize);
 
-      const second = manyFiles(workspace.id, "b", 5000);
-      const absent = Array.from({ length: 33_000 }, newWorkspaceEntryId);
+      const second = manyFiles(workspace.id, "b", batchSize);
+      const absentCount = batchSize === 5000 ? 33_000 : batchSize;
+      const absent = Array.from({ length: absentCount }, newWorkspaceEntryId);
       await store.commit({
         deleteEntries: [...absent, ...first.map((entry) => entry.id)],
         putEntries: second,
@@ -1791,11 +1807,13 @@ function scribbleWorkspace(workspace: WorkspaceRegistration): void {
     createdAt: number;
     lastReconciledAt: number;
     name: string;
+    revision: number;
     source: { path: string; sourceId: string | null };
     updatedAt: number;
   };
   writable.createdAt = 0;
   writable.lastReconciledAt = 0;
+  writable.revision = 999;
   writable.updatedAt = 0;
   writable.name = "scribbled";
   writable.source.path = "/scribbled";

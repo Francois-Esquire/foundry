@@ -1,4 +1,5 @@
 import type { Page, PageInput } from "@foundry/core/pagination";
+import type { Revision } from "@foundry/lib/revision";
 import type {
   WorkspaceEntry,
   WorkspaceEntryId,
@@ -47,16 +48,20 @@ export interface WorkspaceStore {
 export type WorkspaceStoreWrite = WorkspaceRemoval | WorkspaceSave;
 
 export interface WorkspaceSave {
+  readonly createOnly?: boolean;
   readonly deleteEntries?: readonly WorkspaceEntryId[];
   readonly events?: readonly WorkspaceEvent[];
+  readonly expectedRevision?: Revision;
   readonly putEntries?: readonly WorkspaceEntry[];
   readonly removeWorkspace?: never;
   readonly workspace: WorkspaceRegistration;
 }
 
 export interface WorkspaceRemoval {
+  readonly createOnly?: never;
   readonly deleteEntries?: never;
   readonly events?: readonly WorkspaceEvent[];
+  readonly expectedRevision?: Revision;
   readonly putEntries?: never;
   readonly removeWorkspace: WorkspaceId;
   readonly workspace?: never;

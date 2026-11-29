@@ -1,4 +1,8 @@
-import type { StorageObserver } from "@foundry/core/storage";
+import {
+  type Storage,
+  StorageConflictError,
+  type StorageObserver,
+} from "@foundry/core/storage";
 import { sha256Hex } from "@foundry/lib/digest";
 import {
   type ObservedFacts,
@@ -36,6 +40,7 @@ export async function pass(held: Gate | undefined): Promise<void> {
 export interface HostOptions {
   readonly clock?: () => number;
   readonly filesystem?: WorkspaceFileSystem;
+  readonly observe?: boolean;
   readonly observer?: StorageObserver;
   readonly onError?: (error: unknown) => void;
   readonly store?: WorkspaceStore;
@@ -217,4 +222,155 @@ export function scriptedMemory(
     },
     workspaces,
   };
+}
+
+export interface MemoryFsHarness {
+  readonly counts: {
+    lstat: number;
+    readDirectory: number;
+    readFile: number;
+    realpath: number;
+  };
+  readonly fs: WorkspaceFileSystem & Storage;
+}
+
+export function createConfinedMemoryFs(
+  initial: Record<string, string | Uint8Array>,
+  options: {
+    readonly confined?: boolean;
+    readonly extraDirs?: readonly string[];
+    readonly omitRealpath?: boolean;
+    readonly readDelayMs?: number;
+  } = {}
+): MemoryFsHarness {
+  const files = new Map<string, Uint8Array>();
+  const dirs = new Set<string>(["/"]);
+  const counts = { lstat: 0, readDirectory: 0, readFile: 0, realpath: 0 };
+
+  const ensureParents = (target: string) => {
+    const parts = target.split("/").filter(Boolean);
+    let current = "";
+    for (let index = 0; index < parts.length - 1; index += 1) {
+      current += `/${parts[index]}`;
+      dirs.add(current);
+    }
+  };
+  for (const dir of options.extraDirs ?? []) {
+    ensureParents(dir);
+    dirs.add(dir);
+  }
+  for (const [path, value] of Object.entries(initial)) {
+    ensureParents(path);
+    files.set(
+      path,
+      typeof value === "string"
+        ? new TextEncoder().encode(value)
+        : new Uint8Array(value)
+    );
+  }
+
+  const directChild = (
+    prefix: string,
+    candidate: string
+  ): string | undefined => {
+    if (!candidate.startsWith(prefix)) {
+      return undefined;
+    }
+    const rest = candidate.slice(prefix.length);
+    return rest && !rest.includes("/") ? rest : undefined;
+  };
+
+  const fs: WorkspaceFileSystem & Storage = {
+    ...(options.confined === false ? {} : { capabilities: { confined: true } }),
+    async createFile(path, bytes) {
+      if (files.has(path) || dirs.has(path)) {
+        throw Object.assign(new Error("exists"), { code: "EEXIST" });
+      }
+      files.set(path, new Uint8Array(bytes));
+    },
+    async lstat(path) {
+      counts.lstat += 1;
+      if (files.has(path)) {
+        return { type: "file" };
+      }
+      if (dirs.has(path)) {
+        return { type: "directory" };
+      }
+      throw Object.assign(new Error(`missing ${path}`), { code: "ENOENT" });
+    },
+    async readDirectory(path) {
+      counts.readDirectory += 1;
+      if (!dirs.has(path)) {
+        throw Object.assign(new Error(`not a dir ${path}`), {
+          code: "ENOTDIR",
+        });
+      }
+      const prefix = path === "/" ? "/" : `${path}/`;
+      const seen = new Map<string, "file" | "directory">();
+      for (const dir of dirs) {
+        const name = dir === path ? undefined : directChild(prefix, dir);
+        if (name !== undefined) {
+          seen.set(name, "directory");
+        }
+      }
+      for (const file of files.keys()) {
+        const name = directChild(prefix, file);
+        if (name !== undefined) {
+          seen.set(name, "file");
+        }
+      }
+      return [...seen.entries()].map(([name, type]) => ({ name, type }));
+    },
+    async readFile(path) {
+      counts.readFile += 1;
+      if (options.readDelayMs !== undefined) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, options.readDelayMs)
+        );
+      }
+      const bytes = files.get(path);
+      if (bytes === undefined) {
+        throw Object.assign(new Error(`missing ${path}`), { code: "ENOENT" });
+      }
+      return new Uint8Array(bytes);
+    },
+    ...(options.omitRealpath === true
+      ? {}
+      : {
+          async realpath(path: string) {
+            counts.realpath += 1;
+            if (files.has(path) || dirs.has(path)) {
+              return path;
+            }
+            throw Object.assign(new Error(`missing ${path}`), {
+              code: "ENOENT",
+            });
+          },
+        }),
+    async replaceFile(path, bytes, expectedDigest) {
+      const current = files.get(path);
+      if (current === undefined) {
+        throw Object.assign(new Error(`missing ${path}`), { code: "ENOENT" });
+      }
+      if (expectedDigest !== undefined) {
+        const currentDigest = await sha256Hex(current);
+        if (currentDigest !== expectedDigest) {
+          throw new StorageConflictError({ currentDigest });
+        }
+      }
+      files.set(path, new Uint8Array(bytes));
+    },
+    separator: "/",
+    async writeFile(path, content) {
+      ensureParents(path);
+      files.set(
+        path,
+        typeof content === "string"
+          ? new TextEncoder().encode(content)
+          : new Uint8Array(content)
+      );
+    },
+  };
+
+  return { counts, fs };
 }

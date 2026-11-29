@@ -228,7 +228,9 @@ describe("extension composition", () => {
       }
     }
     const adapter = new StatefulAdapter();
-    const workspaces = new Workspaces().extend(memory(() => adapter));
+    const workspaces = new Workspaces({ observe: true }).extend(
+      memory(() => adapter)
+    );
 
     const workspace = await workspaces.load({ memory: "stateful" });
     const file = single(await workspace.files());

@@ -1,10 +1,13 @@
+import type { Page } from "@foundry/core/pagination";
 import { isStoragePath } from "@foundry/core/storage";
 import { sha256Hex } from "@foundry/lib/digest";
 import { decodeText } from "@foundry/lib/encoding";
 import type { Clock, Timestamp } from "@foundry/lib/time";
+import { isAbortError, isSignalAbort } from "./abort";
 import type { WorkspaceCatalog } from "./catalog";
 import {
   InvalidWorkspaceInputError,
+  WorkspaceConflictError,
   WorkspaceFileNotFoundError,
   WorkspaceNotFoundError,
   WorkspacePersistenceError,
@@ -12,7 +15,7 @@ import {
   WorkspaceSourceUnsupportedError,
 } from "./errors";
 import { nextWorkspaceObservation } from "./observation";
-import { diffCatalog, isEmptyChange, newEntryId } from "./reconcile";
+import { diffCatalog, isEmptyChange } from "./reconcile";
 import type {
   WorkspaceEntry,
   WorkspaceEntryId,
@@ -30,16 +33,26 @@ import type {
   WorkspaceSourceStatus,
   WriteOutcome,
 } from "./source-adapter";
+import type { EntryPageQuery } from "./store";
 
 export interface WorkspaceContext {
   readonly catalog: WorkspaceCatalog;
   readonly clock: Clock;
-  readonly close: (workspaceId: WorkspaceId, from?: Workspace) => Promise<void>;
+  readonly close: (
+    workspaceId: WorkspaceId,
+    from?: Workspace,
+    scope?: "handle" | "workspace"
+  ) => Promise<void>;
+  readonly id: () => string;
   readonly report: (error: unknown) => void;
   readonly serialize: <T>(
     workspaceId: WorkspaceId,
     task: () => Promise<T>
   ) => Promise<T>;
+}
+
+export interface WorkspaceOperationOptions {
+  readonly signal?: AbortSignal;
 }
 
 export async function removeWorkspace(
@@ -53,7 +66,7 @@ export async function removeWorkspace(
       throw new WorkspaceNotFoundError(workspaceId);
     }
   });
-  await context.close(workspaceId, from);
+  await context.close(workspaceId, from, "workspace");
 }
 
 export interface WorkspaceSummary {
@@ -87,6 +100,10 @@ type CatalogState = "current" | "refresh-required";
 
 export const RECONCILE = Symbol("workspace.reconcile");
 
+function latestTimestamp(a: Timestamp, b: Timestamp): Timestamp {
+  return a >= b ? a : b;
+}
+
 export class Workspace {
   readonly id: WorkspaceId;
   readonly source: WorkspaceSource;
@@ -104,12 +121,21 @@ export class Workspace {
     this.#adapter = adapter;
   }
 
-  [RECONCILE](): Promise<WorkspaceSourceStatus> {
-    return this.#reconcile();
+  [RECONCILE](
+    options?: WorkspaceOperationOptions
+  ): Promise<WorkspaceSourceStatus> {
+    return this.#reconcile(options);
   }
 
-  scan(): Promise<readonly ObservedFacts[]> {
-    return this.#adapter.scan();
+  [Symbol.asyncDispose](): Promise<void> {
+    return this.close();
+  }
+
+  scan(options?: WorkspaceOperationOptions): Promise<readonly ObservedFacts[]> {
+    if (options?.signal?.aborted === true) {
+      return Promise.reject(options.signal.reason);
+    }
+    return this.#adapter.scan(options);
   }
 
   registration(): Promise<WorkspaceRegistration> {
@@ -123,8 +149,10 @@ export class Workspace {
     );
   }
 
-  async refresh(): Promise<WorkspaceView> {
-    const source = await this.#reconcile();
+  async refresh(options?: WorkspaceOperationOptions): Promise<WorkspaceView> {
+    options?.signal?.throwIfAborted();
+    const source = await this.#reconcile(options);
+    options?.signal?.throwIfAborted();
     const current = await this.#require();
     const entries = await this.#context.catalog.listEntries(this.id);
     return {
@@ -150,7 +178,7 @@ export class Workspace {
   }
 
   close(): Promise<void> {
-    return this.#context.close(this.id, this);
+    return this.#context.close(this.id, this, "handle");
   }
 
   delete(): Promise<void> {
@@ -173,7 +201,18 @@ export class Workspace {
     return this.#context.catalog.listEntries(this.id);
   }
 
-  async read(fileId: WorkspaceEntryId): Promise<FileContentResult> {
+  async entriesPage(
+    input?: EntryPageQuery
+  ): Promise<Page<WorkspaceEntry, number>> {
+    await this.#require();
+    return this.#context.catalog.listEntriesPage(this.id, input);
+  }
+
+  async read(
+    fileId: WorkspaceEntryId,
+    options?: WorkspaceOperationOptions
+  ): Promise<FileContentResult> {
+    options?.signal?.throwIfAborted();
     await this.#require();
     const entry = await this.#catalogEntry(fileId);
     if (entry.type !== "file") {
@@ -185,11 +224,19 @@ export class Workspace {
         "reading files"
       );
     }
-    return this.#adapter.readFile(entry);
+    options?.signal?.throwIfAborted();
+    return this.#adapter.readFile(entry, options);
   }
 
-  save(command: SaveFileCommand): Promise<SaveFileResult> {
+  save(
+    command: SaveFileCommand,
+    options?: WorkspaceOperationOptions
+  ): Promise<SaveFileResult> {
+    if (options?.signal?.aborted === true) {
+      return Promise.reject(options.signal.reason);
+    }
     return this.#serialize(async () => {
+      options?.signal?.throwIfAborted();
       const workspace = await this.#require();
       const file = await this.#catalogEntry(command.fileId);
       if (file.type !== "file") {
@@ -211,15 +258,28 @@ export class Workspace {
               "writing files"
             );
           }
-          return this.#adapter.writeFile(file, bytes, command.expectedDigest);
+          return this.#adapter.writeFile(
+            file,
+            bytes,
+            command.expectedDigest,
+            options
+          );
         },
-        (snapshot) => this.#recordWrite(workspace, file, snapshot)
+        (snapshot) => this.#recordWrite(workspace, file, snapshot),
+        options?.signal
       );
     });
   }
 
-  createFile(command: CreateFileCommand): Promise<SaveFileResult> {
+  createFile(
+    command: CreateFileCommand,
+    options?: WorkspaceOperationOptions
+  ): Promise<SaveFileResult> {
+    if (options?.signal?.aborted === true) {
+      return Promise.reject(options.signal.reason);
+    }
     return this.#serialize(async () => {
+      options?.signal?.throwIfAborted();
       const workspace = await this.#require();
       if (!isStoragePath(command.path)) {
         return { kind: "failed", reason: "Invalid relative storage path" };
@@ -240,12 +300,13 @@ export class Workspace {
               "creating files"
             );
           }
-          return this.#adapter.insertFile(command.path, bytes);
+          return this.#adapter.insertFile(command.path, bytes, options);
         },
         async () =>
-          (await this.#observeSource(workspace)).kind === "reconciled"
+          (await this.#observeSource(workspace, options)).kind === "reconciled"
             ? "current"
-            : "refresh-required"
+            : "refresh-required",
+        options?.signal
       );
     });
   }
@@ -254,8 +315,10 @@ export class Workspace {
     path: string,
     text: string,
     put: (bytes: Uint8Array) => Promise<WriteOutcome>,
-    record: (snapshot: FileTextSnapshot) => Promise<CatalogState>
+    record: (snapshot: FileTextSnapshot) => Promise<CatalogState>,
+    signal?: AbortSignal
   ): Promise<SaveFileResult> {
+    signal?.throwIfAborted();
     const bytes = new TextEncoder().encode(text);
     const written = decodeText(bytes);
     if (written === null) {
@@ -284,7 +347,12 @@ export class Workspace {
       };
     }
     const catalog = await record(snapshot).catch(
-      (): CatalogState => "refresh-required"
+      (error: unknown): CatalogState => {
+        if (isSignalAbort(error, signal) || isAbortError(error)) {
+          throw error;
+        }
+        return "refresh-required";
+      }
     );
     return { catalog, kind: "saved", snapshot };
   }
@@ -298,7 +366,7 @@ export class Workspace {
       return "current";
     }
     const updatedAt = nextWorkspaceObservation(
-      workspace.lastReconciledAt,
+      latestTimestamp(workspace.updatedAt, workspace.lastReconciledAt),
       this.#context.clock()
     );
     const result = await this.#context.catalog.applyChange({
@@ -314,16 +382,23 @@ export class Workspace {
           },
         ],
       },
+      expectedRevision: workspace.revision,
       updatedAt,
       workspaceId: this.id,
     });
     return result.kind === "committed" ? "current" : "refresh-required";
   }
 
-  #reconcile(): Promise<WorkspaceSourceStatus> {
-    return this.#serialize(async () =>
-      this.#observeSource(await this.#require())
-    );
+  #reconcile(
+    options?: WorkspaceOperationOptions
+  ): Promise<WorkspaceSourceStatus> {
+    if (options?.signal?.aborted === true) {
+      return Promise.reject(options.signal.reason);
+    }
+    return this.#serialize(async () => {
+      options?.signal?.throwIfAborted();
+      return this.#observeSource(await this.#require(), options);
+    });
   }
 
   #serialize<T>(task: () => Promise<T>): Promise<T> {
@@ -331,11 +406,13 @@ export class Workspace {
   }
 
   async #observeSource(
-    workspace: WorkspaceRegistration
+    workspace: WorkspaceRegistration,
+    options?: WorkspaceOperationOptions
   ): Promise<WorkspaceSourceStatus> {
+    options?.signal?.throwIfAborted();
     let candidates: readonly ObservedFacts[];
     try {
-      candidates = await this.scan();
+      candidates = await this.scan(options);
     } catch (error) {
       if (error instanceof WorkspaceSourceUnavailableError) {
         return { kind: error.issue, reason: error.message };
@@ -343,24 +420,29 @@ export class Workspace {
       throw error;
     }
 
+    options?.signal?.throwIfAborted();
     const at = nextWorkspaceObservation(
-      workspace.lastReconciledAt,
+      latestTimestamp(workspace.updatedAt, workspace.lastReconciledAt),
       this.#context.clock()
     );
     const change = diffCatalog({
       at,
       candidates,
       existing: await this.#context.catalog.listEntries(workspace.id),
-      newEntryId,
+      newEntryId: () => this.#nextEntryId(),
       workspaceId: workspace.id,
     });
     const result = await this.#context.catalog.applyChange({
       change,
+      expectedRevision: workspace.revision,
       lastReconciledAt: at,
       ...(isEmptyChange(change) ? {} : { updatedAt: at }),
       workspaceId: workspace.id,
     });
     if (result.kind === "conflict") {
+      if (result.stale === true) {
+        throw new WorkspaceConflictError(workspace.id, result.reason);
+      }
       throw new WorkspacePersistenceError(
         `Could not reconcile Workspace ${workspace.id}`,
         { cause: result.reason }
@@ -370,6 +452,10 @@ export class Workspace {
       throw new WorkspaceNotFoundError(workspace.id);
     }
     return { kind: "reconciled" };
+  }
+
+  #nextEntryId(): WorkspaceEntryId {
+    return this.#context.id() as WorkspaceEntryId;
   }
 
   async #catalogEntry(entryId: WorkspaceEntryId): Promise<WorkspaceEntry> {

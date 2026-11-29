@@ -7,6 +7,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
+import type { StorageSubscription } from "@foundry/core/storage";
 import { sha256Hex } from "@foundry/lib/digest";
 import {
   InvalidWorkspaceInputError,
@@ -36,7 +37,7 @@ import {
 } from "@foundry/workspaces/schema";
 import { MemoryWorkspaceStore } from "@foundry/workspaces/store/memory";
 import { SqliteWorkspaceStore } from "@foundry/workspaces/store/sqlite";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { changes, fileAt, memorySource, paths } from "./helpers/catalog";
 import { makeRoot, tempDirectory, writeTree } from "./helpers/disk";
 import { makeRepository, runGit } from "./helpers/git";
@@ -567,6 +568,7 @@ describe("refusals", () => {
         id: "artifact-workspace" as WorkspaceId,
         lastReconciledAt: 1,
         name: "artifact",
+        revision: 1,
         source: { kind: "artifact", path: "foundry://a", sourceId: "a" },
         updatedAt: 1,
       },
@@ -984,7 +986,10 @@ describe("opening and closing", () => {
         watch: () => Promise.resolve(undefined),
       }),
     });
-    const hub = new Workspaces().extend(shared("alpha"), shared("beta"));
+    const hub = new Workspaces({ observe: true }).extend(
+      shared("alpha"),
+      shared("beta")
+    );
     const alpha = await hub.load({ alpha: "same" });
 
     const closes = [hub.close(alpha.id), hub.close(alpha.id)];
@@ -1029,6 +1034,75 @@ describe("opening and closing", () => {
     } finally {
       console.error = original;
     }
+  });
+
+  it("supports pure listRegistrations, opt-in observe, reconcile: false, and Symbol.asyncDispose", async () => {
+    const store = new MemoryWorkspaceStore();
+    const watchCalls = vi.fn();
+    const closedCalls = vi.fn();
+    const scanCalls = vi.fn(() => Promise.resolve([]));
+    const extension = {
+      applies: () => true,
+      identify: ({ mem }: { readonly mem: string }) => ({
+        name: mem,
+        source: { kind: "mem", path: `mem:${mem}`, sourceId: null },
+      }),
+      name: "mem",
+      ref: "mem",
+      source: () => ({
+        scan: scanCalls,
+        watch: (): Promise<StorageSubscription> => {
+          watchCalls();
+          return Promise.resolve({
+            close: () => {
+              closedCalls();
+              return Promise.resolve();
+            },
+          });
+        },
+      }),
+    };
+
+    const stateless = new Workspaces({ store }).extend(extension);
+    const loaded = await stateless.load({ mem: "one" });
+    expect(watchCalls, "observe defaults to false").not.toHaveBeenCalled();
+    expect(scanCalls, "initial load scans once").toHaveBeenCalledTimes(1);
+
+    const regs = await stateless.listRegistrations();
+    expect(
+      regs.items.map((row) => row.id),
+      "listRegistrations"
+    ).toEqual([loaded.id]);
+    expect(
+      watchCalls,
+      "listRegistrations starts no watcher"
+    ).not.toHaveBeenCalled();
+
+    await stateless.load({ mem: "one" }, { reconcile: false });
+    expect(scanCalls, "reconcile: false skips scan").toHaveBeenCalledTimes(1);
+    expect(
+      watchCalls,
+      "reconcile: false starts no watcher"
+    ).not.toHaveBeenCalled();
+
+    await stateless.open(loaded.id, { observe: true });
+    expect(watchCalls, "open with observe: true watches").toHaveBeenCalledTimes(
+      1
+    );
+
+    await stateless[Symbol.asyncDispose]();
+    expect(
+      closedCalls,
+      "hub asyncDispose closes watchers"
+    ).toHaveBeenCalledTimes(1);
+
+    const reopened = await stateless.open(loaded.id, { observe: true });
+    expect(watchCalls, "reopen with observe: true").toHaveBeenCalledTimes(2);
+    await reopened[Symbol.asyncDispose]();
+    expect(
+      closedCalls,
+      "workspace asyncDispose closes watcher"
+    ).toHaveBeenCalledTimes(2);
   });
 });
 

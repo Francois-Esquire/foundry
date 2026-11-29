@@ -7,9 +7,9 @@ import {
   WorkspaceSourceUnavailableError,
 } from "@foundry/workspaces";
 import { nodeFileSystem } from "@foundry/workspaces/node";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { makeRoot } from "../helpers/disk";
-import { digestOf } from "../helpers/host";
+import { createConfinedMemoryFs, digestOf } from "../helpers/host";
 
 const DECOMPOSED = `cafe${String.fromCodePoint(0x03_01)}.md`;
 const COMPOSED = DECOMPOSED.normalize("NFC");
@@ -119,5 +119,78 @@ describe("directory scans", () => {
     expect(
       (await scanDirectory(nodeFileSystem, root)).map((facts) => facts.path)
     ).toEqual(["a", "a/a.txt", "a/z.txt", "src", "src.md", "src/app.ts"]);
+  });
+
+  it("enforces maxFileBytes, maxEntries, maxDepth, concurrency, and AbortSignal during scanning", async () => {
+    const harness = createConfinedMemoryFs(
+      {
+        "/scan/a.txt": "123456",
+        "/scan/dir/deep/file.txt": "nested",
+      },
+      { extraDirs: ["/scan", "/scan/dir", "/scan/dir/deep"] }
+    );
+
+    await expect(
+      scanDirectory(harness.fs, "/scan", { maxFileBytes: 4 }),
+      "maxFileBytes"
+    ).rejects.toMatchObject({ issue: "scan-failed" });
+
+    await expect(
+      scanDirectory(harness.fs, "/scan", { maxEntries: 2 }),
+      "maxEntries"
+    ).rejects.toMatchObject({ issue: "scan-failed" });
+
+    await expect(
+      scanDirectory(harness.fs, "/scan", { maxDepth: 2 }),
+      "maxDepth"
+    ).rejects.toMatchObject({ issue: "scan-failed" });
+
+    const scanned = await scanDirectory(harness.fs, "/scan", {
+      concurrency: 2,
+      maxDepth: 3,
+      maxEntries: 10,
+      maxFileBytes: 100,
+    });
+    expect(
+      scanned.map((entry) => entry.path),
+      "within limits"
+    ).toEqual(["a.txt", "dir", "dir/deep", "dir/deep/file.txt"]);
+
+    const controller = new AbortController();
+    const abortReason = new Error("cancelled scan");
+    controller.abort(abortReason);
+    await expect(
+      scanDirectory(harness.fs, "/scan", { signal: controller.signal }),
+      "aborted scan"
+    ).rejects.toBe(abortReason);
+  });
+
+  it("enforces maxFileBytes before calling readFile when EntryStats.bytes is reported", async () => {
+    const readFileSpy = vi.fn(() => {
+      throw new Error("readFile must not be called for oversized file");
+    });
+    const fs: WorkspaceFileSystem = {
+      capabilities: { confined: true },
+      async lstat(path) {
+        if (path === "/sized") {
+          return { type: "directory" };
+        }
+        return { bytes: 10_000, type: "file" };
+      },
+      async readDirectory(path) {
+        if (path === "/sized") {
+          return [{ name: "huge.bin", type: "file" }];
+        }
+        return [];
+      },
+      readFile: readFileSpy,
+      replaceFile: () => Promise.reject(new Error("unused")),
+      separator: "/",
+    };
+
+    await expect(
+      scanDirectory(fs, "/sized", { maxFileBytes: 100 })
+    ).rejects.toMatchObject({ issue: "scan-failed" });
+    expect(readFileSpy).not.toHaveBeenCalled();
   });
 });

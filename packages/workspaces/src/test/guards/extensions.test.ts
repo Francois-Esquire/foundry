@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { StorageSubscription } from "@foundry/core/storage";
 import { ReentrantCallError } from "@foundry/lib/turns";
 import {
   WorkspaceNotFoundError,
@@ -11,6 +12,7 @@ import { describe, expect, it } from "vitest";
 import { makeRoot } from "../helpers/disk";
 import {
   delegate,
+  directoryFacts,
   emptySource,
   type Gate,
   gate,
@@ -431,5 +433,392 @@ describe("startup and shutdown", () => {
     );
     expect(committed).toEqual(["removed"]);
     expect(starts, "never revived").toEqual(["alpha", "alpha"]);
+  });
+
+  it("bounds closeAll(timeoutMs) and constructor drainTimeoutMs when an observation refresh hangs and keeps eventual cleanup attached", async () => {
+    let scanCount = 0;
+    let triggerChange: (() => void) | undefined;
+    let subscriptionClosed = false;
+    const scanBlocked = Promise.withResolvers<void>();
+    const releaseScan = Promise.withResolvers<void>();
+    const waited: Promise<unknown>[] = [];
+
+    const workspaces = new Workspaces({
+      drainTimeoutMs: 20,
+      store: new MemoryWorkspaceStore(),
+      waitUntil: (promise) => {
+        waited.push(promise);
+      },
+    }).extend({
+      applies: () => true,
+      identify: ({ mem }: { readonly mem: string }) => ({
+        name: mem,
+        source: { kind: "blocked", path: `blocked:${mem}`, sourceId: null },
+      }),
+      name: "blocked",
+      ref: "mem" as const,
+      source: () => ({
+        scan: async () => {
+          scanCount += 1;
+          if (scanCount === 3) {
+            scanBlocked.resolve();
+            await releaseScan.promise;
+          }
+          return [];
+        },
+        watch(onChanged: () => void): Promise<StorageSubscription> {
+          triggerChange = onChanged;
+          return Promise.resolve({
+            close: () => {
+              subscriptionClosed = true;
+              return Promise.resolve();
+            },
+          });
+        },
+      }),
+    });
+
+    await workspaces.load({ mem: "ws" }, { observe: true });
+    triggerChange?.();
+    await scanBlocked.promise;
+
+    const started = Date.now();
+    await workspaces.closeAll();
+    expect(Date.now() - started, "bounded shutdown").toBeLessThan(200);
+    expect(subscriptionClosed, "subscription closed").toBe(true);
+
+    releaseScan.resolve();
+    await Promise.all(waited);
+  });
+
+  it("bounds closeAll(signal) when a pending opening is blocked in attach()", async () => {
+    const attachEntered = Promise.withResolvers<void>();
+    const releaseAttach = Promise.withResolvers<void>();
+    let pendingGate: Promise<void> | undefined;
+    let cleanedUp = false;
+    const waited: Promise<unknown>[] = [];
+
+    const workspaces = new Workspaces({
+      store: new MemoryWorkspaceStore(),
+      waitUntil: (promise) => {
+        waited.push(promise);
+      },
+    }).extend({
+      applies: () => true,
+      attach() {
+        return {
+          async start() {
+            const currentGate = pendingGate;
+            if (currentGate !== undefined) {
+              pendingGate = undefined;
+              attachEntered.resolve();
+              await currentGate;
+            }
+          },
+          stop() {
+            cleanedUp = true;
+          },
+        };
+      },
+      identify: ({ mem }: { readonly mem: string }) => ({
+        name: mem,
+        source: { kind: "slow", path: `slow:${mem}`, sourceId: null },
+      }),
+      name: "slow",
+      ref: "mem" as const,
+      source: () => ({
+        scan: () => Promise.resolve([]),
+      }),
+    });
+
+    const seeded = await workspaces.load({ mem: "ws-slow" });
+    await workspaces.close(seeded.id);
+    cleanedUp = false;
+
+    pendingGate = releaseAttach.promise;
+    const opening = workspaces.open(seeded.id);
+    opening.catch(() => undefined);
+    await attachEntered.promise;
+
+    const controller = new AbortController();
+    const abortReason = new Error("shutdown-abort");
+    const closing = workspaces.closeAll({ signal: controller.signal });
+    setTimeout(() => controller.abort(abortReason), 15);
+    await expect(closing, "aborted closeAll").rejects.toBe(abortReason);
+
+    releaseAttach.resolve();
+    await Promise.all(waited);
+    expect(cleanedUp, "eventual cleanup ran").toBe(true);
+  });
+
+  it("cancels aborted open() without leaking watchers and drains debounced observation refreshes", async () => {
+    const store = new MemoryWorkspaceStore();
+    const attachEntered = Promise.withResolvers<void>();
+    const releaseAttach = Promise.withResolvers<void>();
+    let pendingAttachGate: Promise<void> | undefined;
+    let watches = 0;
+    let closed = 0;
+    let triggerWatch: (() => void) | undefined;
+    let scans = 0;
+
+    const extension = {
+      applies: () => true,
+      async attach() {
+        const waitFor = pendingAttachGate;
+        if (waitFor !== undefined) {
+          pendingAttachGate = undefined;
+          attachEntered.resolve();
+          await waitFor;
+        }
+        return {};
+      },
+      identify: ({ mem }: { readonly mem: string }) => ({
+        name: mem,
+        source: { kind: "mem", path: `mem:${mem}`, sourceId: null },
+      }),
+      name: "mem",
+      ref: "mem",
+      source: () => ({
+        scan: () => {
+          scans += 1;
+          return Promise.resolve([]);
+        },
+        watch(changed: () => void): Promise<StorageSubscription> {
+          watches += 1;
+          triggerWatch = changed;
+          return Promise.resolve({
+            close: () => {
+              closed += 1;
+              return Promise.resolve();
+            },
+          });
+        },
+      }),
+    };
+
+    const runtime = new Workspaces({ store }).extend(extension);
+    const seeded = await runtime.load({ mem: "abort-open" });
+    await runtime.close(seeded.id);
+
+    pendingAttachGate = releaseAttach.promise;
+    const controller = new AbortController();
+    const abortReason = new Error("open aborted");
+    const opening = runtime.open(seeded.id, {
+      observe: true,
+      signal: controller.signal,
+    });
+    await attachEntered.promise;
+    controller.abort(abortReason);
+    await expect(opening, "open aborted").rejects.toBe(abortReason);
+
+    releaseAttach.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect({ closed, watches }, "no leaked watchers").toEqual({
+      closed: 0,
+      watches: 0,
+    });
+
+    const observed = await runtime.open(seeded.id, { observe: true });
+    expect(watches, "watched on reopen").toBe(1);
+    const scansBefore = scans;
+    triggerWatch?.();
+    await runtime.drain();
+    expect(scans, "debounced refresh drained").toBeGreaterThan(scansBefore);
+
+    const wedged = Promise.withResolvers<void>();
+    runtime.on("change", () => wedged.promise);
+    await runtime.closeAll({ timeoutMs: 25 });
+    expect(closed, "watcher closed").toBe(1);
+    expect(observed.id).toBe(seeded.id);
+    wedged.resolve();
+  });
+
+  it("finishes closing remaining workspaces and drains inflight work when one stop() rejects", async () => {
+    const store = new MemoryWorkspaceStore();
+    const stopBGate = Promise.withResolvers<void>();
+    const listenerGate = Promise.withResolvers<void>();
+    let stoppedB = false;
+    let listenerDone = false;
+    const waited: Promise<unknown>[] = [];
+
+    const runtime = new Workspaces({
+      store,
+      waitUntil: (promise) => {
+        waited.push(promise);
+      },
+    })
+      .extend(
+        memory(() => ({ scan: () => Promise.resolve([directoryFacts("a")]) }))
+      )
+      .extend({
+        applies: () => true,
+        attach: ({ registration }) => ({
+          stop: async () => {
+            if (registration.name === "fail-a") {
+              throw new Error("stop A failed");
+            }
+            await stopBGate.promise;
+            stoppedB = true;
+          },
+        }),
+        name: "stopper",
+      });
+
+    runtime.on("change", async () => {
+      await listenerGate.promise;
+      listenerDone = true;
+    });
+
+    await runtime.load({ memory: "fail-a" });
+    await runtime.load({ memory: "slow-b" });
+
+    let closeAllSettled = false;
+    const closing = runtime.closeAll().then(
+      () => {
+        closeAllSettled = true;
+      },
+      (error) => {
+        closeAllSettled = true;
+        throw error;
+      }
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(closeAllSettled, "still waiting for B and listeners").toBe(false);
+
+    stopBGate.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(stoppedB, "workspace B closed").toBe(true);
+    expect(closeAllSettled, "still waiting for inflight listeners").toBe(false);
+
+    listenerGate.resolve();
+    await expect(closing, "propagates stop A failure").rejects.toThrow(
+      "stop A failed"
+    );
+    expect(listenerDone, "inflight listeners drained").toBe(true);
+    await Promise.all(waited);
+  });
+
+  it("keeps a cancelled opening visible to unbounded closeAll() and prevents its stale handle from closing a replacement", async () => {
+    const store = new MemoryWorkspaceStore();
+    const firstStartEntered = Promise.withResolvers<void>();
+    const releaseFirstStart = Promise.withResolvers<void>();
+    let firstHandle: { close(): Promise<void> } | undefined;
+    let startIndex = 0;
+    const stopped: number[] = [];
+
+    const runtime = new Workspaces({ store }).extend(memory()).extend({
+      applies: () => true,
+      attach() {
+        startIndex += 1;
+        const generation = startIndex;
+        return {
+          async start(workspace) {
+            if (generation === 2) {
+              firstHandle = workspace;
+              firstStartEntered.resolve();
+              await releaseFirstStart.promise;
+            }
+          },
+          stop() {
+            stopped.push(generation);
+          },
+        };
+      },
+      name: "gen",
+    });
+
+    const seeded = await runtime.load({ memory: "reopen-race" });
+    await runtime.close(seeded.id);
+
+    const controller = new AbortController();
+    const abortReason = new Error("abort-gen-2");
+    const cancelledOpen = runtime.open(seeded.id, {
+      signal: controller.signal,
+    });
+    await firstStartEntered.promise;
+    controller.abort(abortReason);
+    await expect(cancelledOpen, "gen 2 aborted").rejects.toBe(abortReason);
+
+    const replacement = await runtime.open(seeded.id);
+    expect(replacement.id).toBe(seeded.id);
+
+    await firstHandle?.close();
+    expect(stopped, "replacement gen 3 not stopped by gen 2 handle").toEqual([
+      1, 2,
+    ]);
+
+    let shutdownDone = false;
+    const shuttingDown = runtime.closeAll().then(() => {
+      shutdownDone = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(
+      shutdownDone,
+      "unbounded closeAll waits for cancelled gen 2 start() to settle"
+    ).toBe(false);
+
+    releaseFirstStart.resolve();
+    await shuttingDown;
+    expect(stopped, "replacement gen 3 stopped during closeAll").toEqual([
+      1, 2, 3,
+    ]);
+  });
+
+  it("closes a late watch() subscription immediately without running initial refresh when open() aborted", async () => {
+    const store = new MemoryWorkspaceStore();
+    const watchPending = Promise.withResolvers<StorageSubscription>();
+    let watchCalled = 0;
+    let subscriptionClosed = 0;
+    let scans = 0;
+
+    const runtime = new Workspaces({ store }).extend({
+      applies: () => true,
+      identify: ({ mem }: { readonly mem: string }) => ({
+        name: mem,
+        source: { kind: "late-watch", path: `late:${mem}`, sourceId: null },
+      }),
+      name: "late-watch",
+      ref: "mem" as const,
+      source: () => ({
+        scan: () => {
+          scans += 1;
+          return Promise.resolve([]);
+        },
+        watch: () => {
+          watchCalled += 1;
+          return watchPending.promise;
+        },
+      }),
+    });
+
+    const seeded = await runtime.load({ mem: "ws" });
+    await runtime.close(seeded.id);
+    const scansAfterSeed = scans;
+
+    const controller = new AbortController();
+    const abortReason = new Error("abort-during-watch");
+    const opening = runtime.open(seeded.id, {
+      observe: true,
+      signal: controller.signal,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(watchCalled, "watch initiated").toBe(1);
+
+    controller.abort(abortReason);
+    await expect(opening, "open aborted").rejects.toBe(abortReason);
+
+    watchPending.resolve({
+      close: () => {
+        subscriptionClosed += 1;
+        return Promise.resolve();
+      },
+    });
+    await runtime.closeAll();
+
+    expect(subscriptionClosed, "late subscription closed").toBe(1);
+    expect(scans, "initial refresh skipped for cancelled open").toBe(
+      scansAfterSeed
+    );
   });
 });

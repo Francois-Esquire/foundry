@@ -728,14 +728,14 @@ describe("MicroSandbox guest storage", () => {
     });
     await symlink("../missing\n", join(workdir, "dangling"));
     expect(
-      await storage?.readLink("dangling"),
+      await storage?.readLink?.("dangling"),
       "a dangling target, newline and all"
     ).toBe("../missing\n");
     const newline = join(workdir, "line\n");
     await writeFile(newline, "original");
     await chmod(newline, 0o640);
     expect(
-      await storage?.realpath("line\n"),
+      await storage?.realpath?.("line\n"),
       "a path ending in a newline"
     ).toBe(newline);
     await storage?.replaceFile("line\n", new TextEncoder().encode("saved"));
@@ -747,7 +747,7 @@ describe("MicroSandbox guest storage", () => {
       code: "invalid_contract",
     });
     await expect(
-      storage?.realpath("absent"),
+      storage?.realpath?.("absent"),
       "a failing guest command"
     ).rejects.toThrow();
     await containers.shutdown();

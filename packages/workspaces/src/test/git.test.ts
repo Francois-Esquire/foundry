@@ -1,12 +1,17 @@
 import { readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { GitPathStatus, GitSnapshot } from "@foundry/workspaces";
+import type {
+  GitPathStatus,
+  GitSnapshot,
+  WorkspaceGit,
+  WorkspaceWorktree,
+} from "@foundry/workspaces";
 import { Workspace, WorkspaceCatalog, Workspaces } from "@foundry/workspaces";
 import { directory, directorySource } from "@foundry/workspaces/node";
 import { Git, git, Worktree } from "@foundry/workspaces/node/git";
 import { MemoryWorkspaceStore } from "@foundry/workspaces/store/memory";
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 import { makeRoot, tempDirectory, writeTree } from "./helpers/disk";
 import { makeRepository, runGit } from "./helpers/git";
 import { registration, seed } from "./helpers/records";
@@ -51,6 +56,14 @@ function recordingRunner() {
     calls,
     run: (cwd: string, args: readonly string[]) => {
       calls.push(`${cwd}: git ${args.join(" ")}`);
+      if (args[0] === "rev-parse") {
+        return Promise.resolve("true\n");
+      }
+      if (args[0] === "show-ref") {
+        return Promise.reject(
+          Object.assign(new Error("missing ref"), { exitCode: 1 })
+        );
+      }
       return Promise.resolve("");
     },
   };
@@ -268,6 +281,7 @@ describe("git extension", () => {
     const carried = await injected.load({ path: root });
     expect(await carried.git?.worktrees(), "worktrees by runner").toEqual([]);
     expect(runner.calls, "runner calls").toEqual([
+      `${await realpath(root)}: git rev-parse --is-inside-work-tree`,
       `${await realpath(root)}: git worktree list --porcelain`,
     ]);
     await injected.closeAll();
@@ -285,6 +299,7 @@ describe("git extension", () => {
         catalog: new WorkspaceCatalog(store, () => undefined),
         clock: Date.now,
         close: () => Promise.resolve(),
+        id: () => crypto.randomUUID(),
         report: () => undefined,
         serialize: (_workspaceId, task) => task(),
       },
@@ -395,27 +410,64 @@ describe("Git worktrees", () => {
     }
   );
 
-  it("answers hasBranch from Git itself, not the injected runner", async () => {
+  it("routes isRepository, status, and hasBranch through the injected runner and rejects outside a repository", async () => {
     const repository = await makeRepository({ "README.md": "hello" });
-    await runGit(repository, "branch", "design/palette");
-    const repo = Git.at(repository, {
-      run: () => Promise.reject(new Error("a read must not run here")),
-    });
+    const calls: string[][] = [];
+    const run = (_cwd: string, args: readonly string[]): Promise<string> => {
+      calls.push([...args]);
+      if (args[0] === "rev-parse" && args.includes("--show-toplevel")) {
+        return Promise.resolve(`true\n${repository}\n`);
+      }
+      if (args[0] === "rev-parse") {
+        return Promise.resolve("true\n");
+      }
+      if (args[0] === "status") {
+        return Promise.resolve("# branch.head custom\0");
+      }
+      if (
+        args[0] === "show-ref" &&
+        args.includes("refs/heads/design/palette")
+      ) {
+        return Promise.resolve("");
+      }
+      if (args[0] === "show-ref") {
+        return Promise.reject(
+          Object.assign(new Error("missing"), { exitCode: 1 })
+        );
+      }
+      return Promise.resolve("");
+    };
 
+    expect(await Git.isRepository(repository, { run }), "isRepository").toBe(
+      true
+    );
+    const repo = Git.at(repository, { run });
+    expectTypeOf(repo).toExtend<WorkspaceGit>();
     expect(await repo.hasBranch("design/palette"), "existing").toBe(true);
     expect(await repo.hasBranch("design/other"), "missing").toBe(false);
+    expect(await repo.status(), "status").toEqual({
+      branch: "custom",
+      detached: false,
+      kind: "repository",
+      paths: [],
+    });
+    expect(
+      calls.map((args) => args[0]),
+      "injected commands"
+    ).toEqual(["rev-parse", "show-ref", "show-ref", "rev-parse", "status"]);
     await expect(
       Git.at(await makeRoot({ "a.md": "hi" })).hasBranch("main"),
       "outside a repository"
     ).rejects.toThrow();
   });
 
-  it("routes every mutation through the injected runner and deletes only directories it cut", async () => {
+  it("routes every command through the injected runner and deletes only directories it cut", async () => {
     const repository = await makeRepository({ "README.md": "hello" });
     const runner = recordingRunner();
     const repo = Git.at(repository, runner);
 
     const branched = await repo.worktree({ base: "main", branch: "b" });
+    expectTypeOf(branched).toExtend<WorkspaceWorktree>();
     await branched.remove();
     const home = await tempDirectory("worktree-home");
     const seen = await repo.withWorktree({ base: "HEAD", home }, (tree) =>
@@ -423,6 +475,7 @@ describe("Git worktrees", () => {
     );
 
     expect(runner.calls, "runner calls").toEqual([
+      `${repository}: git show-ref --verify --quiet refs/heads/b`,
       `${repository}: git worktree add -b b -- ${branched.root} main`,
       `${repository}: git worktree remove --force ${branched.root}`,
       `${repository}: git worktree add --detach -- ${seen} HEAD`,

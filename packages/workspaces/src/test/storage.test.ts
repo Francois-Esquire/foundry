@@ -1,10 +1,16 @@
 import { mkdir, readFile, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  type Storage,
   StorageApplicationError,
   StorageConflictError,
 } from "@foundry/core/storage";
-import { storageChecks } from "@foundry/core/testing";
+import {
+  casStorageChecks,
+  coreStorageChecks,
+  storageChecks,
+} from "@foundry/core/testing";
+import { sha256Hex } from "@foundry/lib/digest";
 import {
   InvalidWorkspaceInputError,
   polling,
@@ -116,7 +122,7 @@ describe("a custom storage", () => {
         );
       },
     };
-    const hub = new Workspaces().extend(
+    const hub = new Workspaces({ observe: true }).extend(
       portableDirectory({
         filesystem,
         observer: polling(60_000),
@@ -311,6 +317,129 @@ describe("the Node file system as storage", () => {
       });
     });
   }
+});
+
+describe("symlink-free confined storage", () => {
+  it("passes coreStorageChecks and casStorageChecks with digest-only StorageConflictError", async () => {
+    for (const check of [...coreStorageChecks, ...casStorageChecks]) {
+      const files = new Map<string, Uint8Array>([
+        ["/root/kept.txt", new TextEncoder().encode("original")],
+        ["/root/nested/value.txt", new TextEncoder().encode("nested")],
+      ]);
+      const dirs = new Set<string>([
+        "/",
+        "/root",
+        "/root/empty",
+        "/root/nested",
+      ]);
+      const ensureParents = (target: string) => {
+        const parts = target.split("/").filter(Boolean);
+        let current = "";
+        for (let index = 0; index < parts.length - 1; index += 1) {
+          current += `/${parts[index]}`;
+          dirs.add(current);
+        }
+      };
+      let failDirRead = false;
+      let failReplace = false;
+      const storage: WorkspaceFileSystem & Storage = {
+        capabilities: { confined: true },
+        async createFile(path, bytes) {
+          if (files.has(path) || dirs.has(path)) {
+            throw Object.assign(new Error("exists"), { code: "EEXIST" });
+          }
+          files.set(path, new Uint8Array(bytes));
+        },
+        async lstat(path) {
+          if (files.has(path)) {
+            return { type: "file" };
+          }
+          if (dirs.has(path)) {
+            return { type: "directory" };
+          }
+          throw Object.assign(new Error(`missing ${path}`), { code: "ENOENT" });
+        },
+        async readDirectory(path) {
+          if (failDirRead) {
+            failDirRead = false;
+            throw new Error("directory read failed");
+          }
+          if (!dirs.has(path)) {
+            throw Object.assign(new Error(`not a dir ${path}`), {
+              code: "ENOTDIR",
+            });
+          }
+          const prefix = path === "/" ? "/" : `${path}/`;
+          const seen = new Map<string, "file" | "directory">();
+          for (const dir of dirs) {
+            if (dir !== path && dir.startsWith(prefix)) {
+              const rest = dir.slice(prefix.length);
+              if (rest && !rest.includes("/")) {
+                seen.set(rest, "directory");
+              }
+            }
+          }
+          for (const file of files.keys()) {
+            if (file.startsWith(prefix)) {
+              const rest = file.slice(prefix.length);
+              if (rest && !rest.includes("/")) {
+                seen.set(rest, "file");
+              }
+            }
+          }
+          return [...seen.entries()].map(([name, type]) => ({ name, type }));
+        },
+        async readFile(path) {
+          const bytes = files.get(path);
+          if (bytes === undefined) {
+            throw Object.assign(new Error(`missing ${path}`), {
+              code: "ENOENT",
+            });
+          }
+          return new Uint8Array(bytes);
+        },
+        async replaceFile(path, bytes, expectedDigest) {
+          if (failReplace) {
+            failReplace = false;
+            throw new Error("replacement failed");
+          }
+          const current = files.get(path);
+          if (current === undefined) {
+            throw Object.assign(new Error(`missing ${path}`), {
+              code: "ENOENT",
+            });
+          }
+          if (expectedDigest !== undefined) {
+            const currentDigest = await sha256Hex(current);
+            if (currentDigest !== expectedDigest) {
+              throw new StorageConflictError({ currentDigest });
+            }
+          }
+          files.set(path, new Uint8Array(bytes));
+        },
+        separator: "/",
+        async writeFile(path, content) {
+          ensureParents(path);
+          files.set(
+            path,
+            typeof content === "string"
+              ? new TextEncoder().encode(content)
+              : new Uint8Array(content)
+          );
+        },
+      };
+      await check.run({
+        failNextDirectoryRead: () => {
+          failDirRead = true;
+        },
+        failNextReplacement: () => {
+          failReplace = true;
+        },
+        root: "/root",
+        storage,
+      });
+    }
+  });
 });
 
 function recordingCatalog() {

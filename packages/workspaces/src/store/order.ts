@@ -1,7 +1,12 @@
 import type { PageInput } from "@foundry/core/pagination";
 import { byCodeUnit } from "@foundry/lib/ordering";
+import { assertRevision } from "@foundry/lib/revision";
 import type { WorkspaceEntry } from "../schema";
-import type { EntryCountQuery, EntryPageQuery } from "./index";
+import type {
+  EntryCountQuery,
+  EntryPageQuery,
+  WorkspaceStoreWrite,
+} from "./index";
 
 export function byCodePoint(left: string, right: string): number {
   const length = Math.min(left.length, right.length);
@@ -70,4 +75,19 @@ export function entryCountQueryOf(
   query: EntryCountQuery | undefined
 ): EntryCountQuery {
   return query?.type === undefined ? {} : { type: query.type };
+}
+
+export function assertWritePreconditions(write: WorkspaceStoreWrite): void {
+  if (
+    write.workspace !== undefined &&
+    write.createOnly === true &&
+    write.expectedRevision !== undefined
+  ) {
+    throw new RangeError(
+      "A workspace write cannot combine createOnly with expectedRevision"
+    );
+  }
+  if (write.expectedRevision !== undefined) {
+    assertRevision(write.expectedRevision, "expectedRevision");
+  }
 }

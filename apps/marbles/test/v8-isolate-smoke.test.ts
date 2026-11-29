@@ -17,7 +17,15 @@ import {
   markHarnessQuestionExecutor,
 } from "@foundry/core/agents";
 import { FOUNDRY_PATHS, resolvePathTemplates } from "@foundry/core/paths";
-import { runAfterCommit } from "@foundry/core/storage";
+import {
+  runAfterCommit,
+  StorageConflictError,
+  type Storage,
+} from "@foundry/core/storage";
+import {
+  casStorageChecks,
+  coreStorageChecks,
+} from "@foundry/core/testing";
 import { withAbort } from "@foundry/lib/abort";
 import { sha256Hex } from "@foundry/lib/digest";
 import { TypedEmitter } from "@foundry/lib/emitter";
@@ -82,7 +90,11 @@ import {
   gatewayProvider,
 } from "@foundry/models/providers/gateway";
 import { vercelModels, vercelProvider } from "@foundry/models/providers/vercel";
-import { Workspaces } from "@foundry/workspaces";
+import {
+  directory,
+  Workspaces,
+  type WorkspaceFileSystem,
+} from "@foundry/workspaces";
 import { MemoryWorkspaceStore } from "@foundry/workspaces/store/memory";
 import { Artifacts, runArtifactTransaction } from "@foundry/artifacts";
 import { fileResponse } from "@foundry/artifacts/delivery";
@@ -436,8 +448,201 @@ globalThis.__smokeResult = (async () => {
     vercelDiscovered: vcDiscovered.length,
   };
 
-  const workspaces = new Workspaces({ store: new MemoryWorkspaceStore() });
-  const listedWorkspaces = await workspaces.list();
+  const createVirtualMemoryFs = (
+    initial: Record<string, string | Uint8Array>,
+    extraDirs: string[] = []
+  ) => {
+    const files = new Map<string, Uint8Array>();
+    const dirs = new Set<string>(["/"]);
+    const ensureParents = (target: string) => {
+      const parts = target.split("/").filter(Boolean);
+      let current = "";
+      for (let i = 0; i < parts.length - 1; i += 1) {
+        current += \`/\${parts[i]}\`;
+        dirs.add(current);
+      }
+    };
+    for (const dir of extraDirs) {
+      ensureParents(dir);
+      dirs.add(dir);
+    }
+    for (const [path, value] of Object.entries(initial)) {
+      ensureParents(path);
+      files.set(
+        path,
+        typeof value === "string"
+          ? new TextEncoder().encode(value)
+          : new Uint8Array(value)
+      );
+    }
+    let failDirRead = false;
+    let failReplace = false;
+    const fs: WorkspaceFileSystem & Storage = {
+      capabilities: { confined: true },
+      async createFile(path, bytes) {
+        if (files.has(path) || dirs.has(path)) {
+          throw Object.assign(new Error("exists"), { code: "EEXIST" });
+        }
+        files.set(path, new Uint8Array(bytes));
+      },
+      async lstat(path) {
+        if (files.has(path)) return { type: "file" };
+        if (dirs.has(path)) return { type: "directory" };
+        throw Object.assign(new Error("missing"), { code: "ENOENT" });
+      },
+      async readDirectory(path) {
+        if (failDirRead) {
+          failDirRead = false;
+          throw new Error("directory read failed");
+        }
+        if (!dirs.has(path)) {
+          throw Object.assign(new Error("not a dir"), { code: "ENOTDIR" });
+        }
+        const prefix = path === "/" ? "/" : \`\${path}/\`;
+        const seen = new Map<string, "file" | "directory">();
+        for (const dir of dirs) {
+          if (dir !== path && dir.startsWith(prefix)) {
+            const rest = dir.slice(prefix.length);
+            if (rest && !rest.includes("/")) seen.set(rest, "directory");
+          }
+        }
+        for (const file of files.keys()) {
+          if (file.startsWith(prefix)) {
+            const rest = file.slice(prefix.length);
+            if (rest && !rest.includes("/")) seen.set(rest, "file");
+          }
+        }
+        return [...seen.entries()].map(([name, type]) => ({ name, type }));
+      },
+      async readFile(path) {
+        const bytes = files.get(path);
+        if (bytes === undefined) {
+          throw Object.assign(new Error("missing"), { code: "ENOENT" });
+        }
+        return new Uint8Array(bytes);
+      },
+      async replaceFile(path, bytes, expectedDigest) {
+        if (failReplace) {
+          failReplace = false;
+          throw new Error("replacement failed");
+        }
+        const current = files.get(path);
+        if (current === undefined) {
+          throw Object.assign(new Error("missing"), { code: "ENOENT" });
+        }
+        if (expectedDigest !== undefined) {
+          const currentDigest = await sha256Hex(current);
+          if (currentDigest !== expectedDigest) {
+            throw new StorageConflictError({ currentDigest });
+          }
+        }
+        files.set(path, new Uint8Array(bytes));
+      },
+      separator: "/",
+      async writeFile(path, content) {
+        ensureParents(path);
+        files.set(
+          path,
+          typeof content === "string"
+            ? new TextEncoder().encode(content)
+            : new Uint8Array(content)
+        );
+      },
+    };
+    return {
+      failNextDirectoryRead: () => {
+        failDirRead = true;
+      },
+      failNextReplacement: () => {
+        failReplace = true;
+      },
+      fs,
+    };
+  };
+
+  for (const check of [...coreStorageChecks, ...casStorageChecks]) {
+    const storageFixture = createVirtualMemoryFs(
+      {
+        "/storage/kept.txt": "original",
+        "/storage/nested/value.txt": "nested",
+      },
+      ["/storage", "/storage/empty", "/storage/nested"]
+    );
+    await check.run({
+      failNextDirectoryRead: storageFixture.failNextDirectoryRead,
+      failNextReplacement: storageFixture.failNextReplacement,
+      root: "/storage",
+      storage: storageFixture.fs,
+    });
+  }
+  const coreStorageChecksPassed =
+    coreStorageChecks.length + casStorageChecks.length;
+
+  const sharedWorkspaceStore = new MemoryWorkspaceStore();
+  const wsFs = createVirtualMemoryFs(
+    {
+      "/virtual/ws/README.md": "hello isolate",
+      "/virtual/ws/src/app.ts": "export const x = 1;\\n",
+    },
+    ["/virtual/ws", "/virtual/ws/src"]
+  ).fs;
+  let wsTick = 1_700_000_000_000;
+  let wsSeq = 0;
+  const wsClock = () => {
+    wsTick += 1000;
+    return wsTick;
+  };
+  const wsId = () => \`ws-iso-\${++wsSeq}\`;
+  const workspacesA = new Workspaces({
+    clock: wsClock,
+    id: wsId,
+    store: sharedWorkspaceStore,
+  }).extend(directory({ filesystem: wsFs }));
+  const workspacesB = new Workspaces({
+    clock: wsClock,
+    id: wsId,
+    store: sharedWorkspaceStore,
+  }).extend(directory({ filesystem: wsFs }));
+
+  const loadedWs = await workspacesA.load(
+    { path: "/virtual/ws" },
+    { observe: false }
+  );
+  const wsFiles = await loadedWs.files();
+  const readmeFile = wsFiles.find((entry) => entry.path === "README.md");
+  if (!readmeFile) throw new Error("expected README.md");
+  const readReadme = await loadedWs.read(readmeFile.id);
+  if (readReadme.kind !== "text") throw new Error("expected text read");
+  const savedReadme = await loadedWs.save({
+    expectedDigest: readReadme.digest,
+    fileId: readmeFile.id,
+    text: "updated isolate",
+  });
+  const createdFile = await loadedWs.createFile({
+    path: "src/extra.ts",
+    text: "export const y = 2;\\n",
+  });
+  const refreshedWs = await loadedWs.refresh();
+  const wsPage = await loadedWs.entriesPage({ limit: 2, type: "file" });
+
+  const listedRegs = await workspacesB.listRegistrations();
+  const reopenedWs = await workspacesB.open(loadedWs.id, { observe: false });
+  const crossIsolateRead = await reopenedWs.read(readmeFile.id);
+  await workspacesA.closeAll();
+  await reopenedWs.remove();
+  await workspacesB.closeAll();
+  const regsAfterRemove = await workspacesB.listRegistrations();
+  const workspacesChecks = {
+    createdKind: createdFile.kind,
+    crossIsolateText:
+      crossIsolateRead.kind === "text" ? crossIsolateRead.text : null,
+    pageCount: wsPage.items.length,
+    pageHasNext: wsPage.nextCursor !== undefined,
+    refreshedSource: refreshedWs.source.kind,
+    regsAfterRemove: regsAfterRemove.items.length,
+    regsBeforeRemove: listedRegs.items.length,
+    savedKind: savedReadme.kind,
+  };
 
   const artifactStore = new MemoryArtifactStore();
   const artifacts = new Artifacts({ store: artifactStore });
@@ -1089,6 +1294,7 @@ globalThis.__smokeResult = (async () => {
     authLifecycle,
     commandErrorOk: commandError instanceof CommandError && commandError.result.exitCode === 1,
     committed,
+    coreStorageChecksPassed,
     formattedModel,
     idPrefix: id.startsWith("iso_"),
     libChecks,
@@ -1114,7 +1320,7 @@ globalThis.__smokeResult = (async () => {
     usageReady: usageSnapshot.name === "smoke-account",
     wfChecks,
     wfOutput,
-    workspacesCount: listedWorkspaces.items.length,
+    workspacesChecks,
   };
 })();
 `;
@@ -1298,6 +1504,7 @@ describe("Non-Node V8 isolate smoke test", () => {
       },
       commandErrorOk: true,
       committed: true,
+      coreStorageChecksPassed: 8,
       formattedModel: "openai/gpt-5",
       idPrefix: true,
       libChecks: {
@@ -1382,7 +1589,16 @@ describe("Non-Node V8 isolate smoke test", () => {
         stepSignalAborted: true,
       },
       wfOutput: 42,
-      workspacesCount: 0,
+      workspacesChecks: {
+        createdKind: "saved",
+        crossIsolateText: "updated isolate",
+        pageCount: 2,
+        pageHasNext: true,
+        refreshedSource: "reconciled",
+        regsAfterRemove: 0,
+        regsBeforeRemove: 1,
+        savedKind: "saved",
+      },
     });
     expect(typeof result.artifactId).toBe("string");
     expect(typeof result.sessionId).toBe("string");

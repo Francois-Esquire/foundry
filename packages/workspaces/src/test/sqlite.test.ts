@@ -610,6 +610,7 @@ describe("SqliteWorkspaceStore", () => {
           workspaceId: workspace.id,
         },
       ],
+      expectedRevision: workspace.revision,
       removeWorkspace: workspace.id,
     };
     expect(removals, "removal writes").toEqual([removal, removal]);
@@ -794,6 +795,30 @@ describe("SqliteWorkspaceStore", () => {
       ).rejects.toThrow(message);
     }
   });
+
+  test("omits exact total when exactTotal is false", async () => {
+    const store = new SqliteWorkspaceStore({
+      database: await memory.open(),
+      exactTotal: false,
+      scope: "exact-total-off",
+    });
+    const w1 = registration({ createdAt: 1, path: newRoot("w1") });
+    const w2 = registration({ createdAt: 2, path: newRoot("w2") });
+    const f1 = fileEntry(w1.id, { path: "a.md" });
+    const f2 = fileEntry(w1.id, { path: "b.md" });
+    await store.commit({ putEntries: [f1, f2], workspace: w1 });
+    await store.commit({ workspace: w2 });
+
+    const wsPage = await store.listWorkspaces({ limit: 1 });
+    expect(wsPage.items, "workspaces page").toEqual([w1]);
+    expect(wsPage.total, "workspaces total omitted").toBeUndefined();
+    expect(wsPage.nextCursor, "workspaces next cursor").toBe(1);
+
+    const entryPage = await store.listEntriesPage(w1.id, { limit: 1 });
+    expect(entryPage.items, "entries page").toEqual([f1]);
+    expect(entryPage.total, "entries total omitted").toBeUndefined();
+    expect(entryPage.nextCursor, "entries next cursor").toBe(1);
+  });
 });
 
 describe.each([
@@ -840,8 +865,8 @@ describe("another connection to the same file", () => {
         if (attempted === undefined && query.includes("order by")) {
           attempted = execInAnotherProcess(files.path(database), [
             "BEGIN IMMEDIATE",
-            `INSERT INTO workspaces (created_at, id, last_reconciled_at, name, scope, source_kind, source_path, source_id, updated_at)
-                VALUES (0, 'b', 0, 'b', 's', 'host', '/b', NULL, 0)`,
+            `INSERT INTO workspaces (created_at, id, last_reconciled_at, name, revision, scope, source_kind, source_path, source_id, updated_at)
+                VALUES (0, 'b', 0, 'b', 1, 's', 'host', '/b', NULL, 0)`,
             "COMMIT",
           ]);
         }

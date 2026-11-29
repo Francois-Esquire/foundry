@@ -1,3 +1,4 @@
+import { INITIAL_REVISION, type Revision } from "@foundry/lib/revision";
 import type { Timestamp } from "@foundry/lib/time";
 import type {
   WorkspaceEntry,
@@ -30,6 +31,7 @@ export interface WorkspaceOverrides {
   readonly lastReconciledAt?: Timestamp;
   readonly name?: string;
   readonly path: string;
+  readonly revision?: Revision;
   readonly sourceId?: string | null;
   readonly updatedAt?: Timestamp;
 }
@@ -43,6 +45,7 @@ export function registration(
     id: overrides.id ?? newWorkspaceId(),
     lastReconciledAt: overrides.lastReconciledAt ?? createdAt,
     name: overrides.name ?? "alpha",
+    revision: overrides.revision ?? INITIAL_REVISION,
     source: {
       kind: overrides.kind ?? "host",
       path: overrides.path,

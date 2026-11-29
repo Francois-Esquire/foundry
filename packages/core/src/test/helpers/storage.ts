@@ -1,4 +1,4 @@
-import type { Storage } from "@foundry/core/storage";
+import { type Storage, StorageConflictError } from "@foundry/core/storage";
 
 export interface StorageFixture {
   failNextDirectoryRead: () => void;
@@ -7,7 +7,7 @@ export interface StorageFixture {
   readonly storage: Storage;
 }
 
-interface StorageCheck {
+export interface StorageCheck {
   readonly name: string;
   run(fixture: StorageFixture): Promise<void>;
 }
@@ -41,7 +41,18 @@ async function names(storage: Storage, root: string): Promise<string> {
     .join(",");
 }
 
-export const storageChecks: readonly StorageCheck[] = [
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const digest = new Uint8Array(
+    await globalThis.crypto.subtle.digest("SHA-256", copy)
+  );
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join(
+    ""
+  );
+}
+
+export const coreStorageChecks: readonly StorageCheck[] = [
   {
     name: "creates files and round trips UTF-8 text and detached bytes",
     async run({ storage, root }) {
@@ -74,12 +85,8 @@ export const storageChecks: readonly StorageCheck[] = [
     },
   },
   {
-    name: "lists immediate children completely without following symbolic links",
+    name: "lists immediate children and classifies files and directories",
     async run({ storage, root }) {
-      check(
-        (await names(storage, root)) === "empty,kept.txt,link,nested",
-        "Directory entries must contain names of immediate children"
-      );
       const entries = await storage.readDirectory(root);
       check(
         entries.find((entry) => entry.name === "kept.txt")?.type === "file",
@@ -89,10 +96,9 @@ export const storageChecks: readonly StorageCheck[] = [
         entries.find((entry) => entry.name === "nested")?.type === "directory",
         "Directories must be classified"
       );
-      const link = entries.find((entry) => entry.name === "link");
       check(
-        link?.type === "symlink",
-        "Listing must inspect a symbolic link itself"
+        entries.find((entry) => entry.name === "empty")?.type === "directory",
+        "Empty directories must be classified"
       );
       check(
         (await storage.readDirectory(`${root}/empty`)).length === 0,
@@ -105,32 +111,9 @@ export const storageChecks: readonly StorageCheck[] = [
     async run({ storage, root }) {
       await rejects(() => storage.readFile(`${root}/missing`));
       await rejects(() => storage.lstat(`${root}/missing`));
-      await rejects(() => storage.realpath(`${root}/missing`));
       await rejects(() => storage.readDirectory(`${root}/missing`));
       await rejects(() => storage.readDirectory(`${root}/kept.txt`));
       await rejects(() => storage.readFile(`${root}/nested`));
-    },
-  },
-  {
-    name: "inspects symbolic links and resolves their canonical targets",
-    async run({ storage, root }) {
-      const link = await storage.lstat(`${root}/link`);
-      check(
-        link.type === "symlink",
-        "lstat must not follow the final symbolic link"
-      );
-      check(
-        (await storage.realpath(`${root}/link`)) ===
-          (await storage.realpath(`${root}/kept.txt`)),
-        "realpath must resolve symbolic links"
-      );
-      check(
-        sameBytes(
-          await storage.readFile(`${root}/link`),
-          await storage.readFile(`${root}/kept.txt`)
-        ),
-        "Reads must resolve symbolic links"
-      );
     },
   },
   {
@@ -150,11 +133,11 @@ export const storageChecks: readonly StorageCheck[] = [
     },
   },
   {
-    name: "refuses replacement of missing files, directories, and symbolic links",
+    name: "refuses replacement of missing files and directories",
     async run({ storage, root }) {
       const before = await storage.readFile(`${root}/kept.txt`);
       const entries = await names(storage, root);
-      for (const name of ["missing", "nested", "link"]) {
+      for (const name of ["missing", "nested"]) {
         await rejects(() =>
           storage.replaceFile(`${root}/${name}`, new Uint8Array([9]))
         );
@@ -197,4 +180,125 @@ export const storageChecks: readonly StorageCheck[] = [
       );
     },
   },
+];
+
+export const symlinkStorageChecks: readonly StorageCheck[] = [
+  {
+    name: "lists immediate children completely without following symbolic links",
+    async run({ storage, root }) {
+      check(
+        (await names(storage, root)) === "empty,kept.txt,link,nested",
+        "Directory entries must contain names of immediate children"
+      );
+      const entries = await storage.readDirectory(root);
+      const link = entries.find((entry) => entry.name === "link");
+      check(
+        link?.type === "symlink",
+        "Listing must inspect a symbolic link itself"
+      );
+    },
+  },
+  {
+    name: "inspects symbolic links and resolves their canonical targets",
+    async run({ storage, root }) {
+      check(
+        storage.realpath !== undefined && storage.readLink !== undefined,
+        "Symlink-capable storage must provide realpath and readLink"
+      );
+      const { readLink, realpath } = storage;
+      await rejects(() => realpath.call(storage, `${root}/missing`));
+      const link = await storage.lstat(`${root}/link`);
+      check(
+        link.type === "symlink",
+        "lstat must not follow the final symbolic link"
+      );
+      check(
+        (await readLink.call(storage, `${root}/link`)).length > 0,
+        "readLink must report the symbolic link target"
+      );
+      check(
+        (await realpath.call(storage, `${root}/link`)) ===
+          (await realpath.call(storage, `${root}/kept.txt`)),
+        "realpath must resolve symbolic links"
+      );
+      check(
+        sameBytes(
+          await storage.readFile(`${root}/link`),
+          await storage.readFile(`${root}/kept.txt`)
+        ),
+        "Reads must resolve symbolic links"
+      );
+    },
+  },
+  {
+    name: "refuses replacement of symbolic links",
+    async run({ storage, root }) {
+      const before = await storage.readFile(`${root}/kept.txt`);
+      const entries = await names(storage, root);
+      await rejects(() =>
+        storage.replaceFile(`${root}/link`, new Uint8Array([9]))
+      );
+      check(
+        sameBytes(await storage.readFile(`${root}/kept.txt`), before),
+        "Refused symlink replacement must leave the target bytes intact"
+      );
+      check(
+        (await names(storage, root)) === entries,
+        "Refused symlink replacement must not change directory entries"
+      );
+    },
+  },
+];
+
+export const casStorageChecks: readonly StorageCheck[] = [
+  {
+    name: "enforces expectedDigest compare-and-swap on replaceFile",
+    async run({ storage, root }) {
+      const target = `${root}/kept.txt`;
+      const before = await storage.readFile(target);
+      const beforeDigest = await sha256Hex(before);
+      const wrongDigest = "0".repeat(64);
+      const mismatchDigest =
+        beforeDigest === wrongDigest ? "1".repeat(64) : wrongDigest;
+      const next = new Uint8Array([10, 20, 30]);
+
+      let conflict: unknown;
+      try {
+        await storage.replaceFile(target, next, mismatchDigest);
+      } catch (error) {
+        conflict = error;
+      }
+      check(
+        conflict instanceof StorageConflictError,
+        "Mismatched expectedDigest must reject with StorageConflictError"
+      );
+      if (conflict.current !== undefined) {
+        check(
+          sameBytes(conflict.current, before),
+          "StorageConflictError.current must match stored bytes when provided"
+        );
+      }
+      if (conflict.currentDigest !== undefined) {
+        check(
+          conflict.currentDigest === beforeDigest,
+          "StorageConflictError.currentDigest must match stored digest when provided"
+        );
+      }
+      check(
+        sameBytes(await storage.readFile(target), before),
+        "Failed CAS replacement must leave stored bytes intact"
+      );
+
+      await storage.replaceFile(target, next, beforeDigest);
+      check(
+        sameBytes(await storage.readFile(target), next),
+        "Matching expectedDigest must replace stored bytes"
+      );
+    },
+  },
+];
+
+export const storageChecks: readonly StorageCheck[] = [
+  ...coreStorageChecks,
+  ...symlinkStorageChecks,
 ];

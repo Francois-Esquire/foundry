@@ -30,7 +30,6 @@ import {
 } from "~/lib/managers/sandboxes";
 import { WorkspacesManager } from "~/lib/managers/workspaces";
 import { current, RunScope } from "~/lib/runs/scope";
-import { echoGit } from "../helpers/engine";
 import { testMachine } from "./../helpers/records";
 import { seedRepository } from "./../helpers/repository";
 
@@ -313,10 +312,23 @@ describe("workspaces", () => {
     }
   });
 
-  it("answers hasBranch from the repository even when git is echoed", async () => {
+  it("routes hasBranch through the configured git runner", async () => {
     const repo = await seedRepository();
-    const printed: string[] = [];
-    const gitOptions = { run: echoGit((line) => printed.push(line)) };
+    const seen: string[][] = [];
+    const gitOptions = {
+      run: (_cwd: string, gitArgs: readonly string[]) => {
+        seen.push([...gitArgs]);
+        if (gitArgs[0] === "rev-parse") {
+          return Promise.resolve("true\n");
+        }
+        if (gitArgs[0] === "show-ref" && gitArgs.includes("refs/heads/main")) {
+          return Promise.resolve("");
+        }
+        return Promise.reject(
+          Object.assign(new Error("missing"), { exitCode: 1 })
+        );
+      },
+    };
     const catalogue = createWorkspaces().extend(git(gitOptions));
     try {
       const workspaces = new WorkspacesManager({
@@ -327,7 +339,10 @@ describe("workspaces", () => {
       }).scoped(args(repo));
       expect(await workspaces.current.git.hasBranch("main")).toBe(true);
       expect(await workspaces.current.git.hasBranch("design/x")).toBe(false);
-      expect(printed).toEqual([]);
+      expect(seen).toEqual([
+        ["show-ref", "--verify", "--quiet", "refs/heads/main"],
+        ["show-ref", "--verify", "--quiet", "refs/heads/design/x"],
+      ]);
     } finally {
       await catalogue.closeAll();
       await rm(repo, { force: true, recursive: true });

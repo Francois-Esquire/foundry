@@ -18,10 +18,12 @@ import {
 import { sha256Hex } from "@foundry/lib/digest";
 import {
   InvalidWorkspaceInputError,
+  directory as portableDirectory,
   type SaveFileResult,
   type WorkspaceFileSystem,
   WorkspacePersistenceError,
   WorkspaceSourceUnavailableError,
+  Workspaces,
 } from "@foundry/workspaces";
 import {
   nodeFileSystem,
@@ -32,6 +34,7 @@ import { describe, expect, it } from "vitest";
 import { fileAt, paths } from "../helpers/catalog";
 import { makeRoot, tempDirectory, writeTree } from "../helpers/disk";
 import {
+  createConfinedMemoryFs,
   delegate,
   digestOf,
   failingRead,
@@ -509,6 +512,98 @@ describe("roots, symlinks and names", () => {
       type: "file",
     });
   });
+
+  it("uses the confined FS fast-path to skip O(depth) realpath/lstat RPCs", async () => {
+    const harness = createConfinedMemoryFs(
+      {
+        "/root/a/b/c/d/file.txt": "deep value",
+      },
+      { confined: true, extraDirs: ["/root"] }
+    );
+    const workspaces = new Workspaces({ observe: false }).extend(
+      portableDirectory({ filesystem: harness.fs })
+    );
+    const workspace = await workspaces.load({ path: "/root" });
+    const [file] = await workspace.files();
+    if (!file) {
+      throw new Error("expected file");
+    }
+
+    harness.counts.lstat = 0;
+    harness.counts.realpath = 0;
+    harness.counts.readFile = 0;
+
+    const read = await workspace.read(file.id);
+    expect(read, "deep read").toMatchObject({
+      kind: "text",
+      text: "deep value",
+    });
+    expect(harness.counts.realpath, "no realpath RPCs").toBe(0);
+    expect(harness.counts.lstat, "single lstat RPC").toBe(1);
+    expect(harness.counts.readFile, "single readFile RPC").toBe(1);
+  });
+
+  it("blocks symlink traversal on non-confined storage without realpath and normalizes confined root slashes", async () => {
+    const written = new Map<string, Uint8Array>();
+    const nonConfinedNoRealpath: WorkspaceFileSystem = {
+      async createFile(path, bytes) {
+        written.set(path, new Uint8Array(bytes));
+      },
+      async lstat(path) {
+        if (path === "/ws" || path === "/outside" || path === "/outside/sub") {
+          return { type: "directory" };
+        }
+        if (path === "/ws/link") {
+          return { type: "symlink" };
+        }
+        if (path === "/ws/link/sub") {
+          return { type: "directory" };
+        }
+        throw Object.assign(new Error(`missing ${path}`), { code: "ENOENT" });
+      },
+      async readDirectory(path) {
+        if (path === "/ws") {
+          return [{ name: "link", type: "symlink" }];
+        }
+        return [];
+      },
+      readFile: () => Promise.reject(new Error("unexpected read")),
+      readLink: () => Promise.resolve("/outside"),
+      replaceFile: () => Promise.reject(new Error("unexpected replace")),
+      separator: "/",
+    };
+
+    const workspaces = new Workspaces().extend(
+      portableDirectory({ filesystem: nonConfinedNoRealpath })
+    );
+    const workspace = await workspaces.load({ path: "/ws" });
+    const outcome = await workspace.createFile({
+      path: "link/sub/evil.txt",
+      text: "escape",
+    });
+    expect(outcome, "symlink traversal refused").toMatchObject({
+      kind: "failed",
+    });
+    if (outcome.kind === "failed") {
+      expect(outcome.reason.toLowerCase()).toContain("symlink");
+    }
+    expect(written.size, "nothing written").toBe(0);
+
+    const confined = createConfinedMemoryFs(
+      { "/ws/a.txt": "hello" },
+      { confined: true, extraDirs: ["/ws"], omitRealpath: true }
+    );
+    const confinedRuntime = new Workspaces().extend(
+      portableDirectory({ filesystem: confined.fs })
+    );
+    const first = await confinedRuntime.load({ path: "/ws" });
+    const second = await confinedRuntime.load({ path: "/ws/" });
+    expect(second.id, "trailing slash normalized").toBe(first.id);
+    expect(
+      (await confinedRuntime.listRegistrations()).items,
+      "single registration"
+    ).toHaveLength(1);
+  });
 });
 
 function recordingReplace(base: WorkspaceFileSystem = nodeFileSystem) {
@@ -678,7 +773,17 @@ describe("saves and creations against the source", () => {
     const root = await makeRoot({ "README.md": "first" });
     const inner = new MemoryWorkspaceStore();
     const armed: string[] = [];
+    let entryReadsAfterHide = 0;
     const store = delegate(inner, {
+      getEntry: (workspaceId, entryId) => {
+        if (armed.includes("hide")) {
+          entryReadsAfterHide += 1;
+          if (entryReadsAfterHide > 1) {
+            return Promise.resolve(null);
+          }
+        }
+        return inner.getEntry(workspaceId, entryId);
+      },
       listEntries: (workspaceId) =>
         armed.includes("hide")
           ? Promise.resolve([])
@@ -890,5 +995,89 @@ describe("the node file system", () => {
       await chmod(locked, 0o700);
     }
     expect((await readdir(root)).sort()).toEqual(["locked", "mode.txt"]);
+  });
+
+  it("checks AbortSignal before invoking replaceFile or createFile", async () => {
+    const { fs } = createConfinedMemoryFs(
+      { "/abort-write/a.txt": "hello" },
+      { extraDirs: ["/abort-write"], omitRealpath: true }
+    );
+    const controller = new AbortController();
+    const reason = new Error("abort-before-write");
+    let replaceCalls = 0;
+    let createCalls = 0;
+    let onNextRead: (() => void) | undefined;
+    const guardedFs: WorkspaceFileSystem = {
+      ...fs,
+      async readFile(path) {
+        const bytes = await fs.readFile(path);
+        const trigger = onNextRead;
+        if (trigger !== undefined) {
+          onNextRead = undefined;
+          trigger();
+        }
+        return bytes;
+      },
+      replaceFile(path, bytes, expectedDigest) {
+        replaceCalls += 1;
+        return fs.replaceFile(path, bytes, expectedDigest);
+      },
+    };
+
+    const runtime = new Workspaces({ observe: false }).extend(
+      portableDirectory({ filesystem: guardedFs })
+    );
+    const workspace = await runtime.load({ path: "/abort-write" });
+    const [file] = await workspace.files();
+    if (!file) {
+      throw new Error("expected file");
+    }
+
+    onNextRead = () => {
+      controller.abort(reason);
+    };
+    await expect(
+      workspace.save(
+        { expectedDigest: file.digest, fileId: file.id, text: "next" },
+        { signal: controller.signal }
+      ),
+      "save aborted before replaceFile"
+    ).rejects.toBe(reason);
+    expect(replaceCalls, "replaceFile not invoked").toBe(0);
+
+    const createController = new AbortController();
+    const createReason = new Error("abort-before-create");
+    let onNextLstat: (() => void) | undefined;
+    const createGuardedFs: WorkspaceFileSystem = {
+      ...fs,
+      createFile(path, bytes) {
+        createCalls += 1;
+        return fs.createFile?.(path, bytes) ?? Promise.resolve();
+      },
+      async lstat(path) {
+        const stats = await fs.lstat(path);
+        const trigger = onNextLstat;
+        if (trigger !== undefined) {
+          onNextLstat = undefined;
+          trigger();
+        }
+        return stats;
+      },
+    };
+    const createRuntime = new Workspaces({ observe: false }).extend(
+      portableDirectory({ filesystem: createGuardedFs })
+    );
+    const createWs = await createRuntime.load({ path: "/abort-write" });
+    onNextLstat = () => {
+      createController.abort(createReason);
+    };
+    await expect(
+      createWs.createFile(
+        { path: "b.txt", text: "new" },
+        { signal: createController.signal }
+      ),
+      "createFile aborted before storage write"
+    ).rejects.toBe(createReason);
+    expect(createCalls, "createFile not invoked").toBe(0);
   });
 });

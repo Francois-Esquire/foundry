@@ -3,12 +3,19 @@ import type {
   StorageObserver,
   StorageSubscription,
 } from "@foundry/core/storage";
-import { type ObservedFacts, polling, Workspaces } from "@foundry/workspaces";
+import { ReentrantCallError } from "@foundry/lib/turns";
+import {
+  type ObservedFacts,
+  polling,
+  directory as portableDirectory,
+  Workspaces,
+} from "@foundry/workspaces";
 import { nodeObserver } from "@foundry/workspaces/node/watch";
 import { MemoryWorkspaceStore } from "@foundry/workspaces/store/memory";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeRoot, tempDirectory } from "../helpers/disk";
 import {
+  createConfinedMemoryFs,
   delegate,
   directoryFacts,
   hosted,
@@ -33,6 +40,7 @@ function watchedMemory() {
   let onScan: () => void = () => undefined;
   let onClose: () => void = () => undefined;
   const workspaces = new Workspaces({
+    observe: true,
     onError: (error) => {
       errors.push(error);
     },
@@ -313,7 +321,7 @@ describe("observation", () => {
     };
     const { workspace, workspaces, files } = await hosted(
       { "a.txt": "external" },
-      { observer }
+      { observe: true, observer }
     );
     const changes = recordChanges(workspaces);
 
@@ -404,5 +412,117 @@ describe("change delivery", () => {
       new Error("sync listener"),
       new Error("async listener"),
     ]);
+  });
+
+  it("injects deterministic clock/id and drains async listeners via drain() and waitUntil", async () => {
+    let tick = 1_700_000_000_000;
+    let seq = 0;
+    const tracked: Promise<unknown>[] = [];
+    const { fs } = createConfinedMemoryFs(
+      { "/det/readme.md": "hi" },
+      { extraDirs: ["/det"] }
+    );
+    const workspaces = new Workspaces({
+      clock: () => {
+        tick += 1000;
+        return tick;
+      },
+      id: () => {
+        seq += 1;
+        return `det-${seq}`;
+      },
+      observe: false,
+      waitUntil: (promise) => {
+        tracked.push(promise);
+      },
+    }).extend(portableDirectory({ filesystem: fs }));
+
+    const listenerGate = Promise.withResolvers<void>();
+    let finished = false;
+    workspaces.on("change", async () => {
+      await listenerGate.promise;
+      finished = true;
+    });
+
+    const workspace = await workspaces.load({ path: "/det" });
+    expect(workspace.id, "deterministic id").toBe("det-1");
+    expect(
+      (await workspace.registration()).createdAt,
+      "deterministic clock"
+    ).toBe(1_700_000_001_000);
+    expect(tracked.length, "waitUntil tracked listener").toBeGreaterThan(0);
+    expect(finished, "listener still pending").toBe(false);
+
+    const draining = workspaces.drain();
+    listenerGate.resolve();
+    await draining;
+    expect(finished, "drained async listener").toBe(true);
+    await workspaces.closeAll();
+  });
+
+  it("reports throwing waitUntil without leaking acquired subscriptions or hanging shutdown", async () => {
+    const errors: unknown[] = [];
+    let closed = 0;
+    const runtime = new Workspaces({
+      observe: true,
+      onError: (error) => {
+        errors.push(error);
+      },
+      waitUntil: () => {
+        throw new Error("waitUntil rejected");
+      },
+    }).extend(
+      memory(() => ({
+        scan: () => Promise.resolve([]),
+        watch: (): Promise<StorageSubscription> =>
+          Promise.resolve({
+            close: () => {
+              closed += 1;
+              return Promise.resolve();
+            },
+          }),
+      }))
+    );
+
+    const workspace = await runtime.load({ memory: "throwing-wait-until" });
+    expect(workspace.id).toBeTruthy();
+    await runtime.closeAll();
+    expect(closed, "subscription closed cleanly").toBe(1);
+    expect(
+      errors.some(
+        (error) =>
+          error instanceof Error && error.message === "waitUntil rejected"
+      ),
+      "waitUntil failure reported"
+    ).toBe(true);
+  });
+
+  it("rejects reentrant closeAll() and drain() from change listeners without deadlocking", async () => {
+    const errors: unknown[] = [];
+    const { fs } = createConfinedMemoryFs(
+      { "/reenter/a.txt": "hi" },
+      { extraDirs: ["/reenter"], omitRealpath: true }
+    );
+    const runtime = new Workspaces({
+      observe: false,
+      onError: (error) => {
+        errors.push(error);
+      },
+    }).extend(portableDirectory({ filesystem: fs }));
+
+    runtime.on("change", () => runtime.closeAll());
+    runtime.on("change", async () => {
+      await Promise.resolve();
+      await runtime.drain();
+    });
+
+    await runtime.load({ path: "/reenter" });
+    await runtime.drain();
+    await runtime.closeAll();
+
+    expect(errors, "reentrancy errors reported").toHaveLength(2);
+    for (const error of errors) {
+      expect(error).toBeInstanceOf(ReentrantCallError);
+    }
   });
 });

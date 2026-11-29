@@ -344,7 +344,7 @@ describe.each(STORES)("containers on the %s store", (_name, open) => {
         { name: "a.txt", type: "file" },
         { name: "b.bin", type: "file" },
       ]);
-      expect(await storage?.realpath("notes"), "realpath").toBe(
+      expect(await storage?.realpath?.("notes"), "realpath").toBe(
         "/home/app/notes"
       );
       await storage?.replaceFile(
@@ -360,7 +360,7 @@ describe.each(STORES)("containers on the %s store", (_name, open) => {
         "storage writes"
       ).toBe("gamma");
       await expect(
-        storage?.readLink("notes/a.txt"),
+        storage?.readLink?.("notes/a.txt"),
         "not a link"
       ).rejects.toThrow();
       expect(web.files.lstat, "files carry storage").toBeTypeOf("function");
