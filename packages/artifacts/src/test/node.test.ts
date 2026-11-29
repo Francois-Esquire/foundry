@@ -467,6 +467,9 @@ describe.each(STORE_KINDS)("an Artifact directory on the %s store", (kind) => {
         hook.seen.push(mutation);
         return Promise.resolve({
           committed(content) {
+            if (mutation === "disk") {
+              return;
+            }
             hook.receiver = this;
             hook.committed.push(content);
             hook.onDisk.push(readFileSync(join(directory, "notes.md"), "utf8"));

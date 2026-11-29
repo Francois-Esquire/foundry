@@ -169,7 +169,9 @@ describe("SqliteQueueStore", () => {
     holder.store = makeSqliteQueueStore({
       database,
       onCommit: async () => {
-        await Effect.runPromise(holder.store?.listJobs() ?? Effect.void);
+        if (holder.store !== undefined) {
+          await Effect.runPromise(holder.store.listJobs());
+        }
       },
       scope: "alpha",
     });
