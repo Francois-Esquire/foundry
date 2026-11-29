@@ -1,9 +1,9 @@
 import type { ArtifactEvent } from "@foundry/artifacts";
 import { SqliteArtifactStore } from "@foundry/artifacts/store/sqlite";
-import type { RecordingArtifactStores } from "@foundry/artifacts/testing/store";
 import { sql } from "drizzle-orm";
 import type { LibSQLDatabase } from "drizzle-orm/libsql";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import type { RecordingArtifactStores } from "./store";
 
 const recordedEvents = sqliteTable("recorded_events", {
   event: text("event", { mode: "json" }).notNull(),

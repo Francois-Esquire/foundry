@@ -2,5 +2,10 @@
   "extends": "./tsconfig.json",
   "compilerOptions": { "rootDir": "./src" },
   "include": ["src/**/*"],
-  "exclude": ["node_modules", "dist", "src/test"]
+  "exclude": [
+    "node_modules",
+    "dist",
+    "src/test/**/*.test.ts",
+    "src/test/setup*.ts"
+  ]
 }

@@ -13,7 +13,7 @@ import {
 
 const DRIZZLE_IMPORT = /^drizzle-orm(?:\/|$)/;
 const LIBSQL_IMPORT = /^@libsql\//;
-const NON_PRODUCTION_DIRS = ["node_modules", "dist", "test", "testing"];
+const NON_PRODUCTION_DIRS = ["node_modules", "dist", "test"];
 
 const ALLOWED_DRIZZLE_FILES: Readonly<Record<string, readonly string[]>> = {
   lib: ["sqlite.ts"],
@@ -26,8 +26,6 @@ const CANONICAL_STORE_SUBPATHS = [
   "./store/sqlite",
   "./store/tables",
 ] as const;
-
-const STORE_SUITE_SUBPATH = "./testing/store";
 
 const ALL_PACKAGES = packageDirs().map((dir) => ({
   dir,
@@ -123,11 +121,9 @@ describe("SQLite / Drizzle store isolation", () => {
       }
 
       const suiteNames = barrelSuiteNames(dir, exports[TESTING_SUBPATH]);
-      const exportsSuite =
-        exports[STORE_SUITE_SUBPATH] !== undefined || suiteNames.length > 0;
-      if (!exportsSuite) {
+      if (suiteNames.length === 0) {
         violations.push(
-          `packages/${name}: missing a store suite at ${TESTING_SUBPATH} or ${STORE_SUITE_SUBPATH}`
+          `packages/${name}: missing a store suite at ${TESTING_SUBPATH}`
         );
         continue;
       }
@@ -138,11 +134,8 @@ describe("SQLite / Drizzle store isolation", () => {
         sourceFiles(testDir, { extensions: [".ts", ".tsx"] }).some((file) =>
           parseModuleImports(file).some(
             ({ specifier }) =>
-              specifier === "../testing/store" ||
-              specifier === "../../testing/store" ||
-              specifier === `${manifest.name}/testing/store` ||
-              (specifier === `${manifest.name}/testing` &&
-                callsAny(file, suiteNames))
+              specifier === `${manifest.name}/testing` &&
+              callsAny(file, suiteNames)
           )
         );
       if (!exercisesSuite) {

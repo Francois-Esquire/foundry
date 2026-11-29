@@ -89,7 +89,9 @@ const codexChecklist = defineSkill({
 const fixtureServer: AgentMcpServer = {
   id: "fixture",
   transport: {
-    args: [fileURLToPath(new URL("../helpers/mcp-server.ts", import.meta.url))],
+    args: [
+      fileURLToPath(new URL("../fixtures/mcp-server.ts", import.meta.url)),
+    ],
     command: process.execPath,
     kind: "stdio",
   },

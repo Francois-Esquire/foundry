@@ -31,8 +31,10 @@ import { createRegistry } from "@foundry/artifacts/registry";
 import type { ArtifactStore } from "@foundry/artifacts/store";
 import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import { SqliteArtifactStore } from "@foundry/artifacts/store/sqlite";
-import { describeArtifacts } from "@foundry/artifacts/testing/artifacts";
-import { describeArtifactStore } from "@foundry/artifacts/testing/store";
+import {
+  describeArtifactStore,
+  describeArtifacts,
+} from "@foundry/artifacts/testing";
 import { ReentrantCallError } from "@foundry/lib/turns";
 import { sql } from "drizzle-orm";
 import { sqliteTable, text as textColumn } from "drizzle-orm/sqlite-core";

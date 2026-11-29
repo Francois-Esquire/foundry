@@ -64,3 +64,14 @@ export class StepBailError extends Error {
 
 export const isStepBailError = (e: unknown): e is StepBailError =>
   e instanceof StepBailError;
+
+export class NonSerializableValueError extends TypeError {
+  constructor(message: string, options?: { readonly cause?: unknown }) {
+    super(message, options);
+    this.name = "NonSerializableValueError";
+  }
+}
+
+export const isNonSerializableValueError = (
+  e: unknown
+): e is NonSerializableValueError => e instanceof NonSerializableValueError;

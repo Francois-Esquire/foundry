@@ -5,8 +5,8 @@ import type {
   Occurrence,
   Schedule,
   ScheduleCursor,
-} from "../domain";
-import type { ScheduleStoreService } from "../store/index";
+} from "../../domain";
+import type { ScheduleStoreService } from "../../store/index";
 
 type Open = () => ScheduleStoreService | Promise<ScheduleStoreService>;
 

@@ -52,19 +52,9 @@
       "default": "./src/store/tables.ts"
     },
     "./testing": {
-      "types": "./dist/testing/index.d.ts",
-      "import": "./src/testing/index.ts",
-      "default": "./src/testing/index.ts"
-    },
-    "./testing/artifacts": {
-      "types": "./dist/testing/artifacts.d.ts",
-      "import": "./src/testing/artifacts.ts",
-      "default": "./src/testing/artifacts.ts"
-    },
-    "./testing/store": {
-      "types": "./dist/testing/store.d.ts",
-      "import": "./src/testing/store.ts",
-      "default": "./src/testing/store.ts"
+      "types": "./dist/test/helpers/index.d.ts",
+      "import": "./src/test/helpers/index.ts",
+      "default": "./src/test/helpers/index.ts"
     },
     "./transaction": {
       "types": "./dist/transaction.d.ts",

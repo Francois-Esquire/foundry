@@ -53,7 +53,7 @@ const NOT_STARTED = /not started/u;
 const MISSING_COMMAND = /ENOENT/u;
 
 const ECHO_SERVER = fileURLToPath(
-  new URL("./helpers/echo-mcp-server.ts", import.meta.url)
+  new URL("./fixtures/echo-mcp-server.ts", import.meta.url)
 );
 
 const echo: McpServerDefinition = {

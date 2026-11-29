@@ -186,7 +186,7 @@ the repository's choice, and this skill writes it as `<tests>/`.
     storage.test.ts    that subject's guards
   integration/         integration tests
   helpers/             helpers and harnesses
-  fixtures/            data files
+  fixtures/            data files and scripts a test spawns
   setup.ts             setup for every test run
   setup.integration.ts setup for one kind of run
 ```
@@ -337,7 +337,8 @@ scenario. If only a hard condition reaches it, write a guard.
   - Don't set fake timers, environment variables, or globals.
   - Don't hold the action under test or the assertion.
   - Don't mock the package's own code.
-  - Don't keep command-line scripts in `helpers/`.
+  - Don't keep command-line scripts in `helpers/`. A script a test spawns as
+    a child process goes in `fixtures/`.
 - Tests
   - Do run everything through Vitest, one project per kind of run.
   - Don't start processes or install things from a separate script.

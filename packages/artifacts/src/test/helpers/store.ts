@@ -1,15 +1,15 @@
 import { INITIAL_REVISION } from "@foundry/lib/revision";
 import { describe, expect, it } from "vitest";
-import type { EventInput } from "../change";
-import type { ArtifactId, BlobId, ContentId } from "../ids";
-import { artifactIdSchema, blobIdSchema, contentIdSchema } from "../ids";
-import type { Artifact, ArtifactEvent, Blob, Content } from "../schema";
+import type { EventInput } from "../../change";
+import type { ArtifactId, BlobId, ContentId } from "../../ids";
+import { artifactIdSchema, blobIdSchema, contentIdSchema } from "../../ids";
+import type { Artifact, ArtifactEvent, Blob, Content } from "../../schema";
 import type {
   ArtifactListing,
   ArtifactListQuery,
   ArtifactStore,
   ArtifactStoreWrite,
-} from "../store";
+} from "../../store";
 import { isTransactional } from "./transactional";
 
 const DIGEST = "a".repeat(64);

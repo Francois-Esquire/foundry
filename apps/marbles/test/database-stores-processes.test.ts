@@ -34,7 +34,7 @@ async function write(args: (name: string) => readonly string[], go: string) {
       "bun",
       [
         "--no-env-file",
-        resolve("test/helpers/store-writer.ts"),
+        resolve("test/fixtures/store-writer.ts"),
         ...args(`w${String(index)}`),
       ],
       { cwd: resolve("."), stdio: ["ignore", "pipe", "pipe"] }

@@ -1,4 +1,3 @@
-import "../helpers/mock-module-source";
 import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -21,6 +20,14 @@ import type { ModuleDetails } from "~/shared/modules";
 import { fakeApi, openFakeVault } from "../helpers/fake-api";
 import { successfulBuildRuntime } from "../helpers/module-build";
 
+vi.mock(
+  "~/app/modules/module-code",
+  () => import("../helpers/mock-module-source")
+);
+vi.mock(
+  "~/app/modules/module-tree",
+  () => import("../helpers/mock-module-source")
+);
 const active = vi.hoisted(() => ({
   api: undefined as ReturnType<typeof fakeApi> | undefined,
 }));

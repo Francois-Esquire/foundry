@@ -345,7 +345,7 @@ It is interim: `SqliteArtifactStore` (below) is its replacement. Pair it with
 | `@foundry/artifacts/store/memory`     | `MemoryArtifactStore`, the default `Artifacts` uses.          |
 | `@foundry/artifacts/store/sqlite`     | `SqliteArtifactStore`, over a host's Drizzle database.        |
 | `@foundry/artifacts/store/tables`     | The Drizzle tables it uses.                                   |
-| `@foundry/artifacts/testing/store`    | `describeArtifactStore`, the suite every store passes.        |
+| `@foundry/artifacts/testing`          | `describeArtifactStore`, `describeArtifacts`, and test doubles such as `interceptCommits`. |
 | `@foundry/artifacts/node`             | `JsonArtifactStore` (interim), `blobFiles`, and `artifactFileSystem`. |
 
 `SqliteArtifactStore` takes the host's database and never opens one. The host
@@ -631,9 +631,10 @@ bun run check packages/artifacts
 bun run build --filter=@foundry/artifacts
 ```
 
-Package tests own `Artifacts`, blob, and directory behavior. The store conformance
-suite in `@foundry/artifacts/testing/store` and the `Artifacts` suite in
-`@foundry/artifacts/testing/artifacts` also support host-provided store implementations.
-`@foundry/artifacts/testing` holds test doubles: `interceptCommits` wraps a store's
-commits for fault injection. Hosts own their persistence and
-migration tests. Lib owns encoding and pagination helper tests.
+Package tests own `Artifacts`, blob, and directory behavior.
+`@foundry/artifacts/testing` is the one entry point for test helpers. It holds the
+store conformance suite `describeArtifactStore` and the `Artifacts` suite
+`describeArtifacts`, which also support host-provided store implementations, and the
+test doubles: `interceptCommits` wraps a store's commits for fault injection. Hosts
+own their persistence and migration tests. Lib owns encoding and pagination helper
+tests.

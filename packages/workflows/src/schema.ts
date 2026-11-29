@@ -111,6 +111,19 @@ export const WorkflowSnapshotSchema = z.object({
 });
 export type WorkflowSnapshot = z.infer<typeof WorkflowSnapshotSchema>;
 
+export const SuspensionStateSchema = z.object({
+  correlationId: z.string().optional(),
+  kind: z.string().optional(),
+  meta: unknownRecord.optional(),
+  name: z.string(),
+  occurrence: counter.optional(),
+  reason: z.string(),
+  request: z.unknown().optional(),
+  stepPath: stringList.optional(),
+  suspendedAt: z.string(),
+});
+export type SuspensionState = z.infer<typeof SuspensionStateSchema>;
+
 export const StepSnapshotSchema = z.object({
   attempt: anyNumber,
   bail: z.unknown().optional(),
@@ -124,15 +137,7 @@ export const StepSnapshotSchema = z.object({
   startedAt: z.string().optional(),
   status: StepStatusSchema,
   suspendedAt: z.string().optional(),
-  suspension: z
-    .object({
-      correlationId: z.string().optional(),
-      meta: unknownRecord.optional(),
-      name: z.string(),
-      reason: z.string(),
-      suspendedAt: z.string(),
-    })
-    .optional(),
+  suspension: SuspensionStateSchema.optional(),
 });
 export type StepSnapshot = z.infer<typeof StepSnapshotSchema>;
 
@@ -143,19 +148,6 @@ export const SnapshotStateSchema = z.object({
   workflow: WorkflowSnapshotSchema.nullable(),
 });
 export type SnapshotState = z.infer<typeof SnapshotStateSchema>;
-
-export const SuspensionStateSchema = z.object({
-  correlationId: z.string().optional(),
-  kind: z.string().optional(),
-  meta: unknownRecord.optional(),
-  name: z.string(),
-  occurrence: counter.optional(),
-  reason: z.string(),
-  request: z.unknown().optional(),
-  stepPath: stringList.optional(),
-  suspendedAt: z.string(),
-});
-export type SuspensionState = z.infer<typeof SuspensionStateSchema>;
 
 const lifecycleFields = {
   at: z.string(),

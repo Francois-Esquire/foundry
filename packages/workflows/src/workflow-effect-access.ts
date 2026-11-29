@@ -1,4 +1,5 @@
 import type { Effect } from "effect";
+import type { ClockNow } from "./clock";
 import type { TelemetryState } from "./telemetry";
 import type { Bail } from "./types";
 import type { WorkflowState } from "./workflow";
@@ -10,6 +11,7 @@ export interface WorkflowEffectAccess<I, O> {
     input?: I,
     context?: object
   ) => Effect.Effect<O | Bail<unknown>, Error>;
+  readonly setDefaultClock: (now: ClockNow) => void;
   readonly state: Effect.Effect<WorkflowState>;
 }
 

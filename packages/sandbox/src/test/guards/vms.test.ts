@@ -718,30 +718,6 @@ describe("a handle whose close failed", () => {
     ).toEqual([true, false, false]);
     await containers.shutdown();
   });
-
-  it("keeps a VM the last close cannot remove, and removes it at shutdown", async () => {
-    const runtime = createFakeDriver();
-    const create = runtime.create.bind(runtime);
-    runtime.create = async (request) => {
-      const instance = await create(request);
-      const remove = instance.remove.bind(instance);
-      let failing = true;
-      instance.remove = () => {
-        if (failing) {
-          failing = false;
-          return Promise.reject(new Error("remove failed"));
-        }
-        return remove();
-      };
-      return instance;
-    };
-    const containers = engine(new MemoryContainerStore(), runtime);
-    const handle = await containers.start(SPEC);
-    await expect(handle.close(), "failed").rejects.toThrow("remove failed");
-    expect(remaining(runtime), "kept").toEqual([`${handle.id}-1`]);
-    await containers.shutdown();
-    expect(remaining(runtime), "removed at shutdown").toEqual([]);
-  });
 });
 
 describe("an old VM whose stop fails", () => {

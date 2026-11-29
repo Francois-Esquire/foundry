@@ -109,12 +109,13 @@ import { createSkillRegistry, defineSkill } from "@foundry/agents/skills";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
 import { normalizeSandboxPath } from "@foundry/sandbox";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
-import { Workflow } from "@foundry/workflows";
+import { Step, Workflow, workflowHandler } from "@foundry/workflows";
 import {
   claimRun,
   deleteJob,
   enqueueJob,
   nextWakeAt,
+  Queue,
   recoverExpiredLeases,
   renewLease,
   resolveSuspension,
@@ -122,6 +123,7 @@ import {
   yieldRun,
 } from "@foundry/queue";
 import { createQueueClient } from "@foundry/queue/client";
+import { QueueStore } from "@foundry/queue/store";
 import { makeMemoryQueueStore } from "@foundry/queue/store/memory";
 import {
   DEFAULT_CLAIM_TTL_MS,
@@ -134,7 +136,7 @@ import {
 } from "@foundry/scheduling";
 import { statelessQueueDispatch } from "@foundry/scheduling/queue";
 import { makeMemoryScheduleStore } from "@foundry/scheduling/store/memory";
-import { Effect, Exit } from "effect";
+import { Effect, Exit, Layer } from "effect";
 import { defineWorkspace, step, workflow } from ${JSON.stringify(MARBLES_DIST_INDEX)};
 import {
   CommandError,
@@ -798,6 +800,134 @@ globalThis.__smokeResult = (async () => {
   const wfOutput = await wf.run();
   await wf.dispose();
 
+  const wfChecks = await Effect.runPromise(
+    Effect.gen(function* () {
+      let stepACalls = 0;
+      const wfQueueStore = yield* makeMemoryQueueStore;
+      const wfLayer = Queue.layer({ syncIntervalMs: 0 }).pipe(
+        Layer.provide(Layer.succeed(QueueStore, wfQueueStore))
+      );
+      const replayOutput = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const queue = yield* Queue;
+          yield* queue.register(
+            "iso-replay",
+            workflowHandler(() =>
+              Step.create<null, { readonly a: number; readonly b: number }>({
+                execute: async (_input, ctx) => {
+                  await ctx.next();
+                  return {
+                    a: ctx.resultOf<number>("stepA") ?? 0,
+                    b: ctx.resultOf<number>("stepB") ?? 0,
+                  };
+                },
+                input: null,
+                name: "iso-replay",
+              })
+                .step<null, number>({
+                  execute: async () => {
+                    stepACalls += 1;
+                    return 10;
+                  },
+                  input: null,
+                  name: "stepA",
+                })
+                .step<null, number>({
+                  execute: async (_input, ctx) => {
+                    const delta = await ctx.suspend<number>({
+                      kind: "approval",
+                      name: "approve",
+                      reason: "need approval",
+                      request: { step: "stepB" },
+                    });
+                    return (ctx.resultOf<number>("stepA") ?? 0) + delta;
+                  },
+                  input: null,
+                  name: "stepB",
+                })
+            )
+          );
+          const job = yield* queue.submit({ handler: { name: "iso-replay" } });
+          let pending = yield* queue.listSuspensions({ state: "pending" });
+          for (let attempt = 0; attempt < 50 && pending.length === 0; attempt += 1) {
+            yield* Effect.sleep(5);
+            pending = yield* queue.listSuspensions({ state: "pending" });
+          }
+          const suspension = pending[0];
+          if (suspension === undefined) {
+            throw new Error("expected pending suspension in isolate replay test");
+          }
+          yield* queue.resolveSuspension(suspension.id, 32, {
+            expectedRevision: suspension.revision,
+          });
+          const settled = yield* queue.awaitJob(job.id);
+          return settled.state.kind === "complete" ? settled.state.output : null;
+        }).pipe(Effect.provide(wfLayer))
+      );
+
+      let stepSignalAborted = false;
+      const abortController = new AbortController();
+      const abortHandler = workflowHandler(() =>
+        Step.create<null, string>({
+          execute: (_input, ctx) =>
+            new Promise<string>((_resolve, reject) => {
+              ctx.signal.addEventListener(
+                "abort",
+                () => {
+                  stepSignalAborted = ctx.signal.aborted;
+                  reject(new Error("step-aborted"));
+                },
+                { once: true }
+              );
+              setTimeout(() => abortController.abort("isolate-abort"), 0);
+            }),
+          input: null,
+          name: "iso-abort",
+        })
+      );
+      const abortExit = yield* Effect.exit(
+        abortHandler({
+          checkpoint: undefined,
+          job: {
+            createdAt: 0,
+            handler: { name: "iso-abort" },
+            id: "jb-iso-abort",
+            input: null,
+            links: {},
+            policy: {},
+            pool: "default",
+            state: { attempt: 1, kind: "active", runId: "rn-iso-abort" },
+          },
+          resolutions: new Map(),
+          run: {
+            attempt: 1,
+            id: "rn-iso-abort",
+            jobId: "jb-iso-abort",
+            pool: "default",
+            revision: 1,
+            startedAt: 0,
+            state: {
+              kind: "running",
+              lease: {
+                claimedAt: 0,
+                owner: { host: "iso", instanceId: "iso-1", pid: 1, started: null },
+              },
+            },
+          },
+          saveCheckpoint: () => Effect.void,
+          signal: abortController.signal,
+        })
+      );
+
+      return {
+        abortFailed: Exit.isFailure(abortExit),
+        replayOutput,
+        stepACalls,
+        stepSignalAborted,
+      };
+    })
+  );
+
   const queueResult = await Effect.runPromise(
     Effect.gen(function* () {
       const queueStore = yield* makeMemoryQueueStore;
@@ -982,6 +1112,7 @@ globalThis.__smokeResult = (async () => {
     taskId: createdTask.id,
     usageChecks,
     usageReady: usageSnapshot.name === "smoke-account",
+    wfChecks,
     wfOutput,
     workspacesCount: listedWorkspaces.items.length,
   };
@@ -1244,6 +1375,12 @@ describe("Non-Node V8 isolate smoke test", () => {
         snapshotName: "smoke-account",
       },
       usageReady: true,
+      wfChecks: {
+        abortFailed: true,
+        replayOutput: { a: 10, b: 42 },
+        stepACalls: 1,
+        stepSignalAborted: true,
+      },
       wfOutput: 42,
       workspacesCount: 0,
     });

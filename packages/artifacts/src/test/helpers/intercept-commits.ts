@@ -1,4 +1,4 @@
-import type { ArtifactStore, ArtifactStoreWrite } from "../store";
+import type { ArtifactStore, ArtifactStoreWrite } from "../../store";
 import { isTransactional } from "./transactional";
 
 export type CommitInterceptor = (
