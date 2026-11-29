@@ -1,23 +1,31 @@
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
 import { INITIAL_REVISION } from "@foundry/lib/revision";
 import { SQLITE_D1_MAX_PARAMETERS } from "@foundry/lib/sqlite";
+import {
+  type ChildScript,
+  startScript,
+} from "@foundry/lib/testing/child-script";
+import { execInAnotherProcess } from "@foundry/lib/testing/sqlite-process";
 import { toIsoString } from "@foundry/lib/time";
-import { eq, getTableColumns, sql } from "drizzle-orm";
+import { type Task, type TaskEvent, type TaskId, Tasks } from "@foundry/tasks";
+import type { TaskStore, TaskStoreWrite } from "@foundry/tasks/store";
+import { SqliteTaskStore } from "@foundry/tasks/store/sqlite";
+import { tasks as taskRows } from "@foundry/tasks/store/tables";
+import { eq, sql } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { describe, expect, expectTypeOf, test } from "vitest";
-import type { z } from "zod";
-import { loadSnapshot } from "../load";
-import type {
-  Task,
-  TaskDependency,
-  TaskEvent,
-  TaskId,
-  TaskStoreWrite,
-} from "../schema";
-import { taskDependencySchema, taskObjectSchema } from "../schema";
-import { SqliteTaskStore } from "../store/sqlite";
-import { taskDependencies, tasks, taskTables } from "../store/tables";
-import { Tasks } from "../tasks";
+import { describe, expect, test } from "vitest";
 import { libsqlDatabases } from "./helpers/sqlite";
+
+const LOCKED = /locked|busy/i;
+
+async function loadSnapshot(store: TaskStore) {
+  const [rows, dependencies] = await Promise.all([
+    store.list(),
+    store.listDependencies(),
+  ]);
+  return { dependencies, tasks: rows };
+}
 
 const BASE_TIME = Date.parse("2026-11-01T00:00:00.000Z");
 const clock = () => BASE_TIME;
@@ -173,8 +181,8 @@ describe("SqliteTaskStore", () => {
       onCommit: async (transaction, write) => {
         const rows = await transaction
           .select()
-          .from(tasks)
-          .where(eq(tasks.scope, "host"));
+          .from(taskRows)
+          .where(eq(taskRows.scope, "host"));
         seen.push({ rows: rows.length, write });
         for (const event of write.events ?? []) {
           await transaction.insert(changes).values({ event });
@@ -310,7 +318,7 @@ describe("SqliteTaskStore", () => {
         await attempt(() => outer.listDependencies());
         await attempt(() => outer.commit({}));
         await attempt(() => outer.transaction(() => Promise.resolve()));
-        await transaction.select().from(tasks);
+        await transaction.select().from(taskRows);
       },
       scope: "s",
     });
@@ -449,36 +457,170 @@ describe("SqliteTaskStore", () => {
   });
 });
 
-describe("task tables", () => {
-  test("hold each persisted record field (depth is derived from path on hydration), plus scope and position, and export taskTables", () => {
-    expect(taskTables).toEqual([tasks, taskDependencies]);
-    const { depth: _depth, ...persistedShape } = taskObjectSchema.shape;
-    expect(columnsOf(tasks)).toEqual(fieldsOf(persistedShape));
-    expect(columnsOf(taskDependencies)).toEqual(
-      fieldsOf(taskDependencySchema.unwrap().shape)
-    );
-    expectTypeOf<
-      Readonly<Omit<typeof tasks.$inferSelect, "position" | "scope">>
-    >().toEqualTypeOf<Omit<Task, "depth">>();
-    expectTypeOf<
-      Readonly<Omit<typeof taskDependencies.$inferSelect, "position" | "scope">>
-    >().toEqualTypeOf<TaskDependency>();
+function storedTask(name: string, title = name): Task {
+  return {
+    createdAt: BASE_TIME,
+    depth: 0,
+    description: null,
+    id: id(name),
+    metadata: {},
+    parentId: null,
+    path: "000001",
+    revision: INITIAL_REVISION,
+    settledAt: null,
+    status: "open",
+    tags: [],
+    title,
+    updatedAt: BASE_TIME,
+  };
+}
+
+describe.each([
+  ["memory", memory],
+  ["file", files],
+] as const)(
+  "two Tasks over one SqliteTaskStore (%s)",
+  (_location, databases) => {
+    test("cannot close a cycle between them", async () => {
+      const store = new SqliteTaskStore({
+        database: await databases.open(),
+        scope: "s",
+      });
+      const first = new Tasks({ clock, store });
+      const second = new Tasks({ clock, store });
+      const a = await first.create({ title: "A" });
+      const b = await first.create({ title: "B" });
+
+      const results = await Promise.allSettled([
+        first.addDependency(a.id, b.id),
+        second.addDependency(b.id, a.id),
+      ]);
+
+      expect(
+        results.map((result) =>
+          result.status === "fulfilled"
+            ? "fulfilled"
+            : (result.reason as { code?: string }).code
+        )
+      ).toEqual(["fulfilled", "cycle"]);
+      expect(await store.listDependencies()).toHaveLength(1);
+    });
+  }
+);
+
+describe("a snapshot read in a transaction against another connection to its file", () => {
+  test("is one state: a commit cannot land between its two reads", async () => {
+    const database = await files.open();
+    let attempted: string | undefined;
+    const reader = files.connect(database, {
+      onQuery: (query) => {
+        if (
+          attempted === undefined &&
+          query.includes('from "task_dependencies"')
+        ) {
+          attempted = execInAnotherProcess(files.path(database), [
+            "BEGIN IMMEDIATE",
+            `INSERT INTO tasks (created_at, description, id, metadata, parent_id, path, position, revision, scope, settled_at, status, tags, title, updated_at)
+                VALUES (${BASE_TIME}, NULL, 'b', '{}', NULL, '000002', 2, 1, 's', NULL, 'open', '[]', 'b', ${BASE_TIME})`,
+            "INSERT INTO task_dependencies (depends_on_id, position, scope, task_id) VALUES ('b', 1, 's', 'a')",
+            "COMMIT",
+          ]);
+        }
+      },
+    });
+    const store = new SqliteTaskStore({ database, scope: "s" });
+    await store.commit({ putTasks: [storedTask("a")] });
+
+    const snapshot = await new SqliteTaskStore({
+      database: reader,
+      scope: "s",
+    }).transaction((view) => loadSnapshot(view));
+
+    expect(attempted).toMatch(LOCKED);
+    expect(snapshot).toEqual({ dependencies: [], tasks: [storedTask("a")] });
   });
 });
 
-function columnsOf(table: typeof tasks | typeof taskDependencies) {
-  const { position, scope, ...columns } = getTableColumns(table);
-  expect([position.notNull, scope.notNull]).toEqual([true, true]);
-  return Object.fromEntries(
-    Object.entries(columns).map(([key, column]) => [key, !column.notNull])
-  );
-}
+describe("a transaction against another connection to its file", () => {
+  test("a second client in this process is refused, and lands nothing", async () => {
+    const database = await files.open();
+    const store = new SqliteTaskStore({ database, scope: "s" });
+    const elsewhere = new SqliteTaskStore({
+      database: files.connect(database),
+      scope: "s",
+    });
+    const a = storedTask("a");
+    await store.commit({ putTasks: [a] });
 
-function fieldsOf(shape: Readonly<Record<string, z.ZodType>>) {
-  return Object.fromEntries(
-    Object.entries(shape).map(([key, field]) => [
-      key,
-      field.safeParse(null).success,
-    ])
-  );
+    const outcome = await store.transaction(async (view) => {
+      const refused = await elsewhere
+        .commit({ putTasks: [storedTask("a", "outside")] })
+        .then(
+          () => "landed",
+          (error: unknown) => String(error)
+        );
+      const after = await view.get(a.id);
+      await view.commit({ putTasks: [storedTask("a", "inside")] });
+      return { after, refused };
+    });
+
+    expect(outcome.refused).toContain("SQLITE_BUSY");
+    expect(outcome.after).toEqual(a);
+    expect(await elsewhere.get(a.id)).toEqual(storedTask("a", "inside"));
+  });
+
+  test("another process's write is held off, then lands after it commits", async () => {
+    const database = files.connect(await files.open(), { busyTimeout: 5000 });
+    const store = new SqliteTaskStore({ database, scope: "s" });
+    const a = storedTask("a");
+    await store.commit({ putTasks: [a] });
+    let writer: ChildScript | undefined;
+
+    try {
+      const outcome = await store.transaction(async (view) => {
+        writer = await startScript(WRITER, [
+          pathToFileURL(
+            createRequire(import.meta.url).resolve("@libsql/client")
+          ).href,
+          `file:${files.path(database)}`,
+          "outside",
+        ]);
+        const probe = await writer.line();
+        const after = await view.get(a.id);
+        await view.commit({ putTasks: [storedTask("a", "inside")] });
+        return { after, probe, writer };
+      });
+
+      expect(outcome.probe).toMatch(LOCKED);
+      expect(outcome.after).toEqual(a);
+      expect(await outcome.writer.line()).toBe("written");
+      await outcome.writer.exited();
+      expect(await store.get(a.id)).toEqual(storedTask("a", "outside"));
+    } finally {
+      await writer?.stop();
+    }
+  });
+});
+
+const WRITER = `const [client, url, title] = process.argv.slice(2);
+const { createClient } = await import(client);
+const probe = createClient({ url });
+try {
+  const attempt = await probe.transaction("write");
+  await attempt.rollback();
+  console.log("free");
+} catch (error) {
+  console.log(String(error));
+} finally {
+  probe.close();
 }
+const db = createClient({ url, timeout: 10000 });
+const transaction = await db.transaction("write");
+await transaction.execute({
+  sql: "UPDATE tasks SET title = ? WHERE scope = 's' AND id = 'a'",
+  args: [title],
+});
+await transaction.commit();
+db.close();
+console.log("written");
+`;

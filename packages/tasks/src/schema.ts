@@ -105,7 +105,7 @@ export type Task = Readonly<z.infer<typeof taskSchema>>;
 
 const storedTask = taskSchema.readonly();
 
-export const taskDependencySchema = z
+const taskDependencySchema = z
   .strictObject({ dependsOnId: taskIdSchema, taskId: taskIdSchema })
   .readonly();
 export type TaskDependency = z.infer<typeof taskDependencySchema>;
@@ -121,7 +121,7 @@ const taskDeltaSchema = z
   .readonly();
 export type TaskDelta = z.infer<typeof taskDeltaSchema>;
 
-export const taskEventSchema = z
+const taskEventSchema = z
   .strictObject({
     at: z.iso.datetime(),
     dependencies: z
@@ -134,12 +134,12 @@ export const taskEventSchema = z
   .readonly();
 export type TaskEvent = z.infer<typeof taskEventSchema>;
 
-export const taskSnapshotSchema = z
+const taskSnapshotSchema = z
   .strictObject({ dependencies, tasks: z.array(storedTask).readonly() })
   .readonly();
 export type TaskSnapshot = z.infer<typeof taskSnapshotSchema>;
 
-export const taskStoreWriteSchema = z
+const taskStoreWriteSchema = z
   .strictObject({
     deleteDependencies: dependencies.exactOptional(),
     deleteTasks: z.array(taskIdSchema).readonly().exactOptional(),
