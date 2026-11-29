@@ -165,10 +165,13 @@ import {
   type PlatformHost,
   platformHost,
   settings,
-  WEATHER,
   weatherProvider,
 } from "./helpers/platform-host";
-import { publishedModule, weatherRequest } from "./helpers/published-module";
+import {
+  publishedModule,
+  WEATHER,
+  weatherRequest,
+} from "./helpers/published-module";
 import { faultySourceRegistry } from "./helpers/source-faulty-registry";
 import {
   addBlob,

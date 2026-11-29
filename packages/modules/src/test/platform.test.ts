@@ -17,10 +17,9 @@ import {
   type PlatformHost,
   platformHost,
   settings,
-  WEATHER,
   weatherProvider,
 } from "./helpers/platform-host";
-import { weatherRequest } from "./helpers/published-module";
+import { WEATHER, weatherRequest } from "./helpers/published-module";
 
 const hosts: PlatformHost[] = [];
 
