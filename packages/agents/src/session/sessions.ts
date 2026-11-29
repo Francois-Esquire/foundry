@@ -471,7 +471,7 @@ export function foldSet(
   return prior ? [prior, ...pending] : pending;
 }
 
-export function newSessionRecord(
+function newSessionRecord(
   input: CreateSessionInput = {},
   now: number = Date.now(),
   id: () => string = generateId
@@ -490,7 +490,7 @@ export function newSessionRecord(
   };
 }
 
-export function patchSessionRecord(
+function patchSessionRecord(
   current: SessionRecord,
   patch: UpdateSessionInput,
   now: number = Date.now()
@@ -503,7 +503,7 @@ export function patchSessionRecord(
   };
 }
 
-export function newSessionMessage(
+function newSessionMessage(
   input: CreateMessageInput,
   now: number = Date.now(),
   id: () => string = generateId
@@ -521,7 +521,7 @@ export function newSessionMessage(
   };
 }
 
-export function patchSessionMessage(
+function patchSessionMessage(
   current: SessionMessage,
   patch: UpdateMessageInput,
   now: number = systemClock()

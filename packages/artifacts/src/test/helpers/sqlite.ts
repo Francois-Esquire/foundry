@@ -1,16 +1,15 @@
 import {
-  type DatabaseLocation,
-  type LibsqlDatabases,
-  libsqlDatabases as openLibsqlDatabases,
-} from "@foundry/lib/testing/sqlite";
-
-import {
   artifactBlobChunks,
   artifactBlobs,
   artifactContentBlobs,
   artifactContents,
   artifacts,
-} from "../../store/tables";
+} from "@foundry/artifacts/store/tables";
+import {
+  type DatabaseLocation,
+  type LibsqlDatabases,
+  libsqlDatabases as openLibsqlDatabases,
+} from "@foundry/lib/testing/sqlite";
 
 export type {
   DatabaseLocation,

@@ -29,13 +29,20 @@ export class ModuleCheckoutError extends Error {
   }
 }
 
+export interface NodeModuleCheckouts extends ModuleCheckouts {
+  ensure(input: {
+    readonly version: Pick<ModuleVersion, "contentId" | "digest" | "moduleId">;
+    readonly signal?: AbortSignal;
+  }): Promise<{ readonly hostPath: string }>;
+}
+
 export function createModuleCheckouts(options: {
   readonly root: string;
   readonly artifacts: Pick<ArtifactSubstrate, "getContent" | "readFile">;
-}): ModuleCheckouts {
+}): NodeModuleCheckouts {
   const root = path.resolve(options.root);
   const turns = new KeyedQueue<string>();
-  const checkouts: ModuleCheckouts = {
+  const checkouts: NodeModuleCheckouts = {
     ensure: ({ version, signal }) =>
       turns.run(directoryName(version.digest), () => ensure(version, signal)),
   };

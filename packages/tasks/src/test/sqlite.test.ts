@@ -1,0 +1,626 @@
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
+import { INITIAL_REVISION } from "@foundry/lib/revision";
+import { SQLITE_D1_MAX_PARAMETERS } from "@foundry/lib/sqlite";
+import {
+  type ChildScript,
+  startScript,
+} from "@foundry/lib/testing/child-script";
+import { execInAnotherProcess } from "@foundry/lib/testing/sqlite-process";
+import { toIsoString } from "@foundry/lib/time";
+import { type Task, type TaskEvent, type TaskId, Tasks } from "@foundry/tasks";
+import type { TaskStore, TaskStoreWrite } from "@foundry/tasks/store";
+import { SqliteTaskStore } from "@foundry/tasks/store/sqlite";
+import { tasks as taskRows } from "@foundry/tasks/store/tables";
+import { eq, sql } from "drizzle-orm";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { describe, expect, test } from "vitest";
+import { libsqlDatabases } from "./helpers/sqlite";
+
+const LOCKED = /locked|busy/i;
+
+async function loadSnapshot(store: TaskStore) {
+  const [rows, dependencies] = await Promise.all([
+    store.list(),
+    store.listDependencies(),
+  ]);
+  return { dependencies, tasks: rows };
+}
+
+const BASE_TIME = Date.parse("2026-11-01T00:00:00.000Z");
+const clock = () => BASE_TIME;
+const id = (value: string) => value as TaskId;
+
+const UNSTORABLE: [string, (plain: string) => string][] = [
+  ["U+0000", (plain) => `${plain}\u0000tail`],
+  ["a lone high surrogate", (plain) => `${plain}\uD800`],
+  ["a lone low surrogate", (plain) => `\uDC00${plain}`],
+];
+
+function taskRecord(name: string, overrides: Partial<Task> = {}): Task {
+  const path = overrides.path ?? "000001";
+  return {
+    createdAt: BASE_TIME,
+    depth: overrides.depth ?? path.length / 6 - 1,
+    description: null,
+    id: id(name),
+    metadata: {},
+    parentId: null,
+    path,
+    revision: INITIAL_REVISION,
+    settledAt: null,
+    status: "open",
+    tags: [],
+    title: name,
+    updatedAt: BASE_TIME,
+    ...overrides,
+  };
+}
+const memory = libsqlDatabases("memory");
+const files = libsqlDatabases("file");
+
+const changes = sqliteTable("changes", {
+  event: text("event", { mode: "json" }).notNull(),
+});
+
+async function withChanges() {
+  const database = await memory.open();
+  await database.run(sql`CREATE TABLE "changes" ("event" text NOT NULL)`);
+  return database;
+}
+
+describe("SqliteTaskStore", () => {
+  test("refuses an empty scope", async () => {
+    const database = await memory.open();
+    expect(() => new SqliteTaskStore({ database, scope: "" })).toThrow(
+      RangeError
+    );
+  });
+
+  test.each(UNSTORABLE)(
+    "refuses, before writing anything, %s in a text field, naming it",
+    async (_kind, bad) => {
+      let committed = 0;
+      const store = new SqliteTaskStore({
+        database: await memory.open(),
+        onCommit: () => {
+          committed += 1;
+          return Promise.resolve();
+        },
+        scope: "s",
+      });
+      const backlog = new Tasks({ clock, store });
+      const kept = await backlog.create({ title: "kept" });
+      const before = await loadSnapshot(store);
+      const refusals: [TaskStoreWrite, string][] = [
+        [{ putTasks: [{ ...kept, title: bad("title") }] }, "putTasks[0].title"],
+        [
+          { putTasks: [kept, { ...kept, description: bad("d"), id: id("b") }] },
+          "putTasks[1].description",
+        ],
+        [{ putTasks: [{ ...kept, id: id(bad("id")) }] }, "putTasks[0].id"],
+        [
+          { putTasks: [{ ...kept, parentId: id(bad("parent")) }] },
+          "putTasks[0].parentId",
+        ],
+        [{ putTasks: [{ ...kept, path: bad("000001") }] }, "putTasks[0].path"],
+        [
+          {
+            deleteTasks: [kept.id],
+            putDependencies: [{ dependsOnId: id(bad("t")), taskId: kept.id }],
+          },
+          "putDependencies[0].dependsOnId",
+        ],
+      ];
+      for (const [write, field] of refusals) {
+        await expect(store.commit(write)).rejects.toThrow(
+          `cannot store ${field}: text holding U+0000 or a lone surrogate`
+        );
+        await expect(
+          store.transaction((view) => view.commit(write))
+        ).rejects.toThrow(`cannot store ${field}`);
+      }
+      await expect(backlog.create({ title: bad("via Tasks") })).rejects.toThrow(
+        RangeError
+      );
+
+      expect(committed).toBe(1);
+      expect(await loadSnapshot(store)).toEqual(before);
+      const json = await backlog.create({
+        metadata: { note: bad("m") },
+        tags: [bad("t")],
+        title: "json",
+      });
+      expect(await store.get(json.id)).toEqual(json);
+    }
+  );
+
+  test.each(UNSTORABLE)(
+    "a read or delete by a key holding %s touches no other row",
+    async (_kind, bad) => {
+      const store = new SqliteTaskStore({
+        database: await memory.open(),
+        scope: "s",
+      });
+      const lookalikes = ["\uFFFD", "", "x"].map((name) =>
+        taskRecord(name, { title: `lookalike ${JSON.stringify(name)}` })
+      );
+      const edges = lookalikes.map((record) => ({
+        dependsOnId: record.id,
+        taskId: record.id,
+      }));
+      await store.commit({ putDependencies: edges, putTasks: lookalikes });
+      const key = id(bad("x").slice(0, 2));
+
+      expect(await store.get(key)).toBeNull();
+      expect(await store.get(id(bad("")))).toBeNull();
+      await store.commit({
+        deleteDependencies: [{ dependsOnId: key, taskId: key }],
+        deleteTasks: [key, id(bad(""))],
+      });
+      expect(await loadSnapshot(store)).toEqual({
+        dependencies: edges,
+        tasks: lookalikes,
+      });
+    }
+  );
+
+  test.each(UNSTORABLE)("refuses a scope holding %s", async (_kind, bad) => {
+    const database = await memory.open();
+    expect(
+      () => new SqliteTaskStore({ database, scope: bad("scope") })
+    ).toThrow(RangeError);
+  });
+
+  test("onCommit runs inside the commit, after the store's statements, with the whole write", async () => {
+    const database = await withChanges();
+    const seen: { readonly rows: number; readonly write: TaskStoreWrite }[] =
+      [];
+    const store = new SqliteTaskStore({
+      database,
+      onCommit: async (transaction, write) => {
+        const rows = await transaction
+          .select()
+          .from(taskRows)
+          .where(eq(taskRows.scope, "host"));
+        seen.push({ rows: rows.length, write });
+        for (const event of write.events ?? []) {
+          await transaction.insert(changes).values({ event });
+        }
+      },
+      scope: "host",
+    });
+    const created = await new Tasks({ clock, store }).create({ title: "a" });
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.rows).toBe(1);
+    expect(seen[0]?.write.putTasks).toEqual([created]);
+    const [recorded] = await database.select().from(changes);
+    expect(recorded?.event).toEqual({
+      at: toIsoString(created.createdAt),
+      dependencies: { added: [], removed: [] },
+      id: expect.any(String),
+      tasks: [{ after: created, before: null, id: created.id }],
+      type: "tasks.changed",
+    });
+  });
+
+  test.each([
+    ["memory", memory],
+    ["file", files],
+  ] as const)(
+    "onCommit receives the write as it stood when commit was called, not the caller's object (%s)",
+    async (_location, databases) => {
+      const received: TaskStoreWrite[] = [];
+      const store = new SqliteTaskStore({
+        database: await databases.open(),
+        onCommit: (_transaction, write) => {
+          received.push(write);
+          return Promise.resolve();
+        },
+        scope: "host",
+      });
+      const writeOf = (name: string) => {
+        const record = taskRecord(name, { metadata: { list: ["x"] } });
+        return {
+          events: [
+            {
+              at: toIsoString(record.createdAt),
+              dependencies: { added: [], removed: [] },
+              id: `event-${name}`,
+              tasks: [{ after: { ...record }, before: null, id: record.id }],
+              type: "tasks.changed",
+            } satisfies TaskEvent,
+          ],
+          putTasks: [record],
+        };
+      };
+      const change = (write: ReturnType<typeof writeOf>) => {
+        for (const record of write.putTasks) {
+          Object.assign(record, { title: "changed" });
+          (record.metadata.list as string[]).push("changed");
+        }
+        for (const delta of write.events.flatMap((event) => event.tasks)) {
+          Object.assign(delta.after, { title: "changed" });
+        }
+        write.putTasks.push(taskRecord("late"));
+      };
+
+      const held = Promise.withResolvers<void>();
+      const entered = Promise.withResolvers<void>();
+      const running = store.transaction(async () => {
+        entered.resolve();
+        await held.promise;
+      });
+      await entered.promise;
+      const queued = writeOf("queued");
+      const expected = [structuredClone(queued)];
+      const landing = store.commit(queued);
+      change(queued);
+      held.resolve();
+      await Promise.all([running, landing]);
+      const viewed = writeOf("viewed");
+      expected.push(structuredClone(viewed));
+      await store.transaction(async (view) => {
+        const committed = view.commit(viewed);
+        change(viewed);
+        await committed;
+      });
+
+      expect(received).toEqual(expected);
+      expect(received[0]).not.toBe(queued);
+      expect(received[1]).not.toBe(viewed);
+      expect(await store.list()).toEqual(
+        received.flatMap((write) => write.putTasks ?? [])
+      );
+    }
+  );
+
+  test("onCommit runs for a write that changed nothing, which has no events", async () => {
+    const writes: TaskStoreWrite[] = [];
+    const store = new SqliteTaskStore({
+      database: await memory.open(),
+      onCommit: (_transaction, write) => {
+        writes.push(write);
+        return Promise.resolve();
+      },
+      scope: "host",
+    });
+    const backlog = new Tasks({ clock, store });
+    const task = await backlog.create({ title: "a" });
+    await backlog.update(task.id, { status: "open" });
+
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).not.toHaveProperty("events");
+  });
+
+  test("onCommit calling the store it belongs to is refused at once", async () => {
+    const outcomes: string[] = [];
+    let store: SqliteTaskStore | undefined;
+    const attempt = async (call: () => Promise<unknown>) => {
+      const result = await Promise.race([
+        call().then(
+          () => "resolved",
+          (error: unknown) => String(error)
+        ),
+        new Promise<string>((resolve) => {
+          setTimeout(() => resolve("still pending"), 1000);
+        }),
+      ]);
+      outcomes.push(result);
+    };
+    store = new SqliteTaskStore({
+      database: await memory.open(),
+      onCommit: async (transaction) => {
+        const outer = store as SqliteTaskStore;
+        await attempt(() => outer.get(id("a")));
+        await attempt(() => outer.list());
+        await attempt(() => outer.listDependencies());
+        await attempt(() => outer.commit({}));
+        await attempt(() => outer.transaction(() => Promise.resolve()));
+        await transaction.select().from(taskRows);
+      },
+      scope: "s",
+    });
+
+    const created = await new Tasks({ clock, store }).create({ title: "a" });
+
+    expect(outcomes).toHaveLength(5);
+    for (const outcome of outcomes) {
+      expect(outcome).toContain("ReentrantCallError");
+      expect(outcome).toContain("the transaction passed to onCommit");
+    }
+    expect(await store.get(created.id)).toEqual(created);
+  });
+
+  test("a throwing onCommit rolls back the store's statements and its own", async () => {
+    const database = await withChanges();
+    const store = new SqliteTaskStore({
+      database,
+      onCommit: async (transaction, write) => {
+        for (const event of write.events ?? []) {
+          await transaction.insert(changes).values({ event });
+        }
+        throw new Error("host refused");
+      },
+      scope: "host",
+    });
+
+    await expect(
+      new Tasks({ clock, store }).create({ title: "a" })
+    ).rejects.toThrow("host refused");
+    expect(await loadSnapshot(store)).toEqual({ dependencies: [], tasks: [] });
+    expect(await database.select().from(changes)).toEqual([]);
+  });
+
+  test("a host transaction can be the database, so a commit joins it", async () => {
+    const database = await memory.open();
+    const task = await new Tasks({ clock }).create({ title: "a" });
+
+    await expect(
+      database.transaction(async (transaction) => {
+        const joined = new SqliteTaskStore({
+          database: transaction,
+          scope: "s",
+        });
+        await joined.commit({ putTasks: [task] });
+        expect(await joined.get(task.id)).toEqual(task);
+        throw new Error("host rolled back");
+      })
+    ).rejects.toThrow("host rolled back");
+    expect(
+      await loadSnapshot(new SqliteTaskStore({ database, scope: "s" }))
+    ).toEqual({ dependencies: [], tasks: [] });
+  });
+
+  test("one write can carry thousands of tasks and edges", async () => {
+    const store = new SqliteTaskStore({
+      database: await memory.open(),
+      scope: "s",
+    });
+    const records = Array.from({ length: 4000 }, (_, index) => ({
+      createdAt: BASE_TIME,
+      depth: 0,
+      description: null,
+      id: `t${index}` as TaskId,
+      metadata: {},
+      parentId: null,
+      path: String(index + 1).padStart(6, "0"),
+      revision: INITIAL_REVISION,
+      settledAt: null,
+      status: "open" as const,
+      tags: [],
+      title: `t${index}`,
+      updatedAt: BASE_TIME,
+    }));
+    const edges = records.slice(1).map((task) => ({
+      dependsOnId: records[0]?.id as TaskId,
+      taskId: task.id,
+    }));
+    await store.commit({ putDependencies: edges, putTasks: records });
+    const stored = await loadSnapshot(store);
+    expect(stored.tasks.map((task) => task.id)).toEqual(
+      records.map((task) => task.id)
+    );
+    expect(stored.dependencies).toHaveLength(edges.length);
+    await store.commit({
+      deleteDependencies: edges,
+      deleteTasks: records.map((task) => task.id),
+    });
+
+    expect(await loadSnapshot(store)).toEqual({ dependencies: [], tasks: [] });
+  });
+
+  test("batches writes, dependency lookups, and deletes within maxParameters (D1 100-param cap)", async () => {
+    const store = new SqliteTaskStore({
+      database: await memory.open(),
+      maxParameters: SQLITE_D1_MAX_PARAMETERS,
+      scope: "d1",
+    });
+    const records = Array.from({ length: 120 }, (_, index) =>
+      taskRecord(`d1-${index}`)
+    );
+    const edges = records.slice(1).map((task) => ({
+      dependsOnId: records[0]?.id as TaskId,
+      taskId: task.id,
+    }));
+
+    await store.commit({ putDependencies: edges, putTasks: records });
+    expect(await store.list({ status: "open" })).toHaveLength(120);
+    const deps = await store.dependenciesOf(records.map((task) => task.id));
+    expect(deps).toHaveLength(edges.length);
+
+    await store.commit({
+      deleteDependencies: edges,
+      deleteTasks: records.map((task) => task.id),
+    });
+    expect(await loadSnapshot(store)).toEqual({ dependencies: [], tasks: [] });
+  });
+
+  test("a file database keeps its records for the next connection", async () => {
+    const first = await files.open();
+    const tasksOnFile = new Tasks({
+      clock,
+      store: new SqliteTaskStore({ database: first, scope: "s" }),
+    });
+    const a = await tasksOnFile.create({ title: "a" });
+    const b = await tasksOnFile.create({ dependsOn: [a.id], title: "b" });
+    const reopened = await files.reopen(first);
+    expect(
+      await loadSnapshot(
+        new SqliteTaskStore({ database: reopened, scope: "s" })
+      )
+    ).toEqual({
+      dependencies: [{ dependsOnId: a.id, taskId: b.id }],
+      tasks: [a, b],
+    });
+  });
+});
+
+function storedTask(name: string, title = name): Task {
+  return {
+    createdAt: BASE_TIME,
+    depth: 0,
+    description: null,
+    id: id(name),
+    metadata: {},
+    parentId: null,
+    path: "000001",
+    revision: INITIAL_REVISION,
+    settledAt: null,
+    status: "open",
+    tags: [],
+    title,
+    updatedAt: BASE_TIME,
+  };
+}
+
+describe.each([
+  ["memory", memory],
+  ["file", files],
+] as const)(
+  "two Tasks over one SqliteTaskStore (%s)",
+  (_location, databases) => {
+    test("cannot close a cycle between them", async () => {
+      const store = new SqliteTaskStore({
+        database: await databases.open(),
+        scope: "s",
+      });
+      const first = new Tasks({ clock, store });
+      const second = new Tasks({ clock, store });
+      const a = await first.create({ title: "A" });
+      const b = await first.create({ title: "B" });
+
+      const results = await Promise.allSettled([
+        first.addDependency(a.id, b.id),
+        second.addDependency(b.id, a.id),
+      ]);
+
+      expect(
+        results.map((result) =>
+          result.status === "fulfilled"
+            ? "fulfilled"
+            : (result.reason as { code?: string }).code
+        )
+      ).toEqual(["fulfilled", "cycle"]);
+      expect(await store.listDependencies()).toHaveLength(1);
+    });
+  }
+);
+
+describe("a snapshot read in a transaction against another connection to its file", () => {
+  test("is one state: a commit cannot land between its two reads", async () => {
+    const database = await files.open();
+    let attempted: string | undefined;
+    const reader = files.connect(database, {
+      onQuery: (query) => {
+        if (
+          attempted === undefined &&
+          query.includes('from "task_dependencies"')
+        ) {
+          attempted = execInAnotherProcess(files.path(database), [
+            "BEGIN IMMEDIATE",
+            `INSERT INTO tasks (created_at, description, id, metadata, parent_id, path, position, revision, scope, settled_at, status, tags, title, updated_at)
+                VALUES (${BASE_TIME}, NULL, 'b', '{}', NULL, '000002', 2, 1, 's', NULL, 'open', '[]', 'b', ${BASE_TIME})`,
+            "INSERT INTO task_dependencies (depends_on_id, position, scope, task_id) VALUES ('b', 1, 's', 'a')",
+            "COMMIT",
+          ]);
+        }
+      },
+    });
+    const store = new SqliteTaskStore({ database, scope: "s" });
+    await store.commit({ putTasks: [storedTask("a")] });
+
+    const snapshot = await new SqliteTaskStore({
+      database: reader,
+      scope: "s",
+    }).transaction((view) => loadSnapshot(view));
+
+    expect(attempted).toMatch(LOCKED);
+    expect(snapshot).toEqual({ dependencies: [], tasks: [storedTask("a")] });
+  });
+});
+
+describe("a transaction against another connection to its file", () => {
+  test("a second client in this process is refused, and lands nothing", async () => {
+    const database = await files.open();
+    const store = new SqliteTaskStore({ database, scope: "s" });
+    const elsewhere = new SqliteTaskStore({
+      database: files.connect(database),
+      scope: "s",
+    });
+    const a = storedTask("a");
+    await store.commit({ putTasks: [a] });
+
+    const outcome = await store.transaction(async (view) => {
+      const refused = await elsewhere
+        .commit({ putTasks: [storedTask("a", "outside")] })
+        .then(
+          () => "landed",
+          (error: unknown) => String(error)
+        );
+      const after = await view.get(a.id);
+      await view.commit({ putTasks: [storedTask("a", "inside")] });
+      return { after, refused };
+    });
+
+    expect(outcome.refused).toContain("SQLITE_BUSY");
+    expect(outcome.after).toEqual(a);
+    expect(await elsewhere.get(a.id)).toEqual(storedTask("a", "inside"));
+  });
+
+  test("another process's write is held off, then lands after it commits", async () => {
+    const database = files.connect(await files.open(), { busyTimeout: 5000 });
+    const store = new SqliteTaskStore({ database, scope: "s" });
+    const a = storedTask("a");
+    await store.commit({ putTasks: [a] });
+    let writer: ChildScript | undefined;
+
+    try {
+      const outcome = await store.transaction(async (view) => {
+        writer = await startScript(WRITER, [
+          pathToFileURL(
+            createRequire(import.meta.url).resolve("@libsql/client")
+          ).href,
+          `file:${files.path(database)}`,
+          "outside",
+        ]);
+        const probe = await writer.line();
+        const after = await view.get(a.id);
+        await view.commit({ putTasks: [storedTask("a", "inside")] });
+        return { after, probe, writer };
+      });
+
+      expect(outcome.probe).toMatch(LOCKED);
+      expect(outcome.after).toEqual(a);
+      expect(await outcome.writer.line()).toBe("written");
+      await outcome.writer.exited();
+      expect(await store.get(a.id)).toEqual(storedTask("a", "outside"));
+    } finally {
+      await writer?.stop();
+    }
+  });
+});
+
+const WRITER = `const [client, url, title] = process.argv.slice(2);
+const { createClient } = await import(client);
+const probe = createClient({ url });
+try {
+  const attempt = await probe.transaction("write");
+  await attempt.rollback();
+  console.log("free");
+} catch (error) {
+  console.log(String(error));
+} finally {
+  probe.close();
+}
+const db = createClient({ url, timeout: 10000 });
+const transaction = await db.transaction("write");
+await transaction.execute({
+  sql: "UPDATE tasks SET title = ? WHERE scope = 's' AND id = 'a'",
+  args: [title],
+});
+await transaction.commit();
+db.close();
+console.log("written");
+`;

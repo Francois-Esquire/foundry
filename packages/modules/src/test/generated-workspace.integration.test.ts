@@ -4,14 +4,12 @@ import { get } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-
-import { describe, expect, it } from "vitest";
-
-import { buildModuleSdkPack } from "../sdk";
+import { buildModuleSdkPack } from "@foundry/modules/sdk";
 import {
   composeModuleTemplate,
   moduleTemplateBaseIssue,
-} from "../template/compose";
+} from "@foundry/modules/template";
+import { describe, expect, it } from "vitest";
 import { reactModuleBase } from "./helpers/module-base";
 
 const runGeneratedWorkspace =

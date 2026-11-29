@@ -11,7 +11,7 @@ import {
 } from "@foundry/lib/paths";
 import type { Ignore } from "ignore";
 import ignore from "ignore";
-import { assertPositiveLimit, awaitWithSignal, isSignalAbort } from "./abort";
+import { awaitWithSignal, isSignalAbort } from "./abort";
 import { sourceIssueFor, WorkspaceSourceUnavailableError } from "./errors";
 
 const BASELINE_IGNORE_PATTERNS: readonly string[] = [
@@ -88,25 +88,6 @@ function scopedPath(base: string, relativePath: string): string | null {
   return relativePath.startsWith(prefix)
     ? relativePath.slice(prefix.length)
     : null;
-}
-
-export function walkEntries(
-  filesystem: WalkFileSystem,
-  root: string,
-  options: WalkOptions = {}
-): Promise<readonly WalkedEntry[]> {
-  const maxDepth = assertPositiveLimit("maxDepth", options.maxDepth);
-  const maxEntries = assertPositiveLimit("maxEntries", options.maxEntries);
-  const maxFileBytes = assertPositiveLimit(
-    "maxFileBytes",
-    options.maxFileBytes
-  );
-  return walkValidatedEntries(filesystem, root, {
-    ...(maxDepth === undefined ? {} : { maxDepth }),
-    ...(maxEntries === undefined ? {} : { maxEntries }),
-    ...(maxFileBytes === undefined ? {} : { maxFileBytes }),
-    ...(options.signal === undefined ? {} : { signal: options.signal }),
-  });
 }
 
 export async function walkValidatedEntries(
