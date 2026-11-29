@@ -142,6 +142,7 @@ export interface EngineOptions {
   readonly pools?: Readonly<Record<string, PoolConfig>>;
   readonly priceFeed?: PriceFeed;
   readonly print?: (line: string) => void;
+  readonly promptSources?: AgentsDeps["promptSources"];
   readonly providers?: ProviderConfiguration;
   readonly providerUsage?: Usage;
   readonly readFeedMedia?: (path: string) => Promise<Uint8Array>;
@@ -152,7 +153,7 @@ export interface EngineOptions {
   readonly runs?: RunStore;
   readonly sandboxGuest?: SandboxGuestSetup;
   readonly sessions: SessionStore;
-  readonly skills?: (set?: SkillSet) => Promise<Skill[]>;
+  readonly skills?: (set?: SkillSet, workspace?: string) => Promise<Skill[]>;
   readonly spawned?: string;
   readonly state?: string;
   readonly stopOrphans?: CrashRecoveryOptions["stopOrphans"];
@@ -320,8 +321,8 @@ export class Engine {
     const resolveAgentId = (
       agent: AgentLike<Output.Output>
     ): string | undefined => this.#catalog?.agentIdOf(agent);
-    const declaredAgents = (): ReadonlySet<string> =>
-      this.#catalog?.agentNames?.() ?? new Set();
+    const declaredAgents = (): ReadonlySet<string> | undefined =>
+      this.#catalog?.agentNames?.();
     this.workspaceId = workspaceId;
     this.context = contextOf(
       options,
