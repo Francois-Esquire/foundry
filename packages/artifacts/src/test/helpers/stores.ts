@@ -5,7 +5,7 @@ import { JsonArtifactStore } from "@foundry/artifacts/node";
 import type { ArtifactStore } from "@foundry/artifacts/store";
 import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import { SqliteArtifactStore } from "@foundry/artifacts/store/sqlite";
-import { createTables } from "@foundry/lib/testing/sqlite";
+import { createTables } from "@foundry/lib/testing";
 import { createClient } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
 import { onTestFinished } from "vitest";

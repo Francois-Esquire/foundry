@@ -5,7 +5,7 @@ export default defineConfig({
     projects: [
       {
         test: {
-          exclude: ["src/test/**/*.integration.test.ts"],
+          exclude: ["src/test/integration/**"],
           globals: true,
           include: ["src/test/**/*.test.ts"],
           maxWorkers: process.env.CI ? 2 : undefined,
@@ -15,8 +15,9 @@ export default defineConfig({
       },
       {
         test: {
+          globalSetup: ["src/test/setup.integration.ts"],
           globals: true,
-          include: ["src/test/**/*.integration.test.ts"],
+          include: ["src/test/integration/**/*.test.ts"],
           name: "integration",
         },
       },

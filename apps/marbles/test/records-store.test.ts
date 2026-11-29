@@ -8,7 +8,7 @@ import type {
   TaskStoreWrite,
 } from "@foundry/tasks";
 import { taskId } from "@foundry/tasks";
-import { describeTaskStore } from "@foundry/tasks/testing/store";
+import { describeTaskStore } from "@foundry/tasks/testing";
 import { afterAll, describe, expect, it } from "vitest";
 import { openWorkspaceRecords } from "~/database/managed";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";

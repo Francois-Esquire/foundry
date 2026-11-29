@@ -17,8 +17,11 @@ import {
   UNSTORABLE_TEXT,
   whyUnstorable,
 } from "@foundry/lib/sqlite";
-import { libsqlDatabases, tableStatements } from "@foundry/lib/testing/sqlite";
-import { execInAnotherProcess } from "@foundry/lib/testing/sqlite-process";
+import {
+  execInAnotherProcess,
+  libsqlDatabases,
+  tableStatements,
+} from "@foundry/lib/testing";
 import { asc, eq, sql } from "drizzle-orm";
 import type { LibSQLDatabase } from "drizzle-orm/libsql";
 import {
