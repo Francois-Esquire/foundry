@@ -1,233 +1,140 @@
-import { describe, expect, test } from "vitest";
 import {
+  asyncScope,
   createPassThroughAsyncScope,
-  asyncScope as defaultAsyncScope,
-} from "../async-scope";
-import { createNodeAsyncScope } from "../node/async-scope";
-import { ReentrantCallError, Turns } from "../turns";
+} from "@foundry/lib/async-scope";
+import { ReentrantCallError, type Turn, Turns } from "@foundry/lib/turns";
+import { describe, expect, it } from "vitest";
 
-const advice = "use the view you were given";
+const ADVICE = "use the view you were given";
 
-describe("AsyncScope", () => {
-  test("pass-through scope runs work without propagating ambient state", () => {
-    const scope = createPassThroughAsyncScope<string>();
-    expect(scope.get()).toBeUndefined();
-    const seen = scope.run("active", () => scope.get());
-    expect(seen).toBeUndefined();
-  });
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-  test("node scope propagates ambient state across async boundaries", async () => {
-    const scope = createNodeAsyncScope<string>();
-    expect(scope.get()).toBeUndefined();
-    const seen = await scope.run("active", async () => {
-      await Promise.resolve();
-      return scope.get();
+const scopes = [
+  ["the default guarded scope", () => undefined, true],
+  ["a pass-through scope", () => createPassThroughAsyncScope<Turn>(), false],
+] as const;
+
+describe.each(scopes)("turns on %s", (_, scope, guarded) => {
+  it("runs operations one at a time, in call order, past failures and cancelled waiters", async () => {
+    const turns = new Turns(ADVICE, scope());
+    const order: string[] = [];
+    const { promise: gate, resolve: open } = Promise.withResolvers<void>();
+    const step = (name: string, fail = false) =>
+      turns.run(async () => {
+        order.push(`${name} start`);
+        await Promise.resolve();
+        order.push(`${name} end`);
+        if (fail) {
+          throw new Error(name);
+        }
+        return name;
+      });
+    const controller = new AbortController();
+    const cancelled = new Error("cancelled while waiting");
+
+    expect(turns.reentrancyGuarded, "guarded").toBe(guarded);
+    const held = turns.run(async () => {
+      order.push("held start");
+      await gate;
+      order.push("held end");
+      return "held";
     });
-    expect(seen).toBe("active");
-    expect(scope.get()).toBeUndefined();
+    const waiting = turns.run(() => order.push("never"), {
+      signal: controller.signal,
+    });
+    const steps = [step("a"), step("b", true), step("c")];
+    const syncValue = turns.run(() => "plain value");
+    controller.abort(cancelled);
+    await expect(waiting, "cancelled waiter").rejects.toBe(cancelled);
+    await tick();
+    expect(order, "while held").toEqual(["held start"]);
+    await expect(
+      turns.run(() => "late", { signal: AbortSignal.abort(cancelled) }),
+      "already aborted"
+    ).rejects.toBe(cancelled);
+
+    open();
+    const settled = await Promise.allSettled([held, ...steps, syncValue]);
+
+    expect(
+      settled.map((result) =>
+        result.status === "fulfilled" ? result.value : String(result.reason)
+      ),
+      "results"
+    ).toEqual(["held", "a", "Error: b", "c", "plain value"]);
+    expect(order, "order").toEqual([
+      "held start",
+      "held end",
+      "a start",
+      "a end",
+      "b start",
+      "b end",
+      "c start",
+      "c end",
+    ]);
+    expect(await turns.run(() => "after"), "usable after").toBe("after");
   });
 });
 
-describe("Turns", () => {
-  test("runs operations one at a time, in call order, past a failure", async () => {
-    const turns = new Turns(advice);
-    const order: string[] = [];
-    const step = (name: string, fail = false) =>
-      turns.run(async () => {
-        order.push(`${name} start`);
-        await Promise.resolve();
-        order.push(`${name} end`);
-        if (fail) {
-          throw new Error(name);
-        }
-        return name;
-      });
+it("refuses a call from inside the running turn at once, however deep, when guarded", async () => {
+  const turns = new Turns(ADVICE);
+  const hook = () => turns.run(() => Promise.resolve("never"));
 
-    const results = await Promise.allSettled([
-      step("a"),
-      step("b", true),
-      step("c"),
-    ]);
-
-    expect(results.map((result) => result.status)).toEqual([
-      "fulfilled",
-      "rejected",
-      "fulfilled",
-    ]);
-    expect(order).toEqual([
-      "a start",
-      "a end",
-      "b start",
-      "b end",
-      "c start",
-      "c end",
-    ]);
-  });
-
-  test("refuses a call from inside the running operation, at once", async () => {
-    const turns = new Turns(advice);
-    const inner = await turns.run(async () => {
-      await Promise.resolve();
-      return turns.run(() => Promise.resolve("never")).catch((error) => error);
-    });
-
-    expect(inner).toBeInstanceOf(ReentrantCallError);
-    expect((inner as Error).message).toBe(advice);
-    await expect(turns.run(() => Promise.resolve("after"))).resolves.toBe(
-      "after"
-    );
-  });
-
-  test("refuses a call from a callback the operation awaits", async () => {
-    const turns = new Turns(advice);
-    const hook = () => turns.run(() => Promise.resolve("never"));
-    await expect(
-      turns.run(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 1));
-        return hook();
-      })
-    ).rejects.toBeInstanceOf(ReentrantCallError);
-  });
-
-  test("queues a concurrent caller, and a callback that runs after the turn", async () => {
-    const turns = new Turns(advice);
-    const { promise: ended, resolve: end } = Promise.withResolvers<void>();
-    let later: Promise<string> | undefined;
-    const order: string[] = [];
-
-    const first = turns.run(async () => {
-      later = ended.then(() => turns.run(() => Promise.resolve("later")));
-      await new Promise((resolve) => setTimeout(resolve, 5));
-      order.push("first");
-    });
-    const concurrent = turns.run(() => {
-      order.push("concurrent");
-      return Promise.resolve();
-    });
-    await Promise.all([first, concurrent]);
-    end();
-
-    expect(order).toEqual(["first", "concurrent"]);
-    await expect(later).resolves.toBe("later");
-  });
-
-  test("serializes operations in call order with createPassThroughAsyncScope()", async () => {
-    const turns = new Turns(advice, createPassThroughAsyncScope());
-    const order: string[] = [];
-    const step = (name: string, fail = false) =>
-      turns.run(async () => {
-        order.push(`${name} start`);
-        await Promise.resolve();
-        order.push(`${name} end`);
-        if (fail) {
-          throw new Error(name);
-        }
-        return name;
-      });
-
-    const results = await Promise.allSettled([
-      step("a"),
-      step("b", true),
-      step("c"),
-    ]);
-
-    expect(results.map((result) => result.status)).toEqual([
-      "fulfilled",
-      "rejected",
-      "fulfilled",
-    ]);
-    expect(order).toEqual([
-      "a start",
-      "a end",
-      "b start",
-      "b end",
-      "c start",
-      "c end",
-    ]);
-  });
-
-  test("queues a non-awaited inner call instead of rejecting when using createPassThroughAsyncScope()", async () => {
-    const turns = new Turns(advice, createPassThroughAsyncScope());
-    let queued: Promise<string> | undefined;
-
-    await turns.run(async () => {
-      queued = turns.run(() => Promise.resolve("after-outer"));
-      await Promise.resolve();
-    });
-
-    await expect(queued).resolves.toBe("after-outer");
-  });
-
-  test("keeps AsyncScope diagnostics-only when constructed with the default pass-through asyncScope()", async () => {
-    const turns = new Turns(advice, defaultAsyncScope());
-    const order: string[] = [];
-
-    const first = turns.run(async () => {
-      order.push("first-start");
-      await Promise.resolve();
-      order.push("first-end");
-      return "one";
-    });
-    const failed = turns.run(async () => {
-      order.push("second-start");
-      await Promise.resolve();
-      throw new Error("boom");
-    });
-    const third = turns.run(async () => {
-      order.push("third-start");
-      await Promise.resolve();
-      return "three";
-    });
-
-    await expect(first).resolves.toBe("one");
-    await expect(failed).rejects.toThrow("boom");
-    await expect(third).resolves.toBe("three");
-    expect(order).toEqual([
-      "first-start",
-      "first-end",
-      "second-start",
-      "third-start",
-    ]);
-  });
-
-  test("reports reentrancyGuarded accurately and honors AbortSignal while waiting without breaking mutual exclusion", async () => {
-    const guarded = new Turns(advice, createNodeAsyncScope());
-    const unguarded = new Turns(advice, createPassThroughAsyncScope());
-    expect(guarded.reentrancyGuarded).toBe(true);
-    expect(unguarded.reentrancyGuarded).toBe(false);
-
-    const { promise: gate, resolve: open } = Promise.withResolvers<void>();
-    const order: string[] = [];
-    const controller = new AbortController();
-    const reason = new Error("cancelled while waiting");
-
-    const first = unguarded.run(async () => {
-      order.push("first-start");
-      await gate;
-      order.push("first-end");
-      return "first";
-    });
-    const aborted = unguarded.run(
-      () => {
-        order.push("aborted-should-not-run");
-        return Promise.resolve("never");
-      },
-      { signal: controller.signal }
-    );
-    const third = unguarded.run(() => {
-      order.push("third");
-      return Promise.resolve("third");
-    });
-
-    controller.abort(reason);
-    await expect(aborted).rejects.toBe(reason);
-    // Third must still wait for first to finish even after second aborted.
+  const direct = await turns.run(async () => {
     await Promise.resolve();
-    expect(order).toEqual(["first-start"]);
-
-    open();
-    await expect(first).resolves.toBe("first");
-    await expect(third).resolves.toBe("third");
-    expect(order).toEqual(["first-start", "first-end", "third"]);
+    return hook().catch((error: unknown) => error);
   });
+  const viaTimer = turns.run(async () => {
+    await tick();
+    return hook();
+  });
+
+  expect(direct, "direct reentry").toBeInstanceOf(ReentrantCallError);
+  expect((direct as Error).message, "advice").toBe(ADVICE);
+  await expect(viaTimer, "reentry across a timer").rejects.toBeInstanceOf(
+    ReentrantCallError
+  );
+  await expect(
+    turns.run(() => "after"),
+    "usable after"
+  ).resolves.toBe("after");
+});
+
+it("queues a call made after the turn ends, and a pass-through scope queues an inner call too", async () => {
+  const guarded = new Turns(ADVICE);
+  const { promise: ended, resolve: end } = Promise.withResolvers<void>();
+  let later: Promise<string> | undefined;
+  await guarded.run(() => {
+    later = ended.then(() => guarded.run(() => "later"));
+  });
+  end();
+  await expect(later, "after the turn").resolves.toBe("later");
+
+  const open = new Turns(ADVICE, createPassThroughAsyncScope());
+  let inner: Promise<string> | undefined;
+  await open.run(async () => {
+    inner = open.run(() => "after outer");
+    await Promise.resolve();
+  });
+  await expect(inner, "inner call queued").resolves.toBe("after outer");
+});
+
+it("carries an ambient value across awaits in the scope the runtime gives", async () => {
+  const scope = asyncScope<string>();
+  const passThrough = createPassThroughAsyncScope<string>();
+
+  expect(scope.get(), "outside").toBeUndefined();
+  expect(
+    await scope.run("active", async () => {
+      await tick();
+      return scope.get();
+    }),
+    "across awaits"
+  ).toBe("active");
+  expect(scope.get(), "after").toBeUndefined();
+  expect(
+    passThrough.run("active", () => passThrough.get()),
+    "pass-through"
+  ).toBeUndefined();
+  expect([scope.active, passThrough.active], "active").toEqual([true, false]);
 });
