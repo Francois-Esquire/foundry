@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { McpClient } from "@foundry/agents/mcp";
 import { createNodeMcpClient } from "@foundry/agents/node";
@@ -8,6 +11,7 @@ import {
   direct as directDialect,
   notation,
   PromptError,
+  ref,
 } from "@foundry/prompts";
 import { claudeCode as claudeCodeDialect } from "@foundry/prompts/providers/claude-code";
 import { codex as codexDialect } from "@foundry/prompts/providers/codex";
@@ -19,7 +23,7 @@ import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { z } from "zod";
 import { step } from "~/authoring/builder";
 import { Catalog } from "~/authoring/catalog";
-import { prompt, ref, usage } from "~/authoring/index";
+import { prompt, usage } from "~/authoring/index";
 import { agent, skills } from "~/authoring/resources";
 import { dispose, setHost } from "~/authoring/runtime";
 import type { ManagerArgs } from "~/lib/definitions/bindings";
@@ -111,10 +115,25 @@ function usageRoutedReviewer(seen: AgentRoute[] = []) {
 }
 
 const engines: Engine[] = [];
+const tempDirs: string[] = [];
+
+function fixtureWorkspace(files: Readonly<Record<string, string>>): string {
+  const dir = mkdtempSync(join(tmpdir(), "marbles-agent-def-"));
+  tempDirs.push(dir);
+  for (const [relativePath, content] of Object.entries(files)) {
+    const full = join(dir, relativePath);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, content);
+  }
+  return dir;
+}
 
 afterEach(async () => {
   await Promise.all(engines.splice(0).map((engine) => engine.dispose()));
   await dispose();
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { force: true, recursive: true });
+  }
   claudeWeekUsed = 40;
   readLimits.mockClear();
 });
@@ -225,10 +244,17 @@ describe("when the function runs", () => {
       }))
     );
     providers.usage.add(claudeLogin({ name: "anthropic" }));
+    const root = fixtureWorkspace({
+      ".agents/skills/inspections/SKILL.md":
+        "---\nname: inspections\ndescription: Inspect files\n---\nInspect.",
+      "AGENTS.md": "# Agents",
+      "src/auth.ts": "export const auth = true;",
+    });
     const engine = testEngine({
       models,
       print: (line) => warnings.push(line),
       providers,
+      root,
     });
     engines.push(engine);
     setHost(engine);
@@ -375,7 +401,14 @@ describe("when the function runs", () => {
     await providers.initialize([
       { enabled: true, id: "acme-work", plugin: "acme" },
     ]);
-    hostEngine({ models, providers });
+    const root = fixtureWorkspace({
+      ".agents/skills/inspections/SKILL.md":
+        "---\nname: inspections\ndescription: Inspect files\n---\nInspect.",
+      ".agents/skills/lint/SKILL.md":
+        "---\nname: lint\ndescription: Lint files\n---\nLint.",
+      "AGENTS.md": "# Agents",
+    });
+    hostEngine({ models, providers, root });
 
     const worker = agent({
       model: "acme-work/m",
@@ -1191,7 +1224,11 @@ describe("an MCP dispatch", () => {
     await providers.initialize([
       { enabled: true, id: "codex", plugin: "codex" },
     ]);
-    const engine = hostEngine({ models, providers });
+    const root = fixtureWorkspace({
+      ".agents/skills/inspections/SKILL.md":
+        "---\nname: inspections\ndescription: Inspect files\n---\nInspect.",
+    });
+    const engine = hostEngine({ models, providers, root });
     const reviewer = agent({
       prompt: prompt`Use $inspections.`,
     });

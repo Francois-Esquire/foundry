@@ -10,9 +10,15 @@ diagnostics, and its tests use.
 
 **Prompt**:
 An immutable, composable authored prompt value: ordered text and typed
-reference segments, independent of any one dialect. A prompt nests cleanly
-inside another prompt without flattening its references, carries deterministic
-structural identity, and compiles against any dialect via `render`.
+reference segments, independent of any one dialect. Bare ``prompt`...` `` is
+the canonical authoring tag (Foundry dialect, analogous to `gql` / `glsl`),
+recognized inline across JS/TS files by `@foundry/linting` and
+`tooling/vscode-extension`. A prompt nests cleanly inside another prompt
+without flattening its references, carries deterministic structural identity,
+and compiles against any dialect via `render`. Application hosts (such as
+Marbles) keep `PromptSource`, `assemble`, and dialect compilation internal
+rather than exposing a consumer-facing scoping API—authors should only need
+`prompt` (and `type Prompt` / `PromptError`).
 _Avoid_: instruction, query, input, message (that is a surface), portable prompt
 
 **Rendered prompt**:
