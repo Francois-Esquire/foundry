@@ -86,6 +86,18 @@ const reject: RunHandler = () =>
 
 const crash: RunHandler = () => Effect.dieMessage("handler bug");
 
+const coop: RunHandler = (context) =>
+  Effect.gen(function* () {
+    if (context.checkpoint === undefined) {
+      yield* Effect.orDie(context.saveCheckpoint({ step: 1 }));
+      return { delayMs: 50, kind: "yield" } satisfies RunOutcome;
+    }
+    return complete({
+      attempt: context.run.attempt,
+      checkpoint: context.checkpoint,
+    });
+  });
+
 const approve: RunHandler = (context) =>
   Effect.gen(function* () {
     const answer = context.resolutions.get("sign-off");
@@ -153,6 +165,7 @@ describe.each(stores)("a build farm on the %s store", (_, open) => {
             yield* queue.register("reject", reject);
             yield* queue.register("crash", crash);
             yield* queue.register("approve", approve);
+            yield* queue.register("coop", coop);
             yield* queue.register("gate", () =>
               Effect.as(Deferred.await(release), complete("released"))
             );
@@ -274,6 +287,31 @@ describe.each(stores)("a build farm on the %s store", (_, open) => {
               (yield* queue.awaitJob(delayed.id)).state,
               "delayed after due"
             ).toMatchObject({ kind: "complete", output: "delayed" });
+
+            const yielded = yield* queue.submit({
+              handler: handler("coop"),
+            });
+            yield* until(
+              Effect.map(
+                runsOf(queue, yielded.id),
+                ([runState]) =>
+                  runState?.state.kind === "queued" &&
+                  runState.checkpoint !== undefined
+              ),
+              "coop run yielded with checkpoint"
+            );
+            expect(
+              (yield* queue.getJob(yielded.id))?.state.kind,
+              "yielded job pending before delay"
+            ).toBe("pending");
+            yield* TestClock.adjust(50);
+            expect(
+              (yield* queue.awaitJob(yielded.id)).state,
+              "yielded job completes on same attempt with checkpoint"
+            ).toMatchObject({
+              kind: "complete",
+              output: { attempt: 1, checkpoint: { step: 1 } },
+            });
 
             const backoffs: readonly (readonly [
               string,
@@ -591,7 +629,7 @@ describe.each(stores)("a build farm on the %s store", (_, open) => {
             expect(
               (yield* queue.listJobs({ state: "complete" })).length,
               "complete jobs"
-            ).toBe(14);
+            ).toBe(15);
             expect(
               (yield* queue.listJobs({ state: "failed" })).length,
               "failed jobs"
@@ -600,7 +638,7 @@ describe.each(stores)("a build farm on the %s store", (_, open) => {
               (yield* queue.listJobs({ state: "cancelled" })).length,
               "cancelled jobs"
             ).toBe(3);
-            expect(all.length, "every job settled").toBe(24);
+            expect(all.length, "every job settled").toBe(25);
             expect(
               (yield* queue.listRuns({ state: "interrupted" })).length,
               "interrupted runs"
@@ -1002,6 +1040,7 @@ describe.each(stores)("stateless workers on the %s store", (_, open) => {
         expect(first.lease, "lease").toEqual({
           claimedAt: 0,
           expiresAt: 3000,
+          generation: 1,
           owner: worker,
         });
         expect(first.job.state.kind, "claimed job active").toBe("active");
@@ -1046,6 +1085,7 @@ describe.each(stores)("stateless workers on the %s store", (_, open) => {
         expect(
           yield* yieldRun(store, first.run.id, first.lease, {
             checkpoint: { cursor: 2 },
+            delayMs: 50,
           }),
           "yielded"
         ).toBe(true);
@@ -1057,6 +1097,11 @@ describe.each(stores)("stateless workers on the %s store", (_, open) => {
           (yield* store.getJob(agent.id))?.state.kind,
           "yielded job pending"
         ).toBe("pending");
+        expect(
+          yield* claimRun(store, { handlerNames: ["agent"], owner: worker }),
+          "yielded run waits for delay"
+        ).toBeUndefined();
+        yield* TestClock.adjust(50);
         const second = yield* claimRun(store, {
           handlerNames: ["agent"],
           owner: worker,

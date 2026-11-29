@@ -1,5 +1,13 @@
 import type { JsonValue } from "@foundry/lib/json";
-import type { QueueService } from "@foundry/queue";
+import {
+  claimRun,
+  enqueueJob,
+  type QueueService,
+  saveRunCheckpoint,
+  settleRun,
+  yieldRun,
+} from "@foundry/queue";
+import { makeMemoryQueueStore } from "@foundry/queue/store/memory";
 import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
 import { isJsonValue } from "@foundry/workflows";
 import { suspendForApproval } from "@foundry/workflows/approval";
@@ -23,8 +31,9 @@ import { Step, type StepContext } from "@foundry/workflows/step";
 import { withStepHooks } from "@foundry/workflows/step-hooks";
 import { bail } from "@foundry/workflows/types";
 import { Workflow } from "@foundry/workflows/workflow";
-import { Effect, TestClock } from "effect";
+import { Deferred, Effect, Exit, Fiber, TestClock } from "effect";
 import { describe, expect, it } from "vitest";
+import { TurnYieldSignal } from "../control-signals";
 import { chunksOf, collect, eventsOf, read, tick } from "./helpers/messages";
 import {
   hosted,
@@ -34,6 +43,7 @@ import {
   sqliteDatabases,
   until,
 } from "./helpers/queue";
+import { makeRunContext } from "./helpers/run-context";
 import { failure, loose } from "./helpers/steps";
 
 interface Release {
@@ -2391,5 +2401,838 @@ describe("streams and generators under abort", () => {
       ],
       "malformed occurrence keys"
     ).toEqual([undefined, undefined]);
+  });
+});
+
+describe("cooperative yielding under a turn budget", () => {
+  it("yields between steps on a hosted queue and stateless workers without re-running completed steps", async () => {
+    let clockMs = 0;
+    const hostedCalls: string[] = [];
+    const makeFlow = () =>
+      Step.create<null, JsonValue>({
+        execute: async (_input, ctx) => {
+          await ctx.next();
+          return {
+            one: ctx.resultOf<number>("one") ?? 0,
+            two: ctx.resultOf<number>("two") ?? 0,
+          };
+        },
+        input: null,
+        name: "budgeted",
+      })
+        .step<null, number>({
+          execute: async () => {
+            hostedCalls.push("one");
+            clockMs += 150;
+            return 10;
+          },
+          input: null,
+          name: "one",
+        })
+        .step<null, number>({
+          execute: async () => {
+            hostedCalls.push("two");
+            clockMs += 50;
+            return 32;
+          },
+          input: null,
+          name: "two",
+        });
+
+    const hostedResult = await hosted(
+      await Effect.runPromise(makeMemoryQueueStore),
+      (queue) =>
+        Effect.gen(function* () {
+          yield* queue.register(
+            "budgeted",
+            workflowHandler(() => makeFlow(), {
+              now: () => clockMs,
+              turnBudgetMs: 100,
+            })
+          );
+          const job = yield* queue.submit({ handler: { name: "budgeted" } });
+          return {
+            job: yield* jobIn(queue, job.id, "complete"),
+            runs: yield* queue.listRuns({ jobId: job.id }),
+          };
+        })
+    );
+
+    expect(hostedResult.job.state, "hosted budgeted completion").toMatchObject({
+      kind: "complete",
+      output: { one: 10, two: 32 },
+    });
+    expect(hostedCalls, "hosted steps run once").toEqual(["one", "two"]);
+    expect(hostedResult.runs, "single run").toHaveLength(1);
+    expect(hostedResult.runs[0]?.attempt, "attempt preserved").toBe(1);
+
+    let statelessClock = 0;
+    const statelessCalls: string[] = [];
+    const statelessHandler = workflowHandler(
+      () =>
+        Step.create<null, JsonValue>({
+          execute: async (_input, ctx) => {
+            await ctx.next();
+            return {
+              a: ctx.resultOf<number>("a") ?? 0,
+              b: ctx.resultOf<number>("b") ?? 0,
+            };
+          },
+          input: null,
+          name: "stateless-yield",
+        })
+          .step<null, number>({
+            execute: async () => {
+              statelessCalls.push("a");
+              statelessClock += 200;
+              return 1;
+            },
+            input: null,
+            name: "a",
+          })
+          .step<null, number>({
+            execute: async () => {
+              statelessCalls.push("b");
+              statelessClock += 200;
+              return 2;
+            },
+            input: null,
+            name: "b",
+          }),
+      { now: () => statelessClock, turnBudgetMs: 0 }
+    );
+
+    const statelessOut = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* makeMemoryQueueStore;
+        const job = yield* enqueueJob(store, {
+          handler: { name: "stateless-yield" },
+        });
+        const turn1 = yield* claimRun(store, {
+          handlerNames: ["stateless-yield"],
+        });
+        if (turn1 === undefined) {
+          throw new Error("expected turn 1 claim");
+        }
+        const outcome1 = yield* statelessHandler({
+          checkpoint: turn1.run.checkpoint,
+          job: turn1.job,
+          resolutions: new Map(),
+          run: turn1.run,
+          saveCheckpoint: (cp) =>
+            saveRunCheckpoint(store, turn1.run.id, turn1.lease, cp).pipe(
+              Effect.asVoid
+            ),
+          signal: new AbortController().signal,
+        });
+        yield* yieldRun(store, turn1.run.id, turn1.lease);
+
+        const turn2 = yield* claimRun(store, {
+          handlerNames: ["stateless-yield"],
+        });
+        if (turn2 === undefined) {
+          throw new Error("expected turn 2 claim");
+        }
+        const outcome2 = yield* statelessHandler({
+          checkpoint: turn2.run.checkpoint,
+          job: turn2.job,
+          resolutions: new Map(),
+          run: turn2.run,
+          saveCheckpoint: (cp) =>
+            saveRunCheckpoint(store, turn2.run.id, turn2.lease, cp).pipe(
+              Effect.asVoid
+            ),
+          signal: new AbortController().signal,
+        });
+        yield* settleRun(
+          store,
+          turn2.run.id,
+          turn2.lease,
+          Exit.succeed(outcome2)
+        );
+        return { job: yield* store.getJob(job.id), outcome1, outcome2 };
+      })
+    );
+
+    expect(statelessOut.outcome1, "first stateless turn yields").toEqual({
+      kind: "yield",
+    });
+    expect(statelessOut.outcome2, "second stateless turn completes").toEqual({
+      kind: "complete",
+      output: { a: 1, b: 2 },
+    });
+    expect(statelessCalls, "stateless steps run once").toEqual(["a", "b"]);
+    expect(statelessOut.job?.state, "stateless job complete").toMatchObject({
+      kind: "complete",
+      output: { a: 1, b: 2 },
+    });
+  });
+
+  it("drains already-admitted parallel arms before yielding and skips completed arms on resume", async () => {
+    let clockMs = 0;
+    const turnState: { yielded: boolean } = { yielded: false };
+    let sideEffectsAfterYield = 0;
+    const armRuns: string[] = [];
+
+    const makeArm = (label: string, delayMs: number) => ({
+      input: label,
+      step: Step.create<unknown, unknown>({
+        execute: async () => {
+          armRuns.push(label);
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+          if (turnState.yielded) {
+            sideEffectsAfterYield += 1;
+          }
+          clockMs += 10;
+          return `out:${label}`;
+        },
+        input: "",
+        name: label,
+      }),
+    });
+
+    const handler = workflowHandler(
+      () =>
+        Step.create<null, JsonValue>({
+          execute: async (_input, ctx) =>
+            (await ctx.parallel(
+              {
+                a: makeArm("a", 5),
+                b: makeArm("b", 25),
+                c: makeArm("c", 5),
+              },
+              { concurrency: 2, name: "quiescent-par" }
+            )) as JsonValue,
+          input: null,
+          name: "par-yield",
+        }),
+      { now: () => clockMs, turnBudgetMs: 0 }
+    );
+
+    let checkpoint: JsonValue | undefined;
+    const outcome1 = await Effect.runPromise(
+      handler(
+        makeRunContext({
+          saveCheckpoint: (cp) =>
+            Effect.sync(() => {
+              checkpoint = cp;
+            }),
+        })
+      )
+    );
+    turnState.yielded = true;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    expect(outcome1, "first parallel turn yields").toEqual({ kind: "yield" });
+    expect(sideEffectsAfterYield, "admitted arms drained before yield").toBe(0);
+    expect(armRuns, "only admitted arms ran in turn 1").toEqual(["a", "b"]);
+
+    turnState.yielded = false;
+    const outcome2 = await Effect.runPromise(
+      handler(
+        makeRunContext({
+          checkpoint,
+          saveCheckpoint: (cp) =>
+            Effect.sync(() => {
+              checkpoint = cp;
+            }),
+        })
+      )
+    );
+
+    expect(outcome2, "resumed parallel completes").toEqual({
+      kind: "complete",
+      output: { a: "out:a", b: "out:b", c: "out:c" },
+    });
+    expect(armRuns, "completed arms not re-run").toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("checkpointing, clocks, and bounded concurrency", () => {
+  it("serializes sync checkpoints, avoids duplicate yield saves, strips transient data, and enforces guardrails", async () => {
+    let activeSaves = 0;
+    let maxActiveSaves = 0;
+    let syncSaveCount = 0;
+
+    const syncHandler = workflowHandler(
+      () =>
+        Step.create<null, JsonValue>({
+          execute: async (_input, ctx) =>
+            (await ctx.parallel({
+              a: {
+                input: 1,
+                step: Step.create<unknown, unknown>({
+                  execute: async (n) => (n as number) + 1,
+                  input: 0,
+                  name: "a",
+                }),
+              },
+              b: {
+                input: 2,
+                step: Step.create<unknown, unknown>({
+                  execute: async (n) => (n as number) + 2,
+                  input: 0,
+                  name: "b",
+                }),
+              },
+            })) as JsonValue,
+          input: null,
+          name: "par-sync",
+        }),
+      { checkpointMode: "sync" }
+    );
+
+    const syncOutcome = await Effect.runPromise(
+      syncHandler(
+        makeRunContext({
+          saveCheckpoint: () =>
+            Effect.promise(async () => {
+              activeSaves += 1;
+              maxActiveSaves = Math.max(maxActiveSaves, activeSaves);
+              syncSaveCount += 1;
+              await new Promise((resolve) => setTimeout(resolve, 10));
+              activeSaves -= 1;
+            }),
+        })
+      )
+    );
+    expect(syncOutcome, "sync parallel output").toEqual({
+      kind: "complete",
+      output: { a: 2, b: 4 },
+    });
+    expect(maxActiveSaves, "sync saves never overlap").toBe(1);
+    expect(syncSaveCount, "each step checkpointed").toBeGreaterThanOrEqual(2);
+
+    let yieldClock = 0;
+    let yieldSaves = 0;
+    const dedupHandler = workflowHandler(
+      () =>
+        Step.create<null, string>({
+          execute: async (_input, ctx) => {
+            await ctx.next();
+            return "done";
+          },
+          input: null,
+          name: "no-dup-save",
+        })
+          .step<null, string>({
+            execute: async () => {
+              yieldClock += 100;
+              return "one";
+            },
+            input: null,
+            name: "one",
+          })
+          .step<null, string>({
+            execute: async () => "two",
+            input: null,
+            name: "two",
+          }),
+      { checkpointMode: "sync", now: () => yieldClock, turnBudgetMs: 0 }
+    );
+    const dedupOutcome = await Effect.runPromise(
+      dedupHandler(
+        makeRunContext({
+          saveCheckpoint: () =>
+            Effect.sync(() => {
+              yieldSaves += 1;
+            }),
+        })
+      )
+    );
+    expect(dedupOutcome, "yielded without duplicate save").toEqual({
+      kind: "yield",
+    });
+    expect(yieldSaves, "single checkpoint save on yield").toBe(1);
+
+    const transientSaved: JsonValue[] = [];
+    const secretRoot = Step.create<{ readonly secret: string }, string>({
+      execute: async (input) => `used:${input.secret}`,
+      input: { secret: "top-secret-token" },
+      name: "secret-step",
+    });
+    const transientHandler = workflowHandler(() =>
+      Workflow.attach(
+        secretRoot,
+        { secret: "top-secret-token" },
+        { results: "transient" }
+      )
+    );
+    const transientOutcome = await Effect.runPromise(
+      transientHandler(
+        makeRunContext({
+          saveCheckpoint: (value) =>
+            Effect.sync(() => {
+              transientSaved.push(value);
+            }),
+        })
+      )
+    );
+    expect(transientOutcome, "transient output stripped").toEqual({
+      kind: "complete",
+      output: null,
+    });
+    const serialized = JSON.stringify(transientSaved);
+    expect(serialized, "input stripped from checkpoint").not.toContain(
+      "top-secret-token"
+    );
+    expect(serialized, "output stripped from checkpoint").not.toContain(
+      "used:"
+    );
+    expect(
+      WorkflowCheckpointSchema.parse(transientSaved.at(-1)).tree?.input,
+      "tree.input omitted"
+    ).toBeUndefined();
+
+    let oversizeSaves = 0;
+    const oversizeOutcome = await Effect.runPromise(
+      workflowHandler(
+        () =>
+          Step.create<null, string>({
+            execute: async () => "x".repeat(2048),
+            input: null,
+            name: "huge",
+          }),
+        { maxCheckpointBytes: 256 }
+      )(
+        makeRunContext({
+          saveCheckpoint: () =>
+            Effect.sync(() => {
+              oversizeSaves += 1;
+            }),
+        })
+      )
+    );
+    expect(oversizeSaves, "oversize checkpoint not saved").toBe(0);
+    expect(oversizeOutcome, "oversize checkpoint bails").toMatchObject({
+      error: {
+        message: expect.stringContaining("maxCheckpointBytes"),
+        name: "checkpoint-too-large",
+      },
+      kind: "bailed",
+    });
+
+    let transientBudgetRan = false;
+    const badConfigOutcome = await Effect.runPromise(
+      workflowHandler(
+        () =>
+          Workflow.attach(
+            Step.create<null, string>({
+              execute: async () => {
+                transientBudgetRan = true;
+                return "never";
+              },
+              input: null,
+              name: "transient-budget",
+            }),
+            null,
+            { results: "transient" }
+          ),
+        { turnBudgetMs: 50 }
+      )(makeRunContext())
+    );
+    expect(transientBudgetRan, "rejected config never runs step").toBe(false);
+    expect(badConfigOutcome, "transient + turnBudgetMs bails").toMatchObject({
+      error: {
+        message: expect.stringContaining("transient"),
+        name: "invalid-config",
+      },
+      kind: "bailed",
+    });
+  });
+
+  it("applies injectable now clocks, logs synchronously, and caps parallel concurrency", async () => {
+    let tickMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const now = () => {
+      const current = tickMs;
+      tickMs += 1000;
+      return current;
+    };
+    let logsSeenImmediately = 0;
+    const clocked = Workflow.create<void, "ok">({
+      execute: (_input, context) => {
+        context.log("info", "deterministic", { phase: "begin" });
+        logsSeenImmediately = clocked.state.telemetry.logs.length;
+        return Promise.resolve("ok" as const);
+      },
+      input: undefined,
+      name: "clocked",
+      now,
+    });
+    await clocked.run();
+    expect(logsSeenImmediately, "ctx.log visible synchronously").toBe(1);
+    expect(
+      clocked.state.createdAt.startsWith("2026-01-01T00:00:"),
+      "createdAt uses injected now"
+    ).toBe(true);
+    expect(
+      clocked.state.completedAt?.startsWith("2026-01-01T00:00:"),
+      "completedAt uses injected now"
+    ).toBe(true);
+    expect(
+      clocked.state.telemetry.logs[0]?.at.startsWith("2026-01-01T00:00:"),
+      "telemetry log uses injected now"
+    ).toBe(true);
+    expect(
+      clocked.root.state.steps.clocked?.startedAt?.startsWith(
+        "2026-01-01T00:00:"
+      ),
+      "step startedAt uses injected now"
+    ).toBe(true);
+    await clocked.dispose();
+
+    const fixedNow = Date.UTC(2030, 4, 15, 12, 30, 0);
+    const attached = Workflow.attach(
+      Step.create<null, string>({
+        execute: async () => "ok",
+        input: null,
+        name: "attached-clocked",
+      }),
+      null,
+      { now: () => fixedNow }
+    );
+    expect(attached.state.createdAt, "Workflow.attach createdAt").toBe(
+      "2030-05-15T12:30:00.000Z"
+    );
+    await attached.dispose();
+
+    let active = 0;
+    let peak = 0;
+    const makeArm = (id: number) => ({
+      input: id,
+      step: Step.create<unknown, unknown>({
+        execute: async (value) => {
+          active += 1;
+          peak = Math.max(peak, active);
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          active -= 1;
+          return (value as number) * 10;
+        },
+        input: 0,
+        name: `arm-${id}`,
+      }),
+    });
+    const bounded = Step.create<void, Record<string, unknown>>({
+      execute: async (_input, ctx) =>
+        ctx.parallel(
+          {
+            a: makeArm(1),
+            b: makeArm(2),
+            c: makeArm(3),
+            d: makeArm(4),
+            e: makeArm(5),
+          },
+          { concurrency: 2, name: "bounded-par" }
+        ),
+      input: undefined,
+      name: "par-root",
+    });
+    expect(await bounded.run(), "bounded parallel result").toEqual({
+      a: 10,
+      b: 20,
+      c: 30,
+      d: 40,
+      e: 50,
+    });
+    expect(peak, "concurrency capped at 2").toBeLessThanOrEqual(2);
+    await bounded.dispose();
+  });
+
+  it("keeps stalled checkpoint saves interruptible and prevents stale checkpoint regressions", async () => {
+    const saveStarted = Effect.runSync(Deferred.make<void>());
+    const releaseSave = Effect.runSync(Deferred.make<void>());
+
+    const handler = workflowHandler(
+      () =>
+        Workflow.create<null, string>({
+          execute: async (_input, ctx) => {
+            await ctx.invoke(
+              Step.create<null, string>({
+                execute: async () => "step-1",
+                input: null,
+                name: "s1",
+              }),
+              null
+            );
+            return "done";
+          },
+          input: null,
+          name: "stalled-save",
+        }),
+      { checkpointMode: "sync" }
+    );
+
+    const context = makeRunContext({
+      saveCheckpoint: () =>
+        Deferred.succeed(saveStarted, undefined).pipe(
+          Effect.zipRight(Deferred.await(releaseSave))
+        ),
+    });
+
+    const exit = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.fork(handler(context));
+        yield* Deferred.await(saveStarted);
+        return yield* Fiber.interrupt(fiber);
+      })
+    );
+    expect(
+      Exit.isInterrupted(exit),
+      "stalled saveCheckpoint is interruptible"
+    ).toBe(true);
+
+    // Verify concurrent parallel arms cannot regress an already-saved newer checkpoint.
+    let saveCalls = 0;
+    const savedStepKeys: string[][] = [];
+    const parallelHandler = workflowHandler(
+      () =>
+        Workflow.create<null, Record<string, unknown>>({
+          execute: async (_input, ctx) =>
+            ctx.parallel(
+              {
+                a: {
+                  input: null,
+                  step: Step.create<unknown, unknown>({
+                    execute: async () => "A",
+                    input: null,
+                    name: "a",
+                  }),
+                },
+                b: {
+                  input: null,
+                  step: Step.create<unknown, unknown>({
+                    execute: async () => "B",
+                    input: null,
+                    name: "b",
+                  }),
+                },
+              },
+              "par"
+            ),
+          input: null,
+          name: "parallel-save",
+        }),
+      { checkpointMode: "sync" }
+    );
+    const parCtx = makeRunContext({
+      saveCheckpoint: (checkpoint) =>
+        Effect.sync(() => {
+          saveCalls += 1;
+          const { steps } = checkpoint as {
+            readonly steps?: Record<string, { status: string }>;
+          };
+          savedStepKeys.push(
+            Object.entries(steps ?? {})
+              .filter(([, s]) => s.status === "complete")
+              .map(([k]) => k)
+              .sort()
+          );
+        }),
+    });
+    const parOutcome = await Effect.runPromise(parallelHandler(parCtx));
+    expect(parOutcome.kind, "parallel completes").toBe("complete");
+    expect(saveCalls).toBeGreaterThan(0);
+    for (let i = 1; i < savedStepKeys.length; i += 1) {
+      const prev = savedStepKeys[i - 1] ?? [];
+      const curr = savedStepKeys[i] ?? [];
+      for (const key of prev) {
+        expect(curr, "checkpoints never regress settled steps").toContain(key);
+      }
+    }
+  });
+
+  it("enforces serialization, failure recording, cancellation precedence, root-only options, and closing chunk streams", async () => {
+    // 1. Non-JSON function write rejects with NonSerializableValueError and records step failed.
+    const badWriteStep = Step.create<null, string>({
+      execute: async (_input, ctx) => {
+        ctx.write(() => 1);
+        return "unreachable";
+      },
+      input: null,
+      name: "bad-write",
+    });
+    await expect(badWriteStep.run()).rejects.toThrow("not JSON-serializable");
+    expect(
+      badWriteStep.state.steps["bad-write"]?.status,
+      "step failure recorded for NonSerializableValueError"
+    ).toBe("failed");
+    await badWriteStep.dispose();
+
+    // 2. Child steps reject root-only now and channelHistoryCapacity options.
+    const parent = Step.create<null, null>({
+      execute: async () => null,
+      input: null,
+      name: "parent",
+      now: () => 100,
+    });
+    expect(() =>
+      parent.fork({
+        execute: async () => null,
+        input: null,
+        name: "child-now",
+        now: () => 200,
+      })
+    ).toThrow("root-scoped");
+    expect(() =>
+      parent.fork({
+        channelHistoryCapacity: 5,
+        execute: async () => null,
+        input: null,
+        name: "child-cap",
+      })
+    ).toThrow("root-scoped");
+    await parent.dispose();
+
+    // 3. Explicit step/workflow channelHistoryCapacity survives when workflowHandler omits it.
+    let stepCapacitySeen: number | undefined;
+    const stepCapHandler = workflowHandler(
+      () =>
+        Step.create<null, string>({
+          channelHistoryCapacity: 3,
+          execute: async () => "ok",
+          input: null,
+          name: "explicit-step-cap",
+        }),
+      {
+        onStart: (_runId, wf) => {
+          stepCapacitySeen = wf.root.channels.historyCapacity;
+        },
+      }
+    );
+    await Effect.runPromise(stepCapHandler(makeRunContext()));
+    expect(stepCapacitySeen, "factory step explicit capacity preserved").toBe(
+      3
+    );
+
+    let wfCapacitySeen: number | undefined;
+    const wfCapHandler = workflowHandler(
+      () =>
+        Workflow.create<null, string>({
+          channelHistoryCapacity: 4,
+          execute: async () => "ok",
+          input: null,
+          name: "explicit-wf-cap",
+        }),
+      {
+        onStart: (_runId, wf) => {
+          wfCapacitySeen = wf.root.channels.historyCapacity;
+        },
+      }
+    );
+    await Effect.runPromise(wfCapHandler(makeRunContext()));
+    expect(wfCapacitySeen, "workflow root explicit capacity preserved").toBe(4);
+
+    // 4. Aborting context.signal during checkpoints.finish() fails rather than returning yield.
+    let clock = 0;
+    const abortController = new AbortController();
+    const yieldAbortHandler = workflowHandler(
+      () =>
+        Workflow.create<null, string>({
+          execute: async (_input, ctx) => {
+            await ctx.invoke(
+              Step.create<null, string>({
+                execute: async () => {
+                  clock += 50;
+                  return "a";
+                },
+                input: null,
+                name: "a",
+              }),
+              null
+            );
+            await ctx.invoke(
+              Step.create<null, string>({
+                execute: async () => "b",
+                input: null,
+                name: "b",
+              }),
+              null
+            );
+            return "done";
+          },
+          input: null,
+          name: "yield-then-abort",
+        }),
+      {
+        checkpointMode: "streaming",
+        now: () => clock,
+        turnBudgetMs: 10,
+      }
+    );
+    const yieldAbortCtx = makeRunContext({
+      saveCheckpoint: () =>
+        Effect.sync(() => {
+          abortController.abort("cancelled-during-finish");
+        }),
+      signal: abortController.signal,
+    });
+    const yieldAbortExit = await Effect.runPromiseExit(
+      yieldAbortHandler(yieldAbortCtx)
+    );
+    expect(
+      Exit.isFailure(yieldAbortExit),
+      "aborted during finish fails instead of yielding"
+    ).toBe(true);
+
+    // 5. chunksFor() opened while parent scope is closing closes cleanly instead of hanging.
+    const closingStep = Step.create<null, null>({
+      execute: async () => null,
+      input: null,
+      name: "closing-chunks",
+    });
+    const { channels } = closingStep;
+    const closedStreamPromise = closingStep.dispose().then(async () => {
+      const stream = channels.chunksFor(closingStep.id);
+      const reader = stream.getReader();
+      return reader.read();
+    });
+    expect(
+      (await closedStreamPromise).done,
+      "chunksFor closes on disposal"
+    ).toBe(true);
+
+    // 6. Cancelled workflow remains cancelled even if a turn yields after cancel.
+    const cancelYieldWf = Workflow.create<null, string>({
+      execute: async (_input, ctx) => {
+        await ctx.invoke(
+          Step.create<null, string>({
+            execute: async () => "step-a",
+            input: null,
+            name: "a",
+          }),
+          null
+        );
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        await ctx.invoke(
+          Step.create<null, string>({
+            execute: async () => "step-b",
+            input: null,
+            name: "b",
+          }),
+          null
+        );
+        return "done";
+      },
+      input: null,
+      name: "cancel-vs-yield",
+    });
+    cancelYieldWf.root.executable.setTurnHooks({
+      afterStep: () => Effect.void,
+      beforeStep: (path) =>
+        path.includes("b")
+          ? Effect.fail(new TurnYieldSignal(path))
+          : Effect.void,
+      shouldYield: () => false,
+    });
+    const running = cancelYieldWf.run().catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    await cancelYieldWf.cancel("operator-cancelled");
+    await running;
+    expect(
+      cancelYieldWf.status,
+      "cancelled workflow stays cancelled after late TurnYieldSignal"
+    ).toBe("cancelled");
+    expect(cancelYieldWf.state.status).toBe("cancelled");
+    await cancelYieldWf.dispose();
   });
 });

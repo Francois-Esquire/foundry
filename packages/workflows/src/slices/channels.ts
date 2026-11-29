@@ -1,4 +1,13 @@
-import { Effect, Exit, Option, PubSub, Scope, Stream } from "effect";
+import {
+  Effect,
+  ExecutionStrategy,
+  Exit,
+  Option,
+  PubSub,
+  Scope,
+  Stream,
+} from "effect";
+import { type ClockNow, isoTimestamp } from "../clock";
 import type { JsonValue } from "../json-value";
 import type { ChannelEvent, ErrorShape, SuspensionState } from "../schema";
 import {
@@ -55,27 +64,60 @@ export interface PubSubChannel<A> {
   readonly stream: Stream.Stream<A>;
 }
 
+export interface ChannelsOptions {
+  readonly historyCapacity?: number;
+  readonly now?: ClockNow;
+}
+
 export class Channels<S = unknown> {
   readonly events: PubSubChannel<ChannelEvent>;
   readonly chunks: PubSubChannel<ChannelChunk<S>>;
-  readonly stream: ReadableStream<ChannelMessage<S>>;
+  readonly #isClosed: () => boolean;
   readonly #log: MessageLog<ChannelMessage<S>>;
+  readonly #now: ClockNow;
+  readonly #scope: Scope.Scope;
   readonly #snapshot: Snapshot;
+  #stream: ReadableStream<ChannelMessage<S>> | undefined;
   #onLog: LogCallback | undefined;
   #onProgress: ((value: number, path: readonly string[]) => void) | undefined;
 
   private constructor(args: {
     events: PubSubChannel<ChannelEvent>;
     chunks: PubSubChannel<ChannelChunk<S>>;
-    stream: ReadableStream<ChannelMessage<S>>;
+    isClosed: () => boolean;
+    now: ClockNow;
+    scope: Scope.Scope;
     snapshot: Snapshot;
     log: MessageLog<ChannelMessage<S>>;
   }) {
     this.events = args.events;
     this.chunks = args.chunks;
-    this.stream = args.stream;
+    this.#isClosed = args.isClosed;
     this.#log = args.log;
+    this.#now = args.now;
+    this.#scope = args.scope;
     this.#snapshot = args.snapshot;
+  }
+
+  /**
+   * Lazily subscribes to the channel message log; replay for late readers is
+   * bounded by `historyCapacity` (0 disables pre-subscription replay).
+   */
+  get stream(): ReadableStream<ChannelMessage<S>> {
+    this.#stream ??= this.subscribe();
+    return this.#stream;
+  }
+
+  get historyCapacity(): number {
+    return this.#log.capacity;
+  }
+
+  setHistoryCapacity(capacity: number): void {
+    this.#log.setCapacity(capacity);
+  }
+
+  nowIso(): string {
+    return isoTimestamp(this.#now);
   }
 
   setLogCallback(onLog: LogCallback): void {
@@ -98,9 +140,11 @@ export class Channels<S = unknown> {
 
   /** @internal */
   static make<Chunk = unknown>(
-    snapshot: Snapshot
+    snapshot: Snapshot,
+    options: ChannelsOptions = {}
   ): Effect.Effect<Channels<Chunk>, never, Scope.Scope> {
     return Effect.gen(function* () {
+      const scope = yield* Effect.scope;
       const eventsPubSub = yield* Effect.acquireRelease(
         PubSub.unbounded<ChannelEvent>(),
         (h) => PubSub.shutdown(h)
@@ -110,23 +154,16 @@ export class Channels<S = unknown> {
         (h) => PubSub.shutdown(h)
       );
 
-      let controller: ReadableStreamDefaultController<
-        ChannelMessage<Chunk>
-      > | null = null;
       let closed = false;
-      const buffer: ChannelMessage<Chunk>[] = [];
-      const log = new MessageLog<ChannelMessage<Chunk>>();
+      const log = new MessageLog<ChannelMessage<Chunk>>(
+        options.historyCapacity
+      );
 
       const enqueue = (msg: ChannelMessage<Chunk>): void => {
         if (closed) {
           return;
         }
         log.record(msg);
-        if (controller) {
-          enqueueChunk(controller, msg);
-        } else {
-          buffer.push(msg);
-        }
       };
 
       const events: PubSubChannel<ChannelEvent> = {
@@ -158,40 +195,24 @@ export class Channels<S = unknown> {
         stream: Stream.fromPubSub(chunksPubSub),
       };
 
+      const instance = new Channels<Chunk>({
+        chunks,
+        events,
+        isClosed: () => closed,
+        log,
+        now: options.now ?? Date.now,
+        scope,
+        snapshot,
+      });
+
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
           closed = true;
           log.close();
-          if (controller) {
-            try {
-              controller.close();
-            } catch {
-              // biome-ignore lint/complexity/noUselessReturn: End the best-effort operation on failure.
-              return;
-            }
-          }
         })
       );
 
-      const stream = new ReadableStream<ChannelMessage<Chunk>>({
-        start(c) {
-          controller = c;
-          for (const msg of buffer) {
-            enqueueChunk(c, msg);
-          }
-          buffer.length = 0;
-          if (closed) {
-            try {
-              c.close();
-            } catch {
-              // biome-ignore lint/complexity/noUselessReturn: End the best-effort operation on failure.
-              return;
-            }
-          }
-        },
-      });
-
-      return new Channels<Chunk>({ chunks, events, log, snapshot, stream });
+      return instance;
     });
   }
 
@@ -208,7 +229,7 @@ export class Channels<S = unknown> {
     name: string,
     attempt: number
   ): { path: readonly string[]; name: string; attempt: number; at: string } {
-    return { at: new Date().toISOString(), attempt, name, path };
+    return { at: this.nowIso(), attempt, name, path };
   }
 
   started(path: readonly string[], name: string, attempt: number): void {
@@ -359,7 +380,7 @@ export class Channels<S = unknown> {
     this.events.push(
       CustomEvent.parse({
         _tag: "custom",
-        at: new Date().toISOString(),
+        at: this.nowIso(),
         path,
         stepId,
         type,
@@ -478,8 +499,17 @@ export class Channels<S = unknown> {
     signal?: AbortSignal,
     path?: readonly string[]
   ): ReadableStream<ChunkPayload<S>> {
+    if (this.#isClosed() || signal?.aborted) {
+      return new ReadableStream<ChunkPayload<S>>({
+        start(controller) {
+          controller.close();
+        },
+      });
+    }
     const { pubsub } = this.chunks;
-    const scope = Effect.runSync(Scope.make());
+    const scope = Effect.runSync(
+      Scope.fork(this.#scope, ExecutionStrategy.sequential)
+    );
     const subscription = Effect.runSync(
       PubSub.subscribe(pubsub).pipe(Scope.extend(scope))
     );
@@ -488,21 +518,38 @@ export class Channels<S = unknown> {
     let controllerRef: ReadableStreamDefaultController<ChunkPayload<S>> | null =
       null;
 
-    const close = (): void => {
+    const finalize = (): void => {
       if (closed) {
         return;
       }
       closed = true;
-      Effect.runFork(Scope.close(scope, Exit.void));
+      signal?.removeEventListener("abort", close);
       if (controllerRef) {
         try {
           controllerRef.close();
         } catch {
-          // biome-ignore lint/complexity/noUselessReturn: End the best-effort operation on failure.
-          return;
+          controllerRef = null;
         }
+        controllerRef = null;
       }
     };
+
+    const close = (): void => {
+      if (closed) {
+        return;
+      }
+      finalize();
+      Effect.runFork(Scope.close(scope, Exit.void));
+    };
+
+    Effect.runSync(
+      Scope.addFinalizer(
+        scope,
+        Effect.sync(() => {
+          finalize();
+        })
+      )
+    );
 
     return new ReadableStream<ChunkPayload<S>>({
       cancel() {
@@ -510,32 +557,40 @@ export class Channels<S = unknown> {
       },
       start(controller) {
         controllerRef = controller;
+        if (closed) {
+          controller.close();
+          controllerRef = null;
+          return;
+        }
         if (signal?.aborted) {
           close();
           return;
         }
         signal?.addEventListener("abort", close, { once: true });
 
-        Effect.runFork(
-          Effect.gen(function* () {
-            while (!closed) {
-              const next = yield* subscription.take;
-              if (closed) {
-                return;
+        Effect.runSync(
+          Effect.forkIn(
+            Effect.gen(function* () {
+              while (!closed) {
+                const next = yield* subscription.take;
+                if (closed) {
+                  return;
+                }
+                const matches = path
+                  ? samePath(next.path, path)
+                  : next.stepId === stepId;
+                if (!matches) {
+                  continue;
+                }
+                try {
+                  controller.enqueue(next.payload);
+                } catch {
+                  return;
+                }
               }
-              const matches = path
-                ? samePath(next.path, path)
-                : next.stepId === stepId;
-              if (!matches) {
-                continue;
-              }
-              try {
-                controller.enqueue(next.payload);
-              } catch {
-                return;
-              }
-            }
-          })
+            }),
+            scope
+          )
         );
       },
     });
@@ -544,16 +599,4 @@ export class Channels<S = unknown> {
 
 function samePath(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((segment, i) => segment === b[i]);
-}
-
-function enqueueChunk<T>(
-  controller: ReadableStreamDefaultController<T>,
-  message: T
-): void {
-  try {
-    controller.enqueue(message);
-  } catch {
-    // biome-ignore lint/complexity/noUselessReturn: End the best-effort operation on failure.
-    return;
-  }
 }
