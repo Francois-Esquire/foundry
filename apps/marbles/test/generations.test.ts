@@ -212,7 +212,7 @@ function handClock(): DaemonClock & { advance(ms: number): void } {
 
 const failingStop = join(
   import.meta.dirname,
-  "helpers",
+  "fixtures",
   "generation-failing-stop.ts"
 );
 
@@ -231,7 +231,7 @@ async function crashableDaemon(options: Parameters<typeof moduleText>[2] = {}) {
   writeFileSync(fixture.source, moduleText(fixture, 0, options));
   const child = spawn(
     process.execPath,
-    [join(import.meta.dirname, "helpers", "daemon-process.ts")],
+    [join(import.meta.dirname, "fixtures", "daemon-process.ts")],
     { env: home.env, stdio: ["ignore", "pipe", "inherit"] }
   );
   home.track(child.pid, false);
@@ -940,7 +940,7 @@ describe("engine generations", () => {
           clock,
           generationEntry: join(
             import.meta.dirname,
-            "helpers",
+            "fixtures",
             "generation-failing-start.ts"
           ),
           print: (line) => lines.push(line),
@@ -984,7 +984,7 @@ describe("engine generations", () => {
           clock,
           generationEntry: join(
             import.meta.dirname,
-            "helpers",
+            "fixtures",
             "generation-throwing-start.ts"
           ),
           print: (line) => lines.push(line),
@@ -1057,7 +1057,7 @@ describe("engine generations", () => {
         daemon: {
           generationEntry: join(
             import.meta.dirname,
-            "helpers",
+            "fixtures",
             "generation-held-retire.ts"
           ),
           print: (line) => lines.push(line),
@@ -1088,7 +1088,7 @@ describe("engine generations", () => {
       daemon: {
         generationEntry: join(
           import.meta.dirname,
-          "helpers",
+          "fixtures",
           "generation-counting-take.ts"
         ),
         print: (line) => lines.push(line),
@@ -1140,7 +1140,7 @@ describe("engine generations", () => {
           clock,
           generationEntry: join(
             import.meta.dirname,
-            "helpers",
+            "fixtures",
             "generation-failing-handover.ts"
           ),
           print: (line) => lines.push(line),
@@ -1205,7 +1205,7 @@ describe("engine generations", () => {
         daemon: {
           generationEntry: join(
             import.meta.dirname,
-            "helpers",
+            "fixtures",
             "generation-failing-handover.ts"
           ),
         },
@@ -1235,7 +1235,7 @@ describe("engine generations", () => {
         daemon: {
           generationEntry: join(
             import.meta.dirname,
-            "helpers",
+            "fixtures",
             "generation-retiring-launch.ts"
           ),
         },
@@ -1535,7 +1535,7 @@ describe("engine generations", () => {
       daemon: {
         generationEntry: join(
           import.meta.dirname,
-          "helpers",
+          "fixtures",
           "generation-slow-unregister.ts"
         ),
         print: (line) => lines.push(line),
@@ -2158,7 +2158,7 @@ describe("engine generations", () => {
         daemon: {
           generationEntry: join(
             import.meta.dirname,
-            "helpers",
+            "fixtures",
             "generation-with-standin.ts"
           ),
         },

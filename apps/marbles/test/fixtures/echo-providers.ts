@@ -1,6 +1,6 @@
 import { claudeCode } from "~/providers/claude-code";
 import { codex } from "~/providers/codex";
-import { echoInstance } from "./echo";
+import { echoInstance } from "../helpers/echo";
 
 for (const plugin of [claudeCode, codex]) {
   const { create } = plugin;
