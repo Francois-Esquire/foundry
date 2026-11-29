@@ -1,20 +1,21 @@
 import type { ArtifactId, ContentId } from "@foundry/artifacts";
-import { describe, expect, test } from "vitest";
-
-import type { InstallationId, ModuleId, RuntimeInstanceId } from "../../domain";
-import type { ModuleManifest } from "../../manifest";
 import type {
   Installation,
-  InstallationFields,
+  InstallationId,
   Module,
+  ModuleId,
+  ModuleManifest,
+  RuntimeInstanceId,
   StoredInstallation,
   StoredManifest,
-} from "../../records";
+} from "@foundry/modules";
 import type {
   ModuleStore,
   ModuleStorePage,
   ModuleStoreWrite,
-} from "../../store/index";
+} from "@foundry/modules/store";
+import { describe, expect, test } from "vitest";
+import type { InstallationFields } from "../../records";
 import { describeModuleStoreCasAndManifestPaging } from "./store-cas";
 
 export type ScopedModuleStores = (scope: string) => ModuleStore;

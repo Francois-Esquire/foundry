@@ -3,7 +3,7 @@ import {
   type LibsqlDatabases,
   libsqlDatabases as openLibsqlDatabases,
 } from "@foundry/lib/testing";
-import { taskTables } from "../../store/tables";
+import { taskTables } from "@foundry/tasks/store/tables";
 
 export type {
   DatabaseLocation,

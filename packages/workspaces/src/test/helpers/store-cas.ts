@@ -1,6 +1,6 @@
+import { WorkspaceConflictError } from "@foundry/workspaces";
+import type { WorkspaceStore } from "@foundry/workspaces/store";
 import { describe, expect, test } from "vitest";
-import { WorkspaceConflictError } from "../../errors";
-import type { WorkspaceStore } from "../../store";
 import {
   fileEntry as fileRecord,
   registration as hostWorkspace,

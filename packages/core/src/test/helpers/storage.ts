@@ -1,4 +1,4 @@
-import { type Storage, StorageConflictError } from "../../storage";
+import { type Storage, StorageConflictError } from "@foundry/core/storage";
 
 export interface StorageFixture {
   failNextDirectoryRead: () => void;

@@ -1,4 +1,7 @@
-import type { ArtifactStore, TransactionalArtifactStore } from "../../store";
+import type {
+  ArtifactStore,
+  TransactionalArtifactStore,
+} from "@foundry/artifacts/store";
 
 export function isTransactional(
   store: ArtifactStore

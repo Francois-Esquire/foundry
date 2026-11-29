@@ -33,6 +33,8 @@
     "lint:deps-fix": "sherif --fix",
     "lint:fix": "biome lint --write .",
     "marbles": "bun run --no-env-file apps/marbles/dist/cli.js",
+    "plugins:check": "bun run scripts/sync-plugins.ts --check",
+    "plugins:sync": "bun run scripts/sync-plugins.ts",
     "prepare": "husky",
     "release:check": "bun run tooling/release/src/cli.ts check",
     "release:pack": "bun run tooling/release/src/cli.ts pack",
@@ -48,7 +50,7 @@
     "test:package": "turbo run test:package",
     "test:watch": "turbo run test:watch",
     "typecheck": "turbo run typecheck",
-    "validate": "bun run check && bun run lint:deps && bun run typecheck && bun run dead-code && bun run test:boundaries"
+    "validate": "bun run check && bun run lint:deps && bun run typecheck && bun run dead-code && bun run test:boundaries && bun run plugins:check"
   },
   "overrides": {
     "ai-sdk-provider-claude-code@4.4.1": {

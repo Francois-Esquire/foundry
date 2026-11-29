@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { SqliteDatabase } from "@foundry/lib/sqlite";
 import type { Client } from "@libsql/client";
 import { createClient } from "@libsql/client";
 import type { SQL } from "drizzle-orm";
@@ -10,7 +11,6 @@ import { drizzle } from "drizzle-orm/libsql";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import { getTableConfig, SQLiteColumn } from "drizzle-orm/sqlite-core";
 import { onTestFinished } from "vitest";
-import type { SqliteDatabase } from "../../sqlite";
 
 export type TestDatabase = SqliteDatabase;
 

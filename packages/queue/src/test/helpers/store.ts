@@ -1,5 +1,3 @@
-import { Duration, Effect, Exit, TestClock, TestContext } from "effect";
-import { describe, expect, test } from "vitest";
 import type {
   ConcurrencyPool,
   Job,
@@ -9,7 +7,7 @@ import type {
   RunId,
   Suspension,
   SuspensionId,
-} from "../../domain";
+} from "@foundry/queue";
 import {
   claimRun,
   enqueueJob,
@@ -17,8 +15,10 @@ import {
   saveRunCheckpoint,
   settleRun,
   yieldRun,
-} from "../../stateless";
-import type { QueueStoreService, QueueWrite } from "../../store/index";
+} from "@foundry/queue";
+import type { QueueStoreService, QueueWrite } from "@foundry/queue/store";
+import { Duration, Effect, Exit, TestClock, TestContext } from "effect";
+import { describe, expect, test } from "vitest";
 
 type Open = () => QueueStoreService | Promise<QueueStoreService>;
 
