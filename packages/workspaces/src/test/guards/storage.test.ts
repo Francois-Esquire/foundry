@@ -996,4 +996,88 @@ describe("the node file system", () => {
     }
     expect((await readdir(root)).sort()).toEqual(["locked", "mode.txt"]);
   });
+
+  it("checks AbortSignal before invoking replaceFile or createFile", async () => {
+    const { fs } = createConfinedMemoryFs(
+      { "/abort-write/a.txt": "hello" },
+      { extraDirs: ["/abort-write"], omitRealpath: true }
+    );
+    const controller = new AbortController();
+    const reason = new Error("abort-before-write");
+    let replaceCalls = 0;
+    let createCalls = 0;
+    let onNextRead: (() => void) | undefined;
+    const guardedFs: WorkspaceFileSystem = {
+      ...fs,
+      async readFile(path) {
+        const bytes = await fs.readFile(path);
+        const trigger = onNextRead;
+        if (trigger !== undefined) {
+          onNextRead = undefined;
+          trigger();
+        }
+        return bytes;
+      },
+      replaceFile(path, bytes, expectedDigest) {
+        replaceCalls += 1;
+        return fs.replaceFile(path, bytes, expectedDigest);
+      },
+    };
+
+    const runtime = new Workspaces({ observe: false }).extend(
+      portableDirectory({ filesystem: guardedFs })
+    );
+    const workspace = await runtime.load({ path: "/abort-write" });
+    const [file] = await workspace.files();
+    if (!file) {
+      throw new Error("expected file");
+    }
+
+    onNextRead = () => {
+      controller.abort(reason);
+    };
+    await expect(
+      workspace.save(
+        { expectedDigest: file.digest, fileId: file.id, text: "next" },
+        { signal: controller.signal }
+      ),
+      "save aborted before replaceFile"
+    ).rejects.toBe(reason);
+    expect(replaceCalls, "replaceFile not invoked").toBe(0);
+
+    const createController = new AbortController();
+    const createReason = new Error("abort-before-create");
+    let onNextLstat: (() => void) | undefined;
+    const createGuardedFs: WorkspaceFileSystem = {
+      ...fs,
+      createFile(path, bytes) {
+        createCalls += 1;
+        return fs.createFile?.(path, bytes) ?? Promise.resolve();
+      },
+      async lstat(path) {
+        const stats = await fs.lstat(path);
+        const trigger = onNextLstat;
+        if (trigger !== undefined) {
+          onNextLstat = undefined;
+          trigger();
+        }
+        return stats;
+      },
+    };
+    const createRuntime = new Workspaces({ observe: false }).extend(
+      portableDirectory({ filesystem: createGuardedFs })
+    );
+    const createWs = await createRuntime.load({ path: "/abort-write" });
+    onNextLstat = () => {
+      createController.abort(createReason);
+    };
+    await expect(
+      createWs.createFile(
+        { path: "b.txt", text: "new" },
+        { signal: createController.signal }
+      ),
+      "createFile aborted before storage write"
+    ).rejects.toBe(createReason);
+    expect(createCalls, "createFile not invoked").toBe(0);
+  });
 });

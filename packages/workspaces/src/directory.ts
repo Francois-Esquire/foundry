@@ -104,6 +104,7 @@ export function directorySource<Ref extends object = DirectoryRef>(
         filesystem.separator
       );
       try {
+        signal?.throwIfAborted();
         await awaitWithSignal(
           filesystem.createFile(destination, bytes),
           signal
@@ -203,6 +204,7 @@ export function directorySource<Ref extends object = DirectoryRef>(
       }
 
       try {
+        signal?.throwIfAborted();
         await awaitWithSignal(
           filesystem.replaceFile(read.resolved, bytes, expectedDigest),
           signal

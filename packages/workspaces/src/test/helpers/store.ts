@@ -511,6 +511,7 @@ function describeReads(open: Open, exactTotal: boolean): void {
         id: newWorkspaceId(),
         lastReconciledAt: 8.64e15,
         name: "\u{1F600} Ａ \t\n",
+        revision: Number.MAX_SAFE_INTEGER,
         source: { kind: "", path: newRoot("edges"), sourceId: "" },
         updatedAt: 0,
       };
@@ -1806,11 +1807,13 @@ function scribbleWorkspace(workspace: WorkspaceRegistration): void {
     createdAt: number;
     lastReconciledAt: number;
     name: string;
+    revision: number;
     source: { path: string; sourceId: string | null };
     updatedAt: number;
   };
   writable.createdAt = 0;
   writable.lastReconciledAt = 0;
+  writable.revision = 999;
   writable.updatedAt = 0;
   writable.name = "scribbled";
   writable.source.path = "/scribbled";

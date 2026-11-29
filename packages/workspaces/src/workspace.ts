@@ -38,7 +38,11 @@ import type { EntryPageQuery } from "./store";
 export interface WorkspaceContext {
   readonly catalog: WorkspaceCatalog;
   readonly clock: Clock;
-  readonly close: (workspaceId: WorkspaceId, from?: Workspace) => Promise<void>;
+  readonly close: (
+    workspaceId: WorkspaceId,
+    from?: Workspace,
+    scope?: "handle" | "workspace"
+  ) => Promise<void>;
   readonly id: () => string;
   readonly report: (error: unknown) => void;
   readonly serialize: <T>(
@@ -62,7 +66,7 @@ export async function removeWorkspace(
       throw new WorkspaceNotFoundError(workspaceId);
     }
   });
-  await context.close(workspaceId, from);
+  await context.close(workspaceId, from, "workspace");
 }
 
 export interface WorkspaceSummary {
@@ -174,7 +178,7 @@ export class Workspace {
   }
 
   close(): Promise<void> {
-    return this.#context.close(this.id, this);
+    return this.#context.close(this.id, this, "handle");
   }
 
   delete(): Promise<void> {
@@ -378,7 +382,7 @@ export class Workspace {
           },
         ],
       },
-      expectedUpdatedAt: workspace.updatedAt,
+      expectedRevision: workspace.revision,
       updatedAt,
       workspaceId: this.id,
     });
@@ -430,7 +434,7 @@ export class Workspace {
     });
     const result = await this.#context.catalog.applyChange({
       change,
-      expectedUpdatedAt: workspace.updatedAt,
+      expectedRevision: workspace.revision,
       lastReconciledAt: at,
       ...(isEmptyChange(change) ? {} : { updatedAt: at }),
       workspaceId: workspace.id,

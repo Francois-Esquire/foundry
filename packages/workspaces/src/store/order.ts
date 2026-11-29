@@ -1,5 +1,6 @@
 import type { PageInput } from "@foundry/core/pagination";
 import { byCodeUnit } from "@foundry/lib/ordering";
+import { assertRevision } from "@foundry/lib/revision";
 import type { WorkspaceEntry } from "../schema";
 import type {
   EntryCountQuery,
@@ -80,16 +81,13 @@ export function assertWritePreconditions(write: WorkspaceStoreWrite): void {
   if (
     write.workspace !== undefined &&
     write.createOnly === true &&
-    write.expectedUpdatedAt !== undefined
+    write.expectedRevision !== undefined
   ) {
     throw new RangeError(
-      "A workspace write cannot combine createOnly with expectedUpdatedAt"
+      "A workspace write cannot combine createOnly with expectedRevision"
     );
   }
-  if (
-    write.expectedUpdatedAt !== undefined &&
-    !Number.isSafeInteger(write.expectedUpdatedAt)
-  ) {
-    throw new RangeError("expectedUpdatedAt must be a valid timestamp");
+  if (write.expectedRevision !== undefined) {
+    assertRevision(write.expectedRevision, "expectedRevision");
   }
 }

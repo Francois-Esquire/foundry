@@ -3,6 +3,7 @@ import type {
   StorageObserver,
   StorageSubscription,
 } from "@foundry/core/storage";
+import { ReentrantCallError } from "@foundry/lib/turns";
 import {
   type ObservedFacts,
   polling,
@@ -457,5 +458,71 @@ describe("change delivery", () => {
     await draining;
     expect(finished, "drained async listener").toBe(true);
     await workspaces.closeAll();
+  });
+
+  it("reports throwing waitUntil without leaking acquired subscriptions or hanging shutdown", async () => {
+    const errors: unknown[] = [];
+    let closed = 0;
+    const runtime = new Workspaces({
+      observe: true,
+      onError: (error) => {
+        errors.push(error);
+      },
+      waitUntil: () => {
+        throw new Error("waitUntil rejected");
+      },
+    }).extend(
+      memory(() => ({
+        scan: () => Promise.resolve([]),
+        watch: (): Promise<StorageSubscription> =>
+          Promise.resolve({
+            close: () => {
+              closed += 1;
+              return Promise.resolve();
+            },
+          }),
+      }))
+    );
+
+    const workspace = await runtime.load({ memory: "throwing-wait-until" });
+    expect(workspace.id).toBeTruthy();
+    await runtime.closeAll();
+    expect(closed, "subscription closed cleanly").toBe(1);
+    expect(
+      errors.some(
+        (error) =>
+          error instanceof Error && error.message === "waitUntil rejected"
+      ),
+      "waitUntil failure reported"
+    ).toBe(true);
+  });
+
+  it("rejects reentrant closeAll() and drain() from change listeners without deadlocking", async () => {
+    const errors: unknown[] = [];
+    const { fs } = createConfinedMemoryFs(
+      { "/reenter/a.txt": "hi" },
+      { extraDirs: ["/reenter"], omitRealpath: true }
+    );
+    const runtime = new Workspaces({
+      observe: false,
+      onError: (error) => {
+        errors.push(error);
+      },
+    }).extend(portableDirectory({ filesystem: fs }));
+
+    runtime.on("change", () => runtime.closeAll());
+    runtime.on("change", async () => {
+      await Promise.resolve();
+      await runtime.drain();
+    });
+
+    await runtime.load({ path: "/reenter" });
+    await runtime.drain();
+    await runtime.closeAll();
+
+    expect(errors, "reentrancy errors reported").toHaveLength(2);
+    for (const error of errors) {
+      expect(error).toBeInstanceOf(ReentrantCallError);
+    }
   });
 });

@@ -12,6 +12,7 @@ import { describe, expect, it } from "vitest";
 import { makeRoot } from "../helpers/disk";
 import {
   delegate,
+  directoryFacts,
   emptySource,
   type Gate,
   gate,
@@ -630,5 +631,194 @@ describe("startup and shutdown", () => {
     expect(closed, "watcher closed").toBe(1);
     expect(observed.id).toBe(seeded.id);
     wedged.resolve();
+  });
+
+  it("finishes closing remaining workspaces and drains inflight work when one stop() rejects", async () => {
+    const store = new MemoryWorkspaceStore();
+    const stopBGate = Promise.withResolvers<void>();
+    const listenerGate = Promise.withResolvers<void>();
+    let stoppedB = false;
+    let listenerDone = false;
+    const waited: Promise<unknown>[] = [];
+
+    const runtime = new Workspaces({
+      store,
+      waitUntil: (promise) => {
+        waited.push(promise);
+      },
+    })
+      .extend(
+        memory(() => ({ scan: () => Promise.resolve([directoryFacts("a")]) }))
+      )
+      .extend({
+        applies: () => true,
+        attach: ({ registration }) => ({
+          stop: async () => {
+            if (registration.name === "fail-a") {
+              throw new Error("stop A failed");
+            }
+            await stopBGate.promise;
+            stoppedB = true;
+          },
+        }),
+        name: "stopper",
+      });
+
+    runtime.on("change", async () => {
+      await listenerGate.promise;
+      listenerDone = true;
+    });
+
+    await runtime.load({ memory: "fail-a" });
+    await runtime.load({ memory: "slow-b" });
+
+    let closeAllSettled = false;
+    const closing = runtime.closeAll().then(
+      () => {
+        closeAllSettled = true;
+      },
+      (error) => {
+        closeAllSettled = true;
+        throw error;
+      }
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(closeAllSettled, "still waiting for B and listeners").toBe(false);
+
+    stopBGate.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(stoppedB, "workspace B closed").toBe(true);
+    expect(closeAllSettled, "still waiting for inflight listeners").toBe(false);
+
+    listenerGate.resolve();
+    await expect(closing, "propagates stop A failure").rejects.toThrow(
+      "stop A failed"
+    );
+    expect(listenerDone, "inflight listeners drained").toBe(true);
+    await Promise.all(waited);
+  });
+
+  it("keeps a cancelled opening visible to unbounded closeAll() and prevents its stale handle from closing a replacement", async () => {
+    const store = new MemoryWorkspaceStore();
+    const firstStartEntered = Promise.withResolvers<void>();
+    const releaseFirstStart = Promise.withResolvers<void>();
+    let firstHandle: { close(): Promise<void> } | undefined;
+    let startIndex = 0;
+    const stopped: number[] = [];
+
+    const runtime = new Workspaces({ store }).extend(memory()).extend({
+      applies: () => true,
+      attach() {
+        startIndex += 1;
+        const generation = startIndex;
+        return {
+          async start(workspace) {
+            if (generation === 2) {
+              firstHandle = workspace;
+              firstStartEntered.resolve();
+              await releaseFirstStart.promise;
+            }
+          },
+          stop() {
+            stopped.push(generation);
+          },
+        };
+      },
+      name: "gen",
+    });
+
+    const seeded = await runtime.load({ memory: "reopen-race" });
+    await runtime.close(seeded.id);
+
+    const controller = new AbortController();
+    const abortReason = new Error("abort-gen-2");
+    const cancelledOpen = runtime.open(seeded.id, {
+      signal: controller.signal,
+    });
+    await firstStartEntered.promise;
+    controller.abort(abortReason);
+    await expect(cancelledOpen, "gen 2 aborted").rejects.toBe(abortReason);
+
+    const replacement = await runtime.open(seeded.id);
+    expect(replacement.id).toBe(seeded.id);
+
+    await firstHandle?.close();
+    expect(stopped, "replacement gen 3 not stopped by gen 2 handle").toEqual([
+      1, 2,
+    ]);
+
+    let shutdownDone = false;
+    const shuttingDown = runtime.closeAll().then(() => {
+      shutdownDone = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(
+      shutdownDone,
+      "unbounded closeAll waits for cancelled gen 2 start() to settle"
+    ).toBe(false);
+
+    releaseFirstStart.resolve();
+    await shuttingDown;
+    expect(stopped, "replacement gen 3 stopped during closeAll").toEqual([
+      1, 2, 3,
+    ]);
+  });
+
+  it("closes a late watch() subscription immediately without running initial refresh when open() aborted", async () => {
+    const store = new MemoryWorkspaceStore();
+    const watchPending = Promise.withResolvers<StorageSubscription>();
+    let watchCalled = 0;
+    let subscriptionClosed = 0;
+    let scans = 0;
+
+    const runtime = new Workspaces({ store }).extend({
+      applies: () => true,
+      identify: ({ mem }: { readonly mem: string }) => ({
+        name: mem,
+        source: { kind: "late-watch", path: `late:${mem}`, sourceId: null },
+      }),
+      name: "late-watch",
+      ref: "mem" as const,
+      source: () => ({
+        scan: () => {
+          scans += 1;
+          return Promise.resolve([]);
+        },
+        watch: () => {
+          watchCalled += 1;
+          return watchPending.promise;
+        },
+      }),
+    });
+
+    const seeded = await runtime.load({ mem: "ws" });
+    await runtime.close(seeded.id);
+    const scansAfterSeed = scans;
+
+    const controller = new AbortController();
+    const abortReason = new Error("abort-during-watch");
+    const opening = runtime.open(seeded.id, {
+      observe: true,
+      signal: controller.signal,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(watchCalled, "watch initiated").toBe(1);
+
+    controller.abort(abortReason);
+    await expect(opening, "open aborted").rejects.toBe(abortReason);
+
+    watchPending.resolve({
+      close: () => {
+        subscriptionClosed += 1;
+        return Promise.resolve();
+      },
+    });
+    await runtime.closeAll();
+
+    expect(subscriptionClosed, "late subscription closed").toBe(1);
+    expect(scans, "initial refresh skipped for cancelled open").toBe(
+      scansAfterSeed
+    );
   });
 });

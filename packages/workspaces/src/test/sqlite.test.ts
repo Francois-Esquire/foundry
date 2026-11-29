@@ -610,7 +610,7 @@ describe("SqliteWorkspaceStore", () => {
           workspaceId: workspace.id,
         },
       ],
-      expectedUpdatedAt: workspace.updatedAt,
+      expectedRevision: workspace.revision,
       removeWorkspace: workspace.id,
     };
     expect(removals, "removal writes").toEqual([removal, removal]);
@@ -865,8 +865,8 @@ describe("another connection to the same file", () => {
         if (attempted === undefined && query.includes("order by")) {
           attempted = execInAnotherProcess(files.path(database), [
             "BEGIN IMMEDIATE",
-            `INSERT INTO workspaces (created_at, id, last_reconciled_at, name, scope, source_kind, source_path, source_id, updated_at)
-                VALUES (0, 'b', 0, 'b', 's', 'host', '/b', NULL, 0)`,
+            `INSERT INTO workspaces (created_at, id, last_reconciled_at, name, revision, scope, source_kind, source_path, source_id, updated_at)
+                VALUES (0, 'b', 0, 'b', 1, 's', 'host', '/b', NULL, 0)`,
             "COMMIT",
           ]);
         }

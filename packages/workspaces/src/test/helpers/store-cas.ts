@@ -69,18 +69,23 @@ export function describeCas(open: Open, transactions: boolean): void {
       expect(await store.getWorkspace(sameSourceId.id)).toBeNull();
     });
 
-    test("expectedUpdatedAt guards saves against stale writes and missing workspaces", async () => {
+    test("expectedRevision guards saves against stale writes and missing workspaces", async () => {
       const store = (await open())(SCOPE);
       const workspace = hostWorkspace({ path: newRoot("cas-save") });
       const file = fileRecord(workspace.id, { path: "a.md" });
       await seed(store, workspace, [file]);
 
-      const nextUpdatedAt = workspace.updatedAt + 1000;
-      const updated = { ...workspace, name: "v2", updatedAt: nextUpdatedAt };
+      const nextRevision = workspace.revision + 1;
+      const updated = {
+        ...workspace,
+        name: "v2",
+        revision: nextRevision,
+        updatedAt: workspace.updatedAt + 1000,
+      };
       const added = fileRecord(workspace.id, { path: "b.md" });
 
       await store.commit({
-        expectedUpdatedAt: workspace.updatedAt,
+        expectedRevision: workspace.revision,
         putEntries: [added],
         workspace: updated,
       });
@@ -91,12 +96,13 @@ export function describeCas(open: Open, transactions: boolean): void {
       const stale = {
         ...updated,
         name: "stale",
-        updatedAt: nextUpdatedAt + 1000,
+        revision: nextRevision + 1,
+        updatedAt: updated.updatedAt + 1000,
       };
       await expect(
         store.commit({
           deleteEntries: [file.id],
-          expectedUpdatedAt: workspace.updatedAt,
+          expectedRevision: workspace.revision,
           putEntries: [fileRecord(workspace.id, { path: "c.md" })],
           workspace: stale,
         })
@@ -108,14 +114,14 @@ export function describeCas(open: Open, transactions: boolean): void {
       const absent = hostWorkspace({ path: newRoot("cas-absent") });
       await expect(
         store.commit({
-          expectedUpdatedAt: absent.updatedAt,
+          expectedRevision: absent.revision,
           workspace: absent,
         })
       ).rejects.toBeInstanceOf(WorkspaceConflictError);
       expect(await store.getWorkspace(absent.id)).toBeNull();
     });
 
-    test("expectedUpdatedAt guards removals against stale deletes and missing workspaces", async () => {
+    test("expectedRevision guards removals against stale deletes and missing workspaces", async () => {
       const store = (await open())(SCOPE);
       const workspace = hostWorkspace({ path: newRoot("cas-remove") });
       const file = fileRecord(workspace.id, { path: "a.md" });
@@ -123,7 +129,7 @@ export function describeCas(open: Open, transactions: boolean): void {
 
       await expect(
         store.commit({
-          expectedUpdatedAt: workspace.updatedAt + 500,
+          expectedRevision: workspace.revision + 1,
           removeWorkspace: workspace.id,
         })
       ).rejects.toBeInstanceOf(WorkspaceConflictError);
@@ -132,7 +138,7 @@ export function describeCas(open: Open, transactions: boolean): void {
       expect(await store.listEntries(workspace.id)).toEqual([file]);
 
       await store.commit({
-        expectedUpdatedAt: workspace.updatedAt,
+        expectedRevision: workspace.revision,
         removeWorkspace: workspace.id,
       });
 
@@ -141,23 +147,31 @@ export function describeCas(open: Open, transactions: boolean): void {
 
       await expect(
         store.commit({
-          expectedUpdatedAt: workspace.updatedAt,
+          expectedRevision: workspace.revision,
           removeWorkspace: newWorkspaceId(),
         })
       ).rejects.toBeInstanceOf(WorkspaceConflictError);
     });
 
-    test("rejects combining createOnly with expectedUpdatedAt", async () => {
+    test("rejects combining createOnly with expectedRevision and invalid revisions", async () => {
       const store = (await open())(SCOPE);
       const workspace = hostWorkspace({ path: newRoot("cas-invalid") });
 
       await expect(
         store.commit({
           createOnly: true,
-          expectedUpdatedAt: workspace.updatedAt,
+          expectedRevision: workspace.revision,
           workspace,
         })
       ).rejects.toThrow(RangeError);
+      for (const badRevision of [-1, 1.5, Number.NaN]) {
+        await expect(
+          store.commit({
+            expectedRevision: badRevision,
+            workspace,
+          })
+        ).rejects.toThrow(RangeError);
+      }
       expect(await store.getWorkspace(workspace.id)).toBeNull();
     });
 
@@ -174,7 +188,7 @@ export function describeCas(open: Open, transactions: boolean): void {
         await expect(
           store.transaction(async (view) => {
             await view.commit({
-              expectedUpdatedAt: workspace.updatedAt + 1,
+              expectedRevision: workspace.revision + 1,
               workspace: { ...workspace, name: "nope" },
             });
           })

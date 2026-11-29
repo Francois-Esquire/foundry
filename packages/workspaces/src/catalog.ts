@@ -1,6 +1,7 @@
 import type { Page, PageInput } from "@foundry/core/pagination";
 import { storageTree } from "@foundry/core/storage";
 import { pageLimit, sliceRanked } from "@foundry/lib/pagination";
+import { nextRevision, type Revision } from "@foundry/lib/revision";
 import {
   type Clock,
   systemClock,
@@ -58,7 +59,7 @@ export type RemoveWorkspaceResult =
 
 export interface CatalogChangeInput {
   readonly change: WorkspaceCatalogChange;
-  readonly expectedUpdatedAt?: Timestamp;
+  readonly expectedRevision?: Revision;
   readonly lastReconciledAt?: Timestamp;
   readonly updatedAt?: Timestamp;
   readonly workspaceId: WorkspaceId;
@@ -245,8 +246,8 @@ export class WorkspaceCatalog {
         return { result: { kind: "workspace-not-found" } };
       }
       if (
-        input.expectedUpdatedAt !== undefined &&
-        workspace.updatedAt !== input.expectedUpdatedAt
+        input.expectedRevision !== undefined &&
+        workspace.revision !== input.expectedRevision
       ) {
         return {
           result: {
@@ -278,7 +279,7 @@ export class WorkspaceCatalog {
         store,
         workspace,
         saved,
-        input.expectedUpdatedAt ?? workspace.updatedAt,
+        input.expectedRevision ?? workspace.revision,
         effect,
         events
       );
@@ -307,7 +308,12 @@ export class WorkspaceCatalog {
         workspace.updatedAt,
         updatedAt
       );
-      const renamed = { ...workspace, name, updatedAt: nextUpdatedAt };
+      const renamed = {
+        ...workspace,
+        name,
+        revision: nextRevision(workspace.revision),
+        updatedAt: nextUpdatedAt,
+      };
       try {
         await store.commit({
           events: [
@@ -318,7 +324,7 @@ export class WorkspaceCatalog {
               workspaceId,
             },
           ],
-          expectedUpdatedAt: workspace.updatedAt,
+          expectedRevision: workspace.revision,
           workspace: renamed,
         });
       } catch (error) {
@@ -354,7 +360,7 @@ export class WorkspaceCatalog {
               workspaceId,
             },
           ],
-          expectedUpdatedAt: workspace.updatedAt,
+          expectedRevision: workspace.revision,
           removeWorkspace: workspaceId,
         });
       } catch (error) {
@@ -423,8 +429,10 @@ function nextRegistration(
   touched: boolean,
   clock: Clock
 ): WorkspaceRegistration {
+  const changed = touched || input.lastReconciledAt !== undefined;
   return {
     ...workspace,
+    ...(changed ? { revision: nextRevision(workspace.revision) } : {}),
     ...(touched
       ? {
           updatedAt: nextWorkspaceObservation(
@@ -448,7 +456,7 @@ async function commitChange(
   store: WorkspaceStore,
   workspace: WorkspaceRegistration,
   saved: WorkspaceRegistration,
-  expectedUpdatedAt: Timestamp,
+  expectedRevision: Revision,
   effect: WorkspaceCatalogChange,
   events: readonly WorkspaceEvent[]
 ): Promise<CommitChangeResult | undefined> {
@@ -456,7 +464,7 @@ async function commitChange(
     await store.commit({
       deleteEntries: effect.deleted.map((entry) => entry.id),
       ...(events.length === 0 ? {} : { events }),
-      expectedUpdatedAt,
+      expectedRevision,
       putEntries: [...effect.updated, ...effect.inserted],
       workspace: saved,
     });

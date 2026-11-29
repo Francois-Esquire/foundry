@@ -186,11 +186,11 @@ class Storage {
 
   apply(write: WorkspaceStoreWrite): void {
     if (write.workspace === undefined) {
-      if (write.expectedUpdatedAt !== undefined) {
+      if (write.expectedRevision !== undefined) {
         const current = this.workspaces.get(write.removeWorkspace);
         if (
           current === undefined ||
-          current.updatedAt !== write.expectedUpdatedAt
+          current.revision !== write.expectedRevision
         ) {
           throw new WorkspaceConflictError(
             write.removeWorkspace,
@@ -214,11 +214,11 @@ class Storage {
           "Workspace already exists"
         );
       }
-    } else if (write.expectedUpdatedAt !== undefined) {
+    } else if (write.expectedRevision !== undefined) {
       const current = this.workspaces.get(workspace.id);
       if (
         current === undefined ||
-        current.updatedAt !== write.expectedUpdatedAt
+        current.revision !== write.expectedRevision
       ) {
         throw new WorkspaceConflictError(
           workspace.id,

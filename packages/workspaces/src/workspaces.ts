@@ -1,6 +1,7 @@
 import type { Page, PageInput } from "@foundry/core/pagination";
 import { asyncScope } from "@foundry/lib/async-scope";
 import { KeyedQueue } from "@foundry/lib/keyed-queue";
+import { INITIAL_REVISION } from "@foundry/lib/revision";
 import { type Clock, systemClock } from "@foundry/lib/time";
 import { ReentrantCallError } from "@foundry/lib/turns";
 import { assertPositiveLimit, awaitWithSignal, isSignalAbort } from "./abort";
@@ -8,6 +9,7 @@ import type { WorkspaceChange } from "./catalog";
 import { WorkspaceCatalog } from "./catalog";
 import {
   InvalidWorkspaceInputError,
+  WorkspaceConflictError,
   WorkspaceNotFoundError,
   WorkspaceSourceUnavailableError,
   WorkspaceSourceUnsupportedError,
@@ -86,6 +88,7 @@ interface StartingWorkspace {
   active: boolean;
   readonly cleanups: (() => Promise<void> | void)[];
   closed: boolean;
+  readonly opening?: Promise<unknown>;
   readonly workspace: Workspace;
 }
 
@@ -95,9 +98,13 @@ interface StartupScopeEntry {
 }
 
 const startupScope = asyncScope<StartupScopeEntry>();
+const listenerScope = asyncScope<object>();
 
 const STARTUP_CLOSE_REENTRY =
   "[workspaces] Workspaces.close() was called from inside its own start() hook; call workspace.close() or workspace.remove() on the hook's workspace handle instead";
+
+const LISTENER_DRAIN_REENTRY =
+  "[workspaces] Workspaces.closeAll() or drain() cannot be called from inside its own change listener";
 
 interface StartedHandle {
   readonly ensureObserving: () => Promise<void>;
@@ -130,13 +137,20 @@ export class Workspaces<
   readonly #inflight = new Set<Promise<void>>();
   readonly #extensions: AnyWorkspaceExtension[] = [];
   readonly #closing = new Map<WorkspaceId, Promise<void>>();
+  readonly #closingHandles = new WeakMap<Workspace, Promise<void>>();
+  readonly #handleOpening = new WeakMap<
+    Workspace,
+    Promise<OpenedWorkspace<Extensions>>
+  >();
   readonly #opened = new Map<
     WorkspaceId,
     Promise<OpenedWorkspace<Extensions>>
   >();
   readonly #opening = new Map<WorkspaceId, OpeningState<Extensions>>();
   readonly #starting = new Map<WorkspaceId, StartingWorkspace>();
+  readonly #startingByHandle = new WeakMap<Workspace, StartingWorkspace>();
   readonly #queues = new KeyedQueue();
+  #delivering = 0;
 
   constructor(options: WorkspacesOptions = {}) {
     this.#clock = options.clock ?? systemClock;
@@ -166,7 +180,8 @@ export class Workspaces<
         }
       ),
       clock: this.#clock,
-      close: (workspaceId, from) => this.#close(workspaceId, from),
+      close: (workspaceId, from, scope) =>
+        this.#close(workspaceId, from, scope),
       id: this.#id,
       report: options.onError ?? reportError,
       serialize: (workspaceId, task) => this.#queues.run(workspaceId, task),
@@ -223,6 +238,9 @@ export class Workspaces<
   }
 
   async drain(options: DrainOptions = {}): Promise<void> {
+    if (this.#delivering > 0 || listenerScope.get() === this) {
+      throw new ReentrantCallError(LISTENER_DRAIN_REENTRY);
+    }
     const { signal } = options;
     signal?.throwIfAborted();
     const timeoutMs = assertPositiveLimit("timeoutMs", options.timeoutMs);
@@ -238,20 +256,41 @@ export class Workspaces<
     }
   }
 
-  async #close(workspaceId: WorkspaceId, from?: Workspace): Promise<void> {
-    const activeStartup = this.#starting.get(workspaceId);
-    if (activeStartup?.active === true) {
-      if (from !== undefined && activeStartup.workspace === from) {
-        await this.#abortStartup(workspaceId, activeStartup);
+  async #close(
+    workspaceId: WorkspaceId,
+    from?: Workspace,
+    scope: "handle" | "workspace" = "workspace"
+  ): Promise<void> {
+    if (from !== undefined) {
+      const ownStartup = this.#startingByHandle.get(from);
+      if (ownStartup?.active === true) {
+        await this.#abortStartup(workspaceId, ownStartup);
         return;
       }
+    }
+    const activeStartup = this.#starting.get(workspaceId);
+    if (activeStartup?.active === true) {
       const currentStartup = startupScope.get();
       if (
+        scope === "workspace" &&
         currentStartup !== undefined &&
         currentStartup.owner === this &&
         currentStartup.id === workspaceId
       ) {
         throw new ReentrantCallError(STARTUP_CLOSE_REENTRY);
+      }
+    }
+    if (scope === "handle" && from !== undefined) {
+      const ownClosing = this.#closingHandles.get(from);
+      if (ownClosing) {
+        return ownClosing;
+      }
+      const ownOpening = this.#handleOpening.get(from);
+      if (
+        ownOpening === undefined ||
+        this.#opened.get(workspaceId) !== ownOpening
+      ) {
+        return;
       }
     }
     const closing = this.#closing.get(workspaceId);
@@ -274,8 +313,14 @@ export class Workspaces<
         if (this.#closing.get(workspaceId) === stopping) {
           this.#closing.delete(workspaceId);
         }
+        if (from !== undefined && this.#closingHandles.get(from) === stopping) {
+          this.#closingHandles.delete(from);
+        }
       });
     this.#closing.set(workspaceId, stopping);
+    if (from !== undefined) {
+      this.#closingHandles.set(from, stopping);
+    }
     await stopping;
   }
 
@@ -287,20 +332,28 @@ export class Workspaces<
       return starting.aborting;
     }
     starting.closed = true;
-    this.#opened.delete(workspaceId);
+    const isCurrent =
+      starting.opening === undefined ||
+      this.#opened.get(workspaceId) === starting.opening;
+    if (isCurrent) {
+      this.#opened.delete(workspaceId);
+    }
     const stopping = this.#settleCleanups(starting.cleanups).finally(() => {
       if (this.#closing.get(workspaceId) === stopping) {
         this.#closing.delete(workspaceId);
       }
     });
     starting.aborting = stopping;
-    if (!this.#closing.has(workspaceId)) {
+    if (isCurrent && !this.#closing.has(workspaceId)) {
       this.#closing.set(workspaceId, stopping);
     }
     return stopping;
   }
 
   async closeAll(options?: DrainOptions): Promise<void> {
+    if (this.#delivering > 0 || listenerScope.get() === this) {
+      throw new ReentrantCallError(LISTENER_DRAIN_REENTRY);
+    }
     const signal = options?.signal;
     signal?.throwIfAborted();
     const timeoutMs = assertPositiveLimit(
@@ -313,15 +366,30 @@ export class Workspaces<
       cancelled.push(state.promise.catch(() => undefined));
     }
     const ids = new Set([...this.#opened.keys(), ...this.#closing.keys()]);
-    const shutdown = Promise.all([
-      ...cancelled,
-      ...[...ids].map((id) => this.close(id)),
-    ]).then(() => this.#drainInflight());
+    const shutdown = (async () => {
+      const results = await Promise.allSettled([
+        ...cancelled,
+        ...[...ids].map((id) => this.close(id)),
+      ]);
+      await this.#drainInflight();
+      const errors: unknown[] = [];
+      for (const result of results) {
+        if (result.status === "rejected") {
+          errors.push(result.reason);
+        }
+      }
+      for (const extra of errors.slice(1)) {
+        this.#safeReport(extra);
+      }
+      if (errors.length > 0) {
+        throw errors[0];
+      }
+    })();
     const settled = shutdown.then(
       () => undefined,
       () => undefined
     );
-    this.#waitUntil?.(settled);
+    this.#notifyWaitUntil(settled);
     await awaitBounded(shutdown, signal, timeoutMs);
   }
 
@@ -431,10 +499,12 @@ export class Workspaces<
       if (state.aborted) {
         throw state.controller.signal.reason;
       }
+      this.#handleOpening.set(composed.workspace, state.promise);
       const started = await this.#start(
         composed,
         shouldObserve,
-        () => state.aborted
+        () => state.aborted,
+        state.promise
       );
       return {
         ...started,
@@ -538,6 +608,7 @@ export class Workspaces<
     if (this.#opening.get(workspaceId) === state) {
       this.#opening.delete(workspaceId);
     }
+    this.#track(state.promise);
   }
 
   async #register(
@@ -559,6 +630,7 @@ export class Workspaces<
       createdAt,
       id: this.#id() as WorkspaceId,
       lastReconciledAt: createdAt,
+      revision: INITIAL_REVISION,
       updatedAt: createdAt,
       ...identity,
     };
@@ -580,10 +652,12 @@ export class Workspaces<
       if (!(await committed.promise) || state.aborted) {
         throw new WorkspaceNotFoundError(registration.id);
       }
+      this.#handleOpening.set(composed.workspace, state.promise);
       const started = await this.#start(
         composed,
         shouldObserve,
-        () => state.aborted
+        () => state.aborted,
+        state.promise
       );
       return {
         ...started,
@@ -669,8 +743,10 @@ export class Workspaces<
     if (!reconcile) {
       return entry.workspace;
     }
-    const view = await entry.workspace.refresh(
-      signal === undefined ? undefined : { signal }
+    const refreshOptions = signal === undefined ? undefined : { signal };
+    const view = await refreshWithConflictRetry(
+      () => entry.workspace.refresh(refreshOptions),
+      signal
     );
     if (view.source.kind !== "reconciled") {
       throw new WorkspaceSourceUnavailableError(view.source.reason, {
@@ -750,7 +826,8 @@ export class Workspaces<
   async #start(
     composed: ComposedWorkspace<Extensions>,
     shouldObserve: boolean,
-    isAborted: () => boolean = () => false
+    isAborted: () => boolean = () => false,
+    opening?: Promise<unknown>
   ): Promise<StartedHandle> {
     const { adapter, hooks, workspace } = composed;
     if (isAborted() || this.#closing.has(workspace.id)) {
@@ -763,6 +840,7 @@ export class Workspaces<
       active: true,
       cleanups: [],
       closed: false,
+      ...(opening === undefined ? {} : { opening }),
       workspace,
     };
     const { cleanups } = state;
@@ -784,11 +862,20 @@ export class Workspaces<
             adapter.watch
               ? adapter.watch(changed, failed)
               : Promise.resolve(undefined),
-          () => workspace[RECONCILE](),
+          async () => {
+            try {
+              await refreshWithConflictRetry(() => workspace[RECONCILE]());
+            } catch (error) {
+              if (!(error instanceof WorkspaceConflictError)) {
+                throw error;
+              }
+            }
+          },
           (error) => {
             this.#safeReport(error);
           },
           {
+            shouldCancel: () => stopped || state.closed || isAborted(),
             waitUntil: (promise) => {
               this.#track(promise);
             },
@@ -807,6 +894,7 @@ export class Workspaces<
     };
 
     this.#starting.set(workspace.id, state);
+    this.#startingByHandle.set(workspace, state);
     try {
       if (shouldObserve) {
         await ensureObserving();
@@ -840,6 +928,9 @@ export class Workspaces<
       if (this.#starting.get(workspace.id) === state) {
         this.#starting.delete(workspace.id);
       }
+      if (this.#startingByHandle.get(workspace) === state) {
+        this.#startingByHandle.delete(workspace);
+      }
     }
 
     return {
@@ -872,6 +963,17 @@ export class Workspaces<
     }
   }
 
+  #notifyWaitUntil(promise: Promise<unknown>): void {
+    if (this.#waitUntil === undefined) {
+      return;
+    }
+    try {
+      this.#waitUntil(promise);
+    } catch (error) {
+      this.#safeReport(error);
+    }
+  }
+
   #track(promise: Promise<unknown>): void {
     const tracked = Promise.resolve(promise).then(
       () => undefined,
@@ -881,7 +983,7 @@ export class Workspaces<
     tracked.finally(() => {
       this.#inflight.delete(tracked);
     });
-    this.#waitUntil?.(tracked);
+    this.#notifyWaitUntil(tracked);
   }
 
   #publish(changes: readonly WorkspaceChange[]): void {
@@ -895,17 +997,22 @@ export class Workspaces<
   }
 
   #deliver(listener: ChangeListener, change: WorkspaceChange): void {
+    this.#delivering += 1;
+    let result: void | Promise<void>;
     try {
-      const result = listener(structuredClone(change));
-      if (result !== undefined) {
-        this.#track(
-          Promise.resolve(result).catch((error) => {
-            this.#safeReport(error);
-          })
-        );
-      }
+      result = listenerScope.run(this, () => listener(structuredClone(change)));
     } catch (error) {
       this.#safeReport(error);
+      return;
+    } finally {
+      this.#delivering -= 1;
+    }
+    if (result !== undefined) {
+      this.#track(
+        Promise.resolve(result).catch((error) => {
+          this.#safeReport(error);
+        })
+      );
     }
   }
 }
@@ -981,4 +1088,25 @@ function attachCapabilities(
 
 function reportError(error: unknown): void {
   console.error("[workspaces]", error);
+}
+
+const MAX_RECONCILE_CONFLICT_RETRIES = 3;
+
+async function refreshWithConflictRetry<T>(
+  task: () => Promise<T>,
+  signal?: AbortSignal
+): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    signal?.throwIfAborted();
+    try {
+      return await task();
+    } catch (error) {
+      if (
+        !(error instanceof WorkspaceConflictError) ||
+        attempt >= MAX_RECONCILE_CONFLICT_RETRIES
+      ) {
+        throw error;
+      }
+    }
+  }
 }

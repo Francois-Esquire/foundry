@@ -2,6 +2,7 @@ import type { Page, PageInput } from "@foundry/core/pagination";
 import { FILE_KINDS, type FileKind } from "@foundry/lib/file-classification";
 import { buildPage, pageLimit } from "@foundry/lib/pagination";
 import { ownedWrite } from "@foundry/lib/plain-json";
+import type { Revision } from "@foundry/lib/revision";
 import {
   assertScope,
   replacing,
@@ -348,13 +349,13 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
   ): Promise<void> {
     if (write.createOnly === true) {
       await this.#createWorkspace(transaction, write.workspace);
-    } else if (write.expectedUpdatedAt === undefined) {
+    } else if (write.expectedRevision === undefined) {
       await this.#putWorkspace(transaction, write.workspace);
     } else {
-      await this.#updateWorkspaceIfVersion(
+      await this.#updateWorkspaceIfRevision(
         transaction,
         write.workspace,
-        write.expectedUpdatedAt
+        write.expectedRevision
       );
     }
     await this.#deleteEntries(
@@ -370,7 +371,7 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
     write: WorkspaceRemoval
   ): Promise<void> {
     const workspaceId = write.removeWorkspace;
-    if (write.expectedUpdatedAt !== undefined) {
+    if (write.expectedRevision !== undefined) {
       if (!storableText(workspaceId)) {
         throw new WorkspaceConflictError(
           workspaceId,
@@ -383,7 +384,7 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
           and(
             eq(workspaces.scope, this.#scope),
             eq(workspaces.id, workspaceId),
-            eq(workspaces.updatedAt, write.expectedUpdatedAt)
+            eq(workspaces.revision, write.expectedRevision)
           )
         )
         .returning({ id: workspaces.id });
@@ -462,10 +463,10 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
     }
   }
 
-  async #updateWorkspaceIfVersion(
+  async #updateWorkspaceIfRevision(
     transaction: WorkspaceTransaction,
     workspace: WorkspaceRegistration,
-    expectedUpdatedAt: number
+    expectedRevision: Revision
   ): Promise<void> {
     const updated = await transaction
       .update(workspaces)
@@ -473,6 +474,7 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
         createdAt: workspace.createdAt,
         lastReconciledAt: workspace.lastReconciledAt,
         name: workspace.name,
+        revision: workspace.revision,
         sourceId: workspace.source.sourceId,
         sourceKind: workspace.source.kind,
         sourcePath: workspace.source.path,
@@ -482,7 +484,7 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
         and(
           eq(workspaces.scope, this.#scope),
           eq(workspaces.id, workspace.id),
-          eq(workspaces.updatedAt, expectedUpdatedAt)
+          eq(workspaces.revision, expectedRevision)
         )
       )
       .returning({ id: workspaces.id });
@@ -554,6 +556,7 @@ function registrationOf(
     id: row.id,
     lastReconciledAt: row.lastReconciledAt,
     name: row.name,
+    revision: row.revision,
     source: {
       kind: row.sourceKind,
       path: row.sourcePath,
@@ -572,6 +575,7 @@ function rowOfWorkspace(
     id: workspace.id,
     lastReconciledAt: workspace.lastReconciledAt,
     name: workspace.name,
+    revision: workspace.revision,
     scope,
     sourceId: workspace.source.sourceId,
     sourceKind: workspace.source.kind,
@@ -713,9 +717,9 @@ function unstorableField(
   write: WorkspaceStoreWrite
 ): { readonly name: string; readonly reason: string } | undefined {
   const puts: Put[] = [
-    ...(write.expectedUpdatedAt === undefined
+    ...(write.expectedRevision === undefined
       ? []
-      : ([["expectedUpdatedAt", write.expectedUpdatedAt, "time"]] as Put[])),
+      : ([["expectedRevision", write.expectedRevision, "integer"]] as Put[])),
     ...(write.workspace === undefined
       ? []
       : registrationPuts("workspace", write.workspace)),
@@ -739,6 +743,7 @@ function registrationPuts(at: string, workspace: WorkspaceRegistration): Put[] {
     [`${at}.source.path`, workspace.source.path, "text"],
     [`${at}.source.sourceId`, workspace.source.sourceId, "text"],
     [`${at}.createdAt`, workspace.createdAt, "integer"],
+    [`${at}.revision`, workspace.revision, "integer"],
     [`${at}.updatedAt`, workspace.updatedAt, "integer"],
     [`${at}.lastReconciledAt`, workspace.lastReconciledAt, "integer"],
   ];

@@ -555,7 +555,7 @@ describe("catalogs sharing one store", () => {
     const racingStore: WorkspaceStore = {
       ...nonTransactional,
       async commit(write) {
-        if (!raced && write.expectedUpdatedAt !== undefined) {
+        if (!raced && write.expectedRevision !== undefined) {
           raced = true;
           await peer.rename(
             workspace.id,
@@ -585,6 +585,76 @@ describe("catalogs sharing one store", () => {
       (await backing.getWorkspace(workspace.id))?.name,
       "concurrent rename preserved"
     ).toBe("concurrent-rename");
+  });
+
+  it("advances revision on empty reconciliations so stale scans cannot regress lastReconciledAt or overwrite newer observations", async () => {
+    const backing = new MemoryWorkspaceStore();
+    const nonTransactional = delegate(backing);
+    const catalogA = new WorkspaceCatalog(nonTransactional, () => undefined);
+    const catalogB = new WorkspaceCatalog(nonTransactional, () => undefined);
+
+    const workspace = registration({
+      createdAt: 100,
+      lastReconciledAt: 100,
+      path: newRoot("empty-reconcile-cas"),
+      updatedAt: 100,
+    });
+    const file = fileEntry(workspace.id, { path: "note.md" });
+    await catalogA.create({ entries: [file], workspace });
+
+    const newerEmpty = await catalogB.applyChange({
+      change: catalogChange({}),
+      expectedRevision: workspace.revision,
+      lastReconciledAt: 102,
+      workspaceId: workspace.id,
+    });
+    expect(newerEmpty, "newer empty reconciliation").toEqual({
+      kind: "committed",
+    });
+
+    const afterNewer = await backing.getWorkspace(workspace.id);
+    expect(afterNewer, "revision advanced, updatedAt kept").toMatchObject({
+      lastReconciledAt: 102,
+      revision: workspace.revision + 1,
+      updatedAt: 100,
+    });
+
+    const olderEmpty = await catalogA.applyChange({
+      change: catalogChange({}),
+      expectedRevision: workspace.revision,
+      lastReconciledAt: 101,
+      workspaceId: workspace.id,
+    });
+    expect(olderEmpty, "stale empty reconciliation rejected").toMatchObject({
+      kind: "conflict",
+      stale: true,
+    });
+
+    const olderStaleEntries = await catalogA.applyChange({
+      change: catalogChange({
+        updated: [{ ...file, bytes: 99, updatedAt: 101 }],
+      }),
+      expectedRevision: workspace.revision,
+      lastReconciledAt: 101,
+      updatedAt: 101,
+      workspaceId: workspace.id,
+    });
+    expect(
+      olderStaleEntries,
+      "stale entry scan after newer empty reconciliation rejected"
+    ).toMatchObject({
+      kind: "conflict",
+      stale: true,
+    });
+
+    expect(
+      await backing.getWorkspace(workspace.id),
+      "newer lastReconciledAt preserved"
+    ).toEqual(afterNewer);
+    expect(
+      await backing.listEntries(workspace.id),
+      "entries untouched"
+    ).toEqual([file]);
   });
 
   it("chunks large workspace.entries.changed events by entry count and strict UTF-8 byte budget under 1 MiB", async () => {

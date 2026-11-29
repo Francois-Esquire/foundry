@@ -29,6 +29,7 @@ export function nextWorkspaceObservation(
 }
 
 export interface ObserveOptions {
+  readonly shouldCancel?: () => boolean;
   readonly waitUntil?: (promise: Promise<unknown>) => void;
 }
 
@@ -51,7 +52,13 @@ export async function observe(
   function ensureCycle(): void {
     if (cycle === undefined) {
       cycle = Promise.withResolvers<void>();
-      options.waitUntil?.(cycle.promise);
+      if (options.waitUntil !== undefined) {
+        try {
+          options.waitUntil(cycle.promise);
+        } catch (error) {
+          failed(error);
+        }
+      }
     }
   }
 
@@ -124,6 +131,11 @@ export async function observe(
 
   const subscription = await subscribe(changed, failed);
   if (!subscription) {
+    return;
+  }
+  if (options.shouldCancel?.() === true) {
+    stopped = true;
+    await subscription.close();
     return;
   }
   ready = true;

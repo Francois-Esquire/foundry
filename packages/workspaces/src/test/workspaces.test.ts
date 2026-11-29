@@ -568,6 +568,7 @@ describe("refusals", () => {
         id: "artifact-workspace" as WorkspaceId,
         lastReconciledAt: 1,
         name: "artifact",
+        revision: 1,
         source: { kind: "artifact", path: "foundry://a", sourceId: "a" },
         updatedAt: 1,
       },
