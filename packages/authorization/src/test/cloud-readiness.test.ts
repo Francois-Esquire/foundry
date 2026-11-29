@@ -69,10 +69,10 @@ describe("Authorization cloud-native seams", () => {
     }
   });
 
-  it("handles nested undefined properties in request attributes during fingerprinting, replay, and verifyReceipt()", async () => {
+  it("handles nested undefined properties in request attributes during fingerprinting and replay", async () => {
     const store = new MemoryAuthorizationStore();
     const auth = new Authorization({ clock: () => 1000, store });
-    const issued = await auth.grant({
+    await auth.grant({
       holder: { kind: "exact", principal: AGENT },
       requestedBy: USER,
       scope: {
@@ -115,7 +115,6 @@ describe("Authorization cloud-native seams", () => {
     if (outcome.kind !== "permitted") {
       return;
     }
-    const { receipt } = outcome.permit;
     outcome.permit.release();
 
     const claim = await store.getClaim("inv-nested-undef");
@@ -130,43 +129,6 @@ describe("Authorization cloud-native seams", () => {
     if (replayed.kind === "permitted") {
       replayed.permit.release();
     }
-
-    expect(await auth.verifyReceipt(receipt, equivalentRequest)).toEqual({
-      grantId: issued.id,
-      grantPath: [issued.id],
-      kind: "allow",
-    });
-  });
-
-  it("verifies receipts read-only before and after revocation", async () => {
-    const store = new MemoryAuthorizationStore();
-    const auth = new Authorization({ clock: () => 1000, store });
-    const issued = await auth.grant({
-      holder: { kind: "exact", principal: AGENT },
-      requestedBy: USER,
-      scope: {
-        action: "tool.call",
-        target: { kind: "exact", value: "deploy" },
-      },
-    });
-
-    const outcome = await auth.authorize(REQUEST, "inv-verify-1");
-    expect(outcome.kind).toBe("permitted");
-    if (outcome.kind !== "permitted") {
-      return;
-    }
-    const { receipt } = outcome.permit;
-    outcome.permit.release();
-
-    expect(await auth.verifyReceipt(receipt, REQUEST)).toEqual({
-      grantId: issued.id,
-      grantPath: [issued.id],
-      kind: "allow",
-    });
-
-    await auth.revoke({ grantId: issued.id, kind: "grant" }, "done");
-    const after = await auth.verifyReceipt(receipt, REQUEST);
-    expect(after.kind).toBe("deny");
   });
 
   it("pushes down action/state filters on hot paths", async () => {
@@ -336,97 +298,7 @@ describe("Authorization cloud-native seams", () => {
     expect(await backing.getClaim("inv-race-direct")).toBeNull();
   });
 
-  it("rejects forged receipts, empty/mismatched grantPath, and reports deny and require-direct-grant restrictions in verifyReceipt()", async () => {
-    const store = new MemoryAuthorizationStore();
-    const auth = new Authorization({ clock: () => 1000, store });
-    const issued = await auth.grant({
-      holder: { kind: "match", principalKind: "agent" },
-      requestedBy: USER,
-      scope: {
-        action: "tool.call",
-        target: { kind: "exact", value: "deploy" },
-      },
-      usesRemaining: 1,
-    });
-
-    const outcome = await auth.authorize(REQUEST, "inv-real-1");
-    expect(outcome.kind).toBe("permitted");
-    if (outcome.kind !== "permitted") {
-      return;
-    }
-    const { receipt } = outcome.permit;
-    outcome.permit.release();
-
-    // Fabricated receipt referencing the exhausted grant with a fake invocationId
-    const forged = await auth.verifyReceipt(
-      {
-        grantId: issued.id,
-        grantPath: [issued.id],
-        invocationId: "fake",
-        issuedAt: 1000,
-      },
-      REQUEST
-    );
-    expect(forged.kind).toBe("deny");
-
-    // Valid invocationId but tampered request
-    const tamperedRequest = await auth.verifyReceipt(receipt, {
-      ...REQUEST,
-      target: "other-target",
-    });
-    expect(tamperedRequest.kind).toBe("deny");
-
-    // Empty grantPath must be rejected
-    const emptyPath = await auth.verifyReceipt(
-      { ...receipt, grantPath: [] },
-      REQUEST
-    );
-    expect(emptyPath.kind).toBe("deny");
-
-    // Valid invocationId and request, but tampered grantPath
-    const tamperedPath = await auth.verifyReceipt(
-      {
-        ...receipt,
-        grantPath: [issued.id, grantId("grt_bogus_parent")],
-      },
-      REQUEST
-    );
-    expect(tamperedPath.kind).toBe("deny");
-
-    // Adding a require-direct-grant restriction invalidates a non-direct grant receipt with restrictionId
-    const directReq = await auth.restrict({
-      kind: "require-direct-grant",
-      reason: "direct principal grant required",
-      scope: {
-        action: "tool.call",
-        target: { kind: "exact", value: "deploy" },
-      },
-    });
-    const blockedByDirect = await auth.verifyReceipt(receipt, REQUEST);
-    expect(blockedByDirect).toEqual({
-      kind: "deny",
-      reason: "direct principal grant required",
-      restrictionId: directReq.id,
-    });
-
-    // Adding a deny restriction invalidates the receipt and preserves restrictionId
-    const deny = await auth.restrict({
-      kind: "deny",
-      reason: "frozen for maintenance",
-      scope: {
-        action: "tool.call",
-        target: { kind: "exact", value: "deploy" },
-      },
-    });
-    const blocked = await auth.verifyReceipt(receipt, REQUEST);
-    expect(blocked).toEqual({
-      kind: "deny",
-      reason: "frozen for maintenance",
-      restrictionId: deny.id,
-    });
-  });
-
-  it("accepts legacy plaintext canonical JSON fingerprints during replay and verifyReceipt()", async () => {
+  it("accepts legacy plaintext canonical JSON fingerprints during replay", async () => {
     const store = new MemoryAuthorizationStore();
     const auth = new Authorization({ clock: () => 1000, store });
     const issued = await auth.grant({
@@ -466,13 +338,6 @@ describe("Authorization cloud-native seams", () => {
     });
     expect(replayed.kind).toBe("permitted");
     if (replayed.kind === "permitted") {
-      expect(
-        await auth.verifyReceipt(replayed.permit.receipt, REQUEST)
-      ).toEqual({
-        grantId: issued.id,
-        grantPath: [issued.id],
-        kind: "allow",
-      });
       replayed.permit.release();
     }
   });

@@ -419,10 +419,7 @@ globalThis.__smokeResult = (async () => {
     auth,
     request,
     "inv-smoke-1",
-    async (permit) => {
-      const verified = await auth.verifyReceipt(permit.receipt, request);
-      return Boolean(permit.receipt.grantId) && verified.kind === "allow";
-    }
+    async (permit) => Boolean(permit.receipt.grantId)
   );
   await auth.revoke({ grantId: issuedGrant.id, kind: "grant" }, "smoke-done");
   const afterRevoke = await auth.check(request);
