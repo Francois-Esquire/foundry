@@ -35,10 +35,10 @@ export function serialClient(
   let unset = settings.length > 0;
   let closed = false;
   const turn = () => queue.next(wait);
-  async function prepared(): Promise<Client> {
+  async function prepared(patience = wait): Promise<Client> {
     if (unset) {
       for (const setting of settings) {
-        await current.execute(setting);
+        await untilFree(() => current.execute(setting), patience);
       }
       unset = false;
     }
@@ -53,7 +53,7 @@ export function serialClient(
     unset = settings.length > 0;
     closeFailed(failed);
     collect();
-    await prepared().catch(() => undefined);
+    await prepared(0).catch(() => undefined);
   }
   async function inTurn<T>(work: (client: Client) => Promise<T>): Promise<T> {
     const release = await turn();
@@ -136,6 +136,25 @@ function collect(): void {
     runtime.gc?.();
   } else {
     runtime.Bun.gc(true);
+  }
+}
+
+const SETTING_RETRY_MS = 5;
+
+async function untilFree<T>(
+  work: () => Promise<T>,
+  patience: number
+): Promise<T> {
+  const deadline = Date.now() + patience;
+  for (;;) {
+    try {
+      return await work();
+    } catch (error) {
+      if (!nativeBusy(error) || Date.now() >= deadline) {
+        throw error;
+      }
+    }
+    await new Promise((settle) => setTimeout(settle, SETTING_RETRY_MS));
   }
 }
 

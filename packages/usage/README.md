@@ -72,11 +72,10 @@ const remaining = await usage.share("anthropic"); // 0.47 of the weekly window l
   to ask, and holds the last snapshot itself if it wants one.
 - `usage.use(provider)` registers a provider so `initialize` knows it. The
   Web-standard root entry (`@foundry/usage`) exports `createUsage`,
-  `billingAccount`, and types with zero provider-specific code and zero
-  import-time side effects. Opt-in provider adapters live at
-  `@foundry/usage/providers/anthropic` (`anthropic`, `createAnthropic`,
-  `anthropicBilling`) and `@foundry/usage/providers/openai` (`openai`,
-  `createOpenAI`, `openaiBilling`).
+  `billingAccount`, `meteredAccount`, and types with zero provider-specific
+  code and zero import-time side effects. Opt-in provider adapters live at
+  `@foundry/usage/providers/anthropic` (`anthropic`, `createAnthropic`) and
+  `@foundry/usage/providers/openai` (`openai`, `createOpenAI`).
 
 A workflow step that waits out a weekly window:
 
@@ -87,45 +86,46 @@ if (work.weekly && work.weekly.headroom.share < 0.1) {
 }
 ```
 
-## API billing accounts
+## Billing and metered accounts
 
-Register your USD allocation using `usage.add`. The billing scope is the
-organization reached by the admin API key, optionally narrowed to the given
-project or workspace. Spend is read for the current UTC calendar month.
-
-```ts
-import { anthropicBilling } from "@foundry/usage/providers/anthropic";
-
-usage.add(
-  anthropicBilling({
-    name: "work",
-    adminKey: process.env.ANTHROPIC_ADMIN_KEY!,
-    cap: 500,
-    workspaceId: "wrkspc_work",
-  })
-);
-const budget = await usage.budget("work");
-```
-
-Use `openaiBilling` from `@foundry/usage/providers/openai` with `projectId`
-for OpenAI. To change the allocation,
-change `billing.cap` where the account is registered. The provider manages
-any enforced limits. Values come from the provider's billing report and
-reflect that report's freshness and treatment of credits.
-[Anthropic Cost Analytics](https://platform.claude.com/docs/en/manage-claude/usage-cost-analytics-api)
-and [OpenAI Costs](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage/methods/costs)
-describe each report.
-
-For a company-managed allocation, omit `provider` and pass a
-`billing.readSpend` function alongside `billing.cap`. The reader returns
+For a company-managed allocation, register a USD budget with `billingAccount`
+(or pass its options directly to `usage.add`) supplying `billing.cap` and a
+`billing.readSpend` function. The reader returns
 `{ spent, startsAt, resetsAt, reportedThrough? }` for the active period.
 Amounts are in USD and timestamps are dates. The reader can return
-`undefined` when the period's spend is unavailable. Use one reader for
-all harnesses that charge the same billing scope.
+`undefined` when the period's spend is unavailable. Omit `provider` to share
+one reader across all harnesses that charge the same billing scope, or pass
+`provider` to associate the account with a specific provider.
 
-A named or unfiltered `usage.query` includes these accounts. Their
-snapshots omit `provider`. Filtering by provider selects the accounts tied
-to that provider.
+```ts
+import { billingAccount, meteredAccount } from "@foundry/usage";
+
+usage.add(
+  billingAccount({
+    name: "shared",
+    billing: {
+      cap: 500,
+      readSpend: async ({ signal }) => ({
+        spent: 180,
+        startsAt: new Date("2026-12-01T00:00:00Z"),
+        resetsAt: new Date("2027-01-01T00:00:00Z"),
+      }),
+    },
+  })
+);
+const budget = await usage.budget("shared");
+
+usage.add(
+  meteredAccount({
+    name: "api-key",
+    unsupported: "API key has no reported limits.",
+  })
+);
+```
+
+A named or unfiltered `usage.query` includes these accounts. When `provider`
+is omitted, their snapshots omit `provider`. Filtering by provider selects
+the accounts tied to that provider.
 
 ## The model
 

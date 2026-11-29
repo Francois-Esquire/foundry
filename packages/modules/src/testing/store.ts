@@ -1,7 +1,7 @@
 import type { ArtifactId, ContentId } from "@foundry/artifacts";
 import { describe, expect, test } from "vitest";
 
-import type { InstallationId, ModuleId } from "../domain";
+import type { InstallationId, ModuleId, RuntimeInstanceId } from "../domain";
 import type { ModuleManifest } from "../manifest";
 import type {
   Installation,
@@ -14,6 +14,7 @@ import type {
   ModuleStorePage,
   ModuleStoreWrite,
 } from "../store/index";
+import { describeModuleStoreCasAndManifestPaging } from "./store-cas";
 
 export type ScopedModuleStores = (scope: string) => ModuleStore;
 
@@ -25,6 +26,7 @@ interface Held {
 
 export interface ModuleStoreCapabilities {
   readonly insertionOrder?: boolean;
+  readonly preconditions?: boolean;
   readonly reentrancyGuard?: boolean;
   readonly transactions?: boolean;
 }
@@ -37,6 +39,7 @@ export function describeModuleStore(
   const insertionOrder = capabilities.insertionOrder ?? true;
   const transactions = capabilities.transactions ?? true;
   const reentrancyGuard = capabilities.reentrancyGuard ?? transactions;
+  const preconditions = capabilities.preconditions ?? true;
   async function store(scope = "scope-a"): Promise<ModuleStore> {
     return (await open())(scope);
   }
@@ -74,6 +77,9 @@ export function describeModuleStore(
           containerId: "container-1",
           createdAt: Date.parse("2026-11-01T00:00:00.001Z"),
           generation: 7,
+          holder: "replica-a",
+          leaseExpiresAt: Date.parse("2026-11-01T00:05:00.000Z"),
+          runtimeInstanceId: "runtime-1" as RuntimeInstanceId,
           startAttempts: 2,
           status: "active",
           updatedAt: 8.64e15,
@@ -749,6 +755,14 @@ export function describeModuleStore(
       }
     });
 
+    describeModuleStoreCasAndManifestPaging({
+      installation,
+      manifest,
+      module,
+      preconditions,
+      store,
+    });
+
     test("a list read refuses a limit or a cursor it could not honour alike", async () => {
       const target = await store();
       for (const limit of [0, -1, 1.5, Number.NaN, 2 ** 53]) {
@@ -869,6 +883,13 @@ export function describeModuleStore(
                   Promise.resolve({ items: [] }),
               }),
           listManifests: () => target.listManifests(),
+          ...(target.listManifestsPage === undefined
+            ? {}
+            : {
+                listManifestsPage: () =>
+                  target.listManifestsPage?.({ limit: 1 }) ??
+                  Promise.resolve({ items: [] }),
+              }),
           listModules: () => target.listModules({ limit: 1 }),
           ...(target.listModulesPage === undefined
             ? {}
@@ -1043,8 +1064,11 @@ function installation(
       contentId: contentId(`content-${id}`),
       createdAt: Date.parse("2026-11-01T00:00:00.000Z"),
       generation: 0,
+      holder: null,
       id: installationId(id),
+      leaseExpiresAt: null,
       moduleId: owner.id,
+      runtimeInstanceId: null,
       startAttempts: 0,
       status: "disabled",
       updatedAt: Date.parse("2026-11-01T00:00:00.000Z"),

@@ -17,6 +17,7 @@ import type {
   Module,
   ModuleId,
   ModuleVersion,
+  RuntimeInstanceId,
 } from "./domain";
 import { createDisabledInstallation } from "./domain";
 import {
@@ -30,6 +31,20 @@ import {
   moduleInstallationPrincipal,
 } from "./grants";
 import type { ModuleManifest } from "./manifest";
+import {
+  allManifests,
+  copyInstallation,
+  copyModule,
+  everything,
+  MODULE_SHAPE as MODULE,
+  mapPageErrors,
+  ownedInput,
+  PAGE_SHAPE as PAGE,
+  TARGET_SHAPE as TARGET,
+  TRANSITION_SHAPE as TRANSITION,
+  VERSION_SHAPE as VERSION,
+  withoutTransaction,
+} from "./module-input";
 import { page } from "./page";
 import type {
   InstallationGrant,
@@ -39,11 +54,8 @@ import type {
 import type {
   ModuleStore,
   ModuleStoreDurability,
-  ModuleStorePage,
-  ModuleStorePageQuery,
   ModuleStoreWrite,
 } from "./store";
-import { plainCopy } from "./store/captured";
 import { MemoryModuleStore } from "./store/memory";
 
 export type { InstallationGrant, RetainedManifest } from "./records";
@@ -70,6 +82,10 @@ export interface ListInstallationsInput extends PageInput {
   readonly moduleId?: ModuleId;
 }
 
+export interface ListRetainedManifestsInput extends PageInput {
+  readonly moduleId?: ModuleId;
+}
+
 export interface CreateInstallationInput {
   readonly id: InstallationId;
   readonly now: Timestamp;
@@ -78,21 +94,29 @@ export interface CreateInstallationInput {
 
 export interface InstallationTransitionInput {
   readonly expectedGeneration: number;
+  readonly expectedHolder?: string | null;
+  readonly expectedLeaseExpiresAt?: Timestamp | null;
   readonly installationId: InstallationId;
   readonly now: Timestamp;
 }
 
 export interface BeginInstallationTransitionInput
   extends InstallationTransitionInput {
+  readonly holder?: string | null;
+  readonly leaseExpiresAt?: Timestamp | null;
   readonly resetStartAttempts?: boolean;
+  readonly runtimeInstanceId?: RuntimeInstanceId | null;
   readonly status: Extract<InstallationStatus, "starting" | "stopping">;
 }
 
 export interface SettleInstallationStatusInput
   extends InstallationTransitionInput {
+  readonly holder?: string | null;
+  readonly leaseExpiresAt?: Timestamp | null;
+  readonly runtimeInstanceId?: RuntimeInstanceId | null;
   readonly status: Extract<
     InstallationStatus,
-    "active" | "disabled" | "failed"
+    "active" | "detached" | "disabled" | "failed"
   >;
 }
 
@@ -104,6 +128,12 @@ export interface SelectInstallationVersionInput
 export interface SetInstallationContainerIdInput
   extends InstallationTransitionInput {
   readonly containerId: string | null;
+}
+
+export interface SetInstallationLeaseInput extends InstallationTransitionInput {
+  readonly holder: string | null;
+  readonly leaseExpiresAt: Timestamp | null;
+  readonly runtimeInstanceId?: RuntimeInstanceId | null;
 }
 
 export interface DeleteInstallationInput {
@@ -154,8 +184,6 @@ const SETTLED =
   "Modules transaction has settled; register an effect while its work runs";
 
 const BOUND = new WeakSet<Modules>();
-
-const STORE_PAGE_LIMIT = 500;
 
 export class Modules {
   readonly authorization: Authorization;
@@ -336,9 +364,51 @@ export class Modules {
   }
 
   async listRetainedManifests(): Promise<readonly RetainedManifest[]> {
-    return (await this.#store.listManifests())
+    const items = await allManifests(this.#store);
+    return items
       .toSorted(byCodeUnit((stored) => stored.contentId))
       .map(({ contentId, manifest }) => Object.freeze({ contentId, manifest }));
+  }
+
+  async listRetainedManifestsPage(
+    input: ListRetainedManifestsInput = {}
+  ): Promise<Page<RetainedManifest>> {
+    const { moduleId, ...pageInput } = ownedInput<ListRetainedManifestsInput>(
+      input,
+      { ...PAGE, moduleId: "value" }
+    );
+    return await this.#consistent(async (store) => {
+      const { listManifestsPage } = store;
+      if (listManifestsPage !== undefined) {
+        const result = await mapPageErrors(() =>
+          listManifestsPage.call(store, {
+            ...(pageInput.cursor === undefined
+              ? {}
+              : { cursor: pageInput.cursor }),
+            limit: pageLimit(pageInput.limit, { max: 100 }),
+            ...(moduleId === undefined ? {} : { moduleId }),
+          })
+        );
+        return Object.freeze({
+          ...result,
+          items: Object.freeze(
+            result.items.map(({ contentId, manifest }) =>
+              Object.freeze({ contentId, manifest })
+            )
+          ),
+        });
+      }
+      return page(
+        (await store.listManifests(moduleId === undefined ? {} : { moduleId }))
+          .map(({ contentId, manifest }) =>
+            Object.freeze({ contentId, manifest })
+          )
+          .toSorted(byCodeUnit((retained) => retained.contentId)),
+        pageInput,
+        (retained) => retained.contentId,
+        (retained) => retained
+      );
+    });
   }
 
   async dropRetainedManifest(contentId: ContentId): Promise<void> {
@@ -396,7 +466,7 @@ export class Modules {
           `Module ${moduleId} still has Installation ${selecting.installation.id}`
         );
       }
-      const retained = await store.listManifests({ moduleId });
+      const retained = await allManifests(store, moduleId);
       await store.commit({
         deleteManifests: retained.map((stored) => stored.contentId),
         deleteModules: [moduleId],
@@ -465,7 +535,10 @@ export class Modules {
       if ((await store.getInstallation(id)) !== null) {
         throw new ModuleStoreConflictError(`Installation ${id} already exists`);
       }
-      await store.commit({ putInstallations: [created] });
+      await store.commit({
+        preconditions: { installationGenerations: { [id]: null } },
+        putInstallations: [created],
+      });
       return copyInstallation(created.installation);
     });
   }
@@ -482,17 +555,48 @@ export class Modules {
     );
   }
 
+  async setInstallationLease(
+    input: SetInstallationLeaseInput
+  ): Promise<Installation> {
+    const owned = ownedInput<SetInstallationLeaseInput>(input, {
+      ...TRANSITION,
+      holder: "value",
+      leaseExpiresAt: "value",
+      runtimeInstanceId: "value",
+    });
+    return await this.#change(owned, (stored) =>
+      patched(stored, {
+        holder: owned.holder,
+        leaseExpiresAt: owned.leaseExpiresAt,
+        ...(owned.runtimeInstanceId === undefined
+          ? {}
+          : { runtimeInstanceId: owned.runtimeInstanceId }),
+        updatedAt: owned.now,
+      })
+    );
+  }
+
   async beginInstallationTransition(
     input: BeginInstallationTransitionInput
   ): Promise<Installation> {
     const owned = ownedInput<BeginInstallationTransitionInput>(input, {
       ...TRANSITION,
+      holder: "value",
+      leaseExpiresAt: "value",
       resetStartAttempts: "value",
+      runtimeInstanceId: "value",
       status: "value",
     });
     return await this.#change(owned, (stored) =>
       patched(stored, {
         generation: stored.installation.generation + 1,
+        ...(owned.holder === undefined ? {} : { holder: owned.holder }),
+        ...(owned.leaseExpiresAt === undefined
+          ? {}
+          : { leaseExpiresAt: owned.leaseExpiresAt }),
+        ...(owned.runtimeInstanceId === undefined
+          ? {}
+          : { runtimeInstanceId: owned.runtimeInstanceId }),
         status: owned.status,
         ...(owned.resetStartAttempts === true ? { startAttempts: 0 } : {}),
         updatedAt: owned.now,
@@ -505,10 +609,15 @@ export class Modules {
   ): Promise<Installation> {
     const owned = ownedInput<SettleInstallationStatusInput>(input, {
       ...TRANSITION,
+      holder: "value",
+      leaseExpiresAt: "value",
+      runtimeInstanceId: "value",
       status: "value",
     });
+    const leasePatch = settledLeasePatch(owned);
     return await this.#change(owned, (stored) =>
       patched(stored, {
+        ...leasePatch,
         startAttempts: settledStartAttempts(
           owned.status,
           stored.installation.startAttempts
@@ -560,6 +669,11 @@ export class Modules {
       );
       await this.#store.commit({
         deleteInstallations: [owned.installationId],
+        preconditions: {
+          installationGenerations: {
+            [owned.installationId]: owned.expectedGeneration,
+          },
+        },
       });
       return;
     }
@@ -607,7 +721,10 @@ export class Modules {
   #change<Result>(
     target: Pick<
       InstallationTransitionInput,
-      "expectedGeneration" | "installationId"
+      | "expectedGeneration"
+      | "expectedHolder"
+      | "expectedLeaseExpiresAt"
+      | "installationId"
     >,
     rule: (
       stored: StoredInstallation,
@@ -615,13 +732,29 @@ export class Modules {
     ) => InstallationChange<Result> | Promise<InstallationChange<Result>>
   ): Promise<Result> {
     return this.#exclusive(async (store) => {
-      const stored = atGeneration(
+      const stored = atPrecondition(
         await store.getInstallation(target.installationId),
-        target.installationId,
-        target.expectedGeneration
+        target
       );
       const { next, result } = await rule(stored, store);
-      await store.commit({ putInstallations: [next] });
+      await store.commit({
+        preconditions: {
+          installationLeases: {
+            [target.installationId]: {
+              generation: target.expectedGeneration,
+              holder:
+                target.expectedHolder === undefined
+                  ? stored.installation.holder
+                  : target.expectedHolder,
+              leaseExpiresAt:
+                target.expectedLeaseExpiresAt === undefined
+                  ? (stored.installation.leaseExpiresAt ?? null)
+                  : target.expectedLeaseExpiresAt,
+            },
+          },
+        },
+        putInstallations: [next],
+      });
       return result;
     });
   }
@@ -640,70 +773,6 @@ export class Modules {
       ? work(store)
       : store.transaction(work);
   }
-}
-
-interface InputShape {
-  readonly [field: string]:
-    | "data"
-    | "value"
-    | InputShape
-    | readonly [InputShape];
-}
-
-const MODULE = { artifactId: "value", id: "value" } as const;
-const TARGET = {
-  expectedGeneration: "value",
-  installationId: "value",
-} as const;
-const TRANSITION = { ...TARGET, now: "value" } as const;
-const VERSION = {
-  artifactId: "value",
-  contentId: "value",
-  moduleId: "value",
-} as const;
-const PAGE = { cursor: "value", limit: "value" } as const;
-
-function ownedInput<T>(input: unknown, shape: InputShape): T {
-  return structuredClone(readInput(input, shape, "input")) as T;
-}
-
-function readInput(
-  input: unknown,
-  shape: InputShape,
-  at: string
-): Record<string, unknown> {
-  if (typeof input !== "object" || input === null) {
-    throw new TypeError(`${at} must be an object`);
-  }
-  const read: Record<string, unknown> = {};
-  for (const [field, kind] of Object.entries(shape)) {
-    const value: unknown = Reflect.get(input, field);
-    if (value === undefined) {
-      continue;
-    }
-    const fieldAt = `${at}.${field}`;
-    if (kind === "value") {
-      read[field] = value;
-    } else if (kind === "data") {
-      read[field] = plainCopy(value, fieldAt);
-    } else if (isListShape(kind)) {
-      if (!Array.isArray(value)) {
-        throw new TypeError(`${fieldAt} must be an array`);
-      }
-      read[field] = Array.from({ length: value.length }, (_, index) =>
-        readInput(value[index], kind[0], `${fieldAt}[${index}]`)
-      );
-    } else {
-      read[field] = readInput(value, kind, fieldAt);
-    }
-  }
-  return read;
-}
-
-function isListShape(
-  kind: InputShape | readonly [InputShape]
-): kind is readonly [InputShape] {
-  return Array.isArray(kind);
 }
 
 interface InstallationChange<Result> {
@@ -752,6 +821,41 @@ async function assertModuleVersion(
   }
 }
 
+function atPrecondition(
+  stored: StoredInstallation | null,
+  target: Pick<
+    InstallationTransitionInput,
+    | "expectedGeneration"
+    | "expectedHolder"
+    | "expectedLeaseExpiresAt"
+    | "installationId"
+  >
+): StoredInstallation {
+  const checked = atGeneration(
+    stored,
+    target.installationId,
+    target.expectedGeneration
+  );
+  if (
+    target.expectedHolder !== undefined &&
+    checked.installation.holder !== target.expectedHolder
+  ) {
+    throw new ModuleStoreConflictError(
+      `Installation ${target.installationId} holder is ${String(checked.installation.holder)}, not ${String(target.expectedHolder)}`
+    );
+  }
+  if (target.expectedLeaseExpiresAt !== undefined) {
+    const actualMs = checked.installation.leaseExpiresAt ?? null;
+    const expectedMs = target.expectedLeaseExpiresAt ?? null;
+    if (actualMs !== expectedMs) {
+      throw new ModuleStoreConflictError(
+        `Installation ${target.installationId} lease expiry changed`
+      );
+    }
+  }
+  return checked;
+}
+
 function atGeneration(
   stored: StoredInstallation | null,
   installationId: InstallationId,
@@ -767,6 +871,35 @@ function atGeneration(
     );
   }
   return stored;
+}
+
+function settledLeasePatch(
+  owned: SettleInstallationStatusInput
+): Partial<
+  Pick<Installation, "holder" | "leaseExpiresAt" | "runtimeInstanceId">
+> {
+  const terminal = owned.status === "disabled" || owned.status === "failed";
+  const patch: {
+    holder?: string | null;
+    leaseExpiresAt?: Timestamp | null;
+    runtimeInstanceId?: RuntimeInstanceId | null;
+  } = {};
+  if (owned.holder !== undefined) {
+    patch.holder = owned.holder;
+  } else if (terminal) {
+    patch.holder = null;
+  }
+  if (owned.leaseExpiresAt !== undefined) {
+    patch.leaseExpiresAt = owned.leaseExpiresAt;
+  } else if (terminal) {
+    patch.leaseExpiresAt = null;
+  }
+  if (owned.runtimeInstanceId !== undefined) {
+    patch.runtimeInstanceId = owned.runtimeInstanceId;
+  } else if (terminal) {
+    patch.runtimeInstanceId = null;
+  }
+  return patch;
 }
 
 function settledStartAttempts(
@@ -791,78 +924,4 @@ function patched(
     next: { ...stored, installation },
     result: copyInstallation(installation),
   };
-}
-
-function withoutTransaction(
-  view: ModuleStore,
-  durability: ModuleStoreDurability
-): ModuleStore {
-  const { listInstallationsPage, listModulesPage } = view;
-  return {
-    commit: (write) => view.commit(write),
-    durability: view.durability ?? durability,
-    getInstallation: (id) => view.getInstallation(id),
-    getManifest: (contentId) => view.getManifest(contentId),
-    getModule: (id) => view.getModule(id),
-    listInstallations: (query) => view.listInstallations(query),
-    ...(listInstallationsPage === undefined
-      ? {}
-      : {
-          listInstallationsPage: (query) =>
-            listInstallationsPage.call(view, query),
-        }),
-    listManifests: (query) => view.listManifests(query),
-    listModules: (query) => view.listModules(query),
-    ...(listModulesPage === undefined
-      ? {}
-      : {
-          listModulesPage: (query) => listModulesPage.call(view, query),
-        }),
-  };
-}
-
-async function mapPageErrors<T>(read: () => Promise<T>): Promise<T> {
-  try {
-    return await read();
-  } catch (error) {
-    if (error instanceof RangeError) {
-      throw new ModuleStoreConflictError(error.message, { cause: error });
-    }
-    throw error;
-  }
-}
-
-async function everything<T>(
-  list: (query: ModuleStorePageQuery) => Promise<ModuleStorePage<T>>
-): Promise<T[]> {
-  const items: T[] = [];
-  let after: number | undefined;
-  do {
-    const read = await list(
-      after === undefined
-        ? { limit: STORE_PAGE_LIMIT }
-        : { after, limit: STORE_PAGE_LIMIT }
-    );
-    items.push(...read.items);
-    after = read.next;
-  } while (after !== undefined);
-  return items;
-}
-
-function copyModule(value: Module): Module {
-  return Object.freeze({ artifactId: value.artifactId, id: value.id });
-}
-
-function copyInstallation(value: Installation): Installation {
-  return Object.freeze({
-    containerId: value.containerId,
-    contentId: value.contentId,
-    createdAt: value.createdAt,
-    generation: value.generation,
-    id: value.id,
-    moduleId: value.moduleId,
-    startAttempts: value.startAttempts,
-    status: value.status,
-    updatedAt: value.updatedAt,
-  });
 }
