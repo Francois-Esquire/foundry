@@ -1,5 +1,5 @@
 import type { JsonValue } from "@foundry/lib/json";
-import type { QueueService } from "@foundry/queue";
+import { type QueueService, StoreError } from "@foundry/queue";
 import {
   ChannelEventSchema,
   type ChannelMessage,
@@ -12,13 +12,27 @@ import {
   WorkflowCheckpointSchema,
   workflowHandler,
 } from "@foundry/workflows/queue-handler";
+import { StepSnapshotSchema } from "@foundry/workflows/snapshot";
 import { Step, type StepSpec } from "@foundry/workflows/step";
 import { withStepHooks } from "@foundry/workflows/step-hooks";
+import type { RetryPolicy } from "@foundry/workflows/types";
 import { Workflow } from "@foundry/workflows/workflow";
-import { Effect, Fiber, TestClock } from "effect";
+import {
+  Chunk,
+  Clock,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Option,
+  TestClock,
+  TestContext,
+} from "effect";
 import { describe, expect, it } from "vitest";
 import { chunkTrail, collect, eventsOf, read, tick } from "./helpers/messages";
 import { hosted, jobIn, queueStores, until } from "./helpers/queue";
+import { makeRunContext } from "./helpers/run-context";
 import { loose } from "./helpers/steps";
 
 const memory = async () => {
@@ -465,10 +479,25 @@ describe("data that is awkward to store", () => {
     ).toBe("own");
   });
 
-  it("fails a cyclic output as not-json once, even when production skips the serializable check", async () => {
+  it("rejects cyclic output in Step.run and fails as not-json once even when NODE_ENV=production", async () => {
     const previous = process.env.NODE_ENV;
     process.env.NODE_ENV = "production";
     try {
+      const directStep = Step.create<void, unknown>({
+        execute: () => {
+          const cycle: Record<string, unknown> = {};
+          cycle.self = cycle;
+          return Promise.resolve(cycle);
+        },
+        input: undefined,
+        name: "cyclic-prod",
+      });
+      await expect(
+        directStep.run(),
+        "Step.run rejects cyclic in production"
+      ).rejects.toBeInstanceOf(TypeError);
+      await directStep.dispose();
+
       const result = await hosted(await memory(), (queue) =>
         Effect.gen(function* () {
           yield* queue.register(
@@ -1076,6 +1105,39 @@ describe("recovery from stored records", () => {
       ({} as { polluted?: boolean }).polluted,
       "no pollution"
     ).toBeUndefined();
+
+    const parsedStep = StepSnapshotSchema.parse({
+      attempt: 1,
+      name: "approve",
+      namespace: "root",
+      status: "suspended",
+      suspendedAt: "2026-01-01T00:00:00.000Z",
+      suspension: {
+        correlationId: "corr-1",
+        kind: "approval",
+        meta: { reviewer: "alice" },
+        name: "approve",
+        occurrence: 2,
+        reason: "sign-off",
+        request: { amount: 50 },
+        stepPath: ["root", "approve"],
+        suspendedAt: "2026-01-01T00:00:00.000Z",
+      },
+    });
+    expect(
+      parsedStep.suspension,
+      "all SuspensionState fields preserved"
+    ).toEqual({
+      correlationId: "corr-1",
+      kind: "approval",
+      meta: { reviewer: "alice" },
+      name: "approve",
+      occurrence: 2,
+      reason: "sign-off",
+      request: { amount: 50 },
+      stepPath: ["root", "approve"],
+      suspendedAt: "2026-01-01T00:00:00.000Z",
+    });
   });
 
   it("reads a drained run back as a failure carrying the drain reason", async () => {
@@ -1117,5 +1179,556 @@ describe("recovery from stored records", () => {
       error: new Error(String(result.reason)),
       status: "failed",
     });
+  });
+});
+
+describe("signal propagation and bounded stream buffering", () => {
+  it("propagates RunContext.signal aborts to in-flight, pre-aborted, and composed children", async () => {
+    const inflightController = new AbortController();
+    let stepSignalAborted = false;
+    const inflightHandler = workflowHandler(() =>
+      Step.create<null, string>({
+        execute: (_input, ctx) =>
+          new Promise<string>((resolve) => {
+            ctx.signal.addEventListener(
+              "abort",
+              () => {
+                stepSignalAborted = ctx.signal.aborted;
+                resolve("ignored-after-abort");
+              },
+              { once: true }
+            );
+            queueMicrotask(() => inflightController.abort("worker-timeout"));
+          }),
+        input: null,
+        name: "inflight",
+      })
+    );
+    const inflightExit = await Effect.runPromiseExit(
+      inflightHandler(makeRunContext({ signal: inflightController.signal }))
+    );
+    expect(stepSignalAborted, "in-flight step signal aborted").toBe(true);
+    expect(Exit.isFailure(inflightExit), "in-flight turn fails").toBe(true);
+
+    const preAborted = new AbortController();
+    preAborted.abort("already-cancelled");
+    let preAbortedRan = false;
+    const preAbortedExit = await Effect.runPromiseExit(
+      workflowHandler(() =>
+        Step.create<null, string>({
+          execute: async () => {
+            preAbortedRan = true;
+            return "should-not-run";
+          },
+          input: null,
+          name: "never",
+        })
+      )(makeRunContext({ signal: preAborted.signal }))
+    );
+    expect(preAbortedRan, "pre-aborted step never executes").toBe(false);
+    expect(Exit.isFailure(preAbortedExit), "pre-aborted turn fails").toBe(true);
+
+    const invokeController = new AbortController();
+    let invokedAborted = false;
+    const invokeExit = await Effect.runPromiseExit(
+      workflowHandler(() =>
+        Step.create<null, string>({
+          execute: async (_input, ctx) =>
+            await ctx.invoke(
+              Step.create<null, string>({
+                execute: (_childInput, childCtx) =>
+                  new Promise<string>((resolve) => {
+                    childCtx.signal.addEventListener(
+                      "abort",
+                      () => {
+                        invokedAborted = childCtx.signal.aborted;
+                        resolve("aborted");
+                      },
+                      { once: true }
+                    );
+                    queueMicrotask(() => invokeController.abort("host-cancel"));
+                  }),
+                input: null,
+                name: "invoked-child",
+              }),
+              null
+            ),
+          input: null,
+          name: "invoke-parent",
+        })
+      )(makeRunContext({ signal: invokeController.signal }))
+    );
+    expect(invokedAborted, "invoked child signal aborted").toBe(true);
+    expect(Exit.isFailure(invokeExit), "invoke turn fails").toBe(true);
+
+    const parController = new AbortController();
+    let parallelAborted = false;
+    const parExit = await Effect.runPromiseExit(
+      workflowHandler(() =>
+        Step.create<null, Record<string, unknown>>({
+          execute: async (_input, ctx) =>
+            await ctx.parallel({
+              arm: {
+                input: null,
+                step: Step.create<unknown, unknown>({
+                  execute: (_armInput, armCtx) =>
+                    new Promise<string>((resolve) => {
+                      armCtx.signal.addEventListener(
+                        "abort",
+                        () => {
+                          parallelAborted = armCtx.signal.aborted;
+                          resolve("aborted");
+                        },
+                        { once: true }
+                      );
+                      queueMicrotask(() => parController.abort("par-cancel"));
+                    }),
+                  input: null,
+                  name: "par-arm",
+                }),
+              },
+            }),
+          input: null,
+          name: "par-parent",
+        })
+      )(makeRunContext({ signal: parController.signal }))
+    );
+    expect(parallelAborted, "parallel arm signal aborted").toBe(true);
+    expect(Exit.isFailure(parExit), "parallel turn fails").toBe(true);
+
+    const seqController = new AbortController();
+    let sequenceAborted = false;
+    const seqExit = await Effect.runPromiseExit(
+      workflowHandler(() =>
+        Step.create<null, string>({
+          execute: async (_input, ctx) =>
+            await ctx.sequence<string>(
+              [
+                Step.create<unknown, unknown>({
+                  execute: (_seqInput, seqCtx) =>
+                    new Promise<string>((resolve) => {
+                      seqCtx.signal.addEventListener(
+                        "abort",
+                        () => {
+                          sequenceAborted = seqCtx.signal.aborted;
+                          resolve("aborted");
+                        },
+                        { once: true }
+                      );
+                      queueMicrotask(() => seqController.abort("seq-cancel"));
+                    }),
+                  input: null,
+                  name: "seq-step",
+                }),
+              ],
+              null
+            ),
+          input: null,
+          name: "seq-parent",
+        })
+      )(makeRunContext({ signal: seqController.signal }))
+    );
+    expect(sequenceAborted, "sequence child signal aborted").toBe(true);
+    expect(Exit.isFailure(seqExit), "sequence turn fails").toBe(true);
+  });
+
+  it("defaults workflowHandler channelHistoryCapacity to 0, bounds replay when configured, and closes chunksFor on dispose", async () => {
+    const readLate = async (capacity: number | undefined): Promise<number> => {
+      let lateCount = 0;
+      let reading: Promise<void> | undefined;
+      const handler = workflowHandler(
+        () =>
+          Step.create<null, string>({
+            execute: async (_input, ctx) => {
+              ctx.write("a");
+              ctx.write("b");
+              ctx.write("c");
+              return "ok";
+            },
+            input: null,
+            name: "stream-step",
+          }),
+        {
+          ...(capacity === undefined
+            ? {}
+            : { channelHistoryCapacity: capacity }),
+          onFinish: (_runId, workflow) => {
+            expect(workflow.root.channels.historyCapacity).toBe(capacity ?? 0);
+            const reader = workflow.root.subscribe().getReader();
+            reading = (async () => {
+              let count = 0;
+              for (;;) {
+                const { done } = await reader.read();
+                if (done) {
+                  break;
+                }
+                count += 1;
+              }
+              lateCount = count;
+            })();
+          },
+        }
+      );
+      await Effect.runPromise(handler(makeRunContext()));
+      await reading;
+      return lateCount;
+    };
+
+    expect(await readLate(undefined), "default history capacity is 0").toBe(0);
+    expect(await readLate(2), "bounded history retains last 2 messages").toBe(
+      2
+    );
+
+    const wf = Workflow.create<null, string>({
+      execute: async () => "ok",
+      input: null,
+      name: "chunks-scope",
+    });
+    const stream = wf.root.channels.chunksFor("step-a");
+    await wf.dispose();
+    const next = await stream.getReader().read();
+    expect(next.done, "chunksFor closes when workflow disposes").toBe(true);
+  });
+});
+
+describe("checkpoint failures and retry bounds", () => {
+  it.each(["sync", "streaming"] as const)(
+    "surfaces saveCheckpoint StoreError in %s mode instead of swallowing it",
+    async (checkpointMode) => {
+      const handler = workflowHandler(
+        () =>
+          Step.create<null, string>({
+            execute: async (_input, ctx) => {
+              await ctx.next();
+              return "done";
+            },
+            input: null,
+            name: "root",
+          }).step<null, string>({
+            execute: async () => "step-1",
+            input: null,
+            name: "first",
+          }),
+        { checkpointMode }
+      );
+
+      const exit = await Effect.runPromiseExit(
+        handler(
+          makeRunContext({
+            saveCheckpoint: () =>
+              Effect.fail(new StoreError({ cause: new Error("disk full") })),
+          })
+        )
+      );
+      expect(Exit.isFailure(exit), `${checkpointMode} failure surfaced`).toBe(
+        true
+      );
+    }
+  );
+
+  it("never retries or lets try/catch swallow a CheckpointFailure, and aborts race siblings and streaming steps", async () => {
+    let parentAttempts = 0;
+    let childAttempts = 0;
+    let swallowed = false;
+    const retryExit = await Effect.runPromiseExit(
+      workflowHandler(
+        () =>
+          Step.create<null, string>({
+            config: { retry: { maxAttempts: 3 } },
+            execute: async (_input, ctx) => {
+              parentAttempts += 1;
+              const child = Step.create<null, string>({
+                execute: async () => {
+                  childAttempts += 1;
+                  return "child-ok";
+                },
+                input: null,
+                name: "child",
+              });
+              try {
+                return await ctx.invoke(child, null);
+              } catch {
+                swallowed = true;
+                return "fallback";
+              }
+            },
+            input: null,
+            name: "retrying-parent",
+          }),
+        { checkpointMode: "sync" }
+      )(
+        makeRunContext({
+          saveCheckpoint: () =>
+            Effect.fail(new StoreError({ cause: new Error("storage down") })),
+        })
+      )
+    );
+    expect(Exit.isFailure(retryExit), "retrying parent still fails").toBe(true);
+    expect(parentAttempts, "parent not retried").toBe(1);
+    expect(childAttempts, "child ran once").toBe(1);
+    expect(
+      swallowed,
+      "user catch ran but did not mask checkpoint failure"
+    ).toBe(true);
+
+    let siblingAborted = false;
+    const raceExit = await Effect.runPromiseExit(
+      workflowHandler(
+        () =>
+          Step.create<null, JsonValue>({
+            execute: async (_input, ctx) =>
+              (await ctx.race({
+                fast: {
+                  input: null,
+                  step: Step.create<unknown, unknown>({
+                    execute: async () => "fast-done",
+                    input: null,
+                    name: "fast",
+                  }),
+                },
+                slow: {
+                  input: null,
+                  step: Step.create<unknown, unknown>({
+                    execute: (_armInput, armCtx) =>
+                      new Promise<string>((resolve) => {
+                        armCtx.signal.addEventListener(
+                          "abort",
+                          () => {
+                            siblingAborted = true;
+                            resolve("aborted");
+                          },
+                          { once: true }
+                        );
+                      }),
+                    input: null,
+                    name: "slow",
+                  }),
+                },
+              })) as JsonValue,
+            input: null,
+            name: "race-checkpoint-fail",
+          }),
+        { checkpointMode: "sync" }
+      )(
+        makeRunContext({
+          saveCheckpoint: () =>
+            Effect.fail(new StoreError({ cause: new Error("storage down") })),
+        })
+      )
+    );
+    expect(Exit.isFailure(raceExit), "race fails on checkpoint failure").toBe(
+      true
+    );
+    expect(siblingAborted, "race sibling aborted").toBe(true);
+
+    let step2Aborted = false;
+    let step3Executed = false;
+    let step2Started!: () => void;
+    const step2Entered = new Promise<void>((resolve) => {
+      step2Started = resolve;
+    });
+    const streamExit = await Effect.runPromiseExit(
+      workflowHandler(
+        () =>
+          Step.create<null, string>({
+            execute: async (_input, ctx) => {
+              await ctx.next();
+              return "done";
+            },
+            input: null,
+            name: "streaming-fail-fast",
+          })
+            .step<null, string>({
+              execute: async () => "step-1",
+              input: null,
+              name: "one",
+            })
+            .step<null, string>({
+              execute: (_input, ctx) =>
+                new Promise<string>((resolve) => {
+                  step2Started();
+                  ctx.signal.addEventListener(
+                    "abort",
+                    () => {
+                      step2Aborted = true;
+                      resolve("aborted");
+                    },
+                    { once: true }
+                  );
+                }),
+              input: null,
+              name: "two",
+            })
+            .step<null, string>({
+              execute: async () => {
+                step3Executed = true;
+                return "step-3";
+              },
+              input: null,
+              name: "three",
+            }),
+        { checkpointMode: "streaming" }
+      )(
+        makeRunContext({
+          saveCheckpoint: () =>
+            Effect.promise(() => step2Entered).pipe(
+              Effect.zipRight(
+                Effect.fail(
+                  new StoreError({ cause: new Error("write failed") })
+                )
+              )
+            ),
+        })
+      )
+    );
+    expect(Exit.isFailure(streamExit), "streaming fail-fast fails").toBe(true);
+    expect(step2Aborted, "in-flight step aborted on save failure").toBe(true);
+    expect(step3Executed, "subsequent step never started").toBe(false);
+  });
+
+  it("caps BackoffStrategy.max delays and enforces RetryPolicy.maxElapsed including attempt 1 duration", async () => {
+    const driveRetries = (policy: RetryPolicy) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          let attempts = 0;
+          const delays: number[] = [];
+          const step = Step.create<void, string>({
+            config: { retry: policy },
+            execute: () => {
+              attempts += 1;
+              return Promise.reject(new Error(`attempt-${attempts}`));
+            },
+            input: undefined,
+            name: "retry-bounds",
+          });
+          const fiber = yield* Effect.fork(
+            step.executable
+              .drive(
+                { channels: step.channels, composer: step.composer },
+                loose(step),
+                { stepMode: true }
+              )
+              .pipe(Effect.either)
+          );
+          for (let round = 0; round < 200; round += 1) {
+            const polled = yield* Fiber.poll(fiber);
+            if (Option.isSome(polled)) {
+              break;
+            }
+            const sleeps = Chunk.toReadonlyArray(yield* TestClock.sleeps());
+            if (sleeps.length > 0) {
+              const now = yield* Clock.currentTimeMillis;
+              const nextWake = Math.min(...sleeps);
+              const delta = Math.max(0, nextWake - now);
+              delays.push(delta);
+              yield* TestClock.adjust(Duration.millis(delta));
+            } else {
+              yield* Effect.promise(() => tick());
+            }
+          }
+          yield* Fiber.await(fiber);
+          yield* Effect.promise(() => step.dispose());
+          return { attempts, delays };
+        }).pipe(Effect.provide(TestContext.TestContext))
+      );
+
+    const exp = await driveRetries({
+      backoff: { factor: 2, initial: 100, kind: "exponential", max: 250 },
+      maxAttempts: 6,
+    });
+    expect(exp.delays, "exponential capped at max").toEqual([
+      100, 200, 250, 250, 250,
+    ]);
+
+    const lin = await driveRetries({
+      backoff: { initial: 100, kind: "linear", max: 180, step: 50 },
+      maxAttempts: 5,
+    });
+    expect(lin.delays, "linear capped at max").toEqual([150, 180, 180, 180]);
+
+    const jit = await driveRetries({
+      backoff: { initial: 100, kind: "jittered", max: 150 },
+      maxAttempts: 8,
+    });
+    expect(jit.delays, "jittered retry count").toHaveLength(7);
+    for (const delay of jit.delays) {
+      expect(delay).toBeGreaterThanOrEqual(0);
+      expect(delay).toBeLessThanOrEqual(150 + 1e-9);
+    }
+
+    expect(
+      (
+        await driveRetries({
+          backoff: { delay: 40, kind: "fixed" },
+          maxAttempts: 10,
+          maxElapsed: 100,
+        })
+      ).attempts,
+      "maxElapsed stops before exceeding budget"
+    ).toBe(3);
+
+    expect(
+      (
+        await driveRetries({
+          backoff: { delay: 150, kind: "fixed" },
+          maxAttempts: 5,
+          maxElapsed: 100,
+        })
+      ).attempts,
+      "first delay exceeding maxElapsed skips retry"
+    ).toBe(1);
+
+    expect(
+      (
+        await driveRetries({
+          maxAttempts: 5,
+          maxElapsed: 0,
+        })
+      ).attempts,
+      "zero maxElapsed allows only attempt 1"
+    ).toBe(1);
+
+    let slowAttempts = 0;
+    const slowOutcome = await Effect.runPromise(
+      Effect.gen(function* () {
+        const attempt1Entered = yield* Deferred.make<void>();
+        const releaseAttempt1 = yield* Deferred.make<void>();
+        const step = Step.create<void, string>({
+          config: { retry: { maxAttempts: 5, maxElapsed: 50 } },
+          execute: async () => {
+            slowAttempts += 1;
+            if (slowAttempts === 1) {
+              Effect.runSync(Deferred.succeed(attempt1Entered, undefined));
+              await Effect.runPromise(Deferred.await(releaseAttempt1));
+            }
+            throw new Error(`boom-${slowAttempts}`);
+          },
+          input: undefined,
+          name: "slow-first-attempt",
+        });
+
+        const fiber = yield* Effect.fork(
+          step.executable
+            .drive(
+              { channels: step.channels, composer: step.composer },
+              loose(step),
+              { stepMode: true }
+            )
+            .pipe(Effect.either)
+        );
+        yield* Deferred.await(attempt1Entered);
+        yield* TestClock.adjust(Duration.millis(100));
+        yield* Deferred.succeed(releaseAttempt1, undefined);
+        const result = yield* Fiber.await(fiber);
+        yield* Effect.promise(() => step.dispose());
+        return result;
+      }).pipe(Effect.provide(TestContext.TestContext))
+    );
+    expect(Exit.isSuccess(slowOutcome), "slow-first-attempt settled").toBe(
+      true
+    );
+    expect(slowAttempts, "attempt 1 duration counted against maxElapsed").toBe(
+      1
+    );
   });
 });

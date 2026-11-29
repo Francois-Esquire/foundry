@@ -1,5 +1,11 @@
+import type { ClockNow } from "./clock";
 import type { SuspensionRequest } from "./slices/channels";
-import type { ParallelEntry, ParallelOut, RaceOut } from "./slices/composer";
+import type {
+  ParallelEntry,
+  ParallelOptions,
+  ParallelOut,
+  RaceOut,
+} from "./slices/composer";
 import type { BaseContext, ExecutableConfig } from "./slices/executable";
 import type {
   SnapshotState,
@@ -52,7 +58,7 @@ export type StepContext<
 
   parallel<Specs extends Record<string, ParallelEntry>>(
     specs: Specs,
-    name?: string
+    nameOrOptions?: string | ParallelOptions
   ): Promise<ParallelOut<Specs>>;
 
   race<Specs extends Record<string, ParallelEntry>>(
@@ -80,6 +86,7 @@ export interface StepSpec<
   O = unknown,
   X extends BaseContext = BaseContext,
 > {
+  readonly channelHistoryCapacity?: number;
   readonly children?: readonly (StepSpec | Step)[];
   readonly config?: Partial<ExecutableConfig>;
   readonly execute: (
@@ -91,5 +98,6 @@ export interface StepSpec<
   readonly id?: string;
   readonly input: I;
   readonly name: string;
+  readonly now?: ClockNow;
   readonly seed?: Omit<X, "name">;
 }
