@@ -1,7 +1,7 @@
 # Testing implementation behavior
 
-Use this reference when an implementation Task contains logic, persistence,
-concurrency, recovery, or instrumentation whose failure would undermine the Step.
+Use this reference when an implementation task contains logic, persistence,
+concurrency, recovery, or instrumentation whose failure would undermine the work unit.
 Choose the smallest set of tactics that proves the accepted behavior. There is no
 universal test pyramid, test count, or coverage target.
 
@@ -9,7 +9,7 @@ universal test pyramid, test count, or coverage target.
 
 Before writing production code:
 
-1. Trace the behavior to its requirement, design decision, specification, and Step
+1. Trace the behavior to its requirement, design decision, specification, and work-unit
    acceptance obligation.
 2. Check that those sources agree. A test makes a contradiction more durable; it does
    not resolve one.
@@ -72,20 +72,21 @@ When behavior depends on lifecycle state or operation sequence, use a small tran
 table or state model to generate meaningful paths. Keep named examples for the cases a
 reviewer must understand directly.
 
-### SQLite and durable state
+### Databases and durable state
 
-Use the real SQLite adapter and production migration path. An in-memory database is
-adequate for fast adapter behavior only when connection, restart, and file semantics do
-not matter; use a file-backed database when they do.
+Use the real database adapter and production migration path rather than mocking storage.
+An in-memory database is adequate for fast adapter behavior only when connection,
+restart, and file semantics do not matter; use a file-backed or persistent database when
+they do.
 
-Prove the risks the Step actually carries:
+Prove the risks the work unit actually carries:
 
 - atomic commit and rollback across every participating record;
 - stale-write fences and unchanged prior state;
 - idempotent retry after known and unknown outcomes;
 - restart and reconstruction from durable state;
 - constraints, corruption isolation, and unsupported-version behavior; and
-- migration or coexistence behavior when the Step owns it.
+- migration or coexistence behavior when the work unit owns it.
 
 Prefer public reads as the behavioral oracle. Query rows or schema directly only to
 prove a physical obligation such as non-duplication, foreign-key behavior, indexing,
@@ -174,6 +175,6 @@ For a logic-and-persistence slice, confidence usually grows in this order:
 7. integrated acceptance journey.
 
 This is a risk-ordered ladder, not a mandatory checklist. Stop adding layers when the
-Step's accepted risks and affected reach are honestly proven. During whole-Step
+work unit's accepted risks and affected reach are honestly proven. During whole-unit
 validation, report each layer at its actual scope; focused green tests do not imply
 durability, runtime, packaged, or external proof.

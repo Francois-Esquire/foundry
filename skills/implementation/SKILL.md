@@ -122,7 +122,7 @@ packaged, physical, and external evidence distinct when those differences matter
 After the tasks are complete, read
 [Validating and auditing a work unit](references/validation.md). Run its pre-handoff
 hygiene before committing, and supply its linked code-quality reference in the
-independent review request. Hygiene is the Engineer's responsibility; the code audit
+independent review request. Hygiene is the implementer's responsibility; the code audit
 and acceptance remain external.
 
 Validate against the representative cases the work unit names, not one happy path.

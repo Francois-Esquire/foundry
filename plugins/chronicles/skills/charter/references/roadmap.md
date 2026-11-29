@@ -51,7 +51,7 @@ Use:
 
 Progression means the parent unlocks the child: the parent's "still do not know" is the
 child's north star. A later Order on the same subject carries a version tag in its name,
-such as `Elements V2`, rather than a new subject. The questions themselves live in the
+such as `Rate Negotiation V2`, rather than a new subject. The questions themselves live in the
 Charter's Order index, not here.
 
 Branch means a plausible future direction without implying dependency or commitment.

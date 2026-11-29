@@ -9,7 +9,7 @@ argument-hint: "[subject]"
 Treat documentation as a **documentary**: understand the subject deeply enough to
 explain why it exists, how it behaves, where it fits, and how a reader can use or change
 it safely. Code is primary evidence for current behavior, not a ready-made narrative.
-requirements, ontology, scope, domain modeling, and architecture material can explain accepted
+Requirements, ontology, scope, domain modeling, and architecture material can explain accepted
 intent and structure, but none may override observed code silently.
 
 Documentation may serve a shipped codebase, a supplied body of work, or a standalone
@@ -54,8 +54,8 @@ reader task, subject boundary, authority, and output disposition are known.
 ## 2. Investigate the subject
 
 Read [understanding](references/understanding.md) and complete its documentary map.
-Follow its context pointers into requirements, scope, domain modeling, and architecture guidance only
-for the lenses they supply; do not run those workflows or create their artifacts.
+Apply its evidence, behavior, archaeology, and architecture sections strictly as
+investigative lenses; do not run those workflows or create their artifacts.
 
 Inspect the bounded slice and enough of its surroundings to account for:
 

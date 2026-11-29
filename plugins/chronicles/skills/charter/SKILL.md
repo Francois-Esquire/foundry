@@ -66,7 +66,7 @@ answered; the next question belongs to another Order.
 Each Order points to a stable `docs/chronicles/<order>/` directory whose `requirements.md`
 Requirements will own. Keep Order directories flat and represent feature nesting in
 `charter.md` so hierarchy can change without moving downstream artifacts. A later Order
-on the same subject joins its version tag to the slug (`docs/chronicles/elements-v2/`)
+on the same subject joins its version tag to the slug (`docs/chronicles/rate-negotiation-v2/`)
 and is its own effort with its own Chronicle.
 
 An Order whose subject has a Vision is detailed in that Vision; `charter.md` keeps only

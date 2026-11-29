@@ -1,7 +1,7 @@
 # Auditing code quality
 
 Use this reference for the independent code-quality audit after every implemented
-Step. It translates Clean Code principles into review lenses without treating slogans,
+work unit. It translates Clean Code principles into review lenses without treating slogans,
 line counts, or personal taste as defects.
 
 A code smell is evidence worth investigating, not an automatic finding. Report it only
@@ -10,7 +10,7 @@ testability, or operational consequence.
 
 ## Read the change in context
 
-Inspect the stable Step commit or bounded diff, then read enough surrounding code to
+Inspect the stable work-unit commit or bounded diff, then read enough surrounding code to
 understand:
 
 - the governing domain vocabulary and accepted design;
@@ -144,7 +144,7 @@ Look for:
 - comments that narrate syntax, contradict code, preserve history, or compensate for
   unclear structure;
 - suppressions, TODOs, feature flags, compatibility shims, and debug paths introduced
-  by the Step without an explicit lifecycle; and
+  by the work unit without an explicit lifecycle; and
 - dead exports, parameters, branches, fixtures, or abstractions left after refactoring.
 
 Keep comments that explain non-obvious constraints, external behavior, safety reasons,
@@ -176,9 +176,9 @@ Before reporting a smell, answer:
 1. What exact code exhibits it?
 2. Which accepted responsibility, boundary, or quality property does it weaken?
 3. What concrete change, failure, misunderstanding, or operational burden follows?
-4. Is the cause Step-owned, an adjacent blocker, or unrelated debt?
+4. Is the cause owned by the work unit, an adjacent blocker, or unrelated debt?
 5. What is the smallest correction that removes the consequence without redesigning?
 
 If those answers are weak, keep investigating or omit the finding. If they are strong,
-report it through [Validating and auditing a Step](validation.md) with severity,
+report it through [Validating and auditing a work unit](validation.md) with severity,
 acceptance impact, evidence, consequence, and correction.
