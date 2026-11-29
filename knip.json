@@ -34,10 +34,7 @@
       ],
       "entry": [
         "stories/**/*.stories.tsx",
-        "test/fixtures/daemon-process.ts",
-        "test/fixtures/mcp-host.ts",
-        "test/fixtures/generation-*.ts",
-        "test/fixtures/store-writer.ts",
+        "test/fixtures/*.ts",
         "vitest.package.config.ts"
       ]
     },

@@ -20,7 +20,6 @@ export default defineConfig({
           environment: "happy-dom",
           include: ["test/app/**/*.test.{ts,tsx}"],
           name: "renderer",
-          setupFiles: ["test/setup.renderer.ts"],
         },
       },
     ],

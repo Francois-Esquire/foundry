@@ -1,6 +1,6 @@
 import type { TestProject } from "vitest/node";
 import { generateMigrations } from "../drizzle.generate";
-import { startSuiteRun } from "./helpers/setup";
+import { startSuiteRun } from "./helpers/suite-run";
 
 export async function setup(
   project: TestProject
