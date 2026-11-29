@@ -372,7 +372,7 @@ describe("a dispatched run that moves between engine generations", () => {
       daemon: {
         generationEntry: join(
           import.meta.dirname,
-          "helpers",
+          "fixtures",
           "generation-echo-models.ts"
         ),
       },

@@ -1007,7 +1007,7 @@ it("records the MCP server that marbles mcp relays", async () => {
 }, 30_000);
 
 function guard(env: NodeJS.ProcessEnv) {
-  return spawnSync("bun", [resolve("test/helpers/guard.ts")], {
+  return spawnSync("bun", [resolve("test/setup.ts")], {
     encoding: "utf8",
     env,
   });
@@ -1061,9 +1061,6 @@ it("makes a process that lost FOUNDRY_ROOT but kept HOME fail instead of using t
 }, 30_000);
 
 it("runs the integration suite under the same setup and guard", () => {
-  expect(integration.test?.globalSetup).toEqual([
-    "test/helpers/migrations.ts",
-    "test/helpers/setup.ts",
-  ]);
-  expect(integration.test?.setupFiles).toEqual(["test/helpers/guard.ts"]);
+  expect(integration.test?.globalSetup).toEqual(["test/setup.global.ts"]);
+  expect(integration.test?.setupFiles).toEqual(["test/setup.ts"]);
 });

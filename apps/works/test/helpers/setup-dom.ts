@@ -22,9 +22,11 @@ function createMemoryStorage(): Storage {
   };
 }
 
-if (globalThis.localStorage === undefined) {
-  Object.defineProperty(globalThis, "localStorage", {
-    configurable: true,
-    value: createMemoryStorage(),
-  });
+export function installMemoryStorage(): void {
+  if (globalThis.localStorage === undefined) {
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: createMemoryStorage(),
+    });
+  }
 }

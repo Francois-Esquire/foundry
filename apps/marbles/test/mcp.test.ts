@@ -91,7 +91,7 @@ export const greet = step("greet").input(z.object({ name: z.string() })).do(({ i
 export const greeting = workflow("greeting").input(z.object({ name: z.string() })).do(({ input }) => greet({}, input));`
   );
   const transport = new RecordedStdioTransport({
-    args: ["--no-env-file", resolve("test/helpers/mcp-host.ts"), source],
+    args: ["--no-env-file", resolve("test/fixtures/mcp-host.ts"), source],
     command: "bun",
     cwd: root,
     env: testHome().env,

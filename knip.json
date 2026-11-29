@@ -34,10 +34,10 @@
       ],
       "entry": [
         "stories/**/*.stories.tsx",
-        "test/helpers/daemon-process.ts",
-        "test/helpers/mcp-host.ts",
-        "test/helpers/generation-*.ts",
-        "test/helpers/store-writer.ts",
+        "test/fixtures/daemon-process.ts",
+        "test/fixtures/mcp-host.ts",
+        "test/fixtures/generation-*.ts",
+        "test/fixtures/store-writer.ts",
         "vitest.package.config.ts"
       ]
     },
