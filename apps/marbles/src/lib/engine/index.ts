@@ -9,7 +9,7 @@ import type { Containers } from "@foundry/sandbox";
 import type { ContainerStore } from "@foundry/sandbox/store";
 import type { TaskStore } from "@foundry/tasks";
 import { createUsage, type Usage } from "@foundry/usage";
-import { createModelsDevFeed, type PriceFeed } from "@foundry/usage/pricing";
+import type { PriceFeed } from "@foundry/usage/pricing";
 import type { ChannelMessage } from "@foundry/workflows/channels";
 import type { BaseContext } from "@foundry/workflows/executable";
 import type { Output } from "ai";
@@ -238,7 +238,7 @@ export class Engine {
   #disposing: Promise<void> | undefined;
   readonly #unwatch: () => void;
   readonly #unwatchRecords: () => void;
-  readonly #prices: PriceFeed;
+  readonly #prices: PriceFeed | undefined;
 
   static worktreesFor(state: string): string {
     return joinPath(state, "worktrees");
@@ -257,7 +257,7 @@ export class Engine {
 
   private static resolveProviderUsage(
     options: EngineOptions,
-    prices: PriceFeed
+    prices: PriceFeed | undefined
   ): Usage {
     if (
       options.providers !== undefined &&
@@ -271,7 +271,7 @@ export class Engine {
     return (
       options.providerUsage ??
       options.providers?.usage ??
-      createUsage({ catalog: prices.current })
+      createUsage(prices === undefined ? {} : { catalog: prices.current })
     );
   }
 
@@ -282,12 +282,7 @@ export class Engine {
     const askable = options.askable ?? false;
     const { containers } = options;
     this.models = models;
-    const modelsDevUrl = options.environment?.FOUNDRY_MODELS_DEV_URL;
-    this.#prices =
-      options.priceFeed ??
-      createModelsDevFeed(
-        modelsDevUrl === undefined ? {} : { url: modelsDevUrl }
-      );
+    this.#prices = options.priceFeed;
     this.providers = options.providers;
     this.providerUsage = Engine.resolveProviderUsage(options, this.#prices);
     this.#unwatch =
@@ -426,7 +421,7 @@ export class Engine {
       agentIdOf: resolveAgentId,
       authorization: this.authorization,
       automations: this.automations,
-      catalog: this.#prices.current,
+      ...(this.#prices === undefined ? {} : { catalog: this.#prices.current }),
       context: this.context,
       declaredAgents,
       executions: this.#executions,
@@ -987,7 +982,7 @@ export class Engine {
     await close(() => this.workspaces.close());
     await close(() => this.sandboxes.close());
     this.#unwatch();
-    this.#prices.dispose();
+    this.#prices?.dispose();
     await close(async () => {
       await this.providers?.dispose();
     });
