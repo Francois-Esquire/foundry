@@ -1,94 +1,133 @@
-import { describe, expect, it } from "vitest";
-
 import {
   applyNullablePatch,
   cloneMetadataPatch,
   mergeMetadata,
-} from "../patch";
+} from "@foundry/lib/patch";
+import { expect, it } from "vitest";
 
-describe("patch", () => {
-  it("merges metadata where undefined preserves and null deletes top-level keys", () => {
-    const base = { a: 1, b: "two", nested: { keep: true, nil: null } };
-    const merged = mergeMetadata(base, {
-      a: undefined,
-      b: null,
-      c: [1, null, "x"],
-    });
+function getter(value: unknown): object {
+  const target = {};
+  Object.defineProperty(target, "x", { enumerable: true, get: () => value });
+  return target;
+}
 
-    expect(merged).toStrictEqual({
-      a: 1,
-      c: [1, null, "x"],
-      nested: { keep: true, nil: null },
-    });
-    expect("b" in merged).toBe(false);
-    expect(merged.nested).not.toBe(base.nested);
+function refusal(work: () => unknown): string {
+  try {
+    work();
+  } catch (error) {
+    return `${(error as Error).name}: ${(error as Error).message}`;
+  }
+  return "accepted";
+}
+
+it("patches an entity's metadata through create, updates, and deletes", () => {
+  const created = mergeMetadata<{ tracking?: object }>(undefined, {
+    owner: "ana",
+    tags: ["q4", null, 1],
+    tracking: { id: 7, nil: null },
+    unset: undefined,
+  });
+  expect(created, "created").toStrictEqual({
+    owner: "ana",
+    tags: ["q4", null, 1],
+    tracking: { id: 7, nil: null },
   });
 
-  it("handles undefined base and undefined patch cleanly", () => {
-    expect(mergeMetadata(undefined, undefined)).toStrictEqual({});
-    expect(
-      mergeMetadata(undefined, { a: 1, b: null, c: undefined })
-    ).toStrictEqual({ a: 1 });
-    expect(mergeMetadata({ a: 1 }, undefined)).toStrictEqual({ a: 1 });
+  const patch = { owner: null, review: { by: "bo" }, tags: undefined };
+  const queued = cloneMetadataPatch(patch);
+  expect(queued, "queued patch keeps deletions").toStrictEqual({
+    owner: null,
+    review: { by: "bo" },
   });
+  expect(queued.review, "queued patch is a copy").not.toBe(patch.review);
 
-  it("rejects __proto__, getters, non-plain objects, cycles, and non-JSON values", () => {
-    const protoPatch = JSON.parse('{"__proto__":{"polluted":true}}') as Record<
-      string,
-      never
-    >;
-    expect(() => mergeMetadata({}, protoPatch)).toThrow(TypeError);
-
-    const nestedProto = JSON.parse(
-      '{"nested":{"__proto__":{"polluted":true}}}'
-    ) as Record<string, never>;
-    expect(() => mergeMetadata({}, nestedProto)).toThrow(TypeError);
-
-    const withGetter = {};
-    Object.defineProperty(withGetter, "x", {
-      enumerable: true,
-      get: () => 1,
-    });
-    expect(() => mergeMetadata({}, withGetter)).toThrow(TypeError);
-
-    const nestedGetter = {};
-    Object.defineProperty(nestedGetter, "y", {
-      enumerable: true,
-      get: () => 2,
-    });
-    expect(() => mergeMetadata({}, { nested: nestedGetter as never })).toThrow(
-      TypeError
-    );
-
-    const cyclic: Record<string, unknown> = {};
-    cyclic.self = cyclic;
-    expect(() => mergeMetadata({}, { cyclic: cyclic as never })).toThrow(
-      TypeError
-    );
-
-    expect(() => mergeMetadata({}, new Date() as never)).toThrow(TypeError);
-    expect(() => mergeMetadata({}, { bad: Number.NaN })).toThrow(TypeError);
-    expect(() => mergeMetadata({}, { bad: -0 })).toThrow(TypeError);
+  const updated = mergeMetadata<{ tracking?: object }>(created, queued);
+  expect(updated, "updated").toStrictEqual({
+    review: { by: "bo" },
+    tags: ["q4", null, 1],
+    tracking: { id: 7, nil: null },
   });
+  expect(updated.tracking, "base copied").not.toBe(created.tracking);
+  expect(mergeMetadata(updated, undefined), "no patch").toStrictEqual(updated);
+  expect(mergeMetadata(undefined, undefined), "nothing at all").toStrictEqual(
+    {}
+  );
 
-  it("clones metadata patches preserving null deletions and omitting undefined", () => {
-    const nested = { keep: true };
-    const cloned = cloneMetadataPatch({
-      drop: null,
-      keep: undefined,
-      nested,
-    });
-    expect(cloned).toStrictEqual({ drop: null, nested: { keep: true } });
-    expect("keep" in cloned).toBe(false);
-    expect(cloned.nested).not.toBe(nested);
-    expect(() => cloneMetadataPatch({ bad: Number.NaN })).toThrow(TypeError);
-  });
+  expect(
+    [
+      applyNullablePatch("draft", undefined),
+      applyNullablePatch("draft", null),
+      applyNullablePatch("draft", "final"),
+      applyNullablePatch<string | null>(null, undefined),
+    ],
+    "nullable scalar"
+  ).toEqual(["draft", null, "final", null]);
+});
 
-  it("applies nullable scalar patches", () => {
-    expect(applyNullablePatch("hello", undefined)).toBe("hello");
-    expect(applyNullablePatch("hello", null)).toBeNull();
-    expect(applyNullablePatch("hello", "world")).toBe("world");
-    expect(applyNullablePatch<string | null>(null, undefined)).toBeNull();
-    expect(applyNullablePatch<string | null>(null, "set")).toBe("set");
-  });
+it("refuses metadata that is not plain JSON, naming where", () => {
+  const cyclic: Record<string, unknown> = {};
+  cyclic.self = cyclic;
+  const refusals: [string, () => unknown, string][] = [
+    [
+      "own __proto__",
+      () => mergeMetadata({}, JSON.parse('{"__proto__":{"polluted":true}}')),
+      'TypeError: metadata must not define own "__proto__" property',
+    ],
+    [
+      "nested __proto__",
+      () =>
+        mergeMetadata({}, JSON.parse('{"nested":{"__proto__":{"p":true}}}')),
+      'TypeError: metadata.nested must not define own "__proto__" property',
+    ],
+    [
+      "getter",
+      () => mergeMetadata({}, getter(1) as never),
+      "TypeError: metadata.x must be a plain data property",
+    ],
+    [
+      "nested getter",
+      () => mergeMetadata({}, { nested: getter(2) as never }),
+      "TypeError: metadata.nested.x must be a plain data property",
+    ],
+    [
+      "cycle",
+      () => mergeMetadata({}, { cyclic: cyclic as never }),
+      "TypeError: metadata.cyclic.self contains itself",
+    ],
+    [
+      "Date patch",
+      () => mergeMetadata({}, new Date() as never),
+      "TypeError: metadata must be a plain object whose own properties are all enumerable",
+    ],
+    [
+      "Date base",
+      () => mergeMetadata(new Date() as never, {}),
+      "TypeError: metadata must be a plain object whose own properties are all enumerable",
+    ],
+    [
+      "NaN",
+      () => mergeMetadata({}, { bad: Number.NaN }, { label: "task.metadata" }),
+      "TypeError: task.metadata.bad must be a finite number other than -0",
+    ],
+    [
+      "-0 in base",
+      () => mergeMetadata({ bad: -0 }, {}),
+      "TypeError: metadata.bad must be a finite number other than -0",
+    ],
+    [
+      "clone of NaN",
+      () => cloneMetadataPatch({ bad: Number.NaN }),
+      "TypeError: metadata.bad must be a finite number other than -0",
+    ],
+    [
+      "clone of an array",
+      () => cloneMetadataPatch([] as never, { label: "patch" }),
+      "TypeError: patch must be a plain object whose own properties are all enumerable",
+    ],
+  ];
+
+  expect(
+    refusals.map(([what, work]) => [what, refusal(work)]),
+    "refusals"
+  ).toEqual(refusals.map(([what, , message]) => [what, message]));
 });

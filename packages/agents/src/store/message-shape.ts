@@ -364,34 +364,3 @@ const METADATA_FIELDS: Fields = {
 };
 
 const METADATA = object(METADATA_FIELDS);
-
-interface FieldNames {
-  readonly optional: readonly string[];
-  readonly required: readonly string[];
-}
-
-export function shapeFieldNames(): {
-  readonly capabilities: Readonly<Record<string, FieldNames>>;
-  readonly metadata: FieldNames;
-  readonly parts: Readonly<Record<string, FieldNames>>;
-} {
-  const byVariant = (variants: Readonly<Record<string, Fields>>) =>
-    Object.fromEntries(
-      Object.entries(variants).map(([name, fields]) => [
-        name,
-        fieldNames(fields),
-      ])
-    );
-  return {
-    capabilities: byVariant(CAPABILITY_FIELDS),
-    metadata: fieldNames(METADATA_FIELDS),
-    parts: byVariant(PART_FIELDS),
-  };
-}
-
-function fieldNames({ optional = {}, required = {} }: Fields): FieldNames {
-  return {
-    optional: Object.keys(optional).sort(),
-    required: Object.keys(required).sort(),
-  };
-}

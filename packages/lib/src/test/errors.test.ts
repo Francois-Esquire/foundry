@@ -1,115 +1,145 @@
-import {
-  DomainError,
-  hasErrorCode,
-  isDomainError,
-  STANDARD_ERROR_CODES,
-} from "@foundry/core/errors";
-import { describe, expect, it } from "vitest";
+import { DomainError, hasErrorCode } from "@foundry/core/errors";
+import { defineDomainErrors } from "@foundry/lib/errors";
+import { expect, it } from "vitest";
 
-import { defineDomainErrors } from "../errors";
+type WidgetCode =
+  | "conflict"
+  | "invalid_state"
+  | "not_found"
+  | "quota_exceeded"
+  | "revision_conflict"
+  | "validation";
 
-describe("domain errors", () => {
-  it("constructs DomainError with code, details, cause, and JSON serialization", () => {
-    const cause = new Error("root cause");
-    const err = new DomainError("not_found", "item missing", {
-      cause,
-      details: { id: "item_1" },
-    });
+const WidgetErrors = defineDomainErrors<WidgetCode>("Widget");
 
-    expect(err).toBeInstanceOf(Error);
-    expect(err).toBeInstanceOf(DomainError);
-    expect(err.name).toBe("DomainError");
-    expect(err.code).toBe("not_found");
-    expect(err.message).toBe("item missing");
-    expect(err.details).toEqual({ id: "item_1" });
-    expect(err.cause).toBe(cause);
-    expect(err.toJSON()).toEqual({
+function failWith(kind: string): never {
+  const cause = new Error("root cause");
+  switch (kind) {
+    case "missing":
+      throw new WidgetErrors.NotFoundError("widget_1 not found", {
+        details: { widgetId: "widget_1" },
+      });
+    case "duplicate":
+      throw new WidgetErrors.ConflictError("duplicate widget", { cause });
+    case "stale":
+      throw new WidgetErrors.RevisionConflictError("stale write", {
+        actualRevision: 4,
+        details: { widgetId: "widget_1" },
+        expectedRevision: 3,
+      });
+    case "stale-unknown":
+      throw new WidgetErrors.RevisionConflictError("stale write", {
+        actualRevision: null,
+        cause,
+      });
+    case "bare-stale":
+      throw new WidgetErrors.RevisionConflictError("stale write");
+    case "invalid":
+      throw new WidgetErrors.ValidationError("invalid name");
+    case "closed":
+      throw new WidgetErrors.StateError("already closed");
+    default:
+      throw new WidgetErrors.BaseError("quota_exceeded", "limit hit");
+  }
+}
+
+function caught(kind: string) {
+  try {
+    failWith(kind);
+  } catch (error) {
+    if (!(error instanceof WidgetErrors.BaseError)) {
+      throw error;
+    }
+    const revision = error as InstanceType<
+      typeof WidgetErrors.RevisionConflictError
+    >;
+    return {
+      actual: revision.actualRevision,
+      cause: error.cause === undefined ? undefined : "set",
+      code: error.code,
+      domain: error instanceof DomainError,
+      expected: revision.expectedRevision,
+      json: error.toJSON(),
+      name: error.name,
+      notFound: hasErrorCode(error, "not_found"),
+    };
+  }
+}
+
+it("throws each widget failure as a coded domain error a caller can catch, branch on, and serialise", () => {
+  const seen = Object.fromEntries(
+    [
+      "missing",
+      "duplicate",
+      "stale",
+      "stale-unknown",
+      "bare-stale",
+      "invalid",
+      "closed",
+      "quota",
+    ].map((kind) => [kind, caught(kind)])
+  );
+
+  expect(seen.missing, "not found").toEqual({
+    actual: undefined,
+    cause: undefined,
+    code: "not_found",
+    domain: true,
+    expected: undefined,
+    json: {
       code: "not_found",
-      details: { id: "item_1" },
-      message: "item missing",
-      name: "DomainError",
-    });
-
-    const plain = new DomainError("conflict", "already exists");
-    expect(plain.toJSON()).toEqual({
-      code: "conflict",
-      message: "already exists",
-      name: "DomainError",
-    });
-    expect("details" in plain.toJSON()).toBe(false);
-  });
-
-  it("provides type guards isDomainError and hasErrorCode", () => {
-    const err = new DomainError("validation", "bad input");
-    expect(isDomainError(err)).toBe(true);
-    expect(isDomainError(new Error("plain"))).toBe(false);
-    expect(isDomainError(null)).toBe(false);
-    expect(hasErrorCode(err, "validation")).toBe(true);
-    expect(hasErrorCode(err, "not_found")).toBe(false);
-    expect(hasErrorCode(new Error("plain"), "validation")).toBe(false);
-    expect(STANDARD_ERROR_CODES).toEqual([
-      "not_found",
-      "conflict",
-      "revision_conflict",
-      "validation",
-      "invalid_state",
-    ]);
-  });
-
-  it("defines a typed domain error hierarchy with instanceof and switch support", () => {
-    type WidgetCode =
-      | "not_found"
-      | "conflict"
-      | "revision_conflict"
-      | "validation"
-      | "invalid_state"
-      | "quota_exceeded";
-
-    const WidgetErrors = defineDomainErrors<WidgetCode>("Widget");
-
-    const notFound = new WidgetErrors.NotFoundError("widget_1 not found", {
       details: { widgetId: "widget_1" },
-    });
-    expect(notFound).toBeInstanceOf(Error);
-    expect(notFound).toBeInstanceOf(DomainError);
-    expect(notFound).toBeInstanceOf(WidgetErrors.BaseError);
-    expect(notFound).toBeInstanceOf(WidgetErrors.NotFoundError);
-    expect(notFound.name).toBe("WidgetNotFoundError");
-    expect(notFound.code).toBe("not_found");
-    expect(hasErrorCode(notFound, "not_found")).toBe(true);
-
-    const conflict = new WidgetErrors.ConflictError("duplicate widget");
-    expect(conflict).toBeInstanceOf(WidgetErrors.BaseError);
-    expect(conflict.name).toBe("WidgetConflictError");
-    expect(conflict.code).toBe("conflict");
-
-    const revision = new WidgetErrors.RevisionConflictError("stale write", {
-      actualRevision: 4,
-      details: { widgetId: "widget_1" },
-      expectedRevision: 3,
-    });
-    expect(revision).toBeInstanceOf(WidgetErrors.BaseError);
-    expect(revision.name).toBe("WidgetRevisionConflictError");
-    expect(revision.code).toBe("revision_conflict");
-    expect(revision.expectedRevision).toBe(3);
-    expect(revision.actualRevision).toBe(4);
-    expect(revision.details).toEqual({
-      actualRevision: 4,
-      expectedRevision: 3,
-      widgetId: "widget_1",
-    });
-
-    const validation = new WidgetErrors.ValidationError("invalid name");
-    expect(validation.code).toBe("validation");
-    expect(validation.name).toBe("WidgetValidationError");
-
-    const state = new WidgetErrors.StateError("already closed");
-    expect(state.code).toBe("invalid_state");
-    expect(state.name).toBe("WidgetStateError");
-
-    const custom = new WidgetErrors.BaseError("quota_exceeded", "limit hit");
-    expect(custom).toBeInstanceOf(WidgetErrors.BaseError);
-    expect(custom.name).toBe("WidgetError");
-    expect(custom.code).toBe("quota_exceeded");
+      message: "widget_1 not found",
+      name: "WidgetNotFoundError",
+    },
+    name: "WidgetNotFoundError",
+    notFound: true,
   });
+  expect(seen.duplicate, "conflict").toMatchObject({
+    cause: "set",
+    code: "conflict",
+    json: { name: "WidgetConflictError" },
+    notFound: false,
+  });
+  expect(seen.stale, "revision conflict").toMatchObject({
+    actual: 4,
+    code: "revision_conflict",
+    expected: 3,
+    json: {
+      details: { actualRevision: 4, expectedRevision: 3, widgetId: "widget_1" },
+      name: "WidgetRevisionConflictError",
+    },
+  });
+  expect(
+    seen["stale-unknown"],
+    "revision conflict, unknown actual"
+  ).toMatchObject({
+    actual: null,
+    cause: "set",
+    expected: undefined,
+    json: { details: { actualRevision: null } },
+  });
+  expect(seen["bare-stale"]?.json, "revision conflict, no details").toEqual({
+    code: "revision_conflict",
+    message: "stale write",
+    name: "WidgetRevisionConflictError",
+  });
+  expect(
+    [
+      seen.invalid?.name,
+      seen.invalid?.code,
+      seen.closed?.name,
+      seen.closed?.code,
+    ],
+    "validation and state"
+  ).toEqual([
+    "WidgetValidationError",
+    "validation",
+    "WidgetStateError",
+    "invalid_state",
+  ]);
+  expect([seen.quota?.name, seen.quota?.code], "domain-specific code").toEqual([
+    "WidgetError",
+    "quota_exceeded",
+  ]);
 });

@@ -87,7 +87,7 @@ const toolProvenanceSchema = z
   .readonly();
 export type ToolProvenance = z.infer<typeof toolProvenanceSchema>;
 
-export const sessionPartSchema = z.discriminatedUnion("type", [
+const sessionPartSchema = z.discriminatedUnion("type", [
   z.object({
     event: harnessActivityEventSchema,
     type: z.literal("harness_activity"),
@@ -175,7 +175,7 @@ const sessionUsageSchema = z.object({
 });
 export type SessionUsage = z.infer<typeof sessionUsageSchema>;
 
-export const messageMetadataSchema = z.object({
+const messageMetadataSchema = z.object({
   harnessEnvironment: z
     .object({ harness: z.string(), id: z.string() })
     .optional(),
@@ -202,7 +202,7 @@ export const messageMetadataSchema = z.object({
 });
 export type MessageMetadata = z.infer<typeof messageMetadataSchema>;
 
-export const sessionMessageSchema = z.object({
+const sessionMessageSchema = z.object({
   createdAt: epochMs,
   id: recordId,
   metadata: messageMetadataSchema.optional(),
@@ -218,7 +218,7 @@ export type SessionMessage = z.infer<typeof sessionMessageSchema>;
 const sessionStatusSchema = z.enum(SESSION_STATUSES);
 export type SessionStatus = z.infer<typeof sessionStatusSchema>;
 
-export const sessionRecordSchema = z.object({
+const sessionRecordSchema = z.object({
   createdAt: epochMs,
   id: recordId,
   parentMessageId: recordId.nullable().optional(),
@@ -237,7 +237,7 @@ const changeEventFields = {
   sessionId: recordId,
 };
 
-export const sessionChangeEventSchema = z.discriminatedUnion("type", [
+const sessionChangeEventSchema = z.discriminatedUnion("type", [
   z.object({ ...changeEventFields, type: z.literal("session.created") }),
   z.object({ ...changeEventFields, type: z.literal("session.updated") }),
   z.object({

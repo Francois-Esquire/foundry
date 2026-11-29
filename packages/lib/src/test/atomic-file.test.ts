@@ -8,17 +8,43 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-
 import {
   hasErrorCode,
   isMissingPath,
   readJsonFile,
+  syncDirectory,
   syncDirectorySync,
   writeFileAtomic,
   writeFileAtomicSync,
-} from "../node/atomic-file";
+} from "@foundry/lib/node/atomic-file";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+interface WriteOptions {
+  readonly createDirectory?: boolean;
+  readonly fsync?: boolean;
+  readonly mode?: number;
+}
+
+const writers: readonly (readonly [
+  string,
+  (
+    path: string,
+    contents: string | Uint8Array,
+    options?: WriteOptions
+  ) => Promise<void>,
+])[] = [
+  [
+    "writeFileAtomic",
+    (path, contents, options) => writeFileAtomic(path, contents, options),
+  ],
+  [
+    "writeFileAtomicSync",
+    async (path, contents, options) => {
+      await Promise.resolve();
+      writeFileAtomicSync(path, contents, options);
+    },
+  ],
+];
 
 let directory: string;
 
@@ -30,136 +56,135 @@ afterEach(async () => {
   await rm(directory, { force: true, recursive: true });
 });
 
-describe("writeFileAtomic", () => {
-  it.each([false, true])(
-    "replaces the file and leaves no temporary behind (fsync: %s)",
-    async (fsync) => {
-      const path = join(directory, "nested", "state.json");
-      await writeFileAtomic(path, "first", {
-        directoryMode: 0o700,
-        fsync,
-        mode: 0o600,
-      });
-      await writeFileAtomic(path, "second", { fsync, mode: 0o600 });
+const permissions = async (path: string) => (await stat(path)).mode % 0o1_0000;
 
-      expect(await readFile(path, "utf8")).toBe("second");
-      expect(await readdir(join(directory, "nested"))).toEqual(["state.json"]);
-      // biome-ignore lint/suspicious/noBitwiseOperators: Mask file type bits to check private POSIX permissions.
-      expect((await stat(path)).mode & 0o777).toBe(0o600);
-    }
-  );
+async function withUmask(
+  mask: number,
+  work: () => Promise<void>
+): Promise<void> {
+  const previous = process.umask(mask);
+  try {
+    await work();
+  } finally {
+    process.umask(previous);
+  }
+}
 
-  it.each([false, true])(
-    "sets the mode exactly, whatever the umask (fsync: %s)",
-    async (fsync) => {
-      const path = join(directory, "journal.json");
-      const umask = process.umask(0o277);
-      try {
-        await writeFileAtomic(path, "{}", { fsync, mode: 0o600 });
-      } finally {
-        process.umask(umask);
-      }
-      expect((await stat(path)).mode % 0o1_0000).toBe(0o600);
-      expect(await readdir(directory)).toEqual(["journal.json"]);
-    }
-  );
+describe.each(writers)("a state file kept with %s", (_, write) => {
+  it("is created, replaced, flushed, and read back with exact modes and no temporary left", async () => {
+    const state = join(directory, "nested", "state.json");
 
-  it("leaves no temporary behind when the rename fails", async () => {
-    const blocked = join(directory, "blocked");
-    await writeFileAtomic(join(blocked, "inner"), "x", {
-      directoryMode: 0o700,
+    await write(state, JSON.stringify({ version: 1 }), {
+      createDirectory: true,
     });
+    expect(await readJsonFile(state), "created").toEqual({ version: 1 });
+    await write(state, JSON.stringify({ version: 2 }), {
+      fsync: true,
+      mode: 0o600,
+    });
+    expect(await readJsonFile(state), "replaced").toEqual({ version: 2 });
+    expect(await permissions(state), "private").toBe(0o600);
+    await withUmask(0o277, () => write(state, "{}", { mode: 0o640 }));
+    expect(await permissions(state), "mode despite umask").toBe(0o640);
+    await write(state, new TextEncoder().encode('{"bytes":true}'));
+    expect(await readJsonFile(state), "bytes").toEqual({ bytes: true });
 
-    await expect(writeFileAtomic(blocked, "lost")).rejects.toThrow();
-    expect(await readdir(directory)).toEqual(["blocked"]);
-    expect(await readdir(blocked)).toEqual(["inner"]);
+    const script = join(directory, "tool.sh");
+    await withUmask(0o077, () =>
+      write(script, "#!/bin/sh\n", { mode: 0o4755 })
+    );
+    expect(await permissions(script), "set-user-ID kept").toBe(0o4755);
+    const sealed = join(directory, "sealed");
+    await write(sealed, "sealed", { fsync: true, mode: 0o400 });
+    expect(
+      [await readFile(sealed, "utf8"), await permissions(sealed)],
+      "read-only"
+    ).toEqual(["sealed", 0o400]);
+
+    expect(await readdir(join(directory, "nested")), "no temporaries").toEqual([
+      "state.json",
+    ]);
+    expect((await readdir(directory)).sort(), "beside").toEqual([
+      "nested",
+      "sealed",
+      "tool.sh",
+    ]);
+
+    await write(state, "{damaged");
+    await expect(readJsonFile(state), "damaged").rejects.toBeInstanceOf(
+      SyntaxError
+    );
+    expect(
+      await readJsonFile(join(directory, "missing.json")),
+      "absent"
+    ).toBeUndefined();
   });
-});
 
-describe("writeFileAtomicSync", () => {
-  it("flushes when asked, and still leaves no temporary behind", async () => {
-    const path = join(directory, "flushed", "journal.json");
-    writeFileAtomicSync(path, "{}", { createDirectory: true, fsync: true });
-    expect(await readFile(path, "utf8")).toBe("{}");
-    expect(await readdir(join(directory, "flushed"))).toEqual(["journal.json"]);
-    expect(() => syncDirectorySync(join(directory, "flushed"))).not.toThrow();
-  });
-
-  it("sets the mode exactly, whatever the umask", async () => {
-    const path = join(directory, "script.sh");
-    const umask = process.umask(0o077);
-    try {
-      writeFileAtomicSync(path, "#!/bin/sh\n", { mode: 0o755 });
-    } finally {
-      process.umask(umask);
-    }
-    expect((await stat(path)).mode % 0o1_0000).toBe(0o755);
-    expect(await readdir(directory)).toEqual(["script.sh"]);
-  });
-
-  it("replaces the file and leaves no temporary behind", async () => {
-    const path = join(directory, "nested", "state.json");
-    writeFileAtomicSync(path, "first", { createDirectory: true });
-    writeFileAtomicSync(path, "second");
-
-    expect(await readFile(path, "utf8")).toBe("second");
-    expect(await readdir(join(directory, "nested"))).toEqual(["state.json"]);
-  });
-
-  it("leaves no temporary behind when the rename fails", async () => {
+  it("leaves the target and no temporary behind when the rename fails", async () => {
     const blocked = join(directory, "blocked");
-    writeFileAtomicSync(join(blocked, "inner"), "x", { createDirectory: true });
+    await write(join(blocked, "inner"), "x", { createDirectory: true });
 
-    expect(() => writeFileAtomicSync(blocked, "lost")).toThrow();
-    expect(await readdir(directory)).toEqual(["blocked"]);
-    expect(await readdir(blocked)).toEqual(["inner"]);
-  });
-});
-
-describe("readJsonFile", () => {
-  it("reads absence as undefined", async () => {
     await expect(
-      readJsonFile(join(directory, "missing.json"))
-    ).resolves.toBeUndefined();
-  });
-
-  it("parses a file and throws on damage instead of reading it as absent", async () => {
-    const path = join(directory, "state.json");
-    await writeFileAtomic(path, '{"a":1}');
-    await expect(readJsonFile(path)).resolves.toEqual({ a: 1 });
-    await writeFileAtomic(path, "{damaged");
-    await expect(readJsonFile(path)).rejects.toBeInstanceOf(SyntaxError);
-  });
-});
-
-describe("hasErrorCode", () => {
-  it("matches a system error by code and nothing else", async () => {
-    const error = await readFile(join(directory, "missing")).catch(
-      (caught: unknown) => caught
-    );
-    expect(hasErrorCode(error, "ENOENT")).toBe(true);
-    expect(hasErrorCode(error, "EEXIST")).toBe(false);
-    expect(hasErrorCode(new Error("ENOENT"), "ENOENT")).toBe(false);
-    expect(hasErrorCode({ code: "ENOENT" }, "ENOENT")).toBe(false);
+      write(blocked, "lost"),
+      "rename onto a directory"
+    ).rejects.toThrow();
+    await expect(
+      write(join(directory, "none", "x"), "lost"),
+      "missing directory"
+    ).rejects.toThrow();
+    expect(await readdir(directory), "directory").toEqual(["blocked"]);
+    expect(await readdir(blocked), "target").toEqual(["inner"]);
   });
 });
 
-describe("isMissingPath", () => {
-  it("matches a missing path and a file in place of a directory, and nothing else", async () => {
-    const missing = await readFile(join(directory, "missing")).catch(
-      (caught: unknown) => caught
-    );
-    const file = join(directory, "file");
-    await writeFile(file, "");
-    const underFile = await readFile(join(file, "child")).catch(
-      (caught: unknown) => caught
-    );
-    const directoryRead = await readFile(directory).catch(
-      (caught: unknown) => caught
-    );
-    expect(isMissingPath(missing)).toBe(true);
-    expect(isMissingPath(underFile)).toBe(true);
-    expect(isMissingPath(directoryRead)).toBe(false);
-    expect(isMissingPath(new Error("ENOENT"))).toBe(false);
-  });
+it("makes a private directory for a journal, and syncs only what can be synced", async () => {
+  const journal = join(directory, "private", "journal.json");
+  await writeFileAtomic(journal, "[]", { directoryMode: 0o700, fsync: true });
+  expect(await permissions(join(directory, "private")), "directory mode").toBe(
+    0o700
+  );
+
+  expect(
+    () => syncDirectorySync(join(directory, "private")),
+    "sync"
+  ).not.toThrow();
+  await expect(syncDirectory(directory), "async sync").resolves.toBeUndefined();
+  expect(
+    () => syncDirectorySync(join(directory, "missing")),
+    "sync missing"
+  ).toThrow(expect.objectContaining({ code: "ENOENT" }));
+  await expect(
+    syncDirectory(join(directory, "missing")),
+    "async sync missing"
+  ).rejects.toThrow(expect.objectContaining({ code: "ENOENT" }));
+  await expect(
+    readJsonFile(directory),
+    "a directory is not absent"
+  ).rejects.toThrow(expect.objectContaining({ code: "EISDIR" }));
+});
+
+it("tells a missing path from other failures by its system error code", async () => {
+  const failure = (path: string) =>
+    readFile(path).catch((error: unknown) => error);
+  const file = join(directory, "file");
+  await writeFile(file, "");
+  const missing = await failure(join(directory, "missing"));
+  const underFile = await failure(join(file, "child"));
+  const aDirectory = await failure(directory);
+
+  expect(
+    [hasErrorCode(missing, "ENOENT"), hasErrorCode(missing, "EEXIST")],
+    "by code"
+  ).toEqual([true, false]);
+  expect(
+    [
+      hasErrorCode(new Error("ENOENT"), "ENOENT"),
+      hasErrorCode({ code: "ENOENT" }, "ENOENT"),
+    ],
+    "not system errors"
+  ).toEqual([false, false]);
+  expect(
+    [missing, underFile, aDirectory, new Error("ENOENT")].map(isMissingPath),
+    "missing"
+  ).toEqual([true, true, false, false]);
 });

@@ -6,10 +6,6 @@ const BILLING_ACCOUNT: unique symbol = Symbol.for(
   "@foundry/usage/billing-account"
 );
 
-export type AdminKeySource =
-  | string
-  | ((options?: { readonly signal?: AbortSignal }) => string | Promise<string>);
-
 export interface SpendReading {
   readonly reportedThrough?: Date;
   readonly resetsAt: Date;
@@ -33,20 +29,10 @@ export interface BillingAccountOptions {
 export interface BillingReadRuntime {
   readonly billingTimeoutMs?: number;
   readonly clock?: () => Date;
-  readonly fetch?: typeof globalThis.fetch;
-  readonly maxBillingPages?: number;
   readonly signal?: AbortSignal;
 }
 
-interface CostPage<T> {
-  readonly data: readonly T[];
-  readonly data_refreshed_at?: string | null;
-  readonly has_more: boolean;
-  readonly next_page: string | null;
-}
-
 const READ_TIMEOUT_MS = 10_000;
-const DEFAULT_MAX_BILLING_PAGES = 50;
 
 export const billingSignal = (runtime: BillingReadRuntime): AbortSignal => {
   runtime.signal?.throwIfAborted();
@@ -79,106 +65,6 @@ const raceAbort = async <T>(
   }
 };
 
-export const resolveAdminKey = async (
-  source: AdminKeySource,
-  signal: AbortSignal
-): Promise<string> => {
-  signal.throwIfAborted();
-  const raw =
-    typeof source === "function"
-      ? await raceAbort(() => source({ signal }), signal)
-      : source;
-  signal.throwIfAborted();
-  const key = typeof raw === "string" ? raw.trim() : "";
-  if (!key) {
-    throw new Error("The billing admin key resolved to an empty value.");
-  }
-  return key;
-};
-
-export const utcMonthWindow = (
-  at: Date
-): { readonly resetsAt: Date; readonly startsAt: Date } => {
-  const year = at.getUTCFullYear();
-  const month = at.getUTCMonth();
-  return {
-    resetsAt: new Date(Date.UTC(year, month + 1, 1)),
-    startsAt: new Date(Date.UTC(year, month, 1)),
-  };
-};
-
-const readCostPage = async <T>(
-  fetchImpl: typeof globalThis.fetch,
-  url: URL,
-  headers: Record<string, string>,
-  signal: AbortSignal
-): Promise<CostPage<T>> => {
-  const response = await fetchImpl(url.href, {
-    headers,
-    redirect: "error",
-    signal,
-  });
-  if (!response.ok) {
-    throw new Error(`The billing report returned HTTP ${response.status}.`);
-  }
-  const page = (await response.json()) as CostPage<T>;
-  if (!(Array.isArray(page.data) && typeof page.has_more === "boolean")) {
-    throw new Error("The billing report did not contain cost data.");
-  }
-  return page;
-};
-
-const nextCursorOf = (
-  page: CostPage<unknown>,
-  cursors: Set<string>
-): string => {
-  const cursor = page.next_page;
-  if (typeof cursor !== "string" || !cursor || cursors.has(cursor)) {
-    throw new Error("The billing report did not include the next page.");
-  }
-  cursors.add(cursor);
-  return cursor;
-};
-
-export const readPaginatedCosts = async <T>(
-  url: URL,
-  headers: Record<string, string>,
-  amountOf: (row: T) => number,
-  runtime: BillingReadRuntime,
-  signal: AbortSignal
-): Promise<{ readonly reportedThrough?: Date; readonly total: number }> => {
-  const maxPages = runtime.maxBillingPages ?? DEFAULT_MAX_BILLING_PAGES;
-  const fetchImpl = runtime.fetch ?? globalThis.fetch;
-  const cursors = new Set<string>();
-  let total = 0;
-  let reportedThrough: Date | undefined;
-  let pages = 0;
-  let hasMore: boolean;
-  do {
-    pages += 1;
-    if (pages > maxPages) {
-      throw new Error(
-        `The billing report exceeded the maximum page limit of ${maxPages}.`
-      );
-    }
-    const page = await readCostPage<T>(fetchImpl, url, headers, signal);
-    if (typeof page.data_refreshed_at === "string") {
-      reportedThrough = new Date(page.data_refreshed_at);
-    }
-    for (const row of page.data) {
-      total += amountOf(row);
-    }
-    if (!Number.isFinite(total)) {
-      throw new Error("The billing report did not contain valid USD amounts.");
-    }
-    hasMore = page.has_more;
-    if (hasMore) {
-      url.searchParams.set("page", nextCursorOf(page, cursors));
-    }
-  } while (hasMore);
-  return { reportedThrough, total };
-};
-
 export const markBillingAccount = (account: Account): Account => {
   Object.defineProperty(account, BILLING_ACCOUNT, {
     enumerable: false,
@@ -193,21 +79,6 @@ export const isBillingAccount = (account: Account): boolean =>
 export const validateBillingCap = (name: string, cap: number): void => {
   if (!Number.isFinite(cap) || cap < 0) {
     throw new Error(`Billing for "${name}" requires a nonnegative USD cap.`);
-  }
-};
-
-export const validateAdminKey = (
-  name: string,
-  adminKey: AdminKeySource,
-  scope?: string
-): void => {
-  const validKey =
-    typeof adminKey === "function" ||
-    (typeof adminKey === "string" && Boolean(adminKey.trim()));
-  if (!validKey || scope?.trim() === "") {
-    throw new Error(
-      `Billing for "${name}" requires an admin key and a nonempty scope ID when scoped.`
-    );
   }
 };
 
@@ -228,9 +99,6 @@ export const billingAccount = (
         billingTimeoutMs:
           callOptions?.billingTimeoutMs ?? defaults.billingTimeoutMs,
         clock: callOptions?.clock ?? defaults.clock,
-        fetch: callOptions?.fetch ?? defaults.fetch,
-        maxBillingPages:
-          callOptions?.maxBillingPages ?? defaults.maxBillingPages,
         signal: callOptions?.signal ?? defaults.signal,
       };
       const signal = billingSignal(runtime);

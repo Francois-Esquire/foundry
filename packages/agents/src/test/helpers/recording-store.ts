@@ -1,4 +1,4 @@
-import type { SessionStore, SessionStoreWrite } from "../../store";
+import type { SessionStore, SessionStoreWrite } from "@foundry/agents/store";
 
 export interface RecordingStore {
   readonly store: SessionStore;

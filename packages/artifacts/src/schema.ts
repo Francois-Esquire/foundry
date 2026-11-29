@@ -80,12 +80,12 @@ function jsonMetadataSchema<K extends z.ZodType>(
   );
 }
 
-export const artifactMetadataSchema = jsonMetadataSchema(
+const artifactMetadataSchema = jsonMetadataSchema(
   z.looseObject({ sessionId: z.string().optional() }).readonly()
 );
 export type ArtifactMetadata = z.infer<typeof artifactMetadataSchema>;
 
-export const contentMetadataSchema = jsonMetadataSchema(
+const contentMetadataSchema = jsonMetadataSchema(
   z
     .looseObject({
       entries: recordInPlace(
@@ -129,7 +129,7 @@ const structuralNodeSchema = z
   ])
   .readonly() satisfies z.ZodType<Exclude<StorageNode, FileNode>>;
 
-export const contentTreeSchema = recordInPlace(
+const contentTreeSchema = recordInPlace(
   isStoragePath,
   z.union([storedFileSchema, structuralNodeSchema]),
   "A Content tree maps storage paths to storage nodes"
@@ -175,7 +175,7 @@ const blobSchema = z
   .readonly();
 export type Blob = z.infer<typeof blobSchema>;
 
-export const artifactSchema = z
+const artifactSchema = z
   .strictObject({
     archivedAt: epochMsSchema.nullable(),
     contentId: contentIdSchema.nullable(),
@@ -191,7 +191,7 @@ export const artifactSchema = z
   .readonly();
 export type Artifact = z.infer<typeof artifactSchema>;
 
-export const contentSchema = z
+const contentSchema = z
   .strictObject({
     artifactId: artifactIdSchema,
     createdAt: epochMsSchema,
@@ -208,7 +208,7 @@ export const contentSchema = z
   .readonly();
 export type Content = z.infer<typeof contentSchema>;
 
-export const artifactRecordsSchema = z
+const artifactRecordsSchema = z
   .strictObject({
     artifacts: z.array(artifactSchema).readonly(),
     blobs: z.array(blobSchema).readonly(),
@@ -224,7 +224,7 @@ const eventFields = {
 };
 const contentEventFields = { ...eventFields, contentId: contentIdSchema };
 
-export const artifactEventSchema = z.discriminatedUnion("type", [
+const artifactEventSchema = z.discriminatedUnion("type", [
   z.strictObject({ ...eventFields, type: z.literal("artifact.created") }),
   z.strictObject({
     ...contentEventFields,

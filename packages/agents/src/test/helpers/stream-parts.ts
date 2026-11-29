@@ -1,6 +1,5 @@
+import type { StreamPart } from "@foundry/agents/harness";
 import type { LanguageModelUsage } from "ai";
-
-import type { StreamPart } from "../../harness/stream-transform";
 
 export function textDelta(text: string, id = "text-1"): StreamPart {
   return { id, text, type: "text-delta" };

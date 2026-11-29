@@ -4,7 +4,14 @@ import { HarnessView } from "../src/views/harness";
 import { context, threads } from "../stories/fixtures/threads";
 import { fakeRun, PICKS } from "./helpers/fake-run";
 
-import { frameWith, mount, press, type, unmount } from "./helpers/render";
+import {
+  capture,
+  frameWith,
+  mount,
+  press,
+  type,
+  unmount,
+} from "./helpers/render";
 
 function view(thread: Thread) {
   const fake = fakeRun(thread);
@@ -29,7 +36,7 @@ const PAGE_DOWN = "\u001B[6~";
 afterEach(unmount);
 
 test("a new view shows the welcome and an empty panel", async () => {
-  const frame = (await mount(view(threads.idle).node)).captureCharFrame();
+  const frame = await capture(await mount(view(threads.idle).node));
 
   expect(frame).toContain("Give the harness a goal. It will:");
   expect(frame).toContain("No to-dos yet.");
@@ -43,24 +50,24 @@ test("Enter hands over a trimmed goal once and clears the field", async () => {
 
   await press(ui, "RETURN");
   await type(ui, "  list the files  ");
-  expect(ui.captureCharFrame()).toContain("list the files");
+  expect(await capture(ui)).toContain("list the files");
   await press(ui, "RETURN");
   await press(ui, "RETURN");
 
   expect(fake.goals).toEqual(["list the files"]);
-  expect(ui.captureCharFrame()).toContain("Accept, reject or skip the result");
-  expect(ui.captureCharFrame()).toContain("18.4k in · 912 out");
+  expect(await capture(ui)).toContain("Accept, reject or skip the result");
+  expect(await capture(ui)).toContain("18.4k in · 912 out");
 });
 
 test("Enter does nothing while a goal is running", async () => {
   const { fake, ui } = await asked(threads.planning);
 
-  expect(ui.captureCharFrame()).toContain("Planning the goal into to-dos");
+  expect(await capture(ui)).toContain("Planning the goal into to-dos");
   await type(ui, "another goal");
   await press(ui, "RETURN");
 
   expect(fake.goals).toEqual(["explain this example"]);
-  expect(ui.captureCharFrame()).toContain("another goal");
+  expect(await capture(ui)).toContain("another goal");
 });
 
 test("the picked loadout and avatar stay for every goal and the arrows only browse the toolkit", async () => {
@@ -74,13 +81,13 @@ test("the picked loadout and avatar stay for every goal and the arrows only brow
     { height: 44, width: 120 }
   );
 
-  expect(ui.captureCharFrame()).toContain("WELDER");
+  expect(await capture(ui)).toContain("WELDER");
   await press(ui, "TAB");
   await press(ui, "ARROW_DOWN");
-  expect(ui.captureCharFrame()).toContain("OPUS");
-  expect(ui.captureCharFrame()).toContain("▮▮▮");
-  expect(ui.captureCharFrame()).toContain("WELDER");
-  expect(ui.captureCharFrame()).toContain("▶ 02 backlog");
+  expect(await capture(ui)).toContain("OPUS");
+  expect(await capture(ui)).toContain("▮▮▮");
+  expect(await capture(ui)).toContain("WELDER");
+  expect(await capture(ui)).toContain("▶ 02 backlog");
 
   await type(ui, "explain this example");
   await press(ui, "RETURN");
@@ -94,8 +101,8 @@ test("the arrows leave the goal being typed alone", async () => {
   await type(ui, "list the files");
   await press(ui, "ARROW_DOWN");
 
-  expect(ui.captureCharFrame()).toContain("› list the files");
-  expect(ui.captureCharFrame()).toContain("SONNET");
+  expect(await capture(ui)).toContain("› list the files");
+  expect(await capture(ui)).toContain("SONNET");
 });
 
 test("PgUp and PgDn scroll the conversation", async () => {
@@ -122,7 +129,7 @@ test("A accepts the finished goal and hands the keys back to the goal field", as
   const { ui } = await asked(threads.done, { height: 44, width: 120 });
 
   expect(await frameWith(ui, "awaiting verdict")).toContain("A  Accept");
-  expect(ui.captureCharFrame()).toContain("LV 1");
+  expect(await capture(ui)).toContain("LV 1");
   await press(ui, "a");
 
   const frame = await frameWith(ui, "RANK S");
@@ -131,8 +138,8 @@ test("A accepts the finished goal and hands the keys back to the goal field", as
   expect(frame).toContain("75/200 xp");
   expect(frame).not.toContain("A  Accept");
   await type(ui, "a rare goal");
-  expect(ui.captureCharFrame()).toContain("› a rare goal");
-  expect(ui.captureCharFrame()).toContain("RANK S · +175 XP");
+  expect(await capture(ui)).toContain("› a rare goal");
+  expect(await capture(ui)).toContain("RANK S · +175 XP");
 });
 
 test("R rejects the finished goal and banks nothing", async () => {
@@ -151,14 +158,14 @@ test("Escape skips the verdict, hides the card and banks nothing", async () => {
 
   await frameWith(ui, "awaiting verdict");
   await type(ui, "hello");
-  expect(ui.captureCharFrame()).not.toContain("› hello");
+  expect(await capture(ui)).not.toContain("› hello");
   await press(ui, "ESCAPE");
 
-  const frame = ui.captureCharFrame();
+  const frame = await capture(ui);
   expect(frame).not.toContain("RESULTS");
   expect(frame).toContain("0/100 xp");
   await type(ui, "next");
-  expect(ui.captureCharFrame()).toContain("› next");
+  expect(await capture(ui)).toContain("› next");
 });
 
 test("the verdict keys go to the goal field while a goal runs", async () => {
@@ -166,9 +173,9 @@ test("the verdict keys go to the goal field while a goal runs", async () => {
 
   await press(ui, "a");
 
-  expect(ui.captureCharFrame()).toMatch(DRAFTED);
-  expect(ui.captureCharFrame()).not.toContain("RESULTS");
-  expect(ui.captureCharFrame()).toContain("LV 1");
+  expect(await capture(ui)).toMatch(DRAFTED);
+  expect(await capture(ui)).not.toContain("RESULTS");
+  expect(await capture(ui)).toContain("LV 1");
 });
 
 test("a narrow terminal drops the panel and ignores Tab", async () => {
@@ -179,7 +186,7 @@ test("a narrow terminal drops the panel and ignores Tab", async () => {
   expect(before).not.toContain("VITALS");
   expect(before).not.toContain("Tools");
   expect(before.trimEnd().split("\n")).toHaveLength(24);
-  expect(ui.captureCharFrame()).toBe(before);
+  expect(await capture(ui)).toBe(before);
 });
 
 test("the view lays out against its own box inside a larger terminal", async () => {

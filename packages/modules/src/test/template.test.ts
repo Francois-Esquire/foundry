@@ -1,48 +1,39 @@
-import { describe, expect, it } from "vitest";
-
-import { parseModuleManifestSourceText } from "../manifest";
-import { buildModuleSdkPack } from "../sdk";
-import { MODULE_SDK_ENTRYPOINT } from "../sdk/entrypoint-source";
-import { MODULE_SDK_GENERATOR_ENTRYPOINT } from "../sdk/generator-entrypoint.generated";
+import { sha256Hex } from "@foundry/lib/digest";
+import { canonicalizeJson } from "@foundry/lib/json";
+import { parseModuleManifestSourceText } from "@foundry/modules";
+import { buildModuleSdkPack, type ModuleSdkPack } from "@foundry/modules/sdk";
 import {
   composeModuleTemplate,
+  MODULE_TEMPLATE_COMPOSER_VERSION,
   type ModuleBase,
+  type ModuleProjectIdentity,
   ModuleTemplateCompositionError,
   moduleTemplateBaseIssue,
-} from "../template/compose";
-import { upgradeModuleWorkspaceSource } from "../template/upgrade";
+  upgradeModuleWorkspaceSource,
+} from "@foundry/modules/template";
+import { describe, expect, it } from "vitest";
+
 import { reactModuleBase } from "./helpers/module-base";
-
-const BUN_API_PACKAGE = `${JSON.stringify(
-  { name: "bun-api", scripts: { start: "bun run index.ts" } },
-  null,
-  2
-)}`;
-const BUN_API_INDEX = `const server = Bun.serve({
-  port: 3111,
-  hostname: "0.0.0.0",
-  fetch(req) {
-    const url = new URL(req.url)
-    if (url.pathname === "/") return Response.json({ hello: "bun", runtime: Bun.version })
-    if (url.pathname === "/health") return Response.json({ status: "ok" })
-    return new Response("Not Found", { status: 404 })
-  },
-})
-console.log(\`Listening on \${server.url}\`)`;
-const bunApiBase: ModuleBase = {
-  files: { "index.ts": BUN_API_INDEX, "package.json": BUN_API_PACKAGE },
-  id: "bun-api",
-  name: "Bun API",
-};
-
-const project = {
-  displayName: "Weather Module",
-  id: "weather-module",
-  packageName: "weather-module",
-} as const;
-
-const DATABASE_INDEX_PATH = "packages/database/src/index.ts";
-const NOTES_MIGRATION_PATH = "packages/database/drizzle/0000_notes.sql";
+import {
+  BUN_API_INDEX,
+  composeReactWorkspace,
+  DATABASE_INDEX_PATH,
+  exchangeHeartbeats,
+  fileOf,
+  generationNineWorkspace,
+  generationSixBunApiWorkspace,
+  heartbeatTranscript,
+  importComposedSdk,
+  jsonOf,
+  lineIndex,
+  linesAround,
+  NOTES_MIGRATION_PATH,
+  replaceLines,
+  SERVER_PATH,
+  type WorkspaceFiles,
+  weatherProject,
+  withProvenanceFormat,
+} from "./helpers/template-workspace";
 
 const INLINE_SCHEMA_DATABASE_INDEX = `import { mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
@@ -88,687 +79,749 @@ const INLINE_SCHEMA_NOTES_MIGRATION = `CREATE TABLE \`notes\` (
   \`body\` text NOT NULL
 );
 `;
+const RESOLVED_PROXY_TARGET =
+  "    const target = new URL(url.pathname + url.search, developmentAppOrigin);";
+const VITE_HMR = [
+  "    hmr: {",
+  "      clientPort: Number(process.env.VITE_PORT ?? 5173),",
+  "    },",
+];
 
-describe("Module template base eligibility", () => {
-  it.each<{
-    readonly name: string;
-    readonly files: Readonly<Record<string, string>>;
-    readonly issue: string;
-  }>([
-    {
-      files: { "src/App.tsx": "export {};" },
-      issue: "Module base bun-react does not contain package.json",
-      name: "a missing package.json",
-    },
-    {
-      files: { "package.json": "{ not json" },
-      issue: "Module base bun-react has an invalid package.json",
-      name: "package.json that is not JSON",
-    },
-    {
-      files: { "package.json": "[]" },
-      issue: "Module base bun-react has an invalid package.json",
-      name: "package.json that is not an object",
-    },
-    {
-      files: { "package.json": JSON.stringify({ scripts: { dev: "vite" } }) },
-      issue:
-        "Module base bun-react does not provide an application build command",
-      name: "no build script",
-    },
-    {
-      files: { "package.json": JSON.stringify({ scripts: { build: "  " } }) },
-      issue:
-        "Module base bun-react does not provide an application build command",
-      name: "a blank build script",
-    },
-    {
-      files: {
-        "package.json": JSON.stringify({
-          scripts: { build: "vite build" },
-          workspaces: ["packages/*"],
-        }),
-      },
-      issue: "Module base bun-react declares workspaces the composer owns",
-      name: "workspaces",
-    },
-    {
-      files: {
-        ...reactModuleBase.files,
-        "packages/module-sdk/src/index.ts": "export {};",
-      },
-      issue:
-        'Module base bun-react declares reserved Module composer path "packages/module-sdk/src/index.ts"',
-      name: "a reserved composer path",
-    },
-  ])(
-    "rejects a base with $name, as composition does",
-    async ({ files, issue }) => {
-      const base: ModuleBase = { ...reactModuleBase, files };
-      expect(moduleTemplateBaseIssue(base)).toBe(issue);
-      await expect(
-        composeModuleTemplate({
-          base,
-          project,
-          sdk: await buildModuleSdkPack(),
-        })
-      ).rejects.toThrow(issue);
-    }
+const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
+
+function editJson<T>(
+  files: WorkspaceFiles,
+  filePath: string,
+  edit: (value: T) => void
+): string {
+  const value = jsonOf<T>(files, filePath);
+  edit(value);
+  return json(value);
+}
+
+function driftedOlderWorkspace(
+  current: WorkspaceFiles
+): Record<string, string> {
+  const server = fileOf(current, SERVER_PATH);
+  const environmentLine = "const developmentAppOrigin =";
+  const withDotEnvironment = replaceLines(
+    server,
+    environmentLine,
+    2,
+    environmentLine,
+    []
+  ).replace(
+    'process.env["NODE_ENV"] === "production"\n    ? undefined',
+    'process.env.NODE_ENV === "production"\n    ? undefined'
   );
+  const resolvedServer = replaceLines(
+    withDotEnvironment,
+    "    const target = new URL(developmentAppOrigin);",
+    2,
+    "    try {",
+    [RESOLVED_PROXY_TARGET]
+  );
+  const gitignore = fileOf(current, ".gitignore")
+    .split("\n")
+    .filter((line) => !line.startsWith("!packages/module-sdk/dist"))
+    .join("\n");
+  const older: Record<string, string> = {
+    ...withProvenanceFormat(current, 11),
+    ".foundry/generated/client/graphql.ts": "export {};\n",
+    ".foundry/scripts/watch-build.ts": "export {};\n",
+    ".gitignore": gitignore,
+    "codegen.ts": "export default {};\n",
+    "foundry.module.json": editJson<{ program: { entry: string } }>(
+      current,
+      "foundry.module.json",
+      (manifest) => {
+        manifest.program.entry = "outputs/program/index.js";
+      }
+    ),
+    "package.json": editJson<{
+      devDependencies: Record<string, string>;
+      packageManager: string;
+      scripts: Record<string, string>;
+    }>(current, "package.json", (root) => {
+      root.devDependencies["@graphql-codegen/cli"] = "5.0.0";
+      root.devDependencies["@parcel/watcher"] = "2.5.1";
+      root.packageManager = "bun@1.1.0";
+      root.scripts = {
+        dev: "bun run generate && bun packages/server/scripts/watch.ts",
+      };
+    }),
+    "packages/app/package.json": editJson<{ scripts: Record<string, string> }>(
+      current,
+      "packages/app/package.json",
+      (app) => {
+        app.scripts.dev = "bunx vite --host 0.0.0.0 --port 5173";
+      }
+    ),
+    "packages/app/src/foundry-env.d.ts": "export {};\n",
+    "packages/app/src/module-client.ts": fileOf(
+      current,
+      "packages/app/src/module-client.ts"
+    ).replace(
+      '"../generated/client/graphql"',
+      '"../../../.foundry/generated/client/graphql"'
+    ),
+    "packages/app/vite.config.ts": fileOf(
+      current,
+      "packages/app/vite.config.ts"
+    ).replace(
+      "    strictPort: true,\n",
+      `    strictPort: true,\n${VITE_HMR.join("\n")}\n`
+    ),
+    [DATABASE_INDEX_PATH]: INLINE_SCHEMA_DATABASE_INDEX,
+    "packages/database/.data/data.sqlite": "",
+    "packages/database/notes.sqlite-wal": "",
+    [NOTES_MIGRATION_PATH]: INLINE_SCHEMA_NOTES_MIGRATION,
+    "packages/database/package.json": editJson<{
+      scripts: Record<string, string>;
+    }>(current, "packages/database/package.json", (database) => {
+      database.scripts.build = "tsc";
+    }),
+    "packages/module-sdk/dist/index.js": "stale",
+    "packages/module-sdk/dist/legacy.js": "stale",
+    "packages/server/package.json": editJson<{
+      scripts: Record<string, string>;
+    }>(current, "packages/server/package.json", (serverPackage) => {
+      serverPackage.scripts.build =
+        "bun build src/index.ts --outdir dist --target bun";
+    }),
+    "packages/server/scripts/generate.ts": "export {};\n",
+    "packages/server/scripts/watch.ts": "export {};\n",
+    [SERVER_PATH]: resolvedServer,
+    "tsconfig.json": editJson<{ compilerOptions: { types: string[] } }>(
+      current,
+      "tsconfig.json",
+      (tsconfig) => {
+        tsconfig.compilerOptions.types = [
+          "bun",
+          "vite/client",
+          "react",
+          "react-dom",
+        ];
+      }
+    ),
+    "turbo.json": editJson<{
+      globalEnv: string[];
+      tasks: Record<string, unknown>;
+    }>(current, "turbo.json", (turbo) => {
+      turbo.globalEnv = turbo.globalEnv.filter((name) => name !== "VITE_PORT");
+      Reflect.deleteProperty(turbo.tasks, "typecheck");
+    }),
+  };
+  for (const filePath of [
+    ".prettierignore",
+    "eslint.config.js",
+    "packages/app/codegen.ts",
+    "packages/server/scripts/generate-schema.ts",
+  ]) {
+    Reflect.deleteProperty(older, filePath);
+  }
+  return older;
+}
 
-  it("accepts a React application base", () => {
-    expect(moduleTemplateBaseIssue(reactModuleBase)).toBeNull();
-  });
-});
+function preProxyProgram(server: string): string {
+  const originLine = "const developmentAppOrigin =";
+  const origin = lineIndex(server, originLine);
+  const lines = server.split("\n");
+  const withoutOrigin = [
+    ...lines.slice(0, origin - 2),
+    ...lines.slice(origin + 4),
+  ].join("\n");
+  return replaceLines(
+    withoutOrigin,
+    "async function serveApplication(request: Request): Promise<Response> {",
+    0,
+    "  let relative: string;",
+    ["async function serveApplication(pathname: string): Promise<Response> {"]
+  )
+    .replace("decodeURIComponent(url.pathname)", "decodeURIComponent(pathname)")
+    .replace(
+      "    return serveApplication(request);",
+      "    return serveApplication(url.pathname);"
+    );
+}
 
-describe("Module template composer", () => {
-  it("composes the React application base without mutating it", async () => {
-    const before = JSON.stringify(reactModuleBase);
+function preStaticProgram(server: string): string {
+  const start = server.indexOf("const appRoot = resolve(");
+  const end = server.indexOf("const port = Number");
+  return `${server.slice(0, start)}${server.slice(end)}`
+    .replace(
+      'import { resolve, sep } from "node:path";\nimport { fileURLToPath } from "node:url";\n\n',
+      ""
+    )
+    .replace("  async fetch(request, server) {", "  fetch(request, server) {")
+    .replace(
+      '    if (url.pathname.startsWith("/_module/")) return yoga.fetch(request);\n    return serveApplication(request);',
+      "    return yoga.fetch(request);"
+    );
+}
+
+describe("Module template", () => {
+  it("composes a React workspace and upgrades older workspace shapes back to it", async () => {
     const sdk = await buildModuleSdkPack();
+    const before = JSON.stringify(reactModuleBase);
     const composed = await composeModuleTemplate({
       base: reactModuleBase,
-      project,
+      project: weatherProject,
       sdk,
     });
+    const { files } = composed;
 
-    expect(JSON.stringify(reactModuleBase)).toBe(before);
-    expect(composed.files["packages/app/src/App.tsx"]).toBe(
+    expect(JSON.stringify(reactModuleBase), "composed").toBe(before);
+    expect(Object.isFrozen(files), "composed").toBe(true);
+    expect(composed.startCommand, "composed").toBe("bun run dev");
+    expect(composed.manifest, "composed").toEqual({
+      environment: "system",
+      ports: [3000, 5173],
+      previewPort: 5173,
+      services: ["bun run dev"],
+    });
+    expect(composed.instructions, "composed").toContain(
+      reactModuleBase.instructions
+    );
+    expect(files["packages/app/src/App.tsx"], "composed").toBe(
       reactModuleBase.files["src/App.tsx"]
     );
-    expect(composed.files["packages/module-sdk/src/index.ts"]).toContain(
-      "createGatewayClient"
-    );
-    expect(composed.files["bun.lock"]).toBeUndefined();
     expect(
-      Object.keys(composed.files).some(
-        (path) => path === "bun.lock" || path.endsWith("/bun.lock")
-      )
-    ).toBe(false);
-    const manifestSource = composed.files["foundry.module.json"];
-    expect(manifestSource).toBeDefined();
-    // biome-ignore lint/suspicious/noUnnecessaryConditions: Record keys may be absent at runtime.
-    if (manifestSource === undefined) {
-      throw new Error(
-        "Composed Module template must include foundry.module.json"
+      Object.keys(files).filter((filePath) => filePath.endsWith("bun.lock")),
+      "composed"
+    ).toEqual([]);
+    expect(
+      parseModuleManifestSourceText(fileOf(files, "foundry.module.json")),
+      "composed manifest"
+    ).toMatchObject({
+      program: { entry: "outputs/packages/server/dist/index.js" },
+      views: { home: { path: "/", title: "Weather Module" } },
+    });
+    expect(
+      jsonOf(files, ".foundry/provenance.json"),
+      "composed provenance"
+    ).toMatchObject({
+      base: { id: "bun-react" },
+      format: MODULE_TEMPLATE_COMPOSER_VERSION,
+      sdk: { digest: sdk.digest, version: sdk.version },
+    });
+    for (const [filePath, value] of Object.entries(sdk.files)) {
+      expect(files[`packages/module-sdk/${filePath}`], "composed sdk").toBe(
+        value
       );
     }
-    expect(() => parseModuleManifestSourceText(manifestSource)).not.toThrow();
-    expect(composed.files["packages/server/src/index.ts"]).toContain(
-      "/_foundry/module-gateway"
+    expect(
+      jsonOf(files, "package.json"),
+      "composed root package"
+    ).toMatchObject({
+      devDependencies: { "@types/react": "19.2.17" },
+      scripts: {
+        build: "turbo run build",
+        generate: "turbo run generate",
+        validate: "bun run format:fix && bun run check && bun run build",
+      },
+      workspaces: ["packages/*"],
+    });
+    expect(
+      fileOf(files, "package.json"),
+      "composed root package"
+    ).not.toContain("@parcel/watcher");
+    expect(
+      jsonOf(files, "packages/app/package.json"),
+      "composed app"
+    ).toMatchObject({
+      dependencies: { "@foundry/module-sdk": "workspace:*" },
+      name: "weather-module-app",
+      scripts: {
+        build: "bunx vite build",
+        dev: "bunx vite --host 0.0.0.0",
+      },
+    });
+    expect(
+      fileOf(files, "packages/app/vite.config.ts"),
+      "composed app"
+    ).toContain('"/_module": { target: program, ws: true }');
+    expect(fileOf(files, "packages/app/codegen.ts"), "composed app").toContain(
+      "../server/generated/schema.graphql"
     );
-    const server = String(composed.files["packages/server/src/index.ts"]);
-    expect(server).toContain(
+    expect(
+      jsonOf(files, "packages/server/package.json"),
+      "composed server"
+    ).toMatchObject({
+      scripts: {
+        build:
+          "bun build src/index.ts --outdir dist --target bun && rm -rf dist/drizzle && cp -R ../database/drizzle dist/drizzle",
+        dev: "bun --watch src/index.ts",
+      },
+    });
+    expect(
+      fileOf(files, "packages/server/scripts/generate-schema.ts"),
+      "composed server"
+    ).toContain("generated/schema.graphql");
+    const server = fileOf(files, SERVER_PATH);
+    expect(server, "composed server").toContain("/_foundry/module-gateway");
+    expect(server, "composed server").toContain(
+      "const gateway = createProgramGateway();"
+    );
+    expect(server, "composed server").toContain(
+      "websocket: gateway.websocket,"
+    );
+    expect(server, "composed server").toContain(
+      'process.env["NODE_ENV"] === "production"'
+    );
+    expect(server, "composed server").toContain(
+      "target.pathname = url.pathname;"
+    );
+    expect(server, "composed server").toContain(
+      "return serveApplication(request)"
+    );
+    expect(server, "composed server").toContain(
       "if (url.pathname === MODULE_THEME_PATH) {\n      server.timeout(request, 0);\n      return relayModuleTheme(gateway, request);\n    }"
     );
     expect(
-      server.indexOf("if (url.pathname === MODULE_THEME_PATH)")
+      server.indexOf("if (url.pathname === MODULE_THEME_PATH)"),
+      "composed server"
     ).toBeLessThan(server.indexOf("return yoga.fetch(request)"));
-    expect(
-      composed.files["packages/server/scripts/generate-schema.ts"]
-    ).toContain("generated/schema.graphql");
-    expect(composed.files["packages/app/codegen.ts"]).toContain(
-      "../server/generated/schema.graphql"
+    const database = fileOf(files, DATABASE_INDEX_PATH);
+    expect(database, "composed database").toContain(
+      "process.env.FOUNDRY_FILES_PATH"
     );
-    expect(composed.files["package.json"]).toContain(
-      '"generate": "turbo run generate"'
+    expect(database, "composed database").toContain(
+      "process.env.FOUNDRY_MODULE_DATA_PATH"
     );
-    expect(composed.files["package.json"]).not.toContain("@parcel/watcher");
-    expect(composed.files["package.json"]).toContain(
-      '"build": "turbo run build"'
-    );
-    expect(composed.files["package.json"]).toContain(
-      '"validate": "bun run format:fix && bun run check && bun run build"'
-    );
-    expect(composed.files["package.json"]).toContain(
-      '"@types/react": "19.2.17"'
-    );
-    expect(composed.files["tsconfig.json"]).toContain('"jsx": "react-jsx"');
-    expect(composed.files["packages/app/package.json"]).toContain(
-      '"dev": "bunx vite --host 0.0.0.0"'
-    );
-    expect(composed.files["packages/app/package.json"]).toContain(
-      '"build": "bunx vite build"'
-    );
-    expect(composed.files["packages/app/vite.config.ts"]).toContain(
-      '"/_module": { target: program, ws: true }'
-    );
-    expect(composed.files["turbo.json"]).toContain('"persistent": true');
-    expect(composed.files["turbo.json"]).toContain(
-      '"FOUNDRY_MODULE_DATA_PATH"'
-    );
-    expect(composed.files["eslint.config.js"]).toContain('"**/.tmp/**"');
-    expect(composed.files[".prettierignore"]).toContain(".tmp/");
-    expect(composed.files[".foundry/scripts/watch-build.ts"]).toBeUndefined();
-    expect(composed.files["packages/server/scripts/watch.ts"]).toBeUndefined();
-    expect(composed.files["packages/server/package.json"]).toContain(
-      '"dev": "bun --watch src/index.ts"'
-    );
-    expect(composed.files["packages/database/src/index.ts"]).toContain(
+    expect(database, "composed database").toContain(
       "mkdirSync(dirname(path), { recursive: true })"
     );
-    expect(composed.files["packages/server/src/index.ts"]).toContain(
-      "return serveApplication(request)"
-    );
-    expect(Object.isFrozen(composed.files)).toBe(true);
-  });
-
-  it("repairs required Turbo wiring after a current workspace drifts", async () => {
-    const composed = await composeModuleTemplate({
-      base: reactModuleBase,
-      project,
-      sdk: await buildModuleSdkPack(),
-    });
-    const drifted = {
-      ...composed.files,
-      "turbo.json": `${JSON.stringify(
-        {
-          $schema: "https://turbo.build/schema.json",
-          tasks: {
-            build: { dependsOn: ["^build"], outputs: ["dist/**"] },
-            custom: { cache: false },
-            dev: { cache: false, persistent: true },
-          },
-          ui: "stream",
-        },
-        null,
-        2
-      )}\n`,
-    };
-
-    const upgraded = upgradeModuleWorkspaceSource(drifted);
-    // biome-ignore lint/suspicious/noUnnecessaryConditions: Record keys may be absent at runtime.
-    const turbo = JSON.parse(upgraded["turbo.json"] ?? "{}") as {
-      globalEnv?: string[];
-      tasks?: Record<string, { dependsOn?: string[]; cache?: boolean }>;
-    };
-    expect(turbo.tasks?.generate).toBeDefined();
-    expect(turbo.tasks?.build?.dependsOn).toEqual(["generate", "^build"]);
-    expect(turbo.tasks?.typecheck).toBeDefined();
-    expect(turbo.tasks?.custom).toEqual({ cache: false });
-    expect(turbo.globalEnv).toContain("FOUNDRY_MODULE_DATA_PATH");
-    expect(turbo.globalEnv).toContain("FOUNDRY_FILES_PATH");
-    expect(upgradeModuleWorkspaceSource(upgraded)).toBe(upgraded);
-  });
-
-  it("keeps authored GraphQL documents and client across upgrades", async () => {
-    const composed = await composeModuleTemplate({
-      base: reactModuleBase,
-      project,
-      sdk: await buildModuleSdkPack(),
-    });
-    const documentsPath = "packages/app/src/module.graphql";
-    const clientPath = "packages/app/src/module-client.ts";
-    const documents = `${composed.files[documentsPath] ?? ""}\nquery Authored { __typename }\n`;
-    const client = `${composed.files[clientPath] ?? ""}export const authored = true;\n`;
-
-    const upgraded = upgradeModuleWorkspaceSource({
-      ...composed.files,
-      [documentsPath]: documents,
-      [clientPath]: client,
-    });
-
-    expect(upgraded[documentsPath]).toBe(documents);
-    expect(upgraded[clientPath]).toBe(client);
-
-    const legacy = upgradeModuleWorkspaceSource({
-      ...composed.files,
-      [clientPath]: (composed.files[clientPath] ?? "").replace(
-        '"../generated/client/graphql"',
-        '"../../../.foundry/generated/client/graphql"'
-      ),
-    });
-    expect(legacy[clientPath]).toBe(composed.files[clientPath]);
-  });
-
-  it("composes a Program that migrates its own database inside the files directory", async () => {
-    const composed = await composeModuleTemplate({
-      base: reactModuleBase,
-      project,
-      sdk: await buildModuleSdkPack(),
-    });
-    const database = composed.files[DATABASE_INDEX_PATH] ?? "";
-    expect(database).toContain("process.env.FOUNDRY_FILES_PATH");
-    expect(database).toContain("process.env.FOUNDRY_MODULE_DATA_PATH");
-    expect(database).toContain(
+    expect(database, "composed database").toContain(
       'import { migrate } from "drizzle-orm/bun-sqlite/migrator";'
     );
-    expect(database).toContain("migrate(db, { migrationsFolder });");
-    expect(database).not.toContain("CREATE TABLE");
-    expect(composed.files[NOTES_MIGRATION_PATH]).toContain(
+    expect(database, "composed database").toContain(
+      "migrate(db, { migrationsFolder });"
+    );
+    expect(database, "composed database").not.toContain("CREATE TABLE");
+    expect(fileOf(files, NOTES_MIGRATION_PATH), "composed database").toContain(
       "CREATE TABLE IF NOT EXISTS `notes`"
     );
     expect(
-      composed.files["packages/database/drizzle/meta/_journal.json"]
+      files["packages/database/drizzle/meta/_journal.json"],
+      "composed database"
     ).toBeDefined();
-    const server = JSON.parse(
-      // biome-ignore lint/suspicious/noUnnecessaryConditions: Record keys may be absent at runtime.
-      composed.files["packages/server/package.json"] ?? "{}"
-    ) as { scripts?: Record<string, string> };
-    expect(server.scripts?.build).toBe(
-      "bun build src/index.ts --outdir dist --target bun && rm -rf dist/drizzle && cp -R ../database/drizzle dist/drizzle"
-    );
-    const upgraded = upgradeModuleWorkspaceSource(composed.files);
-    expect(upgraded[DATABASE_INDEX_PATH]).toBe(database);
-    expect(upgraded[NOTES_MIGRATION_PATH]).toBe(
-      composed.files[NOTES_MIGRATION_PATH]
-    );
-    expect(upgraded["packages/server/package.json"]).toBe(
-      composed.files["packages/server/package.json"]
-    );
-  });
-
-  it("upgrades a byte-identical inline-schema database package and leaves an authored one alone", async () => {
-    const composed = await composeModuleTemplate({
-      base: reactModuleBase,
-      project,
-      sdk: await buildModuleSdkPack(),
+    expect(jsonOf(files, "turbo.json"), "composed turbo").toMatchObject({
+      globalEnv: expect.arrayContaining([
+        "FOUNDRY_FILES_PATH",
+        "FOUNDRY_MODULE_DATA_PATH",
+      ]),
+      tasks: { dev: { persistent: true } },
     });
-    const previous = {
-      ...composed.files,
-      [DATABASE_INDEX_PATH]: INLINE_SCHEMA_DATABASE_INDEX,
-      [NOTES_MIGRATION_PATH]: INLINE_SCHEMA_NOTES_MIGRATION,
-    };
-
-    const upgraded = upgradeModuleWorkspaceSource(previous);
-    expect(upgraded[DATABASE_INDEX_PATH]).toBe(
-      composed.files[DATABASE_INDEX_PATH]
+    expect(fileOf(files, "tsconfig.json"), "composed tsconfig").toContain(
+      '"jsx": "react-jsx"'
     );
-    expect(upgraded[NOTES_MIGRATION_PATH]).toBe(
-      composed.files[NOTES_MIGRATION_PATH]
+    expect(fileOf(files, "eslint.config.js"), "composed lint").toContain(
+      '"**/.tmp/**"'
     );
-    expect(upgradeModuleWorkspaceSource(upgraded)).toBe(upgraded);
-
-    const authoredIndex = `${INLINE_SCHEMA_DATABASE_INDEX}\nexport const authored = true;\n`;
-    const authored = upgradeModuleWorkspaceSource({
-      ...previous,
-      [DATABASE_INDEX_PATH]: authoredIndex,
-    });
-    expect(authored[DATABASE_INDEX_PATH]).toBe(authoredIndex);
-    expect(authored[NOTES_MIGRATION_PATH]).toBe(INLINE_SCHEMA_NOTES_MIGRATION);
-
-    const authoredMigration = INLINE_SCHEMA_NOTES_MIGRATION.replace(
-      "`body` text NOT NULL",
-      "`body` text NOT NULL,\n  `pinned` integer"
+    expect(fileOf(files, ".prettierignore"), "composed format").toContain(
+      ".tmp/"
     );
-    const keptIndex = upgradeModuleWorkspaceSource({
-      ...previous,
-      [NOTES_MIGRATION_PATH]: authoredMigration,
-    });
-    expect(keptIndex[DATABASE_INDEX_PATH]).toBe(INLINE_SCHEMA_DATABASE_INDEX);
-    expect(keptIndex[NOTES_MIGRATION_PATH]).toBe(authoredMigration);
-  });
-
-  it("copies migrations into the server build only when the workspace has a journal", async () => {
-    const composed = await composeModuleTemplate({
-      base: reactModuleBase,
-      project,
-      sdk: await buildModuleSdkPack(),
-    });
-    const plainBuild = "bun build src/index.ts --outdir dist --target bun";
-    const serverPackagePath = "packages/server/package.json";
-    const withPlainBuild = (files: Readonly<Record<string, string>>) => {
-      const server = JSON.parse(files[serverPackagePath] ?? "{}") as {
-        scripts: Record<string, string>;
-      };
-      server.scripts.build = plainBuild;
-      return {
-        ...files,
-        [serverPackagePath]: `${JSON.stringify(server, null, 2)}\n`,
-      };
-    };
-    const build = (files: Readonly<Record<string, string>>) =>
-      (
-        JSON.parse(files[serverPackagePath] ?? "{}") as {
-          scripts?: Record<string, string>;
-        }
-      ).scripts?.build;
-
     expect(
-      build(upgradeModuleWorkspaceSource(withPlainBuild(composed.files)))
-    ).toContain("cp -R ../database/drizzle dist/drizzle");
+      files[".foundry/scripts/watch-build.ts"],
+      "composed"
+    ).toBeUndefined();
+    expect(
+      files["packages/server/scripts/watch.ts"],
+      "composed"
+    ).toBeUndefined();
 
-    const withoutJournal = Object.fromEntries(
-      Object.entries(withPlainBuild(composed.files)).filter(
-        ([filePath]) => !filePath.startsWith("packages/database/drizzle/")
-      )
+    expect(upgradeModuleWorkspaceSource(files), "current upgrade").toBe(files);
+    expect(upgradeModuleWorkspaceSource(files, sdk), "current upgrade").toBe(
+      files
     );
-    expect(build(upgradeModuleWorkspaceSource(withoutJournal))).toBe(
-      plainBuild
-    );
-  });
 
-  it("repairs legacy release paths and restores the pinned SDK", async () => {
-    const sdk = await buildModuleSdkPack();
-    const composed = await composeModuleTemplate({
-      base: reactModuleBase,
-      project,
-      sdk,
-    });
-    const damaged = { ...composed.files };
-    const manifestSource = damaged["foundry.module.json"];
-    if (manifestSource === undefined) {
-      throw new Error(
-        "Composed Module template must include foundry.module.json"
+    const gateway = (await importComposedSdk(files)).createProgramGateway();
+    for (const mode of ["runtime", "development"]) {
+      const { bound, unbound } = exchangeHeartbeats(gateway.websocket, mode);
+      expect(bound.sent, `${mode} heartbeats`).toEqual(
+        heartbeatTranscript(mode)
       );
-    }
-    damaged["foundry.module.json"] = manifestSource.replace(
-      "outputs/packages/server/dist/index.js",
-      "outputs/program/index.js"
-    );
-    for (const filePath of Object.keys(damaged)) {
-      if (filePath.startsWith("packages/module-sdk/dist/")) {
-        Reflect.deleteProperty(damaged, filePath);
-      }
+      expect(bound.closes, `${mode} heartbeats`).toEqual([]);
+      expect(unbound.sent, `${mode} heartbeat before hello`).toEqual([]);
+      expect(unbound.closes, `${mode} heartbeat before hello`).toEqual([
+        { code: 1002, reason: "Gateway protocol error" },
+      ]);
     }
 
-    const upgraded = upgradeModuleWorkspaceSource(damaged, sdk);
-
-    expect(upgraded["foundry.module.json"]).toContain(
-      '"entry": "outputs/packages/server/dist/index.js"'
-    );
-    expect(upgraded["packages/module-sdk/dist/index.js"]).toBe(
-      sdk.files["dist/index.js"]
-    );
-    expect(upgraded["packages/module-sdk/dist/generate.js"]).toBe(
-      sdk.files["dist/generate.js"]
-    );
-    expect(upgradeModuleWorkspaceSource(upgraded, sdk)).toBe(upgraded);
-  });
-
-  it("upgrades version 9 development routing without changing application source", async () => {
-    const composed = await composeModuleTemplate({
-      base: reactModuleBase,
-      project,
-      sdk: await buildModuleSdkPack(),
+    const driftedOlder = driftedOlderWorkspace(files);
+    const upgradedDrifted = upgradeModuleWorkspaceSource(driftedOlder, sdk);
+    expect(upgradedDrifted, "drifted older workspace upgraded").toEqual({
+      ...files,
+      ".gitignore": `${fileOf(driftedOlder, ".gitignore").trimEnd()}\n!packages/module-sdk/dist/\n!packages/module-sdk/dist/**\n`,
     });
-    // biome-ignore lint/suspicious/noUnnecessaryConditions: Record keys may be absent at runtime.
-    const rootPackage = JSON.parse(composed.files["package.json"] ?? "{}") as {
-      devDependencies: Record<string, string>;
+    expect(
+      upgradeModuleWorkspaceSource(upgradedDrifted, sdk),
+      "drifted older workspace upgraded twice"
+    ).toBe(upgradedDrifted);
+
+    const preProxy = {
+      ...withProvenanceFormat(files, 7),
+      [SERVER_PATH]: preProxyProgram(server),
     };
-    rootPackage.devDependencies["@parcel/watcher"] = "2.5.1";
-    const legacyDatabase = `import { Database } from "bun:sqlite";
-import { drizzle } from "drizzle-orm/bun-sqlite";
-
-import * as schema from "./schema";
-
-const path = process.env.FOUNDRY_MODULE_DATA_PATH ?? "/foundry/data/data.sqlite";
-const client = new Database(path);
-`;
-    const legacy: Record<string, string> = {
-      ...composed.files,
-      ".foundry/provenance.json": JSON.stringify({
-        format: "foundry.module-template/9",
-      }),
-      "package.json": `${JSON.stringify(rootPackage, null, 2)}\n`,
-      "packages/database/src/index.ts": legacyDatabase,
-      "packages/server/scripts/watch.ts": `export {};
-const commands = [
-  ["bunx", "graphql-codegen", "--config", "codegen.ts", "--watch"],
-];
-`,
-    };
-
-    const upgraded = upgradeModuleWorkspaceSource(legacy);
-
-    expect(upgraded["package.json"]).not.toContain("@parcel/watcher");
-    expect(upgraded["packages/server/scripts/watch.ts"]).toBeUndefined();
-    expect(upgraded["package.json"]).toContain('"build": "turbo run build"');
-    expect(upgraded["turbo.json"]).toContain('"persistent": true');
-    expect(upgraded["eslint.config.js"]).toContain('"**/.tmp/**"');
-    expect(upgraded[".foundry/scripts/watch-build.ts"]).toBeUndefined();
-    expect(upgraded["packages/server/package.json"]).toContain(
-      '"dev": "bun --watch src/index.ts"'
+    expect(preProxy[SERVER_PATH], "pre-proxy Program").not.toContain(
+      "developmentAppOrigin"
     );
-    expect(upgraded["packages/app/package.json"]).toContain(
-      '"dev": "bunx vite --host 0.0.0.0"'
+    expect(
+      upgradeModuleWorkspaceSource(preProxy),
+      "pre-proxy Program upgraded"
+    ).toEqual(files);
+
+    const preStatic = upgradeModuleWorkspaceSource({
+      ...withProvenanceFormat(files, 5),
+      [SERVER_PATH]: preStaticProgram(server),
+    });
+    const staticServer = fileOf(preStatic, SERVER_PATH);
+    expect(staticServer, "pre-static Program upgraded").toContain(
+      'import { resolve, sep } from "node:path";'
     );
-    expect(upgraded[".foundry/provenance.json"]).toContain(
-      '"format": "foundry.module-template/13"'
+    expect(staticServer, "pre-static Program upgraded").toContain(
+      linesAround(server, "const developmentAppOrigin =", 0, 3)
     );
-    expect(upgraded["packages/server/src/index.ts"]).toContain(
-      "return serveApplication(request)"
+    expect(staticServer, "pre-static Program upgraded").toContain(
+      "  async fetch(request, server) {"
     );
-    expect(upgraded["packages/database/src/index.ts"]).toContain(
+    expect(staticServer, "pre-static Program upgraded").toContain(
+      '    if (url.pathname.startsWith("/_module/")) return yoga.fetch(request);'
+    );
+    expect(
+      { ...preStatic, [SERVER_PATH]: server },
+      "pre-static Program upgraded"
+    ).toEqual(files);
+
+    const generationNine = generationNineWorkspace(files);
+    const upgradedNine = upgradeModuleWorkspaceSource(generationNine);
+    expect(
+      jsonOf(upgradedNine, "package.json"),
+      "generation 9 workspace upgraded"
+    ).toEqual(jsonOf(files, "package.json"));
+    expect(
+      upgradedNine["packages/server/scripts/watch.ts"],
+      "generation 9 workspace upgraded"
+    ).toBeUndefined();
+    expect(
+      fileOf(upgradedNine, DATABASE_INDEX_PATH),
+      "generation 9 workspace upgraded"
+    ).toContain(
       'fileURLToPath(new URL("../.data/data.sqlite", import.meta.url))'
     );
-    expect(upgraded["packages/app/src/App.tsx"]).toBe(
-      legacy["packages/app/src/App.tsx"]
-    );
-  });
+    expect(
+      jsonOf(upgradedNine, ".foundry/provenance.json"),
+      "generation 9 workspace upgraded"
+    ).toEqual({ format: MODULE_TEMPLATE_COMPOSER_VERSION });
+    expect(
+      {
+        ...upgradedNine,
+        ".foundry/provenance.json": files[".foundry/provenance.json"],
+        [DATABASE_INDEX_PATH]: files[DATABASE_INDEX_PATH],
+        "package.json": files["package.json"],
+      },
+      "generation 9 workspace upgraded"
+    ).toEqual(files);
 
-  it("repairs the bundler-inlined NODE_ENV lookup in existing Programs", async () => {
-    const composed = await composeModuleTemplate({
-      base: reactModuleBase,
-      project,
-      sdk: await buildModuleSdkPack(),
+    const generationSix = generationSixBunApiWorkspace();
+    const upgradedSix = upgradeModuleWorkspaceSource(generationSix);
+    expect(
+      upgradedSix["packages/app/index.ts"],
+      "generation 6 Bun API workspace upgraded"
+    ).toBe(BUN_API_INDEX);
+    expect(
+      upgradedSix["packages/app/src/App.tsx"],
+      "generation 6 Bun API workspace upgraded"
+    ).toBeUndefined();
+    expect(
+      jsonOf(upgradedSix, "package.json"),
+      "generation 6 Bun API workspace upgraded"
+    ).toMatchObject({
+      devDependencies: { "@types/react": "19.2.17" },
+      name: "repaired-module",
+      scripts: jsonOf<{ scripts: object }>(files, "package.json").scripts,
     });
-    const serverPath = "packages/server/src/index.ts";
-    expect(composed.files[serverPath]).toContain(
-      'process.env["NODE_ENV"] === "production"'
-    );
-
-    const broken = {
-      ...composed.files,
-      [serverPath]: (composed.files[serverPath] ?? "").replace(
-        `// Bracket lookup: bun build inlines dot-access NODE_ENV at bundle time, which
-// would freeze the built Program in development mode.
-const developmentAppOrigin =
-  process.env["NODE_ENV"] === "production"`,
-        `const developmentAppOrigin =
-  process.env.NODE_ENV === "production"`
-      ),
-    };
-    expect(broken[serverPath]).toContain("process.env.NODE_ENV ===");
-
-    const upgraded = upgradeModuleWorkspaceSource(broken);
-
-    expect(upgraded[serverPath]).toContain(
-      'process.env["NODE_ENV"] === "production"'
-    );
-    expect(upgraded[serverPath]).not.toContain("process.env.NODE_ENV ===");
-  });
-
-  it("keeps the development proxy on its origin for paths starting with two slashes", async () => {
-    const composed = await composeModuleTemplate({
-      base: reactModuleBase,
-      project,
-      sdk: await buildModuleSdkPack(),
+    expect(
+      jsonOf(upgradedSix, "packages/app/package.json"),
+      "generation 6 Bun API workspace upgraded"
+    ).toMatchObject({
+      name: "repaired-module-app",
+      scripts: { build: "bunx vite build", dev: "bunx vite --host 0.0.0.0" },
     });
-    const serverPath = "packages/server/src/index.ts";
-    const current = composed.files[serverPath] ?? "";
-    expect(current).toContain("target.pathname = url.pathname;");
-    expect(current).not.toContain("new URL(url.pathname + url.search");
-    const assigned = new URL("http://127.0.0.1:5173");
-    assigned.pathname = "//other.example/path";
-    expect(assigned.origin).toBe("http://127.0.0.1:5173");
+    expect(
+      upgradedSix["turbo.json"],
+      "generation 6 Bun API workspace upgraded"
+    ).toBe(files["turbo.json"]);
+    expect(
+      upgradeModuleWorkspaceSource(upgradedSix),
+      "generation 6 Bun API workspace upgraded twice"
+    ).toBe(upgradedSix);
 
-    const repaired = `    // Assigned, not resolved: a path starting with "//" would otherwise
-    // name another host.
-    const target = new URL(developmentAppOrigin);
-    target.pathname = url.pathname;
-    target.search = url.search;
-`;
-    const resolved = `    const target = new URL(url.pathname + url.search, developmentAppOrigin);
-`;
-    const earlier = {
-      ...composed.files,
-      [serverPath]: current.replace(repaired, resolved),
-    };
-    expect(earlier[serverPath]).toContain("new URL(url.pathname + url.search");
-
-    const upgraded = upgradeModuleWorkspaceSource(earlier);
-
-    expect(upgraded[serverPath]).toBe(current);
-
-    const wrapped = {
-      ...earlier,
-      [serverPath]: (earlier[serverPath] ?? "").replace(
-        resolved,
-        `    const target = new URL(
-      url.pathname +
-        url.search,
-      developmentAppOrigin,
-    );
-`
-      ),
-    };
-    expect(wrapped[serverPath]).toContain("const target = new URL(\n");
-
-    expect(upgradeModuleWorkspaceSource(wrapped)[serverPath]).toBe(current);
-
-    const twice = {
-      ...earlier,
-      [serverPath]: (earlier[serverPath] ?? "").replace(
-        resolved,
-        `${resolved}${resolved}`
-      ),
-    };
-    expect(upgradeModuleWorkspaceSource(twice)[serverPath]).toBe(
-      current.replace(repaired, `${repaired}${repaired}`)
-    );
+    const upgradedGateway = (
+      await importComposedSdk(upgradedDrifted)
+    ).createProgramGateway();
+    expect(
+      exchangeHeartbeats(upgradedGateway.websocket, "runtime").bound.sent,
+      "upgraded heartbeats"
+    ).toEqual(heartbeatTranscript("runtime"));
   });
 
-  it("upgrades orchestration without rewriting a Bun API application", () => {
-    const applicationPackage = JSON.parse(BUN_API_PACKAGE) as Record<
-      string,
-      unknown
-    >;
-    const legacy: Record<string, string> = {
-      ".foundry/provenance.json": JSON.stringify({
-        base: { id: "bun-api" },
-        format: "foundry.module-template/6",
-      }),
-      "foundry.module.json": JSON.stringify({
-        format: "foundry.module/1",
-        views: { home: { path: "/", title: "Repaired Module" } },
-      }),
-      "package.json": JSON.stringify({
-        name: "repaired-module",
-        scripts: {
-          dev: "bun run generate && bun packages/server/scripts/watch.ts",
-        },
-      }),
-      "packages/app/index.ts": BUN_API_INDEX,
-      "packages/app/package.json": `${JSON.stringify(
-        {
-          ...applicationPackage,
-          dependencies: { "@foundry/module-sdk": "workspace:*" },
-          name: "repaired-module-app",
-          private: true,
-        },
-        null,
-        2
-      )}\n`,
-    };
-
-    const upgraded = upgradeModuleWorkspaceSource(legacy);
-
-    expect(upgraded["packages/app/index.ts"]).toBe(
-      legacy["packages/app/index.ts"]
-    );
-    expect(upgraded["packages/app/src/App.tsx"]).toBeUndefined();
-    expect(upgraded["packages/app/package.json"]).toContain(
-      '"dev": "bunx vite --host 0.0.0.0"'
-    );
-    expect(upgraded["packages/app/package.json"]).toContain(
-      '"build": "bunx vite build"'
-    );
-    expect(upgraded["package.json"]).toContain("@types/react");
-    expect(upgraded["package.json"]).toContain('"dev": "turbo run dev"');
-    expect(upgraded["foundry.module.json"]).toContain('"home"');
-    expect(upgraded["turbo.json"]).toContain('"persistent": true');
-    expect(upgraded[".foundry/provenance.json"]).toContain(
-      '"format": "foundry.module-template/13"'
-    );
-  });
-
-  it("rejects a Bun API base instead of putting it in packages/app", async () => {
-    await expect(
-      composeModuleTemplate({
-        base: bunApiBase,
-        project,
-        sdk: await buildModuleSdkPack(),
-      })
-    ).rejects.toThrow("does not provide an application build command");
-  });
-
-  it("is deterministic and records the SDK digest", async () => {
+  it("refuses bases, projects, and SDK packs it cannot compose", async () => {
     const sdk = await buildModuleSdkPack();
-    const first = await composeModuleTemplate({
-      base: reactModuleBase,
-      project,
-      sdk,
+    const bunApi: ModuleBase = {
+      files: {
+        "index.ts":
+          'Bun.serve({ port: 3111, fetch: () => new Response("ok") })',
+        "package.json": JSON.stringify({
+          name: "bun-api",
+          scripts: { start: "bun run index.ts" },
+        }),
+      },
+      id: "bun-api",
+      name: "Bun API",
+    };
+    const portableFiles = { ...sdk.files, "../escape.js": "export {};" };
+    const unportableSdk: ModuleSdkPack = {
+      ...sdk,
+      digest: await sha256Hex(canonicalizeJson(portableFiles)),
+      files: portableFiles,
+    };
+    const withFiles = (files: Record<string, string>): ModuleBase => ({
+      ...reactModuleBase,
+      files,
     });
-    const second = await composeModuleTemplate({
+    const refusals: readonly {
+      readonly base?: ModuleBase;
+      readonly project?: ModuleProjectIdentity;
+      readonly sdk?: ModuleSdkPack;
+      readonly issue: string;
+      readonly baseIssue?: true;
+    }[] = [
+      {
+        base: withFiles({ "src/App.tsx": "export {};" }),
+        baseIssue: true,
+        issue: "Module base bun-react does not contain package.json",
+      },
+      {
+        base: withFiles({ "package.json": "{ not json" }),
+        baseIssue: true,
+        issue: "Module base bun-react has an invalid package.json",
+      },
+      {
+        base: withFiles({ "package.json": "[]" }),
+        baseIssue: true,
+        issue: "Module base bun-react has an invalid package.json",
+      },
+      {
+        base: withFiles({
+          "package.json": JSON.stringify({ scripts: { dev: "vite" } }),
+        }),
+        baseIssue: true,
+        issue:
+          "Module base bun-react does not provide an application build command",
+      },
+      {
+        base: withFiles({
+          "package.json": JSON.stringify({ scripts: { build: "  " } }),
+        }),
+        baseIssue: true,
+        issue:
+          "Module base bun-react does not provide an application build command",
+      },
+      {
+        base: withFiles({
+          "package.json": JSON.stringify({
+            scripts: { build: "vite build" },
+            workspaces: ["packages/*"],
+          }),
+        }),
+        baseIssue: true,
+        issue: "Module base bun-react declares workspaces the composer owns",
+      },
+      {
+        base: bunApi,
+        baseIssue: true,
+        issue:
+          "Module base bun-api does not provide an application build command",
+      },
+      {
+        base: withFiles({
+          ...reactModuleBase.files,
+          "packages/module-sdk/src/index.ts": "export {};",
+        }),
+        baseIssue: true,
+        issue:
+          'Module base bun-react declares reserved Module composer path "packages/module-sdk/src/index.ts"',
+      },
+      {
+        base: withFiles({
+          ...reactModuleBase.files,
+          "packages/server/src/index.ts": "malicious replacement",
+        }),
+        baseIssue: true,
+        issue:
+          'Module base bun-react declares reserved Module composer path "packages/server/src/index.ts"',
+      },
+      {
+        base: withFiles({ ...reactModuleBase.files, "bun.lock": "{}" }),
+        baseIssue: true,
+        issue:
+          'Module base bun-react declares reserved Module composer path "bun.lock"',
+      },
+      {
+        issue: 'Invalid Module project id "Weather"',
+        project: { ...weatherProject, id: "Weather" },
+      },
+      {
+        issue: 'Invalid Module package name "Weather Module"',
+        project: { ...weatherProject, packageName: "Weather Module" },
+      },
+      {
+        issue: "Module project display name must not be empty",
+        project: { ...weatherProject, displayName: "  " },
+      },
+      {
+        issue: "Module SDK pack digest does not match its files",
+        sdk: { ...sdk, files: { ...sdk.files, "dist/index.js": "edited" } },
+      },
+      {
+        issue: "SDK package must be named @foundry/module-sdk",
+        sdk: { ...sdk, packageName: "module-sdk" },
+      },
+      {
+        issue: 'Injected file path "../escape.js" is not portable',
+        sdk: unportableSdk,
+      },
+    ];
+
+    for (const refusal of refusals) {
+      const base = refusal.base ?? reactModuleBase;
+      expect(moduleTemplateBaseIssue(base), refusal.issue).toBe(
+        refusal.baseIssue ? refusal.issue : null
+      );
+      const outcome = await composeModuleTemplate({
+        base,
+        project: refusal.project ?? weatherProject,
+        sdk: refusal.sdk ?? sdk,
+      }).catch((error: unknown) => error);
+      expect(outcome, refusal.issue).toBeInstanceOf(
+        ModuleTemplateCompositionError
+      );
+      expect((outcome as Error).message, refusal.issue).toBe(refusal.issue);
+    }
+  });
+
+  it("composes the same workspace for the same inputs", async () => {
+    const sdk = await buildModuleSdkPack();
+    const first = await composeReactWorkspace(sdk);
+    const second = await composeReactWorkspace(await buildModuleSdkPack());
+    const renamed = await composeModuleTemplate({
       base: reactModuleBase,
-      project,
+      project: {
+        displayName: "Tides",
+        id: "tides",
+        packageName: "@ocean/tides",
+      },
       sdk,
     });
 
     expect(second.files).toEqual(first.files);
-    expect(first.files[".foundry/provenance.json"]).toContain(sdk.digest);
+    expect(fileOf(first.files, ".foundry/provenance.json")).toContain(
+      sdk.digest
+    );
+    expect(jsonOf(renamed.files, ".foundry/provenance.json")).toEqual(
+      jsonOf(first.files, ".foundry/provenance.json")
+    );
+    expect(jsonOf(renamed.files, "packages/app/package.json")).toMatchObject({
+      name: "@ocean/tides-app",
+    });
   });
 
-  it("emits every SDK representation from the single owned entrypoint", async () => {
+  it("ships every SDK representation the workspace consumes", async () => {
     const sdk = await buildModuleSdkPack();
 
-    expect(sdk.files["src/index.ts"]).toBe(MODULE_SDK_ENTRYPOINT);
-    expect(sdk.files["src/generate.ts"]).toBe(MODULE_SDK_GENERATOR_ENTRYPOINT);
-    expect(sdk.files["dist/index.js"]).toContain(
-      "export function createGatewayClient"
-    );
-    expect(sdk.files["dist/index.d.ts"]).toContain(
-      "export interface GatewayTransport"
-    );
-    expect(sdk.files["dist/index.d.ts"]).toContain(
-      "export declare function createGatewayClient"
-    );
-    expect(sdk.files["dist/generate.d.ts"]).toContain(
+    expect(fileOf(sdk.files, "src/index.ts")).toContain("createProgramGateway");
+    expect(fileOf(sdk.files, "src/generate.ts")).toContain(
       "writeModuleGatewayClient"
     );
-  });
-
-  it("composes workspaces that upgrading leaves unchanged", async () => {
-    const sdk = await buildModuleSdkPack();
-    const { files } = await composeModuleTemplate({
-      base: reactModuleBase,
-      project,
-      sdk,
+    expect(fileOf(sdk.files, "dist/index.js")).toContain(
+      "export function createGatewayClient"
+    );
+    expect(fileOf(sdk.files, "dist/index.d.ts")).toContain(
+      "export interface GatewayTransport"
+    );
+    expect(fileOf(sdk.files, "dist/index.d.ts")).toContain(
+      "export declare function createGatewayClient"
+    );
+    expect(fileOf(sdk.files, "dist/generate.d.ts")).toContain(
+      "writeModuleGatewayClient"
+    );
+    expect(jsonOf(sdk.files, "package.json")).toMatchObject({
+      name: "@foundry/module-sdk",
+      version: sdk.version,
     });
-    expect(upgradeModuleWorkspaceSource(files)).toBe(files);
-    expect(upgradeModuleWorkspaceSource(files, sdk)).toBe(files);
   });
 
-  it("rejects incompatible bases and edited SDK packs", async () => {
-    const sdk = await buildModuleSdkPack();
-    await expect(
-      composeModuleTemplate({ base: bunApiBase, project, sdk })
-    ).rejects.toBeInstanceOf(ModuleTemplateCompositionError);
-
-    await expect(
-      composeModuleTemplate({
-        base: reactModuleBase,
-        project,
-        sdk: {
-          ...sdk,
-          files: { ...sdk.files, "dist/index.js": "edited" },
-        },
-      })
-    ).rejects.toThrow("digest does not match");
-  });
-
-  it("rejects base attempts to own reserved composer paths", async () => {
-    const sdk = await buildModuleSdkPack();
-    const base = {
-      ...reactModuleBase,
-      files: {
-        ...reactModuleBase.files,
-        "packages/server/src/index.ts": "malicious replacement",
-      },
+  it("keeps files a person broke mid-edit and still repairs the rest", async () => {
+    const { files } = await composeReactWorkspace();
+    const broken = "{ half written";
+    const brokenPaths = [
+      "foundry.module.json",
+      "package.json",
+      "packages/app/package.json",
+      "packages/database/package.json",
+      "tsconfig.json",
+      "turbo.json",
+    ];
+    const source = {
+      ...withProvenanceFormat(files, 12),
+      ...Object.fromEntries(brokenPaths.map((filePath) => [filePath, broken])),
+      "packages/server/package.json": json({ name: "@module/server" }),
     };
 
-    await expect(composeModuleTemplate({ base, project, sdk })).rejects.toThrow(
-      "reserved Module composer path"
-    );
+    const upgraded = upgradeModuleWorkspaceSource(source);
+
+    for (const filePath of brokenPaths) {
+      expect(upgraded[filePath], filePath).toBe(broken);
+    }
+    expect(jsonOf(upgraded, "packages/server/package.json")).toEqual({
+      name: "@module/server",
+      scripts: jsonOf<{ scripts: unknown }>(
+        files,
+        "packages/server/package.json"
+      ).scripts,
+    });
+    expect(jsonOf(upgraded, ".foundry/provenance.json")).toMatchObject({
+      format: MODULE_TEMPLATE_COMPOSER_VERSION,
+    });
+
+    const sparse = upgradeModuleWorkspaceSource({
+      ...source,
+      "foundry.module.json": json({ format: "foundry.module/1" }),
+      "packages/app/package.json": json({ name: "app" }),
+    });
+    expect(jsonOf(sparse, "foundry.module.json")).toEqual({
+      format: "foundry.module/1",
+    });
+    expect(jsonOf(sparse, "packages/app/package.json")).toMatchObject({
+      dependencies: { "@graphql-typed-document-node/core": "3.2.0" },
+      name: "app",
+      scripts: { build: "bunx vite build" },
+    });
+  });
+
+  it("leaves workspaces it did not compose untouched", async () => {
+    const { files } = await composeReactWorkspace();
+    const sources: readonly WorkspaceFiles[] = [
+      { "package.json": "{}" },
+      { ...files, ".foundry/provenance.json": "{ not json" },
+      { ...files, ".foundry/provenance.json": json({ format: "other/1" }) },
+      withProvenanceFormat(files, 14),
+      { ...files, ".foundry/provenance.json": json({ format: 13 }) },
+    ];
+    for (const source of sources) {
+      expect(upgradeModuleWorkspaceSource(source)).toBe(source);
+    }
   });
 });
