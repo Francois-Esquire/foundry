@@ -1,4 +1,4 @@
-import type { Consumption } from "@foundry/usage";
+import { billingAccount, type Consumption } from "@foundry/usage";
 import {
   balance,
   credits,
@@ -7,10 +7,7 @@ import {
   spendCap,
   window,
 } from "@foundry/usage/provider";
-import {
-  anthropic,
-  anthropicBilling,
-} from "@foundry/usage/providers/anthropic";
+import { anthropic } from "@foundry/usage/providers/anthropic";
 import { openai } from "@foundry/usage/providers/openai";
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 
@@ -128,10 +125,10 @@ describe("adding, inspecting, and reconciling accounts", () => {
 
     const billed = createUsage();
     billed.add(
-      anthropicBilling({
-        adminKey: "sk-admin",
-        cap: 100,
+      billingAccount({
+        billing: { cap: 100, readSpend: () => undefined },
         name: "anthropic",
+        provider: anthropic,
       })
     );
     billed.use(anthropic);

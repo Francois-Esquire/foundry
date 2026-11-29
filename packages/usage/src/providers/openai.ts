@@ -6,21 +6,9 @@ import {
   spawnRecordEnvironment,
 } from "@foundry/lib/node/spawn-record";
 
-import {
-  type AdminKeySource,
-  billingSignal,
-  markBillingAccount,
-  readPaginatedCosts,
-  resolveAdminKey,
-  utcMonthWindow,
-  validateAdminKey,
-  validateBillingCap,
-} from "../billing-account";
 import { consumptionOf, listPrices } from "../consumption";
-import { spendCap } from "../limit";
 import type { ModelsDevCatalogSource } from "../pricing";
 import { defineProvider } from "../provider";
-import type { Account, AccountCallOptions } from "../usage";
 import { childEnv, type Env, exists, expandHome } from "./machine";
 import { readCodexHistory } from "./openai/history";
 import {
@@ -55,13 +43,6 @@ export interface OpenAIMachine {
   readonly timeoutMs?: number;
 }
 
-export interface OpenAIBillingOptions {
-  readonly adminKey: AdminKeySource;
-  readonly cap: number;
-  readonly name?: string;
-  readonly projectId?: string;
-}
-
 interface OpenAICredential {
   readonly auth: "login" | "env";
   readonly binPath?: string;
@@ -70,11 +51,6 @@ interface OpenAICredential {
   readonly detected?: OpenAIEnvBillingDetection;
   readonly env?: Env;
   readonly home: string;
-}
-
-interface Amount {
-  readonly currency: string;
-  readonly value: number;
 }
 
 const DEFAULT_TIMEOUT_MS = 5000;
@@ -175,55 +151,3 @@ export const createOpenAI = (machine: OpenAIMachine = {}) => {
 export type OpenAIProvider = ReturnType<typeof createOpenAI>;
 
 export const openai: OpenAIProvider = createOpenAI();
-
-export const openaiBilling = (options: OpenAIBillingOptions): Account => {
-  const name = options.name ?? openai.id;
-  validateBillingCap(name, options.cap);
-  validateAdminKey(name, options.adminKey, options.projectId);
-  return markBillingAccount({
-    billing: "metered",
-    history: async () => undefined,
-    limits: async (callOptions: AccountCallOptions = {}) => {
-      const at = callOptions.clock ? callOptions.clock() : new Date();
-      const { resetsAt, startsAt } = utcMonthWindow(at);
-      const signal = billingSignal(callOptions);
-      const resolvedKey = await resolveAdminKey(options.adminKey, signal);
-      const url = new URL("https://api.openai.com/v1/organization/costs");
-      url.searchParams.set("start_time", String(startsAt.getTime() / 1000));
-      url.searchParams.set("end_time", String(Math.floor(at.getTime() / 1000)));
-      url.searchParams.set("limit", "31");
-      if (options.projectId !== undefined) {
-        url.searchParams.set("project_ids[]", options.projectId);
-      }
-      const { reportedThrough, total } = await readPaginatedCosts<{
-        results: readonly { amount: Amount }[];
-      }>(
-        url,
-        { Authorization: `Bearer ${resolvedKey}` },
-        ({ results }) =>
-          results.reduce(
-            (sum, { amount }) =>
-              amount.currency === "usd" && typeof amount.value === "number"
-                ? sum + amount.value
-                : Number.NaN,
-            0
-          ),
-        callOptions,
-        signal
-      );
-      return {
-        limits: [
-          spendCap({
-            cap: options.cap,
-            reportedThrough,
-            resetsAt,
-            startsAt,
-            used: total,
-          }),
-        ],
-      };
-    },
-    name,
-    provider: openai,
-  });
-};
