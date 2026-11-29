@@ -278,14 +278,18 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
           `Installation ${installationId} already has another Runtime Instance`
         );
       }
-      const starting = await this.options.store.startInstallation({
-        ...this.#held(installationId, installation.generation),
-        by: "automatic",
-      });
-      const stopping = await this.options.store.stopInstallation({
-        ...this.#held(installationId, starting.generation),
-        by: "failure",
-      });
+      const stopping = await this.options.store.transaction(
+        async (registry) => {
+          const starting = await registry.startInstallation({
+            ...this.#held(installationId, installation.generation),
+            by: "automatic",
+          });
+          return await registry.stopInstallation({
+            ...this.#held(installationId, starting.generation),
+            by: "failure",
+          });
+        }
+      );
       await this.#tearDown(stopping, undefined, "Automatic start abandoned");
     });
   }

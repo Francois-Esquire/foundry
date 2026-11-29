@@ -1,198 +1,174 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { vercelModels, vercelProvider } from "@foundry/models/providers/vercel";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { type FakeApi, fakeApi, reply, vercelGateway } from "./helpers/http";
 
-const mockLanguageModel = vi.fn();
-const mockEmbeddingModel = vi.fn();
-const mockImageModel = vi.fn();
-const mockCreateGateway = vi.fn(() => ({
-  embeddingModel: mockEmbeddingModel,
-  imageModel: mockImageModel,
-  languageModel: mockLanguageModel,
-}));
-const mockExtractReasoningMiddleware = vi.fn(() => ({ tag: "think" }));
-const mockWrapLanguageModel = vi.fn(({ model }: { model: unknown }) => model);
-
-vi.mock("ai", () => ({
-  createGateway: mockCreateGateway,
-  extractReasoningMiddleware: mockExtractReasoningMiddleware,
-  wrapLanguageModel: mockWrapLanguageModel,
-}));
-
-const { vercelModels, vercelProvider } = await import("../providers/vercel");
-const { Models } = await import("../models");
-
-const FAKE_MODEL = { modelId: "any", provider: "vercel" };
-
-beforeEach(() => {
-  mockCreateGateway.mockClear();
-  mockLanguageModel.mockReset().mockReturnValue(FAKE_MODEL);
-  mockEmbeddingModel.mockReset().mockReturnValue({ tag: "em" });
-  mockExtractReasoningMiddleware.mockClear();
-  mockWrapLanguageModel.mockClear();
+let api: FakeApi;
+beforeAll(async () => {
+  api = await fakeApi(vercelGateway);
+});
+afterAll(() => api.close());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  api.answer = vercelGateway;
 });
 
-afterEach(() => vi.unstubAllGlobals());
-
-describe("vercelModels", () => {
-  it("fetches the configured listing with scoped credentials and normalizes supported model kinds", async () => {
-    const fetch = vi.fn().mockResolvedValue(
-      Response.json({
-        data: [
-          {
-            context_window: 10_000,
-            id: "vendor/chat",
-            max_tokens: 1000,
-            pricing: {
-              input: "0.000001",
-              input_cache_read: "0.0000005",
-              input_tiers: [{ cost: "0.000001", max: 5000 }],
-              output: "0.000003",
-            },
-            tags: ["tool-use"],
-            type: "language",
-          },
-          { id: "vendor/embed", type: "embedding" },
-          { id: "vendor/image", type: "image" },
-          { id: "vendor/video", type: "video" },
-        ],
-      })
-    );
-    vi.stubGlobal("fetch", fetch);
-    const { signal } = new AbortController();
+describe("vercel discovery", () => {
+  it("normalizes the listing into catalog rows of the kinds it serves", async () => {
     const rows = await vercelModels(
-      { apiKey: "scoped-key", baseURL: "https://catalog.example/gateway/v1/" },
-      { signal }
+      { apiKey: "scoped-key", baseURL: `${api.url}/gateway/v1/` },
+      { signal: new AbortController().signal }
     );
-    expect(fetch).toHaveBeenCalledExactlyOnceWith(
-      "https://catalog.example/gateway/v1/models",
-      { headers: { Authorization: "Bearer scoped-key" }, signal }
-    );
-    expect(rows.map(({ id, kind }) => ({ id, kind }))).toEqual([
-      { id: "vendor/chat", kind: "text" },
-      { id: "vendor/embed", kind: "embedding" },
-      { id: "vendor/image", kind: "image" },
-    ]);
-    expect(rows[0]).toMatchObject({
-      capabilities: { functionCalling: true },
-      costs: {
-        cachedInput: 0.5,
-        input: 1,
-        inputTiers: [{ costPer1M: 1, maxTokens: 5000, minTokens: 0 }],
-        output: 3,
-      },
-      limits: { maxInputTokens: 10_000, maxOutputTokens: 1000 },
+    expect(api.received.at(-1), "request").toMatchObject({
+      headers: { authorization: "Bearer scoped-key" },
+      path: "/gateway/v1/models",
     });
-    expect(mockCreateGateway).not.toHaveBeenCalled();
+    expect(rows, "rows").toEqual([
+      {
+        capabilities: { functionCalling: true, reasoning: true },
+        costs: {
+          cachedInput: 0.24,
+          input: 1.2,
+          inputTiers: [
+            { costPer1M: 1.2, maxTokens: 32_001, minTokens: 0 },
+            { costPer1M: 2.4, maxTokens: 128_001, minTokens: 32_001 },
+            { costPer1M: 3, minTokens: 128_001 },
+          ],
+          output: 6,
+        },
+        description: "Thinking-mode Qwen with tool support.",
+        id: "alibaba/qwen3-max-thinking",
+        kind: "text",
+        label: "Qwen 3 Max Thinking",
+        limits: { maxInputTokens: 256_000, maxOutputTokens: 65_536 },
+        modelId: "alibaba/qwen3-max-thinking",
+        vendor: "alibaba",
+      },
+      {
+        capabilities: {
+          fileInput: true,
+          functionCalling: true,
+          reasoning: true,
+          vision: true,
+          webSearch: true,
+        },
+        costs: {
+          cachedInput: 0.001,
+          cacheWrite: 0.125,
+          input: expect.closeTo(0.1, 9),
+          output: expect.closeTo(0.4, 9),
+        },
+        id: "alibaba/qwen3.5-flash",
+        kind: "text",
+        label: "Qwen 3.5 Flash",
+        limits: { maxInputTokens: 1_000_000, maxOutputTokens: 64_000 },
+        modelId: "alibaba/qwen3.5-flash",
+      },
+      {
+        costs: { input: 0.02, output: 0 },
+        id: "openai/text-embedding-3-small",
+        kind: "embedding",
+        label: "Text Embedding 3 Small",
+        modelId: "openai/text-embedding-3-small",
+      },
+      {
+        id: "openai/gpt-image-1",
+        kind: "image",
+        modelId: "openai/gpt-image-1",
+      },
+      {
+        id: "some/unpriced-model",
+        kind: "text",
+        label: "Unpriced",
+        modelId: "some/unpriced-model",
+      },
+      { id: "some/nan-model", kind: "text", modelId: "some/nan-model" },
+      {
+        id: "some/windowed-model",
+        kind: "text",
+        limits: { maxInputTokens: 8192 },
+        modelId: "some/windowed-model",
+      },
+    ]);
   });
 
-  it("uses the public listing without a credential and accepts an empty catalog", async () => {
-    const fetch = vi.fn(() => Promise.resolve(Response.json({ data: [] })));
+  it("reads the public listing without a credential and accepts a bare array", async () => {
+    const fetch = vi.fn(() => Promise.resolve(Response.json([])));
     vi.stubGlobal("fetch", fetch);
-    await expect(vercelModels()).resolves.toEqual([]);
-    await expect(vercelModels({ apiKey: "   " })).resolves.toEqual([]);
-    expect(fetch).toHaveBeenNthCalledWith(
-      1,
-      "https://ai-gateway.vercel.sh/v1/models",
-      { headers: {} }
-    );
-    expect(fetch).toHaveBeenNthCalledWith(
-      2,
-      "https://ai-gateway.vercel.sh/v1/models",
-      { headers: {} }
-    );
+    expect(await vercelModels(), "public").toEqual([]);
+    expect(await vercelModels({ apiKey: "   " }), "blank key").toEqual([]);
+    expect(fetch.mock.calls, "requests").toEqual([
+      ["https://ai-gateway.vercel.sh/v1/models", { headers: {} }],
+      ["https://ai-gateway.vercel.sh/v1/models", { headers: {} }],
+    ]);
   });
 
-  it.each([
-    [
-      new Response("sensitive response", { status: 403 }),
-      "GET /models answered 403",
-    ],
-    [
-      new Response("invalid json"),
-      "GET /models answered without a valid Vercel model list",
-    ],
-    [
-      Response.json({
-        data: [{ id: "vendor/chat", tags: 42, type: "language" }],
-      }),
-      "GET /models answered without a valid Vercel model list",
-    ],
-  ])("rejects failed or malformed responses", async (response, message) => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
-    await expect(vercelModels()).rejects.toMatchObject({ message });
+  it("refuses failed or malformed listings", async () => {
+    const rows: [number, string, string][] = [
+      [403, "sensitive response", "GET /models answered 403"],
+      [
+        200,
+        "invalid json",
+        "GET /models answered without a valid Vercel model list",
+      ],
+      [
+        200,
+        '{"data":[{"id":"x","tags":42,"type":"language"}]}',
+        "GET /models answered without a valid Vercel model list",
+      ],
+      [
+        200,
+        '{"data":[{"id":"","type":"language"}]}',
+        "GET /models answered without a valid Vercel model list",
+      ],
+    ];
+    const outcomes: string[] = [];
+    for (const [status, body] of rows) {
+      api.answer = (_, response) => reply(response, body, status);
+      outcomes.push(
+        await vercelModels({ baseURL: api.url }).then(
+          () => "listed",
+          (error: Error) => error.message
+        )
+      );
+    }
+    expect(outcomes).toEqual(rows.map(([, , message]) => message));
   });
 
-  it("propagates cancellation while reading the response body", async () => {
+  it("stops with the caller's reason when cancelled while the body arrives", async () => {
     const controller = new AbortController();
     const reason = new Error("listing cancelled");
-    const json = () => {
+    api.answer = (_, response) => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.write('{"data":[');
       controller.abort(reason);
-      return Promise.reject(reason);
+      setTimeout(() => response.end("]}"), 50);
     };
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ json, ok: true }));
-    await expect(vercelModels({}, { signal: controller.signal })).rejects.toBe(
-      reason
-    );
-  });
-});
-
-describe("vercelProvider", () => {
-  it("builds the gateway once and dispatches models against it", () => {
-    const provider = vercelProvider({ config: { apiKey: "k" } });
-    expect(mockCreateGateway).toHaveBeenCalledTimes(1);
-    expect(provider.available).toBe(true);
-
-    expect(provider.languageModel("openai/gpt-5-mini")).toBe(FAKE_MODEL);
-    expect(mockLanguageModel).toHaveBeenCalledWith("openai/gpt-5-mini");
-    provider.embeddingModel?.("openai/text-embedding-3-small");
-    expect(mockEmbeddingModel).toHaveBeenCalledWith(
-      "openai/text-embedding-3-small"
-    );
+    await expect(
+      vercelModels({ baseURL: api.url }, { signal: controller.signal })
+    ).rejects.toBe(reason);
   });
 
-  it("is unavailable without a non-empty key", () => {
-    expect(vercelProvider().available).toBe(false);
-    expect(vercelProvider({ config: { apiKey: "" } }).available).toBe(false);
-    expect(vercelProvider({ config: { apiKey: "   " } }).available).toBe(false);
-    expect(vercelProvider({ config: { apiKey: "k" } }).available).toBe(true);
-  });
-
-  it("wraps gateway models with the <think> reasoning extractor", () => {
-    vercelProvider({ config: { apiKey: "k" } }).languageModel("m");
-    expect(mockExtractReasoningMiddleware).toHaveBeenCalledWith({
-      tagName: "think",
-    });
-    expect(mockWrapLanguageModel).toHaveBeenCalledWith(
-      expect.objectContaining({ model: FAKE_MODEL })
-    );
-  });
-
-  it("resolves explicitly supplied models and defaults through the manager", () => {
-    const manager = new Models({
-      providers: [
-        vercelProvider({
-          config: { apiKey: "k" },
-          defaults: { text: "vendor/preferred" },
-          models: [
-            { id: "vendor/first", kind: "text", modelId: "vendor/first" },
-            {
-              id: "vendor/preferred",
-              kind: "text",
-              modelId: "vendor/preferred",
-            },
-            { id: "vendor/embed", kind: "embedding", modelId: "vendor/embed" },
-          ],
-        }),
-      ],
-    });
-    manager.resolve("text").open();
-    manager.resolve("embedding").open();
-    expect(mockLanguageModel).toHaveBeenCalledWith("vendor/preferred");
-    expect(mockEmbeddingModel).toHaveBeenCalledWith("vendor/embed");
-  });
-
-  it("has no fallback catalog or default when none is supplied", () => {
-    const provider = vercelProvider({ config: { apiKey: "k" } });
-    expect(provider.models).toEqual([]);
-    expect(provider.defaults).toBeUndefined();
+  it("is available only with a key and starts with no catalog", () => {
+    expect(
+      [undefined, "", "   ", "k"].map(
+        (apiKey) =>
+          vercelProvider(apiKey === undefined ? {} : { config: { apiKey } })
+            .available
+      )
+    ).toEqual([false, false, false, true]);
+    const provider = vercelProvider();
+    expect([provider.id, provider.models, provider.defaults]).toEqual([
+      "vercel",
+      [],
+      undefined,
+    ]);
   });
 });

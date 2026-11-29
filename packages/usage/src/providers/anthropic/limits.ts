@@ -305,10 +305,7 @@ const detailsOf = (extraUsage: unknown): AnthropicDetails => {
     : {};
 };
 
-export const claudeReading = (
-  accountValue: unknown,
-  usageValue: unknown
-): Reading => {
+const claudeReading = (accountValue: unknown, usageValue: unknown): Reading => {
   const account = record(accountValue);
   const usage = record(usageValue);
   const email = text(account.email);

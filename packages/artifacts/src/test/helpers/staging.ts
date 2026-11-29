@@ -1,13 +1,12 @@
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { BlobFiles } from "@foundry/artifacts";
+import { Artifacts, CHUNK_BYTES } from "@foundry/artifacts";
+import { blobFiles, JsonArtifactStore } from "@foundry/artifacts/node";
+import type { ArtifactStore } from "@foundry/artifacts/store";
 import { lockHolder } from "@foundry/lib/node/file-lock";
 import { expect, onTestFinished } from "vitest";
-import { Artifacts } from "../../artifacts";
-import type { BlobFiles } from "../../blob-staging";
-import { CHUNK_BYTES } from "../../blob-staging";
-import { blobFiles, JsonArtifactStore } from "../../node";
-import type { ArtifactStore } from "../../store";
 import { openStore, type StoreKind } from "./stores";
 
 export const text = (value: string) => new TextEncoder().encode(value);
@@ -31,26 +30,6 @@ export function gated(
     source: source(),
     waiting: waiting.promise,
   };
-}
-export async function within(
-  promise: Promise<unknown>,
-  ms = 1000
-): Promise<string> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<string>((resolve) => {
-    timer = setTimeout(() => resolve("pending"), ms);
-  });
-  try {
-    return await Promise.race([
-      promise.then(
-        () => "resolved",
-        () => "rejected"
-      ),
-      timeout,
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 export async function stagedFiles(blobs: string): Promise<string[]> {
   const root = join(blobs, ".staging");

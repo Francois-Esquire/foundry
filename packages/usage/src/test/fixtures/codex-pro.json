@@ -1,0 +1,58 @@
+{
+  "account": {
+    "account": {
+      "email": "user@example.com",
+      "planType": "pro",
+      "type": "chatgpt"
+    },
+    "requiresOpenaiAuth": true,
+    "workspaceRouting": { "chatgptAccountId": "workspace-1" }
+  },
+  "rateLimits": {
+    "accountId": "workspace-1",
+    "rateLimitResetCredits": {
+      "availableCount": 2,
+      "credits": [
+        { "expiresAt": 1793299987, "status": "available" },
+        { "expiresAt": 1794007455, "status": "available" },
+        { "expiresAt": 1700000000, "status": "redeemed" }
+      ]
+    },
+    "rateLimits": {
+      "credits": {
+        "balance": "57812.7825625000",
+        "hasCredits": true,
+        "unlimited": false
+      },
+      "individualLimit": null,
+      "limitId": "codex",
+      "planType": "pro",
+      "primary": {
+        "resetsAt": 1793634156,
+        "usedPercent": 25,
+        "windowDurationMins": 10080
+      },
+      "rateLimitReachedType": null,
+      "secondary": null
+    },
+    "rateLimitsByLimitId": {
+      "codex": {
+        "credits": {
+          "balance": "57812.7825625000",
+          "hasCredits": true,
+          "unlimited": false
+        },
+        "individualLimit": null,
+        "limitId": "codex",
+        "planType": "pro",
+        "primary": {
+          "resetsAt": 1793634156,
+          "usedPercent": 25,
+          "windowDurationMins": 10080
+        },
+        "rateLimitReachedType": null,
+        "secondary": null
+      }
+    }
+  }
+}

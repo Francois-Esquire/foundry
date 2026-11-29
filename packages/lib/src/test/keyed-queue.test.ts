@@ -1,121 +1,65 @@
+import { KeyedQueue } from "@foundry/lib/keyed-queue";
 import { describe, expect, it } from "vitest";
 
-import { KeyedQueue } from "../keyed-queue";
+const keys = [
+  ["string", "a", "b"],
+  ["number", 1, 2],
+] as const;
 
-describe("KeyedQueue", () => {
-  it("runs one key's operations in call order, other keys alongside", async () => {
-    const queue = new KeyedQueue();
+describe.each(keys)("a keyed queue on %s keys", (_, first, second) => {
+  it("serialises each key, runs other keys alongside, survives failure and cancellation, and drains", async () => {
+    const queue = new KeyedQueue<typeof first | typeof second>();
     const order: string[] = [];
     const { promise: gate, resolve: open } = Promise.withResolvers<void>();
-
-    const first = queue.run("a", async () => {
-      await gate;
-      order.push("a1");
-    });
-    const second = queue.run("a", () => {
-      order.push("a2");
-      return Promise.resolve();
-    });
-    await queue.run("b", () => {
-      order.push("b1");
-      return Promise.resolve();
-    });
-    open();
-    await Promise.all([first, second]);
-
-    expect(order).toEqual(["b1", "a1", "a2"]);
-  });
-
-  it("keeps going after a failed operation", async () => {
-    const queue = new KeyedQueue();
-    const failed = queue.run("a", () => Promise.reject(new Error("boom")));
-    const next = queue.run("a", () => Promise.resolve("ran"));
-
-    await expect(failed).rejects.toThrow("boom");
-    await expect(next).resolves.toBe("ran");
-  });
-
-  it("serialises operations on non-string keys", async () => {
-    const queue = new KeyedQueue<number>();
-    const order: string[] = [];
-    const { promise: gate, resolve: open } = Promise.withResolvers<void>();
-
-    const first = queue.run(1, async () => {
-      await gate;
-      order.push("one-a");
-    });
-    const second = queue.run(1, () => {
-      order.push("one-b");
-      return Promise.resolve();
-    });
-    await queue.run(2, () => {
-      order.push("two");
-      return Promise.resolve();
-    });
-    open();
-    await Promise.all([first, second]);
-
-    expect(order).toEqual(["two", "one-a", "one-b"]);
-  });
-
-  it("waits in idle until every key has drained", async () => {
-    const queue = new KeyedQueue();
-    const { promise: gate, resolve: open } = Promise.withResolvers<void>();
-    let finished = 0;
-
-    const a = queue.run("a", async () => {
-      await gate;
-      finished += 1;
-    });
-    const b = queue.run("b", async () => {
-      await gate;
-      finished += 1;
-    });
-    const idle = queue.idle();
-    open();
-    await idle;
-
-    expect(finished).toBe(2);
-    await Promise.all([a, b]);
-  });
-
-  it("resolves idle immediately when nothing is queued", async () => {
-    await expect(new KeyedQueue().idle()).resolves.toBeUndefined();
-  });
-
-  it("aborts queued work via AbortSignal without letting subsequent work overlap the active holder", async () => {
-    const queue = new KeyedQueue();
-    const { promise: gate, resolve: open } = Promise.withResolvers<void>();
-    const order: string[] = [];
     const controller = new AbortController();
-    const reason = new Error("queued-abort");
+    const cancelled = new Error("cancelled while queued");
 
-    const first = queue.run("k", async () => {
-      order.push("first-start");
+    await expect(queue.idle(), "idle when empty").resolves.toBeUndefined();
+    const held = queue.run(first, async () => {
+      order.push("first held");
       await gate;
-      order.push("first-end");
+      order.push("first released");
+      return "held";
     });
-    const aborted = queue.run(
-      "k",
+    const failed = queue.run(first, () => Promise.reject(new Error("boom")));
+    const waiting = queue.run(
+      first,
       () => {
         order.push("never");
         return Promise.resolve();
       },
       { signal: controller.signal }
     );
-    const third = queue.run("k", () => {
-      order.push("third");
+    const after = queue.run(first, () => {
+      order.push("first after");
+      return Promise.resolve("after");
+    });
+    await queue.run(second, () => {
+      order.push("second");
       return Promise.resolve();
     });
+    controller.abort(cancelled);
+    await expect(waiting, "cancelled waiter").rejects.toBe(cancelled);
+    await expect(
+      queue.run(first, () => Promise.resolve(), {
+        signal: AbortSignal.abort(cancelled),
+      }),
+      "already aborted"
+    ).rejects.toBe(cancelled);
+    expect(order, "while held").toEqual(["first held", "second"]);
 
-    controller.abort(reason);
-    await expect(aborted).rejects.toBe(reason);
-    await Promise.resolve();
-    expect(order).toEqual(["first-start"]);
-
+    const idle = queue.idle();
     open();
-    await Promise.all([first, third]);
-    await queue.idle();
-    expect(order).toEqual(["first-start", "first-end", "third"]);
+    await idle;
+
+    expect(order, "drained").toEqual([
+      "first held",
+      "second",
+      "first released",
+      "first after",
+    ]);
+    await expect(held, "held result").resolves.toBe("held");
+    await expect(failed, "failure").rejects.toThrow("boom");
+    await expect(after, "after failure").resolves.toBe("after");
   });
 });

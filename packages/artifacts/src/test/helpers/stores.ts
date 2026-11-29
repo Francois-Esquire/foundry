@@ -1,16 +1,14 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
+import { JsonArtifactStore } from "@foundry/artifacts/node";
+import type { ArtifactStore } from "@foundry/artifacts/store";
+import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
+import { SqliteArtifactStore } from "@foundry/artifacts/store/sqlite";
 import { createTables } from "@foundry/lib/testing/sqlite";
 import { createClient } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
 import { onTestFinished } from "vitest";
-
-import { JsonArtifactStore } from "../../node/json-store";
-import type { ArtifactStore } from "../../store";
-import { MemoryArtifactStore } from "../../store/memory";
-import { SqliteArtifactStore } from "../../store/sqlite";
 import { ARTIFACT_TABLES } from "./sqlite";
 
 export const STORE_KINDS = ["memory", "json", "sqlite"] as const;

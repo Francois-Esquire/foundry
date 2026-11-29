@@ -14,7 +14,7 @@ import {
   runtimeInstanceIdSchema,
 } from "../domain";
 import type { ModuleGateway } from "../gateway/types";
-import type { Modules } from "../modules";
+import type { ModuleCommands, Modules } from "../modules";
 import type {
   ModuleProgramRuntimeAdapter,
   ModuleProgramRuntimeHandle,
@@ -35,7 +35,6 @@ import {
   createStubFiles,
   wrapContainerServices,
 } from "./helpers/cloud-runtime";
-import { publishedModule } from "./helpers/published-module";
 
 const liveA = createPortableProcess({ id: () => "live-a", now: () => 1 });
 const liveB = createPortableProcess({ id: () => "live-b", now: () => 2 });
@@ -92,7 +91,10 @@ function detachableRuntime(
 }
 
 function supervisorFor(
-  host: { readonly artifacts: Artifacts; readonly store: Modules },
+  host: {
+    readonly artifacts: Artifacts;
+    readonly store: ModuleCommands & Pick<Modules, "getModule" | "transaction">;
+  },
   input: {
     readonly now?: () => number;
     readonly ownership?: ModuleOwnershipPolicy;
@@ -115,7 +117,10 @@ function supervisorFor(
   });
 }
 
-async function rowOf(store: Modules, installationId: InstallationId) {
+async function rowOf(
+  store: Pick<Modules, "getGatewayContext">,
+  installationId: InstallationId
+) {
   return (await store.getGatewayContext(installationId))?.installation;
 }
 
@@ -450,8 +455,11 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
   });
 
   it("loses a recovery take-over cleanly when the holder renews its lease between the snapshot read and the take-over commit", async () => {
-    const mod = await publishedModule();
-    const v1 = await mod.publish("1.0.0");
+    const mod = await createCloudModuleFixture({
+      installationName: "seed-1",
+      moduleName: "ownership-1",
+    });
+    const v1 = mod.version;
     const installationId = installationIdSchema.parse("cas-race-inst");
     const nowMs = Date.parse("2026-11-28T12:00:00.000Z");
 
@@ -527,8 +535,11 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
   });
 
   it("treats unknown process liveness, an undecodable holder, and a holder without a lease as alive, and takes over only a holder whose process is gone", async () => {
-    const mod = await publishedModule();
-    const v1 = await mod.publish("1.0.0");
+    const mod = await createCloudModuleFixture({
+      installationName: "seed-2",
+      moduleName: "ownership-2",
+    });
+    const v1 = mod.version;
     const nowMs = Date.parse("2026-11-28T12:00:00.000Z");
     const startedBy = async (name: string, holder: string) => {
       const installationId = installationIdSchema.parse(name);
@@ -618,8 +629,11 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
 
   it("does not deadlock when detach races an unexpected-close failure, tracks it with waitUntil, and settles the failed Program idle with one attempt spent", async () => {
     const tracked: Promise<unknown>[] = [];
-    const mod = await publishedModule();
-    const v1 = await mod.publish("1.0.0");
+    const mod = await createCloudModuleFixture({
+      installationName: "seed-3",
+      moduleName: "ownership-3",
+    });
+    const v1 = mod.version;
     const instA = installationIdSchema.parse("race-a");
     const instB = installationIdSchema.parse("race-b");
     await mod.store.createInstallation({
@@ -739,8 +753,11 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
   });
 
   it("gives two single-host supervisors over one store different holders, so recovery from B takes over the row A left while B's own live row stays untouched", async () => {
-    const mod = await publishedModule();
-    const v1 = await mod.publish("1.0.0");
+    const mod = await createCloudModuleFixture({
+      installationName: "seed-4",
+      moduleName: "ownership-4",
+    });
+    const v1 = mod.version;
     const nowMs = Date.parse("2026-11-28T12:00:00.000Z");
     const supervisorA = supervisorFor(mod);
     const supervisorB = supervisorFor(mod);
@@ -831,8 +848,11 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
   ] satisfies readonly { readonly ownership: ModuleOwnershipPolicy }[])(
     "writes the supervisor's non-null holder on every starting, active, and stopping row under the $ownership.kind policy, and none on idle or detached rows",
     async ({ ownership }) => {
-      const mod = await publishedModule();
-      const v1 = await mod.publish("1.0.0");
+      const mod = await createCloudModuleFixture({
+        installationName: "seed-5",
+        moduleName: "ownership-5",
+      });
+      const v1 = mod.version;
       const installationId = installationIdSchema.parse(
         `holder-${ownership.kind}`
       );
@@ -893,8 +913,11 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
   );
 
   it("makes a restarted lease replica with the same holder name wait for its old lease to expire before recovery takes the row over", async () => {
-    const mod = await publishedModule();
-    const v1 = await mod.publish("1.0.0");
+    const mod = await createCloudModuleFixture({
+      installationName: "seed-6",
+      moduleName: "ownership-6",
+    });
+    const v1 = mod.version;
     const installationId = installationIdSchema.parse("same-holder-inst");
     let nowMs = Date.parse("2026-11-28T12:00:00.000Z");
     const oldLease = nowMs + 60_000;
@@ -959,5 +982,67 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
       status: "idle",
     });
     await restarted.shutdown("done");
+  });
+
+  it("keeps renewing a running Program's lease when a user stop cannot record its claim", async () => {
+    const fixture = await createCloudModuleFixture({
+      installationName: "stop-claim-outage",
+      moduleName: "stop-claim-outage-mod",
+    });
+    const services = createServiceSpies();
+    const platform = createModulePlatform({
+      artifacts: fixture.artifacts,
+      containers: wrapContainerServices(
+        createContainers({
+          driver: createCloudFakeDriver(),
+          holder: "replica-a",
+          instanceLabel: "stop-claim-outage",
+          mountTargetRoot: "/foundry",
+          store: new MemoryContainerStore(),
+        }),
+        services.startService,
+        services.stopService
+      ),
+      fetch: vi.fn<typeof fetch>(() => Promise.resolve(new Response("ok"))),
+      files: createStubFiles(),
+      ownership: {
+        holder: "replica-a",
+        kind: "lease",
+        renewIntervalMs: 10,
+        ttlMs: 40,
+      },
+      providers: [],
+      store: fixture.store,
+      transport: {
+        connect: () => Promise.resolve(createIdleTransport().transport),
+      },
+    });
+    await platform.programs.start({
+      expectedGeneration: fixture.installation.generation,
+      installationId: fixture.installationId,
+      launch: {
+        files: "installation",
+        lifetime: { whenReleased: "keep" },
+        resources: { cpus: 1, memoryBytes: 256 * 1024 * 1024 },
+      },
+    });
+    vi.spyOn(fixture.store, "stopInstallation").mockRejectedValueOnce(
+      new Error("store unavailable")
+    );
+    const renewals = vi.spyOn(fixture.store, "renewInstallationLease");
+
+    await expect(
+      platform.programs.stop({
+        installationId: fixture.installationId,
+        reason: "User stopped it",
+      })
+    ).rejects.toThrow("store unavailable");
+    await new Promise((resolve) => setTimeout(resolve, 90));
+
+    expect(renewals).toHaveBeenCalled();
+    expect(
+      await platform.programs.active(fixture.installationId)
+    ).not.toBeNull();
+    await platform.programs.shutdown("done");
   });
 });

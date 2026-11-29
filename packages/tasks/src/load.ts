@@ -17,7 +17,7 @@ interface UpdateLoadPlan {
   readonly targetedIds: ReadonlySet<TaskId>;
 }
 
-export async function loadSnapshot(store: TaskStore): Promise<TaskSnapshot> {
+async function loadSnapshot(store: TaskStore): Promise<TaskSnapshot> {
   const [tasks, dependencies] = await Promise.all([
     store.list(),
     store.listDependencies(),

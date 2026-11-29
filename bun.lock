@@ -558,7 +558,6 @@
         "@foundry/lib": "workspace:*",
         "@foundry/queue": "workspace:*",
         "effect": "^3.22.5",
-        "evlog": "^2.36.0",
         "zod": "^4.6.7",
       },
       "devDependencies": {
