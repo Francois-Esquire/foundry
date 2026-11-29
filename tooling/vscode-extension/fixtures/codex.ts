@@ -1,4 +1,4 @@
-import { prompts } from "@foundry/prompts";
+import { prompts } from "./prompts";
 
 // Codex mentions a skill with `$name`; `/name` opening the message is a command.
 export const review = prompts.codex`/review the staged diff`;

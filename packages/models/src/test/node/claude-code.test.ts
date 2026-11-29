@@ -10,7 +10,7 @@ import type {
   ClaudeCodeSettings,
 } from "ai-sdk-provider-claude-code";
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
-import { claudeCodeCallCost } from "../../cost";
+import { claudeCodeCallCost } from "../../claude-code-cost";
 import { Models } from "../../models";
 import type { ClaudeCodeProviderConfig } from "../../providers/claude-code";
 import { spawnRecordedCli } from "../../providers/claude-code/spawn";

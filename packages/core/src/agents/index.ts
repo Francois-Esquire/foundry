@@ -33,6 +33,8 @@ export type {
 } from "./mcp";
 export type {
   AgentModel,
+  ModelCosts,
+  ModelCostTier,
   ModelLimits,
   ModelRoute,
   ObserveTurn,

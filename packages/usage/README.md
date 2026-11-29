@@ -14,54 +14,52 @@ its own. Nothing here limits work, blocks it, or acts on a value.
 ## Usage
 
 ```ts
-import { anthropic, openai, usage } from "@foundry/usage/node";
+import { createUsage } from "@foundry/usage";
+import { anthropic } from "@foundry/usage/providers/anthropic";
+import { openai } from "@foundry/usage/providers/openai";
 
+const usage = createUsage();
+usage.use(anthropic);
+usage.use(openai);
 await usage.initialize(); // adds and returns the signed-in default accounts
 
 usage.add(anthropic({ name: "work", configDir: "~/.claude-work" }));
-usage.add(openai({ name: "personal", home: "~/.codex-personal" }));
-usage.add(anthropic({ name: "api", apiKey: process.env.ANTHROPIC_API_KEY }));
+usage.add(openai({ name: "personal", configDir: "~/.codex-personal" }));
 
 const claude = await usage.query("anthropic"); // one Snapshot
 const all = await usage.query({ since: "1d" }); // readonly Snapshot[], every added account
 const remaining = await usage.share("anthropic"); // 0.47 of the weekly window left
-
-claude.weekly?.usedPercent; // 53
-claude.weekly?.headroom.share; // 0.47
-claude.hourly?.resetsIn; // ms, measured from claude.at
-claude.hourly?.exhausted; // false
-claude.limits.find(
-  (limit) => limit.kind === "window" && limit.model === "Fable"
-); // the Fable-only weekly window
-claude.consumption?.total; // { inputTokens, outputTokens, … } since the weekly window started
-claude.details?.anthropic?.extraUsage;
 ```
 
 - **Names.** Every added account has a `name`, unique among added
   accounts. A provider function's `name` defaults to the provider id, so
   `anthropic()` is the default account, named `anthropic`. Adding a name
-  that is taken throws. `usage.add` returns the name, and registers the
-  account's provider if no provider with its id is registered.
+  that is taken throws. `usage.add` returns the name without mutating the
+  registered provider list. Use `usage.setAccounts(accounts)` to reconcile
+  the full account list atomically, `usage.remove(name)` to remove one,
+  and `usage.list()` / `usage.has(name)` to inspect registered accounts.
 - **`usage.initialize()`** can be called at any time, any number of times.
   For each registered provider whose id is not yet a name, it asks for the
   default account (the machine's default Claude Code or Codex login) and
   adds it when it looks signed in or has history. It asks no provider for
   limits, and an API key in the environment is never a default account. It
-  returns the default accounts now added, whoever added them: each `Account`
-  named after its provider.
+  returns the default CLI accounts now added for registered providers (never
+  misclassifying billing accounts).
 - **`usage.query(name, options?)`** reads one account; an unknown name
   rejects. **`usage.query(options?)`** reads every added account in
   parallel, a snapshot each; `options.provider` narrows to one provider.
 - **`usage.share(name, span?)`** reads the account-wide allowance and returns
   the fraction remaining from 0 to 1. The span defaults to `"weekly"`.
-  A missing account, failed read, or missing window returns `undefined`.
-  It asks the provider for fresh limits and skips the consumption history.
+  An unknown account or a failed provider read rejects; a missing window
+  returns `undefined`. It asks the provider for fresh limits and skips the
+  consumption history.
 - **`usage.budget(name)`** reads the account's dollar cap and reported spend
   without reading consumption history. It returns `cap`, `spent`, and
   `remaining` in USD, `share` from 0 to 1, and `asOf` for the time of
   the read. When known, it includes the period's `startsAt` and `resetsAt`
-  and the report's `reportedThrough` timestamp. An unavailable reading
-  returns `undefined`. Spending above the cap leaves zero remaining.
+  and the report's `reportedThrough` timestamp. An unknown account or a
+  failed provider read rejects; an account with no active spend cap returns
+  `undefined`. Spending above the cap leaves zero remaining.
 - **`since`** is a `Date` or a span back from now: a number and `m`, `h`,
   `d` or `w`. Without it, consumption starts where the account's weekly
   window started, its `resetsAt` less its `duration`. With no weekly window,
@@ -73,12 +71,12 @@ claude.details?.anthropic?.extraUsage;
   (Claude Code about 1.8 s, Codex about 1.1 s), so a caller decides how often
   to ask, and holds the last snapshot itself if it wants one.
 - `usage.use(provider)` registers a provider so `initialize` knows it. The
-  Web-standard root entry (`@foundry/usage`) exports `createUsage` and types
-  with zero import-time side effects; `@foundry/usage/node` exports the
-  pre-wired `usage` singleton, `createNodeUsage`, and the local CLI providers
-  `anthropic` and `openai`. A host that wants one provider without the
-  other imports `@foundry/usage/providers/anthropic` or
-  `@foundry/usage/providers/openai`.
+  Web-standard root entry (`@foundry/usage`) exports `createUsage`,
+  `billingAccount`, and types with zero provider-specific code and zero
+  import-time side effects. Opt-in provider adapters live at
+  `@foundry/usage/providers/anthropic` (`anthropic`, `createAnthropic`,
+  `anthropicBilling`) and `@foundry/usage/providers/openai` (`openai`,
+  `createOpenAI`, `openaiBilling`).
 
 A workflow step that waits out a weekly window:
 
@@ -96,19 +94,21 @@ organization reached by the admin API key, optionally narrowed to the given
 project or workspace. Spend is read for the current UTC calendar month.
 
 ```ts
-usage.add({
-  name: "work",
-  provider: "anthropic",
-  billing: {
+import { anthropicBilling } from "@foundry/usage/providers/anthropic";
+
+usage.add(
+  anthropicBilling({
+    name: "work",
     adminKey: process.env.ANTHROPIC_ADMIN_KEY!,
     cap: 500,
     workspaceId: "wrkspc_work",
-  },
-});
+  })
+);
 const budget = await usage.budget("work");
 ```
 
-Use `provider: "openai"` and `projectId` for OpenAI. To change the allocation,
+Use `openaiBilling` from `@foundry/usage/providers/openai` with `projectId`
+for OpenAI. To change the allocation,
 change `billing.cap` where the account is registered. The provider manages
 any enforced limits. Values come from the provider's billing report and
 reflect that report's freshness and treatment of credits.
@@ -172,12 +172,14 @@ interface Identity {
 }
 
 // What usage.add takes and usage.initialize returns.
-interface Account<C = unknown> {
+interface Account {
   readonly name: string;
-  readonly provider: Provider; // { id, defaultAccount() }
-  readonly credential: C; // the provider's routing data, such as a config dir
-  limits(): Promise<Reading>;
-  history(since: Date): Promise<Consumption | undefined>;
+  readonly provider?: Provider; // { id, defaultAccount() }
+  limits(options?: AccountCallOptions): Promise<Reading>;
+  history(
+    since: Date,
+    options?: AccountCallOptions
+  ): Promise<Consumption | undefined>;
 }
 
 // Every limit carries what follows from it, worked out when the snapshot is built.
@@ -278,11 +280,12 @@ account get a snapshot each, with the same `identity.id`.
 Consumption comes from the history each client already writes under its
 config directory, so work done outside Foundry counts too. A login's work
 runs on an allowance, so its charges are `notional`: list prices from
-models.dev, which a host loads with `holdModelsDev()` from `@foundry/models`
-(a Marbles engine holds it while it runs). A history read never waits for
-it. Until it has loaded, when it cannot be read, for a model it does not
-list exactly, and for work at a fast or priority tier, there is no charge.
-An API key has no local history, so its `consumption` is absent.
+models.dev, which a host loads via `createModelsDevFeed()` from
+`@foundry/usage/pricing` and passes into `createUsage({ catalog: feed.current })`.
+A history read never waits for it. Until it has loaded, when it cannot be read,
+for a model it does not list exactly, and for work at a fast or priority tier,
+there is no charge. An API key has no local history, so its `consumption` is
+absent.
 
 ## Writing a provider
 
@@ -297,7 +300,8 @@ import { access, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { usage } from "@foundry/usage/node";
+import { createUsage } from "@foundry/usage";
+import { createModelsDevFeed } from "@foundry/usage/pricing";
 import {
   consumptionOf,
   credits,
@@ -322,8 +326,8 @@ const statusOf = async (home: string): Promise<AcmeStatus> =>
 export const acme = defineProvider({
   id: "acme",
   // The caller's options, without `name`, become the credential each read gets.
-  credential: ({ home }: { readonly home?: string }) =>
-    home ?? join(homedir(), ".acme"),
+  credential: ({ configDir }: { readonly configDir?: string }) =>
+    configDir ?? join(homedir(), ".acme"),
   // The default account's options when it looks signed in: presence only.
   detect: () =>
     access(join(homedir(), ".acme", "status.json")).then(
@@ -331,8 +335,8 @@ export const acme = defineProvider({
       () => undefined
     ),
   // Throw, and the snapshot's `failed` says why.
-  limits: async (home) => {
-    const status = await statusOf(home);
+  limits: async (configDir) => {
+    const status = await statusOf(configDir);
     return {
       identity: { id: status.email, email: status.email, plan: status.plan },
       limits: [
@@ -345,16 +349,22 @@ export const acme = defineProvider({
     };
   },
   // Throw, and `consumptionFailed` says why. Leave it out for no consumption.
-  history: async (home, since) => {
-    const { work } = await statusOf(home);
+  history: async (configDir, since, callOptions) => {
+    const { work } = await statusOf(configDir);
     const recent = work.filter((piece) => piece.at >= since.getTime());
-    return consumptionOf(recent, since, listPrices("acme"), "notional");
+    return consumptionOf(
+      recent,
+      since,
+      callOptions?.catalog ? listPrices("acme", callOptions.catalog) : undefined,
+      "notional"
+    );
   },
 });
 
+const feed = createModelsDevFeed();
+const usage = createUsage({ catalog: feed.current });
 usage.use(acme); // so `usage.initialize()` asks for its default account
-usage.add(acme({ name: "work", home: "/home/me/.acme-work" }));
-acme({ configDir: "/x" }); // a type error: the options are typed
+usage.add(acme({ name: "work", configDir: "/home/me/.acme-work" }));
 ```
 
 A `Reading` may also carry `details` and, for a credential that never has
@@ -412,8 +422,8 @@ file each time it starts, keeping a few rotating backups under
 
 | Provider | Options | Default account | Looks signed in, or used, when |
 |---|---|---|---|
-| `anthropic` | `{ configDir? }` or `{ apiKey }`; an empty or unset `apiKey` throws | `CLAUDE_CONFIG_DIR`, else `~/.claude` | `.credentials.json` is in it, or its account file is there (`~/.claude.json` for `~/.claude`, `<dir>/.claude.json` otherwise), or its `projects` history is |
-| `openai` | `{ home? }` or `{ apiKey }`; an empty or unset `apiKey` throws | `CODEX_HOME`, else `~/.codex` | `auth.json` or its `sessions` history is in it |
+| `anthropic` | `{ configDir?, env?, binPath?, catalog? }` | `CLAUDE_CONFIG_DIR`, else `~/.claude` | `.credentials.json` is in it, or its account file is there (`~/.claude.json` for `~/.claude`, `<dir>/.claude.json` otherwise), or its `projects` history is |
+| `openai` | `{ configDir?, env?, binPath?, catalog? }` | `CODEX_HOME`, else `~/.codex` | `auth.json` or its `sessions` history is in it |
 
 ### Anthropic
 
