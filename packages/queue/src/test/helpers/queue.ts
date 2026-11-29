@@ -1,28 +1,30 @@
-import { Effect, Layer, type Scope, TestClock, TestContext } from "effect";
-import type { Job, JobId, JobState } from "../../domain";
-import { Queue } from "../../queue";
-import type { QueueOptions, QueueService } from "../../service";
-import { QueueStore, type QueueStoreService } from "../../store/index";
-import { makeMemoryQueueStore } from "../../store/memory";
+import {
+  type Job,
+  type JobId,
+  type JobState,
+  Queue,
+  type QueueOptions,
+  type QueueService,
+  type Run,
+  type RunId,
+} from "@foundry/queue";
+import { QueueStore, type QueueStoreService } from "@foundry/queue/store";
+import { makeMemoryQueueStore } from "@foundry/queue/store/memory";
+import { Effect, Layer, type Scope, TestContext } from "effect";
 
-const TERMINAL: readonly JobState["kind"][] = [
-  "complete",
-  "failed",
-  "cancelled",
-];
+const ROUNDS = 2000;
 
-export const testQueue = <A, E>(
-  body: (queue: QueueService) => Effect.Effect<A, E, Scope.Scope>,
-  options: QueueOptions = {}
-): Promise<A> =>
-  Effect.runPromise(
-    Effect.scoped(Effect.flatMap(Queue, body)).pipe(
-      Effect.provide(Queue.memory(options)),
-      Effect.provide(TestContext.TestContext)
-    )
-  );
+const turn = Effect.promise(
+  () =>
+    new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    })
+);
 
-export const sharedStore = (): Promise<QueueStoreService> =>
+export const run = <A, E>(effect: Effect.Effect<A, E>): Promise<A> =>
+  Effect.runPromise(effect.pipe(Effect.provide(TestContext.TestContext)));
+
+export const memoryStore = (): Promise<QueueStoreService> =>
   Effect.runPromise(makeMemoryQueueStore);
 
 export const withQueue = <A, E>(
@@ -36,22 +38,51 @@ export const withQueue = <A, E>(
     )
   );
 
-export const awaitJob = (
-  queue: QueueService,
-  id: JobId,
-  kinds: readonly JobState["kind"][] = TERMINAL
-): Effect.Effect<Job, unknown> =>
+export const until = <E>(
+  check: Effect.Effect<boolean, E>,
+  stage: string
+): Effect.Effect<void, E> =>
   Effect.gen(function* () {
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-      const job = yield* queue.getJob(id);
-      if (job !== undefined && kinds.includes(job.state.kind)) {
-        return job;
+    for (let round = 0; round < ROUNDS; round += 1) {
+      if (yield* check) {
+        return;
       }
-      yield* Effect.yieldNow();
+      yield* turn;
     }
-    return yield* Effect.dieMessage(`${id} never reached ${kinds.join("|")}`);
+    return yield* Effect.dieMessage(`never reached: ${stage}`);
   });
 
-export const handler = { name: "work" } as const;
+export const jobIn = (
+  queue: Pick<QueueService, "getJob">,
+  id: JobId,
+  kind: JobState["kind"]
+): Effect.Effect<Job, unknown> =>
+  Effect.gen(function* () {
+    yield* until(
+      Effect.map(queue.getJob(id), (found) => found?.state.kind === kind),
+      `${id} ${kind}`
+    );
+    const job = yield* queue.getJob(id);
+    return job ?? (yield* Effect.dieMessage(`${id} vanished`));
+  });
 
-export const flush = TestClock.adjust(0);
+export const runsOf = (
+  queue: Pick<QueueService, "listRuns">,
+  jobId: JobId
+): Effect.Effect<readonly Run[], unknown> =>
+  Effect.map(queue.listRuns({ jobId }), (runs) =>
+    [...runs].sort((one, other) => one.attempt - other.attempt)
+  );
+
+export const openRunOf = (
+  queue: Pick<QueueService, "listRuns">,
+  jobId: JobId
+): Effect.Effect<RunId, unknown> =>
+  Effect.flatMap(runsOf(queue, jobId), (runs) => {
+    const open = runs.find((each) =>
+      ["queued", "running", "suspended"].includes(each.state.kind)
+    );
+    return open === undefined
+      ? Effect.dieMessage(`${jobId} has no open run`)
+      : Effect.succeed(open.id);
+  });
