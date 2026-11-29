@@ -1,16 +1,34 @@
 import type { ArtifactId, ContentId } from "@foundry/artifacts";
 import type { AuthorizationStore } from "@foundry/authorization/store";
 import type { Page, PageInput } from "@foundry/core/pagination";
+import type { Timestamp } from "@foundry/lib/time";
 
 import type { InstallationId, ModuleId } from "../domain";
 import type { Module, StoredInstallation, StoredManifest } from "../records";
 
 export type { Module, StoredInstallation, StoredManifest } from "../records";
 
+export interface InstallationPrecondition {
+  readonly generation: number;
+  readonly holder?: string | null;
+  readonly leaseExpiresAt?: Timestamp | null;
+}
+
+export interface ModuleStorePreconditions {
+  readonly installationGenerations?: Readonly<
+    Record<InstallationId, number | null>
+  >;
+  readonly installationLeases?: Readonly<
+    Record<InstallationId, InstallationPrecondition>
+  >;
+  readonly moduleArtifactIds?: Readonly<Record<ModuleId, ArtifactId | null>>;
+}
+
 export interface ModuleStoreWrite {
   readonly deleteInstallations?: readonly InstallationId[];
   readonly deleteManifests?: readonly ContentId[];
   readonly deleteModules?: readonly ModuleId[];
+  readonly preconditions?: ModuleStorePreconditions;
   readonly putInstallations?: readonly StoredInstallation[];
   readonly putManifests?: readonly StoredManifest[];
   readonly putModules?: readonly Module[];
@@ -50,6 +68,10 @@ export interface ManifestListQuery {
   readonly moduleId?: ModuleId;
 }
 
+export interface ManifestIdPageQuery extends PageInput<string> {
+  readonly moduleId?: ModuleId;
+}
+
 export interface ModuleStore {
   commit(write: ModuleStoreWrite): Promise<void>;
   readonly durability?: ModuleStoreDurability;
@@ -63,6 +85,9 @@ export interface ModuleStore {
     query?: InstallationIdPageQuery
   ): Promise<Page<StoredInstallation, string>>;
   listManifests(query?: ManifestListQuery): Promise<readonly StoredManifest[]>;
+  listManifestsPage?(
+    query?: ManifestIdPageQuery
+  ): Promise<Page<StoredManifest, string>>;
   listModules(query: ModuleListQuery): Promise<ModuleStorePage<Module>>;
   listModulesPage?(query?: ModuleIdPageQuery): Promise<Page<Module, string>>;
   openAuthorizationStore?(): AuthorizationStore;

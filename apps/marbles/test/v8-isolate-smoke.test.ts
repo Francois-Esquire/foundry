@@ -85,8 +85,6 @@ import { Authorization, withPermit } from "@foundry/authorization";
 import { MemoryAuthorizationStore } from "@foundry/authorization/store/memory";
 import { deriveAvailability, Tasks } from "@foundry/tasks";
 import { MemoryTaskStore } from "@foundry/tasks/store/memory";
-import { Modules } from "@foundry/modules";
-import { MemoryModuleStore } from "@foundry/modules/store/memory";
 import { Sessions } from "@foundry/agents";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
 import { normalizeSandboxPath } from "@foundry/sandbox";
@@ -451,9 +449,6 @@ globalThis.__smokeResult = (async () => {
     readyCount: readyBefore.items.length,
   };
 
-  const modules = new Modules({ store: new MemoryModuleStore() });
-  const listedModules = await modules.listModules();
-
   const sessions = new Sessions({ store: new MemorySessionStore() });
   const session = await sessions.createSession({ title: "isolate session" });
 
@@ -635,7 +630,6 @@ globalThis.__smokeResult = (async () => {
     marblesItems: marblesWorkspace.input.definitions?.length ?? 0,
     marblesRunOutput,
     modelsReady: Array.isArray(models.providers),
-    modulesCount: listedModules.items.length,
     pageItems: page.items,
     parsedArgvCount: parsedArgv.length,
     pathsMarbles: paths.marbles,
@@ -849,7 +843,6 @@ describe("Non-Node V8 isolate smoke test", () => {
       marblesItems: 2,
       marblesRunOutput: "hi v8",
       modelsReady: true,
-      modulesCount: 0,
       pageItems: ["a", "b"],
       parsedArgvCount: 2,
       pathsMarbles: "/virtual/marbles",

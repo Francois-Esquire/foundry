@@ -328,7 +328,8 @@ describe("Module container runtime", () => {
           }) as unknown,
           readiness: {
             intervalMs: 50,
-            kind: "tcp",
+            kind: "http",
+            path: "/_foundry/health",
             port: 3000,
             timeoutMs: 30_000,
           },

@@ -350,7 +350,11 @@ describe("Module boot recovery attempts", () => {
         launch: () => Promise.reject(new Error("no launch")),
       })
     ).rejects.toThrow("storage unavailable");
-    expect(await row()).toEqual(before);
+    expect(await row()).toMatchObject({
+      generation: (before?.generation ?? 0) + 1,
+      startAttempts: before?.startAttempts,
+      status: "starting",
+    });
   });
 
   it("never cleans up a Program this process still runs as one a previous process left", async () => {

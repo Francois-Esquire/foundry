@@ -1,9 +1,14 @@
-import { type Clock, systemClock } from "@foundry/lib/time";
+import { type Clock, systemClock, type Timestamp } from "@foundry/lib/time";
 import type { Installation, InstallationId } from "../domain";
 import { MAX_START_ATTEMPTS } from "../domain";
 import { ModuleStoreConflictError, ModuleStoreNotFoundError } from "../errors";
 import type { ModuleCommands } from "../modules";
 import type { ModuleProgramLaunch, ModuleProgramSupervisor } from "./contracts";
+import {
+  isInstallationOwnerDead,
+  type ModuleOwnershipPolicy,
+  resolveModuleOwnership,
+} from "./ownership";
 import { ModuleProgramSupervisorError } from "./program-supervisor-errors";
 
 export type ModuleRecoveryResult =
@@ -29,6 +34,7 @@ export interface ModuleRuntimeRecovery {
 export interface CreateModuleRuntimeRecoveryOptions {
   readonly concurrency?: number;
   readonly now?: Clock;
+  readonly ownership?: ModuleOwnershipPolicy;
   readonly store: ModuleCommands;
   readonly supervisor: Pick<
     ModuleProgramSupervisor,
@@ -49,10 +55,30 @@ function failed(
   };
 }
 
+function isStaleOwnershipError(error: unknown): boolean {
+  return (
+    error instanceof ModuleStoreConflictError ||
+    error instanceof ModuleStoreNotFoundError ||
+    (error instanceof ModuleProgramSupervisorError &&
+      (error.code === "stale-generation" ||
+        error.code === "installation-not-found"))
+  );
+}
+
+function throwCollected(failures: readonly unknown[], message: string): void {
+  if (failures.length === 1) {
+    throw failures[0];
+  }
+  if (failures.length > 1) {
+    throw new AggregateError(failures, message);
+  }
+}
+
 export function createModuleRuntimeRecovery(
   options: CreateModuleRuntimeRecoveryOptions
 ): ModuleRuntimeRecovery {
   const now = options.now ?? systemClock;
+  const ownership = resolveModuleOwnership(options.ownership);
 
   async function listAllInstallations(): Promise<readonly Installation[]> {
     const installations: Installation[] = [];
@@ -109,6 +135,8 @@ export function createModuleRuntimeRecovery(
     try {
       await options.supervisor.failStart({
         expectedGeneration: installation.generation,
+        expectedHolder: installation.holder,
+        expectedLeaseExpiresAt: installation.leaseExpiresAt,
         installationId: installation.id,
       });
     } catch (cleanupError) {
@@ -123,51 +151,90 @@ export function createModuleRuntimeRecovery(
           )
         );
       }
-      if (
-        !(
-          cleanupError instanceof ModuleStoreConflictError ||
-          cleanupError instanceof ModuleStoreNotFoundError
-        )
-      ) {
+      if (!isStaleOwnershipError(cleanupError)) {
         throw cleanupError;
       }
     }
     return failed(installation, error);
   }
 
-  async function normalizeInterrupted() {
-    const stopping: Installation[] = [];
-    for (const installation of await listAllInstallations()) {
-      if (
-        installation.status === "starting" ||
-        installation.status === "active"
-      ) {
-        await options.store.beginInstallationTransition({
-          expectedGeneration: installation.generation,
-          installationId: installation.id,
-          now: now(),
-          status: "starting",
-        });
-      } else if (installation.status === "stopping") {
-        stopping.push(installation);
+  async function fenceDeadInstallation(
+    installation: Installation
+  ): Promise<void> {
+    try {
+      await options.store.beginInstallationTransition({
+        expectedGeneration: installation.generation,
+        expectedHolder: installation.holder,
+        expectedLeaseExpiresAt: installation.leaseExpiresAt,
+        holder: null,
+        installationId: installation.id,
+        leaseExpiresAt: null,
+        now: now(),
+        runtimeInstanceId: null,
+        status: "starting",
+      });
+    } catch (error) {
+      if (!isStaleOwnershipError(error)) {
+        throw error;
       }
     }
+  }
+
+  async function completeInterruptedStops(
+    stopping: readonly Installation[]
+  ): Promise<void> {
     const failures: unknown[] = [];
     for (const installation of stopping) {
       await options.supervisor
         .stop({
           expectedGeneration: installation.generation,
+          expectedHolder: installation.holder,
+          expectedLeaseExpiresAt: installation.leaseExpiresAt,
           installationId: installation.id,
           reason: "Completing an interrupted stop",
         })
-        .catch((error: unknown) => failures.push(error));
+        .catch((error: unknown) => {
+          if (!isStaleOwnershipError(error)) {
+            failures.push(error);
+          }
+        });
     }
-    if (failures.length === 1) {
-      throw failures[0];
+    throwCollected(failures, "Interrupted Module stops failed");
+  }
+
+  async function isRecoverableStart(
+    installation: Installation,
+    currentNow: Timestamp
+  ): Promise<boolean> {
+    return (
+      installation.status === "starting" &&
+      (await isInstallationOwnerDead(ownership, installation, currentNow))
+    );
+  }
+
+  async function normalizeInterrupted() {
+    const stopping: Installation[] = [];
+    const currentNow = now();
+    for (const installation of await listAllInstallations()) {
+      if (
+        installation.status !== "starting" &&
+        installation.status !== "active" &&
+        installation.status !== "stopping"
+      ) {
+        continue;
+      }
+      if (
+        !(await isInstallationOwnerDead(ownership, installation, currentNow))
+      ) {
+        continue;
+      }
+      if (installation.status === "stopping") {
+        stopping.push(installation);
+      } else {
+        await fenceDeadInstallation(installation);
+      }
     }
-    if (failures.length > 1) {
-      throw new AggregateError(failures, "Interrupted Module stops failed");
-    }
+    await completeInterruptedStops(stopping);
   }
 
   return {
@@ -175,9 +242,13 @@ export function createModuleRuntimeRecovery(
 
     async recoverEnabled(input) {
       input.signal?.throwIfAborted();
-      const candidates = (await listAllInstallations()).filter(
-        (installation) => installation.status === "starting"
-      );
+      const candidates: Installation[] = [];
+      const currentNow = now();
+      for (const installation of await listAllInstallations()) {
+        if (await isRecoverableStart(installation, currentNow)) {
+          candidates.push(installation);
+        }
+      }
       const results = new Map<InstallationId, ModuleRecoveryResult>();
       const limit = Math.max(1, options.concurrency ?? DEFAULT_CONCURRENCY);
       let next = 0;
@@ -215,15 +286,30 @@ export function createModuleRuntimeRecovery(
 
     async stopInterrupted(reason) {
       await normalizeInterrupted();
+      const currentNow = now();
+      const failures: unknown[] = [];
       for (const installation of await listAllInstallations()) {
-        if (installation.status === "starting") {
-          await options.supervisor.stop({
+        if (!(await isRecoverableStart(installation, currentNow))) {
+          continue;
+        }
+        await options.supervisor
+          .stop({
             expectedGeneration: installation.generation,
+            expectedHolder: installation.holder,
+            expectedLeaseExpiresAt: installation.leaseExpiresAt,
             installationId: installation.id,
             reason,
+          })
+          .catch((error: unknown) => {
+            if (!isStaleOwnershipError(error)) {
+              failures.push(error);
+            }
           });
-        }
       }
+      throwCollected(
+        failures,
+        "Interrupted Module starts could not be stopped"
+      );
     },
   };
 }
