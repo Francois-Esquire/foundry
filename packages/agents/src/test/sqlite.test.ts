@@ -21,6 +21,7 @@ const LOCKED = /locked|busy/i;
 const SESSION_KEY = String.raw`SEARCH agent_sessions USING INDEX sqlite_autoindex_agent_sessions_1 \(scope=\? AND id=\?\)`;
 const MESSAGE_KEY = String.raw`SEARCH agent_messages USING INDEX sqlite_autoindex_agent_messages_1 \(scope=\? AND id=\?\)`;
 const SESSION_RUN = String.raw`SEARCH agent_messages USING (COVERING )?INDEX agent_messages_scope_session_position \(scope=\? AND session_id=\?\)`;
+const ACTIVE_RUN = String.raw`SEARCH agent_messages USING INDEX agent_messages_scope_session_(?:summarized_)?position \(scope=\? AND session_id=\?`;
 const LAST_OF_RUN = /order by "agent_messages"\."position" desc limit \?$/;
 
 const UNSTORABLE: [string, (plain: string) => string][] = [
@@ -893,6 +894,7 @@ describe("SqliteSessionStore", () => {
       events: [
         expect.objectContaining({ sessionId: "a", type: "session.created" }),
       ],
+      expectedRevision: { a: null },
       putSessions: [created],
     });
     expect(seen[1]?.rows, "rows the hook sees").toBe(1);
@@ -1134,6 +1136,11 @@ describe("SqliteSessionStore", () => {
       ["getMessage", (store) => store.getMessage("m"), [MESSAGE_KEY]],
       ["listMessages", (store) => store.listMessages("a"), [SESSION_RUN]],
       [
+        "listActiveMessages",
+        (store) => store.listActiveMessages("a"),
+        [`${ACTIVE_RUN}.*`],
+      ],
+      [
         "commit",
         (store) =>
           store.commit({ putMessages: [message("m", "a"), message("n", "b")] }),
@@ -1191,6 +1198,7 @@ describe("SqliteSessionStore", () => {
 
     expect(await reopened.getSession("a"), "session").toStrictEqual({
       ...created,
+      revision: 1,
       updatedAt: appended.createdAt,
     });
     expect(await reopened.listMessages("a"), "messages").toStrictEqual([

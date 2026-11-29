@@ -8,7 +8,10 @@ import type {
   HarnessPermissionCallback,
   HarnessPermissionProfile,
 } from "./permission";
-import type { HarnessQuestionCallback } from "./question";
+import type {
+  DeferredQuestionRequest,
+  HarnessQuestionCallback,
+} from "./question";
 import type {
   AgentApprovalRequest,
   SessionInput,
@@ -47,7 +50,8 @@ type RegisteredApprovalRequestPart = Extract<
 export type HarnessStreamPart =
   | { type: "harness-activity"; event: HarnessActivityEvent }
   | { type: "harness-tool"; event: HarnessToolEvent }
-  | ({ type: "harness-approval-request" } & AgentApprovalRequest);
+  | ({ type: "harness-approval-request" } & AgentApprovalRequest)
+  | ({ type: "harness-question-request" } & DeferredQuestionRequest);
 
 export type StreamPart =
   | Exclude<SdkStreamPart, { type: "tool-call" | "tool-approval-request" }>

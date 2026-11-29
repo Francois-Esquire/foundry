@@ -19,6 +19,7 @@ import type {
   HarnessToolEvent,
   HarnessTurnDriver,
   StreamPart,
+  TurnLease,
 } from "@foundry/agents/harness";
 import {
   applyHarnessProfile,
@@ -32,9 +33,10 @@ import {
   redactHarnessSummary,
   reduceHarnessActivities,
   resolveHarnessApproval,
+  SessionExpiredError,
   summarizeHarnessInput,
 } from "@foundry/agents/harness";
-import { Sessions, toModelMessages } from "@foundry/agents/session";
+import { compact, Sessions, toModelMessages } from "@foundry/agents/session";
 import type { SessionStore } from "@foundry/agents/store";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
 import { SqliteSessionStore } from "@foundry/agents/store/sqlite";
@@ -1925,5 +1927,394 @@ describe("harness permission", () => {
     expect(json, "quoted key kept").toContain('token":');
     expect(json, "redacted").toContain("[redacted]");
     expect(json, "no secrets").not.toContain("private-");
+  });
+});
+
+describe("driver detach, turn leases, expired-session recovery, and compaction", () => {
+  it("detach() preserves live sandbox activities and calls driver.detach instead of driver.close", async () => {
+    const store = new MemorySessionStore();
+    const closeSpy = vi.fn(async () => undefined);
+    const detachSpy = vi.fn(async () => undefined);
+    const sandboxActivity: HarnessActivity = {
+      id: "sb-1",
+      kind: "watch",
+      lifetime: "sandbox",
+      status: "running",
+      title: "Dev server",
+    };
+    const sessionActivity: HarnessActivity = {
+      id: "sess-1",
+      kind: "task",
+      lifetime: "session",
+      status: "running",
+      title: "One-shot lint",
+    };
+    const driver: HarnessTurnDriver = {
+      capabilities: { detach: true, interruption: true, steering: false },
+      close: closeSpy,
+      detach: detachSpy,
+      id: "cloud",
+      async run(options) {
+        await options.onSessionId("native-1");
+        await options.onActivity(sandboxActivity);
+        await options.onActivity(sessionActivity);
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield textDelta("ok");
+          },
+        };
+      },
+    };
+    const session = createDriverSession(
+      {
+        agentId: "coder",
+        authorization: createMemoryAuthorization(),
+        model: { harness: "cloud", id: "model" },
+        profile: {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 10,
+          mode: "scheduled",
+          unresolved: "deny",
+        },
+        sessionId: "s-detach",
+        store,
+      },
+      driver
+    );
+
+    await session.generate("turn 1");
+    await session.detach?.();
+
+    expect(detachSpy, "detach called once").toHaveBeenCalledOnce();
+    expect(closeSpy, "close not called").not.toHaveBeenCalled();
+
+    const activities = reduceHarnessActivities(
+      await store.listMessages("s-detach")
+    );
+    expect(
+      activities.find((a) => a.id === "sb-1")?.status,
+      "sandbox activity kept running"
+    ).toBe("running");
+    expect(
+      activities.find((a) => a.id === "sess-1")?.status,
+      "session activity marked unknown"
+    ).toBe("unknown");
+    expect(
+      () => session.stream("after detach"),
+      "rejects after detach"
+    ).toThrow("closed");
+  });
+
+  it("keeps TurnLease held in createDriverSession until assistant message commit settles and renews while active", async () => {
+    const inner = new MemorySessionStore();
+    const activeSessions = new Set<string>();
+    const releases: string[] = [];
+    let renewals = 0;
+    const renewingLease: TurnLease = {
+      acquire({ sessionId }) {
+        activeSessions.add(sessionId);
+        let released = false;
+        return Promise.resolve({
+          expiresAt: Date.now() + 120,
+          release() {
+            if (!released) {
+              released = true;
+              activeSessions.delete(sessionId);
+              releases.push(sessionId);
+            }
+            return Promise.resolve();
+          },
+          renew: async () => {
+            renewals += 1;
+          },
+        });
+      },
+    };
+
+    let releaseAssistantCommit!: () => void;
+    let commitStarted!: () => void;
+    const assistantCommitGate = new Promise<void>((resolve) => {
+      releaseAssistantCommit = resolve;
+    });
+    const assistantCommitStarted = new Promise<void>((resolve) => {
+      commitStarted = resolve;
+    });
+
+    const blockingStore: SessionStore = {
+      commit: async (write) => {
+        const isAssistant = write.putMessages?.some(
+          (m) => m.role === "assistant"
+        );
+        if (isAssistant) {
+          commitStarted();
+          await assistantCommitGate;
+        }
+        return inner.commit(write);
+      },
+      getMessage: (id) => inner.getMessage(id),
+      getMessages: (ids) => inner.getMessages(ids),
+      getSession: (id) => inner.getSession(id),
+      listActiveMessages: (sessionId) => inner.listActiveMessages(sessionId),
+      listMessages: (sessionId) => inner.listMessages(sessionId),
+      listMessagesPage: (sessionId, query) =>
+        inner.listMessagesPage(sessionId, query),
+    };
+
+    const session = createDriverSession(
+      {
+        agentId: "coder",
+        authorization: createMemoryAuthorization(),
+        model: { harness: "leased-driver", id: "model" },
+        profile: {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 10,
+          mode: "scheduled",
+          unresolved: "deny",
+        },
+        sessionId: "s-driver-lease",
+        store: blockingStore,
+        turnLease: renewingLease,
+      },
+      {
+        capabilities: { detach: true, interruption: true, steering: false },
+        id: "leased-driver",
+        async run() {
+          return {
+            async *[Symbol.asyncIterator]() {
+              yield textDelta("hello");
+            },
+          };
+        },
+      }
+    );
+
+    const turnPromise = session.generate("go");
+    await assistantCommitStarted;
+    await new Promise((resolve) => setTimeout(resolve, 130));
+    expect(
+      activeSessions.has("s-driver-lease"),
+      "lease held during assistant commit"
+    ).toBe(true);
+    expect(renewals, "lease renewed while active").toBeGreaterThan(0);
+
+    releaseAssistantCommit();
+    const reply = await turnPromise;
+    expect(reply.status, "turn complete").toBe("complete");
+    expect(activeSessions.size, "lease released after settle").toBe(0);
+    expect(releases, "released once").toEqual(["s-driver-lease"]);
+  });
+
+  it("recovers from SessionExpiredError before output and refuses retry after partial output", async () => {
+    const store = new MemorySessionStore();
+    const sessions = new Sessions({ store });
+    await sessions.createSession({ id: "s-exp" });
+    await sessions.appendMessage({
+      parts: [
+        {
+          harness: "remote",
+          nativeSessionId: "stale-native-1",
+          type: "harness_session",
+        },
+      ],
+      role: "system",
+      sessionId: "s-exp",
+    });
+
+    const attempts: (string | undefined)[] = [];
+    const driver: HarnessTurnDriver = {
+      capabilities: {
+        detach: true,
+        interruption: true,
+        resume: true,
+        steering: false,
+      },
+      id: "remote",
+      async run(options) {
+        attempts.push(options.nativeSessionId);
+        if (options.nativeSessionId === "stale-native-1") {
+          throw new SessionExpiredError("stale-native-1");
+        }
+        await options.onSessionId("fresh-native-2");
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield textDelta(`recovered:${String(options.input)}`);
+          },
+        };
+      },
+    };
+
+    const session = createDriverSession(
+      {
+        agentId: "coder",
+        authorization: createMemoryAuthorization(),
+        model: { harness: "remote", id: "model" },
+        onSessionExpired: ({ nativeSessionId }) =>
+          `[reconnected from ${nativeSessionId}] continue`,
+        profile: {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 10,
+          mode: "scheduled",
+          unresolved: "deny",
+        },
+        sessionId: "s-exp",
+        store,
+      },
+      driver
+    );
+
+    const reply = await session.generate("continue");
+    expect(reply.status, "recovered turn complete").toBe("complete");
+    expect(reply.parts, "recovered output").toContainEqual({
+      text: "recovered:[reconnected from stale-native-1] continue",
+      type: "text",
+    });
+    expect(attempts, "retried with undefined native id").toEqual([
+      "stale-native-1",
+      undefined,
+    ]);
+
+    const history = await store.listMessages("s-exp");
+    expect(
+      history.filter((m) => m.role === "user"),
+      "user input recorded once"
+    ).toHaveLength(1);
+    expect(
+      history
+        .flatMap((m) => m.parts)
+        .filter((p) => p.type === "harness_session")
+        .at(-1),
+      "fresh native id recorded"
+    ).toEqual({
+      harness: "remote",
+      nativeSessionId: "fresh-native-2",
+      type: "harness_session",
+    });
+
+    const partialStore = new MemorySessionStore();
+    const partialSessions = new Sessions({ store: partialStore });
+    await partialSessions.createSession({ id: "s-exp-partial" });
+    await partialSessions.appendMessage({
+      parts: [
+        {
+          harness: "remote",
+          nativeSessionId: "stale-native-partial",
+          type: "harness_session",
+        },
+      ],
+      role: "system",
+      sessionId: "s-exp-partial",
+    });
+
+    const partialAttempts: (string | undefined)[] = [];
+    const partialSession = createDriverSession(
+      {
+        agentId: "coder",
+        authorization: createMemoryAuthorization(),
+        model: { harness: "remote", id: "model" },
+        profile: {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 10,
+          mode: "scheduled",
+          unresolved: "deny",
+        },
+        sessionId: "s-exp-partial",
+        store: partialStore,
+      },
+      {
+        capabilities: {
+          detach: true,
+          interruption: true,
+          resume: true,
+          steering: false,
+        },
+        id: "remote",
+        async run(options) {
+          partialAttempts.push(options.nativeSessionId);
+          return {
+            async *[Symbol.asyncIterator]() {
+              yield textDelta("partial-output");
+              throw new SessionExpiredError("stale-native-partial");
+            },
+          };
+        },
+      }
+    );
+
+    const partialReply = await partialSession.generate("go");
+    expect(partialReply.status, "partial expiry errors").toBe("error");
+    expect(partialAttempts, "no retry after output").toEqual([
+      "stale-native-partial",
+    ]);
+    expect(
+      partialReply.parts.filter((p) => p.type === "text"),
+      "partial output preserved"
+    ).toEqual([{ text: "partial-output", type: "text" }]);
+  });
+
+  it("preserves harness_session nativeSessionId across compaction", async () => {
+    const store = new MemorySessionStore();
+    const sessions = new Sessions({ store });
+    const session = await sessions.createSession({ title: "compact-native" });
+    const seenNativeIds: (string | undefined)[] = [];
+
+    const driver: HarnessTurnDriver = {
+      capabilities: {
+        detach: true,
+        interruption: true,
+        steering: false,
+      },
+      id: "compact-driver",
+      async run(options) {
+        seenNativeIds.push(options.nativeSessionId);
+        await options.onSessionId(options.nativeSessionId ?? "native-42");
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield textDelta("reply-1");
+          },
+        };
+      },
+    };
+
+    const driverSettings = {
+      agentId: "coder",
+      authorization: createMemoryAuthorization(),
+      model: { harness: "compact-driver", id: "model" },
+      profile: {
+        allowedTools: [],
+        disallowedTools: [],
+        maxSteps: 10,
+        mode: "scheduled" as const,
+        unresolved: "deny" as const,
+      },
+      sessionId: session.id,
+      store,
+    };
+
+    const driverSession = createDriverSession(driverSettings, driver);
+    await driverSession.generate("turn-1");
+
+    const marker = await sessions.appendMessage({
+      parts: [{ text: "marker", type: "text" }],
+      role: "user",
+      sessionId: session.id,
+    });
+    const compacted = await compact(
+      store,
+      { summarize: () => Promise.resolve("summary") },
+      session.id,
+      marker.id
+    );
+    expect(compacted, "compaction succeeded").not.toBeNull();
+
+    const resumed = createDriverSession(driverSettings, driver);
+    await resumed.generate("turn-2");
+    expect(seenNativeIds, "native id preserved across compaction").toEqual([
+      undefined,
+      "native-42",
+    ]);
   });
 });

@@ -285,7 +285,13 @@ const PART_FIELDS: Readonly<Record<string, Fields>> = {
     optional: { activityId: string, answerCount: count },
     required: {
       harness: string,
-      outcome: oneOf(["requested", "answered", "declined", "interrupted"]),
+      outcome: oneOf([
+        "requested",
+        "answered",
+        "declined",
+        "interrupted",
+        "deferred",
+      ]),
       questionCount: count,
       toolCallId: string,
     },
