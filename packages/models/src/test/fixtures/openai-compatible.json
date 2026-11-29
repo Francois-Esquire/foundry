@@ -1,0 +1,90 @@
+{
+  "chat": {
+    "choices": [
+      {
+        "finish_reason": "stop",
+        "index": 0,
+        "message": {
+          "content": "<think>plan</think>answer",
+          "role": "assistant"
+        }
+      }
+    ],
+    "created": 1793299987,
+    "id": "chatcmpl-1",
+    "model": "served/chat",
+    "object": "chat.completion",
+    "usage": {
+      "completion_tokens": 5,
+      "prompt_tokens": 12,
+      "prompt_tokens_details": { "cached_tokens": 4 },
+      "total_tokens": 17
+    }
+  },
+  "chunks": [
+    {
+      "choices": [
+        {
+          "delta": { "content": "<think>plan</think>", "role": "assistant" },
+          "index": 0
+        }
+      ],
+      "id": "chatcmpl-2",
+      "model": "served/chat"
+    },
+    {
+      "choices": [{ "delta": { "content": "answer" }, "index": 0 }],
+      "id": "chatcmpl-2",
+      "model": "served/chat"
+    },
+    {
+      "choices": [{ "delta": {}, "finish_reason": "stop", "index": 0 }],
+      "id": "chatcmpl-2",
+      "model": "served/chat"
+    },
+    {
+      "choices": [],
+      "id": "chatcmpl-2",
+      "model": "served/chat",
+      "usage": {
+        "completion_tokens": 5,
+        "prompt_tokens": 12,
+        "prompt_tokens_details": { "cached_tokens": 4 },
+        "total_tokens": 17
+      }
+    }
+  ],
+  "embeddings": {
+    "data": [
+      { "embedding": [0.1, 0.2], "index": 0, "object": "embedding" },
+      { "embedding": [0.3, 0.4], "index": 1, "object": "embedding" }
+    ],
+    "model": "served/embed",
+    "object": "list",
+    "usage": { "prompt_tokens": 4, "total_tokens": 4 }
+  },
+  "images": { "created": 1793299987, "data": [{ "b64_json": "aW1hZ2U=" }] },
+  "models": {
+    "data": [
+      {
+        "created": 0,
+        "id": "served/one",
+        "object": "model",
+        "owned_by": "someone"
+      },
+      {
+        "created": 0,
+        "id": "served/two",
+        "object": "model",
+        "owned_by": "someone"
+      },
+      {
+        "created": 0,
+        "id": "served/one",
+        "object": "model",
+        "owned_by": "someone"
+      }
+    ],
+    "object": "list"
+  }
+}

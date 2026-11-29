@@ -5,9 +5,9 @@ import type {
 } from "@ai-sdk/provider";
 import type {
   ModelKind,
+  Provider,
   ProviderModelDefinition,
-} from "../../model-definition";
-import type { Provider } from "../../provider";
+} from "@foundry/models";
 
 export interface FakeProviderOptions {
   available?: boolean;
