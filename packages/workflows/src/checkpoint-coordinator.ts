@@ -220,25 +220,39 @@ export const makeCheckpointCoordinator = <I, O, X extends BaseContext>(
     const failureSignal = (failure: SaveFailure) =>
       new CheckpointFailure(failure, describeSaveFailure(failure));
 
-    const save = (state: SnapshotState): Effect.Effect<void, SaveFailure> =>
+    const saveLatest = (
+      mode: "progress" | "final"
+    ): Effect.Effect<void, SaveFailure> =>
       saveLock.withPermits(1)(
-        Effect.uninterruptible(
-          Effect.gen(function* () {
-            const { telemetry } = yield* access.state;
-            const checkpoint = yield* checkpointOf(
-              state,
-              telemetry,
-              options.transient,
-              options.maxCheckpointBytes
-            );
-            yield* Effect.mapError(
-              context.saveCheckpoint(checkpoint),
-              errorToShape
-            );
-            lastSaved = { state, telemetry };
-            lastSavedProgress = progressOf(state);
-          })
-        )
+        Effect.gen(function* () {
+          const state = yield* workflow.root.snapshot.current;
+          const { telemetry } = yield* access.state;
+          const progress = progressOf(state);
+          if (mode === "progress" && progress === lastSavedProgress) {
+            return;
+          }
+          if (
+            mode === "final" &&
+            options.checkpointMode === "sync" &&
+            lastSaved !== undefined &&
+            lastSaved.state === state &&
+            lastSaved.telemetry === telemetry
+          ) {
+            return;
+          }
+          const checkpoint = yield* checkpointOf(
+            state,
+            telemetry,
+            options.transient,
+            options.maxCheckpointBytes
+          );
+          yield* Effect.mapError(
+            context.saveCheckpoint(checkpoint),
+            errorToShape
+          );
+          lastSaved = { state, telemetry };
+          lastSavedProgress = progress;
+        })
       );
 
     const recordFatalFailure = (failure: SaveFailure) =>
@@ -271,12 +285,7 @@ export const makeCheckpointCoordinator = <I, O, X extends BaseContext>(
               return Effect.void;
             }
             return Effect.gen(function* () {
-              const state = yield* workflow.root.snapshot.current;
-              const progress = progressOf(state);
-              if (progress === lastSavedProgress) {
-                return;
-              }
-              const saved = yield* Effect.either(save(state));
+              const saved = yield* Effect.either(saveLatest("progress"));
               if (Either.isLeft(saved)) {
                 yield* recordFatalFailure(saved.left);
                 return yield* Effect.fail(failureSignal(saved.left));
@@ -308,10 +317,8 @@ export const makeCheckpointCoordinator = <I, O, X extends BaseContext>(
             ),
             Stream.filter((state) => progressOf(state) !== lastSavedProgress),
             Stream.takeWhile(() => fatalFailure === undefined),
-            Stream.runForEach((state) =>
-              Effect.uninterruptible(
-                save(state).pipe(Effect.catchAll(recordFatalFailure))
-              )
+            Stream.runForEach(() =>
+              saveLatest("progress").pipe(Effect.catchAll(recordFatalFailure))
             ),
             Effect.forkScoped
           )
@@ -327,17 +334,7 @@ export const makeCheckpointCoordinator = <I, O, X extends BaseContext>(
           if (fatalFailure !== undefined) {
             return Either.left(fatalFailure);
           }
-          const state = yield* workflow.root.snapshot.current;
-          if (options.checkpointMode === "sync" && lastSaved !== undefined) {
-            const { telemetry } = yield* access.state;
-            if (
-              lastSaved.state === state &&
-              lastSaved.telemetry === telemetry
-            ) {
-              return Either.right(undefined);
-            }
-          }
-          return yield* Effect.either(save(state));
+          return yield* Effect.either(saveLatest("final"));
         }),
       hasFailure: () => fatalFailure !== undefined,
     };

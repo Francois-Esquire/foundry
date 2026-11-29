@@ -31,8 +31,9 @@ import { Step, type StepContext } from "@foundry/workflows/step";
 import { withStepHooks } from "@foundry/workflows/step-hooks";
 import { bail } from "@foundry/workflows/types";
 import { Workflow } from "@foundry/workflows/workflow";
-import { Effect, Exit, TestClock } from "effect";
+import { Deferred, Effect, Exit, Fiber, TestClock } from "effect";
 import { describe, expect, it } from "vitest";
+import { TurnYieldSignal } from "../control-signals";
 import { chunksOf, collect, eventsOf, read, tick } from "./helpers/messages";
 import {
   hosted,
@@ -2935,5 +2936,303 @@ describe("checkpointing, clocks, and bounded concurrency", () => {
     });
     expect(peak, "concurrency capped at 2").toBeLessThanOrEqual(2);
     await bounded.dispose();
+  });
+
+  it("keeps stalled checkpoint saves interruptible and prevents stale checkpoint regressions", async () => {
+    const saveStarted = Effect.runSync(Deferred.make<void>());
+    const releaseSave = Effect.runSync(Deferred.make<void>());
+
+    const handler = workflowHandler(
+      () =>
+        Workflow.create<null, string>({
+          execute: async (_input, ctx) => {
+            await ctx.invoke(
+              Step.create<null, string>({
+                execute: async () => "step-1",
+                input: null,
+                name: "s1",
+              }),
+              null
+            );
+            return "done";
+          },
+          input: null,
+          name: "stalled-save",
+        }),
+      { checkpointMode: "sync" }
+    );
+
+    const context = makeRunContext({
+      saveCheckpoint: () =>
+        Deferred.succeed(saveStarted, undefined).pipe(
+          Effect.zipRight(Deferred.await(releaseSave))
+        ),
+    });
+
+    const exit = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.fork(handler(context));
+        yield* Deferred.await(saveStarted);
+        return yield* Fiber.interrupt(fiber);
+      })
+    );
+    expect(
+      Exit.isInterrupted(exit),
+      "stalled saveCheckpoint is interruptible"
+    ).toBe(true);
+
+    // Verify concurrent parallel arms cannot regress an already-saved newer checkpoint.
+    let saveCalls = 0;
+    const savedStepKeys: string[][] = [];
+    const parallelHandler = workflowHandler(
+      () =>
+        Workflow.create<null, Record<string, unknown>>({
+          execute: async (_input, ctx) =>
+            ctx.parallel(
+              {
+                a: {
+                  input: null,
+                  step: Step.create<unknown, unknown>({
+                    execute: async () => "A",
+                    input: null,
+                    name: "a",
+                  }),
+                },
+                b: {
+                  input: null,
+                  step: Step.create<unknown, unknown>({
+                    execute: async () => "B",
+                    input: null,
+                    name: "b",
+                  }),
+                },
+              },
+              "par"
+            ),
+          input: null,
+          name: "parallel-save",
+        }),
+      { checkpointMode: "sync" }
+    );
+    const parCtx = makeRunContext({
+      saveCheckpoint: (checkpoint) =>
+        Effect.sync(() => {
+          saveCalls += 1;
+          const { steps } = checkpoint as {
+            readonly steps?: Record<string, { status: string }>;
+          };
+          savedStepKeys.push(
+            Object.entries(steps ?? {})
+              .filter(([, s]) => s.status === "complete")
+              .map(([k]) => k)
+              .sort()
+          );
+        }),
+    });
+    const parOutcome = await Effect.runPromise(parallelHandler(parCtx));
+    expect(parOutcome.kind, "parallel completes").toBe("complete");
+    expect(saveCalls).toBeGreaterThan(0);
+    for (let i = 1; i < savedStepKeys.length; i += 1) {
+      const prev = savedStepKeys[i - 1] ?? [];
+      const curr = savedStepKeys[i] ?? [];
+      for (const key of prev) {
+        expect(curr, "checkpoints never regress settled steps").toContain(key);
+      }
+    }
+  });
+
+  it("enforces serialization, failure recording, cancellation precedence, root-only options, and closing chunk streams", async () => {
+    // 1. Non-JSON function write rejects with NonSerializableValueError and records step failed.
+    const badWriteStep = Step.create<null, string>({
+      execute: async (_input, ctx) => {
+        ctx.write(() => 1);
+        return "unreachable";
+      },
+      input: null,
+      name: "bad-write",
+    });
+    await expect(badWriteStep.run()).rejects.toThrow("not JSON-serializable");
+    expect(
+      badWriteStep.state.steps["bad-write"]?.status,
+      "step failure recorded for NonSerializableValueError"
+    ).toBe("failed");
+    await badWriteStep.dispose();
+
+    // 2. Child steps reject root-only now and channelHistoryCapacity options.
+    const parent = Step.create<null, null>({
+      execute: async () => null,
+      input: null,
+      name: "parent",
+      now: () => 100,
+    });
+    expect(() =>
+      parent.fork({
+        execute: async () => null,
+        input: null,
+        name: "child-now",
+        now: () => 200,
+      })
+    ).toThrow("root-scoped");
+    expect(() =>
+      parent.fork({
+        channelHistoryCapacity: 5,
+        execute: async () => null,
+        input: null,
+        name: "child-cap",
+      })
+    ).toThrow("root-scoped");
+    await parent.dispose();
+
+    // 3. Explicit step/workflow channelHistoryCapacity survives when workflowHandler omits it.
+    let stepCapacitySeen: number | undefined;
+    const stepCapHandler = workflowHandler(
+      () =>
+        Step.create<null, string>({
+          channelHistoryCapacity: 3,
+          execute: async () => "ok",
+          input: null,
+          name: "explicit-step-cap",
+        }),
+      {
+        onStart: (_runId, wf) => {
+          stepCapacitySeen = wf.root.channels.historyCapacity;
+        },
+      }
+    );
+    await Effect.runPromise(stepCapHandler(makeRunContext()));
+    expect(stepCapacitySeen, "factory step explicit capacity preserved").toBe(
+      3
+    );
+
+    let wfCapacitySeen: number | undefined;
+    const wfCapHandler = workflowHandler(
+      () =>
+        Workflow.create<null, string>({
+          channelHistoryCapacity: 4,
+          execute: async () => "ok",
+          input: null,
+          name: "explicit-wf-cap",
+        }),
+      {
+        onStart: (_runId, wf) => {
+          wfCapacitySeen = wf.root.channels.historyCapacity;
+        },
+      }
+    );
+    await Effect.runPromise(wfCapHandler(makeRunContext()));
+    expect(wfCapacitySeen, "workflow root explicit capacity preserved").toBe(4);
+
+    // 4. Aborting context.signal during checkpoints.finish() fails rather than returning yield.
+    let clock = 0;
+    const abortController = new AbortController();
+    const yieldAbortHandler = workflowHandler(
+      () =>
+        Workflow.create<null, string>({
+          execute: async (_input, ctx) => {
+            await ctx.invoke(
+              Step.create<null, string>({
+                execute: async () => {
+                  clock += 50;
+                  return "a";
+                },
+                input: null,
+                name: "a",
+              }),
+              null
+            );
+            await ctx.invoke(
+              Step.create<null, string>({
+                execute: async () => "b",
+                input: null,
+                name: "b",
+              }),
+              null
+            );
+            return "done";
+          },
+          input: null,
+          name: "yield-then-abort",
+        }),
+      {
+        checkpointMode: "streaming",
+        now: () => clock,
+        turnBudgetMs: 10,
+      }
+    );
+    const yieldAbortCtx = makeRunContext({
+      saveCheckpoint: () =>
+        Effect.sync(() => {
+          abortController.abort("cancelled-during-finish");
+        }),
+      signal: abortController.signal,
+    });
+    const yieldAbortExit = await Effect.runPromiseExit(
+      yieldAbortHandler(yieldAbortCtx)
+    );
+    expect(
+      Exit.isFailure(yieldAbortExit),
+      "aborted during finish fails instead of yielding"
+    ).toBe(true);
+
+    // 5. chunksFor() opened while parent scope is closing closes cleanly instead of hanging.
+    const closingStep = Step.create<null, null>({
+      execute: async () => null,
+      input: null,
+      name: "closing-chunks",
+    });
+    const { channels } = closingStep;
+    const closedStreamPromise = closingStep.dispose().then(async () => {
+      const stream = channels.chunksFor(closingStep.id);
+      const reader = stream.getReader();
+      return reader.read();
+    });
+    expect(
+      (await closedStreamPromise).done,
+      "chunksFor closes on disposal"
+    ).toBe(true);
+
+    // 6. Cancelled workflow remains cancelled even if a turn yields after cancel.
+    const cancelYieldWf = Workflow.create<null, string>({
+      execute: async (_input, ctx) => {
+        await ctx.invoke(
+          Step.create<null, string>({
+            execute: async () => "step-a",
+            input: null,
+            name: "a",
+          }),
+          null
+        );
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        await ctx.invoke(
+          Step.create<null, string>({
+            execute: async () => "step-b",
+            input: null,
+            name: "b",
+          }),
+          null
+        );
+        return "done";
+      },
+      input: null,
+      name: "cancel-vs-yield",
+    });
+    cancelYieldWf.root.executable.setTurnHooks({
+      afterStep: () => Effect.void,
+      beforeStep: (path) =>
+        path.includes("b")
+          ? Effect.fail(new TurnYieldSignal(path))
+          : Effect.void,
+      shouldYield: () => false,
+    });
+    const running = cancelYieldWf.run().catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    await cancelYieldWf.cancel("operator-cancelled");
+    await running;
+    expect(
+      cancelYieldWf.status,
+      "cancelled workflow stays cancelled after late TurnYieldSignal"
+    ).toBe("cancelled");
+    expect(cancelYieldWf.state.status).toBe("cancelled");
+    await cancelYieldWf.dispose();
   });
 });

@@ -143,7 +143,7 @@ const materialize = <I, O, X extends BaseContext>(
       if (options.now !== undefined) {
         made[workflowEffectAccessKey]().setDefaultClock(options.now);
       }
-      made.root.channels.setHistoryCapacity(channelHistoryCapacity);
+      made.root.configureDefaults({ channelHistoryCapacity });
       return made;
     },
   });
@@ -204,6 +204,9 @@ const resolveRunOutcome = <O>(
   signal: AbortSignal,
   transient: boolean
 ): Effect.Effect<RunOutcome, ErrorShape | NotJsonError> => {
+  if (signal.aborted) {
+    return Effect.fail(abortErrorShape(signal.reason));
+  }
   if (Either.isLeft(result)) {
     if (isTurnYieldSignal(result.left)) {
       return Effect.succeed({ kind: "yield" } satisfies RunOutcome);
@@ -218,9 +221,6 @@ const resolveRunOutcome = <O>(
       } satisfies RunOutcome);
     }
     return Effect.fail(errorToShape(result.left));
-  }
-  if (signal.aborted) {
-    return Effect.fail(abortErrorShape(signal.reason));
   }
   if (isBail(result.right)) {
     return Effect.succeed(bailedWith(result.right));

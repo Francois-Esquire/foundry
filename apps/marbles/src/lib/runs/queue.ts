@@ -131,6 +131,8 @@ const SETTLED_JOBS: ReadonlySet<string> = new Set([
   "cancelled",
 ]);
 
+const SUBMISSION_PRUNE_LIMIT = 8;
+
 const suspensionOf = (suspension: QueuedSuspension): Suspension => ({
   id: suspension.id,
   kind: suspension.kind,
@@ -290,22 +292,28 @@ export class RunQueue {
       throw new Error(`Definition "${name}" is not registered`);
     }
     await definition.registered;
-    await this.prunePreloaded();
+    await this.#preloaded.prune((id) => this.getRun(id), {
+      limit: SUBMISSION_PRUNE_LIMIT,
+    });
     const made = await definition.create(input, runId);
-    await this.#preloaded.stage(name, runId, made);
+    const staged = await this.#preloaded.stage(name, runId, made);
     let job: Job;
     try {
       job = await this.submit(name, stored, options);
     } catch (error) {
-      await this.#preloaded.dispose(runId);
+      if (staged) {
+        await this.#preloaded.dispose(runId, made);
+      }
       throw error;
     }
-    this.#preloaded.markSubmitted(runId);
+    if (staged) {
+      this.#preloaded.markSubmitted(runId, made);
+    }
     const deduplicated =
       options.idempotencyKey !== undefined &&
       (await this.getRun(runId)) === undefined;
-    if (deduplicated) {
-      await this.#preloaded.dispose(runId);
+    if (deduplicated && staged) {
+      await this.#preloaded.dispose(runId, made);
     }
     return { deduplicated, job };
   }
@@ -459,7 +467,7 @@ export class RunQueue {
 
   async stop(): Promise<void> {
     this.#unsubscribe();
-    await this.#preloaded.disposeAll();
+    await this.#preloaded.close();
     await this.#client.dispose();
   }
 

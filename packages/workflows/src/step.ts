@@ -53,6 +53,7 @@ function optionalMetadata(value: unknown): string | undefined {
 
 interface StepRuntime<I, X extends BaseContext> {
   channelHistoryCapacity: number | undefined;
+  readonly channelHistoryCapacityExplicit: boolean;
   readonly clock: ClockSlot;
   readonly config: Partial<ExecutableConfig> | undefined;
   readonly id: string;
@@ -164,6 +165,7 @@ export abstract class Step<
     }
     this.#runtime = {
       channelHistoryCapacity: spec.channelHistoryCapacity,
+      channelHistoryCapacityExplicit: spec.channelHistoryCapacity !== undefined,
       clock: createClockSlot(spec.now),
       config: spec.config,
       id: spec.id ?? generateId({ prefix: spec.name }),
@@ -313,6 +315,16 @@ export abstract class Step<
             })
           )
         : (() => {
+            if (runtime.clock.explicit) {
+              throw new Error(
+                `Step "${self.#specName}" cannot set "now" when bound to a parent step; clocks are root-scoped`
+              );
+            }
+            if (runtime.channelHistoryCapacityExplicit) {
+              throw new Error(
+                `Step "${self.#specName}" cannot set "channelHistoryCapacity" when bound to a parent step; channel history is root-scoped`
+              );
+            }
             const parentS = parent.#s;
             const snapshot = parentS.snapshot.fork();
             const channels = parentS.channels.fork();
@@ -416,7 +428,10 @@ export abstract class Step<
     if (options.now !== undefined && !runtime.clock.explicit) {
       runtime.clock.current = options.now;
     }
-    if (options.channelHistoryCapacity !== undefined) {
+    if (
+      options.channelHistoryCapacity !== undefined &&
+      !runtime.channelHistoryCapacityExplicit
+    ) {
       if (this.#substrate) {
         this.#substrate.channels.setHistoryCapacity(
           options.channelHistoryCapacity
@@ -810,13 +825,19 @@ export abstract class Step<
     if (value === undefined) {
       return;
     }
+    let serialized: string | undefined;
     try {
-      JSON.stringify(value);
+      serialized = JSON.stringify(value);
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       throw new NonSerializableValueError(
         `${where}: value is not JSON-serializable (${reason})`,
         { cause: err }
+      );
+    }
+    if (serialized === undefined) {
+      throw new NonSerializableValueError(
+        `${where}: value is not JSON-serializable (JSON.stringify returned undefined)`
       );
     }
   }

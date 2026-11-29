@@ -572,6 +572,11 @@ export abstract class Workflow<
       }).pipe(
         Effect.catchAll((err) =>
           Effect.gen(function* () {
+            const currentStatus = yield* SubscriptionRef.get(self.#status);
+            if (currentStatus === "cancelled") {
+              return yield* Effect.fail(err);
+            }
+
             if (isTurnYieldSignal(err)) {
               yield* SubscriptionRef.update(self.#state, (row) => ({
                 ...row,
@@ -603,10 +608,6 @@ export abstract class Workflow<
               return err.bail;
             }
 
-            const currentStatus = yield* SubscriptionRef.get(self.#status);
-            if (currentStatus === "cancelled") {
-              return yield* Effect.fail(err);
-            }
             yield* self.#settle({
               eventMetric: "workflow.failures",
               result: { error: err, status: "failed" },

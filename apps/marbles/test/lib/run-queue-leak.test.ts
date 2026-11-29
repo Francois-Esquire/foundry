@@ -156,7 +156,7 @@ describe("RunQueue preloaded workflow lifecycle", () => {
         pool: "default",
         runId: "rn-conc-1",
       });
-      await firstCommitEntered;
+      await Promise.race([firstCommitEntered, firstRun]);
 
       const secondRun = queue.run("conc", "two", {
         links: {},
@@ -182,6 +182,7 @@ describe("RunQueue preloaded workflow lifecycle", () => {
       expect(factoryCalls.get("rn-conc-1")).toBe(1);
       expect(factoryCalls.get("rn-conc-2")).toBe(1);
     } finally {
+      unblockFirstCommit();
       await queue.stop();
     }
   });
@@ -244,5 +245,125 @@ describe("RunQueue preloaded workflow lifecycle", () => {
     } finally {
       await queue.stop();
     }
+  });
+
+  test("preserves the original staged preload when a duplicate runId is submitted with different input", async () => {
+    const store = await Effect.runPromise(makeMemoryQueueStore);
+    const queue = new RunQueue(store);
+    await queue.pause();
+
+    const created: Workflow<unknown, string>[] = [];
+    queue.register("idem-same-runid", (input) => {
+      const wf = Workflow.create<unknown, string>({
+        execute: async () => `ran:${String(input)}`,
+        input,
+        name: "idem-same-runid",
+      });
+      created.push(wf);
+      return wf;
+    });
+
+    try {
+      await queue.run("idem-same-runid", "first-input", {
+        idempotencyKey: "k-same-runid",
+        links: {},
+        pool: "default",
+        runId: "rn-same-1",
+      });
+      await queue.run("idem-same-runid", "second-input", {
+        idempotencyKey: "k-same-runid",
+        links: {},
+        pool: "default",
+        runId: "rn-same-1",
+      });
+
+      expect(created).toHaveLength(2);
+      const secondReader = created[1]?.root.channelStream.getReader();
+      expect((await secondReader?.read())?.done).toBe(true);
+
+      await queue.resume();
+      const settled = await queue.settled("rn-same-1");
+      expect(settled).toEqual({ status: "complete", value: "ran:first-input" });
+    } finally {
+      await queue.stop();
+    }
+  });
+
+  test("bounds per-submission preload pruning and disposes runnables staged after stop() begins", async () => {
+    const inner = await Effect.runPromise(makeMemoryQueueStore);
+    let getRunReads = 0;
+    const store: QueueStoreService = {
+      ...inner,
+      getRun: (id) => {
+        getRunReads += 1;
+        return inner.getRun(id);
+      },
+    };
+    const queue = new RunQueue(store);
+    await queue.pause();
+
+    queue.register("bounded-prune", (input) =>
+      Workflow.create<unknown, string>({
+        execute: async () => String(input),
+        input,
+        name: "bounded-prune",
+      })
+    );
+
+    try {
+      for (let i = 0; i < 25; i += 1) {
+        await queue.run("bounded-prune", `in-${i}`, {
+          links: {},
+          pool: "default",
+          runId: `rn-prune-${i}`,
+        });
+      }
+      // Full O(N^2) sweep would issue 300 reads for 25 runs; bounded sweep (limit 8) stays well below.
+      expect(getRunReads).toBeLessThan(200);
+    } finally {
+      await queue.stop();
+    }
+
+    const store2 = await Effect.runPromise(makeMemoryQueueStore);
+    const queue2 = new RunQueue(store2);
+    await queue2.pause();
+
+    let releaseFactory!: () => void;
+    const factoryGate = new Promise<void>((resolve) => {
+      releaseFactory = resolve;
+    });
+    let factoryEntered!: () => void;
+    const factoryEnteredPromise = new Promise<void>((resolve) => {
+      factoryEntered = resolve;
+    });
+    let lateWorkflow: Workflow<unknown, string> | undefined;
+
+    queue2.register("slow-factory", async (input) => {
+      factoryEntered();
+      await factoryGate;
+      lateWorkflow = Workflow.create<unknown, string>({
+        execute: async () => String(input),
+        input,
+        name: "slow-factory",
+      });
+      return lateWorkflow;
+    });
+
+    const pendingRun = queue2
+      .run("slow-factory", "late", {
+        links: {},
+        pool: "default",
+        runId: "rn-late-stop",
+      })
+      .catch(() => undefined);
+
+    await factoryEnteredPromise;
+    const stopping = queue2.stop();
+    releaseFactory();
+    await Promise.all([pendingRun, stopping]);
+
+    expect(lateWorkflow).toBeDefined();
+    const reader = lateWorkflow?.root.channelStream.getReader();
+    expect((await reader?.read())?.done).toBe(true);
   });
 });

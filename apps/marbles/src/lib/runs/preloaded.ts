@@ -11,6 +11,7 @@ interface PreloadedEntry {
 export class PreloadedRuns {
   readonly #entries = new Map<string, PreloadedEntry>();
   readonly #instanceId: string;
+  #closed = false as boolean;
 
   constructor(instanceId: string) {
     this.#instanceId = instanceId;
@@ -20,17 +21,24 @@ export class PreloadedRuns {
     definition: string,
     runId: string,
     runnable: Runnable<unknown, unknown, BaseContext>
-  ): Promise<void> {
-    const previous = this.#entries.get(runId);
-    this.#entries.set(runId, { definition, runnable, status: "pending" });
-    if (previous !== undefined && previous.runnable !== runnable) {
-      await previous.runnable.dispose({ abort: false }).catch(() => undefined);
+  ): Promise<boolean> {
+    if (this.#closed || this.#entries.has(runId)) {
+      await runnable.dispose({ abort: false }).catch(() => undefined);
+      return false;
     }
+    this.#entries.set(runId, { definition, runnable, status: "pending" });
+    return true;
   }
 
-  markSubmitted(runId: string): void {
+  markSubmitted(
+    runId: string,
+    expected?: Runnable<unknown, unknown, BaseContext>
+  ): void {
     const entry = this.#entries.get(runId);
-    if (entry !== undefined) {
+    if (
+      entry !== undefined &&
+      (expected === undefined || entry.runnable === expected)
+    ) {
       entry.status = "submitted";
     }
   }
@@ -47,9 +55,15 @@ export class PreloadedRuns {
     return entry.runnable as Runnable<I, O, X>;
   }
 
-  async dispose(runId: string): Promise<void> {
+  async dispose(
+    runId: string,
+    expected?: Runnable<unknown, unknown, BaseContext>
+  ): Promise<void> {
     const entry = this.#entries.get(runId);
-    if (entry === undefined) {
+    if (
+      entry === undefined ||
+      (expected !== undefined && entry.runnable !== expected)
+    ) {
       return;
     }
     this.#entries.delete(runId);
@@ -62,6 +76,11 @@ export class PreloadedRuns {
     await Promise.allSettled(
       pending.map((entry) => entry.runnable.dispose({ abort: false }))
     );
+  }
+
+  close(): Promise<void> {
+    this.#closed = true;
+    return this.disposeAll();
   }
 
   observe(event: QueueEvent): void {
@@ -92,11 +111,20 @@ export class PreloadedRuns {
   }
 
   async prune(
-    readRun: (runId: string) => Promise<Run | undefined>
+    readRun: (runId: string) => Promise<Run | undefined>,
+    options?: { readonly limit?: number }
   ): Promise<void> {
-    const submitted = [...this.#entries.entries()].filter(
-      ([, entry]) => entry.status === "submitted"
-    );
+    const limit = options?.limit;
+    const submitted: [string, PreloadedEntry][] = [];
+    for (const pair of this.#entries.entries()) {
+      if (pair[1].status !== "submitted") {
+        continue;
+      }
+      submitted.push(pair);
+      if (limit !== undefined && submitted.length >= limit) {
+        break;
+      }
+    }
     if (submitted.length === 0) {
       return;
     }
@@ -114,6 +142,11 @@ export class PreloadedRuns {
         if (!this.#stillOwnedLocally(stored)) {
           this.#entries.delete(runId);
           await entry.runnable.dispose({ abort: false }).catch(() => undefined);
+          return;
+        }
+        if (limit !== undefined) {
+          this.#entries.delete(runId);
+          this.#entries.set(runId, entry);
         }
       })
     );

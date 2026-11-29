@@ -17,7 +17,7 @@ import { isJsonValue } from "../json-value";
 import { parseDuration, toSchedule } from "../retry-schedule";
 import type { Step, StepContext } from "../step";
 import type { Bail, Duration, RetryPolicy, Unsubscribe } from "../types";
-import { isBail, StepBailError } from "../types";
+import { isBail, isNonSerializableValueError, StepBailError } from "../types";
 import type { Channels, SuspensionRequest, SuspensionState } from "./channels";
 import type { Composer, ParallelEntry, ParallelOptions } from "./composer";
 
@@ -424,7 +424,8 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
           } else {
             yield* runChild.pipe(
               Effect.catchIf(
-                (err) => !isControlSignal(err),
+                (err) =>
+                  !(isControlSignal(err) || isNonSerializableValueError(err)),
                 () => Effect.void
               )
             );
@@ -619,7 +620,12 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
         ? oneAttempt.pipe(
             Effect.retry({
               schedule,
-              while: (error) => !(isControlSignal(error) || self.aborted),
+              while: (error) =>
+                !(
+                  isControlSignal(error) ||
+                  isNonSerializableValueError(error) ||
+                  self.aborted
+                ),
             })
           )
         : oneAttempt;

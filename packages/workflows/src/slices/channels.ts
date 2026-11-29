@@ -99,6 +99,10 @@ export class Channels<S = unknown> {
     this.#snapshot = args.snapshot;
   }
 
+  /**
+   * Lazily subscribes to the channel message log; replay for late readers is
+   * bounded by `historyCapacity` (0 disables pre-subscription replay).
+   */
   get stream(): ReadableStream<ChannelMessage<S>> {
     this.#stream ??= this.subscribe();
     return this.#stream;
@@ -553,7 +557,12 @@ export class Channels<S = unknown> {
       },
       start(controller) {
         controllerRef = controller;
-        if (closed || signal?.aborted) {
+        if (closed) {
+          controller.close();
+          controllerRef = null;
+          return;
+        }
+        if (signal?.aborted) {
           close();
           return;
         }

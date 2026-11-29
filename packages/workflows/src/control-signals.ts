@@ -1,8 +1,4 @@
 import type { SuspensionState } from "./schema";
-import {
-  isNonSerializableValueError,
-  type NonSerializableValueError,
-} from "./types";
 
 export class WorkflowControlSignal extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -54,7 +50,5 @@ export class CheckpointFailure<
 export const isCheckpointFailure = (e: unknown): e is CheckpointFailure =>
   e instanceof CheckpointFailure;
 
-export const isControlSignal = (
-  e: unknown
-): e is WorkflowControlSignal | NonSerializableValueError =>
-  e instanceof WorkflowControlSignal || isNonSerializableValueError(e);
+export const isControlSignal = (e: unknown): e is WorkflowControlSignal =>
+  e instanceof WorkflowControlSignal;
