@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Tasks } from "@foundry/tasks";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Catalog } from "~/authoring/catalog";
 import { createEngine } from "~/create";
 import { fileIdentity, queuedFiles } from "~/database/client";
@@ -194,6 +194,40 @@ describe("the published Engine", () => {
       expect(engine).toBeInstanceOf(LibEntryEngine);
     } finally {
       await engine.dispose();
+    }
+  });
+
+  it("keeps and disposes the default price feed when options explicitly pass priceFeed: undefined", async () => {
+    const seenUrls: string[] = [];
+    const seenSignals: AbortSignal[] = [];
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input, init) => {
+        seenUrls.push(String(input));
+        const signal = init?.signal ?? undefined;
+        if (signal) {
+          seenSignals.push(signal);
+        }
+        return new Promise<Response>((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        });
+      });
+    try {
+      const engine = published(undefined, "explicit-undefined-price-feed", {
+        environment: {
+          FOUNDRY_MODELS_DEV_URL: "https://prices.test/api.json",
+        },
+        priceFeed: undefined,
+      });
+      await vi.waitFor(() =>
+        expect(seenUrls).toContain("https://prices.test/api.json")
+      );
+      expect(seenSignals).toHaveLength(1);
+      expect(seenSignals[0]?.aborted).toBe(false);
+      await engine.dispose();
+      expect(seenSignals[0]?.aborted).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
     }
   });
 });

@@ -39,6 +39,8 @@ export {
   type ModuleInstallations,
 } from "./installations";
 export {
+  decodeProcessHolder,
+  encodeProcessHolder,
   type ModuleOwnershipPolicy,
   type ResolvedModuleOwnership,
   resolveModuleOwnership,
@@ -66,10 +68,6 @@ export {
   ModuleProgramSupervisorError,
   type ModuleProgramSupervisorErrorCode,
 } from "./program-supervisor";
-export {
-  decodeProcessHolder,
-  encodeProcessHolder,
-} from "./program-teardown";
 export {
   type CreateModuleRuntimeRecoveryOptions,
   createModuleRuntimeRecovery,

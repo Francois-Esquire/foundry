@@ -1,5 +1,4 @@
 import type { ContentId } from "@foundry/artifacts";
-import type { Timestamp } from "@foundry/lib/time";
 import type { ContainerLifetime } from "@foundry/sandbox";
 import type { ModuleAccess } from "../access";
 import type {
@@ -24,6 +23,7 @@ import type {
   ModuleSelectedCheckouts,
   PreparedInstallationFiles,
 } from "./files";
+import type { ResolvedModuleOwnership } from "./ownership";
 
 export interface ModuleActivationInput {
   readonly installation: Installation;
@@ -76,9 +76,8 @@ export interface ModuleProgramSupervisor {
   failStart(input: {
     readonly installationId: InstallationId;
     readonly expectedGeneration: number;
-    readonly expectedHolder?: string | null;
-    readonly expectedLeaseExpiresAt?: Timestamp | null;
   }): Promise<void>;
+  readonly ownership: ResolvedModuleOwnership;
   release(input: {
     readonly installationId: InstallationId;
     readonly expectedGeneration: number;
@@ -106,8 +105,10 @@ export interface ModuleProgramSupervisor {
   stop(input: {
     readonly installationId: InstallationId;
     readonly expectedGeneration?: number;
-    readonly expectedHolder?: string | null;
-    readonly expectedLeaseExpiresAt?: Timestamp | null;
+    readonly reason: string;
+  }): Promise<void>;
+  takeOver(input: {
+    readonly installation: Installation;
     readonly reason: string;
   }): Promise<void>;
   viewEndpoint(input: { readonly installationId: InstallationId }): Promise<{

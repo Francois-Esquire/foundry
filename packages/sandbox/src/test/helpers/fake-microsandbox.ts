@@ -40,7 +40,7 @@ export interface FakeExec {
 
 class SandboxNotFoundError extends Error {}
 
-interface FakeRuntime {
+export interface FakeRuntime {
   failNextDirectoryRead: boolean;
   failNextRename: boolean;
   readonly failRemove: Set<string>;
@@ -55,32 +55,34 @@ interface FakeRuntime {
   readonly vms: Map<string, FakeVm>;
 }
 
-export const runtime: FakeRuntime = {
-  failNextDirectoryRead: false,
-  failNextRename: false,
-  failRemove: new Set<string>(),
-  installed: true,
-  installFails: false,
-  installs: [],
-  launching: undefined,
-  noStdin: false,
-  reset() {
-    this.failNextDirectoryRead = false;
-    this.failNextRename = false;
-    this.failRemove.clear();
-    this.installFails = false;
-    this.installed = true;
-    this.installs.length = 0;
-    this.launching = undefined;
-    this.noStdin = false;
-    this.umountFails = false;
-    this.version = "0.7.16";
-    this.vms.clear();
-  },
-  umountFails: false,
-  version: "0.7.16",
-  vms: new Map(),
-};
+function createRuntime(): FakeRuntime {
+  return {
+    failNextDirectoryRead: false,
+    failNextRename: false,
+    failRemove: new Set<string>(),
+    installed: true,
+    installFails: false,
+    installs: [],
+    launching: undefined,
+    noStdin: false,
+    reset() {
+      this.failNextDirectoryRead = false;
+      this.failNextRename = false;
+      this.failRemove.clear();
+      this.installFails = false;
+      this.installed = true;
+      this.installs.length = 0;
+      this.launching = undefined;
+      this.noStdin = false;
+      this.umountFails = false;
+      this.version = "0.7.16";
+      this.vms.clear();
+    },
+    umountFails: false,
+    version: "0.7.16",
+    vms: new Map(),
+  };
+}
 
 function recorder<T extends object>(
   target: Recorded,
@@ -142,44 +144,50 @@ function entryKind(entry: {
   return entry.isFile() ? "file" : "other";
 }
 
-const guestFiles = {
-  async list(path: string) {
-    if (runtime.failNextDirectoryRead) {
-      runtime.failNextDirectoryRead = false;
-      throw new Error("directory observation failed");
-    }
-    return Promise.all(
-      (await readdir(path, { withFileTypes: true })).map(async (entry) => ({
-        kind: entryKind(entry),
-        mode: (await lstat(join(path, entry.name))).mode,
-        path: join(path, entry.name),
-      }))
-    );
-  },
-  async mkdir(path: string) {
-    await mkdir(path, { recursive: true });
-  },
-  read: (path: string) => readFile(path),
-  remove: (path: string) => unlink(path),
-  async rename(from: string, to: string) {
-    if (runtime.failNextRename) {
-      runtime.failNextRename = false;
-      throw new Error("replacement failed");
-    }
-    await rename(from, to);
-  },
-  async stat(path: string) {
-    const info = await stat(path);
-    return { kind: info.isDirectory() ? "directory" : "file", mode: info.mode };
-  },
-  write: (path: string, bytes: Uint8Array) => writeFile(path, bytes),
-};
+function guestFilesOf(runtime: FakeRuntime) {
+  return {
+    async list(path: string) {
+      if (runtime.failNextDirectoryRead) {
+        runtime.failNextDirectoryRead = false;
+        throw new Error("directory observation failed");
+      }
+      return Promise.all(
+        (await readdir(path, { withFileTypes: true })).map(async (entry) => ({
+          kind: entryKind(entry),
+          mode: (await lstat(join(path, entry.name))).mode,
+          path: join(path, entry.name),
+        }))
+      );
+    },
+    async mkdir(path: string) {
+      await mkdir(path, { recursive: true });
+    },
+    read: (path: string) => readFile(path),
+    remove: (path: string) => unlink(path),
+    async rename(from: string, to: string) {
+      if (runtime.failNextRename) {
+        runtime.failNextRename = false;
+        throw new Error("replacement failed");
+      }
+      await rename(from, to);
+    },
+    async stat(path: string) {
+      const info = await stat(path);
+      return {
+        kind: info.isDirectory() ? "directory" : "file",
+        mode: info.mode,
+      };
+    },
+    write: (path: string, bytes: Uint8Array) => writeFile(path, bytes),
+  };
+}
 
 type Event =
   | { readonly data: Uint8Array; readonly kind: "stderr" | "stdout" }
   | { readonly code: number; readonly kind: "exited" };
 
 async function emulated(
+  runtime: FakeRuntime,
   cmd: string,
   args: string[]
 ): Promise<Event[] | undefined> {
@@ -213,7 +221,7 @@ async function emulated(
   return undefined;
 }
 
-function execHandle(record: FakeExec) {
+function execHandle(runtime: FakeRuntime, record: FakeExec) {
   const queue: Event[] = [];
   let wake: (() => void) | undefined;
   let ended = false;
@@ -227,7 +235,7 @@ function execHandle(record: FakeExec) {
     wake?.();
   };
   const exit = Promise.withResolvers<{ code: number }>();
-  const started = emulated(record.cmd, record.args).then((events) => {
+  const started = emulated(runtime, record.cmd, record.args).then((events) => {
     if (events !== undefined) {
       for (const event of events) {
         push(event);
@@ -311,7 +319,7 @@ function stdinMode(options: Recorded): FakeExec["stdin"] {
   return options.stdinNull === undefined ? undefined : "null";
 }
 
-function native(vm: FakeVm) {
+function native(runtime: FakeRuntime, vm: FakeVm) {
   return {
     async execStreamWith(
       cmd: string,
@@ -335,9 +343,9 @@ function native(vm: FakeVm) {
       if (launching !== undefined) {
         await launching;
       }
-      return execHandle(record);
+      return execHandle(runtime, record);
     },
-    fs: () => guestFiles,
+    fs: () => guestFilesOf(runtime),
     stop() {
       vm.status = "stopped";
       return Promise.resolve();
@@ -349,7 +357,7 @@ function native(vm: FakeVm) {
   };
 }
 
-function builder(name: string) {
+function builder(runtime: FakeRuntime, name: string) {
   const config: Recorded = {};
   const network: Recorded = {};
   const mounts: FakeVm["mounts"] = [];
@@ -386,7 +394,7 @@ function builder(name: string) {
             status: "running",
           };
           runtime.vms.set(name, vm);
-          return Promise.resolve(native(vm));
+          return Promise.resolve(native(runtime, vm));
         };
       }
       return object[key];
@@ -400,59 +408,65 @@ function matches(vm: FakeVm, labels: Record<string, string>): boolean {
   );
 }
 
-export const sdk = {
-  installRuntime(options: unknown, pinned: unknown) {
-    runtime.installs.push([options, pinned]);
-    return runtime.installFails
-      ? Promise.reject(new Error("download failed"))
-      : Promise.resolve({});
-  },
-  isRuntimeInstalled: () => runtime.installed,
-  resolveRuntime: () => ({ msbPath: "/runtime/msb" }),
-  resolveRuntimeVersion: () => Promise.resolve(runtime.version),
-  Sandbox: {
-    builder,
-    get(name: string) {
-      const vm = runtime.vms.get(name);
-      if (vm === undefined) {
-        return Promise.reject(new SandboxNotFoundError(name));
-      }
-      return Promise.resolve({
-        stop() {
-          vm.status = "stopped";
-          return Promise.resolve();
-        },
-      });
+export function createFakeMicrosandbox() {
+  const runtime = createRuntime();
+  const sdk = {
+    installRuntime(options: unknown, pinned: unknown) {
+      runtime.installs.push([options, pinned]);
+      return runtime.installFails
+        ? Promise.reject(new Error("download failed"))
+        : Promise.resolve({});
     },
-    listWith(configure: (list: object) => object) {
-      const query: Recorded = {};
-      configure(recorder(query));
-      const labels =
-        (query.labels?.[0] as Record<string, string> | undefined) ?? {};
-      const limit =
-        (query.limit?.[0] as number | undefined) ?? Number.POSITIVE_INFINITY;
-      const offset = Number(query.cursor?.[0] ?? 0);
-      const all = [...runtime.vms.values()].filter((vm) => matches(vm, labels));
-      const page = all.slice(offset, offset + Math.min(limit, 1));
-      const end = offset + page.length;
-      return Promise.resolve({
-        ...(end < all.length ? { nextCursor: String(end) } : {}),
-        sandboxes: page.map((vm) => ({
-          config: () => ({ labels: { ...vm.labels, odd: 1 } }),
-          name: vm.name,
-          status: vm.status,
-        })),
-      });
+    isRuntimeInstalled: () => runtime.installed,
+    resolveRuntime: () => ({ msbPath: "/runtime/msb" }),
+    resolveRuntimeVersion: () => Promise.resolve(runtime.version),
+    Sandbox: {
+      builder: (name: string) => builder(runtime, name),
+      get(name: string) {
+        const vm = runtime.vms.get(name);
+        if (vm === undefined) {
+          return Promise.reject(new SandboxNotFoundError(name));
+        }
+        return Promise.resolve({
+          stop() {
+            vm.status = "stopped";
+            return Promise.resolve();
+          },
+        });
+      },
+      listWith(configure: (list: object) => object) {
+        const query: Recorded = {};
+        configure(recorder(query));
+        const labels =
+          (query.labels?.[0] as Record<string, string> | undefined) ?? {};
+        const limit =
+          (query.limit?.[0] as number | undefined) ?? Number.POSITIVE_INFINITY;
+        const offset = Number(query.cursor?.[0] ?? 0);
+        const all = [...runtime.vms.values()].filter((vm) =>
+          matches(vm, labels)
+        );
+        const page = all.slice(offset, offset + Math.min(limit, 1));
+        const end = offset + page.length;
+        return Promise.resolve({
+          ...(end < all.length ? { nextCursor: String(end) } : {}),
+          sandboxes: page.map((vm) => ({
+            config: () => ({ labels: { ...vm.labels, odd: 1 } }),
+            name: vm.name,
+            status: vm.status,
+          })),
+        });
+      },
+      remove(name: string) {
+        if (runtime.failRemove.has(name)) {
+          return Promise.reject(new Error("still running"));
+        }
+        if (!runtime.vms.delete(name)) {
+          return Promise.reject(new SandboxNotFoundError(name));
+        }
+        return Promise.resolve();
+      },
     },
-    remove(name: string) {
-      if (runtime.failRemove.has(name)) {
-        return Promise.reject(new Error("still running"));
-      }
-      if (!runtime.vms.delete(name)) {
-        return Promise.reject(new SandboxNotFoundError(name));
-      }
-      return Promise.resolve();
-    },
-  },
-  SandboxNotFoundError,
-};
+    SandboxNotFoundError,
+  };
+  return { runtime, sdk };
+}

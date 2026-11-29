@@ -5,11 +5,26 @@ import {
 } from "ai";
 import type { ModelKind, ProviderModelDefinition } from "../model-definition";
 import type { Provider } from "../provider";
+import {
+  composeAbortSignal,
+  fetchWithHeaders,
+  type HttpDiscoveryOptions,
+  type HttpFetch,
+  type HttpHeaderSource,
+  parseOrigin,
+  resolveHeaders,
+} from "./http";
 import { parseVercelRest } from "./vercel/listing";
+
+export type { HttpDiscoveryOptions, HttpFetch, HttpHeaderSource } from "./http";
 
 export interface VercelProviderConfig {
   apiKey?: string;
+  available?: boolean;
   baseURL?: string;
+  fetch?: HttpFetch;
+  headers?: HttpHeaderSource;
+  timeoutMs?: number;
 }
 
 export interface VercelProviderOptions {
@@ -24,14 +39,19 @@ const TRAILING_SLASHES = /\/+$/;
 
 export async function vercelModels(
   config: VercelProviderConfig = {},
-  { signal }: { readonly signal?: AbortSignal } = {}
+  options: HttpDiscoveryOptions = {}
 ): Promise<ProviderModelDefinition[]> {
   const url = new URL(config.baseURL ?? VERCEL_GATEWAY_BASE_URL);
   url.pathname = `${url.pathname.replace(TRAILING_SLASHES, "")}/models`;
-  const response = await fetch(url.toString(), {
-    headers: config.apiKey?.trim()
-      ? { Authorization: `Bearer ${config.apiKey}` }
-      : {},
+  const fetchImpl = options.fetch ?? config.fetch ?? globalThis.fetch;
+  const signal = composeAbortSignal(
+    options.signal,
+    options.timeoutMs ?? config.timeoutMs
+  );
+  const headers = await resolveHeaders(config.apiKey, config.headers, signal);
+  signal?.throwIfAborted();
+  const response = await fetchImpl(url.toString(), {
+    headers,
     ...(signal ? { signal } : {}),
   });
   if (!response.ok) {
@@ -52,6 +72,9 @@ export function vercelProvider(options: VercelProviderOptions = {}): Provider {
 
   return {
     get available() {
+      if (config.available !== undefined) {
+        return config.available;
+      }
       return Boolean(config.apiKey?.trim());
     },
     ...(options.defaults ? { defaults: options.defaults } : {}),
@@ -68,5 +91,20 @@ export function vercelProvider(options: VercelProviderOptions = {}): Provider {
 }
 
 function build(config: VercelProviderConfig) {
-  return createGateway({ apiKey: config.apiKey, baseURL: config.baseURL });
+  const needsWrappedFetch =
+    config.headers !== undefined || config.timeoutMs !== undefined;
+  const fetch = needsWrappedFetch
+    ? fetchWithHeaders({
+        allowedOrigin: parseOrigin(config.baseURL ?? VERCEL_GATEWAY_BASE_URL),
+        baseFetch: config.fetch,
+        headers: config.headers,
+        timeoutMs: config.timeoutMs,
+      })
+    : (config.fetch as typeof globalThis.fetch | undefined);
+
+  return createGateway({
+    apiKey: config.apiKey,
+    baseURL: config.baseURL,
+    ...(fetch ? { fetch } : {}),
+  });
 }

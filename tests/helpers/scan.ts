@@ -79,6 +79,9 @@ export function readManifest(packageDir: string): PackageManifest {
   ) as PackageManifest;
 }
 
+export const TESTING_SUBPATH = "./testing";
+export const TESTING_TARGET = "./src/test/helpers/index.ts";
+
 export function resolveExportTarget(target: unknown): string | undefined {
   if (typeof target === "string") {
     return target;

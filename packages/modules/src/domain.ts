@@ -37,7 +37,7 @@ export const moduleIdSchema = z
 export type ModuleId = z.infer<typeof moduleIdSchema>;
 
 export const INSTALLATION_STATUSES = [
-  "disabled",
+  "idle",
   "starting",
   "active",
   "detached",
@@ -158,6 +158,7 @@ export function createDisabledInstallation(input: {
     containerId: null,
     contentId: input.version.contentId,
     createdAt: input.now,
+    enabled: false,
     generation: 0,
     holder: null,
     id: installationIdSchema.parse(input.id),
@@ -165,7 +166,7 @@ export function createDisabledInstallation(input: {
     moduleId: input.version.moduleId,
     runtimeInstanceId: null,
     startAttempts: 0,
-    status: "disabled",
+    status: "idle",
     updatedAt: input.now,
   });
 }

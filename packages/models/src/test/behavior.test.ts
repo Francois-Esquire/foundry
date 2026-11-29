@@ -1,6 +1,7 @@
+import { spawn } from "node:child_process";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
-import type { LanguageModelV4 } from "@ai-sdk/provider";
+import type { LanguageModelV4, LanguageModelV4Usage } from "@ai-sdk/provider";
 import type { HarnessPermissionRequest } from "@foundry/core/agents";
 import { Models, ModelsEventEmitter } from "@foundry/models";
 import { createClaudeCodeDriver } from "@foundry/models/providers/claude-code";
@@ -9,8 +10,17 @@ import {
   createCodexDriver,
 } from "@foundry/models/providers/codex";
 import { createPiDriver } from "@foundry/models/providers/pi";
+import { MockLanguageModelV4 } from "ai/test";
 import type { ClaudeCodeSettings } from "ai-sdk-provider-claude-code";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { deferredLanguageModel } from "../deferred-language-model";
+import {
+  CliLineChannel,
+  type CliLineChannelCloseReason,
+  type CliProcess,
+  drainDeliveryOnExit,
+} from "../providers/harness/cli-process";
+import { nodeCliProcess } from "../providers/harness/node-cli-process";
 import { collect, FakeAppServer, runOptions } from "./helpers/fake-app-server";
 import { alive, type FakeCli, fakeCodexCli } from "./helpers/fake-cli";
 import { FakePi } from "./helpers/fake-pi";
@@ -443,5 +453,300 @@ describe("Codex app-servers", () => {
       'Provider "codex" is disposed and takes no calls'
     );
     expect(fake.pids()).toEqual([]);
+  });
+});
+
+describe("deferred language models", () => {
+  const usage: LanguageModelV4Usage = {
+    inputTokens: {
+      cacheRead: undefined,
+      cacheWrite: undefined,
+      noCache: 1,
+      total: 1,
+    },
+    outputTokens: { reasoning: undefined, text: 1, total: 1 },
+  };
+  const mockModel = (modelId: string): LanguageModelV4 =>
+    new MockLanguageModelV4({
+      doGenerate: () =>
+        Promise.resolve({
+          content: [{ text: "ok", type: "text" }],
+          finishReason: { raw: undefined, unified: "stop" },
+          usage,
+          warnings: [],
+        }),
+      modelId,
+    });
+
+  it("retries after async or synchronous open() failures and caches once opened", async () => {
+    let asyncAttempts = 0;
+    const underlying = mockModel("deferred/m");
+    const asyncDeferred = deferredLanguageModel(
+      "test",
+      "deferred/m",
+      async () => {
+        asyncAttempts += 1;
+        if (asyncAttempts === 1) {
+          throw new Error("transient init failure");
+        }
+        return underlying;
+      }
+    );
+
+    await expect(
+      asyncDeferred.doGenerate({ prompt: [] }),
+      "first async open fails"
+    ).rejects.toThrow("transient init failure");
+    const retried = await asyncDeferred.doGenerate({ prompt: [] });
+    expect(retried.content, "second async open succeeds").toEqual([
+      { text: "ok", type: "text" },
+    ]);
+    await asyncDeferred.doGenerate({ prompt: [] });
+    expect(asyncAttempts, "resolved model is cached").toBe(2);
+
+    let syncAttempts = 0;
+    const syncDeferred = deferredLanguageModel("test", "deferred/sync", () => {
+      syncAttempts += 1;
+      if (syncAttempts === 1) {
+        throw new Error("sync boom");
+      }
+      return Promise.resolve(mockModel("deferred/sync"));
+    });
+
+    await expect(
+      syncDeferred.doGenerate({ prompt: [] }),
+      "sync throw surfaces"
+    ).rejects.toThrow("sync boom");
+    await expect(
+      syncDeferred.doGenerate({ prompt: [] }),
+      "recovers after sync throw"
+    ).resolves.toMatchObject({ content: [{ text: "ok", type: "text" }] });
+    expect(syncAttempts, "retried once").toBe(2);
+  });
+});
+
+describe("CLI line transport", () => {
+  it("drains queued stdout lines on early exit, bounds hung stdout/delivery drains, and enforces per-line limits", async () => {
+    const encoder = new TextEncoder();
+
+    const drainedLines: string[] = [];
+    const drainedReasons: (CliLineChannelCloseReason | undefined)[] = [];
+    const exitDeferred = Promise.withResolvers<{
+      readonly exitCode: number | null;
+    }>();
+    let stdoutController!: ReadableStreamDefaultController<Uint8Array>;
+    let stderrCanceled = false;
+    const exitingChild: CliProcess = {
+      exited: exitDeferred.promise,
+      kill: vi.fn(),
+      stderr: new ReadableStream<Uint8Array>({
+        cancel: () => {
+          stderrCanceled = true;
+        },
+        start: () => undefined,
+      }),
+      stdin: new WritableStream<Uint8Array>(),
+      stdout: new ReadableStream<Uint8Array>({
+        start: (controller) => {
+          stdoutController = controller;
+        },
+      }),
+    };
+
+    const drainChannel = new CliLineChannel(exitingChild, {
+      exitDrainTimeoutMs: 500,
+      label: "Test CLI",
+      maxLineBytes: 1024,
+      onClose: (_error, reason) => {
+        drainedReasons.push(reason);
+      },
+      onLine: (line) => {
+        drainedLines.push(line);
+      },
+      signal: new AbortController().signal,
+    });
+
+    stdoutController.enqueue(encoder.encode('{"n":1}\n{"n":2}\n{"n":3}\n'));
+    exitDeferred.resolve({ exitCode: 0 });
+    stdoutController.close();
+
+    await drainChannel.settled;
+    expect(drainedLines, "early-exit lines drained").toEqual([
+      '{"n":1}',
+      '{"n":2}',
+      '{"n":3}',
+    ]);
+    expect(
+      [
+        drainedReasons,
+        stderrCanceled,
+        exitingChild.stdout.locked,
+        exitingChild.stdin.locked,
+        exitingChild.stderr?.locked,
+      ],
+      "early-exit cleanup"
+    ).toEqual([["exited"], true, false, false, false]);
+    expect(
+      exitingChild.kill,
+      "already-exited child not killed"
+    ).not.toHaveBeenCalled();
+
+    let hungStderrCanceled = false;
+    const hungChild: CliProcess = {
+      exited: Promise.resolve({ exitCode: 0 }),
+      kill: vi.fn(),
+      stderr: new ReadableStream<Uint8Array>({
+        cancel: () => {
+          hungStderrCanceled = true;
+        },
+        start: () => undefined,
+      }),
+      stdin: new WritableStream<Uint8Array>(),
+      stdout: new ReadableStream<Uint8Array>({
+        start: () => undefined,
+      }),
+    };
+    const hungClosed = Promise.withResolvers<
+      CliLineChannelCloseReason | undefined
+    >();
+    const hungChannel = new CliLineChannel(hungChild, {
+      exitDrainTimeoutMs: 30,
+      label: "Hung stdout CLI",
+      maxLineBytes: 1024,
+      onClose: (_error, reason) => {
+        hungClosed.resolve(reason);
+      },
+      onLine: () => undefined,
+      signal: new AbortController().signal,
+    });
+
+    expect(await hungClosed.promise, "hung stdout force-closed").toBe("exited");
+    await hungChannel.settled;
+    expect(
+      [
+        hungStderrCanceled,
+        hungChild.stdout.locked,
+        hungChild.stdin.locked,
+        hungChild.stderr?.locked,
+      ],
+      "hung stdout releases all stream locks"
+    ).toEqual([true, false, false, false]);
+
+    const deliveryFinished = Promise.withResolvers<void>();
+    const neverDelivery = new Promise<void>(() => undefined);
+    const drainStarted = Date.now();
+    drainDeliveryOnExit(
+      neverDelivery,
+      new AbortController().signal,
+      () => deliveryFinished.resolve(),
+      30
+    );
+    await deliveryFinished.promise;
+    expect(
+      Date.now() - drainStarted,
+      "post-exit delivery drain bounded"
+    ).toBeLessThan(500);
+
+    const runChunks = async (
+      chunks: readonly string[],
+      maxLineBytes: number
+    ) => {
+      const lines: string[] = [];
+      let closeReason: CliLineChannelCloseReason | undefined;
+      const child: CliProcess = {
+        exited: Promise.resolve({ exitCode: 0 }),
+        kill: vi.fn(),
+        stdin: new WritableStream<Uint8Array>(),
+        stdout: new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (const chunk of chunks) {
+              controller.enqueue(encoder.encode(chunk));
+            }
+            controller.close();
+          },
+        }),
+      };
+      const channel = new CliLineChannel(child, {
+        label: "Boundary CLI",
+        maxLineBytes,
+        onClose: (_error, reason) => {
+          closeReason = reason;
+        },
+        onLine: (line) => {
+          lines.push(line);
+        },
+        signal: new AbortController().signal,
+      });
+      await channel.settled;
+      return { closeReason, lines };
+    };
+
+    const coalesced = await runChunks(["aa\nbb\ncc\n"], 2);
+    const split = await runChunks(["a", "a\nb", "b\nc", "c\n"], 2);
+    expect(coalesced, "coalesced chunks within per-line limit").toEqual({
+      closeReason: "exited",
+      lines: ["aa", "bb", "cc"],
+    });
+    expect(split, "split chunks match coalesced").toEqual(coalesced);
+    expect(await runChunks(["aa\nbbb\n"], 2), "oversized line").toEqual({
+      closeReason: "oversized",
+      lines: ["aa"],
+    });
+    expect(
+      await runChunks(["aa\nbbb"], 2),
+      "oversized unterminated tail"
+    ).toEqual({
+      closeReason: "oversized",
+      lines: ["aa"],
+    });
+  });
+
+  it("drains queued stdout lines from a real Node child exiting immediately via nodeCliProcess", async () => {
+    const child = spawn(
+      process.execPath,
+      [
+        "-e",
+        [
+          'process.stderr.write("diagnostic\\n");',
+          'process.stdout.write(\'{"seq":1}\\n{"seq":2}\\n{"seq":3}\\n\');',
+        ].join(" "),
+      ],
+      { stdio: ["pipe", "pipe", "pipe"] }
+    );
+    const processHandle = nodeCliProcess(child);
+    const lines: string[] = [];
+    let closeReason: CliLineChannelCloseReason | undefined;
+
+    const channel = new CliLineChannel(processHandle, {
+      label: "Node CLI",
+      maxLineBytes: 1024,
+      onClose: (_error, reason) => {
+        closeReason = reason;
+      },
+      onLine: (line) => {
+        lines.push(line);
+      },
+      signal: new AbortController().signal,
+    });
+
+    await channel.settled;
+    expect(await processHandle.exited, "child exit status").toEqual({
+      exitCode: 0,
+      signal: null,
+    });
+    expect(lines, "all stdout lines drained").toEqual([
+      '{"seq":1}',
+      '{"seq":2}',
+      '{"seq":3}',
+    ]);
+    expect(
+      [
+        closeReason,
+        processHandle.stdout.locked,
+        processHandle.stdin.locked,
+        processHandle.stderr?.locked,
+      ],
+      "stream locks released"
+    ).toEqual(["exited", false, false, false]);
   });
 });

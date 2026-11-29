@@ -1,10 +1,7 @@
 import { copyFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
-import {
-  type ChildScript,
-  startScript,
-} from "@foundry/lib/testing/child-script";
+import { type ChildScript, startScript } from "@foundry/lib/testing";
 import { createContainers } from "@foundry/sandbox";
 import type { ContainerRow, ContainerStoreWrite } from "@foundry/sandbox/store";
 import { SqliteContainerStore } from "@foundry/sandbox/store/sqlite";
@@ -81,7 +78,7 @@ async function landing() {
 }
 
 describe("the SQLite container store's identity", () => {
-  it("lives in its database, per scope, and is bound to where the database lives", async () => {
+  it("keeps its identity in its database, per scope, bound to where the database lives", async () => {
     const original = await files.open();
     const at = files.path(original);
     const first = await new SqliteContainerStore({
@@ -267,7 +264,7 @@ describe("the SQLite container store's identity", () => {
 
 describe("the SQLite container store's writes", () => {
   it.each(UNSTORABLE_TEXT)(
-    "refuse, before writing anything, %s in a text field, naming it",
+    "refuses, before writing anything, %s in a text field, naming it",
     async (_kind, bad) => {
       const { landed, store } = await landing();
       const kept = row("kept", { nativeId: "kept-1" });
@@ -316,7 +313,7 @@ describe("the SQLite container store's writes", () => {
   );
 
   it.each(UNSTORABLE_NUMBERS)(
-    "refuse, before writing anything, a timestamp of %s, naming it",
+    "refuses, before writing anything, a timestamp of %s, naming it",
     async (kind, value) => {
       const { landed, store } = await landing();
       const kept = row("kept");
@@ -338,7 +335,7 @@ describe("the SQLite container store's writes", () => {
     }
   );
 
-  it("keep every timestamp they accept, whole or fractional, exactly", async () => {
+  it("keeps every timestamp it accepts, whole or fractional, exactly", async () => {
     const store = new SqliteContainerStore({
       database: await memory.open(),
       scope: "s",
@@ -363,7 +360,7 @@ describe("the SQLite container store's writes", () => {
   });
 
   it.each(UNSTORABLE_TEXT)(
-    "touch no other row when read or deleted by an id holding %s",
+    "touches no other row when read or deleted by an id holding %s",
     async (_kind, bad) => {
       const store = new SqliteContainerStore({
         database: await memory.open(),
@@ -381,7 +378,7 @@ describe("the SQLite container store's writes", () => {
     }
   );
 
-  it("carry thousands of rows in one write, and keep them for the next connection", async () => {
+  it("carries thousands of rows in one write, and keeps them for the next connection", async () => {
     const store = new SqliteContainerStore({
       database: await memory.open(),
       scope: "s",
@@ -413,7 +410,7 @@ describe("the SQLite container store's writes", () => {
 });
 
 describe("the SQLite container store's onCommit hook", () => {
-  it("runs inside the commit, after the store's statements, with the whole write, and rolls back with it", async () => {
+  it("runs the hook inside the commit, after the store's statements, with the whole write, and rolls it back with the commit", async () => {
     const database = await withChanges();
     const seen: {
       readonly rows: number;
@@ -456,7 +453,7 @@ describe("the SQLite container store's onCommit hook", () => {
   });
 
   it.each(LOCATIONS)(
-    "receives the write as it stood when commit was called (%s)",
+    "passes the hook the write as it stood when commit was called (%s)",
     async (_location, databases) => {
       const received: ContainerStoreWrite[] = [];
       const store = new SqliteContainerStore({
@@ -501,7 +498,7 @@ describe("the SQLite container store's onCommit hook", () => {
     }
   );
 
-  it("refuses at once a call back into its own store, and a host transaction can be the database", async () => {
+  it("refuses at once a hook's call back into its own store, and accepts a host transaction as the database", async () => {
     const outcomes: string[] = [];
     const database = await memory.open();
     const store: SqliteContainerStore = new SqliteContainerStore({
@@ -558,7 +555,7 @@ describe("the SQLite container store's onCommit hook", () => {
 describe.each(LOCATIONS)(
   "a SQLite commit that fails as it runs (%s)",
   (_location, databases) => {
-    it("rolls back what ran before it, and a view keeps its other commits", async () => {
+    it("rolls back what ran before the failure, and keeps a view's other commits", async () => {
       let armed = false;
       const ran: string[] = [];
       const database = await databases.open({
@@ -669,7 +666,7 @@ describe("a SQLite file locked by another connection", () => {
     }
   });
 
-  it("makes a start fail cleanly, leaving no VM", async () => {
+  it("fails a start cleanly, leaving no VM", async () => {
     const database = await files.open();
     const store = new SqliteContainerStore({ database, scope: "s" });
     const other = files.connect(database);

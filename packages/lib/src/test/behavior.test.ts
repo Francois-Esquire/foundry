@@ -47,8 +47,7 @@ import {
   writePrivate,
 } from "@foundry/lib/node/spawn-record";
 import { startedAt } from "@foundry/lib/process-identity";
-import { startScript } from "@foundry/lib/testing/child-script";
-import { anotherStart } from "@foundry/lib/testing/process-identity";
+import { anotherStart, startScript } from "@foundry/lib/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { lockedBy } from "./helpers/locks";
 import { pidWritten } from "./helpers/pid-file";

@@ -36,6 +36,17 @@
   },
   "overrides": [
     {
+      "includes": ["**/test/helpers/index.ts"],
+      "linter": {
+        "rules": {
+          "performance": {
+            "noBarrelFile": "off",
+            "noReExportAll": "off"
+          }
+        }
+      }
+    },
+    {
       "includes": ["apps/spyglass/src/web/scene/**"],
       "linter": {
         "rules": {

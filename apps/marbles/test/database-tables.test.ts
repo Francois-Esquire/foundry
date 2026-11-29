@@ -1,7 +1,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createTables } from "@foundry/lib/testing/sqlite";
+import { createTables } from "@foundry/lib/testing";
 import type { Client, InArgs } from "@libsql/client";
 import { createClient } from "@libsql/client";
 import { is, sql } from "drizzle-orm";

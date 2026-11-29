@@ -133,6 +133,7 @@ function installation(value: unknown, at: string) {
       containerId: nullableText(fields, "containerId", fieldAt),
       contentId: text(fields, "contentId", fieldAt),
       createdAt: number(fields, "createdAt", fieldAt),
+      enabled: flag(fields, "enabled", fieldAt),
       generation: number(fields, "generation", fieldAt),
       holder: nullableText(fields, "holder", fieldAt),
       id: text(fields, "id", fieldAt),
@@ -259,6 +260,18 @@ function text(
   const value = record[field];
   if (typeof value !== "string") {
     throw new TypeError(`${at}.${field} must be text`);
+  }
+  return value;
+}
+
+function flag(
+  record: Readonly<Record<string, unknown>>,
+  field: string,
+  at: string
+): boolean {
+  const value = record[field];
+  if (typeof value !== "boolean") {
+    throw new TypeError(`${at}.${field} must be a boolean`);
   }
   return value;
 }

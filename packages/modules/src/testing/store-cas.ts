@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 
 import { ModuleStoreConflictError } from "../errors";
 import type {
-  Installation,
+  InstallationFields,
   Module,
   StoredInstallation,
   StoredManifest,
@@ -22,7 +22,7 @@ export function describeModuleStoreCasAndManifestPaging(input: {
   readonly installation: (
     id: string,
     owner: Module,
-    overrides?: { readonly installation?: Partial<Installation> }
+    overrides?: { readonly installation?: Partial<InstallationFields> }
   ) => StoredInstallation;
   readonly manifest: (
     content: string,
@@ -82,9 +82,11 @@ export function describeModuleStoreCasAndManifestPaging(input: {
       const leaseAt = Date.parse("2026-11-28T01:00:00.000Z");
       const initial = input.installation("inst", owner, {
         installation: {
+          enabled: true,
           generation: 1,
           holder: "replica-a",
           leaseExpiresAt: leaseAt,
+          status: "starting",
         },
       });
       await target.commit({
@@ -97,9 +99,11 @@ export function describeModuleStoreCasAndManifestPaging(input: {
       });
       const updated = input.installation("inst", owner, {
         installation: {
+          enabled: true,
           generation: 2,
           holder: "replica-b",
           leaseExpiresAt: Date.parse("2026-11-28T02:00:00.000Z"),
+          status: "starting",
         },
       });
       await expect(
