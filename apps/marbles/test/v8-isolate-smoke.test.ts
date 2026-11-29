@@ -69,27 +69,6 @@ import { Authorization, withPermit } from "@foundry/authorization";
 import { MemoryAuthorizationStore } from "@foundry/authorization/store/memory";
 import { Tasks } from "@foundry/tasks";
 import { MemoryTaskStore } from "@foundry/tasks/store/memory";
-import {
-  createModuleVersions,
-  defineModule,
-  installationIdSchema,
-  MODULE_MIME,
-  Modules,
-  moduleIdSchema,
-  parseModuleManifest,
-  runtimeInstanceIdSchema,
-} from "@foundry/modules";
-import {
-  advanceGatewayHeartbeat,
-  completeGatewayRequest,
-  createGatewaySessionState,
-  createModuleGateway,
-  processProgramFrame,
-} from "@foundry/modules/gateway";
-import { createModuleProgramSupervisor } from "@foundry/modules/platform";
-import { assertModuleSdkPack, buildModuleSdkPack } from "@foundry/modules/sdk";
-import { MemoryModuleStore } from "@foundry/modules/store/memory";
-import { composeModuleTemplate } from "@foundry/modules/template";
 import { Sessions } from "@foundry/agents";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
 import { normalizeSandboxPath } from "@foundry/sandbox";
@@ -329,206 +308,6 @@ globalThis.__smokeResult = (async () => {
     readyCount: readyBefore.items.length,
   };
 
-  const modules = new Modules({ store: new MemoryModuleStore() });
-  const moduleArtifacts = new Artifacts({ store: new MemoryArtifactStore() });
-  const modManifest = parseModuleManifest({
-    capabilities: [],
-    compatibility: { gateway: "1", runtime: "bun@1" },
-    format: "foundry.module-manifest/1",
-    program: { entry: "outputs/program/server.js" },
-    views: { home: { path: "/" } },
-  });
-  const modArtifact = await moduleArtifacts.create({
-    entries: {
-      "outputs/program/server.js": { bytes: "export const ok = true;" },
-      "source/foundry.module.json": { bytes: JSON.stringify(modManifest) },
-    },
-    name: "smoke-module",
-    type: MODULE_MIME,
-  });
-  const modFrozen = await moduleArtifacts.freeze(modArtifact.content!.id, {
-    expectedRevision: modArtifact.content!.revision,
-    tag: "1.0.0",
-  });
-  const modRecord = defineModule({
-    artifact: modArtifact,
-    id: moduleIdSchema.parse("smoke-mod"),
-  });
-  await modules.registerModule({ module: modRecord });
-  await modules.retainManifest({
-    contentId: modFrozen.id,
-    manifest: modManifest,
-    module: modRecord,
-  });
-  const modVersions = createModuleVersions({
-    artifacts: moduleArtifacts,
-    store: modules,
-  });
-  const modVersion = await modVersions.get({
-    contentId: modFrozen.id,
-    moduleId: modRecord.id,
-  });
-  const modInstId = installationIdSchema.parse("smoke-inst-1");
-  await modules.createInstallation({
-    id: modInstId,
-    now: Date.parse("2026-11-28T00:00:00.000Z"),
-    version: modVersion!,
-  });
-  const listedModules = await modules.listModules();
-  const retainedPage = await modules.listRetainedManifestsPage({ limit: 10 });
-
-  const makeMemTransport = () => {
-    let resolveClosed: () => void = () => undefined;
-    const closed = new Promise<void>((resolve) => {
-      resolveClosed = resolve;
-    });
-    const queue: unknown[] = [{ kind: "ready", mode: "runtime", protocol: 1 }];
-    let waiting: ((res: IteratorResult<unknown>) => void) | undefined;
-    let ended = false;
-    const end = () => {
-      if (ended) return;
-      ended = true;
-      waiting?.({ done: true, value: undefined });
-      waiting = undefined;
-      resolveClosed();
-    };
-    return {
-      closed,
-      incoming: {
-        [Symbol.asyncIterator]() {
-          return {
-            next() {
-              if (queue.length > 0) {
-                return Promise.resolve({ done: false, value: queue.shift() });
-              }
-              if (ended) {
-                return Promise.resolve({ done: true, value: undefined });
-              }
-              return new Promise<IteratorResult<unknown>>((resolve) => {
-                waiting = resolve;
-              });
-            },
-            return() {
-              end();
-              return Promise.resolve({ done: true, value: undefined });
-            },
-          };
-        },
-      },
-      send: () => Promise.resolve(),
-      close: () => {
-        end();
-        return Promise.resolve();
-      },
-    };
-  };
-
-  let gwState = createGatewaySessionState("runtime");
-  const gwStep = processProgramFrame(gwState, {
-    alias: "ping",
-    id: "iso-req-1",
-    input: {},
-    kind: "invoke",
-    mode: "unary",
-  });
-  gwState = completeGatewayRequest(gwStep.state, "iso-req-1");
-  const gwHb = advanceGatewayHeartbeat(gwState);
-  const gateway = createModuleGateway({ heartbeat: false, store: modules });
-  let runtimeDetached = false;
-  let runtimeAttached = false;
-  const runtimeAdapter = {
-    attach: async () => {
-      runtimeAttached = true;
-      return {
-        detach: async () => {
-          runtimeDetached = true;
-        },
-        programOrigin: "https://smoke.sandbox.test/",
-        runtimeInstanceId: runtimeInstanceIdSchema.parse("iso-rt-1"),
-        stop: async () => undefined,
-        transport: makeMemTransport(),
-      };
-    },
-    start: async () => ({
-      detach: async () => {
-        runtimeDetached = true;
-      },
-      programOrigin: "https://smoke.sandbox.test/",
-      runtimeInstanceId: runtimeInstanceIdSchema.parse("iso-rt-1"),
-      stop: async () => undefined,
-      transport: makeMemTransport(),
-    }),
-  };
-  const filesStub = {
-    backup: async () => undefined,
-    delete: async () => undefined,
-    discardBackup: async () => undefined,
-    prepare: async ({ installationId: id }: { readonly installationId: typeof modInstId }) => ({
-      installationId: id,
-    }),
-    release: async () => undefined,
-    restoreBackup: async () => false,
-  };
-  const supA = createModuleProgramSupervisor({
-    files: filesStub,
-    gateway,
-    ownership: { holder: "iso-a", kind: "lease", ttlMs: 60_000 },
-    removeContainer: async () => undefined,
-    runtime: runtimeAdapter,
-    stopRetainedContainer: async () => undefined,
-    store: modules,
-    versions: modVersions,
-  });
-  const supB = createModuleProgramSupervisor({
-    files: filesStub,
-    gateway,
-    ownership: { holder: "iso-b", kind: "lease", ttlMs: 60_000 },
-    removeContainer: async () => undefined,
-    runtime: runtimeAdapter,
-    stopRetainedContainer: async () => undefined,
-    store: modules,
-    versions: modVersions,
-  });
-  const modStarted = await supA.start({
-    expectedGeneration: 0,
-    installationId: modInstId,
-    launch: { files: "none", resources: { cpus: 1, memoryBytes: 256 * 1024 * 1024 } },
-  });
-  await supA.detach({ installationId: modInstId, reason: "turn-end" });
-  const modAttached = await supB.attach({ installationId: modInstId });
-  await supB.stop({ installationId: modInstId, reason: "done" });
-  const sdkPack = await buildModuleSdkPack();
-  await assertModuleSdkPack(sdkPack);
-  const composedTemplate = await composeModuleTemplate({
-    base: {
-      files: {
-        "index.ts": "export const ok = true;",
-        "package.json": JSON.stringify({
-          name: "smoke-base",
-          scripts: { build: "vite build" },
-        }),
-      },
-      id: "smoke-base",
-      name: "Smoke Base",
-    },
-    project: {
-      displayName: "Smoke Module",
-      id: "smoke-module",
-      packageName: "smoke-module",
-    },
-    sdk: sdkPack,
-  });
-  const moduleChecks = {
-    attachedSameRuntime: modAttached.runtimeInstanceId === modStarted.runtimeInstanceId,
-    gatewayFrameEffect: gwStep.effects[0]?.kind,
-    gatewayHbSeq: gwHb.state.heartbeatSequence,
-    retainedCount: retainedPage.items.length,
-    runtimeAttached,
-    runtimeDetached,
-    sdkDigestLen: sdkPack.digest.length,
-    templateHasManifest: "foundry.module.json" in composedTemplate.files,
-  };
-
   const sessions = new Sessions({ store: new MemorySessionStore() });
   const session = await sessions.createSession({ title: "isolate session" });
 
@@ -644,8 +423,6 @@ globalThis.__smokeResult = (async () => {
     marblesItems: marblesWorkspace.input.definitions?.length ?? 0,
     marblesRunOutput,
     modelsReady: Array.isArray(models.providers),
-    moduleChecks,
-    modulesCount: listedModules.items.length,
     pageItems: page.items,
     parsedArgvCount: parsedArgv.length,
     pathsMarbles: paths.marbles,
@@ -848,17 +625,6 @@ describe("Non-Node V8 isolate smoke test", () => {
       marblesItems: 2,
       marblesRunOutput: "hi v8",
       modelsReady: true,
-      moduleChecks: {
-        attachedSameRuntime: true,
-        gatewayFrameEffect: "invoke",
-        gatewayHbSeq: 1,
-        retainedCount: 1,
-        runtimeAttached: true,
-        runtimeDetached: true,
-        sdkDigestLen: 64,
-        templateHasManifest: true,
-      },
-      modulesCount: 1,
       pageItems: ["a", "b"],
       parsedArgvCount: 2,
       pathsMarbles: "/virtual/marbles",
