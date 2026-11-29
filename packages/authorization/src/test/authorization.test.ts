@@ -22,7 +22,7 @@ import {
 import type { AuthorizationStore } from "@foundry/authorization/store";
 import { MemoryAuthorizationStore } from "@foundry/authorization/store/memory";
 import { SqliteAuthorizationStore } from "@foundry/authorization/store/sqlite";
-import { describeAuthorizationStore } from "@foundry/authorization/testing/store";
+import { describeAuthorizationStore } from "@foundry/authorization/testing";
 import { type CommitEffects, runAfterCommit } from "@foundry/core/storage";
 import type { JsonValue } from "@foundry/lib/json";
 import { describe, expect, it } from "vitest";

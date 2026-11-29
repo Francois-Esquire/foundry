@@ -77,7 +77,7 @@ The package owns:
 
 The package publishes explicit canonical subpaths with no wildcard exports: `.` is the
 100% Web-standard domain root (`src/index.ts`), `./store`, `./store/memory`,
-`./store/sqlite`, `./store/tables`, `./testing/store`, and `./node` follow ADR-0001, and
+`./store/sqlite`, `./store/tables`, `./testing`, and `./node` follow ADR-0001, and
 `./gateway`, `./platform`, `./sdk`, and `./template` expose the package roles.
 Only `node/` may import `node:fs/promises`, `node:path`, `node:crypto`, and
 `node:events`. SDK source is internal; Template composition injects its emitted form
@@ -112,7 +112,7 @@ retained manifests and Installations with their Grants, applies one write
 atomically, and enforces nothing. `MemoryModuleStore` is the default;
 `SqliteModuleStore` keeps the same records in the host's SQLite database, in the
 tables from `store/tables`, partitioned by an opaque `scope`. `describeModuleStore`
-from `testing/store` holds every store to the same behavior, and the registry's rules
+from `./testing` holds every store to the same behavior, and the registry's rules
 run over each store in the package tests.
 
 ### Host

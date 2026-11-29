@@ -1,4 +1,9 @@
 {
   "extends": "./tsconfig.json",
-  "exclude": ["node_modules", "dist", "src/test"]
+  "exclude": [
+    "node_modules",
+    "dist",
+    "src/test/**/*.test.ts",
+    "src/test/setup*.ts"
+  ]
 }

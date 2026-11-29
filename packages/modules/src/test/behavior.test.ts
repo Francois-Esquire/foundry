@@ -157,8 +157,8 @@ import {
 } from "./helpers/node-host";
 import {
   API_DESTINATIONS,
+  forecastInstallationId,
   gatedProvider,
-  installationId,
   interruptInstallation,
   launch,
   NETWORKED,
@@ -167,9 +167,8 @@ import {
   settings,
   WEATHER,
   weatherProvider,
-  weatherRequest,
 } from "./helpers/platform-host";
-import { publishedModule } from "./helpers/published-module";
+import { publishedModule, weatherRequest } from "./helpers/published-module";
 import { faultySourceRegistry } from "./helpers/source-faulty-registry";
 import {
   addBlob,
@@ -1661,7 +1660,7 @@ describe("platform", () => {
     });
     expect(
       await ensureInstallation({
-        installationId,
+        installationId: forecastInstallationId,
         now: 1,
         store: h.registry,
         version: h.v1,
@@ -1724,7 +1723,7 @@ describe("platform", () => {
     const gate = gatePrepare(h);
     const started = h.platform.programs.start({
       expectedGeneration: h.installation.generation,
-      installationId,
+      installationId: forecastInstallationId,
       launch,
     });
     await gate.entered;
@@ -1747,12 +1746,15 @@ describe("platform", () => {
       settings,
       version: h.v1,
     });
-    const stopped = h.installations.stop({ installationId, reason: "Closed" });
+    const stopped = h.installations.stop({
+      installationId: forecastInstallationId,
+      reason: "Closed",
+    });
 
     await started;
     await expect(stopped).resolves.toBeUndefined();
     expect(await h.row()).toMatchObject({ enabled: false, status: "idle" });
-    expect(await h.platform.programs.active(installationId)).toBeNull();
+    expect(await h.platform.programs.active(forecastInstallationId)).toBeNull();
     expect(h.liveHandles()).toEqual([]);
   });
 
@@ -1790,7 +1792,7 @@ describe("platform", () => {
     }
     await rejected;
     await h.platform.programs.stop({
-      installationId,
+      installationId: forecastInstallationId,
       reason: "after cancelled policy",
     });
     gate.policy.resolve({ constraintsDigest: "late result" });
@@ -1854,7 +1856,7 @@ describe("platform", () => {
     await expect(
       h.platform.programs.start({
         expectedGeneration: h.installation.generation,
-        installationId,
+        installationId: forecastInstallationId,
         launch,
       })
     ).resolves.toBeDefined();
@@ -1893,7 +1895,7 @@ describe("platform", () => {
     const begin = () =>
       h.platform.programs.start({
         expectedGeneration: h.installation.generation,
-        installationId,
+        installationId: forecastInstallationId,
         launch,
       });
 
@@ -1908,11 +1910,11 @@ describe("platform", () => {
     await expect(
       h.platform.programs.start({
         expectedGeneration: (await h.row())?.generation ?? -1,
-        installationId,
+        installationId: forecastInstallationId,
         launch,
       }),
       "a retry"
-    ).resolves.toMatchObject({ installationId });
+    ).resolves.toMatchObject({ installationId: forecastInstallationId });
   });
 
   it("spends no start attempt on a start that shutdown interrupts", async () => {
@@ -1928,7 +1930,7 @@ describe("platform", () => {
     });
     const starting = h.platform.programs.start({
       expectedGeneration: h.installation.generation,
-      installationId,
+      installationId: forecastInstallationId,
       launch,
     });
     await entered.promise;
@@ -1948,7 +1950,7 @@ describe("platform", () => {
     const h = await host();
     const runtime = await h.platform.programs.start({
       expectedGeneration: h.installation.generation,
-      installationId,
+      installationId: forecastInstallationId,
       launch,
     });
     h.store.once("settleInstallation", () =>
@@ -1958,7 +1960,7 @@ describe("platform", () => {
     await expect(
       h.platform.programs.release({
         expectedGeneration: runtime.generation,
-        installationId,
+        installationId: forecastInstallationId,
         reason: "Host draining",
       })
     ).rejects.toThrow("store unavailable");
@@ -1968,7 +1970,7 @@ describe("platform", () => {
     await expect(
       h.platform.programs.start({
         expectedGeneration: (await h.row())?.generation ?? -1,
-        installationId,
+        installationId: forecastInstallationId,
         launch,
       }),
       "a start before the settle"
@@ -1988,8 +1990,8 @@ describe("platform", () => {
     const { recovery, programs } = h.platform;
     expect(
       await recovery.recover({ launch: () => Promise.resolve(launch) })
-    ).toEqual([{ installationId, kind: "started" }]);
-    const running = await programs.active(installationId);
+    ).toEqual([{ installationId: forecastInstallationId, kind: "started" }]);
+    const running = await programs.active(forecastInstallationId);
     const owned = await h.row();
 
     expect(
@@ -1998,7 +2000,7 @@ describe("platform", () => {
       })
     ).toEqual([]);
 
-    expect(await programs.active(installationId)).toEqual(running);
+    expect(await programs.active(forecastInstallationId)).toEqual(running);
     expect(await h.row()).toEqual(owned);
     expect(h.liveHandles()).toHaveLength(1);
   });
@@ -2014,7 +2016,9 @@ describe("platform", () => {
       await h.platform.recovery.recover({
         launch: () => Promise.resolve(launch),
       })
-    ).toMatchObject([{ installationId, kind: "failed" }]);
+    ).toMatchObject([
+      { installationId: forecastInstallationId, kind: "failed" },
+    ]);
 
     expect(await h.row()).toMatchObject({
       enabled: true,
@@ -3554,7 +3558,10 @@ describe("supervision", () => {
       return supervisor;
     };
     const supervisor = supervisorFor();
-    const begin = (id: InstallationId = installationId, generation = 0) =>
+    const begin = (
+      id: InstallationId = forecastInstallationId,
+      generation = 0
+    ) =>
       supervisor.start({
         expectedGeneration: generation,
         installationId: id,
@@ -3586,7 +3593,10 @@ describe("supervision", () => {
   async function detachedRow() {
     const fixture = await supervised({ attachable: true, ownership: LEASE_A });
     const started = await fixture.begin();
-    await fixture.supervisor.detach({ installationId, reason: "turn-end" });
+    await fixture.supervisor.detach({
+      installationId: forecastInstallationId,
+      reason: "turn-end",
+    });
     const detached = {
       enabled: true,
       generation: started.generation,
@@ -3624,7 +3634,7 @@ describe("supervision", () => {
       expectedHolder: current?.holder ?? null,
       expectedLeaseExpiresAt: current?.leaseExpiresAt ?? null,
       holder,
-      installationId,
+      installationId: forecastInstallationId,
       leaseExpiresAt: Date.now() + 60_000,
       now: Date.now(),
       runtimeInstanceId:
@@ -3635,14 +3645,14 @@ describe("supervision", () => {
   async function abandonedStart(h: PlatformHost, nowMs: number) {
     const starting = await startUnder(h.registry, {
       holder: "replica-gone",
-      installationId,
+      installationId: forecastInstallationId,
       leaseExpiresAt: nowMs - 1,
       now: nowMs - 60_000,
     });
     return h.registry.setInstallationContainerId({
       containerId: "container-gone",
       expectedGeneration: starting.generation,
-      installationId,
+      installationId: forecastInstallationId,
       now: nowMs - 60_000,
     });
   }
@@ -3652,7 +3662,12 @@ describe("supervision", () => {
     await stuckStop.begin();
 
     await expect(
-      within(stuckStop.supervisor.stop({ installationId, reason: "operator" })),
+      within(
+        stuckStop.supervisor.stop({
+          installationId: forecastInstallationId,
+          reason: "operator",
+        })
+      ),
       "stop with a stuck teardown"
     ).rejects.toMatchObject({ code: "cleanup-pending" });
     await expect(
@@ -3664,7 +3679,10 @@ describe("supervision", () => {
     await stuckClose.begin();
 
     await within(
-      stuckClose.supervisor.stop({ installationId, reason: "operator" })
+      stuckClose.supervisor.stop({
+        installationId: forecastInstallationId,
+        reason: "operator",
+      })
     ).catch((error: unknown) => {
       expect(error, "stop with a stuck session close").toMatchObject({
         code: "cleanup-pending",
@@ -3690,7 +3708,12 @@ describe("supervision", () => {
     const started = await fixture.begin();
 
     await expect(
-      within(fixture.supervisor.detach({ installationId, reason: "turn-end" })),
+      within(
+        fixture.supervisor.detach({
+          installationId: forecastInstallationId,
+          reason: "turn-end",
+        })
+      ),
       "detach"
     ).rejects.toMatchObject({ code: "cleanup-pending" });
     expect(await fixture.h.row(), "while closing").toMatchObject({
@@ -3706,13 +3729,13 @@ describe("supervision", () => {
       "handle while closing"
     ).not.toHaveBeenCalled();
     await expect(
-      fixture.supervisor.attach({ installationId }),
+      fixture.supervisor.attach({ installationId: forecastInstallationId }),
       "attach while closing"
     ).rejects.toMatchObject({ code: "cleanup-pending" });
     await expect(
       fixture.supervisor.start({
         expectedGeneration: started.generation,
-        installationId,
+        installationId: forecastInstallationId,
         launch,
       }),
       "start while closing"
@@ -3722,7 +3745,7 @@ describe("supervision", () => {
 
     await vi.waitFor(async () => {
       await expect(
-        fixture.supervisor.attach({ installationId }),
+        fixture.supervisor.attach({ installationId: forecastInstallationId }),
         "attach after the close"
       ).resolves.toEqual(started);
     });
@@ -3767,7 +3790,9 @@ describe("supervision", () => {
     const replicas = [replica("replica-b"), replica("replica-c")];
 
     const results = await Promise.allSettled(
-      replicas.map(({ supervisor }) => supervisor.attach({ installationId }))
+      replicas.map(({ supervisor }) =>
+        supervisor.attach({ installationId: forecastInstallationId })
+      )
     );
 
     const winners = replicas.filter(
@@ -3812,7 +3837,7 @@ describe("supervision", () => {
       Promise.reject(new Error("socket refused"))
     );
     await expect(
-      unreachable.attach({ installationId }),
+      unreachable.attach({ installationId: forecastInstallationId }),
       "socket refused"
     ).rejects.toMatchObject({
       code: "attach-failed",
@@ -3825,7 +3850,7 @@ describe("supervision", () => {
     const stranger = programHandle(runtimeInstanceIdSchema.parse("rt-other"));
     await expect(
       replicaB(fixture, () => Promise.resolve(stranger)).attach({
-        installationId,
+        installationId: forecastInstallationId,
       }),
       "another runtime instance"
     ).rejects.toMatchObject({
@@ -3845,7 +3870,7 @@ describe("supervision", () => {
       () => Promise.resolve(detachable),
       refuse
     )
-      .attach({ installationId })
+      .attach({ installationId: forecastInstallationId })
       .catch((caught: unknown) => caught);
     expect(helloError, "hello refused").toMatchObject({
       code: "attach-failed",
@@ -3871,7 +3896,7 @@ describe("supervision", () => {
     });
     await expect(
       replicaB(fixture, () => Promise.resolve(pinned), refuse).attach({
-        installationId,
+        installationId: forecastInstallationId,
       }),
       "hello refused on a pinned Program"
     ).rejects.toMatchObject({
@@ -3891,7 +3916,7 @@ describe("supervision", () => {
     expect(
       await recovery.recover({ launch: relaunch }),
       "recovery after a pinned Program"
-    ).toEqual([{ installationId, kind: "started" }]);
+    ).toEqual([{ installationId: forecastInstallationId, kind: "started" }]);
 
     const expired = await fixture.install("expired-installation");
     const nowMs = Date.now();
@@ -3971,7 +3996,7 @@ describe("supervision", () => {
         () => Promise.resolve(handle),
         () => Promise.reject(new Error("hello refused"))
       )
-        .attach({ installationId })
+        .attach({ installationId: forecastInstallationId })
         .catch((caught: unknown) => caught);
 
       expect(error, "attach error").toMatchObject({
@@ -4001,7 +4026,7 @@ describe("supervision", () => {
     expect(dropped.handle.stop, "dropped: stop").not.toHaveBeenCalled();
     expect(await dropped.h.row(), "dropped: row").toEqual(droppedOwner);
     expect(
-      await dropped.supervisor.active(installationId),
+      await dropped.supervisor.active(forecastInstallationId),
       "dropped: active"
     ).toBeNull();
 
@@ -4018,7 +4043,7 @@ describe("supervision", () => {
 
     await vi.waitFor(async () => {
       expect(
-        await racing.supervisor.active(installationId),
+        await racing.supervisor.active(forecastInstallationId),
         "racing: active"
       ).toBeNull();
     });
@@ -4044,7 +4069,10 @@ describe("supervision", () => {
     const stopper = fixture.supervisorFor(LEASE_B);
 
     await within(
-      stopper.stop({ installationId, reason: "user stop elsewhere" })
+      stopper.stop({
+        installationId: forecastInstallationId,
+        reason: "user stop elsewhere",
+      })
     );
 
     const stopped = {
@@ -4057,7 +4085,7 @@ describe("supervision", () => {
     expect(await fixture.h.row(), "after the stop").toMatchObject(stopped);
     await vi.waitFor(async () => {
       expect(
-        await fixture.supervisor.active(installationId),
+        await fixture.supervisor.active(forecastInstallationId),
         "running holder"
       ).toBeNull();
     });
@@ -4103,7 +4131,7 @@ describe("supervision", () => {
       );
     });
     expect(
-      await fixture.supervisor.active(installationId),
+      await fixture.supervisor.active(forecastInstallationId),
       "after the teardown"
     ).toBeNull();
   });
@@ -4161,7 +4189,11 @@ describe("supervision", () => {
       },
     });
     await expect(
-      refusing.start({ expectedGeneration: 0, installationId, launch }),
+      refusing.start({
+        expectedGeneration: 0,
+        installationId: forecastInstallationId,
+        launch,
+      }),
       "failed start"
     ).rejects.toMatchObject({ code: "cleanup-pending" });
     expect(await failing.h.row(), "failed start: pending").toMatchObject({
@@ -4231,12 +4263,12 @@ describe("supervision", () => {
 
       await fixture.supervisor.release({
         expectedGeneration: first.generation,
-        installationId,
+        installationId: forecastInstallationId,
         reason: "handing off",
       });
 
       expect(
-        await fixture.supervisor.active(installationId),
+        await fixture.supervisor.active(forecastInstallationId),
         "after a release"
       ).toBeNull();
       expect(await fixture.h.row(), "after a release").toMatchObject(
@@ -4248,7 +4280,7 @@ describe("supervision", () => {
           supervisor: fixture.supervisor,
         }).recover({ launch: relaunch }),
         "recovery by the same supervisor"
-      ).toEqual([{ installationId, kind: "started" }]);
+      ).toEqual([{ installationId: forecastInstallationId, kind: "started" }]);
 
       await within(fixture.supervisor.shutdown("host closing"));
 
@@ -4258,7 +4290,7 @@ describe("supervision", () => {
           `${handle.runtimeInstanceId} stopped`
         ).toHaveBeenCalled();
       }
-      for (const id of [installationId, second.id]) {
+      for (const id of [forecastInstallationId, second.id]) {
         expect(await fixture.h.row(id), `${id} after shutdown`).toMatchObject({
           enabled: true,
           holder: null,
@@ -4274,7 +4306,7 @@ describe("supervision", () => {
         recovered.map((result) => result.kind),
         "recovery at the next boot"
       ).toEqual(["started", "started"]);
-      for (const id of [installationId, second.id]) {
+      for (const id of [forecastInstallationId, second.id]) {
         expect(
           await fixture.h.row(id),
           `${id} after the next boot`
@@ -4293,7 +4325,7 @@ describe("supervision", () => {
     await fixture.h.registry.setInstallationContainerId({
       containerId: "retained-1",
       expectedGeneration: 0,
-      installationId,
+      installationId: forecastInstallationId,
       now: 1,
     });
 
@@ -4318,16 +4350,16 @@ describe("supervision", () => {
         return gate.promise;
       },
     });
-    const idle = await idleEnabled(fixture.h.registry, installationId);
+    const idle = await idleEnabled(fixture.h.registry, forecastInstallationId);
     const retained = await fixture.h.registry.setInstallationContainerId({
       containerId: "container-gone",
       expectedGeneration: idle.generation,
-      installationId,
+      installationId: forecastInstallationId,
       now: Date.now(),
     });
     const failing = fixture.supervisor.failStart({
       expectedGeneration: retained.generation,
-      installationId,
+      installationId: forecastInstallationId,
     });
     await entered.promise;
 
@@ -4354,7 +4386,7 @@ describe("supervision", () => {
       await h.registry.renewInstallationLease({
         expectedGeneration: starting.generation,
         holder: "replica-gone",
-        installationId,
+        installationId: forecastInstallationId,
         leaseExpiresAt: nowMs + 60_000,
         now: nowMs,
       });
@@ -5348,7 +5380,7 @@ describe("cloud runtime", () => {
     });
     const runtime = await programs.start({
       expectedGeneration: h.installation.generation,
-      installationId,
+      installationId: forecastInstallationId,
       launch: kept,
     });
     const committed = Promise.withResolvers<void>();
@@ -5362,7 +5394,10 @@ describe("cloud runtime", () => {
     await committed.promise;
 
     try {
-      await programs.detach({ installationId, reason: "handoff" });
+      await programs.detach({
+        installationId: forecastInstallationId,
+        reason: "handoff",
+      });
       const detached = {
         enabled: true,
         holder: null,
@@ -5384,7 +5419,11 @@ describe("cloud runtime", () => {
   it("refuses to start over another replica's live Program without stopping its container", async () => {
     const h = await host();
     const now = Date.now();
-    const held = { holder: "replica-a", installationId, now } as const;
+    const held = {
+      holder: "replica-a",
+      installationId: forecastInstallationId,
+      now,
+    } as const;
     const starting = await h.registry.startInstallation({
       ...held,
       by: "user",
@@ -5395,7 +5434,7 @@ describe("cloud runtime", () => {
     await h.registry.setInstallationContainerId({
       containerId: container.id,
       expectedGeneration: starting.generation,
-      installationId,
+      installationId: forecastInstallationId,
       now,
     });
     const active = await h.registry.settleInstallation({
@@ -5414,7 +5453,7 @@ describe("cloud runtime", () => {
     await expect(
       replicaB.programs.start({
         expectedGeneration: active.generation,
-        installationId,
+        installationId: forecastInstallationId,
         launch: kept,
       })
     ).rejects.toMatchObject({ code: "already-active" });
@@ -5453,15 +5492,16 @@ describe("cloud runtime", () => {
 
       await programs.start({
         expectedGeneration: h.installation.generation,
-        installationId,
+        installationId: forecastInstallationId,
         launch: kept,
       });
-      expect(await programs.active(installationId), "while leased").not.toBe(
-        null
-      );
+      expect(
+        await programs.active(forecastInstallationId),
+        "while leased"
+      ).not.toBe(null);
 
       await expect
-        .poll(() => programs.active(installationId), {
+        .poll(() => programs.active(forecastInstallationId), {
           interval: 20,
           timeout: 2000,
         })
@@ -5705,7 +5745,7 @@ describe("containers", () => {
         attach({
           containerId: handle.runtimeInstanceId,
           generation: row.generation,
-          installationId,
+          installationId: forecastInstallationId,
           runtimeInstanceId: handle.runtimeInstanceId,
           version: h.v1,
         }),

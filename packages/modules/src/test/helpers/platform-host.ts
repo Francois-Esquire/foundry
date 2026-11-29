@@ -38,6 +38,7 @@ import type { Container, Containers, SandboxService } from "@foundry/sandbox";
 import { createContainers } from "@foundry/sandbox";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
 import { createFakeDriver } from "@foundry/sandbox/testing";
+import { weatherRequest } from "./published-module";
 
 export const WEATHER = "host.weather.read";
 
@@ -80,17 +81,6 @@ export function gatedProvider() {
   return { entered: entered.promise, policy, provider };
 }
 
-export function weatherRequest(cities: readonly string[]): object {
-  return {
-    alias: "weather",
-    capability: WEATHER,
-    constraints: { cities },
-    reason: "Shows the forecast",
-    required: true,
-    version: 1,
-  };
-}
-
 export const API_DESTINATIONS = [
   { host: "api.example.com", ports: [443] },
 ] as const;
@@ -99,7 +89,7 @@ export const NETWORKED = {
   network: { destinations: API_DESTINATIONS, reason: "Loads forecasts" },
 } as const;
 
-export const installationId = installationIdSchema.parse(
+export const forecastInstallationId = installationIdSchema.parse(
   "forecast-installation"
 );
 
@@ -369,13 +359,13 @@ export async function platformHost(
     options.extra ?? {}
   );
   const installation = await ensureInstallation({
-    installationId,
+    installationId: forecastInstallationId,
     now: 0,
     store: registry,
     version: v1,
   });
 
-  async function context(id: InstallationId = installationId) {
+  async function context(id: InstallationId = forecastInstallationId) {
     return await registry.getGatewayContext(id);
   }
 
@@ -407,7 +397,10 @@ export async function platformHost(
       await registry.authorization.grant({
         holder: {
           kind: "exact",
-          principal: { id: installationId, kind: "module.installation" },
+          principal: {
+            id: forecastInstallationId,
+            kind: "module.installation",
+          },
         },
         requestedBy: { id: "host", kind: "module.host" },
         scope: {
@@ -432,11 +425,14 @@ export async function platformHost(
       registry.authorization.revoke(
         {
           kind: "principal",
-          principal: { id: installationId, kind: "module.installation" },
+          principal: {
+            id: forecastInstallationId,
+            kind: "module.installation",
+          },
         },
         reason
       ),
-    async row(id: InstallationId = installationId) {
+    async row(id: InstallationId = forecastInstallationId) {
       return (await context(id))?.installation;
     },
     runtime(
@@ -455,9 +451,9 @@ export async function platformHost(
     },
     runtimeInput(version: ModuleVersion, generation: number) {
       return {
-        files: { hostPath: filesRoot, installationId },
+        files: { hostPath: filesRoot, installationId: forecastInstallationId },
         generation,
-        installationId,
+        installationId: forecastInstallationId,
         launch,
         version,
       };
@@ -477,7 +473,11 @@ export async function interruptInstallation(
   status: "starting" | "stopping",
   withContainer: boolean
 ): Promise<string | null> {
-  const held = { holder: "crashed-host", installationId, now: 1 } as const;
+  const held = {
+    holder: "crashed-host",
+    installationId: forecastInstallationId,
+    now: 1,
+  } as const;
   const started = await h.registry.startInstallation({
     ...held,
     by: "user",
@@ -501,7 +501,7 @@ export async function interruptInstallation(
   await h.registry.setInstallationContainerId({
     containerId: container.id,
     expectedGeneration: begun.generation,
-    installationId,
+    installationId: forecastInstallationId,
     now: 1,
   });
   return container.id;

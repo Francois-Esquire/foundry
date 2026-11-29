@@ -8,8 +8,8 @@ import type {
   RunId,
   Suspension,
   SuspensionId,
-} from "../domain";
-import type { QueueStoreService, QueueWrite } from "../store/index";
+} from "../../domain";
+import type { QueueStoreService, QueueWrite } from "../../store/index";
 
 type Open = () => QueueStoreService | Promise<QueueStoreService>;
 

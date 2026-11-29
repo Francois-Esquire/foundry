@@ -48,9 +48,6 @@ const ALLOWED_PORTABLE_EXTERNAL_PACKAGES = new Set([
 ]);
 
 function isOptInSubpath(subpath: string): boolean {
-  if (subpath === "./testing/store") {
-    return false;
-  }
   return ["./node", "./providers", "./testing"].some(
     (root) => subpath === root || subpath.startsWith(`${root}/`)
   );

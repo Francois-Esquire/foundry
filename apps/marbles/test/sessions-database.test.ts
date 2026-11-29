@@ -10,8 +10,8 @@ import type {
 import { Sessions } from "@foundry/agents/session";
 import type { SessionStoreWrite } from "@foundry/agents/store";
 import { SqliteSessionStore } from "@foundry/agents/store/sqlite";
-import type { RecordingSessionStorage } from "@foundry/agents/testing/store";
-import { describeSessionStore } from "@foundry/agents/testing/store";
+import type { RecordingSessionStorage } from "@foundry/agents/testing";
+import { describeSessionStore } from "@foundry/agents/testing";
 import { afterAll, describe, expect, it } from "vitest";
 import { Catalog } from "~/authoring/catalog";
 import { createEngine } from "~/create";

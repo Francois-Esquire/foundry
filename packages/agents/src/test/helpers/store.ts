@@ -5,8 +5,8 @@ import type {
   SessionMessage,
   SessionPart,
   SessionRecord,
-} from "../schema";
-import type { SessionStore } from "../store";
+} from "../../schema";
+import type { SessionStore } from "../../store";
 
 export type SessionStorage = (scope: string) => SessionStore;
 

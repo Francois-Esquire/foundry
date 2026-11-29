@@ -10,7 +10,7 @@ import { SandboxError } from "@foundry/sandbox";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   API_DESTINATIONS,
-  installationId,
+  forecastInstallationId,
   interruptInstallation,
   launch,
   NETWORKED,
@@ -19,8 +19,8 @@ import {
   settings,
   WEATHER,
   weatherProvider,
-  weatherRequest,
 } from "./helpers/platform-host";
+import { weatherRequest } from "./helpers/published-module";
 
 const hosts: PlatformHost[] = [];
 
@@ -101,7 +101,7 @@ describe("platform container runtime", () => {
     const v2 = await h.publish("2.0.0", [weatherRequest(["Oslo"])]);
     const selected = await h.registry.selectInstallationVersion({
       expectedGeneration: 0,
-      installationId,
+      installationId: forecastInstallationId,
       now: 1,
       version: v2,
     });
@@ -163,7 +163,7 @@ describe("platform container runtime", () => {
         by: "user",
         expectedGeneration: 0,
         holder: "another-host",
-        installationId,
+        installationId: forecastInstallationId,
         leaseExpiresAt: null,
         now: 1,
       });
@@ -467,18 +467,20 @@ describe("platform deletion", () => {
 
     await h.platform.modules.delete({
       expectedGeneration: runtime.generation,
-      installationId,
+      installationId: forecastInstallationId,
     });
 
     expect(await h.row(), "row").toBeUndefined();
     expect(
-      await h.platform.programs.active(installationId),
+      await h.platform.programs.active(forecastInstallationId),
       "Program"
     ).toBeNull();
     expect(h.services[0]?.stopped, "service").toBe("module-program");
     expect(await h.sandbox.list(), "registry").toEqual([]);
     expect(h.liveHandles(), "containers").toEqual([]);
-    expect(await readdir(h.filesRoot), "files").not.toContain(installationId);
+    expect(await readdir(h.filesRoot), "files").not.toContain(
+      forecastInstallationId
+    );
   });
 });
 
@@ -500,14 +502,14 @@ describe("platform boot recovery", () => {
       by: "user",
       expectedGeneration: 0,
       holder: "crashed-host",
-      installationId,
+      installationId: forecastInstallationId,
       leaseExpiresAt: null,
       now: 1,
     });
     await h.registry.setInstallationContainerId({
       containerId: retained.id,
       expectedGeneration: begun.generation,
-      installationId,
+      installationId: forecastInstallationId,
       now: 1,
     });
     const platform = createNodeModulePlatform({
@@ -613,7 +615,9 @@ describe("platform boot recovery", () => {
         return launch;
       },
     });
-    expect(results).toEqual([{ installationId, kind: "started" }]);
+    expect(results).toEqual([
+      { installationId: forecastInstallationId, kind: "started" },
+    ]);
     expect(h.liveHandles()).toHaveLength(1);
     expect(await h.row()).toMatchObject({ startAttempts: 1, status: "active" });
     await h.platform.programs.shutdown("Host closing");
@@ -627,7 +631,11 @@ describe("platform boot recovery", () => {
       await h.platform.recovery.recover({ launch: noLaunch }),
       "first boot"
     ).toEqual([
-      { error: new Error("no launch"), installationId, kind: "failed" },
+      {
+        error: new Error("no launch"),
+        installationId: forecastInstallationId,
+        kind: "failed",
+      },
     ]);
     expect(h.events, "takeover, then the failed launch").toEqual([
       `stop ${containerId}`,
@@ -680,13 +688,15 @@ describe("platform boot recovery", () => {
       launch: async (installation) => {
         await h.platform.programs.stop({
           expectedGeneration: installation.generation,
-          installationId,
+          installationId: forecastInstallationId,
           reason: "User stopped it",
         });
         return noLaunch();
       },
     });
-    expect(results).toMatchObject([{ installationId, kind: "failed" }]);
+    expect(results).toMatchObject([
+      { installationId: forecastInstallationId, kind: "failed" },
+    ]);
     expect(await h.row()).toMatchObject({
       enabled: false,
       startAttempts: 1,
@@ -711,7 +721,11 @@ describe("platform boot recovery", () => {
   it("stops an exhausted occurrence's container and settles it failed without resolving a launch", async () => {
     const h = await host();
     const containerId = await interruptInstallation(h, "starting", true);
-    const held = { holder: "crashed-host", installationId, now: 2 } as const;
+    const held = {
+      holder: "crashed-host",
+      installationId: forecastInstallationId,
+      now: 2,
+    } as const;
     for (let spent = 1; spent < MAX_START_ATTEMPTS; spent += 1) {
       const current = await h.row();
       const stopping = await h.registry.stopInstallation({

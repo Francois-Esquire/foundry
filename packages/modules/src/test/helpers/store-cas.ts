@@ -1,13 +1,13 @@
 import { expect, test } from "vitest";
 
-import { ModuleStoreConflictError } from "../errors";
+import { ModuleStoreConflictError } from "../../errors";
 import type {
   InstallationFields,
   Module,
   StoredInstallation,
   StoredManifest,
-} from "../records";
-import type { ModuleStore } from "../store/index";
+} from "../../records";
+import type { ModuleStore } from "../../store/index";
 
 function expectOptionalTotal(
   actual: number | undefined,

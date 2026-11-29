@@ -1,7 +1,12 @@
 import { describe, expect, test } from "vitest";
-import type { Grant, GrantId, InvocationClaim, Restriction } from "../schema";
-import { grantId, restrictionId } from "../schema";
-import type { AuthorizationStore } from "../store/index";
+import type {
+  Grant,
+  GrantId,
+  InvocationClaim,
+  Restriction,
+} from "../../schema";
+import { grantId, restrictionId } from "../../schema";
+import type { AuthorizationStore } from "../../store/index";
 
 export type ScopedAuthorizationStores = (scope: string) => AuthorizationStore;
 

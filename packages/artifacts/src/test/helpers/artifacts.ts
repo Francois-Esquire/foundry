@@ -6,7 +6,7 @@ import type {
   Content,
   ContentId,
   StoredFile,
-} from "../index";
+} from "../../index";
 import {
   ArtifactNotFoundError,
   Artifacts,
@@ -15,9 +15,9 @@ import {
   FilePointerError,
   InvalidArtifactInputError,
   StaleContentError,
-} from "../index";
-import type { ArtifactStore } from "../store";
-import { interceptCommits } from "./index";
+} from "../../index";
+import type { ArtifactStore } from "../../store";
+import { interceptCommits } from "./intercept-commits";
 import { isTransactional } from "./transactional";
 
 const text = (value: string, mime = "text/html") => ({ bytes: value, mime });

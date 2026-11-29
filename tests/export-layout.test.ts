@@ -52,11 +52,10 @@ function mirroredTargets(subpath: string): string[] {
   if (subpath === ".") {
     return ["./src/index.ts"];
   }
-  const mirrored = [
-    `./src/${subpath.slice(2)}.ts`,
-    `./src/${subpath.slice(2)}/index.ts`,
-  ];
-  return subpath === TESTING_SUBPATH ? [TESTING_TARGET, ...mirrored] : mirrored;
+  if (subpath === TESTING_SUBPATH) {
+    return [TESTING_TARGET];
+  }
+  return [`./src/${subpath.slice(2)}.ts`, `./src/${subpath.slice(2)}/index.ts`];
 }
 
 function bindingNames(name: ts.BindingName): string[] {
