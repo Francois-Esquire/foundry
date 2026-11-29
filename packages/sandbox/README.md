@@ -177,7 +177,7 @@ clone refuses, such as one holding a function, rejects and writes nothing.
 | `@foundry/sandbox/store/memory`  | `MemoryContainerStore`, the default `createContainers` uses.       |
 | `@foundry/sandbox/store/sqlite`  | `SqliteContainerStore`, over a host's Drizzle database.            |
 | `@foundry/sandbox/store/tables`  | The Drizzle table it uses: `sandbox_containers`.                   |
-| `@foundry/sandbox/testing/store` | `describeContainerStore`, the suite every store passes.            |
+| `@foundry/sandbox/testing`       | Test helpers, including `describeContainerStore`, the suite every store passes. |
 
 `describeContainerStore(name, open, mode)` says, in `mode`
 (`ContainerStoreMode`), whether the storage has a host hook: `{ hooked: false }`,
@@ -623,7 +623,7 @@ reattaches yet, so the next `open` replaces it).
 createFakeContainerRuntime(options?): FakeContainerRuntime;
 ```
 
-One file, `src/testing/index.ts`: an in-memory `ContainerRuntime` to put under
+Every helper in `src/test/helpers/`. The main one is the fake driver: an in-memory `ContainerRuntime` to put under
 `createContainers` in a consumer's tests. It scripts `exec`, records every
 booted instance, and can fail installs, stops and removes.
 
@@ -636,7 +636,7 @@ booted instance, and can fail installs, stops and removes.
 `@foundry/sandbox` publishes explicit canonical subpaths with no wildcard exports:
 `.` (Web-standard contracts, schemas, constants, and path helpers), `./tools`,
 `./virtual`, `./store`, `./store/memory`, `./store/sqlite`, `./store/tables`,
-`./testing`, `./testing/store`, `./node`, and `./node/microsandbox`.
+`./testing`, `./node`, and `./node/microsandbox`.
 For example, `createSandboxToolkit` comes from `@foundry/sandbox/tools` and
 `createContainers` comes from `@foundry/sandbox/node`.
 
@@ -650,7 +650,7 @@ One Vitest configuration defines two projects:
 | Script             | What                                                                                                           |
 | ------------------ | -------------------------------------------------------------------------------------------------------------- |
 | `test`             | `unit` project: portable contracts, virtual backend, fake container runtime, and import boundaries |
-| `test:integration` | `integration` project: `*.integration.test.ts`, requires an installed MicroSandbox runtime |
+| `test:integration` | `integration` project: `src/test/integration/`, requires an installed MicroSandbox runtime |
 
 `src/test/helpers/sandbox-contract.ts` is the battery virtual and container both
 pass: argv versus shell, byte round trips, enumeration, traversal refusal.
@@ -680,12 +680,12 @@ bun run --cwd packages/sandbox test:integration
 Setup downloads the runtime binaries. It requires `MSB_HOME` explicitly to avoid
 replacing the shared runtime installation.
 
-`stdio.integration.test.ts` mounts this package read-only and checks `ls`,
+`integration/stdio.test.ts` mounts this package read-only and checks `ls`,
 `cat`, command errors, and interactive output before the next input is sent.
 It exercises the adapter's combined terminal stream, the SDK's separate
 stdout/stderr pipes, and public process pipes, including binary input, EOF,
 nonzero exit, named signals, missing executables, launch/running cancellation,
-backpressure, and guest process reaping. `piped-lifecycle.integration.test.ts`
+backpressure, and guest process reaping. `integration/piped-lifecycle.test.ts`
 checks the public container facet and immediate hook bridge, including closing
 a container with a live process. Network and executable workspace integrations
 verify native destination rules and mount flags separately.
@@ -695,17 +695,17 @@ just-bash's `maxOutputSize` limit on their combined size. `shell.open()` exposes
 live terminal output. `processes.spawn()` exposes separate live pipes.
 
 ```sh
-bun run --cwd packages/sandbox test:integration -- src/test/stdio.integration.test.ts
+bun run --cwd packages/sandbox test:integration -- src/test/integration/stdio.test.ts
 ```
 
-`module-gateway-websocket.integration.test.ts` compares the Modules hello and
+`integration/module-gateway-websocket.test.ts` compares the Modules hello and
 heartbeat exchange on a host Bun server and through a MicroSandbox VM, with
 default and `Connection: close` HTTP health probes. It requires matching Bun
 versions and revisions, reports the one-second application deadline separately,
 and asserts a real clean socket close within five seconds in every case.
 
 ```sh
-bun run --cwd packages/sandbox test:integration -- src/test/module-gateway-websocket.integration.test.ts --reporter=verbose --silent=false
+bun run --cwd packages/sandbox test:integration -- src/test/integration/module-gateway-websocket.test.ts --reporter=verbose --silent=false
 ```
 
 ### Observed native TCP close limitation

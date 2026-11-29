@@ -2,10 +2,10 @@ import { readFile, realpath } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { Sandbox as MicroSandbox } from "microsandbox";
 import { beforeAll, describe, expect, it } from "vitest";
-import { createMicrosandboxDriver } from "../providers/microsandbox";
-import { bootGuest } from "./helpers/guest";
+import { createMicrosandboxDriver } from "../../providers/microsandbox";
+import { bootGuest } from "../helpers/guest";
 
-const PACKAGE_URL = new URL("../../", import.meta.url);
+const PACKAGE_URL = new URL("../../../", import.meta.url);
 const GUEST_PACKAGE_PATH = "/mounts/sandbox";
 const OUTPUT_TIMEOUT_MS = 5000;
 

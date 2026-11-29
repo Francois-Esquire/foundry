@@ -5,14 +5,14 @@ import type {
   WorkspaceFile,
   WorkspaceId,
   WorkspaceRegistration,
-} from "../schema";
-import type { WorkspaceStore, WorkspaceStoreWrite } from "../store";
+} from "../../schema";
+import type { WorkspaceStore, WorkspaceStoreWrite } from "../../store";
 import {
-  directoryRecord,
-  fileRecord,
-  hostWorkspace,
+  directoryEntry as directoryRecord,
+  fileEntry as fileRecord,
+  registration as hostWorkspace,
   newRoot,
-  newWorkspaceEntryId,
+  newEntryId as newWorkspaceEntryId,
   newWorkspaceId,
   otherSourceWorkspace,
   seed,

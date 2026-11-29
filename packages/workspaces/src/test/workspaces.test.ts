@@ -13,12 +13,15 @@ import { join } from "node:path";
 import {
   StorageApplicationError,
   StorageConflictError,
+  type StorageSubscription,
 } from "@foundry/core/storage";
 import { storageChecks } from "@foundry/core/testing/storage";
 import { sha256Hex } from "@foundry/lib/digest";
 import { ReentrantCallError } from "@foundry/lib/turns";
 import {
+  type CapabilitiesOf,
   InvalidWorkspaceInputError,
+  type ObservedFacts,
   polling,
   directory as portableDirectory,
   scanDirectory,
@@ -33,10 +36,14 @@ import {
   type WorkspaceFileSystem,
   type WorkspaceId,
   WorkspaceNotFoundError,
+  type WorkspaceRegistration,
+  type WorkspaceSourceAdapter,
   WorkspaceSourceUnavailableError,
   WorkspaceSourceUnsupportedError,
   type WorkspaceStore,
+  type WorkspaceStoreWrite,
   Workspaces,
+  type WriteOutcome,
 } from "@foundry/workspaces";
 import {
   directory,
@@ -59,20 +66,34 @@ import {
 import {
   describeWorkspaceStore,
   type RecordingWorkspaceStores,
-} from "@foundry/workspaces/testing/store";
+} from "@foundry/workspaces/testing";
 import { asc, sql } from "drizzle-orm";
 import {
   integer,
   sqliteTable,
   text as textColumn,
 } from "drizzle-orm/sqlite-core";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import { makeRoot, tempDirectory, writeTree } from "./helpers/disk";
 import { makeRepository, runGit } from "./helpers/git";
+import {
+  delegate,
+  digestOf,
+  directoryFacts,
+  filePaths,
+  host,
+  hosted,
+  idAt,
+  memory,
+  recordChanges,
+  scriptedMemory,
+  one as single,
+} from "./helpers/host";
 import {
   fileEntry,
   newRoot,
   registration as registrationRecord,
+  seed,
 } from "./helpers/records";
 import { libsqlDatabases } from "./helpers/sqlite";
 
@@ -1888,5 +1909,499 @@ describe("a catalog composed by hand", () => {
     expect(paths(await store.listEntries(mine.id)), "nothing changed").toEqual([
       "held.md",
     ]);
+  });
+});
+
+describe("identity across a refresh", () => {
+  it("keeps the id and birth of a File through a move only one story explains", async () => {
+    const { root, workspace, files } = await hosted({
+      "src/notes.md": "unique content",
+    });
+    await mkdir(join(root, "docs"));
+    await rename(join(root, "src/notes.md"), join(root, "docs/notes.txt"));
+
+    const view = await workspace.refresh();
+    const moved = single(view.entries.filter((entry) => entry.type === "file"));
+
+    expect(moved).toMatchObject({
+      createdAt: single(files).createdAt,
+      id: single(files).id,
+      mime: "text/plain",
+      name: "notes.txt",
+      path: "docs/notes.txt",
+    });
+  });
+
+  it("gives new ids when two Files sharing one fingerprint both move", async () => {
+    const { root, workspace, files } = await hosted({
+      "a.md": "identical",
+      "b.md": "identical",
+    });
+    await mkdir(join(root, "moved"));
+    await rename(join(root, "a.md"), join(root, "moved/a.md"));
+    await rename(join(root, "b.md"), join(root, "moved/b.md"));
+
+    const view = await workspace.refresh();
+
+    expect(filePaths(view.entries)).toEqual(["moved/a.md", "moved/b.md"]);
+    for (const entry of view.entries) {
+      expect(files.map((file) => file.id)).not.toContain(entry.id);
+    }
+  });
+
+  it("treats a copy, a one-to-many and a many-to-one group as arrivals, not moves", async () => {
+    const copied = await hosted({ "a.md": "shared bytes" });
+    await writeFile(join(copied.root, "copy.md"), "shared bytes");
+    const afterCopy = (await copied.workspace.refresh()).entries;
+    expect(idAt(afterCopy, "a.md"), "copy keeps the original").toBe(
+      idAt(copied.before, "a.md")
+    );
+    expect(idAt(afterCopy, "copy.md"), "copy is new").not.toBe(
+      idAt(copied.before, "a.md")
+    );
+
+    const split = await hosted({ "single.md": "same" });
+    await rm(join(split.root, "single.md"));
+    await writeFile(join(split.root, "x.md"), "same");
+    await writeFile(join(split.root, "y.md"), "same");
+    const afterSplit = (await split.workspace.refresh()).entries;
+    expect(
+      afterSplit.map((entry) => entry.id),
+      "one-to-many"
+    ).not.toContain(idAt(split.before, "single.md"));
+
+    const merged = await hosted({ "a.md": "same", "b.md": "same" });
+    await rm(join(merged.root, "a.md"));
+    await rm(join(merged.root, "b.md"));
+    await writeFile(join(merged.root, "x.md"), "same");
+    const afterMerge = (await merged.workspace.refresh()).entries;
+    expect(
+      [idAt(merged.before, "a.md"), idAt(merged.before, "b.md")],
+      "many-to-one"
+    ).not.toContain(idAt(afterMerge, "x.md"));
+  });
+
+  it("never hands an empty File's identity to another empty File", async () => {
+    const { root, workspace, before } = await hosted({ ".gitkeep": "" });
+    await rm(join(root, ".gitkeep"));
+    await mkdir(join(root, "src"));
+    await writeFile(join(root, "src/index.ts"), "");
+
+    const view = await workspace.refresh();
+
+    expect(filePaths(view.entries)).toEqual(["src/index.ts"]);
+    expect(idAt(view.entries, "src/index.ts")).not.toBe(
+      idAt(before, ".gitkeep")
+    );
+  });
+
+  it("loses identity when a File is moved and edited in one observation", async () => {
+    const { root, workspace, before } = await hosted({
+      "src/notes.md": "before",
+    });
+    await rm(join(root, "src/notes.md"));
+    await mkdir(join(root, "docs"));
+    await writeFile(join(root, "docs/notes.md"), "after edit");
+
+    const view = await workspace.refresh();
+
+    expect(idAt(view.entries, "docs/notes.md")).not.toBe(
+      idAt(before, "src/notes.md")
+    );
+  });
+
+  it("lets the path decide when another File's bytes land on it", async () => {
+    const { root, workspace, before } = await hosted({
+      "a.md": "aaaaa",
+      "b.md": "bbbb",
+    });
+    await writeFile(join(root, "a.md"), "bbbb");
+    await rm(join(root, "b.md"));
+
+    const view = await workspace.refresh();
+
+    expect(view.entries).toEqual([
+      expect.objectContaining({ bytes: 4, id: idAt(before, "a.md") }),
+    ]);
+  });
+
+  it("keeps an entry's id while its type changes at the same path", async () => {
+    const { root, workspace, before } = await hosted({ entry: "file" });
+    const id = idAt(before, "entry");
+
+    await rm(join(root, "entry"));
+    await mkdir(join(root, "entry"));
+    expect((await workspace.refresh()).entries, "directory").toEqual([
+      expect.objectContaining({ id, type: "directory" }),
+    ]);
+
+    await rm(join(root, "entry"), { recursive: true });
+    await symlink("../missing", join(root, "entry"));
+    expect((await workspace.refresh()).entries, "symlink").toEqual([
+      expect.objectContaining({ id, target: "../missing", type: "symlink" }),
+    ]);
+
+    await rm(join(root, "entry"));
+    await writeFile(join(root, "entry"), "file again");
+    const [entry] = (await workspace.refresh()).entries;
+    expect(entry, "file").toMatchObject({ id, type: "file" });
+    expect(entry, "no symlink target carried over").not.toHaveProperty(
+      "target"
+    );
+  });
+
+  it("never matches a move across Workspace ownership", async () => {
+    const store = new MemoryWorkspaceStore();
+    const left = await hosted({ "twin.md": "identical bytes" }, { store });
+    const right = await hosted({ "other.md": "unrelated" }, { store });
+    await rm(join(left.root, "twin.md"));
+    await writeFile(join(right.root, "twin.md"), "identical bytes");
+
+    const view = await right.workspace.refresh();
+
+    expect(view.entries.map((entry) => entry.id)).not.toContain(
+      idAt(left.before, "twin.md")
+    );
+  });
+
+  it("deletes rows a nested ignore rule added later excludes", async () => {
+    const { root, workspace } = await hosted({
+      "pkg/keep.ts": "1",
+      "pkg/local.json": "{}",
+    });
+    await writeFile(join(root, "pkg/.gitignore"), "local.json\n");
+
+    expect(filePaths((await workspace.refresh()).entries)).toEqual([
+      "pkg/.gitignore",
+      "pkg/keep.ts",
+    ]);
+  });
+});
+
+describe("change delivery", () => {
+  it("publishes nothing when the registration commit fails", async () => {
+    const store = delegate(new MemoryWorkspaceStore(), {
+      commit: () => Promise.reject(new Error("refused")),
+    });
+    const scripted = scriptedMemory(store, () => undefined);
+    const published = recordChanges(scripted.workspaces);
+
+    await expect(scripted.load()).rejects.toThrow("refused");
+    expect(published).toEqual([]);
+  });
+
+  it("isolates listener errors and payload mutation from the catalog and other listeners", async () => {
+    const store = new MemoryWorkspaceStore();
+    const errors: unknown[] = [];
+    const asyncReported = Promise.withResolvers<void>();
+    const scripted = scriptedMemory(store, (error) => {
+      errors.push(error);
+      if ((error as Error).message === "async listener") {
+        asyncReported.resolve();
+      }
+    });
+    scripted.workspaces.on("change", () => {
+      throw new Error("sync listener");
+    });
+    scripted.workspaces.on("change", () =>
+      Promise.reject(new Error("async listener"))
+    );
+    scripted.workspaces.on("change", ({ entry }) => {
+      Object.assign(entry, { updatedAt: 0 });
+    });
+    const published = recordChanges(scripted.workspaces);
+
+    const workspace = await scripted.load();
+    await asyncReported.promise;
+
+    expect(published).toEqual(
+      (await store.listEntries(workspace.id)).map((entry) => ({
+        action: "add",
+        entry,
+      }))
+    );
+    expect(published[0]?.entry.updatedAt).toBeGreaterThan(0);
+    expect(errors).toEqual([
+      new Error("sync listener"),
+      new Error("async listener"),
+    ]);
+  });
+
+  it("publishes nothing when the catalog refuses a reconciliation", async () => {
+    const scripted = scriptedMemory(
+      new MemoryWorkspaceStore(),
+      () => undefined
+    );
+    const workspace = await scripted.load();
+    const before = await workspace.entries();
+    const published = recordChanges(scripted.workspaces);
+    scripted.set([directoryFacts("missing/child")]);
+
+    await expect(workspace.refresh()).rejects.toThrow("Could not reconcile");
+    expect(published).toEqual([]);
+    expect(await workspace.entries()).toEqual(before);
+  });
+
+  it("publishes one commit's changes in order and honors an unsubscribe made mid-delivery", async () => {
+    const scripted = scriptedMemory(
+      new MemoryWorkspaceStore(),
+      () => undefined
+    );
+    const workspace = await scripted.load();
+    const seen: string[] = [];
+    let stop = (): void => undefined;
+    scripted.workspaces.on("change", ({ action, entry }) => {
+      seen.push(`${action} ${entry.type}`);
+      stop();
+    });
+    stop = scripted.workspaces.on("change", ({ action }) => {
+      seen.push(`removed listener saw ${action}`);
+    });
+    scripted.set([
+      { name: "empty", path: "empty", type: "socket" },
+      { name: "pipe", path: "pipe", type: "pipe" },
+    ]);
+
+    await workspace.refresh();
+
+    expect(seen).toEqual(["change socket", "add pipe"]);
+  });
+
+  it("publishes a save once and nothing for a no-op save, a conflict, a re-load or a failed scan", async () => {
+    const { root, workspace, workspaces, files } = await hosted({
+      "file.txt": "first",
+    });
+    const file = single(files);
+    const published = recordChanges(workspaces);
+
+    const saved = await workspace.save({
+      expectedDigest: file.digest,
+      fileId: file.id,
+      text: "second",
+    });
+    expect(published, "save").toEqual([
+      { action: "change", entry: single(await workspace.files()) },
+    ]);
+    published.length = 0;
+
+    const digest = saved.kind === "saved" ? saved.snapshot.digest : "";
+    await workspace.save({
+      expectedDigest: digest,
+      fileId: file.id,
+      text: "second",
+    });
+    expect(
+      (
+        await workspace.save({
+          expectedDigest: file.digest,
+          fileId: file.id,
+          text: "third",
+        })
+      ).kind
+    ).toBe("conflict");
+    await workspaces.load({ path: root });
+    await rm(root, { recursive: true });
+    expect((await workspace.refresh()).source.kind).toBe("unavailable");
+    expect(published, "quiet operations").toEqual([]);
+  });
+});
+
+describe("freshness and the clock", () => {
+  it("advances freshness strictly under a stopped clock and leaves an untouched catalog identical", async () => {
+    const { workspace, before } = await hosted(
+      { "README.md": "first" },
+      { clock: () => 1000 }
+    );
+    const first = await workspace.refresh();
+    const second = await workspace.refresh();
+
+    expect(first.entries, "untouched").toEqual(before);
+    expect(
+      [first.workspace.lastReconciledAt, second.workspace.lastReconciledAt],
+      "strictly advancing"
+    ).toEqual([1001, 1002]);
+    expect(second.workspace.updatedAt, "no change, no update").toBe(1000);
+
+    const file = single(await workspace.files());
+    await workspace.save({
+      expectedDigest: file.digest,
+      fileId: file.id,
+      text: "second",
+    });
+    expect(single(await workspace.files()).updatedAt, "save after").toBe(1003);
+  });
+
+  it("stamps a removal event with the injected clock", async () => {
+    const inner = new MemoryWorkspaceStore();
+    const workspace = registrationRecord({ path: newRoot("clocked") });
+    await seed(inner, workspace);
+    const writes: WorkspaceStoreWrite[] = [];
+    const workspaces = host({
+      clock: () => 42_000,
+      store: delegate(inner, {
+        commit: (write) => {
+          writes.push(write);
+          return inner.commit(write);
+        },
+      }),
+    });
+
+    await workspaces.delete(workspace.id);
+
+    expect(writes.flatMap((write) => write.events ?? [])).toEqual([
+      expect.objectContaining({
+        at: new Date(42_000).toISOString(),
+        type: "workspace.removed",
+        workspaceId: workspace.id,
+      }),
+    ]);
+  });
+});
+
+describe("extension composition", () => {
+  it("lets a later extension see earlier capabilities and refuses collisions and class instances", async () => {
+    const root = await makeRoot({ "README.md": "hello" });
+    const labelled = await host()
+      .extend({
+        applies: () => true,
+        attach: ({ capabilities }) => ({
+          capabilities: { label: `dir:${String(capabilities.root)}` },
+        }),
+        name: "labelled",
+      })
+      .load({ path: root });
+    expect(labelled, "sees root").toHaveProperty("label", `dir:${root}`);
+
+    class Greeter {
+      readonly greeting = "hi";
+    }
+    for (const capabilities of [
+      { refresh: "nope" },
+      { root: "again" },
+      new Greeter(),
+    ]) {
+      await expect(
+        host()
+          .extend({
+            applies: () => true,
+            attach: () => ({ capabilities }),
+            name: "colliding",
+          })
+          .load({ path: await makeRoot({}) }),
+        JSON.stringify(capabilities)
+      ).rejects.toBeInstanceOf(InvalidWorkspaceInputError);
+    }
+  });
+
+  it("skips an extension that names a ref it cannot identify", async () => {
+    const root = await makeRoot({ "README.md": "hello" });
+    const workspaces = new Workspaces()
+      .extend({ applies: () => true, name: "lifecycle-only", ref: "path" })
+      .extend(directory());
+
+    expect((await workspaces.load({ path: root })).root).toBe(root);
+    await workspaces.closeAll();
+  });
+
+  it("calls a class-based source adapter with its own receiver", async () => {
+    class StatefulAdapter implements WorkspaceSourceAdapter {
+      readonly files = new Map<string, string>([["a.txt", "before"]]);
+      readonly calls: string[] = [];
+
+      async scan(): Promise<readonly ObservedFacts[]> {
+        return Promise.all(
+          [...this.files].map(async ([path, text]) => ({
+            bytes: new TextEncoder().encode(text).byteLength,
+            digest: await digestOf(text),
+            extension: "txt",
+            kind: "document" as const,
+            mime: "text/plain",
+            name: path,
+            path,
+            type: "file" as const,
+          }))
+        );
+      }
+
+      watch(): Promise<StorageSubscription> {
+        this.calls.push("watch");
+        return Promise.resolve({ close: () => Promise.resolve() });
+      }
+
+      writeFile(
+        target: WorkspaceFile,
+        bytes: Uint8Array
+      ): Promise<WriteOutcome> {
+        this.files.set(target.path, new TextDecoder().decode(bytes));
+        return Promise.resolve({ kind: "written" });
+      }
+
+      insertFile(path: string, bytes: Uint8Array): Promise<WriteOutcome> {
+        this.files.set(path, new TextDecoder().decode(bytes));
+        return Promise.resolve({ kind: "written" });
+      }
+    }
+    const adapter = new StatefulAdapter();
+    const workspaces = new Workspaces().extend(memory(() => adapter));
+
+    const workspace = await workspaces.load({ memory: "stateful" });
+    const file = single(await workspace.files());
+    await workspace.save({
+      expectedDigest: file.digest,
+      fileId: file.id,
+      text: "after",
+    });
+    await workspace.createFile({ path: "b.txt", text: "created" });
+
+    expect(adapter.calls).toEqual(["watch"]);
+    expect(Object.fromEntries(adapter.files)).toEqual({
+      "a.txt": "after",
+      "b.txt": "created",
+    });
+    await workspaces.closeAll();
+  });
+
+  it("types a conditional extension's capabilities as optional and keeps a capability union intact", async () => {
+    const workspaces = new Workspaces().extend(memory()).extend({
+      applies: (record: WorkspaceRegistration) => record.source.kind === "x",
+      attach: () => ({
+        capabilities: { token: "t" } as { readonly token: string },
+      }),
+      name: "conditional",
+    });
+    const loaded = await workspaces.load({ memory: "plain" });
+    const [listed] = (await workspaces.list()).items;
+    expectTypeOf(loaded.token).toEqualTypeOf<string | undefined>();
+    expectTypeOf(listed?.token).toEqualTypeOf<string | undefined>();
+    expect(loaded.token).toBeUndefined();
+
+    const either: WorkspaceExtension<
+      never,
+      unknown,
+      { readonly alpha: string } | { readonly beta: number },
+      true
+    > = {
+      applies: () => true,
+      attach: () => ({ capabilities: { alpha: "a" } }),
+      name: "either",
+    };
+    expectTypeOf<CapabilitiesOf<[typeof either]>>().toEqualTypeOf<
+      { readonly alpha: string } | { readonly beta: number }
+    >();
+    const required: WorkspaceExtension<
+      never,
+      unknown,
+      { readonly token: string }
+    > = {
+      applies: () => true,
+      // @ts-expect-error -- a required capability must be returned by attach()
+      attach: () => ({}),
+      name: "missing-required",
+    };
+    expect([either.name, required.name]).toEqual([
+      "either",
+      "missing-required",
+    ]);
+    await workspaces.closeAll();
   });
 });

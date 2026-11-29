@@ -2,9 +2,9 @@ import { chmod, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { createContainers } from "../containers/containers";
-import { createMicrosandboxDriver } from "../providers/microsandbox";
-import { MemoryContainerStore } from "../store/memory";
+import { createContainers } from "../../containers/containers";
+import { createMicrosandboxDriver } from "../../providers/microsandbox";
+import { MemoryContainerStore } from "../../store/memory";
 
 it("executes workspace tools while preserving nosuid/nodev and config noexec", async () => {
   const source = await realpath(

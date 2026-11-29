@@ -5,7 +5,10 @@ import {
   packageDirs,
   parseModuleImports,
   readManifest,
+  resolveExportTarget,
   sourceFiles,
+  TESTING_SUBPATH,
+  TESTING_TARGET,
 } from "./helpers/scan";
 
 const DRIZZLE_IMPORT = /^drizzle-orm(?:\/|$)/;
@@ -22,8 +25,9 @@ const CANONICAL_STORE_SUBPATHS = [
   "./store/memory",
   "./store/sqlite",
   "./store/tables",
-  "./testing/store",
 ] as const;
+
+const STORE_SUITE_SUBPATH = "./testing/store";
 
 const ALL_PACKAGES = packageDirs().map((dir) => ({
   dir,
@@ -79,7 +83,7 @@ describe("SQLite / Drizzle store isolation", () => {
     }
   );
 
-  it("keeps canonical Domain store subpaths symmetric and wired to ./testing/store", () => {
+  it("keeps canonical Domain store subpaths symmetric and wired to a shared store suite", () => {
     const violations: string[] = [];
     for (const { dir, manifest, name } of ALL_PACKAGES) {
       const exports = manifest.exports ?? {};
@@ -95,6 +99,17 @@ describe("SQLite / Drizzle store isolation", () => {
         }
       }
 
+      const exportsSuite =
+        exports[STORE_SUITE_SUBPATH] !== undefined ||
+        (resolveExportTarget(exports[TESTING_SUBPATH]) === TESTING_TARGET &&
+          existsSync(join(dir, "src/test/helpers/store.ts")));
+      if (!exportsSuite) {
+        violations.push(
+          `packages/${name}: missing a store suite at ${TESTING_SUBPATH} or ${STORE_SUITE_SUBPATH}`
+        );
+        continue;
+      }
+
       const testDir = join(dir, "src/test");
       const exercisesSuite =
         existsSync(testDir) &&
@@ -103,12 +118,13 @@ describe("SQLite / Drizzle store isolation", () => {
             ({ specifier }) =>
               specifier === "../testing/store" ||
               specifier === "../../testing/store" ||
-              specifier === `${manifest.name}/testing/store`
+              specifier === `${manifest.name}/testing/store` ||
+              specifier === `${manifest.name}/testing`
           )
         );
       if (!exercisesSuite) {
         violations.push(
-          `packages/${name}: src/test/ does not import ./testing/store conformance suite`
+          `packages/${name}: src/test/ does not import the store suite`
         );
       }
     }

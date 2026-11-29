@@ -12,9 +12,9 @@ import { join } from "node:path";
 
 import { expect, it } from "vitest";
 
-import { createContainers } from "../containers/containers";
-import { createMicrosandboxDriver } from "../providers/microsandbox";
-import { MemoryContainerStore } from "../store/memory";
+import { createContainers } from "../../containers/containers";
+import { createMicrosandboxDriver } from "../../providers/microsandbox";
+import { MemoryContainerStore } from "../../store/memory";
 
 it("uses guest storage over a mounted slice and enforces a read-only mount", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "guest-storage-")));

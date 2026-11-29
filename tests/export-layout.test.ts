@@ -8,6 +8,8 @@ import {
   parseSourceFile,
   readManifest,
   sourceFiles,
+  TESTING_SUBPATH,
+  TESTING_TARGET,
 } from "./helpers/scan";
 
 const PERMITTED_CONDITIONAL_TARGETS: Readonly<Record<string, string>> = {
@@ -47,9 +49,14 @@ function runtimeTargets(value: unknown, condition = ""): ConditionalTarget[] {
 }
 
 function mirroredTargets(subpath: string): string[] {
-  return subpath === "."
-    ? ["./src/index.ts"]
-    : [`./src/${subpath.slice(2)}.ts`, `./src/${subpath.slice(2)}/index.ts`];
+  if (subpath === ".") {
+    return ["./src/index.ts"];
+  }
+  const mirrored = [
+    `./src/${subpath.slice(2)}.ts`,
+    `./src/${subpath.slice(2)}/index.ts`,
+  ];
+  return subpath === TESTING_SUBPATH ? [TESTING_TARGET, ...mirrored] : mirrored;
 }
 
 function bindingNames(name: ts.BindingName): string[] {

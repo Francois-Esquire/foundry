@@ -5,10 +5,10 @@ import { clearTimeout, setTimeout } from "node:timers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { createContainers } from "../containers/containers";
-import { createMicrosandboxDriver } from "../providers/microsandbox";
-import { MemoryContainerStore } from "../store/memory";
-import { MODULE_GATEWAY_SERVER } from "./helpers/module-gateway-server";
+import { createContainers } from "../../containers/containers";
+import { createMicrosandboxDriver } from "../../providers/microsandbox";
+import { MemoryContainerStore } from "../../store/memory";
+import { MODULE_GATEWAY_SERVER } from "../helpers/module-gateway-server";
 
 const APPLICATION_CLOSE_TIMEOUT_MS = 1000;
 const RAW_CLOSE_TIMEOUT_MS = 5000;

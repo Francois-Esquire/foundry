@@ -7,8 +7,8 @@ import type {
   TaskEvent,
   TaskId,
   TaskSnapshot,
-} from "../schema";
-import type { TaskStore } from "../store/index";
+} from "../../schema";
+import type { TaskStore } from "../../store/index";
 
 export type ScopedTaskStores = (scope: string) => TaskStore;
 

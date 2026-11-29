@@ -1,8 +1,8 @@
 import { expect, it } from "vitest";
-import { createContainers } from "../containers/containers";
-import { prepareSandboxProcess } from "../node/prepare-process";
-import { createMicrosandboxDriver } from "../providers/microsandbox";
-import { MemoryContainerStore } from "../store/memory";
+import { createContainers } from "../../containers/containers";
+import { prepareSandboxProcess } from "../../node/prepare-process";
+import { createMicrosandboxDriver } from "../../providers/microsandbox";
+import { MemoryContainerStore } from "../../store/memory";
 
 it("drives real public process pipes through the immediate hook and cancels them on close", async () => {
   const containers = createContainers({

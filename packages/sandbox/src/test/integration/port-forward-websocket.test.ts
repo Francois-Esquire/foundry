@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { createContainers } from "../containers/containers";
-import type { ContainerSpecInput } from "../containers/spec";
-import { createMicrosandboxDriver } from "../providers/microsandbox";
-import { MemoryContainerStore } from "../store/memory";
+import { createContainers } from "../../containers/containers";
+import type { ContainerSpecInput } from "../../containers/spec";
+import { createMicrosandboxDriver } from "../../providers/microsandbox";
+import { MemoryContainerStore } from "../../store/memory";
 
 const SPEC: ContainerSpecInput = {
   expose: [{ port: 3000 }],

@@ -1,4 +1,4 @@
-import { ACTIVE_CONTAINER_RESOURCE_STATUSES } from "../containers/defaults";
+import { ACTIVE_CONTAINER_RESOURCE_STATUSES } from "../../containers/defaults";
 import type {
   ContainerSpec,
   Driver,
@@ -8,7 +8,7 @@ import type {
   DriverProcess,
   DriverResourceStatus,
   DriverResourceSummary,
-} from "../containers/driver";
+} from "../../containers/driver";
 import type {
   SandboxCommand,
   SandboxDirectoryEntry,
@@ -16,7 +16,7 @@ import type {
   SandboxExecResult,
   SandboxPipedProcess,
   SandboxShell,
-} from "../sandbox";
+} from "../../sandbox";
 
 const TRAILING_SLASHES = /\/+$/;
 

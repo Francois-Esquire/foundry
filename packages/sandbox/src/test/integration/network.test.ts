@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
-import { createMicrosandboxDriver } from "../providers/microsandbox";
-import { bootGuest } from "./helpers/guest";
+import { createMicrosandboxDriver } from "../../providers/microsandbox";
+import { bootGuest } from "../helpers/guest";
 
 const request = (url: string) => [
   "bun",

@@ -1,10 +1,6 @@
-import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
-import { cp, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
-import { createRequire } from "node:module";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { promisify } from "node:util";
+import { join } from "node:path";
 import {
   CONTAINER_ENVIRONMENT_ID_LABEL,
   CONTAINER_ID_LABEL,
@@ -39,12 +35,10 @@ import {
   type SandboxToolEvent,
 } from "@foundry/sandbox/tools";
 import { createVirtualSandbox } from "@foundry/sandbox/virtual";
-import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import packageJson from "../../package.json";
-import { fakeFetch } from "./helpers/fetch";
-import { RecordingStore } from "./helpers/recording-store";
-import { libsqlDatabases } from "./helpers/sqlite";
+import { fakeFetch } from "../helpers/fetch";
+import { RecordingStore } from "../helpers/recording-store";
+import { libsqlDatabases } from "../helpers/sqlite";
 
 const memory = libsqlDatabases("memory");
 const files = libsqlDatabases("file");
@@ -68,7 +62,6 @@ const SPEC: ContainerSpecInput = {
   image: "docker.io/oven/bun:1",
 };
 const ALPINE = "docker.io/library/alpine:3";
-const execute = promisify(execFile);
 const EDIT_LIMIT = /past the \d+-character limit/;
 
 afterEach(() => {
@@ -2267,96 +2260,4 @@ describe("the toolkit", () => {
       "its own error"
     ).rejects.not.toThrow("audit sink down");
   });
-});
-
-describe("the package", () => {
-  it("publishes explicit subpaths, each resolving to files that exist", () => {
-    const entries = Object.entries(packageJson.exports);
-    expect(
-      entries.map(([key]) => key).filter((key) => key.includes("*")),
-      "no wildcards"
-    ).toEqual([]);
-    for (const [key, target] of entries) {
-      for (const path of Object.values(target)) {
-        expect(
-          existsSync(resolve(import.meta.dirname, "../..", path)),
-          `${key}: ${path}`
-        ).toBe(true);
-      }
-    }
-  });
-
-  it("loads its portable entries and container contracts with only core, lib and Zod installed", async () => {
-    const root = await mkdtemp(join(tmpdir(), "sandbox-optional-providers-"));
-    try {
-      await cp(join(import.meta.dirname, ".."), join(root, "src"), {
-        filter: (source) => source !== import.meta.dirname,
-        recursive: true,
-      });
-      await mkdir(join(root, "node_modules/@foundry"), { recursive: true });
-      const require = createRequire(import.meta.url);
-      await symlink(
-        dirname(dirname(require.resolve("@foundry/core/storage"))),
-        join(root, "node_modules/@foundry/core"),
-        "dir"
-      );
-      await symlink(
-        dirname(dirname(require.resolve("@foundry/lib/paths"))),
-        join(root, "node_modules/@foundry/lib"),
-        "dir"
-      );
-      await symlink(
-        dirname(require.resolve("zod/package.json")),
-        join(root, "node_modules/zod"),
-        "dir"
-      );
-      await execute(
-        "bun",
-        [
-          "--no-install",
-          "--eval",
-          `import assert from "node:assert/strict";
-import { sandboxFromAdapter } from "./src/index.ts";
-import { createSandboxToolkit } from "./src/tools/index.ts";
-import { createContainers, prepareSandboxProcess } from "./src/node/index.ts";
-import { MemoryContainerStore } from "./src/store/memory.ts";
-import "./src/testing/index.ts";
-for (const peer of ["just-bash", "microsandbox"]) {
-  assert.throws(() => Bun.resolveSync(peer, process.cwd()));
-}
-assert.equal(typeof sandboxFromAdapter, "function");
-assert.equal(typeof createSandboxToolkit, "function");
-assert.equal(typeof createContainers, "function");
-assert.equal(typeof prepareSandboxProcess, "function");
-assert.equal(typeof MemoryContainerStore, "function");`,
-        ],
-        { cwd: root, timeout: 10_000 }
-      );
-      const program = ts.createProgram(
-        [
-          join(root, "src/index.ts"),
-          join(root, "src/tools/index.ts"),
-          join(root, "src/store/memory.ts"),
-        ],
-        {
-          module: ts.ModuleKind.ESNext,
-          moduleResolution: ts.ModuleResolutionKind.Bundler,
-          noEmit: true,
-          strict: true,
-          target: ts.ScriptTarget.ESNext,
-          types: [],
-        }
-      );
-      expect(
-        ts
-          .getPreEmitDiagnostics(program)
-          .map((diagnostic) =>
-            ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")
-          ),
-        "typechecks"
-      ).toEqual([]);
-    } finally {
-      await rm(root, { force: true, recursive: true });
-    }
-  }, 60_000);
 });

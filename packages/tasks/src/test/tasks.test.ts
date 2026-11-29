@@ -4,7 +4,9 @@ import {
   createTasksInputSchema,
   deriveAvailability,
   isSettled,
+  MAX_BATCH_SIZE,
   readyQuerySchema,
+  type Task,
   TaskConflictError,
   TaskNotFoundError,
   TaskRevisionConflictError,
@@ -16,13 +18,15 @@ import {
   taskRelationsSchema,
   taskSchema,
   taskUpdateBatchSchema,
+  taskUpdateEntrySchema,
   taskUpdatePatchSchema,
 } from "@foundry/tasks";
 import type { TaskStore } from "@foundry/tasks/store";
 import { MemoryTaskStore } from "@foundry/tasks/store/memory";
 import { SqliteTaskStore } from "@foundry/tasks/store/sqlite";
-import { describeTaskStore } from "@foundry/tasks/testing/store";
-import { describe, expect, it } from "vitest";
+import { describeTaskStore } from "@foundry/tasks/testing";
+import { beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { RecordingStore } from "./helpers/recording-store";
 import { libsqlDatabases } from "./helpers/sqlite";
 
@@ -50,221 +54,250 @@ function steppingClock(): () => number {
 }
 
 describe.each(stores)("a project plan on the %s store", (_, open) => {
-  it("is planned, worked through, reshaped, and cleaned up", async () => {
-    const tasks = new Tasks({ clock: steppingClock(), store: await open() });
+  describe("task lifecycle", () => {
+    let tasks: Tasks;
+    let plan: readonly Task[];
 
-    const [release, design] = await tasks.create([
-      { id: "release", tags: ["q4"], title: "Release" },
-      {
-        id: "design",
-        metadata: { owner: "ana" },
+    beforeEach(async () => {
+      tasks = new Tasks({ clock: steppingClock(), store: await open() });
+      plan = await tasks.create([
+        { id: "release", tags: ["q4"], title: "Release" },
+        {
+          id: "design",
+          metadata: { owner: "ana" },
+          parentId: "release",
+          tags: ["q4", "ux"],
+          title: "Design",
+        },
+        {
+          dependsOn: ["design"],
+          id: "build",
+          parentId: "release",
+          title: "Build",
+        },
+        {
+          description: "user guide",
+          id: "docs",
+          parentId: "release",
+          title: "Docs",
+        },
+        {
+          dependsOn: ["build", "docs"],
+          id: "ship",
+          tags: ["q4"],
+          title: "Ship",
+        },
+      ]);
+    });
+
+    it("creates a plan and reads it back by tree, readiness, tag, and page", async () => {
+      const [release, design] = plan;
+      expect(release, "release created").toMatchObject({
+        depth: 0,
+        status: "open",
+      });
+      expect(design, "design nested").toMatchObject({
+        depth: 1,
         parentId: "release",
-        tags: ["q4", "ux"],
-        title: "Design",
-      },
-      {
-        dependsOn: ["design"],
-        id: "build",
+      });
+
+      const tree = await tasks.get("release", { depth: 1 });
+      expect(ids(tree?.subtasks ?? []), "tree").toEqual([
+        "build",
+        "design",
+        "docs",
+      ]);
+      expect(await tasks.get("nowhere"), "unknown get").toBeNull();
+      expect(ids((await tasks.ready()).items), "ready at start").toEqual([
+        "design",
+        "docs",
+        "release",
+      ]);
+      expect(await tasks.availability("ship"), "ship blocked").toEqual({
+        blockedBy: ["build", "docs"],
+        kind: "blocked",
+        waitingOn: [],
+      });
+      expect(
+        await tasks.availability("nowhere"),
+        "unknown availability"
+      ).toBeNull();
+      expect(
+        ids((await tasks.list({ tags: { all: ["q4", "ux"] } })).items),
+        "tag query, all"
+      ).toEqual(["design"]);
+      expect(
+        ids((await tasks.list({ tags: { any: ["ux", "launch"] } })).items),
+        "tag query, any"
+      ).toEqual(["design"]);
+      expect(
+        ids(
+          (await tasks.list({ parentId: taskId("release"), status: "open" }))
+            .items
+        ),
+        "list by parent and status"
+      ).toEqual(["build", "design", "docs"]);
+      const firstPage = await tasks.list({ limit: 2 });
+      const secondPage = await tasks.list({
+        cursor: firstPage.nextCursor,
+        limit: 2,
+      });
+      expect(
+        [...firstPage.items, ...secondPage.items].length,
+        "paged list"
+      ).toBe(4);
+      const deep = await tasks.list({
+        depth: 1,
+        parentId: null,
+        status: "open",
+      });
+      expect(
+        deep.items.map((t) => [t.id, ids(t.subtasks ?? [])]),
+        "deep list"
+      ).toEqual([
+        ["release", ["build", "design", "docs"]],
+        ["ship", []],
+      ]);
+    });
+
+    it("starts and completes tasks until blocked ones are ready, then cancels and reopens one", async () => {
+      await tasks.start("design", { requireReady: true });
+      expect(await tasks.availability("design"), "design active").toEqual({
+        kind: "active",
+      });
+      await tasks.complete("design");
+      await tasks.complete("docs");
+      expect(ids((await tasks.ready()).items), "build unblocked").toContain(
+        "build"
+      );
+
+      await tasks.update([
+        { id: "build", status: "completed" },
+        { id: "ship", tags: ["q4", "launch"] },
+      ]);
+      expect(await tasks.availability("ship"), "ship ready").toEqual({
+        kind: "ready",
+      });
+      const shipWithRelations = await tasks.getWithRelations("ship");
+      expect(ids(shipWithRelations?.dependsOn ?? []), "ship deps").toEqual([
+        "build",
+        "docs",
+      ]);
+      expect(
+        ids((await tasks.dependencies("design")).dependents),
+        "design dependents"
+      ).toEqual(["build"]);
+      expect(
+        ids(
+          (await tasks.getWithRelations("release", { depth: 1 }))?.subtasks ??
+            []
+        ),
+        "release with relations"
+      ).toEqual(["build", "design", "docs"]);
+      expect(
+        await tasks.getWithRelations("nowhere"),
+        "unknown relations"
+      ).toBeNull();
+
+      await tasks.cancel("ship");
+      expect(await tasks.availability("ship"), "ship cancelled").toEqual({
+        kind: "settled",
+        status: "cancelled",
+      });
+      const reopened = await tasks.reopen("ship");
+      expect(await tasks.reopen("ship"), "reopen twice").toEqual(reopened);
+    });
+
+    it("updates a task and refuses a stale revision", async () => {
+      const renamed = await tasks.update("build", {
+        metadata: { attempt: 1 },
+        title: "Build and test",
+      });
+      expect(
+        await tasks.update("build", { title: "Build and test" }),
+        "unchanged update"
+      ).toEqual(renamed);
+      await expect(
+        tasks.update("build", {
+          expectedRevision: INITIAL_REVISION,
+          title: "stale",
+        }),
+        "stale revision"
+      ).rejects.toBeInstanceOf(TaskRevisionConflictError);
+      expect(renamed.revision, "revision bumped").toBeGreaterThan(
+        INITIAL_REVISION
+      );
+      const cleared = await tasks.update("build", {
+        description: "ci",
+        metadata: { attempt: null },
+        tags: ["ci"],
+      });
+      expect(cleared, "metadata key removed").toMatchObject({
+        description: "ci",
+        metadata: {},
+        tags: ["ci"],
+      });
+    });
+
+    it("moves tasks and subtrees and rewires dependencies", async () => {
+      await tasks.move("ship", "release");
+      await tasks.removeDependency("ship", "docs");
+      await tasks.addDependency("ship", "design");
+      await tasks.update("ship", {
+        dependsOn: { add: ["docs"], remove: ["design"] },
+      });
+      expect(await tasks.get("ship"), "ship moved").toMatchObject({
+        depth: 1,
         parentId: "release",
-        title: "Build",
-      },
-      {
-        description: "user guide",
-        id: "docs",
-        parentId: "release",
-        title: "Docs",
-      },
-      { dependsOn: ["build", "docs"], id: "ship", tags: ["q4"], title: "Ship" },
-    ]);
-    expect(release, "release created").toMatchObject({
-      depth: 0,
-      status: "open",
-    });
-    expect(design, "design nested").toMatchObject({
-      depth: 1,
-      parentId: "release",
+      });
+      expect(
+        ids((await tasks.dependencies("ship")).dependsOn),
+        "ship deps rewired"
+      ).toEqual(["build", "docs"]);
+
+      const [phase] = await tasks.create([
+        { key: "phase", title: "Phase two" },
+        { key: "step", parentId: "phase", title: "Step" },
+        { dependsOn: ["step"], parentId: "step", title: "Substep" },
+      ]);
+      const phaseId = phase?.id ?? "";
+      expect(phaseId, "generated id").toMatch(GENERATED_ID);
+      await tasks.move(phaseId, "release");
+      const moved = await tasks.children("release", { depth: 2 });
+      const phaseNode = moved.find((t) => t.id === phaseId);
+      expect(phaseNode?.depth, "subtree moved").toBe(1);
+      expect(phaseNode?.subtasks?.[0]?.subtasks?.[0]?.depth, "grandchild").toBe(
+        3
+      );
+      await tasks.move(phaseId, null);
+      const unmoved = await tasks.move(phaseId, null);
+      expect(unmoved.depth, "move to the same parent").toBe(0);
+      const retagged = await tasks.update(phaseId, { tags: ["b", "a", "b"] });
+      expect(retagged.tags, "tags deduplicated").toEqual(["b", "a"]);
+      expect(
+        (await tasks.update(phaseId, { tags: ["a", "b"] })).tags,
+        "tags reordered"
+      ).toEqual(["a", "b"]);
+      expect((await tasks.get(phaseId))?.depth, "back at root").toBe(0);
     });
 
-    const tree = await tasks.get("release", { depth: 1 });
-    expect(ids(tree?.subtasks ?? []), "tree").toEqual([
-      "build",
-      "design",
-      "docs",
-    ]);
-    expect(await tasks.get("nowhere"), "unknown get").toBeNull();
-    expect(ids((await tasks.ready()).items), "ready at start").toEqual([
-      "design",
-      "docs",
-      "release",
-    ]);
-    expect(await tasks.availability("ship"), "ship blocked").toEqual({
-      blockedBy: ["build", "docs"],
-      kind: "blocked",
-      waitingOn: [],
-    });
-    expect(
-      await tasks.availability("nowhere"),
-      "unknown availability"
-    ).toBeNull();
-    expect(
-      ids((await tasks.list({ tags: { all: ["q4", "ux"] } })).items),
-      "tag query, all"
-    ).toEqual(["design"]);
-    expect(
-      ids((await tasks.list({ tags: { any: ["ux", "launch"] } })).items),
-      "tag query, any"
-    ).toEqual(["design"]);
-    expect(
-      ids(
-        (await tasks.list({ parentId: taskId("release"), status: "open" }))
-          .items
-      ),
-      "list by parent and status"
-    ).toEqual(["build", "design", "docs"]);
-    const firstPage = await tasks.list({ limit: 2 });
-    const secondPage = await tasks.list({
-      cursor: firstPage.nextCursor,
-      limit: 2,
-    });
-    expect([...firstPage.items, ...secondPage.items].length, "paged list").toBe(
-      4
-    );
-    const deep = await tasks.list({ depth: 1, parentId: null, status: "open" });
-    expect(
-      deep.items.map((t) => [t.id, ids(t.subtasks ?? [])]),
-      "deep list"
-    ).toEqual([
-      ["release", ["build", "design", "docs"]],
-      ["ship", []],
-    ]);
+    it("deletes a task and refuses a duplicate id and a missing task", async () => {
+      await expect(
+        tasks.create({ id: "design", title: "again" }),
+        "duplicate id"
+      ).rejects.toBeInstanceOf(TaskConflictError);
+      await expect(
+        tasks.start("missing"),
+        "missing task"
+      ).rejects.toBeInstanceOf(TaskNotFoundError);
 
-    await tasks.start("design", { requireReady: true });
-    expect(await tasks.availability("design"), "design active").toEqual({
-      kind: "active",
+      await tasks.delete("docs");
+      expect(await tasks.get("docs"), "docs deleted").toBeNull();
+      expect(
+        ids(await tasks.children("release")),
+        "children after delete"
+      ).toEqual(["build", "design"]);
     });
-    await tasks.complete("design");
-    await tasks.complete("docs");
-    expect(ids((await tasks.ready()).items), "build unblocked").toContain(
-      "build"
-    );
-
-    const renamed = await tasks.update("build", {
-      metadata: { attempt: 1 },
-      title: "Build and test",
-    });
-    expect(
-      await tasks.update("build", { title: "Build and test" }),
-      "unchanged update"
-    ).toEqual(renamed);
-    await expect(
-      tasks.update("build", {
-        expectedRevision: INITIAL_REVISION,
-        title: "stale",
-      }),
-      "stale revision"
-    ).rejects.toBeInstanceOf(TaskRevisionConflictError);
-    expect(renamed.revision, "revision bumped").toBeGreaterThan(
-      INITIAL_REVISION
-    );
-    const cleared = await tasks.update("build", {
-      description: "ci",
-      metadata: { attempt: null },
-      tags: ["ci"],
-    });
-    expect(cleared, "metadata key removed").toMatchObject({
-      description: "ci",
-      metadata: {},
-      tags: ["ci"],
-    });
-
-    await tasks.update([
-      { id: "build", status: "completed" },
-      { id: "ship", tags: ["q4", "launch"] },
-    ]);
-    expect(await tasks.availability("ship"), "ship ready").toEqual({
-      kind: "ready",
-    });
-    const shipWithRelations = await tasks.getWithRelations("ship");
-    expect(ids(shipWithRelations?.dependsOn ?? []), "ship deps").toEqual([
-      "build",
-      "docs",
-    ]);
-    expect(
-      ids((await tasks.dependencies("design")).dependents),
-      "design dependents"
-    ).toEqual(["build"]);
-    expect(
-      ids(
-        (await tasks.getWithRelations("release", { depth: 1 }))?.subtasks ?? []
-      ),
-      "release with relations"
-    ).toEqual(["build", "design", "docs"]);
-    expect(
-      await tasks.getWithRelations("nowhere"),
-      "unknown relations"
-    ).toBeNull();
-
-    await tasks.cancel("ship");
-    expect(await tasks.availability("ship"), "ship cancelled").toEqual({
-      kind: "settled",
-      status: "cancelled",
-    });
-    const reopened = await tasks.reopen("ship");
-    expect(await tasks.reopen("ship"), "reopen twice").toEqual(reopened);
-    await tasks.move("ship", "release");
-    await tasks.removeDependency("ship", "docs");
-    await tasks.addDependency("ship", "design");
-    await tasks.update("ship", {
-      dependsOn: { add: ["docs"], remove: ["design"] },
-    });
-    expect(await tasks.get("ship"), "ship moved").toMatchObject({
-      depth: 1,
-      parentId: "release",
-    });
-    expect(
-      ids((await tasks.dependencies("ship")).dependsOn),
-      "ship deps rewired"
-    ).toEqual(["build", "docs"]);
-
-    const [phase] = await tasks.create([
-      { key: "phase", title: "Phase two" },
-      { key: "step", parentId: "phase", title: "Step" },
-      { dependsOn: ["step"], parentId: "step", title: "Substep" },
-    ]);
-    const phaseId = phase?.id ?? "";
-    expect(phaseId, "generated id").toMatch(GENERATED_ID);
-    await tasks.move(phaseId, "release");
-    const moved = await tasks.children("release", { depth: 2 });
-    const phaseNode = moved.find((t) => t.id === phaseId);
-    expect(phaseNode?.depth, "subtree moved").toBe(1);
-    expect(phaseNode?.subtasks?.[0]?.subtasks?.[0]?.depth, "grandchild").toBe(
-      3
-    );
-    await tasks.move(phaseId, null);
-    const unmoved = await tasks.move(phaseId, null);
-    expect(unmoved.depth, "move to the same parent").toBe(0);
-    const retagged = await tasks.update(phaseId, { tags: ["b", "a", "b"] });
-    expect(retagged.tags, "tags deduplicated").toEqual(["b", "a"]);
-    expect(
-      (await tasks.update(phaseId, { tags: ["a", "b"] })).tags,
-      "tags reordered"
-    ).toEqual(["a", "b"]);
-    expect((await tasks.get(phaseId))?.depth, "back at root").toBe(0);
-
-    await expect(
-      tasks.create({ id: "design", title: "again" }),
-      "duplicate id"
-    ).rejects.toBeInstanceOf(TaskConflictError);
-    await expect(tasks.start("missing"), "missing task").rejects.toBeInstanceOf(
-      TaskNotFoundError
-    );
-
-    await tasks.delete("docs");
-    expect(await tasks.get("docs"), "docs deleted").toBeNull();
-    expect(
-      ids(await tasks.children("release")),
-      "children after delete"
-    ).toEqual(["build", "design", "ship"]);
   });
 
   it("refuses every change that would break the plan", async () => {
@@ -444,91 +477,135 @@ describe.each(stores)("a project plan on the %s store", (_, open) => {
   });
 });
 
-describe.each(stores)("two engines sharing the %s store", (_, open) => {
-  it("lets one of two racing creates win and serializes work queued on one engine", async () => {
+describe("the parent gate", () => {
+  it("holds a child back for an open grandparent, even within a batch", async () => {
+    const tasks = new Tasks({ parentGate: true });
+    const grandparent = await tasks.create({ title: "Grandparent" });
+    const parent = await tasks.create({
+      parentId: grandparent.id,
+      status: "active",
+      title: "Parent",
+    });
+    const child = await tasks.create({ parentId: parent.id, title: "Child" });
+
+    await expect(
+      tasks.start(child.id, { requireReady: true })
+    ).rejects.toMatchObject({
+      code: "not_ready",
+      message: expect.stringContaining(grandparent.id),
+    });
+    const [, started] = await tasks.update([
+      { id: grandparent.id, status: "active" },
+      { id: child.id, requireReady: true, status: "active" },
+    ]);
+    expect(started?.status).toBe("active");
+  });
+
+  it("walks the ancestor chain past a parent already loaded as a dependency", async () => {
+    const tasks = new Tasks({ parentGate: true });
+    const grandparent = await tasks.create({ title: "Grandparent" });
+    const parent = await tasks.create({
+      parentId: grandparent.id,
+      status: "completed",
+      title: "Parent",
+    });
+    const child = await tasks.create({
+      dependsOn: [parent.id],
+      parentId: parent.id,
+      title: "Child",
+    });
+
+    expect(await tasks.availability(child.id)).toEqual({
+      blockedBy: [],
+      kind: "blocked",
+      waitingOn: [grandparent.id],
+    });
+    const solo = await tasks.create({ title: "Solo" });
+    await expect(
+      tasks.update(solo.id, {
+        parentId: parent.id,
+        requireReady: true,
+        status: "active",
+      })
+    ).rejects.toMatchObject({
+      code: "not_ready",
+      message: expect.stringContaining(grandparent.id),
+    });
+  });
+});
+
+describe.each(stores)("a backlog on the %s store", (_, open) => {
+  it("a shorthand acts on its own arguments, whatever else the token carries", async () => {
+    const tasks = new Tasks({ clock: steppingClock(), store: await open() });
+    const task = await tasks.create({ title: "named" });
+    const other = await tasks.create({ title: "other" });
+    const token = {
+      expectedRevision: task.revision,
+      id: other.id,
+      status: "cancelled",
+    } as never;
+
+    expect(await tasks.start(task.id, token)).toMatchObject({
+      id: task.id,
+      revision: 2,
+      status: "active",
+    });
+    expect((await tasks.get(other.id))?.status).toBe("open");
+  });
+
+  it("metadata that would not survive as plain JSON is refused, and what is stored is a copy", async () => {
+    const tasks = new Tasks({ clock: steppingClock(), store: await open() });
+    const proto = JSON.parse('{"nested":{"__proto__":{"ok":1}}}');
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+
+    await expect(
+      tasks.create({ metadata: proto, title: "proto" })
+    ).rejects.toThrow('must not define own "__proto__" property');
+    await expect(
+      tasks.create({ metadata: cyclic as never, title: "cyclic" })
+    ).rejects.toMatchObject({
+      code: "invalid_operation",
+      message: expect.stringContaining("contains itself"),
+    });
+
+    const metadata = { keep: { n: 1 } };
+    const task = await tasks.create({ metadata, title: "kept" });
+    await expect(
+      tasks.update(task.id, { metadata: proto })
+    ).rejects.toMatchObject({ code: "invalid_operation" });
+    await expect(
+      tasks.update(task.id, { metadata: { n: Number.NaN } })
+    ).rejects.toThrow("metadata:");
+
+    metadata.keep.n = 2;
+    expect((await tasks.get(task.id))?.metadata).toEqual({ keep: { n: 1 } });
+  });
+
+  it("the store hands out detached records", async () => {
     const store = await open();
-    const left = new Tasks({
-      clock: steppingClock(),
-      id: () => "tk-shared",
-      store,
-    });
-    const right = new Tasks({
-      clock: steppingClock(),
-      id: () => "plain",
-      store,
-    });
+    const tasks = new Tasks({ clock: steppingClock(), store });
+    const task = await tasks.create({ metadata: { tags: ["a"] }, title: "x" });
+    const read = await store.get(task.id);
+    const tags = read?.metadata.tags;
+    if (Array.isArray(tags)) {
+      tags.push("b");
+    }
+    expect((await tasks.get(task.id))?.metadata).toEqual({ tags: ["a"] });
+  });
 
-    const raced = await Promise.allSettled([
-      left.create({ title: "Left" }),
-      left.create({ title: "Left again" }),
-      right.create({ title: "Right" }),
+  it("several updates to one task in a batch bump its revision once", async () => {
+    const tasks = new Tasks({ clock: steppingClock(), store: await open() });
+    const task = await tasks.create({ title: "Initial" });
+    const [first, second] = await tasks.update([
+      { expectedRevision: task.revision, id: task.id, title: "Renamed" },
+      { id: task.id, status: "active" },
     ]);
-    expect(
-      raced.map((r) => r.status),
-      "one engine's second create loses"
-    ).toEqual(["fulfilled", "rejected", "fulfilled"]);
-    expect(ids((await right.list()).items), "both ids kept").toEqual([
-      "tk-plain",
-      "tk-shared",
+    expect([first?.revision, second?.revision]).toEqual([
+      task.revision + 1,
+      task.revision + 1,
     ]);
-
-    const sameId = await Promise.allSettled([
-      left.create({ id: "same", title: "Left" }),
-      right.create({ id: "same", title: "Right" }),
-    ]);
-    expect(
-      sameId.filter((r) => r.status === "rejected").length,
-      "one of two engines creating one id"
-    ).toBe(1);
-
-    const stale = await left.get("tk-shared");
-    await right.update("tk-shared", { title: "Right wins" });
-    await expect(
-      left.update("tk-shared", {
-        expectedRevision: stale?.revision,
-        title: "Left loses",
-      }),
-      "stale writer"
-    ).rejects.toBeInstanceOf(TaskRevisionConflictError);
-
-    const current = await right.get("tk-shared");
-    const guarded = await left.move("tk-shared", "same", {
-      expectedRevision: current?.revision,
-    });
-    expect(guarded, "guarded move").toMatchObject({ parentId: "same" });
-
-    const ghostly = taskId("\uD800");
-    expect(await store.list({ ids: [] }), "store lists no ids").toEqual([]);
-    expect(
-      await store.list({ ids: [ghostly] }),
-      "store lists unstorable ids"
-    ).toEqual([]);
-    expect(
-      ids(
-        await store.list({
-          ids: [taskId("tk-shared"), taskId("tk-plain")],
-          parentId: taskId("same"),
-          status: "open",
-        })
-      ),
-      "store lists ids with filters"
-    ).toEqual(["tk-shared"]);
-    await expect(
-      store.commit({
-        expectedRevisions: { [guarded.id]: null },
-        putTasks: [{ ...guarded, title: "Created twice" }],
-      }),
-      "store create-if-absent"
-    ).rejects.toBeInstanceOf(TaskConflictError);
-
-    const queued = await Promise.allSettled([
-      left.start("ghost"),
-      left.start("tk-shared"),
-    ]);
-    expect(
-      queued.map((r) => r.status),
-      "queue survives a failure"
-    ).toEqual(["rejected", "fulfilled"]);
+    expect((await tasks.get(task.id))?.revision).toBe(task.revision + 1);
   });
 });
 
@@ -558,6 +635,110 @@ describe("the changes a store receives", () => {
     expect(events[0]?.at, "timestamp").toBe(
       new Date(task.createdAt).toISOString()
     );
+  });
+});
+
+describe("the events a store receives", () => {
+  function recorded() {
+    const store = new RecordingStore();
+    return { store, tasks: new Tasks({ clock: steppingClock(), store }) };
+  }
+
+  it("a delete carries the removed record and every edge it dropped", async () => {
+    const { store, tasks } = recorded();
+    const a = await tasks.create({ title: "A" });
+    const b = await tasks.create({ dependsOn: [a.id], title: "B" });
+    const c = await tasks.create({ dependsOn: [b.id], title: "C" });
+    await tasks.delete(b.id);
+
+    expect(store.events().at(-1)).toMatchObject({
+      dependencies: {
+        added: [],
+        removed: [
+          { dependsOnId: a.id, taskId: b.id },
+          { dependsOnId: b.id, taskId: c.id },
+        ],
+      },
+      tasks: [{ after: null, before: b, id: b.id }],
+    });
+  });
+
+  it("a subtree move carries every re-pathed descendant", async () => {
+    const { store, tasks } = recorded();
+    const [rootA, childA, grandA, rootB] = await tasks.create([
+      { key: "rootA", title: "Root A" },
+      { key: "childA", parentId: "rootA", title: "Child A" },
+      { key: "grandA", parentId: "childA", title: "Grand A" },
+      { key: "rootB", title: "Root B" },
+    ]);
+    await tasks.move(rootA?.id ?? "", rootB?.id ?? null);
+
+    expect(
+      store
+        .events()
+        .at(-1)
+        ?.tasks.map((d) => [d.id, d.after?.path]),
+      "re-pathed"
+    ).toEqual([
+      [rootA?.id, "000002000001"],
+      [childA?.id, "000002000001000001"],
+      [grandA?.id, "000002000001000001000001"],
+    ]);
+    expect(
+      Object.keys(store.writes.at(-1)?.expectedRevisions ?? {}).sort(),
+      "guarded"
+    ).toEqual([rootA?.id, childA?.id, grandA?.id, rootB?.id].sort());
+  });
+
+  it("changes that net to nothing commit no event", async () => {
+    const { store, tasks } = recorded();
+    const parent = await tasks.create({ title: "Parent" });
+    const task = await tasks.create({
+      metadata: { k: 1 },
+      parentId: parent.id,
+      tags: ["x"],
+      title: "T",
+    });
+    const b = await tasks.create({ title: "B" });
+    const c = await tasks.create({ title: "C" });
+    const events = store.events().length;
+
+    expect(
+      await tasks.update(task.id, {
+        metadata: { k: 1 },
+        parentId: parent.id,
+        status: "open",
+        tags: ["x"],
+        title: "T",
+      }),
+      "same values"
+    ).toEqual(task);
+    expect(
+      await tasks.update([
+        { id: task.id, title: "B" },
+        { id: task.id, title: "T" },
+      ]),
+      "field round trip"
+    ).toEqual([task, task]);
+    await tasks.update([
+      { dependsOn: { add: [b.id, c.id] }, id: task.id },
+      { dependsOn: { remove: [b.id, c.id] }, id: task.id },
+    ]);
+    expect(store.events(), "no events").toHaveLength(events);
+    expect(await tasks.get(task.id), "unchanged").toEqual(task);
+  });
+
+  it("a refused batch commits nothing", async () => {
+    const { store, tasks } = recorded();
+    const task = await tasks.create({ title: "T" });
+    const writes = store.writes.length;
+    await expect(
+      tasks.update([
+        { id: task.id, title: "U" },
+        { id: "tk-missing", title: "X" },
+      ])
+    ).rejects.toThrow();
+    expect(store.writes).toHaveLength(writes);
   });
 });
 
@@ -677,6 +858,66 @@ describe("a caller validating what crosses its boundary", () => {
     for (const [stage, parse] of rejected) {
       expect(parse, stage).toThrow();
     }
+  });
+});
+
+describe("input schemas", () => {
+  it("keep null metadata deletions, drop undefined keys, and read a copy", () => {
+    const parsed = taskUpdatePatchSchema.parse({
+      metadata: { kept: 1, removed: null, skipped: undefined },
+    });
+    expect(parsed.metadata).toEqual({ kept: 1, removed: null });
+    expect("skipped" in (parsed.metadata ?? {})).toBe(false);
+
+    const metadata = { nested: { list: [1] } };
+    const [entry] = taskUpdateBatchSchema.parse([{ id: "t", metadata }]);
+    metadata.nested.list.push(2);
+    expect(entry?.metadata).toEqual({ nested: { list: [1] } });
+  });
+
+  it("refuse metadata that would not survive as plain JSON", () => {
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    let reads = 0;
+    const getter = {
+      get late() {
+        reads += 1;
+        return reads === 1 ? 1 : Number.NaN;
+      },
+    };
+    const refusals: [unknown, string][] = [
+      [JSON.parse('{"__proto__":{"owner":"alice"}}'), '"__proto__"'],
+      [JSON.parse('{"nested":{"list":[{"__proto__":1}]}}'), '"__proto__"'],
+      [getter, "must be a plain data property"],
+      [cyclic, "contains itself"],
+      [{ list: new Array(2) }, "is a hole in an array"],
+      [{ n: Number.NaN }, "must be a finite number other than -0"],
+    ];
+    for (const [metadata, message] of refusals) {
+      const parsed = taskUpdateBatchSchema.safeParse([{ id: "t", metadata }]);
+      expect(parsed.error?.issues[0]?.message, message).toContain(message);
+    }
+  });
+
+  it("every schema converts to JSON Schema for tool descriptions", () => {
+    for (const schema of [
+      taskQuerySchema,
+      readyQuerySchema,
+      createTaskInputSchema,
+      createTasksInputSchema,
+      taskUpdatePatchSchema,
+      taskUpdateEntrySchema,
+      taskUpdateBatchSchema,
+    ]) {
+      expect(() => z.toJSONSchema(schema, { io: "input" })).not.toThrow();
+    }
+    for (const schema of [taskSchema, taskPageSchema, taskRelationsSchema]) {
+      expect(() => z.toJSONSchema(schema, { io: "output" })).not.toThrow();
+    }
+    expect(taskPageSchema.parse({ items: [] }), "total is optional").toEqual({
+      items: [],
+    });
+    expect(MAX_BATCH_SIZE).toBe(100);
   });
 });
 

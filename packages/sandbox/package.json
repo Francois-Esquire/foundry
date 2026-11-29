@@ -42,14 +42,9 @@
       "default": "./src/store/tables.ts"
     },
     "./testing": {
-      "types": "./dist/testing/index.d.ts",
-      "import": "./src/testing/index.ts",
-      "default": "./src/testing/index.ts"
-    },
-    "./testing/store": {
-      "types": "./dist/testing/store.d.ts",
-      "import": "./src/testing/store.ts",
-      "default": "./src/testing/store.ts"
+      "types": "./dist/test/helpers/index.d.ts",
+      "import": "./src/test/helpers/index.ts",
+      "default": "./src/test/helpers/index.ts"
     },
     "./tools": {
       "types": "./dist/tools/index.d.ts",
@@ -70,7 +65,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "clean": "rm -rf dist .cache .turbo coverage",
-    "setup:integration": "bun src/test/helpers/setup-runtime.ts",
+    "setup:integration": "bun src/test/integration/setup-runtime.ts",
     "test": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
     "test:watch": "vitest --project unit",

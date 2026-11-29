@@ -24,9 +24,9 @@ import { SqliteContainerStore } from "@foundry/sandbox/store/sqlite";
 import {
   createCloudFakeDriver,
   createFakeDriver,
+  describeContainerStore,
   type FakeExecHandler,
 } from "@foundry/sandbox/testing";
-import { describeContainerStore } from "@foundry/sandbox/testing/store";
 import {
   createSandboxToolkit,
   createSandboxToolSchemas,

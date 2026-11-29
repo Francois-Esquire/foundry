@@ -106,7 +106,7 @@ store without it, a second `Workspaces` can still interleave.
 | `@foundry/workspaces/store/memory`  | `MemoryWorkspaceStore`, the default `Workspaces` uses.              |
 | `@foundry/workspaces/store/sqlite`  | `SqliteWorkspaceStore`, over a host's Drizzle database.             |
 | `@foundry/workspaces/store/tables`  | The Drizzle tables it uses: `workspaces`, `workspace_entries`.      |
-| `@foundry/workspaces/testing/store` | `describeWorkspaceStore`, the suite every store passes.             |
+| `@foundry/workspaces/testing`       | Test helpers, including `describeWorkspaceStore`, the suite every store passes. |
 
 Both stores read in the same fixed orders. Registrations sort by creation
 time, then by id in code-point order, which is how SQLite compares text.
@@ -375,7 +375,7 @@ Git is opt-in on `@foundry/workspaces/node/git`: the `git()` extension, plus
 the resulting `Git`.
 
 A new `WorkspaceStore` proves itself against the conformance suite on
-`@foundry/workspaces/testing/store`: `describeWorkspaceStore(name, open, mode)`
+`@foundry/workspaces/testing`: `describeWorkspaceStore(name, open, mode)`
 registers Vitest tests. `open()` returns fresh, empty storage, or a promise
 of it, as a function `(scope: string) => WorkspaceStore`. Two scopes over one
 storage must never see each other's records. The third argument,

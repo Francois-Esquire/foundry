@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { createContainers } from "../containers/containers";
+import { createContainers } from "../../containers/containers";
 import {
   CONTAINER_ID_LABEL,
   CONTAINER_INSTANCE_LABEL,
-} from "../containers/defaults";
-import type { ContainerSpecInput } from "../containers/spec";
-import { createMicrosandboxDriver } from "../providers/microsandbox";
-import { MemoryContainerStore } from "../store/memory";
+} from "../../containers/defaults";
+import type { ContainerSpecInput } from "../../containers/spec";
+import { createMicrosandboxDriver } from "../../providers/microsandbox";
+import { MemoryContainerStore } from "../../store/memory";
 
 const SPEC: ContainerSpecInput = {
   expose: [{ port: 3000 }],
