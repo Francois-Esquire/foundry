@@ -158,7 +158,7 @@ describe("Git status", () => {
     ).toEqual(onMain(change("fresh.md", "untracked")));
   });
 
-  it("reports none outside a working tree and unavailable when Git refuses the repository", async () => {
+  it("reports no repository outside a working tree and unavailable when Git refuses the repository", async () => {
     const plain = await makeRoot({ "README.md": "hello" });
     const gone = await tempDirectory();
     await rm(gone, { force: true, recursive: true });
@@ -273,7 +273,7 @@ describe("git extension", () => {
     await injected.closeAll();
   });
 
-  it("composes by hand from directorySource, Workspace, and Git.at", async () => {
+  it("composes a Git workspace by hand from directorySource, Workspace, and Git.at", async () => {
     const root = await realpath(await makeRepository({ "README.md": "hello" }));
     const store = new MemoryWorkspaceStore();
     const record = registration({ path: root });

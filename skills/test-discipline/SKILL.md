@@ -179,25 +179,70 @@ the repository's choice, and this skill writes it as `<tests>/`.
 ```
 <tests>/
   tasks.test.ts        the sweep and scenarios, named after the domain
+  storage.test.ts      one subject, once it has grown
   sqlite.test.ts       what only one adapter does, named after the adapter
   guards/
     tasks.test.ts      guards
+    storage.test.ts    that subject's guards
   integration/         integration tests
   helpers/             helpers and harnesses
   fixtures/            data files
+  setup.ts             setup for every test run
+  setup.integration.ts setup for one kind of run
 ```
 
 Every test file is at the top level or in one of these four folders. A
 package with no guards has no `guards/` folder.
 
-A file stays whole until one subject takes up most of it. Then that subject
-moves to its own file, named for the subject, and the rest stays where it
-was. If the gateway makes up most of `modules.test.ts`, it moves to
-`gateway.test.ts`. If it makes up most of the guards, it moves to
-`guards/gateway.test.ts`.
+### Splitting a file
 
-- The subject is something a caller knows by name, never a source file.
+A test file is one chapter of the guide, short enough to read in one
+sitting. Size tells you when to split. Subject tells you where.
+
+**When.** A file past about 1,000 lines has become several chapters.
+
+**Where.** Split along a subject: something a caller knows by name, such as
+storage, scans, or extensions. A subject moves out whole, into a file named
+for it.
+
+- The domain file is the first chapter. It keeps the sweep and the short
+  scenarios beside it. Once only those remain, it is done splitting,
+  whatever its size.
+- Guards use the same names. When a subject has its own file, its guards go
+  in `guards/<subject>.test.ts`.
+- A small subject stays in the domain file. A file of a few short tests is
+  not a chapter.
+- Never split by source file, and never by size alone. There is no
+  `tasks-2.test.ts`.
 - Do not split ahead of need.
+
+If a file is large and no subject can be named in it, do not split it. Ask
+whether every test in it is needed.
+
+## Setup files and projects
+
+Run every test through Vitest. A test that needs a process started, a
+runtime installed, or a service running gets that from Vitest's own setup
+and teardown, not from a script someone has to remember to run. That way
+whatever a run starts, the run also stops.
+
+- **`setup.ts`** at the top of `<tests>/` holds what every test run needs.
+  The Vitest config names it, so it is connected to the tests in one
+  visible place.
+- **`setup.<kind>.ts`** holds what one kind of run needs on top of that,
+  such as `setup.integration.ts` or `setup.e2e.ts`. It starts from the
+  general setup and adds to it.
+- **Each kind of run is a Vitest project** with its own files and its own
+  setup: unit, integration, end to end. A project that starts something
+  owns stopping it.
+- **Keep setup files small.** They are the one place a hook may run without
+  the test file showing it, so put there only what truly applies to every
+  test in the run. Anything a single suite needs goes in that suite's
+  `beforeEach`.
+
+A setup file may call helpers. The rule that helpers register no hooks
+still holds: the setup file registers the hook and calls the helper inside
+it.
 
 ## Setup and helpers
 
@@ -284,13 +329,15 @@ scenario. If only a hard condition reaches it, write a guard.
 - Helpers and harnesses
   - Do set up when called, and register your own cleanup.
   - Don't register lifecycle hooks: `beforeEach`, `afterEach`, `beforeAll`,
-    `afterAll`.
+    `afterAll`. Run-wide hooks belong in a setup file.
   - Don't run code on import, or keep state at the top of the file.
   - Don't set fake timers, environment variables, or globals.
   - Don't hold the action under test or the assertion.
   - Don't mock the package's own code.
   - Don't keep command-line scripts in `helpers/`.
 - Tests
+  - Do run everything through Vitest, one project per kind of run.
+  - Don't start processes or install things from a separate script.
   - Do import through the package's exports, never from inside it.
   - Don't add a test because code was added.
 
@@ -308,17 +355,14 @@ Each of these is a cue to look at the source again, not just the test:
 
 The tests of a task backlog package:
 
-- `tasks.test.ts`: a sweep run on both stores, then scenarios for the
-  parent gate, shorthands, refusals, the events a store receives, the
-  published schemas, and availability over a snapshot.
-- `guards/tasks.test.ts`: data written outside the engine, a 20,000-deep
+- `tasks.test.ts`: a `task lifecycle` sweep run on both stores, then scenarios for refusals, the parent gate, task updates, store
+  events, published schemas, and availability over a snapshot.
+- `guards/tasks.test.ts`: data written outside the engine, a very deep
   chain, races between two instances, `inUse` during a delete, ordering
   within one millisecond, and the limit on sibling paths.
 - `sqlite.test.ts`: what only the SQLite store does, such as locking across
   connections and processes, the commit hook, unstorable text, and
   parameter limits.
-- `helpers/`: a contract suite every task store passes, exported for
-  consumers that bring their own store.
-
-Together they reach 98.1% of lines and 92.3% of branches in the package's
-code. The 13 files they replaced reached 96.8% and 90.7%.
+- `store.test.ts`: the contract suite, run against each store.
+- `helpers/`: that contract suite, exported for consumers that bring their
+  own store, and small builders.

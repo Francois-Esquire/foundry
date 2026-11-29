@@ -16,6 +16,8 @@ import type { TaskStore } from "@foundry/tasks/store";
 import { MemoryTaskStore } from "@foundry/tasks/store/memory";
 import { SqliteTaskStore } from "@foundry/tasks/store/sqlite";
 import { describe, expect, it } from "vitest";
+import { steppingClock } from "../helpers/clock";
+import { ids } from "../helpers/ids";
 import { libsqlDatabases } from "../helpers/sqlite";
 
 const sqlite = libsqlDatabases("memory");
@@ -29,17 +31,7 @@ const stores: readonly (readonly [string, () => Promise<TaskStore>])[] = [
   ],
 ];
 
-const ids = (items: readonly { id: string }[]) => items.map((t) => t.id).sort();
-
 const AT = Date.parse("2026-10-29T00:00:00.000Z");
-
-function steppingClock(): () => number {
-  let now = AT;
-  return () => {
-    now += 1;
-    return now;
-  };
-}
 
 function row(
   id: string,
@@ -108,7 +100,7 @@ function shuffledSnapshot(seed: number, size: number): TaskSnapshot {
 
 describe("availability of data written outside the engine", () => {
   it.each([false, true])(
-    "the engine's reads agree with the full derivation over 200 shuffled plans (parent gate %s)",
+    "agrees with the full derivation over 200 shuffled plans (parent gate %s)",
     async (parentGate) => {
       for (let seed = 1; seed <= 200; seed += 1) {
         const snapshot = shuffledSnapshot(seed, 1 + (seed % 12));
@@ -133,7 +125,7 @@ describe("availability of data written outside the engine", () => {
     }
   );
 
-  it("a parent cycle holds back a member only for another open member", async () => {
+  it("holds back a member of a parent cycle only for another open member", async () => {
     const tasks = await engineOver(
       {
         dependencies: [],
@@ -154,7 +146,7 @@ describe("availability of data written outside the engine", () => {
     });
   });
 
-  it("a deep chain of open tasks is walked once, not once per task", async () => {
+  it("walks a deep chain of open tasks once, not once per task", async () => {
     const chain = (depth: number) =>
       engineOver(
         {
@@ -177,7 +169,7 @@ describe("availability of data written outside the engine", () => {
     );
   });
 
-  it("subtask expansion stops at a parent cycle and refuses depths past the limit", async () => {
+  it("stops subtask expansion at a parent cycle and refuses depths past the limit", async () => {
     const store = new MemoryTaskStore();
     const tasks = new Tasks({ store });
     const a = await tasks.create({ title: "A" });
@@ -190,11 +182,11 @@ describe("availability of data written outside the engine", () => {
     await expect(tasks.get(a.id, { depth: 100 })).rejects.toThrow(RangeError);
   });
 
-  it("rows stored before tags existed read, filter, and change as untagged", async () => {
+  it("reads, filters, and changes rows stored before tags existed as untagged", async () => {
     const store = new MemoryTaskStore();
     const { tags: _tags, ...legacy } = row("tk-legacy");
     await store.commit({ putTasks: [legacy as Task] });
-    const tasks = new Tasks({ clock: steppingClock(), store });
+    const tasks = new Tasks({ clock: steppingClock(AT), store });
 
     expect((await tasks.get("tk-legacy"))?.tags).toEqual([]);
     expect((await tasks.list()).items[0]?.tags).toEqual([]);
@@ -207,214 +199,225 @@ describe("availability of data written outside the engine", () => {
   });
 });
 
-describe.each(stores)("tasks on the %s store", (storeName, open) => {
-  it("revisions advance across instances over one store even with a fixed clock", async () => {
-    const fixedClock = () => AT;
-    const store = await open();
-    const task = await new Tasks({ clock: fixedClock, store }).create({
-      title: "shared",
+describe.each(stores)(
+  "concurrency and limits on the %s store",
+  (storeName, open) => {
+    it("advances revisions across instances over one store even with a fixed clock", async () => {
+      const fixedClock = () => AT;
+      const store = await open();
+      const task = await new Tasks({ clock: fixedClock, store }).create({
+        title: "shared",
+      });
+      const later = new Tasks({ clock: fixedClock, store });
+
+      const renamed = await later.update(task.id, { title: "renamed" });
+      expect(renamed).toMatchObject({
+        revision: task.revision + 1,
+        updatedAt: task.updatedAt,
+      });
+      await expect(
+        later.start(task.id, { expectedRevision: task.revision })
+      ).rejects.toBeInstanceOf(TaskRevisionConflictError);
     });
-    const later = new Tasks({ clock: fixedClock, store });
 
-    const renamed = await later.update(task.id, { title: "renamed" });
-    expect(renamed).toMatchObject({
-      revision: task.revision + 1,
-      updatedAt: task.updatedAt,
-    });
-    await expect(
-      later.start(task.id, { expectedRevision: task.revision })
-    ).rejects.toBeInstanceOf(TaskRevisionConflictError);
-  });
-
-  it("tasks created in the same millisecond keep their creation order", async () => {
-    const tasks = new Tasks({ clock: () => AT, store: await open() });
-    await tasks.create([
-      { id: "tk-parent", title: "Parent" },
-      { id: "tk-z", parentId: "tk-parent", title: "First" },
-      { id: "tk-m", parentId: "tk-parent", title: "Second" },
-      { id: "tk-a", parentId: "tk-parent", title: "Third" },
-    ]);
-    await tasks.addDependency("tk-parent", "tk-a");
-    await tasks.addDependency("tk-parent", "tk-z");
-    await tasks.addDependency("tk-parent", "tk-m");
-    const order = ["tk-z", "tk-m", "tk-a"];
-
-    expect(
-      (await tasks.list()).items.map((t) => t.id),
-      "list"
-    ).toEqual(["tk-parent", ...order]);
-    expect(
-      (await tasks.ready()).items.map((t) => t.id),
-      "ready"
-    ).toEqual(order);
-    expect(
-      (await tasks.children("tk-parent")).map((t) => t.id),
-      "children"
-    ).toEqual(order);
-    expect(
-      (await tasks.dependencies("tk-parent")).dependsOn.map((t) => t.id),
-      "dependencies"
-    ).toEqual(order);
-  });
-
-  it("twenty concurrent creates get unique ids and paths, in call order", async () => {
-    const tasks = new Tasks({ clock: steppingClock(), store: await open() });
-    const created = await Promise.all(
-      Array.from({ length: 20 }, (_, index) =>
-        tasks.create({ title: `t${index}` })
-      )
-    );
-    expect(new Set(created.map((t) => t.id)).size).toBe(20);
-    expect(new Set(created.map((t) => t.path)).size).toBe(20);
-    expect((await tasks.list()).items.map((t) => t.title)).toEqual(
-      created.map((t) => t.title)
-    );
-  });
-
-  it("allocates paths after the largest sibling and refuses past zzzzzz", async () => {
-    const store = await open();
-    const tasks = new Tasks({ clock: steppingClock(), store });
-    const first = await tasks.create({ title: "first" });
-    expect((await tasks.create({ title: "second" })).path).toBe("000002");
-    await tasks.delete(first.id);
-    const third = await tasks.create({ title: "third" });
-    expect(third.path, "a deleted path is not reused").toBe("000003");
-
-    await store.commit({ putTasks: [{ ...third, path: "00000z" }] });
-    const next = await tasks.create({ title: "next" });
-    expect(next.path, "base 36 carry").toBe("000010");
-
-    await store.commit({ putTasks: [{ ...next, path: "zzzzzz" }] });
-    await expect(tasks.create({ title: "overflow" })).rejects.toMatchObject({
-      code: "invalid_operation",
-    });
-  });
-
-  const separators = ["\u0001", "\u001f", '"', ",", "\u{1F600}"];
-  it.each(storeName === "sqlite" ? separators : ["\u0000", ...separators])(
-    "ids may contain %j without their dependencies colliding",
-    async (separator) => {
-      const tasks = new Tasks({ clock: steppingClock(), store: await open() });
-      const joined = (a: string, b: string) => `${a}${separator}${b}`;
-      for (const id of ["x", joined("y", "z"), joined("x", "y"), "z"]) {
-        await tasks.create({ id, title: id });
-      }
-      await tasks.update([
-        { dependsOn: { add: [joined("y", "z")] }, id: "x" },
-        { dependsOn: { add: ["z"] }, id: joined("x", "y") },
+    it("keeps creation order for tasks created in the same millisecond", async () => {
+      const tasks = new Tasks({ clock: () => AT, store: await open() });
+      await tasks.create([
+        { id: "tk-parent", title: "Parent" },
+        { id: "tk-z", parentId: "tk-parent", title: "First" },
+        { id: "tk-m", parentId: "tk-parent", title: "Second" },
+        { id: "tk-a", parentId: "tk-parent", title: "Third" },
       ]);
+      await tasks.addDependency("tk-parent", "tk-a");
+      await tasks.addDependency("tk-parent", "tk-z");
+      await tasks.addDependency("tk-parent", "tk-m");
+      const order = ["tk-z", "tk-m", "tk-a"];
+
       expect(
-        (await tasks.dependencies("x")).dependsOn.map((t) => t.id)
-      ).toEqual([joined("y", "z")]);
+        (await tasks.list()).items.map((t) => t.id),
+        "list"
+      ).toEqual(["tk-parent", ...order]);
       expect(
-        (await tasks.dependencies(joined("x", "y"))).dependsOn.map((t) => t.id)
-      ).toEqual(["z"]);
-    }
-  );
-
-  it("two instances over one store cannot close a dependency cycle", async () => {
-    const store = await open();
-    const first = new Tasks({ clock: steppingClock(), store });
-    const second = new Tasks({ clock: steppingClock(), store });
-    const a = await first.create({ title: "A" });
-    const b = await first.create({ title: "B" });
-
-    const results = await Promise.allSettled([
-      first.addDependency(a.id, b.id),
-      second.addDependency(b.id, a.id),
-    ]);
-    expect(results.map((result) => result.status).sort()).toEqual([
-      "fulfilled",
-      "rejected",
-    ]);
-    expect(await store.listDependencies()).toHaveLength(1);
-  });
-
-  it("inUse may write through another instance while a delete waits on it", async () => {
-    const store = await open();
-    const writer = new Tasks({ clock: steppingClock(), store });
-    const other = await writer.create({ title: "Other" });
-    const guarded = new Tasks({
-      clock: steppingClock(),
-      inUse: async () => {
-        await writer.update(other.id, { title: "Checked" });
-        return false;
-      },
-      store,
+        (await tasks.ready()).items.map((t) => t.id),
+        "ready"
+      ).toEqual(order);
+      expect(
+        (await tasks.children("tk-parent")).map((t) => t.id),
+        "children"
+      ).toEqual(order);
+      expect(
+        (await tasks.dependencies("tk-parent")).dependsOn.map((t) => t.id),
+        "dependencies"
+      ).toEqual(order);
     });
-    const target = await guarded.create({ title: "Target" });
 
-    await expect(guarded.delete(target.id)).resolves.toBeUndefined();
-    await writer.update(other.id, { title: "After" });
-    expect((await store.list()).map((task) => task.title)).toEqual(["After"]);
-  });
-
-  it("delete checks the task again after inUse, against the store as it is then", async () => {
-    const store = await open();
-    const writer = new Tasks({ clock: steppingClock(), store });
-    let during: (id: string) => Promise<unknown> = () => Promise.resolve();
-    const guarded = new Tasks({
-      clock: steppingClock(),
-      inUse: async (id) => {
-        await during(id);
-        return false;
-      },
-      store,
+    it("gives twenty concurrent creates unique ids and paths, in call order", async () => {
+      const tasks = new Tasks({
+        clock: steppingClock(AT),
+        store: await open(),
+      });
+      const created = await Promise.all(
+        Array.from({ length: 20 }, (_, index) =>
+          tasks.create({ title: `t${index}` })
+        )
+      );
+      expect(new Set(created.map((t) => t.id)).size).toBe(20);
+      expect(new Set(created.map((t) => t.path)).size).toBe(20);
+      expect((await tasks.list()).items.map((t) => t.title)).toEqual(
+        created.map((t) => t.title)
+      );
     });
-    const outcome = (work: Promise<unknown>) =>
-      work.then(
-        () => "deleted",
-        (error: unknown) =>
-          error instanceof TaskError ? error.code : String(error)
+
+    it("allocates paths after the largest sibling and refuses past zzzzzz", async () => {
+      const store = await open();
+      const tasks = new Tasks({ clock: steppingClock(AT), store });
+      const first = await tasks.create({ title: "first" });
+      expect((await tasks.create({ title: "second" })).path).toBe("000002");
+      await tasks.delete(first.id);
+      const third = await tasks.create({ title: "third" });
+      expect(third.path, "a deleted path is not reused").toBe("000003");
+
+      await store.commit({ putTasks: [{ ...third, path: "00000z" }] });
+      const next = await tasks.create({ title: "next" });
+      expect(next.path, "base 36 carry").toBe("000010");
+
+      await store.commit({ putTasks: [{ ...next, path: "zzzzzz" }] });
+      await expect(tasks.create({ title: "overflow" })).rejects.toMatchObject({
+        code: "invalid_operation",
+      });
+    });
+
+    const separators = ["\u0001", "\u001f", '"', ",", "\u{1F600}"];
+    it.each(storeName === "sqlite" ? separators : ["\u0000", ...separators])(
+      "keeps dependencies apart for ids containing %j",
+      async (separator) => {
+        const tasks = new Tasks({
+          clock: steppingClock(AT),
+          store: await open(),
+        });
+        const joined = (a: string, b: string) => `${a}${separator}${b}`;
+        for (const id of ["x", joined("y", "z"), joined("x", "y"), "z"]) {
+          await tasks.create({ id, title: id });
+        }
+        await tasks.update([
+          { dependsOn: { add: [joined("y", "z")] }, id: "x" },
+          { dependsOn: { add: ["z"] }, id: joined("x", "y") },
+        ]);
+        expect(
+          (await tasks.dependencies("x")).dependsOn.map((t) => t.id)
+        ).toEqual([joined("y", "z")]);
+        expect(
+          (await tasks.dependencies(joined("x", "y"))).dependsOn.map(
+            (t) => t.id
+          )
+        ).toEqual(["z"]);
+      }
+    );
+
+    it("refuses a dependency cycle closed by two instances over one store", async () => {
+      const store = await open();
+      const first = new Tasks({ clock: steppingClock(AT), store });
+      const second = new Tasks({ clock: steppingClock(AT), store });
+      const a = await first.create({ title: "A" });
+      const b = await first.create({ title: "B" });
+
+      const results = await Promise.allSettled([
+        first.addDependency(a.id, b.id),
+        second.addDependency(b.id, a.id),
+      ]);
+      expect(results.map((result) => result.status).sort()).toEqual([
+        "fulfilled",
+        "rejected",
+      ]);
+      expect(await store.listDependencies()).toHaveLength(1);
+    });
+
+    it("lets inUse write through another instance while a delete waits on it", async () => {
+      const store = await open();
+      const writer = new Tasks({ clock: steppingClock(AT), store });
+      const other = await writer.create({ title: "Other" });
+      const guarded = new Tasks({
+        clock: steppingClock(AT),
+        inUse: async () => {
+          await writer.update(other.id, { title: "Checked" });
+          return false;
+        },
+        store,
+      });
+      const target = await guarded.create({ title: "Target" });
+
+      await expect(guarded.delete(target.id)).resolves.toBeUndefined();
+      await writer.update(other.id, { title: "After" });
+      expect((await store.list()).map((task) => task.title)).toEqual(["After"]);
+    });
+
+    it("rechecks a task after inUse before deleting, against the store as it is then", async () => {
+      const store = await open();
+      const writer = new Tasks({ clock: steppingClock(AT), store });
+      let during: (id: string) => Promise<unknown> = () => Promise.resolve();
+      const guarded = new Tasks({
+        clock: steppingClock(AT),
+        inUse: async (id) => {
+          await during(id);
+          return false;
+        },
+        store,
+      });
+      const outcome = (work: Promise<unknown>) =>
+        work.then(
+          () => "deleted",
+          (error: unknown) =>
+            error instanceof TaskError ? error.code : String(error)
+        );
+
+      const parent = await guarded.create({ title: "Parent" });
+      during = (id) => writer.create({ parentId: id, title: "Child" });
+      expect(
+        await outcome(guarded.delete(parent.id)),
+        "child added meanwhile"
+      ).toBe("invalid_operation");
+
+      const tokened = await guarded.create({ title: "Tokened" });
+      during = (id) => writer.update(id, { title: "Moved on" });
+      expect(
+        await outcome(
+          guarded.delete(tokened.id, { expectedRevision: tokened.revision })
+        ),
+        "changed meanwhile"
+      ).toBe("revision_conflict");
+
+      const gone = await guarded.create({ title: "Gone" });
+      during = (id) => writer.delete(id);
+      expect(await outcome(guarded.delete(gone.id)), "deleted meanwhile").toBe(
+        "not_found"
       );
 
-    const parent = await guarded.create({ title: "Parent" });
-    during = (id) => writer.create({ parentId: id, title: "Child" });
-    expect(
-      await outcome(guarded.delete(parent.id)),
-      "child added meanwhile"
-    ).toBe("invalid_operation");
-
-    const tokened = await guarded.create({ title: "Tokened" });
-    during = (id) => writer.update(id, { title: "Moved on" });
-    expect(
-      await outcome(
-        guarded.delete(tokened.id, { expectedRevision: tokened.revision })
-      ),
-      "changed meanwhile"
-    ).toBe("revision_conflict");
-
-    const gone = await guarded.create({ title: "Gone" });
-    during = (id) => writer.delete(id);
-    expect(await outcome(guarded.delete(gone.id)), "deleted meanwhile").toBe(
-      "not_found"
-    );
-
-    const target = await guarded.create({ title: "Target" });
-    const anchor = await guarded.create({ title: "Anchor" });
-    during = async (id) => {
-      await writer.update(id, { tags: ["late"] });
-      await writer.addDependency(id, anchor.id);
-    };
-    await expect(guarded.delete(target.id)).resolves.toBeUndefined();
-    expect(
-      (await store.list()).map((task) => task.id),
-      "edge added meanwhile"
-    ).not.toContain(target.id);
-    expect(await store.listDependencies()).toEqual([]);
-  });
-});
+      const target = await guarded.create({ title: "Target" });
+      const anchor = await guarded.create({ title: "Anchor" });
+      during = async (id) => {
+        await writer.update(id, { tags: ["late"] });
+        await writer.addDependency(id, anchor.id);
+      };
+      await expect(guarded.delete(target.id)).resolves.toBeUndefined();
+      expect(
+        (await store.list()).map((task) => task.id),
+        "edge added meanwhile"
+      ).not.toContain(target.id);
+      expect(await store.listDependencies()).toEqual([]);
+    });
+  }
+);
 
 describe.each(stores)("two engines sharing the %s store", (_, open) => {
   it("lets one of two racing creates win and serializes work queued on one engine", async () => {
     const store = await open();
     const left = new Tasks({
-      clock: steppingClock(),
+      clock: steppingClock(AT),
       id: () => "tk-shared",
       store,
     });
     const right = new Tasks({
-      clock: steppingClock(),
+      clock: steppingClock(AT),
       id: () => "plain",
       store,
     });

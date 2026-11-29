@@ -29,12 +29,12 @@ import {
 } from "@foundry/sandbox/providers/microsandbox";
 import { createSandboxToolkit } from "@foundry/sandbox/tools";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runtime } from "./helpers/fake-microsandbox";
 
-vi.mock(
-  "microsandbox",
-  async () => (await import("./helpers/fake-microsandbox")).sdk
+const { runtime, sdk } = await vi.hoisted(async () =>
+  (await import("./helpers/fake-microsandbox")).createFakeMicrosandbox()
 );
+
+vi.mock("microsandbox", () => sdk);
 
 const MIB = 1024 * 1024;
 const roots: string[] = [];
@@ -577,7 +577,7 @@ describe("the MicroSandbox driver", () => {
     await containers.shutdown();
   });
 
-  it("cleans up exec handles however a process ends", async () => {
+  it("cleans up after an exec however its process ends", async () => {
     const { container, containers, vm } = await booted();
     runtime.launching = new Promise(() => undefined);
     const release = Promise.withResolvers<void>();

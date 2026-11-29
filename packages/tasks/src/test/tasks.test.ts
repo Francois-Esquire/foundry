@@ -24,9 +24,10 @@ import {
 import type { TaskStore } from "@foundry/tasks/store";
 import { MemoryTaskStore } from "@foundry/tasks/store/memory";
 import { SqliteTaskStore } from "@foundry/tasks/store/sqlite";
-import { describeTaskStore } from "@foundry/tasks/testing";
 import { beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { steppingClock } from "./helpers/clock";
+import { ids } from "./helpers/ids";
 import { RecordingStore } from "./helpers/recording-store";
 import { libsqlDatabases } from "./helpers/sqlite";
 
@@ -43,17 +44,7 @@ const stores: readonly (readonly [string, () => Promise<TaskStore>])[] = [
 
 const GENERATED_ID = /^tk-/;
 
-const ids = (items: readonly { id: string }[]) => items.map((t) => t.id).sort();
-
-function steppingClock(): () => number {
-  let now = 0;
-  return () => {
-    now += 1;
-    return now;
-  };
-}
-
-describe.each(stores)("a project plan on the %s store", (_, open) => {
+describe.each(stores)("Tasks on the %s store", (_, open) => {
   describe("task lifecycle", () => {
     let tasks: Tasks;
     let plan: readonly Task[];
@@ -477,7 +468,7 @@ describe.each(stores)("a project plan on the %s store", (_, open) => {
   });
 });
 
-describe("the parent gate", () => {
+describe("parent gate", () => {
   it("holds a child back for an open grandparent, even within a batch", async () => {
     const tasks = new Tasks({ parentGate: true });
     const grandparent = await tasks.create({ title: "Grandparent" });
@@ -501,7 +492,7 @@ describe("the parent gate", () => {
     expect(started?.status).toBe("active");
   });
 
-  it("walks the ancestor chain past a parent already loaded as a dependency", async () => {
+  it("holds a child back for an open grandparent when its parent is also a dependency", async () => {
     const tasks = new Tasks({ parentGate: true });
     const grandparent = await tasks.create({ title: "Grandparent" });
     const parent = await tasks.create({
@@ -534,8 +525,8 @@ describe("the parent gate", () => {
   });
 });
 
-describe.each(stores)("a backlog on the %s store", (_, open) => {
-  it("a shorthand acts on its own arguments, whatever else the token carries", async () => {
+describe.each(stores)("task updates on the %s store", (_, open) => {
+  it("applies a shorthand to its own arguments, whatever else the token carries", async () => {
     const tasks = new Tasks({ clock: steppingClock(), store: await open() });
     const task = await tasks.create({ title: "named" });
     const other = await tasks.create({ title: "other" });
@@ -553,7 +544,7 @@ describe.each(stores)("a backlog on the %s store", (_, open) => {
     expect((await tasks.get(other.id))?.status).toBe("open");
   });
 
-  it("metadata that would not survive as plain JSON is refused, and what is stored is a copy", async () => {
+  it("refuses metadata that would not survive as plain JSON, and stores a copy", async () => {
     const tasks = new Tasks({ clock: steppingClock(), store: await open() });
     const proto = JSON.parse('{"nested":{"__proto__":{"ok":1}}}');
     const cyclic: Record<string, unknown> = {};
@@ -582,7 +573,7 @@ describe.each(stores)("a backlog on the %s store", (_, open) => {
     expect((await tasks.get(task.id))?.metadata).toEqual({ keep: { n: 1 } });
   });
 
-  it("the store hands out detached records", async () => {
+  it("returns records detached from the store", async () => {
     const store = await open();
     const tasks = new Tasks({ clock: steppingClock(), store });
     const task = await tasks.create({ metadata: { tags: ["a"] }, title: "x" });
@@ -594,7 +585,7 @@ describe.each(stores)("a backlog on the %s store", (_, open) => {
     expect((await tasks.get(task.id))?.metadata).toEqual({ tags: ["a"] });
   });
 
-  it("several updates to one task in a batch bump its revision once", async () => {
+  it("bumps a task's revision once for several updates in one batch", async () => {
     const tasks = new Tasks({ clock: steppingClock(), store: await open() });
     const task = await tasks.create({ title: "Initial" });
     const [first, second] = await tasks.update([
@@ -609,7 +600,7 @@ describe.each(stores)("a backlog on the %s store", (_, open) => {
   });
 });
 
-describe("the changes a store receives", () => {
+describe("store commits", () => {
   it("records one event per commit, even from a store without transactions", async () => {
     const recording = new RecordingStore();
     const store: TaskStore = {
@@ -638,13 +629,13 @@ describe("the changes a store receives", () => {
   });
 });
 
-describe("the events a store receives", () => {
+describe("store events", () => {
   function recorded() {
     const store = new RecordingStore();
     return { store, tasks: new Tasks({ clock: steppingClock(), store }) };
   }
 
-  it("a delete carries the removed record and every edge it dropped", async () => {
+  it("sends the removed record and every dropped edge with a delete", async () => {
     const { store, tasks } = recorded();
     const a = await tasks.create({ title: "A" });
     const b = await tasks.create({ dependsOn: [a.id], title: "B" });
@@ -663,7 +654,7 @@ describe("the events a store receives", () => {
     });
   });
 
-  it("a subtree move carries every re-pathed descendant", async () => {
+  it("sends every re-pathed descendant with a subtree move", async () => {
     const { store, tasks } = recorded();
     const [rootA, childA, grandA, rootB] = await tasks.create([
       { key: "rootA", title: "Root A" },
@@ -690,7 +681,7 @@ describe("the events a store receives", () => {
     ).toEqual([rootA?.id, childA?.id, grandA?.id, rootB?.id].sort());
   });
 
-  it("changes that net to nothing commit no event", async () => {
+  it("commits no event for changes that net to nothing", async () => {
     const { store, tasks } = recorded();
     const parent = await tasks.create({ title: "Parent" });
     const task = await tasks.create({
@@ -728,7 +719,7 @@ describe("the events a store receives", () => {
     expect(await tasks.get(task.id), "unchanged").toEqual(task);
   });
 
-  it("a refused batch commits nothing", async () => {
+  it("commits nothing for a refused batch", async () => {
     const { store, tasks } = recorded();
     const task = await tasks.create({ title: "T" });
     const writes = store.writes.length;
@@ -789,7 +780,7 @@ describe("availability over a snapshot", () => {
   });
 });
 
-describe("a caller validating what crosses its boundary", () => {
+describe("published schemas", () => {
   it("checks input before the engine sees it and output after", async () => {
     const tasks = new Tasks();
     const input = createTaskInputSchema.parse({
@@ -862,7 +853,7 @@ describe("a caller validating what crosses its boundary", () => {
 });
 
 describe("input schemas", () => {
-  it("keep null metadata deletions, drop undefined keys, and read a copy", () => {
+  it("keeps null metadata deletions, drops undefined keys, and reads a copy", () => {
     const parsed = taskUpdatePatchSchema.parse({
       metadata: { kept: 1, removed: null, skipped: undefined },
     });
@@ -875,7 +866,7 @@ describe("input schemas", () => {
     expect(entry?.metadata).toEqual({ nested: { list: [1] } });
   });
 
-  it("refuse metadata that would not survive as plain JSON", () => {
+  it("refuses metadata that would not survive as plain JSON at the schema", () => {
     const cyclic: Record<string, unknown> = {};
     cyclic.self = cyclic;
     let reads = 0;
@@ -899,7 +890,7 @@ describe("input schemas", () => {
     }
   });
 
-  it("every schema converts to JSON Schema for tool descriptions", () => {
+  it("converts every schema to JSON Schema for tool descriptions", () => {
     for (const schema of [
       taskQuerySchema,
       readyQuerySchema,
@@ -920,80 +911,3 @@ describe("input schemas", () => {
     expect(MAX_BATCH_SIZE).toBe(100);
   });
 });
-
-describe("a large plan in SQLite", () => {
-  it("pages its queries under a small parameter budget and refuses text SQLite cannot keep", async () => {
-    const committed: number[] = [];
-    const store = new SqliteTaskStore({
-      database: await sqlite.open(),
-      maxParameters: 32,
-      onCommit: (_transaction, write) => {
-        committed.push(write.putTasks?.length ?? 0);
-        return Promise.resolve();
-      },
-      scope: "big",
-    });
-    const tasks = new Tasks({ clock: steppingClock(), store });
-    await tasks.create({ id: "root", title: "Root" });
-    const leaves = Array.from({ length: 40 }, (_unused, i) => ({
-      dependsOn: i === 0 ? [] : [`leaf-${i - 1}`],
-      id: `leaf-${i}`,
-      parentId: "root",
-      title: `Leaf ${i}`,
-    }));
-    await tasks.create(leaves);
-    expect(committed, "commit hook").toEqual([1, 40]);
-
-    expect(
-      (await tasks.children("root")).length,
-      "children across batches"
-    ).toBe(40);
-    expect(ids((await tasks.ready()).items), "ready across batches").toEqual([
-      "leaf-0",
-      "root",
-    ]);
-    await tasks.update(
-      leaves.slice(0, 20).map((leaf) => ({ id: leaf.id, status: "completed" }))
-    );
-    expect(
-      await tasks.availability("leaf-20"),
-      "unblocked after bulk update"
-    ).toEqual({ kind: "ready" });
-    expect(
-      (await tasks.dependencies("leaf-20")).dependsOn.map((t) => t.id),
-      "relations across batches"
-    ).toEqual(["leaf-19"]);
-    await tasks.move("leaf-39", null);
-    expect(
-      (await tasks.get("root", { depth: 1 }))?.subtasks?.length,
-      "subtree"
-    ).toBe(39);
-
-    await expect(
-      tasks.create({ title: "nul\u0000byte" }),
-      "NUL in title"
-    ).rejects.toThrow(RangeError);
-    expect(await tasks.get("\uD800"), "lone surrogate id").toBeNull();
-    expect(
-      (await tasks.list({ parentId: taskId("\uD800") })).items,
-      "lone surrogate parent"
-    ).toEqual([]);
-  });
-});
-
-describeTaskStore("MemoryTaskStore", () => {
-  const scoped = new Map<string, TaskStore>();
-  return (scope) => {
-    const store = scoped.get(scope) ?? new MemoryTaskStore();
-    scoped.set(scope, store);
-    return store;
-  };
-});
-
-for (const location of ["memory", "file"] as const) {
-  const databases = libsqlDatabases(location);
-  describeTaskStore(`SqliteTaskStore on libSQL (${location})`, async () => {
-    const database = await databases.open();
-    return (scope) => new SqliteTaskStore({ database, scope });
-  });
-}
