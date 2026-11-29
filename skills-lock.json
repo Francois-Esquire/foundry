@@ -77,7 +77,7 @@
     "test-discipline": {
       "source": "./skills/test-discipline",
       "sourceType": "local",
-      "computedHash": "e6ccd9b7d36bac311ed042446e272bfdb0231f80ab96ba93978e30118c18199d"
+      "computedHash": "2190ef6f4253fbbc74498ec1672daa22ae169f6c9c1a72c87a5a39b1cc145e87"
     },
     "thermo-nuclear-code-quality-review": {
       "source": "cursor/plugins",

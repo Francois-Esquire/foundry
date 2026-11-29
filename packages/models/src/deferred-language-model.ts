@@ -1,23 +1,20 @@
 import type { LanguageModelV4 } from "@ai-sdk/provider";
+import { createRetryableLazy } from "./lazy";
 
 export function deferredLanguageModel(
   provider: string,
   modelId: string,
   open: () => Promise<LanguageModelV4>
 ): LanguageModelV4 {
-  let model: Promise<LanguageModelV4> | undefined;
-  const load = () => {
-    model ??= open();
-    return model;
-  };
+  const load = createRetryableLazy(open);
   return {
-    doGenerate: async (options) => (await load()).doGenerate(options),
-    doStream: async (options) => (await load()).doStream(options),
+    doGenerate: async (options) => (await load.get()).doGenerate(options),
+    doStream: async (options) => (await load.get()).doStream(options),
     modelId,
     provider,
     specificationVersion: "v4",
     get supportedUrls() {
-      return load().then((loaded) => loaded.supportedUrls);
+      return load.get().then((loaded) => loaded.supportedUrls);
     },
   };
 }

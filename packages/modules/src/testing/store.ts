@@ -5,6 +5,7 @@ import type { InstallationId, ModuleId, RuntimeInstanceId } from "../domain";
 import type { ModuleManifest } from "../manifest";
 import type {
   Installation,
+  InstallationFields,
   Module,
   StoredInstallation,
   StoredManifest,
@@ -76,6 +77,7 @@ export function describeModuleStore(
         installation: {
           containerId: "container-1",
           createdAt: Date.parse("2026-11-01T00:00:00.001Z"),
+          enabled: true,
           generation: 7,
           holder: "replica-a",
           leaseExpiresAt: Date.parse("2026-11-01T00:05:00.000Z"),
@@ -1055,7 +1057,7 @@ function installation(
   id: string,
   owner: Module,
   overrides: {
-    readonly installation?: Partial<Installation>;
+    readonly installation?: Partial<InstallationFields>;
   } = {}
 ): StoredInstallation {
   return {
@@ -1063,6 +1065,7 @@ function installation(
       containerId: null,
       contentId: contentId(`content-${id}`),
       createdAt: Date.parse("2026-11-01T00:00:00.000Z"),
+      enabled: false,
       generation: 0,
       holder: null,
       id: installationId(id),
@@ -1070,10 +1073,10 @@ function installation(
       moduleId: owner.id,
       runtimeInstanceId: null,
       startAttempts: 0,
-      status: "disabled",
+      status: "idle",
       updatedAt: Date.parse("2026-11-01T00:00:00.000Z"),
       ...overrides.installation,
-    },
+    } as Installation,
   };
 }
 
@@ -1101,7 +1104,7 @@ function scramble(write: ReturnType<typeof callerWrite>): void {
     mutable(put).artifactId = artifactId("changed");
   }
   for (const put of write.putInstallations) {
-    mutable(put.installation).status = "failed";
+    mutable(put.installation).status = "starting";
     mutable(put.installation).createdAt = 0;
   }
   for (const put of write.putManifests) {

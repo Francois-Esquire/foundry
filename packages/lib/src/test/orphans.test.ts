@@ -19,8 +19,7 @@ import {
   type SpawnRecord,
   writePrivate,
 } from "@foundry/lib/node/spawn-record";
-import { startScript } from "@foundry/lib/testing/child-script";
-import { anotherStart } from "@foundry/lib/testing/process-identity";
+import { anotherStart, startScript } from "@foundry/lib/testing";
 import { afterEach, expect, it } from "vitest";
 import { pidWritten } from "./helpers/pid-file";
 import { stopLeftover } from "./helpers/process-cleanup";

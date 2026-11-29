@@ -159,11 +159,13 @@ describe("platform container runtime", () => {
     const h = await host();
     h.containers.once("start", async (spec, signal) => {
       const container = await h.containers.value.start(spec, signal);
-      await h.registry.beginInstallationTransition({
+      await h.registry.startInstallation({
+        by: "user",
         expectedGeneration: 0,
+        holder: "another-host",
         installationId,
+        leaseExpiresAt: null,
         now: 1,
-        status: "starting",
       });
       return container;
     });
@@ -306,7 +308,7 @@ describe("platform activation refusals", () => {
         expect(await h.row(), `${name}: row`).toMatchObject({
           contentId: v2.contentId,
           generation: current.generation,
-          status: "disabled",
+          status: "idle",
         });
       }
     };
@@ -494,11 +496,13 @@ describe("platform boot recovery", () => {
       return Promise.reject(new Error("stuck"));
     };
     await expect(retained.close(), "close stuck").rejects.toThrow("stuck");
-    const begun = await h.registry.beginInstallationTransition({
+    const begun = await h.registry.startInstallation({
+      by: "user",
       expectedGeneration: 0,
+      holder: "crashed-host",
       installationId,
+      leaseExpiresAt: null,
       now: 1,
-      status: "starting",
     });
     await h.registry.setInstallationContainerId({
       containerId: retained.id,
@@ -520,52 +524,58 @@ describe("platform boot recovery", () => {
       transport: h.transport.value,
     });
 
-    await platform.recovery.stopInterrupted("Host restarted");
+    await platform.recovery.recover();
 
     expect(instance.removed, "instance removed").toBe(true);
     expect((await h.sandbox.get(retained.id))?.status, "row kept").toBe(
       "stopped"
     );
-    expect(await h.row(), "settled").toMatchObject({ status: "disabled" });
+    expect(await h.row(), "settled").toMatchObject({
+      enabled: true,
+      holder: null,
+      startAttempts: 1,
+      status: "idle",
+    });
     expect(h.driver.handles, "not restarted").toHaveLength(1);
   });
 
   it("stops a left-starting or left-stopping occurrence's container before releasing its files", async () => {
-    for (const status of ["starting", "stopping"] as const) {
+    for (const [status, startAttempts] of [
+      ["starting", 1],
+      ["stopping", 0],
+    ] as const) {
       const h = await host();
       const containerId = await interruptInstallation(h, status, true);
-      if (status === "starting") {
-        await h.platform.recovery.stopInterrupted("Host restarted");
-      } else {
-        await h.platform.recovery.normalizeInterrupted();
-      }
+      await h.platform.recovery.recover();
       expect(h.events, status).toEqual([
         `stop ${containerId}`,
         "release files",
       ]);
-      expect(await h.row(), status).toMatchObject({ status: "disabled" });
+      expect(await h.row(), status).toMatchObject({
+        enabled: true,
+        holder: null,
+        startAttempts,
+        status: "idle",
+      });
       expect(h.driver.handles, `${status}: not restarted`).toHaveLength(1);
     }
   });
 
-  it("keeps the files and settles failed when the container cannot be stopped", async () => {
+  it("keeps the files and the stopping claim when the container cannot be stopped", async () => {
     const h = await host();
     await interruptInstallation(h, "starting", true);
     h.containers.once("stop", () =>
       Promise.reject(new Error("container still running"))
     );
-    await expect(
-      h.platform.recovery.stopInterrupted("Host restarted")
-    ).rejects.toThrow("Could not");
+    await expect(h.platform.recovery.recover()).rejects.toThrow("Could not");
     expect(h.events).not.toContain("release files");
-    expect(await h.row()).toMatchObject({ status: "failed" });
+    expect(await h.row()).toMatchObject({ status: "stopping" });
   });
 
   it("refuses recovery that fails the host's activation policy before acquiring anything", async () => {
     const h = await host();
     await interruptInstallation(h, "starting", false);
-    await h.platform.recovery.normalizeInterrupted();
-    const results = await h.platform.recovery.recoverEnabled({
+    const results = await h.platform.recovery.recover({
       async launch(installation) {
         await validateModuleActivation(
           { installation, launch, settings, version: h.v1 },
@@ -578,13 +588,13 @@ describe("platform boot recovery", () => {
       { error: { name: "ModuleActivationRefusedError" }, kind: "failed" },
     ]);
     expect(h.driver.handles).toEqual([]);
-    expect(await h.row()).toMatchObject({ startAttempts: 1, status: "failed" });
+    expect(await h.row()).toMatchObject({ startAttempts: 2, status: "idle" });
   });
 
   it("restarts through the raw supervisor once the host supplies an approved launch", async () => {
     const h = await host();
     await interruptInstallation(h, "starting", false);
-    await h.platform.recovery.normalizeInterrupted();
+    await h.platform.recovery.recover();
     const installation = await h.row();
     if (installation === undefined) {
       throw new Error("expected the interrupted Installation");
@@ -594,7 +604,7 @@ describe("platform boot recovery", () => {
       installation,
       version: h.v1,
     });
-    const results = await h.platform.recovery.recoverEnabled({
+    const results = await h.platform.recovery.recover({
       async launch(current) {
         await validateModuleActivation(
           { installation: current, launch, settings, version: h.v1 },
@@ -605,43 +615,50 @@ describe("platform boot recovery", () => {
     });
     expect(results).toEqual([{ installationId, kind: "started" }]);
     expect(h.liveHandles()).toHaveLength(1);
-    expect(await h.row()).toMatchObject({ startAttempts: 0, status: "active" });
-    await h.platform.recovery.releaseAll("Host closing");
+    expect(await h.row()).toMatchObject({ startAttempts: 1, status: "active" });
+    await h.platform.programs.shutdown("Host closing");
   });
 
-  it("stops the container, then spends one attempt on a launch that cannot be resolved, so the next boot does not retry it", async () => {
+  it("stops the container, then spends an attempt on each launch that cannot be resolved until the budget is gone", async () => {
     const h = await host();
     const containerId = await interruptInstallation(h, "starting", true);
-    await h.platform.recovery.normalizeInterrupted();
 
     expect(
-      await h.platform.recovery.recoverEnabled({ launch: noLaunch }),
+      await h.platform.recovery.recover({ launch: noLaunch }),
       "first boot"
     ).toEqual([
       { error: new Error("no launch"), installationId, kind: "failed" },
     ]);
-    expect(h.events, "order").toEqual([`stop ${containerId}`, "release files"]);
-    const settled = await h.row();
-    expect(settled, "settled").toMatchObject({
-      startAttempts: 1,
-      status: "failed",
+    expect(h.events, "takeover, then the failed launch").toEqual([
+      `stop ${containerId}`,
+      "release files",
+      `stop ${containerId}`,
+      "release files",
+    ]);
+    expect(await h.row(), "first boot row").toMatchObject({
+      startAttempts: 2,
+      status: "idle",
     });
 
-    await h.platform.recovery.normalizeInterrupted();
+    await h.platform.recovery.recover({ launch: noLaunch });
+    const settled = await h.row();
+    expect(settled, "budget spent").toMatchObject({
+      startAttempts: MAX_START_ATTEMPTS,
+      status: "failed",
+    });
     expect(
-      await h.platform.recovery.recoverEnabled({ launch: noLaunch }),
+      await h.platform.recovery.recover({ launch: noLaunch }),
       "next boot"
     ).toEqual([]);
     expect(await h.row(), "next boot row").toEqual(settled);
   });
 
-  it("leaves the row and container to the next boot when the campaign is aborted mid-launch", async () => {
+  it("leaves the row idle for the next boot when the campaign is aborted mid-launch", async () => {
     const h = await host();
     await interruptInstallation(h, "starting", true);
-    await h.platform.recovery.normalizeInterrupted();
     const campaign = new AbortController();
     await expect(
-      h.platform.recovery.recoverEnabled({
+      h.platform.recovery.recover({
         launch: () => {
           campaign.abort(new Error("Host is shutting down"));
           return noLaunch();
@@ -650,79 +667,79 @@ describe("platform boot recovery", () => {
       })
     ).rejects.toThrow("Host is shutting down");
     expect(await h.row()).toMatchObject({
-      startAttempts: 0,
-      status: "starting",
+      enabled: true,
+      startAttempts: 1,
+      status: "idle",
     });
-    expect(h.events).toEqual([]);
   });
 
-  it("leaves a row that moved on during launch, and its container, to whoever moved it", async () => {
+  it("leaves a row the user stopped during launch to the user", async () => {
     const h = await host();
     await interruptInstallation(h, "starting", true);
-    await h.platform.recovery.normalizeInterrupted();
-    const results = await h.platform.recovery.recoverEnabled({
+    const results = await h.platform.recovery.recover({
       launch: async (installation) => {
-        await h.registry.beginInstallationTransition({
+        await h.platform.programs.stop({
           expectedGeneration: installation.generation,
           installationId,
-          now: 2,
-          status: "stopping",
+          reason: "User stopped it",
         });
         return noLaunch();
       },
     });
     expect(results).toMatchObject([{ installationId, kind: "failed" }]);
     expect(await h.row()).toMatchObject({
-      startAttempts: 0,
-      status: "stopping",
+      enabled: false,
+      startAttempts: 1,
+      status: "idle",
     });
-    expect(h.events).toEqual([]);
   });
 
-  it("surfaces a recovery settlement failure instead of reporting a persisted failure", async () => {
+  it("leaves the row idle when recording a failed launch fails", async () => {
     const h = await host();
     await interruptInstallation(h, "starting", false);
-    await h.platform.recovery.normalizeInterrupted();
+    await h.platform.recovery.recover();
     const before = await h.row();
     h.store.once("transaction", () =>
       Promise.reject(new Error("storage unavailable"))
     );
     await expect(
-      h.platform.recovery.recoverEnabled({ launch: noLaunch })
+      h.platform.recovery.recover({ launch: noLaunch })
     ).rejects.toThrow("storage unavailable");
-    expect(await h.row()).toMatchObject({
-      generation: (before?.generation ?? 0) + 1,
-      startAttempts: before?.startAttempts,
-      status: "starting",
-    });
+    expect(await h.row()).toEqual(before);
   });
 
   it("stops an exhausted occurrence's container and settles it failed without resolving a launch", async () => {
     const h = await host();
     const containerId = await interruptInstallation(h, "starting", true);
-    for (let spent = 0; spent < MAX_START_ATTEMPTS; spent += 1) {
+    const held = { holder: "crashed-host", installationId, now: 2 } as const;
+    for (let spent = 1; spent < MAX_START_ATTEMPTS; spent += 1) {
       const current = await h.row();
-      const failedAttempt = await h.registry.settleInstallationStatus({
+      const stopping = await h.registry.stopInstallation({
+        ...held,
+        by: "failure",
         expectedGeneration: current?.generation ?? 0,
-        installationId,
-        now: 2,
-        status: "failed",
+        leaseExpiresAt: null,
       });
-      await h.registry.beginInstallationTransition({
-        expectedGeneration: failedAttempt.generation,
-        installationId,
-        now: 2,
-        status: "starting",
+      await h.registry.settleInstallation({
+        ...held,
+        expectedGeneration: stopping.generation,
+        to: "stopped",
+      });
+      await h.registry.startInstallation({
+        ...held,
+        by: "automatic",
+        expectedGeneration: stopping.generation,
+        leaseExpiresAt: null,
       });
     }
-    await h.platform.recovery.normalizeInterrupted();
-    const results = await h.platform.recovery.recoverEnabled({
+    const results = await h.platform.recovery.recover({
       launch: () => Promise.reject(new Error("launch was resolved")),
     });
-    expect(results).toMatchObject([
-      { error: { message: expect.stringContaining("exhausted") as unknown } },
-    ]);
+    expect(results).toEqual([]);
     expect(h.events).toEqual([`stop ${containerId}`, "release files"]);
-    expect(await h.row()).toMatchObject({ status: "failed" });
+    expect(await h.row()).toMatchObject({
+      startAttempts: MAX_START_ATTEMPTS,
+      status: "failed",
+    });
   });
 });

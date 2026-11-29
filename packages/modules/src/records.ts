@@ -2,7 +2,6 @@ import { artifactIdSchema, contentIdSchema } from "@foundry/artifacts";
 import { z } from "zod";
 
 import {
-  INSTALLATION_STATUSES,
   installationIdSchema,
   moduleIdSchema,
   runtimeInstanceIdSchema,
@@ -32,23 +31,92 @@ export const retainedManifestSchema = storedManifestSchema
   .readonly();
 export type RetainedManifest = z.infer<typeof retainedManifestSchema>;
 
+const installationFields = {
+  containerId: z.string().min(1).nullable(),
+  contentId: contentIdSchema,
+  createdAt: z.int(),
+  generation: z.number().int().nonnegative(),
+  id: installationIdSchema,
+  moduleId: moduleIdSchema,
+  startAttempts: z.number().int().nonnegative(),
+  updatedAt: z.int(),
+};
+
+const holderSchema = z.string().min(1);
+const leaseExpirySchema = z.int().nullable();
+
 export const installationSchema = z
-  .object({
-    containerId: z.string().min(1).nullable(),
-    contentId: contentIdSchema,
-    createdAt: z.int(),
-    generation: z.number().int().nonnegative(),
-    holder: z.string().min(1).nullable(),
-    id: installationIdSchema,
-    leaseExpiresAt: z.int().nullable(),
-    moduleId: moduleIdSchema,
-    runtimeInstanceId: runtimeInstanceIdSchema.nullable(),
-    startAttempts: z.number().int().nonnegative(),
-    status: z.enum(INSTALLATION_STATUSES),
-    updatedAt: z.int(),
-  })
+  .discriminatedUnion("status", [
+    z.object({
+      ...installationFields,
+      enabled: z.boolean(),
+      holder: z.null(),
+      leaseExpiresAt: z.null(),
+      runtimeInstanceId: z.null(),
+      status: z.literal("idle"),
+    }),
+    z.object({
+      ...installationFields,
+      enabled: z.literal(true),
+      holder: holderSchema,
+      leaseExpiresAt: leaseExpirySchema,
+      runtimeInstanceId: z.null(),
+      status: z.literal("starting"),
+    }),
+    z.object({
+      ...installationFields,
+      enabled: z.literal(true),
+      holder: holderSchema,
+      leaseExpiresAt: leaseExpirySchema,
+      runtimeInstanceId: runtimeInstanceIdSchema,
+      status: z.literal("active"),
+    }),
+    z.object({
+      ...installationFields,
+      enabled: z.literal(true),
+      holder: z.null(),
+      leaseExpiresAt: z.null(),
+      runtimeInstanceId: runtimeInstanceIdSchema,
+      status: z.literal("detached"),
+    }),
+    z.object({
+      ...installationFields,
+      enabled: z.boolean(),
+      holder: holderSchema,
+      leaseExpiresAt: leaseExpirySchema,
+      runtimeInstanceId: runtimeInstanceIdSchema.nullable(),
+      status: z.literal("stopping"),
+    }),
+    z.object({
+      ...installationFields,
+      enabled: z.literal(true),
+      holder: z.null(),
+      leaseExpiresAt: z.null(),
+      runtimeInstanceId: z.null(),
+      status: z.literal("failed"),
+    }),
+  ])
   .readonly();
 export type Installation = z.infer<typeof installationSchema>;
+export interface InstallationFields {
+  readonly containerId: string | null;
+  readonly contentId: Installation["contentId"];
+  readonly createdAt: number;
+  readonly enabled: boolean;
+  readonly generation: number;
+  readonly holder: string | null;
+  readonly id: Installation["id"];
+  readonly leaseExpiresAt: number | null;
+  readonly moduleId: Installation["moduleId"];
+  readonly runtimeInstanceId: Installation["runtimeInstanceId"];
+  readonly startAttempts: number;
+  readonly status: Installation["status"];
+  readonly updatedAt: number;
+}
+export type InstallationIn<Status extends Installation["status"]> = Extract<
+  Installation,
+  { readonly status: Status }
+>;
 
 export const installationGrantSchema = z
   .object({

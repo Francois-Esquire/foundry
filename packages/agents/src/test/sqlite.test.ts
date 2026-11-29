@@ -9,10 +9,7 @@ import {
   SqliteSessionStore,
 } from "@foundry/agents/store/sqlite";
 import { agentMessages, agentSessions } from "@foundry/agents/store/tables";
-import {
-  type ChildScript,
-  startScript,
-} from "@foundry/lib/testing/child-script";
+import { type ChildScript, startScript } from "@foundry/lib/testing";
 import { sql } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { describe, expect, test } from "vitest";

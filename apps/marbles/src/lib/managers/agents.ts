@@ -21,7 +21,6 @@ import type { SessionStore } from "@foundry/agents/store";
 import type { Authorization } from "@foundry/authorization";
 import { canonicalizeJson } from "@foundry/lib/json";
 import type { ModelSelection, Models, Resolution } from "@foundry/models";
-import { observeAgentTurn } from "@foundry/models";
 import type { Dialect, Prompt, PromptSource } from "@foundry/prompts";
 import { direct, PromptError } from "@foundry/prompts";
 import type { Container } from "@foundry/sandbox";
@@ -997,10 +996,10 @@ async function openBuilt<OUTPUT extends Output.Output>(
   );
 }
 
-function turnObserver(site: SessionSite) {
+function turnObserver(models: Models, site: SessionSite) {
   return site.observe
-    ? composeObservers(observeAgentTurn, runTurnObserver(site.observe))
-    : observeAgentTurn;
+    ? composeObservers(models.observeAgentTurn, runTurnObserver(site.observe))
+    : models.observeAgentTurn;
 }
 
 async function openSandboxSession(
@@ -1040,7 +1039,7 @@ async function openSandboxSession(
     hostToolsForSession: (sessionId) =>
       deps.automations.tools({ agentId: definition.id, sessionId, source }),
     modelId: executor.model,
-    observe: turnObserver(site),
+    observe: turnObserver(deps.models, site),
     ...(site.observe ? { record: site.observe } : {}),
     onActivity: (event) => deps.activities.record(event, source),
     onChildSession: (sessionId, session) =>
@@ -1108,7 +1107,7 @@ async function openLocalSession(
         )
       ),
     model: () => model,
-    observe: turnObserver(site),
+    observe: turnObserver(deps.models, site),
     skills: () => Promise.resolve(skills),
     store: deps.sessions,
   }).createSession({

@@ -17,7 +17,7 @@ Import shared helpers directly from their owning module:
 - `@foundry/lib/process-identity` & `@foundry/lib/instance-identity`: pure process/instance identity types, parsers, comparators, `portableProcess`, and `neverGone`. OS/Node queries (`thisProcess`, `isGone`, `nodeStartedAt`, `processAlive`, `lookProcesses`, `groupMembers`) live under `@foundry/lib/node/process-identity`.
 - `@foundry/lib/node/*`: Node/Bun-only filesystem, locking, and process-tracking helpers (`atomic-file`, `file-lock`, `orphans`, `spawn-record`, `process-identity`).
 - `@foundry/lib/sqlite`: shared Drizzle SQLite database/transaction types, value-storability guards, batching, upsert helpers, and record fault errors.
-- `@foundry/lib/testing/sqlite`: Vitest helpers `createTables` for materializing Drizzle SQLite tables and `libsqlDatabases` for opening, reopening, and cleaning up libSQL test databases. Requires the `@libsql/client` and `vitest` dev dependencies in the consuming package.
+- `@foundry/lib/testing`: Vitest helpers from `src/test/helpers/`. `createTables` materializes Drizzle SQLite tables and `libsqlDatabases` opens, reopens, and cleans up libSQL test databases; `execInAnotherProcess` runs SQL against a database file from another process; `startScript` runs a child script and reads its output; `anotherStart`, `exitedPid`, `lockedBy`, `pidWritten`, `stopLeftover`, and `signalOwn` build process-identity and lock-file fixtures. Requires the `@libsql/client`, `drizzle-orm`, and `vitest` dev dependencies in the consuming package.
 
 These modules have no third-party dependencies or filesystem I/O, except the SQLite helpers which require the optional `drizzle-orm` peer. Storage contracts and structural validation live in `@foundry/core/storage`.
 

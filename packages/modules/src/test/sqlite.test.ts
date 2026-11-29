@@ -1,22 +1,31 @@
 import type { ArtifactId, ContentId } from "@foundry/artifacts";
+import { SQLITE_D1_MAX_PARAMETERS } from "@foundry/lib/sqlite";
 import {
   type Installation,
   type InstallationId,
+  installationIdSchema,
   type Module,
   type ModuleId,
   type ModuleManifest,
+  ModuleStoreConflictError,
   Modules,
+  moduleIdSchema,
+  parseModuleManifest,
 } from "@foundry/modules";
 import type {
   ModuleStoreWrite,
   StoredInstallation,
   StoredManifest,
 } from "@foundry/modules/store";
-import { SqliteModuleStore } from "@foundry/modules/store/sqlite";
-import { modules } from "@foundry/modules/store/tables";
+import {
+  type ModuleDatabase,
+  SqliteModuleStore,
+} from "@foundry/modules/store/sqlite";
+import { modulePositions, modules } from "@foundry/modules/store/tables";
 import { eq, sql } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { describe, expect, test } from "vitest";
+import { describe, expect, it, test } from "vitest";
+import { VALID_MANIFEST } from "./helpers/module-fixture";
 import { libsqlDatabases } from "./helpers/sqlite";
 
 const memory = libsqlDatabases("memory");
@@ -57,13 +66,14 @@ function manifest(
 function installation(
   id: string,
   owner: Module,
-  overrides: Partial<Installation> = {}
+  overrides: Partial<Record<keyof Installation, unknown>> = {}
 ): StoredInstallation {
   return {
     installation: {
       containerId: null,
       contentId: `content-${id}` as ContentId,
       createdAt: at("2026-11-01T00:00:00.000Z"),
+      enabled: false,
       generation: 0,
       holder: null,
       id: id as InstallationId,
@@ -71,10 +81,10 @@ function installation(
       moduleId: owner.id,
       runtimeInstanceId: null,
       startAttempts: 0,
-      status: "disabled",
+      status: "idle",
       updatedAt: at("2026-11-01T00:00:00.000Z"),
       ...overrides,
-    },
+    } as Installation,
   };
 }
 
@@ -713,5 +723,211 @@ describe("SqliteModuleStore", () => {
     expect(await store.listModules({ limit: 10 }), "modules").toEqual({
       items: [],
     });
+  });
+});
+
+describe("sqlite store", () => {
+  const validManifest = parseModuleManifest(VALID_MANIFEST);
+  const minute = (iso: string) => Date.parse(`2026-11-28T${iso}:00.000Z`);
+
+  function padded(prefix: string, index: number) {
+    return `${prefix}-${String(index).padStart(2, "0")}`;
+  }
+
+  function owners(count: number) {
+    return Array.from({ length: count }, (_, index) => ({
+      artifactId: padded("art", index) as ArtifactId,
+      id: moduleIdSchema.parse(padded("mod", index)),
+    }));
+  }
+
+  function noInteractiveTransactions(database: ModuleDatabase) {
+    return new Proxy(database, {
+      get(target, property, receiver) {
+        if (property === "transaction") {
+          return () =>
+            Promise.reject(
+              new Error("D1 does not support interactive transactions")
+            );
+        }
+        const value: unknown = Reflect.get(target, property, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as ModuleDatabase;
+  }
+
+  async function positionCounter(database: ModuleDatabase, scope: string) {
+    const [row] = await database
+      .select({ next: modulePositions.next })
+      .from(modulePositions)
+      .where(eq(modulePositions.scope, scope));
+    return row?.next;
+  }
+
+  it("writes and pages many rows under D1's parameter cap, moving the position counter only for new rows", async () => {
+    const database = await memory.open();
+    const store = new SqliteModuleStore({
+      database,
+      maxParameters: SQLITE_D1_MAX_PARAMETERS - 1,
+      scope: "d1",
+    });
+    const registry = new Modules({ store });
+    const registered = owners(25);
+    await store.commit({ putModules: registered });
+    await store.commit({
+      putManifests: registered.map((registeredOwner, index) => ({
+        contentId: padded("c", index) as ContentId,
+        manifest: validManifest,
+        moduleId: registeredOwner.id,
+      })),
+    });
+
+    const first = await registry.listRetainedManifestsPage({ limit: 10 });
+    expect(
+      { items: first.items.length, next: first.nextCursor, total: first.total },
+      "first page"
+    ).toEqual({ items: 10, next: "c-09", total: 25 });
+    const second = await registry.listRetainedManifestsPage({
+      cursor: first.nextCursor,
+      limit: 20,
+    });
+    expect(
+      { items: second.items.length, next: second.nextCursor },
+      "last page"
+    ).toEqual({ items: 15, next: undefined });
+
+    const [owner] = registered;
+    if (owner === undefined) {
+      throw new Error("Expected an owner");
+    }
+    const before = (await positionCounter(database, "d1")) ?? 0;
+    const created = await registry.createInstallation({
+      id: installationIdSchema.parse("hot-inst"),
+      now: minute("00:00"),
+      version: {
+        artifactId: owner.artifactId,
+        contentId: "c-00" as ContentId,
+        moduleId: owner.id,
+      },
+    });
+    expect(
+      await positionCounter(database, "d1"),
+      "after creating an Installation"
+    ).toBe(before + 1);
+    await registry.startInstallation({
+      by: "user",
+      expectedGeneration: created.generation,
+      holder: "replica-a",
+      installationId: created.id,
+      leaseExpiresAt: minute("01:00"),
+      now: minute("00:01"),
+    });
+    expect(await positionCounter(database, "d1"), "after starting it").toBe(
+      before + 1
+    );
+  });
+
+  it("runs without interactive transactions in id order, keeping no positions, and refuses to keep them", async () => {
+    const database = await memory.open();
+    const d1 = noInteractiveTransactions(database);
+    await expect(
+      Promise.resolve().then(
+        () =>
+          new SqliteModuleStore({
+            database: d1,
+            maintainPositions: true,
+            scope: "d1",
+            transactions: false,
+          })
+      ),
+      "asked to keep positions"
+    ).rejects.toThrow(RangeError);
+    const store = new SqliteModuleStore({
+      database: d1,
+      maxParameters: SQLITE_D1_MAX_PARAMETERS - 1,
+      scope: "d1",
+      transactions: false,
+    });
+    expect(store.transaction, "transaction").toBeUndefined();
+
+    const reversed = owners(5).reverse();
+    await store.commit({
+      putManifests: reversed.map((listed) => ({
+        contentId: listed.id.replace("mod", "c") as ContentId,
+        manifest: validManifest,
+        moduleId: listed.id,
+      })),
+      putModules: reversed,
+    });
+    expect(
+      await database
+        .select()
+        .from(modulePositions)
+        .where(eq(modulePositions.scope, "d1")),
+      "position rows"
+    ).toEqual([]);
+    const first = await store.listModules({ limit: 3 });
+    expect(
+      first.items.map((item) => item.id),
+      "first page of Modules"
+    ).toEqual(["mod-00", "mod-01", "mod-02"]);
+    const second = await store.listModules({
+      after: first.next as number,
+      limit: 3,
+    });
+    expect(
+      { ids: second.items.map((item) => item.id), next: second.next },
+      "last page of Modules"
+    ).toEqual({ ids: ["mod-03", "mod-04"], next: undefined });
+    expect(
+      (await store.listManifests()).map((item) => item.contentId),
+      "manifests"
+    ).toEqual(["c-00", "c-01", "c-02", "c-03", "c-04"]);
+
+    const [owner] = reversed.slice(-1);
+    if (owner === undefined) {
+      throw new Error("Expected an owner");
+    }
+    const registry = new Modules({ store });
+    const created = await registry.createInstallation({
+      id: installationIdSchema.parse("inst-d1"),
+      now: minute("00:00"),
+      version: {
+        artifactId: owner.artifactId,
+        contentId: "c-00" as ContentId,
+        moduleId: owner.id,
+      },
+    });
+    const started = await registry.startInstallation({
+      by: "user",
+      expectedGeneration: created.generation,
+      holder: "replica-a",
+      installationId: created.id,
+      leaseExpiresAt: minute("01:00"),
+      now: minute("00:01"),
+    });
+    await expect(
+      new Modules({ store }).renewInstallationLease({
+        expectedGeneration: started.generation,
+        holder: "replica-b",
+        installationId: created.id,
+        leaseExpiresAt: minute("02:00"),
+        now: minute("00:02"),
+      }),
+      "a renewal by another holder"
+    ).rejects.toBeInstanceOf(ModuleStoreConflictError);
+    await registry.renewInstallationLease({
+      expectedGeneration: started.generation,
+      holder: "replica-a",
+      installationId: created.id,
+      leaseExpiresAt: minute("02:00"),
+      now: minute("00:03"),
+    });
+    expect(
+      (await registry.listInstallations({ limit: 10 })).items,
+      "after the holder's renewal"
+    ).toMatchObject([
+      { holder: "replica-a", id: "inst-d1", leaseExpiresAt: minute("02:00") },
+    ]);
   });
 });

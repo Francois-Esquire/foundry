@@ -147,25 +147,10 @@
       "import": "./src/sqlite.ts",
       "default": "./src/sqlite.ts"
     },
-    "./testing/child-script": {
-      "types": "./dist/testing/child-script.d.ts",
-      "import": "./src/testing/child-script.ts",
-      "default": "./src/testing/child-script.ts"
-    },
-    "./testing/process-identity": {
-      "types": "./dist/testing/process-identity.d.ts",
-      "import": "./src/testing/process-identity.ts",
-      "default": "./src/testing/process-identity.ts"
-    },
-    "./testing/sqlite": {
-      "types": "./dist/testing/sqlite.d.ts",
-      "import": "./src/testing/sqlite.ts",
-      "default": "./src/testing/sqlite.ts"
-    },
-    "./testing/sqlite-process": {
-      "types": "./dist/testing/sqlite-process.d.ts",
-      "import": "./src/testing/sqlite-process.ts",
-      "default": "./src/testing/sqlite-process.ts"
+    "./testing": {
+      "types": "./dist/test/helpers/index.d.ts",
+      "import": "./src/test/helpers/index.ts",
+      "default": "./src/test/helpers/index.ts"
     },
     "./time": {
       "types": "./dist/time.d.ts",

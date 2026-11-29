@@ -28,7 +28,7 @@ import {
   portableProcess,
   startedAt,
 } from "@foundry/lib/process-identity";
-import { anotherStart } from "@foundry/lib/testing/process-identity";
+import { anotherStart } from "@foundry/lib/testing";
 import { expect, it } from "vitest";
 
 const AT = "ps:Sun Nov 15 08:00:00 2026";

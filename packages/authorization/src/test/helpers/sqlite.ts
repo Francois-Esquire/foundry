@@ -2,7 +2,7 @@ import {
   type DatabaseLocation,
   type LibsqlDatabases,
   libsqlDatabases as openLibsqlDatabases,
-} from "@foundry/lib/testing/sqlite";
+} from "@foundry/lib/testing";
 import {
   authorizationClaims,
   authorizationGrants,
@@ -12,7 +12,7 @@ import {
 export type {
   DatabaseLocation,
   LibsqlDatabases,
-} from "@foundry/lib/testing/sqlite";
+} from "@foundry/lib/testing";
 
 export function libsqlDatabases(location: DatabaseLocation): LibsqlDatabases {
   return openLibsqlDatabases(location, {
