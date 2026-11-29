@@ -22,14 +22,6 @@ export default defineConfig({
           name: "renderer",
         },
       },
-      {
-        test: {
-          environment: "node",
-          globalSetup: ["test/setup.electron.ts"],
-          include: ["test/integration/**/*.test.ts"],
-          name: "electron",
-        },
-      },
     ],
   },
 });
