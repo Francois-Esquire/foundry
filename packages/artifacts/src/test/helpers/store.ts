@@ -1,15 +1,25 @@
-import { INITIAL_REVISION } from "@foundry/lib/revision";
-import { describe, expect, it } from "vitest";
-import type { EventInput } from "../../change";
-import type { ArtifactId, BlobId, ContentId } from "../../ids";
-import { artifactIdSchema, blobIdSchema, contentIdSchema } from "../../ids";
-import type { Artifact, ArtifactEvent, Blob, Content } from "../../schema";
+import type {
+  Artifact,
+  ArtifactEvent,
+  ArtifactId,
+  Blob,
+  BlobId,
+  Content,
+  ContentId,
+} from "@foundry/artifacts";
+import {
+  artifactIdSchema,
+  blobIdSchema,
+  contentIdSchema,
+} from "@foundry/artifacts";
 import type {
   ArtifactListing,
   ArtifactListQuery,
   ArtifactStore,
   ArtifactStoreWrite,
-} from "../../store";
+} from "@foundry/artifacts/store";
+import { INITIAL_REVISION } from "@foundry/lib/revision";
+import { describe, expect, it } from "vitest";
 import { isTransactional } from "./transactional";
 
 const DIGEST = "a".repeat(64);
@@ -90,6 +100,10 @@ function removedEvent(): ArtifactEvent {
     type: "artifact.removed",
   });
 }
+
+type EventInput<Event = ArtifactEvent> = Event extends unknown
+  ? Omit<Event, "at" | "id">
+  : never;
 
 function event(input: EventInput): ArtifactEvent {
   return {

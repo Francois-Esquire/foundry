@@ -1,12 +1,11 @@
-import { describe, expect, it } from "vitest";
-
 import type {
   SessionChangeEvent,
   SessionMessage,
   SessionPart,
   SessionRecord,
-} from "../../schema";
-import type { SessionStore } from "../../store";
+} from "@foundry/agents/session";
+import type { SessionStore } from "@foundry/agents/store";
+import { describe, expect, it } from "vitest";
 
 export type SessionStorage = (scope: string) => SessionStore;
 

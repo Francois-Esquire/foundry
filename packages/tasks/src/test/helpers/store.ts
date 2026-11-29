@@ -1,14 +1,14 @@
 import { INITIAL_REVISION } from "@foundry/lib/revision";
 import { toIsoString } from "@foundry/lib/time";
-import { describe, expect, test } from "vitest";
 import type {
   Task,
   TaskDependency,
   TaskEvent,
   TaskId,
   TaskSnapshot,
-} from "../../schema";
-import type { TaskStore } from "../../store/index";
+} from "@foundry/tasks";
+import type { TaskStore } from "@foundry/tasks/store";
+import { describe, expect, test } from "vitest";
 
 export type ScopedTaskStores = (scope: string) => TaskStore;
 

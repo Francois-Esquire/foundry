@@ -1,9 +1,9 @@
-import type { ContainerDefaults, Driver } from "../../containers/driver";
-import { attachContainer } from "../../containers/facets";
+import type { ContainerDefaults, Driver } from "@foundry/sandbox";
 import {
   type ContainerSpecInput,
   resolveContainerSpec,
-} from "../../containers/spec";
+} from "@foundry/sandbox";
+import { attachContainer } from "../../containers/facets";
 
 export async function bootGuest<TNative>(
   driver: Driver<TNative>,

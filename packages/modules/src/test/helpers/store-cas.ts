@@ -1,13 +1,12 @@
-import { expect, test } from "vitest";
-
-import { ModuleStoreConflictError } from "../../errors";
 import type {
-  InstallationFields,
   Module,
   StoredInstallation,
   StoredManifest,
-} from "../../records";
-import type { ModuleStore } from "../../store/index";
+} from "@foundry/modules";
+import { ModuleStoreConflictError } from "@foundry/modules";
+import type { ModuleStore } from "@foundry/modules/store";
+import { expect, test } from "vitest";
+import type { InstallationFields } from "../../records";
 
 function expectOptionalTotal(
   actual: number | undefined,

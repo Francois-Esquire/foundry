@@ -1,9 +1,12 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { basename, join, relative } from "node:path";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import {
+  exportedNames,
   packageDirs,
   parseModuleImports,
+  parseSourceFile,
   readManifest,
   resolveExportTarget,
   sourceFiles,
@@ -34,26 +37,46 @@ const ALL_PACKAGES = packageDirs().map((dir) => ({
 }));
 
 const HELPERS_STORE = "src/test/helpers/store.ts";
-const BARREL_STORE_EXPORT = /^export \* from "\.\/store";$/m;
-const EXPORTED_FUNCTION = /^export function (\w+)/gm;
+
+function reExportsStore(barrel: string): boolean {
+  return parseSourceFile(barrel).statements.some(
+    (statement) =>
+      ts.isExportDeclaration(statement) &&
+      statement.exportClause === undefined &&
+      !statement.isTypeOnly &&
+      statement.moduleSpecifier !== undefined &&
+      ts.isStringLiteral(statement.moduleSpecifier) &&
+      statement.moduleSpecifier.text === "./store"
+  );
+}
 
 function barrelSuiteNames(dir: string, testingExport: unknown): string[] {
   const store = join(dir, HELPERS_STORE);
   if (
     resolveExportTarget(testingExport) !== TESTING_TARGET ||
     !existsSync(store) ||
-    !BARREL_STORE_EXPORT.test(readFileSync(join(dir, TESTING_TARGET), "utf8"))
+    !reExportsStore(join(dir, TESTING_TARGET))
   ) {
     return [];
   }
-  return [...readFileSync(store, "utf8").matchAll(EXPORTED_FUNCTION)].flatMap(
-    ([, name]) => (name === undefined ? [] : [name])
-  );
+  return exportedNames(parseSourceFile(store));
+}
+
+function calleeName(expression: ts.Expression): string | undefined {
+  if (ts.isIdentifier(expression)) {
+    return expression.text;
+  }
+  return ts.isPropertyAccessExpression(expression)
+    ? expression.name.text
+    : undefined;
 }
 
 function callsAny(file: string, names: readonly string[]): boolean {
-  const source = readFileSync(file, "utf8");
-  return names.some((name) => source.includes(`${name}(`));
+  const visit = (node: ts.Node): boolean =>
+    (ts.isCallExpression(node) &&
+      names.includes(calleeName(node.expression) ?? "")) ||
+    (ts.forEachChild(node, visit) ?? false);
+  return visit(parseSourceFile(file));
 }
 
 describe("SQLite / Drizzle store isolation", () => {

@@ -1,4 +1,4 @@
-import type { Storage } from "../../storage";
+import type { Storage } from "@foundry/core/storage";
 
 export interface StorageFixture {
   failNextDirectoryRead: () => void;
