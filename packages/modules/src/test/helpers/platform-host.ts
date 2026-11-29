@@ -38,9 +38,7 @@ import type { Container, Containers, SandboxService } from "@foundry/sandbox";
 import { createContainers } from "@foundry/sandbox";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
 import { createFakeDriver } from "@foundry/sandbox/testing";
-import { weatherRequest } from "./published-module";
-
-export const WEATHER = "host.weather.read";
+import { WEATHER, weatherRequest } from "./published-module";
 
 const OBJECT = {
   $schema: PORTABLE_SCHEMA_DIALECT,

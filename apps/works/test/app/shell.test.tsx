@@ -7,16 +7,14 @@ import { Shell } from "~/app/layout/shell";
 import { WorksRoutes } from "~/app/routes";
 import { ThemeProvider } from "~/app/theme/theme";
 
-vi.mock("~/app/modules/module-code", async () => {
-  const { ModuleCode, ModuleFileDiff } = await import(
-    "../helpers/mock-module-source"
-  );
-  return { ModuleCode, ModuleFileDiff };
-});
-vi.mock("~/app/modules/module-tree", async () => {
-  const { ModuleTree } = await import("../helpers/mock-module-source");
-  return { ModuleTree };
-});
+vi.mock(
+  "~/app/modules/module-code",
+  () => import("../helpers/mock-module-source")
+);
+vi.mock(
+  "~/app/modules/module-tree",
+  () => import("../helpers/mock-module-source")
+);
 vi.mock("~/app/api/client", async () => {
   const { fakeApi, openFakeVault } = await import("../helpers/fake-api");
   const api = fakeApi(await openFakeVault());

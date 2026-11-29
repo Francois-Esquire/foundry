@@ -16,7 +16,7 @@ import type { ModuleInstallationFiles } from "@foundry/modules/platform";
 import { createModuleProgramSupervisor } from "@foundry/modules/platform";
 import { vi } from "vitest";
 
-const WEATHER = "host.weather.read";
+export const WEATHER = "host.weather.read";
 
 export function builtManifest(
   capabilities: readonly object[] = [],

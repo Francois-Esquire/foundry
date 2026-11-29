@@ -12,7 +12,7 @@ import {
   sourceFiles,
 } from "./helpers/scan";
 
-const NON_PUBLIC_DIRS = ["node_modules", "dist", "test", "testing"];
+const NON_PUBLIC_DIRS = ["node_modules", "dist", "test"];
 const SNAKE_CASE_CODE = /^[a-z][a-z0-9_]*$/;
 const STORE_PORT_NAME = /Store(?:Service)?$/;
 const FORBIDDEN_STORE_MUTATION = /^(?:create|update|delete|remove)(?:[A-Z]|$)/;
