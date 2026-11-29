@@ -695,7 +695,7 @@ describe.each(STORES)(
         expect(
           (await registry.getGatewayContext(installation.id))?.installation,
           "left active for the next boot"
-        ).toMatchObject({ generation: 4, status: "active" });
+        ).toMatchObject({ generation: 5, status: "starting" });
         await expect(
           platform.programs.start({
             expectedGeneration: 4,
@@ -723,7 +723,7 @@ describe.each(STORES)(
         });
         expect(survived?.installation, "after a restart").toMatchObject({
           contentId: v2.contentId,
-          generation: 6,
+          generation: 7,
           status: "active",
         });
         expect(survived?.grants, "Grants after a restart").toMatchObject([
@@ -749,12 +749,12 @@ describe.each(STORES)(
         });
         const rolledBack = await after.programs.selectVersion({
           contentId: v1.contentId,
-          expectedGeneration: 7,
+          expectedGeneration: 8,
           installationId: installation.id,
         });
         expect(rolledBack, "rolled back without Grant review").toMatchObject({
           contentId: v1.contentId,
-          generation: 8,
+          generation: 9,
           status: "disabled",
         });
 
@@ -889,8 +889,11 @@ describe.each(STORES)("the Module registry over the $name store", (kind) => {
       contentId: version.contentId,
       createdAt: T(0),
       generation: 0,
+      holder: null,
       id,
+      leaseExpiresAt: null,
       moduleId: module.id,
+      runtimeInstanceId: null,
       startAttempts: 0,
       status: "disabled",
       updatedAt: T(0),
@@ -3795,7 +3798,7 @@ describe("Module source scenarios", () => {
       [
         "idle policy setting",
         { settings: { "sandbox.idlePolicy": { default: 1 } } },
-        "sandbox.idlePolicy is fixed",
+        "sandbox.idlePolicy is a host sandbox policy",
       ],
       [
         "resource setting",
@@ -4159,7 +4162,7 @@ describe("Module source scenarios", () => {
       ["network", 1, "network is authority, not a setting"],
       ["host.operations", 1, "host.operations is authority, not a setting"],
       ["artifacts.access", 1, "artifacts.access is authority, not a setting"],
-      ["sandbox.idlePolicy", 1, "sandbox.idlePolicy is fixed"],
+      ["sandbox.idlePolicy", 1, "sandbox.idlePolicy is a host sandbox policy"],
       ["theme", 1, "theme is not a Module setting"],
       ["authoring.maxSteps", 0, "must be a positive integer"],
       ["authoring.maxSteps", "5", "must be a positive integer"],

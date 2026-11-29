@@ -236,6 +236,10 @@ create -> disabled, generation 0
 disabled/failed -> begin starting, generation + 1
 starting        -> settle active or failed, generation unchanged
 active          -> begin stopping, generation + 1
+active          -> begin starting on release or shutdown, generation + 1
+active          -> settle detached on clean detach, generation unchanged
+detached        -> settle active when attach claims it, generation unchanged
+detached        -> begin stopping, generation + 1
 stopping        -> settle disabled, generation unchanged
 
 select version  -> generation + 1, start attempts reset
@@ -245,7 +249,39 @@ The registry uses optimistic concurrency. Each transition, Grant change, version
 selection, or deletion presents `expectedGeneration`. A stale generation fails with
 `ModuleStoreConflictError`. Beginning a user-requested start may reset failed attempts;
 automatic recovery does not. Active settlement and version selection also reset the
-counter.
+counter. A `detached` Installation keeps its runtime instance ID but has no holder or
+lease, and recovery leaves it for a later attach or stop.
+
+### Ownership
+
+The ownership policy names the holder a host writes on the rows it runs. `lease`
+names a holder and a TTL that live replicas renew. `process` always holds under the
+host's encoded process identity, so recovery can ask whether that process is gone.
+`custom` names a holder and decides whether another holder is dead. `single-host`
+writes no holder. Holder and lease change only by compare-and-set on generation,
+holder, and lease expiry.
+
+An unowned `starting` row (no holder, lease, or runtime instance ID) means "enabled,
+nothing running, any host may start it". Every live start under `lease`, `process`,
+or `custom` writes a holder, so recovery starts unowned rows without consulting the
+policy.
+
+- Release and shutdown move the row to `starting` and keep the holder while the
+  Program is torn down. Once teardown settles, they clear holder, lease, and runtime
+  instance ID at that generation, so recovery restarts the Installation at once. A
+  pending or failed teardown keeps the holder.
+- An unexpected session close moves the row to `stopping` and settles it `failed`,
+  with ownership cleared, once teardown ends. A start that fails or is abandoned settles
+  `failed` the same way. When shutdown interrupts it, the row is released unowned
+  instead. A host that finds another holder on the row closes only its own connection
+  and writes nothing. It does the same when the store still cannot record the claim
+  after three attempts.
+- Attach claims the row before it opens the Program socket. A `detached` row
+  settles `active` under the claimant's holder, lease, and runtime instance ID. A
+  replica that loses the claim fails before connecting. If connecting fails after the
+  claim, a detachable handle is detached and the row returns to its observed state;
+  a handle that cannot detach is stopped and the row becomes unowned `starting`. A
+  failed cleanup keeps the claim and is reported with the attach error.
 
 The registry does not enforce an allowed-state transition matrix. The platform supervisor
 owns ordering and the `MAX_START_ATTEMPTS` recovery policy. Its per-installation queue

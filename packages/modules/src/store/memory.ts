@@ -5,6 +5,7 @@ import { pageAfter } from "@foundry/lib/pagination";
 import { Turns } from "@foundry/lib/turns";
 
 import type { InstallationId, ModuleId } from "../domain";
+import { ModuleStoreConflictError } from "../errors";
 import {
   capturedQuery,
   capturedWrite,
@@ -14,6 +15,7 @@ import {
 import type {
   InstallationIdPageQuery,
   InstallationListQuery,
+  ManifestIdPageQuery,
   ManifestListQuery,
   Module,
   ModuleIdPageQuery,
@@ -22,6 +24,7 @@ import type {
   ModuleStoreDurability,
   ModuleStorePage,
   ModuleStorePageQuery,
+  ModuleStorePreconditions,
   ModuleStoreWrite,
   StoredInstallation,
   StoredManifest,
@@ -106,6 +109,18 @@ export class MemoryModuleStore implements ModuleStore {
       return Promise.reject(error);
     }
     return this.#read((tables) => tables.listManifests(owned));
+  }
+
+  listManifestsPage(
+    query: ManifestIdPageQuery = {}
+  ): Promise<Page<StoredManifest, string>> {
+    let owned: ManifestIdPageQuery & { readonly limit: number };
+    try {
+      owned = ownedIdPageQuery(capturedQuery(query));
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return this.#read((tables) => tables.listManifestsPage(owned));
   }
 
   listModules(query: ModuleListQuery): Promise<ModuleStorePage<Module>> {
@@ -202,6 +217,14 @@ class MemoryView implements ModuleStore {
     return this.#run(() => this.tables.listManifests(capturedQuery(query)));
   }
 
+  listManifestsPage(
+    query: ManifestIdPageQuery = {}
+  ): Promise<Page<StoredManifest, string>> {
+    return this.#run(() =>
+      this.tables.listManifestsPage(ownedIdPageQuery(capturedQuery(query)))
+    );
+  }
+
   listModules(query: ModuleListQuery): Promise<ModuleStorePage<Module>> {
     return this.#run(() =>
       this.tables.listModules(ownedQuery(capturedQuery(query)))
@@ -237,6 +260,7 @@ interface OwnedWrite {
   readonly deleteInstallations: readonly InstallationId[];
   readonly deleteManifests: readonly ContentId[];
   readonly deleteModules: readonly ModuleId[];
+  readonly preconditions?: ModuleStorePreconditions;
   readonly putInstallations: readonly StoredInstallation[];
   readonly putManifests: readonly StoredManifest[];
   readonly putModules: readonly Module[];
@@ -248,6 +272,9 @@ function ownedWrite(write: ModuleStoreWrite): OwnedWrite {
     deleteInstallations: copy.deleteInstallations ?? [],
     deleteManifests: copy.deleteManifests ?? [],
     deleteModules: copy.deleteModules ?? [],
+    ...(copy.preconditions === undefined
+      ? {}
+      : { preconditions: copy.preconditions }),
     putInstallations: copy.putInstallations ?? [],
     putManifests: copy.putManifests ?? [],
     putModules: copy.putModules ?? [],
@@ -322,6 +349,23 @@ class Tables {
       .map((row) => structuredClone(row.record));
   }
 
+  listManifestsPage(
+    query: ManifestIdPageQuery & { readonly limit: number }
+  ): Page<StoredManifest, string> {
+    const ordered = [...this.manifests.values()]
+      .map((row) => row.record)
+      .filter(
+        (stored) =>
+          query.moduleId === undefined || stored.moduleId === query.moduleId
+      )
+      .sort(byCodeUnit((stored) => stored.contentId));
+    const result = pageAfter(ordered, query, (stored) => stored.contentId);
+    return {
+      ...result,
+      items: result.items.map((stored) => structuredClone(stored)),
+    };
+  }
+
   listModules(query: ModuleListQuery): ModuleStorePage<Module> {
     return page(
       this.modules,
@@ -350,6 +394,7 @@ class Tables {
   }
 
   applied(write: OwnedWrite): Tables {
+    this.#assertPreconditions(write.preconditions);
     const next = new Tables(this);
     for (const id of write.deleteInstallations) {
       next.installations.delete(id);
@@ -370,6 +415,74 @@ class Tables {
       next.#put(next.installations, stored.installation.id, stored);
     }
     return next;
+  }
+
+  #assertPreconditions(
+    preconditions: ModuleStorePreconditions | undefined
+  ): void {
+    if (preconditions === undefined) {
+      return;
+    }
+    this.#assertGenerationPreconditions(preconditions.installationGenerations);
+    this.#assertLeasePreconditions(preconditions.installationLeases);
+    this.#assertModulePreconditions(preconditions.moduleArtifactIds);
+  }
+
+  #assertGenerationPreconditions(
+    generations: ModuleStorePreconditions["installationGenerations"]
+  ): void {
+    for (const [id, expected] of Object.entries(generations ?? {})) {
+      const actual =
+        this.installations.get(id as InstallationId)?.record.installation
+          .generation ?? null;
+      if (actual !== expected) {
+        throw new ModuleStoreConflictError(
+          `Installation ${id} generation is ${String(actual)}, not ${String(expected)}`
+        );
+      }
+    }
+  }
+
+  #assertLeasePreconditions(
+    leases: ModuleStorePreconditions["installationLeases"]
+  ): void {
+    for (const [id, expected] of Object.entries(leases ?? {})) {
+      const actual = this.installations.get(id as InstallationId)?.record
+        .installation;
+      if (actual === undefined || actual.generation !== expected.generation) {
+        throw new ModuleStoreConflictError(
+          `Installation ${id} generation is ${String(actual?.generation ?? null)}, not ${String(expected.generation)}`
+        );
+      }
+      if (expected.holder !== undefined && actual.holder !== expected.holder) {
+        throw new ModuleStoreConflictError(
+          `Installation ${id} holder is ${String(actual.holder)}, not ${String(expected.holder)}`
+        );
+      }
+      if (expected.leaseExpiresAt !== undefined) {
+        const actualMs = actual.leaseExpiresAt ?? null;
+        const expectedMs = expected.leaseExpiresAt ?? null;
+        if (actualMs !== expectedMs) {
+          throw new ModuleStoreConflictError(
+            `Installation ${id} lease expiry changed`
+          );
+        }
+      }
+    }
+  }
+
+  #assertModulePreconditions(
+    artifactIds: ModuleStorePreconditions["moduleArtifactIds"]
+  ): void {
+    for (const [id, expected] of Object.entries(artifactIds ?? {})) {
+      const actual =
+        this.modules.get(id as ModuleId)?.record.artifactId ?? null;
+      if (actual !== expected) {
+        throw new ModuleStoreConflictError(
+          `Module ${id} artifact is ${String(actual)}, not ${String(expected)}`
+        );
+      }
+    }
   }
 
   #put<K, T>(table: Map<K, Row<T>>, key: K, record: T): void {

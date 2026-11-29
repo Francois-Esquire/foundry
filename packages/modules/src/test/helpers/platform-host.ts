@@ -117,13 +117,16 @@ function faultable<T extends object>(target: T) {
   const overrides = new Map<PropertyKey, unknown>();
   const value = new Proxy(target, {
     get(object, property) {
-      if (overrides.has(property)) {
+      const member: unknown = Reflect.get(object, property, object);
+      if (typeof member !== "function") {
+        return member;
+      }
+      return (...args: unknown[]) => {
         const override = overrides.get(property);
         overrides.delete(property);
-        return override;
-      }
-      const member: unknown = Reflect.get(object, property, object);
-      return typeof member === "function" ? member.bind(object) : member;
+        const call = (override ?? member) as (...input: unknown[]) => unknown;
+        return call.apply(object, args);
+      };
     },
   });
   return {

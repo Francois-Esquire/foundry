@@ -65,8 +65,11 @@ function installation(
       contentId: `content-${id}` as ContentId,
       createdAt: at("2026-11-01T00:00:00.000Z"),
       generation: 0,
+      holder: null,
       id: id as InstallationId,
+      leaseExpiresAt: null,
       moduleId: owner.id,
+      runtimeInstanceId: null,
       startAttempts: 0,
       status: "disabled",
       updatedAt: at("2026-11-01T00:00:00.000Z"),
@@ -138,7 +141,15 @@ describe("SqliteModuleStore", () => {
           "putManifests[0].moduleId",
         ],
         ...(
-          ["id", "moduleId", "contentId", "containerId", "status"] as const
+          [
+            "id",
+            "moduleId",
+            "contentId",
+            "containerId",
+            "holder",
+            "runtimeInstanceId",
+            "status",
+          ] as const
         ).map((field): [ModuleStoreWrite, string] => [
           {
             deleteModules: [kept.id],
@@ -154,7 +165,7 @@ describe("SqliteModuleStore", () => {
           `cannot store ${field}: text holding U+0000 or a lone surrogate`
         );
         await expect(
-          store.transaction((view) => view.commit(write)),
+          store.transaction?.((view) => view.commit(write)),
           `${field} in a transaction`
         ).rejects.toThrow(`cannot store ${field}`);
       }
@@ -218,7 +229,7 @@ describe("SqliteModuleStore", () => {
         `SqliteModuleStore cannot store ${message}`
       );
       await expect(
-        store.transaction((view) => view.commit(write)),
+        store.transaction?.((view) => view.commit(write)),
         `${message} in a transaction`
       ).rejects.toThrow(RangeError);
     }
@@ -436,7 +447,7 @@ describe("SqliteModuleStore", () => {
 
       const release = Promise.withResolvers<void>();
       const entered = Promise.withResolvers<void>();
-      const running = store.transaction(async () => {
+      const running = store.transaction?.(async () => {
         entered.resolve();
         await release.promise;
       });
@@ -449,7 +460,7 @@ describe("SqliteModuleStore", () => {
       await Promise.all([running, landing]);
       const viewed = writeOf("viewed");
       expected.push(structuredClone(viewed));
-      await store.transaction(async (view) => {
+      await store.transaction?.(async (view) => {
         const committed = view.commit(viewed);
         change(viewed);
         await committed;
@@ -483,7 +494,11 @@ describe("SqliteModuleStore", () => {
           ["listInstallations", () => outer.listInstallations({ limit: 1 })],
           ["listManifests", () => outer.listManifests()],
           ["commit", () => outer.commit({})],
-          ["transaction", () => outer.transaction(() => Promise.resolve())],
+          [
+            "transaction",
+            () =>
+              outer.transaction?.(() => Promise.resolve()) ?? Promise.resolve(),
+          ],
         ];
         for (const [name, call] of calls) {
           outcomes.push([
@@ -625,7 +640,7 @@ describe("SqliteModuleStore", () => {
     });
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    const running = store.transaction(async (view) => {
+    const running = store.transaction?.(async (view) => {
       await view.commit({ putModules: [module("inside")] });
       entered.resolve();
       await release.promise;

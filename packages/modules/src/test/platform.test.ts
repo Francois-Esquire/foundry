@@ -78,7 +78,8 @@ describe("platform container runtime", () => {
       }) as unknown,
       readiness: {
         intervalMs: 50,
-        kind: "tcp",
+        kind: "http",
+        path: "/_foundry/health",
         port: 3000,
         timeoutMs: 30_000,
       },
@@ -689,7 +690,11 @@ describe("platform boot recovery", () => {
     await expect(
       h.platform.recovery.recoverEnabled({ launch: noLaunch })
     ).rejects.toThrow("storage unavailable");
-    expect(await h.row()).toEqual(before);
+    expect(await h.row()).toMatchObject({
+      generation: (before?.generation ?? 0) + 1,
+      startAttempts: before?.startAttempts,
+      status: "starting",
+    });
   });
 
   it("stops an exhausted occurrence's container and settles it failed without resolving a launch", async () => {

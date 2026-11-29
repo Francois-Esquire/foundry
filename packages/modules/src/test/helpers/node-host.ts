@@ -197,8 +197,12 @@ class StoppableRuntime {
   readonly adapter: ModuleProgramRuntimeAdapter = {
     start: async (input) => {
       const run = this.seen.length + 1;
-      this.seen.push((await readdir(input.files.hostPath)).sort());
-      await writeFile(path.join(input.files.hostPath, `run-${run}`), "");
+      const { hostPath } = input.files;
+      if (hostPath === undefined) {
+        throw new Error("Expected Node hostPath");
+      }
+      this.seen.push((await readdir(hostPath)).sort());
+      await writeFile(path.join(hostPath, `run-${run}`), "");
       return {
         programOrigin: "http://program.test",
         runtimeInstanceId: runtimeInstanceIdSchema.parse(`runtime-${run}`),
