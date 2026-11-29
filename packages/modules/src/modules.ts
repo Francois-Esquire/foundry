@@ -737,33 +737,22 @@ export class Modules {
         target
       );
       const { next, result } = await rule(stored, store);
-      const hasLeaseCas =
-        target.expectedHolder !== undefined ||
-        target.expectedLeaseExpiresAt !== undefined;
       await store.commit({
-        preconditions: hasLeaseCas
-          ? {
-              installationLeases: {
-                [target.installationId]: {
-                  generation: target.expectedGeneration,
-                  ...(target.expectedHolder === undefined
-                    ? {}
-                    : { holder: target.expectedHolder }),
-                  ...(target.expectedLeaseExpiresAt === undefined
-                    ? {}
-                    : { leaseExpiresAt: target.expectedLeaseExpiresAt }),
-                },
-              },
-            }
-          : {
-              installationLeases: {
-                [target.installationId]: {
-                  generation: target.expectedGeneration,
-                  holder: stored.installation.holder,
-                  leaseExpiresAt: stored.installation.leaseExpiresAt ?? null,
-                },
-              },
+        preconditions: {
+          installationLeases: {
+            [target.installationId]: {
+              generation: target.expectedGeneration,
+              holder:
+                target.expectedHolder === undefined
+                  ? stored.installation.holder
+                  : target.expectedHolder,
+              leaseExpiresAt:
+                target.expectedLeaseExpiresAt === undefined
+                  ? (stored.installation.leaseExpiresAt ?? null)
+                  : target.expectedLeaseExpiresAt,
             },
+          },
+        },
         putInstallations: [next],
       });
       return result;

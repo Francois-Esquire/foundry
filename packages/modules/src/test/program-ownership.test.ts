@@ -315,16 +315,14 @@ describe("Ownership policy union, active lease renewal, holder CAS, and safe rec
     },
     {
       a: {
-        holder: "proc-a",
         kind: "process",
         liveness: { identity: () => liveA, isGone: () => false },
       },
       b: {
-        holder: "proc-b",
         kind: "process",
         liveness: { identity: () => liveB, isGone: () => false },
       },
-      holderB: "proc-b",
+      holderB: encodeProcessHolder(liveB),
       mode: "process",
     },
     {

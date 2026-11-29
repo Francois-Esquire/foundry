@@ -206,13 +206,10 @@ export function createModuleRuntimeRecovery(
     installation: Installation,
     currentNow: Timestamp
   ): Promise<boolean> {
-    if (installation.status !== "starting") {
-      return false;
-    }
-    if (installation.holder === null && installation.leaseExpiresAt === null) {
-      return true;
-    }
-    return await isInstallationOwnerDead(ownership, installation, currentNow);
+    return (
+      installation.status === "starting" &&
+      (await isInstallationOwnerDead(ownership, installation, currentNow))
+    );
   }
 
   async function normalizeInterrupted() {

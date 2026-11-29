@@ -16,6 +16,11 @@ export interface TeardownRecord {
   readonly task: Promise<void>;
 }
 
+interface LateTeardown {
+  readonly failed?: (generation: number) => Promise<unknown>;
+  readonly settled?: (generation: number) => Promise<unknown>;
+}
+
 export type TeardownObservation =
   | { readonly kind: "settled" }
   | { readonly kind: "pending" }
@@ -26,11 +31,6 @@ export class ProgramTeardownTracker {
   readonly #background: BackgroundTasks;
   readonly #files: Pick<ModuleInstallationFiles, "release">;
   readonly #observationMs: number;
-  readonly #settle: (
-    installationId: InstallationId,
-    generation: number,
-    status: "disabled"
-  ) => Promise<unknown>;
   readonly #stopRetainedContainer: (containerId: string) => Promise<void>;
   readonly #store: Pick<ModuleCommands, "getGatewayContext">;
 
@@ -38,18 +38,12 @@ export class ProgramTeardownTracker {
     readonly background: BackgroundTasks;
     readonly files: Pick<ModuleInstallationFiles, "release">;
     readonly observationMs: number;
-    readonly settle: (
-      installationId: InstallationId,
-      generation: number,
-      status: "disabled"
-    ) => Promise<unknown>;
     readonly stopRetainedContainer: (containerId: string) => Promise<void>;
     readonly store: Pick<ModuleCommands, "getGatewayContext">;
   }) {
     this.#background = options.background;
     this.#files = options.files;
     this.#observationMs = options.observationMs;
-    this.#settle = options.settle;
     this.#stopRetainedContainer = options.stopRetainedContainer;
     this.#store = options.store;
   }
@@ -113,22 +107,27 @@ export class ProgramTeardownTracker {
   async observe(
     installationId: InstallationId,
     record: TeardownRecord,
-    lateStatus?: "disabled"
+    late: LateTeardown = {}
   ): Promise<TeardownObservation> {
     const observed = await observeTeardown(record.task, this.#observationMs);
     if (observed.kind === "settled") {
       this.#records.delete(installationId);
     } else if (observed.kind === "pending") {
       this.#background.track(
-        record.task.then(async () => {
-          if (this.#records.get(installationId) !== record) {
-            return;
+        record.task.then(
+          async () => {
+            if (this.#records.get(installationId) !== record) {
+              return;
+            }
+            this.#records.delete(installationId);
+            await late.settled?.(record.generation);
+          },
+          async () => {
+            if (this.#records.get(installationId) === record) {
+              await late.failed?.(record.generation);
+            }
           }
-          this.#records.delete(installationId);
-          if (lateStatus !== undefined) {
-            await this.#settle(installationId, record.generation, lateStatus);
-          }
-        })
+        )
       );
     }
     return observed;

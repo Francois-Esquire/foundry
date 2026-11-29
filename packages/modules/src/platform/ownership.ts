@@ -15,12 +15,11 @@ export type ModuleOwnershipPolicy =
       readonly ttlMs: number;
     }
   | {
-      readonly holder?: string;
       readonly kind: "process";
       readonly liveness: OwnerLiveness;
     }
   | {
-      readonly holder?: string;
+      readonly holder: string;
       readonly isOwnerDead: (
         installation: Installation
       ) => boolean | Promise<boolean>;
@@ -46,9 +45,7 @@ export function resolveModuleOwnership(
     });
   }
   if (policy.kind === "lease") {
-    if (policy.holder.trim().length === 0) {
-      throw new TypeError("Module lease holder must be a non-empty string");
-    }
+    assertHolder(policy.holder, "lease");
     if (!Number.isSafeInteger(policy.ttlMs) || policy.ttlMs <= 0) {
       throw new TypeError("Module lease TTL must be a positive safe integer");
     }
@@ -71,21 +68,30 @@ export function resolveModuleOwnership(
     });
   }
   if (policy.kind === "process") {
-    const holder =
-      policy.holder ?? encodeProcessHolder(policy.liveness.identity());
     return Object.freeze({
-      holder,
+      holder: encodeProcessHolder(policy.liveness.identity()),
       policy,
       renewIntervalMs: undefined,
       ttlMs: undefined,
     });
   }
+  assertHolder(policy.holder, "custom");
   return Object.freeze({
-    holder: policy.holder ?? null,
+    holder: policy.holder,
     policy,
     renewIntervalMs: undefined,
     ttlMs: undefined,
   });
+}
+
+function assertHolder(holder: unknown, kind: "custom" | "lease"): void {
+  if (typeof holder !== "string" || holder.trim().length === 0) {
+    throw new TypeError(`Module ${kind} holder must be a non-empty string`);
+  }
+}
+
+export function isUnownedInstallation(installation: Installation): boolean {
+  return installation.holder === null && installation.leaseExpiresAt === null;
 }
 
 export function leaseExpiryAt(
@@ -118,15 +124,18 @@ export async function isInstallationOwnerDead(
   now: Timestamp
 ): Promise<boolean> {
   const { policy } = ownership;
+  if (isUnownedInstallation(installation)) {
+    return true;
+  }
   if (policy.kind === "custom") {
     return Boolean(await policy.isOwnerDead(installation));
   }
   if (policy.kind === "process") {
     if (installation.holder === null) {
-      if (installation.leaseExpiresAt !== null) {
-        return installation.leaseExpiresAt <= now;
-      }
-      return true;
+      return (
+        installation.leaseExpiresAt !== null &&
+        installation.leaseExpiresAt <= now
+      );
     }
     const identity = decodeProcessHolder(installation.holder);
     if (identity !== null) {
@@ -146,8 +155,5 @@ export async function isInstallationOwnerDead(
   if (installation.leaseExpiresAt !== null) {
     return installation.leaseExpiresAt <= now;
   }
-  if (installation.holder !== null) {
-    return false;
-  }
-  return true;
+  return false;
 }

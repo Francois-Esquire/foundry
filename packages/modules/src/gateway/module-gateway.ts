@@ -35,6 +35,7 @@ import type {
 import { ModuleGatewayError } from "./types";
 
 export interface CreateModuleGatewayOptions {
+  readonly closeTimeoutMs?: number;
   readonly handshakeTimeoutMs?: number;
   readonly heartbeat?: boolean;
   readonly heartbeatIntervalMs?: number;
@@ -46,6 +47,7 @@ export interface CreateModuleGatewayOptions {
   readonly waitUntil?: WaitUntil;
 }
 
+export const DEFAULT_MODULE_GATEWAY_CLOSE_TIMEOUT_MS = 10_000;
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000;
 
@@ -62,6 +64,7 @@ export function createModuleGateway(
 }
 
 interface GatewaySettings {
+  readonly closeTimeoutMs: number;
   readonly handshakeTimeoutMs: number;
   readonly heartbeat: boolean;
   readonly heartbeatIntervalMs: number;
@@ -207,6 +210,7 @@ class DefaultModuleGatewaySession implements ModuleGatewaySession {
   readonly #waitUntil: WaitUntil | undefined;
   #state: ModuleGatewaySessionState;
   #settled = false as boolean;
+  #abandoned = false as boolean;
   #closePromise: Promise<void> | undefined;
   #sendTail: Promise<void> = Promise.resolve();
   #heartbeatTimer: ReturnType<typeof setInterval> | undefined;
@@ -280,6 +284,9 @@ class DefaultModuleGatewaySession implements ModuleGatewaySession {
     try {
       while (!this.#settled) {
         const next = await this.#iterator.next();
+        if (this.#settled) {
+          break;
+        }
         if (next.done === true) {
           return { code: "transport-closed", reason: "Gateway frames ended" };
         }
@@ -365,9 +372,15 @@ class DefaultModuleGatewaySession implements ModuleGatewaySession {
   }
 
   #send(frame: ModuleGatewayHostFrame): Promise<void> {
-    const send = this.#sendTail.then(() =>
-      sendBounded(this.#transport, frame, this.#settings)
-    );
+    if (this.#abandoned) {
+      return Promise.reject(abandonedSessionError());
+    }
+    const send = this.#sendTail.then(() => {
+      if (this.#abandoned) {
+        throw abandonedSessionError();
+      }
+      return sendBounded(this.#transport, frame, this.#settings);
+    });
     this.#sendTail = send.catch(() => undefined);
     return send;
   }
@@ -377,46 +390,92 @@ class DefaultModuleGatewaySession implements ModuleGatewaySession {
       return this.#closePromise;
     }
     this.#settled = true;
-    this.#closePromise = (async () => {
-      if (this.#heartbeatTimer !== undefined) {
-        clearInterval(this.#heartbeatTimer);
-        this.#heartbeatTimer = undefined;
-      }
-      for (const request of this.#requests.values()) {
-        request.abort();
-      }
-      this.#requests.clear();
-      let failure: unknown;
-      if (closeTransport) {
-        try {
-          await this.#transport.close(close.reason);
-        } catch (error) {
-          failure = error;
-        }
-      }
+    const teardown = Promise.withResolvers<void>();
+    this.#closePromise = teardown.promise;
+    this.#teardown(close, closeTransport).then(
+      teardown.resolve,
+      teardown.reject
+    );
+    return this.#closePromise;
+  }
+
+  async #teardown(
+    close: ModuleGatewayClose,
+    closeTransport: boolean
+  ): Promise<void> {
+    const deadline = closeDeadline(this.#settings.closeTimeoutMs);
+    if (this.#heartbeatTimer !== undefined) {
+      clearInterval(this.#heartbeatTimer);
+      this.#heartbeatTimer = undefined;
+    }
+    for (const request of this.#requests.values()) {
+      request.abort();
+    }
+    this.#requests.clear();
+    let failure: unknown;
+    const recordingFailure = async (work: () => unknown) => {
       try {
-        await this.#iterator.return?.();
+        await work();
       } catch (error) {
         failure ??= error;
       }
-      await this.#work.drain();
-      this.#resolveClosed(Object.freeze(close));
-      if (failure instanceof Error) {
-        throw failure;
-      }
-      if (failure !== undefined) {
-        throw new ModuleGatewayError(
-          "transport-closed",
-          "Gateway transport cleanup failed"
-        );
-      }
-    })();
-    return this.#closePromise;
+    };
+    const transportClosed =
+      !closeTransport ||
+      (await deadline.race(
+        recordingFailure(() => this.#transport.close(close.reason))
+      ));
+    const iteratorReturned = await deadline.race(
+      recordingFailure(() => this.#iterator.return?.())
+    );
+    const drained = await deadline.race(this.#work.drain());
+    deadline.clear();
+    this.#abandoned = !(transportClosed && iteratorReturned && drained);
+    this.#resolveClosed(Object.freeze(close));
+    if (failure instanceof Error) {
+      throw failure;
+    }
+    if (failure !== undefined) {
+      throw new ModuleGatewayError(
+        "transport-closed",
+        "Gateway transport cleanup failed"
+      );
+    }
   }
+}
+
+function closeDeadline(timeoutMs: number): {
+  readonly clear: () => void;
+  readonly race: (work: Promise<void>) => Promise<boolean>;
+} {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), timeoutMs);
+  });
+  return {
+    clear: () => clearTimeout(timer),
+    race: (work) =>
+      Promise.race([
+        work.then(
+          () => true,
+          () => true
+        ),
+        expired,
+      ]),
+  };
+}
+
+function abandonedSessionError(): ModuleGatewayError {
+  return new ModuleGatewayError(
+    "transport-closed",
+    "Gateway session closed before the request finished"
+  );
 }
 
 function gatewaySettings(options: CreateModuleGatewayOptions): GatewaySettings {
   const numericSettings = {
+    closeTimeoutMs:
+      options.closeTimeoutMs ?? DEFAULT_MODULE_GATEWAY_CLOSE_TIMEOUT_MS,
     handshakeTimeoutMs:
       options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS,
     heartbeatIntervalMs:

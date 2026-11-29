@@ -188,6 +188,21 @@ export function startLeaseRenewal(input: {
   };
 }
 
+type AttachStore = Pick<
+  ModuleCommands,
+  | "beginInstallationTransition"
+  | "getGatewayContext"
+  | "setInstallationLease"
+  | "settleInstallationStatus"
+>;
+
+interface AttachClaim {
+  readonly holder: string | null;
+  readonly leaseExpiresAt: Timestamp | null;
+  readonly observed: Installation;
+  readonly written: boolean;
+}
+
 export async function attachLiveProgram(input: {
   readonly closeSession: SessionCloser;
   readonly expectedGeneration?: number;
@@ -201,10 +216,7 @@ export async function attachLiveProgram(input: {
   readonly ownership: ResolvedModuleOwnership;
   readonly runtime: ModuleProgramRuntimeAdapter;
   readonly signal: AbortSignal;
-  readonly store: Pick<
-    ModuleCommands,
-    "getGatewayContext" | "setInstallationLease" | "settleInstallationStatus"
-  >;
+  readonly store: AttachStore;
 }): Promise<ActiveProgramRecord> {
   const attachRuntime = input.runtime.attach;
   if (attachRuntime === undefined) {
@@ -215,10 +227,13 @@ export async function attachLiveProgram(input: {
   }
   const { containerId, installation, runtimeInstanceId, version } =
     await loadAttachTarget(input);
+  input.signal.throwIfAborted();
+  const claim = await claimAttachTarget(input, installation, runtimeInstanceId);
 
   let handle: ModuleProgramRuntimeHandle | undefined;
   let session: ModuleGatewaySession | undefined;
   try {
+    input.signal.throwIfAborted();
     handle = await attachRuntime({
       containerId,
       generation: installation.generation,
@@ -228,11 +243,17 @@ export async function attachLiveProgram(input: {
       version,
     });
     input.signal.throwIfAborted();
+    if (handle.runtimeInstanceId !== runtimeInstanceId) {
+      throw supervisorError(
+        "attach-failed",
+        `Installation ${input.installationId} attached runtime instance ${handle.runtimeInstanceId}, not ${runtimeInstanceId}`
+      );
+    }
     const runtime: ModuleRuntimeIdentity = Object.freeze({
       contentId: version.contentId,
       generation: installation.generation,
       installationId: installation.id,
-      runtimeInstanceId: handle.runtimeInstanceId,
+      runtimeInstanceId,
     });
     session = await input.gateway.connect({
       capabilities: version.manifest.capabilities,
@@ -240,18 +261,12 @@ export async function attachLiveProgram(input: {
       transport: handle.transport,
     });
     input.signal.throwIfAborted();
-    const leaseExpiresAt = await recordAttachedLease(
-      input,
-      installation,
-      handle.runtimeInstanceId
-    );
-    return { handle, leaseExpiresAt, runtime, session };
+    return { handle, leaseExpiresAt: claim.leaseExpiresAt, runtime, session };
   } catch (error) {
-    const cleanupFailures = await cleanupFailedAttach(
-      session,
+    const cleanupFailures = await cleanupFailedAttach(input, claim, {
       handle,
-      input.closeSession
-    );
+      session,
+    });
     const failure =
       error instanceof ModuleProgramSupervisorError
         ? error
@@ -382,55 +397,111 @@ async function loadAttachTarget(input: {
   return { containerId, installation, runtimeInstanceId, version };
 }
 
-async function recordAttachedLease(
+async function claimAttachTarget(
   input: {
+    readonly installationId: InstallationId;
     readonly now: Clock;
     readonly ownership: ResolvedModuleOwnership;
-    readonly store: Pick<
-      ModuleCommands,
-      "setInstallationLease" | "settleInstallationStatus"
-    >;
+    readonly store: AttachStore;
   },
   installation: Installation,
   runtimeInstanceId: RuntimeInstanceId
-): Promise<Timestamp | null> {
-  const { ownership } = input;
+): Promise<AttachClaim> {
+  const { holder } = input.ownership;
   const now = input.now();
-  const nextLeaseExpiresAt = leaseExpiryAt(ownership, now);
-  if (installation.status === "detached") {
-    await input.store.settleInstallationStatus({
-      expectedGeneration: installation.generation,
-      expectedHolder: installation.holder,
-      expectedLeaseExpiresAt: installation.leaseExpiresAt,
-      holder: ownership.holder,
-      installationId: installation.id,
-      leaseExpiresAt: nextLeaseExpiresAt,
-      now,
-      runtimeInstanceId,
-      status: "active",
-    });
-    return nextLeaseExpiresAt;
-  }
-  if (
-    ownership.holder === null &&
-    nextLeaseExpiresAt === null &&
-    installation.holder === null &&
+  const leaseExpiresAt = leaseExpiryAt(input.ownership, now);
+  const unchanged =
+    installation.status === "active" &&
+    installation.holder === holder &&
     installation.leaseExpiresAt === null &&
-    installation.runtimeInstanceId === runtimeInstanceId
-  ) {
-    return null;
+    leaseExpiresAt === null &&
+    installation.runtimeInstanceId === runtimeInstanceId;
+  if (unchanged) {
+    return { holder, leaseExpiresAt, observed: installation, written: false };
   }
-  await input.store.setInstallationLease({
+  const claim = {
     expectedGeneration: installation.generation,
     expectedHolder: installation.holder,
     expectedLeaseExpiresAt: installation.leaseExpiresAt,
-    holder: ownership.holder,
+    holder,
     installationId: installation.id,
-    leaseExpiresAt: nextLeaseExpiresAt,
+    leaseExpiresAt,
     now,
     runtimeInstanceId,
+  };
+  try {
+    await (installation.status === "detached"
+      ? input.store.settleInstallationStatus({ ...claim, status: "active" })
+      : input.store.setInstallationLease(claim));
+  } catch (error) {
+    throw supervisorError(
+      "attach-failed",
+      isOwnershipConflict(error)
+        ? `Installation ${input.installationId} was claimed by another host before this attach`
+        : `Could not claim Installation ${input.installationId} for attach: ${error instanceof Error ? error.message : String(error)}`,
+      error
+    );
+  }
+  return { holder, leaseExpiresAt, observed: installation, written: true };
+}
+
+async function restoreAttachClaim(
+  input: { readonly now: Clock; readonly store: AttachStore },
+  claim: AttachClaim
+): Promise<void> {
+  if (!claim.written) {
+    return;
+  }
+  const { observed } = claim;
+  const restore = {
+    expectedGeneration: observed.generation,
+    expectedHolder: claim.holder,
+    expectedLeaseExpiresAt: claim.leaseExpiresAt,
+    holder: observed.holder,
+    installationId: observed.id,
+    leaseExpiresAt: observed.leaseExpiresAt,
+    now: input.now(),
+    runtimeInstanceId: observed.runtimeInstanceId,
+  };
+  await (observed.status === "detached"
+    ? input.store.settleInstallationStatus({ ...restore, status: "detached" })
+    : input.store.setInstallationLease(restore));
+}
+
+async function restartAttachClaim(
+  input: { readonly now: Clock; readonly store: AttachStore },
+  claim: AttachClaim
+): Promise<void> {
+  await input.store.beginInstallationTransition({
+    expectedGeneration: claim.observed.generation,
+    expectedHolder: claim.holder,
+    expectedLeaseExpiresAt: claim.leaseExpiresAt,
+    holder: null,
+    installationId: claim.observed.id,
+    leaseExpiresAt: null,
+    now: input.now(),
+    runtimeInstanceId: null,
+    status: "starting",
   });
-  return nextLeaseExpiresAt;
+}
+
+function isHandleDetachable(
+  installationId: InstallationId,
+  handle: ModuleProgramRuntimeHandle
+): boolean {
+  try {
+    assertHandleDetachable(installationId, handle);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isOwnershipConflict(error: unknown): boolean {
+  return (
+    error instanceof ModuleStoreConflictError ||
+    error instanceof ModuleStoreNotFoundError
+  );
 }
 
 export function assertHandleDetachable(
@@ -512,27 +583,61 @@ export async function fenceLostActiveProgram(
 }
 
 async function cleanupFailedAttach(
-  session: ModuleGatewaySession | undefined,
-  handle: ModuleProgramRuntimeHandle | undefined,
-  closeSession: SessionCloser
+  input: {
+    readonly closeSession: SessionCloser;
+    readonly installationId: InstallationId;
+    readonly now: Clock;
+    readonly store: AttachStore;
+  },
+  claim: AttachClaim,
+  live: {
+    readonly handle: ModuleProgramRuntimeHandle | undefined;
+    readonly session: ModuleGatewaySession | undefined;
+  }
 ): Promise<unknown[]> {
   const reason = "Program attach failed";
   const failures: unknown[] = [];
-  if (session !== undefined) {
-    await closeSession(session, reason, failures);
+  const { handle, session } = live;
+  const closed =
+    session === undefined
+      ? { kind: "settled" }
+      : await input.closeSession(session, reason, failures);
+  let released = closed.kind === "settled";
+  const detach = handle === undefined ? undefined : detachOf(input, handle);
+  if (handle !== undefined) {
+    const before = failures.length;
+    await attempt(
+      () => (detach === undefined ? handle.stop(reason) : detach(reason)),
+      failures
+    );
+    released &&= failures.length === before;
   }
-  if (handle === undefined) {
+  if (!released) {
     return failures;
   }
-  if (handle.detach !== undefined) {
-    const detached = await handle.detach(reason).then(
-      () => true,
-      () => false
-    );
-    if (detached) {
-      return failures;
+  await attempt(async () => {
+    try {
+      await (handle === undefined || detach !== undefined
+        ? restoreAttachClaim(input, claim)
+        : restartAttachClaim(input, claim));
+    } catch (error) {
+      if (!isOwnershipConflict(error)) {
+        throw error;
+      }
     }
-  }
-  await attempt(() => handle.transport.close(reason), failures);
+  }, failures);
   return failures;
+}
+
+function detachOf(
+  input: { readonly installationId: InstallationId },
+  handle: ModuleProgramRuntimeHandle
+): ((reason: string) => Promise<void>) | undefined {
+  if (
+    handle.detach === undefined ||
+    !isHandleDetachable(input.installationId, handle)
+  ) {
+    return;
+  }
+  return (reason) => handle.detach?.(reason) ?? Promise.resolve();
 }

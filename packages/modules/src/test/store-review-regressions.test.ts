@@ -178,6 +178,94 @@ describe("Modules installation changes without a lease expectation", () => {
   );
 });
 
+describe("Modules installation changes with a partial lease expectation", () => {
+  test.each([
+    ["MemoryModuleStore", () => Promise.resolve(new MemoryModuleStore())],
+    ["SqliteModuleStore without transactions", () => d1Store()],
+  ])(
+    "a holder-only expectation does not overwrite a concurrent renewal on %s",
+    async (_, open) => {
+      const store = await open();
+      const renewer = await seeded(withoutTransaction(store));
+      const read = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      const updater = new Modules({
+        store: withoutTransaction(store, async (id) => {
+          const stored = await store.getInstallation(id);
+          read.resolve();
+          await gate.promise;
+          return stored;
+        }),
+      });
+      const update = updater.setInstallationContainerId({
+        containerId: "container",
+        expectedGeneration: 0,
+        expectedHolder: "a",
+        installationId: "inst" as InstallationId,
+        now: 3,
+      });
+      await read.promise;
+      await renewer.setInstallationLease({
+        expectedGeneration: 0,
+        expectedHolder: "a",
+        expectedLeaseExpiresAt: 1000,
+        holder: "a",
+        installationId: "inst" as InstallationId,
+        leaseExpiresAt: 5000,
+        now: 2,
+      });
+      gate.resolve();
+      await expect(update).rejects.toBeInstanceOf(ModuleStoreConflictError);
+      const stored = await store.getInstallation("inst" as InstallationId);
+      expect(stored?.installation.leaseExpiresAt).toBe(5000);
+      expect(stored?.installation.containerId).toBeNull();
+    }
+  );
+
+  test.each([
+    ["MemoryModuleStore", () => Promise.resolve(new MemoryModuleStore())],
+    ["SqliteModuleStore without transactions", () => d1Store()],
+  ])(
+    "an expiry-only expectation does not overwrite a concurrent holder change on %s",
+    async (_, open) => {
+      const store = await open();
+      const renewer = await seeded(withoutTransaction(store));
+      const read = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      const updater = new Modules({
+        store: withoutTransaction(store, async (id) => {
+          const stored = await store.getInstallation(id);
+          read.resolve();
+          await gate.promise;
+          return stored;
+        }),
+      });
+      const update = updater.setInstallationContainerId({
+        containerId: "container",
+        expectedGeneration: 0,
+        expectedLeaseExpiresAt: 1000,
+        installationId: "inst" as InstallationId,
+        now: 3,
+      });
+      await read.promise;
+      await renewer.setInstallationLease({
+        expectedGeneration: 0,
+        expectedHolder: "a",
+        expectedLeaseExpiresAt: 1000,
+        holder: "b",
+        installationId: "inst" as InstallationId,
+        leaseExpiresAt: 1000,
+        now: 2,
+      });
+      gate.resolve();
+      await expect(update).rejects.toBeInstanceOf(ModuleStoreConflictError);
+      const stored = await store.getInstallation("inst" as InstallationId);
+      expect(stored?.installation.holder).toBe("b");
+      expect(stored?.installation.containerId).toBeNull();
+    }
+  );
+});
+
 describe("MemoryModuleStore preconditions keyed by __proto__", () => {
   test("an installation generation precondition conflicts with an existing row", async () => {
     const store = new MemoryModuleStore();

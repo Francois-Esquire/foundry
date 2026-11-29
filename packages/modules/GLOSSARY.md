@@ -30,6 +30,7 @@ is a wire obligation, not domain vocabulary.
 | Installation status | One of `disabled`, `starting`, `active`, `detached`, `stopping`, or `failed`                 | It combines operator and occurrence state in the current model                                 |
 | Start attempts      | Consecutive failed starts since the last reset                                               | Active settlement, explicit user start, or version selection resets it                         |
 | Generation          | Compare-and-set token for Installation transitions and runtime identity currency             | Starting, stopping, and version selection increment it; settlement does not                    |
+| Holder              | Host identity written on an Installation it runs, with an optional lease expiry              | An unowned `starting` Installation may be started by any host                                  |
 | Runtime identity    | Host-bound Installation, Content, runtime instance ID, and generation of one running Program | It is stale after selection or generation changes; never accepted from the guest               |
 | Program             | Released executable content that connects through the Gateway                                | The host runtime, Module identity, or workspace application UI                                 |
 
