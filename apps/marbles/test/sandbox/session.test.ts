@@ -27,7 +27,7 @@ vi.mock("@foundry/models/providers/claude-code", () => ({
     throw new Error("CLI not expected");
   },
 }));
-vi.mock("@foundry/models/providers/codex", () => ({
+vi.mock("@foundry/models/drivers/codex", () => ({
   createCodexDriver: () => {
     throw new Error("CLI not expected");
   },

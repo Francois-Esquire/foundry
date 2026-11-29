@@ -8,6 +8,7 @@ import { stopOrphans } from "@foundry/lib/node/orphans";
 import { createContainers } from "@foundry/sandbox/node";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
 import { createFakeDriver } from "@foundry/sandbox/testing";
+import { createModelsDevFeed } from "@foundry/usage/pricing";
 import { workspaces } from "@foundry/workspaces/node";
 import { type GitRun, git } from "@foundry/workspaces/node/git";
 import { Catalog, type CollectInput } from "~/authoring/catalog";
@@ -98,18 +99,29 @@ export function testEngine(options: TestEngineOptions = {}): Engine {
   const root = given.root ?? process.cwd();
   const workspaceId = given.workspaceId ?? "test";
   const home = given.home ?? NO_HOME;
+  const environment = given.environment ?? environmentSnapshot();
+  const modelsDevUrl = Object.hasOwn(environment, "FOUNDRY_MODELS_DEV_URL")
+    ? environment.FOUNDRY_MODELS_DEV_URL
+    : undefined;
   const instances = testInstances(options);
   const engineOptions: EngineOptions = {
     commandRunner,
     createMcpClient: createNodeMcpClient,
     ensureWorktreeDir,
-    environment: environmentSnapshot(),
+    environment,
     gitAt: nodeGitAt(instances.git),
     home,
     liveness: NODE_OWNER_LIVENESS,
     ...(given.state === undefined
       ? {}
       : { outputSink: new FileRunOutputSink(given.state) }),
+    ...(given.priceFeed === undefined
+      ? {
+          priceFeed: createModelsDevFeed(
+            modelsDevUrl === undefined ? {} : { url: modelsDevUrl }
+          ),
+        }
+      : {}),
     promptSources: workspacePromptSources({ home }),
     readFeedMedia,
     resolveFeedMedia,
