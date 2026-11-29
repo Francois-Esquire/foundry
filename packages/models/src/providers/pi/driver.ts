@@ -118,6 +118,7 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
         if (!NATIVE_ID.test(nativeId)) {
           throw new Error("Invalid Pi session id.");
         }
+        signal.throwIfAborted();
         const child = await options.spawn(
           piArguments(options, tools, extension, nativeId),
           { cwd: options.cwd, env: options.env ?? {}, signal }

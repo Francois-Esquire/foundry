@@ -163,7 +163,7 @@ describe("vercel discovery", () => {
     ).rejects.toBe(reason);
   });
 
-  it("supports injectable fetch, dynamic headers, VPC auth, case-insensitive Authorization, and header timeouts", async () => {
+  it("supports injectable fetch, dynamic headers, ambient env auth, case-insensitive Authorization, and header timeouts", async () => {
     const jsonReply = (text: string) =>
       Response.json({
         content: [{ text, type: "text" }],
@@ -231,47 +231,21 @@ describe("vercel discovery", () => {
 
     vi.stubEnv("AI_GATEWAY_API_KEY", "");
     vi.stubEnv("VERCEL_OIDC_TOKEN", "");
-    const authlessHeaders: Headers[] = [];
-    const headerOnlyProvider = vercelProvider({
-      config: {
-        baseURL: "https://vc.test/v1",
-        fetch: async (_input, init) => {
-          authlessHeaders.push(new Headers(init?.headers));
-          return jsonReply("tenant-ok");
-        },
-        headers: async () => ({ Authorization: "Bearer tenant-secret" }),
-      },
-      models: MODELS,
-    });
-    const headerOnlyResult = await headerOnlyProvider
-      .languageModel("m")
-      .doGenerate({ prompt });
-    expect(headerOnlyResult.content, "dynamic header-only auth").toEqual([
-      { text: "tenant-ok", type: "text" },
-    ]);
-    expect(authlessHeaders[0]?.get("authorization")).toBe(
-      "Bearer tenant-secret"
-    );
-
-    const vpcProvider = vercelProvider({
+    const unauthFetch = vi.fn(async () => jsonReply("never"));
+    const missingAuthProvider = vercelProvider({
       config: {
         available: true,
-        baseURL: "https://vpc.internal/v1",
-        fetch: async (_input, init) => {
-          authlessHeaders.push(new Headers(init?.headers));
-          return jsonReply("vpc-ok");
-        },
+        baseURL: "https://vc.test/v1",
+        fetch: unauthFetch,
+        headers: async () => ({ "x-trace": "1" }),
       },
       models: MODELS,
     });
-    await vpcProvider.languageModel("m").doGenerate({ prompt });
-    expect(
-      [
-        authlessHeaders[1]?.get("authorization"),
-        authlessHeaders[1]?.get("ai-gateway-auth-method"),
-      ],
-      "VPC mode strips sentinel auth headers"
-    ).toEqual([null, null]);
+    await expect(
+      missingAuthProvider.languageModel("m").doGenerate({ prompt }),
+      "missing credentials fail instead of bypassing SDK auth"
+    ).rejects.toThrow();
+    expect(unauthFetch).not.toHaveBeenCalled();
 
     const discoveryAuthSeen: Headers[] = [];
     await vercelModels({
@@ -342,6 +316,28 @@ describe("vercel discovery", () => {
       "env auth preserved alongside non-auth static headers"
     ).toEqual(["Bearer env-gateway-key", "1", false]);
 
+    const envDynamicHeaders: Headers[] = [];
+    const envDynamicProvider = vercelProvider({
+      config: {
+        available: true,
+        baseURL: "https://vc.test/v1",
+        fetch: async (_input, init) => {
+          envDynamicHeaders.push(new Headers(init?.headers));
+          return jsonReply("dynamic-env-ok");
+        },
+        headers: async () => ({ "x-trace": "2" }),
+      },
+      models: MODELS,
+    });
+    await envDynamicProvider.languageModel("m").doGenerate({ prompt });
+    expect(
+      [
+        envDynamicHeaders[0]?.get("authorization"),
+        envDynamicHeaders[0]?.get("x-trace"),
+      ],
+      "env auth preserved alongside dynamic non-auth headers and available: true"
+    ).toEqual(["Bearer env-gateway-key", "2"]);
+
     const neverHeaders = () =>
       new Promise<Record<string, string>>(() => undefined);
     const unusedFetch = vi.fn(async () => Response.json({ data: [] }));
@@ -376,15 +372,15 @@ describe("vercel discovery", () => {
     ).not.toHaveBeenCalled();
   });
 
-  it("checks availability from apiKey, auth headers, and explicit overrides, and starts with no catalog", () => {
+  it("checks availability from apiKey and explicit overrides, and starts with no catalog", () => {
     const rows: [VercelProviderConfig | undefined, boolean][] = [
       [undefined, false],
       [{ apiKey: "" }, false],
       [{ apiKey: "   " }, false],
       [{ apiKey: "k" }, true],
       [{ headers: { "x-trace": "1" } }, false],
-      [{ headers: { Authorization: "Bearer k" } }, true],
-      [{ headers: async () => ({ "x-tenant-auth": "tok" }) }, true],
+      [{ headers: { Authorization: "Bearer k" } }, false],
+      [{ headers: async () => ({ "x-tenant-auth": "tok" }) }, false],
       [{ available: true }, true],
       [{ apiKey: "k", available: false }, false],
     ];

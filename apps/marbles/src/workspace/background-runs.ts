@@ -231,6 +231,7 @@ export class BackgroundRuns {
     string,
     Pick<RunInfo, "kind" | "name" | "session">
   >();
+  readonly #opening = new Set<string>();
   readonly #sessions = new Map<string, Session<Output.Output>>();
   readonly #closing = new AbortController();
 
@@ -285,15 +286,24 @@ export class BackgroundRuns {
   }
 
   async #reopen(input: AgentInput): Promise<Session<Output.Output>> {
-    const session = await this.#engine.agents.session(
-      await this.#agent(input, input.agentId),
-      await this.#sessionOptions({ ...input, session: input.session })
-    );
-    if (this.#sessions.has(session.ref.id)) {
+    const { id } = input.session;
+    if (this.#sessions.has(id) || this.#opening.has(id)) {
       throw new Error("this session already has an active agent dispatch");
     }
-    this.#sessions.set(session.ref.id, session);
-    return session;
+    this.#opening.add(id);
+    try {
+      const session = await this.#engine.agents.session(
+        await this.#agent(input, input.agentId),
+        await this.#sessionOptions({ ...input, session: input.session })
+      );
+      if (this.#sessions.has(session.ref.id)) {
+        throw new Error("this session already has an active agent dispatch");
+      }
+      this.#sessions.set(session.ref.id, session);
+      return session;
+    } finally {
+      this.#opening.delete(id);
+    }
   }
 
   async #agent(
@@ -458,7 +468,10 @@ export class BackgroundRuns {
       await this.#sessionOptions(options)
     );
     this.#closing.signal.throwIfAborted();
-    if (this.#sessions.has(session.ref.id)) {
+    if (
+      this.#sessions.has(session.ref.id) ||
+      this.#opening.has(session.ref.id)
+    ) {
       throw new Error("this session already has an active agent dispatch");
     }
     this.#sessions.set(session.ref.id, session);

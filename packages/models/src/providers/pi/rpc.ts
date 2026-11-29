@@ -117,10 +117,11 @@ export class PiRpc {
 
   private fail(error: Error): void {
     this.channel.close(error);
-    this.notifyClose(error);
   }
 
   close(): void {
-    this.fail(new Error("Pi connection closed."));
+    const error = new Error("Pi connection closed.");
+    this.channel.close(error);
+    this.notifyClose(error);
   }
 }

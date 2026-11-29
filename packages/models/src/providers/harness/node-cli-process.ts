@@ -4,6 +4,9 @@ import type { CliProcess } from "./cli-process";
 
 export function nodeCliProcess(child: ChildProcess): CliProcess {
   if (!(child.stdin && child.stdout)) {
+    if (child.listenerCount("error") === 0) {
+      child.once("error", () => undefined);
+    }
     throw new Error("CLI child process must expose piped stdin and stdout.");
   }
   const exited = new Promise<{

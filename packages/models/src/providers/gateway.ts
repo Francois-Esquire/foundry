@@ -12,6 +12,7 @@ import {
   type HttpFetch,
   type HttpHeaderSource,
   hasConfiguredHeaders,
+  parseOrigin,
   resolveHeaders,
 } from "./http";
 
@@ -91,6 +92,7 @@ export function gatewayProvider(options: GatewayProviderOptions): Provider {
   const fetch =
     dynamicHeaders !== undefined || config.timeoutMs !== undefined
       ? fetchWithHeaders({
+          allowedOrigin: parseOrigin(config.baseURL),
           baseFetch: config.fetch,
           headers: dynamicHeaders,
           timeoutMs: config.timeoutMs,

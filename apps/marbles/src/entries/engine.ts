@@ -45,13 +45,6 @@ function withNodeDefaults(
     environment,
     gitAt: nodeGitAt(options.git),
     liveness: NODE_OWNER_LIVENESS,
-    ...(options.priceFeed === undefined
-      ? {
-          priceFeed: createModelsDevFeed(
-            modelsDevUrl === undefined ? {} : { url: modelsDevUrl }
-          ),
-        }
-      : {}),
     promptSources: workspacePromptSources({ home }),
     readFeedMedia,
     resolveFeedMedia,
@@ -66,6 +59,11 @@ function withNodeDefaults(
     worktrees: Engine.worktreesFor(state),
     ...options,
     ...(outputSink === undefined ? {} : { outputSink }),
+    priceFeed:
+      options.priceFeed ??
+      createModelsDevFeed(
+        modelsDevUrl === undefined ? {} : { url: modelsDevUrl }
+      ),
   };
 }
 

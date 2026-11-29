@@ -4,6 +4,7 @@ import {
   gatewayProvider,
 } from "@foundry/models/providers/gateway";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { fetchWithHeaders } from "../providers/http";
 import { type FakeApi, fakeApi, openAiCompatible, reply } from "./helpers/http";
 
 const MODELS = [{ id: "m", kind: "text" as const, modelId: "m" }];
@@ -222,5 +223,67 @@ describe("gateway discovery", () => {
     expect(
       gatewayProvider({ config: { baseURL: "http://gw" }, models: [] }).id
     ).toBe("gateway");
+  });
+
+  it("scopes fetchWithHeaders dynamic headers and sentinel stripping to allowedOrigin and guards invalid gateway baseURL", async () => {
+    const dynamicHeaders = vi.fn(async () => ({
+      "x-secret": "top-secret",
+    }));
+    const seen: Headers[] = [];
+    const baseFetch = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        seen.push(
+          new Headers(
+            init?.headers ??
+              (input instanceof Request ? input.headers : undefined)
+          )
+        );
+        return new Response("ok");
+      }
+    );
+
+    const wrapped = fetchWithHeaders({
+      allowedOrigin: "https://gw.test",
+      baseFetch,
+      headers: dynamicHeaders,
+    });
+
+    await wrapped("https://gw.test/v1/chat");
+    await wrapped(new URL("https://gw.test/v1/models"));
+    await wrapped(new Request("https://gw.test/v1/embeddings"));
+    await wrapped("https://other.test/v1/chat");
+    await wrapped(new URL("https://other.test/v1/models"));
+    await wrapped(new Request("https://other.test/v1/embeddings"));
+    await wrapped("/relative/path");
+
+    expect(dynamicHeaders).toHaveBeenCalledTimes(3);
+    expect(seen.map((headers) => headers.get("x-secret"))).toEqual([
+      "top-secret",
+      "top-secret",
+      "top-secret",
+      null,
+      null,
+      null,
+      null,
+    ]);
+
+    expect(() =>
+      gatewayProvider({
+        config: {
+          baseURL: "",
+          headers: async () => ({ "x-tok": "1" }),
+        },
+        models: MODELS,
+      })
+    ).not.toThrow();
+    expect(() =>
+      gatewayProvider({
+        config: {
+          baseURL: "not-a-valid-url",
+          headers: async () => ({ "x-tok": "1" }),
+        },
+        models: MODELS,
+      })
+    ).not.toThrow();
   });
 });

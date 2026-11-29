@@ -1,3 +1,5 @@
+import type { ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
 import type {
   Capability,
   HarnessPermissionRequest,
@@ -15,7 +17,12 @@ import {
 import { jsonSchema, tool } from "ai";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import type { CliProcess } from "../providers/harness/cli-process";
+import {
+  CliLineChannel,
+  type CliLineChannelCloseReason,
+  type CliProcess,
+} from "../providers/harness/cli-process";
+import { nodeCliProcess } from "../providers/harness/node-cli-process";
 import { PiRpc } from "../providers/pi/rpc";
 import { collect, runOptions } from "./helpers/fake-app-server";
 import { FakePi } from "./helpers/fake-pi";
@@ -1012,6 +1019,201 @@ describe("the Pi native driver", () => {
     } finally {
       process.off("unhandledRejection", onUnhandled);
     }
+  });
+
+  it("closes idle CliLineChannel on stdin error, preserves post-exit drain on writeLine failure, guards nodeCliProcess errors, rechecks abort before spawn, and keeps PiRpc drain intact", async () => {
+    const encoder = new TextEncoder();
+
+    // 1. Idle stdin error closes channel with "stdin"
+    let stdinController!: WritableStreamDefaultController;
+    const idleClosed = Promise.withResolvers<
+      CliLineChannelCloseReason | undefined
+    >();
+    const idleChannel = new CliLineChannel(
+      {
+        exited: new Promise(() => undefined),
+        kill: vi.fn(),
+        stdin: new WritableStream<Uint8Array>({
+          start(controller) {
+            stdinController = controller;
+          },
+        }),
+        stdout: new ReadableStream<Uint8Array>(),
+      },
+      {
+        label: "Test",
+        maxLineBytes: 1024,
+        onClose: (_error, reason) => idleClosed.resolve(reason),
+        onLine: () => undefined,
+        signal: new AbortController().signal,
+      }
+    );
+    stdinController.error(new Error("broken pipe"));
+    expect(await idleClosed.promise, "idle stdin error reason").toBe("stdin");
+    await idleChannel.settled;
+
+    // 2. Rejected writeLine during post-exit drain does not cancel stdout drain
+    const exitDeferred = Promise.withResolvers<{
+      readonly exitCode: number | null;
+    }>();
+    let drainStdoutController!: ReadableStreamDefaultController<Uint8Array>;
+    const drainLines: string[] = [];
+    const drainClosed = Promise.withResolvers<
+      CliLineChannelCloseReason | undefined
+    >();
+    const drainChannel = new CliLineChannel(
+      {
+        exited: exitDeferred.promise,
+        kill: vi.fn(),
+        stdin: new WritableStream<Uint8Array>({
+          write() {
+            return Promise.reject(new Error("EPIPE"));
+          },
+        }),
+        stdout: new ReadableStream<Uint8Array>({
+          start(controller) {
+            drainStdoutController = controller;
+          },
+        }),
+      },
+      {
+        label: "Test",
+        maxLineBytes: 1024,
+        onClose: (_error, reason) => drainClosed.resolve(reason),
+        onLine: (line) => drainLines.push(line),
+        signal: new AbortController().signal,
+      }
+    );
+    exitDeferred.resolve({ exitCode: 0 });
+    await Promise.resolve();
+    await expect(drainChannel.writeLine("late")).rejects.toThrow("EPIPE");
+    drainStdoutController.enqueue(encoder.encode("queued-after-exit\n"));
+    drainStdoutController.close();
+    expect(await drainClosed.promise, "drain close reason").toBe("exited");
+    expect(drainLines, "queued stdout preserved").toEqual([
+      "queued-after-exit",
+    ]);
+    await drainChannel.settled;
+
+    // 3. nodeCliProcess attaches a one-shot error listener before throwing on missing pipes
+    const orphanChild = new EventEmitter() as unknown as ChildProcess;
+    expect(() => nodeCliProcess(orphanChild)).toThrow(
+      "CLI child process must expose piped stdin and stdout."
+    );
+    expect(orphanChild.listenerCount("error")).toBe(1);
+    expect(() => orphanChild.emit("error", new Error("EMFILE"))).not.toThrow();
+
+    const listenedChild = new EventEmitter() as unknown as ChildProcess;
+    const existingListener = vi.fn();
+    listenedChild.on("error", existingListener);
+    expect(() => nodeCliProcess(listenedChild)).toThrow();
+    expect(listenedChild.listenerCount("error")).toBe(1);
+
+    // 4. createPiDriver rechecks abort after sha256Hex before calling spawn
+    const abortController = new AbortController();
+    const spawnSpy = vi.fn(async () => new FakePi());
+    const abortDriver = createPortablePiDriver({
+      agentId: "agent-abort",
+      binPath: "/opt/pi",
+      cwd: "/workspace",
+      modelId: "anthropic/test",
+      spawn: spawnSpy,
+      writeExtension: async () => {
+        queueMicrotask(() =>
+          abortController.abort(new Error("aborted-mid-hash"))
+        );
+        return "/tmp/ext.mjs";
+      },
+    });
+    await expect(
+      abortDriver.run(
+        runOptions({
+          profile: PROFILE,
+          sessionId: "needs-hashing",
+          signal: abortController.signal,
+        })
+      )
+    ).rejects.toThrow("aborted-mid-hash");
+    expect(spawnSpy).not.toHaveBeenCalled();
+
+    // 5. PiRpc.fail() during post-exit drain does not preempt drainDeliveryOnExit, while close() notifies immediately
+    const deliverGate = Promise.withResolvers<void>();
+    const closeNotifications: Error[] = [];
+    const rpcExitChild: CliProcess = {
+      exited: Promise.resolve({ exitCode: 0 }),
+      kill: vi.fn(),
+      stdin: new WritableStream<Uint8Array>({
+        write() {
+          return Promise.reject(new Error("EPIPE"));
+        },
+      }),
+      stdout: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode(`${JSON.stringify({ type: "first_event" })}\n`)
+          );
+          controller.enqueue(
+            encoder.encode(`${JSON.stringify({ type: "second_event" })}\n`)
+          );
+          controller.close();
+        },
+      }),
+    };
+    const seenEvents: string[] = [];
+    const rpc = new PiRpc(
+      rpcExitChild,
+      new AbortController().signal,
+      async (event) => {
+        seenEvents.push(String(event.type));
+        if (event.type === "first_event") {
+          await deliverGate.promise;
+          throw new Error("handler failed during drain");
+        }
+      },
+      (error) => {
+        closeNotifications.push(error);
+      }
+    );
+    await vi.waitFor(() => expect(seenEvents).toEqual(["first_event"]));
+    expect(closeNotifications, "still draining").toEqual([]);
+    deliverGate.resolve();
+    await vi.waitFor(() => expect(closeNotifications).toHaveLength(1));
+    expect(closeNotifications[0]?.message).toBe("Pi process exited.");
+    rpc.close();
+    expect(closeNotifications, "notified only once").toHaveLength(1);
+
+    const explicitCloseGate = Promise.withResolvers<void>();
+    const explicitCloseNotifications: Error[] = [];
+    const explicitRpc = new PiRpc(
+      {
+        exited: Promise.resolve({ exitCode: 0 }),
+        kill: vi.fn(),
+        stdin: new WritableStream<Uint8Array>(),
+        stdout: new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(`${JSON.stringify({ type: "slow_event" })}\n`)
+            );
+            controller.close();
+          },
+        }),
+      },
+      new AbortController().signal,
+      async () => {
+        await explicitCloseGate.promise;
+      },
+      (error) => {
+        explicitCloseNotifications.push(error);
+      }
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(explicitCloseNotifications).toEqual([]);
+    explicitRpc.close();
+    expect(explicitCloseNotifications).toHaveLength(1);
+    expect(explicitCloseNotifications[0]?.message).toBe(
+      "Pi connection closed."
+    );
+    explicitCloseGate.resolve();
   });
 });
 

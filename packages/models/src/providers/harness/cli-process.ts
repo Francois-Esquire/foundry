@@ -142,6 +142,12 @@ export class CliLineChannel {
       this.abort();
     }
 
+    this.writer.closed.catch(() => {
+      if (!(this.stopped || this.processExited)) {
+        this.closeWithReason("stdin");
+      }
+    });
+
     this.stderrTask = this.stderrReader
       ? this.drainStderr(this.stderrReader)
       : Promise.resolve();
@@ -169,7 +175,9 @@ export class CliLineChannel {
     });
     this.writeChain = result.catch(() => undefined);
     return result.catch((error: unknown) => {
-      this.closeWithReason("stdin");
+      if (!this.processExited) {
+        this.closeWithReason("stdin");
+      }
       throw error;
     });
   }

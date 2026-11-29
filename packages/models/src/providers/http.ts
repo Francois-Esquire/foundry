@@ -18,10 +18,18 @@ export interface HttpDiscoveryOptions {
 }
 
 export interface FetchWithHeadersOptions {
+  readonly allowedOrigin?: string;
   readonly baseFetch?: HttpFetch;
   readonly headers?: HttpHeaderSource;
-  readonly stripSentinel?: string;
   readonly timeoutMs?: number;
+}
+
+export function parseOrigin(url: string): string {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return "";
+  }
 }
 
 export function hasConfiguredHeaders(headers?: HttpHeaderSource): boolean {
@@ -32,19 +40,6 @@ export function hasConfiguredHeaders(headers?: HttpHeaderSource): boolean {
     return true;
   }
   return Object.values(headers).some((value) => value.trim().length > 0);
-}
-
-export function hasAuthHeaderSource(headers?: HttpHeaderSource): boolean {
-  if (headers === undefined) {
-    return false;
-  }
-  if (typeof headers === "function") {
-    return true;
-  }
-  return Object.entries(headers).some(
-    ([key, value]) =>
-      key.toLowerCase() === "authorization" && value.trim().length > 0
-  );
 }
 
 export function composeAbortSignal(
@@ -106,8 +101,7 @@ export async function resolveHeaders(
 function mergeRequestHeaders(
   input: RequestInfo | URL,
   init: RequestInit | undefined,
-  extra: Readonly<Record<string, string>> | undefined,
-  stripSentinel: string | undefined
+  extra: Readonly<Record<string, string>> | undefined
 ): Headers {
   const merged = new Headers(
     input instanceof Request ? input.headers : undefined
@@ -117,19 +111,24 @@ function mergeRequestHeaders(
       merged.set(key, value);
     });
   }
-  if (
-    stripSentinel !== undefined &&
-    merged.get("authorization") === `Bearer ${stripSentinel}`
-  ) {
-    merged.delete("authorization");
-    merged.delete("ai-gateway-auth-method");
-  }
   if (extra !== undefined) {
     for (const [key, value] of Object.entries(extra)) {
       merged.set(key, value);
     }
   }
   return merged;
+}
+
+function requestOrigin(input: RequestInfo | URL): string | undefined {
+  if (input instanceof URL) {
+    return input.origin;
+  }
+  const raw = typeof input === "string" ? input : input.url;
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return undefined;
+  }
 }
 
 export function fetchWithHeaders(
@@ -139,6 +138,13 @@ export function fetchWithHeaders(
     input: RequestInfo | URL,
     init?: RequestInit
   ): Promise<Response> => {
+    const transport = options.baseFetch ?? globalThis.fetch;
+    if (
+      options.allowedOrigin !== undefined &&
+      requestOrigin(input) !== options.allowedOrigin
+    ) {
+      return transport(input, init);
+    }
     const requestSignal =
       init?.signal ?? (input instanceof Request ? input.signal : undefined);
     const headerSignal = composeAbortSignal(
@@ -151,13 +157,7 @@ export function fetchWithHeaders(
         ? undefined
         : await resolveHeaderSource(options.headers, headerSignal);
     headerSignal?.throwIfAborted();
-    const headers = mergeRequestHeaders(
-      input,
-      init,
-      extra,
-      options.stripSentinel
-    );
-    const transport = options.baseFetch ?? globalThis.fetch;
+    const headers = mergeRequestHeaders(input, init, extra);
     return transport(input, {
       ...init,
       headers,

@@ -11,7 +11,7 @@ import {
   type HttpDiscoveryOptions,
   type HttpFetch,
   type HttpHeaderSource,
-  hasAuthHeaderSource,
+  parseOrigin,
   resolveHeaders,
 } from "./http";
 import { parseVercelRest } from "./vercel/listing";
@@ -35,7 +35,6 @@ export interface VercelProviderOptions {
 }
 
 const VERCEL_GATEWAY_BASE_URL = "https://ai-gateway.vercel.sh/v1";
-const CUSTOM_AUTH_SENTINEL = "__foundry_vercel_custom_auth__";
 const TRAILING_SLASHES = /\/+$/;
 
 export async function vercelModels(
@@ -76,9 +75,7 @@ export function vercelProvider(options: VercelProviderOptions = {}): Provider {
       if (config.available !== undefined) {
         return config.available;
       }
-      return (
-        Boolean(config.apiKey?.trim()) || hasAuthHeaderSource(config.headers)
-      );
+      return Boolean(config.apiKey?.trim());
     },
     ...(options.defaults ? { defaults: options.defaults } : {}),
     embeddingModel: (modelId) => client.embeddingModel(modelId),
@@ -94,25 +91,19 @@ export function vercelProvider(options: VercelProviderOptions = {}): Provider {
 }
 
 function build(config: VercelProviderConfig) {
-  const hasApiKey = Boolean(config.apiKey?.trim());
-  const usesCustomAuth =
-    !hasApiKey &&
-    (hasAuthHeaderSource(config.headers) || config.available === true);
   const needsWrappedFetch =
-    usesCustomAuth ||
-    config.headers !== undefined ||
-    config.timeoutMs !== undefined;
+    config.headers !== undefined || config.timeoutMs !== undefined;
   const fetch = needsWrappedFetch
     ? fetchWithHeaders({
+        allowedOrigin: parseOrigin(config.baseURL ?? VERCEL_GATEWAY_BASE_URL),
         baseFetch: config.fetch,
         headers: config.headers,
-        ...(usesCustomAuth ? { stripSentinel: CUSTOM_AUTH_SENTINEL } : {}),
         timeoutMs: config.timeoutMs,
       })
     : (config.fetch as typeof globalThis.fetch | undefined);
 
   return createGateway({
-    apiKey: usesCustomAuth ? CUSTOM_AUTH_SENTINEL : config.apiKey,
+    apiKey: config.apiKey,
     baseURL: config.baseURL,
     ...(fetch ? { fetch } : {}),
   });
