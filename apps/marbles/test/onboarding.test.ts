@@ -48,7 +48,7 @@ function runStarter(
 ): string {
   const { artifacts, state } = currentHome().layout;
   const hostModule = resolve("src/workspace/host.ts");
-  const echoProviders = resolve("test/helpers/echo-providers.ts");
+  const echoProviders = resolve("test/fixtures/echo-providers.ts");
   return execFileSync(
     "bun",
     [

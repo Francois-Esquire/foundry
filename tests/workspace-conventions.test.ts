@@ -16,7 +16,8 @@ const BUN_TEST_PATTERN = /\bbun\s+test\b/;
 const FLOATING_EXEC_PATTERN = /\b(?:bunx|npx)\b/;
 const CLEAN_FORBIDDEN_SEGMENT =
   /(?:^|\s)(?:\.\/)?(?:\.env\S*|node_modules|src)(?:\/|\s|$)/;
-const CONTEXT_LINK_PATTERN = /\[[^\]]+\]\((\.\/[^)#]+)\)/g;
+const _CONTEXT_LINK_PATTERN = /\[[^\]]+\]\((\.\/[^)#]+)\)/g;
+const CONTEXT_LINK_PATTERN = /\[[^\]]+\]\((\.{1,2}\/[^)#]+)\)/g;
 const TEST_FILE_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 
 const ALLOWED_CLEAN_SCRIPTS: Readonly<Record<string, string>> = {
@@ -142,13 +143,14 @@ describe("workspace manifest, script, and repository conventions", () => {
     expect(violations).toEqual([]);
   });
 
-  it("keeps CONTEXT-MAP.md synchronized with packages/* and CONTEXT.md files", () => {
-    const contextMapPath = join(REPO_ROOT, "CONTEXT-MAP.md");
+  it("TODO remove this check: keeps docs/CONTEXT-MAP.md synchronized with packages/* and CONTEXT.md files", () => {
+    const docsDir = join(REPO_ROOT, "docs");
+    const contextMapPath = join(docsDir, "CONTEXT-MAP.md");
     const content = readFileSync(contextMapPath, "utf8");
     const violations: string[] = [];
 
     for (const [, target] of content.matchAll(CONTEXT_LINK_PATTERN)) {
-      if (target && !existsSync(resolve(REPO_ROOT, target))) {
+      if (target && !existsSync(resolve(docsDir, target))) {
         violations.push(`CONTEXT-MAP.md links to missing path "${target}"`);
       }
     }
@@ -166,7 +168,7 @@ describe("workspace manifest, script, and repository conventions", () => {
         if (!existsSync(contextFile)) {
           continue;
         }
-        const rel = `./${relative(REPO_ROOT, contextFile).replaceAll("\\", "/")}`;
+        const rel = relative(docsDir, contextFile).replaceAll("\\", "/");
         if (!content.includes(rel)) {
           violations.push(`CONTEXT-MAP.md does not link ${rel}`);
         }

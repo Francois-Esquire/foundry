@@ -16,7 +16,7 @@ import type {
   SpawnStdio,
   StdioTransportHooks,
 } from "@foundry/agents/mcp";
-import { McpClient } from "@foundry/agents/mcp";
+import { McpClient, validateRemoteMcpUrl } from "@foundry/agents/mcp";
 import { createNodeMcpClient, spawnStdioTransport } from "@foundry/agents/node";
 import {
   SPAWN_OWNER_ENV,
@@ -53,7 +53,7 @@ const NOT_STARTED = /not started/u;
 const MISSING_COMMAND = /ENOENT/u;
 
 const ECHO_SERVER = fileURLToPath(
-  new URL("./helpers/echo-mcp-server.ts", import.meta.url)
+  new URL("./fixtures/echo-mcp-server.ts", import.meta.url)
 );
 
 const echo: McpServerDefinition = {
@@ -566,6 +566,10 @@ describe("McpClient over a faked remote SDK", () => {
     expect(sdk.connections, "remote config").toEqual([
       {
         capabilities: { elicitation: {} },
+        initializationOptions: expect.objectContaining({
+          signal: expect.any(AbortSignal),
+          timeout: 30_000,
+        }),
         transport: { redirect: "error", type: "http", url: "http://gh/mcp" },
       },
     ]);
@@ -696,6 +700,10 @@ describe("McpClient over a faked remote SDK", () => {
     expect(sdk.connections, "sse config").toEqual([
       {
         capabilities: { elicitation: {} },
+        initializationOptions: expect.objectContaining({
+          signal: expect.any(AbortSignal),
+          timeout: 30_000,
+        }),
         transport: {
           authProvider,
           headers: { Authorization: "Bearer t" },
@@ -937,5 +945,234 @@ describe("McpClient over a faked remote SDK", () => {
       { data: "close failed for [redacted]", level: "error", serverId: "kit" },
     ]);
     expect(client.status, "off").toBe("off");
+  });
+
+  it("hardens McpClient with SSRF URL validation, dynamic resolveHeaders + redaction, timeouts, resource caps, and tracked relist cleanup", async () => {
+    for (const blocked of [
+      "file:///etc/passwd",
+      "https://user:pass@mcp.example.com/mcp",
+      "http://localhost:3000/mcp",
+      "http://127.0.0.1/mcp",
+      "http://169.254.169.254/latest/meta-data/",
+      "http://10.0.0.5/mcp",
+      "http://198.18.0.1/mcp",
+      "http://198.19.255.254/mcp",
+      "http://[::1]/mcp",
+      "http://[::127.0.0.1]/mcp",
+      "http://[::ffff:169.254.169.254]/mcp",
+      "http://[::ffff:0:7f00:1]/mcp",
+      "http://[64:ff9b::7f00:1]/mcp",
+      "http://[fec0::1]/mcp",
+      "https://metadata.google.internal/mcp",
+    ]) {
+      expect(() => validateRemoteMcpUrl(blocked), blocked).toThrow();
+    }
+    expect(
+      validateRemoteMcpUrl("https://[2001:4860:4860::8888]/mcp").hostname,
+      "public IPv6 allowed"
+    ).toBe("[2001:4860:4860::8888]");
+    expect(
+      validateRemoteMcpUrl("https://198.20.0.1/mcp").hostname,
+      "public IPv4 allowed"
+    ).toBe("198.20.0.1");
+    expect(
+      validateRemoteMcpUrl("http://127.0.0.1:8080/mcp", {
+        allowPrivateHosts: true,
+      }).hostname,
+      "private host opt-in"
+    ).toBe("127.0.0.1");
+
+    sdk.next.push(() => Promise.reject(new Error("401 bearer-dynamic-secret")));
+    const failing = new McpClient(
+      {
+        enabled: true,
+        id: "dyn",
+        transport: {
+          headers: { "X-Static": "v1" },
+          kind: "remote",
+          protocol: "http",
+          url: "https://mcp.example.com/mcp",
+        },
+      },
+      {
+        resolveHeaders: async () => ({
+          Authorization: "bearer-dynamic-secret",
+        }),
+      }
+    );
+    await failing.connect();
+    expect(failing.status, "dynamic auth failure").toBe("failed");
+    expect(failing.error, "dynamic secret redacted").toBe("401 [redacted]");
+    expect(sdk.connections.at(-1), "merged headers").toEqual(
+      expect.objectContaining({
+        transport: expect.objectContaining({
+          headers: {
+            Authorization: "bearer-dynamic-secret",
+            "X-Static": "v1",
+          },
+        }),
+      })
+    );
+
+    sdk.next.push(() => new Promise(() => undefined));
+    const timedOut = new McpClient(
+      {
+        enabled: true,
+        id: "slow",
+        transport: {
+          kind: "remote",
+          protocol: "http",
+          url: "https://mcp.example.com/slow",
+        },
+      },
+      { connectTimeoutMs: 25 }
+    );
+    await timedOut.connect();
+    expect(timedOut.status, "remote timeout failed").toBe("failed");
+    expect(timedOut.error, "timeout message").toContain("timed out");
+
+    sdk.next.push(() =>
+      Promise.resolve({
+        close: vi.fn(() => Promise.resolve()),
+        onElicitationRequest: vi.fn(),
+        readResource: vi.fn(async () => ({
+          contents: [{ text: "a".repeat(200), uri: "file://huge" }],
+        })),
+        tools: () => Promise.resolve({}),
+      })
+    );
+    const capped = new McpClient(
+      {
+        enabled: true,
+        id: "capped",
+        transport: {
+          kind: "remote",
+          protocol: "http",
+          url: "https://mcp.example.com/capped",
+        },
+      },
+      { maxResourceBytes: 64 }
+    );
+    await capped.connect();
+    await expect(
+      capped.readResource("file://huge"),
+      "oversized resource rejected"
+    ).rejects.toThrow(RangeError);
+    await capped.close();
+
+    let resolveLateClient!: (client: {
+      close: ReturnType<typeof vi.fn>;
+      onElicitationRequest: ReturnType<typeof vi.fn>;
+      tools: () => Promise<Record<string, unknown>>;
+    }) => void;
+    const stdioClose = vi.fn(() => Promise.resolve());
+    sdk.next.push(
+      () =>
+        new Promise((resolve) => {
+          resolveLateClient = resolve;
+        })
+    );
+    const timedOutStdio = new McpClient(
+      {
+        enabled: true,
+        id: "slow-stdio",
+        transport: { command: "node", kind: "stdio" },
+      },
+      {
+        connectTimeoutMs: 25,
+        spawnStdio: () => ({ close: stdioClose }) as never,
+      }
+    );
+    await timedOutStdio.connect();
+    expect(timedOutStdio.status, "stdio timeout failed").toBe("failed");
+    expect(timedOutStdio.error, "stdio timeout message").toContain("timed out");
+    expect(stdioClose, "spawned stdio closed on timeout").toHaveBeenCalledTimes(
+      1
+    );
+    const lateClose = vi.fn(() => Promise.resolve());
+    resolveLateClient({
+      close: lateClose,
+      onElicitationRequest: vi.fn(),
+      tools: () => Promise.resolve({}),
+    });
+    await vi.waitFor(() => expect(lateClose).toHaveBeenCalledTimes(1));
+
+    let resolveRelist!: (tools: Record<string, unknown>) => void;
+    let toolsCallCount = 0;
+    let transportRef: { onmessage?: (msg: unknown) => void } = {};
+    sdk.next.push(() =>
+      Promise.resolve({
+        close: vi.fn(() => Promise.resolve()),
+        onElicitationRequest: vi.fn(),
+        tools: () => {
+          toolsCallCount += 1;
+          if (toolsCallCount === 1) {
+            return Promise.resolve({});
+          }
+          return new Promise((resolve) => {
+            resolveRelist = resolve;
+          });
+        },
+      })
+    );
+    const stdioClient = new McpClient(
+      {
+        enabled: true,
+        id: "relist-close",
+        transport: { command: "node", kind: "stdio" },
+      },
+      {
+        spawnStdio: () => {
+          transportRef = {};
+          return transportRef as never;
+        },
+      }
+    );
+    const toolsEvents = vi.fn();
+    stdioClient.on("tools", toolsEvents);
+    await stdioClient.connect();
+    transportRef.onmessage?.({ method: "notifications/tools/list_changed" });
+    await vi.waitFor(() => expect(toolsCallCount).toBe(2));
+    const closing = stdioClient.close();
+    resolveRelist({
+      late: tool({
+        description: "late",
+        execute: async () => "late",
+        inputSchema: z.object({}),
+      }),
+    });
+    await closing;
+    expect(stdioClient.status, "closed after relist").toBe("off");
+    expect(stdioClient.tools(), "late tools ignored").toEqual({});
+    expect(toolsEvents, "no late tools event").not.toHaveBeenCalled();
+
+    let syncTransport: { onmessage?: (msg: unknown) => void } = {};
+    sdk.next.push(() =>
+      Promise.resolve({
+        close: vi.fn(async () => {
+          syncTransport.onmessage?.({
+            method: "notifications/tools/list_changed",
+          });
+        }),
+        onElicitationRequest: vi.fn(),
+        tools: () => Promise.resolve({}),
+      })
+    );
+    const syncCloseClient = new McpClient(
+      {
+        enabled: true,
+        id: "sync-relist-close",
+        transport: { command: "node", kind: "stdio" },
+      },
+      {
+        spawnStdio: () => {
+          syncTransport = {};
+          return syncTransport as never;
+        },
+      }
+    );
+    await syncCloseClient.connect();
+    await syncCloseClient.close();
+    expect(syncCloseClient.status, "sync close settles cleanly").toBe("off");
   });
 });

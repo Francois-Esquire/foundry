@@ -41,10 +41,10 @@
       "import": "./src/store/tables.ts",
       "default": "./src/store/tables.ts"
     },
-    "./testing/store": {
-      "types": "./dist/testing/store.d.ts",
-      "import": "./src/testing/store.ts",
-      "default": "./src/testing/store.ts"
+    "./testing": {
+      "types": "./dist/test/helpers/index.d.ts",
+      "import": "./src/test/helpers/index.ts",
+      "default": "./src/test/helpers/index.ts"
     }
   },
   "files": [

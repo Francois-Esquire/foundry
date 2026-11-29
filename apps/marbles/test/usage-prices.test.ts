@@ -50,7 +50,7 @@ const message: SessionMessage = {
   updatedAt: 0,
 };
 
-import { createModelsDevFeed } from "@foundry/usage/pricing";
+import { createModelsDevFeed, modelsDevCatalog } from "@foundry/usage/pricing";
 import { catalogPrices, costMeter, usageFact } from "~/lib/usage";
 
 beforeEach(() => {
@@ -129,6 +129,25 @@ it("prices nothing when models.dev cannot be read, and throws nothing", async ()
     catalogPrices(manager(ROW), feed.current)("codex", "gpt-5-mini")
   ).toBeUndefined();
   feed.dispose();
+});
+
+it("prices from a directly supplied catalog without creating a feed", () => {
+  const fetchSpy = vi.fn();
+  vi.stubGlobal("fetch", fetchSpy);
+  const catalog = modelsDevCatalog(PAYLOAD);
+  if (!catalog) {
+    throw new Error("expected parsed catalog");
+  }
+
+  const fromCatalog = catalogPrices(manager(ROW), catalog)(
+    "codex",
+    "gpt-5-mini"
+  );
+  expect(fromCatalog).toEqual({
+    rates: { input: 0.25, output: 2 },
+    reference: "models.dev codex/gpt-5-mini",
+  });
+  expect(fetchSpy).not.toHaveBeenCalled();
 });
 
 function hangingFetch() {

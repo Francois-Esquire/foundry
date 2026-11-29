@@ -1,9 +1,14 @@
 import { dirname, resolve } from "node:path";
 import type { SessionMessage, SessionRecord } from "@foundry/agents/session";
-import type { SessionStore, SessionStoreWrite } from "@foundry/agents/store";
+import type {
+  MessagePageQuery,
+  SessionStore,
+  SessionStoreWrite,
+} from "@foundry/agents/store";
 import { capturedSessionWrite } from "@foundry/agents/store/sqlite";
 import type { AuthorizationStore } from "@foundry/authorization/store";
 import { SqliteAuthorizationStore } from "@foundry/authorization/store/sqlite";
+import type { Page } from "@foundry/core/pagination";
 import type { JsonValue } from "@foundry/lib/json";
 import { ownedWrite } from "@foundry/lib/plain-json";
 import type { QueueStoreService } from "@foundry/queue/store";
@@ -551,12 +556,27 @@ class ManagedSessionStore implements ListedSessionStore {
     return this.#run((store) => store.getMessage(id));
   }
 
+  getMessages(ids: readonly string[]): Promise<SessionMessage[]> {
+    return this.#run((store) => store.getMessages(ids));
+  }
+
   getSession(id: string): Promise<SessionRecord | null> {
     return this.#run((store) => store.getSession(id));
   }
 
+  listActiveMessages(sessionId: string): Promise<SessionMessage[]> {
+    return this.#run((store) => store.listActiveMessages(sessionId));
+  }
+
   listMessages(sessionId: string): Promise<SessionMessage[]> {
     return this.#run((store) => store.listMessages(sessionId));
+  }
+
+  listMessagesPage(
+    sessionId: string,
+    query?: MessagePageQuery
+  ): Promise<Page<SessionMessage, string>> {
+    return this.#run((store) => store.listMessagesPage(sessionId, query));
   }
 
   stamps(): Promise<readonly SessionStamp[]> {

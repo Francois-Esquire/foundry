@@ -8,6 +8,8 @@ import {
   parseSourceFile,
   readManifest,
   sourceFiles,
+  TESTING_SUBPATH,
+  TESTING_TARGET,
 } from "./helpers/scan";
 
 const PERMITTED_CONDITIONAL_TARGETS: Readonly<Record<string, string>> = {
@@ -16,7 +18,7 @@ const PERMITTED_CONDITIONAL_TARGETS: Readonly<Record<string, string>> = {
 };
 
 const DECLARATION_FILE_PATTERN = /\.d\.[cm]?ts$/;
-const NON_PUBLIC_SOURCE_DIRS = ["node_modules", "test", "testing"];
+const NON_PUBLIC_SOURCE_DIRS = ["node_modules", "test"];
 
 const FORBIDDEN_EXPORT_NAMES = [
   { pattern: /Manager$/, reason: "*Manager is reserved for apps/*" },
@@ -47,9 +49,13 @@ function runtimeTargets(value: unknown, condition = ""): ConditionalTarget[] {
 }
 
 function mirroredTargets(subpath: string): string[] {
-  return subpath === "."
-    ? ["./src/index.ts"]
-    : [`./src/${subpath.slice(2)}.ts`, `./src/${subpath.slice(2)}/index.ts`];
+  if (subpath === ".") {
+    return ["./src/index.ts"];
+  }
+  if (subpath === TESTING_SUBPATH) {
+    return [TESTING_TARGET];
+  }
+  return [`./src/${subpath.slice(2)}.ts`, `./src/${subpath.slice(2)}/index.ts`];
 }
 
 function bindingNames(name: ts.BindingName): string[] {
@@ -107,6 +113,12 @@ describe("package export layout and naming", () => {
       for (const [subpath, value] of Object.entries(manifest.exports ?? {})) {
         if (subpath.includes("*")) {
           violations.push(`${label}: wildcard export "${subpath}"`);
+          continue;
+        }
+        if (subpath.startsWith(`${TESTING_SUBPATH}/`)) {
+          violations.push(
+            `${label}: export "${subpath}" is not allowed, ${TESTING_SUBPATH} is the one entry point for test helpers`
+          );
           continue;
         }
         const targets = runtimeTargets(value);

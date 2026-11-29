@@ -1,10 +1,16 @@
 import { ownedEvents } from "@foundry/lib/plain-json";
-import { joinFieldPath, RecordFault } from "@foundry/lib/sqlite";
+import {
+  joinFieldPath,
+  RecordFault,
+  storableText,
+  UNSTORABLE_TEXT,
+} from "@foundry/lib/sqlite";
 import type {
   SessionChangeEvent,
   SessionMessage,
   SessionRecord,
 } from "../../schema";
+import { validateExpectedRevision } from "../expected-revision";
 import type { SessionStoreWrite } from "../index";
 import type { agentMessages, agentSessions } from "../tables";
 import { keptMessage, keptSession } from "./records";
@@ -15,6 +21,7 @@ export interface RawSessionRow {
   readonly parentMessageId: unknown;
   readonly parentSessionId: unknown;
   readonly recursionDepth: unknown;
+  readonly revision: unknown;
   readonly status: unknown;
   readonly title: unknown;
   readonly updatedAt: unknown;
@@ -43,6 +50,7 @@ export function sessionOf(row: RawSessionRow, scope: string): SessionRecord {
       ...(row.recursionDepth === null
         ? {}
         : { recursionDepth: row.recursionDepth }),
+      ...(row.revision === null ? {} : { revision: row.revision }),
       status: row.status,
       title: row.title,
       updatedAt: row.updatedAt,
@@ -143,6 +151,7 @@ export type UnplacedMessageRow = Omit<
 >;
 
 export interface OwnedWrite {
+  readonly expectedRevision?: Readonly<Record<string, number | null>>;
   readonly messages: readonly UnplacedMessageRow[];
   readonly sessions: readonly SessionRow[];
   readonly write: SessionStoreWrite;
@@ -153,6 +162,9 @@ export function owned(scope: string, write: SessionStoreWrite): OwnedWrite {
   const messages = taken.putMessages ?? [];
   const sessions = taken.putSessions ?? [];
   return {
+    ...(taken.expectedRevision === undefined
+      ? {}
+      : { expectedRevision: taken.expectedRevision }),
     messages: messages.map((message) => ({
       createdAt: message.createdAt,
       id: message.id,
@@ -171,6 +183,7 @@ export function owned(scope: string, write: SessionStoreWrite): OwnedWrite {
       parentMessageId: session.parentMessageId ?? null,
       parentSessionId: session.parentSessionId ?? null,
       recursionDepth: session.recursionDepth ?? null,
+      revision: session.revision ?? null,
       scope,
       status: session.status,
       title: session.title,
@@ -187,9 +200,22 @@ export function captured(write: SessionStoreWrite): SessionStoreWrite {
   const messages = write.putMessages?.map((message, index) =>
     stored(`putMessages[${index}]`, () => keptMessage(message))
   );
+  const expectedRevision =
+    write.expectedRevision === undefined
+      ? undefined
+      : stored("expectedRevision", () =>
+          validateExpectedRevision(write.expectedRevision, {
+            checkKey: (sessionId) =>
+              storableText(sessionId) ? undefined : UNSTORABLE_TEXT,
+            onFault: (fault) => {
+              throw new RecordFault(fault.path, fault.reason);
+            },
+          })
+        );
   const events = ownedEvents<SessionChangeEvent>(write.events);
   return {
     ...(events === undefined ? {} : { events }),
+    ...(expectedRevision === undefined ? {} : { expectedRevision }),
     ...(messages === undefined ? {} : { putMessages: messages }),
     ...(sessions === undefined ? {} : { putSessions: sessions }),
   };

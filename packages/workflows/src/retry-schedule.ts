@@ -1,4 +1,10 @@
-import { Schedule } from "effect";
+import {
+  Effect,
+  Duration as EffectDuration,
+  Schedule,
+  ScheduleDecision,
+  ScheduleIntervals,
+} from "effect";
 
 import type { BackoffStrategy, Duration, RetryPolicy } from "./types";
 
@@ -6,6 +12,9 @@ const DURATION_PATTERN = /^(\d+(?:\.\d+)?)(ms|s|m|h)$/;
 
 export function parseDuration(d: Duration): number {
   if (typeof d === "number") {
+    if (!Number.isFinite(d) || d < 0) {
+      throw new Error(`Unparseable duration: ${String(d)}`);
+    }
     return d;
   }
   const match = DURATION_PATTERN.exec(d.trim());
@@ -27,13 +36,23 @@ export function parseDuration(d: Duration): number {
   }
 }
 
-export function toSchedule(policy: RetryPolicy): Schedule.Schedule<unknown> {
+export function toSchedule(
+  policy: RetryPolicy,
+  startedAtMs?: number
+): Schedule.Schedule<unknown> {
   const max = policy.maxAttempts ?? 1;
   let schedule: Schedule.Schedule<unknown> = backoffSchedule(policy.backoff);
   schedule = Schedule.intersect(
     schedule,
     Schedule.recurs(Math.max(0, max - 1))
   );
+  if (policy.maxElapsed !== undefined) {
+    const maxElapsedMs = parseDuration(policy.maxElapsed);
+    if (maxElapsedMs <= 0) {
+      return Schedule.stop;
+    }
+    schedule = withinMaxElapsed(schedule, maxElapsedMs, startedAtMs);
+  }
   if (policy.shouldRetry) {
     const predicate = policy.shouldRetry;
     let attempt = 1;
@@ -46,6 +65,50 @@ export function toSchedule(policy: RetryPolicy): Schedule.Schedule<unknown> {
   return schedule;
 }
 
+function capDelay<Out, In, R>(
+  schedule: Schedule.Schedule<Out, In, R>,
+  max?: Duration
+): Schedule.Schedule<Out, In, R> {
+  if (max === undefined) {
+    return schedule;
+  }
+  const ceiling = EffectDuration.millis(parseDuration(max));
+  return Schedule.modifyDelay(schedule, (_out, duration) =>
+    EffectDuration.min(duration, ceiling)
+  );
+}
+
+function withinMaxElapsed<Out, In, R>(
+  schedule: Schedule.Schedule<Out, In, R>,
+  maxElapsedMs: number,
+  initialStartedAt?: number
+): Schedule.Schedule<Out, In, R> {
+  return Schedule.makeWithState<
+    { readonly base: unknown; readonly startedAt: number | undefined },
+    In,
+    Out,
+    R
+  >(
+    { base: schedule.initial, startedAt: initialStartedAt },
+    (now, input, state) => {
+      const startedAt = state.startedAt ?? now;
+      const deadline = startedAt + maxElapsedMs;
+      return Effect.map(
+        schedule.step(now, input, state.base),
+        ([nextBase, out, decision]) => {
+          if (ScheduleDecision.isDone(decision)) {
+            return [{ base: nextBase, startedAt }, out, decision] as const;
+          }
+          const nextAt = ScheduleIntervals.start(decision.intervals);
+          const boundedDecision =
+            nextAt > deadline ? ScheduleDecision.done : decision;
+          return [{ base: nextBase, startedAt }, out, boundedDecision] as const;
+        }
+      );
+    }
+  );
+}
+
 function backoffSchedule(
   backoff?: BackoffStrategy
 ): Schedule.Schedule<unknown> {
@@ -56,17 +119,24 @@ function backoffSchedule(
     case "fixed":
       return Schedule.spaced(parseDuration(backoff.delay));
     case "exponential":
-      return Schedule.exponential(
-        parseDuration(backoff.initial),
-        backoff.factor ?? 2
+      return capDelay(
+        Schedule.exponential(
+          parseDuration(backoff.initial),
+          backoff.factor ?? 2
+        ),
+        backoff.max
       );
     case "linear":
-      return Schedule.linear(parseDuration(backoff.step)).pipe(
-        Schedule.addDelay((_) => parseDuration(backoff.initial))
+      return capDelay(
+        Schedule.linear(parseDuration(backoff.step)).pipe(
+          Schedule.addDelay((_) => parseDuration(backoff.initial))
+        ),
+        backoff.max
       );
     case "jittered":
-      return Schedule.jittered(
-        Schedule.exponential(parseDuration(backoff.initial))
+      return capDelay(
+        Schedule.jittered(Schedule.exponential(parseDuration(backoff.initial))),
+        backoff.max
       );
     default:
       break;

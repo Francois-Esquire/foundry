@@ -2,8 +2,6 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { makeRoot, type Tree } from "./disk";
 
-const exec = promisify(execFile);
-
 const GIT_FIXTURE_ENV: NodeJS.ProcessEnv = {
   GIT_AUTHOR_EMAIL: "fixture@example.invalid",
   GIT_AUTHOR_NAME: "Workspace Fixture",
@@ -14,7 +12,7 @@ const GIT_FIXTURE_ENV: NodeJS.ProcessEnv = {
 };
 
 export async function runGit(cwd: string, ...args: string[]): Promise<string> {
-  const { stdout } = await exec("git", args, {
+  const { stdout } = await promisify(execFile)("git", args, {
     cwd,
     env: { ...process.env, ...GIT_FIXTURE_ENV },
   });

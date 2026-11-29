@@ -46,14 +46,14 @@ Domain packages follow a canonical subpath layout so callers gain consistent **l
 | `./store/memory` | `Memory<Domain>Store` **adapter** | 100% Web-standard |
 | `./store/sqlite` | SQLite/Drizzle store **adapter** | SQLite / Drizzle |
 | `./store/tables` | Drizzle schema tables | Drizzle |
-| `./testing/store` | Shared store conformance suite | Portable test helper |
+| `./testing` | `src/test/helpers/index.ts`, a barrel of every test helper, including the shared store suite | Opt-in |
 | `./node` | OS, filesystem, git, watcher, and child-process **adapters** plus Node convenience factories | Node / Bun |
 | `./node/*` | Further OS, filesystem, git, watcher, child-process, and host runtime **adapters**, such as `@foundry/lib/node/file-lock` | Node / Bun |
 | `./providers`, `./providers/*` | Opt-in provider-specific **adapters** and outputs (`models`, `usage`, `prompts`, and others) that hosts assemble selectively and `.` never imports | Any; may use Node / Bun |
 
 `./node` and `./node/*` are strictly for OS, filesystem, git, watcher, child-process, and host runtime **adapters** and Node convenience factories. They are not where providers go: a provider-specific **adapter**, whether or not it needs Node, lives at `./providers/*`.
 
-The opt-in runtime subpaths exempt from mandatory Web-standard enforcement are `./node`, `./node/*`, `./providers`, `./providers/*`, and `./testing` helpers other than `./testing/store`. Every other subpath, plus `./testing/store`, must be Web-standard. Opt-in subpaths are recognised by their exact key or prefix, not by a `/node` or `/providers` segment elsewhere in the key.
+The opt-in runtime subpaths exempt from mandatory Web-standard enforcement are `./node`, `./node/*`, `./providers`, `./providers/*`, and `./testing`. Every other subpath must be Web-standard. Opt-in subpaths are recognised by their exact key or prefix, not by a `/node` or `/providers` segment elsewhere in the key.
 
 Source layout mirrors the declared `exports` map:
 
@@ -73,9 +73,9 @@ Runtime-conditional `"node"` / `"bun"` vs. `"default"` exports—specifically `@
 
 Runtime **seams**, tier rules, store isolation, and naming rules are enforced by the root `tests/` Vitest suite (`bun run test:boundaries`), which runs as part of `bun run validate` alongside Biome/Ultracite, Sherif, TypeScript, and Knip:
 
-- `tests/web-standard.test.ts` audits every portable subpath of every package under `packages/*` (plus `@foundry/core/testing/storage` and `@foundry/models`'s `./providers/gateway` and `./providers/vercel`), so a new package or non-opt-in subpath is audited by default. Portable code must not import Node/Bun built-ins, opt-in subpaths, or unguarded Node/Bun globals (`process`, `Buffer`, `Bun`, `__dirname`, `__filename`, `setImmediate`, `import.meta.dirname`, `import.meta.filename`).
+- `tests/web-standard.test.ts` audits every portable subpath of every package under `packages/*` (plus `@foundry/models`'s `./providers/gateway` and `./providers/vercel`), so a new package or non-opt-in subpath is audited by default. Portable code must not import Node/Bun built-ins, opt-in subpaths, or unguarded Node/Bun globals (`process`, `Buffer`, `Bun`, `__dirname`, `__filename`, `setImmediate`, `import.meta.dirname`, `import.meta.filename`).
 - `tests/package-tiers.test.ts` enforces that every package under `packages/*` is classified in `PACKAGE_TIERS`, dependencies are strictly downward/same-tier and acyclic, no package depends on `@foundry/*` outside `packages/*`, and cross-package isolation rules hold (such as `@foundry/agents` independence from `@foundry/workflows` and `@foundry/sandbox`, `microsandbox` confinement, and `@foundry/modules`'s type-only `@foundry/sandbox` seam).
-- `tests/export-layout.test.ts` rejects wildcard exports, enforces that every runtime export target mirrors `./src/<subpath>.ts` or `./src/<subpath>/index.ts` (with the sole permitted divergence for `@foundry/lib`'s `./async-scope` `node`/`bun` conditions) and exists on disk, and rejects exported `*Manager`, `*System` (except `*FileSystem`), and `InMemory*` names outside `test/` and `testing/`.
+- `tests/export-layout.test.ts` rejects wildcard exports, requires `./testing` to target `./src/test/helpers/index.ts`, enforces that every runtime export target mirrors `./src/<subpath>.ts` or `./src/<subpath>/index.ts` (with the sole permitted divergence for `@foundry/lib`'s `./async-scope` `node`/`bun` conditions) and exists on disk, and rejects exported `*Manager`, `*System` (except `*FileSystem`), and `InMemory*` names outside `test/`.
 - `tests/store-isolation.test.ts` enforces that `drizzle-orm` is an optional peer dependency and confined to `store/sqlite.ts` and `store/tables.ts` (and `packages/lib/src/sqlite.ts`), and that `@libsql/*` is never imported in production package source.
 
 Every package migration removes `node:*` imports and unguarded runtime globals from `.` and `./store/memory` without reintroducing them.

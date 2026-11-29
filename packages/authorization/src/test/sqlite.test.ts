@@ -14,10 +14,7 @@ import {
 import type { AuthorizationStoreWrite } from "@foundry/authorization/store";
 import { SqliteAuthorizationStore } from "@foundry/authorization/store/sqlite";
 import { SQLITE_D1_MAX_PARAMETERS, UNSTORABLE_TEXT } from "@foundry/lib/sqlite";
-import {
-  type ChildScript,
-  startScript,
-} from "@foundry/lib/testing/child-script";
+import { type ChildScript, startScript } from "@foundry/lib/testing";
 import { describe, expect, test } from "vitest";
 import { libsqlDatabases } from "./helpers/sqlite";
 

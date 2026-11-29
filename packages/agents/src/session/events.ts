@@ -1,5 +1,6 @@
 import type {
   AgentApprovalRequest,
+  DeferredQuestionRequest,
   HarnessActivityEvent,
   HarnessToolEvent,
 } from "@foundry/core/agents";
@@ -21,11 +22,17 @@ export interface AgentApprovalResponse {
   scope?: "once" | "always";
 }
 
-export type SessionTurnOutcome = "complete" | "awaiting-approval" | "failed";
+export type SessionTurnOutcome =
+  | "complete"
+  | "awaiting-approval"
+  | "awaiting-question"
+  | "yielded"
+  | "failed";
 
 export type SessionEvent =
   | { type: "harness-activity"; event: HarnessActivityEvent }
   | { type: "harness-tool"; event: HarnessToolEvent }
+  | ({ type: "harness-question-request" } & DeferredQuestionRequest)
   | { type: "text-delta"; delta: string }
   | { type: "reasoning-delta"; delta: string }
   | {
@@ -52,6 +59,7 @@ export interface StreamHandlers {
   onFinish?: (event: { message: SessionMessage; usage: SessionUsage }) => void;
   onHarnessActivity?: (event: HarnessActivityEvent) => void;
   onHarnessTool?: (event: HarnessToolEvent) => void;
+  onQuestionRequest?: (event: DeferredQuestionRequest) => void;
   onReasoning?: (delta: string) => void;
   onText?: (delta: string) => void;
   onToolCall?: (event: {

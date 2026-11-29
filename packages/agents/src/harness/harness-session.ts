@@ -1,11 +1,13 @@
 import type { Authorization } from "@foundry/authorization";
 import type {
+  DeferredQuestionRequest,
   HarnessActivityEvent,
   HarnessCapabilities,
   HarnessPermissionProfile,
   HarnessQuestionCallback,
   HarnessToolEvent,
   ModelRoute,
+  SessionExpiredError,
 } from "@foundry/core/agents";
 import type { JsonValue } from "@foundry/lib/json";
 import type { Output, ToolSet } from "ai";
@@ -17,11 +19,14 @@ import type {
   SessionStream,
 } from "../session/events";
 import type { SessionStore } from "../store";
+import type { PartPolicy } from "./part-policy";
 import type { TurnOptions } from "./session-harness";
+import type { TurnLease } from "./turn-gate";
 
 export interface HarnessSession {
   readonly capabilities: HarnessCapabilities;
   close?(): Promise<void>;
+  detach?(): Promise<void>;
   generate<OUTPUT extends Output.Output = never>(
     input: SessionInput,
     options?: TurnOptions<OUTPUT>
@@ -36,6 +41,13 @@ export interface HarnessSession {
     input: SessionInput,
     options?: TurnOptions<OUTPUT>
   ): SessionStream<OUTPUT>;
+}
+
+export interface SessionExpiredContext {
+  readonly driverId: string;
+  readonly error: SessionExpiredError;
+  readonly nativeSessionId: string;
+  readonly sessionId: string;
 }
 
 export interface HarnessAuthoritySettings {
@@ -64,12 +76,26 @@ export interface HarnessAuthoritySettings {
   store: SessionStore;
 }
 
-export interface DriverSessionSettings extends HarnessAuthoritySettings {
+export interface DriverSessionSettings
+  extends HarnessAuthoritySettings,
+    PartPolicy {
+  clock?: () => number;
+  maxBuffer?: number;
   model: ModelRoute;
   onActivity?: (event: HarnessActivityEvent) => void | Promise<void>;
+  onQuestionRequest?: (
+    request: DeferredQuestionRequest
+  ) => void | Promise<void>;
+  onSessionExpired?: (
+    context: SessionExpiredContext
+  ) => SessionInput | undefined | Promise<SessionInput | undefined>;
   onToolEvent?: (event: HarnessToolEvent) => void;
   parentActivityId?: string;
   question?: HarnessQuestionCallback;
+  questionMode?: "live" | "deferred";
+  recoverExpiredSession?: boolean;
   sessionId?: string;
   tools?: ToolSet;
+  turnBudgetMs?: number;
+  turnLease?: TurnLease;
 }

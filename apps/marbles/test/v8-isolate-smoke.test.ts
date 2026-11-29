@@ -11,6 +11,7 @@ const MARBLES_DIST_LIB = resolve(import.meta.dirname, "../dist/lib.js");
 const VIRTUAL_ENTRY = resolve(import.meta.dirname, "__v8-isolate-smoke__.ts");
 
 const SMOKE_ENTRY = `
+import type { HarnessTurnDriver } from "@foundry/core/agents";
 import {
   isHarnessQuestionTool,
   markHarnessQuestionExecutor,
@@ -24,7 +25,7 @@ import {
 import {
   casStorageChecks,
   coreStorageChecks,
-} from "@foundry/core/testing/storage";
+} from "@foundry/core/testing";
 import { withAbort } from "@foundry/lib/abort";
 import { sha256Hex } from "@foundry/lib/digest";
 import { TypedEmitter } from "@foundry/lib/emitter";
@@ -77,7 +78,18 @@ import {
   spendCap,
   window as usageWindow,
 } from "@foundry/usage/provider";
-import { Models, formatSelection } from "@foundry/models";
+import {
+  configureModelObservability,
+  formatSelection,
+  Models,
+} from "@foundry/models";
+import { createCodexDriver } from "@foundry/models/drivers/codex";
+import { createPiDriver } from "@foundry/models/drivers/pi";
+import {
+  gatewayModels,
+  gatewayProvider,
+} from "@foundry/models/providers/gateway";
+import { vercelModels, vercelProvider } from "@foundry/models/providers/vercel";
 import {
   directory,
   Workspaces,
@@ -97,16 +109,25 @@ import { Authorization, withPermit } from "@foundry/authorization";
 import { MemoryAuthorizationStore } from "@foundry/authorization/store/memory";
 import { deriveAvailability, Tasks } from "@foundry/tasks";
 import { MemoryTaskStore } from "@foundry/tasks/store/memory";
-import { Sessions } from "@foundry/agents";
+import { SessionHarness, Sessions } from "@foundry/agents";
+import {
+  createDriverSession,
+  createHarnessPermission,
+  reduceHarnessActivities,
+} from "@foundry/agents/harness";
+import { McpClient } from "@foundry/agents/mcp";
+import { compact } from "@foundry/agents/session";
+import { createSkillRegistry, defineSkill } from "@foundry/agents/skills";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
 import { normalizeSandboxPath } from "@foundry/sandbox";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
-import { Workflow } from "@foundry/workflows";
+import { Step, Workflow, workflowHandler } from "@foundry/workflows";
 import {
   claimRun,
   deleteJob,
   enqueueJob,
   nextWakeAt,
+  Queue,
   recoverExpiredLeases,
   renewLease,
   resolveSuspension,
@@ -114,6 +135,7 @@ import {
   yieldRun,
 } from "@foundry/queue";
 import { createQueueClient } from "@foundry/queue/client";
+import { QueueStore } from "@foundry/queue/store";
 import { makeMemoryQueueStore } from "@foundry/queue/store/memory";
 import {
   DEFAULT_CLAIM_TTL_MS,
@@ -126,7 +148,7 @@ import {
 } from "@foundry/scheduling";
 import { statelessQueueDispatch } from "@foundry/scheduling/queue";
 import { makeMemoryScheduleStore } from "@foundry/scheduling/store/memory";
-import { Effect, Exit } from "effect";
+import { Effect, Exit, Layer } from "effect";
 import { defineWorkspace, step, workflow } from ${JSON.stringify(MARBLES_DIST_INDEX)};
 import {
   CommandError,
@@ -337,8 +359,94 @@ globalThis.__smokeResult = (async () => {
     snapshotName: usageSnapshot.name,
   };
 
-  const models = new Models();
+  const gwDiscovered = await gatewayModels(
+    {
+      baseURL: "https://gw.test/v1",
+      fetch: async (_url, init) => {
+        const auth = (init?.headers as Record<string, string> | undefined)?.["x-vpc-token"];
+        return new Response(
+          JSON.stringify({ data: auth === "ok" ? [{ id: "openai/gpt-5-mini" }] : [] }),
+          { headers: { "content-type": "application/json" }, status: 200 }
+        );
+      },
+      headers: async () => ({ "x-vpc-token": "ok" }),
+      timeoutMs: 5000,
+    }
+  );
+  const gwProvider = gatewayProvider({
+    config: {
+      baseURL: "https://gw.test/v1",
+      fetch: async () => new Response("{}", { status: 200 }),
+      headers: async () => ({ "x-vpc-token": "ok" }),
+    },
+    models: gwDiscovered,
+  });
+  const vcDiscovered = await vercelModels(
+    {
+      baseURL: "https://vc.test/v1",
+      fetch: async () =>
+        new Response(
+          JSON.stringify({ data: [{ id: "openai/gpt-5-mini", type: "language" }] }),
+          { headers: { "content-type": "application/json" }, status: 200 }
+        ),
+      headers: async () => ({ "x-oidc": "tok" }),
+      timeoutMs: 5000,
+    }
+  );
+  const vcProvider = vercelProvider({
+    config: {
+      apiKey: "vc-key",
+      baseURL: "https://vc.test/v1",
+      fetch: async () => new Response("{}", { status: 200 }),
+      headers: async () => ({ "x-oidc": "tok" }),
+    },
+    models: vcDiscovered,
+  });
+  let observedEvents = 0;
+  configureModelObservability({
+    enabled: true,
+    logger: {
+      drain: () => {
+        observedEvents += 1;
+      },
+      silent: true,
+    },
+  });
+  const models = new Models({ providers: [gwProvider, vcProvider] });
+  const modelObs = models.beginTurnObservation({
+    model: "openai/gpt-5-mini",
+    provider: "gateway",
+  });
+  modelObs?.emit();
+  const codexDriver = createCodexDriver({
+    agentId: "iso-agent",
+    binPath: "/opt/codex",
+    cwd: "/workspace",
+    modelId: "gpt-5-mini",
+    spawn: async () => {
+      throw new Error("not spawned in smoke");
+    },
+  });
+  const piDriver = createPiDriver({
+    agentId: "iso-agent",
+    binPath: "/opt/pi",
+    cwd: "/workspace",
+    modelId: "openai/gpt-5-mini",
+    spawn: async () => {
+      throw new Error("not spawned in smoke");
+    },
+    writeExtension: async () => "/tmp/ext.mjs",
+  });
   const formattedModel = formatSelection({ model: "gpt-5", provider: "openai" });
+  const modelsChecks = {
+    codexDriverId: codexDriver.id,
+    gatewayAvailable: gwProvider.available,
+    gatewayDiscovered: gwDiscovered.length,
+    observed: modelObs !== null && observedEvents === 1,
+    piDriverId: piDriver.id,
+    vercelAvailable: vcProvider.available,
+    vercelDiscovered: vcDiscovered.length,
+  };
 
   const createVirtualMemoryFs = (
     initial: Record<string, string | Uint8Array>,
@@ -654,8 +762,236 @@ globalThis.__smokeResult = (async () => {
     readyCount: readyBefore.items.length,
   };
 
-  const sessions = new Sessions({ store: new MemorySessionStore() });
+  const agentStore = new MemorySessionStore();
+  const sessions = new Sessions({ store: agentStore });
   const session = await sessions.createSession({ title: "isolate session" });
+
+  const makeMockModel = (replyText: string) => ({
+    doGenerate: async () => ({
+      content: [{ text: replyText, type: "text" as const }],
+      finishReason: { raw: "stop", unified: "stop" as const },
+      usage: {
+        inputTokens: { cacheRead: undefined, cacheWrite: undefined, noCache: 5, total: 5 },
+        outputTokens: { reasoning: undefined, text: 5, total: 5 },
+      },
+      warnings: [],
+    }),
+    doStream: async () => ({
+      stream: new ReadableStream({
+        start(controller) {
+          controller.enqueue({ id: "t1", type: "text-start" });
+          controller.enqueue({ delta: replyText, id: "t1", type: "text-delta" });
+          controller.enqueue({ id: "t1", type: "text-end" });
+          controller.enqueue({
+            finishReason: { raw: "stop", unified: "stop" },
+            type: "finish",
+            usage: {
+              inputTokens: { cacheRead: undefined, cacheWrite: undefined, noCache: 5, total: 5 },
+              outputTokens: { reasoning: undefined, text: 5, total: 5 },
+            },
+          });
+          controller.close();
+        },
+      }),
+    }),
+    modelId: "iso-model",
+    provider: "iso",
+    specificationVersion: "v4" as const,
+    supportedUrls: {},
+  });
+
+  type SmokeModel = ConstructorParameters<typeof SessionHarness>[0]["model"];
+  const mockModel = (replyText: string): SmokeModel =>
+    makeMockModel(replyText) as unknown as SmokeModel;
+
+  const harnessTurn1 = new SessionHarness({
+    model: mockModel("hello from isolate 1"),
+    sessionId: session.id,
+    store: agentStore,
+  });
+  const reply1 = await harnessTurn1.generate("turn 1");
+  await harnessTurn1.detach();
+
+  const harnessTurn2 = new SessionHarness({
+    model: mockModel("hello from isolate 2"),
+    sessionId: session.id,
+    store: agentStore,
+  });
+  const reply2 = await harnessTurn2.generate("turn 2");
+  await harnessTurn2.detach();
+
+  const compacted = await compact(
+    agentStore,
+    { summarize: async () => "isolate summary" },
+    session.id,
+    reply2.id
+  );
+  const activeAfterCompact = await sessions.activeMessages(session.id);
+
+  const driverStore = new MemorySessionStore();
+  const seenNativeIds: (string | undefined)[] = [];
+  const makeIsoDriver = (): HarnessTurnDriver => ({
+    capabilities: { detach: true, interruption: true, resume: true, steering: false },
+    detach: async () => undefined,
+    id: "iso-driver",
+    async run(opts) {
+      seenNativeIds.push(opts.nativeSessionId);
+      await opts.onSessionId(opts.nativeSessionId ?? "iso-native-1");
+      await opts.onActivity({
+        id: "sb-watch",
+        kind: "watch",
+        lifetime: "sandbox",
+        status: "running",
+        title: "Watch",
+      });
+      return {
+        async *[Symbol.asyncIterator]() {
+          yield { id: "d1", text: "driver-ok", type: "text-delta" as const };
+        },
+      };
+    },
+  });
+  const driverAuth = new Authorization({ store: new MemoryAuthorizationStore() });
+  const driverSettings = {
+    agentId: "iso-agent",
+    authorization: driverAuth,
+    model: { harness: "iso-driver", id: "iso-model" },
+    profile: {
+      allowedTools: [],
+      disallowedTools: [],
+      maxSteps: 8,
+      mode: "scheduled" as const,
+      unresolved: "ask" as const,
+    },
+    sessionId: "iso-driver-session",
+    store: driverStore,
+  };
+  const driverSession1 = createDriverSession(driverSettings, makeIsoDriver());
+  await driverSession1.generate("first driver turn");
+  await driverSession1.detach?.();
+  const driverSession2 = createDriverSession(driverSettings, makeIsoDriver());
+  await driverSession2.generate("second driver turn");
+  await driverSession2.detach?.();
+  const sandboxActivityStatus = reduceHarnessActivities(
+    await driverStore.listMessages("iso-driver-session")
+  )[0]?.status;
+
+  const permCheck = createHarnessPermission(driverSettings);
+  const permDecision = await permCheck({
+    input: { cmd: "ls" },
+    sessionId: "iso-driver-session",
+    signal: new AbortController().signal,
+    toolCallId: "iso-tc-1",
+    toolName: "Bash",
+  });
+
+  const skillRegistry = createSkillRegistry([
+    defineSkill({
+      manifest: "---\\nname: iso-skill\\ndescription: Isolate test skill\\n---\\nRun checks.",
+    }),
+  ]);
+  const loadedSkill = skillRegistry.get("iso-skill");
+
+  let mcpToolNames: string[] = [];
+  let mcpStatus = "off";
+  const mockMcpFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url.startsWith("https://mcp.isolate.test/")) {
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "GET") {
+        return new Response(null, { status: 405 });
+      }
+      const bodyText = typeof init?.body === "string" ? init.body : "";
+      if (!bodyText) {
+        return new Response(null, { status: 204 });
+      }
+      const rpc = JSON.parse(bodyText) as {
+        id?: number | string;
+        method?: string;
+        params?: { protocolVersion?: string };
+      };
+      const jsonResponse = (payload: unknown) => {
+        const text = JSON.stringify(payload);
+        return {
+          headers: new Headers({ "content-type": "application/json" }),
+          json: async () => JSON.parse(text),
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          text: async () => text,
+        } as unknown as Response;
+      };
+      if (rpc.method === "initialize") {
+        return jsonResponse({
+          id: rpc.id,
+          jsonrpc: "2.0",
+          result: {
+            capabilities: { tools: {} },
+            protocolVersion: rpc.params?.protocolVersion ?? "2026-07-28",
+            serverInfo: { name: "iso-mcp", version: "1.0.0" },
+          },
+        });
+      }
+      if (rpc.method === "tools/list") {
+        return jsonResponse({
+          id: rpc.id,
+          jsonrpc: "2.0",
+          result: {
+            tools: [
+              {
+                description: "Ping",
+                inputSchema: { properties: {}, type: "object" },
+                name: "ping",
+              },
+            ],
+          },
+        });
+      }
+      if (rpc.id !== undefined) {
+        return jsonResponse({
+          error: { code: -32601, message: "Method not found" },
+          id: rpc.id,
+          jsonrpc: "2.0",
+        });
+      }
+      return new Response(null, { status: 202 });
+    }
+    throw new Error(\`Unexpected MCP fetch URL: \${url}\`);
+  }) as typeof fetch;
+  const mcp = new McpClient(
+    {
+      enabled: true,
+      id: "iso",
+      transport: {
+        kind: "remote",
+        protocol: "http",
+        url: "https://mcp.isolate.test/mcp",
+      },
+    },
+    {
+      connectTimeoutMs: 5000,
+      fetch: mockMcpFetch,
+      requestTimeoutMs: 5000,
+      resolveHeaders: async () => ({ Authorization: "Bearer iso-token" }),
+    }
+  );
+  await mcp.connect();
+  mcpStatus = mcp.status;
+  mcpToolNames = Object.keys(mcp.tools());
+  await mcp.close();
+
+  const agentsChecks = {
+    activeRolesAfterCompact: activeAfterCompact.map((m) => m.role),
+    compactedCount: compacted?.summarizedIds.length ?? 0,
+    driverResumedNativeIds: seenNativeIds,
+    mcpStatus,
+    mcpToolNames,
+    permBehavior: permDecision.behavior,
+    reply1Status: reply1.status,
+    reply2Status: reply2.status,
+    sandboxActivityStatus,
+    skillLoadedName: loadedSkill?.name,
+  };
 
   const sandboxStore = new MemoryContainerStore();
   const sandboxPath = normalizeSandboxPath("src/index.ts");
@@ -668,6 +1004,134 @@ globalThis.__smokeResult = (async () => {
   });
   const wfOutput = await wf.run();
   await wf.dispose();
+
+  const wfChecks = await Effect.runPromise(
+    Effect.gen(function* () {
+      let stepACalls = 0;
+      const wfQueueStore = yield* makeMemoryQueueStore;
+      const wfLayer = Queue.layer({ syncIntervalMs: 0 }).pipe(
+        Layer.provide(Layer.succeed(QueueStore, wfQueueStore))
+      );
+      const replayOutput = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const queue = yield* Queue;
+          yield* queue.register(
+            "iso-replay",
+            workflowHandler(() =>
+              Step.create<null, { readonly a: number; readonly b: number }>({
+                execute: async (_input, ctx) => {
+                  await ctx.next();
+                  return {
+                    a: ctx.resultOf<number>("stepA") ?? 0,
+                    b: ctx.resultOf<number>("stepB") ?? 0,
+                  };
+                },
+                input: null,
+                name: "iso-replay",
+              })
+                .step<null, number>({
+                  execute: async () => {
+                    stepACalls += 1;
+                    return 10;
+                  },
+                  input: null,
+                  name: "stepA",
+                })
+                .step<null, number>({
+                  execute: async (_input, ctx) => {
+                    const delta = await ctx.suspend<number>({
+                      kind: "approval",
+                      name: "approve",
+                      reason: "need approval",
+                      request: { step: "stepB" },
+                    });
+                    return (ctx.resultOf<number>("stepA") ?? 0) + delta;
+                  },
+                  input: null,
+                  name: "stepB",
+                })
+            )
+          );
+          const job = yield* queue.submit({ handler: { name: "iso-replay" } });
+          let pending = yield* queue.listSuspensions({ state: "pending" });
+          for (let attempt = 0; attempt < 50 && pending.length === 0; attempt += 1) {
+            yield* Effect.sleep(5);
+            pending = yield* queue.listSuspensions({ state: "pending" });
+          }
+          const suspension = pending[0];
+          if (suspension === undefined) {
+            throw new Error("expected pending suspension in isolate replay test");
+          }
+          yield* queue.resolveSuspension(suspension.id, 32, {
+            expectedRevision: suspension.revision,
+          });
+          const settled = yield* queue.awaitJob(job.id);
+          return settled.state.kind === "complete" ? settled.state.output : null;
+        }).pipe(Effect.provide(wfLayer))
+      );
+
+      let stepSignalAborted = false;
+      const abortController = new AbortController();
+      const abortHandler = workflowHandler(() =>
+        Step.create<null, string>({
+          execute: (_input, ctx) =>
+            new Promise<string>((_resolve, reject) => {
+              ctx.signal.addEventListener(
+                "abort",
+                () => {
+                  stepSignalAborted = ctx.signal.aborted;
+                  reject(new Error("step-aborted"));
+                },
+                { once: true }
+              );
+              setTimeout(() => abortController.abort("isolate-abort"), 0);
+            }),
+          input: null,
+          name: "iso-abort",
+        })
+      );
+      const abortExit = yield* Effect.exit(
+        abortHandler({
+          checkpoint: undefined,
+          job: {
+            createdAt: 0,
+            handler: { name: "iso-abort" },
+            id: "jb-iso-abort",
+            input: null,
+            links: {},
+            policy: {},
+            pool: "default",
+            state: { attempt: 1, kind: "active", runId: "rn-iso-abort" },
+          },
+          resolutions: new Map(),
+          run: {
+            attempt: 1,
+            id: "rn-iso-abort",
+            jobId: "jb-iso-abort",
+            pool: "default",
+            revision: 1,
+            startedAt: 0,
+            state: {
+              kind: "running",
+              lease: {
+                claimedAt: 0,
+                owner: { host: "iso", instanceId: "iso-1", pid: 1, started: null },
+              },
+            },
+          },
+          saveCheckpoint: () => Effect.void,
+          signal: abortController.signal,
+        })
+      );
+
+      return {
+        abortFailed: Exit.isFailure(abortExit),
+        replayOutput,
+        stepACalls,
+        stepSignalAborted,
+      };
+    })
+  );
 
   const queueResult = await Effect.runPromise(
     Effect.gen(function* () {
@@ -823,6 +1287,7 @@ globalThis.__smokeResult = (async () => {
   await marblesEngine.dispose();
 
   return {
+    agentsChecks,
     artifactChecks,
     artifactId: createdArtifact.id,
     artifactTablesOk,
@@ -835,6 +1300,7 @@ globalThis.__smokeResult = (async () => {
     libChecks,
     marblesItems: marblesWorkspace.input.definitions?.length ?? 0,
     marblesRunOutput,
+    modelsChecks,
     modelsReady: Array.isArray(models.providers),
     pageItems: page.items,
     parsedArgvCount: parsedArgv.length,
@@ -852,6 +1318,7 @@ globalThis.__smokeResult = (async () => {
     taskId: createdTask.id,
     usageChecks,
     usageReady: usageSnapshot.name === "smoke-account",
+    wfChecks,
     wfOutput,
     workspacesChecks,
   };
@@ -1008,6 +1475,18 @@ describe("Non-Node V8 isolate smoke test", () => {
     const result = runInNodeV8Isolate(code);
 
     expect(result).toMatchObject({
+      agentsChecks: {
+        activeRolesAfterCompact: ["summary", "assistant"],
+        compactedCount: 3,
+        driverResumedNativeIds: [null, "iso-native-1"],
+        mcpStatus: "connected",
+        mcpToolNames: ["iso__ping"],
+        permBehavior: "deny",
+        reply1Status: "complete",
+        reply2Status: "complete",
+        sandboxActivityStatus: "running",
+        skillLoadedName: "iso-skill",
+      },
       artifactChecks: {
         deliveredStatus: 200,
         deliveredText: "world-2",
@@ -1049,6 +1528,15 @@ describe("Non-Node V8 isolate smoke test", () => {
       },
       marblesItems: 2,
       marblesRunOutput: "hi v8",
+      modelsChecks: {
+        codexDriverId: "codex",
+        gatewayAvailable: true,
+        gatewayDiscovered: 1,
+        observed: true,
+        piDriverId: "pi",
+        vercelAvailable: true,
+        vercelDiscovered: 1,
+      },
       modelsReady: true,
       pageItems: ["a", "b"],
       parsedArgvCount: 2,
@@ -1094,6 +1582,12 @@ describe("Non-Node V8 isolate smoke test", () => {
         snapshotName: "smoke-account",
       },
       usageReady: true,
+      wfChecks: {
+        abortFailed: true,
+        replayOutput: { a: 10, b: 42 },
+        stepACalls: 1,
+        stepSignalAborted: true,
+      },
       wfOutput: 42,
       workspacesChecks: {
         createdKind: "saved",

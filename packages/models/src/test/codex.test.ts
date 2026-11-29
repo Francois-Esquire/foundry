@@ -7,6 +7,7 @@ import type {
   HarnessToolEvent,
 } from "@foundry/core/agents";
 import { Models } from "@foundry/models";
+import { createCodexDriver as createPortableCodexDriver } from "@foundry/models/drivers/codex";
 import {
   type CodexDriverOptions,
   codexModels,
@@ -768,33 +769,39 @@ describe("the Codex native driver", () => {
     ][] = [
       [
         "invalid JSON",
-        (codex) => codex.child().stdout.write("secret{\n"),
+        (codex) => codex.child().sendRaw("secret{\n"),
         "Codex app-server emitted invalid JSON.",
       ],
       [
         "oversized frame",
-        (codex) => codex.child().stdout.write("x".repeat(8 * 1024 * 1024 + 1)),
-        "Codex protocol frame exceeded 8 MiB.",
+        (codex) => codex.child().sendRaw("x".repeat(8 * 1024 * 1024 + 1)),
+        "Codex app-server protocol line exceeded size limit.",
       ],
       [
         "exit",
-        (codex) => codex.child().emit("exit", 1, null),
-        "Codex app-server exited.",
+        (codex) => {
+          codex.child().emitExit(1, null);
+          codex.child().closeStdout();
+        },
+        "Codex app-server process exited.",
       ],
       [
         "process error",
-        (codex) => codex.child().emit("error", new Error("secret")),
+        (codex) => codex.child().emitError(new Error("secret")),
         "Codex app-server transport failed.",
       ],
       [
         "stdin error",
-        (codex) => codex.child().stdin.emit("error", new Error("secret")),
-        "Codex stdin transport failed.",
+        (codex) => {
+          codex.child().failNextWrite(new Error("secret"));
+          codex.driver.steer?.("trigger").catch(() => undefined);
+        },
+        "Codex app-server stdin transport failed.",
       ],
       [
         "stdout error",
-        (codex) => codex.child().stdout.emit("error", new Error("secret")),
-        "Codex stdout transport failed.",
+        (codex) => codex.child().errorStdout(new Error("secret")),
+        "Codex app-server stdout transport failed.",
       ],
       [
         "host failure",
@@ -819,7 +826,7 @@ describe("the Codex native driver", () => {
           signal: abort.signal,
         })
       );
-      codex.child().stdout.write("\n");
+      codex.child().sendRaw("\n");
       misbehave(codex);
       if (name === "turn aborted") {
         abort.abort();
@@ -831,6 +838,7 @@ describe("the Codex native driver", () => {
         { error: new Error(message), type: "error" },
       ])
     );
+    expect(JSON.stringify(outcomes)).not.toContain("secret");
 
     class RefusingAppServer extends FakeAppServer {
       override send(message: Message): void {
@@ -1204,6 +1212,79 @@ describe("the Codex native driver", () => {
     expect(codex.children, "one app-server").toHaveLength(1);
     await codex.driver.close?.();
     expect(latest("child")?.status, "unknown once closed").toBe("unknown");
+  });
+
+  it("decodes split UTF-8 frames and drains queued frames on early exit over portable Web streams", async () => {
+    const encoder = new TextEncoder();
+    const scheduled = {
+      allowedTools: ["Read"],
+      disallowedTools: [],
+      maxSteps: 4,
+      mode: "scheduled" as const,
+      unresolved: "deny" as const,
+    };
+
+    const splitChild = new FakeAppServer();
+    const splitDriver = createPortableCodexDriver({
+      agentId: "agent-1",
+      binPath: "/opt/codex",
+      cwd: "/workspace",
+      modelId: "gpt-5",
+      spawn: async () => splitChild,
+    });
+    const splitStream = await splitDriver.run(
+      runOptions({ profile: scheduled })
+    );
+    const splitCollected = collect(splitStream);
+    const frame = encoder.encode(
+      `${JSON.stringify({
+        method: "item/agentMessage/delta",
+        params: { delta: "héllo 🚀", itemId: "m1" },
+      })}\n`
+    );
+    const splitAt = frame.indexOf(0xf0) + 2;
+    splitChild.sendBytes(frame.slice(0, splitAt));
+    splitChild.sendBytes(frame.slice(splitAt));
+    splitChild.send({
+      method: "turn/completed",
+      params: { turn: { id: "turn-1", status: "completed" } },
+    });
+    expect(await splitCollected, "split UTF-8 frame").toContainEqual({
+      id: "m1",
+      text: "héllo 🚀",
+      type: "text-delta",
+    });
+
+    const drainChild = new FakeAppServer();
+    const drainDriver = createPortableCodexDriver({
+      agentId: "agent-1",
+      binPath: "/opt/codex",
+      cwd: "/workspace",
+      modelId: "gpt-5",
+      spawn: async () => drainChild,
+    });
+    const drainStream = await drainDriver.run(
+      runOptions({ profile: scheduled })
+    );
+    const drainCollected = collect(drainStream);
+    drainChild.send({
+      method: "item/agentMessage/delta",
+      params: { delta: "final ", itemId: "m1" },
+    });
+    drainChild.send({
+      method: "item/agentMessage/delta",
+      params: { delta: "answer", itemId: "m1" },
+    });
+    drainChild.send({
+      method: "turn/completed",
+      params: { turn: { id: "turn-1", status: "completed" } },
+    });
+    drainChild.emitExit(0, null);
+    drainChild.closeStdout();
+    expect(await drainCollected, "queued frames drained on exit").toEqual([
+      { id: "m1", text: "final ", type: "text-delta" },
+      { id: "m1", text: "answer", type: "text-delta" },
+    ]);
   });
 });
 

@@ -32,10 +32,10 @@ export default defineConfig({
   test: {
     exclude: ["test/**/*.integration.test.ts", "test/package.test.ts"],
     execArgv: ["--no-install"],
-    globalSetup: ["test/helpers/migrations.ts", "test/helpers/setup.ts"],
+    globalSetup: ["test/setup.global.ts"],
     globals: true,
     include: ["test/**/*.test.{ts,tsx}"],
     server: { deps: { inline: ["zod"] } },
-    setupFiles: ["test/helpers/guard.ts"],
+    setupFiles: ["test/setup.ts"],
   },
 });
