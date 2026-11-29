@@ -92,24 +92,48 @@ async function skillsIn(dirs: readonly string[]): Promise<Skill[]> {
   return read.filter((skill): skill is Skill => skill !== null);
 }
 
-async function loadRoots(roots: SkillRoots): Promise<Skill[]> {
+async function skillDirPaths(roots: SkillRoots): Promise<string[]> {
   const folders = [
     ...HOME_SKILL_DIRS.map((dir) => resolve(roots.home, dir)),
     ...WORKSPACE_SKILL_DIRS.map((dir) => resolve(roots.workspace, dir)),
   ];
-  const found: Skill[] = [];
+  const dirs: string[] = [];
   for (const root of folders) {
     const entries = await readdir(root, { withFileTypes: true }).catch(
       () => []
     );
-    const dirs = entries
+    const found = entries
       .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
       .map((entry) => entry.name)
       .sort()
       .map((name) => join(root, name));
-    found.push(...(await skillsIn(dirs)));
+    dirs.push(...found);
   }
-  return found;
+  return dirs;
+}
+
+async function readSkillName(dir: string): Promise<string | null> {
+  const manifest = await readFile(join(dir, SKILL_MANIFEST), "utf8").catch(
+    () => null
+  );
+  if (manifest === null) {
+    return null;
+  }
+  return defineSkill({ fallbackName: basename(dir), manifest }).name;
+}
+
+export async function discoverSkillNames(
+  roots: SkillRoots
+): Promise<ReadonlySet<string>> {
+  const dirs = await skillDirPaths(roots);
+  const names = await Promise.all(dirs.map((dir) => readSkillName(dir)));
+  return new Set(
+    names.filter((name): name is string => name !== null && name.length > 0)
+  );
+}
+
+async function loadRoots(roots: SkillRoots): Promise<Skill[]> {
+  return await skillsIn(await skillDirPaths(roots));
 }
 
 async function addGlob(glob: string, roots: SkillRoots): Promise<Skill[]> {
@@ -127,7 +151,10 @@ async function addGlob(glob: string, roots: SkillRoots): Promise<Skill[]> {
   return skillsIn(dirs);
 }
 
-export type SkillResolver = (set?: SkillSet) => Promise<Skill[]>;
+export type SkillResolver = (
+  set?: SkillSet,
+  workspace?: string
+) => Promise<Skill[]>;
 
 function applyPick(skills: Map<string, Skill>, names: readonly string[]): void {
   const missing = names.filter((name) => !skills.has(name));
@@ -184,21 +211,25 @@ function opKey(op: SkillOp): unknown {
 
 export function skillResolver(roots: SkillRoots): SkillResolver {
   const cache = new Map<string, Promise<Skill[]>>();
-  async function resolveSet(set: SkillSet): Promise<Skill[]> {
+  async function resolveSet(
+    set: SkillSet,
+    workspace: string
+  ): Promise<Skill[]> {
+    const activeRoots: SkillRoots = { home: roots.home, workspace };
     const skills = new Map<string, Skill>();
     for (const op of set.ops) {
-      await applyOp(skills, op, roots);
+      await applyOp(skills, op, activeRoots);
     }
     return [...skills.values()];
   }
-  return (set) => {
+  return (set, workspace = roots.workspace) => {
     if (!set) {
       return Promise.resolve([]);
     }
-    const key = JSON.stringify(set.ops.map(opKey));
+    const key = JSON.stringify([workspace, set.ops.map(opKey)]);
     let pending = cache.get(key);
     if (!pending) {
-      pending = resolveSet(set);
+      pending = resolveSet(set, workspace);
       cache.set(key, pending);
     }
     return pending;

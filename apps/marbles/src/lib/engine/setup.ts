@@ -153,7 +153,7 @@ export function agentsOf(
     readonly agentIdOf?: (
       agent: AgentLike<Output.Output>
     ) => string | undefined;
-    readonly declaredAgents?: () => ReadonlySet<string>;
+    readonly declaredAgents?: () => ReadonlySet<string> | undefined;
     readonly authorization: Authorization;
     readonly automations: AutomationService;
     readonly catalog?: ModelsDevCatalogSource;
@@ -200,6 +200,9 @@ export function agentsOf(
     models,
     observe: (runId, observation) =>
       parts.executions.observe(runId, observation),
+    ...(options.promptSources === undefined
+      ? {}
+      : { promptSources: options.promptSources }),
     requireProviders: () => providers?.require(),
     ...(options.sandboxGuest === undefined
       ? {}
