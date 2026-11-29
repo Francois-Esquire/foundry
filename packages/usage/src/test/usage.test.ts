@@ -1,4 +1,16 @@
-import { billingAccount, type Consumption } from "@foundry/usage";
+import { appendFile, chmod, mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+import {
+  billingAccount,
+  createUsage,
+  meteredAccount,
+  type Snapshot,
+} from "@foundry/usage";
+import {
+  createCatalogPricing,
+  createModelsDevFeed,
+} from "@foundry/usage/pricing";
 import {
   balance,
   credits,
@@ -7,509 +19,1136 @@ import {
   spendCap,
   window,
 } from "@foundry/usage/provider";
-import { anthropic } from "@foundry/usage/providers/anthropic";
-import { openai } from "@foundry/usage/providers/openai";
-import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
+import { createAnthropic } from "@foundry/usage/providers/anthropic";
+import { createOpenAI } from "@foundry/usage/providers/openai";
+import { describe, expect, it, vi } from "vitest";
 
-import { createUsage } from "../usage";
-
-declare module "@foundry/usage" {
-  interface ProviderDetails {
-    readonly fake?: { readonly tier: string };
-  }
-}
+import CODEX_PRO from "./fixtures/codex-pro.json";
+import { fakeClaude, liveUsage } from "./helpers/fake-claude";
+import { codexSpawn } from "./helpers/fake-codex";
+import { fakeFetch } from "./helpers/fetch";
+import { tempHome, touch, writeJsonl } from "./helpers/home";
+import { MODELS_DEV_PAYLOAD } from "./helpers/setup";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-const NOW = new Date("2026-10-29T12:00:00Z");
-const IN_TWO_HOURS = new Date(NOW.getTime() + 2 * HOUR);
+const NOW = new Date("2026-10-26T20:00:00Z");
+const RECENT = new Date(NOW.getTime() - HOUR);
 
-const reading = (id: string): Reading => ({
-  details: { fake: { tier: "gold" } },
-  identity: { id, plan: "max" },
-  limits: [window.weekly({ resetsAt: IN_TWO_HOURS, usedPercent: 53 })],
+const claudeTurn = (
+  id: string,
+  session: string,
+  usage: Record<string, unknown>,
+  timestamp = "2026-10-26T10:00:00Z",
+  model = "claude-sonnet-4-5"
+) => ({
+  message: { id: `msg_${id}`, model, usage },
+  requestId: `req_${id}`,
+  sessionId: session,
+  timestamp,
+  type: "assistant",
 });
 
-const history = (since: Date, session: string): Consumption => ({
-  bySession: [{ model: "m", quantities: { outputTokens: 10 }, session }],
-  since,
-  total: { outputTokens: 10 },
+const codexLine = (type: string, at: string, payload: unknown) => ({
+  payload,
+  timestamp: at,
+  type,
 });
 
-interface FakeOptions {
-  readonly id?: string;
-  readonly limits?: (dir: string) => Promise<Reading> | Reading;
-  readonly signedIn?: boolean;
-}
+const tokens = (input: number, cached: number, output: number) => ({
+  cached_input_tokens: cached,
+  input_tokens: input,
+  output_tokens: output,
+  reasoning_output_tokens: 0,
+});
 
-const fakeProvider = (options: FakeOptions = {}) => {
-  const asked = { detect: 0, history: [] as Date[], limits: [] as string[] };
-  const provider = defineProvider({
-    credential: ({ dir }: { readonly dir?: string }) => dir ?? "default",
-    detect: async () => {
-      asked.detect += 1;
-      return options.signedIn === false ? undefined : {};
-    },
-    history: async (dir, since) => {
-      asked.history.push(since);
-      return history(since, dir);
-    },
-    id: options.id ?? "fake",
-    limits: async (dir) => {
-      asked.limits.push(dir);
-      return (await options.limits?.(dir)) ?? reading(dir);
-    },
+const tokenCount = (at: string, last: unknown, total: unknown) =>
+  codexLine("event_msg", at, {
+    info: { last_token_usage: last, total_token_usage: total },
+    type: "token_count",
   });
-  return { asked, provider };
+
+const writeClaudeHistory = async (home: string) => {
+  const projects = join(home, ".claude", "projects");
+  const big = claudeTurn("a1", "s1", {
+    cache_creation_input_tokens: 400_000,
+    cache_read_input_tokens: 2_000_000,
+    input_tokens: 1_000_000,
+    output_tokens: 100_000,
+    output_tokens_details: { thinking_tokens: 20_000 },
+  });
+  const main = join(projects, "-repo", "s1.jsonl");
+  await writeJsonl(main, [
+    { message: { content: "hi" }, type: "user" },
+    big,
+    big,
+    claudeTurn("old", "s1", { input_tokens: 9 }, "2026-10-21T00:00:00Z"),
+    claudeTurn("syn", "s1", { input_tokens: 9 }, undefined, "<synthetic>"),
+  ]);
+  await appendFile(main, '{"usage": not json\n');
+  await writeJsonl(
+    join(projects, "-repo", "s1", "subagents", "agent-a.jsonl"),
+    [claudeTurn("a2", "s1", { input_tokens: 200_000, output_tokens: 0 })],
+    RECENT
+  );
+  await writeJsonl(
+    join(projects, "-other", "s2.jsonl"),
+    [
+      claudeTurn("b1", "s2", {
+        output_tokens: 1_000_000,
+        output_tokens_details: { thinking_tokens: 1_500_000 },
+      }),
+    ],
+    RECENT
+  );
+  await writeJsonl(
+    join(projects, "-repo", "stale.jsonl"),
+    [claudeTurn("stale", "s3", { input_tokens: 1_000_000 })],
+    new Date("2026-10-01T00:00:00Z")
+  );
+  const { utimes } = await import("node:fs/promises");
+  await utimes(main, RECENT, RECENT);
+
+  await writeJsonl(
+    join(home, ".claude-work", "projects", "-w", "w1.jsonl"),
+    [
+      claudeTurn("w1", "w1", {
+        input_tokens: 1000,
+        output_tokens: 10,
+        speed: "fast",
+      }),
+      claudeTurn(
+        "w2",
+        "w1",
+        { input_tokens: 500, output_tokens: 5 },
+        undefined,
+        "claude-mystery-9"
+      ),
+    ],
+    RECENT
+  );
+  await writeJsonl(
+    join(home, ".claude-api", "projects", "-a", "a1.jsonl"),
+    [claudeTurn("k1", "k1", { input_tokens: 1_000_000, output_tokens: 0 })],
+    RECENT
+  );
 };
 
-const setup = (options: FakeOptions = {}) => {
-  const usage = createUsage();
-  const fake = fakeProvider(options);
-  usage.use(fake.provider);
-  return { ...fake, usage };
+const writeCodexHistory = async (home: string) => {
+  const rollout = [
+    codexLine("session_meta", "2026-10-26T18:00:00Z", { id: "a" }),
+    codexLine("turn_context", "2026-10-26T18:00:01Z", { model: "gpt-5.5" }),
+    tokenCount(
+      "2026-10-26T18:00:02Z",
+      tokens(300_000, 100_000, 10_000),
+      tokens(300_000, 100_000, 10_000)
+    ),
+    tokenCount(
+      "2026-10-26T18:00:03Z",
+      tokens(1000, 0, 100),
+      tokens(301_000, 100_000, 10_100)
+    ),
+  ];
+  await writeJsonl(
+    join(home, ".codex", "sessions", "2026", "10", "26", "rollout-a.jsonl"),
+    rollout,
+    RECENT
+  );
+  await writeJsonl(
+    join(home, ".codex", "archived_sessions", "rollout-a.jsonl"),
+    rollout,
+    RECENT
+  );
 };
 
-afterEach(() => {
-  vi.useRealTimers();
-});
+const plusRateLimits = {
+  rateLimits: {
+    credits: { balance: "0", unlimited: true },
+    planType: "plus",
+    primary: {
+      resetsAt: NOW.getTime() + 2 * HOUR,
+      usedPercent: 30,
+      windowDurationMins: 300,
+    },
+    secondary: {
+      resetsAt: (NOW.getTime() + 3 * DAY) / 1000,
+      usedPercent: 60,
+      windowDurationMins: 10_080,
+    },
+  },
+};
 
-describe("adding, inspecting, and reconciling accounts", () => {
-  it("names an account after its provider by default, and rejects a taken name", () => {
-    const { provider, usage } = setup();
-    expect(usage.add(provider())).toBe("fake");
-    expect(usage.add(provider({ dir: "w", name: "work" }))).toBe("work");
-    // @ts-expect-error: the provider's options are typed.
-    expect(provider({ home: "x" }).name).toBe("fake");
-    expect(() => usage.add(provider({ dir: "other" }))).toThrow(
-      '"fake" is added'
+const ledgerLimits: Record<string, Reading> = {
+  basic: {
+    identity: { id: "ledger-basic" },
+    limits: [
+      window.monthly({ usedPercent: 10 }),
+      window.custom({ duration: DAY, model: "bulk", usedPercent: 120 }),
+      balance({ remaining: 25 }),
+      credits({
+        expiresAt: new Date(NOW.getTime() + 30 * DAY),
+        remaining: 300,
+      }),
+    ],
+  },
+  credits: { limits: [credits({ remaining: 0 })] },
+  empty: { limits: [] },
+  metered: { limits: [spendCap({ cap: 50, used: 10 })] },
+  prepaid: { limits: [balance({ remaining: -3 })] },
+};
+
+const byName = (snapshots: readonly Snapshot[], name: string) =>
+  snapshots.find((snapshot) => snapshot.name === name);
+
+describe("usage across every billing model", () => {
+  it("records, prices, limits, and totals work across providers as spend accumulates", async () => {
+    const home = await tempHome();
+    const bin = join(home, "bin");
+    await mkdir(bin);
+    await writeFile(join(bin, "claude"), "");
+    await chmod(join(bin, "claude"), 0o755);
+    await writeClaudeHistory(home);
+    await writeCodexHistory(home);
+
+    let now = NOW;
+    const clock = () => now;
+    const pricesPublished = Promise.withResolvers<void>();
+    const answers = [
+      async () => new Response("unavailable", { status: 503 }),
+      async () => {
+        await pricesPublished.promise;
+        return Response.json(MODELS_DEV_PAYLOAD);
+      },
+    ];
+    const feed = createModelsDevFeed({
+      fetch: fakeFetch(
+        () => answers.shift()?.() ?? Promise.reject(new Error("offline"))
+      ),
+      retryFirstMs: 5,
+      url: "https://models.test/catalog.json",
+    });
+    const claude = fakeClaude((options) =>
+      options.env?.CLAUDE_CONFIG_DIR === join(home, ".claude-work")
+        ? {
+            usage: liveUsage({
+              spend: {
+                enabled: true,
+                limit: { amount_minor: 40_000, currency: "USD", exponent: 2 },
+                used: { amount_minor: 1250, currency: "USD", exponent: 2 },
+              },
+            }),
+          }
+        : {}
     );
-  });
+    const codex = codexSpawn((codexHome) =>
+      codexHome === join(home, ".codex-plus")
+        ? {
+            "account/rateLimits/read": plusRateLimits,
+            "account/read": {
+              account: {
+                email: "plus@example.com",
+                planType: "plus",
+                type: "chatgpt",
+              },
+            },
+          }
+        : {
+            "account/rateLimits/read": CODEX_PRO.rateLimits,
+            "account/read": CODEX_PRO.account,
+          }
+    );
+    const env = {
+      ANTHROPIC_API_KEY: "sk-ant-leaked",
+      CLAUDE_CODE_OAUTH_TOKEN: "oauth-leaked",
+      HOME: home,
+      OPENAI_API_KEY: "sk-openai-leaked",
+      PATH: bin,
+    };
+    const anthropic = createAnthropic({ env, home, query: claude.query });
+    const openai = createOpenAI({ env, home, spawn: codex.spawn });
+    const ledger = defineProvider({
+      credential: ({ tier = "basic" }: { readonly tier?: string }) => tier,
+      id: "ledger",
+      limits: async (tier) => ledgerLimits[tier] ?? { limits: [] },
+    });
+    let spend = {
+      reportedThrough: RECENT,
+      resetsAt: new Date("2026-11-01T00:00:00Z"),
+      spent: 0,
+      startsAt: new Date("2026-10-01T00:00:00Z"),
+    };
 
-  it("supports has, list, remove, and atomic setAccounts reconciliation", () => {
-    const { provider, usage } = setup();
-    const a = provider({ dir: "a", name: "a" });
-    const b = provider({ dir: "b", name: "b" });
-    const c = provider({ dir: "c", name: "c" });
+    const usage = createUsage({
+      billingTimeoutMs: 1000,
+      catalog: feed.current,
+      clock,
+      concurrency: 3,
+    });
+    usage.use(anthropic);
+    usage.use(openai);
+    usage.use(ledger);
 
-    usage.add(a);
-    expect(usage.has("a")).toBe(true);
-    expect(usage.has("b")).toBe(false);
-    expect(usage.list()).toEqual([a]);
+    const found = await usage.initialize();
+    expect(
+      found.map((account) => [account.name, account.provider?.id]),
+      "initialize finds signed-in logins"
+    ).toEqual([
+      ["anthropic", "anthropic"],
+      ["openai", "openai"],
+    ]);
+    expect(await usage.initialize(), "initialize again").toEqual(found);
 
-    usage.setAccounts([b, c]);
-    expect(usage.has("a")).toBe(false);
-    expect(usage.list()).toEqual([b, c]);
+    await expect(feed.loaded, "feed first load fails").resolves.toBeUndefined();
+    const unpriced = await usage.query("anthropic");
+    expect(unpriced.consumption?.total, "history before prices").toEqual({
+      cachedInputTokens: 2_000_000,
+      cacheWriteTokens: 400_000,
+      inputTokens: 1_200_000,
+      outputTokens: 1_100_000,
+      reasoningTokens: 1_520_000,
+    });
+    expect(unpriced.consumption?.charge, "no charge before prices").toBe(
+      undefined
+    );
+    pricesPublished.resolve();
+    await vi.waitFor(() => {
+      expect(feed.current(), "feed recovers on retry").toBeDefined();
+    });
 
-    expect(() =>
-      usage.setAccounts([a, provider({ dir: "dup", name: "a" })])
-    ).toThrow('Duplicate usage account name "a"');
-    expect(usage.list()).toEqual([b, c]);
-
-    expect(usage.remove("b")).toBe(true);
-    expect(usage.remove("b")).toBe(false);
-    expect(usage.list()).toEqual([c]);
-  });
-
-  it("decouples providers from accounts so add() before use() never blocks use() or misclassifies billing accounts", async () => {
-    const usage = createUsage();
-    const { asked, provider } = fakeProvider();
-    const custom = provider({ dir: "custom" });
-    usage.add(custom);
-    usage.use(provider);
-    expect(() => usage.use(provider)).toThrow('"fake" is registered');
-    expect(await usage.initialize()).toEqual([custom]);
-    expect(asked.detect).toBe(0);
-    await usage.query("fake");
-    expect(asked.limits).toEqual(["custom"]);
-
-    const billed = createUsage();
-    billed.add(
-      billingAccount({
-        billing: { cap: 100, readSpend: () => undefined },
-        name: "anthropic",
-        provider: anthropic,
+    usage.add(
+      anthropic({
+        binPath: "/opt/claude-work",
+        configDir: "~/.claude-work",
+        name: "work",
       })
     );
-    billed.use(anthropic);
-    expect(await billed.initialize()).toEqual([]);
-  });
-
-  it("initialize adds signed-in default accounts once, skipping signed-out ones, and asks for no limits", async () => {
-    const { asked, provider, usage } = setup();
-    const signedOut = fakeProvider({ id: "other", signedIn: false });
-    usage.use(signedOut.provider);
-
-    const added = await usage.initialize();
-    expect(added.map(({ name }) => name)).toEqual(["fake"]);
-    expect(added[0]?.provider).toBe(provider);
-    expect(await usage.initialize()).toEqual(added);
-    expect(asked.detect).toBe(1);
-    expect(signedOut.asked.detect).toBe(2);
-    expect(asked.limits).toEqual([]);
-    expect((await usage.query()).map((snapshot) => snapshot.name)).toEqual([
-      "fake",
+    usage.add(
+      anthropic({
+        auth: "env",
+        configDir: "~/.claude-api",
+        env: { ANTHROPIC_API_KEY: "sk-ant", HOME: home },
+        name: "claude-api",
+      })
+    );
+    usage.add(openai({ configDir: "~/.codex-plus", name: "codex-plus" }));
+    usage.add(
+      openai({
+        auth: "env",
+        configDir: "~/.codex-api",
+        env: { HOME: home, OPENAI_API_KEY: "sk-openai" },
+        name: "codex-api",
+      })
+    );
+    usage.add(ledger());
+    for (const tier of ["prepaid", "credits", "metered", "empty"]) {
+      usage.add(ledger({ name: `ledger-${tier}`, tier }));
+    }
+    usage.add(
+      meteredAccount({
+        billing: "prepaid",
+        name: "vercel",
+        unsupported: "Vercel reports no limits.",
+      })
+    );
+    usage.add({
+      billing: {
+        cap: 100,
+        readSpend: (options) => {
+          expect(options?.signal, "readSpend can be cancelled").toBeInstanceOf(
+            AbortSignal
+          );
+          return spend;
+        },
+      },
+      name: "team",
+    });
+    expect(
+      usage.list().map((account) => account.name),
+      "accounts added"
+    ).toEqual([
+      "anthropic",
+      "openai",
+      "work",
+      "claude-api",
+      "codex-plus",
+      "codex-api",
+      "ledger",
+      "ledger-prepaid",
+      "ledger-credits",
+      "ledger-metered",
+      "ledger-empty",
+      "vercel",
+      "team",
     ]);
-  });
-
-  it("initialize handles concurrent calls and taken names cleanly", async () => {
-    const racing = setup();
-    await Promise.all([racing.usage.initialize(), racing.usage.initialize()]);
-    expect(await racing.usage.query()).toHaveLength(1);
-
-    const borrowed = setup();
-    const other = fakeProvider({ id: "other" });
-    borrowed.usage.use(other.provider);
-    borrowed.usage.add(other.provider({ name: "fake" }));
-    const added = await borrowed.usage.initialize();
-    expect(added.map(({ name }) => name)).toEqual(["other"]);
-  });
-});
-
-describe("reading headroom share", () => {
-  it("reads the named account's current allowance without reading history", async () => {
-    let usedPercent = 80;
-    const { asked, provider, usage } = setup({
-      limits: () => ({
-        limits: [
-          window.weekly({ model: "special", usedPercent: 100 }),
-          window.weekly({ usedPercent }),
-          window.hourly({ hours: 5, usedPercent: 30 }),
-        ],
-      }),
-    });
-    usage.add(provider({ dir: "work", name: "work" }));
-
-    await expect(usage.share("work")).resolves.toBe(0.2);
-    usedPercent = 100;
-    await expect(usage.share("work")).resolves.toBe(0);
-    await expect(usage.share("work", "hourly")).resolves.toBe(0.7);
-    await expect(usage.share("work", "monthly")).resolves.toBeUndefined();
-    expect(asked.limits).toEqual(["work", "work", "work", "work"]);
-    expect(asked.history).toEqual([]);
-  });
-
-  it("rejects unknown accounts and provider errors consistently with query", async () => {
-    const { provider, usage } = setup({
-      limits: () => {
-        throw new Error("Provider unreachable");
-      },
-    });
-    usage.add(provider());
-
-    await expect(usage.share("missing")).rejects.toThrow('"missing"');
-    await expect(usage.share("fake")).rejects.toThrow("Provider unreachable");
-  });
-});
-
-describe("querying", () => {
-  it("reads one named account's limits and consumption, fresh each time", async () => {
-    const { asked, provider, usage } = setup();
-    usage.add(provider({ dir: "w", name: "work" }));
-    const work = await usage.query("work");
-    await usage.query("work");
-
-    expect(work).toMatchObject({
-      identity: { id: "w", plan: "max" },
-      name: "work",
-      provider: "fake",
-    });
-    expect(work.weekly?.usedPercent).toBe(53);
-    expect(work.hourly).toBeUndefined();
-    expect(work.consumption?.total).toEqual({ outputTokens: 10 });
-    expect(work.limits).toEqual([work.weekly]);
-    expect(work).not.toHaveProperty("failed");
-    expect(work).not.toHaveProperty("consumptionFailed");
-    expect(asked.limits).toEqual(["w", "w"]);
-    await expect(usage.query("nobody")).rejects.toThrow('"nobody"');
-  });
-
-  it("reads every account in parallel, a snapshot each even when two reach one account", async () => {
-    const { promise: bothAsked, resolve: release } =
-      Promise.withResolvers<void>();
-    const { asked, provider, usage } = setup({
-      limits: async (dir) => {
-        if (asked.limits.length === 2) {
-          release();
-        }
-        await bothAsked;
-        return reading(dir === "c" ? dir : "same");
-      },
-    });
-    const other = fakeProvider({ id: "other" });
-    usage.add(provider({ dir: "a", name: "a" }));
-    usage.add(provider({ dir: "b", name: "b" }));
 
     const all = await usage.query();
-    usage.add(other.provider({ dir: "c", name: "c" }));
-    const justOther = await usage.query({ provider: "other" });
-
     expect(
-      all.map(({ consumption, identity, name }) => [
-        name,
-        identity?.id,
-        consumption?.bySession[0]?.session,
-      ])
+      all.map((snapshot) => [snapshot.name, snapshot.billing]),
+      "billing of every account"
     ).toEqual([
-      ["a", "same", "a"],
-      ["b", "same", "b"],
+      ["anthropic", "allowance"],
+      ["openai", "allowance"],
+      ["work", "allowance"],
+      ["claude-api", "metered"],
+      ["codex-plus", "allowance"],
+      ["codex-api", "metered"],
+      ["ledger", "allowance"],
+      ["ledger-prepaid", "prepaid"],
+      ["ledger-credits", "credits"],
+      ["ledger-metered", "metered"],
+      ["ledger-empty", undefined],
+      ["vercel", "prepaid"],
+      ["team", "metered"],
     ]);
-    expect(justOther.map((snapshot) => snapshot.name)).toEqual(["c"]);
+    expect(
+      all.filter((snapshot) => snapshot.failed || snapshot.consumptionFailed),
+      "no read failed"
+    ).toEqual([]);
+
+    const claudeDefault = byName(all, "anthropic");
+    expect(claudeDefault, "claude login").toMatchObject({
+      at: NOW,
+      details: {
+        anthropic: {
+          extraUsage: { disabledReason: "out_of_credits", enabled: false },
+        },
+      },
+      hourly: {
+        exhausted: false,
+        headroom: { remaining: 94, share: 0.94, unit: "percent" },
+        resetsIn: 2 * HOUR + 193,
+        usedPercent: 6,
+      },
+      identity: {
+        email: "user@example.com",
+        id: "user@example.com",
+        plan: "max",
+      },
+      provider: "anthropic",
+      weekly: { span: "weekly", usedPercent: 46 },
+    });
+    expect(
+      claudeDefault?.limits.map((limit) =>
+        limit.kind === "window" ? [limit.span, limit.model] : [limit.kind]
+      ),
+      "claude limits"
+    ).toEqual([
+      ["hourly", undefined],
+      ["weekly", undefined],
+      ["weekly", "Fable"],
+    ]);
+    expect(claudeDefault?.consumption, "claude history").toMatchObject({
+      charge: { basis: "notional" },
+      since: new Date("2026-10-22T08:00:00.193Z"),
+    });
+    expect(
+      claudeDefault?.consumption?.bySession.map((entry) => [
+        entry.session,
+        entry.model,
+        entry.charge?.amount.amount,
+      ]),
+      "claude sessions priced"
+    ).toEqual([
+      ["s2", "claude-sonnet-4-5", expect.closeTo(22.5, 9)],
+      ["s1", "claude-sonnet-4-5", expect.closeTo(7.2, 9)],
+    ]);
+    expect(claudeDefault?.consumption?.charge?.amount, "claude total").toEqual({
+      amount: expect.closeTo(29.7, 9),
+      unit: "usd",
+    });
+    const [defaultSession] = claude.sessions;
+    expect(defaultSession?.options, "claude runs quiet").toMatchObject({
+      allowedTools: [],
+      cwd: home,
+      env: {
+        CLAUDE_CODE_AUTO_CONNECT_IDE: "0",
+        CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL: "1",
+        ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+        HOME: home,
+        OPENAI_API_KEY: "sk-openai-leaked",
+        PATH: bin,
+      },
+      mcpServers: {},
+      pathToClaudeCodeExecutable: join(bin, "claude"),
+      permissionMode: "dontAsk",
+      persistSession: false,
+      settingSources: [],
+      settings: { disableAllHooks: true },
+      strictMcpConfig: true,
+      tools: [],
+    });
+    expect(
+      Object.keys(defaultSession?.options.env ?? {}),
+      "claude login drops foreign auth"
+    ).not.toContain("ANTHROPIC_API_KEY");
+    expect(
+      claude.sessions.every(
+        (session) =>
+          session.closed && session.options.abortController?.signal.aborted
+      ),
+      "every claude session closed"
+    ).toBe(true);
+
+    const work = byName(all, "work");
+    expect(work?.spendCap, "work extra usage").toMatchObject({
+      cap: { amount: 400, unit: "usd" },
+      used: { amount: 12.5, unit: "usd" },
+    });
+    expect(
+      work?.consumption?.bySession.map((entry) => [
+        entry.model,
+        entry.quantities,
+        entry.charge,
+      ]),
+      "fast and unlisted work go unpriced"
+    ).toEqual([
+      ["claude-sonnet-4-5", { inputTokens: 1000, outputTokens: 10 }, undefined],
+      ["claude-mystery-9", { inputTokens: 500, outputTokens: 5 }, undefined],
+    ]);
+    expect(work?.consumption?.charge, "work total unpriced").toBe(undefined);
+    expect(
+      claude.sessions.map((session) => [
+        session.options.env?.CLAUDE_CONFIG_DIR,
+        session.options.pathToClaudeCodeExecutable,
+      ]),
+      "claude logins routed"
+    ).toEqual(
+      expect.arrayContaining([[join(home, ".claude-work"), "/opt/claude-work"]])
+    );
+
+    expect(byName(all, "claude-api"), "claude api key").toMatchObject({
+      billing: "metered",
+      consumption: {
+        charge: { amount: { amount: 3, unit: "usd" }, basis: "priced" },
+      },
+      limits: [],
+      unsupported:
+        "This Claude Code instance uses an API key, which has no plan limits.",
+    });
+    expect(
+      claude.sessions.map((session) => session.options.env?.CLAUDE_CONFIG_DIR),
+      "api key never starts claude"
+    ).not.toContain(join(home, ".claude-api"));
+
+    const codexDefault = byName(all, "openai");
+    expect(codexDefault, "codex login").toMatchObject({
+      credits: {
+        exhausted: false,
+        headroom: { remaining: 57_812.782_562_5, unit: "credits" },
+      },
+      details: {
+        openai: {
+          resetCredits: {
+            available: 2,
+            nextExpiresAt: new Date("2026-10-29T18:53:07Z"),
+          },
+        },
+      },
+      identity: { email: "user@example.com", id: "workspace-1", plan: "pro" },
+      weekly: {
+        resetsAt: new Date("2026-11-02T15:42:36Z"),
+        usedPercent: 25,
+      },
+    });
+    expect(codexDefault?.hourly, "pro has no hourly").toBe(undefined);
+    expect(codexDefault?.consumption, "codex history").toMatchObject({
+      bySession: [
+        {
+          model: "gpt-5.5",
+          quantities: {
+            cachedInputTokens: 100_000,
+            inputTokens: 201_000,
+            outputTokens: 10_100,
+          },
+          session: "a",
+        },
+      ],
+      charge: {
+        amount: { amount: expect.closeTo(2.508, 9) },
+        basis: "notional",
+      },
+      since: new Date("2026-10-26T15:42:36Z"),
+    });
+
+    expect(byName(all, "codex-plus"), "codex plus").toMatchObject({
+      consumption: { bySession: [], since: new Date("2026-10-22T20:00:00Z") },
+      hourly: { resetsAt: new Date("2026-10-26T22:00:00Z"), usedPercent: 30 },
+      identity: {
+        email: "plus@example.com",
+        id: "plus@example.com",
+        plan: "plus",
+      },
+      weekly: { usedPercent: 60 },
+    });
+    expect(byName(all, "codex-plus")?.credits, "unlimited credits").toBe(
+      undefined
+    );
+    expect(byName(all, "codex-api"), "codex api key").toMatchObject({
+      limits: [],
+      unsupported:
+        "This Codex instance uses an API key, which has no plan limits.",
+    });
+    expect(
+      codex.children.map(({ command, env: childEnv }) => [command, childEnv]),
+      "codex logins routed without foreign auth"
+    ).toEqual([
+      [
+        "codex",
+        {
+          ANTHROPIC_API_KEY: "sk-ant-leaked",
+          CLAUDE_CODE_OAUTH_TOKEN: "oauth-leaked",
+          CODEX_HOME: join(home, ".codex"),
+          HOME: home,
+          PATH: bin,
+        },
+      ],
+      [
+        "codex",
+        {
+          ANTHROPIC_API_KEY: "sk-ant-leaked",
+          CLAUDE_CODE_OAUTH_TOKEN: "oauth-leaked",
+          CODEX_HOME: join(home, ".codex-plus"),
+          HOME: home,
+          PATH: bin,
+        },
+      ],
+    ]);
+    expect(
+      codex.children.every(({ child }) => child.killed),
+      "codex servers stopped"
+    ).toBe(true);
+
+    const ledgerSnapshot = byName(all, "ledger");
+    expect(ledgerSnapshot, "ledger").toMatchObject({
+      balance: { headroom: { remaining: 25, unit: "usd" } },
+      credits: { exhausted: false, remaining: 300 },
+      identity: { id: "ledger-basic" },
+      monthly: { headroom: { share: 0.9 } },
+    });
+    expect(ledgerSnapshot?.consumption, "no history to read").toBe(undefined);
+    expect(ledgerSnapshot?.credits?.resetsIn, "credits never reset").toBe(
+      undefined
+    );
+    expect(
+      ledgerSnapshot?.limits[1],
+      "model-scoped custom window"
+    ).toMatchObject({
+      duration: DAY,
+      exhausted: true,
+      model: "bulk",
+      span: "custom",
+      usedPercent: 100,
+    });
+    expect(byName(all, "ledger-prepaid")?.balance, "overdrawn").toMatchObject({
+      exhausted: true,
+      headroom: { remaining: 0 },
+    });
+    expect(
+      byName(all, "ledger-credits")?.credits?.exhausted,
+      "no credits"
+    ).toBe(true);
+    expect(byName(all, "vercel"), "prepaid key").toMatchObject({
+      limits: [],
+      unsupported: "Vercel reports no limits.",
+    });
+    expect(byName(all, "team"), "team before spend").toMatchObject({
+      spendCap: { exhausted: false, headroom: { remaining: 100, share: 1 } },
+    });
+    expect(byName(all, "team"), "team has no provider").not.toHaveProperty(
+      "provider"
+    );
+
+    expect(await usage.share("anthropic"), "claude weekly share").toBe(0.54);
+    expect(
+      await usage.share("anthropic", "hourly"),
+      "claude hourly share"
+    ).toBe(0.94);
+    expect(await usage.share("openai"), "codex weekly share").toBe(0.75);
+    expect(await usage.share("codex-plus", "hourly"), "plus hourly").toBe(0.7);
+    expect(await usage.share("ledger", "monthly"), "ledger monthly").toBe(0.9);
+    expect(await usage.share("ledger"), "no weekly window").toBe(undefined);
+    expect(await usage.budget("anthropic"), "allowance has no budget").toBe(
+      undefined
+    );
+    expect(await usage.budget("work"), "work budget").toEqual({
+      asOf: NOW,
+      cap: 400,
+      currency: "USD",
+      remaining: 387.5,
+      share: 0.968_75,
+      spent: 12.5,
+    });
+
+    const charged = all.reduce(
+      (sum, snapshot) =>
+        sum + (snapshot.consumption?.charge?.amount.amount ?? 0),
+      0
+    );
+    expect(charged, "spend recorded across providers").toBeCloseTo(35.208, 9);
+    spend = { ...spend, spent: charged };
+    expect(await usage.budget("team"), "team after spend").toEqual({
+      asOf: NOW,
+      cap: 100,
+      currency: "USD",
+      remaining: expect.closeTo(64.792, 9),
+      reportedThrough: RECENT,
+      resetsAt: new Date("2026-11-01T00:00:00Z"),
+      share: expect.closeTo(0.647_92, 9),
+      spent: expect.closeTo(35.208, 9),
+      startsAt: new Date("2026-10-01T00:00:00Z"),
+    });
+
+    spend = { ...spend, spent: charged + 70 };
+    expect(await usage.budget("team"), "team over its cap").toMatchObject({
+      remaining: 0,
+      share: 0,
+      spent: expect.closeTo(105.208, 9),
+    });
+    expect(
+      (await usage.query("team")).spendCap?.exhausted,
+      "team exhausted"
+    ).toBe(true);
+
+    now = new Date("2026-11-01T00:00:00Z");
+    expect(await usage.budget("team"), "period over").toBe(undefined);
+    expect((await usage.query("team")).limits, "stale period").toEqual([]);
+    spend = {
+      reportedThrough: now,
+      resetsAt: new Date("2026-12-01T00:00:00Z"),
+      spent: 0,
+      startsAt: now,
+    };
+    expect(await usage.budget("team"), "new period").toMatchObject({
+      remaining: 100,
+      share: 1,
+      spent: 0,
+    });
+    now = NOW;
+
+    const recent = await usage.query({ provider: "openai", since: "1d" });
+    expect(
+      recent.map((snapshot) => [snapshot.name, snapshot.consumption?.since]),
+      "openai accounts since a day"
+    ).toEqual([
+      ["openai", new Date(NOW.getTime() - DAY)],
+      ["codex-plus", new Date(NOW.getTime() - DAY)],
+      ["codex-api", new Date(NOW.getTime() - DAY)],
+    ]);
+    const exact = new Date("2026-10-26T18:00:02Z");
+    expect(
+      (await usage.query("openai", { since: exact })).consumption?.total,
+      "since a date"
+    ).toEqual({
+      cachedInputTokens: 100_000,
+      inputTokens: 201_000,
+      outputTokens: 10_100,
+    });
+    expect(
+      (await usage.query("anthropic", { history: false })).consumption,
+      "limits only"
+    ).toBe(undefined);
+
+    usage.setAccounts(
+      usage.list().filter((account) => account.provider?.id !== "ledger")
+    );
+    expect(usage.has("ledger"), "ledger reconciled away").toBe(false);
+    expect(usage.remove("vercel"), "remove").toBe(true);
+    expect(usage.remove("vercel"), "remove again").toBe(false);
+    expect(
+      usage.list().map((account) => account.name),
+      "accounts left"
+    ).toEqual([
+      "anthropic",
+      "openai",
+      "work",
+      "claude-api",
+      "codex-plus",
+      "codex-api",
+      "team",
+    ]);
+    expect(
+      JSON.stringify(usage.list()),
+      "accounts carry no credential"
+    ).not.toContain("sk-");
+    feed.dispose();
+    feed.dispose();
+  });
+});
+
+describe("usage scenarios", () => {
+  it("refuses what it cannot do, naming the account, option, or value", async () => {
+    const usage = createUsage();
+    const provider = defineProvider({
+      credential: () => null,
+      id: "fake",
+      limits: async () => ({ limits: [] }),
+    });
+    usage.use(provider);
+    expect(usage.add(provider()), "add names the account").toBe("fake");
+    const refusals: [string, () => unknown, string][] = [
+      [
+        "zero concurrency",
+        () => createUsage({ concurrency: 0 }),
+        "`concurrency`",
+      ],
+      [
+        "fractional concurrency",
+        () => createUsage({ concurrency: 1.5 }),
+        "`concurrency`",
+      ],
+      [
+        "zero timeout",
+        () => createUsage({ billingTimeoutMs: 0 }),
+        "`billingTimeoutMs`",
+      ],
+      [
+        "NaN timeout",
+        () => createUsage({ billingTimeoutMs: Number.NaN }),
+        "`billingTimeoutMs`",
+      ],
+      [
+        "taken name",
+        () => usage.add(provider()),
+        'A usage account named "fake" is added.',
+      ],
+      [
+        "taken provider",
+        () => usage.use(provider),
+        'A usage provider "fake" is registered.',
+      ],
+      [
+        "duplicate names",
+        () =>
+          usage.setAccounts([provider({ name: "a" }), provider({ name: "a" })]),
+        'Duplicate usage account name "a".',
+      ],
+      [
+        "negative cap",
+        () =>
+          usage.add({
+            billing: { cap: -1, readSpend: () => undefined },
+            name: "b",
+          }),
+        'Billing for "b" requires a nonnegative USD cap.',
+      ],
+      [
+        "infinite cap",
+        () =>
+          billingAccount({
+            billing: {
+              cap: Number.POSITIVE_INFINITY,
+              readSpend: () => undefined,
+            },
+            name: "b",
+          }),
+        "nonnegative USD cap",
+      ],
+      [
+        "no readSpend",
+        () =>
+          usage.add({
+            billing: {
+              cap: 1,
+              readSpend: "soon" as unknown as () => undefined,
+            },
+            name: "b",
+          }),
+        'Billing for "b" requires a readSpend function.',
+      ],
+    ];
+    for (const [stage, act, message] of refusals) {
+      expect(act, stage).toThrow(message);
+    }
+    expect(
+      usage.list().map((account) => account.name),
+      "nothing changed"
+    ).toEqual(["fake"]);
+
+    const missing = 'No usage account named "nobody" is added.';
+    await expect(usage.query("nobody"), "query unknown").rejects.toThrow(
+      missing
+    );
+    await expect(usage.budget("nobody"), "budget unknown").rejects.toThrow(
+      missing
+    );
+    await expect(usage.share("nobody"), "share unknown").rejects.toThrow(
+      missing
+    );
+    await expect(
+      usage.query({ since: "soon" as "7d" }),
+      "bad since"
+    ).rejects.toThrow('Cannot read "soon" as a duration, such as "7d".');
   });
 
-  it("resolves each limit against the snapshot's at, stamped before asking", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(NOW);
-    const { provider, usage } = setup({
-      limits: () => {
-        vi.setSystemTime(NOW.getTime() + HOUR);
+  it("reads no budget from a spend reading it cannot trust, and fails one that never answers", async () => {
+    const usage = createUsage({ billingTimeoutMs: 20, clock: () => NOW });
+    const later = new Date(NOW.getTime() + DAY);
+    const earlier = new Date(NOW.getTime() - DAY);
+    const reported = defineProvider({
+      credential: ({ cap }: { readonly cap: Reading["limits"][number] }) => cap,
+      id: "reported",
+      limits: async (cap) => ({
+        limits: [window.weekly({ usedPercent: 5 }), cap],
+      }),
+    });
+    const untrusted: [string, Parameters<typeof reported>[0]][] = [
+      ["reset passed", { cap: spendCap({ cap: 10, resetsAt: NOW, used: 1 }) }],
+      ["not started", { cap: spendCap({ cap: 10, startsAt: later, used: 1 }) }],
+      [
+        "infinite cap",
+        { cap: spendCap({ cap: Number.POSITIVE_INFINITY, used: 1 }) },
+      ],
+      ["unknown spend", { cap: spendCap({ cap: 10, used: Number.NaN }) }],
+      ["negative cap", { cap: spendCap({ cap: -5, used: 1 }) }],
+      ["no cap", { cap: window.hourly({ hours: 5, usedPercent: 1 }) }],
+    ];
+    for (const [name, options] of untrusted) {
+      usage.add(reported({ ...options, name }));
+      expect(await usage.budget(name), name).toBe(undefined);
+    }
+    usage.add(
+      reported({ cap: spendCap({ cap: 0, used: 0 }), name: "zero cap" })
+    );
+    expect(await usage.budget("zero cap"), "zero cap").toMatchObject({
+      remaining: 0,
+      share: 0,
+    });
+
+    const readings: [string, unknown][] = [
+      ["nothing reported", undefined],
+      [
+        "unknown spend",
+        { resetsAt: later, spent: Number.NaN, startsAt: earlier },
+      ],
+      ["future period", { resetsAt: later, spent: 1, startsAt: later }],
+      [
+        "reported before the period",
+        {
+          reportedThrough: new Date(earlier.getTime() - 1),
+          resetsAt: later,
+          spent: 1,
+          startsAt: earlier,
+        },
+      ],
+    ];
+    for (const [name, reading] of readings) {
+      usage.add({
+        billing: { cap: 10, readSpend: async () => reading as never },
+        name: `billing ${name}`,
+      });
+      expect(await usage.budget(`billing ${name}`), name).toBe(undefined);
+    }
+
+    usage.add({
+      billing: { cap: 10, readSpend: () => new Promise(() => undefined) },
+      name: "hung",
+    });
+    expect((await usage.query("hung")).failed, "hung billing").toBe(
+      "The operation was aborted due to timeout"
+    );
+    usage.add({
+      billing: {
+        cap: 10,
+        readSpend: () => {
+          throw new Error("billing API refused the key");
+        },
+      },
+      name: "refused",
+    });
+    expect((await usage.query("refused")).failed, "refused billing").toBe(
+      "billing API refused the key"
+    );
+    await expect(usage.budget("refused"), "budget of refused").rejects.toThrow(
+      "billing API refused the key"
+    );
+    await expect(usage.share("refused"), "share of refused").rejects.toThrow(
+      "billing API refused the key"
+    );
+  });
+
+  it("stops reading when the caller aborts, before or during a read", async () => {
+    const usage = createUsage({ clock: () => NOW });
+    const slow = defineProvider({
+      credential: () => null,
+      id: "slow",
+      limits: async (_credential, options) => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        options?.signal?.throwIfAborted();
         return {
           limits: [
-            window.weekly({ resetsAt: IN_TWO_HOURS, usedPercent: 53 }),
-            spendCap({ cap: 200, resetsAt: IN_TWO_HOURS, used: 200 }),
-            credits({ expiresAt: IN_TWO_HOURS, remaining: 300 }),
+            spendCap({ cap: 10, used: 1 }),
+            window.weekly({ usedPercent: 5 }),
           ],
         };
       },
     });
-    usage.add(provider());
-    const snapshot = await usage.query("fake");
-
-    expect(snapshot.at).toEqual(NOW);
-    expect(snapshot.weekly).toMatchObject({
-      exhausted: false,
-      headroom: { remaining: 47, share: 0.47, unit: "percent" },
-      resetsIn: 2 * HOUR,
+    usage.add(slow());
+    usage.add({
+      billing: { cap: 10, readSpend: () => new Promise(() => undefined) },
+      name: "hung",
     });
-    expect(snapshot.spendCap).toMatchObject({
-      exhausted: true,
-      headroom: { remaining: 0, share: 0, unit: "usd" },
-      resetsIn: 2 * HOUR,
-    });
-    expect(snapshot.credits?.headroom).toEqual({
-      remaining: 300,
-      unit: "credits",
-    });
-    expect(snapshot.credits?.resetsIn).toBeUndefined();
-    expect(JSON.parse(JSON.stringify(snapshot)).weekly.headroom).toEqual(
-      snapshot.weekly?.headroom
-    );
-  });
-
-  it("lists every limit, resolved, and names each span's account-wide window and each kind from the list", async () => {
-    const { provider, usage } = setup({
-      limits: () => ({
-        limits: [
-          window.hourly({ hours: 5, usedPercent: 6 }),
-          window.weekly({ model: "Fable", usedPercent: 45 }),
-          window.weekly({ usedPercent: 46 }),
-          window.monthly({ usedPercent: 2 }),
-          window.custom({ duration: HOUR, usedPercent: 9 }),
-          window.custom({ duration: DAY, model: "Fable", usedPercent: 8 }),
-          spendCap({ cap: 100, used: 1 }),
-          balance({ remaining: 5 }),
-          credits({ remaining: 7 }),
-        ],
-      }),
-    });
-    usage.add(provider());
-    const snapshot = await usage.query("fake");
-    const { limits } = snapshot;
+    const aborted = AbortSignal.abort(new Error("caller left"));
+    const reads: [string, () => Promise<unknown>][] = [
+      ["query one", () => usage.query("slow", { signal: aborted })],
+      ["query all", () => usage.query({ signal: aborted })],
+      ["budget", () => usage.budget("slow", { signal: aborted })],
+      ["share", () => usage.share("slow", "weekly", { signal: aborted })],
+    ];
+    for (const [stage, read] of reads) {
+      await expect(read(), stage).rejects.toThrow("caller left");
+    }
 
     expect(
-      limits.map((limit) =>
-        limit.kind === "window"
-          ? [limit.span, limit.duration, limit.model]
-          : [limit.kind]
-      )
-    ).toEqual([
-      ["hourly", 5 * HOUR, undefined],
-      ["weekly", 7 * DAY, "Fable"],
-      ["weekly", 7 * DAY, undefined],
-      ["monthly", 30 * DAY, undefined],
-      ["custom", HOUR, undefined],
-      ["custom", DAY, "Fable"],
-      ["spend-cap"],
-      ["balance"],
-      ["credit-balance"],
-    ]);
-    expect(limits[1]).toMatchObject({
-      exhausted: false,
-      headroom: { remaining: 55, share: 0.55, unit: "percent" },
-      usedPercent: 45,
-    });
-    expect(limits.every((limit) => "headroom" in limit)).toBe(true);
-    expect(snapshot.hourly).toBe(limits[0]);
-    expect(snapshot.weekly).toBe(limits[2]);
-    expect(snapshot.monthly).toBe(limits[3]);
-    expect(snapshot.spendCap).toBe(limits[6]);
-    expect(snapshot.balance).toBe(limits[7]);
-    expect(snapshot.credits).toBe(limits[8]);
-  });
-
-  it("reports each read's failure on its own account, never hiding the other read", async () => {
-    const { provider, usage } = setup({
-      limits: (dir) => {
-        if (dir === "broken") {
-          throw new Error("401 from the provider");
-        }
-        return reading(dir);
-      },
-    });
-    const failing = defineProvider({
-      credential: ({ down = false }: { readonly down?: boolean }) => down,
-      history: () => Promise.reject(new Error("history is unreadable")),
-      id: "failing",
-      limits: async (fails) => {
-        if (fails) {
-          throw new Error("timed out");
-        }
-        return { limits: [], unsupported: "a key has no limits" };
-      },
-    });
-    usage.add(provider({ dir: "broken", name: "broken" }));
-    usage.add(provider({ dir: "fine", name: "fine" }));
-    usage.add(failing());
-    usage.add(failing({ down: true, name: "down" }));
-    const [broken, fine, unsupported, bothFailed] = await usage.query();
-
-    expect(broken).toMatchObject({
-      failed: "401 from the provider",
-      limits: [],
-    });
-    expect(broken).not.toHaveProperty("consumptionFailed");
-    expect(broken?.identity).toBeUndefined();
-    expect(broken?.weekly).toBeUndefined();
-    expect(broken?.consumption?.total).toEqual({ outputTokens: 10 });
-    expect(fine).not.toHaveProperty("failed");
-    expect(fine?.weekly?.usedPercent).toBe(53);
-    expect(unsupported).toMatchObject({
-      consumptionFailed: "history is unreadable",
-      limits: [],
-      unsupported: "a key has no limits",
-    });
-    expect(unsupported).not.toHaveProperty("failed");
-    expect(unsupported?.consumption).toBeUndefined();
-    expect(bothFailed).toMatchObject({
-      consumptionFailed: "history is unreadable",
-      failed: "timed out",
-    });
-  });
-
-  it("reads history from the weekly window's start by default, else the 7 days before at, or since a date or span", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    const { asked, provider, usage } = setup({
-      limits: (dir) => {
-        vi.setSystemTime(NOW.getTime() + HOUR);
-        switch (dir) {
-          case "model":
-            return {
-              limits: [
-                window.weekly({
-                  model: "Fable",
-                  resetsAt: IN_TWO_HOURS,
-                  usedPercent: 1,
-                }),
-              ],
-            };
-          case "no-reset":
-            return { limits: [window.weekly({ usedPercent: 1 })] };
-          case "broken":
-            throw new Error("401 from the provider");
-          default:
-            return reading(dir);
-        }
-      },
-    });
-    for (const dir of ["weekly", "model", "no-reset", "broken"]) {
-      usage.add(provider({ dir, name: dir }));
+      await usage.query("slow", {
+        history: false,
+        signal: new AbortController().signal,
+      }),
+      "unaborted read"
+    ).toMatchObject({ name: "slow" });
+    for (const [stage, start] of [
+      [
+        "query mid-flight",
+        (signal: AbortSignal) => usage.query("slow", { signal }),
+      ],
+      [
+        "budget mid-flight",
+        (signal: AbortSignal) => usage.budget("slow", { signal }),
+      ],
+      [
+        "share mid-flight",
+        (signal: AbortSignal) => usage.share("slow", "weekly", { signal }),
+      ],
+      [
+        "billing mid-flight",
+        (signal: AbortSignal) => usage.budget("hung", { signal }),
+      ],
+      [
+        "every account mid-flight",
+        (signal: AbortSignal) => usage.query({ signal }),
+      ],
+    ] as const) {
+      const controller = new AbortController();
+      const pending = start(controller.signal);
+      controller.abort(new Error("left mid-flight"));
+      await expect(pending, stage).rejects.toThrow("left mid-flight");
     }
-    const exact = new Date("2026-10-01T00:00:00Z");
-    const ask = (name: string, options?: { readonly since: Date | "3d" }) => {
-      vi.setSystemTime(NOW);
-      return usage.query(name, options);
-    };
-
-    await ask("weekly");
-    const model = await ask("model");
-    await ask("no-reset");
-    await ask("broken");
-    await ask("weekly", { since: exact });
-    await ask("weekly", { since: "3d" });
-    await expect(usage.query({ since: "soon" as "7d" })).rejects.toThrow(
-      "soon"
-    );
-
-    const weekBefore = new Date(NOW.getTime() - 7 * DAY);
-    expect(asked.history).toEqual([
-      new Date(IN_TWO_HOURS.getTime() - 7 * DAY),
-      weekBefore,
-      weekBefore,
-      weekBefore,
-      exact,
-      new Date(NOW.getTime() - 3 * DAY),
-    ]);
-    expect(model.weekly).toBeUndefined();
-    expect(model.limits[0]).toMatchObject({ model: "Fable", span: "weekly" });
   });
 
-  it("reads history alongside the limits when since is given, and after them when not", async () => {
-    const pending: (() => void)[] = [];
-    const { asked, provider, usage } = setup({
-      limits: async (dir) => {
-        const { promise, resolve } = Promise.withResolvers<void>();
-        pending.push(resolve);
-        await promise;
-        return reading(dir);
+  it("prices only what a models.dev catalog publishes for the vendor that serves it", () => {
+    const pricing = createCatalogPricing({
+      "anthropic/claude-sonnet-4-5": { cost: { input: 3, output: 15 } },
+      "google/gemini-3-pro": {
+        cost: {
+          input: 2,
+          output: 12,
+          tiers: [
+            { input: 4, output: 18, tier: { size: 200_000, type: "context" } },
+          ],
+        },
       },
+      lonely: { cost: { input: 1, output: 1 } },
+      "openrouter/claude-sonnet-4-5": { cost: { input: 4, output: 20 } },
+      "unpriced/model": {},
     });
-    usage.add(provider());
-    const settle = () => new Promise((done) => setTimeout(done, 0));
-
-    const given = usage.query("fake", { since: "1d" });
-    await settle();
-    expect(asked.history).toHaveLength(1);
-    pending.shift()?.();
-    await given;
-
-    const defaulted = usage.query("fake");
-    await settle();
-    expect(asked.history).toHaveLength(1);
-    pending.shift()?.();
-    await defaulted;
-    expect(asked.history).toHaveLength(2);
+    const cases: [
+      string,
+      Parameters<typeof pricing.price>[0],
+      number | undefined,
+    ][] = [
+      [
+        "vendor path",
+        { modelId: "claude-sonnet-4-5", vendor: "anthropic" },
+        18,
+      ],
+      ["full path", { modelId: "openrouter/claude_sonnet.4.5" }, 24],
+      ["a key with no vendor", { modelId: "lonely" }, undefined],
+      ["ambiguous bare id", { modelId: "claude-sonnet-4-5" }, undefined],
+      ["unique bare id", { modelId: "gemini-3-pro" }, 22],
+      ["no cost", { modelId: "unpriced/model" }, undefined],
+      ["unknown", { modelId: "nobody/knows", vendor: "x" }, undefined],
+    ];
+    for (const [stage, model, total] of cases) {
+      expect(
+        pricing.price(model, {
+          inputTokens: 1_000_000,
+          outputTokens: 1_000_000,
+        })?.total,
+        stage
+      ).toBe(total);
+    }
+    expect(
+      pricing.price(
+        { modelId: "gemini-3-pro" },
+        { inputTokens: 300_000, outputTokens: 100_000 }
+      ),
+      "long context tier"
+    ).toEqual({
+      cacheRead: 0,
+      cacheWrite: 0,
+      input: 1.2,
+      output: 1.8,
+      reasoning: 0,
+      total: 3,
+    });
+    expect(
+      pricing.rates({ modelId: "gemini-3-pro" }),
+      "tiers as brackets"
+    ).toEqual({
+      input: 2,
+      inputTiers: [
+        { costPer1M: 2, maxTokens: 200_000, minTokens: 0 },
+        { costPer1M: 4, minTokens: 200_000 },
+      ],
+      output: 12,
+      outputTiers: [
+        { costPer1M: 12, maxTokens: 200_000, minTokens: 0 },
+        { costPer1M: 18, minTokens: 200_000 },
+      ],
+    });
+    expect(
+      createCatalogPricing(() => undefined).rates({ modelId: "x" }),
+      "no catalog"
+    ).toBe(undefined);
   });
 
-  it("types a provider's details through declaration merging", async () => {
-    const { provider, usage } = setup();
-    usage.add(provider());
-    const { details } = await usage.query("fake");
-
-    expect(details?.fake?.tier).toBe("gold");
-    expectTypeOf(details?.fake?.tier).toEqualTypeOf<string | undefined>();
-    // @ts-expect-error: no provider declared "unknown" details.
-    expect(details?.unknown).toBeUndefined();
-  });
-});
-
-describe("the package entries", () => {
-  it("keeps the root entry pure with createUsage and no pre-wired providers", async () => {
-    const root = await import("../index");
-    expect("usage" in root).toBe(false);
-    const instance = root.createUsage();
-    await expect(instance.initialize()).resolves.toEqual([]);
-  });
-
-  it("assembles built-in providers cleanly from opt-in ./providers/* subpaths", () => {
-    expect(anthropic.id).toBe("anthropic");
-    expectTypeOf(anthropic.id).toEqualTypeOf<"anthropic">();
-    expect(openai.id).toBe("openai");
-    expectTypeOf(openai.id).toEqualTypeOf<"openai">();
-
-    const instance = createUsage();
-    instance.use(anthropic);
-    instance.use(openai);
-    expect(() => instance.use(anthropic)).toThrow('"anthropic" is registered');
-    expect(() => instance.use(openai)).toThrow('"openai" is registered');
+  it("loads and reads usage when the optional Claude Agent SDK is not installed", async () => {
+    vi.resetModules();
+    vi.doMock("@anthropic-ai/claude-agent-sdk", () => {
+      throw new Error("Cannot find package '@anthropic-ai/claude-agent-sdk'");
+    });
+    try {
+      const root = await import("@foundry/usage");
+      const provider = await import("@foundry/usage/providers/anthropic");
+      const home = await tempHome();
+      await touch(join(home, ".claude.json"));
+      await writeJsonl(join(home, ".claude", "projects", "-repo", "s.jsonl"), [
+        claudeTurn(
+          "n1",
+          "s",
+          { input_tokens: 10, output_tokens: 1 },
+          new Date().toISOString()
+        ),
+      ]);
+      const usage = root.createUsage();
+      usage.use(
+        provider.createAnthropic({ env: { HOME: home, PATH: "" }, home })
+      );
+      expect(
+        (await usage.initialize()).map((account) => account.name),
+        "login found"
+      ).toEqual(["anthropic"]);
+      const snapshot = await usage.query("anthropic");
+      expect(snapshot.failed, "limits need the SDK").toEqual(
+        expect.any(String)
+      );
+      expect(snapshot.limits, "no limits without the SDK").toEqual([]);
+      expect(snapshot.consumption?.total, "history needs no SDK").toEqual({
+        inputTokens: 10,
+        outputTokens: 1,
+      });
+    } finally {
+      vi.doUnmock("@anthropic-ai/claude-agent-sdk");
+      vi.resetModules();
+    }
   });
 });

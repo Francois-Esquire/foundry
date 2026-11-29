@@ -1,6 +1,9 @@
-import { type ModelsDevCatalog, modelsDevCatalog } from "../../pricing";
+import {
+  type ModelsDevCatalog,
+  modelsDevCatalog,
+} from "@foundry/usage/pricing";
 
-const PAYLOAD = {
+export const MODELS_DEV_PAYLOAD = {
   models: {
     "anthropic/claude-sonnet-4-5": { name: "Claude Sonnet 4.5" },
     "openai/gpt-5.5": { name: "GPT-5.5" },
@@ -35,4 +38,5 @@ const PAYLOAD = {
   },
 };
 
-export const TEST_CATALOG: ModelsDevCatalog = modelsDevCatalog(PAYLOAD) ?? {};
+export const TEST_CATALOG: ModelsDevCatalog =
+  modelsDevCatalog(MODELS_DEV_PAYLOAD) ?? {};

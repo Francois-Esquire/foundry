@@ -209,7 +209,7 @@ function approvedApproval(
   };
 }
 
-export class InvalidApprovalResponseError extends Error {
+class InvalidApprovalResponseError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "InvalidApprovalResponseError";

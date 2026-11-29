@@ -1,147 +1,106 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  gatewayModels,
+  gatewayProvider,
+} from "@foundry/models/providers/gateway";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { type FakeApi, fakeApi, openAiCompatible, reply } from "./helpers/http";
 
-interface OpenAICompatCall {
-  modelId: string;
-  options: {
-    provider: string;
-    url: (params: { modelId: string; path: string }) => string;
-    headers: () => Record<string, string | undefined>;
-  };
-}
-
-const chatCalls: OpenAICompatCall[] = [];
-const embedCalls: OpenAICompatCall[] = [];
-const imageCalls: OpenAICompatCall[] = [];
-
-class FakeChatModel {
-  readonly modelId: string;
-  constructor(modelId: string, options: OpenAICompatCall["options"]) {
-    this.modelId = modelId;
-    chatCalls.push({ modelId, options });
-  }
-}
-class FakeEmbeddingModel {
-  readonly modelId: string;
-  constructor(modelId: string, options: OpenAICompatCall["options"]) {
-    this.modelId = modelId;
-    embedCalls.push({ modelId, options });
-  }
-}
-class FakeImageModel {
-  readonly modelId: string;
-  constructor(modelId: string, options: OpenAICompatCall["options"]) {
-    this.modelId = modelId;
-    imageCalls.push({ modelId, options });
-  }
-}
-
-vi.mock("@ai-sdk/openai-compatible", () => ({
-  OpenAICompatibleChatLanguageModel: FakeChatModel,
-  OpenAICompatibleEmbeddingModel: FakeEmbeddingModel,
-  OpenAICompatibleImageModel: FakeImageModel,
-}));
-
-const { gatewayProvider } = await import("../providers/gateway");
-
-const models = [
-  { id: "served/chat", kind: "text" as const, modelId: "served/chat" },
-  { id: "served/embed", kind: "embedding" as const, modelId: "served/embed" },
-];
-const { Models } = await import("../models");
-
-beforeEach(() => {
-  chatCalls.length = 0;
-  embedCalls.length = 0;
-  imageCalls.length = 0;
+let api: FakeApi;
+beforeAll(async () => {
+  api = await fakeApi(openAiCompatible);
 });
+afterAll(() => api.close());
 
-describe("gatewayProvider", () => {
-  it("available requires both a non-empty baseURL and a non-empty API key", () => {
+describe("gateway discovery", () => {
+  it("lists each served id once as a text model, and refuses lists it cannot read", async () => {
+    api.answer = openAiCompatible;
+    const listed = await gatewayModels(
+      {
+        apiKey: "secret",
+        baseURL: `${api.url}/v1//`,
+        headers: { "x-team": "core" },
+        queryParams: { v: "1" },
+      },
+      { signal: new AbortController().signal }
+    );
+    expect(listed, "listed").toEqual([
+      { id: "served/one", kind: "text", modelId: "served/one" },
+      { id: "served/two", kind: "text", modelId: "served/two" },
+    ]);
+    const anonymous = await gatewayModels({ apiKey: "  ", baseURL: api.url });
+    expect(anonymous, "listed without a key").toHaveLength(2);
     expect(
-      gatewayProvider({ config: { baseURL: "http://gw" }, models }).available
-    ).toBe(false);
-    expect(
-      gatewayProvider({ config: { apiKey: "", baseURL: "http://gw" }, models })
-        .available
-    ).toBe(false);
-    expect(
-      gatewayProvider({
-        config: { apiKey: "   ", baseURL: "http://gw" },
-        models,
-      }).available
-    ).toBe(false);
-    expect(
-      gatewayProvider({ config: { apiKey: "k", baseURL: "   " }, models })
-        .available
-    ).toBe(false);
-    expect(
-      gatewayProvider({ config: { apiKey: "k", baseURL: "http://gw" }, models })
-        .available
-    ).toBe(true);
-  });
+      api.received.splice(0).map((request) => ({
+        authorization: request.headers.authorization,
+        path: request.path,
+        team: request.headers["x-team"],
+      })),
+      "requests"
+    ).toEqual([
+      { authorization: "Bearer secret", path: "/v1/models?v=1", team: "core" },
+      { authorization: undefined, path: "/models", team: undefined },
+    ]);
 
-  it("builds chat, embedding, and image models tagged with its id", () => {
-    const provider = gatewayProvider({
-      config: { apiKey: "k", baseURL: "http://gw" },
-      models,
-    });
-    provider.languageModel("openai/gpt-5-mini");
-    provider.embeddingModel?.("openai/text-embedding-3-small");
-    provider.imageModel?.("openai/gpt-image-1");
-
-    expect(chatCalls[0]?.modelId).toBe("openai/gpt-5-mini");
-    expect(chatCalls[0]?.options.provider).toBe("gateway");
-    expect(embedCalls[0]?.modelId).toBe("openai/text-embedding-3-small");
-    expect(imageCalls[0]?.modelId).toBe("openai/gpt-image-1");
-  });
-
-  it("through the manager, the first row of each kind resolves to its wire id", () => {
-    const manager = new Models({
-      providers: [
-        gatewayProvider({
-          config: { apiKey: "k", baseURL: "http://gw" },
-          models,
-        }),
+    const refusals: [number, string, string][] = [
+      [200, '{"data":[],"object":"list"}', ""],
+      [401, '{"error":"no key"}', "GET /models answered 401"],
+      [200, "<html>", "GET /models answered without a model list"],
+      [200, '{"object":"list"}', "GET /models answered without a model list"],
+      [
+        200,
+        '{"data":[{"id":7}]}',
+        "GET /models answered a model without an id",
       ],
-    });
-    manager.resolve("text").open();
-    manager.resolve("embedding").open();
-    expect(chatCalls[0]?.modelId).toBe("served/chat");
-    expect(embedCalls[0]?.modelId).toBe("served/embed");
+      [
+        200,
+        '{"data":[{"id":"a"},{"object":"model"}]}',
+        "GET /models answered a model without an id",
+      ],
+      [
+        200,
+        '{"data":[{"id":"a"},null]}',
+        "GET /models answered a model without an id",
+      ],
+      [
+        200,
+        '{"data":[{"id":""}]}',
+        "GET /models answered a model without an id",
+      ],
+    ];
+    const outcomes: string[] = [];
+    for (const [status, body] of refusals) {
+      api.answer = (_, response) => reply(response, body, status);
+      outcomes.push(
+        await gatewayModels({ baseURL: api.url }).then(
+          (models) => (models.length === 0 ? "" : "listed"),
+          (error: Error) => error.message
+        )
+      );
+    }
+    expect(outcomes, "refused lists").toEqual(
+      refusals.map(([, , message]) => message)
+    );
   });
 
-  it("url() applies queryParams and trims the trailing slash", () => {
-    const provider = gatewayProvider({
-      config: { apiKey: "k", baseURL: "http://gw/", queryParams: { v: "1" } },
-      models,
-    });
-    provider.languageModel("m");
-    const url = chatCalls[0]?.options.url({ modelId: "m", path: "/chat" });
-    expect(url).toBe("http://gw/chat?v=1");
-  });
-
-  it("headers() includes Authorization + custom headers", () => {
-    const provider = gatewayProvider({
-      config: { apiKey: "k", baseURL: "http://gw", headers: { "x-a": "b" } },
-      models,
-    });
-    provider.languageModel("m");
-    expect(chatCalls[0]?.options.headers()).toEqual({
-      Authorization: "Bearer k",
-      "x-a": "b",
-    });
-  });
-
-  it("is unavailable without a key, and sends the key it was given", () => {
+  it("is available only with both a base URL and a key", () => {
+    const rows: [string, string | undefined, boolean][] = [
+      ["http://gw", undefined, false],
+      ["http://gw", "", false],
+      ["http://gw", "   ", false],
+      ["   ", "k", false],
+      ["http://gw", "k", true],
+    ];
     expect(
-      gatewayProvider({ config: { baseURL: "http://gw" }, models }).available
-    ).toBe(false);
-    const provider = gatewayProvider({
-      config: { apiKey: "new", baseURL: "http://gw" },
-      models,
-    });
-    expect(provider.available).toBe(true);
-    provider.languageModel("m");
-    expect(chatCalls[0]?.options.headers().Authorization).toBe("Bearer new");
+      rows.map(
+        ([baseURL, apiKey]) =>
+          gatewayProvider({
+            config: { ...(apiKey === undefined ? {} : { apiKey }), baseURL },
+            models: [],
+          }).available
+      )
+    ).toEqual(rows.map(([, , available]) => available));
+    expect(
+      gatewayProvider({ config: { baseURL: "http://gw" }, models: [] }).id
+    ).toBe("gateway");
   });
 });

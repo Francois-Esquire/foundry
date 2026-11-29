@@ -96,7 +96,7 @@ interface StagingLimits {
   readonly maxTreeBytes?: number;
 }
 
-export const MAX_STAGING_STREAMS = 8;
+const MAX_STAGING_STREAMS = 8;
 
 export class StagingTurns {
   #free = MAX_STAGING_STREAMS;

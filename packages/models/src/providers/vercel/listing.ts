@@ -55,9 +55,9 @@ const LIST = z.union([z.object({ data: MODELS }), MODELS]);
 
 type VercelRestPricingTier = z.infer<typeof TIER>;
 type VercelRestPricing = z.infer<typeof PRICING>;
-export type VercelRestModel = z.infer<typeof MODEL>;
+type VercelRestModel = z.infer<typeof MODEL>;
 
-export interface VercelRestModelList {
+interface VercelRestModelList {
   data: VercelRestModel[];
 }
 
@@ -75,7 +75,7 @@ const CAPABILITY_BY_TAG: Record<string, keyof ModelCapabilities> = {
   "web-search": "webSearch",
 };
 
-export function fromVercelRest(
+function fromVercelRest(
   payload: VercelRestModelList | VercelRestModel[]
 ): ProviderModelDefinition[] {
   const models = Array.isArray(payload) ? payload : payload.data;

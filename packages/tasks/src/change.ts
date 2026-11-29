@@ -67,7 +67,7 @@ export interface TransitionResult<T = Task> {
   readonly value: T;
 }
 
-export interface TaskFieldPatch {
+interface TaskFieldPatch {
   readonly description?: string | null;
   readonly metadata?: MetadataPatch;
   readonly tags?: readonly string[];
@@ -94,7 +94,7 @@ export function createTaskGraph(snapshot: TaskSnapshot): TaskGraph {
   };
 }
 
-export function allocatePath(
+function allocatePath(
   tasks: ReadonlyMap<TaskId, Task>,
   parentId: TaskId | null
 ): string {
@@ -179,7 +179,7 @@ function assertTaskReady(
   throw new TaskError("not_ready", `Task ${current.id} is not ready: ${why}`);
 }
 
-export function createTask(
+function createTask(
   graph: TaskGraph,
   ctx: TransitionContext,
   input: CreateTaskInput,
@@ -222,7 +222,7 @@ export function createTask(
   return { graph: next, value: created };
 }
 
-export function patchTaskFields(
+function patchTaskFields(
   graph: TaskGraph,
   ctx: TransitionContext,
   id: TaskId,
@@ -264,7 +264,7 @@ export function patchTaskFields(
   };
 }
 
-export function transitionStatus(
+function transitionStatus(
   graph: TaskGraph,
   ctx: TransitionContext,
   id: TaskId,
@@ -298,7 +298,7 @@ export function transitionStatus(
   };
 }
 
-export function moveTask(
+function moveTask(
   graph: TaskGraph,
   ctx: TransitionContext,
   id: TaskId,
@@ -352,7 +352,7 @@ export function moveTask(
   return { graph: next, value: moved };
 }
 
-export function addDependency(
+function addDependency(
   graph: TaskGraph,
   id: TaskId,
   dependsOnId: TaskId
@@ -384,7 +384,7 @@ export function addDependency(
   return { graph: next, value: edge };
 }
 
-export function removeDependency(
+function removeDependency(
   graph: TaskGraph,
   id: TaskId,
   dependsOnId: TaskId
@@ -479,7 +479,7 @@ function applyDependencyPatch(
   return current;
 }
 
-export function applyTaskUpdate(
+function applyTaskUpdate(
   graph: TaskGraph,
   ctx: TransitionContext,
   id: TaskId,

@@ -1,6 +1,6 @@
 export type ProviderOptions = Record<string, Record<string, unknown>>;
 
-export type CacheProvider = "anthropic" | "openai" | "google";
+type CacheProvider = "anthropic" | "openai" | "google";
 
 const OPENAI_REASONING_MODEL_PATTERN = /^o\d/;
 
@@ -22,7 +22,7 @@ export interface CacheRuleInput {
   sessionId?: string;
 }
 
-export function resolveCacheProvider(
+function resolveCacheProvider(
   input: Pick<CacheRuleInput, "provider" | "modelId">
 ): CacheProvider | null {
   const fromProvider = input.provider ? familyFromToken(input.provider) : null;

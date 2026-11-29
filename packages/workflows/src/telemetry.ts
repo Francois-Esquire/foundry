@@ -12,7 +12,7 @@ export interface TelemetryLogEntry {
   readonly stepId?: string;
 }
 
-export interface AuditOutcome {
+interface AuditOutcome {
   readonly at: string;
   readonly metadata?: Readonly<Record<string, unknown>>;
   readonly runId: string;

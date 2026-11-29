@@ -394,7 +394,7 @@ const resetCreditsOf = (value: unknown): OpenAIDetails["resetCredits"] => {
   };
 };
 
-export const codexReading = (
+const codexReading = (
   accountValue: unknown,
   rateLimitsValue: unknown
 ): Reading => {
