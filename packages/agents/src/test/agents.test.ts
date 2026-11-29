@@ -37,10 +37,18 @@ import {
   CODING_INSTRUCTIONS,
   compileTools,
   createBuiltinCodingHarness,
+  createDriverSession,
+  createEventQueue,
+  createHarnessActivityRecorder,
+  createHarnessPermission,
+  createHarnessQuestionTool,
+  type DeferredQuestionRequest,
   deriveInvocationId,
   isPolicyDeniedOutput,
   metaOf,
   registerToolCall,
+  resolveHarnessApproval,
+  resolveHarnessQuestion,
   type StreamPart,
   TOOL_META,
   tagTool,
@@ -80,15 +88,21 @@ import { asc, sql } from "drizzle-orm";
 import { integer, sqliteTable, text as text_ } from "drizzle-orm/sqlite-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { grantCapability } from "./helpers/authorizer";
+import {
+  createPermissiveAuthorization,
+  grantCapability,
+} from "./helpers/authorizer";
 import {
   call,
+  createScriptedMockModel,
   reply,
   routed,
   type StreamResult,
   say,
   textGenerateResult,
+  textStreamResult,
   think,
+  toolCallStreamResult,
 } from "./helpers/mock-language-model";
 import { recordingStore } from "./helpers/recording-store";
 import { libsqlDatabases } from "./helpers/sqlite";
@@ -1287,7 +1301,7 @@ describe("a session whose context fills up", () => {
     expect(
       (await richSessions.activeMessages("rich")).map((m) => m.role),
       "rich history folded"
-    ).toEqual(["summary", "user", "assistant"]);
+    ).toEqual(["summary", "system", "user", "assistant"]);
     const recapper = scriptedModel([], ["  Recap.  "]);
     expect(
       await createModelSummarizer({
@@ -2792,6 +2806,7 @@ describe("a coding agent", () => {
       { sessionId: "coding" }
     );
     expect(coder.capabilities, "capabilities").toEqual({
+      detach: true,
       interruption: true,
       steering: false,
     });
@@ -2892,6 +2907,877 @@ describe("metadata read from older rows", () => {
     ).toStrictEqual({
       usage: { inputTokens: 1, outputTokens: 0, totalTokens: 1 },
     });
+  });
+});
+
+function spyStore(inner: MemorySessionStore) {
+  const calls = {
+    listActiveMessages: 0,
+    listMessages: 0,
+    listMessagesPage: 0,
+  };
+  const wrap = (target: SessionStore): SessionStore => ({
+    commit: (write) => target.commit(write),
+    getMessage: (id) => target.getMessage(id),
+    ...(target.getMessages
+      ? {
+          getMessages: (ids) =>
+            target.getMessages?.(ids) ?? Promise.resolve([]),
+        }
+      : {}),
+    getSession: (id) => target.getSession(id),
+    ...(target.listActiveMessages
+      ? {
+          listActiveMessages: (sessionId) => {
+            calls.listActiveMessages += 1;
+            return (
+              target.listActiveMessages?.(sessionId) ?? Promise.resolve([])
+            );
+          },
+        }
+      : {}),
+    listMessages: (sessionId) => {
+      calls.listMessages += 1;
+      return target.listMessages(sessionId);
+    },
+    ...(target.listMessagesPage
+      ? {
+          listMessagesPage: (sessionId, query) => {
+            calls.listMessagesPage += 1;
+            return (
+              target.listMessagesPage?.(sessionId, query) ??
+              Promise.resolve({ items: [] })
+            );
+          },
+        }
+      : {}),
+    ...(target.transaction
+      ? {
+          transaction: <T>(work: (view: SessionStore) => Promise<T>) =>
+            target.transaction?.((view) => work(wrap(view))) as Promise<T>,
+        }
+      : {}),
+  });
+  return { calls, store: wrap(inner) };
+}
+
+describe("hot-path query pushdown", () => {
+  it("avoids full-history listMessages on activeMessages, compact, activity, and resolveHarnessApproval", async () => {
+    const inner = new MemorySessionStore();
+    const { calls, store } = spyStore(inner);
+    const sessions = new Sessions({ store });
+    await sessions.createSession({ id: "s1" });
+    const m1 = await sessions.appendMessage({
+      parts: [{ text: "one", type: "text" }],
+      role: "user",
+      sessionId: "s1",
+    });
+    const m2 = await sessions.appendMessage({
+      parts: [{ text: "two", type: "text" }],
+      role: "assistant",
+      sessionId: "s1",
+    });
+    const m3 = await sessions.appendMessage({
+      parts: [{ text: "three", type: "text" }],
+      role: "user",
+      sessionId: "s1",
+    });
+    expect(m1.id, "m1 created").toBeTruthy();
+    expect(m2.id, "m2 created").toBeTruthy();
+
+    await compact(store, { summarize: async () => "summary" }, "s1", m3.id);
+    const active = await sessions.activeMessages("s1");
+    expect(
+      active.map((m) => m.role),
+      "active after compact"
+    ).toEqual(["summary", "user"]);
+    expect(calls.listMessages, "no full listMessages after compact").toBe(0);
+    expect(calls.listActiveMessages, "used listActiveMessages").toBeGreaterThan(
+      0
+    );
+
+    const recordActivity = createHarnessActivityRecorder({
+      agentId: "coder",
+      harness: "native",
+      sessionId: "s1",
+      store,
+    });
+    await recordActivity({
+      id: "act-1",
+      kind: "task",
+      lifetime: "sandbox",
+      status: "running",
+      title: "Build",
+    });
+    expect(calls.listMessages, "no full listMessages after activity").toBe(0);
+    expect(calls.listMessagesPage, "used listMessagesPage").toBeGreaterThan(0);
+
+    const authorization = createMemoryAuthorization();
+    const permission = createHarnessPermission({
+      agentId: "coder",
+      authorization,
+      profile: {
+        allowedTools: [],
+        disallowedTools: [],
+        maxSteps: 10,
+        mode: "scheduled",
+        unresolved: "ask",
+      },
+      store,
+    });
+    await permission({
+      input: {},
+      sessionId: "s1",
+      signal: new AbortController().signal,
+      toolCallId: "tc-1",
+      toolName: "Bash",
+    });
+    const [grant] = await authorization.listGrants({ state: "pending" });
+    if (!grant) {
+      throw new Error("Expected pending grant");
+    }
+    await resolveHarnessApproval(
+      { agentId: "coder", authorization, store },
+      "s1",
+      grant.id,
+      { approved: true, lifetime: "session" }
+    );
+    expect(calls.listMessages, "no full listMessages after approval").toBe(0);
+  });
+
+  it("falls back cleanly when a custom store omits optional query methods", async () => {
+    const inner = new MemorySessionStore();
+    const minimal: SessionStore = {
+      commit: (write) => inner.commit(write),
+      getMessage: (id) => inner.getMessage(id),
+      getSession: (id) => inner.getSession(id),
+      listMessages: (sessionId) => inner.listMessages(sessionId),
+    };
+    const sessions = new Sessions({ store: minimal });
+    await sessions.createSession({ id: "min" });
+    await sessions.appendMessage({
+      parts: [{ text: "first", type: "text" }],
+      role: "user",
+      sessionId: "min",
+    });
+    const m2 = await sessions.appendMessage({
+      parts: [{ text: "second", type: "text" }],
+      role: "user",
+      sessionId: "min",
+    });
+    await compact(minimal, { summarize: async () => "sum" }, "min", m2.id);
+    const active = await sessions.activeMessages("min");
+    expect(
+      active.map((m) => m.role),
+      "fallback active view"
+    ).toEqual(["summary", "user"]);
+  });
+
+  it("scans zero summarized messages across 500 summarized system messages on activity, permission, and driver-session hot paths", async () => {
+    const inner = new MemorySessionStore();
+    const sessions = new Sessions({ store: inner });
+    await sessions.createSession({ id: "s-500" });
+    for (let i = 0; i < 500; i += 1) {
+      await sessions.appendMessage({
+        parts: [
+          {
+            event: {
+              agentId: "coder",
+              harness: "native",
+              id: `old-act-${i}`,
+              kind: "task",
+              lifetime: "session",
+              revision: 1,
+              sessionId: "s-500",
+              status: "complete",
+              title: `Old ${i}`,
+            },
+            type: "harness_activity",
+          },
+        ],
+        role: "system",
+        sessionId: "s-500",
+        summarized: true,
+      });
+    }
+    await sessions.appendMessage({
+      parts: [
+        {
+          harness: "native",
+          nativeSessionId: "active-native-1",
+          type: "harness_session",
+        },
+      ],
+      role: "system",
+      sessionId: "s-500",
+    });
+
+    let summarizedScanned = 0;
+    let fullListCalls = 0;
+    const wrapAudited = (target: SessionStore): SessionStore => ({
+      commit: (write) => target.commit(write),
+      getMessage: (id) => target.getMessage(id),
+      ...(target.getMessages
+        ? {
+            getMessages: (ids) =>
+              target.getMessages?.(ids) ?? Promise.resolve([]),
+          }
+        : {}),
+      getSession: (id) => target.getSession(id),
+      ...(target.listActiveMessages
+        ? {
+            listActiveMessages: async (sessionId) => {
+              const rows = (await target.listActiveMessages?.(sessionId)) ?? [];
+              summarizedScanned += rows.filter(
+                (m) => m.summarized === true
+              ).length;
+              return rows;
+            },
+          }
+        : {}),
+      listMessages: async (sessionId) => {
+        fullListCalls += 1;
+        const rows = await target.listMessages(sessionId);
+        summarizedScanned += rows.filter((m) => m.summarized === true).length;
+        return rows;
+      },
+      ...(target.listMessagesPage
+        ? {
+            listMessagesPage: async (sessionId, query) => {
+              const page = (await target.listMessagesPage?.(
+                sessionId,
+                query
+              )) ?? { items: [] };
+              summarizedScanned += page.items.filter(
+                (m) => m.summarized === true
+              ).length;
+              return page;
+            },
+          }
+        : {}),
+      ...(target.transaction
+        ? {
+            transaction: <T>(work: (view: SessionStore) => Promise<T>) =>
+              target.transaction?.((view) =>
+                work(wrapAudited(view))
+              ) as Promise<T>,
+          }
+        : {}),
+    });
+    const auditedStore = wrapAudited(inner);
+
+    const recordActivity = createHarnessActivityRecorder({
+      agentId: "coder",
+      harness: "native",
+      sessionId: "s-500",
+      store: auditedStore,
+    });
+    await recordActivity({
+      id: "live-act",
+      kind: "task",
+      lifetime: "session",
+      status: "running",
+      title: "Live",
+    });
+
+    const authorization = createMemoryAuthorization();
+    const permission = createHarnessPermission({
+      agentId: "coder",
+      authorization,
+      profile: {
+        allowedTools: [],
+        disallowedTools: [],
+        maxSteps: 10,
+        mode: "scheduled",
+        unresolved: "ask",
+      },
+      store: auditedStore,
+    });
+    await permission({
+      input: {},
+      sessionId: "s-500",
+      signal: new AbortController().signal,
+      toolCallId: "tc-500",
+      toolName: "Bash",
+    });
+    const [grant] = await authorization.listGrants({ state: "pending" });
+    if (!grant) {
+      throw new Error("Expected pending grant");
+    }
+    await resolveHarnessApproval(
+      { agentId: "coder", authorization, store: auditedStore },
+      "s-500",
+      grant.id,
+      { approved: true, lifetime: "session" }
+    );
+
+    const seenNativeIds: (string | undefined)[] = [];
+    const driverSession = createDriverSession(
+      {
+        agentId: "coder",
+        authorization,
+        model: { harness: "native", id: "model" },
+        profile: {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 10,
+          mode: "scheduled",
+          unresolved: "deny",
+        },
+        sessionId: "s-500",
+        store: auditedStore,
+      },
+      {
+        capabilities: { detach: true, interruption: true, steering: false },
+        id: "native",
+        async run(options) {
+          seenNativeIds.push(options.nativeSessionId);
+          return {
+            async *[Symbol.asyncIterator]() {
+              yield textDelta("ok");
+            },
+          };
+        },
+      }
+    );
+    await driverSession.generate("ping");
+    await driverSession.detach?.();
+
+    expect(seenNativeIds, "resumed active native id").toEqual([
+      "active-native-1",
+    ]);
+    expect(fullListCalls, "zero full listMessages calls").toBe(0);
+    expect(summarizedScanned, "zero summarized messages scanned").toBe(0);
+  });
+});
+
+describe("streaming backpressure, checkpointing, budget yield, and part policy", () => {
+  it("enforces maxBuffer backpressure without drops, handles cancellation, and stops blocked upstreams", async () => {
+    const onQueueCancel = vi.fn();
+    const queue = createEventQueue<number>({
+      maxBuffer: 2,
+      onCancel: onQueueCancel,
+    });
+
+    expect(await queue.enqueue(1), "slot 1").toBe(true);
+    expect(await queue.enqueue(2), "slot 2").toBe(true);
+    let thirdAccepted: boolean | undefined;
+    const third = queue.enqueue(3).then((ok) => {
+      thirdAccepted = ok;
+      return ok;
+    });
+    await Promise.resolve();
+    expect(thirdAccepted, "third waits on full buffer").toBeUndefined();
+
+    const iter = queue.iterator();
+    expect(await iter.next(), "drains first").toEqual({
+      done: false,
+      value: 1,
+    });
+    expect(await third, "third unblocked").toBe(true);
+    expect(await iter.return?.(), "return cancels queue").toEqual({
+      done: true,
+      value: undefined,
+    });
+    expect(onQueueCancel, "onCancel once").toHaveBeenCalledOnce();
+    expect(queue.cancelled, "cancelled flag").toBe(true);
+    expect(await queue.enqueue(5), "refuses after cancel").toBe(false);
+
+    const source: AsyncIterable<
+      | ReturnType<typeof textDelta>
+      | {
+          input: { q: string };
+          toolCallId: string;
+          toolName: string;
+          type: "tool-call";
+        }
+    > = {
+      async *[Symbol.asyncIterator]() {
+        for (let i = 1; i <= 5; i += 1) {
+          yield textDelta(`d${i}`);
+        }
+        yield {
+          input: { q: "keep" },
+          toolCallId: "tc-1",
+          toolName: "lookup",
+          type: "tool-call",
+        };
+      },
+    };
+    const stream = transformStream(source, { maxBuffer: 1 });
+    const received: string[] = [];
+    for await (const event of stream) {
+      await Promise.resolve();
+      if (event.type === "text-delta") {
+        received.push(event.delta);
+      } else if (event.type === "tool-call") {
+        received.push(`tool:${event.name}`);
+      }
+    }
+    expect(received, "zero drops at maxBuffer 1").toEqual([
+      "d1",
+      "d2",
+      "d3",
+      "d4",
+      "d5",
+      "tool:lookup",
+    ]);
+    expect((await stream.message).status, "stream complete").toBe("complete");
+
+    const harness = new SessionHarness({
+      maxBuffer: 1,
+      model: createScriptedMockModel({
+        stream: [textStreamResult("backpressured-generate")],
+      }),
+      sessionId: "s-gen-maxbuf",
+      store: new MemorySessionStore(),
+    });
+    const generated = await harness.generate("hello");
+    expect(generated.status, "harness generate complete").toBe("complete");
+    expect(generated.parts, "harness generate text").toContainEqual({
+      text: "backpressured-generate",
+      type: "text",
+    });
+
+    const driverSession = createDriverSession(
+      {
+        agentId: "coder",
+        authorization: createMemoryAuthorization(),
+        maxBuffer: 1,
+        model: { harness: "bp", id: "model" },
+        profile: {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 10,
+          mode: "scheduled",
+          unresolved: "deny",
+        },
+        sessionId: "s-driver-maxbuf",
+        store: new MemorySessionStore(),
+      },
+      {
+        capabilities: { detach: true, interruption: true, steering: false },
+        id: "bp",
+        async run() {
+          return {
+            async *[Symbol.asyncIterator]() {
+              for (let i = 1; i <= 5; i += 1) {
+                yield textDelta(`p${i}`);
+              }
+            },
+          };
+        },
+      }
+    );
+    const driverReply = await driverSession.generate("go");
+    expect(driverReply.status, "driver generate complete").toBe("complete");
+    expect(driverReply.parts, "driver generate text").toContainEqual({
+      text: "p1p2p3p4p5",
+      type: "text",
+    });
+
+    let upstreamClosed = false;
+    let secondNextStarted!: () => void;
+    const waitingOnSecondNext = new Promise<void>((resolve) => {
+      secondNextStarted = resolve;
+    });
+    const onTransformCancel = vi.fn();
+    const blockedSource: AsyncIterable<ReturnType<typeof textDelta>> = {
+      [Symbol.asyncIterator]() {
+        let count = 0;
+        return {
+          next() {
+            count += 1;
+            if (count === 1) {
+              return Promise.resolve({ done: false, value: textDelta("a") });
+            }
+            secondNextStarted();
+            return new Promise(() => undefined);
+          },
+          return() {
+            upstreamClosed = true;
+            return Promise.resolve({ done: true, value: undefined });
+          },
+        };
+      },
+    };
+    const cancelledStream = transformStream(blockedSource, {
+      onCancel: onTransformCancel,
+    });
+    const cancelledIter = cancelledStream[Symbol.asyncIterator]();
+    expect((await cancelledIter.next()).done, "reads first chunk").toBe(false);
+    await waitingOnSecondNext;
+    await cancelledIter.return?.();
+    expect(
+      onTransformCancel,
+      "transform onCancel called"
+    ).toHaveBeenCalledOnce();
+    expect(upstreamClosed, "upstream return called").toBe(true);
+    expect((await cancelledStream.message).status, "cancelled status").toBe(
+      "error"
+    );
+  });
+
+  it("checkpoints each step in place, yields on turnBudgetMs, and applies redactToolPart, externalizePart, and maxPartBytes", async () => {
+    const store = new MemorySessionStore();
+    let now = 1000;
+    const clock = () => now;
+    const externalized: { bytes: number; sessionId: string }[] = [];
+
+    const echo = tool({
+      description: "echo",
+      execute: async () => {
+        now += 500;
+        return { payload: "x".repeat(400), secret: "sk-live-secret" };
+      },
+      inputSchema: z.object({ q: z.string() }),
+    });
+
+    const model = createScriptedMockModel({
+      stream: [
+        toolCallStreamResult(
+          "call-1",
+          "echo",
+          { q: "step1" },
+          {
+            inputTokens: {
+              cacheRead: 0,
+              cacheWrite: 0,
+              noCache: 11,
+              total: 11,
+            },
+            outputTokens: { reasoning: 0, text: 7, total: 7 },
+          }
+        ),
+        toolCallStreamResult("call-2", "echo", { q: "step2" }),
+        textStreamResult("never reached due to budget"),
+      ],
+    });
+
+    const { store: recordedStore, writes } = recordingStore(store);
+    const harness = new SessionHarness({
+      authorization: await createPermissiveAuthorization(),
+      checkpointSteps: true,
+      clock,
+      externalizePart: ({ byteLength, part, sessionId }) => {
+        externalized.push({ bytes: byteLength, sessionId });
+        return part.type === "tool_result"
+          ? {
+              output: { artifactRef: "blob://part-1", bytes: byteLength },
+              toolCallId: part.toolCallId,
+              type: "tool_result",
+            }
+          : part;
+      },
+      maxPartBytes: 350,
+      model,
+      redactToolPart: (part) => {
+        if (
+          part.type === "tool_result" &&
+          typeof part.output === "object" &&
+          part.output !== null &&
+          "secret" in part.output
+        ) {
+          return {
+            ...part,
+            output: {
+              ...(part.output as Record<string, unknown>),
+              secret: "[redacted]",
+            },
+          };
+        }
+        return part;
+      },
+      sessionId: "s-step",
+      store: recordedStore,
+      tools: { echo },
+      turnBudgetMs: 400,
+    });
+
+    const turn = harness.stream("run");
+    const message = await turn.message;
+    const outcome = await turn.outcome;
+
+    const streamingCheckpoints = writes
+      .flatMap((write) => write.putMessages ?? [])
+      .filter((m) => m.role === "assistant" && m.status === "streaming");
+    expect(
+      streamingCheckpoints.length,
+      "persisted streaming checkpoint row"
+    ).toBeGreaterThanOrEqual(1);
+    expect(streamingCheckpoints[0]?.id, "checkpoint updated in place").toBe(
+      message.id
+    );
+
+    expect(outcome, "budget yield outcome").toBe("yielded");
+    expect(message.status, "yielded turn complete").toBe("complete");
+    expect(await turn.usage, "stream usage").toMatchObject({
+      inputTokens: 11,
+      outputTokens: 7,
+      totalTokens: 18,
+    });
+    expect(message.metadata?.usage, "message usage").toMatchObject({
+      inputTokens: 11,
+      outputTokens: 7,
+      totalTokens: 18,
+    });
+    expect(model.doStreamCalls, "stopped after step 1").toHaveLength(1);
+    expect(externalized, "externalized once").toHaveLength(1);
+    expect(externalized[0]?.sessionId, "externalized sessionId").toBe("s-step");
+
+    const persisted = await store.listMessages("s-step");
+    const assistants = persisted.filter((m) => m.role === "assistant");
+    expect(assistants, "checkpointed in place").toHaveLength(1);
+    expect(assistants[0]?.id, "same assistant id").toBe(message.id);
+    expect(JSON.stringify(persisted), "secret redacted").not.toContain(
+      "sk-live-secret"
+    );
+    expect(JSON.stringify(persisted), "externalized ref persisted").toContain(
+      "blob://part-1"
+    );
+
+    const big = tool({
+      description: "big",
+      execute: async () => "z".repeat(2000),
+      inputSchema: z.object({}),
+    });
+    const truncatedReply = await new SessionHarness({
+      authorization: await createPermissiveAuthorization(),
+      maxPartBytes: 300,
+      model: createScriptedMockModel({
+        stream: [
+          toolCallStreamResult("c1", "big", {}),
+          textStreamResult("done"),
+        ],
+      }),
+      sessionId: "s-trunc",
+      store: new MemorySessionStore(),
+      tools: { big },
+    }).generate("go");
+    const resultPart = truncatedReply.parts.find(
+      (part): part is Extract<SessionPart, { type: "tool_result" }> =>
+        part.type === "tool_result"
+    );
+    expect(resultPart?.output, "truncated without externalizer").toEqual(
+      expect.objectContaining({ truncated: true })
+    );
+
+    const encoder = new TextEncoder();
+    const emitted: unknown[] = [];
+    const redactToolPart = (
+      part: Extract<SessionPart, { type: "tool_call" | "tool_result" }>
+    ) => {
+      if (part.type === "tool_call") {
+        return {
+          ...part,
+          input: JSON.parse(
+            JSON.stringify(part.input).replaceAll("sk-secret", "[redacted]")
+          ),
+        };
+      }
+      return {
+        ...part,
+        output: JSON.parse(
+          JSON.stringify(part.output).replaceAll("sk-secret", "[redacted]")
+        ),
+      };
+    };
+    const redactedStream = transformStream(
+      {
+        async *[Symbol.asyncIterator]() {
+          yield {
+            approvalId: "ap-1",
+            capability: { kind: "tool.call", source: "declared", tool: "run" },
+            toolCall: {
+              input: { token: "sk-secret" },
+              toolCallId: "tc-ap",
+              toolName: "run",
+              type: "tool-call",
+            },
+            type: "tool-approval-request",
+          };
+          yield {
+            input: {},
+            output: { partial: "sk-secret" },
+            preliminary: true,
+            toolCallId: "tc-pre",
+            toolName: "run",
+            type: "tool-result",
+          };
+        },
+      },
+      { partPolicy: { redactToolPart } }
+    );
+    for await (const event of redactedStream) {
+      emitted.push(event);
+    }
+    const redactedMsg = await redactedStream.message;
+    expect(JSON.stringify(emitted), "emitted redacted").not.toContain(
+      "sk-secret"
+    );
+    expect(JSON.stringify(redactedMsg), "persisted redacted").not.toContain(
+      "sk-secret"
+    );
+    expect(emitted, "approval input redacted").toContainEqual(
+      expect.objectContaining({
+        input: { token: "[redacted]" },
+        type: "tool-approval-request",
+      })
+    );
+    expect(emitted, "preliminary output redacted").toContainEqual(
+      expect.objectContaining({
+        output: { partial: "[redacted]" },
+        preliminary: true,
+        type: "tool-result",
+      })
+    );
+
+    const quoteStream = transformStream(
+      {
+        async *[Symbol.asyncIterator]() {
+          yield textDelta('"'.repeat(40));
+        },
+      },
+      { partPolicy: { maxPartBytes: 64 } }
+    );
+    for await (const _ of quoteStream) {
+      // drain
+    }
+    const [quotePart] = (await quoteStream.message).parts;
+    expect(
+      encoder.encode(JSON.stringify(quotePart)).byteLength,
+      "quote-heavy JSON stays within maxPartBytes"
+    ).toBeLessThanOrEqual(64);
+
+    const unshrinkableStream = transformStream(
+      {
+        async *[Symbol.asyncIterator]() {
+          yield {
+            input: {},
+            output: "z".repeat(200),
+            toolCallId: "very-long-tool-call-id",
+            toolName: "big",
+            type: "tool-result",
+          };
+        },
+      },
+      { partPolicy: { maxPartBytes: 64 } }
+    );
+    for await (const _ of unshrinkableStream) {
+      // drain
+    }
+    const unshrinkableMsg = await unshrinkableStream.message;
+    expect(unshrinkableMsg.status, "unshrinkable part errors").toBe("error");
+    expect(unshrinkableMsg.parts, "mentions maxPartBytes").toContainEqual(
+      expect.objectContaining({
+        message: expect.stringContaining("maxPartBytes"),
+        type: "error",
+      })
+    );
+  });
+});
+
+describe("deferred questions across turns", () => {
+  it("suspends on a deferred question in SessionHarness and resumes cleanly in a second turn", async () => {
+    const store = new MemorySessionStore();
+    const requested: DeferredQuestionRequest[] = [];
+    const askTool = createHarnessQuestionTool({
+      mode: "deferred",
+      onQuestionRequest: (req) => {
+        requested.push(req);
+      },
+      sessionId: "s-q",
+    });
+
+    const model1 = createScriptedMockModel({
+      stream: [
+        toolCallStreamResult("q-call-1", "ask_user", {
+          questions: [{ id: "env", question: "Deploy to staging or prod?" }],
+        }),
+        textStreamResult("should not run in turn 1"),
+      ],
+    });
+    const harness1 = new SessionHarness({
+      model: model1,
+      sessionId: "s-q",
+      store,
+      tools: { ask_user: askTool },
+    });
+
+    const turn1 = harness1.stream("deploy");
+    expect(await turn1.outcome, "suspends awaiting question").toBe(
+      "awaiting-question"
+    );
+    expect((await turn1.message).status, "turn 1 complete").toBe("complete");
+    expect(model1.doStreamCalls, "stopped after question tool").toHaveLength(1);
+    expect(requested, "question callback invoked").toHaveLength(1);
+    expect(requested[0]?.questionId, "questionId matches toolCallId").toBe(
+      "q-call-1"
+    );
+    await harness1.detach();
+
+    await expect(
+      resolveHarnessQuestion(
+        { harness: "builtin", questions: requested[0]?.questions, store },
+        "s-q",
+        "unknown-question-id",
+        { answers: { env: ["staging"] }, outcome: "answered" }
+      ),
+      "unknown question rejected"
+    ).rejects.toThrow("No pending deferred question");
+
+    await resolveHarnessQuestion(
+      {
+        harness: "builtin",
+        questions: requested[0]?.questions,
+        store,
+      },
+      "s-q",
+      "q-call-1",
+      { answers: { env: ["staging"] }, outcome: "answered" }
+    );
+
+    await expect(
+      resolveHarnessQuestion(
+        { harness: "builtin", questions: requested[0]?.questions, store },
+        "s-q",
+        "q-call-1",
+        { answers: { env: ["prod"] }, outcome: "answered" }
+      ),
+      "duplicate resolution rejected"
+    ).rejects.toThrow("already been resolved");
+
+    const modelMessages = await toModelMessages(
+      await new Sessions({ store }).activeMessages("s-q"),
+      { ask_user: askTool }
+    );
+    expect(JSON.stringify(modelMessages), "answer in model history").toContain(
+      '"staging"'
+    );
+    expect(JSON.stringify(modelMessages), "outcome in model history").toContain(
+      '"answered"'
+    );
+
+    const model2 = createScriptedMockModel({
+      stream: [textStreamResult("Deploying to staging now.")],
+    });
+    const harness2 = new SessionHarness({
+      model: model2,
+      sessionId: "s-q",
+      store,
+      tools: { ask_user: askTool },
+    });
+    const turn2 = await harness2.generate("Continue");
+    expect(turn2.status, "turn 2 complete").toBe("complete");
+    expect(turn2.parts, "turn 2 text").toContainEqual({
+      text: "Deploying to staging now.",
+      type: "text",
+    });
+    expect(
+      JSON.stringify(model2.doStreamCalls[0]?.prompt),
+      "turn 2 receives resolved answer"
+    ).toContain('"staging"');
+    await harness2.detach();
   });
 });
 

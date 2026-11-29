@@ -1,6 +1,7 @@
 // biome-ignore-all lint/performance/noBarrelFile: This is the exported @foundry/agents/harness public API.
 export type {
   AgentModel,
+  DeferredQuestionRequest,
   HarnessActivity,
   HarnessActivityEvent,
   HarnessCapabilities,
@@ -20,7 +21,10 @@ export type {
   ObserveTurn,
   TurnObservation,
 } from "@foundry/core/agents";
-export { validateHarnessProfile } from "@foundry/core/agents";
+export {
+  SessionExpiredError,
+  validateHarnessProfile,
+} from "@foundry/core/agents";
 export {
   createHarnessActivityRecorder,
   reduceHarnessActivities,
@@ -34,17 +38,26 @@ export {
 } from "./builtin-coding";
 export { composeTools } from "./compose-tools";
 export { createDriverSession } from "./driver-session";
+export type { EventQueue, EventQueueOptions } from "./event-queue";
+export { createEventQueue } from "./event-queue";
 export type {
   DriverSessionSettings,
   HarnessAuthoritySettings,
   HarnessSession,
+  SessionExpiredContext,
 } from "./harness-session";
 export type {
   LoopAgent,
+  SmoothStreamSettings,
   TurnCallSettings,
   TurnContext,
   TurnSettings,
 } from "./loop-agent";
+export type {
+  ExternalizePartContext,
+  PartPolicy,
+  ToolSessionPart,
+} from "./part-policy";
 export {
   createHarnessPermission,
   redactHarnessSummary,
@@ -60,8 +73,16 @@ export {
   compileHarnessProfile,
   compileHarnessRule,
 } from "./permission-profile";
-export type { HarnessQuestionToolSettings } from "./question";
-export { createHarnessQuestionTool, isHarnessQuestionTool } from "./question";
+export type {
+  HarnessQuestionToolSettings,
+  ResolveHarnessQuestionSettings,
+} from "./question";
+export {
+  createHarnessQuestionTool,
+  isDeferredQuestionResult,
+  isHarnessQuestionTool,
+  resolveHarnessQuestion,
+} from "./question";
 export type {
   CompactionSettings,
   SessionHarnessSettings,
@@ -95,3 +116,4 @@ export {
   tagTool,
   tagTools,
 } from "./tool-registration";
+export type { TurnLease, TurnLeaseHandle } from "./turn-gate";

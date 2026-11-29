@@ -38,7 +38,12 @@ export type SessionPart =
       activityId?: string;
       answerCount?: number;
       harness: string;
-      outcome: "requested" | "answered" | "declined" | "interrupted";
+      outcome:
+        | "requested"
+        | "answered"
+        | "declined"
+        | "interrupted"
+        | "deferred";
       questionCount: number;
       toolCallId: string;
       type: "harness_question";
