@@ -3,7 +3,7 @@ import {
   type LibsqlDatabases,
   libsqlDatabases as openLibsqlDatabases,
 } from "@foundry/lib/testing/sqlite";
-import { sandboxContainers } from "../../store/tables";
+import { sandboxContainers } from "@foundry/sandbox/store/tables";
 
 export type {
   DatabaseLocation,

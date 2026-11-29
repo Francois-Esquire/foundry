@@ -12,6 +12,7 @@ export class FakePi implements CliProcess {
   killed = false;
   stderrCanceled = false;
   private buffer = "";
+  private nextWriteError: Error | undefined;
   private readonly decoder = new TextDecoder("utf-8");
   private readonly encoder = new TextEncoder();
   private stdoutController!: ReadableStreamDefaultController<Uint8Array>;
@@ -35,6 +36,11 @@ export class FakePi implements CliProcess {
     });
     this.stdin = new WritableStream<Uint8Array>({
       write: (chunk) => {
+        if (this.nextWriteError) {
+          const error = this.nextWriteError;
+          this.nextWriteError = undefined;
+          throw error;
+        }
         this.buffer += this.decoder.decode(chunk, { stream: true });
         const lines = this.buffer.split("\n");
         this.buffer = lines.pop() ?? "";
@@ -71,6 +77,14 @@ export class FakePi implements CliProcess {
 
   closeStdout(): void {
     this.stdoutController.close();
+  }
+
+  errorStdout(error: Error): void {
+    this.stdoutController.error(error);
+  }
+
+  failNextWrite(error: Error): void {
+    this.nextWriteError = error;
   }
 
   send(event: unknown): void {

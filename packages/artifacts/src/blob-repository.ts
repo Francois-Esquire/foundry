@@ -15,8 +15,6 @@ import { blobIdSchema } from "./ids";
 import type { Blob, BlobSource } from "./schema";
 
 export type { ByteInput, ReferenceInput } from "./blob-staging";
-// biome-ignore lint/performance/noBarrelFile: A compatibility re-export at the path consumers imported it from.
-export { isReferenceInput } from "./blob-staging";
 
 const SHA256_DIGEST = /^[a-f0-9]{64}$/;
 const NUL_FREE_NONEMPTY = /^[^\0]+$/;

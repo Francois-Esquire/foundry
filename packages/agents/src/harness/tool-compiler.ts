@@ -340,7 +340,7 @@ function liveAuthorization(
   };
 }
 
-export function compileTool(
+function compileTool(
   registration: HarnessToolRegistration,
   deps: ToolCompilerDeps
 ): Tool {
@@ -468,7 +468,7 @@ export function compileTools(
   return compileRegistrations(registrationsOf(tools, "declared"), deps);
 }
 
-export function compileRegistrations(
+function compileRegistrations(
   registrations: HarnessToolRegistration[],
   deps: ToolCompilerDeps
 ): CompiledTools {
