@@ -95,6 +95,57 @@ The result contains the file count. This example needs no agent credentials
 or sandbox runtime. The [quickstart](https://francois-esquire.github.io/foundry/marbles/get-started/quickstart/)
 continues with an edit-and-rerun cycle and result inspection.
 
+## Keep a computed value
+
+`durable(callback, dependencies?)` saves a successful result for reuse across
+retries, scheduled executions, and engine generations. Supply an optional
+name with `durable(name, callback, dependencies?)` to distinguish calls with
+the same callback source.
+
+```ts
+import { durable, schedule } from "@foundry.sh/marbles";
+
+export const refresh = schedule("refresh")
+  .every("5m")
+  .do(async ({ exec, log }) => {
+    const version = await durable(async () => {
+      const result = await exec(["git", "rev-parse", "HEAD"]);
+      return result.stdout.trim();
+    });
+    log(`Saved version: ${version}`);
+  });
+```
+
+A schedule can also take its callback directly with
+`schedule(callback).every("5m")`. Existing `schedule(stepOrWorkflow)`
+declarations continue to work.
+
+The durable key combines the workspace and owning callback context, optional
+name, callback source, and dependency values. Dependencies use structural
+JSON values, with object keys sorted; fresh arrays with equal contents
+produce the same key, and omitted dependencies equal `[]`. Earlier keys
+remain reusable if dependencies return to an earlier value.
+
+Use dependencies for captured inputs that should trigger recomputation.
+Callback source does not include captured variables or the implementation of
+imported functions. Results and dependencies must be plain JSON data;
+results may also be `undefined`. Each caller receives its own result copy. Shared computation executes in its own
+run frame; cancelling a waiting caller does not abort commands owned by that
+computation. Resources acquired outside the durable callback retain their
+original ownership.
+
+Durable calls work in step and workflow bodies, function-defined agents,
+schedule and monitor callbacks, and observers. Embedded hosts must provide
+an asynchronous context runtime; Node and Bun entries install one. With a
+persistent engine, values use its existing run store. Memory-only engines
+keep values only for that engine's lifetime. Ordinary run-history pruning
+preserves durable jobs, so saved keys accumulate until their state is removed.
+
+Failed computations can be attempted again by a later call. After a crash,
+the owning callback must reach the call again to supply its closure. An
+external action can repeat if the process dies before its result commits;
+use idempotency keys for actions that must tolerate retries.
+
 ## Pick a model by what is left
 
 `agent.extend({ model?, provider?, settings? })` gives the same agent another
