@@ -62,6 +62,7 @@ app
       routes,
       theme: systemTheme,
       userData,
+      vault,
     });
     const quitWindows = new QuitWindows<BrowserWindow>((window) => {
       const choice = dialog.showMessageBoxSync(window, {

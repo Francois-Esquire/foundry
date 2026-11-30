@@ -7,6 +7,10 @@ import {
   openWorksAuthorization,
   type WorksAuthorization,
 } from "./authorization";
+import { type McpServerAdapter, ModuleMcpHub } from "./ecosystem/mcp-hub";
+import { WorksMcpServer } from "./ecosystem/mcp-server";
+import { ModuleBus } from "./ecosystem/module-bus";
+import { SecretProxy } from "./ecosystem/secret-proxy";
 import { ExecutionAudit } from "./execution/audit";
 import type { WorksExecution } from "./execution/contract";
 import { startWorksEngine, type WorksEngineOptions } from "./execution/engine";
@@ -53,12 +57,14 @@ import { ModuleSandboxes } from "./modules/sandboxes/coordinator";
 import { ModuleSettings } from "./modules/settings";
 import type { ThemeFeed } from "./modules/theme-capability";
 import { type QuitCleanup, shutdownInStages } from "./quit";
+import type { Vault } from "./vault/vault";
 
 export interface WorksOptions {
   readonly authority?: WorksAuthorization;
   readonly builds?: (sandboxes: ModuleSandboxes) => BuildRuntime;
   readonly driver?: () => Promise<Driver>;
   readonly executionStore?: WorksEngineOptions["executionStore"];
+  readonly mcpServers?: readonly McpServerAdapter[];
   readonly models?: Models;
   readonly moduleRoot: string;
   readonly print?: (line: string) => void;
@@ -66,6 +72,7 @@ export interface WorksOptions {
   readonly routes?: AuthoringModels;
   readonly theme?: ThemeFeed;
   readonly userData: string;
+  readonly vault?: Pick<Vault, "resolve">;
 }
 
 interface WorksServices {
@@ -82,6 +89,9 @@ interface WorksServices {
 export interface Works {
   readonly authorization: Authorization;
   close(): Promise<void>;
+  readonly mcp: ModuleMcpHub;
+  readonly mcpServer: WorksMcpServer;
+  readonly moduleBus: ModuleBus;
   readonly rpc: WorksServices;
   readonly stages: readonly (readonly QuitCleanup[])[];
   readonly testing: {
@@ -207,8 +217,23 @@ async function composeOver(
 
   const workflows = new ModuleWorkflows({ execution, models: routes });
   teardown.add(0, workflows);
+  const mcp = new ModuleMcpHub({
+    execution,
+    ...(options.mcpServers === undefined
+      ? {}
+      : { servers: options.mcpServers }),
+  });
+  teardown.add(0, mcp);
+  const moduleBus = new ModuleBus({ execution });
+  const secrets =
+    options.vault === undefined
+      ? undefined
+      : new SecretProxy({ execution, vault: options.vault });
   const gateway = worksCapabilities({
     execution: { modules: persistence.modules, workflows },
+    mcp,
+    moduleBus,
+    ...(secrets === undefined ? {} : { secrets }),
     ...(options.theme === undefined ? {} : { theme: options.theme }),
   });
   const providers = capabilityProviders(gateway);
@@ -329,6 +354,13 @@ async function composeOver(
     print(`Run retention failed: ${String(error)}`);
   }
 
+  const mcpServer = new WorksMcpServer({
+    access,
+    authorization: authority.authorization,
+    bus: moduleBus,
+    modules,
+  });
+
   const stages = teardown.ordered();
   const rpc = {
     access,
@@ -348,6 +380,9 @@ async function composeOver(
         throw new AggregateError(failures, "Works cleanup failed");
       }
     },
+    mcp,
+    mcpServer,
+    moduleBus,
     rpc,
     stages,
     testing: {
