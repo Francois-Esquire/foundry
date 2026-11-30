@@ -8,6 +8,7 @@ import type {
   WorkspaceHandle,
   WorktreeOptions,
 } from "~/lib/definitions/types";
+import { withinDurableContext } from "~/lib/durable";
 import { WORKSPACE_METHODS } from "~/lib/managers/workspace-methods";
 import type { ExecutionContext } from "~/lib/runs/context";
 import { withinContext } from "~/lib/runs/context";
@@ -103,10 +104,20 @@ function wrapGit<G extends WorkspaceGit>(
       target.withWorktree(withHome(options), (worktree) => {
         const wrapped = wrap(worktree);
         const store = current.getStore();
+        const run = () =>
+          withinDurableContext(
+            [
+              "workspace",
+              target.root,
+              "worktree",
+              options.branch ?? options.base,
+            ],
+            () => body(wrapped)
+          );
         return store &&
           (context === undefined || store.bindings.context === context)
-          ? current.run({ ...store, cwd: worktree.root }, () => body(wrapped))
-          : withinContext(context, () => body(wrapped));
+          ? current.run({ ...store, cwd: worktree.root }, run)
+          : withinContext(context, run);
       }),
     worktree: async (options) => wrap(await target.worktree(withHome(options))),
     worktrees: async () => (await target.worktrees()).map(wrap),

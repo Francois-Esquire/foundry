@@ -51,6 +51,7 @@ import type {
   SkillSet,
   TurnInput,
 } from "~/lib/definitions/types";
+import { withinDurableContext } from "~/lib/durable";
 import type { ExecutionObservation } from "~/lib/executions";
 import type { RecordObservation } from "~/lib/executions/observations";
 import {
@@ -622,7 +623,9 @@ export async function buildDefinition<OUTPUT extends Output.Output>(
     | DefinitionBuilder
     | undefined;
   if (build) {
-    return (await build(route, input, resolvedId)) as AgentDefinition<OUTPUT>;
+    return (await withinDurableContext(["agent", resolvedId ?? agent.id], () =>
+      build(route, input, resolvedId)
+    )) as AgentDefinition<OUTPUT>;
   }
   const id = resolvedId ?? agent.id;
   if (typeof agent.prompt !== "string") {

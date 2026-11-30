@@ -319,13 +319,21 @@ export class Engine {
     const declaredAgents = (): ReadonlySet<string> | undefined =>
       this.#catalog?.agentNames?.();
     this.workspaceId = workspaceId;
-    this.context = contextOf(
-      options,
-      spawned,
-      () => (this.disposed ? undefined : models),
-      () => (this.disposed ? undefined : this.providerUsage),
-      resolveAgentId
-    );
+    this.context = {
+      ...contextOf(
+        options,
+        spawned,
+        () => (this.disposed ? undefined : models),
+        () => (this.disposed ? undefined : this.providerUsage),
+        resolveAgentId
+      ),
+      durable: async (key: string, work: () => unknown | Promise<unknown>) => {
+        if (this.#running === undefined) {
+          await this.start();
+        }
+        return await this.#live().queue.durable.run(key, work);
+      },
+    };
     this.worktrees =
       options.worktrees ??
       (state === undefined ? "" : Engine.worktreesFor(state));

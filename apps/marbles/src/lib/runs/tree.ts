@@ -13,6 +13,7 @@ import { isLockedNode, rootLock } from "~/lib/definitions";
 import type { Bindings } from "~/lib/definitions/bindings";
 import { buildContext } from "~/lib/definitions/context";
 import { notJson, validate } from "~/lib/definitions/schema";
+import { withinDurableContext } from "~/lib/durable";
 import { asRun } from "~/lib/runs/calling";
 import { withinContext } from "~/lib/runs/context";
 import type { RunExecution } from "~/lib/runs/queue";
@@ -25,6 +26,7 @@ import {
   workingDirectory,
 } from "~/lib/runs/scope";
 import { timeoutMs } from "~/lib/schedule/cadence";
+import { sha256HexSync } from "~/lib/shared/hash";
 
 type Input = Readonly<Record<string, unknown>>;
 
@@ -171,7 +173,15 @@ async function runBody(
       current.run(store, () =>
         setupCounters.exit(() =>
           Promise.resolve(
-            step.fn(buildContext({ bindings, ctx, frame, input, scope }))
+            withinDurableContext(
+              [
+                "step",
+                scope.durableOwner ?? frame.path[0] ?? "",
+                ...frame.path.slice(1),
+              ],
+              () =>
+                step.fn(buildContext({ bindings, ctx, frame, input, scope }))
+            )
           )
         )
       )
@@ -436,8 +446,13 @@ async function openRun(
     runId,
     bound.context?.cwd ?? bound.root,
     bound.host,
-    async (scope) =>
-      Step.create(
+    async (scope) => {
+      const source =
+        definition.kind === "step" ? definition.fn : definition.setup;
+      scope.durableOwner =
+        definition.name ??
+        `${definition.kind}:${sha256HexSync(source.toString())}`;
+      return Step.create(
         materialize(
           await rootNode(definition, name, input, scope, bound),
           name,
@@ -446,7 +461,8 @@ async function openRun(
           [],
           nestingOf(definition)
         )
-      ),
+      );
+    },
     resolutions
   );
 }
@@ -479,12 +495,17 @@ async function setupTree(
   bindings: Bindings
 ): Promise<LockedNode> {
   const tree: unknown = await setupCounters.run(new Map(), () =>
-    definition.setup({
-      input,
-      log:
-        bindings.setupLog?.({ id: scope.id, workflow: name }) ?? bindings.log,
-      run: { id: scope.id },
-    })
+    withinDurableContext(
+      ["workflow", scope.durableOwner ?? name, ...name.split(".").slice(1)],
+      () =>
+        definition.setup({
+          input,
+          log:
+            bindings.setupLog?.({ id: scope.id, workflow: name }) ??
+            bindings.log,
+          run: { id: scope.id },
+        })
+    )
   );
   if (!isLockedNode(tree)) {
     throw new Error(`"${name}": setup must return a locked node`);

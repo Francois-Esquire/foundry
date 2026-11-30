@@ -441,6 +441,12 @@ export class Catalog {
     const meta = (entry.value as { [SCHEDULE_META]?: ScheduleMeta })[
       SCHEDULE_META
     ];
+    if (meta?.callback === true && !this.#definitionNames.has(meta.target)) {
+      this.#registerDefinitionEntry({
+        value: meta.target,
+        ...(entry.file === undefined ? {} : { file: entry.file }),
+      });
+    }
     const workflow = this.#resolveScheduleTarget(entry.value.workflow, meta);
     const inputData = entry.value.input;
     const key = this.uniqueKey(scheduleKeyBase(workflow, inputData));

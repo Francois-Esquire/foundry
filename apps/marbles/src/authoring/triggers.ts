@@ -1,6 +1,6 @@
 import { canonicalizeJson } from "@foundry/lib/json";
 import { trackCreatedDeclaration } from "~/authoring/runtime";
-import type { AnyDefinition, LockedNode } from "~/lib/definitions";
+import type { AnyDefinition, LockedNode, StepFn } from "~/lib/definitions";
 import { isLockedNode } from "~/lib/definitions";
 import { MONITOR_META, SCHEDULE_META } from "~/lib/definitions/handles";
 import type { MonitorRecord } from "~/lib/definitions/registry";
@@ -13,6 +13,7 @@ import type {
 import type { CalendarSlot, Schedule, Trigger } from "~/lib/schedule/triggers";
 import { sha256HexSync } from "~/lib/shared/hash";
 import { jsonData } from "~/lib/shared/json-data";
+import { step } from "./builder";
 
 const KEY_SEPARATORS = /[^a-z0-9]+/g;
 const KEY_TRIM = /^-+|-+$/g;
@@ -37,6 +38,7 @@ export function scheduleKeyBase(workflow: string, input: unknown): string {
 }
 
 export interface ScheduleMeta {
+  readonly callback?: boolean;
   readonly input: unknown;
   readonly target: AnyDefinition;
 }
@@ -50,7 +52,59 @@ export interface ScheduleBuilder {
   every(interval: string): Schedule;
 }
 
-export function schedule(target: AnyDefinition | LockedNode): ScheduleBuilder {
+export interface CallbackScheduleBuilder {
+  at(slot: CalendarSlot): {
+    do(handler: StepFn<Record<string, never>, unknown>): Schedule;
+  };
+  every(interval: string): {
+    do(handler: StepFn<Record<string, never>, unknown>): Schedule;
+  };
+}
+
+function callbackSchedule(
+  name: string,
+  handler: StepFn<Record<string, never>, unknown>,
+  trigger: Trigger
+): Schedule {
+  const target = step(name).do(handler);
+  return scheduled(target, null, trigger, true);
+}
+
+export function schedule(name: string): CallbackScheduleBuilder;
+export function schedule(
+  target: AnyDefinition | LockedNode | StepFn<Record<string, never>, unknown>
+): ScheduleBuilder;
+export function schedule(
+  target:
+    | string
+    | StepFn<Record<string, never>, unknown>
+    | AnyDefinition
+    | LockedNode
+): ScheduleBuilder | CallbackScheduleBuilder {
+  if (typeof target === "string") {
+    if (target.trim() === "") {
+      throw new TypeError("schedule(): a name cannot be blank");
+    }
+    return {
+      at: (slot) => ({
+        do: (handler) => callbackSchedule(target, handler, parseAt(slot)),
+      }),
+      every: (interval) => ({
+        do: (handler) => callbackSchedule(target, handler, parseAt(interval)),
+      }),
+    };
+  }
+  if (
+    typeof target === "function" &&
+    Reflect.get(target, "kind") !== "step" &&
+    Reflect.get(target, "kind") !== "workflow"
+  ) {
+    const name = `schedule-${sha256HexSync(target.toString()).slice(0, 16)}`;
+    return {
+      at: (slot) => callbackSchedule(name, target, parseAt(slot)),
+      every: (interval) => callbackSchedule(name, target, parseAt(interval)),
+    };
+  }
   const node = isLockedNode(target) ? target : undefined;
   if (node && node.children.length > 0) {
     throw new Error(
@@ -69,33 +123,42 @@ export function schedule(target: AnyDefinition | LockedNode): ScheduleBuilder {
   }
   const literal = node?.literal ?? {};
   const input = Object.keys(literal).length === 0 ? null : literal;
-  const create = (trigger: Trigger): Schedule => {
-    const workflow = definition.name ?? "";
-    const hasInput = input !== null;
-    const key = workflow === "" ? "" : scheduleKeyBase(workflow, input);
-    let label = "";
-    if (workflow !== "") {
-      label = hasInput ? `${workflow} ${JSON.stringify(input)}` : workflow;
-    }
-    const record: Schedule = {
-      input,
-      key,
-      kind: "schedule",
-      label,
-      trigger,
-      workflow,
-    };
-    Object.defineProperty(record, SCHEDULE_META, {
-      value: { input, target: definition } satisfies ScheduleMeta,
-    });
-    const frozen = Object.freeze(record);
-    trackCreatedDeclaration(frozen);
-    return frozen;
-  };
+  const create = (trigger: Trigger) => scheduled(definition, input, trigger);
   return {
     at: (slot) => create(parseAt(slot)),
     every: (interval) => create(parseAt(interval)),
   };
+}
+
+function scheduled(
+  definition: AnyDefinition,
+  input: unknown,
+  trigger: Trigger,
+  callback = false
+): Schedule {
+  const workflow = definition.name ?? "";
+  let label = "";
+  if (workflow !== "") {
+    label = input === null ? workflow : `${workflow} ${JSON.stringify(input)}`;
+  }
+  const record: Schedule = {
+    input,
+    key: workflow === "" ? "" : scheduleKeyBase(workflow, input),
+    kind: "schedule",
+    label,
+    trigger,
+    workflow,
+  };
+  Object.defineProperty(record, SCHEDULE_META, {
+    value: {
+      input,
+      target: definition,
+      ...(callback ? { callback: true } : {}),
+    } satisfies ScheduleMeta,
+  });
+  const frozen = Object.freeze(record);
+  trackCreatedDeclaration(frozen);
+  return frozen;
 }
 
 export interface MonitorBuilder {

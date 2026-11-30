@@ -35,6 +35,7 @@ import {
 import { Layer } from "effect";
 import { isTask } from "~/lib/executions/record";
 import type { OwnerLiveness } from "~/lib/recovery/liveness";
+import { DurableRuns } from "~/lib/runs/durable";
 import { PreloadedRuns } from "~/lib/runs/preloaded";
 import { isRunId, surfaced } from "~/lib/runs/records";
 import { storableJson } from "~/lib/shared/json-data";
@@ -163,6 +164,7 @@ const latest = (runs: readonly Run[]): Run | undefined =>
   );
 
 export class RunQueue {
+  readonly durable: DurableRuns;
   readonly instanceId = crypto.randomUUID();
   readonly #attached = new Map<string, AttachedWorkflow>();
   readonly #attempts: Attempts;
@@ -190,6 +192,7 @@ export class RunQueue {
         : { identity: liveness.identity(), isOwnerGone: liveness.isGone }),
       store: Layer.succeed(QueueStore, store),
     });
+    this.durable = new DurableRuns(this.#client);
     this.#unsubscribe = this.#client.subscribe((event) => this.#observe(event));
   }
 

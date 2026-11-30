@@ -30,7 +30,7 @@ See [ADR-0001](./adr/0001-package-architecture-and-runtime-boundaries.md) for pa
 
 ### Applications
 
-- **Marbles** (`apps/marbles`): composable local automation host with agent judgment
+- [Marbles](../apps/marbles/CONTEXT.md): composable local automation host with agent judgment
 - **Works** (`apps/works`): Foundry Works desktop application for authoring and running workspace modules
 - [Spyglass](../apps/spyglass/CONTEXT.md): scans TypeScript workspaces into structural datasets, lenses, and viewers
 

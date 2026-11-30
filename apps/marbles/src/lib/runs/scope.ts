@@ -104,6 +104,7 @@ export type StoredScopes = (
 ) => Promise<RecordedScope | undefined>;
 
 export class RunScope {
+  durableOwner: string | undefined;
   readonly controller = new AbortController();
   readonly cwd: string;
   readonly frames = new Map<string, Frame>();

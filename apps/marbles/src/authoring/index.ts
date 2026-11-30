@@ -103,6 +103,7 @@ export type {
   WorkspaceHandle,
   WorkspaceInstance,
 } from "~/lib/definitions/types";
+export { durable } from "~/lib/durable";
 export type { RunQuery, RunView } from "~/lib/managers/runs";
 export type {
   Change,
@@ -147,6 +148,10 @@ export { agent, artifact, sandbox, skills, workspace } from "./resources";
 export type { RunReads } from "./runs";
 export { runs } from "./runs";
 export { tasks } from "./tasks";
-export type { MonitorBuilder, ScheduleBuilder } from "./triggers";
+export type {
+  CallbackScheduleBuilder,
+  MonitorBuilder,
+  ScheduleBuilder,
+} from "./triggers";
 export { monitor, schedule } from "./triggers";
 export { usage } from "./usage";
