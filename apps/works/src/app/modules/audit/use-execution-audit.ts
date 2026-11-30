@@ -1,5 +1,5 @@
 import { worksApi } from "~/app/api/client";
-import { useReducedStream } from "~/app/lib/use-reduced-stream";
+import { useReducedStream } from "~/app/hooks/use-reduced-stream";
 import {
   type AuditEvent,
   type AuditState,

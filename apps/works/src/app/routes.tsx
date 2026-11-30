@@ -1,5 +1,4 @@
-import { Navigate, Route, type RouteObject, Routes } from "react-router";
-import { Shell } from "~/app/layout/shell";
+import { Navigate, Route, Routes } from "react-router";
 import { HomePage } from "~/app/pages/home";
 import { ModuleAppPage } from "~/app/pages/module-app";
 import { ModuleManagementPage } from "~/app/pages/module-management";
@@ -17,17 +16,4 @@ export function WorksRoutes() {
       <Route element={<Navigate replace to="/" />} path="*" />
     </Routes>
   );
-}
-
-export function worksRouteObjects(): RouteObject[] {
-  return [
-    {
-      element: (
-        <Shell>
-          <WorksRoutes />
-        </Shell>
-      ),
-      path: "*",
-    },
-  ];
 }

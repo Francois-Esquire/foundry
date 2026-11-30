@@ -3,7 +3,7 @@ import { worksApi } from "~/app/api/client";
 import {
   type StreamConnection,
   useReducedStream,
-} from "~/app/lib/use-reduced-stream";
+} from "~/app/hooks/use-reduced-stream";
 import {
   type AuthoringAnswer,
   type AuthoringConversationView,
