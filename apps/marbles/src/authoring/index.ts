@@ -1,7 +1,7 @@
-// biome-ignore lint/performance/noBarrelFile: This is the public package entry point for authoring imports.
-export { defineSkill } from "@foundry/agents/skills";
+export type { SkillSource } from "@foundry/agents/skills";
 export type { Prompt } from "@foundry/prompts";
-export { PromptError, prompt } from "@foundry/prompts";
+// biome-ignore lint/performance/noBarrelFile: This is the public package entry point for authoring imports.
+export { prompt } from "@foundry/prompts";
 export type {
   CreateTaskInput,
   DepthOptions,
@@ -20,14 +20,6 @@ export type {
   TaskUpdateEntry,
   TaskUpdatePatch,
 } from "@foundry/tasks";
-export {
-  TaskConflictError,
-  TaskError,
-  TaskNotFoundError,
-  TaskRevisionConflictError,
-  Tasks,
-} from "@foundry/tasks";
-export { MemoryTaskStore } from "@foundry/tasks/store/memory";
 export type {
   Account,
   Balance,
@@ -55,10 +47,7 @@ export type {
   Window,
 } from "@foundry/usage";
 export { bail } from "@foundry/workflows/types";
-export { Output } from "ai";
-export { dispose } from "~/authoring/runtime";
 export type { CommandResult, Exec, ExecOptions } from "~/lib/commands";
-export { CommandError } from "~/lib/commands";
 export type { LockedNode, StepConfig } from "~/lib/definitions";
 export type { MonitorRecord } from "~/lib/definitions/registry";
 export type {
@@ -119,19 +108,8 @@ export type {
 } from "~/lib/schedule/triggers";
 export type { Log, LogLevel } from "~/lib/shared/log";
 export { step, workflow } from "./builder";
-export type {
-  CollectInput,
-  DeclaredObserver,
-  ModuleSource,
-  WorkspaceDeclaration,
-  WorkspaceDeclarationItem,
-  WorkspaceInput,
-  WorkspaceModule,
-} from "./catalog";
-export { Catalog, collectCatalog } from "./catalog";
 export type { MarblesConfig, PoolConfig } from "./config";
 export { defineConfig } from "./config";
-export { defineWorkspace, moduleSource } from "./declarations";
 export type { AgentSpec, DefineAgent } from "./instances";
 export type {
   Enqueued,

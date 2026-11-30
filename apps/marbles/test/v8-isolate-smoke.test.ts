@@ -149,10 +149,11 @@ import {
 import { statelessQueueDispatch } from "@foundry/scheduling/queue";
 import { makeMemoryScheduleStore } from "@foundry/scheduling/store/memory";
 import { Effect, Exit, Layer } from "effect";
-import { defineWorkspace, step, workflow } from ${JSON.stringify(MARBLES_DIST_INDEX)};
+import { step, workflow } from ${JSON.stringify(MARBLES_DIST_INDEX)};
 import {
   CommandError,
   createPortableContextRuntime,
+  defineWorkspace,
   Engine as MarblesEngine,
   installContextRuntime,
   MemoryRunOutputSink,

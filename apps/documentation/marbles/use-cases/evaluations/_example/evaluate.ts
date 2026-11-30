@@ -4,13 +4,12 @@ import { join } from "node:path";
 import {
   agent,
   artifact,
-  defineSkill,
-  Output,
   type SessionRef,
   type SessionReply,
   skills,
   step,
 } from "@foundry.sh/marbles";
+import { Output } from "ai";
 import { z } from "zod";
 
 const cases = [
@@ -66,7 +65,7 @@ export const evaluateSkill = step("skill-eval")
       throw new Error("The candidate skill is empty.");
     }
     const selected = manifest
-      ? skills.none().add(defineSkill({ manifest }))
+      ? skills.none().add(skills.define({ manifest }))
       : skills.none();
     const reviewer = agent({
       model: input.model,

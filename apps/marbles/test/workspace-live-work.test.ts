@@ -2,7 +2,7 @@ import { expect, expectTypeOf, it } from "vitest";
 import type { RunRecord } from "~/lib/runs/records";
 import { type ReadonlyRunScopes, RunScope } from "~/lib/runs/scope";
 import type { LiveWork } from "~/lib/runs/step-work";
-import type { WorkspaceHost } from "~/workspace/index";
+import type { WorkspaceHost } from "~/workspace/host";
 import { liveView } from "~/workspace/live-work";
 
 function stored(id: string, status: RunRecord["status"]): RunRecord {

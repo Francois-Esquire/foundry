@@ -3,7 +3,6 @@ import type { TaskEvent } from "@foundry.sh/marbles";
 import {
   agent,
   artifact,
-  Catalog,
   observe,
   sandbox,
   step,
@@ -11,6 +10,7 @@ import {
   workflow,
   workspace,
 } from "@foundry.sh/marbles";
+import { Catalog } from "@foundry.sh/marbles/lib";
 import {
   afterAll,
   afterEach,

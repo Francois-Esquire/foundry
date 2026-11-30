@@ -79,7 +79,6 @@ export default defineConfig([
       index: "src/authoring/index.ts",
       lib: "src/lib/index.ts",
       providers: "src/authoring/providers.ts",
-      statuses: "src/lib/executions/statuses.ts",
     },
     esbuildOptions(options) {
       options.alias = selfImports;
@@ -94,11 +93,8 @@ export default defineConfig([
     entry: {
       cli: "src/cli.ts",
       daemon: "src/process/daemon-entry.ts",
-      engine: "src/entries/embedded.ts",
       generation: "src/process/generation.ts",
-      process: "src/process/index.ts",
       ...providerEntries,
-      workspace: "src/workspace/index.ts",
     },
     esbuildOptions(options) {
       options.alias = selfImports;
@@ -124,15 +120,11 @@ export default defineConfig([
     entry: {
       cli: "src/cli.ts",
       daemon: "src/process/daemon-entry.ts",
-      engine: "src/entries/embedded.ts",
       generation: "src/process/generation.ts",
       index: "src/authoring/index.ts",
       lib: "src/lib/index.ts",
-      process: "src/process/index.ts",
       providers: "src/authoring/providers.ts",
       ...providerEntries,
-      statuses: "src/lib/executions/statuses.ts",
-      workspace: "src/workspace/index.ts",
     },
   },
 ]);

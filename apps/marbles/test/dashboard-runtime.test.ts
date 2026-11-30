@@ -1,7 +1,8 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Catalog, schedule, step, workflow } from "@foundry.sh/marbles";
+import { schedule, step, workflow } from "@foundry.sh/marbles";
+import { Catalog } from "@foundry.sh/marbles/lib";
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createEngine } from "~/create";

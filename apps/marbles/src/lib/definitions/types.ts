@@ -15,7 +15,7 @@ import type {
   SessionStream,
   SessionUsage,
 } from "@foundry/agents/session";
-import type { Skill } from "@foundry/agents/skills";
+import type { Skill, SkillSource } from "@foundry/agents/skills";
 import type {
   ArtifactResolved,
   Content,
@@ -56,7 +56,7 @@ export interface SkillOp {
 }
 
 export interface SkillSet {
-  add(source: string | Skill): SkillSet;
+  add(source: string | Skill | SkillSource): SkillSet;
   readonly kind: "skills";
   readonly ops: readonly SkillOp[];
   pick(...names: readonly string[]): SkillSet;

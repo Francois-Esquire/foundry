@@ -4,7 +4,8 @@ import {
   ScheduleDispatch,
   type Schedule as StoredSchedule,
 } from "@foundry/scheduling";
-import { Catalog, monitor, step } from "@foundry.sh/marbles";
+import { monitor, step } from "@foundry.sh/marbles";
+import { Catalog } from "@foundry.sh/marbles/lib";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CollectInput } from "~/authoring/catalog";

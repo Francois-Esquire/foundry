@@ -6,7 +6,7 @@ a `SKILL.md` at its root.
 
 | Skill | What it does |
 | --- | --- |
-| [`marbles-config`](./marbles-config/SKILL.md) | Write or change a `marbles.config.ts` against the current `@foundry.sh/marbles` API. |
+| [`marbles`](./marbles/SKILL.md) | Author, structure, and debug TypeScript workspace automations in `.foundry/marbles/` using `@foundry.sh/marbles`. |
 | [`requirements`](./requirements/SKILL.md) | Capture and resolve natural-language requirements into `requirements.md`. |
 | [`modeling`](./modeling/SKILL.md) | Build a technology-neutral domain ontology and behavioral model in `model.md`. |
 | [`architecture`](./architecture/SKILL.md) | Choose technical ownership, modules, seams, and data shapes in `architecture.md` and `structures.md`. |

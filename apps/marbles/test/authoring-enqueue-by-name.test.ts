@@ -3,7 +3,6 @@ import { basename, join } from "node:path";
 import { thisProcess } from "@foundry/lib/node/process-identity";
 import { DEFAULT_POOL } from "@foundry/queue";
 import {
-  type CollectInput,
   monitor,
   observe,
   runs,
@@ -11,6 +10,7 @@ import {
   tasks,
   workflow,
 } from "@foundry.sh/marbles";
+import type { CollectInput } from "@foundry.sh/marbles/lib";
 import {
   afterAll,
   afterEach,

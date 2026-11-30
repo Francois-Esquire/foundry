@@ -6,7 +6,8 @@ import type {
   LockedNode,
   StepDefinition,
 } from "@foundry.sh/marbles";
-import { agent, Catalog, monitor, step, workflow } from "@foundry.sh/marbles";
+import { agent, monitor, step, workflow } from "@foundry.sh/marbles";
+import { Catalog } from "@foundry.sh/marbles/lib";
 import { afterEach, describe, expect, expectTypeOf, it } from "vitest";
 import { z } from "zod";
 import type { Engine } from "~/lib/engine";

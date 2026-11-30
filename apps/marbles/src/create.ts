@@ -617,7 +617,7 @@ function createDefaultEngine(): Engine {
   });
 }
 
-export function installDefaultRuntime(): void {
+function installDefaultRuntime(): void {
   setDefaultRoot(() => process.cwd());
   if (hasDefaultRuntime()) {
     return;
