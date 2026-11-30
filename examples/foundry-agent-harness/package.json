@@ -13,7 +13,6 @@
   },
   "dependencies": {
     "@foundry.sh/marbles": "workspace:*",
-    "@foundry/models": "workspace:*",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@opentui/core": "0.9.7",
     "@opentui/react": "0.9.7",

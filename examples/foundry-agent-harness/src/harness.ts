@@ -1,4 +1,3 @@
-import { claudeCodeProvider } from "@foundry/models/providers/claude-code";
 import {
   agent,
   artifact,
@@ -12,6 +11,7 @@ import {
   MemorySessionStore,
   Models,
 } from "@foundry.sh/marbles/lib";
+import { claudeCodeProvider } from "@foundry.sh/marbles/providers/claude-code";
 import { Output } from "ai";
 import { file, Glob } from "bun";
 import { initLogger } from "evlog";

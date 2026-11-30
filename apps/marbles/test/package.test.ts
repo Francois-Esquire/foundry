@@ -517,6 +517,7 @@ import {
   Tasks,
 } from "@foundry.sh/marbles/lib";
 import type { SessionStore, SessionStoreWrite } from "@foundry.sh/marbles/lib";
+import { piProvider } from "@foundry.sh/marbles/providers/pi";
 const root = ".";
 const inner = new MemorySessionStore();
 const sessions: SessionStore = {
@@ -532,11 +533,12 @@ await written.appendMessage({ parts: [{ text: "hi", type: "text" }], role: "user
 const instances = {
   artifacts: new Artifacts({ store: new MemoryArtifactStore() }),
   containers: () => Promise.reject(new Error("this host has no sandbox runtime")),
-  models: new Models(),
+  models: new Models({ providers: [piProvider()] }),
   pools: { system: { limit: Number.POSITIVE_INFINITY } },
   sessions,
 };
 const engine = new Engine({ ...instances, root, workspaceId: "host" });
+if (instances.models.providers.find((provider) => provider.id === "pi")?.available) throw new Error("Unconfigured Pi must stay unavailable");
 if (typeof PORTABLE_OWNER_LIVENESS.identity !== "function" || !(new MemoryRunOutputSink())) throw new Error("Portable lib exports must be available");
 // @ts-expect-error An engine needs every instance.
 new Engine({ root, workspaceId: "host" });
@@ -552,7 +554,7 @@ engine.task<{ n: number }, number>({
 await engine.start();
 const greeted = await engine.run<{ greeting: string }>("packed-workflow", { name: "host" });
 const value = await engine.run<number>("host-save", { n: 1 });
-const [recorded] = engine.executions.list();
+const recorded = engine.executions.list().find((entry) => entry.name === "host-save");
 const created = await new Tasks({ store: engine.taskStore }).create({ title: "Packed task" });
 const listed = engine.definitions().map((entry) => entry.name).join(",");
 await engine.stop();

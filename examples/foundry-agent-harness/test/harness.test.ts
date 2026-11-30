@@ -45,7 +45,7 @@ vi.mock("@foundry.sh/marbles", () => ({
   },
 }));
 
-vi.mock("@foundry/models/providers/claude-code", () => ({
+vi.mock("@foundry.sh/marbles/providers/claude-code", () => ({
   claudeCodeProvider: () => ({}),
 }));
 
