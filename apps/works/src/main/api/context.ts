@@ -17,6 +17,7 @@ import type { ModuleLibrary } from "~/main/modules/library";
 import type { ModulePower } from "~/main/modules/power";
 import type { ModuleSessions } from "~/main/modules/runtime/controller";
 import type { ModuleSettings } from "~/main/modules/settings";
+import type { SystemTheme } from "~/main/system/theme";
 import type { Vault } from "~/main/vault/vault";
 
 export interface RouterContext {
@@ -31,6 +32,7 @@ export interface RouterContext {
   modules: ModuleLibrary;
   power?: Pick<ModulePower, "get" | "set">;
   sessions?: ModuleSessions;
+  theme?: Pick<SystemTheme, "adopt" | "set" | "watch">;
   vault: Vault;
 }
 
@@ -46,6 +48,7 @@ const UNAVAILABLE: Readonly<Record<Service, string>> = {
   moduleSettings: "Module settings are unavailable",
   power: "Module on/off is unavailable",
   sessions: "Module sessions are unavailable",
+  theme: "The system theme is unavailable",
 };
 
 type Providing<S extends Service> = RouterContext & {

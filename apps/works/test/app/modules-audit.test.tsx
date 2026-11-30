@@ -74,17 +74,26 @@ describe("ModulesPage and Audit UI", () => {
     expect(await screen.findByText("Audited app")).toBeDefined();
 
     // Switch to Dashboard tab.
-    fireEvent.click(screen.getByRole("tab", { name: "Dashboard" }));
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Dashboard" }), {
+      button: 0,
+      ctrlKey: false,
+    });
     expect(await screen.findByText("Source save")).toBeDefined();
 
     // Switch to Execution Runs tab -> verify pool column displays module FIFO pool name.
-    fireEvent.click(screen.getByRole("tab", { name: "Execution Runs" }));
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Execution Runs" }), {
+      button: 0,
+      ctrlKey: false,
+    });
     expect(
       await screen.findByText(`module/${module.id}/workflows`)
     ).toBeDefined();
 
     // Switch to Artifact Saves tab -> verify committed source save row renders.
-    fireEvent.click(screen.getByRole("tab", { name: "Artifact Saves" }));
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Artifact Saves" }), {
+      button: 0,
+      ctrlKey: false,
+    });
     expect(await screen.findByText("Source")).toBeDefined();
     expect(screen.getByText("You")).toBeDefined();
   });

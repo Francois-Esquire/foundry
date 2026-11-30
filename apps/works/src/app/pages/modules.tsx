@@ -1,6 +1,6 @@
 import { useCallback } from "react";
 import { useSearchParams } from "react-router";
-import { TabBar } from "~/app/components/tab-bar";
+import { TabBar, TabPanel } from "~/app/components/tab-bar";
 import { VignettePage } from "~/app/layout/page-vignette";
 import { ModulesAudit } from "~/app/modules/audit/modules-audit";
 import { ModuleCatalog } from "~/app/modules/module-catalog";
@@ -64,13 +64,15 @@ export function ModulesPage() {
         </h1>
         <TabBar
           className="mt-6"
+          label="Modules sections"
           onChange={selectTab}
           tabs={MODULES_TABS}
           value={tab}
-        />
-        <div className="pt-6" role="tabpanel">
-          {tab === "catalog" ? <ModuleCatalog /> : <ModulesAudit tab={tab} />}
-        </div>
+        >
+          <TabPanel className="pt-6" value={tab}>
+            {tab === "catalog" ? <ModuleCatalog /> : <ModulesAudit tab={tab} />}
+          </TabPanel>
+        </TabBar>
       </div>
     </VignettePage>
   );

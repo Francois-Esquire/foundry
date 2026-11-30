@@ -5,6 +5,7 @@ import { moduleSettingsRouter } from "./module-settings";
 import { modulesRouter } from "./modules";
 import { powerRouter } from "./power";
 import { runtimeRouter } from "./runtime";
+import { themeRouter } from "./theme";
 import { vaultRouter } from "./vault";
 
 export const router = {
@@ -15,6 +16,7 @@ export const router = {
   modules: modulesRouter,
   power: powerRouter,
   runtime: runtimeRouter,
+  theme: themeRouter,
   vault: vaultRouter,
 };
 

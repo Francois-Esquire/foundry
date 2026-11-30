@@ -27,7 +27,7 @@ import { moduleDirectory } from "./local-library";
 
 const RECORD_FORMAT = "works.module-settings/1";
 
-export const PROGRAM_MEMORY_BYTES = 512 * 1024 * 1024;
+const PROGRAM_MEMORY_BYTES = 512 * 1024 * 1024;
 
 export const PROGRAM_SETTINGS_POLICY = withModuleSettingDefaults({
   "resources.memoryBytes": PROGRAM_MEMORY_BYTES,

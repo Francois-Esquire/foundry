@@ -16,7 +16,7 @@ export const AUTHORING_LIMITS = {
 
 const AUTHORING_AGENT_ID = "works-authoring";
 
-export const AUTHORING_DISALLOWED_TOOLS = [
+const AUTHORING_DISALLOWED_TOOLS = [
   "create_automation",
   "delete_automation",
   "list_automation_targets",
@@ -52,7 +52,7 @@ export type AuthoringApprovalHandler = NonNullable<
   NonNullable<SandboxAgentOptions["authority"]>["approve"]
 >;
 
-export interface AuthoringTurnRun {
+interface AuthoringTurnRun {
   readonly approve: AuthoringApprovalHandler;
   readonly container: Container;
   readonly context: TaskContext;

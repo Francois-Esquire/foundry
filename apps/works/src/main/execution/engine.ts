@@ -29,7 +29,7 @@ import {
 } from "./contract";
 import type { WorkflowRegistry } from "./workflows";
 
-export class WorksEngineStartError extends Error {
+class WorksEngineStartError extends Error {
   override readonly name = "WorksEngineStartError";
 }
 

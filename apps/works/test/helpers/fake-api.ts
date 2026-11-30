@@ -30,6 +30,7 @@ type Services = Pick<
   | "moduleSettings"
   | "power"
   | "sessions"
+  | "theme"
 >;
 
 export function fakeClient(

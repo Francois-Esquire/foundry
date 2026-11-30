@@ -9,7 +9,7 @@ import type {
 } from "@foundry/sandbox";
 import { MODULE_SANDBOX_ROOT } from "../sandboxes/coordinator";
 
-export const AUTHORING_GUEST_USER = "bun";
+const AUTHORING_GUEST_USER = "bun";
 
 type GuestFiles = Pick<Container, "commands" | "files">;
 

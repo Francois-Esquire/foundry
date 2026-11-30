@@ -7,7 +7,7 @@ export const SCOPE_AREAS = {
 
 export type ScopeArea = keyof typeof SCOPE_AREAS;
 
-export interface ModuleAccessGrantView {
+interface ModuleAccessGrantView {
   readonly capability: string;
   readonly current: boolean;
   readonly grantId?: string;

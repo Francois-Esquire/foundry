@@ -11,8 +11,8 @@ export const OBSERVATION = {
   settings: "settings",
 } as const;
 
-export type SourceSaveActor = "build" | "disk" | "user";
-export type FileSaveActor = "disk" | "module" | "user";
+type SourceSaveActor = "build" | "disk" | "user";
+type FileSaveActor = "disk" | "module" | "user";
 export type SaveActor = FileSaveActor | SourceSaveActor;
 
 // biome-ignore lint/style/useConsistentTypeDefinitions: A type alias is assignable to the JSON observation data an interface is not.
@@ -28,7 +28,7 @@ export type SourceSaveEvidence = {
 };
 
 // biome-ignore lint/style/useConsistentTypeDefinitions: A type alias is assignable to the JSON observation data an interface is not.
-export type FileSaveEvidence = {
+type FileSaveEvidence = {
   readonly actor: FileSaveActor;
   readonly artifactId: string;
   readonly contentId: string;

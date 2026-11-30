@@ -51,14 +51,14 @@ export interface ModuleLibrary {
   ): Promise<ModuleSourceRevision>;
 }
 
-export interface BuiltRelease {
+interface BuiltRelease {
   readonly builtBy: string;
   readonly outputs: Record<string, Uint8Array>;
   readonly source: Record<string, string>;
   readonly tag: string;
 }
 
-export interface PublishedRelease {
+interface PublishedRelease {
   readonly binding: ModuleSourceRevision;
   readonly version: ModuleVersion;
 }

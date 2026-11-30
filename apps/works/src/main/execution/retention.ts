@@ -7,14 +7,14 @@ import type {
 import { SETTLED_EXECUTION_STATUSES } from "@foundry.sh/marbles/statuses";
 import { savedEvidence } from "~/shared/observations";
 
-export const HOST_AUDIT_SCOPE = "host";
+const HOST_AUDIT_SCOPE = "host";
 
 export interface RetentionPolicy {
   readonly maxTerminalEntries: number;
   readonly retentionDays: number;
 }
 
-export const DEFAULT_RETENTION: RetentionPolicy = {
+const DEFAULT_RETENTION: RetentionPolicy = {
   maxTerminalEntries:
     MODULE_SETTING_HOST_POLICY["audit.maxTerminalEntries"].default,
   retentionDays: MODULE_SETTING_HOST_POLICY["audit.retentionDays"].default,
@@ -23,7 +23,7 @@ export const DEFAULT_RETENTION: RetentionPolicy = {
 const RETENTION_INTERVAL_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-export function auditScope(
+function auditScope(
   correlation: Readonly<Record<string, string | undefined>>
 ): string {
   const { moduleId } = correlation;

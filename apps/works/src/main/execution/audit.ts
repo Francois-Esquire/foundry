@@ -3,7 +3,7 @@ import { AsyncIteratorClass } from "@orpc/server";
 import type { AuditEvent, AuditGap, AuditRun } from "~/shared/audit";
 import type { Compaction, ExecutionRetention } from "./retention";
 
-export function auditRun(run: ExecutionRun): AuditRun {
+function auditRun(run: ExecutionRun): AuditRun {
   const { input: _input, owner: _owner, ...rest } = run;
   return rest;
 }

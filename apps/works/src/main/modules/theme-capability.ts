@@ -14,7 +14,7 @@ import {
   type ThemeSnapshot,
 } from "~/shared/theme";
 
-export const THEME_CAPABILITY = "works.system.theme";
+const THEME_CAPABILITY = "works.system.theme";
 
 export interface ThemeFeed {
   watch(signal?: AbortSignal): AsyncIterable<ThemeSnapshot>;

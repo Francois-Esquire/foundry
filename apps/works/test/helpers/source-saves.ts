@@ -28,7 +28,7 @@ export const unrecordedSaves: SourceSaves = {
   },
 };
 
-export function recordedSaves(
+function recordedSaves(
   execution: Pick<WorksExecution, "dispatch" | "runs">,
   store: ArtifactStore
 ): SourceEvidence {

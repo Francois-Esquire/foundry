@@ -23,7 +23,7 @@ import {
   workflowIdentity,
 } from "./workflows";
 
-export const EXECUTION_CAPABILITIES = {
+const EXECUTION_CAPABILITIES = {
   cancel: "works.execution.cancel",
   start: "works.execution.start",
   watch: "works.execution.watch",

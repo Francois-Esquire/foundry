@@ -40,8 +40,6 @@ export function object(
 
 export const text = (description: string) =>
   portable({ description, type: "string" });
-export const integer = (description: string) =>
-  portable({ description, type: "integer" });
 export const described = (description: string) => portable({ description });
 
 interface Field<Schema extends z.ZodType = z.ZodType> {
@@ -55,13 +53,6 @@ export function required<Schema extends z.ZodType>(
   description: PortableSchema
 ): Field<Schema> {
   return { description, required: true, schema };
-}
-
-export function optional<Schema extends z.ZodType>(
-  schema: Schema,
-  description: PortableSchema
-): Field<z.ZodOptional<Schema>> {
-  return { description, required: false, schema: schema.optional() };
 }
 
 type FieldShape<Table extends Record<string, Field>> = {
@@ -91,13 +82,6 @@ export function fields<Table extends Record<string, Field>>(
     parse: (value) => schema.parse(value),
     schema,
   };
-}
-
-export function input<Value>(
-  schema: z.ZodType<Value>,
-  description: PortableSchema
-): ModuleCapabilitySchema<Value> {
-  return { description, parse: (value) => schema.parse(value) };
 }
 
 function passThrough(

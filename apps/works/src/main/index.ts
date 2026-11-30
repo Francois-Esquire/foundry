@@ -15,8 +15,10 @@ import {
   registerModuleScheme,
 } from "./modules/runtime/protocol";
 import { registerQuitCleanup } from "./quit";
+import { electronNativeTheme } from "./system/native-theme";
+import { systemTheme } from "./system/theme";
 import { openAppVault } from "./vault/safe-storage";
-import { createMainWindow } from "./window";
+import { createMainWindow, themeBackground } from "./window";
 import { registerWindowIpc } from "./window-ipc";
 import { composeWorks } from "./works";
 
@@ -29,6 +31,15 @@ app
     const print = (line: string) => {
       process.stderr.write(`${line}\n`);
     };
+    await systemTheme.open({
+      file: path.join(userData, "theme.json"),
+      native: electronNativeTheme,
+    });
+    const stopThemeSync = systemTheme.subscribe(({ effective }) => {
+      for (const window of BrowserWindow.getAllWindows()) {
+        window.setBackgroundColor(themeBackground(effective));
+      }
+    });
     const worksAuthorization = await openWorksAuthorization(
       path.join(userData, "authorization.sqlite")
     );
@@ -50,6 +61,7 @@ app
       moduleRoot,
       print,
       routes,
+      theme: systemTheme,
       userData,
       vault,
     });
@@ -61,6 +73,8 @@ app
         [
           {
             shutdown: () => {
+              stopThemeSync();
+              systemTheme.close();
               worksAuthorization.close();
               return Promise.resolve();
             },
@@ -72,7 +86,7 @@ app
       }
     );
     await works.rpc.modules.list();
-    registerRpcTransport({ ...works.rpc, vault });
+    registerRpcTransport({ ...works.rpc, theme: systemTheme, vault });
     registerWindowIpc();
     createMainWindow();
 

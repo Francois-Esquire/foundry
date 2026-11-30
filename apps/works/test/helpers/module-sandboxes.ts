@@ -132,7 +132,7 @@ function guestCommand(
   return 0;
 }
 
-export function fakeContainerDriver() {
+function fakeContainerDriver() {
   const executions: {
     catalog?: string;
     command: string[];

@@ -14,7 +14,7 @@ const recordSchema = z.object({
   off: z.array(z.string()),
 });
 
-export class ModuleOffError extends ModuleRuntimeError {
+class ModuleOffError extends ModuleRuntimeError {
   constructor() {
     super("This Module is off. Turn it on in the Module's page to use it.");
   }

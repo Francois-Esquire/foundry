@@ -6,7 +6,7 @@ import {
   type UnrecordedGatewayCalls,
 } from "~/shared/observations";
 
-export const GATEWAY_CALLS_PER_PROGRAM = 500;
+const GATEWAY_CALLS_PER_PROGRAM = 500;
 
 interface LiveProgram {
   readonly context: TaskContext;

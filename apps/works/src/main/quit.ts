@@ -28,47 +28,6 @@ export async function shutdownInStages(
   return failures;
 }
 
-export interface QuitWindow {
-  close(): void;
-  isDestroyed(): boolean;
-  off(event: "closed", listener: () => void): unknown;
-  once(event: "closed", listener: () => void): unknown;
-}
-
-export class QuitWindows<W extends QuitWindow> {
-  readonly #closing = new Map<W, () => void>();
-
-  kept(window: W): void {
-    this.#closing.get(window)?.();
-  }
-
-  async close(windows: readonly W[]): Promise<boolean> {
-    for (const window of windows) {
-      if (!(await this.#close(window))) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  #close(window: W): Promise<boolean> {
-    if (window.isDestroyed()) {
-      return Promise.resolve(true);
-    }
-    return new Promise((resolve) => {
-      const settle = (closed: boolean) => {
-        window.off("closed", onClosed);
-        this.#closing.delete(window);
-        resolve(closed);
-      };
-      const onClosed = () => settle(true);
-      window.once("closed", onClosed);
-      this.#closing.set(window, () => settle(false));
-      window.close();
-    });
-  }
-}
-
 export function registerQuitCleanup(
   host: QuitHost,
   stages: readonly (readonly QuitCleanup[])[],

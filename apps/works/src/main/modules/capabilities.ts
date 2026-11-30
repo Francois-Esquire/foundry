@@ -32,7 +32,7 @@ export function capabilityProviders(
   return capabilities.flatMap(({ provider }) => (provider ? [provider] : []));
 }
 
-export function describedCapabilities(): readonly WorksCapability[] {
+function describedCapabilities(): readonly WorksCapability[] {
   return worksCapabilities({
     execution: unavailable("Workflows"),
     theme: unavailable("System theme services"),
