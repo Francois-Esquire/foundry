@@ -1,0 +1,57 @@
+{
+  "name": "chronicles",
+  "version": "0.2.0",
+  "description": "Orchestrated workflow with Core routing, Charter product mapping, and standalone phase skills from requirements through implementation.",
+  "author": {
+    "name": "Foundry"
+  },
+  "keywords": [
+    "foundry",
+    "chronicles",
+    "charter",
+    "orders",
+    "roadmap",
+    "vision",
+    "research",
+    "prototype",
+    "requirements",
+    "ontology",
+    "modeling",
+    "architecture",
+    "specification",
+    "plan",
+    "implementation",
+    "audit",
+    "visualization",
+    "documentation"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Chronicles",
+    "shortDescription": "Charter, route, and orchestrate software work through verified phases.",
+    "longDescription": "Use Core to continue an existing effort or route a bounded outcome through requirements, domain modeling, code architecture, specification, planning, and implementation. Use Charter for broad product direction and bounded Orders. Research, Prototype, Audit, Visualization, and Documentation support the work as independent skills.",
+    "developerName": "Foundry",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Initiative Chartering",
+      "Outcome Orders",
+      "Research",
+      "Prototype",
+      "Requirements",
+      "Domain Modeling",
+      "Architecture",
+      "Specification",
+      "Acceptance and QA",
+      "Planning",
+      "Implementation",
+      "Audit",
+      "Visualization",
+      "Codebase Documentation"
+    ],
+    "defaultPrompt": [
+      "Start or continue this Chronicles effort and route it to the right phase.",
+      "Charter this broad initiative into bounded Orders and a product map.",
+      "Continue this bounded Chronicles effort through its next accepted phase."
+    ]
+  }
+}

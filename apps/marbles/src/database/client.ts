@@ -9,27 +9,7 @@ import type {
   TransactionMode,
 } from "@libsql/client";
 
-export class DatabaseBusyError extends Error {
-  override readonly name = "DatabaseBusyError";
-}
-
-export function busyError(error: unknown): DatabaseBusyError | undefined {
-  for (let cause = error; cause instanceof Error; cause = cause.cause) {
-    if (cause instanceof DatabaseBusyError) {
-      return cause;
-    }
-    if (
-      "code" in cause &&
-      typeof cause.code === "string" &&
-      cause.code.startsWith("SQLITE_BUSY")
-    ) {
-      return new DatabaseBusyError(
-        "the Marbles database is busy: another process held its write lock longer than the busy timeout; retry",
-        { cause: error }
-      );
-    }
-  }
-}
+import { DatabaseBusyError } from "~/database/busy";
 
 export interface SerialClientOptions {
   readonly connect?: () => Client;
@@ -55,10 +35,10 @@ export function serialClient(
   let unset = settings.length > 0;
   let closed = false;
   const turn = () => queue.next(wait);
-  async function prepared(): Promise<Client> {
+  async function prepared(patience = wait): Promise<Client> {
     if (unset) {
       for (const setting of settings) {
-        await current.execute(setting);
+        await untilFree(() => current.execute(setting), patience);
       }
       unset = false;
     }
@@ -73,7 +53,7 @@ export function serialClient(
     unset = settings.length > 0;
     closeFailed(failed);
     collect();
-    await prepared().catch(() => undefined);
+    await prepared(0).catch(() => undefined);
   }
   async function inTurn<T>(work: (client: Client) => Promise<T>): Promise<T> {
     const release = await turn();
@@ -156,6 +136,25 @@ function collect(): void {
     runtime.gc?.();
   } else {
     runtime.Bun.gc(true);
+  }
+}
+
+const SETTING_RETRY_MS = 5;
+
+async function untilFree<T>(
+  work: () => Promise<T>,
+  patience: number
+): Promise<T> {
+  const deadline = Date.now() + patience;
+  for (;;) {
+    try {
+      return await work();
+    } catch (error) {
+      if (!nativeBusy(error) || Date.now() >= deadline) {
+        throw error;
+      }
+    }
+    await new Promise((settle) => setTimeout(settle, SETTING_RETRY_MS));
   }
 }
 

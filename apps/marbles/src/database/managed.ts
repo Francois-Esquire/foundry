@@ -1,28 +1,35 @@
 import { dirname, resolve } from "node:path";
-import type { SessionMessage, SessionRecord } from "@foundry/agents/schema";
-import type { SessionStore, SessionStoreWrite } from "@foundry/agents/store";
+import type { SessionMessage, SessionRecord } from "@foundry/agents/session";
+import type {
+  MessagePageQuery,
+  SessionStore,
+  SessionStoreWrite,
+} from "@foundry/agents/store";
 import { capturedSessionWrite } from "@foundry/agents/store/sqlite";
+import type { AuthorizationStore } from "@foundry/authorization/store";
+import { SqliteAuthorizationStore } from "@foundry/authorization/store/sqlite";
+import type { Page } from "@foundry/core/pagination";
 import type { JsonValue } from "@foundry/lib/json";
 import { ownedWrite } from "@foundry/lib/plain-json";
 import type { QueueStoreService } from "@foundry/queue/store";
 import type { ScheduleStoreService } from "@foundry/scheduling/store";
 import type { TaskStore, TaskStoreWrite } from "@foundry/tasks";
 import { DatabaseActivityStore } from "~/database/activities";
-import { DatabaseDeferredApprovalStore } from "~/database/approvals";
 import { DatabaseAutomationStore } from "~/database/automations";
+import { surfacingBusy } from "~/database/busy";
 import { ChangeRecorder } from "~/database/changes";
 import { DatabaseExecutionStore } from "~/database/executions";
-import { DatabaseGrantStorage } from "~/database/grants";
-import type { MarblesDatabase, StoreDatabase } from "~/database/open";
+import type { HostDatabaseOptions, MarblesDatabase } from "~/database/open";
+import { openHostDatabase } from "~/database/open";
 import { DatabaseRecoveryLog } from "~/database/recoveries";
 import { DatabaseRunStore } from "~/database/runs";
 import { DatabaseSessionStore } from "~/database/sessions";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
 import { DatabaseTriggerStore } from "~/database/triggers";
+import type { StoreDatabase } from "~/database/types";
 import { DatabaseUsageStore } from "~/database/usage";
-import type { HostDatabaseOptions } from "~/database/workspaces";
-import { openHostDatabase } from "~/database/workspaces";
-import type { AutomationRecord } from "~/lib/automation/service";
+import { NODE_OWNER_LIVENESS } from "~/host/liveness";
+import type { AutomationRecord } from "~/lib/automation";
 import type {
   AutomationStore,
   AutomationView,
@@ -32,25 +39,26 @@ import { storedAutomation } from "~/lib/automation/store";
 import type { EngineOptions } from "~/lib/engine";
 import type { ChangeLog } from "~/lib/events/log";
 import type { WorkspaceRecords } from "~/lib/events/records";
-import { RecordsGate } from "~/lib/events/records";
+import { causingRun } from "~/lib/events/records";
+import { RecordsGate } from "~/lib/events/records-gate";
 import type {
   ExecutionObservation,
   RetentionGap,
   StoredAnnex,
-} from "~/lib/execution-record";
-import type { ExecutionStore, Removal } from "~/lib/execution-store";
-import { storedObservation, storedProgress } from "~/lib/execution-store";
-import { inTurn } from "~/lib/in-turn";
-import type { RecordedScope } from "~/lib/run-scope";
-import type { RunStore, StoredScope } from "~/lib/run-store";
-import type { Workspace } from "~/lib/state/workspace";
-import { workspaceState } from "~/lib/state/workspace";
-import type { MonitorState, TriggerStore } from "~/lib/trigger-store";
-import { gatedScheduleStore } from "~/lib/trigger-store";
+} from "~/lib/executions/record";
+import type { ExecutionStore, Removal } from "~/lib/executions/store";
+import { storedObservation, storedProgress } from "~/lib/executions/store";
+import type { RecordedScope } from "~/lib/runs/scope";
+import type { RunStore, StoredScope } from "~/lib/runs/store";
+import type { MonitorState, TriggerStore } from "~/lib/schedule/store";
+import { gatedScheduleStore } from "~/lib/schedule/store";
+import { inTurn } from "~/lib/shared/in-turn";
 import type { RecordedUsageFact } from "~/lib/usage";
-import type { ListedSessionStore, SessionStamp } from "~/lib/usage-evidence";
-import type { StoredUsage, UsageStore } from "~/lib/usage-store";
-import { storedUsageFact } from "~/lib/usage-store";
+import type { ListedSessionStore, SessionStamp } from "~/lib/usage/evidence";
+import type { StoredUsage, UsageStore } from "~/lib/usage/store";
+import { storedUsageFact } from "~/lib/usage/store";
+import type { Workspace } from "~/state/workspace";
+import { workspaceState } from "~/state/workspace";
 
 export interface OpenWorkspaceRecordsOptions extends HostDatabaseOptions {
   readonly state: string;
@@ -63,7 +71,9 @@ export function openWorkspaceRecords(
   const database = new LazyDatabase(options);
   return new ManagedWorkspaceRecords(
     database,
-    new ChangeRecorder(options.workspaceId),
+    new ChangeRecorder(options.workspaceId, {
+      causingRun: () => causingRun() ?? undefined,
+    }),
     () => database.close()
   );
 }
@@ -83,7 +93,9 @@ export function openWorkspaceDatabase(
   options: OpenWorkspaceRecordsOptions
 ): WorkspaceDatabase {
   const database = new LazyDatabase(options);
-  const changes = new ChangeRecorder(options.workspaceId);
+  const changes = new ChangeRecorder(options.workspaceId, {
+    causingRun: () => causingRun() ?? undefined,
+  });
   const records = new ManagedWorkspaceRecords(database, changes, () =>
     Promise.resolve()
   );
@@ -169,8 +181,12 @@ export function defaultWorkspaceRuns(
     state: defaultStateRoot(state, root, workspaceId),
     workspaceId,
   });
-  return new ManagedRunStore(database, new ChangeRecorder(workspaceId), () =>
-    database.close()
+  return new ManagedRunStore(
+    database,
+    new ChangeRecorder(workspaceId, {
+      causingRun: () => causingRun() ?? undefined,
+    }),
+    () => database.close()
   );
 }
 
@@ -187,7 +203,7 @@ export function defaultWorkspaceTriggers(
 }
 
 type SideStores = Required<
-  Pick<EngineOptions, "activityStore" | "approvals" | "grants" | "recoveryLog">
+  Pick<EngineOptions, "activityStore" | "authorizationStore" | "recoveryLog">
 >;
 
 function sideStores(
@@ -205,23 +221,28 @@ function sideStores(
     scope: workspaceId,
   });
   const activities = over((opened) => new DatabaseActivityStore(kept(opened)));
-  const approvals = over(
-    (opened) => new DatabaseDeferredApprovalStore(kept(opened))
+  const authorization = over((opened) =>
+    surfacingBusy(new SqliteAuthorizationStore(kept(opened)))
   );
-  const grants = over((opened) => new DatabaseGrantStorage(kept(opened)));
   const recoveries = over((opened) => new DatabaseRecoveryLog(kept(opened)));
+  const authorizationStore: AuthorizationStore = {
+    commit: (write) => authorization((store) => store.commit(write)),
+    durability: "commit",
+    getClaim: (invocationId) =>
+      authorization((store) => store.getClaim(invocationId)),
+    getGrant: (id) => authorization((store) => store.getGrant(id)),
+    getRestriction: (id) => authorization((store) => store.getRestriction(id)),
+    listGrants: (query) => authorization((store) => store.listGrants(query)),
+    listRestrictions: (query) =>
+      authorization((store) => store.listRestrictions(query)),
+    transaction: (work) => authorization((store) => store.transaction(work)),
+  };
   return {
     activityStore: {
       load: () => activities((store) => store.load()),
       put: (key, record) => activities((store) => store.put(key, record)),
     },
-    approvals: {
-      change: (update) => approvals((store) => store.change(update)),
-      load: () => approvals((store) => store.load()),
-    },
-    grants: {
-      transact: (apply) => grants((store) => store.transact(apply)),
-    },
+    authorizationStore,
     recoveryLog: {
       record: (report) => recoveries((store) => store.record(report)),
     },
@@ -251,7 +272,9 @@ export function withWorkspaceDatabase(
     state: defaultStateRoot(state, root, workspaceId),
     workspaceId,
   });
-  const changes = new ChangeRecorder(workspaceId);
+  const changes = new ChangeRecorder(workspaceId, {
+    causingRun: () => causingRun() ?? undefined,
+  });
   const make: {
     readonly [K in keyof DatabaseKept]-?: (
       done: () => Promise<void>
@@ -294,8 +317,8 @@ export function withWorkspaceDatabase(
       ...options,
       ...Object.fromEntries(missing.map((key) => [key, make[key](claim())])),
       activityStore: options.activityStore ?? sides.activityStore,
-      approvals: options.approvals ?? sides.approvals,
-      grants: options.grants ?? sides.grants,
+      authorizationStore:
+        options.authorizationStore ?? sides.authorizationStore,
       recoveryLog: options.recoveryLog ?? sides.recoveryLog,
     },
     release: claim(),
@@ -416,6 +439,7 @@ class ManagedWorkspaceRecords implements WorkspaceRecords {
         new DatabaseWorkspaceRecords({
           changes,
           database: opened.database,
+          liveness: NODE_OWNER_LIVENESS,
           scope: changes.scope,
         })
     );
@@ -436,6 +460,8 @@ class ManagedWorkspaceRecords implements WorkspaceRecords {
     };
     const store = async () => (await this.#records.get()).taskStore;
     this.taskStore = {
+      children: (parentId) =>
+        this.#gate.run(async () => (await store()).children(parentId)),
       commit: (write) => {
         let owned: TaskStoreWrite;
         try {
@@ -445,8 +471,12 @@ class ManagedWorkspaceRecords implements WorkspaceRecords {
         }
         return this.#gate.run(async () => (await store()).commit(owned));
       },
+      dependenciesOf: (ids) =>
+        this.#gate.run(async () => (await store()).dependenciesOf(ids)),
       get: (id) => this.#gate.run(async () => (await store()).get(id)),
-      snapshot: () => this.#gate.run(async () => (await store()).snapshot()),
+      list: (query) => this.#gate.run(async () => (await store()).list(query)),
+      listDependencies: () =>
+        this.#gate.run(async () => (await store()).listDependencies()),
       transaction: (work) =>
         this.#gate.run(async () => {
           const inner = await store();
@@ -526,12 +556,27 @@ class ManagedSessionStore implements ListedSessionStore {
     return this.#run((store) => store.getMessage(id));
   }
 
+  getMessages(ids: readonly string[]): Promise<SessionMessage[]> {
+    return this.#run((store) => store.getMessages(ids));
+  }
+
   getSession(id: string): Promise<SessionRecord | null> {
     return this.#run((store) => store.getSession(id));
   }
 
+  listActiveMessages(sessionId: string): Promise<SessionMessage[]> {
+    return this.#run((store) => store.listActiveMessages(sessionId));
+  }
+
   listMessages(sessionId: string): Promise<SessionMessage[]> {
     return this.#run((store) => store.listMessages(sessionId));
+  }
+
+  listMessagesPage(
+    sessionId: string,
+    query?: MessagePageQuery
+  ): Promise<Page<SessionMessage, string>> {
+    return this.#run((store) => store.listMessagesPage(sessionId, query));
   }
 
   stamps(): Promise<readonly SessionStamp[]> {

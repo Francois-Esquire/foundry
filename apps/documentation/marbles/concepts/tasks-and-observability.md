@@ -21,7 +21,7 @@ package's.
 
 A task has a `title`, an optional `description`, `tags`, and JSON
 `metadata` that you own. Its `status` is `open`, `active`, `completed`, or
-`cancelled`. `updatedAt` doubles as an optimistic token.
+`cancelled`. `revision` is its optimistic concurrency token.
 
 ```ts
 import { step, tasks } from "@foundry.sh/marbles";
@@ -29,7 +29,7 @@ import { step, tasks } from "@foundry.sh/marbles";
 step("next-task").do(async () => {
   const next = (await tasks.ready({ limit: 1, tags: { all: ["triage"] } })).items[0];
   if (!next) return "nothing ready";
-  await tasks.start(next.id, { expectedUpdatedAt: next.updatedAt });
+  await tasks.start(next.id, { expectedRevision: next.revision });
   await tasks.update(next.id, { metadata: { picked: true } });
   return next.title;
 });
@@ -39,10 +39,9 @@ step("next-task").do(async () => {
 | --- | --- |
 | `get(id)`, `list(query)` | One task or a page of them, filtered by `status`, `parentId`, or `tags: { all, any }`. |
 | `ready(query)` | Open tasks nothing holds back, oldest first. |
-| `create(input, { parent, dependsOn })` | A new task, with its parent and dependencies. |
-| `update(id, patch, token?)` | Changes title, description, tags, or metadata. Metadata keys merge; `null` removes one. |
-| `start`, `complete`, `cancel` | Moves the status. A settled task must be reopened before it moves again. |
-| `change({ operations })` | One atomic batch of creates, updates, status moves, and dependency edges. |
+| `create(input \| inputs)` | Creates one task or an atomic batch (with optional `parentId`, `dependsOn`, and local `key` references). |
+| `update(id, patch)` / `update(entries)` | Updates fields, tags, metadata (merge; `null` deletes), status, `parentId`, and `dependsOn` atomically in one call or batch. |
+| `start`, `complete`, `cancel`, `reopen`, `move`, `addDependency`, `removeDependency`, `delete` | Granular mutations over the same atomic primitives. |
 
 Use `tasks` in a step, an observer, or a monitor handler. A host refuses
 calls while its source loads. From the shell, `marbles tasks` has the same
@@ -58,26 +57,19 @@ are refused when written. A parent reference shapes a hierarchy;
 `get(id, { depth })` returns subtasks beneath it.
 
 `ready()` is a read. Between that read and your write, another writer can
-start the task or add a dependency to it. Claim work in one batch that
-checks both:
+start the task or add a dependency to it. Claim work atomically so both the
+token and readiness are checked together:
 
 ```ts
-await tasks.change({
-  operations: [
-    {
-      expectedUpdatedAt: task.updatedAt,
-      kind: "task.set_status",
-      requireReady: true,
-      status: "active",
-      task: { id: task.id },
-    },
-  ],
+await tasks.start(task.id, {
+  expectedRevision: task.revision,
+  requireReady: true,
 });
 ```
 
-A stale token refuses the batch with `TaskError` code `conflict`, and a
-task that is no longer ready with `not_ready`. The `start` shorthand checks
-the token but not readiness.
+A stale token refuses the write with `TaskError` code `revision_conflict`, and a
+task that is no longer ready with `not_ready`. Without `requireReady: true`,
+`start` checks only the token.
 
 ## Observe what changed
 

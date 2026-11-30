@@ -1,78 +1,111 @@
 import type { Page } from "@foundry/core/pagination";
 import { pageLimit, sliceRanked } from "@foundry/lib/pagination";
-import { availabilityIn, readyTaskIds } from "./availability";
-import { applyChange, changeEvent } from "./change";
-import { TaskError } from "./errors";
+import { type Clock, systemClock } from "@foundry/lib/time";
+import type { TaskAvailability } from "./availability";
+import { availabilityIn, isSettled, readyTaskIds } from "./availability";
+import {
+  type AppliedCommit,
+  applyCreateBatch,
+  removeTask as applyRemoveTask,
+  applyUpdateBatch,
+  buildCommitWrite,
+  createTaskGraph,
+  type TransitionContext,
+} from "./change";
+import { TaskError, TaskNotFoundError } from "./errors";
+import {
+  loadAvailabilitySnapshot,
+  loadReadySnapshot,
+  loadRelationsFor,
+  loadSnapshotForCreate,
+  loadSnapshotForRemove,
+  loadSnapshotForUpdate,
+  loadSubtree,
+  normalizeTask,
+} from "./load";
 import type {
   CreateTaskInput,
-  TaskChange,
-  TaskChangeResult,
-  TaskOperation,
-  TaskRef,
+  StartOptions,
   TaskToken,
-  UpdateTaskInput,
+  TaskUpdateEntry,
+  TaskUpdatePatch,
 } from "./operations";
-import type {
-  Task,
-  TaskId,
-  TaskSnapshot,
-  TaskStatus,
-  TaskStoreWrite,
-} from "./schema";
-import type { TaskStore } from "./store/index";
-import { MemoryTaskStore } from "./store/memory";
 import type {
   DepthOptions,
   ReadyQuery,
-  TagQuery,
-  TaskAvailability,
   TaskNode,
   TaskQuery,
   TaskRelations,
-} from "./types";
-import { taskId } from "./types";
+} from "./queries";
+import {
+  childrenOf,
+  expand,
+  expandAll,
+  hasTags,
+  ordered,
+  requireDepth,
+} from "./queries";
+import type { Task, TaskId, TaskSnapshot, TaskStatus } from "./schema";
+import { taskId } from "./schema";
+import type { TaskStore } from "./store/index";
+import { MemoryTaskStore } from "./store/memory";
 
 export interface TasksOptions {
-  readonly clock?: () => Date;
+  readonly clock?: Clock;
+  readonly id?: () => string;
   readonly inUse?: (id: TaskId) => Promise<boolean>;
   readonly parentGate?: boolean;
   readonly store?: TaskStore;
-}
-
-export interface CreateOptions {
-  readonly dependsOn?: readonly TaskRef[];
-  readonly parent?: TaskRef;
 }
 
 export class Tasks {
   readonly #store: TaskStore;
   readonly #inUse: ((id: TaskId) => Promise<boolean>) | undefined;
   readonly #parentGate: boolean;
-  readonly #clock: () => Date;
-  #lastInstant = 0;
+  readonly #clock: Clock;
+  readonly #id: () => string;
   #tail: Promise<unknown> = Promise.resolve();
 
   constructor(options: TasksOptions = {}) {
     this.#store = options.store ?? new MemoryTaskStore();
     this.#inUse = options.inUse;
     this.#parentGate = options.parentGate ?? false;
-    this.#clock = options.clock ?? (() => new Date());
+    this.#clock = options.clock ?? systemClock;
+    this.#id = options.id ?? (() => crypto.randomUUID());
   }
 
   async get(id: string, options: DepthOptions = {}): Promise<TaskNode | null> {
     const depth = requireDepth(options.depth);
     if (depth === 0) {
       const task = await this.#store.get(taskId(id));
-      return task === null ? null : withTags(task);
+      return task === null ? null : normalizeTask(task);
     }
-    const { tasks } = await this.#snapshot();
-    const task = tasks.find((item) => item.id === id);
-    return task === undefined ? null : expand(task, depth, childrenOf(tasks));
+    return this.#transaction(async (store) => {
+      const task = await store.get(taskId(id));
+      if (task === null) {
+        return null;
+      }
+      const normalized = normalizeTask(task);
+      const subtree = await loadSubtree(store, normalized);
+      return expand(normalized, depth, childrenOf(subtree));
+    });
   }
 
   async list(query: TaskQuery = {}): Promise<Page<TaskNode, number>> {
     const depth = requireDepth(query.depth);
-    const { tasks } = await this.#snapshot();
+    if (depth === 0) {
+      const listed = (
+        await this.#store.list({
+          ...(query.parentId === undefined ? {} : { parentId: query.parentId }),
+          ...(query.status === undefined ? {} : { status: query.status }),
+        })
+      ).map(normalizeTask);
+      const matching = ordered(listed).filter((task) =>
+        hasTags(task, query.tags)
+      );
+      return sliceRanked(matching, pageLimit(query.limit), query.cursor ?? 0);
+    }
+    const tasks = (await this.#store.list()).map(normalizeTask);
     const matching = ordered(tasks).filter(
       (task) =>
         (query.status === undefined || task.status === query.status) &&
@@ -84,14 +117,13 @@ export class Tasks {
       pageLimit(query.limit),
       query.cursor ?? 0
     );
-    if (depth === 0) {
-      return page;
-    }
     return { ...page, items: expandAll(page.items, depth, childrenOf(tasks)) };
   }
 
   async ready(query: ReadyQuery = {}): Promise<Page<Task, number>> {
-    const snapshot = await this.#snapshot();
+    const snapshot = await this.#transaction((store) =>
+      loadReadySnapshot(store, this.#parentGate)
+    );
     const readyIds = readyTaskIds(snapshot, { parentGate: this.#parentGate });
     const ready = ordered(snapshot.tasks).filter(
       (task) => readyIds.has(task.id) && hasTags(task, query.tags)
@@ -100,9 +132,27 @@ export class Tasks {
   }
 
   async availability(id: string): Promise<TaskAvailability | null> {
-    const snapshot = await this.#snapshot();
-    return availabilityIn(snapshot, taskId(id), {
-      parentGate: this.#parentGate,
+    return await this.#transaction(async (store) => {
+      const targetId = taskId(id);
+      const task = await store.get(targetId);
+      if (task === null) {
+        return null;
+      }
+      const normalized = normalizeTask(task);
+      if (isSettled(normalized.status)) {
+        return { kind: "settled", status: normalized.status };
+      }
+      if (normalized.status === "active") {
+        return { kind: "active" };
+      }
+      const snapshot = await loadAvailabilitySnapshot(
+        store,
+        [normalized],
+        this.#parentGate
+      );
+      return availabilityIn(snapshot, targetId, {
+        parentGate: this.#parentGate,
+      });
     });
   }
 
@@ -111,10 +161,26 @@ export class Tasks {
     options: DepthOptions = {}
   ): Promise<readonly TaskNode[]> {
     const depth = requireDepth(options.depth);
-    const { tasks } = await this.#snapshot();
-    const parent = requireTask(tasks, id);
-    const index = childrenOf(tasks);
-    return expandAll(index.get(parent.id) ?? [], depth, index);
+    if (depth === 0) {
+      return this.#transaction(async (store) => {
+        const parent = await store.get(taskId(id));
+        if (parent === null) {
+          throw new TaskNotFoundError(id);
+        }
+        const rows = await store.children(parent.id);
+        return ordered(rows.map(normalizeTask));
+      });
+    }
+    return this.#transaction(async (store) => {
+      const parent = await store.get(taskId(id));
+      if (parent === null) {
+        throw new TaskNotFoundError(id);
+      }
+      const normalized = normalizeTask(parent);
+      const subtree = await loadSubtree(store, normalized);
+      const index = childrenOf(subtree);
+      return expandAll(index.get(normalized.id) ?? [], depth, index);
+    });
   }
 
   async getWithRelations(
@@ -122,77 +188,90 @@ export class Tasks {
     options: DepthOptions = {}
   ): Promise<(TaskNode & TaskRelations) | null> {
     const depth = requireDepth(options.depth);
-    const snapshot = await this.#snapshot();
-    const task = snapshot.tasks.find((item) => item.id === id);
-    if (task === undefined) {
-      return null;
-    }
-    const node =
-      depth === 0
-        ? withTags(task)
-        : expand(task, depth, childrenOf(snapshot.tasks));
-    return { ...node, ...relationsOf(snapshot, task.id) };
-  }
-
-  async dependencies(id: string): Promise<TaskRelations> {
-    const snapshot = await this.#snapshot();
-    const task = requireTask(snapshot.tasks, id);
-    return relationsOf(snapshot, task.id);
-  }
-
-  change(change: TaskChange): Promise<TaskChangeResult> {
-    return this.#mutation(async (store) => {
-      const snapshot = await this.#snapshot(store);
-      this.#lastInstant = Math.max(this.#lastInstant, latestInstant(snapshot));
-      const applied = applyChange(snapshot, change, () => this.#now(), {
-        parentGate: this.#parentGate,
-      });
-      await store.commit(applied.write);
-      return { changed: applied.changed, tasks: applied.tasks };
+    return this.#transaction(async (store) => {
+      const task = await store.get(taskId(id));
+      if (task === null) {
+        return null;
+      }
+      const normalized = normalizeTask(task);
+      const relations = await loadRelationsFor(store, normalized.id);
+      if (depth === 0) {
+        return { ...normalized, ...relations };
+      }
+      const subtree = await loadSubtree(store, normalized);
+      const node = expand(normalized, depth, childrenOf(subtree));
+      return { ...node, ...relations };
     });
   }
 
+  dependencies(id: string): Promise<TaskRelations> {
+    return this.#transaction(async (store) => {
+      const task = await store.get(taskId(id));
+      if (task === null) {
+        throw new TaskNotFoundError(id);
+      }
+      return loadRelationsFor(store, task.id);
+    });
+  }
+
+  create(input: CreateTaskInput): Promise<Task>;
+  create(inputs: readonly CreateTaskInput[]): Promise<readonly Task[]>;
   async create(
-    input: CreateTaskInput,
-    options: CreateOptions = {}
-  ): Promise<Task> {
-    const key = "task";
-    const result = await this.change({
-      operations: [
-        {
-          input,
-          key,
-          kind: "task.create",
-          ...(options.parent === undefined ? {} : { parent: options.parent }),
-        },
-        ...(options.dependsOn ?? []).map(
-          (dependsOn): TaskOperation => ({
-            dependsOn,
-            kind: "dependency.add",
-            task: { key },
-          })
-        ),
-      ],
-    });
-    const created = result.changed.find((item) => item.key === key);
-    const task = result.tasks.find((item) => item.id === created?.id);
-    if (task === undefined) {
+    inputOrInputs: CreateTaskInput | readonly CreateTaskInput[]
+  ): Promise<Task | readonly Task[]> {
+    if (Array.isArray(inputOrInputs)) {
+      return this.#createBatch(inputOrInputs);
+    }
+    const [created] = await this.#createBatch([
+      inputOrInputs as CreateTaskInput,
+    ]);
+    if (created === undefined) {
       throw new TaskError("invalid_operation", "create produced no task");
     }
-    return task;
+    return created;
   }
 
-  update(id: string, patch: UpdateTaskInput, token?: TaskToken): Promise<Task> {
-    return this.#single(id, {
-      kind: "task.update",
-      patch,
-      task: { id },
+  update(id: string, patch: TaskUpdatePatch): Promise<Task>;
+  update(updates: readonly TaskUpdateEntry[]): Promise<readonly Task[]>;
+  async update(
+    idOrUpdates: string | readonly TaskUpdateEntry[],
+    patch?: TaskUpdatePatch
+  ): Promise<Task | readonly Task[]> {
+    if (Array.isArray(idOrUpdates)) {
+      return this.#updateBatch(idOrUpdates);
+    }
+    const [updated] = await this.#updateBatch([
+      { ...(patch ?? {}), id: idOrUpdates as string },
+    ]);
+    if (updated === undefined) {
+      throw new TaskNotFoundError(String(idOrUpdates));
+    }
+    return updated;
+  }
+
+  move(id: string, parentId: string | null, token?: TaskToken): Promise<Task> {
+    return this.update(id, {
       ...expectation(token),
+      parentId,
     });
   }
 
-  start(id: string, token?: TaskToken): Promise<Task> {
-    return this.#setStatus(id, "active", token);
+  async addDependency(id: string, dependsOnId: string): Promise<void> {
+    await this.update(id, { dependsOn: { add: [dependsOnId] } });
+  }
+
+  async removeDependency(id: string, dependsOnId: string): Promise<void> {
+    await this.update(id, { dependsOn: { remove: [dependsOnId] } });
+  }
+
+  start(id: string, options?: StartOptions): Promise<Task> {
+    return this.update(id, {
+      ...expectation(options),
+      ...(options?.requireReady === undefined
+        ? {}
+        : { requireReady: options.requireReady }),
+      status: "active",
+    });
   }
 
   complete(id: string, token?: TaskToken): Promise<Task> {
@@ -203,78 +282,90 @@ export class Tasks {
     return this.#setStatus(id, "cancelled", token);
   }
 
-  remove(id: string, token?: TaskToken): Promise<Task> {
-    return this.#serialized(async () => {
-      const checked = removable(await this.#snapshot(), id, token);
-      if (this.#inUse !== undefined && (await this.#inUse(checked.id))) {
-        throw new TaskError(
-          "task_in_use",
-          `Task ${checked.id} is still in use`
+  reopen(id: string, token?: TaskToken): Promise<Task> {
+    return this.#setStatus(id, "open", token);
+  }
+
+  async delete(id: string, token?: TaskToken): Promise<void> {
+    await this.#serialized(async () => {
+      const targetId = taskId(id);
+      if (this.#inUse !== undefined) {
+        const snapshot = await loadSnapshotForRemove(this.#store, targetId);
+        const { value: checked } = applyRemoveTask(
+          createTaskGraph(snapshot),
+          targetId,
+          token?.expectedRevision
         );
+        if (await this.#inUse(checked.id)) {
+          throw new TaskError(
+            "task_in_use",
+            `Task ${checked.id} is still in use`
+          );
+        }
       }
-      return this.#transaction((store) =>
-        this.#commitRemoval(store, id, token)
+      await this.#commitInTransaction(
+        (store) => loadSnapshotForRemove(store, targetId),
+        (snapshot, ctx) => {
+          const removed = applyRemoveTask(
+            createTaskGraph(snapshot),
+            targetId,
+            token?.expectedRevision
+          );
+          return {
+            value: undefined,
+            write: buildCommitWrite(removed.graph, ctx),
+          };
+        }
       );
     });
   }
 
-  async #commitRemoval(
-    store: TaskStore,
-    id: string,
-    token: TaskToken | undefined
-  ): Promise<Task> {
-    const snapshot = await this.#snapshot(store);
-    const task = removable(snapshot, id, token);
-    const dropped = snapshot.dependencies.filter(
-      (edge) => edge.taskId === task.id || edge.dependsOnId === task.id
+  #createBatch(inputs: readonly CreateTaskInput[]): Promise<readonly Task[]> {
+    return this.#commit(
+      (store) => loadSnapshotForCreate(store, inputs),
+      (snapshot, ctx) => applyCreateBatch(snapshot, inputs, ctx)
     );
-    const write: TaskStoreWrite = {
-      deleteDependencies: dropped,
-      deleteTasks: [task.id],
-    };
-    const event = changeEvent(
-      [{ after: null, before: task, id: task.id }],
-      [],
-      dropped,
-      this.#now()
+  }
+
+  #updateBatch(updates: readonly TaskUpdateEntry[]): Promise<readonly Task[]> {
+    return this.#commit(
+      (store) => loadSnapshotForUpdate(store, updates, this.#parentGate),
+      (snapshot, ctx) => applyUpdateBatch(snapshot, updates, ctx)
     );
-    await store.commit(
-      event === undefined ? write : { ...write, events: [event] }
-    );
-    return task;
   }
 
   #setStatus(id: string, status: TaskStatus, token?: TaskToken): Promise<Task> {
-    return this.#single(id, {
-      kind: "task.set_status",
-      status,
-      task: { id },
+    return this.update(id, {
       ...expectation(token),
+      status,
     });
   }
 
-  async #single(id: string, operation: TaskOperation): Promise<Task> {
-    const result = await this.change({ operations: [operation] });
-    const task = result.tasks.find((item) => item.id === id);
-    if (task === undefined) {
-      throw new TaskError("not_found", `Task ${id} not found`);
-    }
-    return task;
+  #commit<T>(
+    load: (store: TaskStore) => Promise<TaskSnapshot>,
+    run: (snapshot: TaskSnapshot, ctx: TransitionContext) => AppliedCommit<T>
+  ): Promise<T> {
+    return this.#serialized(() => this.#commitInTransaction(load, run));
   }
 
-  #now(): string {
-    const instant = Math.max(this.#clock().getTime(), this.#lastInstant + 1);
-    this.#lastInstant = instant;
-    return new Date(instant).toISOString();
+  #commitInTransaction<T>(
+    load: (store: TaskStore) => Promise<TaskSnapshot>,
+    run: (snapshot: TaskSnapshot, ctx: TransitionContext) => AppliedCommit<T>
+  ): Promise<T> {
+    return this.#transaction(async (store) => {
+      const snapshot = await load(store);
+      const applied = run(snapshot, this.#transitionContext());
+      await store.commit(applied.write);
+      return applied.value;
+    });
   }
 
-  async #snapshot(store: TaskStore = this.#store): Promise<TaskSnapshot> {
-    const snapshot = await store.snapshot();
-    return { ...snapshot, tasks: snapshot.tasks.map(withTags) };
-  }
-
-  #mutation<T>(work: (store: TaskStore) => Promise<T>): Promise<T> {
-    return this.#serialized(() => this.#transaction(work));
+  #transitionContext(): TransitionContext {
+    return {
+      availability: { parentGate: this.#parentGate },
+      id: this.#id,
+      now: this.#clock,
+    };
   }
 
   #transaction<T>(work: (store: TaskStore) => Promise<T>): Promise<T> {
@@ -294,142 +385,8 @@ export class Tasks {
   }
 }
 
-type ChildrenIndex = ReadonlyMap<TaskId, readonly Task[]>;
-
 function expectation(token: TaskToken | undefined): TaskToken {
-  return token?.expectedUpdatedAt === undefined
+  return token?.expectedRevision === undefined
     ? {}
-    : { expectedUpdatedAt: token.expectedUpdatedAt };
-}
-
-function compareCreation(a: Task, b: Task): number {
-  if (a.createdAt !== b.createdAt) {
-    return a.createdAt < b.createdAt ? -1 : 1;
-  }
-  if (a.id === b.id) {
-    return 0;
-  }
-  return a.id < b.id ? -1 : 1;
-}
-
-function ordered(tasks: readonly Task[]): Task[] {
-  return [...tasks].sort(compareCreation);
-}
-
-function removable(
-  snapshot: TaskSnapshot,
-  id: string,
-  token: TaskToken | undefined
-): Task {
-  const task = requireTask(snapshot.tasks, id);
-  if (
-    token?.expectedUpdatedAt !== undefined &&
-    token.expectedUpdatedAt !== task.updatedAt
-  ) {
-    throw new TaskError(
-      "conflict",
-      `Task ${task.id} changed at ${task.updatedAt}, expected ${token.expectedUpdatedAt}`
-    );
-  }
-  const children = snapshot.tasks.filter((item) => item.parentId === task.id);
-  if (children.length > 0) {
-    throw new TaskError(
-      "invalid_operation",
-      `Task ${task.id} still has ${children.length} children; move or remove them first`
-    );
-  }
-  return task;
-}
-
-function requireTask(tasks: readonly Task[], id: string): Task {
-  const task = tasks.find((item) => item.id === id);
-  if (task === undefined) {
-    throw new TaskError("not_found", `Task ${id} not found`);
-  }
-  return task;
-}
-
-function withTags(task: Task): Task {
-  return Array.isArray(task.tags) ? task : { ...task, tags: [] };
-}
-
-function hasTags(task: Task, query: TagQuery | undefined): boolean {
-  const all = query?.all ?? [];
-  const any = query?.any ?? [];
-  return (
-    all.every((tag) => task.tags.includes(tag)) &&
-    (any.length === 0 || any.some((tag) => task.tags.includes(tag)))
-  );
-}
-
-function requireDepth(depth: number | undefined): number {
-  if (depth === undefined) {
-    return 0;
-  }
-  if (!Number.isSafeInteger(depth) || depth < 0) {
-    throw new RangeError("depth must be a non-negative integer");
-  }
-  return depth;
-}
-
-function childrenOf(tasks: readonly Task[]): ChildrenIndex {
-  const index = new Map<TaskId, Task[]>();
-  for (const task of ordered(tasks)) {
-    if (task.parentId === null) {
-      continue;
-    }
-    const siblings = index.get(task.parentId) ?? [];
-    siblings.push(task);
-    index.set(task.parentId, siblings);
-  }
-  return index;
-}
-
-function expand(task: Task, depth: number, index: ChildrenIndex): TaskNode {
-  if (depth === 0) {
-    return task;
-  }
-  return {
-    ...task,
-    subtasks: expandAll(index.get(task.id) ?? [], depth - 1, index),
-  };
-}
-
-function expandAll(
-  tasks: readonly Task[],
-  depth: number,
-  index: ChildrenIndex
-): readonly TaskNode[] {
-  return tasks.map((task) => expand(task, depth, index));
-}
-
-function relationsOf(snapshot: TaskSnapshot, id: TaskId): TaskRelations {
-  const byId = new Map(snapshot.tasks.map((item) => [item.id, item]));
-  const pick = (ids: readonly TaskId[]): readonly Task[] =>
-    ordered(ids.flatMap((item) => byId.get(item) ?? []));
-  return {
-    dependents: pick(
-      snapshot.dependencies
-        .filter((edge) => edge.dependsOnId === id)
-        .map((edge) => edge.taskId)
-    ),
-    dependsOn: pick(
-      snapshot.dependencies
-        .filter((edge) => edge.taskId === id)
-        .map((edge) => edge.dependsOnId)
-    ),
-  };
-}
-
-function latestInstant(snapshot: TaskSnapshot): number {
-  let latest = 0;
-  for (const task of snapshot.tasks) {
-    for (const value of [task.createdAt, task.updatedAt]) {
-      const parsed = Date.parse(value);
-      if (Number.isFinite(parsed)) {
-        latest = Math.max(latest, parsed);
-      }
-    }
-  }
-  return latest;
+    : { expectedRevision: token.expectedRevision };
 }

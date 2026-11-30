@@ -1,30 +1,51 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { InMemorySessionStore } from "@foundry/agents/store/memory";
-import { ArtifactManager } from "@foundry/artifacts";
-import { InMemoryArtifactStore } from "@foundry/artifacts/store/memory";
-import { createContainers } from "@foundry/sandbox/container/containers";
+import { createNodeMcpClient } from "@foundry/agents/node";
+import { MemorySessionStore } from "@foundry/agents/store/memory";
+import { Artifacts } from "@foundry/artifacts";
+import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
+import { stopOrphans } from "@foundry/lib/node/orphans";
+import { createContainers } from "@foundry/sandbox/node";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
-import { createFakeContainerRuntime } from "@foundry/sandbox/testing";
-import { WorkspaceSystem } from "@foundry/workspaces";
-import { git } from "@foundry/workspaces/git";
-import { directory } from "@foundry/workspaces/node";
-import { nodeObserver } from "@foundry/workspaces/node/watch";
-import { catalog } from "~/authoring/catalog";
-import { declareCatalog, echoGit } from "~/create";
+import { createFakeDriver } from "@foundry/sandbox/testing";
+import { createModelsDevFeed } from "@foundry/usage/pricing";
+import { workspaces } from "@foundry/workspaces/node";
+import { type GitRun, git } from "@foundry/workspaces/node/git";
+import { Catalog, type CollectInput } from "~/authoring/catalog";
+import { declareCatalog } from "~/create";
 import { Engine as DatabaseEngine } from "~/entries/engine";
-import type { TurnExecutorRef } from "~/lib/cli-harnesses";
+import { commandRunner } from "~/host/command";
+import { environmentSnapshot } from "~/host/environment";
+import { readFeedMedia, resolveFeedMedia } from "~/host/feed-media";
+import { guestAuth } from "~/host/guest/credentials";
+import { FIRST_PARTY_DRIVERS } from "~/host/guest/drivers";
+import { prepareGuest } from "~/host/guest/prepare";
+import { NODE_OWNER_LIVENESS } from "~/host/liveness";
+import { workspacePromptSources } from "~/host/prompt-sources";
+import { skillResolver } from "~/host/skills";
+import { ensureWorktreeDir, nodeGitAt } from "~/host/workspaces";
+import { Registry } from "~/lib/definitions/registry";
 import type { EngineOptions } from "~/lib/engine";
 import { Engine } from "~/lib/engine";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
-import { CLAUDE_CODE, CODEX } from "~/lib/harnesses";
-import type { MockOptions, Reply } from "~/lib/models/echo";
-import { mockModels } from "~/lib/models/mock";
-import { Registry } from "~/lib/registry";
+import type { TurnExecutorRef } from "~/lib/managers/cli-harnesses";
+import { FileRunOutputSink } from "~/state/output";
+import type { MockOptions, Reply } from "./echo";
+import { CLAUDE_CODE, CODEX } from "./harnesses";
+import { mockModels } from "./mock";
 
 const NO_HOME = join(tmpdir(), "marbles-test-no-home");
 
+function echoGit(print: (line: string) => void): GitRun {
+  return (cwd, args) => {
+    print(`[git] ${cwd}: git ${args.join(" ")}`);
+    return Promise.resolve("");
+  };
+}
+
 export interface TestEngineOptions extends Partial<EngineOptions> {
+  readonly catalog?: Catalog;
+  readonly collect?: CollectInput;
   readonly executors?: readonly TurnExecutorRef[];
   readonly hold?: MockOptions["hold"];
   readonly live?: boolean;
@@ -37,21 +58,18 @@ export function testInstances(
   EngineOptions,
   "artifacts" | "containers" | "git" | "models" | "sessions" | "workspaces"
 > {
-  const root = options.root ?? process.cwd();
   const gitOptions =
     options.git ?? (options.live ? {} : { run: echoGit(() => undefined) });
   return {
     artifacts:
-      options.artifacts ??
-      new ArtifactManager({ store: new InMemoryArtifactStore() }),
+      options.artifacts ?? new Artifacts({ store: new MemoryArtifactStore() }),
     containers:
       options.containers ??
       (() =>
         Promise.resolve(
           createContainers({
-            allowedMountRoots: [root],
+            driver: createFakeDriver() as never,
             instanceLabel: "marbles-test",
-            runtime: createFakeContainerRuntime() as never,
             store: new MemoryContainerStore(),
           })
         )),
@@ -63,18 +81,15 @@ export function testInstances(
         options.reply ?? (({ prompt }) => prompt),
         options.hold === undefined ? {} : { hold: options.hold }
       ),
-    sessions: options.sessions ?? new InMemorySessionStore(),
-    workspaces:
-      options.workspaces ??
-      new WorkspaceSystem().extend(
-        directory({ observer: nodeObserver }),
-        git(gitOptions)
-      ),
+    sessions: options.sessions ?? new MemorySessionStore(),
+    workspaces: options.workspaces ?? workspaces().extend(git(gitOptions)),
   };
 }
 
 export function testEngine(options: TestEngineOptions = {}): Engine {
   const {
+    catalog: givenCatalog,
+    collect,
     executors: _executors,
     hold: _hold,
     live: _live,
@@ -83,12 +98,45 @@ export function testEngine(options: TestEngineOptions = {}): Engine {
   } = options;
   const root = given.root ?? process.cwd();
   const workspaceId = given.workspaceId ?? "test";
+  const home = given.home ?? NO_HOME;
+  const environment = given.environment ?? environmentSnapshot();
+  const modelsDevUrl = Object.hasOwn(environment, "FOUNDRY_MODELS_DEV_URL")
+    ? environment.FOUNDRY_MODELS_DEV_URL
+    : undefined;
+  const instances = testInstances(options);
   const engineOptions: EngineOptions = {
-    home: NO_HOME,
+    commandRunner,
+    createMcpClient: createNodeMcpClient,
+    ensureWorktreeDir,
+    environment,
+    gitAt: nodeGitAt(instances.git),
+    home,
+    liveness: NODE_OWNER_LIVENESS,
+    ...(given.state === undefined
+      ? {}
+      : { outputSink: new FileRunOutputSink(given.state) }),
+    ...(given.priceFeed === undefined
+      ? {
+          priceFeed: createModelsDevFeed(
+            modelsDevUrl === undefined ? {} : { url: modelsDevUrl }
+          ),
+        }
+      : {}),
+    promptSources: workspacePromptSources({ home }),
+    readFeedMedia,
+    resolveFeedMedia,
     root,
+    sandboxGuest: {
+      drivers: FIRST_PARTY_DRIVERS,
+      guestAuth,
+      prepareGuest,
+    },
+    skills: skillResolver({ home, workspace: root }),
+    stopOrphans,
     workspaceId,
+    worktrees: DatabaseEngine.worktreesFor(given.state),
     ...given,
-    ...testInstances(options),
+    ...instances,
   };
   const { state } = engineOptions;
   const engine =
@@ -98,7 +146,12 @@ export function testEngine(options: TestEngineOptions = {}): Engine {
           records: new MemoryWorkspaceRecords(),
           ...engineOptions,
         });
-  declareCatalog(engine, catalog);
+  const effective =
+    givenCatalog ??
+    (collect === undefined ? undefined : Catalog.collect(collect));
+  if (effective !== undefined) {
+    declareCatalog(engine, effective);
+  }
   return engine;
 }
 
@@ -106,8 +159,11 @@ export function startEngine(options: TestEngineOptions = {}): Promise<Engine> {
   return testEngine(options).start();
 }
 
-export function declared(): Registry {
+export function declared(input: Catalog | CollectInput): Registry {
   const registry = new Registry();
-  declareCatalog(registry, catalog);
+  declareCatalog(
+    registry,
+    input instanceof Catalog ? input : Catalog.collect(input)
+  );
   return registry;
 }

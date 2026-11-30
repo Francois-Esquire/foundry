@@ -1,19 +1,14 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { anotherStart } from "@foundry/lib/testing/process-identity";
+import { anotherStart } from "@foundry/lib/testing";
 import type { RunId } from "@foundry/queue";
 import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
 import { expect, it } from "vitest";
-import { writeDatabase } from "~/database/open";
-import { readLastRecovery } from "~/database/recoveries";
+import { readLastRecovery, writeDatabase } from "~/database/open";
 import { stateDatabase } from "~/layout";
-import { runStoreEffect } from "~/lib/workflow-runs";
-import {
-  SPAWN_RECOVERY_ENV,
-  type SpawnRecord,
-  startedAt,
-} from "~/process/spawned";
+import { runStoreEffect } from "~/lib/runs/records";
+import { type SpawnRecord, startedAt } from "~/process/spawned";
 import { testEngine } from "./helpers/engine";
 import { type TestHome, testHome } from "./helpers/home";
 import { readStoredRuns } from "./helpers/stored-runs";
@@ -31,21 +26,22 @@ function phase(home: TestHome, name: string, body: string): string {
   const state = join(home.path, "state");
   writeFileSync(
     script,
-    `import { step } from ${JSON.stringify(join(SRC, "authoring/index.ts"))};
+    `import { Catalog, step } from ${JSON.stringify(join(SRC, "authoring/index.ts"))};
 import { testEngine } from ${JSON.stringify(join(HELPERS, "engine.ts"))};
-step("hold").do(async ({ exec }) => {
+const hold = step("hold").do(async ({ exec }) => {
   await exec(["sleep", "300"]);
   return "done";
 });
 const lines = [];
 const killOn = process.env.MARBLES_TEST_KILL_ON;
 const engine = testEngine({
+  catalog: Catalog.collect([hold]),
   print: (line) => {
     lines.push(line);
     // Dies right after this point of recovery, as a crash would.
     if (killOn && line.startsWith(killOn)) process.kill(process.pid, "SIGKILL");
   },
-  spawned: process.env.${SPAWN_RECOVERY_ENV},
+  spawned: ${JSON.stringify(home.layout.spawned)},
   state: ${JSON.stringify(state)},
 });
 await engine.start();
@@ -67,15 +63,11 @@ process.exit(0);
   return script;
 }
 
-function phaseEnv(home: TestHome): Record<string, string> {
-  return { ...home.env, [SPAWN_RECOVERY_ENV]: home.layout.spawned };
-}
-
 function run(home: TestHome, script: string): Record<string, unknown> {
   const output = execFileSync("bun", [script], {
     cwd: resolve("."),
     encoding: "utf8",
-    env: phaseEnv(home),
+    env: home.env,
     timeout: PROCESS_TIMEOUT,
   });
   return JSON.parse(output.trim().split("\n").at(-1) ?? "{}");
@@ -86,7 +78,7 @@ function runKilled(home: TestHome, script: string, killOn: string): unknown {
     execFileSync("bun", [script], {
       cwd: resolve("."),
       encoding: "utf8",
-      env: { ...phaseEnv(home), MARBLES_TEST_KILL_ON: killOn },
+      env: { ...home.env, MARBLES_TEST_KILL_ON: killOn },
       stdio: "pipe",
       timeout: PROCESS_TIMEOUT,
     });
@@ -162,7 +154,7 @@ await new Promise(() => undefined);`
   );
   const host = spawn("bun", [crash], {
     cwd: resolve("."),
-    env: phaseEnv(home),
+    env: home.env,
     stdio: ["ignore", "pipe", "inherit"],
   });
   home.track(host.pid, false);

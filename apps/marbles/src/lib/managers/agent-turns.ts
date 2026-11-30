@@ -10,16 +10,18 @@ import type {
   SessionStream,
   SessionUsage,
 } from "@foundry/agents/session";
+import { isPrompt, type Prompt } from "@foundry/prompts";
 import type { InferGenerateOutput, InferStreamOutput, Output } from "ai";
-import type { RecordObservation } from "../observations";
-import { toolObserver } from "../observations";
-import type { StepWork } from "../step-work";
 import type {
   AgentSettings,
   Session,
   SessionRef,
   SessionReply,
-} from "../types";
+  TurnInput,
+} from "~/lib/definitions/types";
+import type { RecordObservation } from "~/lib/executions/observations";
+import { toolObserver } from "~/lib/executions/observations";
+import type { StepWork } from "~/lib/runs/step-work";
 
 export interface LiveSession {
   readonly ref: SessionRef;
@@ -30,6 +32,7 @@ export interface LiveSession {
 
 export interface SessionTurnSite {
   readonly agent?: string;
+  compileInput?(prompt: Prompt): string;
   consumed?(
     message: SessionMessage,
     usage?: SessionUsage
@@ -96,32 +99,6 @@ export function replayedStream<OUTPUT extends Output.Output>(
   };
 }
 
-export function deferredStream<OUTPUT extends Output.Output>(
-  opening: Promise<SessionStream<OUTPUT>>
-): SessionStream<OUTPUT> {
-  const final = <T>(pick: (stream: SessionStream<OUTPUT>) => Promise<T>) => {
-    const value = opening.then(pick);
-    value.catch(() => undefined);
-    return value;
-  };
-  return {
-    async *[Symbol.asyncIterator]() {
-      yield* await opening;
-    },
-    message: final((stream) => stream.message),
-    outcome: final((stream) => stream.outcome),
-    output: final((stream) => stream.output),
-    partialOutputStream: {
-      async *[Symbol.asyncIterator]() {
-        yield* (await opening).partialOutputStream;
-      },
-    },
-    result: final((stream) => stream.result),
-    text: final((stream) => stream.text),
-    usage: final((stream) => stream.usage),
-  };
-}
-
 export function wrapAgentSession<DEFAULT extends Output.Output = never>(
   harness: SessionHarness | HarnessSession,
   ref: SessionRef,
@@ -131,19 +108,21 @@ export function wrapAgentSession<DEFAULT extends Output.Output = never>(
   const live: LiveSession = { ref };
   site.track(live);
   const check = () => site.signal().throwIfAborted();
-  const withResume = (input: SessionInput): SessionInput => {
-    if (!(site.recorded && typeof input === "string")) {
-      return input;
+  const compileTurn = (input: TurnInput): SessionInput =>
+    isPrompt(input) ? (site.compileInput?.(input) ?? input.text) : input;
+  const withResume = (compiled: SessionInput): SessionInput => {
+    if (!(site.recorded && typeof compiled === "string")) {
+      return compiled;
     }
     const prompt = site.takeResume();
     if (prompt === undefined) {
-      return input;
+      return compiled;
     }
     site.write(`\n[resume] ${prompt}\n`);
-    return `${prompt}\n\n${input}`;
+    return `${prompt}\n\n${compiled}`;
   };
   const stream = <OUTPUT extends Output.Output = DEFAULT>(
-    input: SessionInput,
+    input: TurnInput,
     turnOptions?: TurnOptions<OUTPUT>
   ): SessionStream<OUTPUT> => {
     const options = { ...settings, ...turnOptions } as TurnOptions<OUTPUT>;
@@ -151,6 +130,7 @@ export function wrapAgentSession<DEFAULT extends Output.Output = never>(
     if (live.turn !== undefined) {
       throw new Error("A session can run only one turn at a time.");
     }
+    const compiled = compileTurn(input);
     const ended = site.work?.begin({
       ...(site.agent === undefined ? {} : { agent: site.agent }),
       kind: "agent",
@@ -162,7 +142,7 @@ export function wrapAgentSession<DEFAULT extends Output.Output = never>(
         live.turn?.abort(new Error("steered"));
       },
     });
-    let nextInput = withResume(input);
+    let nextInput = withResume(compiled);
     let controller!: ReadableStreamDefaultController<SessionEvent>;
     const events = new ReadableStream<SessionEvent>({
       start(value) {

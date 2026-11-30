@@ -5,17 +5,14 @@ import type {
   ModuleGatewayRuntimeDispatcher,
   ModuleRuntimeIdentity,
 } from "../gateway/types";
+import type { ModuleCommands } from "../modules";
 import type { ActivationPreflight } from "../preflight";
-import type { ModuleCommands } from "../registry";
 import type {
   ModuleSettingsHostPolicy,
   ModuleSettingValues,
 } from "../settings";
 import type { ModuleProgramLaunch, ModuleProgramSupervisor } from "./contracts";
 import type { ModuleSelectedCheckouts } from "./files";
-
-// biome-ignore lint/performance/noBarrelFile: Preserve the facade's existing public error identity while activation owns its policy.
-export { ModuleActivationRefusedError } from "./activation";
 
 export interface ModuleInstallations {
   selectVersion(input: {

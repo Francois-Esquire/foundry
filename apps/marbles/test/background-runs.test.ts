@@ -3,20 +3,20 @@ import { realpathSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, resolve as resolvePath } from "node:path";
-import { ModelManager } from "@foundry/models";
+import { Models } from "@foundry/models";
 import { step } from "@foundry.sh/marbles";
 import { simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, expect, it, vi } from "vitest";
-import { catalog as authoringCatalog, Catalog } from "~/authoring/catalog";
+import { Catalog } from "~/authoring/catalog";
+import type { SessionRef } from "~/lib/definitions/types";
 import type { Engine } from "~/lib/engine";
-import { CLAUDE_CODE, CODEX } from "~/lib/harnesses";
-import { RunQueue } from "~/lib/run-queue";
-import type { SessionRef } from "~/lib/types";
-import { isJsonValue } from "~/lib/workflow-runs";
+import { RunQueue } from "~/lib/runs/queue";
+import { isJsonValue } from "~/lib/runs/records";
 import type { RunInfo } from "~/model/connection";
 import { BackgroundRuns } from "~/workspace/background-runs";
 import { testEngine } from "./helpers/engine";
+import { CODEX } from "./helpers/harnesses";
 
 const engines: Engine[] = [];
 afterEach(async () => {
@@ -269,14 +269,13 @@ it("runs multiple model/tool steps and stops at maxTurns", async () => {
       });
     },
   });
-  const models = new ModelManager({
+  const models = new Models({
     providers: [
       {
         available: true,
         id: "network",
         languageModel: () => model,
         models: [{ id: "test", kind: "text", modelId: "test" }],
-        offline: false,
       },
     ],
   });
@@ -354,22 +353,6 @@ it("reuses one registered agent step and records serializable dispatch input", a
   }
 });
 
-it.each([CLAUDE_CODE, CODEX])(
-  "uses SDK steps for a dry run routed through $harness",
-  async (executor) => {
-    const jobs = await dispatches({ dry: true });
-    const run = await jobs.start({
-      maxTurns: 101,
-      model: executor.model,
-      prompt: "Hello",
-      provider: executor.provider,
-    });
-    await vi.waitFor(async () =>
-      expect((await jobs.get(run.runId)).status).toBe("completed")
-    );
-  }
-);
-
 it("can register the MCP dispatcher after the engine has started", async () => {
   const engine = testEngine();
   engines.push(engine);
@@ -443,7 +426,7 @@ it.each(["running", "suspended"] as const)(
   async (status) => {
     const state = await mkdtemp(join(tmpdir(), "marbles-background-peer-"));
     const release = Promise.withResolvers<void>();
-    step("peer-keyed").do(async ({ ask }) => {
+    const peerKeyed = step("peer-keyed").do(async ({ ask }) => {
       if (status === "suspended") {
         await ask.approval({ title: "Continue?" });
       } else {
@@ -451,8 +434,8 @@ it.each(["running", "suspended"] as const)(
       }
       return "done";
     });
-    const owner = testEngine({ askable: true, state });
-    const peer = testEngine({ askable: true, state });
+    const owner = testEngine({ askable: true, collect: [peerKeyed], state });
+    const peer = testEngine({ askable: true, collect: [peerKeyed], state });
     const ownJobs = new BackgroundRuns(owner, new Catalog());
     const peerJobs = new BackgroundRuns(peer, new Catalog());
     try {
@@ -492,7 +475,6 @@ it.each(["running", "suspended"] as const)(
       release.resolve();
       await owner.dispose();
       await peer.dispose();
-      authoringCatalog.reset();
       await rm(state, { force: true, recursive: true });
     }
   },

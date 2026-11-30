@@ -8,14 +8,14 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ModelManager } from "@foundry/models";
+import { Models } from "@foundry/models";
 import { expect, it, vi } from "vitest";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseProviderStore } from "~/database/providers";
 import { stateDatabase } from "~/layout";
-import { selectExecutor } from "~/lib/executor";
-import { codex as codexPlugin } from "~/lib/providers/codex";
-import { ProviderConfiguration } from "~/lib/providers/configuration";
+import { selectExecutor } from "~/lib/managers/executor";
+import { ProviderConfiguration } from "~/lib/providers";
+import { codex as codexPlugin } from "~/providers/codex";
 import { fakeCodex } from "./helpers/codex";
 import { homedCli } from "./helpers/homed-cli";
 import { pluginOf } from "./helpers/plugins";
@@ -52,7 +52,7 @@ it("loads the configured Codex accounts independently and honors model defaults"
       version: 1,
     },
   }));
-  const models = new ModelManager();
+  const models = new Models();
   const config = new ProviderConfiguration({
     environment: { CODEX_HOME: machineHome, PATH: "" },
     models,

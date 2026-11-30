@@ -1,14 +1,16 @@
-import { type ProcessIdentity, startedAt } from "@foundry/lib/process-identity";
+import {
+  nodeStartedAt,
+  type ProcessIdentity,
+} from "@foundry/lib/node/process-identity";
 import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
 import { type Occurrence, occurrenceId } from "@foundry/scheduling";
 import { makeSqliteScheduleStore } from "@foundry/scheduling/store/sqlite";
-import { openDatabase, readDatabase } from "~/database/open";
-import { readResourceView } from "~/database/resources";
+import { openDatabase, readDatabase, readResourceView } from "~/database/open";
 import { DatabaseRunStore } from "~/database/runs";
 import { stateDatabase } from "~/layout";
-import { ownerOfRun } from "~/lib/execution-record";
-import type { StoredScope } from "~/lib/run-store";
-import { isRunId, readRun, runStoreEffect } from "~/lib/workflow-runs";
+import { ownerOfRun } from "~/lib/executions/record";
+import { isRunId, readRun, runStoreEffect } from "~/lib/runs/records";
+import type { StoredScope } from "~/lib/runs/store";
 import { putRun } from "./queue-runs";
 
 export interface StoredRunState {
@@ -74,7 +76,10 @@ export async function seedRuns(
         ...(run.owner === null
           ? {}
           : {
-              owner: { pid: run.owner, started: startedAt(run.owner) ?? null },
+              owner: {
+                pid: run.owner,
+                started: nodeStartedAt(run.owner) ?? null,
+              },
             }),
         step: "guides",
       });
@@ -114,7 +119,7 @@ function occurrenceOf({
         kind: "claimed" as const,
         lease: {
           claimedAt: 1,
-          owner: { pid: owner, started: startedAt(owner) ?? null },
+          owner: { pid: owner, started: nodeStartedAt(owner) ?? null },
         },
       },
     };

@@ -2,16 +2,16 @@ import { basename, join } from "node:path";
 import { Sessions } from "@foundry/agents/session";
 import type { SessionStore } from "@foundry/agents/store";
 import { SqliteSessionStore } from "@foundry/agents/store/sqlite";
-import { ArtifactManager } from "@foundry/artifacts";
+import { Artifacts } from "@foundry/artifacts";
 import type { ArtifactStore } from "@foundry/artifacts/store";
 import { SqliteArtifactStore } from "@foundry/artifacts/store/sqlite";
 import type { QueueEvent, Run } from "@foundry/queue";
 import type { QueueStoreService, QueueWrite } from "@foundry/queue/store";
 import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
-import { createContainers } from "@foundry/sandbox/container/containers";
+import { createContainers } from "@foundry/sandbox/node";
 import type { ContainerStore } from "@foundry/sandbox/store";
 import { SqliteContainerStore } from "@foundry/sandbox/store/sqlite";
-import { createFakeContainerRuntime } from "@foundry/sandbox/testing";
+import { createFakeDriver } from "@foundry/sandbox/testing";
 import type { TaskStore } from "@foundry/tasks";
 import { Tasks } from "@foundry/tasks";
 import { SqliteTaskStore } from "@foundry/tasks/store/sqlite";
@@ -25,7 +25,7 @@ import { createEngine } from "~/create";
 import { DatabaseRunStore } from "~/database/runs";
 import { DatabaseSessionStore } from "~/database/sessions";
 import { workspaceStores } from "~/database/stores";
-import { DELIVERY_POLL_MS, Delivery } from "~/lib/events/delivery";
+import { DELIVERY_POLL_MS, Delivery } from "~/lib/events";
 import type { Fact, Source } from "~/lib/events/source";
 import {
   ARTIFACTS,
@@ -35,8 +35,8 @@ import {
   TASKS,
   WORKSPACES,
 } from "~/lib/events/source";
-import { current } from "~/lib/run-scope";
-import { readRun, runStoreEffect } from "~/lib/workflow-runs";
+import { readRun, runStoreEffect } from "~/lib/runs/records";
+import { current } from "~/lib/runs/scope";
 import { testEngine } from "./helpers/engine";
 import { putRun } from "./helpers/queue-runs";
 import type { TestMachine } from "./helpers/records";
@@ -121,19 +121,18 @@ describe("observing every source", () => {
     await delivery.start();
 
     await new Tasks({ store: records.taskStore }).create({ title: "Task" });
-    const artifacts = new ArtifactManager({ store: stores.artifacts });
+    const artifacts = new Artifacts({ store: stores.artifacts });
     await artifacts.create({
       entries: { "a.md": { bytes: "# A" } },
       name: "Notes",
       type: "text/markdown",
     });
     const containers = createContainers({
+      driver: createFakeDriver() as never,
       instanceLabel: "marbles-test",
-      runtime: createFakeContainerRuntime() as never,
       store: stores.containers,
     });
     const sandbox = await containers.start({
-      format: "foundry.sandbox.container/1",
       image: "docker.io/oven/bun:1",
     });
     await sandbox.close();
@@ -147,7 +146,7 @@ describe("observing every source", () => {
         step: "s",
       }
     );
-    const now = new Date();
+    const now = Date.now();
     await new WorkspaceCatalog(stores.workspaces, () => undefined).create({
       entries: [],
       workspace: {
@@ -155,6 +154,7 @@ describe("observing every source", () => {
         id: crypto.randomUUID() as WorkspaceId,
         lastReconciledAt: now,
         name: "alpha",
+        revision: 1,
         source: { kind: "host", path: "/src/alpha", sourceId: null },
         updatedAt: now,
       },
@@ -208,7 +208,6 @@ describe("an engine that does not record a source", () => {
     const engine = createEngine({
       artifacts: machine.root,
       catalog,
-      dry: true,
       print: (line) => lines.push(line),
       providers: [],
       root: machine.root,
@@ -303,17 +302,17 @@ describe("the run a fact is recorded as made by", () => {
 describe("a write the recorder hands a store", () => {
   it("carries every field the store reads, own or inherited, each read once, as the store alone would read it", async () => {
     const { database } = machine.database;
-    const runtime = createFakeContainerRuntime() as never;
+    const runtime = createFakeDriver() as never;
     const SPEC = {
-      format: "foundry.sandbox.container/1",
       image: "docker.io/oven/bun:1",
     } as const;
-    const now = new Date();
+    const now = Date.now();
     const workspaceRecord = (id: string) => ({
       createdAt: now,
       id: id as WorkspaceId,
       lastReconciledAt: now,
       name: "alpha",
+      revision: 1,
       source: { kind: "host", path: `/src/${id}`, sourceId: null },
       updatedAt: now,
     });
@@ -349,7 +348,7 @@ describe("a write the recorder hands a store", () => {
           Promise.resolve(workspaceStores(database, scope).artifacts),
         seed: async (store: ArtifactStore) =>
           (
-            await new ArtifactManager({ store }).create({
+            await new Artifacts({ store }).create({
               entries: { "a.md": { bytes: "# A" } },
               name: "Notes",
               type: "text/markdown",
@@ -362,13 +361,13 @@ describe("a write the recorder hands a store", () => {
         name: "sandboxes",
         plain: (scope) => new SqliteContainerStore({ database, scope }),
         present: async (store: ContainerStore, id) =>
-          (await store.get(id)) !== undefined,
+          (await store.get(id)) !== null,
         recorded: (scope) =>
           Promise.resolve(workspaceStores(database, scope).containers),
         seed: async (store: ContainerStore) => {
           const containers = createContainers({
+            driver: runtime,
             instanceLabel: "marbles-test",
-            runtime,
             store,
           });
           const started = await containers.start(SPEC);
@@ -505,7 +504,7 @@ describe("a commit carrying more facts than one statement can bind", () => {
     const { artifacts } = workspaceStores(machine.database.database, scope, {
       changes: records.changes,
     });
-    const manager = new ArtifactManager({ store: artifacts });
+    const manager = new Artifacts({ store: artifacts });
     const { id } = await manager.create({
       entries: { "a.md": { bytes: "# A" } },
       name: "Renamed",

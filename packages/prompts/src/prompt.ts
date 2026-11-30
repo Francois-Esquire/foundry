@@ -1,23 +1,34 @@
-import type { Interpolated } from "./author";
-import { diagnose } from "./check";
+import type { Diagnostic } from "./diagnose";
+import { diagnose } from "./diagnose";
 import type { Dialect } from "./dialect";
-import type {
-  Diagnostic,
-  LocatedPromptReference,
-  PromptReference,
-  PromptSource,
-  ReferenceToken,
-  Span,
-  Surface,
-  Token,
-} from "./language";
+import { foundry } from "./dialect";
+import type { Interpolated, Interpolation, PromptSegment } from "./interpolate";
+import { renderSegments } from "./interpolate";
+import type { Surface } from "./notation";
+import type { ReferenceToken, Token } from "./parser";
 import { Parser } from "./parser";
-import { nameOf } from "./reference";
+import type { LocatedPromptReference, PromptReference } from "./reference";
+import { indefinite, nameOf, referenceOf } from "./reference";
+import type { PromptNames, PromptSource } from "./source";
+import { isSource, layered, namesSource } from "./source";
+import type { Span } from "./spans";
 import { SpanSet } from "./spans";
 
-interface PromptFields {
+const PROMPT_BRAND: unique symbol = Symbol.for("@foundry/prompts/Prompt");
+const NON_BLANK = /\S/;
+const FOUNDRY_PARSER = new Parser(foundry);
+
+export interface RenderOptions {
+  readonly siblings?: readonly Dialect[];
+  readonly sources?: PromptSource | PromptNames;
+  readonly strict?: boolean;
+  readonly surface?: Surface;
+}
+
+interface RenderedPromptFields {
   readonly authoring?: readonly Diagnostic[];
   readonly dialect: Dialect;
+  readonly fallbacks?: readonly Interpolated[];
   readonly siblings?: readonly Dialect[];
   readonly sources: PromptSource;
   readonly surface: Surface;
@@ -26,20 +37,22 @@ interface PromptFields {
   readonly tokens: readonly Token[];
 }
 
-export class Prompt {
+export class RenderedPrompt {
   readonly dialect: Dialect;
   readonly references: readonly LocatedPromptReference[];
   readonly surface: Surface;
   readonly text: string;
   readonly tokens: readonly Token[];
   private readonly authoring: readonly Diagnostic[];
+  private readonly fallbacks: readonly Interpolated[];
   private readonly siblings: readonly Dialect[];
   private readonly sources: PromptSource;
   private readings: ReadonlyMap<Dialect, readonly Token[]> | undefined;
 
-  constructor(fields: PromptFields) {
+  constructor(fields: RenderedPromptFields) {
     const symbols = fields.symbols ?? [];
     this.dialect = fields.dialect;
+    this.fallbacks = fields.fallbacks ?? [];
     this.siblings = fields.siblings ?? [];
     this.sources = fields.sources;
     this.surface = fields.surface;
@@ -61,6 +74,7 @@ export class Prompt {
         sources: this.sources,
         surface: this.surface,
       }),
+      ...resolveFallbacks(this.tokens, this.fallbacks, this.sources),
     ];
     return found.sort((a, b) => a.span.start - b.span.start);
   }
@@ -86,20 +100,255 @@ export class Prompt {
 
 export class PromptError extends Error {
   readonly diagnostics: readonly Diagnostic[];
-  readonly prompt: Prompt;
+  readonly prompt: RenderedPrompt;
 
   constructor(
-    prompt: Prompt,
-    diagnostics: readonly Diagnostic[] = prompt.diagnostics
+    rendered: RenderedPrompt,
+    diagnostics: readonly Diagnostic[] = rendered.diagnostics
   ) {
     const errors = diagnostics.filter((item) => item.severity === "error");
     super(
-      `${prompt.dialect.label} prompt has ${errors.length} error${errors.length === 1 ? "" : "s"}: ${errors.map((item) => item.message).join(" ")}`
+      `${rendered.dialect.label} prompt has ${errors.length} error${errors.length === 1 ? "" : "s"}: ${errors.map((item) => item.message).join(" ")}`
     );
     this.name = "PromptError";
     this.diagnostics = diagnostics;
-    this.prompt = prompt;
+    this.prompt = rendered;
   }
+}
+
+function normalizeSegments(
+  input: readonly PromptSegment[]
+): readonly PromptSegment[] {
+  const normalized: PromptSegment[] = [];
+  for (const segment of input) {
+    if (segment.kind === "text") {
+      if (segment.text.length === 0) {
+        continue;
+      }
+      const previous = normalized.at(-1);
+      if (previous?.kind === "text") {
+        normalized[normalized.length - 1] = Object.freeze({
+          kind: "text",
+          text: previous.text + segment.text,
+        });
+      } else {
+        normalized.push(Object.freeze({ kind: "text", text: segment.text }));
+      }
+    } else {
+      normalized.push(
+        Object.freeze({ kind: "reference", reference: segment.reference })
+      );
+    }
+  }
+  return Object.freeze(normalized);
+}
+
+export class Prompt {
+  readonly [PROMPT_BRAND] = true;
+  readonly references: readonly PromptReference[];
+  readonly segments: readonly PromptSegment[];
+  private cachedFingerprint: string | undefined;
+  private cachedText: string | undefined;
+
+  constructor(segments: readonly PromptSegment[]) {
+    this.segments = normalizeSegments(segments);
+    this.references = Object.freeze(
+      this.segments.flatMap((segment) =>
+        segment.kind === "reference" ? [segment.reference] : []
+      )
+    );
+  }
+
+  get fingerprint(): string {
+    this.cachedFingerprint ??= JSON.stringify(this.segments);
+    return this.cachedFingerprint;
+  }
+
+  get text(): string {
+    this.cachedText ??= this.render(foundry).text;
+    return this.cachedText;
+  }
+
+  equals(other: Prompt): boolean {
+    return this.fingerprint === other.fingerprint;
+  }
+
+  render(
+    dialect: Dialect = foundry,
+    options: RenderOptions = {}
+  ): RenderedPrompt {
+    const surface = options.surface ?? "message";
+    const layers: PromptSource[] = [dialect.builtins];
+    if (options.sources !== undefined) {
+      layers.push(
+        isSource(options.sources)
+          ? options.sources
+          : namesSource(options.sources)
+      );
+    }
+    const sources = layered(layers);
+    const { diagnostics, fallbacks, symbols, text } = renderSegments(
+      dialect,
+      this.segments
+    );
+    const siblings = (options.siblings ?? []).filter(
+      (item) => item !== dialect
+    );
+    const rendered = new RenderedPrompt({
+      authoring: diagnostics,
+      dialect,
+      fallbacks,
+      siblings,
+      sources,
+      surface,
+      symbols,
+      text,
+      tokens: new Parser(dialect, sources).tokenize(text),
+    });
+    if (options.strict) {
+      const found = rendered.diagnostics;
+      if (found.some((item) => item.severity === "error")) {
+        throw new PromptError(rendered, found);
+      }
+    }
+    return rendered;
+  }
+
+  toString(): string {
+    return this.text;
+  }
+}
+
+export function isPrompt(value: unknown): value is Prompt {
+  return (
+    value instanceof Prompt ||
+    (typeof value === "object" && value !== null && PROMPT_BRAND in value)
+  );
+}
+
+function stripParsedArguments(reference: PromptReference): PromptReference {
+  if (
+    (reference.kind === "command" ||
+      reference.kind === "skill" ||
+      reference.kind === "template") &&
+    reference.arguments !== undefined
+  ) {
+    return { kind: reference.kind, name: reference.name };
+  }
+  return reference;
+}
+
+function parseFoundryChunk(chunk: string, atStart: boolean): PromptSegment[] {
+  if (chunk.length === 0) {
+    return [];
+  }
+  const tokens = atStart
+    ? FOUNDRY_PARSER.tokenize(chunk)
+    : FOUNDRY_PARSER.tokenizeTemplate(["", chunk]);
+  const segments: PromptSegment[] = [];
+  for (const token of tokens) {
+    if (token.kind === "hole") {
+      continue;
+    }
+    if ("reference" in token) {
+      segments.push({
+        kind: "reference",
+        reference: stripParsedArguments(token.reference),
+      });
+    } else if (token.text.length > 0) {
+      segments.push({ kind: "text", text: token.text });
+    }
+  }
+  return segments;
+}
+
+function segmentHasContent(segment: PromptSegment): boolean {
+  return segment.kind === "reference" || NON_BLANK.test(segment.text);
+}
+
+function appendInterpolation(
+  segments: PromptSegment[],
+  value: Interpolation | undefined
+): boolean {
+  if (value === undefined) {
+    return false;
+  }
+  if (isPrompt(value)) {
+    let nonBlank = false;
+    for (const nested of value.segments) {
+      segments.push(nested);
+      nonBlank = nonBlank || segmentHasContent(nested);
+    }
+    return nonBlank;
+  }
+  const reference = referenceOf(value);
+  if (reference !== null) {
+    segments.push({ kind: "reference", reference });
+    return true;
+  }
+  const text = String(value);
+  if (text.length === 0) {
+    return false;
+  }
+  segments.push({ kind: "text", text });
+  return NON_BLANK.test(text);
+}
+
+function buildPrompt(
+  parseText: boolean,
+  first: TemplateStringsArray | string,
+  values: readonly Interpolation[]
+): Prompt {
+  if (typeof first === "string") {
+    if (first.length === 0) {
+      return new Prompt([]);
+    }
+    return new Prompt(
+      parseText
+        ? parseFoundryChunk(first, true)
+        : [{ kind: "text", text: first }]
+    );
+  }
+  const segments: PromptSegment[] = [];
+  let seenNonBlank = false;
+  for (const [index, chunk] of first.entries()) {
+    if (typeof chunk !== "string") {
+      throw new Error(
+        "Prompt template contains an invalid escape sequence; write `\\${` for a literal `${`."
+      );
+    }
+    if (chunk.length > 0) {
+      segments.push(
+        ...(parseText
+          ? parseFoundryChunk(chunk, !seenNonBlank)
+          : [{ kind: "text" as const, text: chunk }])
+      );
+      seenNonBlank = seenNonBlank || NON_BLANK.test(chunk);
+    }
+    if (appendInterpolation(segments, values[index])) {
+      seenNonBlank = true;
+    }
+  }
+  return new Prompt(segments);
+}
+
+export function rawPrompt(
+  first: TemplateStringsArray | string,
+  ...values: Interpolation[]
+): Prompt {
+  return buildPrompt(false, first, values);
+}
+
+export function prompt(
+  strings: TemplateStringsArray,
+  ...values: Interpolation[]
+): Prompt;
+export function prompt(text: string): Prompt;
+export function prompt(
+  first: TemplateStringsArray | string,
+  ...values: Interpolation[]
+): Prompt {
+  return buildPrompt(true, first, values);
 }
 
 function locate(
@@ -157,6 +406,38 @@ function readBack(
   return found;
 }
 
+function resolveFallbacks(
+  tokens: readonly Token[],
+  fallbacks: readonly Interpolated[],
+  sources: PromptSource
+): Diagnostic[] {
+  const found: Diagnostic[] = [];
+  for (const { reference, span } of fallbacks) {
+    const name = nameOf(reference);
+    if (name === undefined) {
+      continue;
+    }
+    if (!sources.covers(reference.kind) || sources.has(reference.kind, name)) {
+      continue;
+    }
+    if (
+      referencesWithin(tokens, span).some((token) =>
+        sameReference(token.reference, reference)
+      )
+    ) {
+      continue;
+    }
+    found.push({
+      code: "unresolved-reference",
+      message: `Unknown ${reference.kind} "${name}".`,
+      reference,
+      severity: "error",
+      span,
+    });
+  }
+  return found;
+}
+
 function sameReference(
   read: PromptReference,
   written: PromptReference
@@ -167,7 +448,7 @@ function sameReference(
 function describe(reference: PromptReference): string {
   const name = nameOf(reference);
   if (name === undefined) {
-    return `${reference.kind === "argument" ? "an" : "a"} ${reference.kind}`;
+    return `${indefinite(reference.kind)} ${reference.kind}`;
   }
   return `the ${reference.kind} "${name}"`;
 }

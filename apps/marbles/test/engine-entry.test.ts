@@ -2,18 +2,21 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Tasks } from "@foundry/tasks";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Catalog } from "~/authoring/catalog";
 import { createEngine } from "~/create";
 import { fileIdentity, queuedFiles } from "~/database/client";
 import { openWorkspaceRecords } from "~/database/managed";
+import { providerStoreForState } from "~/database/open";
 import { DatabaseProviderStore } from "~/database/providers";
+import { Engine as EmbeddedEntryEngine } from "~/entries/embedded";
 import { Engine } from "~/entries/engine";
-import { Engine as LibEntryEngine } from "~/entries/lib";
 import { stateDatabase } from "~/layout";
+import { Engine as PortableEngine } from "~/lib/engine";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
-import { workspaceState } from "~/lib/state/workspace";
+import { Engine as LibEntryEngine } from "~/lib/index";
 import { claimProcess, readProcess } from "~/process/instance";
+import { workspaceState } from "~/state/workspace";
 import { testInstances } from "./helpers/engine";
 
 const roots: string[] = [];
@@ -82,12 +85,13 @@ describe("the published Engine", () => {
     expect(existsSync(stateDatabase(workspace.dir))).toBe(false);
   });
 
-  it("is the class the lib entry publishes too", async () => {
-    expect(LibEntryEngine).toBe(Engine);
+  it("is the class the engine entry publishes and extends the portable lib Engine", async () => {
+    expect(EmbeddedEntryEngine).toBe(Engine);
+    expect(LibEntryEngine).toBe(PortableEngine);
     const state = join(scratch(), "lib-state");
     const make = () => {
       const root = scratch();
-      return new LibEntryEngine({
+      return new EmbeddedEntryEngine({
         ...testInstances({ root }),
         root,
         state,
@@ -97,17 +101,23 @@ describe("the published Engine", () => {
     expect((await across(make)).read).toBe("Kept");
   });
 
-  it("publishes the provider store of a state root on the lib entry as a class, not a loose function", async () => {
-    const lib: Record<string, unknown> = await import("~/entries/lib");
-    expect(Object.keys(lib)).not.toContain("stateProviders");
-    expect(lib.DatabaseProviderStore).toBe(DatabaseProviderStore);
+  it("publishes the provider store of a state root on the engine entry as a class, not a loose function", async () => {
+    const embedded: Record<string, unknown> = await import(
+      "~/entries/embedded"
+    );
+    const lib: Record<string, unknown> = await import("~/lib/index");
+    expect(Object.keys(embedded)).not.toContain("stateProviders");
+    expect(embedded.DatabaseProviderStore).toBe(DatabaseProviderStore);
+    expect(Object.keys(lib)).not.toContain("DatabaseProviderStore");
+    expect(Object.keys(lib)).not.toContain("FileRunOutputSink");
     const state = join(scratch(), "provider-state");
-    await DatabaseProviderStore.forState(state).update(undefined, () => ({
+    await providerStoreForState(state).update(undefined, () => ({
       machine: { providers: [], version: 1 },
     }));
-    expect(
-      (await DatabaseProviderStore.forState(state).read()).machine
-    ).toEqual({ providers: [], version: 1 });
+    expect((await providerStoreForState(state).read()).machine).toEqual({
+      providers: [],
+      version: 1,
+    });
   });
 
   it("closes the database it opened when it is disposed", async () => {
@@ -174,16 +184,50 @@ describe("the published Engine", () => {
   it("is the class a hosted workspace's engine is built from", async () => {
     const engine = createEngine({
       catalog: new Catalog(),
-      dry: true,
       print: () => undefined,
       root: scratch(),
       workspaceId: "hosted-class",
     });
     try {
       expect(engine).toBeInstanceOf(Engine);
+      expect(engine).toBeInstanceOf(EmbeddedEntryEngine);
       expect(engine).toBeInstanceOf(LibEntryEngine);
     } finally {
       await engine.dispose();
+    }
+  });
+
+  it("keeps and disposes the default price feed when options explicitly pass priceFeed: undefined", async () => {
+    const seenUrls: string[] = [];
+    const seenSignals: AbortSignal[] = [];
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input, init) => {
+        seenUrls.push(String(input));
+        const signal = init?.signal ?? undefined;
+        if (signal) {
+          seenSignals.push(signal);
+        }
+        return new Promise<Response>((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        });
+      });
+    try {
+      const engine = published(undefined, "explicit-undefined-price-feed", {
+        environment: {
+          FOUNDRY_MODELS_DEV_URL: "https://prices.test/api.json",
+        },
+        priceFeed: undefined,
+      });
+      await vi.waitFor(() =>
+        expect(seenUrls).toContain("https://prices.test/api.json")
+      );
+      expect(seenSignals).toHaveLength(1);
+      expect(seenSignals[0]?.aborted).toBe(false);
+      await engine.dispose();
+      expect(seenSignals[0]?.aborted).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
     }
   });
 });

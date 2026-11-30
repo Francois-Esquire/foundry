@@ -1,13 +1,16 @@
-import type { AgentSpec } from "@foundry/agents/agents/index";
-import { createAgentPreset } from "@foundry/agents/agents/index";
+import type { AgentSpec } from "@foundry/agents";
+import { composeTools, createAgentPreset } from "@foundry/agents";
 import type {
   HarnessSession,
   SessionHarness,
   TurnOptions,
 } from "@foundry/agents/harness";
-import { McpClient } from "@foundry/agents/mcp";
+import {
+  McpClient,
+  type McpClientOptions,
+  type McpServerDefinition,
+} from "@foundry/agents/mcp";
 import type {
-  SessionInput,
   SessionMessage,
   SessionStream,
   SessionUsage,
@@ -15,37 +18,24 @@ import type {
 import { Sessions } from "@foundry/agents/session";
 import type { Skill } from "@foundry/agents/skills";
 import type { SessionStore } from "@foundry/agents/store";
-import { composeTools } from "@foundry/agents/tools/compose";
+import type { Authorization } from "@foundry/authorization";
 import { canonicalizeJson } from "@foundry/lib/json";
-import type { ModelManager, ModelSelection, Resolution } from "@foundry/models";
-import { observeAgentTurn } from "@foundry/models";
-import { DEFAULT_SANDBOX_WORKING_DIRECTORY } from "@foundry/sandbox/constants";
-import type { Container } from "@foundry/sandbox/container/containers";
+import type { ModelSelection, Models, Resolution } from "@foundry/models";
+import type { Dialect, Prompt, PromptSource } from "@foundry/prompts";
+import { direct, PromptError } from "@foundry/prompts";
+import type { Container } from "@foundry/sandbox";
+import { DEFAULT_SANDBOX_WORKING_DIRECTORY } from "@foundry/sandbox";
+import type { BillingModel } from "@foundry/usage";
+import type { ModelsDevCatalogSource } from "@foundry/usage/pricing";
 import type { Output } from "ai";
-import type { AutomationService } from "~/lib/automation/service";
-import type { TurnExecutorRef } from "~/lib/cli-harnesses";
-import { DIRECT_HARNESS, harnessOf, isCliHarness } from "~/lib/cli-harnesses";
-import type { ExecutionContext } from "~/lib/execution-context";
-import { withinContext } from "~/lib/execution-context";
-import type { ExecutionObservation } from "~/lib/executions";
-import type { RecordObservation } from "~/lib/observations";
-import { composeObservers, runTurnObserver } from "~/lib/observations";
-import type { Execution } from "~/lib/providers/plugins";
-import type { HarnessActivities } from "~/lib/sandbox/activities";
-import type { HarnessInteractions } from "~/lib/sandbox/interactions";
-import type { SandboxSessionOptions } from "~/lib/sandbox/session";
-import { createSandboxSession } from "~/lib/sandbox/session";
-import type {
-  CostMeter,
-  RecordedUsageFact,
-  ReportedCost,
-  TurnSource,
-  UsageLedger,
-} from "~/lib/usage";
-import { catalogPrices, costMeter, lostFact, usageFact } from "~/lib/usage";
-import type { ManagerArgs } from "../bindings";
-import { AGENT_DEFINITION, AGENT_PROMPT, SANDBOX_HANDLE } from "../handles";
-import { workingDirectory } from "../run-scope";
+import type { AutomationService } from "~/lib/automation";
+import type { ManagerArgs } from "~/lib/definitions/bindings";
+import {
+  AGENT_DEFINITION,
+  AGENT_META,
+  AGENT_PROMPT,
+  SANDBOX_HANDLE,
+} from "~/lib/definitions/handles";
 import type {
   AgentDefinition,
   AgentLike,
@@ -59,15 +49,45 @@ import type {
   SessionRef,
   SessionReply,
   SkillSet,
-} from "../types";
+  TurnInput,
+} from "~/lib/definitions/types";
+import type { ExecutionObservation } from "~/lib/executions";
+import type { RecordObservation } from "~/lib/executions/observations";
 import {
-  deferredStream,
+  composeObservers,
+  runTurnObserver,
+} from "~/lib/executions/observations";
+import type { TurnExecutorRef } from "~/lib/managers/cli-harnesses";
+import {
+  DIRECT_HARNESS,
+  harnessOf,
+  isCliHarness,
+} from "~/lib/managers/cli-harnesses";
+import type { Execution } from "~/lib/providers/plugins";
+import type { ExecutionContext } from "~/lib/runs/context";
+import { withinContext } from "~/lib/runs/context";
+import { workingDirectory } from "~/lib/runs/scope";
+import type { SandboxGuestSetup, SandboxSessionOptions } from "~/lib/sandbox";
+import { createSandboxSession } from "~/lib/sandbox";
+import type { HarnessActivities } from "~/lib/sandbox/activities";
+import type { HarnessInteractions } from "~/lib/sandbox/interactions";
+import { inputSnapshot } from "~/lib/shared/json-data";
+import type {
+  CostMeter,
+  RecordedUsageFact,
+  ReportedCost,
+  TurnSource,
+  UsageLedger,
+} from "~/lib/usage";
+import { catalogPrices, costMeter, lostFact, usageFact } from "~/lib/usage";
+import {
   type LiveSession,
   replayedStream,
   replyOf,
   type SessionTurnSite,
   wrapAgentSession,
 } from "./agent-turns";
+import { deferredStream } from "./deferred-stream";
 import {
   resolveCompaction,
   resolveTurnLimit,
@@ -75,23 +95,44 @@ import {
   TurnLimitUnsupportedError,
 } from "./session-options";
 
+interface WorkspacePromptContext {
+  readonly cwd: string;
+  readonly sandbox?: boolean;
+}
+
+export type PromptSourcesResolver = (
+  context: WorkspacePromptContext
+) => Promise<PromptSource | undefined> | PromptSource | undefined;
+
 export interface AgentsDeps {
   readonly activities: HarnessActivities;
+  readonly agentIdOf?: (agent: AgentLike<Output.Output>) => string | undefined;
+  readonly authorization: Authorization;
   readonly automations: AutomationService;
+  readonly billingOf?: (provider: string) => BillingModel | undefined;
+  readonly catalog?: ModelsDevCatalogSource;
   readonly containerOf: (sandbox: SandboxHandle) => Container;
   readonly context?: ExecutionContext;
+  readonly createMcpClient?: (
+    definition: McpServerDefinition,
+    options?: McpClientOptions
+  ) => McpClient;
   readonly cwd: string;
+  readonly declaredAgents?: () => ReadonlySet<string> | undefined;
   readonly defaultExecutor: () => TurnExecutorRef;
-  readonly dry: boolean;
+  readonly dialectOf?: (provider: string) => Dialect | undefined;
+  readonly dialects?: () => readonly Dialect[];
   readonly executionOf?: (provider: string) => Execution | null | undefined;
   readonly implementationOf?: (provider: string) => string | undefined;
   readonly instanceOf?: (provider: string) => string | undefined;
   readonly interactions: HarnessInteractions;
-  readonly models: ModelManager;
+  readonly models: Models;
   readonly observe?: (runId: string, observation: ExecutionObservation) => void;
+  readonly promptSources?: PromptSourcesResolver;
   readonly requireProviders?: () => void;
+  readonly sandboxGuest?: SandboxGuestSetup;
   readonly sessions: SessionStore;
-  readonly skills: (set?: SkillSet) => Promise<Skill[]>;
+  readonly skills: (set?: SkillSet, workspace?: string) => Promise<Skill[]>;
   readonly undefinedProvider?: (id: string) => string | undefined;
   readonly usage?: {
     readonly ledger: UsageLedger;
@@ -113,14 +154,136 @@ interface RecordedTurn {
 export interface AgentTurns {
   generate<OUTPUT extends Output.Output>(
     definition: AgentLike<Output.Output>,
-    input: SessionInput,
+    input: TurnInput,
     options?: TurnOptions<OUTPUT>
   ): Promise<SessionReply<OUTPUT>>;
   stream<OUTPUT extends Output.Output>(
     definition: AgentLike<Output.Output>,
-    input: SessionInput,
+    input: TurnInput,
     options?: TurnOptions<OUTPUT>
   ): SessionStream<OUTPUT>;
+}
+
+function dialectFor(deps: AgentsDeps, providerId: string): Dialect {
+  return deps.dialectOf?.(providerId) ?? direct;
+}
+
+function promptSourcesOf(
+  deps: AgentsDeps,
+  input: {
+    readonly explicitSkills: boolean;
+    readonly mcp: readonly McpClient[];
+    readonly skills: readonly Skill[];
+    readonly workspace?: PromptSource;
+  }
+): PromptSource | undefined {
+  const { explicitSkills, mcp, skills, workspace } = input;
+  const declaredAgents = deps.declaredAgents?.();
+  const skillNames = explicitSkills
+    ? new Set(skills.map((skill) => skill.name))
+    : undefined;
+  const mcpIds =
+    mcp.length > 0 ? new Set(mcp.map((client) => client.id)) : undefined;
+
+  if (
+    workspace === undefined &&
+    skillNames === undefined &&
+    declaredAgents === undefined &&
+    mcpIds === undefined
+  ) {
+    return undefined;
+  }
+
+  return {
+    covers(kind) {
+      if (kind === "skill") {
+        return (
+          skillNames !== undefined || (workspace?.covers("skill") ?? false)
+        );
+      }
+      if (kind === "agent") {
+        return (
+          declaredAgents !== undefined || (workspace?.covers("agent") ?? false)
+        );
+      }
+      if (kind === "mcp") {
+        return mcpIds !== undefined || (workspace?.covers("mcp") ?? false);
+      }
+      return workspace?.covers(kind) ?? false;
+    },
+    has(kind, name) {
+      if (kind === "skill") {
+        return skillNames === undefined
+          ? (workspace?.has("skill", name) ?? false)
+          : skillNames.has(name);
+      }
+      if (kind === "agent") {
+        return (
+          (declaredAgents?.has(name) ?? false) ||
+          (workspace?.has("agent", name) ?? false)
+        );
+      }
+      if (kind === "mcp") {
+        return (
+          (mcpIds?.has(name) ?? false) || (workspace?.has("mcp", name) ?? false)
+        );
+      }
+      return workspace?.has(kind, name) ?? false;
+    },
+  };
+}
+
+function sessionCwd(site: SessionSite, options: SessionOptions): string {
+  return options.sandbox
+    ? workingDirectory(site.cwd)
+    : (options.cwd ?? workingDirectory(site.cwd));
+}
+
+function promptCompiler(
+  deps: AgentsDeps,
+  provider: string,
+  input: {
+    readonly explicitSkills: boolean;
+    readonly mcp: readonly McpClient[];
+    readonly skills: readonly Skill[];
+    readonly workspace?: PromptSource;
+  }
+): (authored: Prompt) => string {
+  const dialect = dialectFor(deps, provider);
+  const siblings = deps.dialects?.() ?? [];
+  const sources = promptSourcesOf(deps, input);
+  return (authored: Prompt): string =>
+    compilePrompt(authored, dialect, {
+      siblings,
+      ...(sources === undefined ? {} : { sources }),
+      warn: deps.warn,
+    });
+}
+
+function compilePrompt(
+  authored: Prompt,
+  dialect: Dialect,
+  options: {
+    readonly siblings: readonly Dialect[];
+    readonly sources?: PromptSource;
+    readonly warn: (message: string) => void;
+  }
+): string {
+  const rendered = authored.render(dialect, {
+    siblings: options.siblings,
+    ...(options.sources === undefined ? {} : { sources: options.sources }),
+  });
+  const { diagnostics } = rendered;
+  const errors = diagnostics.filter((item) => item.severity === "error");
+  if (errors.length > 0) {
+    throw new PromptError(rendered, diagnostics);
+  }
+  for (const warning of diagnostics) {
+    if (warning.severity === "warning") {
+      options.warn(`prompt (${dialect.label}): ${warning.message}`);
+    }
+  }
+  return rendered.text;
 }
 const DIRECT = "direct";
 
@@ -171,12 +334,16 @@ function consumer(
   if (!usage) {
     return;
   }
-  const price = catalogPrices(deps.models);
+  const price = catalogPrices(deps.models, deps.catalog);
   return async (message, counted, route, reported) => {
     let fact: RecordedUsageFact;
     try {
+      const providerName = message.metadata?.model?.provider ?? route.provider;
+      const billing =
+        providerName === undefined ? undefined : deps.billingOf?.(providerName);
       fact = usageFact(
         {
+          ...(billing === undefined ? {} : { billing }),
           message,
           ...(reported ? { reported } : {}),
           route,
@@ -361,42 +528,6 @@ function heldText(
   return model;
 }
 
-export function policed(
-  session: HarnessSession,
-  resolution: Resolution<"text">,
-  models: ModelManager,
-  site: SessionSite
-): HarnessSession {
-  const recheck = () => {
-    try {
-      resolution.check();
-    } catch {
-      session.interrupt().catch(() => undefined);
-    }
-  };
-  models.events.on("policies-changed", recheck);
-  site.retain({
-    close: () => {
-      models.events.off("policies-changed", recheck);
-    },
-  });
-  const turns = new Set(["generate", "steer", "stream"]);
-  return new Proxy(session, {
-    get: (target, name) => {
-      const value = Reflect.get(target, name, target);
-      if (typeof value !== "function") {
-        return value;
-      }
-      return turns.has(String(name))
-        ? (...args: unknown[]) => {
-            resolution.check();
-            return Reflect.apply(value, target, args);
-          }
-        : value.bind(target);
-    },
-  });
-}
-
 function selectionOf(route: {
   readonly model?: string;
   readonly provider?: string;
@@ -455,15 +586,12 @@ function validateSessionOptions(options: SessionOptions): void {
   }
 }
 
-async function interactionOptions(
+function interactionOptions(
   interactions: HarnessInteractions,
   source: Source,
-  agentId: string,
-  sessionId: string,
   options: SandboxAgentOptions
-): Promise<SandboxSessionOptions> {
+): SandboxSessionOptions {
   const authority = interactions.authority(source, options.authority);
-  await interactions.registerSession({ agentId, sessionId, source }, authority);
   return {
     ...options,
     authority,
@@ -480,57 +608,35 @@ async function interactionOptions(
 
 type DefinitionBuilder = (
   route: AgentRoute,
-  input: unknown
+  input: unknown,
+  resolvedId?: string
 ) => Promise<AgentDefinition<Output.Output>>;
 
 export async function buildDefinition<OUTPUT extends Output.Output>(
   agent: AgentLike<OUTPUT>,
   route: AgentRoute = {},
-  input: unknown = (agent as { readonly input?: unknown }).input
+  input: unknown = (agent as { readonly input?: unknown }).input,
+  resolvedId?: string
 ): Promise<AgentDefinition<OUTPUT>> {
   const build = Reflect.get(agent, AGENT_DEFINITION) as
     | DefinitionBuilder
     | undefined;
   if (build) {
-    return (await build(route, input)) as AgentDefinition<OUTPUT>;
+    return (await build(route, input, resolvedId)) as AgentDefinition<OUTPUT>;
   }
+  const id = resolvedId ?? agent.id;
   if (typeof agent.prompt !== "string") {
-    throw new Error(`agent "${agent.id}" has no prompt`);
+    throw new Error(`agent "${id}" has no prompt`);
   }
-  return agent as AgentDefinition<OUTPUT>;
-}
-
-function deepFreeze<T>(value: T): T {
-  if (typeof value === "object" && value !== null) {
-    for (const child of Object.values(value)) {
-      deepFreeze(child);
-    }
-    Object.freeze(value);
+  if (id === agent.id) {
+    return agent as AgentDefinition<OUTPUT>;
   }
-  return value;
-}
-
-function rejectHoles(value: unknown): void {
-  if (typeof value !== "object" || value === null) {
-    return;
-  }
-  if (Array.isArray(value)) {
-    for (let index = 0; index < value.length; index += 1) {
-      if (!(index in value)) {
-        throw new Error(`an array has no item at index ${index}`);
-      }
-      rejectHoles(value[index]);
-    }
-    return;
-  }
-  for (const child of Object.values(value)) {
-    rejectHoles(child);
-  }
-}
-
-export function inputSnapshot(value: unknown): unknown {
-  rejectHoles(value);
-  return deepFreeze(JSON.parse(canonicalizeJson(value)));
+  const promptRender = (agent as AgentDefinition<Output.Output>)[AGENT_PROMPT];
+  return {
+    ...(agent as AgentDefinition<OUTPUT>),
+    ...(promptRender === undefined ? {} : { [AGENT_PROMPT]: promptRender }),
+    id,
+  };
 }
 
 type KeptInput = Pick<SessionRef, "input" | "noInput">;
@@ -553,7 +659,8 @@ function keptInput(kept: SessionRef | undefined): KeptInput {
 
 function sessionInput(
   agent: AgentLike<Output.Output>,
-  kept: SessionRef | undefined
+  kept: SessionRef | undefined,
+  agentId: string
 ): KeptInput {
   const held = keptInput(kept);
   if (!Reflect.has(agent, AGENT_DEFINITION)) {
@@ -569,13 +676,14 @@ function sessionInput(
       canonicalizeJson(kept.input) !== canonicalizeJson(given))
   ) {
     throw new Error(
-      `agent "${agent.id}": session ${kept.id} was opened with another input; open a new session for this one`
+      `agent "${agentId}": session ${kept.id} was opened with another input; open a new session for this one`
     );
   }
   return { input: given };
 }
 
 async function connectServers(
+  deps: AgentsDeps,
   definition: AgentDefinition<Output.Output>,
   site: SessionSite
 ): Promise<McpClient[]> {
@@ -586,8 +694,14 @@ async function connectServers(
       `agent "${definition.id}" names one MCP server id more than once`
     );
   }
-  const clients = servers.map(
-    (server) => new McpClient({ ...server, enabled: true })
+  if (servers.length === 0) {
+    return [];
+  }
+  const createClient =
+    deps.createMcpClient ??
+    ((serverConfig: McpServerDefinition) => new McpClient(serverConfig));
+  const clients = servers.map((server) =>
+    createClient({ ...server, enabled: true })
   );
   for (const client of clients) {
     site.retain(client);
@@ -705,13 +819,7 @@ interface Route {
   readonly provider: string | undefined;
 }
 
-function turnLimitMode(
-  deps: AgentsDeps,
-  resolution: Resolution<"text">
-): TurnLimit["kind"] {
-  if (deps.dry) {
-    return "steps";
-  }
+function turnLimitMode(resolution: Resolution<"text">): TurnLimit["kind"] {
   if (resolution.turnLimit === "unsupported") {
     throw new TurnLimitUnsupportedError(
       `maxTurns is not supported by the ${resolution.provider} model provider`
@@ -739,11 +847,12 @@ async function openSession<OUTPUT extends Output.Output>(
   deps: AgentsDeps,
   site: SessionSite,
   agent: AgentLike<OUTPUT>,
-  options: SessionOptions
+  options: SessionOptions,
+  agentId: string
 ): Promise<Session<OUTPUT>> {
   const { context } = deps;
   const session = await withinContext(context, () =>
-    openUnentered(deps, site, agent, options)
+    openUnentered(deps, site, agent, options, agentId)
   );
   if (context === undefined) {
     return session;
@@ -761,17 +870,20 @@ async function openUnentered<OUTPUT extends Output.Output>(
   deps: AgentsDeps,
   site: SessionSite,
   agent: AgentLike<OUTPUT>,
-  options: SessionOptions
+  options: SessionOptions,
+  agentId: string
 ): Promise<Session<OUTPUT>> {
   const recordedOn = site.recorded?.provider;
   const input = sessionInput(
     agent,
-    site.recorded ?? (options.session ? refOf(options.session) : undefined)
+    site.recorded ?? (options.session ? refOf(options.session) : undefined),
+    agentId
   );
   const definition = await buildDefinition(
     agent,
     recordedOn === undefined ? {} : { provider: recordedOn },
-    input.input
+    input.input,
+    agentId
   );
   site.signal().throwIfAborted();
   if (options.sandbox && definition.mcp?.length) {
@@ -779,9 +891,11 @@ async function openUnentered<OUTPUT extends Output.Output>(
       `agent "${definition.id}" names MCP servers, which a sandbox session cannot reach yet`
     );
   }
-  const mcp = deps.dry
-    ? []
-    : await connectServers(definition as AgentDefinition<Output.Output>, site);
+  const mcp = await connectServers(
+    deps,
+    definition as AgentDefinition<Output.Output>,
+    site
+  );
   try {
     site.signal().throwIfAborted();
     return await openBuilt(deps, site, definition, options, mcp, input);
@@ -834,7 +948,18 @@ async function openBuilt<OUTPUT extends Output.Output>(
   const limit =
     options.sandbox || options.maxTurns === undefined
       ? undefined
-      : resolveTurnLimit(options.maxTurns, turnLimitMode(deps, resolution));
+      : resolveTurnLimit(options.maxTurns, turnLimitMode(resolution));
+  const cwd = sessionCwd(site, options);
+  const [resolvedSkills, workspaceSources] = await Promise.all([
+    deps.skills(definition.skills, cwd),
+    deps.promptSources?.({ cwd, sandbox: Boolean(options.sandbox) }),
+  ]);
+  const compile = promptCompiler(deps, resolution.provider, {
+    explicitSkills: definition.skills !== undefined,
+    mcp,
+    skills: resolvedSkills,
+    ...(workspaceSources === undefined ? {} : { workspace: workspaceSources }),
+  });
   const opening: Opening = {
     definition,
     execution,
@@ -843,26 +968,26 @@ async function openBuilt<OUTPUT extends Output.Output>(
     limit,
     mcp,
     options,
-    prompt: definition[AGENT_PROMPT]?.(executor.harness) ?? definition.prompt,
+    prompt: definition[AGENT_PROMPT]
+      ? compile(definition[AGENT_PROMPT])
+      : definition.prompt,
     resolution,
     route,
     site,
-    skills: await deps.skills(definition.skills),
+    skills: resolvedSkills,
   };
-  const meter =
-    site.consume && !(options.sandbox && !deps.dry) ? costMeter() : undefined;
-  const harness =
-    options.sandbox && !deps.dry
-      ? await openSandboxSession(
-          deps,
-          { ...opening, options },
-          await startedSandbox(options.sandbox)
-        )
-      : await openLocalSession(deps, opening, meter);
+  const meter = site.consume && !options.sandbox ? costMeter() : undefined;
+  const harness = options.sandbox
+    ? await openSandboxSession(
+        deps,
+        { ...opening, options },
+        await startedSandbox(options.sandbox)
+      )
+    : await openLocalSession(deps, opening, meter);
   return retainSession(
     harness,
     id,
-    site,
+    { ...site, compileInput: compile },
     {
       ...definition.settings,
       ...(limit?.kind === "steps" ? { stopWhen: limit.stopWhen } : {}),
@@ -871,10 +996,10 @@ async function openBuilt<OUTPUT extends Output.Output>(
   );
 }
 
-function turnObserver(site: SessionSite) {
+function turnObserver(models: Models, site: SessionSite) {
   return site.observe
-    ? composeObservers(observeAgentTurn, runTurnObserver(site.observe))
-    : observeAgentTurn;
+    ? composeObservers(models.observeAgentTurn, runTurnObserver(site.observe))
+    : models.observeAgentTurn;
 }
 
 async function openSandboxSession(
@@ -898,33 +1023,31 @@ async function openSandboxSession(
     resolution.hold();
     site.retain({ close: () => resolution.release() });
   }
-  const sessionOptions = await interactionOptions(
-    deps.interactions,
-    source,
-    definition.id,
-    id,
-    options
-  );
+  const sessionOptions = interactionOptions(deps.interactions, source, options);
   const harness = await createSandboxSession({
     agentId: definition.id,
     container: deps.containerOf(sandbox),
+    ...(deps.sandboxGuest?.drivers
+      ? { drivers: deps.sandboxGuest.drivers }
+      : {}),
     ...(execution ? { execution } : {}),
+    ...(deps.sandboxGuest?.guestAuth
+      ? { guestAuth: deps.sandboxGuest.guestAuth }
+      : {}),
     harness: executor.harness,
     hostCwd: workingDirectory(site.cwd),
     hostToolsForSession: (sessionId) =>
       deps.automations.tools({ agentId: definition.id, sessionId, source }),
     modelId: executor.model,
-    observe: turnObserver(site),
+    observe: turnObserver(deps.models, site),
     ...(site.observe ? { record: site.observe } : {}),
     onActivity: (event) => deps.activities.record(event, source),
     onChildSession: (sessionId, session) =>
       deps.activities.attach(sessionId, session, { delegated: true }),
+    ...(deps.sandboxGuest?.prepareGuest
+      ? { prepareGuest: deps.sandboxGuest.prepareGuest }
+      : {}),
     provider: executor.provider,
-    registerChildSession: (sessionId) =>
-      deps.interactions.registerSession(
-        { agentId: definition.id, sessionId, source },
-        sessionOptions.authority
-      ),
     ...(guest ? {} : { model: heldText(resolution, site) }),
     instructions: [prompt, ...skills.map((skill) => skill.instructions ?? "")]
       .filter(Boolean)
@@ -938,10 +1061,7 @@ async function openSandboxSession(
       : { wireModelId: resolution.definition.modelId }),
     write: site.write,
   });
-  return deps.activities.attach(
-    id,
-    guest ? policed(harness, resolution, deps.models, site) : harness
-  );
+  return deps.activities.attach(id, harness);
 }
 
 async function openLocalSession(
@@ -974,7 +1094,10 @@ async function openLocalSession(
     ...(provider === undefined ? {} : { provider }),
     skills: skills.map((skill) => skill.name),
   };
+  const authorization =
+    (options.sandbox ? undefined : options.authorization) ?? deps.authorization;
   return await createAgentPreset(spec, {
+    authorization,
     mcp: (ids) =>
       Promise.resolve(
         composeTools(
@@ -984,10 +1107,11 @@ async function openLocalSession(
         )
       ),
     model: () => model,
-    observe: turnObserver(site),
+    observe: turnObserver(deps.models, site),
     skills: () => Promise.resolve(skills),
     store: deps.sessions,
   }).createSession({
+    authorization,
     compaction: resolveCompaction(options.compaction, model),
     model,
     sessionId: id,
@@ -1059,12 +1183,13 @@ export class AgentsManager implements Agents {
   readonly #deps: AgentsDeps;
   readonly #closing = new AbortController();
   readonly #held = new Set<Closable>();
+  readonly #seenFunctionAgents = new Map<string, object>();
 
   constructor(deps: AgentsDeps) {
     this.#deps = deps;
   }
 
-  get models(): ModelManager {
+  get models(): Models {
     return this.#deps.models;
   }
 
@@ -1072,16 +1197,35 @@ export class AgentsManager implements Agents {
     return this.#deps.sessions;
   }
 
+  #agentId(definition: AgentLike<Output.Output>): string {
+    const id = this.#deps.agentIdOf?.(definition) ?? definition.id;
+    const meta = (
+      definition as { readonly [AGENT_META]?: { readonly define?: object } }
+    )[AGENT_META];
+    if (meta?.define !== undefined) {
+      const seen = this.#seenFunctionAgents.get(id);
+      if (seen !== undefined && seen !== meta.define) {
+        throw new Error(
+          `agent "${id}" already declared by another function; an agent declared with a function is identified by its export or explicit name, not by the values it closes over, so these two would share approvals and triggers. Name each with agent("name", fn) or export each with its own name`
+        );
+      }
+      this.#seenFunctionAgents.set(id, meta.define);
+    }
+    return id;
+  }
+
   async session<OUTPUT extends Output.Output = never>(
     definition: AgentLike<OUTPUT>,
     options: SessionOptions = {}
   ): Promise<Session<OUTPUT>> {
     validateSessionOptions(options);
+    const agentId = this.#agentId(definition);
     return await openSession(
       this.#deps,
-      this.#directSite(definition, (closable) => this.#held.add(closable)),
+      this.#directSite(agentId, (closable) => this.#held.add(closable)),
       definition,
-      options
+      options,
+      agentId
     );
   }
 
@@ -1091,13 +1235,13 @@ export class AgentsManager implements Agents {
     retain(closable: Closable): void;
     readonly signal: AbortSignal;
   }): Agents {
-    return this.#agents((definition) =>
+    return this.#agents((agentId) =>
       hostSite({
         consume: consumer(
           this.#deps,
           inRun(
             { definition: run.name, path: [run.name], runId: run.id },
-            definition.id
+            agentId
           )
         ),
         cwd: this.#deps.cwd,
@@ -1129,8 +1273,8 @@ export class AgentsManager implements Agents {
         }
       },
       stream: (definition, input, options) => {
-        const turn = open(definition);
         const opening = (async () => {
+          const turn = open(definition);
           const replayed = await turn.replayed();
           if (replayed) {
             return replayedStream(replyOf(replayed));
@@ -1153,19 +1297,20 @@ export class AgentsManager implements Agents {
   }
 
   #turn(definition: AgentLike<Output.Output>, args?: ManagerArgs) {
+    const agentId = this.#agentId(definition);
     const held = new Set<Closable>();
     const claim = args?.scope.claim(args.frame, TURN_KIND);
     const recorded = claim && args?.scope.ledger.get<RecordedTurn>(claim.key);
     const source: Source | undefined = args && {
-      definition: args.frame.path[0] ?? definition.id,
+      definition: args.frame.path[0] ?? agentId,
       path: [...args.frame.path],
       runId: args.scope.id,
     };
     const site: SessionSite =
       args && source
         ? {
-            agent: definition.id,
-            consume: consumer(this.#deps, inRun(source, definition.id)),
+            agent: agentId,
+            consume: consumer(this.#deps, inRun(source, agentId)),
             ...this.#observing(args.scope.id),
             cwd: args.scope.cwd,
             parent: args.scope.session.id,
@@ -1177,7 +1322,7 @@ export class AgentsManager implements Agents {
             work: args.frame.work,
             write: args.write,
           }
-        : this.#directSite(definition, (closable) => held.add(closable));
+        : this.#directSite(agentId, (closable) => held.add(closable));
     return {
       close: async () => {
         await Promise.allSettled([...held].map((closable) => closable.close()));
@@ -1185,7 +1330,7 @@ export class AgentsManager implements Agents {
       record: (message: SessionMessage) => {
         if (claim && message.status === "complete") {
           args?.scope.ledger.set(claim.key, {
-            agent: definition.id,
+            agent: agentId,
             message: message.id,
             path: [...args.frame.path],
             session: message.sessionId,
@@ -1201,21 +1346,21 @@ export class AgentsManager implements Agents {
         );
         return messages.find((message) => message.id === recorded.message);
       },
-      session: () => openSession(this.#deps, site, definition, {}),
+      session: () => openSession(this.#deps, site, definition, {}, agentId),
     };
   }
 
   #directSite(
-    definition: AgentLike<Output.Output>,
+    agentId: string,
     retain: (closable: Closable) => void
   ): SessionSite {
     return {
-      consume: consumer(this.#deps, { agentId: definition.id }),
+      consume: consumer(this.#deps, { agentId }),
       cwd: this.#deps.cwd,
       record: () => undefined,
       retain,
       signal: () => this.#closing.signal,
-      source: { definition: definition.id, path: [], runId: DIRECT },
+      source: { definition: agentId, path: [], runId: DIRECT },
       takeResume: () => undefined,
       write: () => undefined,
     };
@@ -1223,22 +1368,22 @@ export class AgentsManager implements Agents {
 
   scoped(args: ManagerArgs): Agents {
     const { observe } = this.#observing(args.scope.id);
-    return this.#agents((definition) =>
-      frameSite(this.#deps, args, definition.id, observe)
+    return this.#agents((agentId) =>
+      frameSite(this.#deps, args, agentId, observe)
     );
   }
 
-  #agents(
-    siteFor: (definition: AgentLike<Output.Output>) => SessionSite
-  ): Agents {
+  #agents(siteFor: (agentId: string) => SessionSite): Agents {
     return {
       session: async (definition, options = {}) => {
         validateSessionOptions(options);
+        const agentId = this.#agentId(definition);
         return await openSession(
           this.#deps,
-          siteFor(definition),
+          siteFor(agentId),
           definition,
-          options
+          options,
+          agentId
         );
       },
     };

@@ -5,20 +5,19 @@ import { join } from "node:path";
 import {
   type ProcessIdentity,
   thisProcess,
-} from "@foundry/lib/process-identity";
+} from "@foundry/lib/node/process-identity";
 import type { Job, JobId, Run, RunId } from "@foundry/queue";
 import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
 import { Effect } from "effect";
 import { afterEach, beforeEach } from "vitest";
-import { catalog } from "~/authoring/catalog";
 import { readExecution } from "~/database/executions";
 import type { StoreDatabase } from "~/database/open";
 import { initializeDatabase, readDatabase } from "~/database/open";
 import { stateDatabase } from "~/layout";
 import type { Engine } from "~/lib/engine";
-import { linksOf } from "~/lib/execution-record";
-import type { ExecutionStatus } from "~/lib/execution-statuses";
 import type { ExecutionRun } from "~/lib/executions";
+import { linksOf } from "~/lib/executions/record";
+import type { ExecutionStatus } from "~/lib/executions/statuses";
 import { testEngine } from "./engine";
 export function executionFixture() {
   let root: string;
@@ -27,7 +26,6 @@ export function executionFixture() {
     root = await mkdtemp(join(tmpdir(), "marbles-executions-"));
   });
   afterEach(async () => {
-    catalog.reset();
     await Promise.allSettled(
       engines.splice(0).map((engine) => engine.dispose())
     );

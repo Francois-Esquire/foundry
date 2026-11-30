@@ -2,11 +2,16 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import type { ExecutionContext } from "~/lib/execution-context";
-import { activeContext } from "~/lib/execution-context";
-import { localCatalogue, WorkspacesManager } from "~/lib/managers/workspaces";
-import type { Current } from "~/lib/run-scope";
-import { current } from "~/lib/run-scope";
+import {
+  ensureWorktreeDir,
+  localWorkspaces,
+  nodeGitAt,
+} from "~/host/workspaces";
+import { WorkspacesManager } from "~/lib/managers/workspaces";
+import type { ExecutionContext } from "~/lib/runs/context";
+import { activeContext } from "~/lib/runs/context";
+import type { Current } from "~/lib/runs/scope";
+import { current } from "~/lib/runs/scope";
 import { seedRepository } from "./helpers/repository";
 
 const contextOf = (workspaceId: string, cwd: string): ExecutionContext => ({
@@ -21,8 +26,10 @@ it("runs a worktree callback as its own engine's work inside another engine's ru
   const mine = contextOf("mine", root);
   const theirs = contextOf("theirs", "/elsewhere");
   const manager = new WorkspacesManager({
-    catalogue: localCatalogue({}),
+    catalogue: localWorkspaces({}),
     context: mine,
+    ensureDir: ensureWorktreeDir,
+    gitAt: nodeGitAt(),
     root,
     worktreeHome: home,
   });
@@ -50,8 +57,10 @@ it("keeps its own run and moves it into the worktree", async () => {
   const home = mkdtempSync(join(tmpdir(), "marbles-worktrees-"));
   const mine = contextOf("mine", root);
   const manager = new WorkspacesManager({
-    catalogue: localCatalogue({}),
+    catalogue: localWorkspaces({}),
     context: mine,
+    ensureDir: ensureWorktreeDir,
+    gitAt: nodeGitAt(),
     root,
     worktreeHome: home,
   });

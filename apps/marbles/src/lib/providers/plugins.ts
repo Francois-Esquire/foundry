@@ -3,9 +3,14 @@ import type {
   Provider,
   ProviderModelDefinition,
 } from "@foundry/models";
+import type { Dialect } from "@foundry/prompts";
+import type { Account } from "@foundry/usage";
 import type { z } from "zod";
-import type { CliHarness, CliHarnessDescriptor } from "~/lib/cli-harnesses";
-import type { GuestDriver } from "~/lib/sandbox/drivers";
+import type {
+  CliHarness,
+  CliHarnessDescriptor,
+} from "~/lib/managers/cli-harnesses";
+import type { GuestDriver } from "~/lib/sandbox";
 
 export type ProviderScope = "machine" | "workspace";
 
@@ -34,8 +39,10 @@ export interface Execution {
 }
 
 export interface ProviderInstance {
+  readonly dialect?: Dialect;
   readonly execution?: Execution;
   readonly provider: Provider;
+  readonly usage?: Account;
 }
 
 export interface ProviderPlugin<S = unknown> {

@@ -1,7 +1,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createTables } from "@foundry/lib/testing/sqlite";
+import { createTables } from "@foundry/lib/testing";
 import type { Client, InArgs } from "@libsql/client";
 import { createClient } from "@libsql/client";
 import { is, sql } from "drizzle-orm";
@@ -33,6 +33,9 @@ const COMPOSED = [
   "artifact_content_blobs",
   "artifact_contents",
   "artifacts",
+  "authorization_claims",
+  "authorization_grants",
+  "authorization_restrictions",
   "queue_jobs",
   "queue_pools",
   "queue_runs",

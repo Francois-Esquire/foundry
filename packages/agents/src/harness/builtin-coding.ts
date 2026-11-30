@@ -1,11 +1,11 @@
+import { validateHarnessProfile } from "@foundry/core/agents";
 import type { Instructions, Output } from "ai";
 import { stepCountIs } from "ai";
-import type { TurnContext } from "../agents/loop-agent";
 import type { SessionInput } from "../session/events";
+import type { HarnessSession } from "./harness-session";
+import type { TurnContext } from "./loop-agent";
 import type { SessionHarnessSettings, TurnOptions } from "./session-harness";
 import { SessionHarness } from "./session-harness";
-import type { HarnessSession } from "./turn-driver";
-import { validateHarnessProfile } from "./turn-driver";
 import { createTurnGate } from "./turn-gate";
 
 export const CODING_INSTRUCTIONS =
@@ -15,7 +15,9 @@ export type BuiltinCodingSettings = Omit<
   SessionHarnessSettings,
   "tools" | "stopWhen"
 > &
-  Required<Pick<SessionHarnessSettings, "agentId" | "policy" | "tools">> & {
+  Required<
+    Pick<SessionHarnessSettings, "agentId" | "authorization" | "tools">
+  > & {
     maxSteps: number;
   };
 
@@ -42,11 +44,19 @@ export function createBuiltinCodingHarness(
       harness.stream(input, { ...options, signal })
     );
   return {
-    capabilities: { interruption: true, steering: false },
+    capabilities: { detach: true, interruption: true, steering: false },
     async close() {
       await gate.close();
+      await harness.close();
     },
-    generate: (input, options) => stream(input, options).message,
+    async detach() {
+      await gate.close();
+      await harness.detach();
+    },
+    generate: (input, options = {}) =>
+      gate.run(options.signal, ({ signal }) => ({
+        message: harness.generate(input, { ...options, signal }),
+      })).message,
     interrupt() {
       gate.interrupt();
       return Promise.resolve();

@@ -1,10 +1,9 @@
-#!/usr/bin/env bun
 import { connect as connectSocket, type Socket } from "node:net";
-import { thisProcess } from "@foundry/lib/process-identity";
+import { thisProcess } from "@foundry/lib/node/process-identity";
 
 import { layout } from "~/layout";
 import type { Engine } from "~/lib/engine";
-import type { QueuedAdoption } from "~/lib/launcher";
+import type { QueuedAdoption } from "~/lib/runs";
 import { Channel, socketTransport } from "~/process/channel";
 import type {
   LoadResult,
@@ -27,7 +26,6 @@ import {
   workspaceIdSchema,
 } from "~/process/protocol";
 import { envFilesLoaded } from "~/process/runtime";
-import { SPAWN_RECOVERY_ENV } from "~/process/spawned";
 import { dispatchSchema } from "~/workspace/dispatch";
 import type { GenerationHost, WorkspaceHost } from "~/workspace/host";
 import type { StagedWorkspaces, WorkspaceLoad } from "~/workspace/hosted";
@@ -39,24 +37,20 @@ import {
   type SetupInput,
 } from "~/workspace/setup-step";
 import { taskCommandSchema, taskOutcome } from "~/workspace/tasks";
-import type { SetupDraft } from "~/workspace/templates";
 
 interface GenerationArgs {
   readonly artifacts: string;
-  readonly dry: boolean;
   readonly socket: string;
+  readonly spawned: string;
   readonly state: string;
   readonly token: string;
 }
 
 function parseArgs(argv: readonly string[]): GenerationArgs {
   const values = new Map<string, string>();
-  let dry = false;
   const words = argv.values();
   for (const word of words) {
-    if (word === "--dry-run") {
-      dry = true;
-    } else if (word.startsWith("--")) {
+    if (word.startsWith("--")) {
       const { value } = words.next();
       if (value !== undefined) {
         values.set(word.slice(2), value);
@@ -70,11 +64,11 @@ function parseArgs(argv: readonly string[]): GenerationArgs {
     }
     return value;
   };
-  const { artifacts, state } = layout();
+  const { artifacts, spawned, state } = layout();
   return {
     artifacts,
-    dry,
     socket: required("socket"),
+    spawned,
     state,
     token: required("token"),
   };
@@ -260,7 +254,7 @@ async function main(): Promise<void> {
   const postSetup = (host: WorkspaceHost, draft: SetupDraftParams): void => {
     const input: SetupInput = {
       configPath: host.configPath,
-      draft: draft as SetupDraft,
+      draft,
       root: host.root,
     };
     host.engine
@@ -272,7 +266,6 @@ async function main(): Promise<void> {
     hosted ??= await HostedWorkspaces.open({
       artifacts: args.artifacts,
       askable: true,
-      dry: args.dry,
       prepare(engine: Engine) {
         registerSetupStep(engine);
       },
@@ -286,9 +279,7 @@ async function main(): Promise<void> {
           root,
         });
       },
-      ...(process.env[SPAWN_RECOVERY_ENV]
-        ? { spawned: process.env[SPAWN_RECOVERY_ENV] }
-        : {}),
+      spawned: args.spawned,
       state: args.state,
     });
     return hosted;

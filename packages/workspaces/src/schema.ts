@@ -4,6 +4,7 @@ import {
   withParentDirectories,
 } from "@foundry/core/storage";
 import { FILE_KINDS } from "@foundry/lib/file-classification";
+import type { Revision } from "@foundry/lib/revision";
 import { z } from "zod";
 
 export type WorkspaceId = string & { readonly __brand: "WorkspaceId" };
@@ -31,14 +32,18 @@ export const workspaceSourceSchema = z
   .readonly();
 export type WorkspaceSource = z.infer<typeof workspaceSourceSchema>;
 
+const epochMs = z.int();
+const revisionSchema = z.int().min(1) as z.ZodType<Revision, Revision>;
+
 export const workspaceRegistrationSchema = z
   .strictObject({
-    createdAt: z.date(),
+    createdAt: epochMs,
     id: workspaceIdSchema,
-    lastReconciledAt: z.date(),
+    lastReconciledAt: epochMs,
     name: z.string(),
+    revision: revisionSchema,
     source: workspaceSourceSchema,
-    updatedAt: z.date(),
+    updatedAt: epochMs,
   })
   .readonly();
 export type WorkspaceRegistration = z.infer<typeof workspaceRegistrationSchema>;
@@ -69,11 +74,11 @@ function storageNode(entry: StorageEntry): StorageNode {
 }
 
 const entryRecord = {
-  createdAt: z.date(),
+  createdAt: epochMs,
   id: workspaceEntryIdSchema,
   name: z.string(),
   path: z.string(),
-  updatedAt: z.date(),
+  updatedAt: epochMs,
   workspaceId: workspaceIdSchema,
 };
 

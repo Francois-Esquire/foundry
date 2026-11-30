@@ -39,6 +39,7 @@ lerna-debug.log*
 .vercel
 
 coverage
+.vitest/
 .nyc_output
 
 /.worktrees/
@@ -48,6 +49,8 @@ tmp
 temp
 
 .agents/*
+!.agents/plugins
+!.agents/plugins/**
 .claude/*
 !.claude/settings.json
 
@@ -60,3 +63,4 @@ temp
 .worktrees/
 
 apps/marbles/src/database/migrations/
+/target

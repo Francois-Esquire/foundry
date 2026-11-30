@@ -3,17 +3,18 @@ import { useRenderer } from "@opentui/react";
 import { testRender } from "@opentui/react/test-utils";
 import { act, type ReactNode, useLayoutEffect } from "react";
 import { afterEach, expect, test } from "vitest";
-import type { DashboardSnapshot } from "../src/cli/state/dashboard-model";
-import { DashboardView } from "../src/cli/views/dashboard";
-import { OnboardingView } from "../src/cli/views/onboarding";
-import { WorkspaceWelcome } from "../src/cli/views/onboarding-intro";
-import { ArgumentForm } from "../src/components/blocks/argument-form";
 import {
   type InputField,
   type InputValues,
   inputDefaults,
   parseInputs,
-} from "../src/lib/inputs";
+} from "~/lib/definitions/inputs";
+import { ArgumentForm } from "../src/components/blocks/argument-form";
+import { SetupFlow } from "../src/components/layouts/setup-flow";
+import type { DashboardSnapshot } from "../src/tui/state/dashboard-model";
+import { DashboardView } from "../src/tui/views/dashboard";
+import { OnboardingView } from "../src/tui/views/onboarding";
+import { WorkspaceWelcome } from "../src/tui/views/onboarding-intro";
 import type { SetupDraft } from "../src/workspace/templates";
 
 let ui: Awaited<ReturnType<typeof testRender>>;
@@ -56,6 +57,19 @@ const empty: DashboardSnapshot = {
   workspace: "test",
 };
 const noop = () => undefined;
+
+test("setup keeps its title visible above overflowing content", async () => {
+  ui = await testRender(
+    <SetupFlow title="Set up model providers">
+      <box height={100}>
+        <text>Providers</text>
+      </box>
+    </SetupFlow>,
+    { height: 40, width: 100 }
+  );
+  await flush();
+  expect(ui.captureCharFrame()).toContain("marbles · Set up model providers");
+});
 
 function PressEnterOnLayout({ children }: { readonly children: ReactNode }) {
   const { keyInput } = useRenderer();
@@ -117,17 +131,16 @@ test("setup reviews the selected step, retains settings on back, and reports wri
     { exitOnCtrlC: false, height: 40, kittyKeyboard: true, width: 90 }
   );
   await flush();
-  expect(ui.captureCharFrame()).toContain("Product");
-  await click("setup:next");
+  expect(ui.captureCharFrame()).toContain("Step name");
   await click("form:submit");
-  expect(ui.captureCharFrame()).toContain("summarizeCodebase");
+  expect(ui.captureCharFrame()).toContain('step("hello")');
   expect(drafts).toHaveLength(0);
   await click("setup:back");
-  expect(ui.captureCharFrame()).toContain("summarize-codebase");
+  expect(ui.captureCharFrame()).toContain("Step name");
   await click("form:submit");
   await click("setup:create");
   expect(drafts).toHaveLength(1);
-  expect(drafts[0]?.template).toBe("product");
+  expect(drafts[0]?.name).toBe("hello");
   expect(ui.captureCharFrame()).toContain("Config already exists");
 });
 
@@ -151,8 +164,7 @@ test("setup supports keyboard selection, skip, and Ctrl+C confirmation", async (
     { exitOnCtrlC: false, height: 24, kittyKeyboard: true, width: 65 }
   );
   await flush();
-  await key("up");
-  expect(ui.captureCharFrame()).toContain("Choose a starter · Design");
+  expect(ui.captureCharFrame()).toContain("Configure your first step");
   await act(async () => ui.mockInput.pressCtrlC());
   await flush();
   expect(ui.captureCharFrame()).toContain("Quit Marbles?");
@@ -360,7 +372,6 @@ test("short setup forms scroll keyboard focus to their submit action", async () 
     { exitOnCtrlC: false, height: 18, kittyKeyboard: true, width: 55 }
   );
   await flush();
-  await key("enter");
   await act(async () => {
     ui.mockInput.pressTab();
   });
@@ -377,5 +388,6 @@ test("short setup forms scroll keyboard focus to their submit action", async () 
   expect(submit).toBeDefined();
   expect(submit?.y).toBeLessThan(17);
   await key("enter");
-  expect(ui.captureCharFrame()).toContain("summarizeCodebase");
+  expect(ui.captureCharFrame()).toContain("Review and create module");
+  expect(ui.captureCharFrame()).toContain('name: "hello"');
 });

@@ -2,18 +2,29 @@ import type { Page, PageInput } from "@foundry/core/pagination";
 import { FILE_KINDS, type FileKind } from "@foundry/lib/file-classification";
 import { buildPage, pageLimit } from "@foundry/lib/pagination";
 import { ownedWrite } from "@foundry/lib/plain-json";
+import type { Revision } from "@foundry/lib/revision";
 import {
   assertScope,
-  batches,
   replacing,
-  SQLITE_MAX_PARAMETERS,
+  resolveMaxParameters,
+  rowBatches,
   type SqliteDatabase,
   type SqliteTransaction,
   storableText,
   whyUnstorable,
 } from "@foundry/lib/sqlite";
 import { Turns } from "@foundry/lib/turns";
-import { and, asc, count, eq, getTableColumns, inArray } from "drizzle-orm";
+import {
+  and,
+  asc,
+  count,
+  eq,
+  getTableColumns,
+  inArray,
+  ne,
+  or,
+} from "drizzle-orm";
+import { WorkspaceConflictError } from "../errors";
 import type {
   WorkspaceEntry,
   WorkspaceEntryId,
@@ -21,11 +32,22 @@ import type {
   WorkspaceRegistration,
 } from "../schema";
 import type {
+  EntryCountQuery,
+  EntryPageQuery,
+  WorkspaceRemoval,
   WorkspaceSave,
+  WorkspaceSelector,
   WorkspaceStore,
   WorkspaceStoreWrite,
 } from "./index";
-import { byPathThenId, pageInputOf, pageOffset } from "./order";
+import {
+  assertWritePreconditions,
+  byPathThenId,
+  entryCountQueryOf,
+  entryPageQueryOf,
+  pageInputOf,
+  pageOffset,
+} from "./order";
 import { workspaceEntries, workspaces } from "./tables";
 
 export type WorkspaceDatabase = SqliteDatabase;
@@ -34,6 +56,8 @@ export type WorkspaceTransaction = SqliteTransaction;
 
 export interface SqliteWorkspaceStoreOptions {
   readonly database: WorkspaceDatabase;
+  readonly exactTotal?: boolean;
+  readonly maxParameters?: number;
   readonly onCommit?: (
     transaction: WorkspaceTransaction,
     write: WorkspaceStoreWrite
@@ -61,6 +85,8 @@ const REENTRY =
 
 export class SqliteWorkspaceStore implements WorkspaceStore {
   readonly #database: WorkspaceDatabase;
+  readonly #exactTotal: boolean;
+  readonly #maxParameters: number;
   readonly #scope: string;
   readonly #onCommit: SqliteWorkspaceStoreOptions["onCommit"];
   readonly #turns = new Turns(REENTRY);
@@ -68,6 +94,8 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
   constructor(options: SqliteWorkspaceStoreOptions) {
     assertScope(options.scope);
     this.#database = options.database;
+    this.#exactTotal = options.exactTotal ?? true;
+    this.#maxParameters = resolveMaxParameters(options.maxParameters);
     this.#scope = options.scope;
     this.#onCommit = options.onCommit;
   }
@@ -77,6 +105,7 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
     let unstorable: RangeError | undefined;
     try {
       owned = ownedWrite(write);
+      assertWritePreconditions(owned);
       unstorable = refuseUnstorable(owned);
     } catch (error) {
       return Promise.reject(error);
@@ -87,7 +116,7 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
     return this.#turns.run(() =>
       this.#database.transaction(async (transaction) => {
         if (owned.workspace === undefined) {
-          await this.#remove(transaction, owned.removeWorkspace);
+          await this.#remove(transaction, owned);
         } else {
           await this.#save(transaction, owned);
         }
@@ -102,6 +131,8 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
         work(
           new SqliteWorkspaceStore({
             database: transaction,
+            exactTotal: this.#exactTotal,
+            maxParameters: this.#maxParameters,
             scope: this.#scope,
             ...(this.#onCommit === undefined
               ? {}
@@ -113,8 +144,17 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
   }
 
   getWorkspace(
-    workspaceId: WorkspaceId
+    selector: WorkspaceSelector
   ): Promise<WorkspaceRegistration | null> {
+    if (typeof selector === "string") {
+      return this.#getById(selector);
+    }
+    return "path" in selector
+      ? this.#oldest(selector.path, workspaces.sourcePath)
+      : this.#oldest(selector.sourceId, workspaces.sourceId);
+  }
+
+  #getById(workspaceId: WorkspaceId): Promise<WorkspaceRegistration | null> {
     return this.#turns.run(async () => {
       if (!storableText(workspaceId)) {
         return null;
@@ -127,16 +167,6 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
         );
       return row ? registrationOf(row) : null;
     });
-  }
-
-  findWorkspaceByPath(path: string): Promise<WorkspaceRegistration | null> {
-    return this.#oldest(path, workspaces.sourcePath);
-  }
-
-  findWorkspaceBySourceId(
-    sourceId: string
-  ): Promise<WorkspaceRegistration | null> {
-    return this.#oldest(sourceId, workspaces.sourceId);
   }
 
   listWorkspaces(
@@ -153,10 +183,14 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
       const offset = pageOffset(query.cursor);
       const inScope = eq(workspaces.scope, this.#scope);
       return this.#database.transaction(async (transaction) => {
-        const [counted] = await transaction
-          .select({ total: count() })
-          .from(workspaces)
-          .where(inScope);
+        const total = this.#exactTotal
+          ? ((
+              await transaction
+                .select({ total: count() })
+                .from(workspaces)
+                .where(inScope)
+            )[0]?.total ?? 0)
+          : undefined;
         const rows = await transaction
           .select(workspaceColumns)
           .from(workspaces)
@@ -164,13 +198,7 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
           .orderBy(asc(workspaces.createdAt), asc(workspaces.id))
           .limit(limit + 1)
           .offset(offset);
-        return buildPage(
-          rows,
-          limit,
-          offset,
-          counted?.total ?? 0,
-          registrationOf
-        );
+        return buildPage(rows, limit, offset, total, registrationOf);
       });
     });
   }
@@ -215,6 +243,88 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
     });
   }
 
+  listEntriesPage(
+    workspaceId: WorkspaceId,
+    input?: EntryPageQuery
+  ): Promise<Page<WorkspaceEntry, number>> {
+    let query: EntryPageQuery;
+    try {
+      query = entryPageQueryOf(input);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return this.#turns.run(() => {
+      const limit = pageLimit(query.limit);
+      const offset = pageOffset(query.cursor);
+      if (
+        !storableText(workspaceId) ||
+        (query.type !== undefined && !storableText(query.type))
+      ) {
+        return Promise.resolve({ items: [], total: 0 });
+      }
+      const where = and(
+        eq(workspaceEntries.scope, this.#scope),
+        eq(workspaceEntries.workspaceId, workspaceId),
+        query.type === undefined
+          ? undefined
+          : eq(workspaceEntries.type, query.type)
+      );
+      return this.#database.transaction(async (transaction) => {
+        const total = this.#exactTotal
+          ? ((
+              await transaction
+                .select({ total: count() })
+                .from(workspaceEntries)
+                .where(where)
+            )[0]?.total ?? 0)
+          : undefined;
+        const rows = await transaction
+          .select(entryColumns)
+          .from(workspaceEntries)
+          .where(where)
+          .orderBy(asc(workspaceEntries.path), asc(workspaceEntries.id))
+          .limit(limit + 1)
+          .offset(offset);
+        return buildPage(rows, limit, offset, total, (row) =>
+          entryOf(this.#scope, row)
+        );
+      });
+    });
+  }
+
+  countEntries(
+    workspaceId: WorkspaceId,
+    query?: EntryCountQuery
+  ): Promise<number> {
+    let owned: EntryCountQuery;
+    try {
+      owned = entryCountQueryOf(query);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return this.#turns.run(async () => {
+      if (
+        !storableText(workspaceId) ||
+        (owned.type !== undefined && !storableText(owned.type))
+      ) {
+        return 0;
+      }
+      const [counted] = await this.#database
+        .select({ total: count() })
+        .from(workspaceEntries)
+        .where(
+          and(
+            eq(workspaceEntries.scope, this.#scope),
+            eq(workspaceEntries.workspaceId, workspaceId),
+            owned.type === undefined
+              ? undefined
+              : eq(workspaceEntries.type, owned.type)
+          )
+        );
+      return counted?.total ?? 0;
+    });
+  }
+
   #oldest(
     value: string,
     column: typeof workspaces.sourcePath | typeof workspaces.sourceId
@@ -237,19 +347,63 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
     transaction: WorkspaceTransaction,
     write: WorkspaceSave
   ): Promise<void> {
+    if (write.createOnly === true) {
+      await this.#createWorkspace(transaction, write.workspace);
+    } else if (write.expectedRevision === undefined) {
+      await this.#putWorkspace(transaction, write.workspace);
+    } else {
+      await this.#updateWorkspaceIfRevision(
+        transaction,
+        write.workspace,
+        write.expectedRevision
+      );
+    }
     await this.#deleteEntries(
       transaction,
       write.workspace.id,
       (write.deleteEntries ?? []).filter(storableText)
     );
     await this.#putEntries(transaction, write.putEntries ?? []);
-    await this.#putWorkspace(transaction, write.workspace);
   }
 
   async #remove(
     transaction: WorkspaceTransaction,
-    workspaceId: WorkspaceId
+    write: WorkspaceRemoval
   ): Promise<void> {
+    const workspaceId = write.removeWorkspace;
+    if (write.expectedRevision !== undefined) {
+      if (!storableText(workspaceId)) {
+        throw new WorkspaceConflictError(
+          workspaceId,
+          "Workspace changed before removal"
+        );
+      }
+      const removed = await transaction
+        .delete(workspaces)
+        .where(
+          and(
+            eq(workspaces.scope, this.#scope),
+            eq(workspaces.id, workspaceId),
+            eq(workspaces.revision, write.expectedRevision)
+          )
+        )
+        .returning({ id: workspaces.id });
+      if (removed.length === 0) {
+        throw new WorkspaceConflictError(
+          workspaceId,
+          "Workspace changed before removal"
+        );
+      }
+      await transaction
+        .delete(workspaceEntries)
+        .where(
+          and(
+            eq(workspaceEntries.scope, this.#scope),
+            eq(workspaceEntries.workspaceId, workspaceId)
+          )
+        );
+      return;
+    }
     if (!storableText(workspaceId)) {
       return;
     }
@@ -268,12 +422,86 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
       );
   }
 
+  async #createWorkspace(
+    transaction: WorkspaceTransaction,
+    workspace: WorkspaceRegistration
+  ): Promise<void> {
+    const inserted = await transaction
+      .insert(workspaces)
+      .values(rowOfWorkspace(this.#scope, workspace))
+      .onConflictDoNothing({ target: [workspaces.scope, workspaces.id] })
+      .returning({ id: workspaces.id });
+    if (inserted.length === 0) {
+      throw new WorkspaceConflictError(
+        workspace.id,
+        "Workspace already exists"
+      );
+    }
+    const duplicateClaim =
+      workspace.source.sourceId === null
+        ? eq(workspaces.sourcePath, workspace.source.path)
+        : or(
+            eq(workspaces.sourcePath, workspace.source.path),
+            eq(workspaces.sourceId, workspace.source.sourceId)
+          );
+    const [incumbent] = await transaction
+      .select({ id: workspaces.id })
+      .from(workspaces)
+      .where(
+        and(
+          eq(workspaces.scope, this.#scope),
+          ne(workspaces.id, workspace.id),
+          duplicateClaim
+        )
+      )
+      .limit(1);
+    if (incumbent !== undefined) {
+      throw new WorkspaceConflictError(
+        workspace.id,
+        "Workspace already exists"
+      );
+    }
+  }
+
+  async #updateWorkspaceIfRevision(
+    transaction: WorkspaceTransaction,
+    workspace: WorkspaceRegistration,
+    expectedRevision: Revision
+  ): Promise<void> {
+    const updated = await transaction
+      .update(workspaces)
+      .set({
+        createdAt: workspace.createdAt,
+        lastReconciledAt: workspace.lastReconciledAt,
+        name: workspace.name,
+        revision: workspace.revision,
+        sourceId: workspace.source.sourceId,
+        sourceKind: workspace.source.kind,
+        sourcePath: workspace.source.path,
+        updatedAt: workspace.updatedAt,
+      })
+      .where(
+        and(
+          eq(workspaces.scope, this.#scope),
+          eq(workspaces.id, workspace.id),
+          eq(workspaces.revision, expectedRevision)
+        )
+      )
+      .returning({ id: workspaces.id });
+    if (updated.length === 0) {
+      throw new WorkspaceConflictError(
+        workspace.id,
+        "Workspace changed before commit"
+      );
+    }
+  }
+
   async #deleteEntries(
     transaction: WorkspaceTransaction,
     workspaceId: WorkspaceId,
     ids: readonly WorkspaceEntryId[]
   ): Promise<void> {
-    for (const batch of batches(ids, SQLITE_MAX_PARAMETERS - 2)) {
+    for (const batch of rowBatches(ids, 1, this.#maxParameters, 2)) {
       await transaction
         .delete(workspaceEntries)
         .where(
@@ -291,7 +519,7 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
     entries: readonly WorkspaceEntry[]
   ): Promise<void> {
     const rows = entries.map((entry) => rowOfEntry(this.#scope, entry));
-    for (const batch of batches(rows, SQLITE_MAX_PARAMETERS / ENTRY_COLUMNS)) {
+    for (const batch of rowBatches(rows, ENTRY_COLUMNS, this.#maxParameters)) {
       await transaction
         .insert(workspaceEntries)
         .values(batch)
@@ -328,6 +556,7 @@ function registrationOf(
     id: row.id,
     lastReconciledAt: row.lastReconciledAt,
     name: row.name,
+    revision: row.revision,
     source: {
       kind: row.sourceKind,
       path: row.sourcePath,
@@ -346,6 +575,7 @@ function rowOfWorkspace(
     id: workspace.id,
     lastReconciledAt: workspace.lastReconciledAt,
     name: workspace.name,
+    revision: workspace.revision,
     scope,
     sourceId: workspace.source.sourceId,
     sourceKind: workspace.source.kind,
@@ -487,6 +717,9 @@ function unstorableField(
   write: WorkspaceStoreWrite
 ): { readonly name: string; readonly reason: string } | undefined {
   const puts: Put[] = [
+    ...(write.expectedRevision === undefined
+      ? []
+      : ([["expectedRevision", write.expectedRevision, "integer"]] as Put[])),
     ...(write.workspace === undefined
       ? []
       : registrationPuts("workspace", write.workspace)),
@@ -509,9 +742,10 @@ function registrationPuts(at: string, workspace: WorkspaceRegistration): Put[] {
     [`${at}.source.kind`, workspace.source.kind, "text"],
     [`${at}.source.path`, workspace.source.path, "text"],
     [`${at}.source.sourceId`, workspace.source.sourceId, "text"],
-    [`${at}.createdAt`, workspace.createdAt, "time"],
-    [`${at}.updatedAt`, workspace.updatedAt, "time"],
-    [`${at}.lastReconciledAt`, workspace.lastReconciledAt, "time"],
+    [`${at}.createdAt`, workspace.createdAt, "integer"],
+    [`${at}.revision`, workspace.revision, "integer"],
+    [`${at}.updatedAt`, workspace.updatedAt, "integer"],
+    [`${at}.lastReconciledAt`, workspace.lastReconciledAt, "integer"],
   ];
 }
 
@@ -522,8 +756,8 @@ function entryPuts(at: string, entry: WorkspaceEntry): Put[] {
     [`${at}.type`, entry.type, "text"],
     [`${at}.name`, entry.name, "text"],
     [`${at}.path`, entry.path, "text"],
-    [`${at}.createdAt`, entry.createdAt, "time"],
-    [`${at}.updatedAt`, entry.updatedAt, "time"],
+    [`${at}.createdAt`, entry.createdAt, "integer"],
+    [`${at}.updatedAt`, entry.updatedAt, "integer"],
   ];
   switch (entry.type) {
     case "file":

@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Client } from "@libsql/client";
 import { createClient } from "@libsql/client";
+import { sql } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
 import { serialClient } from "~/database/client";
 import { initializeDatabase, openDatabase } from "~/database/open";
@@ -89,6 +90,32 @@ const TABLES = [
 ];
 
 describe("a handle SQLite answered SQLITE_BUSY", () => {
+  it("switches a new database to WAL once another connection lets its write lock go", async () => {
+    const file = join(scratch(), "marbles.db");
+    writeFileSync(file, "");
+    const holder = createClient({ url: pathToFileURL(file).href });
+    const held = await holder.transaction("write");
+    try {
+      const [opened] = await Promise.all([
+        initializeDatabase(file),
+        (async () => {
+          await new Promise((settle) => setTimeout(settle, 200));
+          await held.rollback();
+        })(),
+      ]);
+      try {
+        const [mode] = await opened.database.values(
+          sql.raw("PRAGMA journal_mode")
+        );
+        expect(mode?.[0]).toBe("wal");
+      } finally {
+        opened.close();
+      }
+    } finally {
+      holder.close();
+    }
+  });
+
   it("writes again once the lock is free when BEGIN was refused, and still enforces foreign keys", async () => {
     const file = join(scratch(), "marbles.db");
     const made = await initializeDatabase(file);

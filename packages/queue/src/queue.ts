@@ -1,6 +1,5 @@
 import { closeInstance, openInstance } from "@foundry/lib/instance-identity";
-import type { JsonValue } from "@foundry/lib/json";
-import { thisProcess } from "@foundry/lib/process-identity";
+import { portableProcess } from "@foundry/lib/process-identity";
 import {
   Clock,
   Context,
@@ -25,17 +24,13 @@ import {
   isTerminalJob,
   type Job,
   type JobId,
-  JobNotSettledError,
   type QueueEvent,
   QueueRetiringError,
   type Run,
   RunAlreadyExistsError,
   type RunId,
-  StaleSuspensionRevisionError,
   type StoreError,
   type Suspension,
-  SuspensionAlreadySettledError,
-  type SuspensionId,
 } from "./domain";
 import { makeLedger, newId } from "./ledger";
 import { makeRecovery } from "./recovery";
@@ -43,21 +38,19 @@ import { checkRetryPolicy } from "./retry";
 import type {
   QueueOptions,
   QueueService,
-  ResolveSuspensionOptions,
   RunHandler,
   SubmitJobInput,
 } from "./service";
 import { makeSettlement } from "./settlement";
+import {
+  cancelSuspensionOn,
+  deleteJobOn,
+  resolveSuspensionOn,
+} from "./stateless";
 import { QueueStore } from "./store/index";
 import { MemoryQueueStore } from "./store/memory";
-import { awaitingJob, JobWaiters, watchStore } from "./sync";
-import {
-  cancellation,
-  removal,
-  resolution,
-  submission,
-  suspensionCancellation,
-} from "./transitions";
+import { availableAt, cancellation, delayOf, submission } from "./transitions";
+import { awaitingJob, JobWaiters, watchStore } from "./watermark";
 
 const isJobId = (id: JobId | RunId): id is JobId => id.startsWith("jb-");
 
@@ -65,9 +58,6 @@ const validLimit = (limit: number) =>
   limit === Number.POSITIVE_INFINITY || (Number.isInteger(limit) && limit >= 1);
 
 const DEFAULT_SYNC_INTERVAL_MS = 500;
-
-const delayOf = (delayMs: number | undefined) =>
-  delayMs !== undefined && Number.isFinite(delayMs) ? Math.max(0, delayMs) : 0;
 
 const makeQueue = (options: QueueOptions) =>
   Effect.gen(function* () {
@@ -79,12 +69,12 @@ const makeQueue = (options: QueueOptions) =>
     const waiters = new JobWaiters();
     const self = yield* Effect.acquireRelease(
       Effect.sync(() =>
-        openInstance(options.identity ?? thisProcess(), options.instanceId)
+        openInstance(options.identity ?? portableProcess(), options.instanceId)
       ),
       (instance) => Effect.sync(() => closeInstance(instance))
     );
     const ledger = makeLedger(store, hub, waiters);
-    const { commit, requireJob, requireRun, requireSuspension } = ledger;
+    const { commit, requireJob, requireRun } = ledger;
     const checkPool = (pool: ConcurrencyPool) =>
       validLimit(pool.limit)
         ? Effect.succeed(pool)
@@ -100,7 +90,13 @@ const makeQueue = (options: QueueOptions) =>
     const capacity = new Capacity(defaultPool.limit, self);
     const handlers = new Map<string, RunHandler>();
     const settlement = makeSettlement(ledger);
-    const recovery = makeRecovery(ledger, settlement, capacity, self);
+    const recovery = makeRecovery(
+      ledger,
+      settlement,
+      capacity,
+      self,
+      options.isOwnerGone
+    );
 
     const persistedPools = new Map<string, ConcurrencyPool>();
     for (const pool of yield* store.listPools) {
@@ -132,6 +128,12 @@ const makeQueue = (options: QueueOptions) =>
     const { locked, mutate, nudge, releaseStaleSlots } = yield* makeDispatcher({
       capacity,
       handlers,
+      ...(options.leaseHeartbeatMs === undefined
+        ? {}
+        : { leaseHeartbeatMs: options.leaseHeartbeatMs }),
+      ...(options.leaseTtlMs === undefined
+        ? {}
+        : { leaseTtlMs: options.leaseTtlMs }),
       ledger,
       self,
       settlement,
@@ -144,7 +146,11 @@ const makeQueue = (options: QueueOptions) =>
     );
 
     const syncIntervalMs = options.syncIntervalMs ?? DEFAULT_SYNC_INTERVAL_MS;
-    if (Number.isFinite(syncIntervalMs) && syncIntervalMs > 0) {
+    if (
+      store.capabilities?.watermark !== false &&
+      Number.isFinite(syncIntervalMs) &&
+      syncIntervalMs > 0
+    ) {
       const from = yield* store.watermark;
       yield* Effect.forkScoped(
         watchStore({
@@ -284,7 +290,7 @@ const makeQueue = (options: QueueOptions) =>
             attempt: 1,
             jobId: job.id,
             now,
-            owner: self,
+            ...(options.ownership === "shared" ? {} : { owner: self }),
             pool: job.pool,
           },
           input.runId
@@ -305,79 +311,6 @@ const makeQueue = (options: QueueOptions) =>
         return (yield* store.getRun(id)) ?? run;
       });
 
-    const pendingSuspension = (suspensionId: SuspensionId) =>
-      Effect.flatMap(requireSuspension(suspensionId), (suspension) =>
-        suspension.state.kind === "pending"
-          ? Effect.succeed(suspension)
-          : Effect.fail(new SuspensionAlreadySettledError({ suspension }))
-      );
-
-    const resolveSuspension = (
-      suspensionId: SuspensionId,
-      value: JsonValue,
-      { expectedRevision }: ResolveSuspensionOptions = {}
-    ) =>
-      Effect.gen(function* () {
-        const suspension = yield* pendingSuspension(suspensionId);
-        if (
-          expectedRevision !== undefined &&
-          expectedRevision !== suspension.revision
-        ) {
-          return yield* new StaleSuspensionRevisionError({
-            expectedRevision,
-            suspension,
-          });
-        }
-        const run = yield* requireRun(suspension.runId);
-        const job = yield* requireJob(run.jobId);
-        const now = yield* Clock.currentTimeMillis;
-        const { change, resolved } = resolution({
-          job,
-          now,
-          run,
-          suspension,
-          value,
-        });
-        yield* commit(now, change);
-        return resolved;
-      });
-
-    const cancelSuspension = (suspensionId: SuspensionId, reason?: string) =>
-      Effect.gen(function* () {
-        const suspension = yield* pendingSuspension(suspensionId);
-        const run = yield* requireRun(suspension.runId);
-        const blocks =
-          run.state.kind === "suspended" &&
-          run.state.suspensionId === suspension.id;
-        if (blocks) {
-          const cancelled = yield* cancelOpen(run, reason, suspension);
-          if (cancelled !== undefined) {
-            return cancelled;
-          }
-        }
-        const now = yield* Clock.currentTimeMillis;
-        const cancelled = suspensionCancellation({ now, reason, suspension });
-        yield* commit(now, cancelled.change);
-        return cancelled.suspension;
-      });
-
-    const removeJob = (id: JobId) =>
-      Effect.gen(function* () {
-        const job = yield* requireJob(id);
-        if (!isTerminalJob(job.state)) {
-          return yield* new JobNotSettledError({ job });
-        }
-        const runs = yield* store.listRuns({ jobId: id });
-        const suspensions = yield* Effect.map(
-          Effect.forEach(runs, (run) =>
-            store.listSuspensions({ runId: run.id })
-          ),
-          (found) => found.flat()
-        );
-        const now = yield* Clock.currentTimeMillis;
-        yield* commit(now, removal(job, runs, suspensions));
-      });
-
     const configurePool = (pool: ConcurrencyPool) =>
       Effect.gen(function* () {
         yield* checkPool(pool);
@@ -386,6 +319,28 @@ const makeQueue = (options: QueueOptions) =>
         persistedPools.set(pool.name, pool);
         capacity.pools.set(pool.name, pool);
       });
+
+    const interruptActive = Effect.gen(function* () {
+      const remaining = yield* locked(
+        Effect.sync(() => [...capacity.slots.entries()])
+      );
+      yield* Fiber.interruptAll(remaining.map(([, slot]) => slot.fiber));
+      yield* mutate(
+        Effect.forEach(remaining, ([runId]) =>
+          Effect.gen(function* () {
+            capacity.slots.delete(runId);
+            const run = yield* requireRun(runId);
+            if (run.state.kind === "running") {
+              yield* settlement.interrupt(
+                yield* requireJob(run.jobId),
+                run,
+                "drained"
+              );
+            }
+          })
+        )
+      );
+    });
 
     const drain = (graceMs?: number) =>
       Effect.gen(function* () {
@@ -407,23 +362,84 @@ const makeQueue = (options: QueueOptions) =>
         if (Option.isSome(drained)) {
           return;
         }
-        const remaining = yield* locked(
-          Effect.sync(() => [...capacity.slots.entries()])
+        yield* interruptActive;
+      });
+
+    const nextQueuedAt = mutate(
+      Effect.gen(function* () {
+        if (capacity.slots.size > 0) {
+          return "active" as const;
+        }
+        if (capacity.admission.paused) {
+          return "idle" as const;
+        }
+        const queued = (yield* store.listRuns({ state: "queued" })).filter(
+          (run) =>
+            capacity.owns(run) && capacity.poolOf(run.pool).state === "active"
         );
-        yield* Fiber.interruptAll(remaining.map(([, slot]) => slot.fiber));
-        yield* mutate(
-          Effect.forEach(remaining, ([runId]) =>
-            Effect.gen(function* () {
-              capacity.slots.delete(runId);
-              const run = yield* requireRun(runId);
-              yield* settlement.interrupt(
-                yield* requireJob(run.jobId),
-                run,
-                "drained"
-              );
-            })
+        let soonest: number | undefined;
+        for (const run of queued) {
+          const job = yield* store.getJob(run.jobId);
+          if (job === undefined || !handlers.has(job.handler.name)) {
+            continue;
+          }
+          const due = availableAt(run);
+          soonest = soonest === undefined ? due : Math.min(soonest, due);
+        }
+        return soonest ?? ("idle" as const);
+      })
+    );
+
+    const waitForNextQueued = (nextAt: number) =>
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        const delay = Math.max(0, nextAt - now);
+        if (delay > 0) {
+          yield* Effect.sleep(Duration.millis(delay));
+          return;
+        }
+        const started = yield* locked(
+          Effect.sync(() => capacity.slots.size > 0)
+        );
+        if (!started) {
+          yield* Effect.sleep(Duration.millis(10));
+        }
+      });
+
+    const waitUntilIdle = Effect.gen(function* () {
+      for (;;) {
+        const running = yield* locked(
+          Effect.sync(() =>
+            [...capacity.slots.values()].map((slot) => slot.fiber)
           )
         );
+        if (running.length > 0) {
+          yield* Fiber.awaitAll(running);
+          continue;
+        }
+        const nextAt = yield* nextQueuedAt;
+        if (nextAt === "idle") {
+          return;
+        }
+        if (nextAt !== "active") {
+          yield* waitForNextQueued(nextAt);
+        }
+      }
+    });
+
+    const drainUntilIdle = (graceMs?: number) =>
+      Effect.gen(function* () {
+        if (graceMs === undefined) {
+          yield* waitUntilIdle;
+          return;
+        }
+        const finished = yield* Effect.timeoutOption(
+          waitUntilIdle,
+          Duration.millis(graceMs)
+        );
+        if (Option.isNone(finished)) {
+          yield* interruptActive;
+        }
       });
 
     const register = (name: string, handler: RunHandler) =>
@@ -440,9 +456,11 @@ const makeQueue = (options: QueueOptions) =>
       awaitJob: awaitingJob(store, waiters),
       cancel,
       cancelSuspension: (suspensionId, reason) =>
-        mutate(cancelSuspension(suspensionId, reason)),
+        mutate(cancelSuspensionOn(ledger, suspensionId, reason)),
       configurePool: (pool) => mutate(configurePool(pool)),
+      deleteJob: (id) => mutate(deleteJobOn(ledger, id)),
       drain,
+      drainUntilIdle,
       getJob: store.getJob,
       getRun: store.getRun,
       getSuspension: store.getSuspension,
@@ -455,12 +473,24 @@ const makeQueue = (options: QueueOptions) =>
         })
       ),
       pools: Effect.sync(() => capacity.stats()),
-      recover: (recoverOptions) => mutate(recovery.recover(recoverOptions)),
+      recover: (recoverOptions) =>
+        Effect.gen(function* () {
+          const recovered = yield* mutate(
+            Effect.gen(function* () {
+              const summary = yield* recovery.recover(recoverOptions);
+              const stale = yield* releaseStaleSlots;
+              return { stale, summary };
+            })
+          );
+          yield* Fiber.interruptAll(recovered.stale);
+          return recovered.summary;
+        }),
       register: (name, handler) =>
         Effect.zipLeft(locked(register(name, handler)), nudge),
-      removeJob: (id) => mutate(removeJob(id)),
       resolveSuspension: (suspensionId, value, resolveOptions) =>
-        mutate(resolveSuspension(suspensionId, value, resolveOptions)),
+        mutate(
+          resolveSuspensionOn(ledger, suspensionId, value, resolveOptions)
+        ),
       resume: Effect.zipLeft(
         locked(
           Effect.sync(() => {

@@ -1,4 +1,6 @@
+import type { DomainErrorOptions } from "@foundry/core/errors";
 import { digestJson } from "@foundry/lib/digest";
+import { ModuleError } from "../errors";
 import {
   isPortableRelativePath,
   MODULE_MANIFEST_SOURCE_PATH,
@@ -6,6 +8,7 @@ import {
 import type { ModuleSdkPack } from "../sdk";
 import { assertModuleSdkPack } from "../sdk";
 import { formatJson, isRecord, parseJsonRecord } from "./json";
+import type { ModuleProjectIdentity } from "./scaffold";
 import {
   APP_DEPENDENCIES,
   APP_DEV_DEPENDENCIES,
@@ -23,15 +26,11 @@ import {
   WORKSPACE_SCRIPTS,
 } from "./scaffold";
 
+export type { ModuleProjectIdentity } from "./scaffold";
+
 export const MODULE_TEMPLATE_COMPOSER_GENERATION = 13;
 export const MODULE_TEMPLATE_COMPOSER_VERSION =
   `foundry.module-template/${MODULE_TEMPLATE_COMPOSER_GENERATION}` as const;
-
-export interface ModuleProjectIdentity {
-  readonly displayName: string;
-  readonly id: string;
-  readonly packageName: string;
-}
 
 export interface ModuleBase {
   readonly files: Readonly<Record<string, string>>;
@@ -63,10 +62,9 @@ export interface ComposeModuleTemplateInput {
   readonly sdk: ModuleSdkPack;
 }
 
-export class ModuleTemplateCompositionError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = "ModuleTemplateCompositionError";
+export class ModuleTemplateCompositionError extends ModuleError {
+  constructor(message: string, options?: DomainErrorOptions) {
+    super("template_composition", message, options);
   }
 }
 

@@ -1,19 +1,28 @@
-import { generateId } from "ai";
-
-import type { SessionChangeEvent } from "../schema";
-import type { SessionStore } from "../store";
-import { InMemorySessionStore } from "../store/memory";
-import { metadataFault, partsFault } from "../store/message-shape";
-import { keptValue } from "./serialize";
+import type { Page } from "@foundry/core/pagination";
+import { generateId } from "@foundry/lib/id";
+import { pageAfter } from "@foundry/lib/pagination";
+import { cloneMetadataPatch, mergeMetadata } from "@foundry/lib/patch";
+import { type Clock, systemClock } from "@foundry/lib/time";
+import {
+  MessageNotFoundError,
+  SessionNotFoundError,
+  SessionRevisionError,
+} from "../errors";
 import type {
   MessageMetadata,
   MessageStatus,
+  SessionChangeEvent,
   SessionMessage,
   SessionPart,
   SessionRecord,
   SessionRole,
   SessionStatus,
-} from "./types";
+} from "../schema";
+import type { MessagePageQuery, SessionStore } from "../store";
+import { MemorySessionStore } from "../store/memory";
+import { metadataFault, partsFault } from "../store/message-shape";
+import { listActiveMessages, listFoldHistory } from "./queries";
+import { keptValue } from "./serialize";
 
 export interface CreateSessionInput {
   id?: string;
@@ -37,8 +46,12 @@ export interface CreateMessageInput {
   summarized?: boolean;
 }
 
+export type MessageMetadataPatch = {
+  readonly [K in keyof MessageMetadata]?: MessageMetadata[K] | null;
+};
+
 export interface UpdateMessageInput {
-  metadata?: MessageMetadata;
+  metadata?: MessageMetadataPatch | null;
   parts?: SessionPart[];
   status?: MessageStatus;
   summarized?: boolean;
@@ -60,57 +73,115 @@ export interface SummarizeResult {
 }
 
 export interface SessionsOptions {
+  readonly clock?: Clock;
+  readonly id?: () => string;
   readonly store?: SessionStore;
 }
 
+const MAX_APPEND_RETRIES = 16;
+
 export class Sessions {
+  readonly #clock: Clock;
+  readonly #id: () => string;
   readonly #store: SessionStore;
   #tail: Promise<unknown> = Promise.resolve();
 
   constructor(options: SessionsOptions = {}) {
-    this.#store = options.store ?? new InMemorySessionStore();
+    this.#clock = options.clock ?? systemClock;
+    this.#id = options.id ?? generateId;
+    this.#store = options.store ?? new MemorySessionStore();
   }
 
   getSession(id: string): Promise<SessionRecord | null> {
     return this.#store.getSession(id);
   }
 
+  getMessage(id: string): Promise<SessionMessage | null> {
+    return this.#store.getMessage(id);
+  }
+
   listMessages(sessionId: string): Promise<SessionMessage[]> {
     return this.#store.listMessages(sessionId);
   }
 
+  async listMessagesPage(
+    sessionId: string,
+    query: MessagePageQuery = {}
+  ): Promise<Page<SessionMessage, string>> {
+    if (this.#store.listMessagesPage !== undefined) {
+      return this.#store.listMessagesPage(sessionId, query);
+    }
+    const messages = (await this.#store.listMessages(sessionId)).filter(
+      (message) => {
+        if (query.role !== undefined && message.role !== query.role) {
+          return false;
+        }
+        if (
+          query.summarized !== undefined &&
+          Boolean(message.summarized) !== query.summarized
+        ) {
+          return false;
+        }
+        return true;
+      }
+    );
+    return pageAfter(messages, query, (message) => message.id);
+  }
+
   async activeMessages(sessionId: string): Promise<SessionMessage[]> {
-    return activeView(await this.#store.listMessages(sessionId));
+    return activeView(await listActiveMessages(this.#store, sessionId));
   }
 
   createSession(input: CreateSessionInput = {}): Promise<SessionRecord> {
-    const record = keptSession(newSessionRecord(input));
-    const created = changeEvent("session.created", record.id, record.createdAt);
+    const record = keptSession(
+      newSessionRecord(input, this.#clock(), this.#id)
+    );
+    const created = changeEvent(
+      "session.created",
+      record.id,
+      record.createdAt,
+      this.#id()
+    );
     return this.#mutation(async (store) => {
       const existing = await store.getSession(record.id);
       if (existing) {
         return existing;
       }
-      await store.commit({ events: [created], putSessions: [record] });
-      return record;
+      try {
+        await store.commit({
+          events: [created],
+          expectedRevision: { [record.id]: null },
+          putSessions: [record],
+        });
+        return record;
+      } catch (error) {
+        if (error instanceof SessionRevisionError) {
+          const raced = await store.getSession(record.id);
+          if (raced) {
+            return raced;
+          }
+        }
+        throw error;
+      }
     });
   }
 
-  updateSession(
-    id: string,
-    patch: UpdateSessionInput
-  ): Promise<SessionRecord | null> {
+  updateSession(id: string, patch: UpdateSessionInput): Promise<SessionRecord> {
     const taken: UpdateSessionInput = {
       ...(patch.status === undefined ? {} : { status: patch.status }),
       ...(patch.title === undefined ? {} : { title: patch.title }),
     };
-    const eventId = generateId();
+    const eventId = this.#id();
     return this.#mutation(async (store) => {
       const current = await store.getSession(id);
       if (!current) {
-        return null;
+        throw new SessionNotFoundError(id);
       }
-      const next = keptSession(patchSessionRecord(current, taken));
+      const expected = current.revision ?? 0;
+      const next = keptSession({
+        ...patchSessionRecord(current, taken, this.#clock()),
+        revision: expected + 1,
+      });
       const changed =
         next.title !== current.title || next.status !== current.status;
       await store.commit({
@@ -121,6 +192,7 @@ export class Sessions {
               ],
             }
           : {}),
+        expectedRevision: { [id]: expected },
         putSessions: [next],
       });
       return next;
@@ -130,46 +202,64 @@ export class Sessions {
   appendMessage(input: CreateMessageInput): Promise<SessionMessage> {
     let message: SessionMessage;
     try {
-      message = keptMessage(newSessionMessage(input));
+      message = keptMessage(newSessionMessage(input, this.#clock(), this.#id));
     } catch (error) {
       return Promise.reject(error);
     }
-    const appended = messagesAppended(message);
-    return this.#mutation(async (store) => {
-      const session = await store.getSession(message.sessionId);
-      if (!session) {
-        throw new Error(`[sessions] unknown session: ${message.sessionId}`);
+    const appended = messagesAppended(message, this.#id());
+    return this.#serialized(async () => {
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          return await this.#transaction(async (store) => {
+            const session = await store.getSession(message.sessionId);
+            if (!session) {
+              throw new SessionNotFoundError(message.sessionId);
+            }
+            const expected = session.revision ?? 0;
+            await store.commit({
+              events: [appended],
+              expectedRevision: { [session.id]: expected },
+              putMessages: [message],
+              putSessions: [touched(session, message)],
+            });
+            return message;
+          });
+        } catch (error) {
+          if (
+            error instanceof SessionRevisionError &&
+            attempt < MAX_APPEND_RETRIES
+          ) {
+            continue;
+          }
+          throw error;
+        }
       }
-      await store.commit({
-        events: [appended],
-        putMessages: [message],
-        putSessions: [touched(session, message)],
-      });
-      return message;
     });
   }
 
   appendMessageIf(
     input: CreateMessageInput,
     admits: (history: readonly SessionMessage[]) => boolean
-  ): Promise<SessionMessage | undefined> {
+  ): Promise<SessionMessage | null> {
     let message: SessionMessage;
     try {
-      message = keptMessage(newSessionMessage(input));
+      message = keptMessage(newSessionMessage(input, this.#clock(), this.#id));
     } catch (error) {
       return Promise.reject(error);
     }
-    const appended = messagesAppended(message);
+    const appended = messagesAppended(message, this.#id());
     return this.#mutation(async (store) => {
       const session = await store.getSession(message.sessionId);
       if (!session) {
-        throw new Error(`[sessions] unknown session: ${message.sessionId}`);
+        throw new SessionNotFoundError(message.sessionId);
       }
-      if (!admits(await store.listMessages(message.sessionId))) {
-        return;
+      if (!admits(await listActiveMessages(store, message.sessionId))) {
+        return null;
       }
+      const expected = session.revision ?? 0;
       await store.commit({
         events: [appended],
+        expectedRevision: { [session.id]: expected },
         putMessages: [message],
         putSessions: [touched(session, message)],
       });
@@ -180,7 +270,7 @@ export class Sessions {
   updateMessage(
     id: string,
     patch: UpdateMessageInput
-  ): Promise<SessionMessage | null> {
+  ): Promise<SessionMessage> {
     let taken: UpdateMessageInput;
     try {
       taken = keptPatch(id, patch);
@@ -190,13 +280,25 @@ export class Sessions {
     return this.#mutation(async (store) => {
       const current = await store.getMessage(id);
       if (!current) {
-        return null;
+        throw new MessageNotFoundError(id);
       }
-      const next = keptMessage(patchSessionMessage(current, taken), {
-        metadata: taken.metadata !== undefined,
-        parts: taken.parts !== undefined,
+      const session = await store.getSession(current.sessionId);
+      if (!session) {
+        throw new SessionNotFoundError(current.sessionId);
+      }
+      const next = keptMessage(
+        patchSessionMessage(current, taken, this.#clock()),
+        {
+          metadata: taken.metadata !== undefined && taken.metadata !== null,
+          parts: taken.parts !== undefined,
+        }
+      );
+      const expected = session.revision ?? 0;
+      await store.commit({
+        expectedRevision: { [session.id]: expected },
+        putMessages: [next],
+        putSessions: [keptSession({ ...session, revision: expected + 1 })],
       });
-      await store.commit({ putMessages: [next] });
       return next;
     });
   }
@@ -206,34 +308,44 @@ export class Sessions {
     let summary: SessionMessage;
     try {
       summary = keptMessage(
-        newSessionMessage({
-          metadata: input.summary.metadata,
-          parts: input.summary.parts,
-          role: "summary",
-          sessionId,
-          status: input.summary.status,
-          summarized: false,
-        })
+        newSessionMessage(
+          {
+            metadata: input.summary.metadata,
+            parts: input.summary.parts,
+            role: "summary",
+            sessionId,
+            status: input.summary.status,
+            summarized: false,
+          },
+          this.#clock(),
+          this.#id
+        )
       );
     } catch (error) {
       return Promise.reject(error);
     }
-    const appended = messagesAppended(summary);
+    const appended = messagesAppended(summary, this.#id());
     return this.#mutation(async (store) => {
       const session = await store.getSession(sessionId);
-      const messages = await store.listMessages(sessionId);
-      const fold = foldSet(messages, messageId);
-      if (!session || fold.length === 0) {
+      if (!session) {
         return null;
       }
+      const messages = await listFoldHistory(store, sessionId, messageId);
+      const fold = foldSet(messages, messageId);
+      if (fold.length === 0) {
+        return null;
+      }
+      const now = this.#clock();
       const folded = fold.map((m) =>
-        keptMessage(patchSessionMessage(m, { summarized: true }), {
+        keptMessage(patchSessionMessage(m, { summarized: true }, now), {
           metadata: false,
           parts: false,
         })
       );
+      const expected = session.revision ?? 0;
       await store.commit({
         events: [appended],
+        expectedRevision: { [session.id]: expected },
         putMessages: [...folded, summary],
         putSessions: [touched(session, summary)],
       });
@@ -271,10 +383,13 @@ function changeEvent(
   return { at: new Date(at).toISOString(), id, sessionId, type };
 }
 
-function messagesAppended(message: SessionMessage): SessionChangeEvent {
+function messagesAppended(
+  message: SessionMessage,
+  id: string = generateId()
+): SessionChangeEvent {
   return {
     at: new Date(message.createdAt).toISOString(),
-    id: generateId(),
+    id,
     messageIds: [message.id],
     sessionId: message.sessionId,
     type: "session.messages.appended",
@@ -287,6 +402,7 @@ function touched(
 ): SessionRecord {
   return keptSession({
     ...session,
+    revision: (session.revision ?? 0) + 1,
     updatedAt: Math.max(session.updatedAt, message.createdAt),
   });
 }
@@ -335,7 +451,10 @@ function keptPatch(id: string, patch: UpdateMessageInput): UpdateMessageInput {
       ...(patch.metadata === undefined
         ? {}
         : {
-            metadata: keptValue(patch.metadata, "metadata") as MessageMetadata,
+            metadata:
+              patch.metadata === null
+                ? null
+                : cloneMetadataPatch(patch.metadata, { label: "metadata" }),
           }),
       ...(patch.parts === undefined
         ? {}
@@ -366,6 +485,20 @@ function withoutUndefined<T extends object>(record: T): T {
   ) as T;
 }
 
+function isHarnessControlMessage(message: SessionMessage): boolean {
+  return (
+    message.role === "system" &&
+    message.parts.length > 0 &&
+    message.parts.every(
+      (part) =>
+        part.type === "harness_session" ||
+        part.type === "harness_activity" ||
+        part.type === "harness_tool" ||
+        part.type === "harness_question"
+    )
+  );
+}
+
 export function messagesToSummarize(
   messages: SessionMessage[],
   messageId: string
@@ -376,7 +509,10 @@ export function messagesToSummarize(
   }
   return messages
     .slice(0, idx)
-    .filter((m) => !m.summarized && m.role !== "summary");
+    .filter(
+      (m) =>
+        !m.summarized && m.role !== "summary" && !isHarnessControlMessage(m)
+    );
 }
 
 function latestActiveSummary(
@@ -384,7 +520,7 @@ function latestActiveSummary(
 ): SessionMessage | undefined {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const m = messages[i];
-    if (m?.role === "summary" && !m.summarized) {
+    if (m !== undefined && m.role === "summary" && !m.summarized) {
       return m;
     }
   }
@@ -409,13 +545,14 @@ export function foldSet(
   return prior ? [prior, ...pending] : pending;
 }
 
-export function newSessionRecord(
+function newSessionRecord(
   input: CreateSessionInput = {},
-  now: number = Date.now()
+  now: number = Date.now(),
+  id: () => string = generateId
 ): SessionRecord {
   return {
     createdAt: now,
-    id: input.id ?? generateId(),
+    id: input.id ?? id(),
     parentMessageId: input.parentMessageId ?? null,
     parentSessionId: input.parentSessionId ?? null,
     ...(input.recursionDepth === undefined
@@ -427,7 +564,7 @@ export function newSessionRecord(
   };
 }
 
-export function patchSessionRecord(
+function patchSessionRecord(
   current: SessionRecord,
   patch: UpdateSessionInput,
   now: number = Date.now()
@@ -440,13 +577,14 @@ export function patchSessionRecord(
   };
 }
 
-export function newSessionMessage(
+function newSessionMessage(
   input: CreateMessageInput,
-  now: number = Date.now()
+  now: number = Date.now(),
+  id: () => string = generateId
 ): SessionMessage {
   return {
     createdAt: now,
-    id: generateId(),
+    id: id(),
     ...(input.metadata === undefined ? {} : { metadata: input.metadata }),
     parts: input.parts,
     role: input.role,
@@ -457,16 +595,27 @@ export function newSessionMessage(
   };
 }
 
-export function patchSessionMessage(
+function patchSessionMessage(
   current: SessionMessage,
   patch: UpdateMessageInput,
-  now: number = Date.now()
+  now: number = systemClock()
 ): SessionMessage {
+  const { metadata: currentMetadata, ...rest } = current;
+  let nextMetadata: MessageMetadata | undefined;
+  if (patch.metadata === undefined) {
+    nextMetadata = currentMetadata;
+  } else if (patch.metadata === null) {
+    nextMetadata = undefined;
+  } else {
+    nextMetadata = mergeMetadata(currentMetadata, patch.metadata, {
+      label: "metadata",
+    });
+  }
   return {
-    ...current,
+    ...rest,
     ...(patch.parts === undefined ? {} : { parts: patch.parts }),
     ...(patch.status === undefined ? {} : { status: patch.status }),
-    ...(patch.metadata === undefined ? {} : { metadata: patch.metadata }),
+    ...(nextMetadata === undefined ? {} : { metadata: nextMetadata }),
     ...(patch.summarized === undefined ? {} : { summarized: patch.summarized }),
     updatedAt: Math.max(current.updatedAt, now),
   };

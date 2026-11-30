@@ -3,11 +3,12 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { ArtifactManager } from "@foundry/artifacts";
+import { Artifacts } from "@foundry/artifacts";
 import { blobFiles } from "@foundry/artifacts/node";
 import { afterEach, expect, it } from "vitest";
+import { artifactBlobs } from "~/database/local-artifacts";
 import { initializeDatabase } from "~/database/open";
-import { artifactBlobs, workspaceStores } from "~/database/stores";
+import { workspaceStores } from "~/database/stores";
 import { stateDatabase } from "~/layout";
 
 const WRITERS = 2;
@@ -33,7 +34,7 @@ async function write(args: (name: string) => readonly string[], go: string) {
       "bun",
       [
         "--no-env-file",
-        resolve("test/helpers/store-writer.ts"),
+        resolve("test/fixtures/store-writer.ts"),
         ...args(`w${String(index)}`),
       ],
       { cwd: resolve("."), stdio: ["ignore", "pipe", "pipe"] }
@@ -106,7 +107,7 @@ it("keeps every write of separate processes over one database file, and what the
       .flat()
       .sort();
 
-    const manager = new ArtifactManager({
+    const manager = new Artifacts({
       files: blobFiles(artifactBlobs(artifacts, SCOPE)),
       store: stores.artifacts,
     });
@@ -135,7 +136,7 @@ it("keeps every write of separate processes over one database file, and what the
     expect(
       registrations.items.map((registration) => registration.source.path).sort()
     ).toEqual([...labels.map((label) => join(roots, label)), shared].sort());
-    const common = await stores.workspaces.findWorkspaceByPath(shared);
+    const common = await stores.workspaces.getWorkspace({ path: shared });
     if (common === null) {
       throw new Error("the shared workspace was not registered");
     }

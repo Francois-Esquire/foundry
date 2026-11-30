@@ -1,12 +1,12 @@
-import type { ModuleCommands, ModuleGatewayContext } from "../registry";
+import type { ModuleCommands, ModuleGatewayContext } from "../modules";
 import type { ModuleRuntimeIdentity } from "./types";
 import { ModuleGatewayError } from "./types";
 
 export async function loadRuntimeGatewayContext(
-  store: Pick<ModuleCommands, "loadGatewayContext">,
+  store: Pick<ModuleCommands, "getGatewayContext">,
   runtime: ModuleRuntimeIdentity
 ): Promise<ModuleGatewayContext> {
-  const context = await store.loadGatewayContext(runtime.installationId);
+  const context = await store.getGatewayContext(runtime.installationId);
   if (context === null) {
     throw staleRuntime(runtime, "Installation does not exist");
   }
@@ -21,7 +21,7 @@ export async function loadRuntimeGatewayContext(
 }
 
 export async function admitRuntimeContext(
-  store: Pick<ModuleCommands, "loadGatewayContext">,
+  store: Pick<ModuleCommands, "getGatewayContext">,
   runtime: ModuleRuntimeIdentity
 ): Promise<ModuleGatewayContext> {
   const context = await loadRuntimeGatewayContext(store, runtime);
@@ -32,7 +32,7 @@ export async function admitRuntimeContext(
   return context;
 }
 
-export function staleRuntime(
+function staleRuntime(
   runtime: ModuleRuntimeIdentity,
   detail: string
 ): ModuleGatewayError {

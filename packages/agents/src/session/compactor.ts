@@ -1,16 +1,14 @@
-import { isDeepStrictEqual } from "node:util";
-
 import type { LanguageModel, ModelMessage } from "ai";
-
 import { generateText, pruneMessages } from "ai";
-
 import type { TokenCounter } from "../contexts/types";
+import type { SessionMessage } from "../schema";
 import type { SessionStore } from "../store";
 import { toModelMessages } from "./converter";
+import { isDeepStrictEqual } from "./equal";
+import { listFoldHistory } from "./queries";
 import { stringifyValue } from "./serialize";
 import type { SummarizeResult } from "./sessions";
 import { foldSet, Sessions } from "./sessions";
-import type { SessionMessage } from "./types";
 
 type ModelMessagePart = Exclude<ModelMessage["content"], string>[number];
 
@@ -101,7 +99,7 @@ export async function compact(
   sessionId: string,
   messageId: string
 ): Promise<SummarizeResult | null> {
-  const history = await store.listMessages(sessionId);
+  const history = await listFoldHistory(store, sessionId, messageId);
   const fold = foldSet(history, messageId);
   if (fold.length === 0) {
     return null;
@@ -111,7 +109,10 @@ export async function compact(
   const commit = async (
     view: SessionStore
   ): Promise<SummarizeResult | null> => {
-    const current = foldSet(await view.listMessages(sessionId), messageId);
+    const current = foldSet(
+      await listFoldHistory(view, sessionId, messageId),
+      messageId
+    );
     if (!isDeepStrictEqual(current, fold)) {
       return null;
     }

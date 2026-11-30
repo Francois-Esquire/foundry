@@ -1,24 +1,22 @@
-import type { ModelMessage, Output, ProviderMetadata } from "ai";
-
+import type { Authorization } from "@foundry/authorization";
+import type { AgentModel, ModelRoute } from "@foundry/core/agents";
 import type {
-  LoopAgent,
-  TurnCallSettings,
-  TurnContext,
-} from "../agents/loop-agent";
-import { TURN_SETTINGS } from "../agents/loop-agent";
-import type { Mesh } from "../agents/mesh";
-import { createMesh } from "../agents/mesh";
-import type { AgentModel, ModelRoute } from "../agents/model";
-import type { AgentCompatibilityRegistry } from "../agents/registry";
-import { createAgentCompatibilityRegistry } from "../agents/registry";
-import type { AgentAuthorizer } from "../authorization/authorization";
+  ModelMessage,
+  Output,
+  ProviderMetadata,
+  StopCondition,
+  ToolSet,
+} from "ai";
+import { stepCountIs } from "ai";
 import { effectiveLimit, resolveBudget } from "../contexts/budget";
 import { cacheDirectivesFor, mergeProviderOptions } from "../contexts/cache";
 import { estimatingCounter } from "../contexts/counter";
 import type { SessionWindowOptions, WindowModel } from "../contexts/types";
+import type { SessionMessage, SessionPart, SessionRole } from "../schema";
 import type { Summarizer } from "../session/compactor";
 import { maybeCompact } from "../session/compactor";
 import {
+  InvalidApprovalResponseError,
   toModelMessages,
   validateApprovalResponse,
 } from "../session/converter";
@@ -27,27 +25,37 @@ import type {
   SessionStream,
   StreamHandlers,
 } from "../session/events";
+import { listActiveMessages } from "../session/queries";
 import { Sessions } from "../session/sessions";
-import type {
-  SessionMessage,
-  SessionPart,
-  SessionRole,
-} from "../session/types";
 import type { SessionStore } from "../store";
-import { InMemorySessionStore } from "../store/memory";
-import { composeTools } from "../tools/compose";
+import { MemorySessionStore } from "../store/memory";
 import type { AgentHarnessSettings } from "./agent-harness";
 import { AgentHarness } from "./agent-harness";
+import { validateMaxBuffer } from "./event-queue";
+import type { LoopAgent, TurnCallSettings, TurnContext } from "./loop-agent";
+import { TURN_SETTINGS } from "./loop-agent";
+import type { PartPolicy } from "./part-policy";
+import {
+  compactPartPolicy,
+  mergePartPolicy,
+  resolveTurnDeadline,
+} from "./part-policy";
+import { isDeferredQuestionResult, isHarnessQuestionTool } from "./question";
 import type { StreamSource } from "./stream-transform";
 import { transformStream } from "./stream-transform";
+import type { TurnLease } from "./turn-gate";
+import { createTurnLeaseScope } from "./turn-gate";
 
-export type SessionHarnessSettings = AgentHarnessSettings & {
-  store?: SessionStore;
-  registry?: AgentCompatibilityRegistry;
-  mesh?: Mesh;
-  nodeId?: string;
-  compaction?: CompactionSettings;
-};
+export type SessionHarnessSettings = AgentHarnessSettings &
+  PartPolicy & {
+    checkpointSteps?: boolean;
+    clock?: () => number;
+    compaction?: CompactionSettings;
+    maxBuffer?: number;
+    store?: SessionStore;
+    turnBudgetMs?: number;
+    turnLease?: TurnLease;
+  };
 
 export interface CompactionSettings {
   keepTokens?: number;
@@ -60,63 +68,93 @@ const DEFAULT_COMPACTION_HIGH_WATER = 0.8;
 
 export type TurnOptions<OUTPUT extends Output.Output = never> =
   TurnCallSettings<OUTPUT> &
-    StreamHandlers & {
+    StreamHandlers &
+    PartPolicy & {
+      deadlineMs?: number;
+      maxBuffer?: number;
       signal?: AbortSignal;
+      turnBudgetMs?: number;
     };
 
 export class SessionHarness {
   readonly agent: LoopAgent;
   readonly model: AgentModel;
   readonly route: ModelRoute;
-  readonly policy: AgentAuthorizer;
+  readonly authorization: Authorization;
   readonly agentId: string;
   readonly agentGeneration?: number;
   readonly sessionId: string;
   readonly store: SessionStore;
-  readonly registry: AgentCompatibilityRegistry;
-  readonly mesh: Mesh;
-  readonly nodeId: string;
   readonly #harness: AgentHarness;
   readonly #sessions: Sessions;
   readonly #compaction: CompactionSettings | undefined;
+  readonly #checkpointSteps: boolean;
+  readonly #clock: () => number;
+  readonly #maxBuffer: number | undefined;
+  readonly #partPolicy: PartPolicy | undefined;
+  readonly #turnBudgetMs: number | undefined;
+  readonly #turnLease: TurnLease | undefined;
+  readonly #activeTurns = new Set<{
+    readonly controller: AbortController;
+    readonly done: Promise<unknown>;
+  }>();
+  #lifecycle: "open" | "detached" | "closed" = "open";
   #sessionReady: Promise<void> | undefined;
+  readonly #baseStopWhen:
+    | StopCondition<ToolSet>
+    | StopCondition<ToolSet>[]
+    | undefined;
+  readonly #questionToolNames: ReadonlySet<string>;
   readonly #baseProviderOptions:
     | Record<string, Record<string, unknown>>
     | undefined;
 
   constructor(settings: SessionHarnessSettings, context?: TurnContext) {
     const {
-      store = new InMemorySessionStore(),
-      registry = createAgentCompatibilityRegistry(),
-      mesh = createMesh({ registry, store }),
-      nodeId = "primary",
+      checkpointSteps = false,
+      clock = Date.now,
       compaction,
-      tools,
+      externalizePart,
+      maxBuffer,
+      maxPartBytes,
+      redactToolPart,
+      store = new MemorySessionStore(),
+      turnBudgetMs,
+      turnLease,
       ...harnessSettings
     } = settings;
 
     const harness = new AgentHarness(
-      {
-        ...harnessSettings,
-        allowSystemInMessages: true,
-        tools: composeTools(tools, mesh.tools(nodeId)),
-      },
+      { ...harnessSettings, allowSystemInMessages: true },
       context
     );
     this.#harness = harness;
     this.agent = harness.agent;
     this.model = harness.model;
     this.route = harness.route;
-    this.policy = harness.policy;
+    this.authorization = harness.authorization;
     this.agentId = harness.agentId;
     this.agentGeneration = harness.agentGeneration;
     this.sessionId = harness.sessionId;
     this.store = store;
-    this.#sessions = new Sessions({ store });
-    this.registry = registry;
-    this.mesh = mesh;
-    this.nodeId = nodeId;
+    this.#sessions = new Sessions({ clock, store });
     this.#compaction = compaction;
+    this.#checkpointSteps = checkpointSteps;
+    this.#clock = clock;
+    this.#maxBuffer = maxBuffer;
+    this.#partPolicy = compactPartPolicy({
+      externalizePart,
+      maxPartBytes,
+      redactToolPart,
+    });
+    this.#turnBudgetMs = turnBudgetMs;
+    this.#turnLease = turnLease;
+    this.#baseStopWhen = settings.stopWhen;
+    this.#questionToolNames = new Set(
+      Object.entries(settings.tools ?? {})
+        .filter(([, tool]) => isHarnessQuestionTool(tool))
+        .map(([name]) => name)
+    );
     this.#baseProviderOptions = settings.providerOptions;
   }
 
@@ -124,67 +162,208 @@ export class SessionHarness {
     input: SessionInput,
     options: TurnOptions<OUTPUT> = {}
   ): SessionStream<OUTPUT> {
-    let appended = false;
-
-    const started = (async () => {
-      const inputParts = normalizeInput(input);
-      await this.#validateApprovalResponses(inputParts);
-      await this.#ensureSession();
-      await this.#sessions.appendMessage({
-        parts: inputParts,
-        role: inputRole(inputParts),
-        sessionId: this.sessionId,
-      });
-      appended = true;
-      await this.#maybeCompact();
-      const history = await this.#sessions.activeMessages(this.sessionId);
-      const messages = await toModelMessages(history, this.agent.tools);
-      const providerOptions = this.#applyCacheDirectives(
-        messages,
-        options.providerOptions
-      );
-
-      return this.#harness.stream<OUTPUT>({
-        abortSignal: options.signal,
-        messages,
-        ...turnSettings(options),
-        ...(providerOptions ? { providerOptions } : {}),
-      });
-    })();
-    const source: StreamSource = started.then(({ parts }) => parts);
-
-    const commit = (message: SessionMessage): Promise<SessionMessage> => {
-      const { sessionId } = this;
-      if (!appended) {
-        return Promise.resolve({ ...message, sessionId });
-      }
-      return this.#sessions.appendMessage({
-        metadata: message.metadata,
-        parts: message.parts,
-        role: "assistant",
-        sessionId,
-        status: message.status,
-      });
-    };
-
-    return transformStream(source, {
-      commit,
-      handlers: options,
-      model: this.route,
-      sessionId: this.sessionId,
-      ...(options.output ? { output: options.output } : {}),
-      result: started.then(
-        ({ result }) => result,
-        () => undefined
-      ),
-    });
+    return this.#streamTurn(input, options, false);
   }
 
   generate<OUTPUT extends Output.Output = never>(
     input: SessionInput,
     options: TurnOptions<OUTPUT> = {}
   ): Promise<SessionMessage> {
-    return this.stream(input, options).message;
+    return this.#streamTurn(input, options, true).message;
+  }
+
+  #streamTurn<OUTPUT extends Output.Output = never>(
+    input: SessionInput,
+    options: TurnOptions<OUTPUT>,
+    discardEvents: boolean
+  ): SessionStream<OUTPUT> {
+    if (this.#lifecycle === "closed") {
+      throw new Error("Session harness is closed.");
+    }
+    if (this.#lifecycle === "detached") {
+      throw new Error("Session harness is detached.");
+    }
+
+    const turnController = new AbortController();
+    const signal = options.signal
+      ? AbortSignal.any([turnController.signal, options.signal])
+      : turnController.signal;
+    const deadlineMs = resolveTurnDeadline(
+      this.#clock,
+      options.deadlineMs,
+      options.turnBudgetMs ?? this.#turnBudgetMs
+    );
+    const partPolicy = mergePartPolicy(this.#partPolicy, options);
+    const maxBuffer = validateMaxBuffer(options.maxBuffer ?? this.#maxBuffer);
+
+    let appended = false;
+    let budgetYielded = false;
+    let checkpointedId: string | undefined;
+    const lease = createTurnLeaseScope(
+      this.#turnLease,
+      this.#clock,
+      (error) => {
+        turnController.abort(error);
+      }
+    );
+
+    const started = (async () => {
+      signal.throwIfAborted();
+      await lease.acquire(this.sessionId, signal);
+      const inputParts = normalizeInput(input);
+      await this.#validateApprovalResponses(inputParts);
+      await this.#ensureSession();
+      lease.assertActive();
+      await this.#sessions.appendMessage({
+        parts: inputParts,
+        role: inputRole(inputParts),
+        sessionId: this.sessionId,
+      });
+      appended = true;
+      if (!signal.aborted) {
+        await this.#maybeCompact();
+      }
+      const history = await this.#sessions.activeMessages(this.sessionId);
+      const messages = await toModelMessages(history, this.agent.tools);
+      const providerOptions = this.#applyCacheDirectives(
+        messages,
+        options.providerOptions
+      );
+      const callSettings = turnSettings(options);
+      const stopWhen = composeStopConditions(
+        callSettings.stopWhen ?? this.#baseStopWhen,
+        this.#clock,
+        deadlineMs,
+        this.#questionToolNames,
+        () => {
+          budgetYielded = true;
+        }
+      );
+
+      return await this.#harness.stream<OUTPUT>({
+        abortSignal: signal,
+        messages,
+        ...callSettings,
+        ...(stopWhen === undefined ? {} : { stopWhen }),
+        ...(providerOptions ? { providerOptions } : {}),
+      });
+    })();
+    const source: StreamSource = started.then(({ parts }) => parts);
+
+    const checkpoint = this.#checkpointSteps
+      ? async (
+          snapshot: SessionMessage
+        ): Promise<SessionMessage | undefined> => {
+          if (!appended) {
+            return undefined;
+          }
+          lease.assertActive();
+          if (checkpointedId === undefined) {
+            const saved = await this.#sessions.appendMessage({
+              metadata: snapshot.metadata,
+              parts: snapshot.parts,
+              role: "assistant",
+              sessionId: this.sessionId,
+              status: "streaming",
+            });
+            checkpointedId = saved.id;
+            return saved;
+          }
+          const updated = await this.#sessions.updateMessage(checkpointedId, {
+            metadata: snapshot.metadata,
+            parts: snapshot.parts,
+            status: "streaming",
+          });
+          return updated ?? undefined;
+        }
+      : undefined;
+
+    const commit = async (message: SessionMessage): Promise<SessionMessage> => {
+      const { sessionId } = this;
+      try {
+        await started.catch(() => undefined);
+        if (!appended) {
+          return { ...message, sessionId };
+        }
+        lease.assertActive();
+        if (checkpointedId !== undefined) {
+          const updated = await this.#sessions.updateMessage(checkpointedId, {
+            metadata: message.metadata,
+            parts: message.parts,
+            status: message.status,
+          });
+          if (updated !== null) {
+            return updated;
+          }
+        }
+        return await this.#sessions.appendMessage({
+          metadata: message.metadata,
+          parts: message.parts,
+          role: "assistant",
+          sessionId,
+          status: message.status,
+        });
+      } finally {
+        await lease.release();
+      }
+    };
+
+    const sessionStream = transformStream(source, {
+      ...(checkpoint === undefined ? {} : { checkpoint }),
+      clock: this.#clock,
+      commit,
+      ...(discardEvents ? { discardEvents: true } : {}),
+      handlers: options,
+      isQuestionTool: (toolName) => this.#questionToolNames.has(toolName),
+      isYielded: () => budgetYielded,
+      ...(maxBuffer === undefined ? {} : { maxBuffer }),
+      model: this.route,
+      onCancel: () => {
+        turnController.abort(new Error("Session stream cancelled."));
+      },
+      ...(options.output ? { output: options.output } : {}),
+      ...(partPolicy === undefined ? {} : { partPolicy }),
+      result: started.then(
+        ({ result }) => result,
+        () => undefined
+      ),
+      sessionId: this.sessionId,
+      signal,
+    });
+
+    const active = {
+      controller: turnController,
+      done: sessionStream.message.then(
+        () => undefined,
+        () => undefined
+      ),
+    };
+    this.#activeTurns.add(active);
+    active.done.finally(() => {
+      this.#activeTurns.delete(active);
+    });
+
+    return sessionStream;
+  }
+
+  async detach(): Promise<void> {
+    if (this.#lifecycle === "open") {
+      this.#lifecycle = "detached";
+    }
+    await this.#drainTurns("Session harness detached.");
+  }
+
+  async close(): Promise<void> {
+    this.#lifecycle = "closed";
+    await this.#drainTurns("Session harness closed.");
+  }
+
+  async #drainTurns(reason: string): Promise<void> {
+    const active = [...this.#activeTurns];
+    for (const turn of active) {
+      turn.controller.abort(new Error(reason));
+    }
+    await Promise.allSettled(active.map((turn) => turn.done));
   }
 
   #applyCacheDirectives(
@@ -252,9 +431,22 @@ export class SessionHarness {
     if (responses.length === 0) {
       return;
     }
-    const history = await this.store.listMessages(this.sessionId);
+    const active = await listActiveMessages(this.store, this.sessionId);
+    let full: SessionMessage[] | undefined;
     for (const response of responses) {
-      validateApprovalResponse(history, response);
+      try {
+        validateApprovalResponse(active, response);
+      } catch (error) {
+        if (
+          error instanceof InvalidApprovalResponseError &&
+          error.message.startsWith("No pending approval request")
+        ) {
+          full ??= await this.store.listMessages(this.sessionId);
+          validateApprovalResponse(full, response);
+          continue;
+        }
+        throw error;
+      }
     }
   }
 
@@ -273,6 +465,52 @@ export class SessionHarness {
       await this.#sessions.createSession({ id: this.sessionId });
     }
   }
+}
+
+const DEFAULT_MAX_STEPS = 20;
+
+function initialStopConditions(
+  existing: StopCondition<ToolSet> | StopCondition<ToolSet>[] | undefined
+): StopCondition<ToolSet>[] {
+  if (existing === undefined) {
+    return [stepCountIs(DEFAULT_MAX_STEPS)];
+  }
+  return Array.isArray(existing) ? [...existing] : [existing];
+}
+
+function composeStopConditions(
+  existing: StopCondition<ToolSet> | StopCondition<ToolSet>[] | undefined,
+  clock: () => number,
+  deadlineMs: number | undefined,
+  questionToolNames: ReadonlySet<string>,
+  onBudgetYield: () => void
+): StopCondition<ToolSet> | StopCondition<ToolSet>[] | undefined {
+  if (deadlineMs === undefined && questionToolNames.size === 0) {
+    return existing;
+  }
+  const list = initialStopConditions(existing);
+  if (questionToolNames.size > 0) {
+    list.push(({ steps }) => {
+      const last = steps.at(-1);
+      return (
+        last?.toolResults?.some(
+          (result) =>
+            questionToolNames.has(result.toolName) &&
+            isDeferredQuestionResult(result.output)
+        ) ?? false
+      );
+    });
+  }
+  if (deadlineMs !== undefined) {
+    list.push(() => {
+      if (clock() >= deadlineMs) {
+        onBudgetYield();
+        return true;
+      }
+      return false;
+    });
+  }
+  return list.length === 1 ? list[0] : list;
 }
 
 function turnSettings<OUTPUT extends Output.Output>(

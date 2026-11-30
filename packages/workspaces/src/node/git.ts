@@ -4,29 +4,21 @@ import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { byCodeUnit } from "@foundry/lib/ordering";
 import { errorCode } from "../errors";
-import type { WorkspaceExtension } from "../types";
+import type { WorkspaceExtension } from "../extension";
+import type { WorkspaceGit, WorkspaceWorktree, WorktreeOptions } from "../git";
+import type { GitPathStatus, GitSnapshot } from "../source-adapter";
+
+export type {
+  WorkspaceGit,
+  WorkspaceWorktree,
+  WorktreeOptions,
+} from "../git";
+export type { GitPathStatus, GitSnapshot } from "../source-adapter";
 
 const WORKTREE_PREFIX_PATTERN = /^worktree /;
 const BRANCH_PREFIX_PATTERN = /^branch refs\/heads\//;
 const BRANCH_HEAD_PREFIX = "# branch.head ";
 const MAX_GIT_OUTPUT_BYTES = 64 * 1024 * 1024;
-
-export interface GitPathStatus {
-  readonly path: string;
-  readonly staged: boolean;
-  readonly unstaged: boolean;
-  readonly untracked: boolean;
-}
-
-export type GitSnapshot =
-  | { readonly kind: "none" }
-  | { readonly kind: "unavailable"; readonly reason: string }
-  | {
-      readonly kind: "repository";
-      readonly branch: string | null;
-      readonly detached: boolean;
-      readonly paths: readonly GitPathStatus[];
-    };
 
 export type GitRun = (cwd: string, args: readonly string[]) => Promise<string>;
 
@@ -34,13 +26,7 @@ export interface GitOptions {
   readonly run?: GitRun;
 }
 
-export interface WorktreeOptions {
-  readonly base: string;
-  readonly branch?: string;
-  readonly home?: string;
-}
-
-class GitExecError extends Error {
+export class GitExecError extends Error {
   readonly code: string | undefined;
   readonly exitCode: number | null;
   readonly stderr: string;
@@ -116,7 +102,7 @@ function execGit(cwd: string, args: readonly string[]): Promise<string> {
 
 const cut = new WeakSet<Worktree>();
 
-export class Git {
+export class Git implements WorkspaceGit {
   readonly root: string;
   protected readonly run: GitRun;
 
@@ -133,18 +119,19 @@ export class Git {
     root: string,
     options: GitOptions = {}
   ): Promise<Git | null> {
-    if (!(await Git.isRepository(root))) {
+    if (!(await Git.isRepository(root, options))) {
       return null;
     }
     return new Git(root, options);
   }
 
-  static async isRepository(root: string): Promise<boolean> {
+  static async isRepository(
+    root: string,
+    options: GitOptions = {}
+  ): Promise<boolean> {
+    const run = options.run ?? execGit;
     try {
-      const output = await execGit(root, [
-        "rev-parse",
-        "--is-inside-work-tree",
-      ]);
+      const output = await run(root, ["rev-parse", "--is-inside-work-tree"]);
       return output.trim() === "true";
     } catch {
       return false;
@@ -154,7 +141,7 @@ export class Git {
   async status(): Promise<GitSnapshot> {
     let toplevel: string;
     try {
-      const output = await execGit(this.root, [
+      const output = await this.run(this.root, [
         "rev-parse",
         "--is-inside-work-tree",
         "--show-toplevel",
@@ -174,7 +161,7 @@ export class Git {
       const [repositoryRoot, workspaceRoot, porcelain] = await Promise.all([
         realpath(toplevel),
         realpath(this.root),
-        execGit(this.root, [
+        this.run(this.root, [
           "status",
           "--porcelain=v2",
           "-z",
@@ -196,7 +183,7 @@ export class Git {
 
   async hasBranch(name: string): Promise<boolean> {
     try {
-      await execGit(this.root, [
+      await this.run(this.root, [
         "show-ref",
         "--verify",
         "--quiet",
@@ -204,7 +191,7 @@ export class Git {
       ]);
       return true;
     } catch (error) {
-      if (error instanceof GitExecError && error.exitCode === 1) {
+      if (isExitCodeOne(error)) {
         return false;
       }
       throw error;
@@ -272,7 +259,7 @@ export class Git {
   }
 }
 
-export class Worktree extends Git {
+export class Worktree extends Git implements WorkspaceWorktree {
   readonly repository: string;
   readonly branch: string | null;
 
@@ -308,7 +295,8 @@ export function git(
   options: GitOptions = {}
 ): WorkspaceExtension<never, unknown, Partial<GitCapabilities>> {
   return {
-    applies: (registration) => Git.isRepository(registration.source.path),
+    applies: (registration) =>
+      Git.isRepository(registration.source.path, options),
     attach: ({ registration }) => ({
       capabilities: { git: Git.at(registration.source.path, options) },
     }),
@@ -316,23 +304,52 @@ export function git(
   };
 }
 
+function isExitCodeOne(error: unknown): boolean {
+  if (error instanceof GitExecError) {
+    return error.exitCode === 1;
+  }
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "exitCode" in error &&
+    (error as { readonly exitCode: unknown }).exitCode === 1
+  );
+}
+
+function stringField(
+  value: object,
+  key: "code" | "stderr"
+): string | undefined {
+  if (!(key in value)) {
+    return undefined;
+  }
+  const field: unknown = Reflect.get(value, key);
+  return typeof field === "string" ? field : undefined;
+}
+
 async function isOutsideRepository(
   root: string,
   error: unknown
 ): Promise<boolean> {
-  if (!(error instanceof GitExecError)) {
+  if (typeof error !== "object" || error === null) {
     return false;
   }
-  if (error.code === "ENOTDIR") {
+  const code =
+    error instanceof GitExecError ? error.code : stringField(error, "code");
+  const stderr =
+    error instanceof GitExecError
+      ? error.stderr
+      : (stringField(error, "stderr") ?? "");
+  if (code === "ENOTDIR") {
     return true;
   }
-  if (error.code === "ENOENT") {
+  if (code === "ENOENT") {
     return !(await directoryExists(root));
   }
-  const stderr = error.stderr.toLowerCase();
+  const lower = stderr.toLowerCase();
   return (
-    stderr.includes("not a git repository") ||
-    stderr.includes("must be run in a work tree")
+    lower.includes("not a git repository") ||
+    lower.includes("must be run in a work tree")
   );
 }
 

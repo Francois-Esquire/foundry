@@ -1,22 +1,38 @@
+import type { Page } from "@foundry/core/pagination";
+import { pageFromRows, pageLimit } from "@foundry/lib/pagination";
 import {
   assertScope,
-  batches,
   replacing,
-  SQLITE_MAX_PARAMETERS,
+  resolveMaxParameters,
+  rowBatches,
   type SqliteDatabase,
   type SqliteTransaction,
   storableText,
 } from "@foundry/lib/sqlite";
 import { Turns } from "@foundry/lib/turns";
 import type { SQL } from "drizzle-orm";
-import { and, desc, eq, getTableColumns, inArray, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  getTableColumns,
+  gt,
+  inArray,
+  isNull,
+  or,
+  sql,
+} from "drizzle-orm";
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 
+import { SessionRevisionError } from "../errors";
 import type { SessionMessage, SessionRecord } from "../schema";
-import type { SessionStore, SessionStoreWrite } from "./index";
-import { messageOf, sessionOf } from "./sqlite-decode";
-import type { SessionRow, UnplacedMessageRow } from "./sqlite-rows";
-import { captured, owned } from "./sqlite-rows";
+import type {
+  MessagePageQuery,
+  SessionStore,
+  SessionStoreWrite,
+} from "./index";
+import type { SessionRow, UnplacedMessageRow } from "./sqlite/rows";
+import { captured, messageOf, owned, sessionOf } from "./sqlite/rows";
 import { agentMessages, agentSessions } from "./tables";
 
 export type SessionDatabase = SqliteDatabase;
@@ -30,6 +46,7 @@ export type SessionTransaction = SqliteTransaction;
 
 export interface SqliteSessionStoreOptions {
   readonly database: SessionDatabase;
+  readonly maxParameters?: number;
   readonly onCommit?: (
     transaction: SessionTransaction,
     write: SessionStoreWrite
@@ -53,6 +70,7 @@ const sessionColumns = {
   parentMessageId: raw(agentSessions.parentMessageId),
   parentSessionId: raw(agentSessions.parentSessionId),
   recursionDepth: raw(agentSessions.recursionDepth),
+  revision: raw(agentSessions.revision),
   status: raw(agentSessions.status),
   title: raw(agentSessions.title),
   updatedAt: raw(agentSessions.updatedAt),
@@ -90,6 +108,7 @@ const REENTRY =
 
 export class SqliteSessionStore implements SessionStore {
   readonly #database: SessionDatabase;
+  readonly #maxParameters: number;
   readonly #scope: string;
   readonly #onCommit: SqliteSessionStoreOptions["onCommit"];
   readonly #turns = new Turns(REENTRY);
@@ -97,6 +116,7 @@ export class SqliteSessionStore implements SessionStore {
   constructor(options: SqliteSessionStoreOptions) {
     assertScope(options.scope);
     this.#database = options.database;
+    this.#maxParameters = resolveMaxParameters(options.maxParameters);
     this.#scope = options.scope;
     this.#onCommit = options.onCommit;
   }
@@ -110,6 +130,9 @@ export class SqliteSessionStore implements SessionStore {
     }
     return this.#turns.run(() =>
       this.#database.transaction(async (transaction) => {
+        if (taken.expectedRevision !== undefined) {
+          await this.#checkRevisions(transaction, taken.expectedRevision);
+        }
         await this.#putSessions(transaction, taken.sessions);
         await this.#putMessages(transaction, taken.messages);
         await this.#onCommit?.(transaction, taken.write);
@@ -123,6 +146,7 @@ export class SqliteSessionStore implements SessionStore {
         work(
           new SqliteSessionStore({
             database: transaction,
+            maxParameters: this.#maxParameters,
             scope: this.#scope,
             ...(this.#onCommit === undefined
               ? {}
@@ -151,9 +175,11 @@ export class SqliteSessionStore implements SessionStore {
   getSessions(ids: readonly string[]): Promise<SessionRecord[]> {
     return this.#turns.run(async () => {
       const sessions: SessionRecord[] = [];
-      for (const batch of batches(
+      for (const batch of rowBatches(
         [...new Set(ids.filter(storableText))],
-        SQLITE_MAX_PARAMETERS - 1
+        1,
+        this.#maxParameters,
+        1
       )) {
         const rows = await this.#database
           .select(sessionColumns)
@@ -175,9 +201,11 @@ export class SqliteSessionStore implements SessionStore {
   ): Promise<Map<string, MessageTally>> {
     return this.#turns.run(async () => {
       const tallies = new Map<string, MessageTally>();
-      for (const batch of batches(
+      for (const batch of rowBatches(
         [...new Set(sessionIds.filter(storableText))],
-        SQLITE_MAX_PARAMETERS - 1
+        1,
+        this.#maxParameters,
+        1
       )) {
         const rows = await this.#database
           .select({
@@ -219,6 +247,54 @@ export class SqliteSessionStore implements SessionStore {
     });
   }
 
+  getMessages(ids: readonly string[]): Promise<SessionMessage[]> {
+    return this.#turns.run(async () => {
+      const messages: SessionMessage[] = [];
+      for (const batch of rowBatches(
+        [...new Set(ids.filter(storableText))],
+        1,
+        this.#maxParameters,
+        1
+      )) {
+        const rows = await this.#database
+          .select(messageColumns)
+          .from(agentMessages)
+          .where(
+            and(
+              eq(agentMessages.scope, this.#scope),
+              inArray(agentMessages.id, batch)
+            )
+          );
+        messages.push(...rows.map((row) => messageOf(row, this.#scope)));
+      }
+      return messages;
+    });
+  }
+
+  listActiveMessages(sessionId: string): Promise<SessionMessage[]> {
+    return this.#turns.run(async () => {
+      if (!storableText(sessionId)) {
+        return [];
+      }
+      const unsummarized = or(
+        isNull(agentMessages.summarized),
+        eq(agentMessages.summarized, false)
+      );
+      const rows = await this.#database
+        .select(messageColumns)
+        .from(agentMessages)
+        .where(
+          and(
+            eq(agentMessages.scope, this.#scope),
+            eq(agentMessages.sessionId, sessionId),
+            unsummarized
+          )
+        )
+        .orderBy(agentMessages.position);
+      return rows.map((row) => messageOf(row, this.#scope));
+    });
+  }
+
   listMessages(sessionId: string): Promise<SessionMessage[]> {
     return this.#turns.run(async () => {
       if (!storableText(sessionId)) {
@@ -238,13 +314,97 @@ export class SqliteSessionStore implements SessionStore {
     });
   }
 
+  listMessagesPage(
+    sessionId: string,
+    query: MessagePageQuery = {}
+  ): Promise<Page<SessionMessage, string>> {
+    return this.#turns.run(async () => {
+      const limit = pageLimit(query.limit);
+      if (!storableText(sessionId)) {
+        if (query.cursor !== undefined) {
+          throw new RangeError("Page cursor is invalid");
+        }
+        return { items: [] };
+      }
+      const conditions = messagePageConditions(this.#scope, sessionId, query);
+      if (query.cursor !== undefined) {
+        const position = await this.#cursorPosition(conditions, query.cursor);
+        conditions.push(gt(agentMessages.position, position));
+      }
+      const rows = await this.#database
+        .select(messageColumns)
+        .from(agentMessages)
+        .where(and(...conditions))
+        .orderBy(agentMessages.position)
+        .limit(limit + 1);
+      const items = rows.map((row) => messageOf(row, this.#scope));
+      return pageFromRows(items, limit, undefined, (message) => message.id);
+    });
+  }
+
+  async #cursorPosition(
+    conditions: readonly SQL[],
+    cursor: string
+  ): Promise<number> {
+    if (!storableText(cursor)) {
+      throw new RangeError("Page cursor is invalid");
+    }
+    const [anchor] = await this.#database
+      .select({ position: agentMessages.position })
+      .from(agentMessages)
+      .where(and(...conditions, eq(agentMessages.id, cursor)));
+    if (anchor === undefined) {
+      throw new RangeError("Page cursor is invalid");
+    }
+    return anchor.position;
+  }
+
+  async #checkRevisions(
+    transaction: SessionTransaction,
+    expectedRevision: Readonly<Record<string, number | null>>
+  ): Promise<void> {
+    const entries = Object.entries(expectedRevision);
+    if (entries.length === 0) {
+      return;
+    }
+    const current = new Map<string, number>();
+    for (const batch of rowBatches(
+      entries.map(([id]) => id),
+      1,
+      this.#maxParameters,
+      1
+    )) {
+      const rows = await transaction
+        .select({ id: agentSessions.id, revision: agentSessions.revision })
+        .from(agentSessions)
+        .where(
+          and(
+            eq(agentSessions.scope, this.#scope),
+            inArray(agentSessions.id, batch)
+          )
+        );
+      for (const row of rows) {
+        current.set(row.id, row.revision ?? 0);
+      }
+    }
+    for (const [sessionId, expected] of entries) {
+      const actual = current.has(sessionId)
+        ? (current.get(sessionId) ?? 0)
+        : null;
+      if (actual !== expected) {
+        throw new SessionRevisionError(sessionId, expected, actual);
+      }
+    }
+  }
+
   async #putSessions(
     transaction: SessionTransaction,
     rows: readonly SessionRow[]
   ): Promise<void> {
-    for (const batch of batches(
+    for (const batch of rowBatches(
       rows,
-      SQLITE_MAX_PARAMETERS / SESSION_COLUMNS
+      SESSION_COLUMNS,
+      this.#maxParameters
     )) {
       await transaction
         .insert(agentSessions)
@@ -278,9 +438,10 @@ export class SqliteSessionStore implements SessionStore {
       placements.set(row.id, { position, sessionId: row.sessionId });
       placed.set(row.id, { ...row, position });
     }
-    for (const batch of batches(
+    for (const batch of rowBatches(
       [...placed.values()],
-      SQLITE_MAX_PARAMETERS / MESSAGE_COLUMNS
+      MESSAGE_COLUMNS,
+      this.#maxParameters
     )) {
       await transaction
         .insert(agentMessages)
@@ -300,7 +461,12 @@ export class SqliteSessionStore implements SessionStore {
       string,
       { position: number; sessionId: string }
     >();
-    for (const batch of batches([...new Set(ids)], SQLITE_MAX_PARAMETERS - 1)) {
+    for (const batch of rowBatches(
+      [...new Set(ids)],
+      1,
+      this.#maxParameters,
+      1
+    )) {
       const found = await transaction
         .select(placementColumns)
         .from(agentMessages)
@@ -344,3 +510,29 @@ export class SqliteSessionStore implements SessionStore {
 
 const SESSION_COLUMNS = Object.keys(getTableColumns(agentSessions)).length;
 const MESSAGE_COLUMNS = Object.keys(getTableColumns(agentMessages)).length;
+
+function messagePageConditions(
+  scope: string,
+  sessionId: string,
+  query: MessagePageQuery
+): SQL[] {
+  const conditions: SQL[] = [
+    eq(agentMessages.scope, scope),
+    eq(agentMessages.sessionId, sessionId),
+  ];
+  if (query.role !== undefined) {
+    conditions.push(eq(agentMessages.role, query.role));
+  }
+  if (query.summarized === true) {
+    conditions.push(eq(agentMessages.summarized, true));
+  } else if (query.summarized === false) {
+    const unsummarized = or(
+      eq(agentMessages.summarized, false),
+      isNull(agentMessages.summarized)
+    );
+    if (unsummarized !== undefined) {
+      conditions.push(unsummarized);
+    }
+  }
+  return conditions;
+}

@@ -1,22 +1,34 @@
 import type { ContentId } from "@foundry/artifacts";
+import type { Page } from "@foundry/core/pagination";
+import { byCodeUnit } from "@foundry/lib/ordering";
+import { pageAfter } from "@foundry/lib/pagination";
 import { Turns } from "@foundry/lib/turns";
 
 import type { InstallationId, ModuleId } from "../domain";
+import { ModuleStoreConflictError } from "../errors";
+import {
+  capturedQuery,
+  capturedWrite,
+  ownedIdPageQuery,
+  ownedQuery,
+} from "./captured";
 import type {
+  InstallationIdPageQuery,
   InstallationListQuery,
+  ManifestIdPageQuery,
   ManifestListQuery,
   Module,
+  ModuleIdPageQuery,
   ModuleListQuery,
   ModuleStore,
   ModuleStoreDurability,
   ModuleStorePage,
   ModuleStorePageQuery,
+  ModuleStorePreconditions,
   ModuleStoreWrite,
   StoredInstallation,
   StoredManifest,
-} from "../store";
-import { capturedQuery, capturedWrite } from "./captured";
-import { ownedQuery } from "./query";
+} from "./index";
 
 const REENTRY =
   "MemoryModuleStore was called from inside its own transaction; use the view passed to the transaction's work instead";
@@ -75,6 +87,18 @@ export class MemoryModuleStore implements ModuleStore {
     );
   }
 
+  listInstallationsPage(
+    query: InstallationIdPageQuery = {}
+  ): Promise<Page<StoredInstallation, string>> {
+    let owned: InstallationIdPageQuery & { readonly limit: number };
+    try {
+      owned = ownedIdPageQuery(capturedQuery(query));
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return this.#read((tables) => tables.listInstallationsPage(owned));
+  }
+
   listManifests(
     query: ManifestListQuery = {}
   ): Promise<readonly StoredManifest[]> {
@@ -87,8 +111,32 @@ export class MemoryModuleStore implements ModuleStore {
     return this.#read((tables) => tables.listManifests(owned));
   }
 
+  listManifestsPage(
+    query: ManifestIdPageQuery = {}
+  ): Promise<Page<StoredManifest, string>> {
+    let owned: ManifestIdPageQuery & { readonly limit: number };
+    try {
+      owned = ownedIdPageQuery(capturedQuery(query));
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return this.#read((tables) => tables.listManifestsPage(owned));
+  }
+
   listModules(query: ModuleListQuery): Promise<ModuleStorePage<Module>> {
     return this.#list(query, (tables, owned) => tables.listModules(owned));
+  }
+
+  listModulesPage(
+    query: ModuleIdPageQuery = {}
+  ): Promise<Page<Module, string>> {
+    let owned: ModuleIdPageQuery & { readonly limit: number };
+    try {
+      owned = ownedIdPageQuery(capturedQuery(query));
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return this.#read((tables) => tables.listModulesPage(owned));
   }
 
   #read<T>(read: (tables: Tables) => T): Promise<T> {
@@ -155,15 +203,39 @@ class MemoryView implements ModuleStore {
     );
   }
 
+  listInstallationsPage(
+    query: InstallationIdPageQuery = {}
+  ): Promise<Page<StoredInstallation, string>> {
+    return this.#run(() =>
+      this.tables.listInstallationsPage(ownedIdPageQuery(capturedQuery(query)))
+    );
+  }
+
   listManifests(
     query: ManifestListQuery = {}
   ): Promise<readonly StoredManifest[]> {
     return this.#run(() => this.tables.listManifests(capturedQuery(query)));
   }
 
+  listManifestsPage(
+    query: ManifestIdPageQuery = {}
+  ): Promise<Page<StoredManifest, string>> {
+    return this.#run(() =>
+      this.tables.listManifestsPage(ownedIdPageQuery(capturedQuery(query)))
+    );
+  }
+
   listModules(query: ModuleListQuery): Promise<ModuleStorePage<Module>> {
     return this.#run(() =>
       this.tables.listModules(ownedQuery(capturedQuery(query)))
+    );
+  }
+
+  listModulesPage(
+    query: ModuleIdPageQuery = {}
+  ): Promise<Page<Module, string>> {
+    return this.#run(() =>
+      this.tables.listModulesPage(ownedIdPageQuery(capturedQuery(query)))
     );
   }
 
@@ -188,6 +260,7 @@ interface OwnedWrite {
   readonly deleteInstallations: readonly InstallationId[];
   readonly deleteManifests: readonly ContentId[];
   readonly deleteModules: readonly ModuleId[];
+  readonly preconditions?: ModuleStorePreconditions;
   readonly putInstallations: readonly StoredInstallation[];
   readonly putManifests: readonly StoredManifest[];
   readonly putModules: readonly Module[];
@@ -199,6 +272,9 @@ function ownedWrite(write: ModuleStoreWrite): OwnedWrite {
     deleteInstallations: copy.deleteInstallations ?? [],
     deleteManifests: copy.deleteManifests ?? [],
     deleteModules: copy.deleteModules ?? [],
+    ...(copy.preconditions === undefined
+      ? {}
+      : { preconditions: copy.preconditions }),
     putInstallations: copy.putInstallations ?? [],
     putManifests: copy.putManifests ?? [],
     putModules: copy.putModules ?? [],
@@ -242,6 +318,28 @@ class Tables {
     );
   }
 
+  listInstallationsPage(
+    query: InstallationIdPageQuery & { readonly limit: number }
+  ): Page<StoredInstallation, string> {
+    const ordered = [...this.installations.values()]
+      .map((row) => row.record)
+      .filter(
+        (stored) =>
+          query.moduleId === undefined ||
+          stored.installation.moduleId === query.moduleId
+      )
+      .sort(byCodeUnit((stored) => stored.installation.id));
+    const result = pageAfter(
+      ordered,
+      query,
+      (stored) => stored.installation.id
+    );
+    return {
+      ...result,
+      items: result.items.map((stored) => structuredClone(stored)),
+    };
+  }
+
   listManifests(query: ManifestListQuery): StoredManifest[] {
     return [...this.manifests.values()]
       .filter(
@@ -249,6 +347,23 @@ class Tables {
           query.moduleId === undefined || row.record.moduleId === query.moduleId
       )
       .map((row) => structuredClone(row.record));
+  }
+
+  listManifestsPage(
+    query: ManifestIdPageQuery & { readonly limit: number }
+  ): Page<StoredManifest, string> {
+    const ordered = [...this.manifests.values()]
+      .map((row) => row.record)
+      .filter(
+        (stored) =>
+          query.moduleId === undefined || stored.moduleId === query.moduleId
+      )
+      .sort(byCodeUnit((stored) => stored.contentId));
+    const result = pageAfter(ordered, query, (stored) => stored.contentId);
+    return {
+      ...result,
+      items: result.items.map((stored) => structuredClone(stored)),
+    };
   }
 
   listModules(query: ModuleListQuery): ModuleStorePage<Module> {
@@ -260,7 +375,26 @@ class Tables {
     );
   }
 
+  listModulesPage(
+    query: ModuleIdPageQuery & { readonly limit: number }
+  ): Page<Module, string> {
+    const ordered = [...this.modules.values()]
+      .map((row) => row.record)
+      .filter(
+        (module) =>
+          query.artifactId === undefined ||
+          module.artifactId === query.artifactId
+      )
+      .sort(byCodeUnit((module) => module.id));
+    const result = pageAfter(ordered, query, (module) => module.id);
+    return {
+      ...result,
+      items: result.items.map((module) => structuredClone(module)),
+    };
+  }
+
   applied(write: OwnedWrite): Tables {
+    this.#assertPreconditions(write.preconditions);
     const next = new Tables(this);
     for (const id of write.deleteInstallations) {
       next.installations.delete(id);
@@ -281,6 +415,74 @@ class Tables {
       next.#put(next.installations, stored.installation.id, stored);
     }
     return next;
+  }
+
+  #assertPreconditions(
+    preconditions: ModuleStorePreconditions | undefined
+  ): void {
+    if (preconditions === undefined) {
+      return;
+    }
+    this.#assertGenerationPreconditions(preconditions.installationGenerations);
+    this.#assertLeasePreconditions(preconditions.installationLeases);
+    this.#assertModulePreconditions(preconditions.moduleArtifactIds);
+  }
+
+  #assertGenerationPreconditions(
+    generations: ModuleStorePreconditions["installationGenerations"]
+  ): void {
+    for (const [id, expected] of Object.entries(generations ?? {})) {
+      const actual =
+        this.installations.get(id as InstallationId)?.record.installation
+          .generation ?? null;
+      if (actual !== expected) {
+        throw new ModuleStoreConflictError(
+          `Installation ${id} generation is ${String(actual)}, not ${String(expected)}`
+        );
+      }
+    }
+  }
+
+  #assertLeasePreconditions(
+    leases: ModuleStorePreconditions["installationLeases"]
+  ): void {
+    for (const [id, expected] of Object.entries(leases ?? {})) {
+      const actual = this.installations.get(id as InstallationId)?.record
+        .installation;
+      if (actual === undefined || actual.generation !== expected.generation) {
+        throw new ModuleStoreConflictError(
+          `Installation ${id} generation is ${String(actual?.generation ?? null)}, not ${String(expected.generation)}`
+        );
+      }
+      if (expected.holder !== undefined && actual.holder !== expected.holder) {
+        throw new ModuleStoreConflictError(
+          `Installation ${id} holder is ${String(actual.holder)}, not ${String(expected.holder)}`
+        );
+      }
+      if (expected.leaseExpiresAt !== undefined) {
+        const actualMs = actual.leaseExpiresAt ?? null;
+        const expectedMs = expected.leaseExpiresAt ?? null;
+        if (actualMs !== expectedMs) {
+          throw new ModuleStoreConflictError(
+            `Installation ${id} lease expiry changed`
+          );
+        }
+      }
+    }
+  }
+
+  #assertModulePreconditions(
+    artifactIds: ModuleStorePreconditions["moduleArtifactIds"]
+  ): void {
+    for (const [id, expected] of Object.entries(artifactIds ?? {})) {
+      const actual =
+        this.modules.get(id as ModuleId)?.record.artifactId ?? null;
+      if (actual !== expected) {
+        throw new ModuleStoreConflictError(
+          `Module ${id} artifact is ${String(actual)}, not ${String(expected)}`
+        );
+      }
+    }
   }
 
   #put<K, T>(table: Map<K, Row<T>>, key: K, record: T): void {

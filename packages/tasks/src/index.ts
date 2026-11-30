@@ -1,22 +1,51 @@
-export type { AvailabilityOptions } from "./availability";
-// biome-ignore lint/performance/noBarrelFile: This is a declared package entry point; preserve its public exports.
-export { deriveAvailability } from "./availability";
-export { TASK_ERROR_CODES, TaskError, type TaskErrorCode } from "./errors";
 export type {
-  ChangedTask,
+  AvailabilityOptions,
+  SettledStatus,
+  TaskAvailability,
+} from "./availability";
+// biome-ignore lint/performance/noBarrelFile: This is a declared package entry point; preserve its public exports.
+export { deriveAvailability, isSettled } from "./availability";
+export {
+  TASK_ERROR_CODES,
+  TaskConflictError,
+  TaskError,
+  type TaskErrorCode,
+  TaskNotFoundError,
+  TaskRevisionConflictError,
+} from "./errors";
+export type {
   CreateTaskInput,
-  TaskChange,
-  TaskChangeResult,
-  TaskOperation,
-  TaskRef,
+  StartOptions,
+  TaskDependenciesPatch,
   TaskToken,
-  UpdateTaskInput,
+  TaskUpdateEntry,
+  TaskUpdatePatch,
 } from "./operations";
 export {
-  MAX_OPERATIONS_PER_CHANGE,
-  taskChangeSchema,
-  taskOperationSchema,
+  createTaskInputSchema,
+  createTasksInputSchema,
+  MAX_BATCH_SIZE,
+  taskDependenciesPatchSchema,
+  taskUpdateBatchSchema,
+  taskUpdateEntrySchema,
+  taskUpdatePatchSchema,
 } from "./operations";
+export type {
+  DepthOptions,
+  ReadyQuery,
+  TagQuery,
+  TaskNode,
+  TaskQuery,
+  TaskRelations,
+} from "./queries";
+export {
+  depthOptionsSchema,
+  readyQuerySchema,
+  taskNodeSchema,
+  taskPageSchema,
+  taskQuerySchema,
+  taskRelationsSchema,
+} from "./queries";
 export type {
   JsonObject,
   Task,
@@ -26,26 +55,19 @@ export type {
   TaskId,
   TaskStatus,
 } from "./schema";
-export { TASK_STATUSES, taskSchema } from "./schema";
 export {
-  depthOptionsSchema,
-  readyQuerySchema,
-  taskChangeResultSchema,
-  taskNodeSchema,
-  taskPageSchema,
-  taskQuerySchema,
-  taskRelationsSchema,
-} from "./schemas";
-export type { TaskSnapshot, TaskStore, TaskStoreWrite } from "./store/index";
-export { type CreateOptions, Tasks, type TasksOptions } from "./tasks";
+  depthOfPath,
+  MAX_TASK_PATH_SEGMENT,
+  TASK_PATH_SEGMENT_WIDTH,
+  TASK_STATUSES,
+  taskId,
+  taskPathSchema,
+  taskSchema,
+} from "./schema";
 export type {
-  DepthOptions,
-  ReadyQuery,
-  SettledStatus,
-  TagQuery,
-  TaskAvailability,
-  TaskNode,
-  TaskQuery,
-  TaskRelations,
-} from "./types";
-export { isSettled, taskId } from "./types";
+  TaskSnapshot,
+  TaskStore,
+  TaskStoreListQuery,
+  TaskStoreWrite,
+} from "./store/index";
+export { Tasks, type TasksOptions } from "./tasks";

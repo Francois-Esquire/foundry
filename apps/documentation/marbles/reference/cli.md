@@ -39,7 +39,7 @@ as in `unknown command "stop"; stop is now marbles daemon stop`.
 | `run <name-or-key> [--input <json>]` | Attach this workspace and run one step, workflow, schedule, or monitor in the current engine generation now; wait for it, print the lines it logged and its result as JSON, and exit. The workspace stays hosted. `run` takes exactly one name; with none it is a usage error that points to `marbles` for the dashboard. |
 | `enqueue <name> [--input <json>] [--key <key>]` | Attach this workspace, put one step or workflow on its queue in the Marbles process, and exit at once without waiting for the run. The run ID is the only line on stdout; stderr gets `[enqueue] <name> <status> <runId>; marbles watch <runId> follows it`. `--key` enqueues the definition once per key. A schedule or monitor key is not enqueued; `run` takes those. |
 | `watch <runId>` | Replay saved output, follow new output, and exit when an agent or workflow run finishes. A run still waiting in its queue is waited for. |
-| `tasks <action> [--json]` | Read or change this workspace's tasks: `list`, `ready`, `get`, `deps`, `create`, `update`, `start`, `complete`, `cancel`, `reopen`, `move`, `depend`, `undepend`, or `change --input <json>` for one atomic batch. `marbles help` lists each action's options. `create` and `update` take `--metadata <json>`; on update each key is set over the stored metadata and a `null` value removes its key. A `__proto__` key at any depth is refused. The Marbles process, when it already hosts the workspace, answers; otherwise the command opens the tasks itself. Loads no module and never starts the Marbles process. |
+| `tasks <action> [--json]` | Read or change this workspace's tasks: `list` (with `--ready`, `--status`, `--parent`, `--root`, `--tag`, `--limit`), `get <id>` (with `--depth`), `create <title>`, or `update <id>` (with `--status`, `--title`, `--description`, `--parent`, `--root`, `--tag`, `--clear-tags`). `marbles help` lists each action's options. The Marbles process, when it already hosts the workspace, answers; otherwise the command opens the tasks itself. Loads no module and never starts the Marbles process. |
 | `status` | Read the state root: the Marbles process (pid, version, socket) and every workspace with whether it is hosted, the pid of the engine generation hosting it, the live generations, schedules, recent runs with their top-level steps (a run shared from another workspace says so), and how many sessions and artifacts it shows. Reads files only: needs no running process and loads no module. |
 | `help`, `--help`, `-h` | Print usage without loading modules. |
 
@@ -115,10 +115,10 @@ workspaces under the Foundry home; it needs neither the enqueuing process's
 working directory nor `--source`. It imports no authoring modules and
 starts no engine. Multiple watchers can follow the same run.
 
-Use the same `FOUNDRY_HOME` as the owner when it is moved:
+Use the same `FOUNDRY_ROOT` as the owner when it is moved:
 
 ```sh
-FOUNDRY_HOME=/path/to/home marbles watch <runId>
+FOUNDRY_ROOT=/path/to/home marbles watch <runId>
 ```
 
 Exit codes are 0 for completion, 1 for failure, cancellation, missing output,
@@ -195,13 +195,14 @@ from the dashboard, where the question can be answered as it comes.
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--source <path>` | `./.foundry/marbles` | Authoring folder or single module. Missing sources offer setup in the dashboard; other commands use an empty catalog. A workspace root is hosted from one source: attaching another under a hosted root is refused until that workspace is detached. |
-| `--input <json>` | A schedule's input, or none | Input for `run` and `enqueue`, or the batch for `tasks change`. Overrides a schedule's recorded input. |
+| `--input <json>` | A schedule's input, or none | Input for `run` and `enqueue`. Overrides a schedule's recorded input. |
 | `--key <key>` | None | For `enqueue` only: enqueue the definition at most once per key. |
 | `--dry-run` | Off | Host the workspace in this process, echo agent turns, git mutations, and sandbox commands instead of running them, and write no state: reading the Marbles database may create or update its SQLite side files (`marbles.db-shm`, `marbles.db-wal`), and nothing else is written. Never touches the Marbles process. `mcp` hosts nothing under it. `enqueue`, `init`, every `daemon` action, `theme <name>`, `artifacts relink`, and `share` and `unshare` under any resource refuse it before anything is opened or written. See [safety and limits](/marbles/reference/safety). |
 | `--recheck-providers` | Off | Show provider discovery again when opening the live dashboard in a terminal. Keeps any existing provider configuration. Only `marbles` with no command takes it, and not under `--dry-run`: anywhere else it fails with `--recheck-providers requires a live dashboard`. |
 
-`FOUNDRY_HOME` moves the whole home (default `~/.foundry`): the state root,
-the Marbles database, the artifact store, and the process socket under it.
+`FOUNDRY_ROOT` moves the whole home (default `~/.foundry`): the state root,
+the Marbles database, the artifact store, the process socket, and the
+process recovery records (`processes/`) under it.
 Nothing moves on its own, and no flag moves it. Each home has its own
 Marbles process. Workers inherit the environment of the Marbles process,
 not of the command that attached them.
@@ -250,10 +251,9 @@ Usage is recorded once per agent turn inside a run, from the token counts the
 harness reports. A cost is estimated at the list price the model's catalog
 row states, when a server or the configuration gave one, else at the
 models.dev list price for it, and keeps that price with the turn; `~` marks
-an estimate. Marbles fetches models.dev when an engine starts and when
-Airplane Mode turns off, keeps it once it loads, and never waits for it. A
-fetch that fails is tried again while the engine runs and Airplane Mode is off:
-after 30 s, then twice as long each time, up to 10 minutes.
+an estimate. Marbles fetches models.dev when an engine starts, keeps it once
+it loads, and never waits for it. A fetch that fails is tried again while the
+engine runs: after 30 s, then twice as long each time, up to 10 minutes.
 
 Claude Code reports `total_cost_usd`, a running total for its CLI session.
 Marbles records it only for a turn that made one model call and resumed no
@@ -291,12 +291,12 @@ that run and its workflow.
 On first setup, the live dashboard shows the workspace path and any detected
 model providers. You can use the detected providers across workspaces or skip
 this step. A machine with providers already configured goes straight to
-workspace setup when opening a new workspace.
+workspace setup unless another installed adapter is detected.
 
 In workspace setup, you can load existing Marbles source, create a starter, or
 skip starter creation and open an empty dashboard. Creating a starter attaches
-the workspace and posts a setup milestone to the Feed. Use
-`marbles --recheck-providers` to revisit provider discovery.
+the workspace and posts a setup milestone to the Feed. Restart Marbles after
+installing another adapter to review the newly detected provider.
 
 | Key | Action |
 | --- | --- |
@@ -341,7 +341,7 @@ moves to the first row still shown.
 ### Settings and local diagnostics
 
 Settings are global: `settings.json` at the state root
-(`~/.foundry/marbles/settings.json`, under `FOUNDRY_HOME` when set). A missing
+(`~/.foundry/marbles/settings.json`, under `FOUNDRY_ROOT` when set). A missing
 file or key uses the default theme, `dark`. A value Marbles does not know, or
 a file it cannot read, falls back to the default and is named in the Settings
 panel; Marbles does not overwrite a file it cannot read. Saving keeps keys it
@@ -476,19 +476,20 @@ running, then each workspace with `hosted: yes|no` and
 
 ### Pi and gateway providers
 
-Pi, Vercel AI Gateway and an OpenAI-compatible gateway are available only to
+Vercel AI Gateway and an OpenAI-compatible gateway are available only to
 a workspace whose source defines them, with
 [`defineProvider`](/marbles/reference/api#providers):
 
 ```ts
 import { defineProvider } from "@foundry.sh/marbles/providers";
-import { pi } from "@foundry.sh/marbles/providers/pi";
+import { vercel } from "@foundry.sh/marbles/providers/vercel";
 
-defineProvider(pi);
+defineProvider(vercel);
 ```
 
-First-run setup runs before any source loads, so it offers only Claude Code
-and Codex. A saved entry for a provider the workspace does not define stays
+Setup offers Claude Code, Codex and Pi when their adapters are installed
+alongside Marbles and their CLIs are on `PATH`. Restart Marbles after adding
+an adapter to review it. A saved entry for a provider the workspace does not define stays
 saved; the engine prints a `[providers]` line naming the import and the
 call that make it available. Provider configuration lives in the Marbles
 database; there is no file to edit and no command for it yet, so an entry
@@ -512,9 +513,8 @@ the workspace's source calls `defineProvider(gateway)` with `gateway` from
 `apiKey` names the environment variable that holds the key, never the key
 itself, and the instance is available once that variable is set. Any other
 setting is an error. Its models are the ones its server lists at
-`GET <baseURL>/models`. Marbles asks when it starts, when the provider
-configuration changes, and when Airplane Mode turns off, and never while Airplane Mode is
-on. Each listed id is a text model. Name the model, or set the entry's
+`GET <baseURL>/models`. Marbles asks when it starts and when the provider
+configuration changes. Each listed id is a text model. Name the model, or set the entry's
 `defaults`; otherwise the first listed id is used. Its capabilities and limits are unknown,
 and its price comes from models.dev when that knows the id. A model the
 server does not list is refused. A server that gives no list within 5

@@ -1,14 +1,7 @@
+import { generateId } from "@foundry/lib/id";
 import { Effect, Exit, Scope, Stream } from "effect";
-
-import type {
-  ChannelMessage,
-  Channels,
-  ChunkPayload,
-  SuspensionRequest,
-} from "./channels";
-import { Channels as ChannelsClass } from "./channels";
-import { Composer } from "./composer";
-import type { LeafDefinitionPlan } from "./definition-plan";
+import { type ClockNow, type ClockSlot, createClockSlot } from "./clock";
+import type { LeafDefinitionPlan } from "./definition/plan";
 import {
   createLeafDefinitionPlan,
   definitionBindingFor,
@@ -16,28 +9,41 @@ import {
   definitionRuntimeOptions,
   definitionRuntimeSeed,
   describeLeafDefinition,
-} from "./definition-plan";
+} from "./definition/plan";
 import type {
   DefinitionBinding,
   DefinitionContext,
   DefinitionDescriptor,
   Factory,
 } from "./definitions";
-import type { BaseContext, Executable, ExecutableConfig } from "./executable";
-import { Executable as ExecutableClass } from "./executable";
-import { runEffectPromise } from "./helpers";
+import { runEffectPromise } from "./effect-interop";
+import type {
+  ChannelMessage,
+  Channels,
+  ChunkPayload,
+  SuspensionRequest,
+} from "./slices/channels";
+import { Channels as ChannelsClass } from "./slices/channels";
+import { Composer } from "./slices/composer";
+import type {
+  BaseContext,
+  Executable,
+  ExecutableConfig,
+  TurnHooks,
+} from "./slices/executable";
+import { Executable as ExecutableClass } from "./slices/executable";
 import type {
   SnapshotState,
   StepSnapshot,
   StepStatus,
   WorkflowSnapshot,
-} from "./snapshot";
-import { Snapshot } from "./snapshot";
-import type { StepContext, StepSpec } from "./step-types";
+} from "./slices/snapshot";
+import { Snapshot } from "./slices/snapshot";
+import type { StepContext, StepSpec } from "./step-context";
 import type { Bail, Unsubscribe } from "./types";
-import { isBail, StepBailError } from "./types";
+import { isBail, NonSerializableValueError, StepBailError } from "./types";
 
-export type { StepContext, StepSpec } from "./step-types";
+export type { StepContext, StepSpec } from "./step-context";
 // biome-ignore lint/performance/noBarrelFile: Preserve the declared @foundry/workflows/step compatibility API.
 export { isStepBailError, StepBailError } from "./types";
 
@@ -46,12 +52,16 @@ function optionalMetadata(value: unknown): string | undefined {
 }
 
 interface StepRuntime<I, X extends BaseContext> {
+  channelHistoryCapacity: number | undefined;
+  readonly channelHistoryCapacityExplicit: boolean;
+  readonly clock: ClockSlot;
   readonly config: Partial<ExecutableConfig> | undefined;
   readonly id: string;
   readonly input: I;
   readonly name: string;
   readonly pendingChildren: (StepSpec | Step)[];
   readonly seed: Omit<X, "name"> | undefined;
+  turnHooks: TurnHooks | undefined;
 }
 
 export abstract class Step<
@@ -154,12 +164,16 @@ export abstract class Step<
       return;
     }
     this.#runtime = {
+      channelHistoryCapacity: spec.channelHistoryCapacity,
+      channelHistoryCapacityExplicit: spec.channelHistoryCapacity !== undefined,
+      clock: createClockSlot(spec.now),
       config: spec.config,
-      id: spec.id ?? `${spec.name}_${Math.random().toString(36).slice(2, 6)}`,
+      id: spec.id ?? generateId({ prefix: spec.name }),
       input: spec.input,
       name: spec.name,
       pendingChildren: [...(spec.children ?? [])],
       seed: spec.seed,
+      turnHooks: undefined,
     };
     for (const childOrSpec of this.#pendingChildren) {
       if (childOrSpec instanceof Step) {
@@ -188,10 +202,17 @@ export abstract class Step<
   create(context?: DefinitionContext<X>) {
     const source = this;
     return Object.freeze({
-      run(input: I, invocationContext?: DefinitionContext<X>): Promise<O> {
+      async run(
+        input: I,
+        invocationContext?: DefinitionContext<X>
+      ): Promise<O> {
         const binding = definitionBindingFor(context, invocationContext);
         const runtime = source.#materialize(input, binding);
-        return runtime.run(input, definitionRuntimeSeed(binding));
+        try {
+          return await runtime.run(input, definitionRuntimeSeed(binding));
+        } finally {
+          await runtime.dispose();
+        }
       },
     });
   }
@@ -256,23 +277,36 @@ export abstract class Step<
     }
 
     const self = this;
+    const runtime = this.#requireRuntime();
+    const readNow: ClockNow = () => runtime.clock.current();
     const built =
       parent === null
         ? Effect.runSync(
             Effect.gen(function* () {
               const scope = yield* Scope.make();
               const slices = yield* Effect.gen(function* () {
-                const snapshot = yield* Snapshot.make();
-                const channels = yield* ChannelsClass.make(snapshot);
+                const snapshot = yield* Snapshot.make(undefined, {
+                  now: readNow,
+                });
+                const channels = yield* ChannelsClass.make(snapshot, {
+                  ...(runtime.channelHistoryCapacity === undefined
+                    ? {}
+                    : { historyCapacity: runtime.channelHistoryCapacity }),
+                  now: readNow,
+                });
                 const executable = yield* ExecutableClass.make<I, X>({
                   input: self.#specInput,
                   name: self.#specName,
+                  now: readNow,
                   ...(self.#specSeed === undefined
                     ? {}
                     : { seed: self.#specSeed }),
                   ...(self.#specConfig === undefined
                     ? {}
                     : { config: self.#specConfig }),
+                  ...(runtime.turnHooks === undefined
+                    ? {}
+                    : { turnHooks: runtime.turnHooks }),
                 });
                 const composer = Composer.root({ channels }, executable);
                 return { channels, composer, executable, snapshot };
@@ -281,6 +315,16 @@ export abstract class Step<
             })
           )
         : (() => {
+            if (runtime.clock.explicit) {
+              throw new Error(
+                `Step "${self.#specName}" cannot set "now" when bound to a parent step; clocks are root-scoped`
+              );
+            }
+            if (runtime.channelHistoryCapacityExplicit) {
+              throw new Error(
+                `Step "${self.#specName}" cannot set "channelHistoryCapacity" when bound to a parent step; channel history is root-scoped`
+              );
+            }
             const parentS = parent.#s;
             const snapshot = parentS.snapshot.fork();
             const channels = parentS.channels.fork();
@@ -354,9 +398,12 @@ export abstract class Step<
     });
   }
 
-  dispose(): Promise<void> {
+  dispose(options: { readonly abort?: boolean } = {}): Promise<void> {
     if (!this.#substrate) {
       return Promise.resolve();
+    }
+    if (options.abort === false) {
+      this.#substrate.executable.disarmScopeAbort();
     }
     return Effect.runPromise(Scope.close(this.#substrate.scope, Exit.void));
   }
@@ -364,6 +411,42 @@ export abstract class Step<
   get children(): readonly Step[] {
     this.#ensureSubstrate();
     return this.#children;
+  }
+
+  /** @internal */
+  get clock(): ClockSlot {
+    return this.#requireRuntime().clock;
+  }
+
+  /** @internal */
+  configureDefaults(options: {
+    readonly channelHistoryCapacity?: number;
+    readonly now?: ClockNow;
+    readonly turnHooks?: TurnHooks;
+  }): void {
+    const runtime = this.#requireRuntime();
+    if (options.now !== undefined && !runtime.clock.explicit) {
+      runtime.clock.current = options.now;
+    }
+    if (
+      options.channelHistoryCapacity !== undefined &&
+      !runtime.channelHistoryCapacityExplicit
+    ) {
+      if (this.#substrate) {
+        this.#substrate.channels.setHistoryCapacity(
+          options.channelHistoryCapacity
+        );
+      } else {
+        runtime.channelHistoryCapacity = options.channelHistoryCapacity;
+      }
+    }
+    if (options.turnHooks !== undefined) {
+      if (this.#substrate) {
+        this.#substrate.executable.setTurnHooks(options.turnHooks);
+      } else {
+        runtime.turnHooks = options.turnHooks;
+      }
+    }
   }
 
   /** @internal */
@@ -585,10 +668,17 @@ export abstract class Step<
     stepPath: readonly string[],
     name: string,
     occurrence: number,
-    value: unknown
+    value: unknown,
+    correlationId?: string
   ): Promise<void> {
     return runEffectPromise(
-      this.executable.resolveOccurrence(stepPath, name, occurrence, value)
+      this.executable.resolveOccurrence(
+        stepPath,
+        name,
+        occurrence,
+        value,
+        correlationId
+      )
     );
   }
 
@@ -651,7 +741,7 @@ export abstract class Step<
     fields?: Record<string, unknown>
   ): void {
     this.#s.channels.emitLog({
-      at: new Date().toISOString(),
+      at: this.#s.channels.nowIso(),
       level,
       message,
       path: this.path,
@@ -670,7 +760,7 @@ export abstract class Step<
     }
     if (typeof value === "string") {
       this.#s.channels.chunks.push({
-        at: new Date().toISOString(),
+        at: this.#s.channels.nowIso(),
         path: this.path,
         payload: { kind: "text", text: value },
         stepId: this.name,
@@ -679,7 +769,7 @@ export abstract class Step<
     }
     Step.#assertSerializable(value, `${this.name}.write`);
     this.#s.channels.chunks.push({
-      at: new Date().toISOString(),
+      at: this.#s.channels.nowIso(),
       path: this.path,
       payload: { data: value, kind: "data" },
       stepId: this.name,
@@ -732,19 +822,22 @@ export abstract class Step<
 
   /** @internal */
   static #assertSerializable(value: unknown, where: string): void {
-    if (process.env.NODE_ENV === "production") {
-      return;
-    }
     if (value === undefined) {
       return;
     }
+    let serialized: string | undefined;
     try {
-      JSON.stringify(value);
+      serialized = JSON.stringify(value);
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
-      throw new TypeError(
+      throw new NonSerializableValueError(
         `${where}: value is not JSON-serializable (${reason})`,
         { cause: err }
+      );
+    }
+    if (serialized === undefined) {
+      throw new NonSerializableValueError(
+        `${where}: value is not JSON-serializable (JSON.stringify returned undefined)`
       );
     }
   }

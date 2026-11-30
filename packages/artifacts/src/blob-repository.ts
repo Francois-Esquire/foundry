@@ -1,20 +1,41 @@
-import type { Blob, BlobFiles, BlobSource } from "./blob";
+import { type Clock, systemClock } from "@foundry/lib/time";
 import type {
+  BlobFiles,
   ByteInput,
+  ExternalBlobInput,
   ReferenceInput,
   StagedBytes,
   StagedChunk,
 } from "./blob-staging";
 import { BlobStaging, checkSize } from "./blob-staging";
 import type { ArtifactChange } from "./change";
-import { CHUNK_BYTES } from "./constants";
 import { InvalidArtifactInputError } from "./errors";
-import type { BlobId } from "./ref";
-import { blobIdSchema } from "./ref";
+import type { BlobId } from "./ids";
+import { blobIdSchema } from "./ids";
+import type { Blob, BlobSource } from "./schema";
 
 export type { ByteInput, ReferenceInput } from "./blob-staging";
-// biome-ignore lint/performance/noBarrelFile: A compatibility re-export at the path consumers imported it from.
-export { isReferenceInput } from "./blob-staging";
+
+const SHA256_DIGEST = /^[a-f0-9]{64}$/;
+const NUL_FREE_NONEMPTY = /^[^\0]+$/;
+const PATH_SEGMENTS = /[\\/]/;
+
+function isValidExternalPath(value: unknown): value is string {
+  if (typeof value !== "string") {
+    return false;
+  }
+  const trimmed = value.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed !== value ||
+    !NUL_FREE_NONEMPTY.test(value) ||
+    value.startsWith("/") ||
+    value.startsWith("\\")
+  ) {
+    return false;
+  }
+  return !value.split(PATH_SEGMENTS).includes("..");
+}
 
 export interface BlobEffects {
   readonly published: Set<string>;
@@ -51,40 +72,88 @@ export async function* readBlob(
     return;
   }
   if (blob.path !== undefined) {
-    if (!reader.files) {
-      throw new Error("Filesystem blob requires BlobFiles");
-    }
-    let length = 0;
-    for await (const bytes of reader.files.read(blob.path, { end, start })) {
-      length += bytes.byteLength;
-      yield bytes;
-    }
-    if (length !== end - start) {
-      throw new Error(`Truncated blob: ${blob.id}`);
-    }
+    yield* readFileBlob(blob, blob.path, start, end, reader);
     return;
   }
-  if (blob.chunks.length !== Math.ceil(blob.byteLength / CHUNK_BYTES)) {
+  yield* readChunkedBlob(blob, start, end, reader);
+}
+
+async function* readFileBlob(
+  blob: Blob,
+  path: string,
+  start: number,
+  end: number,
+  reader: BlobReader
+): AsyncIterable<Uint8Array> {
+  if (!reader.files) {
+    throw new Error("Filesystem blob requires BlobFiles");
+  }
+  let length = 0;
+  for await (const bytes of reader.files.read(path, { end, start })) {
+    length += bytes.byteLength;
+    yield bytes;
+  }
+  if (length !== end - start) {
+    throw new Error(`Truncated blob: ${blob.id}`);
+  }
+}
+
+async function resolveChunkLayout(
+  blob: Blob & { readonly chunks: readonly BlobId[] },
+  reader: BlobReader
+): Promise<{ readonly chunkSize: number; readonly firstChunk: Blob }> {
+  const [firstId] = blob.chunks;
+  if (firstId === undefined) {
+    throw new Error(`Missing manifest chunk: ${blob.id}`);
+  }
+  const firstChunk = await reader.require(firstId);
+  if (firstChunk.chunks !== undefined) {
+    throw new Error("Nested blob manifests are invalid");
+  }
+  const chunkSize = firstChunk.byteLength;
+  if (
+    chunkSize <= 0 ||
+    blob.chunks.length !== Math.ceil(blob.byteLength / chunkSize)
+  ) {
     throw new Error(`Invalid manifest size: ${blob.id}`);
+  }
+  return { chunkSize, firstChunk };
+}
+
+async function* readChunkedBlob(
+  blob: Blob & { readonly chunks: readonly BlobId[] },
+  start: number,
+  end: number,
+  reader: BlobReader
+): AsyncIterable<Uint8Array> {
+  if (blob.chunks.length === 0) {
+    if (blob.byteLength !== 0) {
+      throw new Error(`Invalid manifest size: ${blob.id}`);
+    }
+    return;
   }
   if (start >= end) {
     return;
   }
+  const { chunkSize, firstChunk } = await resolveChunkLayout(blob, reader);
   for (
-    let index = Math.floor(start / CHUNK_BYTES);
-    index <= Math.floor((end - 1) / CHUNK_BYTES);
+    let index = Math.floor(start / chunkSize);
+    index <= Math.floor((end - 1) / chunkSize);
     index += 1
   ) {
     const id = blob.chunks[index];
     if (id === undefined) {
       throw new Error(`Missing manifest chunk: ${blob.id}`);
     }
-    const chunk = await reader.require(id);
+    const chunk =
+      index === 0 && firstChunk !== undefined
+        ? firstChunk
+        : await reader.require(id);
     if (chunk.chunks !== undefined) {
       throw new Error("Nested blob manifests are invalid");
     }
-    const offset = index * CHUNK_BYTES;
-    if (chunk.byteLength !== Math.min(CHUNK_BYTES, blob.byteLength - offset)) {
+    const offset = index * chunkSize;
+    if (chunk.byteLength !== Math.min(chunkSize, blob.byteLength - offset)) {
       throw new Error(`Invalid manifest chunk size: ${id}`);
     }
     yield* readBlob(
@@ -99,7 +168,9 @@ export async function* readBlob(
 export class BlobRepository implements BlobReader {
   readonly files: BlobFiles | undefined;
   readonly #change: ArtifactChange;
+  readonly #clock: Clock;
   readonly #effects: BlobEffects;
+  readonly #id: () => string;
   readonly #maxFileBytes: number;
   readonly #staging: BlobStaging;
 
@@ -107,13 +178,18 @@ export class BlobRepository implements BlobReader {
     change: ArtifactChange,
     effects: BlobEffects,
     options: {
+      readonly chunkBytes?: number;
+      readonly clock?: Clock;
       readonly files?: BlobFiles;
+      readonly id?: () => string;
       readonly maxFileBytes: number;
       readonly staging?: BlobStaging;
     }
   ) {
     this.#change = change;
+    this.#clock = options.clock ?? systemClock;
     this.#effects = effects;
+    this.#id = options.id ?? (() => crypto.randomUUID());
     this.files = options.files;
     this.#maxFileBytes = options.maxFileBytes;
     this.#staging = options.staging ?? new BlobStaging(options);
@@ -125,6 +201,54 @@ export class BlobRepository implements BlobReader {
 
   read(blob: Blob, start: number, end: number): AsyncIterable<Uint8Array> {
     return readBlob(blob, start, end, this);
+  }
+
+  checkExternal(path: string, input: ExternalBlobInput): void {
+    checkSize(path, input.bytes, this.#maxFileBytes);
+    if (!isValidExternalPath(input.path)) {
+      throw new InvalidArtifactInputError(
+        "path",
+        "External blob path must be a valid non-empty storage key without traversal"
+      );
+    }
+    if (!SHA256_DIGEST.test(input.digest)) {
+      throw new InvalidArtifactInputError(
+        "digest",
+        "External blob digest must be a 64-character lowercase SHA-256 hex string"
+      );
+    }
+  }
+
+  async attach(path: string, input: ExternalBlobInput): Promise<Blob> {
+    this.checkExternal(path, input);
+    const existingByPath = await this.#change.getBlobByPath(input.path);
+    if (existingByPath !== null) {
+      if (
+        existingByPath.digest === input.digest &&
+        existingByPath.byteLength === input.bytes
+      ) {
+        this.#effects.retired.delete(input.path);
+        return existingByPath;
+      }
+      throw new Error("Blob backing path already belongs to another blob");
+    }
+    const existingByDigest = await this.#change.findBlob(input.digest);
+    if (existingByDigest?.byteLength === input.bytes) {
+      if (existingByDigest.path !== undefined) {
+        this.#effects.retired.delete(existingByDigest.path);
+      }
+      return existingByDigest;
+    }
+    const blob: Blob = {
+      byteLength: input.bytes,
+      createdAt: this.#clock(),
+      digest: input.digest,
+      id: blobIdSchema.parse(this.#id()),
+      path: input.path,
+    };
+    await this.#change.putBlob(blob);
+    this.#effects.retired.delete(input.path);
+    return blob;
   }
 
   async resolve(path: string, input: ReferenceInput): Promise<Blob> {
@@ -186,9 +310,9 @@ export class BlobRepository implements BlobReader {
           };
     const blob: Blob = {
       byteLength: staged.byteLength,
-      createdAt: previous?.createdAt ?? new Date(),
+      createdAt: previous?.createdAt ?? this.#clock(),
       digest,
-      id: previous?.id ?? blobIdSchema.parse(crypto.randomUUID()),
+      id: previous?.id ?? blobIdSchema.parse(this.#id()),
       ...stored,
     };
     await this.#change.putBlob(blob);
@@ -211,15 +335,15 @@ export class BlobRepository implements BlobReader {
 
   async #leaf(chunk: StagedChunk, exclude: BlobId | undefined): Promise<Blob> {
     const existing = await this.#change.findBlob(chunk.digest);
-    if (existing && existing.id !== exclude) {
+    if (existing && existing.chunks === undefined && existing.id !== exclude) {
       this.#unused([chunk]);
       return existing;
     }
     const blob: Blob = {
       byteLength: chunk.byteLength,
-      createdAt: new Date(),
+      createdAt: this.#clock(),
       digest: chunk.digest,
-      id: blobIdSchema.parse(crypto.randomUUID()),
+      id: blobIdSchema.parse(this.#id()),
       ...(await this.#place(chunk)),
     };
     await this.#change.putBlob(blob);

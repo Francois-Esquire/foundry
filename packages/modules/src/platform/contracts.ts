@@ -1,4 +1,5 @@
 import type { ContentId } from "@foundry/artifacts";
+import type { ContainerLifetime } from "@foundry/sandbox";
 import type { ModuleAccess } from "../access";
 import type {
   Installation,
@@ -12,12 +13,28 @@ import type {
   ModuleTransport,
 } from "../gateway/types";
 import type { ActivationPreflight } from "../preflight";
-import type { ModuleActivationInput } from "./activation";
+import type {
+  ModuleSandboxSettings,
+  ModuleSettingsHostPolicy,
+  ModuleSettingValues,
+} from "../settings";
 import type {
   ModuleFilesPersistence,
   ModuleSelectedCheckouts,
   PreparedInstallationFiles,
 } from "./files";
+import type { ResolvedModuleOwnership } from "./ownership";
+
+export interface ModuleActivationInput {
+  readonly installation: Installation;
+  readonly launch: ModuleProgramLaunch;
+  readonly settings: {
+    readonly policy: ModuleSettingsHostPolicy;
+    readonly sandbox?: ModuleSandboxSettings;
+    readonly user: ModuleSettingValues;
+  };
+  readonly version: ModuleVersion;
+}
 
 export interface ModuleProgramResources {
   readonly cpus: number;
@@ -26,6 +43,7 @@ export interface ModuleProgramResources {
 
 export interface ModuleProgramLaunch {
   readonly files: ModuleFilesPersistence;
+  readonly lifetime?: ContainerLifetime;
   readonly resources: ModuleProgramResources;
 }
 
@@ -41,14 +59,25 @@ export interface ModuleProgramSupervisor {
     readonly runtime: ModuleRuntimeIdentity;
   }>;
   active(installationId: InstallationId): Promise<ModuleRuntimeIdentity | null>;
+  attach(input: {
+    readonly installationId: InstallationId;
+    readonly expectedGeneration?: number;
+    readonly signal?: AbortSignal;
+  }): Promise<ModuleRuntimeIdentity>;
   delete(input: {
     readonly installationId: InstallationId;
     readonly expectedGeneration: number;
+  }): Promise<void>;
+  detach(input: {
+    readonly installationId: InstallationId;
+    readonly expectedGeneration?: number;
+    readonly reason: string;
   }): Promise<void>;
   failStart(input: {
     readonly installationId: InstallationId;
     readonly expectedGeneration: number;
   }): Promise<void>;
+  readonly ownership: ResolvedModuleOwnership;
   release(input: {
     readonly installationId: InstallationId;
     readonly expectedGeneration: number;
@@ -78,20 +107,45 @@ export interface ModuleProgramSupervisor {
     readonly expectedGeneration?: number;
     readonly reason: string;
   }): Promise<void>;
+  takeOver(input: {
+    readonly installation: Installation;
+    readonly reason: string;
+  }): Promise<void>;
   viewEndpoint(input: { readonly installationId: InstallationId }): Promise<{
     readonly origin: string;
     readonly generation: number;
+    readonly headers?: Readonly<Record<string, string>>;
   } | null>;
 }
 
 export interface ModuleProgramRuntimeHandle {
+  assertDetachable?(): void;
+  detach?(reason: string): Promise<void>;
+  readonly programExpiresAt?: string;
+  readonly programHeaders?: Readonly<Record<string, string>>;
   readonly programOrigin?: string;
   readonly runtimeInstanceId: RuntimeInstanceId;
   stop(reason: string): Promise<void>;
   readonly transport: ModuleTransport;
+  viewEndpoint?(now?: number): Promise<{
+    readonly headers?: Readonly<Record<string, string>>;
+    readonly origin: string;
+  }>;
+}
+
+export interface ModuleProgramRuntimeAttachInput {
+  readonly containerId: string;
+  readonly generation: number;
+  readonly installationId: InstallationId;
+  readonly runtimeInstanceId: RuntimeInstanceId;
+  readonly signal?: AbortSignal;
+  readonly version: ModuleVersion;
 }
 
 export interface ModuleProgramRuntimeAdapter {
+  attach?(
+    input: ModuleProgramRuntimeAttachInput
+  ): Promise<ModuleProgramRuntimeHandle>;
   start(input: {
     readonly installationId: InstallationId;
     readonly generation: number;
@@ -100,32 +154,4 @@ export interface ModuleProgramRuntimeAdapter {
     readonly launch: ModuleProgramLaunch;
     readonly signal?: AbortSignal;
   }): Promise<ModuleProgramRuntimeHandle>;
-}
-
-export class ModuleRuntimeCleanupError extends Error {
-  readonly cleanup: () => Promise<void>;
-
-  constructor(cleanup: () => Promise<void>, options: ErrorOptions) {
-    super("Module runtime cleanup is incomplete", options);
-    this.cleanup = cleanup;
-    this.name = "ModuleRuntimeCleanupError";
-  }
-}
-
-export async function rethrowAfterCleanup(
-  error: unknown,
-  cleanup: () => Promise<void>,
-  message: string
-): Promise<never> {
-  try {
-    await cleanup();
-  } catch (cleanupError) {
-    // biome-ignore lint/style/useErrorCause: The cause is an AggregateError holding both the original failure and `cleanupError`, so the owner sees each.
-    throw new ModuleRuntimeCleanupError(cleanup, {
-      cause: new AggregateError([error, cleanupError], message, {
-        cause: error,
-      }),
-    });
-  }
-  throw error;
 }

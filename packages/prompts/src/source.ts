@@ -1,5 +1,6 @@
+import type { ReferenceSource } from "@foundry/core/agents";
 import { type NameLookup, referenceSource } from "@foundry/core/agents";
-import type { PromptReferenceKind, PromptSource } from "./language";
+import type { PromptReferenceKind } from "./reference";
 
 export type Membership = Iterable<string> | NameLookup;
 
@@ -8,7 +9,10 @@ export type PromptNames = Partial<Record<PromptReferenceKind, Membership>>;
 export function isSource(
   value: PromptSource | PromptNames
 ): value is PromptSource {
-  return typeof (value as PromptSource).has === "function";
+  return (
+    typeof (value as PromptSource).covers === "function" &&
+    typeof (value as PromptSource).has === "function"
+  );
 }
 
 export function namesSource(members: PromptNames): PromptSource {
@@ -35,3 +39,5 @@ export function layered(layers: readonly PromptSource[]): PromptSource {
     has: (kind, name) => layers.some((layer) => layer.has(kind, name)),
   };
 }
+
+export type PromptSource = ReferenceSource<PromptReferenceKind>;

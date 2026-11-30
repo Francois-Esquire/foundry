@@ -1,7 +1,9 @@
-import { holdModelsDev } from "@foundry/models/catalog/models-dev-source";
-import { vi } from "vitest";
+import {
+  type ModelsDevCatalog,
+  modelsDevCatalog,
+} from "@foundry/usage/pricing";
 
-const PAYLOAD = {
+export const MODELS_DEV_PAYLOAD = {
   models: {
     "anthropic/claude-sonnet-4-5": { name: "Claude Sonnet 4.5" },
     "openai/gpt-5.5": { name: "GPT-5.5" },
@@ -36,13 +38,5 @@ const PAYLOAD = {
   },
 };
 
-vi.stubGlobal(
-  "fetch",
-  vi.fn((url: string | URL) =>
-    String(url) === "https://models.dev/catalog.json"
-      ? Promise.resolve(Response.json(PAYLOAD))
-      : Promise.reject(new Error(`unexpected fetch of ${String(url)}`))
-  )
-);
-
-await holdModelsDev().loaded;
+export const TEST_CATALOG: ModelsDevCatalog =
+  modelsDevCatalog(MODELS_DEV_PAYLOAD) ?? {};

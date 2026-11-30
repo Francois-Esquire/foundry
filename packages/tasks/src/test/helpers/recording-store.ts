@@ -1,29 +1,44 @@
-import type { TaskEvent } from "../../schema";
-import type { TaskStore, TaskStoreWrite } from "../../store/index";
-import { MemoryTaskStore } from "../../store/memory";
+import type { TaskEvent } from "@foundry/tasks";
+import type { TaskStore, TaskStoreWrite } from "@foundry/tasks/store";
+import { MemoryTaskStore } from "@foundry/tasks/store/memory";
 
 export class RecordingStore implements TaskStore {
   readonly writes: TaskStoreWrite[] = [];
   readonly #inner = new MemoryTaskStore();
 
+  children(parentId: Parameters<TaskStore["children"]>[0]) {
+    return this.#inner.children(parentId);
+  }
+
   commit(write: TaskStoreWrite): Promise<void> {
     return this.#recorded(this.#inner, write);
+  }
+
+  dependenciesOf(ids: Parameters<TaskStore["dependenciesOf"]>[0]) {
+    return this.#inner.dependenciesOf(ids);
   }
 
   get(id: Parameters<TaskStore["get"]>[0]) {
     return this.#inner.get(id);
   }
 
-  snapshot() {
-    return this.#inner.snapshot();
+  list(query?: Parameters<TaskStore["list"]>[0]) {
+    return this.#inner.list(query);
+  }
+
+  listDependencies() {
+    return this.#inner.listDependencies();
   }
 
   transaction<T>(work: (view: TaskStore) => Promise<T>): Promise<T> {
     return this.#inner.transaction((view) =>
       work({
+        children: (parentId) => view.children(parentId),
         commit: (write) => this.#recorded(view, write),
+        dependenciesOf: (ids) => view.dependenciesOf(ids),
         get: (id) => view.get(id),
-        snapshot: () => view.snapshot(),
+        list: (query) => view.list(query),
+        listDependencies: () => view.listDependencies(),
       })
     );
   }

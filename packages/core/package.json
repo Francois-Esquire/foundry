@@ -11,10 +11,35 @@
       "import": "./src/agents/index.ts",
       "default": "./src/agents/index.ts"
     },
-    "./*": {
-      "types": "./dist/*.d.ts",
-      "import": "./src/*.ts",
-      "default": "./src/*.ts"
+    "./errors": {
+      "types": "./dist/errors.d.ts",
+      "import": "./src/errors.ts",
+      "default": "./src/errors.ts"
+    },
+    "./pagination": {
+      "types": "./dist/pagination.d.ts",
+      "import": "./src/pagination.ts",
+      "default": "./src/pagination.ts"
+    },
+    "./paths": {
+      "types": "./dist/paths.d.ts",
+      "import": "./src/paths.ts",
+      "default": "./src/paths.ts"
+    },
+    "./search": {
+      "types": "./dist/search.d.ts",
+      "import": "./src/search.ts",
+      "default": "./src/search.ts"
+    },
+    "./storage": {
+      "types": "./dist/storage.d.ts",
+      "import": "./src/storage.ts",
+      "default": "./src/storage.ts"
+    },
+    "./testing": {
+      "types": "./dist/test/helpers/index.d.ts",
+      "import": "./src/test/helpers/index.ts",
+      "default": "./src/test/helpers/index.ts"
     }
   },
   "files": [
@@ -28,8 +53,22 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
+    "@ai-sdk/provider": "4.0.39",
     "@foundry/tsconfig": "workspace:*",
-    "@types/bun": "1.3.14",
+    "@types/bun": "1.4.5",
+    "ai": "7.0.179",
     "typescript": "^6.0.3"
+  },
+  "peerDependencies": {
+    "@ai-sdk/provider": "4.0.39",
+    "ai": "7.0.179"
+  },
+  "peerDependenciesMeta": {
+    "@ai-sdk/provider": {
+      "optional": true
+    },
+    "ai": {
+      "optional": true
+    }
   }
 }

@@ -1,18 +1,18 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { thisProcess } from "@foundry/lib/process-identity";
+import { thisProcess } from "@foundry/lib/node/process-identity";
 import { expect, it, vi } from "vitest";
 import { step } from "~/authoring/builder";
 import { DatabaseExecutionStore } from "~/database/executions";
 import { readDatabase } from "~/database/open";
 import { marblesExecutions } from "~/database/tables";
 import { stateDatabase } from "~/layout";
+import type { Context } from "~/lib/definitions/types";
 import type { Engine } from "~/lib/engine";
-import type { ExecutionStore } from "~/lib/execution-store";
-import { MemoryExecutionStore } from "~/lib/execution-store";
 import type { ExecutionRun } from "~/lib/executions";
-import type { TaskContext } from "~/lib/tasks";
-import type { Context } from "~/lib/types";
+import type { ExecutionStore } from "~/lib/executions/store";
+import { MemoryExecutionStore } from "~/lib/executions/store";
+import type { TaskContext } from "~/lib/runs/tasks";
 import {
   blockingTask,
   executionFixture,
@@ -271,8 +271,9 @@ it("records an observation at the same cost however many its run has", async () 
 
 it("prunes only settled runs, records the gap first, and drops a workflow's Run and output", async () => {
   const state = join(fixture.root, "state");
-  step("flow").do(() => "ran");
+  const flowDef = step("flow").do(() => "ran");
   const engine = engineWith({ state });
+  engine.define(flowDef);
   const started: string[] = [];
   const gates = new Map<string, () => void>();
   blockingTask(engine, "hold", started, gates);
@@ -339,7 +340,8 @@ it("subscribes with a snapshot and every change after, reconcilable by revision"
   for (const run of snapshot) {
     seen.set(run.id, run);
   }
-  await (await engine.launch("step", 2)).result;
+  const second = await engine.launch("step", 2);
+  await second.result;
   await (await engine.launch("step", 3)).result;
   unsubscribe();
   await (await engine.launch("step", 4)).result;
@@ -364,9 +366,10 @@ it("subscribes with a snapshot and every change after, reconcilable by revision"
   );
   const latest = engine.executions.list();
   expect(latest).toHaveLength(4);
-  expect(latest[1]).toEqual(seen.get(latest[1]?.id ?? ""));
-  expect(latest[1]?.progress).toEqual({ at: 2 });
-  expect(latest[1]?.observations).toEqual([
+  const savedSecond = latest.find((run) => run.id === second.id);
+  expect(savedSecond).toEqual(seen.get(second.id));
+  expect(savedSecond?.progress).toEqual({ at: 2 });
+  expect(savedSecond?.observations).toEqual([
     expect.objectContaining({
       data: { bytes: 2 },
       kind: "result",
@@ -545,8 +548,9 @@ it("returns the run another engine sharing the store started for the same source
 
 it("keeps a run's record when its cleanup fails, so pruning it again retries", async () => {
   const state = join(fixture.root, "state");
-  step("flow").do(() => "ran");
+  const flowDef = step("flow").do(() => "ran");
   const engine = engineWith({ state });
+  engine.define(flowDef);
   await engine.start();
   const flow = await engine.launch<string>("flow", {});
   await flow.result;

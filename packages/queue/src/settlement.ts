@@ -22,6 +22,7 @@ import {
   queuedRun,
   retrying,
   suspending,
+  yielding,
 } from "./transitions";
 
 const errorShapeOf = (cause: Cause.Cause<ErrorShape>): ErrorShape =>
@@ -118,6 +119,19 @@ export const makeSettlement = (ledger: Ledger) => {
       );
     });
 
+  const yieldBack = (job: Job, run: Run, delayMs: number | undefined) =>
+    Effect.flatMap(Clock.currentTimeMillis, (now) =>
+      commit(
+        now,
+        yielding({
+          ...(delayMs === undefined ? {} : { delayMs }),
+          job,
+          now,
+          run,
+        })
+      )
+    );
+
   const conclude = (
     job: Job,
     run: Run,
@@ -136,6 +150,8 @@ export const makeSettlement = (ledger: Ledger) => {
         return suspend(job, run, outcome.suspension);
       case "bailed":
         return fail(job, run, outcome.error, false);
+      case "yield":
+        return yieldBack(job, run, outcome.delayMs);
       default:
         return Effect.dieMessage(
           `unknown run outcome ${JSON.stringify(outcome satisfies never)}`

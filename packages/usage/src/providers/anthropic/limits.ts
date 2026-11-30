@@ -6,7 +6,8 @@ import type {
 
 import { type ReportedLimit, spendCap, window } from "../../limit";
 import type { Reading } from "../../snapshot";
-import { dateFrom, finite, record, text, within } from "../values";
+import { within } from "../machine";
+import { dateFrom, finite, record, text } from "../payload";
 
 export interface AnthropicDetails {
   readonly extraUsage?: {
@@ -37,6 +38,7 @@ export interface ClaudeProbe {
   readonly executable?: string;
   readonly initTimeoutMs: number;
   readonly query?: ClaudeQuery;
+  readonly signal?: AbortSignal;
   readonly usageTimeoutMs: number;
 }
 
@@ -62,34 +64,40 @@ const silentPrompt = (signal: AbortSignal): AsyncIterable<SDKUserMessage> => {
 export const readClaudeLimits = async (
   probe: ClaudeProbe
 ): Promise<Reading> => {
+  probe.signal?.throwIfAborted();
   const query =
     probe.query ?? (await import("@anthropic-ai/claude-agent-sdk")).query;
+  probe.signal?.throwIfAborted();
   const abortController = new AbortController();
-  const session = query({
-    options: {
-      abortController,
-      allowedTools: [],
-      cwd: probe.cwd,
-      env: { ...probe.env, ...QUIET_ENV },
-      mcpServers: {},
-      permissionMode: "dontAsk",
-      persistSession: false,
-      settingSources: [],
-      settings: { disableAllHooks: true },
-      stderr: () => undefined,
-      strictMcpConfig: true,
-      tools: [],
-      ...(probe.executable
-        ? { pathToClaudeCodeExecutable: probe.executable }
-        : {}),
-    },
-    prompt: silentPrompt(abortController.signal),
-  });
+  const onAbort = () => abortController.abort(probe.signal?.reason);
+  let session: ReturnType<ClaudeQuery> | undefined;
   try {
+    probe.signal?.addEventListener("abort", onAbort, { once: true });
+    session = query({
+      options: {
+        abortController,
+        allowedTools: [],
+        cwd: probe.cwd,
+        env: { ...probe.env, ...QUIET_ENV },
+        mcpServers: {},
+        permissionMode: "dontAsk",
+        persistSession: false,
+        settingSources: [],
+        settings: { disableAllHooks: true },
+        stderr: () => undefined,
+        strictMcpConfig: true,
+        tools: [],
+        ...(probe.executable
+          ? { pathToClaudeCodeExecutable: probe.executable }
+          : {}),
+      },
+      prompt: silentPrompt(abortController.signal),
+    });
     const init = await within(
       session.initializationResult(),
       probe.initTimeoutMs,
-      `Claude Code did not start within ${probe.initTimeoutMs} ms.`
+      `Claude Code did not start within ${probe.initTimeoutMs} ms.`,
+      probe.signal
     );
     const account = record(record(init).account);
     const refused = refusal(account);
@@ -99,13 +107,93 @@ export const readClaudeLimits = async (
     const usage = await within(
       session.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET(),
       probe.usageTimeoutMs,
-      `Claude Code did not report usage within ${probe.usageTimeoutMs} ms.`
+      `Claude Code did not report usage within ${probe.usageTimeoutMs} ms.`,
+      probe.signal
     );
     return claudeReading(account, usage);
   } finally {
+    probe.signal?.removeEventListener("abort", onAbort);
     abortController.abort();
-    session.close();
+    session?.close();
   }
+};
+
+export interface EnvBillingDetection {
+  readonly billing: "allowance" | "metered";
+  readonly reason: string;
+}
+
+const isTruthyEnv = (value: string | undefined): boolean => {
+  const normalized = value?.trim().toLowerCase();
+  return normalized === "1" || normalized === "true";
+};
+
+const isNonEmptyEnv = (value: string | undefined): boolean =>
+  Boolean(value?.trim());
+
+const isCustomOrigin = (
+  raw: string | undefined,
+  firstPartyOrigin: string
+): boolean => {
+  const trimmed = raw?.trim();
+  if (!trimmed) {
+    return false;
+  }
+  try {
+    return new URL(trimmed).origin !== firstPartyOrigin;
+  } catch {
+    return true;
+  }
+};
+
+export const detectAnthropicEnvBilling = (
+  env: Readonly<Record<string, string | undefined>>
+): EnvBillingDetection | undefined => {
+  if (isTruthyEnv(env.CLAUDE_CODE_USE_BEDROCK)) {
+    return {
+      billing: "metered",
+      reason:
+        "This Claude Code instance uses Amazon Bedrock, which has no plan limits.",
+    };
+  }
+  if (isTruthyEnv(env.CLAUDE_CODE_USE_VERTEX)) {
+    return {
+      billing: "metered",
+      reason:
+        "This Claude Code instance uses Google Vertex AI, which has no plan limits.",
+    };
+  }
+  if (isTruthyEnv(env.CLAUDE_CODE_USE_FOUNDRY)) {
+    return {
+      billing: "metered",
+      reason:
+        "This Claude Code instance uses Azure Foundry, which has no plan limits.",
+    };
+  }
+  if (isCustomOrigin(env.ANTHROPIC_BASE_URL, "https://api.anthropic.com")) {
+    return {
+      billing: "metered",
+      reason:
+        "This Claude Code instance uses a custom Anthropic base URL, which has no plan limits.",
+    };
+  }
+  if (
+    isNonEmptyEnv(env.ANTHROPIC_API_KEY) ||
+    isNonEmptyEnv(env.ANTHROPIC_AUTH_TOKEN)
+  ) {
+    return {
+      billing: "metered",
+      reason:
+        "This Claude Code instance uses an API key, which has no plan limits.",
+    };
+  }
+  if (isNonEmptyEnv(env.CLAUDE_CODE_OAUTH_TOKEN)) {
+    return {
+      billing: "allowance",
+      reason: "This Claude Code instance uses an OAuth subscription token.",
+    };
+  }
+  return undefined;
 };
 
 const unsupported = (why: string): Reading => ({
@@ -113,16 +201,22 @@ const unsupported = (why: string): Reading => ({
   unsupported: why,
 });
 
+const meteredUnsupported = (why: string): Reading => ({
+  billing: "metered",
+  limits: [],
+  unsupported: why,
+});
+
 const refusal = (account: Record<string, unknown>): Reading | undefined => {
   const apiProvider = text(account.apiProvider);
   if (apiProvider && apiProvider !== "firstParty") {
-    return unsupported(
+    return meteredUnsupported(
       `This Claude Code login uses ${apiProvider}, which has no plan limits.`
     );
   }
   const keySource = text(account.apiKeySource);
   if (keySource && keySource !== "none") {
-    return unsupported(
+    return meteredUnsupported(
       `This Claude Code login uses an API key (${keySource}), which has no plan limits.`
     );
   }
@@ -184,9 +278,14 @@ const modelWindowsOf = (scoped: unknown): ReportedLimit[] => {
   const found = new Map<string, ReportedLimit>();
   for (const entry of (Array.isArray(scoped) ? scoped : []).map(record)) {
     const model = text(entry.display_name);
-    const scopedWindow =
-      model && windowOf((fields) => window.weekly({ ...fields, model }), entry);
-    if (model && scopedWindow && !found.has(model)) {
+    if (!model || found.has(model)) {
+      continue;
+    }
+    const scopedWindow = windowOf(
+      (fields) => window.weekly({ ...fields, model }),
+      entry
+    );
+    if (scopedWindow) {
       found.set(model, scopedWindow);
     }
   }
@@ -206,10 +305,7 @@ const detailsOf = (extraUsage: unknown): AnthropicDetails => {
     : {};
 };
 
-export const claudeReading = (
-  accountValue: unknown,
-  usageValue: unknown
-): Reading => {
+const claudeReading = (accountValue: unknown, usageValue: unknown): Reading => {
   const account = record(accountValue);
   const usage = record(usageValue);
   const email = text(account.email);

@@ -1,62 +1,56 @@
 import { chmod } from "node:fs/promises";
 import { join } from "node:path";
 
-import type { Options, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import { describe, expect, it } from "vitest";
+import { createUsage } from "@foundry/usage";
+import {
+  createAnthropic,
+  detectAnthropicEnvBilling,
+} from "@foundry/usage/providers/anthropic";
+import { describe, expect, it, vi } from "vitest";
 
-import { listPrices } from "../consumption";
-import { type ClaudeQuery, claudeReading } from "../providers/anthropic/limits";
-import { createAnthropic } from "../providers/anthropic/provider";
-import { createUsage } from "../usage";
-import LIVE from "./fixtures/claude-usage.json";
-import { tempHome, touch, writeJsonl } from "./helpers/machine";
+import {
+  type ClaudeScript,
+  fakeClaude,
+  HANG,
+  liveUsage,
+} from "./helpers/fake-claude";
+import { tempHome, touch, writeJsonl } from "./helpers/home";
+import { TEST_CATALOG } from "./helpers/setup";
 
 const HOUR = 3_600_000;
-const HANG = Symbol("hang");
 
-const answer = (value: unknown): Promise<unknown> => {
-  if (value === HANG) {
-    return new Promise(() => undefined);
-  }
-  return value instanceof Error
-    ? Promise.reject(value)
-    : Promise.resolve(value);
-};
+const usd = (amount_minor: number, currency = "USD") => ({
+  amount_minor,
+  currency,
+  exponent: 2,
+});
 
-const fakeQuery = (script: { init?: unknown; usage?: unknown } = {}) => {
-  const calls = {
-    closed: 0,
-    options: undefined as Options | undefined,
-    usage: 0,
-  };
-  let prompt: AsyncIterable<SDKUserMessage> | undefined;
-  const query: ClaudeQuery = (params) => {
-    calls.options = params.options;
-    ({ prompt } = params);
-    return {
-      close: () => {
-        calls.closed += 1;
-      },
-      initializationResult: () =>
-        answer(script.init ?? { account: LIVE.account }),
-      usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: () => {
-        calls.usage += 1;
-        return answer(script.usage ?? LIVE.usage);
-      },
-    } as unknown as ReturnType<ClaudeQuery>;
-  };
-  return { calls, prompt: () => prompt, query };
-};
-
-const withLimits = (patch: Record<string, unknown>) =>
-  claudeReading(LIVE.account, {
-    ...LIVE.usage,
-    rate_limits: { ...LIVE.usage.rate_limits, ...patch },
+const scripted = async () => {
+  const home = await tempHome();
+  let next: ClaudeScript = {};
+  const claude = fakeClaude((options) => {
+    options.stderr?.("Claude Code warming up");
+    return next;
   });
+  const provider = createAnthropic({
+    env: { HOME: home, PATH: "" },
+    home,
+    initTimeoutMs: 50,
+    query: claude.query,
+    usageTimeoutMs: 50,
+  });
+  const read = (script: ClaudeScript) => {
+    next = script;
+    return provider().limits();
+  };
+  return { claude, home, provider, read };
+};
 
-describe("Claude limits", () => {
-  it("maps the live Max response: hourly, weekly, the Fable weekly, extra usage off", () => {
-    expect(claudeReading(LIVE.account, LIVE.usage)).toEqual({
+describe("a Claude login", () => {
+  it("reads every shape of limits Claude Code reports", async () => {
+    const { claude, read } = await scripted();
+
+    expect(await read({}), "the live Max response").toEqual({
       details: {
         anthropic: {
           extraUsage: { disabledReason: "out_of_credits", enabled: false },
@@ -92,243 +86,402 @@ describe("Claude limits", () => {
         },
       ],
     });
-  });
 
-  it("adds a spend cap only while extra usage is on, in dollars", () => {
-    const money = (amount_minor: number, currency = "USD") => ({
-      amount_minor,
-      currency,
-      exponent: 2,
-    });
-    const capOf = (patch: Record<string, unknown>) =>
-      withLimits(patch).limits.find((limit) => limit.kind === "spend-cap");
-    expect(
-      capOf({
-        spend: { enabled: true, limit: money(40_000), used: money(1250) },
-      })
-    ).toEqual({
-      cap: { amount: 400, unit: "usd" },
-      kind: "spend-cap",
-      used: { amount: 12.5, unit: "usd" },
-    });
-    expect(
-      capOf({
-        extra_usage: {
-          currency: "USD",
-          decimal_places: 2,
-          is_enabled: true,
-          monthly_limit: 5000,
-          used_credits: 500,
+    const capOf = async (patch: Record<string, unknown>) =>
+      (await read({ usage: liveUsage(patch) })).limits.find(
+        (limit) => limit.kind === "spend-cap"
+      );
+    const caps: [string, Record<string, unknown>, object | undefined][] = [
+      [
+        "spend on",
+        { spend: { enabled: true, limit: usd(40_000), used: usd(1250) } },
+        {
+          cap: { amount: 400, unit: "usd" },
+          kind: "spend-cap",
+          used: { amount: 12.5, unit: "usd" },
         },
-      })
-    ).toMatchObject({ cap: { amount: 50 }, used: { amount: 5 } });
-    expect(
-      capOf({
-        spend: {
-          enabled: true,
-          limit: money(400, "EUR"),
-          used: money(1, "EUR"),
-        },
-      })
-    ).toBeUndefined();
-    expect(capOf({})).toBeUndefined();
-  });
-
-  it("clamps percentages and skips model-scoped entries without a reading", () => {
-    const { limits } = withLimits({
-      five_hour: { resets_at: 1_793_052_000, utilization: 140 },
-      model_scoped: [
-        { display_name: "Opus 4.5!", utilization: 12 },
-        { display_name: "Sonnet", utilization: null },
-        "junk",
       ],
-      seven_day: { utilization: -5 },
+      [
+        "extra usage on",
+        {
+          extra_usage: {
+            currency: "USD",
+            decimal_places: 3,
+            is_enabled: true,
+            monthly_limit: 50_000,
+            used_credits: 5000,
+          },
+        },
+        { cap: { amount: 50 }, used: { amount: 5 } },
+      ],
+      [
+        "extra usage in cents by default",
+        {
+          extra_usage: {
+            currency: "USD",
+            is_enabled: true,
+            monthly_limit: 5000,
+            used_credits: 500,
+          },
+        },
+        { cap: { amount: 50 }, used: { amount: 5 } },
+      ],
+      [
+        "spend in euros",
+        {
+          spend: {
+            enabled: true,
+            limit: usd(400, "EUR"),
+            used: usd(1, "EUR"),
+          },
+        },
+        undefined,
+      ],
+      ["extra usage off", {}, undefined],
+    ];
+    for (const [stage, patch, cap] of caps) {
+      const found = await capOf(patch);
+      if (cap === undefined) {
+        expect(found, stage).toBe(undefined);
+      } else {
+        expect(found, stage).toMatchObject(cap);
+      }
+    }
+
+    const clamped = await read({
+      usage: liveUsage({
+        extra_usage: null,
+        five_hour: { resets_at: 1_793_052_000, utilization: 140 },
+        model_scoped: [
+          { display_name: "Opus 4.5!", utilization: 12 },
+          { display_name: "Opus 4.5!", utilization: 99 },
+          { display_name: "Sonnet", utilization: null },
+          { utilization: 3 },
+          "junk",
+        ],
+        seven_day: { utilization: -5 },
+      }),
     });
     expect(
-      limits.map(
+      clamped.limits.map(
         (limit) =>
           limit.kind === "window" && [
             limit.span,
             limit.model,
             limit.usedPercent,
+            limit.resetsAt,
           ]
-      )
+      ),
+      "clamped, model-scoped once each"
     ).toEqual([
-      ["hourly", undefined, 100],
-      ["weekly", undefined, 0],
-      ["weekly", "Opus 4.5!", 12],
+      ["hourly", undefined, 100, new Date("2026-10-26T22:00:00Z")],
+      ["weekly", undefined, 0, undefined],
+      ["weekly", "Opus 4.5!", 12, undefined],
     ]);
-  });
+    expect(clamped.details, "no extra usage details").toEqual({
+      anthropic: {},
+    });
 
-  it("reads a login without plan limits as unsupported, and one reporting none as a failure", () => {
-    expect(
-      claudeReading({}, { rate_limits: null, rate_limits_available: false })
-    ).toEqual({
+    const unsupported = await read({
+      init: { account: { email: "Team@Example.com" } },
+      usage: { rate_limits: null, rate_limits_available: false },
+    });
+    expect(unsupported, "a login with no plan limits").toEqual({
+      identity: { email: "Team@Example.com", id: "team@example.com" },
       limits: [],
       unsupported: "This Claude login reports no plan limits.",
     });
-    expect(() =>
-      withLimits({ five_hour: null, model_scoped: [], seven_day: null })
-    ).toThrow("no limits");
-    expect(() => claudeReading(LIVE.account, {})).toThrow("no limits");
+
+    const refusals: [string, ClaudeScript, unknown][] = [
+      [
+        "Bedrock login",
+        { init: { account: { apiProvider: "bedrock" } }, usage: HANG },
+        {
+          billing: "metered",
+          limits: [],
+          unsupported:
+            "This Claude Code login uses bedrock, which has no plan limits.",
+        },
+      ],
+      [
+        "API key login",
+        {
+          init: {
+            account: {
+              apiKeySource: "ANTHROPIC_API_KEY",
+              apiProvider: "firstParty",
+            },
+          },
+          usage: HANG,
+        },
+        {
+          billing: "metered",
+          limits: [],
+          unsupported:
+            "This Claude Code login uses an API key (ANTHROPIC_API_KEY), which has no plan limits.",
+        },
+      ],
+      [
+        "signed out",
+        { init: { account: { tokenSource: "none" } }, usage: HANG },
+        { limits: [] },
+      ],
+    ];
+    for (const [stage, script, reading] of refusals) {
+      expect(await read(script), stage).toEqual(reading);
+    }
+
+    const failures: [string, ClaudeScript, string][] = [
+      [
+        "no windows",
+        {
+          usage: liveUsage({
+            five_hour: null,
+            model_scoped: [],
+            seven_day: null,
+          }),
+        },
+        "Claude Code reported no limits for a signed-in login.",
+      ],
+      [
+        "an empty answer",
+        { usage: {} },
+        "Claude Code reported no limits for a signed-in login.",
+      ],
+      [
+        "a failed start",
+        { init: new Error("Claude Code exited with code 1") },
+        "Claude Code exited with code 1",
+      ],
+      [
+        "a start that hangs",
+        { init: HANG },
+        "Claude Code did not start within 50 ms.",
+      ],
+      [
+        "usage that hangs",
+        { usage: HANG },
+        "Claude Code did not report usage within 50 ms.",
+      ],
+    ];
+    for (const [stage, script, message] of failures) {
+      await expect(read(script), stage).rejects.toThrow(message);
+    }
+
+    expect(
+      claude.sessions.every(
+        (session) =>
+          session.closed && session.options.abortController?.signal.aborted
+      ),
+      "every session closed and aborted"
+    ).toBe(true);
+    const prompt = claude.sessions[0]?.prompt[Symbol.asyncIterator]();
+    expect(await prompt?.next(), "the prompt sends nothing").toEqual({
+      done: true,
+      value: undefined,
+    });
   });
-});
 
-describe("Claude reads through a credential", () => {
-  const setup = async (
-    script: Parameters<typeof fakeQuery>[0] = {},
-    env: Record<string, string> = {}
-  ) => {
+  it("routes each login to its own config dir, binary, and environment", async () => {
     const home = await tempHome();
-    const fake = fakeQuery(script);
-    const provider = createAnthropic({
-      env: {
-        ANTHROPIC_API_KEY: "sk-ant-secret",
-        CLAUDE_CODE_OAUTH_TOKEN: "token",
-        HOME: home,
-        PATH: "",
-        ...env,
-      },
-      home,
-      initTimeoutMs: 50,
-      query: fake.query,
-      usageTimeoutMs: 50,
-    });
-    return { ...fake, home, provider };
-  };
+    const claude = fakeClaude();
+    const env = {
+      ANTHROPIC_API_KEY: "sk-ant-secret",
+      CLAUDE_CODE_OAUTH_TOKEN: "token",
+      CLAUDE_CONFIG_DIR: "/elsewhere",
+      HOME: home,
+      PATH: "",
+    };
+    const provider = createAnthropic({ env, home, query: claude.query });
+    const lastEnv = () => claude.sessions.at(-1)?.options.env;
 
-  it("runs a quiet, prompt-free query as the default login, then closes it", async () => {
-    const { calls, home, prompt, provider } = await setup(
-      {},
-      { CLAUDE_CONFIG_DIR: "/elsewhere" }
-    );
-    const reading = await provider({ configDir: "~/.claude" }).limits();
-
-    expect(reading.limits).toHaveLength(3);
-    expect(calls.options).toMatchObject({
-      allowedTools: [],
-      cwd: home,
-      mcpServers: {},
-      permissionMode: "dontAsk",
-      persistSession: false,
-      settingSources: [],
-      settings: { disableAllHooks: true },
-      strictMcpConfig: true,
-      tools: [],
-    });
-    expect(calls.options?.env).toEqual({
+    await provider({ configDir: "~/.claude" }).limits();
+    expect(lastEnv(), "the default login").toEqual({
       CLAUDE_CODE_AUTO_CONNECT_IDE: "0",
       CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL: "1",
       ENABLE_CLAUDEAI_MCP_SERVERS: "false",
       HOME: home,
       PATH: "",
     });
-    expect(calls.options?.abortController?.signal.aborted).toBe(true);
-    expect(calls.closed).toBe(1);
-    expect(await prompt()?.[Symbol.asyncIterator]().next()).toEqual({
-      done: true,
-      value: undefined,
-    });
-  });
 
-  it("routes another login to its own config dir", async () => {
-    const { calls, home, provider } = await setup();
-    const work = provider({ configDir: "~/.claude-work", name: "work" });
-    await work.limits();
-
-    expect(work.name).toBe("work");
-    expect(work.credential).toEqual({
-      configDir: join(home, ".claude-work"),
-      kind: "login",
-    });
-    expect(calls.options?.env?.CLAUDE_CONFIG_DIR).toBe(
+    await provider({
+      binPath: "/opt/bin/claude-custom",
+      configDir: "~/.claude-work",
+      name: "work",
+    }).limits();
+    expect(
+      claude.sessions.at(-1)?.options.pathToClaudeCodeExecutable,
+      "binPath"
+    ).toBe("/opt/bin/claude-custom");
+    expect(lastEnv()?.CLAUDE_CONFIG_DIR, "another config dir").toBe(
       join(home, ".claude-work")
     );
+
+    const scopedDir = join(home, "scoped-claude");
+    await provider({
+      env: { CLAUDE_CONFIG_DIR: scopedDir, HOME: home, PATH: "/custom/bin" },
+    }).limits();
+    expect(lastEnv(), "scoped env").toMatchObject({
+      CLAUDE_CONFIG_DIR: scopedDir,
+      PATH: "/custom/bin",
+    });
+
+    const oauth = provider({
+      auth: "env",
+      env: { CLAUDE_CODE_OAUTH_TOKEN: "oauth", HOME: home },
+      name: "oauth",
+    });
+    expect(oauth.billing, "an OAuth token is an allowance").toBe("allowance");
+    await oauth.limits();
+    expect(lastEnv(), "env auth keeps its token").toMatchObject({
+      CLAUDE_CODE_OAUTH_TOKEN: "oauth",
+    });
+
+    const envHome = await tempHome();
+    const fromEnv = createAnthropic({ query: claude.query });
+    await fromEnv({ env: { HOME: envHome } }).limits();
+    expect(claude.sessions.at(-1)?.options.cwd, "home from env").toBe(envHome);
+
+    const hung = fakeClaude(() => ({ init: HANG }));
+    const hanging = createAnthropic({ env, home, query: hung.query });
+    const controller = new AbortController();
+    const pending = hanging().limits({ signal: controller.signal });
+    await vi.waitFor(() => {
+      expect(hung.sessions, "started").toHaveLength(1);
+    });
+    controller.abort(new Error("caller left"));
+    await expect(pending, "aborted mid-start").rejects.toThrow("caller left");
+    expect(
+      hung.sessions[0]?.options.abortController?.signal.aborted,
+      "session aborted"
+    ).toBe(true);
+    await expect(
+      hanging().limits({ signal: AbortSignal.abort(new Error("gone")) }),
+      "aborted before start"
+    ).rejects.toThrow("gone");
+    expect(hung.sessions, "never started when aborted early").toHaveLength(1);
   });
 
-  it("reads an API key as unsupported with no history, and never shows the key", async () => {
-    const { calls, provider } = await setup();
-    const usage = createUsage();
-    usage.add(provider({ apiKey: "sk-ant-secret", name: "api" }));
-    const snapshot = await usage.query("api");
-
-    expect(snapshot).toMatchObject({
-      limits: [],
-      unsupported: "An Anthropic API key has no limits to read.",
-    });
-    expect(snapshot).not.toHaveProperty("failed");
-    expect(snapshot.consumption).toBeUndefined();
-    expect(JSON.stringify(snapshot)).not.toContain("secret");
-    expect(() => provider({ apiKey: undefined, name: "api" })).toThrow("unset");
-    expect(calls.options).toBeUndefined();
-  });
-
-  it("reads a login that uses an API key as unsupported without asking for usage", async () => {
-    const { calls, provider } = await setup({
-      init: {
-        account: {
-          apiKeySource: "ANTHROPIC_API_KEY",
-          apiProvider: "firstParty",
-        },
-      },
-    });
-    expect((await provider().limits()).unsupported).toContain("API key");
-    expect(calls.usage).toBe(0);
-  });
-
-  it("reads no limits for a signed-out login, fails a CLI that hangs, and closes it each time", async () => {
-    const signedOut = await setup({
-      init: { account: { tokenSource: "none" } },
-    });
-    await expect(signedOut.provider().limits()).resolves.toEqual({
-      limits: [],
-    });
-    expect(signedOut.calls.usage).toBe(0);
-    expect(signedOut.calls.closed).toBe(1);
-
-    const hung = await setup({ usage: HANG });
-    await expect(hung.provider().limits()).rejects.toThrow("within 50 ms");
-    expect(hung.calls.closed).toBe(1);
-    expect(hung.calls.options?.abortController?.signal.aborted).toBe(true);
-  });
-
-  it("finds the default login by presence only, never the environment's key", async () => {
-    const { home, provider } = await setup();
-    expect(await provider.defaultAccount()).toBeUndefined();
-
-    await touch(join(home, ".claude.json"));
-    const found = await provider.defaultAccount();
-    expect(found?.name).toBe("anthropic");
-    expect(found?.credential).toEqual({
-      configDir: join(home, ".claude"),
-      kind: "login",
-    });
-
+  it("finds the default login by what is on disk, never by the environment's key", async () => {
+    const home = await tempHome();
+    const env = { ANTHROPIC_API_KEY: "sk-ant", HOME: home };
+    const provider = createAnthropic({ env, home, query: fakeClaude().query });
+    const customClaude = fakeClaude();
     const custom = createAnthropic({
       env: { CLAUDE_CONFIG_DIR: join(home, "other") },
       home,
+      query: customClaude.query,
     });
-    expect(await custom.defaultAccount()).toBeUndefined();
-    await touch(join(home, "other", ".credentials.json"));
-    expect((await custom.defaultAccount())?.credential).toEqual({
-      configDir: join(home, "other"),
-      kind: "login",
-    });
+    const found = async () => [
+      (await provider.defaultAccount())?.name,
+      (await custom.defaultAccount())?.name,
+    ];
+
+    expect(await found(), "nothing on disk").toEqual([undefined, undefined]);
+    await touch(join(home, ".claude", "projects", "p", "s.jsonl"));
+    expect(await found(), "history alone").toEqual(["anthropic", undefined]);
+    await touch(join(home, "other", ".claude.json"));
+    expect(await found(), "a custom dir's state file").toEqual([
+      "anthropic",
+      "anthropic",
+    ]);
+    await (await custom.defaultAccount())?.limits();
+    expect(
+      customClaude.sessions[0]?.options.env?.CLAUDE_CONFIG_DIR,
+      "the custom default keeps its config dir"
+    ).toBe(join(home, "other"));
+
+    const fresh = await tempHome();
+    const signedIn = createAnthropic({ env: {}, home: fresh });
+    await touch(join(fresh, ".claude.json"));
+    expect(
+      (await signedIn.defaultAccount())?.name,
+      "the default login's state file"
+    ).toBe("anthropic");
+    const other = await tempHome();
+    const credentialed = createAnthropic({ env: {}, home: other });
+    await touch(join(other, ".claude", ".credentials.json"));
+    expect(
+      await credentialed.defaultAccount(),
+      "a credentials file"
+    ).toMatchObject({ name: "anthropic" });
+    expect(
+      JSON.stringify(await credentialed.defaultAccount()),
+      "no credential on the account"
+    ).not.toContain("credential");
   });
 
-  it("finds the default account by its history alone, with no login", async () => {
-    const { home, provider } = await setup();
-    await touch(join(home, ".claude", "projects", "p", "s.jsonl"));
-    expect((await provider.defaultAccount())?.credential).toEqual({
-      configDir: join(home, ".claude"),
-      kind: "login",
+  it("detects metered and allowance billing from the environment", async () => {
+    const cases: [string, Record<string, string>, string | undefined][] = [
+      ["Bedrock", { CLAUDE_CODE_USE_BEDROCK: "1" }, "Amazon Bedrock"],
+      ["Vertex", { CLAUDE_CODE_USE_VERTEX: " TRUE " }, "Google Vertex AI"],
+      ["Foundry", { CLAUDE_CODE_USE_FOUNDRY: "1" }, "Azure Foundry"],
+      ["Bedrock off", { CLAUDE_CODE_USE_BEDROCK: "0" }, undefined],
+      [
+        "a proxy",
+        { ANTHROPIC_BASE_URL: "https://proxy.acme.internal" },
+        "custom Anthropic base URL",
+      ],
+      [
+        "an unreadable base URL",
+        { ANTHROPIC_BASE_URL: "not a url" },
+        "custom Anthropic base URL",
+      ],
+      [
+        "the first-party URL",
+        { ANTHROPIC_BASE_URL: "https://api.anthropic.com/v1" },
+        undefined,
+      ],
+      ["an API key", { ANTHROPIC_API_KEY: "sk-ant" }, "an API key"],
+      ["an auth token", { ANTHROPIC_AUTH_TOKEN: "tok" }, "an API key"],
+      [
+        "a key beside OAuth",
+        { ANTHROPIC_API_KEY: "sk-ant", CLAUDE_CODE_OAUTH_TOKEN: "oauth" },
+        "an API key",
+      ],
+      [
+        "OAuth",
+        { CLAUDE_CODE_OAUTH_TOKEN: "oauth" },
+        "an OAuth subscription token",
+      ],
+      ["blank values", { ANTHROPIC_API_KEY: "  " }, undefined],
+    ];
+    for (const [stage, env, reason] of cases) {
+      const detected = detectAnthropicEnvBilling(env);
+      expect(detected?.reason, stage).toEqual(
+        reason === undefined ? undefined : expect.stringContaining(reason)
+      );
+      const billing = stage === "OAuth" ? "allowance" : "metered";
+      expect(detected?.billing, `${stage} billing`).toBe(
+        reason === undefined ? undefined : billing
+      );
+    }
+
+    const hung = fakeClaude(() => ({ init: HANG }));
+    const provider = createAnthropic({
+      auth: "env",
+      env: {},
+      query: hung.query,
     });
+    const usage = createUsage();
+    usage.add(provider({ env: { CLAUDE_CODE_USE_VERTEX: "1" }, name: "gcp" }));
+    expect(
+      await usage.query("gcp", { history: false }),
+      "metered"
+    ).toMatchObject({
+      billing: "metered",
+      limits: [],
+      unsupported:
+        "This Claude Code instance uses Google Vertex AI, which has no plan limits.",
+    });
+    expect(hung.sessions, "metered never starts Claude Code").toEqual([]);
   });
 });
 
 describe("Claude history", () => {
   const SINCE = new Date("2026-10-28T00:00:00Z");
-  const usage = {
+  const RECENT = new Date();
+  const turnUsage = {
     cache_creation_input_tokens: 300,
     cache_read_input_tokens: 2000,
     input_tokens: 10,
@@ -336,120 +489,131 @@ describe("Claude history", () => {
     output_tokens_details: { thinking_tokens: 20 },
   };
   const assistant = (
-    id: string,
+    id: string | undefined,
     model: string,
     timestamp = "2026-10-28T12:00:00Z",
     extra: Record<string, unknown> = {}
   ) => ({
-    message: { id: `msg_${id}`, model, usage: { ...usage, ...extra } },
-    requestId: `req_${id}`,
+    message: {
+      ...(id ? { id: `msg_${id}` } : {}),
+      model,
+      usage: { ...turnUsage, ...extra },
+    },
+    ...(id ? { requestId: `req_${id}` } : {}),
     sessionId: "s1",
     timestamp,
     type: "assistant",
   });
 
-  const readHistory = async () => {
+  it("counts each response once, in the span, per session and model, priced at list", async () => {
     const home = await tempHome();
     const projects = join(home, ".claude", "projects", "-repo");
     const one = assistant("1", "claude-sonnet-4-5");
-    await writeJsonl(join(projects, "s1.jsonl"), [
-      { message: { content: "hi" }, type: "user" },
-      one,
-      one,
-      assistant("2", "claude-sonnet-4-5", "2026-10-27T23:00:00Z"),
-      assistant("3", "<synthetic>"),
-      assistant("4", "claude-mystery-9"),
-      assistant("5", "claude-sonnet-4-5", "2026-10-28T13:00:00Z", {
-        speed: "fast",
-      }),
-    ]);
-    await writeJsonl(join(projects, "s2.jsonl"), [
-      one,
-      { ...assistant("6", "claude-sonnet-4-5"), sessionId: "s2" },
-    ]);
-    await writeJsonl(join(projects, "s1", "subagents", "agent-a.jsonl"), [
-      { ...assistant("7", "claude-sonnet-4-5"), sessionId: "s1" },
-    ]);
+    await writeJsonl(
+      join(projects, "s1.jsonl"),
+      [
+        { message: { content: "hi" }, type: "user" },
+        one,
+        one,
+        assistant("2", "claude-sonnet-4-5", "2026-10-27T23:00:00Z"),
+        assistant("3", "<synthetic>"),
+        assistant("4", "claude-mystery-9"),
+        assistant("5", "claude-sonnet-4-5", "2026-10-28T13:00:00Z", {
+          speed: "fast",
+        }),
+        assistant(undefined, "claude-sonnet-4-5"),
+        assistant(undefined, "claude-sonnet-4-5"),
+        { ...assistant("6", "claude-sonnet-4-5"), timestamp: "whenever" },
+        {
+          message: { id: "x", model: "claude-sonnet-4-5", usage: null },
+          type: "assistant",
+        },
+        { ...assistant("7", ""), message: { id: "y", usage: turnUsage } },
+      ],
+      RECENT
+    );
+    await writeJsonl(
+      join(projects, "s2.jsonl"),
+      [one, { ...assistant("8", "claude-sonnet-4-5"), sessionId: "s2" }],
+      RECENT
+    );
+    await writeJsonl(
+      join(projects, "s3.jsonl"),
+      [{ ...assistant("9", "claude-sonnet-4-5"), sessionId: undefined }],
+      RECENT
+    );
+    await writeJsonl(
+      join(projects, "s1", "subagents", "agent-a.jsonl"),
+      [assistant("10", "claude-sonnet-4-5")],
+      RECENT
+    );
     await writeJsonl(
       join(projects, "old.jsonl"),
-      [assistant("8", "claude-sonnet-4-5")],
+      [assistant("11", "claude-sonnet-4-5")],
       new Date("2026-10-01T00:00:00Z")
     );
-    const provider = createAnthropic({ env: {}, home });
-    return { consumption: await provider().history(SINCE) };
-  };
-
-  it("counts each response once, in the span, per session and model, with disjoint tokens", async () => {
-    const { consumption } = await readHistory();
-    const one = {
+    const provider = createAnthropic({ catalog: TEST_CATALOG, env: {}, home });
+    const consumption = await provider().history(SINCE);
+    const turn = {
       cachedInputTokens: 2000,
       cacheWriteTokens: 300,
       inputTokens: 10,
       outputTokens: 50,
       reasoningTokens: 20,
     };
+    const times = (n: number) =>
+      Object.fromEntries(
+        Object.entries(turn).map(([key, value]) => [key, value * n])
+      );
 
-    expect(consumption?.since).toEqual(SINCE);
+    expect(consumption?.since, "since").toEqual(SINCE);
     expect(
       consumption?.bySession.map(({ model, quantities, session }) => [
         session,
         model,
         quantities,
-      ])
+      ]),
+      "sessions"
     ).toEqual([
-      [
-        "s1",
-        "claude-sonnet-4-5",
-        {
-          cachedInputTokens: 6000,
-          cacheWriteTokens: 900,
-          inputTokens: 30,
-          outputTokens: 150,
-          reasoningTokens: 60,
-        },
-      ],
-      ["s1", "claude-mystery-9", one],
-      ["s2", "claude-sonnet-4-5", one],
+      ["s1", "claude-sonnet-4-5", times(5)],
+      ["s1", "claude-mystery-9", turn],
+      ["s2", "claude-sonnet-4-5", turn],
+      ["s3", "claude-sonnet-4-5", turn],
     ]);
-    expect(consumption?.total).toEqual({
-      cachedInputTokens: 10_000,
-      cacheWriteTokens: 1500,
-      inputTokens: 50,
-      outputTokens: 250,
-      reasoningTokens: 100,
-    });
-  });
-
-  it("prices standard work at list price as notional; fast or unlisted work has no charge", async () => {
-    const { consumption } = await readHistory();
-    const listed = listPrices("anthropic")("claude-sonnet-4-5", {
-      cachedInputTokens: 1e6,
-      cacheWriteTokens: 1e6,
-      inputTokens: 1e6,
-      outputTokens: 1e6,
-      reasoningTokens: 1e6,
-    });
-    expect(listed).toEqual({
-      amount: { amount: expect.closeTo(22.05, 9), unit: "usd" },
-      basis: "priced",
-    });
-
     const [s1, mystery, s2] = consumption?.bySession ?? [];
-    expect(s1?.charge).toBeUndefined();
-    expect(mystery?.charge).toBeUndefined();
-    expect(s2?.charge).toEqual({
+    expect(s1?.charge, "fast work unpriced").toBe(undefined);
+    expect(mystery?.charge, "unlisted model unpriced").toBe(undefined);
+    expect(s2?.charge, "standard work at list").toEqual({
       amount: { amount: expect.closeTo(0.002_505, 9), unit: "usd" },
       basis: "notional",
     });
-    expect(consumption?.charge).toBeUndefined();
-  });
+    expect(consumption?.charge, "a total needs every price").toBe(undefined);
 
-  it("reads a login with no history yet as no work", async () => {
-    const home = await tempHome();
-    const provider = createAnthropic({ env: {}, home });
-
-    const consumption = await provider().history(SINCE);
-    expect(consumption?.bySession).toEqual([]);
+    const metered = createAnthropic({
+      auth: "env",
+      catalog: TEST_CATALOG,
+      env: { ANTHROPIC_API_KEY: "sk-ant" },
+      home,
+    });
+    expect(
+      (await metered({ configDir: join(home, "nothing") }).history(SINCE))
+        ?.bySession,
+      "no history yet"
+    ).toEqual([]);
+    expect(
+      (await metered().history(SINCE))?.bySession[2]?.charge?.basis,
+      "an API key is billed as priced"
+    ).toBe("priced");
+    expect(
+      (await createAnthropic({ env: {}, home })().history(SINCE))?.charge,
+      "no catalog, no charge"
+    ).toBe(undefined);
+    await expect(
+      provider().history(SINCE, {
+        signal: AbortSignal.abort(new Error("stop")),
+      }),
+      "aborted"
+    ).rejects.toThrow("stop");
   });
 
   it("fails a history it cannot read in full, rather than undercounting", async () => {
@@ -462,25 +626,32 @@ describe("Claude history", () => {
     await writeJsonl(join(locked, "s2.jsonl"), [
       assistant("2", "claude-sonnet-4-5"),
     ]);
-    const provider = createAnthropic({ env: {}, home });
-
+    const provider = createAnthropic({ catalog: TEST_CATALOG, env: {}, home });
     await chmod(locked, 0o000);
     try {
-      await expect(provider().history(SINCE)).rejects.toMatchObject({
-        code: "EACCES",
-      });
+      await expect(
+        provider().history(SINCE),
+        "unreadable dir"
+      ).rejects.toMatchObject({ code: "EACCES" });
     } finally {
       await chmod(locked, 0o700);
     }
-  });
 
-  it("fails a history root that is not a directory", async () => {
-    const home = await tempHome();
-    await touch(join(home, ".claude", "projects"));
-    const provider = createAnthropic({ env: {}, home });
+    const file = await tempHome();
+    await touch(join(file, ".claude", "projects"));
+    await expect(
+      createAnthropic({ env: {}, home: file })().history(SINCE),
+      "a root that is a file"
+    ).rejects.toMatchObject({ code: "ENOTDIR" });
 
-    await expect(provider().history(SINCE)).rejects.toMatchObject({
-      code: "ENOTDIR",
-    });
+    const usage = createUsage();
+    usage.add(
+      createAnthropic({ env: {}, home: file, query: fakeClaude().query })()
+    );
+    const snapshot = await usage.query("anthropic", { since: SINCE });
+    expect(snapshot.consumptionFailed, "reported on the snapshot").toContain(
+      "ENOTDIR"
+    );
+    expect(snapshot.weekly?.usedPercent, "limits still read").toBe(46);
   });
 });

@@ -6,9 +6,10 @@ import { join } from "node:path";
 import { generateText, streamText, tool } from "ai";
 import { expect, it } from "vitest";
 import { z } from "zod";
-import { createPiDriver } from "../harness/pi";
-import { piProvider } from "../pi";
-import { collect, runOptions } from "./helpers/cli";
+import { nodeCliProcess } from "../providers/harness/node-cli-process";
+import { piProvider } from "../providers/pi";
+import { createPiDriver } from "../providers/pi/driver";
+import { collect, runOptions } from "./helpers/fake-app-server";
 
 it("runs Pi's real tool loop, persists native history, and serves the model API", async () => {
   const binPath = process.env.PI_BIN;
@@ -108,11 +109,13 @@ it("runs Pi's real tool loop, persists native history, and serves the model API"
         signal: AbortSignal;
       }
     ) =>
-      spawn(argv[0] ?? binPath, argv.slice(1), {
-        cwd: settings.cwd,
-        env: settings.env,
-        signal: settings.signal,
-      }),
+      nodeCliProcess(
+        spawn(argv[0] ?? binPath, argv.slice(1), {
+          cwd: settings.cwd,
+          env: settings.env,
+          signal: settings.signal,
+        })
+      ),
     async writeExtension(source: string) {
       const path = join(root, "tools.mjs");
       await writeFile(path, source);

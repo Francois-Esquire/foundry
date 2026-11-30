@@ -1,20 +1,37 @@
-import { usage } from "@foundry/usage";
+import { createUsage, type Usage } from "@foundry/usage";
+import { hostUsage } from "~/authoring/runtime";
 
-let initialized: Promise<void> | undefined;
+export type MarblesUsage = Pick<
+  Usage,
+  "add" | "budget" | "has" | "list" | "query" | "share"
+>;
 
-export function initializeUsage(
-  warn: (line: string) => void = (line) => {
-    process.stderr.write(`${line}\n`);
+const UNHOSTED_USAGE_KEY = Symbol.for("marbles.usage.unhosted.v1");
+
+function unhostedUsage(): Usage {
+  const holder = globalThis as Record<symbol, Usage | undefined>;
+  let instance = holder[UNHOSTED_USAGE_KEY];
+  if (instance === undefined) {
+    instance = createUsage();
+    holder[UNHOSTED_USAGE_KEY] = instance;
   }
-): Promise<void> {
-  initialized ??= usage.initialize().then(
-    () => undefined,
-    (error: unknown) => {
-      initialized = undefined;
-      warn(
-        `[usage] could not add the default accounts: ${error instanceof Error ? error.message : String(error)}`
-      );
-    }
-  );
-  return initialized;
+  return instance;
 }
+
+function activeUsage(): Usage {
+  return hostUsage() ?? unhostedUsage();
+}
+
+const facade: MarblesUsage = {
+  add: (account) => activeUsage().add(account),
+  budget: (name, options) => activeUsage().budget(name, options),
+  has: (name) => activeUsage().has(name),
+  list: () => activeUsage().list(),
+  query: ((...args: Parameters<Usage["query"]>) =>
+    (activeUsage().query as (...values: unknown[]) => unknown)(
+      ...args
+    )) as Usage["query"],
+  share: (name, span, options) => activeUsage().share(name, span, options),
+};
+
+export const usage: MarblesUsage = Object.freeze(facade);

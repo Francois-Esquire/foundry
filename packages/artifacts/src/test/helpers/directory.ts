@@ -1,16 +1,15 @@
-import { mkdtemp, readdir, realpath, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { directory, WorkspaceSystem } from "@foundry/workspaces";
-import { MemoryWorkspaceStore } from "@foundry/workspaces/store/memory";
-import { onTestFinished } from "vitest";
-import { ArtifactManager } from "../../manager";
+import { Artifacts, type EntryInputs } from "@foundry/artifacts";
 import {
   type ArtifactFileSystemOptions,
   artifactFileSystem,
   blobFiles,
-} from "../../node";
-import type { EntryInputs } from "../../substrate";
+} from "@foundry/artifacts/node";
+import { directory, Workspaces } from "@foundry/workspaces";
+import { MemoryWorkspaceStore } from "@foundry/workspaces/store/memory";
+import { onTestFinished } from "vitest";
 import { openStore, type StoreKind } from "./stores";
 
 export async function fixture(
@@ -23,13 +22,13 @@ export async function fixture(
     await mkdtemp(join(tmpdir(), "artifact-directory-"))
   );
   const store = await openStore(kind);
-  const artifacts = new ArtifactManager({
+  const artifacts = new Artifacts({
     store,
     ...(files ? { files: blobFiles(join(root, ".blobs")) } : {}),
   });
   const filesystem = artifactFileSystem({ artifacts, root, ...options });
   const catalog = new MemoryWorkspaceStore();
-  const system = new WorkspaceSystem({ store: catalog }).extend(
+  const system = new Workspaces({ store: catalog }).extend(
     directory({ filesystem, source: "artifact" })
   );
   onTestFinished(async () => {
@@ -52,10 +51,4 @@ export async function fixture(
     store,
     system,
   };
-}
-
-export async function publishedFiles(root: string): Promise<string[]> {
-  return (await readdir(join(root, ".blobs"))).filter(
-    (name) => name !== ".staging"
-  );
 }

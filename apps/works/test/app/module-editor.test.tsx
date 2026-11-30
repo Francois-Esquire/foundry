@@ -1,5 +1,4 @@
-import "../helpers/mock-module-source";
-import { InMemoryArtifactStore } from "@foundry/artifacts/store/memory";
+import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
@@ -21,6 +20,14 @@ import type { ModuleDetails } from "~/shared/modules";
 import { fakeApi, openFakeVault } from "../helpers/fake-api";
 import { successfulBuildRuntime } from "../helpers/module-build";
 
+vi.mock(
+  "~/app/modules/module-code",
+  () => import("../helpers/mock-module-source")
+);
+vi.mock(
+  "~/app/modules/module-tree",
+  () => import("../helpers/mock-module-source")
+);
 const active = vi.hoisted(() => ({
   api: undefined as ReturnType<typeof fakeApi> | undefined,
 }));
@@ -31,7 +38,7 @@ afterEach(() => {
 });
 
 async function fixture() {
-  const library = createModuleLibrary(new InMemoryArtifactStore());
+  const library = createModuleLibrary(new MemoryArtifactStore());
   const module = await library.create("Editor test");
   const details = await library.details(module.id);
   if (!details?.binding) {

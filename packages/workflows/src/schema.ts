@@ -1,23 +1,57 @@
 import { z } from "zod";
 
-import type { JsonValue } from "./json-value";
-import { isJsonValue } from "./json-value";
-import {
-  anyNumber,
-  anyValue,
-  counter,
-  JSON_VALUE_MESSAGE,
-  type ReadonlyArraySchema,
-  readonlyArray,
-  recordOf,
-  stringList,
-  unknownRecord,
-} from "./record-fields";
+import { defineOwnEntry } from "./own-entry";
 
-export const JsonValueSchema = z.custom<JsonValue>(
-  isJsonValue,
-  JSON_VALUE_MESSAGE
-);
+const anyNumber = z.union([
+  z.number(),
+  z.nan(),
+  z.literal([Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]),
+]);
+
+const anyValue = z.unknown().default(undefined);
+
+const counter = z.number().int().nonnegative();
+
+function readonlyArray<T extends z.ZodType>(item: T): ReadonlyArraySchema<T> {
+  return z.array(item) as unknown as ReadonlyArraySchema<T>;
+}
+
+export interface ReadonlyArraySchema<T extends z.ZodType>
+  extends z.ZodType<readonly z.output<T>[], readonly z.input<T>[]> {
+  readonly element: T;
+}
+
+const stringList = readonlyArray(z.string());
+
+function recordOf<T extends z.ZodType>(entry: T) {
+  return z
+    .custom<Readonly<Record<string, unknown>>>(isDictionary)
+    .transform((input, context) => {
+      const output: Record<string, z.output<T>> = {};
+      for (const key of Object.keys(input)) {
+        const decoded = entry.safeParse(input[key]);
+        if (decoded.success) {
+          defineOwnEntry(output, key, decoded.data);
+        } else {
+          for (const issue of decoded.error.issues) {
+            context.issues.push({
+              ...issue,
+              path: [key, ...issue.path],
+            } as z.core.$ZodRawIssue);
+          }
+        }
+      }
+      return output;
+    });
+}
+
+function isDictionary(
+  value: unknown
+): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const unknownRecord = recordOf(z.unknown());
 
 export const ErrorShapeSchema = z.object({
   message: z.string(),
@@ -50,7 +84,7 @@ export type WorkflowStepNode = z.infer<
   readonly children?: readonly WorkflowStepNode[];
 };
 
-export interface WorkflowStepNodeShape
+interface WorkflowStepNodeShape
   extends Readonly<typeof workflowStepNodeFields> {
   readonly children: z.ZodOptional<
     ReadonlyArraySchema<WorkflowStepNodeObjectSchema>
@@ -77,6 +111,19 @@ export const WorkflowSnapshotSchema = z.object({
 });
 export type WorkflowSnapshot = z.infer<typeof WorkflowSnapshotSchema>;
 
+export const SuspensionStateSchema = z.object({
+  correlationId: z.string().optional(),
+  kind: z.string().optional(),
+  meta: unknownRecord.optional(),
+  name: z.string(),
+  occurrence: counter.optional(),
+  reason: z.string(),
+  request: z.unknown().optional(),
+  stepPath: stringList.optional(),
+  suspendedAt: z.string(),
+});
+export type SuspensionState = z.infer<typeof SuspensionStateSchema>;
+
 export const StepSnapshotSchema = z.object({
   attempt: anyNumber,
   bail: z.unknown().optional(),
@@ -90,14 +137,7 @@ export const StepSnapshotSchema = z.object({
   startedAt: z.string().optional(),
   status: StepStatusSchema,
   suspendedAt: z.string().optional(),
-  suspension: z
-    .object({
-      meta: unknownRecord.optional(),
-      name: z.string(),
-      reason: z.string(),
-      suspendedAt: z.string(),
-    })
-    .optional(),
+  suspension: SuspensionStateSchema.optional(),
 });
 export type StepSnapshot = z.infer<typeof StepSnapshotSchema>;
 
@@ -108,18 +148,6 @@ export const SnapshotStateSchema = z.object({
   workflow: WorkflowSnapshotSchema.nullable(),
 });
 export type SnapshotState = z.infer<typeof SnapshotStateSchema>;
-
-export const SuspensionStateSchema = z.object({
-  kind: z.string().optional(),
-  meta: unknownRecord.optional(),
-  name: z.string(),
-  occurrence: counter.optional(),
-  reason: z.string(),
-  request: z.unknown().optional(),
-  stepPath: stringList.optional(),
-  suspendedAt: z.string(),
-});
-export type SuspensionState = z.infer<typeof SuspensionStateSchema>;
 
 const lifecycleFields = {
   at: z.string(),

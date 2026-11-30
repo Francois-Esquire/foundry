@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import {
   mkdir,
   mkdtemp,
@@ -11,20 +10,20 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-
 import {
   acquireFileLock,
   FileLockTimeoutError,
+  holdsLock,
   lockContents,
   lockHolder,
   lockOwner,
   tryFileLock,
   withFileLock,
-} from "../file-lock";
-import { processAlive, thisProcess } from "../process-identity";
-import { anotherStart } from "../testing/process-identity";
+} from "@foundry/lib/node/file-lock";
+import { thisProcess } from "@foundry/lib/node/process-identity";
+import { anotherStart } from "@foundry/lib/testing";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { exitedPid, lockedBy } from "./helpers/locks";
 
 let directory: string;
 let lock: string;
@@ -38,233 +37,189 @@ afterEach(async () => {
   await rm(directory, { force: true, recursive: true });
 });
 
-function exitedPid(): number {
-  const { pid } = spawnSync(process.execPath, ["-e", ""]);
-  if (pid === undefined || processAlive(pid)) {
-    throw new Error("could not find an exited pid");
-  }
-  return pid;
-}
+const old = () => new Date(Date.now() - 60_000);
 
-async function ownedBy(
-  path: string,
-  owner: { readonly pid: number; readonly started: string }
-): Promise<void> {
-  await writeFile(path, String(owner.pid));
-  const { ctimeMs, ino } = await stat(path);
-  await writeFile(
-    `${path}.owner`,
-    JSON.stringify({ ctimeMs, ino, pid: owner.pid, started: owner.started })
-  );
-}
-
-describe("file locks", () => {
-  it("records the holder and removes the file on release", async () => {
-    const release = await acquireFileLock(lock);
-    expect(await readFile(lock, "utf8")).toBe(lockContents());
-    // biome-ignore lint/suspicious/noBitwiseOperators: Mask file type bits to check private POSIX permissions.
-    expect((await stat(lock)).mode & 0o777).toBe(0o600);
-    await release();
-    await expect(stat(lock)).rejects.toThrow();
+it("guards a state directory: taken, waited for, refused, released, and taken again", async () => {
+  const release = await acquireFileLock(lock);
+  expect(await readFile(lock, "utf8"), "pid alone").toBe(lockContents());
+  expect(Number(lockContents()), "this pid").toBe(process.pid);
+  expect((await stat(lock)).mode % 0o1000, "private").toBe(0o600);
+  expect(
+    JSON.parse(await readFile(`${lock}.owner`, "utf8")),
+    "start beside it"
+  ).toMatchObject({ pid: process.pid, started: thisProcess().started });
+  expect(
+    [lockHolder(lock), lockOwner(lock), holdsLock(lock)],
+    "held here"
+  ).toEqual([process.pid, thisProcess(), true]);
+  expect(tryFileLock(lock, { breakStale: true }), "one try, held").toEqual({
+    holder: process.pid,
+    owner: thisProcess(),
+  });
+  await expect(
+    acquireFileLock(lock, { breakStale: true, waitMs: 20 }),
+    "a live holder is never broken"
+  ).rejects.toMatchObject({
+    holder: process.pid,
+    message: `${lock} is locked by process ${String(process.pid)}`,
+    path: lock,
   });
 
-  it("waits for the holder to release", async () => {
-    const release = await acquireFileLock(lock);
-    const order: string[] = [];
-    const waiting = withFileLock(lock, () => {
+  const order: string[] = [];
+  const waiting = withFileLock(
+    lock,
+    () => {
       order.push("second");
-      return Promise.resolve();
+      return Promise.resolve("done");
+    },
+    { retryMs: 1 }
+  );
+  order.push("first released");
+  await release();
+  expect(await waiting, "waiter ran").toBe("done");
+  expect(order, "in turn").toEqual(["first released", "second"]);
+  expect(await readdir(directory), "released").toEqual([]);
+  expect([lockHolder(lock), holdsLock(lock)], "free").toEqual([
+    undefined,
+    false,
+  ]);
+
+  await release();
+  const again = tryFileLock(lock);
+  expect("release" in again, "taken again").toBe(true);
+  await release();
+  expect(lockHolder(lock), "a spent release frees nothing").toBe(process.pid);
+  await writeFile(lock, "999999999");
+  if ("release" in again) {
+    again.release();
+  }
+  expect(await readFile(lock, "utf8"), "never another's lock").toBe(
+    "999999999"
+  );
+  await rm(lock);
+
+  await expect(
+    withFileLock(lock, () => Promise.reject(new Error("boom"))),
+    "failed operation"
+  ).rejects.toThrow("boom");
+  expect(await readdir(directory), "released after failure").toEqual([]);
+});
+
+it("breaks a stale lock only when asked, and only one whose holder is proved gone", async () => {
+  const cases: [string, () => Promise<void>, boolean][] = [
+    ["a dead holder", () => writeFile(lock, String(exitedPid())), true],
+    [
+      "an earlier process with this pid",
+      () => lockedBy(lock, { pid: process.pid, started: anotherStart() }),
+      true,
+    ],
+    [
+      "a lock left empty for over 30s",
+      async () => {
+        await writeFile(lock, "");
+        await utimes(lock, old(), old());
+      },
+      true,
+    ],
+    ["a lock its creator is still writing", () => writeFile(lock, ""), false],
+    [
+      "a live holder with no recorded start",
+      () => writeFile(lock, String(process.pid)),
+      false,
+    ],
+    ["a lock naming no holder", () => writeFile(lock, "not a pid"), false],
+    [
+      "a lock it cannot read",
+      async () => {
+        await mkdir(lock);
+        await utimes(lock, old(), old());
+      },
+      false,
+    ],
+    [
+      "a lock whose breaker's turn file was left",
+      async () => {
+        await writeFile(lock, String(exitedPid()));
+        await writeFile(`${lock}.break`, "");
+      },
+      false,
+    ],
+  ];
+
+  for (const [what, leave, broken] of cases) {
+    await rm(directory, { force: true, recursive: true });
+    await mkdir(directory);
+    await leave();
+    const left = await readFile(lock, "utf8").catch(() => "(directory)");
+    const unasked = tryFileLock(lock);
+    expect({ taken: "release" in unasked, what }, "not asked").toEqual({
+      taken: false,
+      what,
     });
-    await new Promise((done) => setTimeout(done, 30));
-    order.push("first released");
-    await release();
-    await waiting;
-
-    expect(order).toEqual(["first released", "second"]);
-  });
-
-  it("gives up on a live holder and names it", async () => {
-    await writeFile(lock, String(process.pid));
-    const error = await acquireFileLock(lock, {
-      breakStale: true,
-      waitMs: 30,
-    }).catch((caught: unknown) => caught);
-
-    expect(error).toBeInstanceOf(FileLockTimeoutError);
-    expect(error).toMatchObject({ holder: process.pid, path: lock });
-  });
-
-  it("breaks a lock an earlier process with this pid left, as after a reboot", async () => {
-    await ownedBy(lock, { pid: process.pid, started: anotherStart() });
-    await expect(acquireFileLock(lock, { waitMs: 30 })).rejects.toMatchObject({
-      holder: process.pid,
+    const asked = tryFileLock(lock, { breakStale: true });
+    expect({ taken: "release" in asked, what }, "asked").toEqual({
+      taken: broken,
+      what,
     });
-    const release = await acquireFileLock(lock, { breakStale: true });
-    expect(await readFile(lock, "utf8")).toBe(lockContents());
-    expect(lockOwner(lock)).toEqual(thisProcess());
-    await release();
-    expect(await readdir(directory)).toEqual([]);
-  });
-
-  it("writes the holder's pid alone, as every version reads it, and its start beside it", async () => {
-    const release = await acquireFileLock(lock);
-    const written = await readFile(lock, "utf8");
-    expect(Number(written)).toBe(process.pid);
-    expect(JSON.parse(await readFile(`${lock}.owner`, "utf8"))).toMatchObject({
-      pid: process.pid,
-      started: thisProcess().started,
-    });
-    await release();
-    expect(await readdir(directory)).toEqual([]);
-  });
-
-  it("takes no start from a note about another lock file, nor another pid", async () => {
-    await ownedBy(lock, { pid: process.pid, started: anotherStart() });
-    const note = await readFile(`${lock}.owner`, "utf8");
-    await rm(lock);
-    await writeFile(lock, String(process.pid));
-    await writeFile(`${lock}.owner`, note);
-    expect(lockOwner(lock)).toEqual({ pid: process.pid, started: null });
-    await ownedBy(lock, { pid: process.pid + 1, started: "x" });
-    await writeFile(lock, String(process.pid));
-    expect(lockOwner(lock)?.started).toBeNull();
-  });
-
-  it("never breaks a live holder's lock that records no start time", async () => {
-    await writeFile(lock, String(process.pid));
-    expect(tryFileLock(lock, { breakStale: true })).toEqual({
-      holder: process.pid,
-      owner: { pid: process.pid, started: null },
-    });
-  });
-
-  it("breaks a dead holder's lock only when asked", async () => {
-    const dead = exitedPid();
-    await writeFile(lock, String(dead));
-
-    await expect(acquireFileLock(lock, { waitMs: 30 })).rejects.toMatchObject({
-      holder: dead,
-    });
-    const release = await acquireFileLock(lock, { breakStale: true });
-    expect(await readFile(lock, "utf8")).toBe(lockContents());
-    await release();
-    expect(await readdir(directory)).toEqual([]);
-  });
-
-  it("lets many waiters take a dead holder's lock in turn, one at a time", async () => {
-    await writeFile(lock, String(exitedPid()));
-    let holding = 0;
-    let most = 0;
-
-    await Promise.all(
-      Array.from({ length: 12 }, () =>
-        withFileLock(
-          lock,
-          async () => {
-            holding += 1;
-            most = Math.max(most, holding);
-            await new Promise((done) => setTimeout(done, 2));
-            holding -= 1;
-          },
-          { breakStale: true, retryMs: 1 }
-        )
-      )
-    );
-
-    expect(most).toBe(1);
-    expect(await readdir(directory)).toEqual([]);
-  });
-
-  it("stops breaking while a breaker's turn file is left behind", async () => {
-    await writeFile(lock, String(exitedPid()));
-    await writeFile(`${lock}.break`, "");
-
-    await expect(
-      acquireFileLock(lock, { breakStale: true, waitMs: 30 })
-    ).rejects.toBeInstanceOf(FileLockTimeoutError);
-  });
-
-  it("never breaks a lock that records no holder", async () => {
-    await writeFile(lock, "");
-    await expect(
-      acquireFileLock(lock, { breakStale: true, waitMs: 30 })
-    ).rejects.toBeInstanceOf(FileLockTimeoutError);
-  });
-
-  it("releases once, and never a lock someone else holds now", async () => {
-    const first = await acquireFileLock(lock);
-    await first();
-    const second = await acquireFileLock(lock);
-
-    await first();
-    expect(await readFile(lock, "utf8")).toBe(lockContents());
-
-    await writeFile(lock, "999999999");
-    await second();
-    expect(await readFile(lock, "utf8")).toBe("999999999");
-  });
-
-  it("tries once: takes a free lock, or names its holder without waiting", async () => {
-    const first = tryFileLock(lock);
-    expect(first).toHaveProperty("release");
-    expect(lockHolder(lock)).toBe(process.pid);
-
-    expect(tryFileLock(lock, { breakStale: true })).toEqual({
-      holder: process.pid,
-      owner: thisProcess(),
-    });
-    if ("release" in first) {
-      first.release();
+    if ("release" in asked) {
+      expect(lockHolder(lock), what).toBe(process.pid);
+      asked.release();
+    } else {
+      expect(
+        await readFile(lock, "utf8").catch(() => "(directory)"),
+        what
+      ).toBe(left);
+      await expect(
+        acquireFileLock(lock, { breakStale: true, waitMs: 10 }),
+        what
+      ).rejects.toBeInstanceOf(FileLockTimeoutError);
     }
-    expect(lockHolder(lock)).toBeUndefined();
-    expect(await readdir(directory)).toEqual([]);
+  }
+  await rm(lock);
+  await mkdir(lock);
+  expect(
+    tryFileLock(lock, { breakStale: true }),
+    "what an unreadable lock reports"
+  ).toEqual({ holder: undefined });
+  await rm(lock, { recursive: true });
+  await writeFile(lock, "");
+  expect(tryFileLock(lock), "what an empty lock reports").toEqual({
+    empty: true,
+    holder: undefined,
   });
+  expect(
+    new FileLockTimeoutError(lock, undefined).message,
+    "no holder named"
+  ).toBe(`${lock} is locked`);
+});
 
-  it("takes over a dead holder's lock in one try only when asked", async () => {
-    const dead = exitedPid();
-    await writeFile(lock, String(dead));
+it("lets many waiters take a dead holder's lock in turn, one at a time", async () => {
+  await writeFile(lock, String(exitedPid()));
+  let holding = 0;
+  let most = 0;
 
-    expect(tryFileLock(lock)).toMatchObject({ holder: dead });
-    const taken = tryFileLock(lock, { breakStale: true });
-    expect(taken).toHaveProperty("release");
-    expect(lockHolder(lock)).toBe(process.pid);
-  });
+  await Promise.all(
+    Array.from({ length: 12 }, () =>
+      withFileLock(
+        lock,
+        async () => {
+          holding += 1;
+          most = Math.max(most, holding);
+          await new Promise((done) => setTimeout(done, 1));
+          holding -= 1;
+        },
+        { breakStale: true, retryMs: 1 }
+      )
+    )
+  );
 
-  it("waits out a lock its creator has not written its pid to yet", async () => {
-    await writeFile(lock, "");
-    expect(tryFileLock(lock, { breakStale: true })).toEqual({
-      empty: true,
-      holder: undefined,
-    });
-    expect(await readFile(lock, "utf8")).toBe("");
-  });
+  expect(most, "one at a time").toBe(1);
+  expect(await readdir(directory), "released").toEqual([]);
+});
 
-  it("breaks a lock left empty for 30s, only when asked", async () => {
-    await writeFile(lock, "");
-    const old = new Date(Date.now() - 60_000);
-    await utimes(lock, old, old);
-
-    expect(tryFileLock(lock)).toEqual({ empty: true, holder: undefined });
-    const taken = tryFileLock(lock, { breakStale: true });
-    expect(taken).toHaveProperty("release");
-    expect(lockHolder(lock)).toBe(process.pid);
-  });
-
-  it("never breaks a lock it cannot read, however old", async () => {
-    await mkdir(lock);
-    const old = new Date(Date.now() - 60_000);
-    await utimes(lock, old, old);
-
-    expect(tryFileLock(lock, { breakStale: true })).toEqual({
-      holder: undefined,
-    });
-    expect((await stat(lock)).isDirectory()).toBe(true);
-  });
-
-  it("releases after a failed operation", async () => {
-    await expect(
-      withFileLock(lock, () => Promise.reject(new Error("boom")))
-    ).rejects.toThrow("boom");
-    await expect(stat(lock)).rejects.toThrow();
-  });
+it("fails where no lock can be made", async () => {
+  await expect(
+    acquireFileLock(join(directory, "missing", "state.lock")),
+    "no directory"
+  ).rejects.toThrow(expect.objectContaining({ code: "ENOENT" }));
 });

@@ -1,15 +1,15 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-import { abandonHost, releaseEngine } from "~/authoring/runtime";
+import { expectHost, releaseEngine } from "~/authoring/runtime";
 import type { MarblesDatabase } from "~/database/open";
-import { openHostDatabase } from "~/database/workspaces";
+
+import { openHostDatabase } from "~/database/open";
+import { inputFromFields, SchemaError } from "~/lib/definitions/schema";
 import type { Engine } from "~/lib/engine";
 import type { FeedReader } from "~/lib/feed/read";
+import { runStoreEffect } from "~/lib/runs/records";
 import { rollSchedule } from "~/lib/schedule";
-import { inputFromFields, SchemaError } from "~/lib/schema";
-import type { Workspace } from "~/lib/state/workspace";
 import type { UsageRecords } from "~/lib/usage";
-import { runStoreEffect } from "~/lib/workflow-runs";
 import type {
   DispatchInfo,
   DispatchOptions,
@@ -21,6 +21,7 @@ import type {
   WorkspaceConnection,
 } from "~/model/connection";
 import type { DashboardSnapshot, LiveRun } from "~/model/dashboard";
+import type { Workspace } from "~/state/workspace";
 import { BackgroundRuns } from "~/workspace/background-runs";
 import { Diagnostics, hostOutput } from "~/workspace/diagnostics";
 import { workspaceFeed } from "~/workspace/feed";
@@ -45,7 +46,6 @@ export interface HostWorkspaceOptions {
   readonly cwd?: string;
   readonly database?: MarblesDatabase;
   readonly directory?: string;
-  readonly dry?: boolean;
   readonly onClose?: (closing: Promise<void>) => void;
   readonly onMissing?: (configPath: string) => Promise<boolean>;
   readonly prepare?: (engine: Engine) => void;
@@ -129,6 +129,7 @@ export interface StagedWorkspace {
 export async function stageWorkspace(
   options: HostWorkspaceOptions
 ): Promise<StagedWorkspace> {
+  expectHost();
   const captured = new AsyncLocalStorage<string[]>();
   let status = "Loading marbles";
   const diagnostics = new Diagnostics();
@@ -144,7 +145,6 @@ export async function stageWorkspace(
     ...(options.directory === undefined
       ? {}
       : { directory: options.directory }),
-    dry: options.dry ?? false,
     ...(options.spawned === undefined ? {} : { spawned: options.spawned }),
     state: options.state,
   };
@@ -154,10 +154,9 @@ export async function stageWorkspace(
     print,
     ...(options.read === undefined ? {} : { read: options.read }),
   });
-  const shared = hostOptions.dry ? undefined : options.database;
+  const shared = options.database;
   let own: MarblesDatabase | undefined;
   const unbind = (): void => {
-    abandonHost(loaded.workspace.id, loaded.catalog);
     own?.close();
   };
   const release = async (built: Engine): Promise<void> => {
@@ -176,9 +175,9 @@ export async function stageWorkspace(
   let dispatches: BackgroundRuns;
   try {
     own =
-      hostOptions.dry || shared !== undefined
-        ? undefined
-        : await openHostDatabase(hostOptions.state);
+      shared === undefined
+        ? await openHostDatabase(hostOptions.state)
+        : undefined;
     opened = await asRegistered(
       shared ?? own,
       hostOptions,
@@ -447,11 +446,13 @@ function hosted(
     configPath,
     describe(): Promise<WorkspaceConfig> {
       return Promise.resolve({
-        agents: [...catalog.agents.values()].map(({ id, model, provider }) => ({
-          id,
-          ...(model === undefined ? {} : { model }),
-          ...(provider === undefined ? {} : { provider }),
-        })),
+        agents: [...catalog.agents.entries()].map(
+          ([id, { model, provider }]) => ({
+            id,
+            ...(model === undefined ? {} : { model }),
+            ...(provider === undefined ? {} : { provider }),
+          })
+        ),
         definitions: dispatches.definitions(),
         monitors: [...catalog.monitors.values()].map(
           ({ key, label, source, trigger }) => ({

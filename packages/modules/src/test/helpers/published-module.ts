@@ -1,19 +1,20 @@
-import { ArtifactManager } from "@foundry/artifacts";
-import { InMemoryArtifactStore } from "@foundry/artifacts/store/memory";
-import { vi } from "vitest";
-
-import { moduleIdSchema, runtimeInstanceIdSchema } from "../../domain";
+import { Artifacts } from "@foundry/artifacts";
+import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
+import {
+  createModuleProjects,
+  createModuleVersions,
+  Modules,
+  moduleIdSchema,
+  runtimeInstanceIdSchema,
+} from "@foundry/modules";
 import type {
   ModuleCapabilityCatalog,
-  ModuleCapabilityProvider,
   ModuleGateway,
   ModuleGatewayClose,
-} from "../../gateway/types";
-import type { ModuleInstallationFiles } from "../../platform/files";
-import { createModuleProgramSupervisor } from "../../platform/program-supervisor";
-import { createModuleProjects } from "../../projects";
-import { ModuleRegistry } from "../../registry";
-import { createModuleVersions } from "../../version";
+} from "@foundry/modules/gateway";
+import type { ModuleInstallationFiles } from "@foundry/modules/platform";
+import { createModuleProgramSupervisor } from "@foundry/modules/platform";
+import { vi } from "vitest";
 
 export const WEATHER = "host.weather.read";
 
@@ -45,18 +46,6 @@ export function weatherRequest(
   };
 }
 
-export const weatherProvider = {
-  registration: { descriptor: { capability: WEATHER, version: 1 } },
-  resolveConstraints: ({
-    releaseConstraints,
-  }: {
-    releaseConstraints: unknown;
-  }) =>
-    Promise.resolve({
-      constraintsDigest: `cities:${JSON.stringify(releaseConstraints)}`,
-    }),
-} as unknown as ModuleCapabilityProvider;
-
 const catalog = {
   capabilities: [{ capability: WEATHER, version: 1 }],
 } as unknown as Pick<ModuleCapabilityCatalog, "capabilities">;
@@ -65,13 +54,13 @@ export async function publishedModule(
   options: {
     readonly files?: ModuleInstallationFiles;
     readonly stopRetainedContainer?: (containerId: string) => Promise<void>;
-    readonly registry?: ModuleRegistry;
+    readonly registry?: Modules;
   } = {}
 ) {
-  const artifacts = new ArtifactManager({ store: new InMemoryArtifactStore() });
+  const artifacts = new Artifacts({ store: new MemoryArtifactStore() });
   const store =
     options.registry ??
-    new ModuleRegistry({
+    new Modules({
       artifactOfContent: async (contentId) =>
         (await artifacts.getContent(contentId))?.artifactId ?? null,
     });

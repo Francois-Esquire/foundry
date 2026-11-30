@@ -1,13 +1,14 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import {
+  nodeStartedAt,
   type ProcessIdentity,
-  startedAt,
   thisProcess,
-} from "@foundry/lib/process-identity";
-import { anotherStart } from "@foundry/lib/testing/process-identity";
+} from "@foundry/lib/node/process-identity";
+import { anotherStart } from "@foundry/lib/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { marblesDeliveryClaims } from "~/database/tables";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
+import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { testHome } from "./helpers/home";
 import type { TestMachine } from "./helpers/records";
 import { testMachine } from "./helpers/records";
@@ -33,7 +34,7 @@ function liveProcess(): ProcessIdentity {
   home.track(child.pid, false);
   children.push(child);
   const pid = child.pid ?? 0;
-  const started = startedAt(pid);
+  const started = nodeStartedAt(pid);
   if (typeof started !== "string") {
     throw new Error("no start time for the sleep");
   }
@@ -75,7 +76,11 @@ describe("a claim recorded by another engine", () => {
         ownerStarted: owner.started,
         scope,
       });
-      const records = new DatabaseWorkspaceRecords({ database: db, scope });
+      const records = new DatabaseWorkspaceRecords({
+        database: db,
+        liveness: NODE_OWNER_LIVENESS,
+        scope,
+      });
       const holder = await records.claimDelivery();
       expect([name, holder === undefined]).toEqual([name, !held]);
       if (holder === undefined) {

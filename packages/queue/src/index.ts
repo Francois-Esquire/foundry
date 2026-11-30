@@ -10,4 +10,27 @@ export type {
   RunHandler,
   SubmitJobInput,
 } from "./service";
-export { MemoryQueueStore } from "./store/memory";
+export type {
+  ClaimedRun,
+  ClaimRunOptions,
+  EnqueueJobOptions,
+  NextWakeAtOptions,
+  RecoverExpiredLeasesOptions,
+  RenewLeaseOptions,
+  SaveRunCheckpointOptions,
+  YieldRunOptions,
+} from "./stateless";
+export {
+  cancelJob,
+  cancelSuspension,
+  claimRun,
+  deleteJob,
+  enqueueJob,
+  nextWakeAt,
+  recoverExpiredLeases,
+  renewLease,
+  resolveSuspension,
+  saveRunCheckpoint,
+  settleRun,
+  yieldRun,
+} from "./stateless";

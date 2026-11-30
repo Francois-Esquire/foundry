@@ -5,15 +5,17 @@ import type {
   FileRepresentation,
   StorageNode,
 } from "@foundry/core/storage";
-
+import type { Revision } from "@foundry/lib/revision";
+import type { Timestamp } from "@foundry/lib/time";
+import type { ArtifactId, BlobId, ContentId } from "./ids";
 import type { ArtifactCursor } from "./listing";
-import type { ArtifactId, BlobId, ContentId } from "./ref";
 import type {
   Artifact,
   Content,
   ContentMetadata,
   ContentState,
 } from "./schema";
+import type { ArtifactStoreDurability } from "./store";
 
 export type { Artifact, Content } from "./schema";
 
@@ -44,6 +46,13 @@ export type FileInput = { readonly type?: "file" } & (
       readonly digest: string;
       readonly bytes: number;
       readonly mime?: string | null;
+      readonly path?: undefined;
+    }
+  | {
+      readonly path: string;
+      readonly digest: string;
+      readonly bytes: number;
+      readonly mime?: string | null;
     }
   | {
       readonly source: AsyncIterable<Uint8Array>;
@@ -70,8 +79,20 @@ export interface FreezeOption {
 
 export interface WriteFence {
   readonly expectedContentId?: ContentId | null;
-  readonly expectedUpdatedAt?: Date;
+  readonly expectedRevision?: Revision;
 }
+
+export type ContentSelector =
+  | ContentId
+  | {
+      readonly artifactId: ArtifactId;
+      readonly messageId: string;
+      readonly sessionId: string;
+    }
+  | {
+      readonly artifactId: ArtifactId;
+      readonly tag: string;
+    };
 
 export interface CreateArtifactInput {
   readonly entries?: EntryInputs;
@@ -93,7 +114,7 @@ export interface ReviseInput {
   readonly artifactId: ArtifactId;
   readonly changes?: TreeChanges;
   readonly contentId: ContentId;
-  readonly expectedUpdatedAt: Date;
+  readonly expectedRevision: Revision;
   readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
@@ -117,15 +138,11 @@ export interface ArtifactOperations {
     readonly expectedContentId: ContentId;
   }): Promise<ArtifactResolved>;
   create(input: CreateArtifactInput): Promise<ArtifactResolved>;
-  delete(artifactId: ArtifactId): Promise<boolean>;
+  delete(artifactId: ArtifactId): Promise<void>;
   deleteContent(input: {
     readonly contentId: ContentId;
     readonly replacementContentId?: ContentId;
   }): Promise<void>;
-  findContent(
-    artifactId: ArtifactId,
-    by: { readonly sessionId: string; readonly messageId: string }
-  ): Promise<Content | null>;
   fork(input: {
     readonly id?: ArtifactId;
     readonly contentId: ContentId;
@@ -133,10 +150,10 @@ export interface ArtifactOperations {
   }): Promise<ArtifactResolved>;
   freeze(
     contentId: ContentId,
-    option?: FreezeOption & { readonly expectedUpdatedAt?: Date }
+    option?: FreezeOption & { readonly expectedRevision?: Revision }
   ): Promise<Content>;
   get(artifactId: ArtifactId): Promise<ArtifactResolved | null>;
-  getContent(contentId: ContentId): Promise<ContentResolved | null>;
+  getContent(selector: ContentSelector): Promise<ContentResolved | null>;
   list(
     input?: ListArtifactsInput
   ): Promise<Page<ArtifactResolved, ArtifactCursor>>;
@@ -162,6 +179,14 @@ export interface ArtifactOperations {
   readRoot(contentId: ContentId): Promise<FileResolved | null>;
   readThumbnail(contentId: ContentId): Promise<FileResolved | null>;
   rename(artifactId: ArtifactId, name: string): Promise<Artifact>;
+  resolveFileUrl?(
+    contentId: ContentId,
+    path: string,
+    options?: {
+      readonly expiresInSeconds?: number;
+      readonly signal?: AbortSignal;
+    }
+  ): Promise<string | null>;
   revise(input: ReviseInput): Promise<ContentResolved>;
   select(input: {
     readonly artifactId: ArtifactId;
@@ -173,14 +198,30 @@ export interface ArtifactOperations {
     patch: Readonly<Record<string, unknown>>
   ): Promise<Content>;
 
-  sweep(input: { readonly olderThan: Date }): Promise<{
-    readonly contents: number;
+  sweep(input: {
+    readonly cursor?: ContentId;
+    readonly limit?: number;
+    readonly olderThan: Timestamp;
+  }): Promise<{
     readonly blobs: number;
+    readonly contents: number;
+    readonly nextCursor?: ContentId;
   }>;
   tag(contentId: ContentId, tag: string | null): Promise<Content>;
   unarchive(artifactId: ArtifactId): Promise<Artifact>;
 
   write(input: WriteInput): Promise<ContentResolved>;
+}
+
+export interface RecoverOptions {
+  readonly cursor?: ArtifactCursor;
+  readonly limit?: number;
+  readonly orphanGraceMs?: number;
+  readonly signal?: AbortSignal;
+}
+
+export interface RecoverResult {
+  readonly nextCursor?: ArtifactCursor;
 }
 
 export type ArtifactChangeCause = "commit" | "recovery";
@@ -190,10 +231,11 @@ export type ArtifactObserver = (
   cause: ArtifactChangeCause
 ) => void;
 
-export interface Artifacts extends ArtifactOperations {
+export interface ArtifactSubstrate extends ArtifactOperations {
   bind(apply: (artifactId: ArtifactId) => Promise<void>): () => void;
+  readonly durability?: ArtifactStoreDurability;
   observe(changed: ArtifactObserver): () => void;
-  recover(): Promise<void>;
+  recover(options?: RecoverOptions): Promise<RecoverResult>;
   transaction<T>(
     operation: (
       artifacts: ArtifactOperations,

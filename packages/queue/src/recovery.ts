@@ -1,5 +1,5 @@
 import { instanceGone, sameInstance } from "@foundry/lib/instance-identity";
-import { isGone } from "@foundry/lib/process-identity";
+import { neverGone, type ProcessIdentity } from "@foundry/lib/process-identity";
 import { Clock, Effect } from "effect";
 import type { Capacity } from "./capacity";
 import type { QueueOwner, RecoverySummary, Run, RunId } from "./domain";
@@ -22,26 +22,45 @@ export const makeRecovery = (
   ledger: Ledger,
   settlement: Settlement,
   capacity: Capacity,
-  self: QueueOwner
+  self: QueueOwner,
+  defaultIsOwnerGone: (owner: ProcessIdentity) => boolean = neverGone
 ) => {
   const { commit, requireJob, store } = ledger;
 
+  const abandonmentReason = (
+    run: Run & { readonly state: { readonly kind: "running" } },
+    now: number,
+    gone: Gone
+  ) =>
+    Effect.gen(function* () {
+      const { expiresAt, owner } = run.state.lease;
+      if (expiresAt !== undefined && expiresAt <= now) {
+        return "lease expired";
+      }
+      const lost = sameInstance(owner, self)
+        ? !capacity.slots.has(run.id)
+        : yield* Effect.sync(() => gone(owner));
+      return lost ? "owner gone" : undefined;
+    });
+
   const interruptAbandoned = (gone: Gone) =>
     Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
       const interrupted: RunId[] = [];
       for (const run of yield* store.listRuns({ state: "running" })) {
         if (run.state.kind !== "running") {
           continue;
         }
-        const { owner } = run.state.lease;
-        const abandoned = sameInstance(owner, self)
-          ? !capacity.slots.has(run.id)
-          : yield* Effect.sync(() => gone(owner));
-        if (abandoned) {
+        const reason = yield* abandonmentReason(
+          { ...run, state: run.state },
+          now,
+          gone
+        );
+        if (reason !== undefined) {
           yield* settlement.interrupt(
             yield* requireJob(run.jobId),
             run,
-            "owner gone"
+            reason
           );
           interrupted.push(run.id);
         }
@@ -70,7 +89,7 @@ export const makeRecovery = (
 
   const recover = (options: RecoverOptions = {}) =>
     Effect.gen(function* () {
-      const processGone = options.isOwnerGone ?? isGone;
+      const processGone = options.isOwnerGone ?? defaultIsOwnerGone;
       const gone: Gone = (owner) => instanceGone(owner, self, processGone);
       const interrupted = yield* interruptAbandoned(gone);
       const adopted = yield* adoptQueued(gone);

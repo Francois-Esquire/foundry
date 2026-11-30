@@ -4,15 +4,15 @@ import {
   hasErrorCode,
   syncDirectory,
   writeFileAtomic,
-} from "@foundry/lib/atomic-file";
+} from "@foundry/lib/node/atomic-file";
 
-import type { BlobStagingArea } from "../blob";
+import type { BlobStagingArea } from "../blob-staging";
 
 const STAGING_DIRECTORY = ".staging";
 const STAGED_NAME = /^[a-f0-9-]+$/;
 const OWNER_NAME = /^[a-f0-9-]+$/;
 
-export const STAGING_ABANDONED_AFTER_MS = 24 * 60 * 60 * 1000;
+const STAGING_ABANDONED_AFTER_MS = 24 * 60 * 60 * 1000;
 
 const liveOwners = new Set<string>();
 

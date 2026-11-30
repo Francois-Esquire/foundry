@@ -1,18 +1,11 @@
 import { realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import { sameProcess, thisProcess } from "@foundry/lib/process-identity";
+import { sameProcess, thisProcess } from "@foundry/lib/node/process-identity";
+import { prompt } from "@foundry/prompts";
 import type { RunStatus } from "@foundry/workflows/types";
 import type { Output } from "ai";
 import type { Catalog } from "~/authoring/catalog";
-import type { Engine } from "~/lib/engine";
-import type { ExecutionRun } from "~/lib/execution-record";
-import type { ExecutionStatus } from "~/lib/execution-statuses";
-import { SETTLED_EXECUTION_STATUSES } from "~/lib/execution-statuses";
-import { AGENT_DEFINITION, AGENT_PROMPT } from "~/lib/handles";
-import { idempotencyKeyOf } from "~/lib/launcher";
-import { buildDefinition } from "~/lib/managers/agents";
-import type { RunView } from "~/lib/managers/runs";
-import { TERMINAL_RUN_STATUSES } from "~/lib/run-store";
+import { AGENT_DEFINITION, AGENT_PROMPT } from "~/lib/definitions/handles";
 import type {
   AgentDefinition,
   AgentLike,
@@ -21,8 +14,16 @@ import type {
   Session,
   SessionOptions,
   SessionRef,
-} from "~/lib/types";
-import type { RunRecord } from "~/lib/workflow-runs";
+} from "~/lib/definitions/types";
+import type { Engine } from "~/lib/engine";
+import type { ExecutionRun } from "~/lib/executions/record";
+import type { ExecutionStatus } from "~/lib/executions/statuses";
+import { SETTLED_EXECUTION_STATUSES } from "~/lib/executions/statuses";
+import { buildDefinition } from "~/lib/managers/agents";
+import type { RunView } from "~/lib/managers/runs";
+import { idempotencyKeyOf } from "~/lib/runs";
+import type { RunRecord } from "~/lib/runs/records";
+import { TERMINAL_RUN_STATUSES } from "~/lib/runs/store";
 import type {
   DispatchInfo,
   DispatchOptions,
@@ -39,18 +40,26 @@ const MAX_RUN_PAGE = 200;
 
 async function dispatched(
   declared: AgentLike<Output.Output>,
+  agentId: string,
   route: AgentRoute,
   overlay: (
     definition: AgentDefinition<Output.Output>
   ) => AgentDefinition<Output.Output>
 ): Promise<AgentLike<Output.Output>> {
   if (!Reflect.has(declared, AGENT_DEFINITION)) {
-    return overlay(await buildDefinition(declared, route));
+    return overlay(await buildDefinition(declared, route, undefined, agentId));
   }
-  const agent = { id: declared.id, kind: "agent" as const, ...route };
+  const agent = { id: agentId, kind: "agent" as const, ...route };
   Object.defineProperty(agent, AGENT_DEFINITION, {
-    value: async (kept: AgentRoute, input: unknown) =>
-      overlay(await buildDefinition(declared, { ...kept, ...route }, input)),
+    value: async (kept: AgentRoute, input: unknown, resolvedId?: string) =>
+      overlay(
+        await buildDefinition(
+          declared,
+          { ...kept, ...route },
+          input,
+          resolvedId ?? agentId
+        )
+      ),
   });
   return agent as unknown as AgentLike<Output.Output>;
 }
@@ -222,6 +231,7 @@ export class BackgroundRuns {
     string,
     Pick<RunInfo, "kind" | "name" | "session">
   >();
+  readonly #opening = new Set<string>();
   readonly #sessions = new Map<string, Session<Output.Output>>();
   readonly #closing = new AbortController();
 
@@ -276,15 +286,24 @@ export class BackgroundRuns {
   }
 
   async #reopen(input: AgentInput): Promise<Session<Output.Output>> {
-    const session = await this.#engine.agents.session(
-      await this.#agent(input, input.agentId),
-      await this.#sessionOptions({ ...input, session: input.session })
-    );
-    if (this.#sessions.has(session.ref.id)) {
+    const { id } = input.session;
+    if (this.#sessions.has(id) || this.#opening.has(id)) {
       throw new Error("this session already has an active agent dispatch");
     }
-    this.#sessions.set(session.ref.id, session);
-    return session;
+    this.#opening.add(id);
+    try {
+      const session = await this.#engine.agents.session(
+        await this.#agent(input, input.agentId),
+        await this.#sessionOptions({ ...input, session: input.session })
+      );
+      if (this.#sessions.has(session.ref.id)) {
+        throw new Error("this session already has an active agent dispatch");
+      }
+      this.#sessions.set(session.ref.id, session);
+      return session;
+    } finally {
+      this.#opening.delete(id);
+    }
   }
 
   async #agent(
@@ -309,20 +328,26 @@ export class BackgroundRuns {
       if (instructions === undefined) {
         return { ...base, ...route };
       }
-      const append = (prompt?: string) =>
-        [prompt, instructions].filter(Boolean).join("\n\n");
-      const render = base[AGENT_PROMPT];
+      const append = (text?: string) =>
+        [text, instructions].filter(Boolean).join("\n\n");
+      const authored = base[AGENT_PROMPT];
+      let combined = authored;
+      if (authored !== undefined && instructions) {
+        combined = prompt`${authored}\n\n${instructions}`;
+      }
       return {
         ...base,
         ...route,
-        ...(render === undefined
-          ? {}
-          : { [AGENT_PROMPT]: (harness: string) => append(render(harness)) }),
+        ...(combined === undefined ? {} : { [AGENT_PROMPT]: combined }),
         prompt: append(declared ? base.prompt : undefined),
       };
     };
+    const declaredId =
+      declared === undefined
+        ? undefined
+        : (options.agent ?? this.#catalog.agentIdOf(declared) ?? declared.id);
     return declared
-      ? await dispatched(declared, route, overlay)
+      ? await dispatched(declared, declaredId ?? declared.id, route, overlay)
       : overlay({
           id: id ?? `agent-${crypto.randomUUID()}`,
           kind: "agent",
@@ -443,7 +468,10 @@ export class BackgroundRuns {
       await this.#sessionOptions(options)
     );
     this.#closing.signal.throwIfAborted();
-    if (this.#sessions.has(session.ref.id)) {
+    if (
+      this.#sessions.has(session.ref.id) ||
+      this.#opening.has(session.ref.id)
+    ) {
       throw new Error("this session already has an active agent dispatch");
     }
     this.#sessions.set(session.ref.id, session);

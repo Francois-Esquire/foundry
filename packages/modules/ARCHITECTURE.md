@@ -3,7 +3,7 @@
 `@foundry/modules` owns Module-domain values and host contracts. It depends on
 `@foundry/artifacts` for versioned files. Its Template role composes workspaces from a
 structural `ModuleBase` it defines itself. Its platform role owns runtime
-orchestration. It keeps Module records through `ModuleRegistry` over a `ModuleStore`,
+orchestration. It keeps Module records through `Modules` over a `ModuleStore`,
 with an in-memory and a SQLite store; database connections, migrations and sandbox
 backends remain outside the package.
 
@@ -34,7 +34,8 @@ is a frozen, SemVer-tagged Content, resolved and re-validated by `createModuleVe
 each time it is needed. Its Manifest is the Content's own `source/foundry.module.json`,
 unless the registry retains one for a Content that cannot supply it.
 
-An Installation selects one Content and keeps one status, a failed-start counter,
+An Installation selects one Content and keeps whether the user enabled it, one
+runtime status with its holder, lease, and runtime instance, a start-attempt counter,
 generation, and nullable container ID. Linking a container checks the generation
 without changing it. A runtime identity copies the selected Content and generation when
 the host starts a Program. The Gateway refuses it after either changes.
@@ -56,7 +57,7 @@ The package owns:
 - Module, version, Installation, Manifest, and Grant values;
 - version resolution from pinned Content, including retained-manifest precedence;
 - domain validation and activation preflight;
-- `ModuleRegistry`, which holds every rule of the Module records, and the
+- `Modules`, which holds every rule of the Module records, and the
   `ModuleStore` seam it commits through, with in-memory and SQLite stores and the
   SQLite table definitions;
 - Module Package encoding, validation, and import;
@@ -74,19 +75,17 @@ The package owns:
   checkouts and Installation files; and
 - the store conformance suite and boundary tests.
 
-The package publishes one wildcard export: `@foundry/modules/<path>` resolves to
-`src/<path>.ts`, and there are no barrel entry points. Top-level modules hold the
-domain, registry, store seam, version, package, preflight, project, management, and source-capture
-APIs; `gateway/`, `node/`, `platform/`, `template/`, and `testing/` hold the roles.
+The package publishes explicit canonical subpaths with no wildcard exports: `.` is the
+100% Web-standard domain root (`src/index.ts`), `./store`, `./store/memory`,
+`./store/sqlite`, `./store/tables`, `./testing`, and `./node` follow ADR-0001, and
+`./gateway`, `./platform`, `./sdk`, and `./template` expose the package roles.
 Only `node/` may import `node:fs/promises`, `node:path`, `node:crypto`, and
 `node:events`. SDK source is internal; Template composition injects its emitted form
-into generated workspaces as local `@foundry/module-sdk`. `src/sdk/emit.ts` compiles
+into generated workspaces as local `@foundry/module-sdk`. `scripts/emit-sdk.ts` compiles
 that source with `typescript` for the `emit-sdk` script and is never imported by a
 runtime module.
 
-`src/boundary.ts` lists the allowed package imports per role, and
-`src/test/module-boundary.test.ts` checks every import, re-export, and dynamic import
-in production source against it. Relative imports must resolve inside `src`.
+Repo-wide boundary tests in root `tests/` enforce package tiers, export layout, Web-standard portability, Drizzle/libSQL isolation, and `@foundry/modules`'s type-only `@foundry/sandbox` seam in `platform/`.
 
 ### `@foundry/artifacts`
 
@@ -104,7 +103,7 @@ offers, and how it describes them, is outside this package.
 
 ### Registry and stores
 
-`ModuleRegistry` holds every rule of the Module records: Module and Artifact
+`Modules` holds every rule of the Module records: Module and Artifact
 identity, retained-manifest ownership, Installation creation, generations,
 transitions, Grant sets, and Module retirement. Each command is one read-modify-write
 ending in one `commit`, inside the store's `transaction` when the store has one, so
@@ -113,7 +112,7 @@ retained manifests and Installations with their Grants, applies one write
 atomically, and enforces nothing. `MemoryModuleStore` is the default;
 `SqliteModuleStore` keeps the same records in the host's SQLite database, in the
 tables from `store/tables`, partitioned by an opaque `scope`. `describeModuleStore`
-from `testing/store` holds every store to the same behavior, and the registry's rules
+from `./testing` holds every store to the same behavior, and the registry's rules
 run over each store in the package tests.
 
 ### Host
@@ -127,16 +126,15 @@ run and how their proposals reach a user. It delegates source validation and per
 workspace upgrades, activation workflows, and URL projections on top of the shared
 management operations.
 
-`createModuleSystem` composes the package's management, Gateway, dispatcher, runtime,
+`createModulePlatform` composes the package's management, Gateway, dispatcher, runtime,
 supervisor, and recovery from injected infrastructure. The platform role imports
-Sandbox container types only, type-only and from exact deep paths
-(`@foundry/sandbox/container/containers`, `/types`, and `/constraints`); it neither
-constructs a backend nor installs one.
+Sandbox container types only, type-only and from the root `@foundry/sandbox`
+entry; it neither constructs a backend nor installs one.
 The host retains ownership of the shared container registry's lifetime.
 
 `ModuleCheckouts` and `ModuleInstallationFiles` live in the portable platform role.
 Node adapters implement disk permissions, immutable checkout publication, quotas,
-legacy migration, and database backup. `createModuleSystem` in the Node role supplies
+legacy migration, and database backup. `createNodeModulePlatform` in the Node role supplies
 those implementations from explicit roots and an injected snapshot driver.
 Source capture uses Core filesystem types; `node/source` supplies disk reads.
 
@@ -203,8 +201,8 @@ installations.start
 supervisor.start at that generation ... installations.stop at the current one
 ```
 
-A host that keeps Programs off between uses calls `recovery.stopInterrupted` at boot:
-interrupted occurrences move to a new generation and stop rather than restart.
+A host that keeps Programs off between uses calls `recovery.recover()` without a launch
+at boot: it settles what dead hosts left and starts nothing.
 
 ## Runtime files
 
@@ -233,27 +231,142 @@ are not rolled back.
 
 ## Installation lifecycle
 
+An Installation keeps two separate facts. `enabled` is the user's decision about whether
+it should run. `status` is what its runtime is doing. Only a user start, a user stop, and
+creation write `enabled`. Hosts, shutdown, crashes, and recovery never do.
+
+| Status     | Meaning                                                         | `enabled` | Holder and lease | Runtime instance |
+| ---------- | --------------------------------------------------------------- | --------- | ---------------- | ---------------- |
+| `idle`     | Nothing runs and no host owns it                                | either    | none             | none             |
+| `starting` | The holder is bringing a Program up                             | true      | set              | none             |
+| `active`   | The holder runs the Program and holds its Gateway session       | true      | set              | set              |
+| `detached` | A retained Program runs with no host attached                   | true      | none             | set              |
+| `stopping` | The holder is tearing a Program, or what a dead host left, down | either    | set              | while known      |
+| `failed`   | The automatic start budget is spent; nothing runs               | true      | none             | none             |
+
+What the stored record asks for next:
+
+- `idle` and enabled: any host may start it.
+- `idle` and not enabled: nothing.
+- `starting`, `active`, or `stopping` with a live holder: the holder continues.
+- `starting`, `active`, or `stopping` with a dead holder: any host takes it over as
+  `stopping`, tears down what is left, and settles it.
+- `detached`: a host attaches it, or stops it when the user stops it.
+- `failed`: nothing until a user starts it or selects a version.
+
+### Transitions
+
+`Modules` holds the matrix. Each command checks the status it moves from and writes
+the ownership fields the target status requires. A command from any other status
+fails with `ModuleStoreConflictError`, like a stale generation.
+
 ```text
-create -> disabled, generation 0
-
-disabled/failed -> begin starting, generation + 1
-starting        -> settle active or failed, generation unchanged
-active          -> begin stopping, generation + 1
-stopping        -> settle disabled, generation unchanged
-
-select version  -> generation + 1, start attempts reset
+command          from                              to                    generation  by
+create           -                                 idle, not enabled     0           user
+start (user)     idle, failed                      starting, enabled     + 1         user
+start (auto)     idle and enabled                  starting              + 1         host
+settle active    starting (holder)                 active                same        holder
+detach           active (holder)                   detached              same        holder
+attach           detached; active (dead holder)    active (claimant)     same        host
+stop (user)      idle, failed                      idle, not enabled     + 1         user
+stop (user)      starting, active, detached        stopping, not enabled + 1         user
+stop (user)      stopping                          not enabled           + 1         user
+release          starting, active, detached        stopping              + 1         host
+fail             starting, active (holder)         stopping, attempt + 1 + 1         holder
+take over        starting (dead holder)            stopping, attempt + 1 + 1         host
+take over        active, stopping (dead holder)    stopping              + 1         host
+settle stopped   stopping (holder)                 idle or failed        same        holder
+renew lease      starting, active, stopping        same, new lease       same        holder
+select version   idle, failed                      idle, attempts 0      + 1         user
+delete           idle, failed                      -                     -           user
 ```
 
-The registry uses optimistic concurrency. Each transition, Grant change, version
-selection, or deletion presents `expectedGeneration`. A stale generation fails with
-`ModuleStoreConflictError`. Beginning a user-requested start may reset failed attempts;
-automatic recovery does not. Active settlement and version selection also reset the
-counter.
+`settle stopped` ends in `failed` when the Installation is enabled and its start
+attempts have reached `MAX_START_ATTEMPTS`, and in `idle` otherwise, so a teardown
+finished by another host after a crash ends exactly where the original holder would
+have ended it. Start attempts count failed starts, failed Programs, and starts a dead
+host interrupted. A user start and a version selection reset them. A successful start
+does not, so a Program that keeps failing right after it starts still exhausts its
+budget. A release, shutdown, or user stop never spends an attempt.
 
-The registry does not enforce an allowed-state transition matrix. The platform supervisor
-owns ordering and the `MAX_START_ATTEMPTS` recovery policy. Its per-installation queue
-also covers version selection and deletion. The composed Module system confirms
-retained native resources are stopped before file migration, backup, or restoration.
+A user stop pre-empts a live holder. The new generation fences that holder: its next
+renewal or settlement conflicts, and it closes only its own connection. A user stop of
+an Installation that is already `stopping` changes only `enabled` and the generation,
+so a settlement computed before it conflicts; the holder re-reads its own row and
+settles it at the new generation.
+
+The registry uses optimistic concurrency. Every command presents `expectedGeneration`.
+Commands made by a holder also present its holder, and a take-over or attach presents
+the holder and lease expiry it observed, so a renewal that lands first wins.
+
+### Ownership
+
+Every owned status carries a holder. The ownership policy decides the holder and how
+to tell that another holder is dead:
+
+- `single-host` writes a random holder for each supervisor. Any other holder was
+  written by an earlier boot, so it is dead.
+- `lease` writes a named holder with an expiry that it renews. An expired lease is dead.
+- `process` writes the encoded process identity. A process that is gone is dead; an
+  unknown one is alive.
+- `custom` writes a named holder and asks the host whether another holder is dead.
+
+`createModulePlatform` resolves the policy once and gives the supervisor and recovery
+the same holder.
+
+### Endings
+
+- Every teardown keeps its local record until the settlement commits. If the store
+  refuses the settlement, the row stays `stopping` under this holder, starts report
+  `cleanup-pending`, and the next stop, release, or shutdown settles it.
+- Shutdown and `release` move each local Program to `stopping` and settle it once
+  teardown ends. `enabled` is unchanged, so another host starts it again. A pending
+  teardown keeps the row `stopping` under this holder, and a later take-over finishes it.
+- A failed start, an abandoned start, and an unexpected session close are failures:
+  the row moves to `stopping` with one more attempt, then settles `idle` (retried by
+  recovery) or `failed` (budget spent).
+- Detach writes `detached` before it closes the session and detaches the handle, so a
+  crash after the write leaves a retained Program that a later attach can claim.
+- Attach claims the row as `active` before it opens the Program socket, so a losing
+  replica never connects. If connecting fails, a detachable handle is detached and the
+  row returns to `detached`; so does a failure before any handle exists, since the
+  retained Program was never touched. A handle that cannot detach is stopped and the row is
+  released, then settles `idle`.
+- A host that finds another holder on the row closes only its own connection and
+  writes nothing. It does the same when the store still cannot record its claim after
+  three attempts.
+
+### Recovery
+
+`recovery.recover({ launch })` takes over every owned row whose holder is dead and
+settles it, then starts each enabled `idle` row. It never asks the policy about a row
+this process runs, but does ask about a row that only carries this host's holder: a
+`lease` replica that restarts under the same name takes its old rows back once their
+leases expire. Without `launch`, it only settles dead
+holders; a host that keeps Programs off between uses calls it that way at boot. It
+leaves `detached` rows for an attach. A launch that cannot be resolved spends one
+attempt through `failStart`.
+
+### Stored records from the earlier model
+
+`module_installations` gained `enabled`, and status `disabled` became `idle`. The
+package ships no migration; a host that persisted rows under the earlier model maps
+them before this version reads them:
+
+| Earlier row                        | Now                                              |
+| ---------------------------------- | ------------------------------------------------ |
+| `disabled`                         | `idle`, not enabled                              |
+| `starting` with no holder          | `idle`, enabled                                  |
+| `starting` with a holder           | `starting`, enabled                              |
+| `stopping`                         | `stopping`, not enabled                          |
+| `active`, `detached`, or `failed`  | unchanged, enabled                               |
+
+`Modules` parses every record it reads, so an unmapped row makes that read throw,
+including `listInstallations` and recovery's scan.
+
+The platform supervisor serializes each Installation's commands, including version
+selection and deletion, on one queue. The composed Module system confirms retained
+native resources are stopped before file migration, backup, or restoration.
 
 ## Runtime admission
 
@@ -287,7 +400,7 @@ protocol as public failure codes; provider details remain host-side.
 The package does not persist Invocation evidence. Any durable audit record belongs to a
 separate owner until the public store contract and current implementation say otherwise.
 The runtime dispatcher's optional `observe` hook (`observeInvocation` on
-`createModuleSystem`) reports each admitted invocation's start and outcome, fail-soft,
+`createModulePlatform`) reports each admitted invocation's start and outcome, fail-soft,
 so that owner can record it.
 
 ## Module Package flow
@@ -314,10 +427,10 @@ identity, and Module identity carry the version's meaning across stores. The pre
 ## Changing the package
 
 1. Update the term in [GLOSSARY.md](GLOSSARY.md) if identity or meaning changes.
-2. Change a rule in `ModuleRegistry`, never in a store; change the `ModuleStore` seam
+2. Change a rule in `Modules`, never in a store; change the `ModuleStore` seam
    before its stores.
 3. Update `describeModuleStore` for behavior every store must share, and the registry
-   rules in `src/test/helpers/registry-conformance.ts` for every rule.
+   rules in `src/test/helpers/describe-modules.ts` for every rule.
 4. Change Gateway types before host implementations and the generated client when
    protocol behavior moves.
 5. Regenerate SDK output with `bun run --cwd=packages/modules emit-sdk` only when its

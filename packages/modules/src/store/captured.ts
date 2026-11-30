@@ -1,9 +1,18 @@
+import type { PageInput } from "@foundry/core/pagination";
+import { pageLimit } from "@foundry/lib/pagination";
+import { isPlainObject } from "@foundry/lib/plain-json";
 import type {
+  InstallationIdPageQuery,
   InstallationListQuery,
+  InstallationPrecondition,
+  ManifestIdPageQuery,
   ManifestListQuery,
+  ModuleIdPageQuery,
   ModuleListQuery,
+  ModuleStorePageQuery,
+  ModuleStorePreconditions,
   ModuleStoreWrite,
-} from "../store";
+} from "./index";
 
 const WRITE_PROPERTIES = {
   deleteInstallations: true,
@@ -12,11 +21,17 @@ const WRITE_PROPERTIES = {
   putInstallations: true,
   putManifests: true,
   putModules: true,
-} as const satisfies Record<keyof ModuleStoreWrite, true>;
+} as const satisfies Record<
+  Exclude<keyof ModuleStoreWrite, "preconditions">,
+  true
+>;
 
 type Capture = (record: unknown, at: string) => unknown;
 
-const CAPTURES: Record<keyof ModuleStoreWrite, Capture> = {
+const CAPTURES: Record<
+  Exclude<keyof ModuleStoreWrite, "preconditions">,
+  Capture
+> = {
   deleteInstallations: key,
   deleteManifests: key,
   deleteModules: key,
@@ -27,9 +42,10 @@ const CAPTURES: Record<keyof ModuleStoreWrite, Capture> = {
 
 export function capturedWrite(write: ModuleStoreWrite): ModuleStoreWrite {
   const captured: Record<string, unknown> = {};
-  for (const property of Object.keys(
-    WRITE_PROPERTIES
-  ) as (keyof ModuleStoreWrite)[]) {
+  for (const property of Object.keys(WRITE_PROPERTIES) as Exclude<
+    keyof ModuleStoreWrite,
+    "preconditions"
+  >[]) {
     const value: unknown = Reflect.get(write, property);
     if (value === undefined) {
       continue;
@@ -44,14 +60,24 @@ export function capturedWrite(write: ModuleStoreWrite): ModuleStoreWrite {
     }
     captured[property] = items;
   }
+  const preconditions: unknown = Reflect.get(write, "preconditions");
+  if (preconditions !== undefined) {
+    captured.preconditions = capturePreconditions(preconditions);
+  }
   return captured as ModuleStoreWrite;
 }
 
-type AnyListQuery = InstallationListQuery & ManifestListQuery & ModuleListQuery;
+type AnyListQuery = InstallationIdPageQuery &
+  InstallationListQuery &
+  ManifestIdPageQuery &
+  ManifestListQuery &
+  ModuleIdPageQuery &
+  ModuleListQuery;
 
 const QUERY_PROPERTIES = {
   after: true,
   artifactId: true,
+  cursor: true,
   limit: true,
   moduleId: true,
 } as const satisfies Record<keyof AnyListQuery, true>;
@@ -102,37 +128,128 @@ function installation(value: unknown, at: string) {
   const record = plain(value, at);
   const fields = plain(record.installation, `${at}.installation`);
   const fieldAt = `${at}.installation`;
-  const grants: unknown = record.grants;
-  if (!Array.isArray(grants)) {
-    throw new TypeError(`${at}.grants must be an array`);
-  }
-  const containerId: unknown = fields.containerId;
-  if (containerId !== null && typeof containerId !== "string") {
-    throw new TypeError(`${fieldAt}.containerId must be text or null`);
-  }
   return {
-    grants: Array.from({ length: grants.length }, (_, index) => {
-      const grantAt = `${at}.grants[${index}]`;
-      const grant = plain(grants[index], grantAt);
-      return {
-        capability: text(grant, "capability", grantAt),
-        constraintsDigest: text(grant, "constraintsDigest", grantAt),
-        createdAt: date(grant, "createdAt", grantAt),
-        version: number(grant, "version", grantAt),
-      };
-    }),
     installation: {
-      containerId,
+      containerId: nullableText(fields, "containerId", fieldAt),
       contentId: text(fields, "contentId", fieldAt),
-      createdAt: date(fields, "createdAt", fieldAt),
+      createdAt: number(fields, "createdAt", fieldAt),
+      enabled: flag(fields, "enabled", fieldAt),
       generation: number(fields, "generation", fieldAt),
+      holder: nullableText(fields, "holder", fieldAt),
       id: text(fields, "id", fieldAt),
+      leaseExpiresAt: nullableTimestamp(fields, "leaseExpiresAt", fieldAt),
       moduleId: text(fields, "moduleId", fieldAt),
+      runtimeInstanceId: nullableText(fields, "runtimeInstanceId", fieldAt),
       startAttempts: number(fields, "startAttempts", fieldAt),
       status: text(fields, "status", fieldAt),
-      updatedAt: date(fields, "updatedAt", fieldAt),
+      updatedAt: number(fields, "updatedAt", fieldAt),
     },
   };
+}
+
+function capturePreconditions(value: unknown): ModuleStorePreconditions {
+  const record = plain(value, "preconditions");
+  return {
+    ...(record.installationGenerations === undefined
+      ? {}
+      : {
+          installationGenerations: captureInstallationGenerations(
+            record.installationGenerations
+          ),
+        }),
+    ...(record.installationLeases === undefined
+      ? {}
+      : {
+          installationLeases: captureInstallationLeases(
+            record.installationLeases
+          ),
+        }),
+    ...(record.moduleArtifactIds === undefined
+      ? {}
+      : {
+          moduleArtifactIds: captureModuleArtifactIds(record.moduleArtifactIds),
+        }),
+  } as ModuleStorePreconditions;
+}
+
+function captureInstallationGenerations(
+  value: unknown
+): Record<string, number | null> {
+  const generations = plain(value, "preconditions.installationGenerations");
+  const copied: Record<string, number | null> = Object.create(null);
+  for (const [id, expected] of Object.entries(generations)) {
+    if (expected !== null && typeof expected !== "number") {
+      throw new TypeError(
+        `preconditions.installationGenerations[${JSON.stringify(id)}] must be a number or null`
+      );
+    }
+    copied[id] = expected;
+  }
+  return copied;
+}
+
+function captureInstallationLeases(
+  value: unknown
+): Record<string, InstallationPrecondition> {
+  const leases = plain(value, "preconditions.installationLeases");
+  const copied: Record<string, InstallationPrecondition> = Object.create(null);
+  for (const [id, expected] of Object.entries(leases)) {
+    const at = `preconditions.installationLeases[${JSON.stringify(id)}]`;
+    const fields = plain(expected, at);
+    copied[id] = {
+      generation: number(fields, "generation", at),
+      ...(fields.holder === undefined
+        ? {}
+        : { holder: nullableText(fields, "holder", at) }),
+      ...(fields.leaseExpiresAt === undefined
+        ? {}
+        : { leaseExpiresAt: nullableTimestamp(fields, "leaseExpiresAt", at) }),
+    };
+  }
+  return copied;
+}
+
+function captureModuleArtifactIds(
+  value: unknown
+): Record<string, string | null> {
+  const artifactIds = plain(value, "preconditions.moduleArtifactIds");
+  const copied: Record<string, string | null> = Object.create(null);
+  for (const [id, expected] of Object.entries(artifactIds)) {
+    if (expected !== null && typeof expected !== "string") {
+      throw new TypeError(
+        `preconditions.moduleArtifactIds[${JSON.stringify(id)}] must be text or null`
+      );
+    }
+    copied[id] = expected;
+  }
+  return copied;
+}
+
+function nullableText(
+  record: Readonly<Record<string, unknown>>,
+  field: string,
+  at: string
+): string | null {
+  const value = record[field];
+  if (value !== null && typeof value !== "string") {
+    throw new TypeError(`${at}.${field} must be text or null`);
+  }
+  return value;
+}
+
+function nullableTimestamp(
+  record: Readonly<Record<string, unknown>>,
+  field: string,
+  at: string
+): number | null {
+  const value = record[field];
+  if (
+    value !== null &&
+    (typeof value !== "number" || !Number.isSafeInteger(value))
+  ) {
+    throw new TypeError(`${at}.${field} must be an epoch timestamp or null`);
+  }
+  return value;
 }
 
 function text(
@@ -147,6 +264,18 @@ function text(
   return value;
 }
 
+function flag(
+  record: Readonly<Record<string, unknown>>,
+  field: string,
+  at: string
+): boolean {
+  const value = record[field];
+  if (typeof value !== "boolean") {
+    throw new TypeError(`${at}.${field} must be a boolean`);
+  }
+  return value;
+}
+
 function number(
   record: Readonly<Record<string, unknown>>,
   field: string,
@@ -155,18 +284,6 @@ function number(
   const value = record[field];
   if (typeof value !== "number") {
     throw new TypeError(`${at}.${field} must be a number`);
-  }
-  return value;
-}
-
-function date(
-  record: Readonly<Record<string, unknown>>,
-  field: string,
-  at: string
-): Date {
-  const value = record[field];
-  if (!(value instanceof Date)) {
-    throw new TypeError(`${at}.${field} must be a Date`);
   }
   return value;
 }
@@ -231,14 +348,30 @@ export function plainCopy(
   }
 }
 
-function isPlainObject(value: unknown): boolean {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
+export function ownedQuery<Q extends ModuleStorePageQuery>(query: Q): Q {
+  const owned = structuredClone(query);
+  if (!(Number.isSafeInteger(owned.limit) && owned.limit > 0)) {
+    throw new RangeError(
+      `limit must be a positive safe integer; got ${String(owned.limit)}`
+    );
   }
-  const prototype: unknown = Object.getPrototypeOf(value);
-  return (
-    (prototype === Object.prototype || prototype === null) &&
-    Object.getOwnPropertyNames(value).length === Object.keys(value).length &&
-    Object.getOwnPropertySymbols(value).length === 0
-  );
+  if (owned.after !== undefined && !Number.isSafeInteger(owned.after)) {
+    throw new RangeError(
+      `after must be a cursor a page returned; got ${String(owned.after)}`
+    );
+  }
+  return owned;
+}
+
+export function ownedIdPageQuery<Q extends PageInput<string>>(
+  query: Q
+): Q & { readonly limit: number } {
+  const owned = structuredClone(query);
+  if (owned.cursor !== undefined && typeof owned.cursor !== "string") {
+    throw new RangeError("Page cursor is invalid");
+  }
+  return {
+    ...owned,
+    limit: pageLimit(owned.limit),
+  };
 }

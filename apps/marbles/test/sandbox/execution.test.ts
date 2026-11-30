@@ -1,12 +1,15 @@
-import { createInMemoryAgentAuthorizer } from "@foundry/agents/authorization";
+import { createMemoryAuthorization } from "@foundry/agents/authorization";
 import type { HarnessTurnDriver } from "@foundry/agents/harness";
-import { InMemorySessionStore } from "@foundry/agents/store/memory";
-import type { Container } from "@foundry/sandbox/container/containers";
+import { MemorySessionStore } from "@foundry/agents/store/memory";
+import type { Container } from "@foundry/sandbox";
 import { beforeEach, expect, it, vi } from "vitest";
-import { codex as codexPlugin } from "~/lib/providers/codex";
+import { guestAuth } from "~/host/guest/credentials";
+import { FIRST_PARTY_DRIVERS } from "~/host/guest/drivers";
+import { prepareGuest } from "~/host/guest/prepare";
+import type { SandboxHandle } from "~/lib/definitions/types";
 import type { Execution } from "~/lib/providers/plugins";
-import { createSandboxSession } from "~/lib/sandbox/session";
-import type { SandboxHandle } from "~/lib/types";
+import { createSandboxSession } from "~/lib/sandbox";
+import { codex as codexPlugin } from "~/providers/codex";
 
 const seen = vi.hoisted(() => ({
   auth: [] as unknown[],
@@ -23,21 +26,21 @@ vi.mock("@foundry/agents/harness", async (importOriginal) => ({
     return { sessionId: "session" };
   },
 }));
-vi.mock("@foundry/models/codex", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@foundry/models/codex")>()),
+vi.mock("@foundry/models/drivers/codex", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@foundry/models/drivers/codex")>()),
   createCodexDriver: (options: unknown) => {
     seen.codex.push(options);
     return { first: "party" };
   },
 }));
-vi.mock("~/lib/sandbox/credentials", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("~/lib/sandbox/credentials")>()),
+vi.mock("~/host/guest/credentials", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/host/guest/credentials")>()),
   guestAuth: (_harness: string, options: unknown) => {
     seen.auth.push(options);
     return { apiKey: "key", kind: "apiKey" };
   },
 }));
-vi.mock("~/lib/sandbox/prepare", () => ({
+vi.mock("~/host/guest/prepare", () => ({
   prepareGuest: async () => ({
     environment: { HOME: "/guest" },
     executable: "/opt/foundry/bin/codex",
@@ -47,25 +50,31 @@ vi.mock("~/lib/sandbox/session-state", () => ({
   assertGuestSessionState: async () => undefined,
 }));
 
-const container = { row: { nativeId: "guest-1" } } as unknown as Container;
+const container = {
+  processes: { spawn: vi.fn() },
+  row: { nativeId: "guest-1" },
+} as unknown as Container;
 
 function open(execution?: Execution, wireModelId?: string) {
   return createSandboxSession({
     agentId: "coder",
     container,
+    drivers: FIRST_PARTY_DRIVERS,
     ...(execution ? { execution } : {}),
+    guestAuth,
     harness: "codex",
     hostCwd: process.cwd(),
     instructions: "inspect",
     modelId: wireModelId === undefined ? "gpt-5.5" : "sol",
     options: {
-      authority: { policy: createInMemoryAgentAuthorizer().authorizer },
+      authority: { authorization: createMemoryAuthorization() },
       sandbox: {} as SandboxHandle,
     },
+    prepareGuest,
     provider: "work-codex",
     sessionId: "session",
     signal: new AbortController().signal,
-    store: new InMemorySessionStore(),
+    store: new MemorySessionStore(),
     ...(wireModelId === undefined ? {} : { wireModelId }),
     write: () => undefined,
   });

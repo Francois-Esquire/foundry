@@ -1,11 +1,14 @@
 import type { HarnessSession, TurnOptions } from "@foundry/agents/harness";
 import type { SessionInput } from "@foundry/agents/session";
 import type { Output } from "ai";
-import type { RecordObservation } from "~/lib/observations";
-import { observeCliTurn, toolObserver } from "~/lib/observations";
+import type { RecordObservation } from "~/lib/executions/observations";
+import { observeCliTurn, toolObserver } from "~/lib/executions/observations";
 
 type SessionOverrides = Partial<
-  Pick<HarnessSession, "close" | "interrupt" | "stopActivity" | "stream">
+  Pick<
+    HarnessSession,
+    "close" | "detach" | "interrupt" | "stopActivity" | "stream"
+  >
 >;
 
 export function wrapSession(
@@ -13,6 +16,7 @@ export function wrapSession(
   overrides: SessionOverrides
 ): HarnessSession {
   const close = overrides.close ?? session.close?.bind(session);
+  const detach = overrides.detach ?? session.detach?.bind(session);
   const stopActivity =
     overrides.stopActivity ?? session.stopActivity?.bind(session);
   const { stream } = overrides;
@@ -21,6 +25,7 @@ export function wrapSession(
       return session.capabilities;
     },
     ...(close ? { close } : {}),
+    ...(detach ? { detach } : {}),
     generate: stream
       ? (input, options) => stream(input, options).message
       : (input, options) => session.generate(input, options),

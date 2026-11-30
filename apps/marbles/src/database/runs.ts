@@ -6,20 +6,19 @@ import { queueJobs } from "@foundry/queue/store/tables";
 import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { z } from "zod";
-import { removeShares } from "~/database/associations";
 import { asBusy } from "~/database/busy";
 import { ChangeRecorder } from "~/database/changes";
 import { removeAnnexes } from "~/database/executions";
 import { inList } from "~/database/lists";
-import type { StoreDatabase } from "~/database/open";
 import { marblesWorkflowRuns } from "~/database/tables";
-import { causingRun, RecordsGate } from "~/lib/events/records";
+import type { StoreDatabase } from "~/database/types";
+import { RecordsGate } from "~/lib/events/records-gate";
 import { RUNS, sourceKey } from "~/lib/events/source";
-import { isTask } from "~/lib/execution-record";
-import type { RecordedScope } from "~/lib/run-scope";
-import type { RunStore, StoredScope } from "~/lib/run-store";
-import { filedRuns, gatedQueueStore, ownedQueueWrite } from "~/lib/run-store";
-import { runEventsOf } from "~/lib/workflow-runs";
+import { isTask } from "~/lib/executions/record";
+import { runEventsOf } from "~/lib/runs/records";
+import type { RecordedScope } from "~/lib/runs/scope";
+import type { RunStore, StoredScope } from "~/lib/runs/store";
+import { filedRuns, gatedQueueStore, ownedQueueWrite } from "~/lib/runs/store";
 
 const RUNS_KEY = sourceKey(RUNS) ?? "runs";
 
@@ -67,7 +66,6 @@ export class DatabaseRunStore implements RunStore {
           runEventsOf(await this.#workflowEvents(transaction, write)),
           causes.get(write) ?? null
         );
-        await removeShares(transaction, "run", this.#scope, deleted);
         await removeAnnexes(transaction, this.#scope, deleted);
       },
       scope: this.#scope,
@@ -77,7 +75,7 @@ export class DatabaseRunStore implements RunStore {
       return Promise.resolve({
         ...gated,
         commit: (write: QueueWrite) => {
-          const cause = causingRun();
+          const cause = this.#changes.cause();
           return Effect.suspend(() => {
             const owned = ownedQueueWrite(write);
             causes.set(owned, cause);

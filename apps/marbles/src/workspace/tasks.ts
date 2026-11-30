@@ -1,10 +1,12 @@
 import type { Tasks } from "@foundry/tasks";
 import {
+  createTasksInputSchema,
   depthOptionsSchema,
   readyQuerySchema,
   TaskError,
-  taskChangeSchema,
+  TaskNotFoundError,
   taskQuerySchema,
+  taskUpdateBatchSchema,
 } from "@foundry/tasks";
 import { z } from "zod";
 
@@ -22,12 +24,12 @@ const RUN: {
     command: TaskCommand<K>
   ) => Promise<TaskCommandResult<K>>;
 } = {
-  change: (tasks, { change }) => tasks.change(change),
+  create: (tasks, { tasks: inputs }) => tasks.create(inputs),
   dependencies: (tasks, { id }) => tasks.dependencies(id),
   get: async (tasks, { depth, id }) => {
     const task = await tasks.get(id, depth === undefined ? {} : { depth });
     if (task === null) {
-      throw new TaskError("not_found", `Task ${id} not found`);
+      throw new TaskNotFoundError(id);
     }
     return task;
   },
@@ -37,12 +39,20 @@ const RUN: {
       depth === undefined ? {} : { depth }
     );
     if (task === null) {
-      throw new TaskError("not_found", `Task ${id} not found`);
+      throw new TaskNotFoundError(id);
     }
     return task;
   },
   list: (tasks, { query }) => tasks.list(query),
   ready: (tasks, { query }) => tasks.ready(query),
+  remove: async (tasks, { expectedRevision, id }) => {
+    await tasks.delete(
+      id,
+      expectedRevision === undefined ? undefined : { expectedRevision }
+    );
+    return { id };
+  },
+  update: (tasks, { updates }) => tasks.update(updates),
 };
 
 export function runTaskCommand<K extends TaskCommandKind>(
@@ -76,7 +86,10 @@ export async function taskOutcome<K extends TaskCommandKind>(
 export const taskCommandSchema: z.ZodType<TaskCommand> = z.discriminatedUnion(
   "kind",
   [
-    z.strictObject({ change: taskChangeSchema, kind: z.literal("change") }),
+    z.strictObject({
+      kind: z.literal("create"),
+      tasks: createTasksInputSchema,
+    }),
     z.strictObject({
       id: z.string().min(1),
       kind: z.literal("dependencies"),
@@ -91,5 +104,14 @@ export const taskCommandSchema: z.ZodType<TaskCommand> = z.discriminatedUnion(
     }),
     z.strictObject({ kind: z.literal("list"), query: taskQuerySchema }),
     z.strictObject({ kind: z.literal("ready"), query: readyQuerySchema }),
+    z.strictObject({
+      expectedRevision: z.int().min(1).optional(),
+      id: z.string().min(1),
+      kind: z.literal("remove"),
+    }),
+    z.strictObject({
+      kind: z.literal("update"),
+      updates: taskUpdateBatchSchema,
+    }),
   ]
 );

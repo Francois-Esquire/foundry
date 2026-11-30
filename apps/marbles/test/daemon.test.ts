@@ -14,15 +14,16 @@ import { connect as connectSocket, createServer } from "node:net";
 import { join } from "node:path";
 import {
   type lookProcesses,
+  nodeStartedAt,
   processAlive,
-  startedAt,
-} from "@foundry/lib/process-identity";
+} from "@foundry/lib/node/process-identity";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fileIdentity, queuedFiles } from "~/database/client";
 import { readDatabase } from "~/database/open";
 import { marblesGenerations } from "~/database/tables";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
 import { WorkspaceRegistry } from "~/database/workspaces";
+import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { type Layout, layout, stateDatabase } from "~/layout";
 import type {
   DispatchOptions,
@@ -52,9 +53,9 @@ const TOKEN_ARGUMENT = /--token (\S+)/;
 const looking = vi.hoisted(() => ({
   fake: undefined as typeof lookProcesses | undefined,
 }));
-vi.mock("@foundry/lib/process-identity", async (importOriginal) => {
+vi.mock("@foundry/lib/node/process-identity", async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import("@foundry/lib/process-identity")>();
+    await importOriginal<typeof import("@foundry/lib/node/process-identity")>();
   return {
     ...actual,
     lookProcesses: (pids: readonly number[]) =>
@@ -111,10 +112,17 @@ async function daemonFor(machine: Layout, lines: string[] = []) {
 
 async function storedTasks(machine: Layout, id: string) {
   return await readDatabase(stateDatabase(machine.state), async (database) => {
-    const records = new DatabaseWorkspaceRecords({ database, scope: id });
+    const records = new DatabaseWorkspaceRecords({
+      database,
+      liveness: NODE_OWNER_LIVENESS,
+      scope: id,
+    });
     return {
       changes: (await records.log.read({ after: 0, source: "tasks" })).length,
-      snapshot: await records.taskStore.snapshot(),
+      snapshot: {
+        dependencies: await records.taskStore.listDependencies(),
+        tasks: await records.taskStore.list(),
+      },
     };
   });
 }
@@ -345,12 +353,8 @@ describe("the Marbles process", () => {
     const client = await connect({ layout: machine, start: false });
     const summary = await client.attach(source);
     await client.workspace(summary).tasks({
-      change: {
-        operations: [
-          { input: { title: "Survives" }, key: "t", kind: "task.create" },
-        ],
-      },
-      kind: "change",
+      kind: "create",
+      tasks: [{ title: "Survives" }],
     });
     client.close();
     await first.close();
@@ -502,19 +506,10 @@ export const hold = step("hold").do(async () => {
     try {
       const summary = await client.attach(source);
       const workspace = client.workspace(summary);
-      const created = await workspace.tasks({
-        change: {
-          operations: [
-            {
-              input: { title: "Before shutdown" },
-              key: "task",
-              kind: "task.create",
-            },
-          ],
-        },
-        kind: "change",
+      const [task] = await workspace.tasks({
+        kind: "create",
+        tasks: [{ title: "Before shutdown" }],
       });
-      const [task] = created.tasks;
       if (!task) {
         throw new Error("task creation returned no task");
       }
@@ -540,16 +535,8 @@ export const hold = step("hold").do(async () => {
       await workspace.tasks({ id: task.id, kind: "dependencies" });
       await expect(
         workspace.tasks({
-          change: {
-            operations: [
-              {
-                input: { title: "After shutdown" },
-                key: "late",
-                kind: "task.create",
-              },
-            ],
-          },
-          kind: "change",
+          kind: "create",
+          tasks: [{ title: "After shutdown" }],
         })
       ).rejects.toThrow("the Marbles process is stopping");
       expect(await storedTasks(machine, summary.id)).toEqual(before);
@@ -575,7 +562,7 @@ export const hold = step("hold").do(async () => {
     await expect(refused).rejects.toThrow(
       `keeps artifacts in ${machine.artifacts}, not ${elsewhere.artifacts}`
     );
-    await expect(refused).rejects.toThrow("marbles daemon stop");
+    await expect(refused).rejects.toThrow("marbles stop");
   });
 
   it("refuses a second source under a hosted root, and dispatch params it cannot parse", async () => {
@@ -845,7 +832,7 @@ export const hold = step("hold").do(async () => {
     if (pid === undefined) {
       throw new Error("the generation has no pid");
     }
-    const real = startedAt(pid);
+    const real = nodeStartedAt(pid);
     if (typeof real !== "string") {
       throw new Error("the generation's start cannot be read");
     }
@@ -955,7 +942,7 @@ ${greeter("greet")}`
     const [row] = rows ?? [];
     expect(row?.state).toBe("loading");
     expect(row?.started).not.toBeNull();
-    expect(row?.started).toBe(startedAt(row?.pid ?? 0));
+    expect(row?.started).toBe(nodeStartedAt(row?.pid ?? 0));
     writeFileSync(loaded, "");
     expect((await attaching).state).toBe("ready");
     client.close();

@@ -3,18 +3,18 @@ import { join } from "node:path";
 import { createQueueClient } from "@foundry/queue/client";
 import { QueueStore } from "@foundry/queue/store";
 import { makeMemoryQueueStore } from "@foundry/queue/store/memory";
-import type { Container } from "@foundry/sandbox/container/containers";
+import type { Container } from "@foundry/sandbox";
 import { Step } from "@foundry/workflows/step";
 import { Workflow } from "@foundry/workflows/workflow";
 import { Effect, Layer } from "effect";
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import { step } from "~/authoring/builder";
-import { executionOf } from "~/lib/execution-record";
-import { MemoryExecutionStore } from "~/lib/execution-store";
 import { Executions } from "~/lib/executions";
-import type { Factory } from "~/lib/run-queue";
-import type { TaskContext } from "~/lib/tasks";
+import { executionOf } from "~/lib/executions/record";
+import { MemoryExecutionStore } from "~/lib/executions/store";
+import type { Factory } from "~/lib/runs/queue";
+import type { TaskContext } from "~/lib/runs/tasks";
 import { dashboardSnapshot } from "~/workspace/snapshot";
 import {
   blockingTask,
@@ -69,6 +69,9 @@ it.each(["anonymous", "registered"] as const)(
       });
     const state = join(fixture.root, "state");
     const engine = engineWith({ state });
+    if (kind === "registered") {
+      engine.define(definition);
+    }
     const first = engine.execute<number>(definition, { n: 1 });
     const second = engine.execute<number>(definition, { n: 2 });
     try {
@@ -197,11 +200,12 @@ it("applies a concurrency change live, without stopping what already runs", asyn
 
 it("records workflow runs under the Orchestrator's own id, and shows queued ones on the dashboard", async () => {
   const release = gate();
-  step("hold").do(async () => {
+  const hold = step("hold").do(async () => {
     await release.opened;
     return "held";
   });
   const engine = engineWith();
+  engine.define(hold);
   await engine.start();
   const first = await engine.launch<string>("hold", {}, "watch");
   const second = await engine.launch<string>("hold", {}, "other");
@@ -263,7 +267,7 @@ it("rejects a wait on a run whose job another queue cancelled and removed", asyn
     });
     const waiting = executions.settled("rn-removed");
     await elsewhere.cancel(job.id, "gone");
-    await elsewhere.removeJob(job.id);
+    await elsewhere.deleteJob(job.id);
     await expect(waiting).rejects.toThrow();
   } finally {
     executions.detach();
@@ -460,8 +464,9 @@ it("fails a task that throws, with a safe code", async () => {
 });
 
 it("rejects names it cannot run, and one name held by two kinds of runnable", async () => {
-  step("taken").do(() => 1);
+  const taken = step("taken").do(() => 1);
   const engine = engineWith();
+  engine.define(taken);
   expect(() => engine.task({ name: "taken", run: () => 1 })).toThrow(
     "already registered"
   );

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import type { ModelRoute, StreamPart } from "@foundry/core/agents";
 import type {
   InferGenerateOutput,
   InferStreamOutput,
@@ -9,8 +9,13 @@ import type {
   ToolSet,
 } from "ai";
 import { isDeepEqualData } from "ai";
-
-import type { ModelRoute } from "../agents/model";
+import type {
+  MessageMetadata,
+  MessageStatus,
+  SessionMessage,
+  SessionPart,
+  SessionUsage,
+} from "../schema";
 import type {
   AgentApprovalRequest,
   SessionEvent,
@@ -20,65 +25,92 @@ import type {
 } from "../session/events";
 import { normalizeUsage } from "../session/metadata";
 import { keptValue, stringifyValue } from "../session/serialize";
-import type {
-  MessageMetadata,
-  MessageStatus,
-  SessionMessage,
-  SessionPart,
-  SessionUsage,
-  ToolProvenance,
-} from "../session/types";
 
 import { createEventQueue } from "./event-queue";
-import type { HarnessActivityEvent, HarnessToolEvent } from "./turn-driver";
+import type { PartPolicy } from "./part-policy";
+import { applyPartPolicy } from "./part-policy";
+import { isDeferredQuestionResult } from "./question";
+import { keepToolOutput, UnkeepableToolOutput } from "./tool-output";
+
+export type { HarnessStreamPart, StreamPart } from "@foundry/core/agents";
 
 type SdkStreamPart = TextStreamPart<ToolSet>;
 
-type RegisteredToolCallPart = Extract<SdkStreamPart, { type: "tool-call" }> & {
-  provenance?: ToolProvenance;
-};
+type RegisteredToolCallPart = Extract<StreamPart, { type: "tool-call" }>;
 
 type RegisteredApprovalRequestPart = Extract<
-  SdkStreamPart,
+  StreamPart,
   { type: "tool-approval-request" }
-> &
-  Partial<
-    Pick<AgentApprovalRequest, "agentGeneration" | "agentId" | "capability">
-  >;
-
-export type HarnessStreamPart =
-  | { type: "harness-activity"; event: HarnessActivityEvent }
-  | { type: "harness-tool"; event: HarnessToolEvent }
-  | ({ type: "harness-approval-request" } & AgentApprovalRequest);
-
-export type StreamPart =
-  | Exclude<SdkStreamPart, { type: "tool-call" | "tool-approval-request" }>
-  | RegisteredToolCallPart
-  | RegisteredApprovalRequestPart
-  | HarnessStreamPart;
+>;
 
 export type StreamSource =
   | AsyncIterable<StreamPart>
   | Promise<AsyncIterable<StreamPart>>;
 
 export interface TransformOptions<OUTPUT extends Output.Output = never> {
+  checkpoint?: (
+    snapshot: SessionMessage
+  ) => Promise<SessionMessage | undefined>;
+  clock?: () => number;
   commit?: (message: SessionMessage) => Promise<SessionMessage>;
+  deadlineMs?: number;
+  discardEvents?: boolean;
   handlers?: StreamHandlers;
+  isQuestionTool?: (toolName: string) => boolean;
+  isYielded?: () => boolean;
+  maxBuffer?: number;
   model?: ModelRoute;
+  onCancel?: () => void;
+  onDeadlineExceeded?: () => Promise<void> | void;
   output?: OUTPUT;
+  partPolicy?: PartPolicy;
   result?: Promise<
     StreamTextResult<ToolSet, Record<string, unknown>, OUTPUT> | undefined
   >;
   sessionId?: string;
+  signal?: AbortSignal;
 }
 
 type AccumulatingPart = Extract<SessionPart, { type: "text" | "reasoning" }>;
+
+const CANCELLED = Symbol("stream-cancelled");
 
 export function transformStream<OUTPUT extends Output.Output = never>(
   source: StreamSource,
   options: TransformOptions<OUTPUT> = {}
 ): SessionStream<OUTPUT> {
-  const queue = createEventQueue<SessionEvent>();
+  const clock = options.clock ?? Date.now;
+  let cancelled = false;
+  let activeIterator: AsyncIterator<StreamPart> | undefined;
+  let iteratorReturned = false;
+  let wakeCancelled: (() => void) | undefined;
+  const returnIterator = (
+    iterator: AsyncIterator<StreamPart> | undefined
+  ): Promise<unknown> | undefined => {
+    if (iterator === undefined || iteratorReturned) {
+      return undefined;
+    }
+    iteratorReturned = true;
+    return iterator.return?.()?.catch(() => undefined);
+  };
+  const cancelUpstream = () => {
+    if (cancelled) {
+      return;
+    }
+    cancelled = true;
+    const wake = wakeCancelled;
+    wakeCancelled = undefined;
+    wake?.();
+    options.onCancel?.();
+    returnIterator(activeIterator);
+  };
+  const queue = createEventQueue<SessionEvent>({
+    ...(options.maxBuffer === undefined
+      ? {}
+      : { maxBuffer: options.maxBuffer }),
+    onCancel: cancelUpstream,
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
+  });
   const parser = createOutputParser(options.output);
 
   let resolveText!: (value: string) => void;
@@ -109,7 +141,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
   structured.catch(() => undefined);
 
   const { handlers } = options;
-  const emit = (event: SessionEvent) => {
+  const emit = async (event: SessionEvent): Promise<void> => {
     switch (event.type) {
       case "text-delta":
         handlers?.onText?.(event.delta);
@@ -144,6 +176,11 @@ export function transformStream<OUTPUT extends Output.Output = never>(
         handlers?.onApprovalRequest?.(request);
         break;
       }
+      case "harness-question-request": {
+        const { type: _type, ...request } = event;
+        handlers?.onQuestionRequest?.(request);
+        break;
+      }
       case "error":
         handlers?.onError?.(event.error);
         break;
@@ -153,34 +190,70 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       default:
         break;
     }
-    queue.push(event);
+    if (options.discardEvents === true) {
+      return;
+    }
+    await queue.enqueue(event);
   };
 
   const drive = async () => {
-    const startedAt = Date.now();
+    const startedAt = clock();
     const parts: SessionPart[] = [];
+    const sessionId = options.sessionId ?? "";
+    let messageId: string = crypto.randomUUID();
     let textBuf = "";
     let open: AccumulatingPart | undefined;
     let usageAcc: SessionUsage = emptyUsage();
     let finish: Extract<SdkStreamPart, { type: "finish" }> | undefined;
     let hasApprovalRequest = false;
+    let hasDeferredQuestion = false;
+    let yielded = false;
     let unkept: Error | undefined;
 
-    const append = (part: SessionPart) => {
-      parts.push(part);
+    const flushOpen = async (bestEffort = false) => {
+      if (open === undefined || options.partPolicy === undefined) {
+        open = undefined;
+        return;
+      }
+      const index = parts.lastIndexOf(open);
+      const closing = open;
       open = undefined;
+      if (index !== -1) {
+        try {
+          parts[index] = await applyPartPolicy(
+            closing,
+            sessionId,
+            options.partPolicy
+          );
+        } catch (error) {
+          parts.splice(index, 1);
+          if (!bestEffort) {
+            throw error;
+          }
+        }
+      }
     };
-    const accumulate = (type: AccumulatingPart["type"], delta: string) => {
+    const append = async <P extends SessionPart>(part: P): Promise<P> => {
+      await flushOpen();
+      const stored = await applyPartPolicy(part, sessionId, options.partPolicy);
+      parts.push(stored);
+      return stored;
+    };
+    const accumulate = async (
+      type: AccumulatingPart["type"],
+      delta: string
+    ) => {
       if (open?.type !== type) {
+        await flushOpen();
         const part: AccumulatingPart = { text: "", type };
         parts.push(part);
         open = part;
       }
       open.text += delta;
     };
-    const close = (type: AccumulatingPart["type"]) => {
+    const close = async (type: AccumulatingPart["type"]) => {
       if (open?.type === type) {
-        open = undefined;
+        await flushOpen();
       }
     };
 
@@ -188,12 +261,15 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       status: MessageStatus,
       error?: Error
     ): Promise<SessionMessage> => {
-      const metadata = buildMetadata(options.model, usageAcc, startedAt);
+      await flushOpen(status === "error");
+      const metadata = buildMetadata(options.model, usageAcc, startedAt, clock);
       const assembled = assembleMessage(
         parts,
         status,
         metadata,
-        options.sessionId ?? ""
+        sessionId,
+        messageId,
+        clock
       );
       const completed = await parser.complete(
         status === "complete" &&
@@ -211,14 +287,20 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       resolveUsage(usageAcc);
       resolveMessage(committed);
       settleOutput(parsed);
-      resolveOutcome(outcomeOf(kept, hasApprovalRequest));
+      resolveOutcome(
+        outcomeOf(kept, {
+          hasApprovalRequest,
+          hasDeferredQuestion,
+          yielded: yielded || options.isYielded?.() === true,
+        })
+      );
       for (const event of terminalEvents(kept, status, error, usageAcc)) {
-        emit(event);
+        await emit(event);
       }
       return committed;
     };
 
-    const toolCall = (part: RegisteredToolCallPart) => {
+    const toolCall = async (part: RegisteredToolCallPart) => {
       const { input, provenance, providerMetadata, toolCallId, toolName } =
         part;
       const call: Extract<SessionPart, { type: "tool_call" }> = {
@@ -233,9 +315,9 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       if (provenance) {
         call.provenance = provenance;
       }
-      append(call);
-      emit({
-        input,
+      const stored = await append(call);
+      await emit({
+        input: stored.input,
         name: toolName,
         provenance,
         toolCallId,
@@ -243,7 +325,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       });
     };
 
-    const approvalRequest = (part: RegisteredApprovalRequestPart) => {
+    const approvalRequest = async (part: RegisteredApprovalRequestPart) => {
       const { approvalId, capability, signature, toolCall: call } = part;
       if (!capability) {
         throw new Error(
@@ -267,7 +349,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
         approval.agentGeneration = part.agentGeneration;
       }
       hasApprovalRequest = true;
-      append({
+      const stored = await append({
         approvalId,
         capability,
         input: call.input,
@@ -276,87 +358,195 @@ export function transformStream<OUTPUT extends Output.Output = never>(
         toolCallId: call.toolCallId,
         type: "tool_approval_request",
       });
-      emit({ ...approval, type: "tool-approval-request" });
+      await emit({
+        ...approval,
+        input: stored.input,
+        type: "tool-approval-request",
+      });
+    };
+
+    const toolError = async (
+      part: Extract<SdkStreamPart, { type: "tool-error" }>
+    ) => {
+      if (part.error instanceof UnkeepableToolOutput) {
+        unkept ??= part.error;
+      }
+      const output = toError(part.error).message;
+      const { toolCallId } = part;
+      const stored = await append({
+        isError: true,
+        output,
+        toolCallId,
+        type: "tool_result",
+      });
+      await emit({
+        isError: true,
+        output: stored.output,
+        toolCallId,
+        type: "tool-result",
+      });
+    };
+
+    const checkpointStep = async () => {
+      if (options.checkpoint === undefined || parts.length === 0) {
+        return;
+      }
+      await flushOpen();
+      const snapshot = assembleMessage(
+        [...parts],
+        "streaming",
+        buildMetadata(options.model, usageAcc, startedAt, clock),
+        sessionId,
+        messageId,
+        clock
+      );
+      const saved = await options.checkpoint(snapshot);
+      if (saved !== undefined) {
+        messageId = saved.id;
+      }
+    };
+
+    const emitPreliminaryToolResult = async (
+      part: Extract<SdkStreamPart, { type: "tool-result" }>
+    ) => {
+      const processed = await applyPartPolicy(
+        {
+          output: part.output,
+          toolCallId: part.toolCallId,
+          type: "tool_result",
+        },
+        sessionId,
+        options.partPolicy
+      );
+      await emit({
+        output: processed.output,
+        preliminary: true,
+        toolCallId: part.toolCallId,
+        type: "tool-result",
+      });
+    };
+
+    const toolResult = async (
+      part: Extract<SdkStreamPart, { type: "tool-result" }>
+    ) => {
+      if (part.preliminary) {
+        await emitPreliminaryToolResult(part);
+        return;
+      }
+      if (
+        options.isQuestionTool?.(part.toolName) === true &&
+        isDeferredQuestionResult(part.output)
+      ) {
+        hasDeferredQuestion = true;
+      }
+      const kept = keptToolResult(part, (error) => {
+        unkept ??= error;
+      });
+      const stored = await append(kept);
+      const fallbackOutput = kept.isError === true ? kept.output : part.output;
+      const emittedOutput =
+        options.partPolicy === undefined ? fallbackOutput : stored.output;
+      await emit(
+        kept.isError === true
+          ? {
+              isError: true,
+              output: emittedOutput,
+              toolCallId: part.toolCallId,
+              type: "tool-result",
+            }
+          : {
+              output: emittedOutput,
+              toolCallId: part.toolCallId,
+              type: "tool-result",
+            }
+      );
+    };
+
+    const harnessApprovalRequest = async (
+      part: Extract<StreamPart, { type: "harness-approval-request" }>
+    ) => {
+      let emittedInput = part.input;
+      if (options.partPolicy !== undefined) {
+        const processed = await applyPartPolicy(
+          {
+            approvalId: part.approvalId,
+            capability: part.capability,
+            input: part.input,
+            name: part.toolName,
+            toolCallId: part.toolCallId,
+            type: "tool_approval_request",
+          },
+          sessionId,
+          options.partPolicy
+        );
+        emittedInput = processed.input;
+      }
+      await emit({
+        ...part,
+        input: emittedInput,
+        type: "tool-approval-request",
+      });
+    };
+
+    const finishStep = async (): Promise<boolean> => {
+      await checkpointStep();
+      if (options.deadlineMs !== undefined && clock() >= options.deadlineMs) {
+        yielded = true;
+        await options.onDeadlineExceeded?.();
+      }
+      return true;
     };
 
     // biome-ignore-start lint/suspicious/noUnnecessaryConditions: Biome cannot resolve the AI SDK's `TextStreamPart` union, so it sees only the harness members of `StreamPart`; tsc validates each case label against the full union.
-    const consume = (part: StreamPart) => {
+    const consume = async (part: StreamPart): Promise<boolean> => {
       switch (part.type) {
         case "text-delta":
           if (part.text) {
-            accumulate("text", part.text);
+            await accumulate("text", part.text);
             textBuf += part.text;
             parser.text(part.text);
-            emit({ delta: part.text, type: "text-delta" });
+            await emit({ delta: part.text, type: "text-delta" });
           }
           break;
         case "reasoning-delta":
           if (part.text) {
-            accumulate("reasoning", part.text);
-            emit({ delta: part.text, type: "reasoning-delta" });
+            await accumulate("reasoning", part.text);
+            await emit({ delta: part.text, type: "reasoning-delta" });
           }
           break;
         case "text-end":
-          close("text");
+          await close("text");
           break;
         case "reasoning-end":
-          close("reasoning");
+          await close("reasoning");
           break;
         case "tool-call":
-          toolCall(part);
+          await toolCall(part);
           break;
         case "tool-result":
-          if (part.preliminary) {
-            emit({
-              output: part.output,
-              preliminary: true,
-              toolCallId: part.toolCallId,
-              type: "tool-result",
-            });
-            break;
-          }
-          {
-            const kept = keptToolResult(part, (error) => {
-              unkept ??= error;
-            });
-            append(kept);
-            emit(
-              kept.isError === true
-                ? {
-                    isError: true,
-                    output: kept.output,
-                    toolCallId: part.toolCallId,
-                    type: "tool-result",
-                  }
-                : {
-                    output: part.output,
-                    toolCallId: part.toolCallId,
-                    type: "tool-result",
-                  }
-            );
-          }
+          await toolResult(part);
           break;
-        case "tool-error": {
-          const output = toError(part.error).message;
-          const { toolCallId } = part;
-          append({ isError: true, output, toolCallId, type: "tool_result" });
-          emit({ isError: true, output, toolCallId, type: "tool-result" });
+        case "tool-error":
+          await toolError(part);
           break;
-        }
         case "tool-approval-request":
-          approvalRequest(part);
+          await approvalRequest(part);
           break;
         case "harness-approval-request":
-          emit({ ...part, type: "tool-approval-request" });
+          await harnessApprovalRequest(part);
+          break;
+        case "harness-question-request":
+          hasDeferredQuestion = true;
+          await emit(part);
           break;
         case "harness-activity":
         case "harness-tool":
-          emit(part);
+          await emit(part);
           break;
         case "error": {
           const error = toError(part.error);
-          append({ message: error.message, type: "error" });
-          emit({ error, type: "error" });
+          await append({ message: error.message, type: "error" });
+          await emit({ error, type: "error" });
           break;
         }
         case "abort":
@@ -364,6 +554,8 @@ export function transformStream<OUTPUT extends Output.Output = never>(
         case "start-step":
           parser.step();
           break;
+        case "finish-step":
+          return await finishStep();
         case "finish":
           finish = part;
           usageAcc = normalizeUsage(part.totalUsage);
@@ -371,25 +563,115 @@ export function transformStream<OUTPUT extends Output.Output = never>(
         default:
           break;
       }
+      return true;
     };
     // biome-ignore-end lint/suspicious/noUnnecessaryConditions: see above
 
-    try {
-      const stream = await source;
-      for await (const part of stream) {
-        consume(part);
+    const raceCancel = <T>(
+      promise: Promise<T>
+    ): Promise<T | typeof CANCELLED> => {
+      if (cancelled) {
+        return Promise.resolve(CANCELLED);
       }
-      if (unkept) {
-        throw unkept;
-      }
+      return new Promise<T | typeof CANCELLED>((resolve, reject) => {
+        let settled = false;
+        const finishRace = (cb: () => void) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          if (wakeCancelled === onCancel) {
+            wakeCancelled = undefined;
+          }
+          cb();
+        };
+        const onCancel = () => {
+          finishRace(() => resolve(CANCELLED));
+        };
+        wakeCancelled = onCancel;
+        promise.then(
+          (value) => finishRace(() => resolve(value)),
+          (error) => finishRace(() => reject(error))
+        );
+      });
+    };
 
-      await finalize("complete");
-    } catch (err) {
-      const error = toError(err);
-      parts.push({ message: error.message, type: "error" });
-      await finalize("error", error);
+    const readNext = (
+      iterator: AsyncIterator<StreamPart>
+    ): Promise<IteratorResult<StreamPart> | typeof CANCELLED> =>
+      raceCancel(iterator.next());
+
+    const closeIterator = async (
+      iterator: AsyncIterator<StreamPart>,
+      streamDone: boolean
+    ) => {
+      activeIterator = undefined;
+      if (streamDone) {
+        return;
+      }
+      const closing = returnIterator(iterator);
+      if (!cancelled) {
+        await closing;
+      }
+    };
+
+    const acquireStream = async (): Promise<
+      AsyncIterable<StreamPart> | undefined
+    > => {
+      const sourcePromise = Promise.resolve(source);
+      sourcePromise.catch(() => undefined);
+      const resolved = await raceCancel(sourcePromise);
+      return resolved === CANCELLED || cancelled ? undefined : resolved;
+    };
+
+    const pumpStream = async () => {
+      const resolved = await acquireStream();
+      if (resolved === undefined) {
+        return;
+      }
+      const iterator = resolved[Symbol.asyncIterator]();
+      activeIterator = iterator;
+      let streamDone = false;
+      try {
+        while (!cancelled) {
+          const next = await readNext(iterator);
+          if (next === CANCELLED || cancelled) {
+            break;
+          }
+          if (next.done) {
+            streamDone = true;
+            break;
+          }
+          if (!(await consume(next.value))) {
+            break;
+          }
+        }
+      } finally {
+        await closeIterator(iterator, streamDone);
+      }
+    };
+
+    try {
+      try {
+        await pumpStream();
+        if (cancelled) {
+          const error = new Error("Stream cancelled by consumer.");
+          parts.push({ message: error.message, type: "error" });
+          await finalize("error", error);
+        } else {
+          if (unkept) {
+            throw unkept;
+          }
+          await finalize("complete");
+        }
+      } catch (err) {
+        const error = toError(err);
+        parts.push({ message: error.message, type: "error" });
+        await finalize("error", error);
+      }
+    } finally {
+      queue.close();
     }
-    queue.close();
   };
 
   drive();
@@ -461,7 +743,7 @@ function createOutputParser(output: Output.Output | undefined): OutputParser {
       .catch(() => undefined);
     if (result && !isDeepEqualData(result.partial, last)) {
       last = result.partial;
-      partials.push(result.partial);
+      await partials.enqueue(result.partial);
     }
   }
 }
@@ -501,12 +783,13 @@ function keptToolResult(
 ): Extract<SessionPart, { type: "tool_result" }> {
   const { output, toolCallId, toolName } = part;
   try {
-    return { output: keptValue(output), toolCallId, type: "tool_result" };
+    return {
+      output: keepToolOutput(output, toolName, toolCallId),
+      toolCallId,
+      type: "tool_result",
+    };
   } catch (cause) {
-    const error = new Error(
-      `Tool "${toolName}" (call ${toolCallId}) returned a value with no JSON form, so the session cannot keep it: ${toError(cause).message}`,
-      { cause }
-    );
+    const error = toError(cause);
     unkept(error);
     return {
       isError: true,
@@ -521,12 +804,14 @@ function assembleMessage(
   parts: SessionPart[],
   status: MessageStatus,
   metadata: MessageMetadata,
-  sessionId: string
+  sessionId: string,
+  id: string,
+  clock: () => number
 ): SessionMessage {
-  const now = Date.now();
+  const now = clock();
   return {
     createdAt: now,
-    id: randomUUID(),
+    id,
     metadata,
     parts,
     role: "assistant",
@@ -538,14 +823,27 @@ function assembleMessage(
 
 function outcomeOf(
   kept: { readonly error?: Error; readonly message: SessionMessage },
-  hasApprovalRequest: boolean
+  flags: {
+    readonly hasApprovalRequest: boolean;
+    readonly hasDeferredQuestion: boolean;
+    readonly yielded: boolean;
+  }
 ): SessionTurnOutcome {
   if (kept.error) {
     return "failed";
   }
-  return kept.message.status === "complete" && hasApprovalRequest
-    ? "awaiting-approval"
-    : "complete";
+  if (kept.message.status === "complete") {
+    if (flags.hasDeferredQuestion) {
+      return "awaiting-question";
+    }
+    if (flags.hasApprovalRequest) {
+      return "awaiting-approval";
+    }
+    if (flags.yielded) {
+      return "yielded";
+    }
+  }
+  return "complete";
 }
 
 function terminalEvents(
@@ -611,9 +909,10 @@ function emptyModelUsage(): LanguageModelUsage {
 function buildMetadata(
   model: ModelRoute | undefined,
   usage: SessionUsage,
-  startedAt: number
+  startedAt: number,
+  clock: () => number
 ): MessageMetadata {
-  const completedAt = Date.now();
+  const completedAt = clock();
   return {
     ...(model
       ? {

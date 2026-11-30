@@ -17,23 +17,16 @@ const checkTask = step("check-task")
     return { exitCode: tests.exitCode };
   });
 
-async function claim(id: string, updatedAt: string): Promise<void> {
+async function claim(id: string, revision: number): Promise<void> {
   try {
-    await tasks.change({
-      operations: [
-        {
-          expectedUpdatedAt: updatedAt,
-          kind: "task.set_status",
-          requireReady: true,
-          status: "active",
-          task: { id },
-        },
-      ],
+    await tasks.start(id, {
+      expectedRevision: revision,
+      requireReady: true,
     });
   } catch (error) {
     if (
       error instanceof TaskError &&
-      ["conflict", "not_ready"].includes(error.code)
+      ["revision_conflict", "not_ready"].includes(error.code)
     ) {
       return;
     }
@@ -49,7 +42,7 @@ observe(tasks, async function dispatchChecks() {
       { task: task.id },
       { key: `check-task:${task.id}:attempt-${attempt}` }
     );
-    await claim(task.id, task.updatedAt);
+    await claim(task.id, task.revision);
   }
 });
 

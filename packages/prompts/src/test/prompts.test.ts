@@ -1,23 +1,65 @@
-import { describe, expect, it } from "vitest";
-
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: ${NAME} is harness variable notation under test, not a JS placeholder.
 import {
   assemble,
-  claudeCode,
-  codex,
+  check,
+  cookedToRaw,
+  type Diagnostic,
   Dialect,
+  direct,
+  foundry,
   HIGHLIGHT_SCOPES,
+  isPrompt,
+  type Notation,
   notation,
   Parser,
   Prompt,
   PromptError,
-  pi,
-  prompts,
+  prompt,
+  REFERENCE,
+  type Referenceable,
+  RenderedPrompt,
   ref,
-} from "..";
+} from "@foundry/prompts";
+import { claudeCode } from "@foundry/prompts/providers/claude-code";
+import { codex } from "@foundry/prompts/providers/codex";
+import { pi } from "@foundry/prompts/providers/pi";
+import { describe, expect, it } from "vitest";
 
+const HARNESSES = [foundry, claudeCode, codex, pi] as const;
 const PROMPT_SCOPE = /\.prompt$/;
-const MANY_REFERENCES = 32_000;
-const LINEAR_TIME_BUDGET_MS = 1000;
+const SERVER = /^mcp:([a-z]+)/;
+
+const reviewer: Referenceable<"agent"> = {
+  [REFERENCE]: () => ({ kind: "agent", name: "reviewer" }),
+};
+
+const catalog = {
+  agent: ["reviewer"],
+  command: ["deploy"],
+  mcp: ["github"],
+  skill: ["code-review", "lint"],
+  template: ["draftpr"],
+};
+
+function slice(text: string, span: { end: number; start: number }): string {
+  return text.slice(span.start, span.end);
+}
+
+function reading(rendered: RenderedPrompt) {
+  return {
+    diagnostics: rendered.diagnostics.map(
+      (item) =>
+        `${item.severity} ${item.code} ${slice(rendered.text, item.span)}`
+    ),
+    references: rendered.references.map(
+      (item) => `${item.kind} ${slice(rendered.text, item.span)} ${item.origin}`
+    ),
+  };
+}
+
+function findings(found: readonly Diagnostic[]) {
+  return found.map((item) => [item.code, item.severity, item.message]);
+}
 
 function thrown(run: () => unknown): unknown {
   try {
@@ -28,396 +70,887 @@ function thrown(run: () => unknown): unknown {
   return undefined;
 }
 
-describe("authoring out of the box", () => {
-  it("renders a portable template for the chosen harness or as plain text", () => {
-    const review = prompts.portable`${ref.skill("inspect")} @literal`;
+describe("a portable prompt", () => {
+  it("is authored once in Foundry notation and rendered for every harness", () => {
+    const opening = prompt`$code-review src/auth`;
+    const body = prompt`Read @AGENTS.md, ask @"reviewer (agent)" and ${reviewer}, consult ${ref.mcp("github")}, then !\`git status\`. Costs $$5.`;
+    const template = prompt`Migrate $ARGUMENTS[0] from $1 to $TARGET in \${CLAUDE_SKILL_DIR} with $ARGUMENTS.`;
+    const symbols = prompt`Also ${ref.template("draftpr", "X=1")}, ${ref.argument()}, ${ref.argument(2)}, ${ref.variable("CLAUDE_SESSION_ID")}, ${ref.shell("ls")}, ${ref.file("README.md")}, ${3}${""}, ${ref.skill("lint", "--fix")}, ${ref.command("deploy", "prod")}.`;
+    const review = prompt`${opening}\n${body}\n${template}\n${symbols}`;
 
-    expect(review.render("claude-code").text).toBe("/inspect @literal");
-    expect(review.render("codex").text).toBe("$inspect @literal");
-    expect(review.render("pi").text).toBe("/skill:inspect @literal");
-    expect(review.render("direct").text).toBe("inspect @literal");
-  });
-
-  it("keeps a reference's arguments when a portable template renders as plain text", () => {
-    const review = prompts.portable`${ref.skill("inspect", "src/auth")}`;
-
-    expect(review.text).toBe("inspect src/auth");
-    expect(review.render("direct").text).toBe("inspect src/auth");
-    expect(review.render("unknown").text).toBe("inspect src/auth");
-    expect(review.render("codex").text).toBe("$inspect src/auth");
-  });
-
-  it("returns a prompt whose text is what the harness receives", () => {
-    const target = "src/auth";
-    const review = prompts.claude`Review @${target} with /code-review.`;
-    expect(review).toBeInstanceOf(Prompt);
-    expect(review.text).toBe("Review @src/auth with /code-review.");
-    expect(String(review)).toBe(review.text);
-    expect(review.references.map((r) => r.kind)).toEqual(["file", "skill"]);
-    expect(review.dialect).toBe(claudeCode);
-    expect(review.diagnostics).toEqual([]);
-    expect(review.ok).toBe(true);
-  });
-
-  it("authors from plain text too", () => {
-    const review = prompts.codex("use $review");
-    expect(review.references[0]).toMatchObject({
+    expect(isPrompt(review), "authored").toBe(true);
+    expect(
+      review.references.map((item) => item.kind),
+      "authored references"
+    ).toEqual([
+      "skill",
+      "file",
+      "agent",
+      "agent",
+      "mcp",
+      "shell",
+      "argument",
+      "argument",
+      "argument",
+      "variable",
+      "argument",
+      "template",
+      "argument",
+      "argument",
+      "variable",
+      "shell",
+      "file",
+      "skill",
+      "command",
+    ]);
+    expect(review.references[0], "parsed arguments stay text").toEqual({
       kind: "skill",
-      name: "review",
+      name: "code-review",
     });
-    expect(prompts.pi.dialect).toBe(pi);
-  });
+    expect(review.text, "authored text").toBe(
+      [
+        "$code-review src/auth",
+        'Read @AGENTS.md, ask @"reviewer (agent)" and @"reviewer (agent)", consult MCP server "github", then !`git status`. Costs $$5.',
+        "Migrate $0 from $1 to $TARGET in ${CLAUDE_SKILL_DIR} with $ARGUMENTS.",
+        'Also template "draftpr" (X=1), $ARGUMENTS, $2, ${CLAUDE_SESSION_ID}, !`ls`, @README.md, 3, $lint --fix, command "deploy" (prod).',
+      ].join("\n")
+    );
+    expect(String(review), "authored toString").toBe(review.text);
 
-  it("writes a typed reference in each dialect's own notation", () => {
-    const skill = ref.skill("code-review");
-    expect(prompts.claude`Use ${skill}.`.text).toBe("Use /code-review.");
-    expect(prompts.codex`Use ${skill}.`.text).toBe("Use $code-review.");
-    expect(prompts.pi`${skill}`.text).toBe("/skill:code-review");
-    expect(prompts.claude`${ref.agent("reviewer")} go`.text).toBe(
-      '@"reviewer (agent)" go'
+    const rebuilt = prompt`${prompt`$code-review`} src/auth`;
+    expect(rebuilt.equals(opening), "same structure").toBe(true);
+    expect(rebuilt.fingerprint, "same fingerprint").toBe(opening.fingerprint);
+    expect(prompt`$lint src/auth`.equals(opening), "other structure").toBe(
+      false
+    );
+
+    const options = {
+      siblings: HARNESSES,
+      sources: catalog,
+      surface: "template",
+    } as const;
+
+    const inFoundry = review.render(foundry, options);
+    expect(inFoundry, "foundry rendered").toBeInstanceOf(RenderedPrompt);
+    expect(inFoundry.text, "foundry text").toBe(review.text);
+    expect(inFoundry.dialect, "foundry dialect").toBe(foundry);
+    expect(inFoundry.surface, "foundry surface").toBe("template");
+    expect(reading(inFoundry), "foundry reading").toEqual({
+      diagnostics: [
+        'warning unsupported-reference MCP server "github"',
+        'warning unsupported-reference template "draftpr" (X=1)',
+        'warning unsupported-reference command "deploy" (prod)',
+      ],
+      references: [
+        "skill $code-review symbol",
+        "file @AGENTS.md symbol",
+        'agent @"reviewer (agent)" symbol',
+        'agent @"reviewer (agent)" symbol',
+        "shell !`git status` symbol",
+        "argument $0 symbol",
+        "argument $1 symbol",
+        "argument $TARGET symbol",
+        "variable ${CLAUDE_SKILL_DIR} symbol",
+        "argument $ARGUMENTS symbol",
+        "argument $ARGUMENTS symbol",
+        "argument $2 symbol",
+        "variable ${CLAUDE_SESSION_ID} symbol",
+        "shell !`ls` symbol",
+        "file @README.md symbol",
+        "skill $lint symbol",
+      ],
+    });
+    expect(inFoundry.references[0], "foundry reads arguments back").toEqual({
+      arguments: "src/auth",
+      kind: "skill",
+      name: "code-review",
+      notation: "foundry/skill",
+      origin: "symbol",
+      span: { end: 12, start: 0 },
+    });
+    expect(inFoundry.ok, "foundry ok").toBe(true);
+    expect(String(inFoundry), "foundry toString").toBe(inFoundry.text);
+
+    const inClaude = review.render(claudeCode, options);
+    expect(inClaude.text, "claude text").toBe(
+      [
+        "/code-review src/auth",
+        'Read @AGENTS.md, ask @"reviewer (agent)" and @"reviewer (agent)", consult MCP server "github", then !`git status`. Costs $$5.',
+        "Migrate $0 from $1 to $TARGET in ${CLAUDE_SKILL_DIR} with $ARGUMENTS.",
+        'Also template "draftpr" (X=1), $ARGUMENTS, $2, ${CLAUDE_SESSION_ID}, !`ls`, @README.md, 3, /lint --fix, command "deploy" (prod).',
+      ].join("\n")
+    );
+    expect(reading(inClaude), "claude reading").toEqual({
+      diagnostics: [
+        'warning unsupported-reference MCP server "github"',
+        "warning unsupported-reference $TARGET",
+        'warning unsupported-reference template "draftpr" (X=1)',
+        'warning unsupported-reference command "deploy" (prod)',
+      ],
+      references: [
+        "skill /code-review symbol",
+        "file @AGENTS.md symbol",
+        'agent @"reviewer (agent)" symbol',
+        'agent @"reviewer (agent)" symbol',
+        "shell !`git status` symbol",
+        "argument $0 symbol",
+        "argument $1 symbol",
+        "variable ${CLAUDE_SKILL_DIR} symbol",
+        "argument $ARGUMENTS symbol",
+        "argument $ARGUMENTS symbol",
+        "argument $2 symbol",
+        "variable ${CLAUDE_SESSION_ID} symbol",
+        "shell !`ls` symbol",
+        "file @README.md symbol",
+        "skill /lint symbol",
+      ],
+    });
+    expect(inClaude.ok, "claude ok").toBe(true);
+
+    const inCodex = review.render(codex, options);
+    expect(inCodex.text, "codex text").toBe(
+      [
+        "$code-review src/auth",
+        'Read @AGENTS.md, ask agent "reviewer" and agent "reviewer", consult MCP server "github", then `git status`. Costs $$5.',
+        "Migrate $0 from $1 to $TARGET in `CLAUDE_SKILL_DIR` with $ARGUMENTS.",
+        'Also template "draftpr" (X=1), $ARGUMENTS, $2, `CLAUDE_SESSION_ID`, `ls`, @README.md, 3, $lint --fix, command "deploy" (prod).',
+      ].join("\n")
+    );
+    expect(reading(inCodex), "codex reading").toEqual({
+      diagnostics: [
+        'warning unsupported-reference agent "reviewer"',
+        'warning unsupported-reference agent "reviewer"',
+        'warning unsupported-reference MCP server "github"',
+        "warning unsupported-reference `git status`",
+        "warning unsupported-reference `CLAUDE_SKILL_DIR`",
+        'warning unsupported-reference template "draftpr" (X=1)',
+        "warning unsupported-reference `CLAUDE_SESSION_ID`",
+        "warning unsupported-reference `ls`",
+        'warning unsupported-reference command "deploy" (prod)',
+      ],
+      references: [
+        "skill $code-review symbol",
+        "file @AGENTS.md symbol",
+        "argument $0 symbol",
+        "argument $1 symbol",
+        "argument $TARGET symbol",
+        "argument $ARGUMENTS symbol",
+        "argument $ARGUMENTS symbol",
+        "argument $2 symbol",
+        "file @README.md symbol",
+        "skill $lint symbol",
+      ],
+    });
+    expect(inCodex.ok, "codex ok").toBe(true);
+
+    const inPi = review.render(pi, options);
+    expect(inPi.text, "pi text").toBe(
+      [
+        "/skill:code-review src/auth",
+        'Read @AGENTS.md, ask agent "reviewer" and agent "reviewer", consult MCP server "github", then `git status`. Costs $$5.',
+        'Migrate $0 from $1 to argument "TARGET" in `CLAUDE_SKILL_DIR` with $@.',
+        'Also template "draftpr" (X=1), $@, $2, `CLAUDE_SESSION_ID`, `ls`, @README.md, 3, skill "lint" (--fix), command "deploy" (prod).',
+      ].join("\n")
+    );
+    expect(reading(inPi), "pi reading").toEqual({
+      diagnostics: [
+        'warning unsupported-reference agent "reviewer"',
+        'warning unsupported-reference agent "reviewer"',
+        'warning unsupported-reference MCP server "github"',
+        "warning unsupported-reference `git status`",
+        'warning unsupported-reference argument "TARGET"',
+        "warning unsupported-reference `CLAUDE_SKILL_DIR`",
+        'warning unsupported-reference template "draftpr" (X=1)',
+        "warning unsupported-reference `CLAUDE_SESSION_ID`",
+        "warning unsupported-reference `ls`",
+        'warning unsupported-reference skill "lint" (--fix)',
+        'warning unsupported-reference command "deploy" (prod)',
+      ],
+      references: [
+        "skill /skill:code-review symbol",
+        "file @AGENTS.md symbol",
+        "argument $0 symbol",
+        "argument $1 symbol",
+        "argument $@ symbol",
+        "argument $@ symbol",
+        "argument $2 symbol",
+        "file @README.md symbol",
+      ],
+    });
+    expect(inPi.ok, "pi ok").toBe(true);
+
+    const inDirect = review.render(direct, options);
+    expect(inDirect.text, "direct text").toBe(
+      [
+        'skill "code-review" src/auth',
+        'Read `AGENTS.md`, ask agent "reviewer" and agent "reviewer", consult MCP server "github", then `git status`. Costs $$5.',
+        'Migrate argument 0 from argument 1 to argument "TARGET" in `CLAUDE_SKILL_DIR` with arguments.',
+        'Also template "draftpr" (X=1), arguments, argument 2, `CLAUDE_SESSION_ID`, `ls`, `README.md`, 3, skill "lint" (--fix), command "deploy" (prod).',
+      ].join("\n")
+    );
+    expect(reading(inDirect), "direct reading").toEqual({
+      diagnostics: [],
+      references: [],
+    });
+
+    const openers = [
+      prompt`${ref.command("deploy", "prod")}`,
+      prompt`${ref.template("draftpr", "X=1")}`,
+      prompt`${ref.shell("npm test")}`,
+      prompt`/compact keep the plan`,
+    ];
+    const opened = openers.map((item) =>
+      [...HARNESSES, direct].map((dialect) => {
+        const rendered = item.render(dialect, { sources: catalog });
+        return [rendered.text, ...reading(rendered).diagnostics];
+      })
+    );
+    expect(opened, "openers in each harness").toEqual([
+      [
+        ["/deploy prod", "warning consumed-by-harness /deploy"],
+        ["/deploy prod", "warning consumed-by-harness /deploy"],
+        ["/deploy prod", "warning consumed-by-harness /deploy"],
+        ["/deploy prod", "warning consumed-by-harness /deploy"],
+        ['command "deploy" (prod)'],
+      ],
+      [
+        [
+          'template "draftpr" (X=1)',
+          'warning unsupported-reference template "draftpr" (X=1)',
+        ],
+        [
+          'template "draftpr" (X=1)',
+          'warning unsupported-reference template "draftpr" (X=1)',
+        ],
+        ["/prompts:draftpr X=1"],
+        ["/draftpr X=1"],
+        ['template "draftpr" (X=1)'],
+      ],
+      [
+        ["!`npm test`", "warning template-only !`npm test`"],
+        ["!`npm test`", "warning template-only !`npm test`"],
+        ["!npm test", "warning consumed-by-harness !npm test"],
+        ["!npm test", "warning consumed-by-harness !npm test"],
+        ["`npm test`"],
+      ],
+      [
+        [
+          "/compact keep the plan",
+          "warning consumed-by-harness /compact",
+          "error unresolved-reference /compact",
+        ],
+        ["/compact keep the plan", "warning consumed-by-harness /compact"],
+        ["/compact keep the plan", "warning consumed-by-harness /compact"],
+        ["/compact keep the plan", "warning consumed-by-harness /compact"],
+        [
+          'command "compact" keep the plan',
+          'error unresolved-reference command "compact"',
+        ],
+      ],
+    ]);
+
+    const missing = prompt`Use $missing and ask ${ref.agent("ghost")}`;
+    const failure = thrown(() =>
+      missing.render(claudeCode, { sources: catalog, strict: true })
+    );
+    expect(failure, "strict render").toBeInstanceOf(PromptError);
+    expect((failure as PromptError).message, "strict message").toBe(
+      'Claude Code prompt has 2 errors: Unknown skill "missing". Unknown agent "ghost".'
     );
     expect(
-      prompts.claude`${ref.argument(1)} ${ref.argument("name")}`.text
-    ).toBe("$1 $name");
-    expect(prompts.codex`${ref.argument()}`.text).toBe("$ARGUMENTS");
-    expect(prompts.claude`${ref.variable("CLAUDE_SKILL_DIR")}`.text).toBe(
-      // biome-ignore lint/suspicious/noTemplateCurlyInString: harness variable syntax, not a JS placeholder.
-      "${CLAUDE_SKILL_DIR}"
-    );
+      (failure as PromptError).prompt.text,
+      "strict failure carries the prompt"
+    ).toBe('Use /missing and ask @"ghost (agent)"');
+    expect(
+      missing
+        .render(direct, { sources: catalog })
+        .diagnostics.map((item) => item.message),
+      "direct still checks names"
+    ).toEqual(['Unknown skill "missing".', 'Unknown agent "ghost".']);
+    expect(
+      opening.render(claudeCode, { strict: true }).ok,
+      "strict without errors"
+    ).toBe(true);
   });
 
-  it("warns when a dialect cannot write a reference", () => {
-    const ask = prompts.codex`Ask ${ref.agent("reviewer")} to look.`;
-    expect(ask.text).toBe("Ask reviewer to look.");
-    expect(ask.diagnostics).toEqual([
-      expect.objectContaining({
-        code: "unsupported-reference",
-        severity: "warning",
-        span: { end: 12, start: 4 },
-      }),
+  it("is rebuilt from the segments a host stored", () => {
+    const original = prompt`Review @src/a.ts with ${ref.skill("lint")}`;
+    const stored = JSON.parse(original.fingerprint);
+    const restored = new Prompt([
+      { kind: "text", text: "" },
+      ...stored,
+      { kind: "text", text: "" },
+      { kind: "text", text: " now" },
+      { kind: "text", text: "." },
     ]);
-    expect(ask.ok).toBe(true);
-  });
-
-  it("uses cooked strings so \\${ writes a literal substitution", () => {
-    const run = prompts.claude`Run \${CLAUDE_SKILL_DIR}/x and !\`git status\``;
-    // biome-ignore lint/suspicious/noTemplateCurlyInString: harness variable syntax, not a JS placeholder.
-    expect(run.text).toBe("Run ${CLAUDE_SKILL_DIR}/x and !`git status`");
-    expect(run.references.map((r) => r.kind)).toEqual(["variable", "shell"]);
+    expect(restored.segments.at(-1), "trailing text merged").toEqual({
+      kind: "text",
+      text: " now.",
+    });
+    expect(restored.text, "restored text").toBe(
+      "Review @src/a.ts with $lint now."
+    );
+    expect(restored.references, "restored references").toEqual(
+      original.references
+    );
+    expect(Object.isFrozen(restored.segments), "frozen segments").toBe(true);
+    expect(prompt("").segments, "empty prompt").toEqual([]);
+    expect(prompt("$lint the rest").references, "from a string").toEqual([
+      { kind: "skill", name: "lint" },
+    ]);
   });
 });
 
-describe("what exists", () => {
-  it("reports unresolved references for covered kinds only", () => {
-    const mine = assemble({
-      dialects: { claude: claudeCode },
-      sources: [{ agent: ["reviewer"], skill: (name) => name === "review" }],
+describe("a host that assembles its harnesses", () => {
+  it("authors through each tag and checks against sources it can change", () => {
+    const names = new Set(["review"]);
+    const extra = { skill: ["lint"] };
+    const owned = {
+      covers: (kind: string) => kind === "agent",
+      has: (_kind: string, name: string) => name === "reviewer",
+    };
+    const host = assemble({
+      dialects: { claude: claudeCode, codex, pi },
+      sources: [{ skill: names }, { command: ["mine"] }],
     });
-    expect(mine.claude`/review then @"reviewer (agent)" @any/file`.ok).toBe(
-      true
-    );
-    const bad = mine.claude`/nope then @"nobody (agent)"`;
-    expect(bad.diagnostics.map((d) => [d.code, d.message])).toEqual([
-      ["unresolved-reference", 'Unknown skill "nope".'],
-      ["unresolved-reference", 'Unknown agent "nobody".'],
-    ]);
-    expect(bad.ok).toBe(false);
-  });
 
-  it("reads diagnostics live, so a source added later resolves an earlier prompt", () => {
-    const mine = assemble({
-      dialects: { claude: claudeCode },
-      sources: [{ skill: ["review"] }],
-    });
-    const later = mine.claude`/review and /lint`;
-    expect(later.ok).toBe(false);
-    mine.add({ skill: ["lint"] });
-    expect(later.ok).toBe(true);
-  });
+    const tagged = host.claude`Review @${"src/auth"} with /review.`;
+    expect(tagged.text, "tagged text").toBe("Review @src/auth with /review.");
+    expect(tagged.dialect, "tag dialect").toBe(claudeCode);
+    expect(host.codex.dialect, "codex tag").toBe(codex);
+    expect(
+      host.pi("/mine now").references[0],
+      "plain text in pi"
+    ).toMatchObject({ arguments: "now", kind: "command", name: "mine" });
+    expect(host.surface, "default surface").toBe("message");
+    expect(host.strict, "default strict").toBe(false);
 
-  it("reads a listed iterable once and a predicate live", () => {
-    const names = new Set(["a"]);
-    const listed = assemble({ dialects: {}, sources: [{ skill: names }] });
     const live = assemble({
       dialects: {},
       sources: [{ skill: (name) => names.has(name) }],
     });
-    names.add("b");
-    expect(listed.has("skill", "b")).toBe(false);
-    expect(live.has("skill", "b")).toBe(true);
-  });
-
-  it("resolves when any layer has the name and covers when any layer covers the kind", () => {
-    const mine = assemble({
-      dialects: {},
-      sources: [{ skill: ["a"] }, { file: ["x.ts"], skill: ["b"] }],
-    });
-    expect(mine.covers("skill")).toBe(true);
-    expect(mine.covers("file")).toBe(true);
-    expect(mine.covers("agent")).toBe(false);
-    expect(mine.has("skill", "a")).toBe(true);
-    expect(mine.has("skill", "b")).toBe(true);
-    expect(mine.has("skill", "c")).toBe(false);
-  });
-
-  it("extends a harness's built-in commands", () => {
-    expect(prompts.codex`/mine`.ok).toBe(false);
-    expect(prompts.claude`/mine`.references[0]?.kind).toBe("skill");
-    const mine = assemble({
-      dialects: { claude: claudeCode, codex, pi },
-      sources: [{ command: ["mine"] }],
-    });
-    expect(mine.codex`/mine`.ok).toBe(true);
-    for (const authored of [mine.claude`/mine`, mine.pi`/mine`]) {
-      expect(authored.references[0]?.kind).toBe("command");
-      expect(authored.ok).toBe(true);
-    }
-  });
-
-  it("warns when a written reference is not read where it sits", () => {
-    const mid = prompts.pi`please ${ref.skill("pdf")} now`;
-    expect(mid.text).toBe("please /skill:pdf now");
-    expect(mid.references).toEqual([]);
-    expect(mid.diagnostics).toEqual([
-      expect.objectContaining({
-        code: "unsupported-reference",
-        severity: "warning",
-        span: { end: 17, start: 7 },
-      }),
-    ]);
-    expect(prompts.pi`${ref.skill("pdf")} now`.diagnostics).toEqual([]);
-  });
-
-  it("errors when a written reference is read back as something else", () => {
-    const built = prompts.claude`${ref.skill("review")} src/`;
-    expect(built.text).toBe("/review src/");
-    expect(built.references[0]).toMatchObject({
-      kind: "command",
-      name: "review",
-    });
-    expect(built.diagnostics).toEqual([
-      expect.objectContaining({
-        code: "misread-reference",
-        message:
-          'Claude Code reads "/review" as the command "review" here, not the skill "review" as written.',
-        reference: { kind: "skill", name: "review" },
-        severity: "error",
-        span: { end: 7, start: 0 },
-      }),
-      expect.objectContaining({ code: "consumed-by-harness" }),
-    ]);
-    expect(built.ok).toBe(false);
-    expect(
-      prompts.claude`${ref.command("deploy")}`.diagnostics[0]
-    ).toMatchObject({
-      code: "misread-reference",
-      message:
-        'Claude Code reads "/deploy" as the skill "deploy" here, not the command "deploy" as written.',
-    });
-    expect(prompts.pi`${ref.template("clear")}`.diagnostics[0]).toMatchObject({
-      code: "misread-reference",
-      message:
-        'Pi reads "/clear" as the command "clear" here, not the template "clear" as written.',
-    });
-  });
-
-  it("authors a prompt with many interpolated references in linear time", () => {
-    const strings = Array.from({ length: MANY_REFERENCES + 1 }, () => " ");
-    const template = Object.assign([...strings], { raw: strings });
-    const skills = Array.from({ length: MANY_REFERENCES }, (_, index) =>
-      ref.skill(index === 0 ? "first" : "review")
+    names.add("later");
+    expect(host.has("skill", "later"), "listed names are read once").toBe(
+      false
     );
-    const started = performance.now();
-    const built = prompts.claude(template, ...skills);
-    const elapsed = performance.now() - started;
-    expect(built.references).toHaveLength(MANY_REFERENCES);
-    expect(built.references.every((item) => item.origin === "symbol")).toBe(
+    expect(live.has("skill", "later"), "a predicate is read live").toBe(true);
+
+    const pending = host.claude`Run /review then /lint and @"reviewer (agent)"`;
+    expect(
+      reading(pending).diagnostics,
+      "before lint and reviewer are known"
+    ).toEqual(["error unresolved-reference /lint"]);
+    host.add(extra).add(extra).add(owned);
+    expect(host.covers("agent"), "added agent source").toBe(true);
+    expect(pending.ok, "diagnostics read live").toBe(true);
+    const unknownAgent = host.claude`ask @"nobody (agent)"`;
+    expect(reading(unknownAgent).diagnostics, "owned source checks").toEqual([
+      'error unresolved-reference @"nobody (agent)"',
+    ]);
+
+    expect(host.remove(extra), "first registration removed").toBe(true);
+    expect(host.has("skill", "lint"), "second registration remains").toBe(true);
+    expect(host.remove(extra), "second registration removed").toBe(true);
+    expect(host.remove(extra), "nothing left to remove").toBe(false);
+    expect(pending.ok, "lint unknown again").toBe(false);
+    expect(host.remove(owned), "source removed by identity").toBe(true);
+    expect(host.remove(owned), "source already removed").toBe(false);
+    expect(unknownAgent.ok, "agents no longer covered").toBe(true);
+
+    const portable = prompt`Use $review and ${"$review"}`;
+    expect(
+      reading(host.render(portable, claudeCode)),
+      "render with siblings"
+    ).toEqual({
+      diagnostics: ["error foreign-notation $review"],
+      references: ["skill /review symbol", "argument $review text"],
+    });
+    expect(host.render("$review it").text, "render a string in foundry").toBe(
+      "$review it"
+    );
+    expect(
+      host.render("$other", codex, { sources: { skill: ["other"] } }).ok,
+      "extra names"
+    ).toBe(true);
+    expect(
+      host.render("$other", codex, { sources: owned }).ok,
+      "extra source"
+    ).toBe(false);
+    expect(
+      host.render("$ARGUMENTS", claudeCode, { surface: "template" })
+        .diagnostics,
+      "template surface"
+    ).toEqual([]);
+    expect(
+      () => host.render("$other", codex, { strict: true }),
+      "strict override"
+    ).toThrow('Codex prompt has 1 error: Unknown skill "other".');
+
+    host.strict = true;
+    expect(() => host.codex`$nope`, "strict host").toThrow(PromptError);
+    expect(host.codex`$review ${ref.agent("x")}`.ok, "warnings pass").toBe(
       true
     );
-    expect(built.diagnostics).toEqual([]);
-    expect(elapsed).toBeLessThan(LINEAR_TIME_BUDGET_MS);
-  });
+    host.strict = false;
 
-  it("tells a skill from a command of the same name by where it sits", () => {
-    const mine = assemble({
+    const templates = assemble({
       dialects: { claude: claudeCode },
-      sources: [{ command: ["mine"], skill: ["mine"] }],
-    });
-    expect(mine.claude`${ref.skill("mine")}`.ok).toBe(false);
-    expect(mine.claude`${ref.command("mine")}`.ok).toBe(true);
-    const mid = mine.claude`use ${ref.skill("mine")}`;
-    expect(mid.references[0]).toMatchObject({ kind: "skill", name: "mine" });
-    expect(mid.ok).toBe(true);
-  });
-
-  it("merges authoring diagnostics with checking, ordered by position", () => {
-    const mine = assemble({ dialects: { codex }, sources: [{ skill: [] }] });
-    const mixed = mine.codex`$nope ${ref.agent("x")}`;
-    expect(mixed.diagnostics.map((d) => d.code)).toEqual([
-      "unresolved-reference",
-      "unsupported-reference",
-    ]);
-  });
-
-  it("reads prompts on the template surface when assembled for it", () => {
-    const template = assemble({
-      dialects: { claude: claudeCode },
+      strict: true,
       surface: "template",
     });
-    expect(prompts.claude`$ARGUMENTS`.diagnostics[0]).toMatchObject({
-      code: "template-only",
-    });
-    expect(template.claude`$ARGUMENTS`.diagnostics).toEqual([]);
-    expect(template.claude`$ARGUMENTS`.surface).toBe("template");
+    expect(templates.claude`$ARGUMENTS`.surface, "template host").toBe(
+      "template"
+    );
+    expect(templates.claude`$ARGUMENTS`.diagnostics, "no warning").toEqual([]);
+    expect(
+      () => assemble({ dialects: { add: claudeCode } }),
+      "reserved name"
+    ).toThrow('"add" is reserved on prompts; name the dialect something else.');
   });
 });
 
-describe("strict", () => {
-  it("throws from the tag when anything referenced is not present", () => {
-    const strict = assemble({
-      dialects: { claude: claudeCode },
-      sources: [{ skill: ["review"] }],
-      strict: true,
-    });
-    expect(strict.claude`/review`.ok).toBe(true);
-    expect(() => strict.claude`/review then /nope`).toThrow(PromptError);
-    const error = thrown(() => strict.claude`/nope`);
-    expect(error).toBeInstanceOf(PromptError);
-    const failure = error as PromptError;
-    expect(failure.message).toBe(
-      'Claude Code prompt has 1 error: Unknown skill "nope".'
-    );
-    expect(failure.prompt.text).toBe("/nope");
-    expect(failure.diagnostics[0]?.code).toBe("unresolved-reference");
-  });
-
-  it("does not throw on warnings", () => {
-    const strict = assemble({ dialects: { codex }, strict: true });
-    expect(strict.codex`$ARGUMENTS ${ref.agent("x")}`.ok).toBe(true);
-  });
-
-  it("throws when a written reference is read back as something else", () => {
-    const strict = assemble({ dialects: { claude: claudeCode }, strict: true });
-    expect(() => strict.claude`${ref.skill("review")}`).toThrow(
-      'Claude Code prompt has 1 error: Claude Code reads "/review" as the command "review" here, not the skill "review" as written.'
-    );
-  });
-
-  it("can be switched on the out-of-the-box instance", () => {
-    const mine = assemble({ dialects: { codex }, sources: [{ skill: [] }] });
-    expect(mine.codex`$nope`.ok).toBe(false);
-    mine.strict = true;
-    expect(() => mine.codex`$nope`).toThrow(PromptError);
-    mine.strict = false;
+describe("diagnostics", () => {
+  it("names every way a harness would read a prompt differently from the author", () => {
+    const sources = { agent: ["reviewer"], skill: ["review"] };
+    const host = assemble({ dialects: { claude: claudeCode, codex, pi } });
+    const cases: [string, readonly Diagnostic[], unknown[][]][] = [
+      [
+        "template-only in a message",
+        host.claude`Use $ARGUMENTS here`.diagnostics,
+        [
+          [
+            "template-only",
+            "warning",
+            'Claude Code substitutes "$ARGUMENTS" only inside a skill or template file; in a message it is sent as literal text.',
+          ],
+        ],
+      ],
+      [
+        "consumed by the harness",
+        host.codex`!git status`.diagnostics,
+        [
+          [
+            "consumed-by-harness",
+            "warning",
+            'Codex handles "!git status" itself; the model does not receive this message.',
+          ],
+        ],
+      ],
+      [
+        "unknown built-in",
+        check(codex, ["/nope"]),
+        [
+          [
+            "consumed-by-harness",
+            "warning",
+            'Codex handles "/nope" itself; the model does not receive this message.',
+          ],
+          ["unresolved-reference", "error", 'Unknown command "nope".'],
+        ],
+      ],
+      [
+        "unknown variable",
+        check(claudeCode, ["${NOPE}"], { surface: "template" }),
+        [["unresolved-reference", "error", 'Unknown variable "NOPE".']],
+      ],
+      [
+        "another harness's sigil",
+        check(claudeCode, ["Please $review this"], {
+          siblings: HARNESSES,
+          sources,
+        }),
+        [
+          [
+            "foreign-notation",
+            "error",
+            '"$review" is Foundry notation; Claude Code reads a skill as "/review".',
+          ],
+        ],
+      ],
+      [
+        "a sigil with no counterpart",
+        check(codex, ['ask @"reviewer (agent)"'], {
+          siblings: HARNESSES,
+          sources,
+        }),
+        [
+          [
+            "foreign-notation",
+            "error",
+            '"@"reviewer (agent)"" is Foundry notation; Codex has no notation for an agent.',
+          ],
+        ],
+      ],
+      [
+        "a harness sigil in a direct prompt",
+        check(direct, ["Use /review here"], {
+          siblings: [claudeCode, codex, pi],
+          sources,
+        }),
+        [
+          [
+            "foreign-notation",
+            "error",
+            '"/review" is Claude Code notation; Direct has no notation for a skill.',
+          ],
+        ],
+      ],
+      [
+        "a skill read back as a command",
+        host.claude`${ref.skill("review")} src/`.diagnostics,
+        [
+          [
+            "misread-reference",
+            "error",
+            'Claude Code reads "/review" as the command "review" here, not the skill "review" as written.',
+          ],
+          [
+            "consumed-by-harness",
+            "warning",
+            'Claude Code handles "/review" itself; the model does not receive this message.',
+          ],
+        ],
+      ],
+      [
+        "a command read back as a skill",
+        host.claude`${ref.command("deploy")}`.diagnostics,
+        [
+          [
+            "misread-reference",
+            "error",
+            'Claude Code reads "/deploy" as the skill "deploy" here, not the command "deploy" as written.',
+          ],
+        ],
+      ],
+      [
+        "a template read back as a built-in",
+        host.pi`${ref.template("clear")}`.diagnostics,
+        [
+          [
+            "misread-reference",
+            "error",
+            'Pi reads "/clear" as the command "clear" here, not the template "clear" as written.',
+          ],
+          [
+            "consumed-by-harness",
+            "warning",
+            'Pi handles "/clear" itself; the model does not receive this message.',
+          ],
+        ],
+      ],
+      [
+        "a skill read back as arguments",
+        prompt`${ref.skill("ARGUMENTS")}`.render(foundry, {
+          surface: "template",
+        }).diagnostics,
+        [
+          [
+            "misread-reference",
+            "error",
+            'Foundry reads "$ARGUMENTS" as an argument here, not the skill "ARGUMENTS" as written.',
+          ],
+        ],
+      ],
+      [
+        "a named argument read back as a skill",
+        host.codex`Use ${ref.argument("files")}`.diagnostics,
+        [
+          [
+            "misread-reference",
+            "error",
+            'Codex reads "$files" as the skill "files" here, not an argument as written.',
+          ],
+        ],
+      ],
+      [
+        "a reference glued to a word",
+        host.claude`see${ref.skill("review")}`.diagnostics,
+        [
+          [
+            "unsupported-reference",
+            "warning",
+            'Claude Code does not read "/review" as a reference where it sits; it is sent as plain text.',
+          ],
+        ],
+      ],
+      [
+        "no notation for the kind",
+        host.codex`Ask ${ref.agent("reviewer")} to look.`.diagnostics,
+        [
+          [
+            "unsupported-reference",
+            "warning",
+            'Codex has no notation for an agent reference; "agent "reviewer"" was written as plain text.',
+          ],
+        ],
+      ],
+      [
+        "only at the start",
+        prompt`Please use $pdf now`.render(pi).diagnostics,
+        [
+          [
+            "unsupported-reference",
+            "warning",
+            'Pi only reads a skill reference at the start of a prompt; "skill "pdf"" was written as plain text.',
+          ],
+        ],
+      ],
+      [
+        "prose for a name nobody has",
+        prompt`Ask ${ref.agent("ghost")}`.render(direct, { sources })
+          .diagnostics,
+        [["unresolved-reference", "error", 'Unknown agent "ghost".']],
+      ],
+      [
+        "findings in order of position",
+        check(claudeCode, ["/clear $ARGUMENTS"]),
+        [
+          [
+            "consumed-by-harness",
+            "warning",
+            'Claude Code handles "/clear" itself; the model does not receive this message.',
+          ],
+          [
+            "template-only",
+            "warning",
+            'Claude Code substitutes "$ARGUMENTS" only inside a skill or template file; in a message it is sent as literal text.',
+          ],
+        ],
+      ],
+      [
+        "nothing to question without a catalog",
+        check(claudeCode, ['/nope and @"nobody (agent)"', " later"]),
+        [],
+      ],
+    ];
+    for (const [label, found, expected] of cases) {
+      expect(findings(found), label).toEqual(expected);
+    }
   });
 });
 
-describe("foreign notation", () => {
-  const mine = assemble({
-    dialects: { claude: claudeCode, codex, pi },
-    sources: [{ agent: ["reviewer"], skill: ["review"] }],
-  });
-
-  it("reports a known skill written with another dialect's sigil, with the right spelling", () => {
-    const wrong = mine.claude`Please $review this`;
-    expect(wrong.diagnostics).toEqual([
-      expect.objectContaining({
-        code: "foreign-notation",
-        message:
-          '"$review" is Codex notation; Claude Code reads a skill as "/review".',
-        severity: "error",
-        span: { end: 14, start: 7 },
-      }),
+describe("an editor reading a template literal", () => {
+  it("highlights, lints, and points back at the source it read", () => {
+    const raw = "Run \\${CLAUDE_SKILL_DIR}/x on @";
+    const chunks = [
+      "Run ${CLAUDE_SKILL_DIR}/x on @",
+      " with $review and /",
+      "",
+    ];
+    const parser = new Parser(claudeCode);
+    const tokens = parser.tokenizeTemplate(chunks);
+    expect(
+      tokens.map((token) => [token.kind, token.text]),
+      "tokens"
+    ).toEqual([
+      ["text", "Run "],
+      ["variable", "${CLAUDE_SKILL_DIR}"],
+      ["text", "/x on @"],
+      ["hole", ""],
+      ["text", " with "],
+      ["argument", "$review"],
+      ["text", " and /"],
+      ["hole", ""],
     ]);
-    expect(wrong.ok).toBe(false);
-    expect(mine.codex`Please /skill:review this`.ok).toBe(true);
-    expect(mine.codex`/skill:review this`.diagnostics[0]).toMatchObject({
-      code: "foreign-notation",
-      message:
-        '"/skill:review" is Pi notation; Codex reads a skill as "$review".',
+    expect(tokens[3]?.span, "hole span").toEqual({ end: 30, start: 30 });
+    expect(
+      tokens.map((token) => HIGHLIGHT_SCOPES[token.kind]),
+      "scopes"
+    ).toEqual([
+      "text.prompt",
+      "variable.other.constant.environment.prompt",
+      "text.prompt",
+      "meta.embedded.expression.prompt",
+      "text.prompt",
+      "variable.parameter.argument.prompt",
+      "text.prompt",
+      "meta.embedded.expression.prompt",
+    ]);
+    expect(
+      Object.values(HIGHLIGHT_SCOPES).every((scope) =>
+        PROMPT_SCOPE.test(scope)
+      ),
+      "every scope"
+    ).toBe(true);
+    expect(
+      parser.tokenizeTemplate(["", "/clear"]).map((token) => token.kind),
+      "start only in the first chunk"
+    ).toEqual(["hole", "skill"]);
+
+    const text = "/review @a.ts then $x and plain";
+    const whole = parser.tokenize(text);
+    expect(
+      whole.map((token) => slice(text, token.span)),
+      "tokens cover the text"
+    ).toEqual(whole.map((token) => token.text));
+    expect(whole.at(-1)?.span.end, "tokens reach the end").toBe(text.length);
+
+    const found = check(claudeCode, chunks, {
+      siblings: HARNESSES,
+      sources: { skill: ["review"] },
     });
-  });
-
-  it("says when the own dialect has no notation for the kind", () => {
-    expect(mine.codex`ask @"reviewer (agent)"`.diagnostics[0]?.message).toBe(
-      '"@"reviewer (agent)"" is Claude Code notation; Codex has no notation for a agent.'
-    );
-  });
-
-  it("stays quiet for names the host does not have and for agreeing readings", () => {
-    expect(mine.claude`costs $5 and $unknown; see @src/x`.ok).toBe(true);
-    expect(mine.claude`/review`.ok).toBe(true);
-    expect(mine.pi`/skill:review now`.ok).toBe(true);
-    expect(prompts.claude`$review`.ok).toBe(true);
+    expect(
+      found.map((item) => [item.code, slice(chunks.join(""), item.span)]),
+      "lint"
+    ).toEqual([
+      ["template-only", "${CLAUDE_SKILL_DIR}"],
+      ["foreign-notation", "$review"],
+    ]);
+    const toRaw = cookedToRaw(raw);
+    const [variable] = found;
+    expect(
+      variable &&
+        raw.slice(toRaw(variable.span.start), toRaw(variable.span.end)),
+      "raw source of the finding"
+    ).toBe("\\${CLAUDE_SKILL_DIR}");
+    expect(
+      check(claudeCode, ["$review"], {
+        siblings: [foundry, codex],
+        sources: { skill: ["review"] },
+      }).length,
+      "one finding for two siblings"
+    ).toBe(1);
+    expect(
+      check(codex, ["$review"], {
+        sources: {
+          covers: (kind) => kind === "skill",
+          has: (_kind, name) => name === "review",
+        },
+      }),
+      "a source object"
+    ).toEqual([]);
   });
 });
 
-describe("assembling", () => {
-  it("makes a tag per named dialect, including a composed one", () => {
-    const custom = new Dialect({
-      id: "custom",
-      label: "Custom",
+describe("a harness of one's own", () => {
+  it("is composed from notations and writes what it cannot spell as prose", () => {
+    const server: Notation = {
+      consumes: false,
+      id: "desk/server",
+      kind: "mcp",
+      match(text, at) {
+        const matched = SERVER.exec(text.slice(at));
+        return matched?.[1] === undefined
+          ? null
+          : {
+              end: at + matched[0].length,
+              reference: { kind: "mcp", name: matched[1] },
+            };
+      },
+      position: "anywhere",
+      surface: "message",
+    };
+    const desk = new Dialect({
+      fallback: {
+        agent: (reference) =>
+          reference.kind === "agent" ? `[delegate:${reference.name}]` : "",
+        mcp: (reference) =>
+          reference.kind === "mcp" ? `mcp:${reference.name}` : "",
+      },
+      id: "desk",
+      known: { variable: ["DESK_HOME"] },
+      label: "Desk",
       notations: [
-        notation.invocation({ id: "custom/skill", kind: "skill", sigil: "#" }),
-        ...claudeCode.notations.filter((n) => n.kind === "file"),
+        notation.escape({ id: "desk/escape", sequence: "##" }),
+        notation.invocation({
+          id: "desk/command",
+          kind: "command",
+          known: true,
+          position: "start",
+          sigil: "::",
+        }),
+        notation.invocation({ id: "desk/skill", kind: "skill", sigil: "#" }),
+        server,
+        notation.mention({ id: "desk/file", sigil: "~" }),
+        notation.variable({ id: "desk/variable" }),
+        notation.placeholder({ forms: ["indexed", "rest"], id: "desk/arg" }),
+        notation.inlineShell({ id: "desk/inline" }),
+        notation.shellLine({ id: "desk/shell" }),
       ],
     });
-    const mine = assemble({
-      dialects: { claude: claudeCode, custom },
-      sources: [{ skill: ["review"] }],
+
+    expect(desk.notation("desk/skill")?.kind, "notation by id").toBe("skill");
+    expect(desk.notation("missing"), "unknown notation").toBeUndefined();
+    expect(desk.write(ref.argument(1)), "indexed").toBe("$ARGUMENTS[1]");
+    expect(desk.write(ref.argument()), "rest").toBe("$@");
+    expect(desk.write(ref.argument("name")), "no named form").toBeNull();
+    const named = new Dialect({
+      id: "named",
+      label: "Named",
+      notations: [notation.placeholder({ forms: ["named"], id: "named/arg" })],
     });
-    const use = mine.custom`Use #review on @src/.`;
-    expect(use.references).toEqual([
-      expect.objectContaining({ kind: "skill", name: "review" }),
-      expect.objectContaining({ kind: "file", path: "src/" }),
-    ]);
-    expect(use.ok).toBe(true);
-    expect(mine.custom`#nope`.ok).toBe(false);
-    expect(mine.claude`/review`.ok).toBe(true);
-    expect(custom.write(ref.skill("review"))).toBe("#review");
-  });
-
-  it("refuses a dialect named after a utility", () => {
-    expect(() => assemble({ dialects: { add: claudeCode } })).toThrow(
-      '"add" is reserved on prompts; name the dialect something else.'
+    expect(
+      [ref.argument(), ref.argument(1), ref.argument("name")].map((item) =>
+        named.write(item)
+      ),
+      "named form only"
+    ).toEqual([null, null, "$name"]);
+    expect(desk.write(ref.shell("ls"), { atStart: false }), "inline").toBe(
+      "!`ls`"
     );
-  });
-});
+    expect(desk.write(ref.file("a.ts")), "mention sigil").toBe("~a.ts");
+    expect(
+      desk.fallbackFor(ref.command("sync"), { atStart: false }),
+      "default prose"
+    ).toBe('command "sync"');
 
-describe("tokens", () => {
-  it("cover the whole text contiguously", () => {
-    const text = "/review @a.ts then $x and plain";
-    const tokens = new Parser(claudeCode).tokenize(text);
-    expect(tokens[0]?.span.start).toBe(0);
-    expect(tokens.at(-1)?.span.end).toBe(text.length);
-    for (const [index, token] of tokens.entries()) {
-      const previous = tokens[index - 1];
-      if (previous) {
-        expect(token.span.start).toBe(previous.span.end);
-      }
-      expect(text.slice(token.span.start, token.span.end)).toBe(token.text);
-    }
-  });
+    const host = assemble({
+      dialects: { claude: claudeCode, desk },
+      sources: [{ command: ["sync"], mcp: ["github"], skill: ["review"] }],
+    });
+    const sync = host.desk`::sync now`;
+    expect(reading(sync), "known command").toEqual({
+      diagnostics: ["warning consumed-by-harness ::sync"],
+      references: ["command ::sync text"],
+    });
+    expect(
+      host.desk`::other`.references[0]?.kind,
+      "unknown command falls through"
+    ).toBeUndefined();
+    const use = host.desk`Use #review on ~src/ with ##1, \${DESK_HOME}, ${ref.agent("bot")} and mcp:github`;
+    expect(use.text, "desk text").toBe(
+      "Use #review on ~src/ with ##1, ${DESK_HOME}, [delegate:bot] and mcp:github"
+    );
+    expect(reading(use), "desk reading").toEqual({
+      diagnostics: [
+        "warning template-only ${DESK_HOME}",
+        "warning unsupported-reference [delegate:bot]",
+      ],
+      references: [
+        "skill #review text",
+        "file ~src/ text",
+        "variable ${DESK_HOME} text",
+        "mcp mcp:github text",
+      ],
+    });
+    expect(host.desk`#nope`.ok, "custom notation is checked").toBe(false);
 
-  it("map every kind to a highlight scope", () => {
-    for (const token of new Parser(claudeCode).tokenize("/x @y $z")) {
-      expect(HIGHLIGHT_SCOPES[token.kind]).toMatch(PROMPT_SCOPE);
-    }
-  });
-});
+    const jira = host.desk`see ${ref.mcp("jira")}`;
+    expect(jira.text, "fallback read back by a read-only notation").toBe(
+      "see mcp:jira"
+    );
+    expect(findings(jira.diagnostics), "unknown name reported once").toEqual([
+      [
+        "unsupported-reference",
+        "warning",
+        'Desk has no notation for an mcp reference; "mcp:jira" was written as plain text.',
+      ],
+      ["unresolved-reference", "error", 'Unknown mcp "jira".'],
+    ]);
 
-describe("removing a source", () => {
-  it("takes a source out by identity", () => {
-    const skills = {
-      covers: (kind: string) => kind === "skill",
-      has: () => false,
-    };
-    const mine = assemble({ dialects: { claude: claudeCode } });
-    mine.add(skills);
-    const check = mine.claude`/lint`;
-    expect(check.ok).toBe(false);
-    expect(mine.remove(skills)).toBe(true);
-    expect(check.ok).toBe(true);
-    expect(mine.remove(skills)).toBe(false);
+    const spoken = new Dialect({
+      fallback: (reference) => `<${reference.kind}>`,
+      id: "spoken",
+      label: "Spoken",
+      notations: [],
+      prose: true,
+    });
+    const said = prompt`Ask ${ref.agent("bot")} about @README.md`.render(
+      spoken
+    );
+    expect(said.text, "one fallback for every kind").toBe(
+      "Ask <agent> about <file>"
+    );
+    expect(said.diagnostics, "prose raises no warnings").toEqual([]);
   });
 });

@@ -1,3 +1,5 @@
+import { type ClockNow, isoTimestamp } from "./clock";
+
 interface TelemetryMetrics {
   readonly updatedAt: string;
   readonly values: Readonly<Record<string, number>>;
@@ -12,7 +14,7 @@ export interface TelemetryLogEntry {
   readonly stepId?: string;
 }
 
-export interface AuditOutcome {
+interface AuditOutcome {
   readonly at: string;
   readonly metadata?: Readonly<Record<string, unknown>>;
   readonly runId: string;
@@ -38,34 +40,38 @@ export interface TelemetryState {
 
 export interface TelemetryOptions {
   readonly logCapacity?: number;
+  readonly now?: ClockNow;
 }
 
 export class Telemetry {
   readonly #logCapacity: number;
   readonly #metrics = new Map<string, number>();
-  #metricsUpdatedAt = new Date().toISOString();
+  readonly #now: ClockNow;
+  #metricsUpdatedAt: string;
   readonly #logs: TelemetryLogEntry[] = [];
 
   constructor(options: TelemetryOptions = {}) {
     this.#logCapacity = options.logCapacity ?? 200;
+    this.#now = options.now ?? Date.now;
+    this.#metricsUpdatedAt = isoTimestamp(this.#now);
   }
 
   incrementMetric(key: string, by = 1): void {
     const current = this.#metrics.get(key) ?? 0;
     this.#metrics.set(key, current + by);
-    this.#metricsUpdatedAt = new Date().toISOString();
+    this.#metricsUpdatedAt = isoTimestamp(this.#now);
   }
 
   setMetric(key: string, value: number): void {
     this.#metrics.set(key, value);
-    this.#metricsUpdatedAt = new Date().toISOString();
+    this.#metricsUpdatedAt = isoTimestamp(this.#now);
   }
 
   appendLog(
     entry: Omit<TelemetryLogEntry, "at"> & { readonly at?: string }
   ): void {
     const next: TelemetryLogEntry = {
-      at: entry.at ?? new Date().toISOString(),
+      at: entry.at ?? isoTimestamp(this.#now),
       level: entry.level,
       message: entry.message,
       ...(entry.metadata === undefined ? {} : { metadata: entry.metadata }),

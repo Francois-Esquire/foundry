@@ -1,8 +1,7 @@
+import { byCodeUnit } from "@foundry/lib/ordering";
 import { expect, it } from "vitest";
 
-import { byCodeUnit } from "../ordering";
-
-it("orders string keys independently of locale and preserves equal keys", () => {
+it("sorts by code unit whatever the locale, keeping equal keys in place", () => {
   const entries = [
     { path: "a", value: 1 },
     { path: "雪", value: 2 },
@@ -11,8 +10,13 @@ it("orders string keys independently of locale and preserves equal keys", () => 
     { path: "é", value: 5 },
   ];
   const compare = byCodeUnit((entry: (typeof entries)[number]) => entry.path);
-  expect(compare({ path: "a", value: 0 }, { path: "a", value: 1 })).toBe(0);
-  expect(entries.sort(compare).map((entry) => entry.value)).toEqual([
-    3, 1, 4, 5, 2,
-  ]);
+
+  expect(
+    entries.sort(compare).map((entry) => entry.value),
+    "sorted"
+  ).toEqual([3, 1, 4, 5, 2]);
+  expect(
+    compare({ path: "a", value: 0 }, { path: "a", value: 9 }),
+    "equal"
+  ).toBe(0);
 });

@@ -1,41 +1,45 @@
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import {
   chmodSync,
   existsSync,
-  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
-import { startedAt } from "../process-identity";
+import { nodeStartedAt, thisProcess } from "@foundry/lib/node/process-identity";
 import {
   execFileRecorded,
-  forgetRecord,
   notPrivate,
-  type RecordFiles,
   recordChild,
+  recordGroup,
   recordPath,
   recordSpawned,
   SPAWN_OWNER_ENV,
   SPAWN_RECORD_ENV,
-  SPAWN_RECOVERY_ENV,
-  writePrivate,
-} from "../spawn-record";
+  setSpawnRecovery,
+  spawnRecordEnvironment,
+} from "@foundry/lib/node/spawn-record";
+import { afterEach, expect, it, vi } from "vitest";
+import { pidWritten } from "./helpers/pid-file";
+import { stopLeftover } from "./helpers/process-cleanup";
 
 const made: string[] = [];
+const leftovers: { pid: number; started: string }[] = [];
 
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
+  setSpawnRecovery(true);
+  for (const { pid, started } of leftovers.splice(0)) {
+    stopLeftover(pid, started);
+  }
   for (const dir of made.splice(0)) {
     rmSync(dir, { force: true, recursive: true });
   }
@@ -47,213 +51,240 @@ function scratch(): string {
   return dir;
 }
 
-it("does nothing when no directory is named", () => {
-  const spawned = vi.spyOn(process.stderr, "write");
-  recordSpawned(process.pid, false, {});
-  expect(spawned).not.toHaveBeenCalled();
-});
+function json(path: string): Record<string, unknown> {
+  return JSON.parse(readFileSync(path, "utf8"));
+}
 
-it("writes a private record of the process, making the directory private if it is missing", () => {
-  const dir = join(scratch(), "a", "b");
-  recordSpawned(process.pid, true, { [SPAWN_RECORD_ENV]: dir });
-  const path = join(dir, `${String(process.pid)}.json`);
-  expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
+function exited(child: ChildProcess): Promise<unknown> {
+  return child.exitCode === null && child.signalCode === null
+    ? new Promise((done) => child.once("exit", done))
+    : Promise.resolve();
+}
+
+async function goneSoon(pid: number): Promise<boolean> {
+  for (let i = 0; i < 200; i += 1) {
+    if (nodeStartedAt(pid) === null) {
+      return true;
+    }
+    await new Promise((done) => setTimeout(done, 20));
+  }
+  return false;
+}
+
+it("records what this process spawns, for the test run and for recovery, and forgets each child once it exits", async () => {
+  const root = scratch();
+  const all = join(scratch(), "all", "nested");
+  const recovery = join(root, "processes");
+  const env = { [SPAWN_RECORD_ENV]: all, FOUNDRY_ROOT: `${root}/` };
+  const owner = thisProcess();
+
+  recordSpawned(process.pid, true, { env });
+  expect(json(recordPath(all, process.pid)), "test-run record").toEqual({
     group: true,
     pid: process.pid,
-    started: startedAt(process.pid),
+    started: owner.started,
   });
-  expect(notPrivate(dir, "directory")).toBeUndefined();
-  expect(notPrivate(path, "file")).toBeUndefined();
-  expect(readdirSync(dir)).toEqual([`${String(process.pid)}.json`]);
+  expect(json(recordPath(recovery, process.pid)), "recovery record").toEqual({
+    group: true,
+    owner,
+    pid: process.pid,
+    started: owner.started,
+  });
+  expect(
+    [
+      notPrivate(all, "directory"),
+      notPrivate(recordPath(all, process.pid), "file"),
+    ],
+    "private"
+  ).toEqual([undefined, undefined]);
+
+  const child = spawn("sleep", ["60"], { stdio: "ignore" });
+  recordChild(child, false, { env: { FOUNDRY_ROOT: root } });
+  const path = recordPath(recovery, child.pid ?? 0);
+  expect(json(path), "child recorded").toEqual({
+    group: false,
+    owner,
+    pid: child.pid,
+    started: nodeStartedAt(child.pid ?? 0),
+  });
+  child.kill("SIGKILL");
+  await exited(child);
+  expect(existsSync(path), "forgotten on exit").toBe(false);
+
+  const gone = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+  await exited(gone);
+  recordSpawned(gone.pid, false, { env });
+  recordSpawned(undefined, false, { env });
+  expect(
+    readdirSync(recovery).sort(),
+    "nothing for a child already gone or never started"
+  ).toEqual([`${String(process.pid)}.json`]);
+
+  vi.stubEnv(SPAWN_RECORD_ENV, all);
+  vi.stubEnv(SPAWN_OWNER_ENV, "owner");
+  vi.stubEnv("FOUNDRY_ROOT", root);
+  const { stdout } = await execFileRecorded(
+    process.execPath,
+    [
+      "-e",
+      `console.log(process.pid, process.env.${SPAWN_OWNER_ENV}, process.env.FOUNDRY_ROOT)`,
+    ],
+    { env: { PATH: process.env.PATH ?? "" } }
+  );
+  const [pid, carried, carriedRoot] = stdout.trim().split(" ");
+  expect([carried, carriedRoot], "recorder's variables carried").toEqual([
+    "owner",
+    root,
+  ]);
+  expect(readdirSync(all), "exec recorded").toContain(`${pid}.json`);
+  await vi.waitFor(() =>
+    expect(
+      existsSync(recordPath(recovery, Number(pid))),
+      "exec forgotten"
+    ).toBe(false)
+  );
+  await expect(
+    execFileRecorded(process.execPath, [
+      "-e",
+      "console.log('out'); process.exit(3)",
+    ]),
+    "failed exec"
+  ).rejects.toMatchObject({ code: 3, stdout: "out\n" });
+
+  expect(
+    spawnRecordEnvironment({
+      [SPAWN_OWNER_ENV]: "o",
+      [SPAWN_RECORD_ENV]: "",
+      FOUNDRY_ROOT: "/srv/foundry",
+      PATH: "/bin",
+    }),
+    "filtered environment"
+  ).toEqual({ [SPAWN_OWNER_ENV]: "o", FOUNDRY_ROOT: "/srv/foundry" });
 });
 
-it("refuses a directory open to others, and a path that is not a directory, without throwing", () => {
+it("records nothing for recovery when turned off, told not to, or under a test runner with no root", () => {
+  const root = scratch();
+  setSpawnRecovery(false);
+  recordSpawned(process.pid, false, { env: { FOUNDRY_ROOT: root } });
+  setSpawnRecovery(true);
+  recordSpawned(process.pid, false, {
+    env: { FOUNDRY_ROOT: root },
+    recovery: false,
+  });
+  recordSpawned(process.pid, false, { env: { VITEST: "true" } });
+  recordSpawned(process.pid, false, { env: {}, recovery: false });
+  expect(readdirSync(root), "nothing recorded").toEqual([]);
+});
+
+it("records under the user's Foundry directory outside a test runner", async () => {
+  vi.resetModules();
+  const home = scratch();
+  vi.stubEnv("HOME", home);
+  const fresh = await import("@foundry/lib/node/spawn-record");
+  fresh.recordSpawned(process.pid, false, { env: {} });
+  expect(readdirSync(join(home, ".foundry", "processes")), "home").toEqual([
+    `${String(process.pid)}.json`,
+  ]);
+});
+
+it("refuses a shared directory, a file in its place, and a planted link, without throwing", () => {
   const shared = join(scratch(), "shared");
   mkdirSync(shared);
   chmodSync(shared, 0o755);
   const file = join(scratch(), "file");
   writeFileSync(file, "a file");
-  const said = vi.spyOn(process.stderr, "write").mockReturnValue(true);
-  expect(() =>
-    recordSpawned(process.pid, false, { [SPAWN_RECORD_ENV]: shared })
-  ).not.toThrow();
-  expect(() =>
-    recordSpawned(process.pid, false, { [SPAWN_RECORD_ENV]: file })
-  ).not.toThrow();
-  expect(readdirSync(shared)).toEqual([]);
-  expect(readFileSync(file, "utf8")).toBe("a file");
-  expect(said.mock.calls.length).toBeLessThanOrEqual(1);
-});
+  vi.spyOn(process.stderr, "write").mockReturnValue(true);
 
-it("never writes through a link planted where the record goes", () => {
+  for (const dir of [shared, file]) {
+    expect(
+      () =>
+        recordSpawned(process.pid, false, {
+          env: { [SPAWN_RECORD_ENV]: dir },
+          recovery: false,
+        }),
+      dir
+    ).not.toThrow();
+  }
+  expect(
+    [readdirSync(shared), readFileSync(file, "utf8")],
+    "untouched"
+  ).toEqual([[], "a file"]);
+  expect(
+    [
+      notPrivate(shared, "directory"),
+      notPrivate(file, "directory"),
+      notPrivate(join(shared, "x"), "file"),
+    ],
+    "why not private"
+  ).toEqual([
+    `${shared} is open to group or others (mode 755)`,
+    `${file} is not a directory`,
+    expect.stringContaining(
+      `${join(shared, "x")} cannot be read: Error: ENOENT`
+    ),
+  ]);
+
   const dir = scratch();
   const victim = join(scratch(), "victim");
   writeFileSync(victim, "untouched");
-  symlinkSync(victim, join(dir, `${String(process.pid)}.json`));
-  symlinkSync(victim, join(dir, `${String(process.pid)}.json.new`));
-  recordSpawned(process.pid, false, { [SPAWN_RECORD_ENV]: dir });
-  expect(readFileSync(victim, "utf8")).toBe("untouched");
-  const path = join(dir, `${String(process.pid)}.json`);
-  expect(lstatSync(path).isFile()).toBe(true);
-  expect(JSON.parse(readFileSync(path, "utf8")).pid).toBe(process.pid);
+  const path = recordPath(dir, process.pid);
+  symlinkSync(victim, path);
+  symlinkSync(victim, `${path}.new`);
+  expect(notPrivate(path, "file"), "a link").toBe(`${path} is a symbolic link`);
+  recordSpawned(process.pid, false, {
+    env: { [SPAWN_RECORD_ENV]: dir },
+    recovery: false,
+  });
+  expect(readFileSync(victim, "utf8"), "victim").toBe("untouched");
+  expect(
+    [lstatSync(path).isFile(), json(path).pid],
+    "record replaced the link"
+  ).toEqual([true, process.pid]);
 });
 
-it("records what it runs, and carries the recorder's variables into the environment it is given", async () => {
-  const dir = scratch();
-  vi.stubEnv(SPAWN_RECORD_ENV, dir);
-  vi.stubEnv(SPAWN_OWNER_ENV, `owner ${dir}`);
-  const { stdout } = await execFileRecorded(
-    process.execPath,
-    ["-e", `console.log(process.pid, process.env.${SPAWN_OWNER_ENV})`],
-    { env: { PATH: process.env.PATH ?? "" } }
-  );
-  const [pid, owner] = stdout.trim().split(" ", 2);
-  expect(owner).toBe("owner");
-  expect(readdirSync(dir)).toEqual([`${pid}.json`]);
-});
-
-it("records nothing for a child that has already gone", async () => {
-  const dir = scratch();
-  const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
-  await new Promise((settle) => child.once("exit", settle));
-  recordSpawned(child.pid, false, { [SPAWN_RECORD_ENV]: dir });
-  expect(readdirSync(dir)).toEqual([]);
-});
-
-const PID = 4_200_090;
-const GONE = { group: false, pid: PID, started: "ps:Sun Nov 15 08:00:00 2026" };
-const SINCE = { ...GONE, started: "ps:Sun Nov 15 09:00:00 2026" };
-const NEWER = { ...GONE, started: "ps:Sun Nov 15 10:00:00 2026" };
-
-function startsIn(dir: string): string[] {
-  return readdirSync(dir)
-    .filter((name) => name.endsWith(".json"))
-    .map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")).started)
-    .sort();
-}
-
-function hooked(before: (index: number) => void): RecordFiles {
-  let index = 0;
-  const step = <T>(work: () => T): T => {
-    before(index);
-    index += 1;
-    return work();
-  };
-  return {
-    link: (existing, path) => step(() => linkSync(existing, path)),
-    read: (path) => step(() => readFileSync(path, "utf8")),
-    remove: (path) => step(() => rmSync(path, { force: true })),
-    rename: (from, to) => step(() => renameSync(from, to)),
-  };
-}
-
-it("forgets a record only if what it removes names the process that is gone, wherever another's write lands", () => {
-  let tried = 0;
-  for (let at = 0; ; at += 1) {
-    const dir = scratch();
-    const path = recordPath(dir, PID);
-    writePrivate(path, JSON.stringify(GONE));
-    let landed = false;
-    forgetRecord(
-      path,
-      GONE,
-      hooked((index) => {
-        if (index === at) {
-          writePrivate(path, JSON.stringify(SINCE));
-          landed = true;
-        }
-      })
+it("stops a recorded group when its call aborts or its leader exits, and forgets it once it is empty", async () => {
+  for (const ending of ["abort", "exit"] as const) {
+    const root = scratch();
+    const control = new AbortController();
+    const child = spawn(
+      "/bin/sh",
+      [
+        "-c",
+        `sleep 60 & echo $! > '${root}/pid'; ${ending === "abort" ? "wait" : "exit 0"}`,
+      ],
+      { detached: true, stdio: "ignore" }
     );
-    if (!landed) {
-      break;
-    }
-    tried += 1;
-    expect({ at, starts: startsIn(dir) }).toEqual({
-      at,
-      starts: [SINCE.started],
+    const stop = recordGroup(child, {
+      env: { FOUNDRY_ROOT: root },
+      signal: control.signal,
     });
+    const sleep = await pidWritten(join(root, "pid"));
+    const started = nodeStartedAt(sleep);
+    if (typeof started === "string") {
+      leftovers.push({ pid: sleep, started });
+    }
+    expect(readdirSync(join(root, "processes")), ending).toEqual([
+      `${String(child.pid)}.json`,
+    ]);
+    if (ending === "abort") {
+      control.abort();
+    } else {
+      await exited(child);
+    }
+    expect(await stop(), ending).toEqual({ emptied: true, saved: true });
+    expect(await goneSoon(sleep), `${ending}: member gone`).toBe(true);
+    expect(
+      readdirSync(join(root, "processes")),
+      `${ending}: forgotten`
+    ).toEqual([]);
   }
-  expect(tried).toBe(3);
-
-  const dir = scratch();
-  const path = recordPath(dir, PID);
-  writePrivate(path, JSON.stringify(SINCE));
-  forgetRecord(
-    path,
-    GONE,
-    hooked((index) => {
-      if (index === 2) {
-        writePrivate(path, JSON.stringify(NEWER));
-      }
-    })
-  );
-  expect(startsIn(dir)).toEqual([SINCE.started, NEWER.started]);
-  expect(JSON.parse(readFileSync(path, "utf8")).started).toBe(NEWER.started);
-
-  const plain = scratch();
-  writePrivate(recordPath(plain, PID), JSON.stringify(GONE));
-  forgetRecord(recordPath(plain, PID), GONE);
-  expect(readdirSync(plain)).toEqual([]);
-});
-
-it("keeps, as a child exits, a recovery record that names another process", async () => {
-  const dir = scratch();
-  const child = spawn("sleep", ["60"], { stdio: "ignore" });
-  recordChild(child, false, { [SPAWN_RECOVERY_ENV]: dir });
-  const path = recordPath(dir, child.pid ?? 0);
-  const other = {
-    ...JSON.parse(readFileSync(path, "utf8")),
-    started: NEWER.started,
-  };
-  writePrivate(path, JSON.stringify(other));
-  const exited = new Promise((done) => child.once("exit", done));
-  child.kill("SIGKILL");
-  await exited;
-  expect(existsSync(path)).toBe(true);
-  expect(JSON.parse(readFileSync(path, "utf8")).started).toBe(NEWER.started);
-});
-
-it("reports, and keeps, the recovery record of an exited child it cannot remove", async () => {
-  const dir = scratch();
-  const child = spawn("sleep", ["60"], { stdio: "ignore" });
-  recordChild(child, false, { [SPAWN_RECOVERY_ENV]: dir });
-  const path = recordPath(dir, child.pid ?? 0);
-  const stderr = vi
-    .spyOn(process.stderr, "write")
-    .mockImplementation(() => true);
-  chmodSync(dir, 0o500);
-  try {
-    const exited = new Promise((done) => child.once("exit", done));
-    child.kill("SIGKILL");
-    await exited;
-  } finally {
-    chmodSync(dir, 0o700);
-  }
-  expect(existsSync(path)).toBe(true);
-  expect(stderr.mock.calls.flat().join("")).toContain(
-    `could not remove the recovery record ${path}`
-  );
-});
-
-it("reports, and writes no record of, a process the listing leaves out while a signal still reaches it", async () => {
-  vi.resetModules();
-  const fresh = await import("../spawn-record");
-  const dir = scratch();
-  const stderr = vi
-    .spyOn(process.stderr, "write")
-    .mockImplementation(() => true);
-  let written = "";
-  try {
-    fresh.recordSpawned(
-      4_200_190,
-      false,
-      { [SPAWN_RECORD_ENV]: dir },
-      { alive: () => true, look: () => new Map() }
-    );
-  } finally {
-    written = stderr.mock.calls.flat().join("");
-    stderr.mockRestore();
-  }
-  expect(readdirSync(dir)).toEqual([]);
-  expect(written).toContain("not listed, yet a signal reaches it");
+  expect(
+    await recordGroup({
+      exitCode: null,
+      once: () => undefined,
+      pid: undefined,
+      signalCode: null,
+    } as never)(),
+    "a group that never started"
+  ).toEqual({ emptied: true, saved: true });
 });

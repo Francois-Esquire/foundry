@@ -1,19 +1,72 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 
-import type { BlobFiles, BlobStagingArea } from "./blob";
-import { CHUNK_BYTES } from "./constants";
 import { FileTooLargeError, InvalidArtifactInputError } from "./errors";
-import type { BlobId } from "./ref";
+import type { BlobId } from "./ids";
 import type { EntryInput, EntryInputs, FileInput } from "./substrate";
 
+export const MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024;
+export const MAX_TREE_BYTES = 8 * 1024 * 1024 * 1024;
+
+export const CHUNK_BYTES = 8 * 1024 * 1024;
+
+export type BlobFileEntry =
+  | string
+  | { readonly modifiedAt?: Date; readonly path: string };
+
+export interface BlobFiles {
+  list(options?: {
+    readonly signal?: AbortSignal;
+  }): AsyncIterable<BlobFileEntry>;
+  publish(bytes: Uint8Array): Promise<string>;
+  read(
+    path: string,
+    range: {
+      readonly end: number;
+      readonly start: number;
+    }
+  ): AsyncIterable<Uint8Array>;
+  remove(
+    path: string,
+    options?: { readonly signal?: AbortSignal }
+  ): Promise<void>;
+  readonly staging?: BlobStagingArea;
+  url?(
+    path: string,
+    options?: {
+      readonly contentType?: string;
+      readonly expiresInSeconds?: number;
+      readonly signal?: AbortSignal;
+    }
+  ): Promise<string | null>;
+}
+
+export interface BlobStagingArea {
+  abandon(): Promise<void>;
+  discard(staged: string): Promise<void>;
+  promote(staged: string): Promise<string>;
+  stage(bytes: Uint8Array): Promise<string>;
+}
+
+export type ExternalBlobInput = Extract<
+  FileInput,
+  { readonly path: string; readonly digest: string; readonly bytes: number }
+>;
 export type ReferenceInput =
   | Extract<FileInput, { readonly blobId: unknown }>
-  | Extract<FileInput, { readonly digest: string }>;
-export type ByteInput = Exclude<FileInput, ReferenceInput>;
+  | Exclude<Extract<FileInput, { readonly digest: string }>, ExternalBlobInput>;
+export type ByteInput = Exclude<FileInput, ReferenceInput | ExternalBlobInput>;
+
+export function isExternalBlobInput(
+  input: FileInput
+): input is ExternalBlobInput {
+  return "path" in input && input.path !== undefined;
+}
 
 export function isReferenceInput(input: FileInput): input is ReferenceInput {
-  return "blobId" in input || "digest" in input;
+  return (
+    "blobId" in input || ("digest" in input && !isExternalBlobInput(input))
+  );
 }
 
 export type StagedChunk = {
@@ -37,12 +90,13 @@ export interface StagedBytes {
 }
 
 interface StagingLimits {
+  readonly chunkBytes?: number;
   readonly files?: BlobFiles;
   readonly maxFileBytes: number;
   readonly maxTreeBytes?: number;
 }
 
-export const MAX_STAGING_STREAMS = 8;
+const MAX_STAGING_STREAMS = 8;
 
 export class StagingTurns {
   #free = MAX_STAGING_STREAMS;
@@ -70,6 +124,7 @@ export class StagingTurns {
 }
 
 export class BlobStaging {
+  readonly #chunkBytes: number;
   readonly #files: BlobFiles | undefined;
   readonly #area: BlobStagingArea | undefined;
   readonly #maxFileBytes: number;
@@ -83,6 +138,7 @@ export class BlobStaging {
   readonly #ownership = new Map<string, Ownership | null>();
 
   constructor(limits: StagingLimits, turns: StagingTurns = new StagingTurns()) {
+    this.#chunkBytes = resolveChunkBytes(limits.chunkBytes);
     this.#files = limits.files;
     this.#maxTreeBytes = limits.maxTreeBytes;
     this.#turns = turns;
@@ -204,7 +260,8 @@ export class BlobStaging {
           input.source,
           this.#maxFileBytes,
           how.ahead ? how.count : undefined
-        )
+        ),
+        this.#chunkBytes
       );
       declared = input.bytes;
     } else {
@@ -216,7 +273,7 @@ export class BlobStaging {
       if (how.ahead) {
         how.count(bytes.byteLength);
       }
-      pieces = split([bytes]);
+      pieces = split([bytes], this.#chunkBytes);
       declared = bytes.byteLength;
     }
     const hold = (piece: Uint8Array): Promise<StagedChunk> => {
@@ -297,7 +354,7 @@ export function checkSize(path: string, size: number, max: number): void {
   }
 }
 
-export function digestOf(bytes: Uint8Array): string {
+function digestOf(bytes: Uint8Array): string {
   return bytesToHex(sha256(bytes));
 }
 
@@ -315,7 +372,8 @@ function byteInputs(entries: EntryInputs | undefined): [string, ByteInput][] {
 function isByteInput(entry: EntryInput): entry is ByteInput {
   return (
     (entry.type === undefined || entry.type === "file") &&
-    !isReferenceInput(entry as FileInput)
+    !isReferenceInput(entry as FileInput) &&
+    !isExternalBlobInput(entry as FileInput)
   );
 }
 
@@ -334,26 +392,59 @@ async function* checked(
   }
 }
 
+export function resolveChunkBytes(value: number | undefined): number {
+  if (value === undefined) {
+    return CHUNK_BYTES;
+  }
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new RangeError("chunkBytes must be a positive safe integer");
+  }
+  return value;
+}
+
+function concatParts(parts: readonly Uint8Array[], total: number): Uint8Array {
+  if (parts.length === 1 && parts[0] !== undefined) {
+    return parts[0].byteLength === total ? parts[0] : parts[0].slice(0, total);
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.byteLength;
+  }
+  return out;
+}
+
 async function* split(
-  source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>
+  source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
+  chunkBytes: number = CHUNK_BYTES
 ): AsyncIterable<Uint8Array> {
-  let buffer = new Uint8Array(CHUNK_BYTES);
+  let parts: Uint8Array[] = [];
   let filled = 0;
   for await (const bytes of source) {
+    if (bytes.byteLength === 0) {
+      continue;
+    }
     let offset = 0;
     while (offset < bytes.byteLength) {
-      const take = Math.min(CHUNK_BYTES - filled, bytes.byteLength - offset);
-      buffer.set(bytes.subarray(offset, offset + take), filled);
+      const remaining = bytes.byteLength - offset;
+      if (filled === 0 && remaining >= chunkBytes) {
+        yield new Uint8Array(bytes.subarray(offset, offset + chunkBytes));
+        offset += chunkBytes;
+        continue;
+      }
+      const take = Math.min(chunkBytes - filled, remaining);
+      parts.push(new Uint8Array(bytes.subarray(offset, offset + take)));
       filled += take;
       offset += take;
-      if (filled === CHUNK_BYTES) {
-        yield buffer;
-        buffer = new Uint8Array(CHUNK_BYTES);
+      if (filled === chunkBytes) {
+        yield concatParts(parts, chunkBytes);
+        parts = [];
         filled = 0;
       }
     }
   }
   if (filled > 0) {
-    yield buffer.slice(0, filled);
+    yield concatParts(parts, filled);
   }
 }

@@ -24,18 +24,22 @@ is a wire obligation, not domain vocabulary.
 
 ## Installation and runtime terms
 
-| Term                | Meaning here                                                                                 | Consequence                                                                                    |
-| ------------------- | -------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| Installation        | Durable selection and lifecycle record for one Module                                        | It owns its selected `contentId`, status, start attempts, generation, container ID, and Grants |
-| Installation status | One of `disabled`, `starting`, `active`, `stopping`, or `failed`                             | It combines operator and occurrence state in the current model                                 |
-| Start attempts      | Consecutive failed starts since the last reset                                               | Active settlement, explicit user start, or version selection resets it                         |
-| Generation          | Compare-and-set token for Installation transitions and runtime identity currency             | Starting, stopping, and version selection increment it; settlement does not                    |
-| Runtime identity    | Host-bound Installation, Content, runtime instance ID, and generation of one running Program | It is stale after selection or generation changes; never accepted from the guest               |
-| Program             | Released executable content that connects through the Gateway                                | The host runtime, Module identity, or workspace application UI                                 |
+| Term                | Meaning here                                                                                     | Consequence                                                                                       |
+| ------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
+| Installation        | Durable selection and lifecycle record for one Module                                            | It owns its selected `contentId`, enabled flag, status, start attempts, generation, and Grants    |
+| Enabled             | The user's decision that an Installation should run                                              | Only creation, a user start, and a user stop write it; hosts and recovery never do                |
+| Installation status | What the runtime is doing: `idle`, `starting`, `active`, `detached`, `stopping`, or `failed`     | Each status fixes which ownership fields are set; it never records the user's decision            |
+| Owned status        | `starting`, `active`, or `stopping`: one holder is responsible for the runtime                   | Only its holder settles it; a host that finds the holder dead takes it over as `stopping`         |
+| Holder              | Host identity written on an Installation in an owned status, with an optional lease expiry       | Every owned status has one; `idle`, `detached`, and `failed` have none                            |
+| Take-over           | A host claiming an owned Installation whose holder is dead, to tear down what that host left     | It never changes Enabled; a take-over of `starting` spends one start attempt                      |
+| Start attempts      | Failed or interrupted starts and failed Programs since the last user start or version selection  | Reaching `MAX_START_ATTEMPTS` settles the next teardown `failed` instead of `idle`                |
+| Generation          | Compare-and-set token for Installation transitions and runtime identity currency                 | Starts, stops, take-overs, and version selection increment it; settlement, attach, and renewal do not |
+| Runtime identity    | Host-bound Installation, Content, runtime instance ID, and generation of one running Program     | It is stale after selection or generation changes; never accepted from the guest                  |
+| Program             | Released executable content that connects through the Gateway                                    | The host runtime, Module identity, or workspace application UI                                    |
 
-The package does not currently define separate desired, activation, or recovery state
-axes. A host may coordinate richer workflows, but package documentation must not project
-those workflows into `Installation`.
+Enabled and status are separate axes on purpose: `idle` and enabled means "any host
+may start it", which no status says on its own. See the lifecycle table in
+[Architecture](ARCHITECTURE.md#installation-lifecycle).
 
 ## Capability and Gateway terms
 

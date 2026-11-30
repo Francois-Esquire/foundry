@@ -3,64 +3,104 @@ export type {
   CommitChangeResult,
   CommitCreateResult,
   RemoveWorkspaceResult,
+  WorkspaceCatalogChange,
+  WorkspaceCatalogOptions,
+  WorkspaceChange,
 } from "./catalog";
 // biome-ignore lint/performance/noBarrelFile: This is a declared package entry point; preserve its public exports.
-export { WorkspaceCatalog } from "./catalog";
-export { DIRECTORY_SOURCE } from "./constants";
+export {
+  DEFAULT_MAX_ENTRIES_PER_EVENT,
+  DEFAULT_MAX_EVENT_BYTES,
+  WorkspaceCatalog,
+} from "./catalog";
 export type {
   DirectoryCapabilities,
   DirectoryOptions,
   DirectoryRef,
 } from "./directory";
-export { directory, directorySource } from "./directory";
+export { DIRECTORY_SOURCE, directory, directorySource } from "./directory";
 export {
   InvalidWorkspaceInputError,
+  WORKSPACE_ERROR_CODES,
+  WorkspaceConflictError,
+  WorkspaceError,
+  type WorkspaceErrorCode,
   WorkspaceFileNotFoundError,
   WorkspaceNotFoundError,
   WorkspacePersistenceError,
   WorkspaceSourceUnavailableError,
   WorkspaceSourceUnsupportedError,
-  WorkspaceSystemError,
 } from "./errors";
-export { Workspace } from "./instance";
-export type { GitPathStatus, GitSnapshot } from "./node/git";
-export { polling } from "./observation";
-export { scanDirectory } from "./scanner";
-export type { WorkspaceStore, WorkspaceStoreWrite } from "./store";
 export type {
   AnyWorkspaceExtension,
   CapabilitiesOf,
-  CreateFileCommand,
-  FileContentResult,
-  FileTextSnapshot,
-  ObservedFacts,
   RefOf,
-  ResolvedSource,
-  SaveFileCommand,
-  SaveFileResult,
   SourceCapabilitiesFor,
   WorkspaceAttachContext,
   WorkspaceAttachment,
-  WorkspaceCatalogChange,
-  WorkspaceChange,
-  WorkspaceContext,
+  WorkspaceExtension,
+  WorkspaceIdentity,
+  WorkspaceLifecycle,
+} from "./extension";
+export type {
+  ResolvedSource,
+  WorkspaceFileSystem,
+  WorkspaceFileSystemCapabilities,
+} from "./file-system";
+export type {
+  WorkspaceGit,
+  WorkspaceWorktree,
+  WorktreeOptions,
+} from "./git";
+export type { ObserveOptions } from "./observation";
+export { polling } from "./observation";
+export type { ScanLimits, ScanOptions } from "./scanner";
+export { scanDirectory } from "./scanner";
+export type {
   WorkspaceEntry,
   WorkspaceEntryId,
   WorkspaceEvent,
-  WorkspaceExtension,
   WorkspaceFile,
-  WorkspaceFileSystem,
   WorkspaceId,
-  WorkspaceIdentity,
-  WorkspaceLifecycle,
   WorkspaceRegistration,
   WorkspaceSource,
+} from "./schema";
+export type {
+  FileContentResult,
+  FileTextSnapshot,
+  GitPathStatus,
+  GitSnapshot,
+  ObservedFacts,
+  SaveFileResult,
+  SourceOperationOptions,
   WorkspaceSourceAdapter,
   WorkspaceSourceIssue,
   WorkspaceSourceStatus,
+  WriteOutcome,
+} from "./source-adapter";
+export type {
+  EntryCountQuery,
+  EntryPageQuery,
+  WorkspaceRemoval,
+  WorkspaceSave,
+  WorkspaceSelector,
+  WorkspaceStore,
+  WorkspaceStoreWrite,
+} from "./store";
+export type { WalkOptions } from "./traverse";
+export type {
+  CreateFileCommand,
+  SaveFileCommand,
+  WorkspaceContext,
+  WorkspaceOperationOptions,
   WorkspaceSummary,
   WorkspaceView,
-  WriteOutcome,
-} from "./types";
-export type { WorkspaceSystemOptions } from "./workspace-system";
-export { WorkspaceSystem } from "./workspace-system";
+} from "./workspace";
+export { Workspace } from "./workspace";
+export type {
+  DrainOptions,
+  LoadWorkspaceOptions,
+  OpenWorkspaceOptions,
+  WorkspacesOptions,
+} from "./workspaces";
+export { Workspaces } from "./workspaces";

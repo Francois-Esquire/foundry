@@ -38,19 +38,13 @@
         "ignore"
       ],
       "entry": [
-        "examples/**/*.ts",
-        "src/workspace/hosted.ts",
         "stories/**/*.stories.tsx",
-        "templates/**/*.ts",
-        "test/helpers/daemon-process.ts",
-        "test/helpers/dry-mcp-host.ts",
-        "test/helpers/generation-*.ts",
-        "test/helpers/store-writer.ts",
+        "test/fixtures/*.ts",
         "vitest.package.config.ts"
       ]
     },
     "apps/works": {
-      "entry": ["electron-builder.config.mjs", "test/electron/*.smoke.ts"],
+      "entry": ["electron-builder.config.mjs", "test/fixtures/*.smoke.ts"],
       "ignore": ["src/app/**/*.css"],
       "ignoreDependencies": ["tailwindcss", "tw-animate-css"]
     },
@@ -64,8 +58,8 @@
       ],
       "ignore": ["marbles/**/_example/**"]
     },
-    "packages/models": {
-      "entry": ["src/local/remote/worker-entry.ts"]
+    "packages/modules": {
+      "entry": ["src/sdk/generator-core.ts"]
     },
     "examples/*": {
       "entry": ["stories/**/*.stories.tsx"],
@@ -76,7 +70,11 @@
       ]
     },
     "tooling/*": {},
+    "tooling/release": {
+      "entry": ["src/cli.ts", "src/extension-cli.ts", "src/prepare.ts"]
+    },
     "tooling/vscode-extension": {
+      "entry": ["src/extension.ts", "src/server.ts"],
       "ignore": ["fixtures/**"]
     },
     ".": {

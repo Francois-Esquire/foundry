@@ -1,14 +1,14 @@
 import { enqueueDefinition, runDefinition } from "~/authoring/instances";
-import { captureScope } from "~/authoring/runtime";
+import { captureScope, trackLockedDeclaration } from "~/authoring/runtime";
 import type {
   AnyDefinition,
   LockedNode,
   Shared,
   StepRecord,
   WorkflowRecord,
-} from "~/lib/definition";
-import { isLockedNode } from "~/lib/definition";
-import { inputKeysOf } from "~/lib/schema";
+} from "~/lib/definitions";
+import { isLockedNode } from "~/lib/definitions";
+import { inputKeysOf } from "~/lib/definitions/schema";
 
 type Children = Readonly<Record<string, LockedNode>>;
 
@@ -126,6 +126,7 @@ function lock(
       );
     }
   }
+  trackLockedDeclaration(definition);
   return {
     children: pairs,
     definition,

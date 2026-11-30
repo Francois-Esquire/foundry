@@ -1,12 +1,20 @@
+import type { Page } from "@foundry/core/pagination";
+import { pageAfter } from "@foundry/lib/pagination";
 import { ownedEvents } from "@foundry/lib/plain-json";
 import { Turns } from "@foundry/lib/turns";
+import { SessionRevisionError } from "../errors";
 import type { SessionMessage, SessionRecord } from "../schema";
-import type { SessionStore, SessionStoreWrite } from "./index";
+import { validateExpectedRevision } from "./expected-revision";
+import type {
+  MessagePageQuery,
+  SessionStore,
+  SessionStoreWrite,
+} from "./index";
 
 const REENTRY =
-  "InMemorySessionStore was called from inside its own transaction; use the view passed to the transaction's work instead";
+  "MemorySessionStore was called from inside its own transaction; use the view passed to the transaction's work instead";
 
-export class InMemorySessionStore implements SessionStore {
+export class MemorySessionStore implements SessionStore {
   readonly #sessions = new Map<string, SessionRecord>();
   readonly #messages = new Map<string, readonly SessionMessage[]>();
   readonly #owners = new Map<string, string>();
@@ -45,10 +53,41 @@ export class InMemorySessionStore implements SessionStore {
     });
   }
 
+  getMessages(ids: readonly string[]): Promise<SessionMessage[]> {
+    return this.#turns.run(() => {
+      const found: SessionMessage[] = [];
+      const seen = new Set<string>();
+      for (const id of ids) {
+        if (seen.has(id)) {
+          continue;
+        }
+        seen.add(id);
+        const owner = this.#owners.get(id);
+        const message =
+          owner === undefined
+            ? undefined
+            : this.#messages.get(owner)?.find((m) => m.id === id);
+        if (message !== undefined) {
+          found.push(structuredClone(message));
+        }
+      }
+      return Promise.resolve(found);
+    });
+  }
+
   getSession(id: string): Promise<SessionRecord | null> {
     return this.#turns.run(() => {
       const session = this.#sessions.get(id);
       return Promise.resolve(session ? structuredClone(session) : null);
+    });
+  }
+
+  listActiveMessages(sessionId: string): Promise<SessionMessage[]> {
+    return this.#turns.run(() => {
+      const messages = (this.#messages.get(sessionId) ?? []).filter(
+        (m) => m.summarized !== true
+      );
+      return Promise.resolve(messages.map((m) => structuredClone(m)));
     });
   }
 
@@ -59,19 +98,44 @@ export class InMemorySessionStore implements SessionStore {
     });
   }
 
-  #draft(): InMemorySessionStore {
-    const draft = new InMemorySessionStore();
+  listMessagesPage(
+    sessionId: string,
+    query: MessagePageQuery = {}
+  ): Promise<Page<SessionMessage, string>> {
+    return this.#turns.run(() => {
+      const messages = (this.#messages.get(sessionId) ?? []).filter((message) =>
+        matchesMessageQuery(message, query)
+      );
+      const page = pageAfter(messages, query, (message) => message.id);
+      return Promise.resolve({
+        ...page,
+        items: page.items.map((message) => structuredClone(message)),
+      });
+    });
+  }
+
+  #draft(): MemorySessionStore {
+    const draft = new MemorySessionStore();
     draft.#adopt(this);
     return draft;
   }
 
-  #adopt(source: InMemorySessionStore): void {
+  #adopt(source: MemorySessionStore): void {
     replaceEntries(this.#sessions, source.#sessions);
     replaceEntries(this.#messages, source.#messages);
     replaceEntries(this.#owners, source.#owners);
   }
 
-  #apply({ messages, sessions }: Copied): void {
+  #apply({ expectedRevision, messages, sessions }: Copied): void {
+    if (expectedRevision !== undefined) {
+      for (const [sessionId, expected] of expectedRevision) {
+        const current = this.#sessions.get(sessionId);
+        const actual = current === undefined ? null : (current.revision ?? 0);
+        if (actual !== expected) {
+          throw new SessionRevisionError(sessionId, expected, actual);
+        }
+      }
+    }
     for (const session of sessions) {
       this.#sessions.set(session.id, session);
     }
@@ -104,16 +168,38 @@ export class InMemorySessionStore implements SessionStore {
 }
 
 interface Copied {
+  readonly expectedRevision?: readonly (readonly [string, number | null])[];
   readonly messages: readonly SessionMessage[];
   readonly sessions: readonly SessionRecord[];
 }
 
 function copyOf(write: SessionStoreWrite): Copied {
   ownedEvents(write.events);
+  const expectedRevision =
+    write.expectedRevision === undefined
+      ? undefined
+      : Object.entries(validateExpectedRevision(write.expectedRevision));
   return {
+    ...(expectedRevision === undefined ? {} : { expectedRevision }),
     messages: (write.putMessages ?? []).map((m) => structuredClone(m)),
     sessions: (write.putSessions ?? []).map((s) => structuredClone(s)),
   };
+}
+
+function matchesMessageQuery(
+  message: SessionMessage,
+  query: MessagePageQuery
+): boolean {
+  if (query.role !== undefined && message.role !== query.role) {
+    return false;
+  }
+  if (
+    query.summarized !== undefined &&
+    Boolean(message.summarized) !== query.summarized
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function replaceEntries<K, V>(target: Map<K, V>, source: ReadonlyMap<K, V>) {

@@ -24,7 +24,7 @@ export interface McpServerOptions {
     id: string,
     work: (workspace: WorkspaceConnection) => Promise<T>
   ): Promise<T>;
-  readonly id: string;
+  readonly id?: string;
   readonly tasks: TaskCommandRunner;
   workspaces(): Promise<readonly WorkspaceSummary[]>;
 }
@@ -52,8 +52,11 @@ const TASK_FIELDS = [
   "description",
   "status",
   "parentId",
+  "path",
+  "depth",
   "tags",
   "metadata",
+  "revision",
   "createdAt",
   "updatedAt",
   "settledAt",
@@ -126,7 +129,15 @@ const LISTS: Readonly<Record<ListResource, ListSpec>> = {
     workspace: true,
   },
   tasks: {
-    defaults: ["id", "title", "status", "parentId", "tags", "updatedAt"],
+    defaults: [
+      "id",
+      "title",
+      "status",
+      "parentId",
+      "tags",
+      "revision",
+      "updatedAt",
+    ],
     depth: true,
     fields: TASK_FIELDS,
     filters: ["status", "parentId", "tags", "ready"],
@@ -178,7 +189,7 @@ const GETS: Readonly<Record<GetResource, GetSpec>> = {
 };
 
 const WORKSPACE_DESCRIPTION =
-  "A workspace id from list (resource: workspaces); this server's workspace when omitted.";
+  "A workspace id from list (resource: workspaces); defaults to the active workspace when started inside one.";
 
 export const WORKSPACE_INPUT = z
   .string()
@@ -205,7 +216,7 @@ export const listInput = z.strictObject({
     .optional()
     .describe("tasks only: levels of subtasks to expand under each task."),
   fields: FIELDS_INPUT.describe(
-    "Top-level fields per item. workspaces: id, root, source, state, error (default), pid. definitions: name, kind, description (default), inputSchema, input, origin. tasks: id, title, status, parentId, tags, updatedAt (default), description, metadata, createdAt, settledAt. runs: id, kind, name, status, queuedAt (default), startedAt, endedAt, error, session. The identity field (id, or name for definitions) is always kept."
+    "Top-level fields per item. workspaces: id, root, source, state, error (default), pid. definitions: name, kind, description (default), inputSchema, input, origin. tasks: id, title, status, parentId, tags, revision, updatedAt (default), path, depth, description, metadata, createdAt, settledAt. runs: id, kind, name, status, queuedAt (default), startedAt, endedAt, error, session. The identity field (id, or name for definitions) is always kept."
   ),
   filter: z
     .looseObject({
@@ -265,7 +276,7 @@ export const getInput = z.strictObject({
     .optional()
     .describe("task only: levels of subtasks to expand."),
   fields: FIELDS_INPUT.describe(
-    "Top-level fields to return; every field but the opt-in ones when omitted. workspace: id, root, source, state, error, pid, and, when the workspace is hosted and ready, definitions, agents, schedules, monitors, observers. definition: name, kind, description, inputSchema, input, origin. task: id, title, description, status, parentId, tags, metadata, createdAt, updatedAt, settledAt, and the opt-in dependsOn and dependents. run: id, kind, name, status, queuedAt, startedAt, endedAt, error, output, text, session. The identity field (id, or name for a definition) is always kept."
+    "Top-level fields to return; every field but the opt-in ones when omitted. workspace: id, root, source, state, error, pid, and, when the workspace is hosted and ready, definitions, agents, schedules, monitors, observers. definition: name, kind, description, inputSchema, input, origin. task: id, title, description, status, parentId, path, depth, tags, metadata, revision, createdAt, updatedAt, settledAt, and the opt-in dependsOn and dependents. run: id, kind, name, status, queuedAt, startedAt, endedAt, error, output, text, session. The identity field (id, or name for a definition) is always kept."
   ),
   id: z
     .string()
@@ -507,7 +518,20 @@ function narrowList(input: ListInput): ListRequest {
   }
 }
 
-function narrowGet(input: GetInput, own: string): GetRequest {
+export function requireWorkspaceId(
+  id: string | undefined,
+  own: string | undefined
+): string {
+  const resolved = id ?? own;
+  if (resolved === undefined) {
+    refuseArgument(
+      "workspace is required when no default workspace is active; list (resource: workspaces) names them"
+    );
+  }
+  return resolved;
+}
+
+function narrowGet(input: GetInput, own: string | undefined): GetRequest {
   const { resource } = input;
   const spec = GETS[resource];
   const what = `get ${resource}`;
@@ -519,13 +543,19 @@ function narrowGet(input: GetInput, own: string): GetRequest {
     if (input.workspace !== undefined) {
       refuseArgument(`${what} takes the workspace's id as id, not workspace`);
     }
+    const id = input.id ?? own;
+    if (id === undefined) {
+      refuseArgument(
+        `${what} needs an id when no default workspace is active; list (resource: workspaces) names them`
+      );
+    }
     return {
       config: fields.some((field) =>
         (CONFIG_FIELDS as readonly string[]).includes(field)
       ),
       explicit: input.fields !== undefined,
       fields,
-      id: input.id ?? own,
+      id,
       resource,
     };
   }
@@ -601,7 +631,7 @@ export interface Resources {
 function outdatedDaemon(method: string, cause: Error): ToolRefusal {
   return new ToolRefusal(
     "daemon_outdated",
-    `the running Marbles process predates the "${method}" method this MCP server needs; restart it with \`marbles daemon stop\` and then \`marbles daemon start\``,
+    `the running Marbles process predates the "${method}" method this MCP server needs; restart it with \`marbles stop\` and then \`marbles start\``,
     { cause }
   );
 }
@@ -609,11 +639,11 @@ function outdatedDaemon(method: string, cause: Error): ToolRefusal {
 export function resources(options: McpServerOptions): Resources {
   const { workspaces } = options;
   const tasks: TaskCommandRunner = (command, workspace) =>
-    options.tasks(command, workspace ?? options.id);
+    options.tasks(command, requireWorkspaceId(workspace, options.id));
   const on = <T>(
     id: string | undefined,
     work: (workspace: WorkspaceConnection) => Promise<T>
-  ): Promise<T> => options.hosted(id ?? options.id, work);
+  ): Promise<T> => options.hosted(requireWorkspaceId(id, options.id), work);
 
   const listed = async (request: ListRequest) => {
     switch (request.resource) {

@@ -1,6 +1,6 @@
-import type { ContainerRow, SandboxEvent } from "../schema";
+import type { ContainerRow, SandboxEvent } from "./schema";
 
-export type { ContainerRow, ContainerRowStatus, SandboxEvent } from "../schema";
+export type { ContainerRow, ContainerRowStatus, SandboxEvent } from "./schema";
 
 export interface ContainerStoreWrite {
   readonly deleteContainers?: readonly string[];
@@ -10,7 +10,7 @@ export interface ContainerStoreWrite {
 
 export interface ContainerStore {
   commit(write: ContainerStoreWrite): Promise<void>;
-  get(id: string): Promise<ContainerRow | undefined>;
+  get(id: string): Promise<ContainerRow | null>;
   identity(): Promise<string>;
   list(): Promise<readonly ContainerRow[]>;
   transaction?<T>(work: (view: ContainerStore) => Promise<T>): Promise<T>;

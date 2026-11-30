@@ -1,8 +1,8 @@
 import { closeInstance, openInstance } from "@foundry/lib/instance-identity";
 import {
-  isGone,
+  neverGone,
   type ProcessIdentity,
-  thisProcess,
+  portableProcess,
 } from "@foundry/lib/process-identity";
 import {
   Clock,
@@ -14,7 +14,6 @@ import {
   type Scope,
   Stream,
 } from "effect";
-import { firstDue, validateCadence, validatePolicies } from "./cadence";
 import { ScheduleDispatch } from "./dispatch";
 import {
   type Instant,
@@ -29,21 +28,34 @@ import {
 } from "./domain";
 import {
   type Commit,
+  defaultNextEventId,
   type Evaluation,
   makeEvaluator,
-  sameJson,
-} from "./evaluate";
+} from "./evaluator";
+import {
+  pauseSchedule,
+  registerSchedule,
+  resumeSchedule,
+  unregisterSchedule,
+} from "./stateless";
 import { ScheduleStore } from "./store/index";
 
 export interface SchedulerOptions {
+  readonly claimTtlMs?: number;
   readonly identity?: ProcessIdentity;
   readonly instanceId?: string;
   readonly isOwnerGone?: (owner: ProcessIdentity) => boolean;
   readonly maxOccurrencesPerSchedule?: number;
   readonly maxRetryDelayMs?: number;
+  readonly nextEventId?: () => string;
   readonly retryDelayMs?: number;
   readonly settlePollMs?: number;
   readonly syncIntervalMs?: number;
+}
+
+export interface TickResult {
+  readonly decided: readonly Occurrence[];
+  readonly soonest: Instant | undefined;
 }
 
 export interface SchedulerService {
@@ -68,6 +80,7 @@ export interface SchedulerService {
     Scope.Scope
   >;
   readonly tick: Effect.Effect<readonly Occurrence[], ScheduleError>;
+  readonly tickWithNext: Effect.Effect<TickResult, ScheduleError>;
   readonly triggerNow: (
     id: ScheduleId
   ) => Effect.Effect<Occurrence, ScheduleError>;
@@ -94,7 +107,7 @@ const makeScheduler = (options: SchedulerOptions) =>
     const wake = yield* Effect.makeLatch(false);
     const self = yield* Effect.acquireRelease(
       Effect.sync(() =>
-        openInstance(options.identity ?? thisProcess(), options.instanceId)
+        openInstance(options.identity ?? portableProcess(), options.instanceId)
       ),
       (instance) => Effect.sync(() => closeInstance(instance))
     );
@@ -113,13 +126,15 @@ const makeScheduler = (options: SchedulerOptions) =>
       { readonly count: number; readonly retryAt: Instant }
     >();
 
+    const nextEventId = options.nextEventId ?? defaultNextEventId;
+
     const commit: Commit = (now, facts, write) =>
       Effect.gen(function* () {
         const events = facts.map(
           (fact): ScheduleEvent => ({
             ...fact,
             at: now,
-            id: `ev-${crypto.randomUUID()}`,
+            id: nextEventId(),
           })
         );
         yield* store.commit({ ...write, events });
@@ -127,9 +142,12 @@ const makeScheduler = (options: SchedulerOptions) =>
       }).pipe(Effect.uninterruptible);
 
     const { evaluate, triggerNow: fireNow } = makeEvaluator({
+      ...(options.claimTtlMs === undefined
+        ? {}
+        : { claimTtlMs: options.claimTtlMs }),
       commit,
       dispatch,
-      isOwnerGone: options.isOwnerGone ?? isGone,
+      isOwnerGone: options.isOwnerGone ?? neverGone,
       maxOccurrencesPerSchedule:
         options.maxOccurrencesPerSchedule ?? DEFAULT_MAX_OCCURRENCES,
       self,
@@ -239,74 +257,10 @@ const makeScheduler = (options: SchedulerOptions) =>
     const changed = <A, E>(effect: Effect.Effect<A, E>) =>
       Effect.zipLeft(locked(effect), wake.open);
 
-    const retryingScheduleConflicts = <A>(
-      attempt: Effect.Effect<A, ScheduleError>
-    ) =>
-      Effect.retry(attempt, {
-        times: 3,
-        while: (error) => error._tag === "ScheduleConflictError",
-      });
-
-    const setState = (id: ScheduleId, state: Schedule["state"]) =>
-      changed(
-        retryingScheduleConflicts(
-          Effect.gen(function* () {
-            const existing = yield* requireSchedule(id);
-            const schedule = { ...existing, state };
-            const now = yield* Clock.currentTimeMillis;
-            yield* commit(
-              now,
-              [
-                {
-                  schedule,
-                  type:
-                    state === "paused" ? "schedule.paused" : "schedule.resumed",
-                },
-              ],
-              { expectedSchedules: [existing], schedules: [schedule] }
-            );
-            return schedule;
-          })
-        )
-      );
-
     const register = (input: RegisterScheduleInput) =>
-      retryingScheduleConflicts(
-        Effect.gen(function* () {
-          const cadence = yield* validateCadence(input.cadence);
-          const misfire = input.misfire ?? "run-once";
-          const overlap = input.overlap ?? "skip";
-          yield* validatePolicies(cadence, overlap, misfire);
-          const now = yield* Clock.currentTimeMillis;
-          const existing = yield* store.getSchedule(input.id);
-          const previous = yield* store.getCursor(input.id);
-          const schedule: Schedule = {
-            cadence,
-            createdAt: existing?.createdAt ?? now,
-            id: input.id,
-            misfire,
-            overlap,
-            state: input.state ?? existing?.state ?? "active",
-            target: input.target,
-          };
-          const keepsCursor =
-            existing !== undefined &&
-            previous !== undefined &&
-            sameJson(existing.cadence, cadence);
-          const cursor: ScheduleCursor = {
-            ...previous,
-            nextDueAt: firstDue(cadence, now),
-            scheduleId: input.id,
-          };
-          yield* commit(now, [{ schedule, type: "schedule.registered" }], {
-            ...(keepsCursor ? {} : { cursors: [cursor] }),
-            ...(existing === undefined
-              ? {}
-              : { expectedSchedules: [existing] }),
-            schedules: [schedule],
-          });
+      Effect.tap(registerSchedule(store, input, { commit }), () =>
+        Effect.sync(() => {
           failures.delete(input.id);
-          return schedule;
         })
       );
 
@@ -319,29 +273,27 @@ const makeScheduler = (options: SchedulerOptions) =>
       });
 
     const unregister = (id: ScheduleId) =>
-      Effect.gen(function* () {
-        yield* requireSchedule(id);
-        const now = yield* Clock.currentTimeMillis;
-        yield* commit(now, [{ scheduleId: id, type: "schedule.removed" }], {
-          removed: [id],
-        });
-      });
+      Effect.tap(unregisterSchedule(store, id, { commit }), () =>
+        Effect.sync(() => {
+          failures.delete(id);
+        })
+      );
+
+    const tickWithNext = changed(
+      evaluateAll((error) => Effect.fail(error), false)
+    );
 
     return Scheduler.of({
       cursor: store.getCursor,
       get: store.getSchedule,
       latestOccurrence: store.latestOccurrence,
       list: store.listSchedules,
-      pause: (id) => setState(id, "paused"),
+      pause: (id) => changed(pauseSchedule(store, id, { commit })),
       register: (input) => changed(register(input)),
-      resume: (id) => setState(id, "active"),
+      resume: (id) => changed(resumeSchedule(store, id, { commit })),
       subscribe: Stream.fromPubSub(hub, { scoped: true }),
-      tick: changed(
-        Effect.map(
-          evaluateAll((error) => Effect.fail(error), false),
-          (result) => result.decided
-        )
-      ),
+      tick: Effect.map(tickWithNext, (result) => result.decided),
+      tickWithNext,
       triggerNow: (id) => changed(triggerNow(id)),
       unregister: (id) => changed(unregister(id)),
     });

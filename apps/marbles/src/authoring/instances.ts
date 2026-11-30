@@ -1,19 +1,17 @@
-import { resolve } from "node:path";
 import type { TurnOptions } from "@foundry/agents/harness";
-import type { SessionInput, SessionStream } from "@foundry/agents/session";
-import { PortablePrompt } from "@foundry/prompts";
-import type { Git } from "@foundry/workspaces/git";
+import type { SessionStream } from "@foundry/agents/session";
+import { withReference } from "@foundry/core/agents";
+import { isPrompt, type Prompt } from "@foundry/prompts";
+import type { WorkspaceGit } from "@foundry/workspaces";
 import type { Output } from "ai";
-
-import type { Bindings, ManagerArgs } from "~/lib/bindings";
-import type { AnyDefinition, NamedDefinition } from "~/lib/definition";
-import { AGENT_DEFINITION, AGENT_PROMPT, SANDBOX_HANDLE } from "~/lib/handles";
-import type { DefinitionLaunch, Launched } from "~/lib/launcher";
-import { deferredStream } from "~/lib/managers/agent-turns";
-import type { AgentTurns } from "~/lib/managers/agents";
-import { inputSnapshot } from "~/lib/managers/agents";
-import { WORKSPACE_METHODS } from "~/lib/managers/workspaces";
-import { current } from "~/lib/run-scope";
+import type { AnyDefinition } from "~/lib/definitions";
+import type { Bindings, ManagerArgs } from "~/lib/definitions/bindings";
+import {
+  AGENT_DEFINITION,
+  AGENT_META,
+  AGENT_PROMPT,
+  SANDBOX_HANDLE,
+} from "~/lib/definitions/handles";
 import type {
   Agent,
   AgentDefinition,
@@ -30,22 +28,61 @@ import type {
   SandboxHandle,
   SandboxInstance,
   SessionReply,
+  TurnInput,
   WorkspaceDefinition,
   WorkspaceHandle,
   WorkspaceInstance,
-} from "~/lib/types";
+} from "~/lib/definitions/types";
+import type { AgentTurns } from "~/lib/managers/agents";
+import { deferredStream } from "~/lib/managers/deferred-stream";
+import { WORKSPACE_METHODS } from "~/lib/managers/workspace-methods";
+import type { DefinitionLaunch, Launched } from "~/lib/runs";
+import { inputSnapshot } from "~/lib/shared/json-data";
 import type { InstanceRuntime, Scope } from "./runtime";
 import {
+  activeAgentId,
   captureScope,
   enqueuingRuntime,
   instanceRoot,
   instanceRuntime,
   ownRun,
-  scriptCatalog,
 } from "./runtime";
 
+const DRIVE_PATH = /^[A-Za-z]:[\\/]/;
+
+function resolvePath(base: string, target: string): string {
+  const normalizedBase = base.replaceAll("\\", "/");
+  const normalizedTarget = target.replaceAll("\\", "/");
+  const absoluteTarget =
+    normalizedTarget.startsWith("/") || DRIVE_PATH.test(normalizedTarget);
+  const raw = absoluteTarget
+    ? normalizedTarget
+    : `${normalizedBase}/${normalizedTarget}`;
+  const drive = DRIVE_PATH.test(raw) ? raw.slice(0, 2) : "";
+  const rest = drive ? raw.slice(2) : raw;
+  const rooted = rest.startsWith("/");
+  const stack: string[] = [];
+  for (const part of rest.split("/")) {
+    if (part === "" || part === ".") {
+      continue;
+    }
+    if (part === "..") {
+      if (stack.length > 0 && stack.at(-1) !== "..") {
+        stack.pop();
+      } else if (!rooted) {
+        stack.push("..");
+      }
+      continue;
+    }
+    stack.push(part);
+  }
+  const joined =
+    `${rooted ? "/" : ""}${stack.join("/")}` || (rooted ? "/" : ".");
+  return `${drive}${joined}`;
+}
+
 function inRun(): { bindings: Bindings; args: ManagerArgs } | undefined {
-  const store = current.getStore();
+  const store = ownRun();
   return (
     store && {
       args: { frame: store.frame, scope: store.scope, write: store.write },
@@ -122,6 +159,14 @@ type AgentChanges<OUTPUT extends Output.Output = Output.Output> = Pick<
   "model" | "provider" | "settings"
 >;
 
+export interface AgentMeta {
+  readonly define?: object;
+  readonly digest: string;
+  readonly explicit: boolean;
+  readonly recipe?: AgentRecipe;
+  readonly root?: object;
+}
+
 function invocable<INSTANCE extends AgentLike<Output.Output>>(
   target: object,
   extend: (changes: AgentChanges) => AgentLike<Output.Output>
@@ -129,7 +174,7 @@ function invocable<INSTANCE extends AgentLike<Output.Output>>(
   const self = target as AgentLike<Output.Output>;
   const scope = captureScope();
   const generate = <CALL extends Output.Output>(
-    input: SessionInput,
+    input: TurnInput,
     options?: TurnOptions<CALL>
   ): Promise<SessionReply<CALL>> => {
     const run = inRun();
@@ -141,7 +186,7 @@ function invocable<INSTANCE extends AgentLike<Output.Output>>(
     );
   };
   const stream = <CALL extends Output.Output>(
-    input: SessionInput,
+    input: TurnInput,
     options?: TurnOptions<CALL>
   ): SessionStream<CALL> => {
     const run = inRun();
@@ -162,9 +207,13 @@ function invocable<INSTANCE extends AgentLike<Output.Output>>(
 }
 
 export function agentInstance<OUTPUT extends Output.Output>(
-  definition: AgentDefinition<OUTPUT>
+  definition: AgentDefinition<OUTPUT>,
+  meta?: AgentMeta
 ): Agent<OUTPUT> {
+  const baseId = definition.id;
   const self = definition as AgentDefinition<Output.Output>;
+  const storedMeta =
+    meta === undefined ? undefined : { ...meta, root: meta.root ?? definition };
   const extend = <NEXT extends Output.Output = OUTPUT>(
     changes: AgentChanges<NEXT>
   ): Agent<NEXT> => {
@@ -172,21 +221,37 @@ export function agentInstance<OUTPUT extends Output.Output>(
       self.settings,
       changes.settings as AgentSettings<Output.Output> | undefined
     );
-    return agentInstance({
-      ...self,
-      ...routeOf(changes),
-      ...(merged === undefined ? {} : { settings: merged }),
-    }) as unknown as Agent<NEXT>;
+    const promptRender = self[AGENT_PROMPT];
+    return agentInstance(
+      {
+        ...self,
+        ...(promptRender === undefined ? {} : { [AGENT_PROMPT]: promptRender }),
+        ...routeOf(changes),
+        id: baseId,
+        ...(merged === undefined ? {} : { settings: merged }),
+      },
+      storedMeta
+    ) as unknown as Agent<NEXT>;
   };
-  return invocable<Agent<OUTPUT>>(
+  Object.defineProperty(definition, "id", {
+    configurable: true,
+    enumerable: true,
+    get: () => activeAgentId(self) ?? baseId,
+  });
+  if (storedMeta !== undefined) {
+    Object.defineProperty(definition, AGENT_META, { value: storedMeta });
+  }
+  const instance = invocable<Agent<OUTPUT>>(
     definition,
     extend as (changes: AgentChanges) => Agent<Output.Output>
   );
+  withReference(instance, () => ({ kind: "agent", name: instance.id }));
+  return instance;
 }
 
 interface AgentFields<OUTPUT extends Output.Output> extends AgentRoute {
   readonly mcp?: AgentDefinition<OUTPUT>["mcp"];
-  readonly prompt: string | PortablePrompt;
+  readonly prompt: string | Prompt;
   readonly settings?: AgentSettings<OUTPUT>;
   readonly skills?: AgentDefinition<OUTPUT>["skills"];
 }
@@ -209,7 +274,7 @@ export type DefineAgent<
   input: INPUT | undefined
 ) => AgentSpec<OUTPUT> | Promise<AgentSpec<OUTPUT>>;
 
-interface AgentRecipe {
+export interface AgentRecipe {
   readonly define: DefineAgent<Output.Output, unknown>;
   readonly id: string;
   readonly input?: unknown;
@@ -218,13 +283,13 @@ interface AgentRecipe {
 }
 
 export function promptFields(
-  prompt: string | PortablePrompt
+  authored: string | Prompt
 ): Pick<AgentDefinition, "prompt" | typeof AGENT_PROMPT> {
-  return typeof prompt === "string"
-    ? { prompt }
+  return typeof authored === "string"
+    ? { prompt: authored }
     : {
-        [AGENT_PROMPT]: (harness) => prompt.render(harness).text,
-        prompt: prompt.text,
+        [AGENT_PROMPT]: authored,
+        prompt: authored.text,
       };
 }
 
@@ -240,7 +305,7 @@ function checkedSpec(id: string, value: unknown): AgentSpec<Output.Output> {
   const { prompt } = value;
   if (
     !(
-      (typeof prompt === "string" || prompt instanceof PortablePrompt) &&
+      (typeof prompt === "string" || isPrompt(prompt)) &&
       promptFields(prompt).prompt.trim()
     )
   ) {
@@ -252,16 +317,18 @@ function checkedSpec(id: string, value: unknown): AgentSpec<Output.Output> {
 async function buildRecipe(
   recipe: AgentRecipe,
   kept: AgentRoute,
-  input: unknown
+  input: unknown,
+  resolvedId?: string
 ): Promise<AgentDefinition<Output.Output>> {
+  const id = resolvedId ?? recipe.id;
   const route = { ...pinned(kept), ...pinned(recipe.route) };
-  const spec = checkedSpec(recipe.id, await recipe.define(route, input));
+  const spec = checkedSpec(id, await recipe.define(route, input));
   for (const key of ROUTE_KEYS) {
     const wanted = route[key];
     const returned = spec[key];
     if (wanted !== undefined && returned !== undefined && returned !== wanted) {
       throw new Error(
-        `agent "${recipe.id}": its function returned ${key} "${returned}" for a session on ${key} "${wanted}"; choose from the route it is given`
+        `agent "${id}": its function returned ${key} "${returned}" for a session on ${key} "${wanted}"; choose from the route it is given`
       );
     }
   }
@@ -273,7 +340,7 @@ async function buildRecipe(
     ...spec,
     ...promptFields(spec.prompt),
     ...route,
-    id: recipe.id,
+    id,
     kind: "agent",
     ...(settings === undefined ? {} : { settings }),
   };
@@ -301,37 +368,56 @@ function inputOf(
 }
 
 export function recipeInstance<OUTPUT extends Output.Output, INPUT>(
-  recipe: AgentRecipe
+  recipe: AgentRecipe,
+  meta?: AgentMeta
 ): DeferredAgent<OUTPUT, INPUT> {
+  const baseId = recipe.id;
+  const data: Record<string, unknown> = {
+    id: baseId,
+    ...(recipe.input === undefined ? {} : { input: recipe.input }),
+    kind: "agent",
+    ...pinned(recipe.route),
+  };
+  const self = data as unknown as AgentLike<Output.Output>;
+  const nextMeta =
+    meta === undefined
+      ? undefined
+      : { ...meta, recipe, root: meta.root ?? data };
   const extend = <NEXT extends Output.Output = OUTPUT>(
     changes: AgentChanges<NEXT> & { readonly input?: INPUT }
   ): DeferredAgent<NEXT, INPUT> => {
-    const input = inputOf(recipe.id, changes, recipe.input);
-    return recipeInstance<NEXT, INPUT>({
+    const id = activeAgentId(self) ?? baseId;
+    const input = inputOf(id, changes, recipe.input);
+    const updated: AgentRecipe = {
       define: recipe.define,
-      id: recipe.id,
+      id: baseId,
       ...(input === undefined ? {} : { input }),
       route: { ...recipe.route, ...routeOf(changes) },
       settings: [
         ...recipe.settings,
         changes.settings as AgentSettings<Output.Output> | undefined,
       ],
-    });
+    };
+    return recipeInstance<NEXT, INPUT>(updated, nextMeta);
   };
-  const data = {
-    id: recipe.id,
-    ...(recipe.input === undefined ? {} : { input: recipe.input }),
-    kind: "agent",
-    ...pinned(recipe.route),
-  };
-  Object.defineProperty(data, AGENT_DEFINITION, {
-    value: (kept: AgentRoute, input: unknown) =>
-      buildRecipe(recipe, kept, input),
+  Object.defineProperty(data, "id", {
+    configurable: true,
+    enumerable: true,
+    get: () => activeAgentId(self) ?? baseId,
   });
-  return invocable<DeferredAgent<OUTPUT, INPUT>>(
+  Object.defineProperty(data, AGENT_DEFINITION, {
+    value: (kept: AgentRoute, input: unknown, resolvedId?: string) =>
+      buildRecipe(recipe, kept, input, resolvedId ?? activeAgentId(self)),
+  });
+  if (nextMeta !== undefined) {
+    Object.defineProperty(data, AGENT_META, { value: nextMeta });
+  }
+  const instance = invocable<DeferredAgent<OUTPUT, INPUT>>(
     data,
     extend as (changes: AgentChanges) => DeferredAgent<Output.Output, INPUT>
   );
+  withReference(instance, () => ({ kind: "agent", name: instance.id }));
+  return instance;
 }
 
 export function runDefinition(
@@ -339,7 +425,7 @@ export function runDefinition(
   input: unknown,
   scope: Scope = (work) => work()
 ): Promise<unknown> {
-  const running = current.getStore();
+  const running = ownRun();
   return running
     ? running.run(definition, input)
     : scope(instanceRuntime).then((runtime) =>
@@ -379,8 +465,8 @@ type Kind = AnyDefinition["kind"];
 function enqueueable(
   kind: Kind,
   name: string,
-  found: NamedDefinition | undefined
-): NamedDefinition {
+  found: AnyDefinition | undefined
+): AnyDefinition {
   const word = `${kind}.enqueue(${JSON.stringify(name)})`;
   if (found === undefined) {
     throw new Error(
@@ -414,17 +500,13 @@ export async function enqueueNamed(
       scope: running.scope,
       write: running.write,
     });
-    const found = scoped.named(name) ?? scriptCatalog()?.definitions.get(name);
+    const found = scoped.named(name);
     return await scoped
       .enqueue(enqueueable(kind, name, found), input, options)
       .then(quiet);
   }
-  const { declared, runtime } = await enqueuingRuntime(`${kind}.enqueue()`);
-  const definition = enqueueable(
-    kind,
-    name,
-    runtime.definition(name) ?? declared?.definitions.get(name)
-  );
+  const { runtime } = await enqueuingRuntime(`${kind}.enqueue()`);
+  const definition = enqueueable(kind, name, runtime.definition(name));
   return quiet(await runtime.enqueueDefinition(definition, input, options));
 }
 
@@ -433,7 +515,7 @@ export function workspaceInstance(
 ): WorkspaceInstance {
   const scope = captureScope();
   const root = () =>
-    resolve(inRun()?.bindings.root ?? scope(instanceRoot), definition.path);
+    resolvePath(inRun()?.bindings.root ?? scope(instanceRoot), definition.path);
   const loaded = (): Promise<WorkspaceHandle> => {
     const run = inRun();
     return run
@@ -442,7 +524,7 @@ export function workspaceInstance(
           workspaces.load(definition)
         );
   };
-  const git = new Proxy({} as Git, {
+  const git = new Proxy({} as WorkspaceGit, {
     get(_target, property) {
       if (property === "root") {
         return root();

@@ -80,7 +80,7 @@ optional: omit it for the provider's default, or set an id the provider
 serves. Without `provider`, `model` picks it: `"provider/model"` selects
 that provider, and a bare id selects the first available provider that
 lists it. An id no provider lists is refused. `skills` takes a skill set.
-`"pi"` needs [`defineProvider(pi)`](#providers) in the workspace's source.
+CLI providers need their [optional adapters](/marbles/get-started/installation#install-a-provider-adapter) installed alongside Marbles.
 
 Tool grants and agent-created triggers are stored under the agent's ID: `name`
 when given, else the top-level `const` it is assigned to, else `agent-`
@@ -785,11 +785,13 @@ The main entry exports the factories above, the AI SDK's `Output`, `bail`,
 non-zero throws unless `{ check: false }`, with its `result`), `models`,
 whose `models.available(selection)` says whether a model selection
 resolves on the running engine's providers (`false` with no engine), and
-`usage`, the shared instance of
+`usage`, the engine-scoped instance of
 [`@foundry/usage`](https://github.com/Francois-Esquire/foundry/blob/main/packages/usage/README.md).
-Marbles adds the default accounts, `anthropic` and `openai`, before any step
-runs; a failure to add them is printed and does not stop the run. It also
-exports these types:
+Marbles reconciles accounts automatically from the engine's configured
+provider instances (such as `claude-code`, `codex`, or aliased instances like
+`claude-work`), keeping each instance's scoped environment and binary path
+while preserving its billing provider (`anthropic`, `openai`) and shared
+billing identity. It also exports these types:
 
 | Group | Types |
 | --- | --- |
@@ -797,21 +799,22 @@ exports these types:
 | Runs | `Enqueued`, `EnqueueOptions`, `RunReads`, `RunView`, `RunQuery` |
 | Work | `StepDefinition`, `WorkflowDefinition`, `LockedNode` |
 | Resource definitions | `AgentDefinition`, `AgentSettings`, `WorkspaceDefinition`, `SandboxDefinition`, `SandboxSpec`, `ArtifactDefinition`, `SkillSet` |
-| Agents | `Agents`, `Session`, `SessionRef`, `SessionReply`, `TurnOptions` |
+| Agents | `Agents`, `Session`, `SessionRef`, `SessionReply`, `TurnInput`, `TurnOptions` |
 | Workspaces and sandboxes | `Workspaces`, `WorkspaceHandle`, `LoadedWorkspace`, `Sandboxes`, `SandboxHandle` |
 | Artifacts | `Artifacts`, `ArtifactVersion`, `ArtifactShareEvent` |
-| Tasks | `Task`, `TaskNode`, `TaskStatus`, `TaskAvailability`, `TaskChange`, `TaskOperation`, `TaskRef`, `TaskToken`, `TaskChangeResult`, `TaskQuery`, `TagQuery`, `TaskRelations`, `DepthOptions`, `CreateTaskInput`, `UpdateTaskInput`, `TaskEvent`, `TaskDelta` |
+| Tasks | `Task`, `TaskNode`, `TaskStatus`, `TaskAvailability`, `StartOptions`, `TaskToken`, `TaskDependenciesPatch`, `TaskUpdatePatch`, `TaskUpdateEntry`, `TaskQuery`, `TagQuery`, `TaskRelations`, `DepthOptions`, `CreateTaskInput`, `TaskEvent`, `TaskDelta` |
 | Execution | `Context`, `Ask`, `Approval`, `Report`, `Stream`, `Run`, `Log`, `LogLevel` |
 | Commands | `CommandResult`, `Exec`, `ExecOptions` |
 | Queue | `QueueOptions` |
 | Triggers | `Schedule`, `ScheduleBuilder`, `MonitorBuilder`, `CalendarSlot`, `Weekday`, `Trigger`, `MonitorContext`, `MonitorHandler`, `Change`, `FileChange`, `HttpChange` |
-| Usage | `Snapshot`, `Identity`, `Limit`, `Window`, `SpendCap`, `Budget`, `BillingAccountOptions`, `Balance`, `CreditBalance`, `Headroom`, `Money`, `Credits`, `Duration`, `Span`, `Consumption`, `SessionConsumption`, `Quantities`, `Charge`, `QueryOptions`, `QueryAllOptions`, `DurationText` |
+| Usage | `Account`, `Snapshot`, `Identity`, `Limit`, `ProviderDetails`, `Window`, `SpendCap`, `Budget`, `Balance`, `CreditBalance`, `Headroom`, `Money`, `Credits`, `Duration`, `Span`, `Consumption`, `SessionConsumption`, `Quantities`, `Charge`, `QueryOptions`, `QueryAllOptions`, `DurationText`, `Usage` |
 
-The main entry also exports `prompts` and `ref`, with `PromptError` and
-the `Prompt` class beside them: a tag per harness (`prompts.claude`,
-`prompts.codex`, `prompts.pi`) that writes each reference in that harness's
-notation, and `prompts.portable` for a prompt whose harness is chosen
-later. They ship from `0.0.4`. See [Prompts](/prompts).
+The main entry also exports `prompt`, `Prompt`, `RenderedPrompt`,
+`PromptError`, `isPrompt`, `foundry`, `direct`, `assemble`, `ref`, `REFERENCE`,
+and `isReferenceable`: author prompts directly in Foundry syntax (`$skill`,
+`@file`, `@"agent (agent)"`) or interpolate handles like `${reviewer}`, and
+Marbles compiles them against the resolved provider instance's dialect (or
+semantic prose via `direct` for direct API providers). See [Prompts](/prompts).
 
 The main entry also exports `tasks`, the workspace's backlog, with the
 `Tasks` class, `MemoryTaskStore`, and `TaskError` beside it. A module imports
@@ -980,7 +983,9 @@ Use `.run()` for inline awaiting or launch work in a separate pool.
 
 ## Providers
 
-A workspace has Claude Code and Codex. Every other provider is available
+A workspace detects Claude Code, Codex and Pi when their optional adapters
+are installed alongside Marbles and their CLIs are on `PATH`.
+Every other provider is available
 only to a workspace whose source asks for it: import the provider from its
 own entry and pass it to `defineProvider`, exported from
 `@foundry.sh/marbles/providers` and from nowhere else.
@@ -996,20 +1001,21 @@ defineProvider(vercel);
 | --- | --- | --- |
 | `@foundry.sh/marbles/providers/claude-code` | `claudeCode` | Claude Code. A workspace has it without a call. |
 | `@foundry.sh/marbles/providers/codex` | `codex` | Codex. A workspace has it without a call. |
-| `@foundry.sh/marbles/providers/pi` | `pi` | Pi. |
+| `@foundry.sh/marbles/providers/pi` | `pi` | Pi. Detected without a call when installed. |
 | `@foundry.sh/marbles/providers/vercel` | `vercel` | Vercel AI Gateway. |
 | `@foundry.sh/marbles/providers/gateway` | `gateway` | An OpenAI-compatible gateway. |
 
-Nothing loads a provider's module, or the SDK behind it, unless something
-imports it. `defineProvider(provider)` makes the provider available to the
+CLI SDKs load on demand, after discovery has checked their installation.
+Other providers load when the workspace imports them.
+`defineProvider(provider)` makes the provider available to the
 workspace whose source is loading, the way `step()` registers a step with
 it, and returns the provider it was given. Another workspace in the same
 process does not get it, and a reload reads the source as it is now: remove
 the call, and the provider is gone. A second definition under an id the
 source already defined, the same provider or another, fails the load with
 both places named, as a second step under a taken name does. Passing
-`claudeCode` or `codex` changes nothing, however often; another provider
-under `claude-code` or `codex` fails the load. Call it at the top level of the source: once the workspace's engine is
+`claudeCode`, `codex` or `pi` changes nothing, however often; another provider
+under `claude-code`, `codex` or `pi` fails the load. Call it at the top level of the source: once the workspace's engine is
 built its providers are fixed, and a call in a step is refused. In a script
 no host loads, a call reaches the engine Marbles builds for that script, if
 it comes before the first definition runs.

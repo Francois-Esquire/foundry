@@ -1,7 +1,16 @@
-import { randomUUID } from "node:crypto";
+import type {
+  HarnessActivity,
+  HarnessToolEvent,
+  HarnessTurnDriver,
+} from "@foundry/core/agents";
+import {
+  SessionExpiredError,
+  validateHarnessProfile,
+} from "@foundry/core/agents";
+import { withAbort } from "@foundry/lib/abort";
 import type { Output } from "ai";
-
 import type { SessionInput, SessionStream } from "../session/events";
+import { listActiveRoleMessages } from "../session/queries";
 import { Sessions } from "../session/sessions";
 import {
   createHarnessActivityRecorder,
@@ -9,22 +18,20 @@ import {
   reduceHarnessActivities,
 } from "./activity";
 import type { EventQueue } from "./event-queue";
-import { createEventQueue } from "./event-queue";
+import { createEventQueue, validateMaxBuffer } from "./event-queue";
+import type { DriverSessionSettings, HarnessSession } from "./harness-session";
+import {
+  compactPartPolicy,
+  mergePartPolicy,
+  resolveTurnDeadline,
+} from "./part-policy";
 import { createHarnessPermission, redactHarnessSummary } from "./permission";
 import { createHarnessQuestionCallback } from "./question";
 import type { TurnOptions } from "./session-harness";
 import type { StreamPart } from "./stream-transform";
 import { transformStream } from "./stream-transform";
-import type {
-  DriverSessionSettings,
-  HarnessActivity,
-  HarnessSession,
-  HarnessToolEvent,
-  HarnessTurnDriver,
-} from "./turn-driver";
-import { validateHarnessProfile } from "./turn-driver";
 import type { GatedTurn } from "./turn-gate";
-import { createTurnGate } from "./turn-gate";
+import { createTurnGate, createTurnLeaseScope } from "./turn-gate";
 
 type DriverQueuePart = StreamPart | { type: "driver-error"; error: unknown };
 
@@ -33,10 +40,12 @@ export function createDriverSession(
   driver: HarnessTurnDriver
 ): HarnessSession {
   validateHarnessProfile(settings.profile);
-  const sessionId = settings.sessionId || randomUUID();
+  const sessionId = settings.sessionId || crypto.randomUUID();
+  const clock = settings.clock ?? Date.now;
   const gate = createTurnGate("Harness");
   const lifetime = new AbortController();
-  const sessions = new Sessions({ store: settings.store });
+  const sessions = new Sessions({ clock, store: settings.store });
+  const basePartPolicy = compactPartPolicy(settings);
   const persistActivity = createHarnessActivityRecorder({
     ...settings,
     harness: driver.id,
@@ -44,62 +53,230 @@ export function createDriverSession(
   });
   const recordActivity = async (
     activity: HarnessActivity,
-    queue?: EventQueue<DriverQueuePart>
+    queue?: EventQueue<DriverQueuePart>,
+    options?: { readonly expectedRevision?: number }
   ) => {
-    const event = await persistActivity({
-      ...activity,
-      ...(activity.parentId === undefined &&
-      activity.id !== settings.parentActivityId &&
-      settings.parentActivityId !== undefined
-        ? { parentId: settings.parentActivityId }
-        : {}),
-    });
+    const event = await persistActivity(
+      {
+        ...activity,
+        ...(activity.parentId === undefined &&
+        activity.id !== settings.parentActivityId &&
+        settings.parentActivityId !== undefined
+          ? { parentId: settings.parentActivityId }
+          : {}),
+      },
+      options
+    );
     if (event) {
-      queue?.push({ event, type: "harness-activity" });
+      await queue?.enqueue({ event, type: "harness-activity" });
     }
   };
 
   const runTurn = <OUTPUT extends Output.Output>(
     turn: GatedTurn,
     input: SessionInput,
-    options: TurnOptions<OUTPUT>
+    options: TurnOptions<OUTPUT>,
+    discardEvents: boolean
   ): SessionStream<OUTPUT> => {
-    const { signal } = turn;
-    const queue = createEventQueue<DriverQueuePart>();
+    const consumerAbort = new AbortController();
+    const signal = AbortSignal.any([turn.signal, consumerAbort.signal]);
+    const maxBuffer = validateMaxBuffer(
+      options.maxBuffer ?? settings.maxBuffer
+    );
+    const deadlineMs = resolveTurnDeadline(
+      clock,
+      options.deadlineMs,
+      options.turnBudgetMs ?? settings.turnBudgetMs
+    );
+    const partPolicy = mergePartPolicy(basePartPolicy, options);
+    const lease = createTurnLeaseScope(settings.turnLease, clock, (error) => {
+      consumerAbort.abort(error);
+    });
+    const queue = createEventQueue<DriverQueuePart>({
+      ...(maxBuffer === undefined ? {} : { maxBuffer }),
+      onCancel: () => {
+        consumerAbort.abort(new Error("Harness stream cancelled by consumer."));
+      },
+    });
 
-    const recordTool = async (event: HarnessToolEvent) => {
-      const safe = {
-        ...event,
-        agentId: settings.agentId,
-        harness: driver.id,
-        inputSummary: redactHarnessSummary(event.inputSummary),
-        sessionId,
-        ...(event.reason ? { reason: redactHarnessSummary(event.reason) } : {}),
+    const runDriverAttempt = async (
+      attemptInput: SessionInput,
+      nativeSessionId: string | undefined,
+      responseFormat:
+        | Extract<Awaited<Output.Output["responseFormat"]>, { type: "json" }>
+        | undefined,
+      progress: TurnProgress
+    ): Promise<AsyncIterable<StreamPart>> => {
+      const recordTool = async (event: HarnessToolEvent) => {
+        progress.emitted = true;
+        const safe = {
+          ...event,
+          agentId: settings.agentId,
+          harness: driver.id,
+          inputSummary: redactHarnessSummary(event.inputSummary),
+          sessionId,
+          ...(event.reason
+            ? { reason: redactHarnessSummary(event.reason) }
+            : {}),
+        };
+        await sessions.appendMessage({
+          parts: [{ event: safe, type: "harness_tool" }],
+          role: "system",
+          sessionId,
+        });
+        settings.onToolEvent?.(safe);
+        await queue.enqueue({ event: safe, type: "harness-tool" });
       };
-      await sessions.appendMessage({
-        parts: [{ event: safe, type: "harness_tool" }],
-        role: "system",
+
+      return driver.run({
+        input: attemptInput,
+        nativeSessionId,
+        onActivity: async (activity) => {
+          progress.emitted = true;
+          await recordActivity(activity, queue);
+        },
+        onSessionId: async (nextNativeSessionId) => {
+          await sessions.appendMessage({
+            parts: [
+              {
+                harness: driver.id,
+                nativeSessionId: nextNativeSessionId,
+                type: "harness_session",
+              },
+            ],
+            role: "system",
+            sessionId,
+          });
+        },
+        onToolEvent: recordTool,
+        permission: withParentActivity(
+          createHarnessPermission({
+            ...settings,
+            onApprovalRequest: async (request) => {
+              progress.emitted = true;
+              await settings.onApprovalRequest?.(request);
+              const {
+                approvalMode: _approvalMode,
+                sessionId: _sessionId,
+                ...approval
+              } = request;
+              await queue.enqueue({
+                ...approval,
+                type: "harness-approval-request",
+              });
+            },
+          }),
+          settings.parentActivityId
+        ),
+        profile: settings.profile,
+        ...(responseFormat ? { responseFormat } : {}),
+        question: withParentActivity(
+          createHarnessQuestionCallback({
+            ...(settings.questionMode === undefined
+              ? {}
+              : { mode: settings.questionMode }),
+            onQuestionRequest: async (request) => {
+              progress.emitted = true;
+              await settings.onQuestionRequest?.(request);
+              await queue.enqueue({
+                ...request,
+                type: "harness-question-request",
+              });
+            },
+            question: settings.question,
+            record: async (request, outcome, answerCount) => {
+              await sessions.appendMessage({
+                parts: [
+                  {
+                    activityId: request.activityId,
+                    answerCount,
+                    harness: driver.id,
+                    outcome,
+                    questionCount: request.questions.length,
+                    toolCallId: request.toolCallId,
+                    type: "harness_question",
+                  },
+                ],
+                role: "system",
+                sessionId,
+              });
+            },
+            sessionId,
+            signal: () =>
+              turn.isActive()
+                ? AbortSignal.any([signal, lifetime.signal])
+                : lifetime.signal,
+          }),
+          settings.parentActivityId
+        ),
         sessionId,
+        signal,
+        tools: settings.tools,
       });
-      settings.onToolEvent?.(safe);
-      queue.push({ event: safe, type: "harness-tool" });
     };
+
+    const executeWithRecovery = async (
+      nativeSessionId: string | undefined,
+      responseFormat:
+        | Extract<Awaited<Output.Output["responseFormat"]>, { type: "json" }>
+        | undefined
+    ): Promise<void> => {
+      const progress: TurnProgress = { emitted: false };
+      try {
+        const source = await runDriverAttempt(
+          input,
+          nativeSessionId,
+          responseFormat,
+          progress
+        );
+        await pumpDriverParts(source, signal, queue, progress);
+      } catch (error) {
+        const canRecover =
+          !progress.emitted &&
+          nativeSessionId !== undefined &&
+          settings.recoverExpiredSession !== false &&
+          SessionExpiredError.is(error);
+        if (!canRecover) {
+          throw error;
+        }
+        const replacement = await settings.onSessionExpired?.({
+          driverId: driver.id,
+          error,
+          nativeSessionId,
+          sessionId,
+        });
+        signal.throwIfAborted();
+        const freshProgress: TurnProgress = { emitted: false };
+        const freshSource = await runDriverAttempt(
+          replacement ?? input,
+          undefined,
+          responseFormat,
+          freshProgress
+        );
+        await pumpDriverParts(freshSource, signal, queue, freshProgress);
+      }
+    };
+
+    let resolveStartup!: () => void;
+    const startupDone = new Promise<void>((resolve) => {
+      resolveStartup = resolve;
+    });
+    let appendedInput = false;
 
     const drive = async () => {
       try {
         signal.throwIfAborted();
+        await lease.acquire(sessionId, signal);
+        signal.throwIfAborted();
         if (!(await sessions.getSession(sessionId))) {
           await sessions.createSession({ id: sessionId });
         }
-        const history = await sessions.listMessages(sessionId);
-        const mapping = history
-          .filter((message) => message.role === "system")
-          .flatMap((message) => message.parts)
-          .reverse()
-          .find(
-            (part) =>
-              part.type === "harness_session" && part.harness === driver.id
-          );
+        const nativeSessionId = await latestNativeSessionId(
+          settings.store,
+          sessionId,
+          driver.id
+        );
+        lease.assertActive();
         await sessions.appendMessage({
           parts:
             typeof input === "string"
@@ -108,81 +285,19 @@ export function createDriverSession(
           role: "user",
           sessionId,
         });
-        const responseFormat = await options.output?.responseFormat;
-        const source = await driver.run({
-          input,
-          nativeSessionId:
-            mapping?.type === "harness_session"
-              ? mapping.nativeSessionId
-              : undefined,
-          onActivity: (activity) => recordActivity(activity, queue),
-          onSessionId: async (nativeSessionId) => {
-            await sessions.appendMessage({
-              parts: [
-                {
-                  harness: driver.id,
-                  nativeSessionId,
-                  type: "harness_session",
-                },
-              ],
-              role: "system",
-              sessionId,
-            });
-          },
-          onToolEvent: recordTool,
-          permission: withParentActivity(
-            createHarnessPermission({
-              ...settings,
-              onApprovalRequest: async (request) => {
-                await settings.onApprovalRequest?.(request);
-                const {
-                  approvalMode: _approvalMode,
-                  sessionId: _sessionId,
-                  ...approval
-                } = request;
-                queue.push({ ...approval, type: "harness-approval-request" });
-              },
-            }),
-            settings.parentActivityId
-          ),
-          profile: settings.profile,
-          ...(responseFormat?.type === "json" ? { responseFormat } : {}),
-          question: withParentActivity(
-            createHarnessQuestionCallback({
-              question: settings.question,
-              record: async (request, outcome, answerCount) => {
-                await sessions.appendMessage({
-                  parts: [
-                    {
-                      activityId: request.activityId,
-                      answerCount,
-                      harness: driver.id,
-                      outcome,
-                      questionCount: request.questions.length,
-                      toolCallId: request.toolCallId,
-                      type: "harness_question",
-                    },
-                  ],
-                  role: "system",
-                  sessionId,
-                });
-              },
-              sessionId,
-              signal: () =>
-                turn.isActive()
-                  ? AbortSignal.any([signal, lifetime.signal])
-                  : lifetime.signal,
-            }),
-            settings.parentActivityId
-          ),
-          sessionId,
-          signal,
-          tools: settings.tools,
-        });
-        await pumpDriverParts(source, signal, queue);
+        appendedInput = true;
+        resolveStartup();
+        const rawFormat = await options.output?.responseFormat;
+        const responseFormat =
+          rawFormat?.type === "json" ? rawFormat : undefined;
+        await executeWithRecovery(nativeSessionId, responseFormat);
       } catch (error) {
-        queue.push({ error, type: "driver-error" });
+        resolveStartup();
+        if (!queue.cancelled) {
+          await queue.enqueue({ error, type: "driver-error" });
+        }
       } finally {
+        resolveStartup();
         queue.close();
       }
     };
@@ -190,45 +305,104 @@ export function createDriverSession(
     const source: AsyncIterable<StreamPart> = {
       async *[Symbol.asyncIterator]() {
         const iterator = queue.iterator();
-        for (
-          let next = await iterator.next();
-          !next.done;
-          next = await iterator.next()
-        ) {
-          if (next.value.type === "driver-error") {
-            throw next.value.error;
+        try {
+          for (
+            let next = await iterator.next();
+            !next.done;
+            next = await iterator.next()
+          ) {
+            if (next.value.type === "driver-error") {
+              throw next.value.error;
+            }
+            yield next.value;
           }
-          yield next.value;
+        } finally {
+          await iterator.return?.();
         }
       },
     };
     const result = transformStream(source, {
-      commit: (message) =>
-        sessions.appendMessage({
-          metadata: message.metadata,
-          parts: message.parts,
-          role: "assistant",
-          sessionId,
-          status: message.status,
-        }),
+      clock,
+      commit: async (message) => {
+        try {
+          await startupDone;
+          if (!appendedInput) {
+            return { ...message, sessionId };
+          }
+          lease.assertActive();
+          return await sessions.appendMessage({
+            metadata: message.metadata,
+            parts: message.parts,
+            role: "assistant",
+            sessionId,
+            status: message.status,
+          });
+        } finally {
+          await lease.release();
+        }
+      },
+      ...(deadlineMs !== undefined && driver.interrupt
+        ? {
+            deadlineMs,
+            onDeadlineExceeded: () =>
+              driver.interrupt?.().catch(() => undefined),
+          }
+        : {}),
+      ...(discardEvents ? { discardEvents: true } : {}),
       handlers: options,
+      ...(maxBuffer === undefined ? {} : { maxBuffer }),
       model: settings.model,
+      onCancel: () => {
+        consumerAbort.abort(new Error("Harness stream cancelled by consumer."));
+      },
       ...(options.output ? { output: options.output } : {}),
+      ...(partPolicy === undefined ? {} : { partPolicy }),
       sessionId,
+      signal,
     });
     return result;
   };
   const stream = <OUTPUT extends Output.Output = never>(
     input: SessionInput,
     options: TurnOptions<OUTPUT> = {}
-  ) => gate.run(options.signal, (turn) => runTurn(turn, input, options));
+  ) => gate.run(options.signal, (turn) => runTurn(turn, input, options, false));
+  const generate = <OUTPUT extends Output.Output = never>(
+    input: SessionInput,
+    options: TurnOptions<OUTPUT> = {}
+  ) =>
+    gate.run(options.signal, (turn) => runTurn(turn, input, options, true))
+      .message;
+
+  const markLostActivities = async (
+    lifetimes: readonly ("session" | "sandbox")[]
+  ): Promise<void> => {
+    const history = await listActiveRoleMessages(
+      settings.store,
+      sessionId,
+      "system"
+    );
+    for (const activity of reduceHarnessActivities(history).filter(
+      (event) =>
+        event.harness === driver.id && lifetimes.includes(event.lifetime)
+    )) {
+      if (isActivityActive(activity)) {
+        await recordActivity({ ...activity, status: "unknown" }, undefined, {
+          expectedRevision: activity.revision,
+        });
+      }
+    }
+  };
 
   return {
-    capabilities: driver.capabilities,
+    capabilities: { ...driver.capabilities, detach: true },
     ...(driver.stopActivity
       ? {
           stopActivity: async (id: string) => {
-            const history = await settings.store.listMessages(sessionId);
+            const history = await listActiveRoleMessages(
+              settings.store,
+              sessionId,
+              "system"
+            );
             const activity = reduceHarnessActivities(history).find(
               (event) => event.harness === driver.id && event.id === id
             );
@@ -251,18 +425,20 @@ export function createDriverSession(
         await driver.close?.();
       } finally {
         await terminal;
-
-        const history = await settings.store.listMessages(sessionId);
-        for (const activity of reduceHarnessActivities(history).filter(
-          (event) => event.harness === driver.id
-        )) {
-          if (isActivityActive(activity)) {
-            await recordActivity({ ...activity, status: "unknown" });
-          }
-        }
+        await markLostActivities(["session", "sandbox"]);
       }
     },
-    generate: (input, options) => stream(input, options).message,
+    async detach() {
+      lifetime.abort(new Error("Harness session detached."));
+      const terminal = gate.close();
+      try {
+        await driver.detach?.();
+      } finally {
+        await terminal;
+        await markLostActivities(["session"]);
+      }
+    },
+    generate,
     async interrupt() {
       if (!driver.capabilities.interruption) {
         throw new Error(`${driver.id} does not support interruption.`);
@@ -286,18 +462,75 @@ export function createDriverSession(
   };
 }
 
+interface TurnProgress {
+  emitted: boolean;
+}
+
 async function pumpDriverParts(
   source: AsyncIterable<StreamPart>,
   signal: AbortSignal,
-  queue: EventQueue<DriverQueuePart>
+  queue: EventQueue<DriverQueuePart>,
+  progress: TurnProgress
 ): Promise<void> {
-  for await (const part of source) {
-    signal.throwIfAborted();
-    if (part.type === "error") {
-      throw part.error;
+  const iterator = source[Symbol.asyncIterator]();
+  let exhausted = false;
+  let returned = false;
+  const closeOnce = () => {
+    if (returned) {
+      return;
     }
-    queue.push(part);
+    returned = true;
+    return iterator.return?.().catch(() => undefined);
+  };
+  try {
+    for (;;) {
+      signal.throwIfAborted();
+      const next = await withAbort(iterator.next(), signal);
+      if (next.done) {
+        exhausted = true;
+        return;
+      }
+      signal.throwIfAborted();
+      const part = next.value;
+      if (part.type === "error") {
+        throw part.error;
+      }
+      progress.emitted = true;
+      const accepted = await queue.enqueue(part);
+      if (!accepted) {
+        await closeOnce();
+        return;
+      }
+    }
+  } finally {
+    if (!exhausted) {
+      const closing = closeOnce();
+      if (!(signal.aborted || queue.cancelled)) {
+        await closing;
+      }
+    }
   }
+}
+
+async function latestNativeSessionId(
+  store: DriverSessionSettings["store"],
+  sessionId: string,
+  driverId: string
+): Promise<string | undefined> {
+  const systemHistory = await listActiveRoleMessages(
+    store,
+    sessionId,
+    "system"
+  );
+  const mapping = systemHistory
+    .flatMap((message) => message.parts)
+    .reverse()
+    .find(
+      (part) => part.type === "harness_session" && part.harness === driverId
+    );
+  return mapping?.type === "harness_session"
+    ? mapping.nativeSessionId
+    : undefined;
 }
 
 function withParentActivity<Request extends { activityId?: string }, Result>(

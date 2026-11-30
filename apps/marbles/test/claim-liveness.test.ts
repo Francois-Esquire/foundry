@@ -1,16 +1,18 @@
-import type { ProcessIdentity } from "@foundry/lib/process-identity";
-import { anotherStart } from "@foundry/lib/testing/process-identity";
+import type { ProcessIdentity } from "@foundry/lib/node/process-identity";
+import { anotherStart } from "@foundry/lib/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StoreDatabase } from "~/database/open";
 import { marblesDeliveryClaims } from "~/database/tables";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
+import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import type { TestMachine } from "./helpers/records";
 import { testMachine } from "./helpers/records";
 
 const watch = vi.hoisted(() => ({ asked: [] as boolean[], open: false }));
 
-vi.mock("@foundry/lib/process-identity", async (actual) => {
-  const real = await actual<typeof import("@foundry/lib/process-identity")>();
+vi.mock("@foundry/lib/node/process-identity", async (actual) => {
+  const real =
+    await actual<typeof import("@foundry/lib/node/process-identity")>();
   return {
     ...real,
     isGone: (owner: ProcessIdentity) => {
@@ -81,7 +83,11 @@ describe("a claim on a row another engine left", () => {
       ownerStarted: left.started,
       scope: "ws",
     });
-    const records = new DatabaseWorkspaceRecords({ database, scope: "ws" });
+    const records = new DatabaseWorkspaceRecords({
+      database,
+      liveness: NODE_OWNER_LIVENESS,
+      scope: "ws",
+    });
     expect(await records.claimDelivery()).toBeUndefined();
     expect(watch.asked).toEqual([false]);
     await records.releaseDelivery();

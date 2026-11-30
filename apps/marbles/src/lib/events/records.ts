@@ -1,11 +1,12 @@
 import { ownedWrite } from "@foundry/lib/plain-json";
 import type { TaskStore, TaskStoreWrite } from "@foundry/tasks";
 import { MemoryTaskStore } from "@foundry/tasks/store/memory";
-import { callingRun } from "~/lib/calling-run";
 import type { ChangeLog, RecordedFact } from "~/lib/events/log";
 import { MemoryChangeLog } from "~/lib/events/log";
 import { sourceKey, TASKS } from "~/lib/events/source";
-import { current } from "~/lib/run-scope";
+import { callingRun } from "~/lib/runs/calling";
+import { current } from "~/lib/runs/scope";
+import { EmitListeners, RecordsGate } from "./records-gate";
 
 export interface WorkspaceRecords extends DeliveryLease {
   close(): Promise<void>;
@@ -23,37 +24,6 @@ export function causingRun(): string | null {
   return current.getStore()?.scope.id ?? callingRun() ?? null;
 }
 
-const CLOSED = "workspace records are closed";
-
-export class RecordsGate {
-  readonly #running = new Set<Promise<unknown>>();
-  readonly #refusal: string;
-  #phase: "open" | "closed" = "open";
-
-  constructor(refusal = CLOSED) {
-    this.#refusal = refusal;
-  }
-
-  run<T>(call: () => Promise<T>): Promise<T> {
-    if (this.#phase === "closed") {
-      return Promise.reject(new Error(this.#refusal));
-    }
-    const running = call();
-    const settled = running.then(
-      () => undefined,
-      () => undefined
-    );
-    this.#running.add(settled);
-    settled.finally(() => this.#running.delete(settled));
-    return running;
-  }
-
-  async close(): Promise<void> {
-    this.#phase = "closed";
-    await Promise.all(this.#running);
-  }
-}
-
 function owning(
   write: TaskStoreWrite,
   work: (owned: TaskStoreWrite) => Promise<void>
@@ -65,21 +35,6 @@ function owning(
     return Promise.reject(error);
   }
   return work(owned);
-}
-
-export class EmitListeners {
-  readonly #listeners = new Set<() => void>();
-
-  add(listener: () => void): () => void {
-    this.#listeners.add(listener);
-    return () => this.#listeners.delete(listener);
-  }
-
-  emit(): void {
-    for (const listener of this.#listeners) {
-      listener();
-    }
-  }
 }
 
 const TASKS_KEY = sourceKey(TASKS) ?? "tasks";
@@ -116,6 +71,7 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
       }
     };
     this.taskStore = {
+      children: (parentId) => this.#gate.run(() => store.children(parentId)),
       commit: (write) =>
         owning(write, (owned) =>
           this.#gate.run(async () => {
@@ -124,16 +80,21 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
             settle(facts);
           })
         ),
+      dependenciesOf: (ids) => this.#gate.run(() => store.dependenciesOf(ids)),
       get: (id) => this.#gate.run(() => store.get(id)),
-      snapshot: () => this.#gate.run(() => store.snapshot()),
+      list: (query) => this.#gate.run(() => store.list(query)),
+      listDependencies: () => this.#gate.run(() => store.listDependencies()),
       transaction: (work) =>
         this.#gate.run(async () => {
           const facts: RecordedFact[] = [];
           const result = await store.transaction((view) =>
             work({
+              children: (parentId) => view.children(parentId),
               commit: (write) => owning(write, recorded(view, facts)),
+              dependenciesOf: (ids) => view.dependenciesOf(ids),
               get: (id) => view.get(id),
-              snapshot: () => view.snapshot(),
+              list: (query) => view.list(query),
+              listDependencies: () => view.listDependencies(),
             })
           );
           settle(facts);

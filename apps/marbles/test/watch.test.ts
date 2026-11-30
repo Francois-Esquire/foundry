@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { thisProcess } from "@foundry/lib/process-identity";
+import { thisProcess } from "@foundry/lib/node/process-identity";
 import type { Run } from "@foundry/queue";
 import { queueRuns } from "@foundry/queue/store/tables";
 import { eq } from "drizzle-orm";
@@ -13,13 +13,8 @@ import { executionScopes } from "~/database/executions";
 import { initializeDatabase } from "~/database/open";
 import { marblesExecutions } from "~/database/tables";
 import { stateDatabase } from "~/layout";
-import {
-  type OutputRecord,
-  type RunHolding,
-  RunOutput,
-  RunOutputError,
-  readRunOutput,
-} from "~/lib/state/output";
+import { type OutputRecord, RunOutputError } from "~/lib/runs/output";
+import { type RunHolding, RunOutput, readRunOutput } from "~/state/output";
 import { BackgroundRuns } from "~/workspace/background-runs";
 import { cliArgs } from "./helpers/cli";
 import { testEngine } from "./helpers/engine";

@@ -5,8 +5,8 @@ import type {
   ContentId,
 } from "@foundry/artifacts";
 import type { StorageTree } from "@foundry/core/storage";
+import type { Timestamp } from "@foundry/lib/time";
 import { z } from "zod";
-import { MODULE_MIME } from "./constants";
 import type { ModuleManifest } from "./manifest";
 import {
   assertModuleManifestPaths,
@@ -14,7 +14,9 @@ import {
   ModuleManifestValidationError,
   parseModuleManifest,
 } from "./manifest";
-import type { Installation, Module } from "./schema";
+import type { Installation, Module } from "./records";
+
+export const MODULE_MIME = "application/vnd.foundry.module";
 
 export const installationIdSchema = z
   .string()
@@ -35,16 +37,17 @@ export const moduleIdSchema = z
 export type ModuleId = z.infer<typeof moduleIdSchema>;
 
 export const INSTALLATION_STATUSES = [
-  "disabled",
+  "idle",
   "starting",
   "active",
+  "detached",
   "stopping",
   "failed",
 ] as const;
 
 export type InstallationStatus = (typeof INSTALLATION_STATUSES)[number];
 
-export type { Installation, Module } from "./schema";
+export type { Installation, Module } from "./records";
 
 export const MAX_START_ATTEMPTS = 3;
 
@@ -149,17 +152,21 @@ export function parseModuleVersionContent(input: {
 export function createDisabledInstallation(input: {
   readonly id: InstallationId;
   readonly version: Pick<ModuleVersion, "moduleId" | "contentId">;
-  readonly now: Date;
+  readonly now: Timestamp;
 }): Installation {
   return Object.freeze({
     containerId: null,
     contentId: input.version.contentId,
-    createdAt: new Date(input.now),
+    createdAt: input.now,
+    enabled: false,
     generation: 0,
+    holder: null,
     id: installationIdSchema.parse(input.id),
+    leaseExpiresAt: null,
     moduleId: input.version.moduleId,
+    runtimeInstanceId: null,
     startAttempts: 0,
-    status: "disabled",
-    updatedAt: new Date(input.now),
+    status: "idle",
+    updatedAt: input.now,
   });
 }

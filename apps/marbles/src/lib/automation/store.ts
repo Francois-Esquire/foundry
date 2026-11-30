@@ -1,6 +1,6 @@
-import { RecordsGate } from "~/lib/events/records";
-import { storableJson } from "~/lib/state/json";
-import type { AutomationRecord } from "./service";
+import type { AutomationRecord } from "~/lib/automation";
+import { RecordsGate } from "~/lib/events/records-gate";
+import { storableJson } from "~/lib/shared/json-data";
 
 export interface AutomationStore extends AutomationView {
   close(): Promise<void>;

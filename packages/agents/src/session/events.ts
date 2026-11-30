@@ -1,34 +1,19 @@
 import type {
+  AgentApprovalRequest,
+  DeferredQuestionRequest,
+  HarnessActivityEvent,
+  HarnessToolEvent,
+} from "@foundry/core/agents";
+import type {
   InferGenerateOutput,
   InferStreamOutput,
   Output,
   StreamTextResult,
   ToolSet,
 } from "ai";
+import type { SessionMessage, SessionUsage, ToolProvenance } from "../schema";
 
-import type { Capability } from "../authorization/capability";
-import type {
-  HarnessActivityEvent,
-  HarnessToolEvent,
-} from "../harness/turn-driver";
-import type {
-  SessionMessage,
-  SessionPart,
-  SessionUsage,
-  ToolProvenance,
-} from "./types";
-
-export interface AgentApprovalRequest {
-  activityId?: string;
-  agentGeneration?: number;
-  agentId?: string;
-  approvalId: string;
-  capability: Capability;
-  input: unknown;
-  signature?: string;
-  toolCallId: string;
-  toolName: string;
-}
+export type { AgentApprovalRequest, SessionInput } from "@foundry/core/agents";
 
 export interface AgentApprovalResponse {
   approvalId: string;
@@ -37,11 +22,17 @@ export interface AgentApprovalResponse {
   scope?: "once" | "always";
 }
 
-export type SessionTurnOutcome = "complete" | "awaiting-approval" | "failed";
+export type SessionTurnOutcome =
+  | "complete"
+  | "awaiting-approval"
+  | "awaiting-question"
+  | "yielded"
+  | "failed";
 
 export type SessionEvent =
   | { type: "harness-activity"; event: HarnessActivityEvent }
   | { type: "harness-tool"; event: HarnessToolEvent }
+  | ({ type: "harness-question-request" } & DeferredQuestionRequest)
   | { type: "text-delta"; delta: string }
   | { type: "reasoning-delta"; delta: string }
   | {
@@ -68,6 +59,7 @@ export interface StreamHandlers {
   onFinish?: (event: { message: SessionMessage; usage: SessionUsage }) => void;
   onHarnessActivity?: (event: HarnessActivityEvent) => void;
   onHarnessTool?: (event: HarnessToolEvent) => void;
+  onQuestionRequest?: (event: DeferredQuestionRequest) => void;
   onReasoning?: (delta: string) => void;
   onText?: (delta: string) => void;
   onToolCall?: (event: {
@@ -84,8 +76,6 @@ export interface StreamHandlers {
   }) => void;
 }
 
-export type SessionInput = string | { parts: SessionPart[] };
-
 export interface SessionStream<OUTPUT extends Output.Output = never>
   extends AsyncIterable<SessionEvent> {
   readonly message: Promise<SessionMessage>;
@@ -97,4 +87,10 @@ export interface SessionStream<OUTPUT extends Output.Output = never>
   >;
   readonly text: Promise<string>;
   readonly usage: Promise<SessionUsage>;
+}
+
+export interface ToolCallResult {
+  readonly isError?: boolean;
+  readonly output: unknown;
+  readonly toolCallId: string;
 }

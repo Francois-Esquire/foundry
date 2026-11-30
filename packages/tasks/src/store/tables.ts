@@ -1,3 +1,5 @@
+import type { Revision } from "@foundry/lib/revision";
+import type { Timestamp } from "@foundry/lib/time";
 import {
   index,
   integer,
@@ -11,22 +13,27 @@ import { TASK_STATUSES } from "../schema";
 export const tasks = sqliteTable(
   "tasks",
   {
-    createdAt: text("created_at").notNull(),
+    createdAt: integer("created_at").$type<Timestamp>().notNull(),
     description: text("description"),
     id: text("id").$type<TaskId>().notNull(),
     metadata: text("metadata", { mode: "json" }).$type<JsonObject>().notNull(),
     parentId: text("parent_id").$type<TaskId>(),
+    path: text("path").notNull(),
     position: integer("position").notNull(),
+    revision: integer("revision").$type<Revision>().notNull(),
     scope: text("scope").notNull(),
-    settledAt: text("settled_at"),
+    settledAt: integer("settled_at").$type<Timestamp>(),
     status: text("status", { enum: TASK_STATUSES }).notNull(),
     tags: text("tags", { mode: "json" }).$type<readonly string[]>().notNull(),
     title: text("title").notNull(),
-    updatedAt: text("updated_at").notNull(),
+    updatedAt: integer("updated_at").$type<Timestamp>().notNull(),
   },
   (table) => [
     primaryKey({ columns: [table.scope, table.id] }),
     index("tasks_scope_position").on(table.scope, table.position),
+    index("tasks_scope_parent").on(table.scope, table.parentId),
+    index("tasks_scope_path").on(table.scope, table.path),
+    index("tasks_scope_status").on(table.scope, table.status),
   ]
 );
 
@@ -41,5 +48,11 @@ export const taskDependencies = sqliteTable(
   (table) => [
     primaryKey({ columns: [table.scope, table.taskId, table.dependsOnId] }),
     index("task_dependencies_scope_position").on(table.scope, table.position),
+    index("task_dependencies_scope_depends_on").on(
+      table.scope,
+      table.dependsOnId
+    ),
   ]
 );
+
+export const taskTables = [tasks, taskDependencies] as const;

@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve as resolvePath } from "node:path";
-import { thisProcess } from "@foundry/lib/process-identity";
+import { thisProcess } from "@foundry/lib/node/process-identity";
 import type { TaskEvent } from "@foundry/tasks";
 import { Tasks } from "@foundry/tasks";
 import { sql } from "drizzle-orm";
@@ -15,11 +15,12 @@ import {
   it,
   vi,
 } from "vitest";
-import { DatabaseChangeLog } from "~/database/changes";
+import { ChangeRecorder, DatabaseChangeLog } from "~/database/changes";
 import { openDatabase } from "~/database/open";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
+import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import type { Engine } from "~/lib/engine";
-import { DELIVERY_POLL_MS, Delivery, retryDelay } from "~/lib/events/delivery";
+import { DELIVERY_POLL_MS, Delivery, retryDelay } from "~/lib/events";
 import type { ChangeLog } from "~/lib/events/log";
 import { CHANGE_BATCH, MemoryChangeLog } from "~/lib/events/log";
 import type { WorkspaceRecords } from "~/lib/events/records";
@@ -104,7 +105,7 @@ async function places(
 async function storedTitles(state: string): Promise<string[]> {
   const records = machine.records(state);
   try {
-    return (await records.taskStore.snapshot()).tasks.map((task) => task.title);
+    return (await records.taskStore.list()).map((task) => task.title);
   } finally {
     await records.close();
   }
@@ -511,17 +512,9 @@ describe("observing tasks", () => {
     await engine.start();
     const a = await tasks.create({ title: "A" });
     const b = await tasks.create({ title: "B" });
-    await tasks.change({
-      operations: [
-        { dependsOn: { id: b.id }, kind: "dependency.add", task: { id: a.id } },
-      ],
-    });
-    await tasks.change({
-      operations: [
-        { kind: "task.set_status", status: "open", task: { id: a.id } },
-      ],
-    });
-    await tasks.remove(a.id);
+    await tasks.addDependency(a.id, b.id);
+    await tasks.update(a.id, { status: "open" });
+    await tasks.delete(a.id);
     await vi.waitFor(() => expect(seen).toHaveLength(4));
     await engine.stop();
 
@@ -844,13 +837,14 @@ describe("delivery lifecycle", () => {
     await new Tasks({ store: second.taskStore }).create({
       title: "From second",
     });
-    expect(
-      (await first.taskStore.snapshot()).tasks.map((task) => task.title)
-    ).toEqual(["From first", "From second"]);
+    expect((await first.taskStore.list()).map((task) => task.title)).toEqual([
+      "From first",
+      "From second",
+    ]);
 
     await shutDown(first);
-    await expect(first.taskStore.snapshot()).rejects.toThrow(CLOSED);
-    expect((await second.taskStore.snapshot()).tasks).toHaveLength(2);
+    await expect(first.taskStore.list()).rejects.toThrow(CLOSED);
+    expect(await second.taskStore.list()).toHaveLength(2);
   });
 
   it("stopping waits for the running handler before delivery is given up", async () => {
@@ -1104,11 +1098,12 @@ describe("delivery across processes", () => {
       script,
       `import { openDatabase } from ${JSON.stringify(resolvePath("src/database/open.ts"))};
 import { DatabaseWorkspaceRecords } from ${JSON.stringify(resolvePath("src/database/tasks.ts"))};
-import { Delivery } from ${JSON.stringify(resolvePath("src/lib/events/delivery.ts"))};
+import { NODE_OWNER_LIVENESS } from ${JSON.stringify(resolvePath("src/host/liveness.ts"))};
+import { Delivery } from ${JSON.stringify(resolvePath("src/lib/events/index.ts"))};
 import { TASKS } from ${JSON.stringify(resolvePath("src/lib/events/source.ts"))};
 const opened = await openDatabase(${JSON.stringify(machine.database.file)});
 if (opened === undefined) throw new Error("no database");
-const records = new DatabaseWorkspaceRecords({ database: opened.database, scope: ${JSON.stringify(basename(state))} });
+const records = new DatabaseWorkspaceRecords({ liveness: NODE_OWNER_LIVENESS, database: opened.database, scope: ${JSON.stringify(basename(state))} });
 const delivery = new Delivery({ print: () => undefined, records });
 // Its handler never completes: the process dies holding the fact.
 delivery.observe(TASKS, () => { process.stdout.write("handling\\n"); return new Promise(() => undefined); }, { name: "notify" });
@@ -1170,9 +1165,10 @@ setInterval(() => undefined, 1000);
       script,
       `import { openDatabase } from ${JSON.stringify(resolvePath("src/database/open.ts"))};
 import { DatabaseWorkspaceRecords } from ${JSON.stringify(resolvePath("src/database/tasks.ts"))};
+import { NODE_OWNER_LIVENESS } from ${JSON.stringify(resolvePath("src/host/liveness.ts"))};
 const opened = await openDatabase(${JSON.stringify(machine.database.file)});
 if (opened === undefined) throw new Error("no database");
-const records = new DatabaseWorkspaceRecords({ database: opened.database, scope: ${JSON.stringify(basename(state))} });
+const records = new DatabaseWorkspaceRecords({ liveness: NODE_OWNER_LIVENESS, database: opened.database, scope: ${JSON.stringify(basename(state))} });
 if ((await records.claimDelivery()) !== undefined) throw new Error("not claimed");
 process.stdout.write("held\\n");
 setInterval(() => undefined, 1000);
@@ -1319,6 +1315,7 @@ describe("an engine that observes nothing", () => {
     }
     const recordsA = new DatabaseWorkspaceRecords({
       database: elsewhere.database,
+      liveness: NODE_OWNER_LIVENESS,
       scope: basename(state),
     });
     const recordsB = machine.records(state);
@@ -1907,7 +1904,7 @@ describe("the delivery timer", () => {
     const script = join(dir, "never-stopped.ts");
     writeFileSync(
       script,
-      `import { Delivery } from ${JSON.stringify(resolvePath("src/lib/events/delivery.ts"))};
+      `import { Delivery } from ${JSON.stringify(resolvePath("src/lib/events/index.ts"))};
 import { MemoryWorkspaceRecords } from ${JSON.stringify(resolvePath("src/lib/events/records.ts"))};
 import { TASKS } from ${JSON.stringify(resolvePath("src/lib/events/source.ts"))};
 const delivery = new Delivery({ print: () => undefined, records: new MemoryWorkspaceRecords() });
@@ -2100,3 +2097,33 @@ it("compacts a memory log that retains more changes than a call takes arguments"
   const [next] = await log.read({ after: 0, limit: 1, source: "tasks" });
   expect(next?.position).toBe(3);
 }, 60_000);
+
+it("resolves injected change causes after await in concurrent callers", async () => {
+  const state = machine.workspace();
+  const context = new AsyncLocalStorage<string>();
+  const changes = new ChangeRecorder(basename(state), {
+    causingRun: () => context.getStore(),
+  });
+  const records = new DatabaseWorkspaceRecords({
+    changes,
+    database: machine.database.database,
+    liveness: NODE_OWNER_LIVENESS,
+    scope: basename(state),
+  });
+  try {
+    const tasks = new Tasks({ store: records.taskStore });
+    await Promise.all(
+      ["first", "second"].map((id) =>
+        context.run(id, async () => {
+          await Promise.resolve();
+          await tasks.create({ title: id });
+        })
+      )
+    );
+    expect(
+      (await machine.changes(state)).map((change) => change.runId).sort()
+    ).toEqual(["first", "second"]);
+  } finally {
+    await records.close();
+  }
+});

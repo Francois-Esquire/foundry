@@ -1,11 +1,12 @@
-import { anthropic } from "./providers/anthropic";
-import { openai } from "./providers/openai";
-import { usage as shared } from "./usage";
-
-shared.use(anthropic);
-shared.use(openai);
-
-export type { BillingAccountOptions } from "./billing";
+export type {
+  BillingAccountOptions,
+  BillingReadRuntime,
+  ManagedBilling,
+  MeteredAccountOptions,
+  SpendReading,
+} from "./billing-account";
+// biome-ignore lint/performance/noBarrelFile: This is the exported @foundry/usage public API.
+export { billingAccount, meteredAccount } from "./billing-account";
 export type {
   Charge,
   Consumption,
@@ -24,15 +25,28 @@ export type {
   SpendCap,
   Window,
 } from "./limit";
-export type { Identity, ProviderDetails, Snapshot } from "./snapshot";
+export type {
+  CostBreakdown,
+  CostUsageCounts,
+  ModelCosts,
+  ModelCostTier,
+} from "./pricing";
+export { costFromUsage } from "./pricing";
+export type {
+  BillingModel,
+  Identity,
+  ProviderDetails,
+  Snapshot,
+} from "./snapshot";
 export type {
   Account,
+  AccountCallOptions,
   Budget,
   DurationText,
   Provider,
   QueryAllOptions,
   QueryOptions,
   Usage,
+  UsageOptions,
 } from "./usage";
-// biome-ignore lint/performance/noBarrelFile: This is the exported @foundry/usage public API.
-export { usage } from "./usage";
+export { createUsage } from "./usage";

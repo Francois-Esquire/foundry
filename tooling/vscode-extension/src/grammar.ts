@@ -1,4 +1,6 @@
 import { HIGHLIGHT_SCOPES as SCOPE } from "@foundry/prompts";
+import { CLAUDE_CODE_COMMANDS } from "@foundry/prompts/providers/claude-code";
+import { PI_COMMANDS } from "@foundry/prompts/providers/pi";
 
 type Rule = Record<string, unknown>;
 
@@ -11,60 +13,6 @@ const OPENING = "\\G\\s*";
 const QUALIFIER = "((?:[$_A-Za-z][$\\w]*\\s*\\??\\.\\s*)+)";
 const SCHEMA =
   "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json";
-
-const CLAUDE_CODE_COMMANDS = [
-  "add-dir",
-  "agents",
-  "clear",
-  "compact",
-  "config",
-  "context",
-  "cost",
-  "doctor",
-  "exit",
-  "export",
-  "fast",
-  "help",
-  "hooks",
-  "init",
-  "login",
-  "logout",
-  "mcp",
-  "memory",
-  "model",
-  "permissions",
-  "plugin",
-  "pr-comments",
-  "resume",
-  "review",
-  "rewind",
-  "status",
-  "terminal-setup",
-  "usage",
-  "vim",
-];
-const PI_COMMANDS = [
-  "changelog",
-  "clear",
-  "compact",
-  "copy",
-  "exit",
-  "export",
-  "fork",
-  "hotkeys",
-  "login",
-  "logout",
-  "model",
-  "name",
-  "new",
-  "quit",
-  "reload",
-  "resume",
-  "session",
-  "settings",
-  "share",
-  "tree",
-];
 
 const listed = (names: readonly string[]): string =>
   `(?:${names.join("|")})${NAME_END}`;
@@ -127,6 +75,18 @@ const prompt: Rule = {
       match: `${BOUNDARY}@(?:(?!\\$\\{)[^\\s\`"'])*?(?:(?!\\$\\{)[^\\s\`"'${TRAILING}])(?=[${TRAILING}]*(?:[\\s\`"']|\\$\\{|$))`,
       name: SCOPE.file,
     },
+    "foundry-message": {
+      patterns: [
+        { match: "\\$\\$(?!\\{)", name: SCOPE.escape },
+        { include: "#agent-mention" },
+        { include: "#file-mention" },
+        {
+          match: `${BOUNDARY}\\$(?:ARGUMENTS(?![\\w\\[])|ARGUMENTS\\[\\d+\\]|\\d+(?!\\w)|[A-Z][A-Z0-9_]*(?![\\w-]))`,
+          name: SCOPE.argument,
+        },
+        { match: `${BOUNDARY}\\$${NAME}(?!/)`, name: SCOPE.skill },
+      ],
+    },
     "inline-shell": {
       match: `${BOUNDARY}!\`\\s*+[^\\s\`][^\`]*+\``,
       name: SCOPE.shell,
@@ -147,6 +107,7 @@ const prompt: Rule = {
 };
 
 interface DialectRules {
+  readonly bareTemplate?: boolean;
   readonly member: string;
   opening(closing: string): Rule[];
   readonly template: { readonly literal: Rule[]; readonly quoted: Rule[] };
@@ -176,6 +137,21 @@ const DIALECTS: Record<string, DialectRules> = {
     ],
     template: { literal: [], quoted: [] },
   },
+  foundry: {
+    bareTemplate: true,
+    member: "prompt",
+    opening: () => [opening(`/${NAME}(?!/)`, SCOPE.command)],
+    template: {
+      literal: [
+        { include: "text.prompt#escaped-variable" },
+        { include: "text.prompt#escaped-inline-shell" },
+      ],
+      quoted: [
+        { include: "text.prompt#variable" },
+        { include: "text.prompt#inline-shell" },
+      ],
+    },
+  },
   pi: {
     member: "pi",
     opening: (closing) => [
@@ -197,8 +173,11 @@ function typescript(): Rule {
   };
   const patterns: Rule[] = [];
   for (const [id, dialect] of Object.entries(DIALECTS)) {
+    const templatePrefix = dialect.bareTemplate
+      ? `(?:\\b${QUALIFIER}|\\b)`
+      : `\\b${QUALIFIER}`;
     repository[`${id}-template`] = {
-      begin: `\\b${QUALIFIER}(${dialect.member})\\s*(\`)`,
+      begin: `${templatePrefix}(${dialect.member})\\s*(\`)`,
       beginCaptures: {
         1: { name: "variable.other.object.ts" },
         2: { name: "entity.name.function.tagged-template.ts" },

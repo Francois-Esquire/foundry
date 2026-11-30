@@ -1,4 +1,3 @@
-import { sameInstance } from "@foundry/lib/instance-identity";
 import type { JsonValue } from "@foundry/lib/json";
 import {
   Clock,
@@ -6,7 +5,7 @@ import {
   Effect,
   ExecutionStrategy,
   type Exit,
-  type Fiber,
+  Fiber,
   Schedule,
   Scope,
 } from "effect";
@@ -26,18 +25,14 @@ import {
 import { type Ledger, retryOnConflict } from "./ledger";
 import type { RunContext, RunHandler } from "./service";
 import type { Settlement } from "./settlement";
-import { availableAt, starting } from "./transitions";
+import { renewLease } from "./stateless";
+import { availableAt, heldBy, leaseExpiry, starting } from "./transitions";
 
 const LOOP_RETRY_MS = 1000;
 
 const settleRetries = Schedule.exponential(Duration.millis(50)).pipe(
   Schedule.intersect(Schedule.recurs(6))
 );
-
-const heldBy = (run: Run | undefined, lease: Lease): run is Run =>
-  run?.state.kind === "running" &&
-  run.state.lease.claimedAt === lease.claimedAt &&
-  sameInstance(run.state.lease.owner, lease.owner);
 
 const withTimeout =
   (timeoutMs: number | undefined) =>
@@ -55,14 +50,39 @@ const withTimeout =
 export interface DispatcherOptions {
   readonly capacity: Capacity;
   readonly handlers: ReadonlyMap<string, RunHandler>;
+  readonly leaseHeartbeatMs?: number;
+  readonly leaseTtlMs?: number;
   readonly ledger: Ledger;
   readonly self: QueueOwner;
   readonly settlement: Settlement;
 }
 
+const resolveHeartbeatIntervalMs = (
+  leaseTtlMs: number | undefined,
+  leaseHeartbeatMs: number | undefined
+): number | undefined => {
+  if (
+    leaseTtlMs === undefined ||
+    !Number.isFinite(leaseTtlMs) ||
+    leaseTtlMs <= 0
+  ) {
+    return undefined;
+  }
+  const defaultIntervalMs = Math.max(1, Math.floor(leaseTtlMs / 3));
+  if (leaseHeartbeatMs !== undefined) {
+    if (!Number.isFinite(leaseHeartbeatMs) || leaseHeartbeatMs <= 0) {
+      return undefined;
+    }
+    return leaseHeartbeatMs < leaseTtlMs ? leaseHeartbeatMs : defaultIntervalMs;
+  }
+  return defaultIntervalMs;
+};
+
 export const makeDispatcher = ({
   capacity,
   handlers,
+  leaseHeartbeatMs,
+  leaseTtlMs,
   ledger,
   self,
   settlement,
@@ -85,11 +105,24 @@ export const makeDispatcher = ({
             const run = yield* store.getRun(runId);
             if (heldBy(run, lease)) {
               const now = yield* Clock.currentTimeMillis;
+              const expiresAt = leaseExpiry(now, leaseTtlMs);
+              const state =
+                expiresAt === undefined
+                  ? run.state
+                  : {
+                      ...run.state,
+                      lease: { ...run.state.lease, expiresAt },
+                    };
               yield* commit(now, {
                 facts: [],
                 write: {
                   runs: [
-                    { ...run, checkpoint: value, revision: run.revision + 1 },
+                    {
+                      ...run,
+                      checkpoint: value,
+                      revision: run.revision + 1,
+                      state,
+                    },
                   ],
                 },
               });
@@ -195,7 +228,11 @@ export const makeDispatcher = ({
     const execute = (job: Job, run: Run, lease: Lease, handler: RunHandler) =>
       Effect.gen(function* () {
         const controller = new AbortController();
-        const exit = yield* contextFor(job, run, lease, controller.signal).pipe(
+        const heartbeatIntervalMs = resolveHeartbeatIntervalMs(
+          leaseTtlMs,
+          leaseHeartbeatMs
+        );
+        const runHandler = contextFor(job, run, lease, controller.signal).pipe(
           Effect.mapError(
             (error): ErrorShape => ({ message: String(error), name: "store" })
           ),
@@ -205,9 +242,51 @@ export const makeDispatcher = ({
             )
           ),
           withTimeout(job.policy.timeoutMs),
-          Effect.interruptible,
-          Effect.exit
+          Effect.interruptible
         );
+        const heartbeat = (
+          ttlMs: number,
+          intervalMs: number,
+          handlerFiber: Fiber.RuntimeFiber<RunOutcome, ErrorShape>
+        ) =>
+          Effect.gen(function* () {
+            for (;;) {
+              yield* Effect.sleep(Duration.millis(intervalMs));
+              const renewed = yield* renewLease(store, run.id, lease, {
+                leaseTtlMs: ttlMs,
+              }).pipe(
+                Effect.map((next) => ({ kind: "ok" as const, next })),
+                Effect.catchAll((error) =>
+                  Effect.as(
+                    Effect.logWarning("lease heartbeat failed", error),
+                    { kind: "retry" as const }
+                  )
+                )
+              );
+              if (renewed.kind === "ok" && renewed.next === undefined) {
+                yield* Effect.sync(() => {
+                  controller.abort(new Error(`lease lost for run ${run.id}`));
+                });
+                yield* Fiber.interruptFork(handlerFiber);
+                return;
+              }
+            }
+          }).pipe(Effect.interruptible);
+        const exit = yield* heartbeatIntervalMs === undefined ||
+        leaseTtlMs === undefined
+          ? Effect.exit(runHandler)
+          : Effect.acquireUseRelease(
+              Effect.fork(runHandler),
+              (handlerFiber) =>
+                Effect.acquireUseRelease(
+                  Effect.fork(
+                    heartbeat(leaseTtlMs, heartbeatIntervalMs, handlerFiber)
+                  ),
+                  () => Fiber.await(handlerFiber),
+                  (heartbeatFiber) => Fiber.interrupt(heartbeatFiber)
+                ),
+              (handlerFiber) => Fiber.interrupt(handlerFiber)
+            );
         yield* mutate(settle(run.id, lease, exit)).pipe(
           Effect.uninterruptible,
           Effect.tapError((error) =>
@@ -235,7 +314,9 @@ export const makeDispatcher = ({
 
     const start = (job: Job, run: Run, handler: RunHandler, now: Instant) =>
       Effect.gen(function* () {
+        const expiresAt = leaseExpiry(now, leaseTtlMs);
         const { active, change, running } = starting({
+          ...(expiresAt === undefined ? {} : { expiresAt }),
           job,
           now,
           owner: self,

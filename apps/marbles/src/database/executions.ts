@@ -3,32 +3,33 @@ import {
   type ProcessIdentity,
   sameProcess,
 } from "@foundry/lib/process-identity";
+import type { SqliteDatabase } from "@foundry/lib/sqlite";
 import type { Job, Run } from "@foundry/queue";
 import { queueJobs, queueRuns } from "@foundry/queue/store/tables";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { asBusy } from "~/database/busy";
 import { inList } from "~/database/lists";
-import type { StoreDatabase } from "~/database/open";
 import {
   marblesExecutionGaps,
   marblesExecutionObservations,
   marblesExecutions,
 } from "~/database/tables";
-import { RecordsGate } from "~/lib/events/records";
+import type { StoreDatabase } from "~/database/types";
+import { RecordsGate } from "~/lib/events/records-gate";
 import type {
   ExecutionObservation,
   ExecutionRun,
   RetentionGap,
   StoredAnnex,
-} from "~/lib/execution-record";
-import { annexOf, executionOf } from "~/lib/execution-record";
-import type { ExecutionStore, Removal } from "~/lib/execution-store";
+} from "~/lib/executions/record";
+import { annexOf, executionOf } from "~/lib/executions/record";
+import type { ExecutionStore, Removal } from "~/lib/executions/store";
 import {
   storedObservation,
   storedProgress,
   storedRetentionGap,
   withRemovals,
-} from "~/lib/execution-store";
+} from "~/lib/executions/store";
 
 export interface DatabaseExecutionStoreOptions {
   readonly database: StoreDatabase;
@@ -210,7 +211,7 @@ async function gapsIn(
 }
 
 export async function removeAnnexes(
-  database: Queries,
+  database: Pick<SqliteDatabase, "delete">,
   scope: string,
   ids: readonly string[]
 ): Promise<void> {

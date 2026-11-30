@@ -2,18 +2,31 @@ import type { Page, PageInput } from "@foundry/core/pagination";
 import { pageLimit, sliceRanked } from "@foundry/lib/pagination";
 import { ownedWrite } from "@foundry/lib/plain-json";
 import { Turns } from "@foundry/lib/turns";
+import { WorkspaceConflictError } from "../errors";
 import type {
   WorkspaceEntry,
   WorkspaceEntryId,
   WorkspaceId,
   WorkspaceRegistration,
-} from "../types";
+} from "../schema";
 import type {
+  EntryCountQuery,
+  EntryPageQuery,
   WorkspaceSave,
+  WorkspaceSelector,
   WorkspaceStore,
   WorkspaceStoreWrite,
 } from "./index";
-import { byCodePoint, byPathThenId, pageInputOf, pageOffset } from "./order";
+import {
+  assertWritePreconditions,
+  byCodePoint,
+  byCodePointPathThenId,
+  byPathThenId,
+  entryCountQueryOf,
+  entryPageQueryOf,
+  pageInputOf,
+  pageOffset,
+} from "./order";
 
 const REENTRY =
   "MemoryWorkspaceStore was called from inside its own transaction; use the view passed to the transaction's work instead";
@@ -44,16 +57,34 @@ export class MemoryWorkspaceStore implements WorkspaceStore {
               storage.apply(copy);
             })
           ),
-        findWorkspaceByPath: (path) =>
-          onStaged((storage) => storage.findWorkspaceByPath(path)),
-        findWorkspaceBySourceId: (sourceId) =>
-          onStaged((storage) => storage.findWorkspaceBySourceId(sourceId)),
+        countEntries: (workspaceId, query) => {
+          let owned: EntryCountQuery;
+          try {
+            owned = entryCountQueryOf(query);
+          } catch (error) {
+            return Promise.reject(error);
+          }
+          return onStaged((storage) =>
+            storage.countEntries(workspaceId, owned)
+          );
+        },
         getEntry: (workspaceId, entryId) =>
           onStaged((storage) => storage.getEntry(workspaceId, entryId)),
-        getWorkspace: (workspaceId) =>
-          onStaged((storage) => storage.getWorkspace(workspaceId)),
+        getWorkspace: (selector) =>
+          onStaged((storage) => storage.getWorkspace(selector)),
         listEntries: (workspaceId) =>
           onStaged((storage) => storage.listEntries(workspaceId)),
+        listEntriesPage: (workspaceId, input) => {
+          let query: EntryPageQuery;
+          try {
+            query = entryPageQueryOf(input);
+          } catch (error) {
+            return Promise.reject(error);
+          }
+          return onStaged((storage) =>
+            storage.listEntriesPage(workspaceId, query)
+          );
+        },
         listWorkspaces: (input) =>
           onStaged((storage) => storage.listWorkspaces(input)),
       };
@@ -68,19 +99,9 @@ export class MemoryWorkspaceStore implements WorkspaceStore {
   }
 
   getWorkspace(
-    workspaceId: WorkspaceId
+    selector: WorkspaceSelector
   ): Promise<WorkspaceRegistration | null> {
-    return this.inTurn((storage) => storage.getWorkspace(workspaceId));
-  }
-
-  findWorkspaceByPath(path: string): Promise<WorkspaceRegistration | null> {
-    return this.inTurn((storage) => storage.findWorkspaceByPath(path));
-  }
-
-  findWorkspaceBySourceId(
-    sourceId: string
-  ): Promise<WorkspaceRegistration | null> {
-    return this.inTurn((storage) => storage.findWorkspaceBySourceId(sourceId));
+    return this.inTurn((storage) => storage.getWorkspace(selector));
   }
 
   listWorkspaces(
@@ -104,6 +125,34 @@ export class MemoryWorkspaceStore implements WorkspaceStore {
 
   listEntries(workspaceId: WorkspaceId): Promise<readonly WorkspaceEntry[]> {
     return this.inTurn((storage) => storage.listEntries(workspaceId));
+  }
+
+  listEntriesPage(
+    workspaceId: WorkspaceId,
+    input?: EntryPageQuery
+  ): Promise<Page<WorkspaceEntry, number>> {
+    let query: EntryPageQuery;
+    try {
+      query = entryPageQueryOf(input);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return this.inTurn((storage) =>
+      storage.listEntriesPage(workspaceId, query)
+    );
+  }
+
+  countEntries(
+    workspaceId: WorkspaceId,
+    query?: EntryCountQuery
+  ): Promise<number> {
+    let owned: EntryCountQuery;
+    try {
+      owned = entryCountQueryOf(query);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return this.inTurn((storage) => storage.countEntries(workspaceId, owned));
   }
 
   private inTurn<R>(answer: (storage: Storage) => R): Promise<R> {
@@ -137,6 +186,18 @@ class Storage {
 
   apply(write: WorkspaceStoreWrite): void {
     if (write.workspace === undefined) {
+      if (write.expectedRevision !== undefined) {
+        const current = this.workspaces.get(write.removeWorkspace);
+        if (
+          current === undefined ||
+          current.revision !== write.expectedRevision
+        ) {
+          throw new WorkspaceConflictError(
+            write.removeWorkspace,
+            "Workspace changed before removal"
+          );
+        }
+      }
       this.workspaces.delete(write.removeWorkspace);
       this.entries.delete(write.removeWorkspace);
     } else {
@@ -146,6 +207,25 @@ class Storage {
 
   private save(write: WorkspaceSave): void {
     const { workspace } = write;
+    if (write.createOnly === true) {
+      if (this.hasConflictingWorkspace(workspace)) {
+        throw new WorkspaceConflictError(
+          workspace.id,
+          "Workspace already exists"
+        );
+      }
+    } else if (write.expectedRevision !== undefined) {
+      const current = this.workspaces.get(workspace.id);
+      if (
+        current === undefined ||
+        current.revision !== write.expectedRevision
+      ) {
+        throw new WorkspaceConflictError(
+          workspace.id,
+          "Workspace changed before commit"
+        );
+      }
+    }
     const puts = write.putEntries ?? [];
     const changed = new Map<
       WorkspaceId,
@@ -173,17 +253,19 @@ class Storage {
     }
   }
 
-  getWorkspace(workspaceId: WorkspaceId): WorkspaceRegistration | null {
-    const workspace = this.workspaces.get(workspaceId);
-    return workspace ? structuredClone(workspace) : null;
-  }
-
-  findWorkspaceByPath(path: string): WorkspaceRegistration | null {
-    return this.oldest((workspace) => workspace.source.path === path);
-  }
-
-  findWorkspaceBySourceId(sourceId: string): WorkspaceRegistration | null {
-    return this.oldest((workspace) => workspace.source.sourceId === sourceId);
+  getWorkspace(selector: WorkspaceSelector): WorkspaceRegistration | null {
+    if (typeof selector === "string") {
+      const workspace = this.workspaces.get(selector);
+      return workspace ? structuredClone(workspace) : null;
+    }
+    if ("path" in selector) {
+      return this.oldest(
+        (workspace) => workspace.source.path === selector.path
+      );
+    }
+    return this.oldest(
+      (workspace) => workspace.source.sourceId === selector.sourceId
+    );
   }
 
   listWorkspaces(
@@ -214,6 +296,57 @@ class Storage {
       .map((entry) => structuredClone(entry));
   }
 
+  listEntriesPage(
+    workspaceId: WorkspaceId,
+    input: EntryPageQuery = {}
+  ): Page<WorkspaceEntry, number> {
+    const limit = pageLimit(input.limit);
+    const offset = pageOffset(input.cursor);
+    const ranked = [...(this.entries.get(workspaceId)?.values() ?? [])]
+      .filter((entry) => input.type === undefined || entry.type === input.type)
+      .sort(byCodePointPathThenId);
+    const page = sliceRanked(ranked, limit, offset);
+    return {
+      ...page,
+      items: page.items.map((entry) => structuredClone(entry)),
+    };
+  }
+
+  countEntries(workspaceId: WorkspaceId, query: EntryCountQuery = {}): number {
+    const bucket = this.entries.get(workspaceId);
+    if (bucket === undefined) {
+      return 0;
+    }
+    if (query.type === undefined) {
+      return bucket.size;
+    }
+    let total = 0;
+    for (const entry of bucket.values()) {
+      if (entry.type === query.type) {
+        total += 1;
+      }
+    }
+    return total;
+  }
+
+  private hasConflictingWorkspace(workspace: WorkspaceRegistration): boolean {
+    if (this.workspaces.has(workspace.id)) {
+      return true;
+    }
+    for (const existing of this.workspaces.values()) {
+      if (existing.source.path === workspace.source.path) {
+        return true;
+      }
+      if (
+        workspace.source.sourceId !== null &&
+        existing.source.sourceId === workspace.source.sourceId
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private oldest(
     matches: (workspace: WorkspaceRegistration) => boolean
   ): WorkspaceRegistration | null {
@@ -233,6 +366,7 @@ function withOwnCopy(
   let copy: WorkspaceStoreWrite;
   try {
     copy = ownedWrite(write);
+    assertWritePreconditions(copy);
   } catch (error) {
     return Promise.reject(error);
   }
@@ -243,6 +377,6 @@ function byCreatedAtThenId(
   a: WorkspaceRegistration,
   b: WorkspaceRegistration
 ): number {
-  const byTime = a.createdAt.getTime() - b.createdAt.getTime();
+  const byTime = a.createdAt - b.createdAt;
   return byTime === 0 ? byCodePoint(a.id, b.id) : byTime;
 }

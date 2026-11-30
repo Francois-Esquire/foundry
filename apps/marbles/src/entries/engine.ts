@@ -1,19 +1,88 @@
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { createNodeMcpClient } from "@foundry/agents/node";
+import { stopOrphans } from "@foundry/lib/node/orphans";
+import { createModelsDevFeed } from "@foundry/usage/pricing";
 import { withWorkspaceDatabase } from "~/database/managed";
+import { installNodeContextRuntime } from "~/host/async-context";
+import { commandRunner } from "~/host/command";
+import { environmentSnapshot } from "~/host/environment";
+import { readFeedMedia, resolveFeedMedia } from "~/host/feed-media";
+import { guestAuth } from "~/host/guest/credentials";
+import { FIRST_PARTY_DRIVERS } from "~/host/guest/drivers";
+import { prepareGuest } from "~/host/guest/prepare";
+import { NODE_OWNER_LIVENESS } from "~/host/liveness";
+import { workspacePromptSources } from "~/host/prompt-sources";
+import { skillResolver } from "~/host/skills";
+import {
+  ensureWorktreeDir,
+  localWorkspaces,
+  nodeGitAt,
+} from "~/host/workspaces";
 import type { EngineOptions } from "~/lib/engine";
 import { Engine as LibEngine } from "~/lib/engine";
-import { inTurn } from "~/lib/in-turn";
+import { inTurn } from "~/lib/shared/in-turn";
+import { FileRunOutputSink } from "~/state/output";
+
+installNodeContextRuntime();
+
+function withNodeDefaults(
+  options: EngineOptions,
+  state: string | undefined
+): EngineOptions {
+  const home = options.home ?? homedir();
+  const environment = options.environment ?? environmentSnapshot();
+  const modelsDevUrl = Object.hasOwn(environment, "FOUNDRY_MODELS_DEV_URL")
+    ? environment.FOUNDRY_MODELS_DEV_URL
+    : undefined;
+  const outputSink =
+    options.outputSink ??
+    (state === undefined ? undefined : new FileRunOutputSink(state));
+  return {
+    commandRunner,
+    createMcpClient: createNodeMcpClient,
+    ensureWorktreeDir,
+    environment,
+    gitAt: nodeGitAt(options.git),
+    liveness: NODE_OWNER_LIVENESS,
+    promptSources: workspacePromptSources({ home }),
+    readFeedMedia,
+    resolveFeedMedia,
+    sandboxGuest: {
+      drivers: FIRST_PARTY_DRIVERS,
+      guestAuth,
+      prepareGuest,
+    },
+    skills: skillResolver({ home, workspace: options.root }),
+    stopOrphans,
+    workspaces: localWorkspaces(options.git ?? {}),
+    worktrees: Engine.worktreesFor(state),
+    ...options,
+    ...(outputSink === undefined ? {} : { outputSink }),
+    priceFeed:
+      options.priceFeed ??
+      createModelsDevFeed(
+        modelsDevUrl === undefined ? {} : { url: modelsDevUrl }
+      ),
+  };
+}
 
 export class Engine extends LibEngine {
   readonly #release: () => Promise<void>;
   #disposing: Promise<void> | undefined;
 
+  static override worktreesFor(state: string | undefined): string {
+    return join(state ?? join(tmpdir(), "marbles"), "worktrees");
+  }
+
   constructor(options: EngineOptions) {
     const { state } = LibEngine.persistence(options);
+    const withHostDefaults = withNodeDefaults(options, state);
     const kept =
       state === undefined
         ? undefined
-        : withWorkspaceDatabase({ ...options, state });
-    super(kept?.options ?? options);
+        : withWorkspaceDatabase({ ...withHostDefaults, state });
+    super(kept?.options ?? withHostDefaults);
     this.#release = kept?.release ?? (() => Promise.resolve());
   }
 

@@ -1,8 +1,12 @@
+import type {
+  HarnessActivity,
+  HarnessActivityEvent,
+} from "@foundry/core/agents";
+import type { SessionMessage } from "../schema";
+import { listActiveRoleMessages } from "../session/queries";
 import { Sessions } from "../session/sessions";
-import type { SessionMessage } from "../session/types";
 import type { SessionStore } from "../store";
 import { redactHarnessSummary } from "./permission";
-import type { HarnessActivity, HarnessActivityEvent } from "./turn-driver";
 
 export function reduceHarnessActivities(
   messages: readonly SessionMessage[]
@@ -36,7 +40,10 @@ export function createHarnessActivityRecorder(settings: {
   sessionId: string;
   store: SessionStore;
   onActivity?: (event: HarnessActivityEvent) => void | Promise<void>;
-}): (activity: HarnessActivity) => Promise<HarnessActivityEvent | undefined> {
+}): (
+  activity: HarnessActivity,
+  options?: { readonly expectedRevision?: number }
+) => Promise<HarnessActivityEvent | undefined> {
   let writes = activityWrites.get(settings.store);
   if (!writes) {
     writes = new Map();
@@ -44,14 +51,26 @@ export function createHarnessActivityRecorder(settings: {
   }
   const key = JSON.stringify([settings.sessionId, settings.harness]);
   const sharedWrites = writes;
-  return (activity) => {
+  return (activity, options) => {
     const pending = sharedWrites.get(key) ?? Promise.resolve();
     const write = pending.then(async () => {
-      const history = await settings.store.listMessages(settings.sessionId);
+      const history = await listActiveRoleMessages(
+        settings.store,
+        settings.sessionId,
+        "system"
+      );
       const previous = reduceHarnessActivities(history).find(
         (candidate) =>
           candidate.harness === settings.harness && candidate.id === activity.id
       );
+      if (
+        options?.expectedRevision !== undefined &&
+        (previous === undefined ||
+          previous.revision !== options.expectedRevision ||
+          !isActivityActive(previous))
+      ) {
+        return;
+      }
       if (previous && isLateProgress(previous, activity)) {
         return;
       }
@@ -79,6 +98,11 @@ export function createHarnessActivityRecorder(settings: {
       () => undefined
     );
     sharedWrites.set(key, settled);
+    settled.finally(() => {
+      if (sharedWrites.get(key) === settled) {
+        sharedWrites.delete(key);
+      }
+    });
     return write;
   };
 }

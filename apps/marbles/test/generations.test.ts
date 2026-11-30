@@ -8,16 +8,20 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { processAlive } from "@foundry/lib/process-identity";
+import { processAlive } from "@foundry/lib/node/process-identity";
 import { queueRuns } from "@foundry/queue/store/tables";
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readExecution } from "~/database/executions";
-import { GenerationRecords, readLiveGenerations } from "~/database/generations";
-import { readDatabase } from "~/database/open";
+import { GenerationRecords } from "~/database/generations";
+import {
+  readDatabase,
+  readLiveGenerations,
+  readStoredSchedules,
+  recordedWorkspaces,
+} from "~/database/open";
 import { marblesGenerations } from "~/database/tables";
-import { readStoredSchedules } from "~/database/triggers";
-import { recordedWorkspaces, WorkspaceRegistry } from "~/database/workspaces";
+import { WorkspaceRegistry } from "~/database/workspaces";
 import { stateDatabase } from "~/layout";
 import { connect, type MarblesClient } from "~/process/client";
 import {
@@ -27,7 +31,7 @@ import {
   startDaemon,
 } from "~/process/daemon";
 import { startedAt } from "~/process/spawned";
-import { readStatus } from "~/status/model";
+import { readStatus } from "~/process/status";
 import { exitedPid, seedExecution, withExecutions } from "./helpers/executions";
 import {
   type GenerationFiles as Fixture,
@@ -95,7 +99,7 @@ function moduleText(
   await new Promise((resolve) => setTimeout(resolve, 700));
   appendFileSync(${JSON.stringify(fixture.log)}, "tock " + process.pid + " " + Date.now() + "\\n");
 });
-schedule(tick).every("1s");`
+export const tickSchedule = schedule(tick).every("1s");`
       : "",
     asking
       ? `export const scheduledAsk = step("scheduled-ask").do(async ({ ask }) => {
@@ -104,7 +108,7 @@ schedule(tick).every("1s");`
   note("scheduled-answered");
   return answer;
 });
-schedule(scheduledAsk).every("1s");`
+export const scheduledAskSchedule = schedule(scheduledAsk).every("1s");`
       : "",
     holding
       ? `export const scheduledHold = step("scheduled-hold").do(async () => {
@@ -115,7 +119,7 @@ schedule(scheduledAsk).every("1s");`
   note("scheduled-held");
   return process.pid;
 });
-schedule(scheduledHold).every("1s");`
+export const scheduledHoldSchedule = schedule(scheduledHold).every("1s");`
       : "",
     suspending
       ? `export const scheduledLate = step("scheduled-late").do(async ({ ask }) => {
@@ -127,7 +131,7 @@ schedule(scheduledHold).every("1s");`
   note("scheduled-late-answered");
   return answer;
 });
-schedule(scheduledLate).every("1s");`
+export const scheduledLateSchedule = schedule(scheduledLate).every("1s");`
       : "",
     'export const crash = step("crash").do(() => process.exit(1));',
     `export const late = step("late").do(async ({ ask }) => {
@@ -145,7 +149,7 @@ schedule(scheduledLate).every("1s");`
     note("picky");
     return await ask.question({ title: "Picky?", choices: ["yes", "no"] });
   });`,
-    `observe(tasks, function seen(payload) {
+    `export const seenObserver = observe(tasks, function seen(payload) {
   for (const change of payload.tasks) {
     note("seen-" + (change.after?.title ?? "-"));
   }
@@ -208,7 +212,7 @@ function handClock(): DaemonClock & { advance(ms: number): void } {
 
 const failingStop = join(
   import.meta.dirname,
-  "helpers",
+  "fixtures",
   "generation-failing-stop.ts"
 );
 
@@ -227,7 +231,7 @@ async function crashableDaemon(options: Parameters<typeof moduleText>[2] = {}) {
   writeFileSync(fixture.source, moduleText(fixture, 0, options));
   const child = spawn(
     process.execPath,
-    [join(import.meta.dirname, "helpers", "daemon-process.ts")],
+    [join(import.meta.dirname, "fixtures", "daemon-process.ts")],
     { env: home.env, stdio: ["ignore", "pipe", "inherit"] }
   );
   home.track(child.pid, false);
@@ -936,7 +940,7 @@ describe("engine generations", () => {
           clock,
           generationEntry: join(
             import.meta.dirname,
-            "helpers",
+            "fixtures",
             "generation-failing-start.ts"
           ),
           print: (line) => lines.push(line),
@@ -980,7 +984,7 @@ describe("engine generations", () => {
           clock,
           generationEntry: join(
             import.meta.dirname,
-            "helpers",
+            "fixtures",
             "generation-throwing-start.ts"
           ),
           print: (line) => lines.push(line),
@@ -1053,7 +1057,7 @@ describe("engine generations", () => {
         daemon: {
           generationEntry: join(
             import.meta.dirname,
-            "helpers",
+            "fixtures",
             "generation-held-retire.ts"
           ),
           print: (line) => lines.push(line),
@@ -1084,7 +1088,7 @@ describe("engine generations", () => {
       daemon: {
         generationEntry: join(
           import.meta.dirname,
-          "helpers",
+          "fixtures",
           "generation-counting-take.ts"
         ),
         print: (line) => lines.push(line),
@@ -1136,7 +1140,7 @@ describe("engine generations", () => {
           clock,
           generationEntry: join(
             import.meta.dirname,
-            "helpers",
+            "fixtures",
             "generation-failing-handover.ts"
           ),
           print: (line) => lines.push(line),
@@ -1201,7 +1205,7 @@ describe("engine generations", () => {
         daemon: {
           generationEntry: join(
             import.meta.dirname,
-            "helpers",
+            "fixtures",
             "generation-failing-handover.ts"
           ),
         },
@@ -1231,7 +1235,7 @@ describe("engine generations", () => {
         daemon: {
           generationEntry: join(
             import.meta.dirname,
-            "helpers",
+            "fixtures",
             "generation-retiring-launch.ts"
           ),
         },
@@ -1531,7 +1535,7 @@ describe("engine generations", () => {
       daemon: {
         generationEntry: join(
           import.meta.dirname,
-          "helpers",
+          "fixtures",
           "generation-slow-unregister.ts"
         ),
         print: (line) => lines.push(line),
@@ -2154,7 +2158,7 @@ describe("engine generations", () => {
         daemon: {
           generationEntry: join(
             import.meta.dirname,
-            "helpers",
+            "fixtures",
             "generation-with-standin.ts"
           ),
         },

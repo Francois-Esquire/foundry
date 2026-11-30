@@ -1,30 +1,37 @@
 // biome-ignore lint/performance/noBarrelFile: This is the public package entry point for authoring imports.
 export { defineSkill } from "@foundry/agents/skills";
-export { Prompt, PromptError, prompts, ref } from "@foundry/prompts";
+export type { Prompt } from "@foundry/prompts";
+export { PromptError, prompt } from "@foundry/prompts";
 export type {
   CreateTaskInput,
   DepthOptions,
+  StartOptions,
   TagQuery,
   Task,
   TaskAvailability,
-  TaskChange,
-  TaskChangeResult,
   TaskDelta,
+  TaskDependenciesPatch,
   TaskEvent,
   TaskNode,
-  TaskOperation,
   TaskQuery,
-  TaskRef,
   TaskRelations,
   TaskStatus,
   TaskToken,
-  UpdateTaskInput,
+  TaskUpdateEntry,
+  TaskUpdatePatch,
 } from "@foundry/tasks";
-export { TaskError, Tasks } from "@foundry/tasks";
+export {
+  TaskConflictError,
+  TaskError,
+  TaskNotFoundError,
+  TaskRevisionConflictError,
+  Tasks,
+} from "@foundry/tasks";
 export { MemoryTaskStore } from "@foundry/tasks/store/memory";
 export type {
+  Account,
   Balance,
-  BillingAccountOptions,
+  BillingModel,
   Budget,
   Charge,
   Consumption,
@@ -36,6 +43,7 @@ export type {
   Identity,
   Limit,
   Money,
+  ProviderDetails,
   Quantities,
   QueryAllOptions,
   QueryOptions,
@@ -43,31 +51,16 @@ export type {
   Snapshot,
   Span,
   SpendCap,
+  Usage,
   Window,
 } from "@foundry/usage";
-export { usage } from "@foundry/usage";
 export { bail } from "@foundry/workflows/types";
 export { Output } from "ai";
 export { dispose } from "~/authoring/runtime";
-export type { CommandResult, Exec, ExecOptions } from "~/lib/command";
-export { CommandError } from "~/lib/command";
-export type { LockedNode, StepConfig } from "~/lib/definition";
-export type { Log, LogLevel } from "~/lib/log";
-export type { RunQuery, RunView } from "~/lib/managers/runs";
-export type {
-  Change,
-  FileChange,
-  HttpChange,
-  MonitorContext,
-  MonitorHandler,
-} from "~/lib/monitor";
-export type { ArtifactShareEvent } from "~/lib/resources";
-export type {
-  CalendarSlot,
-  Schedule,
-  Trigger,
-  Weekday,
-} from "~/lib/triggers";
+export type { CommandResult, Exec, ExecOptions } from "~/lib/commands";
+export { CommandError } from "~/lib/commands";
+export type { LockedNode, StepConfig } from "~/lib/definitions";
+export type { MonitorRecord } from "~/lib/definitions/registry";
 export type {
   Agent,
   AgentDefinition,
@@ -79,7 +72,6 @@ export type {
   ArtifactDefinition,
   ArtifactInstance,
   ArtifactRef,
-  Artifacts,
   ArtifactVersion,
   ArtifactWriteOptions,
   Ask,
@@ -97,21 +89,49 @@ export type {
   SandboxInstance,
   SandboxResources,
   SandboxSpec,
+  ScopedArtifacts,
+  ScopedWorkspaces,
   Session,
   SessionOptions,
   SessionRef,
   SessionReply,
   SkillSet,
   Stream,
+  TurnInput,
   TurnOptions,
   WorkspaceDefinition,
   WorkspaceHandle,
   WorkspaceInstance,
-  Workspaces,
-} from "~/lib/types";
+} from "~/lib/definitions/types";
+export type { RunQuery, RunView } from "~/lib/managers/runs";
+export type {
+  Change,
+  FileChange,
+  HttpChange,
+  MonitorContext,
+  MonitorHandler,
+} from "~/lib/schedule/monitor";
+export type {
+  CalendarSlot,
+  Schedule,
+  Trigger,
+  Weekday,
+} from "~/lib/schedule/triggers";
+export type { Log, LogLevel } from "~/lib/shared/log";
 export { step, workflow } from "./builder";
+export type {
+  CollectInput,
+  DeclaredObserver,
+  ModuleSource,
+  WorkspaceDeclaration,
+  WorkspaceDeclarationItem,
+  WorkspaceInput,
+  WorkspaceModule,
+} from "./catalog";
+export { Catalog, collectCatalog } from "./catalog";
 export type { MarblesConfig, PoolConfig } from "./config";
 export { defineConfig } from "./config";
+export { defineWorkspace, moduleSource } from "./declarations";
 export type { AgentSpec, DefineAgent } from "./instances";
 export type {
   Enqueued,
@@ -121,6 +141,7 @@ export type {
   WorkflowDefinition,
 } from "./lock";
 export { models } from "./models";
+export type { ObserveOptions, Observer } from "./observe";
 export { observe } from "./observe";
 export { agent, artifact, sandbox, skills, workspace } from "./resources";
 export type { RunReads } from "./runs";
@@ -128,3 +149,4 @@ export { runs } from "./runs";
 export { tasks } from "./tasks";
 export type { MonitorBuilder, ScheduleBuilder } from "./triggers";
 export { monitor, schedule } from "./triggers";
+export { usage } from "./usage";

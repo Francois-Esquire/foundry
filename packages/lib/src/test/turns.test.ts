@@ -1,12 +1,24 @@
-import { describe, expect, test } from "vitest";
-import { ReentrantCallError, Turns } from "../turns";
+import {
+  asyncScope,
+  createPassThroughAsyncScope,
+} from "@foundry/lib/async-scope";
+import { ReentrantCallError, type Turn, Turns } from "@foundry/lib/turns";
+import { describe, expect, it } from "vitest";
 
-const advice = "use the view you were given";
+const ADVICE = "use the view you were given";
 
-describe("Turns", () => {
-  test("runs operations one at a time, in call order, past a failure", async () => {
-    const turns = new Turns(advice);
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+const scopes = [
+  ["the default guarded scope", () => undefined, true],
+  ["a pass-through scope", () => createPassThroughAsyncScope<Turn>(), false],
+] as const;
+
+describe.each(scopes)("turns on %s", (_, scope, guarded) => {
+  it("runs operations one at a time, in call order, past failures and cancelled waiters", async () => {
+    const turns = new Turns(ADVICE, scope());
     const order: string[] = [];
+    const { promise: gate, resolve: open } = Promise.withResolvers<void>();
     const step = (name: string, fail = false) =>
       turns.run(async () => {
         order.push(`${name} start`);
@@ -17,19 +29,42 @@ describe("Turns", () => {
         }
         return name;
       });
+    const controller = new AbortController();
+    const cancelled = new Error("cancelled while waiting");
 
-    const results = await Promise.allSettled([
-      step("a"),
-      step("b", true),
-      step("c"),
-    ]);
+    expect(turns.reentrancyGuarded, "guarded").toBe(guarded);
+    const held = turns.run(async () => {
+      order.push("held start");
+      await gate;
+      order.push("held end");
+      return "held";
+    });
+    const waiting = turns.run(() => order.push("never"), {
+      signal: controller.signal,
+    });
+    const steps = [step("a"), step("b", true), step("c")];
+    const syncValue = turns.run(() => "plain value");
+    controller.abort(cancelled);
+    await expect(waiting, "cancelled waiter").rejects.toBe(cancelled);
+    await tick();
+    expect(order, "while held").toEqual(["held start"]);
+    await expect(
+      turns.run(() => "late", { signal: AbortSignal.abort(cancelled) }),
+      "already aborted"
+    ).rejects.toBe(cancelled);
 
-    expect(results.map((result) => result.status)).toEqual([
-      "fulfilled",
-      "rejected",
-      "fulfilled",
-    ]);
-    expect(order).toEqual([
+    open();
+    const settled = await Promise.allSettled([held, ...steps, syncValue]);
+
+    expect(
+      settled.map((result) =>
+        result.status === "fulfilled" ? result.value : String(result.reason)
+      ),
+      "results"
+    ).toEqual(["held", "a", "Error: b", "c", "plain value"]);
+    expect(order, "order").toEqual([
+      "held start",
+      "held end",
       "a start",
       "a end",
       "b start",
@@ -37,52 +72,69 @@ describe("Turns", () => {
       "c start",
       "c end",
     ]);
+    expect(await turns.run(() => "after"), "usable after").toBe("after");
+  });
+});
+
+it("refuses a call from inside the running turn at once, however deep, when guarded", async () => {
+  const turns = new Turns(ADVICE);
+  const hook = () => turns.run(() => Promise.resolve("never"));
+
+  const direct = await turns.run(async () => {
+    await Promise.resolve();
+    return hook().catch((error: unknown) => error);
+  });
+  const viaTimer = turns.run(async () => {
+    await tick();
+    return hook();
   });
 
-  test("refuses a call from inside the running operation, at once", async () => {
-    const turns = new Turns(advice);
-    const inner = await turns.run(async () => {
-      await Promise.resolve();
-      return turns.run(() => Promise.resolve("never")).catch((error) => error);
-    });
+  expect(direct, "direct reentry").toBeInstanceOf(ReentrantCallError);
+  expect((direct as Error).message, "advice").toBe(ADVICE);
+  await expect(viaTimer, "reentry across a timer").rejects.toBeInstanceOf(
+    ReentrantCallError
+  );
+  await expect(
+    turns.run(() => "after"),
+    "usable after"
+  ).resolves.toBe("after");
+});
 
-    expect(inner).toBeInstanceOf(ReentrantCallError);
-    expect((inner as Error).message).toBe(advice);
-    await expect(turns.run(() => Promise.resolve("after"))).resolves.toBe(
-      "after"
-    );
+it("queues a call made after the turn ends, and a pass-through scope queues an inner call too", async () => {
+  const guarded = new Turns(ADVICE);
+  const { promise: ended, resolve: end } = Promise.withResolvers<void>();
+  let later: Promise<string> | undefined;
+  await guarded.run(() => {
+    later = ended.then(() => guarded.run(() => "later"));
   });
+  end();
+  await expect(later, "after the turn").resolves.toBe("later");
 
-  test("refuses a call from a callback the operation awaits", async () => {
-    const turns = new Turns(advice);
-    const hook = () => turns.run(() => Promise.resolve("never"));
-    await expect(
-      turns.run(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 1));
-        return hook();
-      })
-    ).rejects.toBeInstanceOf(ReentrantCallError);
+  const open = new Turns(ADVICE, createPassThroughAsyncScope());
+  let inner: Promise<string> | undefined;
+  await open.run(async () => {
+    inner = open.run(() => "after outer");
+    await Promise.resolve();
   });
+  await expect(inner, "inner call queued").resolves.toBe("after outer");
+});
 
-  test("queues a concurrent caller, and a callback that runs after the turn", async () => {
-    const turns = new Turns(advice);
-    const { promise: ended, resolve: end } = Promise.withResolvers<void>();
-    let later: Promise<string> | undefined;
-    const order: string[] = [];
+it("carries an ambient value across awaits in the scope the runtime gives", async () => {
+  const scope = asyncScope<string>();
+  const passThrough = createPassThroughAsyncScope<string>();
 
-    const first = turns.run(async () => {
-      later = ended.then(() => turns.run(() => Promise.resolve("later")));
-      await new Promise((resolve) => setTimeout(resolve, 5));
-      order.push("first");
-    });
-    const concurrent = turns.run(() => {
-      order.push("concurrent");
-      return Promise.resolve();
-    });
-    await Promise.all([first, concurrent]);
-    end();
-
-    expect(order).toEqual(["first", "concurrent"]);
-    await expect(later).resolves.toBe("later");
-  });
+  expect(scope.get(), "outside").toBeUndefined();
+  expect(
+    await scope.run("active", async () => {
+      await tick();
+      return scope.get();
+    }),
+    "across awaits"
+  ).toBe("active");
+  expect(scope.get(), "after").toBeUndefined();
+  expect(
+    passThrough.run("active", () => passThrough.get()),
+    "pass-through"
+  ).toBeUndefined();
+  expect([scope.active, passThrough.active], "active").toEqual([true, false]);
 });

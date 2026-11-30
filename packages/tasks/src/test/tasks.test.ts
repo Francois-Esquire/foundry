@@ -1,201 +1,565 @@
-import { describe, expect, test } from "vitest";
-import { TaskError } from "../errors";
-import type { TaskOperation, TaskToken } from "../operations";
-import type { TaskStore } from "../store/index";
-import { MemoryTaskStore } from "../store/memory";
-import { SqliteTaskStore } from "../store/sqlite";
-import { Tasks } from "../tasks";
+import { INITIAL_REVISION } from "@foundry/lib/revision";
+import {
+  createTaskInputSchema,
+  createTasksInputSchema,
+  deriveAvailability,
+  isSettled,
+  MAX_BATCH_SIZE,
+  readyQuerySchema,
+  type Task,
+  TaskConflictError,
+  TaskNotFoundError,
+  TaskRevisionConflictError,
+  Tasks,
+  taskId,
+  taskNodeSchema,
+  taskPageSchema,
+  taskQuerySchema,
+  taskRelationsSchema,
+  taskSchema,
+  taskUpdateBatchSchema,
+  taskUpdateEntrySchema,
+  taskUpdatePatchSchema,
+} from "@foundry/tasks";
+import type { TaskStore } from "@foundry/tasks/store";
+import { MemoryTaskStore } from "@foundry/tasks/store/memory";
+import { SqliteTaskStore } from "@foundry/tasks/store/sqlite";
+import { beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+import { steppingClock } from "./helpers/clock";
+import { ids } from "./helpers/ids";
+import { RecordingStore } from "./helpers/recording-store";
 import { libsqlDatabases } from "./helpers/sqlite";
-
-const clock = () => new Date("2026-10-29T00:00:00.000Z");
-
-async function failure(work: Promise<unknown>): Promise<TaskError> {
-  try {
-    await work;
-  } catch (error) {
-    if (error instanceof TaskError) {
-      return error;
-    }
-    throw error;
-  }
-  throw new Error("expected a TaskError");
-}
 
 const sqlite = libsqlDatabases("memory");
 
 const stores: readonly (readonly [string, () => Promise<TaskStore>])[] = [
   ["memory", () => Promise.resolve(new MemoryTaskStore())],
   [
-    "SQLite",
+    "sqlite",
     async () =>
       new SqliteTaskStore({ database: await sqlite.open(), scope: "tasks" }),
   ],
 ];
 
-describe.each(stores)("Tasks over the %s store", (storeName, open) => {
-  test("one batch creates a tree, links it, and reports every record", async () => {
-    const tasks = new Tasks({ clock, store: await open() });
-    const result = await tasks.change({
-      operations: [
-        { input: { title: "Ship tasks" }, key: "epic", kind: "task.create" },
+const GENERATED_ID = /^tk-/;
+
+describe.each(stores)("Tasks on the %s store", (_, open) => {
+  describe("task lifecycle", () => {
+    let tasks: Tasks;
+    let plan: readonly Task[];
+
+    beforeEach(async () => {
+      tasks = new Tasks({ clock: steppingClock(), store: await open() });
+      plan = await tasks.create([
+        { id: "release", tags: ["q4"], title: "Release" },
         {
-          input: { title: " Design " },
-          key: "design",
-          kind: "task.create",
-          parent: { key: "epic" },
+          id: "design",
+          metadata: { owner: "ana" },
+          parentId: "release",
+          tags: ["q4", "ux"],
+          title: "Design",
         },
         {
-          input: { metadata: { size: "m" }, title: "Build" },
-          key: "build",
-          kind: "task.create",
-          parent: { key: "epic" },
+          dependsOn: ["design"],
+          id: "build",
+          parentId: "release",
+          title: "Build",
         },
         {
-          dependsOn: { key: "design" },
-          kind: "dependency.add",
-          task: { key: "build" },
+          description: "user guide",
+          id: "docs",
+          parentId: "release",
+          title: "Docs",
         },
+        {
+          dependsOn: ["build", "docs"],
+          id: "ship",
+          tags: ["q4"],
+          title: "Ship",
+        },
+      ]);
+    });
+
+    it("creates a plan and reads it back by tree, readiness, tag, and page", async () => {
+      const [release, design] = plan;
+      expect(release, "release created").toMatchObject({
+        depth: 0,
+        status: "open",
+      });
+      expect(design, "design nested").toMatchObject({
+        depth: 1,
+        parentId: "release",
+      });
+
+      const tree = await tasks.get("release", { depth: 1 });
+      expect(ids(tree?.subtasks ?? []), "tree").toEqual([
+        "build",
+        "design",
+        "docs",
+      ]);
+      expect(await tasks.get("nowhere"), "unknown get").toBeNull();
+      expect(ids((await tasks.ready()).items), "ready at start").toEqual([
+        "design",
+        "docs",
+        "release",
+      ]);
+      expect(await tasks.availability("ship"), "ship blocked").toEqual({
+        blockedBy: ["build", "docs"],
+        kind: "blocked",
+        waitingOn: [],
+      });
+      expect(
+        await tasks.availability("nowhere"),
+        "unknown availability"
+      ).toBeNull();
+      expect(
+        ids((await tasks.list({ tags: { all: ["q4", "ux"] } })).items),
+        "tag query, all"
+      ).toEqual(["design"]);
+      expect(
+        ids((await tasks.list({ tags: { any: ["ux", "launch"] } })).items),
+        "tag query, any"
+      ).toEqual(["design"]);
+      expect(
+        ids(
+          (await tasks.list({ parentId: taskId("release"), status: "open" }))
+            .items
+        ),
+        "list by parent and status"
+      ).toEqual(["build", "design", "docs"]);
+      const firstPage = await tasks.list({ limit: 2 });
+      const secondPage = await tasks.list({
+        cursor: firstPage.nextCursor,
+        limit: 2,
+      });
+      expect(
+        [...firstPage.items, ...secondPage.items].length,
+        "paged list"
+      ).toBe(4);
+      const deep = await tasks.list({
+        depth: 1,
+        parentId: null,
+        status: "open",
+      });
+      expect(
+        deep.items.map((t) => [t.id, ids(t.subtasks ?? [])]),
+        "deep list"
+      ).toEqual([
+        ["release", ["build", "design", "docs"]],
+        ["ship", []],
+      ]);
+    });
+
+    it("starts and completes tasks until blocked ones are ready, then cancels and reopens one", async () => {
+      await tasks.start("design", { requireReady: true });
+      expect(await tasks.availability("design"), "design active").toEqual({
+        kind: "active",
+      });
+      await tasks.complete("design");
+      await tasks.complete("docs");
+      expect(ids((await tasks.ready()).items), "build unblocked").toContain(
+        "build"
+      );
+
+      await tasks.update([
+        { id: "build", status: "completed" },
+        { id: "ship", tags: ["q4", "launch"] },
+      ]);
+      expect(await tasks.availability("ship"), "ship ready").toEqual({
+        kind: "ready",
+      });
+      const shipWithRelations = await tasks.getWithRelations("ship");
+      expect(ids(shipWithRelations?.dependsOn ?? []), "ship deps").toEqual([
+        "build",
+        "docs",
+      ]);
+      expect(
+        ids((await tasks.dependencies("design")).dependents),
+        "design dependents"
+      ).toEqual(["build"]);
+      expect(
+        ids(
+          (await tasks.getWithRelations("release", { depth: 1 }))?.subtasks ??
+            []
+        ),
+        "release with relations"
+      ).toEqual(["build", "design", "docs"]);
+      expect(
+        await tasks.getWithRelations("nowhere"),
+        "unknown relations"
+      ).toBeNull();
+
+      await tasks.cancel("ship");
+      expect(await tasks.availability("ship"), "ship cancelled").toEqual({
+        kind: "settled",
+        status: "cancelled",
+      });
+      const reopened = await tasks.reopen("ship");
+      expect(await tasks.reopen("ship"), "reopen twice").toEqual(reopened);
+    });
+
+    it("updates a task and refuses a stale revision", async () => {
+      const renamed = await tasks.update("build", {
+        metadata: { attempt: 1 },
+        title: "Build and test",
+      });
+      expect(
+        await tasks.update("build", { title: "Build and test" }),
+        "unchanged update"
+      ).toEqual(renamed);
+      await expect(
+        tasks.update("build", {
+          expectedRevision: INITIAL_REVISION,
+          title: "stale",
+        }),
+        "stale revision"
+      ).rejects.toBeInstanceOf(TaskRevisionConflictError);
+      expect(renamed.revision, "revision bumped").toBeGreaterThan(
+        INITIAL_REVISION
+      );
+      const cleared = await tasks.update("build", {
+        description: "ci",
+        metadata: { attempt: null },
+        tags: ["ci"],
+      });
+      expect(cleared, "metadata key removed").toMatchObject({
+        description: "ci",
+        metadata: {},
+        tags: ["ci"],
+      });
+    });
+
+    it("moves tasks and subtrees and rewires dependencies", async () => {
+      await tasks.move("ship", "release");
+      await tasks.removeDependency("ship", "docs");
+      await tasks.addDependency("ship", "design");
+      await tasks.update("ship", {
+        dependsOn: { add: ["docs"], remove: ["design"] },
+      });
+      expect(await tasks.get("ship"), "ship moved").toMatchObject({
+        depth: 1,
+        parentId: "release",
+      });
+      expect(
+        ids((await tasks.dependencies("ship")).dependsOn),
+        "ship deps rewired"
+      ).toEqual(["build", "docs"]);
+
+      const [phase] = await tasks.create([
+        { key: "phase", title: "Phase two" },
+        { key: "step", parentId: "phase", title: "Step" },
+        { dependsOn: ["step"], parentId: "step", title: "Substep" },
+      ]);
+      const phaseId = phase?.id ?? "";
+      expect(phaseId, "generated id").toMatch(GENERATED_ID);
+      await tasks.move(phaseId, "release");
+      const moved = await tasks.children("release", { depth: 2 });
+      const phaseNode = moved.find((t) => t.id === phaseId);
+      expect(phaseNode?.depth, "subtree moved").toBe(1);
+      expect(phaseNode?.subtasks?.[0]?.subtasks?.[0]?.depth, "grandchild").toBe(
+        3
+      );
+      await tasks.move(phaseId, null);
+      const unmoved = await tasks.move(phaseId, null);
+      expect(unmoved.depth, "move to the same parent").toBe(0);
+      const retagged = await tasks.update(phaseId, { tags: ["b", "a", "b"] });
+      expect(retagged.tags, "tags deduplicated").toEqual(["b", "a"]);
+      expect(
+        (await tasks.update(phaseId, { tags: ["a", "b"] })).tags,
+        "tags reordered"
+      ).toEqual(["a", "b"]);
+      expect((await tasks.get(phaseId))?.depth, "back at root").toBe(0);
+    });
+
+    it("deletes a task and refuses a duplicate id and a missing task", async () => {
+      await expect(
+        tasks.create({ id: "design", title: "again" }),
+        "duplicate id"
+      ).rejects.toBeInstanceOf(TaskConflictError);
+      await expect(
+        tasks.start("missing"),
+        "missing task"
+      ).rejects.toBeInstanceOf(TaskNotFoundError);
+
+      await tasks.delete("docs");
+      expect(await tasks.get("docs"), "docs deleted").toBeNull();
+      expect(
+        ids(await tasks.children("release")),
+        "children after delete"
+      ).toEqual(["build", "design"]);
+    });
+  });
+
+  it("refuses every change that would break the plan", async () => {
+    const tasks = new Tasks({ clock: steppingClock(), store: await open() });
+    await tasks.create([
+      { id: "a", title: "A" },
+      { dependsOn: ["a"], id: "b", parentId: "a", title: "B" },
+      { id: "c", status: "completed", title: "C" },
+    ]);
+    const refusals: [string, () => Promise<unknown>, string][] = [
+      ["self dependency", () => tasks.addDependency("a", "a"), "cycle"],
+      ["dependency cycle", () => tasks.addDependency("a", "b"), "cycle"],
+      ["duplicate dependency", () => tasks.addDependency("b", "a"), "conflict"],
+      [
+        "missing dependency",
+        () => tasks.removeDependency("a", "b"),
+        "not_found",
       ],
-    });
-
-    expect(result.changed.map((item) => item.key)).toEqual([
-      "epic",
-      "design",
-      "build",
+      ["delete with children", () => tasks.delete("a"), "invalid_operation"],
+      ["move under self", () => tasks.move("a", "a"), "invalid_placement"],
+      ["move under child", () => tasks.move("a", "b"), "invalid_placement"],
+      ["settled to settled", () => tasks.cancel("c"), "invalid_status"],
+      [
+        "start while blocked",
+        () => tasks.start("b", { requireReady: true }),
+        "not_ready",
+      ],
+      [
+        "ready check while settled",
+        () => tasks.update("c", { requireReady: true }),
+        "not_ready",
+      ],
+      ["empty create", () => tasks.create([]), "invalid_operation"],
+      ["empty update", () => tasks.update([]), "invalid_operation"],
+      [
+        "oversized create",
+        () =>
+          tasks.create(
+            Array.from({ length: 101 }, (_unused, i) => ({ title: `t${i}` }))
+          ),
+        "invalid_operation",
+      ],
+      [
+        "oversized update",
+        () =>
+          tasks.update(
+            Array.from({ length: 101 }, () => ({ id: "a", title: "x" }))
+          ),
+        "invalid_operation",
+      ],
+      [
+        "duplicate key",
+        () =>
+          tasks.create([
+            { key: "k", title: "1" },
+            { key: "k", title: "2" },
+          ]),
+        "invalid_operation",
+      ],
+      [
+        "own parent key",
+        () => tasks.create([{ key: "k", parentId: "k", title: "1" }]),
+        "invalid_placement",
+      ],
+      [
+        "child before parent key",
+        () =>
+          tasks.create([
+            { parentId: "later", title: "child" },
+            { key: "later", title: "parent" },
+          ]),
+        "invalid_operation",
+      ],
+      [
+        "missing parent",
+        () => tasks.create({ parentId: "ghost", title: "orphan" }),
+        "not_found",
+      ],
+      [
+        "missing update",
+        () => tasks.update("ghost", { title: "x" }),
+        "not_found",
+      ],
+      ["missing relations", () => tasks.dependencies("ghost"), "not_found"],
+      ["missing children", () => tasks.children("ghost"), "not_found"],
+      ["empty title", () => tasks.create({ title: "" }), "invalid_operation"],
+      [
+        "metadata patch that is not JSON",
+        () => tasks.update("a", { metadata: { when: new Date() } as never }),
+        "invalid_operation",
+      ],
+      [
+        "metadata that is not JSON",
+        () =>
+          tasks.create({
+            metadata: { when: new Date() } as never,
+            title: "dated",
+          }),
+        "invalid_operation",
+      ],
+    ];
+    for (const [stage, attempt, code] of refusals) {
+      await expect(attempt(), stage).rejects.toMatchObject({ code });
+    }
+    await expect(
+      tasks.get("a", { depth: -1 }),
+      "negative depth"
+    ).rejects.toThrow(RangeError);
+    expect(ids((await tasks.list()).items), "nothing changed").toEqual([
+      "a",
+      "b",
+      "c",
     ]);
-    const [epic, design, build] = result.tasks;
-    expect(design?.title).toBe("Design");
-    expect(design?.parentId).toBe(epic?.id);
-    expect(build?.metadata).toEqual({ size: "m" });
-    expect(build?.status).toBe("open");
-    expect(build?.settledAt).toBeNull();
-    expect((await tasks.children(epic?.id ?? "")).map((t) => t.id)).toEqual([
-      design?.id,
-      build?.id,
-    ]);
-    expect(
-      (await tasks.dependencies(build?.id ?? "")).dependsOn.map((t) => t.id)
-    ).toEqual([design?.id]);
-    expect(
-      (await tasks.dependencies(design?.id ?? "")).dependents.map((t) => t.id)
-    ).toEqual([build?.id]);
   });
 
-  test("reads a task tree and both dependency directions together", async () => {
-    const tasks = new Tasks({ clock, store: await open() });
-    const prerequisite = await tasks.create({ title: "Prerequisite" });
-    const root = await tasks.create(
-      { title: "Root" },
-      { dependsOn: [{ id: prerequisite.id }] }
-    );
-    const child = await tasks.create(
-      { title: "Child" },
-      { parent: { id: root.id } }
-    );
-    const dependent = await tasks.create(
-      { title: "Dependent" },
-      { dependsOn: [{ id: root.id }] }
-    );
-    expect(await tasks.getWithRelations(root.id)).toMatchObject({
-      dependents: [{ id: dependent.id }],
-      dependsOn: [{ id: prerequisite.id }],
-      id: root.id,
+  it("holds children back until their parent starts, and keeps tasks in use", async () => {
+    const inUse = new Set(["held"]);
+    const tasks = new Tasks({
+      clock: steppingClock(),
+      id: () => "8f14e45f-ceea-467a-9a3b-6c1d2e3f4a5b",
+      inUse: (id) => Promise.resolve(inUse.has(id)),
+      parentGate: true,
+      store: await open(),
     });
-    expect(await tasks.getWithRelations(root.id)).not.toHaveProperty(
-      "subtasks"
-    );
-    expect(await tasks.getWithRelations(root.id, { depth: 1 })).toMatchObject({
-      dependents: [{ id: dependent.id }],
-      dependsOn: [{ id: prerequisite.id }],
-      subtasks: [{ id: child.id }],
-    });
-    expect(await tasks.getWithRelations("missing")).toBeNull();
-  });
-
-  test("ready offers open unblocked work oldest first and tracks settlement", async () => {
-    const tasks = new Tasks({ clock, store: await open() });
-    const first = await tasks.create({ title: "first" });
-    const second = await tasks.create(
-      { title: "second" },
-      { dependsOn: [{ id: first.id }] }
-    );
-    const third = await tasks.create({ title: "third" });
-
-    expect((await tasks.ready()).items.map((t) => t.id)).toEqual([
-      first.id,
-      third.id,
+    const epic = await tasks.create({ title: "Epic" });
+    expect(epic.id, "uuid id shortened").toBe("tk-8f14e45f");
+    await tasks.create([
+      { id: "story", parentId: epic.id, title: "Story" },
+      { id: "subtask", parentId: "story", title: "Subtask" },
+      { id: "held", title: "Held" },
     ]);
-    expect(await tasks.availability(second.id)).toEqual({
-      blockedBy: [first.id],
+    expect(await tasks.availability("subtask"), "gated").toEqual({
+      blockedBy: [],
       kind: "blocked",
-      waitingOn: [],
+      waitingOn: ["story", epic.id],
+    });
+    expect(ids((await tasks.ready()).items), "only roots ready").toEqual(
+      ["held", epic.id].sort()
+    );
+    await expect(
+      tasks.create({ title: "Clash" }),
+      "generator keeps colliding"
+    ).rejects.toBeInstanceOf(TaskConflictError);
+
+    await tasks.start(epic.id);
+    await tasks.update("story", { requireReady: true, status: "active" });
+    expect(await tasks.availability("subtask"), "parent started").toEqual({
+      kind: "ready",
+    });
+    await tasks.move("subtask", "held");
+    expect(await tasks.availability("subtask"), "moved under open").toEqual({
+      blockedBy: [],
+      kind: "blocked",
+      waitingOn: ["held"],
     });
 
-    await tasks.start(first.id);
-    expect(await tasks.availability(first.id)).toEqual({ kind: "active" });
-    expect((await tasks.ready()).items.map((t) => t.id)).toEqual([third.id]);
+    await tasks.create({ id: "deep", parentId: "subtask", title: "Deep" });
+    await expect(
+      tasks.start("deep", { requireReady: true }),
+      "start under an open parent"
+    ).rejects.toMatchObject({ code: "not_ready" });
+    await expect(
+      tasks.update("deep", { parentId: "story", requireReady: true }),
+      "move under an active parent"
+    ).resolves.toMatchObject({ parentId: "story" });
 
-    const done = await tasks.complete(first.id);
-    expect(done.status).toBe("completed");
-    expect(done.settledAt).toBe(done.updatedAt);
-    expect((await tasks.ready()).items.map((t) => t.id)).toEqual([
-      second.id,
-      third.id,
+    await tasks.move("subtask", null);
+    await expect(tasks.delete("gone"), "delete missing").rejects.toMatchObject({
+      code: "not_found",
+    });
+    await expect(tasks.delete("held"), "in use").rejects.toMatchObject({
+      code: "task_in_use",
+    });
+    inUse.clear();
+    await tasks.delete("held");
+    expect(await tasks.get("held"), "released and deleted").toBeNull();
+  });
+});
+
+describe("parent gate", () => {
+  it("holds a child back for an open grandparent, even within a batch", async () => {
+    const tasks = new Tasks({ parentGate: true });
+    const grandparent = await tasks.create({ title: "Grandparent" });
+    const parent = await tasks.create({
+      parentId: grandparent.id,
+      status: "active",
+      title: "Parent",
+    });
+    const child = await tasks.create({ parentId: parent.id, title: "Child" });
+
+    await expect(
+      tasks.start(child.id, { requireReady: true })
+    ).rejects.toMatchObject({
+      code: "not_ready",
+      message: expect.stringContaining(grandparent.id),
+    });
+    const [, started] = await tasks.update([
+      { id: grandparent.id, status: "active" },
+      { id: child.id, requireReady: true, status: "active" },
     ]);
+    expect(started?.status).toBe("active");
+  });
 
-    await tasks.cancel(third.id);
-    expect(await tasks.availability(third.id)).toEqual({
-      kind: "settled",
+  it("holds a child back for an open grandparent when its parent is also a dependency", async () => {
+    const tasks = new Tasks({ parentGate: true });
+    const grandparent = await tasks.create({ title: "Grandparent" });
+    const parent = await tasks.create({
+      parentId: grandparent.id,
+      status: "completed",
+      title: "Parent",
+    });
+    const child = await tasks.create({
+      dependsOn: [parent.id],
+      parentId: parent.id,
+      title: "Child",
+    });
+
+    expect(await tasks.availability(child.id)).toEqual({
+      blockedBy: [],
+      kind: "blocked",
+      waitingOn: [grandparent.id],
+    });
+    const solo = await tasks.create({ title: "Solo" });
+    await expect(
+      tasks.update(solo.id, {
+        parentId: parent.id,
+        requireReady: true,
+        status: "active",
+      })
+    ).rejects.toMatchObject({
+      code: "not_ready",
+      message: expect.stringContaining(grandparent.id),
+    });
+  });
+});
+
+describe.each(stores)("task updates on the %s store", (_, open) => {
+  it("applies a shorthand to its own arguments, whatever else the token carries", async () => {
+    const tasks = new Tasks({ clock: steppingClock(), store: await open() });
+    const task = await tasks.create({ title: "named" });
+    const other = await tasks.create({ title: "other" });
+    const token = {
+      expectedRevision: task.revision,
+      id: other.id,
       status: "cancelled",
+    } as never;
+
+    expect(await tasks.start(task.id, token)).toMatchObject({
+      id: task.id,
+      revision: 2,
+      status: "active",
     });
-    expect((await tasks.list({ status: "cancelled" })).items).toHaveLength(1);
+    expect((await tasks.get(other.id))?.status).toBe("open");
   });
 
-  test("status moves are explicit: reopen is allowed, settled to settled is not", async () => {
-    const tasks = new Tasks({ clock, store: await open() });
-    const task = await tasks.create({ title: "flip" });
-    await tasks.complete(task.id);
-
-    const refused = await failure(tasks.cancel(task.id));
-    expect(refused.code).toBe("invalid_status");
-
-    const reopened = await tasks.change({
-      operations: [
-        { kind: "task.set_status", status: "open", task: { id: task.id } },
-      ],
-    });
-    expect(reopened.tasks[0]?.settledAt).toBeNull();
-    expect((await tasks.complete(task.id)).status).toBe("completed");
-  });
-
-  test("update sets metadata keys over the stored ones and null removes a key", async () => {
-    const tasks = new Tasks({ clock, store: await open() });
-    const task = await tasks.create({
-      metadata: { kept: 1, nested: { a: 1, b: 2 }, removed: "x", stored: null },
-      title: "metadata",
-    });
-
-    const updated = await tasks.update(task.id, {
-      metadata: { added: true, missing: null, nested: { c: 3 }, removed: null },
-    });
-    expect(updated.metadata).toEqual({
-      added: true,
-      kept: 1,
-      nested: { c: 3 },
-      stored: null,
-    });
-
-    const unchanged = await tasks.update(task.id, { metadata: {} });
-    expect(unchanged.metadata).toEqual(updated.metadata);
-    expect(unchanged.updatedAt > updated.updatedAt).toBe(true);
-  });
-
-  test("create and update refuse a __proto__ metadata key and store a copy", async () => {
-    const tasks = new Tasks({ clock, store: await open() });
+  it("refuses metadata that would not survive as plain JSON, and stores a copy", async () => {
+    const tasks = new Tasks({ clock: steppingClock(), store: await open() });
     const proto = JSON.parse('{"nested":{"__proto__":{"ok":1}}}');
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+
     await expect(
       tasks.create({ metadata: proto, title: "proto" })
-    ).rejects.toThrow('"__proto__" is not allowed as a metadata key');
+    ).rejects.toThrow('must not define own "__proto__" property');
+    await expect(
+      tasks.create({ metadata: cyclic as never, title: "cyclic" })
+    ).rejects.toMatchObject({
+      code: "invalid_operation",
+      message: expect.stringContaining("contains itself"),
+    });
+
     const metadata = { keep: { n: 1 } };
     const task = await tasks.create({ metadata, title: "kept" });
     await expect(
@@ -209,428 +573,341 @@ describe.each(stores)("Tasks over the %s store", (storeName, open) => {
     expect((await tasks.get(task.id))?.metadata).toEqual({ keep: { n: 1 } });
   });
 
-  test("a stale token refuses the write", async () => {
-    const tasks = new Tasks({ clock, store: await open() });
-    const task = await tasks.create({ title: "token" });
-    const fresh = await tasks.update(task.id, { title: "renamed" });
-
-    const stale = await failure(
-      tasks.start(task.id, { expectedUpdatedAt: task.updatedAt })
-    );
-    expect(stale.code).toBe("conflict");
-    expect(
-      (await tasks.start(task.id, { expectedUpdatedAt: fresh.updatedAt }))
-        .status
-    ).toBe("active");
-  });
-
-  test("a shorthand acts on its own arguments, whatever else the token carries", async () => {
-    const tasks = new Tasks({ clock, store: await open() });
-    const task = await tasks.create({ title: "named" });
-    const other = await tasks.create({ title: "other" });
-    const token = {
-      expectedUpdatedAt: task.updatedAt,
-      kind: "task.set_status",
-      status: "cancelled",
-      task: { id: other.id },
-    } as TaskToken;
-
-    const started = await tasks.start(task.id, token);
-    expect(started.id).toBe(task.id);
-    expect(started.status).toBe("active");
-    expect((await tasks.get(other.id))?.status).toBe("open");
-
-    const renamed = await tasks.update(
-      task.id,
-      { title: "renamed" },
-      { ...token, expectedUpdatedAt: started.updatedAt }
-    );
-    expect(renamed.title).toBe("renamed");
-    expect(renamed.status).toBe("active");
-  });
-
-  test("a refused batch leaves the store untouched", async () => {
+  it("returns records detached from the store", async () => {
     const store = await open();
-    const tasks = new Tasks({ clock, store });
-    const a = await tasks.create({ title: "a" });
-    const b = await tasks.create({ title: "b" }, { dependsOn: [{ id: a.id }] });
-
-    const cycle = await failure(
-      tasks.change({
-        operations: [
-          { input: { title: "c" }, key: "c", kind: "task.create" },
-          {
-            dependsOn: { id: b.id },
-            kind: "dependency.add",
-            task: { id: a.id },
-          },
-        ],
-      })
-    );
-    expect(cycle.code).toBe("cycle");
-
-    const snapshot = await store.snapshot();
-    expect(snapshot.tasks.map((t) => t.title)).toEqual(["a", "b"]);
-    expect(snapshot.dependencies).toEqual([
-      { dependsOnId: a.id, taskId: b.id },
-    ]);
-  });
-
-  test("refusals carry stable codes", async () => {
-    const tasks = new Tasks({ clock, store: await open() });
-    const parent = await tasks.create({ title: "parent" });
-    const child = await tasks.create(
-      { title: "child" },
-      { parent: { id: parent.id } }
-    );
-
-    const cases: readonly [string, Promise<unknown>][] = [
-      ["not_found", tasks.start("tk-missing")],
-      [
-        "invalid_operation",
-        tasks.change({
-          operations: [
-            { kind: "task.update", patch: {}, task: { key: "nope" } },
-          ],
-        }),
-      ],
-      ["invalid_operation", tasks.update(child.id, { title: "  " })],
-      [
-        "invalid_placement",
-        tasks.change({
-          operations: [
-            {
-              kind: "task.move",
-              parent: { id: child.id },
-              task: { id: parent.id },
-            },
-          ],
-        }),
-      ],
-      [
-        "cycle",
-        tasks.change({
-          operations: [
-            {
-              dependsOn: { id: child.id },
-              kind: "dependency.add",
-              task: { id: child.id },
-            },
-          ],
-        }),
-      ],
-      [
-        "conflict",
-        tasks.change({
-          operations: [
-            {
-              input: { id: child.id, title: "dup" },
-              key: "dup",
-              kind: "task.create",
-            },
-          ],
-        }),
-      ],
-      [
-        "not_found",
-        tasks.change({
-          operations: [
-            {
-              dependsOn: { id: parent.id },
-              kind: "dependency.remove",
-              task: { id: child.id },
-            },
-          ],
-        }),
-      ],
-    ];
-    for (const [code, work] of cases) {
-      expect((await failure(work)).code).toBe(code);
-    }
-  });
-
-  test("remove is guarded by children and host references, then drops edges", async () => {
-    let held = true;
-    const store = await open();
-    const tasks = new Tasks({
-      clock,
-      inUse: () => Promise.resolve(held),
-      store,
-    });
-    const parent = await tasks.create({ title: "parent" });
-    const child = await tasks.create(
-      { title: "child" },
-      { parent: { id: parent.id } }
-    );
-    const other = await tasks.create(
-      { title: "other" },
-      { dependsOn: [{ id: child.id }] }
-    );
-
-    expect((await failure(tasks.remove(parent.id))).code).toBe(
-      "invalid_operation"
-    );
-    expect((await failure(tasks.remove(child.id))).code).toBe("task_in_use");
-
-    held = false;
-    await tasks.remove(child.id);
-    expect(await tasks.get(child.id)).toBeNull();
-    expect((await store.snapshot()).dependencies).toEqual([]);
-    expect(await tasks.availability(other.id)).toEqual({ kind: "ready" });
-    await tasks.remove(parent.id);
-    expect((await tasks.list()).total).toBe(1);
-  });
-
-  test("list filters by parent and pages by offset", async () => {
-    const tasks = new Tasks({ clock, store: await open() });
-    const root = await tasks.create({ title: "root" });
-    for (const title of ["a", "b", "c"]) {
-      await tasks.create({ title }, { parent: { id: root.id } });
-    }
-
-    expect(
-      (await tasks.list({ parentId: null })).items.map((t) => t.title)
-    ).toEqual(["root"]);
-    const page = await tasks.list({ limit: 2, parentId: root.id });
-    expect(page.items.map((t) => t.title)).toEqual(["a", "b"]);
-    expect(page.total).toBe(3);
-    const rest = await tasks.list({
-      cursor: page.nextCursor,
-      limit: 2,
-      parentId: root.id,
-    });
-    expect(rest.items.map((t) => t.title)).toEqual(["c"]);
-    expect(rest.nextCursor).toBeUndefined();
-  });
-
-  test("the parent gate holds children until the parent is started", async () => {
-    const tasks = new Tasks({ clock, parentGate: true, store: await open() });
-    const parent = await tasks.create({ title: "parent" });
-    const child = await tasks.create(
-      { title: "child" },
-      { parent: { id: parent.id } }
-    );
-
-    expect(await tasks.availability(child.id)).toEqual({
-      blockedBy: [],
-      kind: "blocked",
-      waitingOn: [parent.id],
-    });
-    await tasks.start(parent.id);
-    expect(await tasks.availability(child.id)).toEqual({ kind: "ready" });
-  });
-
-  test("requireReady starts a task only if it is ready when the batch commits", async () => {
-    const tasks = new Tasks({ clock, parentGate: true, store: await open() });
-    const blocker = await tasks.create({ title: "blocker" });
-    const work = await tasks.create({ title: "work" });
-    const startWhenReady = (id: string, before: TaskOperation[] = []) =>
-      tasks.change({
-        operations: [
-          ...before,
-          {
-            kind: "task.set_status",
-            requireReady: true,
-            status: "active",
-            task: { id },
-          },
-        ],
-      });
-
-    await tasks.change({
-      operations: [
-        {
-          dependsOn: { id: blocker.id },
-          kind: "dependency.add",
-          task: { id: work.id },
-        },
-      ],
-    });
-    const refused = await failure(startWhenReady(work.id));
-    expect(refused.code).toBe("not_ready");
-    expect(refused.message).toContain(`depends on open ${blocker.id}`);
-    expect((await tasks.get(work.id))?.status).toBe("open");
-
-    const fresh = await tasks.create({ title: "fresh" });
-    expect(
-      (
-        await failure(
-          startWhenReady(fresh.id, [
-            {
-              dependsOn: { id: blocker.id },
-              kind: "dependency.add",
-              task: { id: fresh.id },
-            },
-          ])
-        )
-      ).code
-    ).toBe("not_ready");
-    expect(await tasks.dependencies(fresh.id)).toEqual({
-      dependents: [],
-      dependsOn: [],
-    });
-
-    const child = await tasks.create(
-      { title: "child" },
-      { parent: { id: fresh.id } }
-    );
-    expect((await failure(startWhenReady(child.id))).message).toContain(
-      `waits on open parent ${fresh.id}`
-    );
-
-    await tasks.complete(blocker.id);
-    const started = await startWhenReady(work.id);
-    expect(started.tasks[0]?.status).toBe("active");
-    expect((await failure(startWhenReady(work.id))).code).toBe("not_ready");
-    expect((await tasks.start(child.id)).status).toBe("active");
-  });
-
-  test("concurrent mutations serialize and keep ids and instants unique", async () => {
-    const tasks = new Tasks({ clock, store: await open() });
-    const count = 20;
-    const created = await Promise.all(
-      Array.from({ length: count }, (_, index) =>
-        tasks.create({ title: `t${index}` })
-      )
-    );
-    expect(new Set(created.map((t) => t.id)).size).toBe(count);
-    expect(new Set(created.map((t) => t.updatedAt)).size).toBe(count);
-    expect((await tasks.list()).items.map((t) => t.title)).toEqual(
-      created.map((t) => t.title)
-    );
-  });
-
-  test("the store hands out detached records", async () => {
-    const store = await open();
-    const tasks = new Tasks({ clock, store });
+    const tasks = new Tasks({ clock: steppingClock(), store });
     const task = await tasks.create({ metadata: { tags: ["a"] }, title: "x" });
     const read = await store.get(task.id);
     const tags = read?.metadata.tags;
     if (Array.isArray(tags)) {
-      (tags as string[]).push("b");
+      tags.push("b");
     }
     expect((await tasks.get(task.id))?.metadata).toEqual({ tags: ["a"] });
   });
-  test("batches return every record they name, targets after their own task", async () => {
-    const tasks = new Tasks({ clock, store: await open() });
-    const a = await tasks.create({ title: "a" });
-    const b = await tasks.create({ title: "b" });
 
-    const linked = await tasks.change({
-      operations: [
-        { dependsOn: { id: a.id }, kind: "dependency.add", task: { id: b.id } },
-      ],
-    });
-    expect(linked.changed).toEqual([{ id: b.id }, { id: a.id }]);
-    expect(linked.tasks).toEqual([b, a]);
-
-    const nested = await tasks.change({
-      operations: [
-        {
-          input: { title: "c" },
-          key: "c",
-          kind: "task.create",
-          parent: { id: a.id },
-        },
-      ],
-    });
-    expect(nested.changed.map((item) => item.id)).toEqual([
-      nested.tasks[0]?.id,
-      a.id,
+  it("bumps a task's revision once for several updates in one batch", async () => {
+    const tasks = new Tasks({ clock: steppingClock(), store: await open() });
+    const task = await tasks.create({ title: "Initial" });
+    const [first, second] = await tasks.update([
+      { expectedRevision: task.revision, id: task.id, title: "Renamed" },
+      { id: task.id, status: "active" },
     ]);
-    expect(nested.tasks[1]).toEqual(a);
-
-    const same = await tasks.change({
-      operations: [
-        { kind: "task.set_status", status: "open", task: { id: a.id } },
-        { kind: "task.move", parent: null, task: { id: a.id } },
-      ],
-    });
-    expect(same.tasks).toEqual([a]);
-    expect((await tasks.start(a.id)).status).toBe("active");
+    expect([first?.revision, second?.revision]).toEqual([
+      task.revision + 1,
+      task.revision + 1,
+    ]);
+    expect((await tasks.get(task.id))?.revision).toBe(task.revision + 1);
   });
+});
 
-  test("tokens stay unique across instances over one store with a fixed clock", async () => {
-    const store = await open();
-    const task = await new Tasks({ clock, store }).create({ title: "shared" });
+describe("store commits", () => {
+  it("records one event per commit, even from a store without transactions", async () => {
+    const recording = new RecordingStore();
+    const store: TaskStore = {
+      children: (parentId) => recording.children(parentId),
+      commit: (write) => recording.commit(write),
+      dependenciesOf: (taskIds) => recording.dependenciesOf(taskIds),
+      get: (id) => recording.get(id),
+      list: (query) => recording.list(query),
+      listDependencies: () => recording.listDependencies(),
+    };
+    const tasks = new Tasks({ clock: steppingClock(), store });
+    const task = await tasks.create({ id: "t", title: "T" });
+    await tasks.update("t", { title: "U" });
+    await tasks.update("t", { title: "U" });
+    await tasks.delete("t");
 
-    const later = new Tasks({ clock, store });
-    const renamed = await later.update(task.id, { title: "renamed" });
-    expect(renamed.updatedAt).not.toBe(task.updatedAt);
-
-    const stale = await failure(
-      later.start(task.id, { expectedUpdatedAt: task.updatedAt })
+    const events = recording.events();
+    expect(
+      events.map((e) => e.tasks.map((d) => [d.before?.title, d.after?.title])),
+      "deltas"
+    ).toEqual([[[undefined, "T"]], [["T", "U"]], [["U", undefined]]]);
+    expect(new Set(events.map((e) => e.id)).size, "unique ids").toBe(3);
+    expect(events[0]?.at, "timestamp").toBe(
+      new Date(task.createdAt).toISOString()
     );
-    expect(stale.code).toBe("conflict");
   });
+});
 
-  const separators = ["\u0001", "\u001f", '"', ",", "\u{1F600}"];
-  test.each(storeName === "SQLite" ? separators : ["\u0000", ...separators])(
-    "ids may contain any character without edges colliding (%j)",
-    async (separator) => {
-      const tasks = new Tasks({ clock, store: await open() });
-      const joined = (a: string, b: string) => `${a}${separator}${b}`;
-      for (const id of ["x", joined("y", "z"), joined("x", "y"), "z"]) {
-        await tasks.create({ id, title: id });
-      }
-      await tasks.change({
-        operations: [
-          {
-            dependsOn: { id: joined("y", "z") },
-            kind: "dependency.add",
-            task: { id: "x" },
-          },
-          {
-            dependsOn: { id: "z" },
-            kind: "dependency.add",
-            task: { id: joined("x", "y") },
-          },
+describe("store events", () => {
+  function recorded() {
+    const store = new RecordingStore();
+    return { store, tasks: new Tasks({ clock: steppingClock(), store }) };
+  }
+
+  it("sends the removed record and every dropped edge with a delete", async () => {
+    const { store, tasks } = recorded();
+    const a = await tasks.create({ title: "A" });
+    const b = await tasks.create({ dependsOn: [a.id], title: "B" });
+    const c = await tasks.create({ dependsOn: [b.id], title: "C" });
+    await tasks.delete(b.id);
+
+    expect(store.events().at(-1)).toMatchObject({
+      dependencies: {
+        added: [],
+        removed: [
+          { dependsOnId: a.id, taskId: b.id },
+          { dependsOnId: b.id, taskId: c.id },
         ],
-      });
-      expect(
-        (await tasks.dependencies("x")).dependsOn.map((t) => t.id)
-      ).toEqual([joined("y", "z")]);
-      expect(
-        (await tasks.dependencies(joined("x", "y"))).dependsOn.map((t) => t.id)
-      ).toEqual(["z"]);
-    }
-  );
-
-  test("depth expands subtasks on get, list, and children", async () => {
-    const tasks = new Tasks({ clock, store: await open() });
-    const root = await tasks.create({ title: "root" });
-    const mid = await tasks.create(
-      { title: "mid" },
-      { parent: { id: root.id } }
-    );
-    const leaf = await tasks.create(
-      { title: "leaf" },
-      { parent: { id: mid.id } }
-    );
-    await tasks.create({ title: "solo" });
-
-    expect(await tasks.get(root.id)).toEqual(root);
-    expect(await tasks.get(root.id, { depth: 1 })).toEqual({
-      ...root,
-      subtasks: [mid],
+      },
+      tasks: [{ after: null, before: b, id: b.id }],
     });
-    expect(await tasks.get(root.id, { depth: 2 })).toEqual({
-      ...root,
-      subtasks: [{ ...mid, subtasks: [leaf] }],
-    });
-    expect(await tasks.get(leaf.id, { depth: 3 })).toEqual({
-      ...leaf,
-      subtasks: [],
-    });
+  });
 
-    const roots = await tasks.list({ depth: 2, parentId: null });
-    expect(roots.items.map((t) => t.subtasks?.length)).toEqual([1, 0]);
-    expect(roots.items[0]?.subtasks?.[0]?.subtasks).toEqual([leaf]);
-    expect((await tasks.list()).items[0]).not.toHaveProperty("subtasks");
-
-    expect(await tasks.children(root.id, { depth: 1 })).toEqual([
-      { ...mid, subtasks: [leaf] },
+  it("sends every re-pathed descendant with a subtree move", async () => {
+    const { store, tasks } = recorded();
+    const [rootA, childA, grandA, rootB] = await tasks.create([
+      { key: "rootA", title: "Root A" },
+      { key: "childA", parentId: "rootA", title: "Child A" },
+      { key: "grandA", parentId: "childA", title: "Grand A" },
+      { key: "rootB", title: "Root B" },
     ]);
-    await expect(tasks.get(root.id, { depth: -1 })).rejects.toThrow(RangeError);
+    await tasks.move(rootA?.id ?? "", rootB?.id ?? null);
+
+    expect(
+      store
+        .events()
+        .at(-1)
+        ?.tasks.map((d) => [d.id, d.after?.path]),
+      "re-pathed"
+    ).toEqual([
+      [rootA?.id, "000002000001"],
+      [childA?.id, "000002000001000001"],
+      [grandA?.id, "000002000001000001000001"],
+    ]);
+    expect(
+      Object.keys(store.writes.at(-1)?.expectedRevisions ?? {}).sort(),
+      "guarded"
+    ).toEqual([rootA?.id, childA?.id, grandA?.id, rootB?.id].sort());
+  });
+
+  it("commits no event for changes that net to nothing", async () => {
+    const { store, tasks } = recorded();
+    const parent = await tasks.create({ title: "Parent" });
+    const task = await tasks.create({
+      metadata: { k: 1 },
+      parentId: parent.id,
+      tags: ["x"],
+      title: "T",
+    });
+    const b = await tasks.create({ title: "B" });
+    const c = await tasks.create({ title: "C" });
+    const events = store.events().length;
+
+    expect(
+      await tasks.update(task.id, {
+        metadata: { k: 1 },
+        parentId: parent.id,
+        status: "open",
+        tags: ["x"],
+        title: "T",
+      }),
+      "same values"
+    ).toEqual(task);
+    expect(
+      await tasks.update([
+        { id: task.id, title: "B" },
+        { id: task.id, title: "T" },
+      ]),
+      "field round trip"
+    ).toEqual([task, task]);
+    await tasks.update([
+      { dependsOn: { add: [b.id, c.id] }, id: task.id },
+      { dependsOn: { remove: [b.id, c.id] }, id: task.id },
+    ]);
+    expect(store.events(), "no events").toHaveLength(events);
+    expect(await tasks.get(task.id), "unchanged").toEqual(task);
+  });
+
+  it("commits nothing for a refused batch", async () => {
+    const { store, tasks } = recorded();
+    const task = await tasks.create({ title: "T" });
+    const writes = store.writes.length;
+    await expect(
+      tasks.update([
+        { id: task.id, title: "U" },
+        { id: "tk-missing", title: "X" },
+      ])
+    ).rejects.toThrow();
+    expect(store.writes).toHaveLength(writes);
+  });
+});
+
+describe("availability over a snapshot", () => {
+  it("derives every task's state, gated by open ancestors", () => {
+    const task = (
+      id: string,
+      path: string,
+      parentId: string | null,
+      status: "open" | "active" | "completed"
+    ) => ({
+      createdAt: 1,
+      depth: path.length / 6 - 1,
+      description: null,
+      id,
+      metadata: {},
+      parentId,
+      path,
+      revision: INITIAL_REVISION,
+      settledAt: null,
+      status,
+      tags: [],
+      title: id,
+      updatedAt: 1,
+    });
+    const snapshot = {
+      dependencies: [{ dependsOnId: "done", taskId: "child" }],
+      tasks: [
+        task("root", "000001", null, "open"),
+        task("child", "000001000001", "root", "open"),
+        task("busy", "000002", null, "active"),
+        task("done", "000003", null, "completed"),
+      ],
+    } as never;
+    expect(
+      Object.fromEntries(deriveAvailability(snapshot, { parentGate: true })),
+      "states"
+    ).toEqual({
+      busy: { kind: "active" },
+      child: { blockedBy: [], kind: "blocked", waitingOn: ["root"] },
+      done: { kind: "settled", status: "completed" },
+      root: { kind: "ready" },
+    });
+    expect(
+      (["open", "active", "completed", "cancelled"] as const).map(isSettled),
+      "settled statuses"
+    ).toEqual([false, false, true, true]);
+  });
+});
+
+describe("published schemas", () => {
+  it("checks input before the engine sees it and output after", async () => {
+    const tasks = new Tasks();
+    const input = createTaskInputSchema.parse({
+      metadata: { owner: "ana" },
+      tags: ["q4"],
+      title: "Checked",
+    });
+    const batch = createTasksInputSchema.parse([
+      { key: "p", title: "Parent" },
+      { parentId: "p", title: "Child" },
+    ]);
+    const [created] = await tasks.create([input, ...batch]);
+    const id = created?.id ?? "";
+    expect(taskSchema.parse(created), "task out").toEqual(created);
+
+    const patch = taskUpdatePatchSchema.parse({
+      dependsOn: { add: [] },
+      metadata: { owner: null },
+    });
+    const updated = await tasks.update(id, patch);
+    expect(updated.metadata, "patched").toEqual({});
+    expect(
+      taskUpdateBatchSchema.parse([{ id, title: "Renamed" }]),
+      "batch in"
+    ).toEqual([{ id, title: "Renamed" }]);
+
+    const query = taskQuerySchema.parse({ depth: 1, tags: { any: ["q4"] } });
+    const page = await tasks.list(query);
+    expect(taskPageSchema.parse(page), "page out").toEqual(page);
+    expect(readyQuerySchema.parse({ limit: 5 }), "ready query").toEqual({
+      limit: 5,
+    });
+    expect(
+      taskRelationsSchema.parse(await tasks.dependencies(id)),
+      "relations out"
+    ).toEqual({ dependents: [], dependsOn: [] });
+
+    const rejected: [string, () => unknown][] = [
+      ["empty title", () => createTaskInputSchema.parse({ title: "" })],
+      [
+        "metadata that is not JSON",
+        () =>
+          createTaskInputSchema.parse({
+            metadata: { when: new Date() },
+            title: "x",
+          }),
+      ],
+      [
+        "patch that is not JSON",
+        () => taskUpdatePatchSchema.parse({ metadata: { when: new Date() } }),
+      ],
+      [
+        "depth that does not match path",
+        () => taskNodeSchema.parse({ ...updated, depth: 3 }),
+      ],
+      ["unknown field", () => taskQuerySchema.parse({ owner: "ana" })],
+      [
+        "metadata that is not an object",
+        () => createTaskInputSchema.parse({ metadata: "ana", title: "x" }),
+      ],
+      [
+        "patch that is not an object",
+        () => taskUpdatePatchSchema.parse({ metadata: ["ana"] }),
+      ],
+    ];
+    for (const [stage, parse] of rejected) {
+      expect(parse, stage).toThrow();
+    }
+  });
+});
+
+describe("input schemas", () => {
+  it("keeps null metadata deletions, drops undefined keys, and reads a copy", () => {
+    const parsed = taskUpdatePatchSchema.parse({
+      metadata: { kept: 1, removed: null, skipped: undefined },
+    });
+    expect(parsed.metadata).toEqual({ kept: 1, removed: null });
+    expect("skipped" in (parsed.metadata ?? {})).toBe(false);
+
+    const metadata = { nested: { list: [1] } };
+    const [entry] = taskUpdateBatchSchema.parse([{ id: "t", metadata }]);
+    metadata.nested.list.push(2);
+    expect(entry?.metadata).toEqual({ nested: { list: [1] } });
+  });
+
+  it("refuses metadata that would not survive as plain JSON at the schema", () => {
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    let reads = 0;
+    const getter = {
+      get late() {
+        reads += 1;
+        return reads === 1 ? 1 : Number.NaN;
+      },
+    };
+    const refusals: [unknown, string][] = [
+      [JSON.parse('{"__proto__":{"owner":"alice"}}'), '"__proto__"'],
+      [JSON.parse('{"nested":{"list":[{"__proto__":1}]}}'), '"__proto__"'],
+      [getter, "must be a plain data property"],
+      [cyclic, "contains itself"],
+      [{ list: new Array(2) }, "is a hole in an array"],
+      [{ n: Number.NaN }, "must be a finite number other than -0"],
+    ];
+    for (const [metadata, message] of refusals) {
+      const parsed = taskUpdateBatchSchema.safeParse([{ id: "t", metadata }]);
+      expect(parsed.error?.issues[0]?.message, message).toContain(message);
+    }
+  });
+
+  it("converts every schema to JSON Schema for tool descriptions", () => {
+    for (const schema of [
+      taskQuerySchema,
+      readyQuerySchema,
+      createTaskInputSchema,
+      createTasksInputSchema,
+      taskUpdatePatchSchema,
+      taskUpdateEntrySchema,
+      taskUpdateBatchSchema,
+    ]) {
+      expect(() => z.toJSONSchema(schema, { io: "input" })).not.toThrow();
+    }
+    for (const schema of [taskSchema, taskPageSchema, taskRelationsSchema]) {
+      expect(() => z.toJSONSchema(schema, { io: "output" })).not.toThrow();
+    }
+    expect(taskPageSchema.parse({ items: [] }), "total is optional").toEqual({
+      items: [],
+    });
+    expect(MAX_BATCH_SIZE).toBe(100);
   });
 });

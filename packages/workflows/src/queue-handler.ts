@@ -8,34 +8,46 @@ import type {
   RunId,
   RunOutcome,
 } from "@foundry/queue";
-import { Data, Effect, Either, Fiber, Stream } from "effect";
-import { z } from "zod";
-import type { Runnable } from "./definitions";
+import { Deferred, Effect, Either } from "effect";
 import {
-  type BaseContext,
+  asJson,
+  DEFAULT_MAX_CHECKPOINT_BYTES,
+  makeCheckpointCoordinator,
+  NotJsonError,
+  notJson,
+  type SaveFailure,
+  SETTLED_STEP_STATUSES,
+  settleSaveFailure,
+  turnDeadlineOf,
+  type WorkflowCheckpoint,
+  type WorkflowCheckpointMode,
+  WorkflowCheckpointSchema,
+} from "./checkpoint-coordinator";
+import type { ClockNow } from "./clock";
+import {
+  CheckpointFailure,
+  isCheckpointFailure,
   isSuspendSignal,
+  isTurnYieldSignal,
   type SuspendSignal,
-  suspensionOccurrenceKey,
-} from "./executable";
-import { errorToShape } from "./helpers";
-import { workflowEffectAccessKey } from "./internal/workflow-effect-access";
-import { isJsonValue, isPlainRecord } from "./json-value";
-import {
-  SnapshotStateSchema,
-  WorkflowSnapshotSchema,
-  WorkflowTelemetrySchema,
-} from "./schema";
-import type { SnapshotState, StepSnapshot } from "./snapshot";
-import { type Bail, isBail } from "./types";
-import { Workflow, type WorkflowResult, type WorkflowState } from "./workflow";
+} from "./control-signals";
+import type { Runnable } from "./definitions";
+import { errorToShape } from "./effect-interop";
+import { type BaseContext, suspensionOccurrenceKey } from "./slices/executable";
+import type { StepSnapshot } from "./slices/snapshot";
+import { type Bail, isBail, isNonSerializableValueError } from "./types";
+import { Workflow, type WorkflowResult } from "./workflow";
+import { workflowEffectAccessKey } from "./workflow-effect-access";
 
-export const WorkflowCheckpointSchema = z.object({
-  steps: SnapshotStateSchema.shape.steps,
-  telemetry: WorkflowTelemetrySchema.optional(),
-  tree: WorkflowSnapshotSchema.nullable(),
-});
-
-export type WorkflowCheckpoint = z.infer<typeof WorkflowCheckpointSchema>;
+export type {
+  WorkflowCheckpoint,
+  WorkflowCheckpointMode,
+} from "./checkpoint-coordinator";
+// biome-ignore lint/performance/noBarrelFile: Preserve the declared @foundry/workflows/queue-handler public API.
+export {
+  DEFAULT_MAX_CHECKPOINT_BYTES,
+  WorkflowCheckpointSchema,
+} from "./checkpoint-coordinator";
 
 export interface WorkflowExecution {
   readonly job: Job;
@@ -56,85 +68,23 @@ export interface WorkflowHandlerOptions<
   O = unknown,
   X extends BaseContext = BaseContext,
 > {
+  readonly channelHistoryCapacity?: number;
+  readonly checkpointMode?: WorkflowCheckpointMode;
+  readonly maxCheckpointBytes?: number;
+  readonly now?: ClockNow;
   readonly onFinish?: (runId: RunId, workflow: Workflow<I, O, X>) => void;
   readonly onStart?: (runId: RunId, workflow: Workflow<I, O, X>) => void;
+  readonly turnBudgetMs?: number;
 }
-
-const SETTLED: ReadonlySet<StepSnapshot["status"]> = new Set([
-  "complete",
-  "skipped",
-]);
-
-const pruned = (value: unknown, seen = new Set<object>()): unknown => {
-  if (typeof value !== "object" || value === null || seen.has(value)) {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    seen.add(value);
-    const result = value.map((item) => pruned(item, seen));
-    seen.delete(value);
-    return result;
-  }
-  if (!isPlainRecord(value)) {
-    return value;
-  }
-  seen.add(value);
-  const result = Object.fromEntries(
-    Object.entries(value).flatMap(([key, field]) =>
-      field === undefined ? [] : [[key, pruned(field, seen)]]
-    )
-  );
-  seen.delete(value);
-  return result;
-};
-
-class NotJsonError extends Data.TaggedError("NotJsonError")<{
-  readonly what: string;
-}> {}
-
-const asJson = (
-  value: unknown,
-  what: string
-): Effect.Effect<JsonValue, NotJsonError> => {
-  const json = pruned(value);
-  return isJsonValue(json)
-    ? Effect.succeed(json)
-    : Effect.fail(new NotJsonError({ what }));
-};
-
-const checkpointOf = (
-  state: SnapshotState,
-  telemetry: WorkflowState["telemetry"],
-  transient: boolean
-) =>
-  asJson(
-    {
-      steps: Object.fromEntries(
-        Object.entries(state.steps).map(([key, { output, ...step }]) => [
-          key,
-          transient ? step : { ...step, output },
-        ])
-      ),
-      telemetry,
-      tree: state.workflow,
-    },
-    "workflow checkpoint"
-  );
 
 const settledSteps = (
   checkpoint: WorkflowCheckpoint | undefined
 ): Record<string, StepSnapshot> =>
   Object.fromEntries(
     Object.entries(checkpoint?.steps ?? {}).filter(([, step]) =>
-      SETTLED.has(step.status)
+      SETTLED_STEP_STATUSES.has(step.status)
     )
   );
-
-const progressOf = (state: SnapshotState) =>
-  Object.entries(state.steps)
-    .filter(([, step]) => SETTLED.has(step.status))
-    .map(([key]) => key)
-    .join("\n");
 
 const suspendedOn = ({ originPath, suspension }: SuspendSignal) =>
   Effect.map(
@@ -145,7 +95,8 @@ const suspendedOn = ({ originPath, suspension }: SuspendSignal) =>
         key: suspensionOccurrenceKey(
           originPath,
           suspension.name,
-          suspension.occurrence ?? 0
+          suspension.occurrence ?? 0,
+          suspension.correlationId
         ),
         kind: suspension.kind ?? "external",
         reason: suspension.reason,
@@ -153,11 +104,6 @@ const suspendedOn = ({ originPath, suspension }: SuspendSignal) =>
       },
     })
   );
-
-const notJson = ({ what }: NotJsonError): RunOutcome => ({
-  error: { message: `${what} is not a JSON value`, name: "not-json" },
-  kind: "bailed",
-});
 
 const bailedWith = ({ error }: Bail<unknown>): RunOutcome => ({
   error: {
@@ -168,15 +114,37 @@ const bailedWith = ({ error }: Bail<unknown>): RunOutcome => ({
   kind: "bailed",
 });
 
+const abortErrorShape = (reason: unknown): ErrorShape => {
+  if (reason instanceof Error) {
+    return errorToShape(reason);
+  }
+  if (typeof reason === "string" && reason.length > 0) {
+    return { message: reason, name: "AbortError" };
+  }
+  return { message: "Workflow run aborted", name: "AbortError" };
+};
+
 const materialize = <I, O, X extends BaseContext>(
   factory: WorkflowRunFactory<I, O, X>,
-  { job, run }: RunContext
+  { job, run }: RunContext,
+  options: WorkflowHandlerOptions<I, O, X>
 ) =>
   Effect.tryPromise({
     catch: errorToShape,
     try: async () => {
       const made = await factory(job.input, { job, run });
-      return made.kind === "step" ? Workflow.attach(made, made.input) : made;
+      const channelHistoryCapacity = options.channelHistoryCapacity ?? 0;
+      if (made.kind === "step") {
+        return Workflow.attach(made, made.input, {
+          channelHistoryCapacity,
+          ...(options.now === undefined ? {} : { now: options.now }),
+        });
+      }
+      if (options.now !== undefined) {
+        made[workflowEffectAccessKey]().setDefaultClock(options.now);
+      }
+      made.root.configureDefaults({ channelHistoryCapacity });
+      return made;
     },
   });
 
@@ -191,7 +159,9 @@ const hydrate = <I, O, X extends BaseContext>(
     });
     const parsed = WorkflowCheckpointSchema.safeParse(context.checkpoint);
     const checkpoint = parsed.success ? parsed.data : undefined;
-    yield* root.snapshot.seed(settledSteps(checkpoint));
+    yield* root.snapshot.seed(settledSteps(checkpoint), {
+      memoize: workflow.persistence.results !== "transient",
+    });
     if (checkpoint?.telemetry !== undefined) {
       yield* workflow[workflowEffectAccessKey]().restoreTelemetry(
         checkpoint.telemetry
@@ -204,55 +174,134 @@ const hydrate = <I, O, X extends BaseContext>(
     );
   });
 
+const bindAbortSignal = <I, O, X extends BaseContext>(
+  workflow: Workflow<I, O, X>,
+  signal: AbortSignal
+) => {
+  const abortFromSignal = (): void => {
+    workflow.abort(signal.reason ?? "cancelled");
+  };
+  return Effect.acquireRelease(
+    Effect.sync(() => {
+      if (signal.aborted) {
+        abortFromSignal();
+        return false;
+      }
+      signal.addEventListener("abort", abortFromSignal, { once: true });
+      return true;
+    }),
+    (listening) =>
+      Effect.sync(() => {
+        if (listening) {
+          signal.removeEventListener("abort", abortFromSignal);
+        }
+      })
+  );
+};
+
+const resolveRunOutcome = <O>(
+  result: Either.Either<O | Bail<unknown>, Error>,
+  signal: AbortSignal,
+  transient: boolean
+): Effect.Effect<RunOutcome, ErrorShape | NotJsonError> => {
+  if (signal.aborted) {
+    return Effect.fail(abortErrorShape(signal.reason));
+  }
+  if (Either.isLeft(result)) {
+    if (isTurnYieldSignal(result.left)) {
+      return Effect.succeed({ kind: "yield" } satisfies RunOutcome);
+    }
+    if (isSuspendSignal(result.left)) {
+      return suspendedOn(result.left);
+    }
+    if (isNonSerializableValueError(result.left)) {
+      return Effect.succeed({
+        error: { message: result.left.message, name: "not-json" },
+        kind: "bailed",
+      } satisfies RunOutcome);
+    }
+    return Effect.fail(errorToShape(result.left));
+  }
+  if (isBail(result.right)) {
+    return Effect.succeed(bailedWith(result.right));
+  }
+  if (transient) {
+    return Effect.succeed({
+      kind: "complete",
+      output: null,
+    } satisfies RunOutcome);
+  }
+  return Effect.map(
+    asJson(result.right ?? null, "workflow output"),
+    (output): RunOutcome => ({ kind: "complete", output })
+  );
+};
+
 const drive = <I, O, X extends BaseContext>(
   workflow: Workflow<I, O, X>,
-  context: RunContext
+  context: RunContext,
+  options: WorkflowHandlerOptions<I, O, X>
 ): Effect.Effect<RunOutcome, ErrorShape> =>
   Effect.scoped(
     Effect.gen(function* () {
       const access = workflow[workflowEffectAccessKey]();
       const transient = workflow.persistence.results === "transient";
-      const save = (state: SnapshotState) =>
-        Effect.flatMap(access.state, ({ telemetry }) =>
-          Effect.flatMap(
-            checkpointOf(state, telemetry, transient),
-            (checkpoint) =>
-              Effect.mapError(context.saveCheckpoint(checkpoint), errorToShape)
-          )
-        );
-      const hydrated = progressOf(yield* workflow.root.snapshot.current);
-      const streaming = yield* workflow.root.snapshot.changes.pipe(
-        Stream.changesWith(
-          (one, other) => progressOf(one) === progressOf(other)
-        ),
-        Stream.filter((state) => progressOf(state) !== hydrated),
-        Stream.runForEach((state) =>
-          save(state).pipe(
-            Effect.catchAll((failure) =>
-              Effect.logWarning("workflow checkpoint not saved", failure)
-            )
-          )
-        ),
-        Effect.forkScoped
-      );
-      const result = yield* access.run().pipe(
+      const clockNow = options.now ?? Date.now;
+      const checkpointMode = options.checkpointMode ?? "sync";
+      const turnDeadline = turnDeadlineOf(clockNow, options.turnBudgetMs);
+
+      if (transient && turnDeadline !== undefined) {
+        return {
+          error: {
+            message:
+              "turnBudgetMs cannot be used with transient result persistence because completed steps are not memoized across cooperative yields",
+            name: "invalid-config",
+          },
+          kind: "bailed",
+        } satisfies RunOutcome;
+      }
+
+      yield* bindAbortSignal(workflow, context.signal);
+      if (context.signal.aborted) {
+        return yield* Effect.fail(abortErrorShape(context.signal.reason));
+      }
+
+      const checkpoints = yield* makeCheckpointCoordinator(workflow, context, {
+        checkpointMode,
+        clockNow,
+        maxCheckpointBytes:
+          options.maxCheckpointBytes ?? DEFAULT_MAX_CHECKPOINT_BYTES,
+        transient,
+        turnDeadline,
+      });
+
+      const runWorkflow = access.run().pipe(
         Effect.either,
-        Effect.onInterrupt(() => access.cancel("cancelled"))
+        Effect.onInterrupt(() =>
+          checkpoints.hasFailure() ? Effect.void : access.cancel("cancelled")
+        )
       );
-      yield* Fiber.interrupt(streaming);
-      yield* Effect.flatMap(workflow.root.snapshot.current, save);
-      if (Either.isLeft(result)) {
-        return isSuspendSignal(result.left)
-          ? yield* suspendedOn(result.left)
-          : yield* Effect.fail(errorToShape(result.left));
+
+      const result = yield* Effect.raceFirst(
+        runWorkflow,
+        Deferred.await(checkpoints.fatal).pipe(
+          Effect.map(
+            (failure): Either.Either<O | Bail<unknown>, Error> =>
+              Either.left(new CheckpointFailure(failure, "checkpoint failure"))
+          )
+        )
+      );
+
+      const finalSave = yield* checkpoints.finish();
+      if (Either.isLeft(finalSave)) {
+        return yield* settleSaveFailure(finalSave.left);
       }
-      if (isBail(result.right)) {
-        return bailedWith(result.right);
+
+      if (Either.isLeft(result) && isCheckpointFailure(result.left)) {
+        return yield* settleSaveFailure(result.left.failure as SaveFailure);
       }
-      const output = transient
-        ? null
-        : yield* asJson(result.right ?? null, "workflow output");
-      return { kind: "complete", output } satisfies RunOutcome;
+
+      return yield* resolveRunOutcome(result, context.signal, transient);
     }).pipe(
       Effect.catchIf(
         (error): error is NotJsonError => error instanceof NotJsonError,
@@ -295,12 +344,18 @@ export const workflowHandler =
   ): RunHandler =>
   (context) =>
     Effect.gen(function* () {
-      const workflow = yield* materialize(factory, context);
-      yield* hydrate(workflow, context);
-      yield* Effect.sync(() => options.onStart?.(context.run.id, workflow));
-      return yield* drive(workflow, context).pipe(
+      const workflow = yield* materialize(factory, context, options);
+      return yield* Effect.gen(function* () {
+        yield* hydrate(workflow, context);
+        yield* Effect.sync(() => options.onStart?.(context.run.id, workflow));
+        return yield* drive(workflow, context, options).pipe(
+          Effect.ensuring(
+            Effect.sync(() => options.onFinish?.(context.run.id, workflow))
+          )
+        );
+      }).pipe(
         Effect.ensuring(
-          Effect.sync(() => options.onFinish?.(context.run.id, workflow))
+          Effect.promise(() => workflow.dispose({ abort: false }))
         )
       );
     });

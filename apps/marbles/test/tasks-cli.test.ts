@@ -13,14 +13,15 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { workspaceState } from "~/lib/state/workspace";
+import { NODE_OWNER_LIVENESS } from "~/host/liveness";
+import { workspaceState } from "~/state/workspace";
 import { cliArgs } from "./helpers/cli";
 import { type TestHome, testHome } from "./helpers/home";
 
 vi.mock("bun", () => ({ plugin: vi.fn() }));
 
 const USAGE_REFUSAL = /^tasks list: unknown option --tags\n\nmarbles/;
-const TASK_LINE = /^tk-[0-9a-f]{8} {2}open {2}Write docs {2}\(task\)\n$/;
+const TASK_LINE = /^tk-[0-9a-f]{8} {2}open {2}Write docs\n$/;
 
 describe("tasks CLI", { timeout: 30_000 }, () => {
   let root: string;
@@ -51,35 +52,32 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
     };
   }
 
-  it("prints a change as text, or as JSON with --json", () => {
+  it("prints a change as text, or as JSON with --json, and updates status and parent together", () => {
     const text = marbles("tasks", "create", "Write docs");
     expect(text).toMatchObject({ status: 0, stderr: "" });
     expect(text.stdout).toMatch(TASK_LINE);
 
-    const json = marbles(
+    const created = marbles("tasks", "create", "Child", "--json");
+    expect(created.status, created.stderr).toBe(0);
+    const [child] = JSON.parse(created.stdout);
+
+    const updated = marbles(
       "tasks",
-      "change",
-      "--json",
-      "--input",
-      JSON.stringify({
-        operations: [
-          { input: { title: "A" }, key: "a", kind: "task.create" },
-          {
-            input: { title: "B" },
-            key: "b",
-            kind: "task.create",
-            parent: { key: "a" },
-          },
-        ],
-      })
+      "update",
+      child.id,
+      "--status",
+      "completed",
+      "--title",
+      "Child done",
+      "--json"
     );
-    expect(json.status, json.stderr).toBe(0);
-    const result = JSON.parse(json.stdout);
-    expect(result.changed.map((item: { key: string }) => item.key)).toEqual([
-      "a",
-      "b",
-    ]);
-    expect(result.tasks[1].parentId).toBe(result.tasks[0].id);
+    expect(updated.status, updated.stderr).toBe(0);
+    const [result] = JSON.parse(updated.stdout);
+    expect(result).toMatchObject({
+      id: child.id,
+      status: "completed",
+      title: "Child done",
+    });
   });
 
   async function files(dir: string): Promise<string[]> {
@@ -99,33 +97,13 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
   it("keeps a change for the next process in the same workspace", async () => {
     const created = marbles("tasks", "create", "Persist me", "--json");
     expect(created.status, created.stderr).toBe(0);
-    const { tasks } = JSON.parse(created.stdout);
+    const tasks = JSON.parse(created.stdout);
     const listed = marbles("tasks", "list", "--json");
     expect(listed.status, listed.stderr).toBe(0);
     expect(JSON.parse(listed.stdout)).toEqual({ items: tasks, total: 1 });
     const stored = await files(state);
     expect(stored).toContain("marbles.db");
     expect(stored.filter((file) => file.includes("tasks"))).toEqual([]);
-  });
-
-  it("--dry-run keeps tasks in memory and leaves the workspace's untouched", async () => {
-    expect(marbles("tasks", "create", "Dry first", "--dry-run").status).toBe(0);
-    expect(await files(state)).toEqual([]);
-    expect(marbles("tasks", "create", "Real").status).toBe(0);
-    const [path] = await files(state);
-    const before = await readFile(join(state, path ?? ""), "utf8");
-
-    const dry = marbles("tasks", "create", "Dry", "--dry-run");
-    expect(dry.status, dry.stderr).toBe(0);
-    expect(dry.stdout).toContain("Dry");
-    expect(marbles("tasks", "list", "--dry-run").stdout).toBe(
-      "no tasks (0 matching)\n"
-    );
-    expect(await readFile(join(state, path ?? ""), "utf8")).toBe(before);
-    const real = JSON.parse(marbles("tasks", "list", "--json").stdout);
-    expect(real.items.map((task: { title: string }) => task.title)).toEqual([
-      "Real",
-    ]);
   });
 
   it("reads without executing source or writing a file", async () => {
@@ -141,7 +119,7 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
       stderr: "",
       stdout: "no tasks (0 matching)\n",
     });
-    const ready = marbles("tasks", "ready", "--json");
+    const ready = marbles("tasks", "list", "--ready", "--json");
     expect(JSON.parse(ready.stdout)).toEqual({ items: [], total: 0 });
     expect(await readdir(root)).toEqual([".foundry"]);
     expect(existsSync(state)).toBe(false);
@@ -150,7 +128,7 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
   it("reads a database with tasks in it and creates or changes nothing", async () => {
     const [parent] = JSON.parse(
       marbles("tasks", "create", "Parent", "--json").stdout
-    ).tasks;
+    );
     const child = marbles("tasks", "create", "Child", "--parent", parent.id);
     expect(child.status, child.stderr).toBe(0);
     const look = async () =>
@@ -171,10 +149,10 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
     const directories = await entries();
 
     for (const argv of [
+      ["tasks", "--json"],
       ["tasks", "list", "--json"],
-      ["tasks", "ready", "--json"],
+      ["tasks", "list", "--ready", "--json"],
       ["tasks", "get", parent.id, "--json"],
-      ["tasks", "deps", parent.id, "--json"],
     ]) {
       const read = marbles(...argv);
       expect(read.status, `${argv.join(" ")}: ${read.stderr}`).toBe(0);
@@ -200,7 +178,7 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
       "api",
       "--json"
     );
-    const [task] = JSON.parse(tagged.stdout).tasks;
+    const [task] = JSON.parse(tagged.stdout);
     expect(task.tags).toEqual(["review", "api"]);
     expect(marbles("tasks", "create", "Plain").status).toBe(0);
 
@@ -211,10 +189,7 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
     expect(titles("list", "--tag", "review", "--tag", "api")).toEqual([
       "Tagged",
     ]);
-    expect(titles("list", "--any-tag", "x", "--any-tag", "api")).toEqual([
-      "Tagged",
-    ]);
-    expect(titles("ready", "--tag", "missing")).toEqual([]);
+    expect(titles("list", "--ready", "--tag", "missing")).toEqual([]);
     expect(marbles("tasks", "list").stdout).toContain(
       `${task.id}  open  Tagged  [review, api]`
     );
@@ -227,7 +202,7 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
       "done",
       "--json"
     );
-    expect(JSON.parse(replaced.stdout).tasks[0].tags).toEqual(["done"]);
+    expect(JSON.parse(replaced.stdout)[0].tags).toEqual(["done"]);
     const cleared = marbles(
       "tasks",
       "update",
@@ -235,7 +210,7 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
       "--clear-tags",
       "--json"
     );
-    expect(JSON.parse(cleared.stdout).tasks[0].tags).toEqual([]);
+    expect(JSON.parse(cleared.stdout)[0].tags).toEqual([]);
   });
 
   it("reports a refusal or an unusable line on stderr and exits 1", () => {
@@ -254,7 +229,7 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
     expect(usage.status).toBe(1);
     expect(usage.stdout).toBe("");
     expect(usage.stderr).toMatch(USAGE_REFUSAL);
-    expect(usage.stderr).toContain("tasks change --input");
+    expect(usage.stderr).toContain("tasks update <id>");
   });
 
   it("refuses the tasks when the workspace's state links out of the state root", async () => {
@@ -287,6 +262,11 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
       ).items.map((task: { title: string }) => task.title);
     expect(titles(a)).toEqual(["Only in A"]);
     expect(titles(b)).toEqual(["Only in B"]);
+    expect(
+      JSON.parse(
+        inProject(a, "tasks", "list", "--workspace", b, "--json").stdout
+      ).items.map((task: { title: string }) => task.title)
+    ).toEqual(["Only in B"]);
   });
 
   it("lets several commands change the tasks at once with no Marbles process running", async () => {
@@ -325,7 +305,7 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
   });
 
   it("lets a separate process read and change the tasks while another has them open", async () => {
-    const { openHostDatabase } = await import("~/database/workspaces");
+    const { openHostDatabase } = await import("~/database/open");
     const { DatabaseWorkspaceRecords } = await import("~/database/tasks");
     const { Tasks } = await import("@foundry/tasks");
     const source = join(root, ".foundry", "marbles");
@@ -338,6 +318,7 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
     const database = await openHostDatabase(state);
     const records = new DatabaseWorkspaceRecords({
       database: database.database,
+      liveness: NODE_OWNER_LIVENESS,
       scope: id,
     });
     try {

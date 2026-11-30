@@ -148,11 +148,13 @@ export const createQueueClient = (
     cancelSuspension: (suspensionId, reason) =>
       use((queue) => queue.cancelSuspension(suspensionId, reason)),
     configurePool: (pool) => use((queue) => queue.configurePool(pool)),
+    deleteJob: (id) => use((queue) => queue.deleteJob(id)),
     dispose: async () => {
       await Effect.runPromise(Scope.close(fanOut, Exit.void));
       await runtime.dispose();
     },
     drain: (graceMs) => use((queue) => queue.drain(graceMs)),
+    drainUntilIdle: (graceMs) => use((queue) => queue.drainUntilIdle(graceMs)),
     getJob: (id) => use((queue) => queue.getJob(id)),
     getRun: (id) => use((queue) => queue.getRun(id)),
     getSuspension: (id) => use((queue) => queue.getSuspension(id)),
@@ -164,7 +166,6 @@ export const createQueueClient = (
     recover: (recoverOptions) => use((queue) => queue.recover(recoverOptions)),
     register: (name, handler) =>
       use((queue) => queue.register(name, lifted(handler))),
-    removeJob: (id) => use((queue) => queue.removeJob(id)),
     resolveSuspension: (suspensionId, value, resolveOptions) =>
       use((queue) =>
         queue.resolveSuspension(suspensionId, value, resolveOptions)

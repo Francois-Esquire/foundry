@@ -10,16 +10,15 @@ import { createServer, type Server, type Socket } from "node:net";
 import { dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
-
-import { holdsLock } from "@foundry/lib/file-lock";
+import { holdsLock } from "@foundry/lib/node/file-lock";
 import {
   compareStarts,
   isGone,
   lookProcesses,
   type ProcessIdentity,
   sameProcess,
-  startedAt as startOf,
-} from "@foundry/lib/process-identity";
+  nodeStartedAt as startOf,
+} from "@foundry/lib/node/process-identity";
 import {
   queuedRuns,
   queuedRunsOwnedBy,
@@ -29,12 +28,8 @@ import { GenerationRecords } from "~/database/generations";
 import type { MarblesDatabase } from "~/database/open";
 import { initializeDatabase } from "~/database/open";
 import { WorkspaceRegistry } from "~/database/workspaces";
+import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import type { Layout } from "~/layout";
-import {
-  insideState,
-  type Workspace,
-  type WorkspaceRecord,
-} from "~/lib/state/workspace";
 import type { WorkspaceSummary } from "~/model/connection";
 import type { LiveRun } from "~/model/dashboard";
 import { Channel, socketTransport } from "~/process/channel";
@@ -79,7 +74,12 @@ import {
   workspaceIdSchema,
 } from "~/process/protocol";
 import { RUNTIME_FLAGS, runtime } from "~/process/runtime";
-import { recordSpawned, SPAWN_RECOVERY_ENV } from "~/process/spawned";
+import { recordSpawned } from "~/process/spawned";
+import {
+  insideState,
+  type Workspace,
+  type WorkspaceRecord,
+} from "~/state/workspace";
 import {
   DEFAULT_SOURCE,
   resolveSource,
@@ -310,10 +310,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     throw error;
   }
   const registry = new WorkspaceRegistry({
+    acceptWorkspace: (workspaceId) => insideState(layout.state, workspaceId),
     database: database.database,
-    state: layout.state,
   });
-  const records = new GenerationRecords({ database: database.database });
+  const records = new GenerationRecords({
+    database: database.database,
+    liveness: NODE_OWNER_LIVENESS,
+  });
   let hostsWritten: Promise<void> = Promise.resolve();
   const hostsDue = new Set<Generation>();
   const currentDue = new Set<Generation>();
@@ -471,8 +474,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         detached: true,
         env: {
           ...process.env,
-          FOUNDRY_HOME: layout.home,
-          [SPAWN_RECOVERY_ENV]: layout.spawned,
+          FOUNDRY_ROOT: layout.home,
         },
         stdio: ["ignore", "pipe", "pipe"],
       }
@@ -534,10 +536,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       lines((line) => print(`${prefix} ${line}`))
     );
     generations.add(generation);
-    recordSpawned(child.pid, true, {
-      ...process.env,
-      [SPAWN_RECOVERY_ENV]: undefined,
-    });
+    recordSpawned(child.pid, true, { recovery: false });
     return generation;
   }
 
@@ -1824,7 +1823,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         typeof command === "object" &&
         command !== null &&
         "kind" in command &&
-        command.kind === "change"
+        (command.kind === "create" ||
+          command.kind === "update" ||
+          command.kind === "remove")
       );
     }
     return (

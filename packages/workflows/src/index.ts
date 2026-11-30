@@ -3,11 +3,13 @@ export type { JsonValue } from "./json-value";
 export { isJsonValue } from "./json-value";
 export type {
   WorkflowCheckpoint,
+  WorkflowCheckpointMode,
   WorkflowExecution,
   WorkflowHandlerOptions,
   WorkflowRunFactory,
 } from "./queue-handler";
 export {
+  DEFAULT_MAX_CHECKPOINT_BYTES,
   restoreWorkflow,
   WorkflowCheckpointSchema,
   workflowHandler,

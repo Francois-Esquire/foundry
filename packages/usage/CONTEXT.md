@@ -30,8 +30,11 @@ identity are billed as one.
 _Avoid_: account id, profile, user
 
 **Credential**:
-The identifier that routes a read to an account: a CLI login (its config
-directory) or an API key. Two credentials can lead to the same identity.
+The internal routing information an account uses to reach a provider: a CLI
+login (its config directory, scoped environment, and executable path) or an
+organization billing admin key. Credentials stay encapsulated inside the
+account adapter and are never exposed on the account value. Two accounts
+with different credentials can still lead to the same identity.
 _Avoid_: account, connection, auth
 
 **Name**:

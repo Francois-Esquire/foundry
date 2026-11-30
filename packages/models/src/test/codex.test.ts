@@ -1,334 +1,1536 @@
-import { setFlagsFromString } from "node:v8";
-import { runInNewContext } from "node:vm";
-import { describe, expect, it, vi } from "vitest";
-import { ModelManager } from "../manager";
+import type {
+  Capability,
+  HarnessActivity,
+  HarnessPermissionProfile,
+  HarnessPermissionRequest,
+  HarnessQuestionRequest,
+  HarnessToolEvent,
+} from "@foundry/core/agents";
+import { Models } from "@foundry/models";
+import { createCodexDriver as createPortableCodexDriver } from "@foundry/models/drivers/codex";
+import {
+  type CodexDriverOptions,
+  codexModels,
+  codexProvider,
+  createCodexDriver,
+} from "@foundry/models/providers/codex";
+import { generateText, streamText, tool } from "ai";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import { collect, FakeAppServer, runOptions } from "./helpers/fake-app-server";
+import { alive, type FakeCli, fakeCodexCli } from "./helpers/fake-cli";
+import { createTestQuestionTool } from "./helpers/question-tool";
 
-interface Settings {
-  codexPath?: string;
-  env?: Record<string, string>;
+const TOOL_META = Symbol.for("foundry.tool-meta");
+
+const PROFILE: HarnessPermissionProfile = {
+  allowedTools: [],
+  disallowedTools: [],
+  maxSteps: 20,
+  mode: "attended",
+  unresolved: "ask",
+};
+
+type Message = Record<string, unknown>;
+
+function harness(options: Partial<CodexDriverOptions> = {}) {
+  const children: FakeAppServer[] = [];
+  const spawned: { argv: readonly string[]; env: unknown }[] = [];
+  const driver = createCodexDriver({
+    agentId: "agent-1",
+    binPath: "/opt/codex",
+    cwd: "/workspace",
+    modelId: "gpt-5.5",
+    spawn: async (argv, spawnOptions) => {
+      spawned.push({ argv, env: spawnOptions.env });
+      const child = new FakeAppServer();
+      children.push(child);
+      return child;
+    },
+    ...options,
+  });
+  const child = () => children.at(-1) as FakeAppServer;
+  const sent = (method: string) =>
+    child().messages.filter((message) => message.method === method);
+  const reply = (id: string) =>
+    vi.waitFor(() => {
+      const message = child().messages.find(
+        (entry) => entry.id === id && !("method" in entry)
+      );
+      if (!message) {
+        throw new Error(`no reply to ${id}`);
+      }
+      return message;
+    });
+  const request = (id: string, method: string, params: Message) =>
+    child().send({ id, method, params });
+  const notify = (method: string, params: Message) =>
+    child().send({ method, params });
+  return { child, children, driver, notify, reply, request, sent, spawned };
 }
 
-const listModels = vi.fn();
-const close = vi.fn(() => Promise.resolve());
-const doGenerate = vi.fn(() => Promise.resolve({ content: [] }));
-const languageModel = vi.fn(
-  (modelId: string, _settings?: { cwd?: string }): object => ({
-    client: { child: undefined },
-    doGenerate,
-    modelId,
-  })
-);
-const createCodexAppServer = vi.fn(
-  (_options?: { defaultSettings?: Settings }) => ({
-    close,
-    languageModel,
-    listModels,
-  })
-);
-
-vi.mock("ai-sdk-provider-codex-cli", () => ({ createCodexAppServer }));
-
-const CALL = { prompt: [] } as never;
-
-const { codexModels, codexProvider } = await import("../codex");
-const { fromCodexListing } = await import("../catalog/codex");
-
-const env = Object.fromEntries(
-  Object.entries(process.env).filter(
-    (entry): entry is [string, string] => entry[1] !== undefined
-  )
-);
-
-describe("fromCodexListing", () => {
-  it("declares tool calling on every row", () => {
-    const rows = fromCodexListing([
-      { id: "gpt-5.5", name: "GPT-5.5" },
-      { id: "gpt-5.3-codex", modelProvider: "openai" },
-    ]);
-    expect(rows).toHaveLength(2);
-    for (const row of rows) {
-      expect(row.capabilities?.functionCalling).toBe(true);
-      expect(row.kind).toBe("text");
-      expect(row.modelId).toBe(row.id);
-    }
-  });
-
-  it("falls back to the id when the CLI reports no display name", () => {
-    const [row] = fromCodexListing([{ id: "gpt-5.5", name: null }]);
-    expect(row?.label).toBe("gpt-5.5");
-  });
-
-  it("skips entries with no usable id rather than inventing one", () => {
-    expect(fromCodexListing([{ id: "" }, { id: "ok" }])).toHaveLength(1);
-  });
-});
-
-describe("codexModels", () => {
-  const binPath = "/configured/codex";
-
-  it("resolves a live family numerically without changing the provider default or exact IDs", async () => {
-    listModels.mockResolvedValueOnce({
-      models: [
-        { id: "gpt-6.2-sol" },
-        { id: "gpt-6.10-sol", model: "gpt-6.10-sol" },
-        { id: "gpt-5.6-sol", isDefault: true },
-        { hidden: true, id: "gpt-9.0-sol" },
-        { id: "gpt-8-sol", model: "other-model" },
-        { id: "gpt-7-sol-fast" },
-        { id: "gpt-7-sol-preview" },
-        { id: "gpt-7-preview" },
-        { id: "custom", name: "GPT-10 Sol" },
-      ],
-    });
-    const rows = await codexModels({ binPath, env });
-    const manager = new ModelManager({
-      providers: [
-        codexProvider({ config: { available: true }, env, models: [...rows] }),
-      ],
-    });
-    using family = manager.resolve("text", "codex/sol");
-    expect(manager.available("codex/sol")).toBe(true);
-    expect(family.definition.modelId).toBe("gpt-6.10-sol");
-    await family.open().doGenerate(CALL);
-    expect(languageModel).toHaveBeenLastCalledWith("gpt-6.10-sol", {});
-    expect(manager.resolve("text").model).toBe("gpt-5.6-sol");
-    expect(
-      manager.resolve("text", "codex/gpt-6.2-sol").definition.modelId
-    ).toBe("gpt-6.2-sol");
-    expect(manager.available("codex/gpt-7-sol-fast")).toBe(true);
-    expect(manager.available("codex/gpt-7-sol-preview")).toBe(true);
-    expect(manager.available("codex/gpt-6.3-sol")).toBe(false);
-    expect(manager.available("codex/luna")).toBe(false);
-    expect(manager.available("codex/preview")).toBe(false);
-  });
-
-  it("keeps an exact family name and avoids guessing between equally ranked stable IDs", async () => {
-    listModels.mockResolvedValueOnce({
-      models: [
-        { id: "gpt-6.10-sol" },
-        { id: "sol" },
-        { id: "gpt-6.10-terra" },
-        { id: "gpt-6.10.0-terra" },
-        { id: "gpt-6.2-terra" },
-        { id: "gpt-6.10-luna" },
-        { id: "gpt-6.10.0-luna" },
-        { id: "gpt-7-luna" },
-      ],
-    });
-    const rows = await codexModels({ binPath, env });
-    expect(
-      rows.filter(({ id }) => id === "sol").map(({ modelId }) => modelId)
-    ).toEqual(["sol"]);
-    expect(rows.some(({ id }) => id === "terra")).toBe(false);
-    expect(rows.find(({ id }) => id === "luna")?.modelId).toBe("gpt-7-luna");
-  });
-
-  it("lists with the configured account, closes the client, and puts the reported default first", async () => {
-    close.mockClear();
-    listModels.mockResolvedValueOnce({
-      models: [{ id: "other" }, { id: "preferred", isDefault: true }],
-    });
-    const languageCalls = languageModel.mock.calls.length;
-    const account = {
-      ...Object.fromEntries(
-        Object.entries(env).filter(([key]) => key !== "OPENAI_API_KEY")
-      ),
-      CODEX_HOME: "/configured",
+describe("the Codex native driver", () => {
+  it("runs native turns end to end through the app-server protocol", async () => {
+    const tools: HarnessToolEvent[] = [];
+    const permissions: HarnessPermissionRequest[] = [];
+    const questions: HarnessQuestionRequest[] = [];
+    const sessions: string[] = [];
+    const capability: Capability = {
+      kind: "mcp.tool",
+      serverId: "docs",
+      tool: "lookup",
     };
-    vi.stubEnv("OPENAI_API_KEY", "ambient-test-key");
-    vi.stubEnv("CODEX_HOME", "/ambient");
-    try {
-      const rows = await codexModels({
-        binPath,
-        env: account,
-      });
-      expect(rows.map((row) => row.id)).toEqual(["preferred", "other"]);
-      expect(createCodexAppServer).toHaveBeenLastCalledWith({
-        defaultSettings: {
-          codexPath: binPath,
-          env: { CODEX_HOME: "/configured", OPENAI_API_KEY: "" },
-          logger: false,
+    const codex = harness({
+      env: { OPENAI_API_KEY: "env-key" },
+      instructions: "Follow the agent instructions",
+      networkAccess: true,
+    });
+    const asked = vi.fn(async () => ({
+      answers: { db: ["SQLite"] },
+      outcome: "answered" as const,
+    }));
+    const first = await codex.driver.run(
+      runOptions({
+        onSessionId: async (id) => {
+          sessions.push(id);
         },
-      });
-      expect(languageModel).toHaveBeenCalledTimes(languageCalls);
-      expect(close).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-
-  it("refuses to discover against an implicit OS login", async () => {
-    createCodexAppServer.mockClear();
-    await expect(codexModels({ binPath, env: {} })).rejects.toThrow(
-      "Codex discovery requires HOME or CODEX_HOME in the provider environment"
+        onToolEvent: async (event) => {
+          tools.push(event);
+        },
+        permission: async (request) => {
+          permissions.push(request);
+          return ["Edit", "host_secret"].includes(request.toolName)
+            ? { behavior: "deny", message: `No ${request.toolName}` }
+            : { behavior: "allow" };
+        },
+        profile: { ...PROFILE, allowedTools: ["Edit"] },
+        question: async (request) => {
+          questions.push(request);
+          return { answers: { db: ["Postgres"] }, outcome: "answered" };
+        },
+        responseFormat: {
+          schema: {
+            $schema: "http://json-schema.org/draft-07/schema#",
+            properties: {
+              format: { format: "uri", title: "Format", type: "string" },
+              items: {
+                items: [{ pattern: "x", type: "string" }],
+                type: "array",
+              },
+            },
+            required: ["format"],
+            type: "object",
+          },
+          type: "json",
+        },
+        tools: {
+          ask_user: createTestQuestionTool({
+            question: asked,
+            sessionId: "session-1",
+          }),
+          host_json: tool({
+            execute: async () => ({ rows: 2 }),
+            inputSchema: z.object({}),
+          }),
+          host_null: tool({
+            description: "Returns nothing",
+            execute: async () => undefined,
+            inputSchema: z.object({}),
+          }),
+          host_probe: Object.assign(
+            tool({
+              execute: async ({ value }: { value: string }) => `host:${value}`,
+              inputSchema: z.object({ value: z.string() }),
+            }),
+            {
+              [TOOL_META]: {
+                capability: () => capability,
+                source: "mcp" as const,
+              },
+            }
+          ),
+          host_secret: tool({
+            execute: async () => "never",
+            inputSchema: z.object({}),
+          }),
+          host_stream: tool({
+            async *execute() {
+              yield "part";
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      })
     );
-    expect(createCodexAppServer).not.toHaveBeenCalled();
+    const parts = collect(first);
+
+    const [threadStart] = codex.sent("thread/start");
+    expect(threadStart?.params, "thread started").toMatchObject({
+      approvalPolicy: "untrusted",
+      approvalsReviewer: "user",
+      cwd: "/workspace",
+      developerInstructions: "Follow the agent instructions",
+      model: "gpt-5.5",
+      sandbox: "workspace-write",
+    });
+    expect(
+      (
+        (threadStart?.params ?? { dynamicTools: [] }) as {
+          dynamicTools: { name: string; description: string }[];
+        }
+      ).dynamicTools.map(({ description, name }) => [name, description]),
+      "dynamic tools"
+    ).toEqual([
+      ["ask_user", "Ask the user for information."],
+      ["host_json", "host_json"],
+      ["host_null", "Returns nothing"],
+      ["host_probe", "host_probe"],
+      ["host_secret", "host_secret"],
+      ["host_stream", "host_stream"],
+    ]);
+    expect(codex.sent("turn/start")[0]?.params, "turn started").toMatchObject({
+      input: [{ text: "new input only", text_elements: [], type: "text" }],
+      outputSchema: {
+        properties: {
+          format: { type: "string" },
+          items: { items: [{ type: "string" }], type: "array" },
+        },
+        required: ["format"],
+        type: "object",
+      },
+      sandboxPolicy: {
+        networkAccess: true,
+        type: "workspaceWrite",
+        writableRoots: ["/workspace"],
+      },
+      threadId: "thread-1",
+    });
+    expect(
+      [
+        codex.spawned[0],
+        codex.sent("account/login/start")[0]?.params,
+        sessions,
+      ],
+      "process, login and session"
+    ).toEqual([
+      {
+        argv: ["/opt/codex", "app-server"],
+        env: { OPENAI_API_KEY: "env-key" },
+      },
+      { apiKey: "env-key", type: "apiKey" },
+      ["thread-1"],
+    ]);
+
+    codex.notify("item/started", {
+      item: {
+        command: "TOKEN=secret ls",
+        id: "cmd-1",
+        type: "commandExecution",
+      },
+    });
+    codex.request("approve-cmd", "item/commandExecution/requestApproval", {
+      command: "TOKEN=secret ls",
+      itemId: "cmd-1",
+    });
+    codex.notify("item/completed", {
+      item: { id: "cmd-1", status: "completed", type: "commandExecution" },
+    });
+    codex.request("approve-edit", "item/fileChange/requestApproval", {
+      itemId: "edit-1",
+    });
+    codex.request("approve-perm", "item/permissions/requestApproval", {
+      itemId: "perm-1",
+      permissions: { network: true },
+    });
+    codex.request("approve-denied", "item/permissions/requestApproval", {
+      permissions: { network: true },
+    });
+    codex.notify("item/completed", {
+      item: { id: "edit-2", status: "failed", type: "fileChange" },
+    });
+    codex.notify("item/completed", {
+      item: { id: "edit-3", status: "declined", type: "fileChange" },
+    });
+    codex.notify("item/completed", {
+      item: {
+        id: "mcp-1",
+        success: false,
+        tool: "docs__search",
+        type: "mcpToolCall",
+      },
+    });
+    codex.notify("item/completed", {
+      item: { id: "note", type: "agentMessage" },
+    });
+    codex.notify("item/completed", { item: { type: "webSearch" } });
+    const calls: [string, string, unknown][] = [
+      ["call-ok", "host_probe", { value: "ok" }],
+      ["call-bad", "host_probe", { value: 42 }],
+      ["call-json", "host_json", {}],
+      ["call-null", "host_null", {}],
+      ["call-stream", "host_stream", {}],
+      ["call-missing", "nope", {}],
+      ["call-denied", "host_secret", {}],
+      [
+        "call-question",
+        "ask_user",
+        { questions: [{ id: "db", question: "Which?" }] },
+      ],
+    ];
+    for (const [callId, name, args] of calls) {
+      codex.request(callId, "item/tool/call", {
+        arguments: args,
+        callId,
+        tool: name,
+      });
+    }
+    codex.request("no-call-id", "item/tool/call", {
+      arguments: {},
+      tool: "host_json",
+    });
+    codex.request("ask", "item/tool/requestUserInput", {
+      itemId: "ask-1",
+      questions: [{ id: "db", question: "Which database?" }],
+    });
+    codex.request("elicit", "mcpServer/elicitation/request", {});
+    codex.request("other", "something/unknown", {});
+    codex.notify("turn/started", {
+      turn: { id: "turn-9", status: "inProgress" },
+    });
+    codex.notify("item/agentMessage/delta", { delta: "done", itemId: "m1" });
+    codex.notify("item/agentMessage/delta", {});
+    codex.notify("item/reasoning/textDelta", { delta: "think", itemId: "r1" });
+    codex.notify("item/reasoning/summaryTextDelta", {
+      delta: "sum",
+      itemId: "r1",
+    });
+    codex.notify("thread/tokenUsage/updated", {
+      tokenUsage: { last: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } },
+    });
+    codex.notify("error", {});
+    codex.notify("thread/unknown", {});
+    await codex.reply("other");
+    await codex.driver.steer?.("also this");
+    expect(codex.sent("turn/steer")[0]?.params, "steered").toEqual({
+      expectedTurnId: "turn-9",
+      input: [{ text: "also this", text_elements: [], type: "text" }],
+      threadId: "thread-1",
+    });
+    codex.notify("turn/completed", {
+      turn: { id: "turn-9", status: "completed" },
+    });
+
+    expect(await parts, "first turn").toEqual([
+      { id: "m1", text: "done", type: "text-delta" },
+      { id: "", text: "", type: "text-delta" },
+      { id: "r1", text: "think", type: "reasoning-delta" },
+      { id: "r1", text: "sum", type: "reasoning-delta" },
+      {
+        finishReason: "other",
+        rawFinishReason: undefined,
+        totalUsage: {
+          inputTokenDetails: {
+            cacheReadTokens: undefined,
+            cacheWriteTokens: undefined,
+            noCacheTokens: undefined,
+          },
+          inputTokens: 5,
+          outputTokenDetails: {
+            reasoningTokens: undefined,
+            textTokens: undefined,
+          },
+          outputTokens: 2,
+          totalTokens: 7,
+        },
+        type: "finish",
+      },
+      {
+        error: new Error(
+          "Codex turn failed; raw CLI diagnostics are withheld."
+        ),
+        type: "error",
+      },
+    ]);
+    const replies = Object.fromEntries(
+      await Promise.all(
+        [
+          "approve-cmd",
+          "approve-edit",
+          "approve-perm",
+          "approve-denied",
+          ...calls.map(([id]) => id),
+          "no-call-id",
+          "ask",
+          "elicit",
+          "other",
+        ].map(async (id) => {
+          const { result, error } = await codex.reply(id);
+          return [id, result ?? error];
+        })
+      )
+    );
+    const text = (value: string, success: boolean) => ({
+      contentItems: [{ text: value, type: "inputText" }],
+      success,
+    });
+    expect(replies, "replies to the app-server").toEqual({
+      "approve-cmd": { decision: "accept" },
+      "approve-denied": { permissions: { network: true }, scope: "turn" },
+      "approve-edit": { decision: "decline" },
+      "approve-perm": { permissions: { network: true }, scope: "turn" },
+      ask: { answers: { db: { answers: ["Postgres"] } } },
+      "call-bad": text("Host tool failed", false),
+      "call-denied": text("No host_secret", false),
+      "call-json": text('{"rows":2}', true),
+      "call-missing": text("Unknown host tool", false),
+      "call-null": text("null", true),
+      "call-ok": text("host:ok", true),
+      "call-question": text(
+        JSON.stringify({ answers: { db: ["SQLite"] }, outcome: "answered" }),
+        true
+      ),
+      "call-stream": text("Host tool failed", false),
+      elicit: { action: "decline", content: null },
+      "no-call-id": text('{"rows":2}', true),
+      other: { code: -32_601, message: "Unsupported host request" },
+    });
+    expect(
+      tools.map(({ outcome, reason, toolCallId, toolName }) =>
+        [toolCallId, toolName, outcome, reason].filter(Boolean).join(" ")
+      ),
+      "tool events"
+    ).toEqual([
+      "cmd-1 Bash started",
+      "cmd-1 Bash ran",
+      "edit-1 Edit refused No Edit",
+      "edit-2 Edit failed CLI tool failed",
+      "edit-3 Edit refused CLI tool refused",
+      "mcp-1 docs__search failed CLI tool failed",
+      "unknown webSearch ran",
+      "call-ok host_probe started",
+      "call-ok host_probe ran",
+      "call-bad host_probe started",
+      "call-bad host_probe failed Host tool failed",
+      "call-json host_json started",
+      "call-json host_json ran",
+      "call-null host_null started",
+      "call-null host_null ran",
+      "call-stream host_stream started",
+      "call-stream host_stream failed Host tool failed",
+      "call-missing nope started",
+      "call-denied host_secret started",
+      "call-denied host_secret refused No host_secret",
+      "call-question ask_user started",
+      "call-question ask_user ran",
+      "no-call-id host_json started",
+      "no-call-id host_json ran",
+      "ask-1 requestUserInput started",
+      "ask-1 requestUserInput ran",
+    ]);
+    expect(JSON.stringify(tools), "tool events withhold inputs").not.toContain(
+      "secret ls"
+    );
+    expect(
+      permissions.map(({ capability: cap, source, toolCallId, toolName }) => ({
+        ...(cap ? { cap } : {}),
+        ...(source ? { source } : {}),
+        toolCallId,
+        toolName,
+      })),
+      "permission requests"
+    ).toEqual([
+      { toolCallId: "cmd-1", toolName: "Bash" },
+      { toolCallId: "edit-1", toolName: "Edit" },
+      { toolCallId: "perm-1", toolName: "item/permissions/requestApproval" },
+      {
+        toolCallId: "approve-denied",
+        toolName: "item/permissions/requestApproval",
+      },
+      {
+        cap: capability,
+        source: "mcp",
+        toolCallId: "call-ok",
+        toolName: "host_probe",
+      },
+      {
+        cap: capability,
+        source: "mcp",
+        toolCallId: "call-bad",
+        toolName: "host_probe",
+      },
+      { toolCallId: "call-json", toolName: "host_json" },
+      { toolCallId: "call-null", toolName: "host_null" },
+      { toolCallId: "call-stream", toolName: "host_stream" },
+      { toolCallId: "call-missing", toolName: "nope" },
+      { toolCallId: "call-denied", toolName: "host_secret" },
+      { toolCallId: "no-call-id", toolName: "host_json" },
+    ]);
+    expect(
+      [questions.map((request) => request.toolCallId), asked.mock.calls.length],
+      "questions"
+    ).toEqual([["ask-1"], 1]);
+
+    const second = await codex.driver.run(
+      runOptions({ nativeSessionId: "ignored", profile: PROFILE })
+    );
+    expect(
+      codex.sent("thread/resume")[0]?.params,
+      "resumed thread"
+    ).toMatchObject({ sandbox: "read-only", threadId: "thread-1" });
+    expect(codex.sent("turn/start")[1]?.params, "read-only turn").toMatchObject(
+      {
+        sandboxPolicy: { type: "readOnly" },
+      }
+    );
+    codex.notify("turn/completed", { turn: { status: "failed" } });
+    expect(await collect(second), "failed turn").toEqual([
+      { error: new Error("Codex turn failed."), type: "error" },
+    ]);
+    await expect(
+      codex.driver.steer?.("late"),
+      "steering between turns"
+    ).rejects.toThrow("Codex has no active turn to steer.");
+
+    const third = await codex.driver.run(runOptions({ profile: PROFILE }));
+    codex.notify("turn/started", { turn: { id: "turn-3" } });
+    codex.notify("turn/completed", { threadId: "thread-1", turn: {} });
+    expect(await collect(third), "turn without a status").toEqual([
+      { error: new Error("Codex turn failed."), type: "error" },
+    ]);
+
+    const fourth = await codex.driver.run(runOptions({ profile: PROFILE }));
+    await vi.waitFor(() => expect(codex.sent("turn/start")).toHaveLength(4));
+    await codex.driver.interrupt?.();
+    expect(codex.sent("turn/interrupt")[0]?.params, "interrupted").toEqual({
+      threadId: "thread-1",
+      turnId: "turn-1",
+    });
+    expect(await collect(fourth), "interrupted turn").toEqual([
+      { error: new Error("Codex turn interrupted."), type: "error" },
+    ]);
+    expect(
+      codex.children.map((child) => child.killed),
+      "killed"
+    ).toEqual([true]);
+
+    const fifth = await codex.driver.run(runOptions({ profile: PROFILE }));
+    expect(
+      codex.children,
+      "a new app-server after the old one closed"
+    ).toHaveLength(2);
+    await codex.driver.close?.();
+    expect(await collect(fifth), "closed").toEqual([
+      { error: new Error("Codex connection closed."), type: "error" },
+    ]);
+    expect(codex.child().killed, "killed on close").toBe(true);
   });
 
-  it("closes a failed listing and keeps CLI diagnostics out of the error message", async () => {
-    close.mockClear();
-    listModels.mockRejectedValueOnce(new Error("secret in CLI stderr"));
-    await expect(codexModels({ binPath, env })).rejects.toMatchObject({
-      message: "Codex app-server could not list models",
-    });
-    expect(close).toHaveBeenCalledTimes(1);
+  it("refuses turns it cannot run, mostly before launching anything", async () => {
+    const rows: [
+      string,
+      Partial<CodexDriverOptions>,
+      Parameters<typeof runOptions>[0],
+      string,
+    ][] = [
+      [
+        "deny rule",
+        {},
+        { profile: { ...PROFILE, disallowedTools: ["Bash(git push*)"] } },
+        "Codex cannot enforce deny rule Bash(git push*) through app-server. Remove this rule or use Claude Code; unsupported deny rules fail before launch.",
+      ],
+      [
+        "step limit",
+        {},
+        { profile: { ...PROFILE, maxSteps: 0 } },
+        "Harness maxSteps must be a positive safe integer.",
+      ],
+      [
+        "aborted",
+        {},
+        { profile: PROFILE, signal: AbortSignal.abort(new Error("gone")) },
+        "gone",
+      ],
+      [
+        "file input",
+        {},
+        {
+          input: {
+            parts: [{ data: "x", mediaType: "image/png", type: "file" }],
+          } as never,
+          profile: PROFILE,
+        },
+        "CLI harness input currently supports text parts only.",
+      ],
+      [
+        "tool without execute",
+        {},
+        {
+          profile: PROFILE,
+          tools: { bare: tool({ inputSchema: z.object({}) }) },
+        },
+        "Codex host tool bare requires an execute function.",
+      ],
+      [
+        "no thread id",
+        {},
+        { nativeSessionId: "lost", profile: PROFILE },
+        "Codex app-server did not return a thread id.",
+      ],
+    ];
+    const outcomes: string[] = [];
+    for (const [, options, run] of rows) {
+      const codex = harness(options);
+      const pending = codex.driver.run(runOptions(run));
+      await Promise.resolve();
+      codex.children[0]?.resumeResponses.set("lost", { thread: {} });
+      outcomes.push(
+        await pending.then(
+          () => "ran",
+          (error: Error) => error.message
+        )
+      );
+      expect(
+        codex.children.every((child) => child.killed),
+        "no app-server left running"
+      ).toBe(true);
+    }
+    expect(outcomes).toEqual(rows.map(([, , , message]) => message));
+
+    const busy = harness();
+    const active = await busy.driver.run(runOptions({ profile: PROFILE }));
+    await expect(
+      busy.driver.run(runOptions({ profile: PROFILE }))
+    ).rejects.toThrow("Codex driver already has an active turn.");
+    await busy.driver.close?.();
+    await collect(active);
   });
 
-  it("closes an in-flight listing on abort and ignores its late result", async () => {
-    close.mockClear();
-    const pending = Promise.withResolvers<{ models: { id: string }[] }>();
-    const started = Promise.withResolvers<void>();
-    listModels.mockImplementationOnce(() => {
-      started.resolve();
-      return pending.promise;
+  it("chooses the narrowest sandbox the profile allows", async () => {
+    const rows: [
+      Partial<HarnessPermissionProfile>,
+      CodexDriverOptions["sandboxPolicy"],
+      string,
+    ][] = [
+      [{}, undefined, "read-only"],
+      [{ allowedTools: ["Write"] }, undefined, "workspace-write"],
+      [{ allowedTools: ["fileChange"] }, undefined, "workspace-write"],
+      [
+        { allowedTools: ["Edit"], disallowedTools: ["Write"] },
+        undefined,
+        "read-only",
+      ],
+      [{ allowedTools: ["Edit"] }, "read-only", "read-only"],
+      [{ allowedTools: ["Edit"] }, "workspace-write", "workspace-write"],
+    ];
+    const chosen: unknown[] = [];
+    for (const [profile, sandboxPolicy] of rows) {
+      const codex = harness(sandboxPolicy ? { sandboxPolicy } : {});
+      const stream = await codex.driver.run(
+        runOptions({ profile: { ...PROFILE, ...profile } })
+      );
+      chosen.push(codex.sent("thread/start")[0]?.params?.["sandbox" as never]);
+      await codex.driver.close?.();
+      await collect(stream);
+    }
+    expect(chosen).toEqual(rows.map(([, , sandbox]) => sandbox));
+  });
+
+  it("signs in with subscription tokens ahead of API keys and refreshes them on the host", async () => {
+    const refresh = vi.fn(
+      async (request: { reason: string; previousAccountId?: string }) => ({
+        accessToken: `fresh-${request.reason}`,
+        chatgptAccountId: request.previousAccountId ?? "none",
+      })
+    );
+    const subscribed = harness({
+      apiKey: "unused-api-key",
+      chatgptAuthTokens: {
+        accessToken: "subscription",
+        chatgptAccountId: "account-1",
+      },
+      refreshChatgptAuthTokens: refresh,
     });
-    const controller = new AbortController();
-    const listing = codexModels({ binPath, env, signal: controller.signal });
-    await started.promise;
-    controller.abort(new Error("listing cancelled"));
-    await expect(listing).rejects.toThrow("listing cancelled");
-    pending.resolve({ models: [{ id: "late" }] });
-    expect(close).toHaveBeenCalledTimes(1);
+    const stream = await subscribed.driver.run(
+      runOptions({ profile: PROFILE })
+    );
+    subscribed.request("refresh-1", "account/chatgptAuthTokens/refresh", {
+      previousAccountId: "account-1",
+      reason: "unauthorized",
+    });
+    subscribed.request("refresh-2", "account/chatgptAuthTokens/refresh", {});
+    expect(
+      [
+        subscribed.sent("account/login/start")[0]?.params,
+        (await subscribed.reply("refresh-1")).result,
+        (await subscribed.reply("refresh-2")).result,
+      ],
+      "subscription"
+    ).toEqual([
+      {
+        accessToken: "subscription",
+        chatgptAccountId: "account-1",
+        type: "chatgptAuthTokens",
+      },
+      { accessToken: "fresh-unauthorized", chatgptAccountId: "account-1" },
+      { accessToken: "fresh-expired", chatgptAccountId: "none" },
+    ]);
+    expect(JSON.stringify(subscribed.child().messages)).not.toContain(
+      "unused-api-key"
+    );
+    subscribed.notify("turn/completed", { turn: { status: "completed" } });
+    await collect(stream);
+
+    const unrefreshable = harness({
+      chatgptAuthTokens: {
+        accessToken: "subscription",
+        chatgptAccountId: "account-1",
+      },
+    });
+    const second = await unrefreshable.driver.run(
+      runOptions({ profile: PROFILE })
+    );
+    unrefreshable.request("refresh", "account/chatgptAuthTokens/refresh", {});
+    expect(
+      (await unrefreshable.reply("refresh")).error,
+      "no refresher"
+    ).toEqual({
+      code: -32_000,
+      message:
+        "Codex subscription access token expired. Refresh the host login and start a new turn.",
+    });
+    unrefreshable.notify("turn/completed", { turn: { status: "completed" } });
+    await collect(second);
+
+    const anonymous = harness();
+    const third = await anonymous.driver.run(runOptions({ profile: PROFILE }));
+    expect(
+      anonymous.sent("account/login/start"),
+      "no credentials, no login"
+    ).toEqual([]);
+    anonymous.notify("turn/completed", { turn: { status: "completed" } });
+    await collect(third);
+  });
+
+  it("stops a turn that exceeds its step limit through tools or approvals", async () => {
+    const outcomes: unknown[] = [];
+    for (const kind of ["tool", "command", "permissions"]) {
+      const codex = harness();
+      const execute = vi.fn(async () => "ok");
+      const stream = await codex.driver.run(
+        runOptions({
+          permission: async () => ({ behavior: "allow" }),
+          profile: { ...PROFILE, maxSteps: 1 },
+          tools: { probe: tool({ execute, inputSchema: z.object({}) }) },
+        })
+      );
+      const send = (id: string) =>
+        kind === "tool"
+          ? codex.request(id, "item/tool/call", {
+              arguments: {},
+              callId: id,
+              tool: "probe",
+            })
+          : codex.request(
+              id,
+              kind === "command"
+                ? "item/commandExecution/requestApproval"
+                : "item/permissions/requestApproval",
+              { itemId: id, permissions: { network: true } }
+            );
+      send("step-1");
+      send("step-2");
+      const parts = await collect(stream);
+      outcomes.push([
+        parts,
+        (await codex.reply("step-1")).result,
+        codex.child().killed,
+      ]);
+    }
+    const limit = {
+      error: new Error("Codex exceeded the harness tool step limit."),
+      type: "error",
+    };
+    expect(outcomes).toEqual([
+      [
+        [limit],
+        { contentItems: [{ text: "ok", type: "inputText" }], success: true },
+        true,
+      ],
+      [[limit], { decision: "accept" }, true],
+      [[limit], { permissions: { network: true }, scope: "turn" }, true],
+    ]);
+  });
+
+  it("fails the turn when the app-server misbehaves, withholding its diagnostics", async () => {
+    const rows: [
+      string,
+      (codex: ReturnType<typeof harness>) => void,
+      string,
+    ][] = [
+      [
+        "invalid JSON",
+        (codex) => codex.child().sendRaw("secret{\n"),
+        "Codex app-server emitted invalid JSON.",
+      ],
+      [
+        "oversized frame",
+        (codex) => codex.child().sendRaw("x".repeat(8 * 1024 * 1024 + 1)),
+        "Codex app-server protocol line exceeded size limit.",
+      ],
+      [
+        "exit",
+        (codex) => {
+          codex.child().emitExit(1, null);
+          codex.child().closeStdout();
+        },
+        "Codex app-server process exited.",
+      ],
+      [
+        "process error",
+        (codex) => codex.child().emitError(new Error("secret")),
+        "Codex app-server transport failed.",
+      ],
+      [
+        "stdin error",
+        (codex) => {
+          codex.child().failNextWrite(new Error("secret"));
+          codex.driver.steer?.("trigger").catch(() => undefined);
+        },
+        "Codex app-server stdin transport failed.",
+      ],
+      [
+        "stdout error",
+        (codex) => codex.child().errorStdout(new Error("secret")),
+        "Codex app-server stdout transport failed.",
+      ],
+      [
+        "host failure",
+        (codex) =>
+          codex.request("boom", "item/commandExecution/requestApproval", {
+            itemId: "x",
+          }),
+        "Codex host request failed.",
+      ],
+      ["turn aborted", () => undefined, "Codex turn canceled."],
+    ];
+    const outcomes: unknown[] = [];
+    for (const [name, misbehave] of rows) {
+      const codex = harness();
+      const abort = new AbortController();
+      const stream = await codex.driver.run(
+        runOptions({
+          permission: async () => {
+            throw new Error("secret");
+          },
+          profile: PROFILE,
+          signal: abort.signal,
+        })
+      );
+      codex.child().sendRaw("\n");
+      misbehave(codex);
+      if (name === "turn aborted") {
+        abort.abort();
+      }
+      outcomes.push(await collect(stream));
+    }
+    expect(outcomes).toEqual(
+      rows.map(([, , message]) => [
+        { error: new Error(message), type: "error" },
+      ])
+    );
+    expect(JSON.stringify(outcomes)).not.toContain("secret");
+
+    class RefusingAppServer extends FakeAppServer {
+      override send(message: Message): void {
+        super.send(
+          message.id === 2 ? { error: { message: "secret" }, id: 2 } : message
+        );
+      }
+    }
+    const child = new RefusingAppServer();
+    child.send({ id: 999, result: {} });
+    child.send({ result: {} });
+    const refusing = createCodexDriver({
+      agentId: "agent-1",
+      binPath: "/opt/codex",
+      cwd: "/workspace",
+      modelId: "gpt-5.5",
+      spawn: async () => child,
+    });
+    const pending = refusing.run(runOptions({ profile: PROFILE }));
+    await expect(pending, "a rejected request").rejects.toThrow(
+      "Codex app-server rejected a request."
+    );
+  });
+
+  it("asks native questions and refuses answers it cannot use", async () => {
+    const rows: [
+      string,
+      HarnessQuestionRequest["questions"] | unknown,
+      unknown,
+      unknown,
+    ][] = [
+      [
+        "answered",
+        [{ id: "db", question: "Which?" }],
+        { answers: { db: ["SQLite"] }, outcome: "answered" },
+        { answers: { db: { answers: ["SQLite"] } } },
+      ],
+      [
+        "multi",
+        [{ id: "db", multiSelect: true, options: null, question: "Which?" }],
+        { answers: { db: ["a", "b"] }, outcome: "answered" },
+        { answers: { db: { answers: ["a", "b"] } } },
+      ],
+      [
+        "declined",
+        [{ id: "db", question: "Which?" }],
+        { outcome: "declined", reason: "User declined" },
+        { code: -32_000, message: "User declined" },
+      ],
+      [
+        "empty",
+        [{ id: "db", question: "Which?" }],
+        { answers: {}, outcome: "answered" },
+        { code: -32_000, message: "Question answer is missing or invalid." },
+      ],
+      [
+        "blank",
+        [{ id: "db", question: "Which?" }],
+        { answers: { db: [" "] }, outcome: "answered" },
+        { code: -32_000, message: "Question answer is missing or invalid." },
+      ],
+      [
+        "too many",
+        [{ id: "db", question: "Which?" }],
+        { answers: { db: ["a", "b"] }, outcome: "answered" },
+        { code: -32_000, message: "Question answer is missing or invalid." },
+      ],
+      ["no id", [{ question: "Which?" }], undefined, undefined],
+      [
+        "duplicate ids",
+        [
+          { id: "a", question: "One?" },
+          { id: "a", question: "Two?" },
+        ],
+        undefined,
+        undefined,
+      ],
+      [
+        "four questions",
+        [1, 2, 3, 4].map((n) => ({ id: `q${n}`, question: "?" })),
+        undefined,
+        undefined,
+      ],
+    ];
+    const outcomes: unknown[] = [];
+    for (const [, questions, answer] of rows) {
+      const codex = harness();
+      const events: string[] = [];
+      const stream = await codex.driver.run(
+        runOptions({
+          onToolEvent: async (event) => {
+            events.push(event.outcome);
+          },
+          profile: PROFILE,
+          question: async () => answer as never,
+        })
+      );
+      codex.request("q", "item/tool/requestUserInput", {
+        itemId: "ask-1",
+        questions,
+      });
+      const reply = answer === undefined ? undefined : await codex.reply("q");
+      if (answer === undefined) {
+        await collect(stream);
+      } else {
+        codex.notify("turn/completed", { turn: { status: "completed" } });
+        await collect(stream);
+      }
+      outcomes.push([reply?.result ?? reply?.error, events]);
+    }
+    expect(outcomes).toEqual(
+      rows.map(([, , answer, reply]) => [
+        reply,
+        answer === undefined
+          ? ["started", "failed"]
+          : ["started", (reply as { code?: number }).code ? "refused" : "ran"],
+      ])
+    );
+  });
+
+  it.each(["abort", "interrupt", "close"])(
+    "drops a pending question without answering when the turn ends by %s",
+    async (kind) => {
+      const codex = harness();
+      const abort = new AbortController();
+      let asked: HarnessQuestionRequest | undefined;
+      const stream = await codex.driver.run(
+        runOptions({
+          profile: PROFILE,
+          question: (request) => {
+            asked = request;
+            return new Promise(() => undefined);
+          },
+          signal: abort.signal,
+        })
+      );
+      codex.request("q", "item/tool/requestUserInput", {
+        itemId: "ask-1",
+        questions: [{ id: "db", question: "Which?" }],
+      });
+      await vi.waitFor(() => expect(asked).toBeDefined());
+      const end = {
+        abort: () => abort.abort(),
+        close: () => codex.driver.close?.(),
+        interrupt: () => codex.driver.interrupt?.(),
+      }[kind];
+      await end?.();
+      expect(await collect(stream), "ended").toEqual([
+        expect.objectContaining({ type: "error" }),
+      ]);
+      expect(
+        [
+          asked?.signal.aborted,
+          codex.child().killed,
+          codex.child().messages.some((m) => m.id === "q"),
+        ],
+        "dropped"
+      ).toEqual([true, true, false]);
+    }
+  );
+
+  it("observes native subagents without letting them finish the parent turn", async () => {
+    const codex = harness();
+    const activities: HarnessActivity[] = [];
+    const approvals: HarnessPermissionRequest[] = [];
+    const childQuestions: HarnessQuestionRequest[] = [];
+    let pendingQuestion: HarnessQuestionRequest | undefined;
+    const parentAbort = new AbortController();
+    const shared = createTestQuestionTool({
+      question: async (request) => {
+        childQuestions.push(request);
+        return { answers: { choice: ["yes"] }, outcome: "answered" };
+      },
+      sessionId: "session-1",
+    });
+    const input = runOptions({
+      onActivity: async (activity) => {
+        activities.push(activity);
+      },
+      permission: async (request) => {
+        request.signal.throwIfAborted();
+        approvals.push(request);
+        return { behavior: "allow" };
+      },
+      profile: PROFILE,
+      question: (request) => {
+        if (request.toolCallId === "stuck") {
+          pendingQuestion = request;
+          return new Promise(() => undefined);
+        }
+        childQuestions.push(request);
+        return Promise.resolve({
+          answers: { choice: ["yes"] },
+          outcome: "answered",
+        });
+      },
+      signal: parentAbort.signal,
+      tools: { ask_user: shared },
+    });
+    const latest = (nativeId: string) =>
+      activities.findLast((activity) => activity.nativeId === nativeId);
+    const first = await codex.driver.run(input);
+    codex.children[0]?.resumeResponses.set("snap", {
+      initialTurnsPage: {
+        data: [
+          { id: "already", status: "inProgress" },
+          { status: "completed" },
+        ],
+      },
+      thread: { id: "snap" },
+    });
+    codex.children[0]?.resumeResponses.set("flat", { thread: { id: "flat" } });
+    codex.notify("item/completed", {
+      item: {
+        agentsStates: {
+          child: { message: "Exploring", status: "running" },
+          done: { status: "completed" },
+          flat: {},
+          snap: { status: "pendingInit" },
+        },
+        id: "spawn",
+        receiverThreadIds: ["child", 7],
+        senderThreadId: "thread-1",
+        status: "completed",
+        tool: "spawnAgent",
+        type: "collabAgentToolCall",
+      },
+      threadId: "thread-1",
+    });
+    codex.notify("item/completed", {
+      item: {
+        agentsStates: { grandchild: { status: "errored" } },
+        id: "spawn-2",
+        senderThreadId: "child",
+        tool: "spawnAgent",
+        type: "collabAgentToolCall",
+      },
+      threadId: "child",
+    });
+    codex.notify("item/agentMessage/delta", {
+      delta: "private child",
+      threadId: "child",
+    });
+    codex.notify("turn/started", {
+      threadId: "child",
+      turn: { id: "child-turn", status: "inProgress" },
+    });
+    await vi.waitFor(() =>
+      expect(latest("snap")?.actions, "snapshot turn").toEqual(["stop"])
+    );
+    await vi.waitFor(() =>
+      expect(latest("child")?.actions, "child turn").toEqual(["stop"])
+    );
+    expect(
+      ["child", "done", "snap", "flat", "grandchild"].map((id) => [
+        latest(id)?.status,
+        latest(id)?.summary,
+        latest(id)?.parentId === undefined,
+      ]),
+      "subagents"
+    ).toEqual([
+      ["running", "Exploring", true],
+      ["complete", undefined, true],
+      ["running", undefined, true],
+      ["unknown", undefined, true],
+      ["failed", undefined, false],
+    ]);
+    expect(
+      codex
+        .sent("thread/resume")
+        .map((message) => (message.params as { threadId: string }).threadId)
+        .sort(),
+      "subscribed children"
+    ).toEqual(["child", "flat", "snap"]);
+
+    const childId = latest("child")?.id ?? "";
+    await codex.driver.stopActivity?.(latest("snap")?.id ?? "");
+    codex.request("stuck", "item/tool/requestUserInput", {
+      itemId: "stuck",
+      questions: [{ id: "choice", question: "Continue?" }],
+      threadId: "child",
+    });
+    await vi.waitFor(() => expect(pendingQuestion).toBeDefined());
+    await codex.driver.stopActivity?.(childId);
+    expect(
+      [pendingQuestion?.signal.aborted, (await codex.reply("stuck")).error],
+      "a stopped child's question"
+    ).toEqual([
+      true,
+      { code: -32_000, message: "Codex subagent turn interrupted." },
+    ]);
+    expect(
+      codex.sent("turn/interrupt").map((message) => message.params),
+      "stopped child turns"
+    ).toEqual([
+      { threadId: "snap", turnId: "already" },
+      { threadId: "child", turnId: "child-turn" },
+    ]);
+    await expect(
+      codex.driver.stopActivity?.("unobserved"),
+      "unknown activity"
+    ).rejects.toThrow("Codex subagent has no controllable active turn.");
+    codex.notify("turn/completed", {
+      threadId: "child",
+      turn: { id: "child-turn", status: "interrupted" },
+    });
+    await vi.waitFor(() =>
+      expect(latest("child"), "interrupted child").toMatchObject({
+        actions: [],
+        status: "waiting",
+      })
+    );
+    codex.notify("item/agentMessage/delta", {
+      delta: "parent",
+      threadId: "thread-1",
+    });
+    codex.notify("turn/completed", {
+      threadId: "thread-1",
+      turn: { status: "completed" },
+    });
+    expect(await collect(first), "parent turn").toEqual([
+      { id: "", text: "parent", type: "text-delta" },
+    ]);
+
+    parentAbort.abort();
+    codex.request("approval", "item/commandExecution/requestApproval", {
+      itemId: "command",
+      threadId: "child",
+    });
+    codex.request("native-question", "item/tool/requestUserInput", {
+      itemId: "native-ask",
+      questions: [{ id: "choice", question: "Continue?" }],
+      threadId: "child",
+    });
+    codex.request("shared-question", "item/tool/call", {
+      arguments: { questions: [{ id: "choice", question: "Continue?" }] },
+      callId: "shared-ask",
+      threadId: "child",
+      tool: "ask_user",
+    });
+    await codex.reply("shared-question");
+    expect(
+      [
+        approvals.at(-1)?.activityId,
+        ...childQuestions.map((request) => request.activityId),
+      ],
+      "idle child requests keep their activity"
+    ).toEqual([childId, childId, childId]);
+    expect(
+      codex.child().killed,
+      "the app-server outlives the parent turn"
+    ).toBe(false);
+
+    const second = await codex.driver.run({
+      ...input,
+      signal: new AbortController().signal,
+    });
+    codex.notify("turn/started", {
+      threadId: "child",
+      turn: { id: "again", status: "inProgress" },
+    });
+    codex.notify("turn/completed", {
+      threadId: "thread-1",
+      turn: { status: "completed" },
+    });
+    await collect(second);
+    expect(
+      [latest("child")?.id, latest("child")?.status],
+      "same activity next turn"
+    ).toEqual([childId, "running"]);
+    expect(codex.children, "one app-server").toHaveLength(1);
+    await codex.driver.close?.();
+    expect(latest("child")?.status, "unknown once closed").toBe("unknown");
+  });
+
+  it("decodes split UTF-8 frames and drains queued frames on early exit over portable Web streams", async () => {
+    const encoder = new TextEncoder();
+    const scheduled = {
+      allowedTools: ["Read"],
+      disallowedTools: [],
+      maxSteps: 4,
+      mode: "scheduled" as const,
+      unresolved: "deny" as const,
+    };
+
+    const splitChild = new FakeAppServer();
+    const splitDriver = createPortableCodexDriver({
+      agentId: "agent-1",
+      binPath: "/opt/codex",
+      cwd: "/workspace",
+      modelId: "gpt-5",
+      spawn: async () => splitChild,
+    });
+    const splitStream = await splitDriver.run(
+      runOptions({ profile: scheduled })
+    );
+    const splitCollected = collect(splitStream);
+    const frame = encoder.encode(
+      `${JSON.stringify({
+        method: "item/agentMessage/delta",
+        params: { delta: "héllo 🚀", itemId: "m1" },
+      })}\n`
+    );
+    const splitAt = frame.indexOf(0xf0) + 2;
+    splitChild.sendBytes(frame.slice(0, splitAt));
+    splitChild.sendBytes(frame.slice(splitAt));
+    splitChild.send({
+      method: "turn/completed",
+      params: { turn: { id: "turn-1", status: "completed" } },
+    });
+    expect(await splitCollected, "split UTF-8 frame").toContainEqual({
+      id: "m1",
+      text: "héllo 🚀",
+      type: "text-delta",
+    });
+
+    const drainChild = new FakeAppServer();
+    const drainDriver = createPortableCodexDriver({
+      agentId: "agent-1",
+      binPath: "/opt/codex",
+      cwd: "/workspace",
+      modelId: "gpt-5",
+      spawn: async () => drainChild,
+    });
+    const drainStream = await drainDriver.run(
+      runOptions({ profile: scheduled })
+    );
+    const drainCollected = collect(drainStream);
+    drainChild.send({
+      method: "item/agentMessage/delta",
+      params: { delta: "final ", itemId: "m1" },
+    });
+    drainChild.send({
+      method: "item/agentMessage/delta",
+      params: { delta: "answer", itemId: "m1" },
+    });
+    drainChild.send({
+      method: "turn/completed",
+      params: { turn: { id: "turn-1", status: "completed" } },
+    });
+    drainChild.emitExit(0, null);
+    drainChild.closeStdout();
+    expect(await drainCollected, "queued frames drained on exit").toEqual([
+      { id: "m1", text: "final ", type: "text-delta" },
+      { id: "m1", text: "answer", type: "text-delta" },
+    ]);
   });
 });
 
-describe("codexProvider", () => {
-  it("is unavailable until the host says otherwise", () => {
-    expect(codexProvider({ env }).available).toBe(false);
-  });
-
-  it("declares that it cannot enforce a turn limit", () => {
-    expect(codexProvider({ env }).turnLimit).toBe("unsupported");
-  });
-
-  it("starts its app-server with the environment it was given", async () => {
-    createCodexAppServer.mockClear();
-    process.env.MARBLES_CODEX_SECRET = "workspace";
-    try {
-      await codexProvider({ env }).languageModel("gpt-5.5").doGenerate(CALL);
-    } finally {
-      delete process.env.MARBLES_CODEX_SECRET;
+describe("the Codex provider", () => {
+  const made: FakeCli[] = [];
+  const cli = (config?: Record<string, unknown>) => {
+    const fake = fakeCodexCli(config);
+    made.push(fake);
+    return fake;
+  };
+  const saved = { ...process.env };
+  afterEach(() => {
+    for (const name of Object.keys(process.env)) {
+      if (!(name in saved)) {
+        delete process.env[name];
+      }
     }
-    expect(
-      createCodexAppServer.mock.calls.at(-1)?.[0]?.defaultSettings?.env
-    ).toEqual({ MARBLES_CODEX_SECRET: "" });
+    Object.assign(process.env, saved);
+    for (const fake of made.splice(0)) {
+      fake.remove();
+    }
+  });
+  const account = (fake: FakeCli) => ({
+    CODEX_HOME: fake.root,
+    PATH: process.env.PATH ?? "",
   });
 
-  it("mounts a turn-scoped working directory on each call", async () => {
-    createCodexAppServer.mockClear();
-    await codexProvider({ env })
-      .languageModel("gpt-5.5", { workingDirectory: "/repo" })
-      .doGenerate(CALL);
-    expect(languageModel).toHaveBeenLastCalledWith("gpt-5.5", { cwd: "/repo" });
-    expect(
-      createCodexAppServer.mock.calls.at(-1)?.[0]?.defaultSettings?.env
-    ).toEqual({});
-  });
-
-  it("hands the resolved binary path to the CLI transport", async () => {
-    createCodexAppServer.mockClear();
-    await codexProvider({ config: { binPath: "/opt/homebrew/bin/codex" }, env })
-      .languageModel("gpt-5.5")
-      .doGenerate(CALL);
-    expect(
-      createCodexAppServer.mock.calls[0]?.[0]?.defaultSettings?.codexPath
-    ).toBe("/opt/homebrew/bin/codex");
-  });
-
-  it("reuses one transport while nothing changes", async () => {
-    createCodexAppServer.mockClear();
-    const model = codexProvider({ env }).languageModel("gpt-5.5");
-    await model.doGenerate(CALL);
-    await model.doGenerate(CALL);
-    expect(createCodexAppServer).toHaveBeenCalledTimes(1);
-  });
-
-  it("closes the old transport after the environment changes, once its call ends", async () => {
-    createCodexAppServer.mockClear();
-    close.mockClear();
-    const started = Promise.withResolvers<void>();
-    const pending = Promise.withResolvers<{ content: [] }>();
-    doGenerate.mockImplementationOnce(() => {
-      started.resolve();
-      return pending.promise;
+  it("discovers models and serves them through the registry on its own app-server", async () => {
+    const fake = cli({
+      models: [
+        { id: "gpt-6.2-sol", model: "gpt-6.2-sol" },
+        { id: "gpt-6.10-sol", model: "gpt-6.10-sol", name: "GPT 6.10 Sol" },
+        { id: "gpt-5.6-sol", isDefault: true, model: "gpt-5.6-sol" },
+        { hidden: true, id: "gpt-9.0-sol", model: "gpt-9.0-sol" },
+        { id: "gpt-8-sol", model: "other-model" },
+        { id: "gpt-7-sol-fast", model: "gpt-7-sol-fast" },
+        { id: "gpt-7-preview", model: "gpt-7-preview" },
+        { id: "gpt-6.10-terra", model: "gpt-6.10-terra" },
+        { id: "gpt-6.10.0-terra", model: "gpt-6.10.0-terra" },
+        { id: "gpt-6.2-luna", model: "gpt-6.2-luna" },
+        { id: "luna", model: "luna" },
+        {
+          description: "Custom",
+          id: "custom",
+          model: "custom",
+          modelProvider: "acme",
+        },
+        { id: "", model: "" },
+      ],
     });
-    const provider = codexProvider({ env });
+    process.env.OPENAI_API_KEY = "ambient-key";
+    const rows = await codexModels({ binPath: fake.bin, env: account(fake) });
+    expect(
+      rows.map(({ id, label, modelId, vendor }) => [
+        id,
+        modelId,
+        label,
+        vendor,
+      ]),
+      "discovered rows"
+    ).toEqual([
+      ["gpt-5.6-sol", "gpt-5.6-sol", "gpt-5.6-sol", "openai"],
+      ["gpt-6.2-sol", "gpt-6.2-sol", "gpt-6.2-sol", "openai"],
+      ["gpt-6.10-sol", "gpt-6.10-sol", "GPT 6.10 Sol", "openai"],
+      ["gpt-9.0-sol", "gpt-9.0-sol", "gpt-9.0-sol", "openai"],
+      ["gpt-8-sol", "gpt-8-sol", "gpt-8-sol", "openai"],
+      ["gpt-7-sol-fast", "gpt-7-sol-fast", "gpt-7-sol-fast", "openai"],
+      ["gpt-7-preview", "gpt-7-preview", "gpt-7-preview", "openai"],
+      ["gpt-6.10-terra", "gpt-6.10-terra", "gpt-6.10-terra", "openai"],
+      ["gpt-6.10.0-terra", "gpt-6.10.0-terra", "gpt-6.10.0-terra", "openai"],
+      ["gpt-6.2-luna", "gpt-6.2-luna", "gpt-6.2-luna", "openai"],
+      ["luna", "luna", "luna", "openai"],
+      ["custom", "custom", "custom", "acme"],
+      ["sol", "gpt-6.10-sol", "GPT 6.10 Sol", "openai"],
+    ]);
+    expect(
+      [
+        fake.env()?.OPENAI_API_KEY,
+        fake.env()?.CODEX_HOME,
+        rows.every((row) => row.capabilities?.functionCalling),
+      ],
+      "listed with the given account"
+    ).toEqual(["", fake.root, true]);
+    await vi.waitFor(() =>
+      expect(fake.pids().filter(alive), "listing closed").toEqual([])
+    );
+
+    process.env.FOUNDRY_ROOT = fake.root;
+    const provider = codexProvider({
+      config: { available: true, binPath: fake.bin },
+      env: account(fake),
+      models: [...rows],
+    });
+    const models = new Models({ providers: [provider] });
+    expect(
+      [
+        provider.id,
+        provider.turnLimit,
+        models.resolve("text").model,
+        models.resolve("text", "codex/sol").definition.modelId,
+      ],
+      "registered"
+    ).toEqual(["codex", "unsupported", "gpt-5.6-sol", "gpt-6.10-sol"]);
+    const generated = await generateText({
+      model: models
+        .resolve("text", "sol")
+        .open({ workingDirectory: fake.root }),
+      prompt: "hi",
+    });
+    const streamed = streamText({
+      model: models.resolve("text", "sol").open(),
+      prompt: "hi",
+    });
+    expect(
+      [generated.text, generated.usage.inputTokens, await streamed.text],
+      "answered"
+    ).toEqual(["hello from codex", 5, "hello from codex"]);
+    expect(fake.records().sort(), "each app-server is recorded").toEqual(
+      fake
+        .pids()
+        .filter(alive)
+        .map((pid) => `${pid}.json`)
+        .sort()
+    );
+
+    fake.configure({ hang: true });
+    const hanging = Promise.resolve(
+      provider.languageModel("gpt-5.5").doGenerate({ prompt: [] })
+    );
+    hanging.catch(() => undefined);
+    process.env.MARBLES_CODEX_DRIFT = "late";
+    const drifted = Promise.resolve(
+      provider.languageModel("gpt-5.5").doGenerate({ prompt: [] })
+    );
+    drifted.catch(() => undefined);
+    await vi.waitFor(() =>
+      expect(
+        fake.pids().filter(alive),
+        "a second app-server for the new environment"
+      ).toHaveLength(2)
+    );
+    await models.dispose();
+    await expect(hanging, "dispose ends calls in flight").rejects.toThrow();
+    expect(fake.pids().filter(alive), "every app-server stopped").toEqual([]);
+    expect(fake.records(), "and forgotten").toEqual([]);
+    await expect(
+      provider.languageModel("gpt-5.5").doStream({ prompt: [] }),
+      "refused once disposed"
+    ).rejects.toThrow('Provider "codex" is disposed and takes no calls');
+  }, 30_000);
+
+  it("releases its app-server however a call ends", async () => {
+    const fake = cli();
+    const provider = codexProvider({
+      config: { available: true, binPath: fake.bin },
+      env: account(fake),
+    });
     const model = provider.languageModel("gpt-5.5");
-    const running = model.doGenerate(CALL);
-    await started.promise;
-
+    const { stream } = await model.doStream({ prompt: [] });
+    await stream.cancel();
+    const [first = 0] = fake.pids();
     process.env.MARBLES_CODEX_DRIFT = "late";
-    try {
-      await model.doGenerate(CALL);
-    } finally {
-      delete process.env.MARBLES_CODEX_DRIFT;
-    }
-    expect(createCodexAppServer).toHaveBeenCalledTimes(2);
-    expect(close).not.toHaveBeenCalled();
-
-    pending.resolve({ content: [] });
-    await running;
-    await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
-  });
-
-  it("refuses to confirm going offline when the SDK hides its process", async () => {
-    languageModel.mockImplementationOnce((modelId: string) => ({
-      doGenerate,
-      modelId,
-    }));
-    const provider = codexProvider({ env });
-    await provider.languageModel("gpt-5.5").doGenerate(CALL);
-    await expect(provider.setOffline?.(true)).rejects.toThrow(
-      "could not confirm it went offline"
+    await model.doGenerate({ prompt: [] });
+    await vi.waitFor(() =>
+      expect(
+        alive(first),
+        "an idle app-server retires when the environment changes"
+      ).toBe(false)
     );
-  });
-
-  it("releases a stream dropped without being read once it is collected", async () => {
-    setFlagsFromString("--expose-gc");
-    const collect = runInNewContext("gc") as () => void;
-    close.mockClear();
-    const doStream = () =>
-      Promise.resolve({
-        stream: new ReadableStream<string>({
-          start: (controller) => controller.enqueue("part"),
-        }),
-      });
-    languageModel.mockImplementationOnce((modelId: string) => ({
-      client: { child: undefined },
-      doStream,
-      modelId,
-    }));
-    const provider = codexProvider({ env });
-    await (async () => {
-      await provider.languageModel("gpt-5.5").doStream(CALL);
-    })();
-    process.env.MARBLES_CODEX_DRIFT = "late";
-    try {
-      await provider.languageModel("gpt-5.5").doGenerate(CALL);
-    } finally {
-      delete process.env.MARBLES_CODEX_DRIFT;
-    }
-    expect(close).not.toHaveBeenCalled();
-
-    await vi.waitFor(
-      async () => {
-        collect();
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        expect(close).toHaveBeenCalledTimes(1);
-      },
-      { interval: 20, timeout: 8000 }
+    fake.configure({ exitAtOnce: true });
+    delete process.env.MARBLES_CODEX_DRIFT;
+    const failures = await Promise.all(
+      [model.doStream({ prompt: [] }), model.doGenerate({ prompt: [] })].map(
+        (call) =>
+          call.then(
+            () => "answered",
+            () => "failed"
+          )
+      )
     );
-  }, 10_000);
-
-  it("stops every transport on dispose", async () => {
-    close.mockClear();
-    const provider = codexProvider({ env });
-    await provider.languageModel("gpt-5.5").doGenerate(CALL);
+    expect(failures, "an app-server that dies at start").toEqual([
+      "failed",
+      "failed",
+    ]);
     await provider.dispose?.();
-    expect(close).toHaveBeenCalledTimes(1);
+    expect(fake.pids().filter(alive), "nothing left running").toEqual([]);
+  }, 20_000);
+
+  it("refuses discovery it cannot do safely", async () => {
+    const fake = cli({ listError: "secret in CLI stderr" });
+    const hang = cli({ listHang: true });
+    const controller = new AbortController();
+    const cancelled = codexModels({
+      binPath: hang.bin,
+      env: account(hang),
+      signal: controller.signal,
+    });
+    await vi.waitFor(() => expect(hang.pids()).toHaveLength(1));
+    controller.abort(new Error("listing cancelled"));
+    const outcomes = await Promise.all(
+      [
+        codexModels({ binPath: fake.bin, env: {} }),
+        codexModels({ binPath: fake.bin, env: account(fake) }),
+        codexModels({
+          binPath: fake.bin,
+          env: account(fake),
+          signal: AbortSignal.abort(new Error("early")),
+        }),
+        cancelled,
+      ].map((listing) =>
+        listing.then(
+          () => "listed",
+          (error: Error) => error.message
+        )
+      )
+    );
+    expect(outcomes).toEqual([
+      "Codex discovery requires HOME or CODEX_HOME in the provider environment",
+      "Codex app-server could not list models",
+      "early",
+      "listing cancelled",
+    ]);
+    await vi.waitFor(() =>
+      expect([...fake.pids(), ...hang.pids()].filter(alive)).toEqual([])
+    );
   });
 
-  it("has an empty catalog without supplied models", () => {
-    expect(codexProvider({ env }).models).toEqual([]);
+  it("is unavailable until the host says so and starts with no catalog", async () => {
+    const provider = codexProvider({ env: {} });
+    expect([provider.available, provider.models, provider.defaults]).toEqual([
+      false,
+      [],
+      undefined,
+    ]);
+    expect(
+      codexProvider({
+        config: { available: true },
+        defaults: { text: "x" },
+        env: {},
+        id: "work",
+      })
+    ).toMatchObject({
+      available: true,
+      defaults: { text: "x" },
+      id: "work",
+    });
+    await provider.dispose?.();
   });
 });

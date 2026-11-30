@@ -8,10 +8,11 @@ import type {
   TaskStoreWrite,
 } from "@foundry/tasks";
 import { taskId } from "@foundry/tasks";
-import { describeTaskStore } from "@foundry/tasks/testing/store";
+import { describeTaskStore } from "@foundry/tasks/testing";
 import { afterAll, describe, expect, it } from "vitest";
 import { openWorkspaceRecords } from "~/database/managed";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
+import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import type { WorkspaceRecords } from "~/lib/events/records";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
 import type { TestMachine } from "./helpers/records";
@@ -59,6 +60,7 @@ const KINDS: readonly {
         (scope) =>
           new DatabaseWorkspaceRecords({
             database: machine.database.database,
+            liveness: NODE_OWNER_LIVENESS,
             scope,
           })
       );
@@ -83,13 +85,16 @@ for (const kind of KINDS) {
 }
 
 function creating(title: string): TaskStoreWrite & { events: TaskEvent[] } {
-  const at = "2026-11-14T00:00:00.000Z";
+  const at = 1_794_614_400_000;
   const task: Task = {
     createdAt: at,
+    depth: 0,
     description: null,
     id: taskId("tk-00000001"),
     metadata: {},
     parentId: null,
+    path: "000001",
+    revision: 1,
     settledAt: null,
     status: "open",
     tags: [],
@@ -99,7 +104,7 @@ function creating(title: string): TaskStoreWrite & { events: TaskEvent[] } {
   return {
     events: [
       {
-        at: task.createdAt,
+        at: new Date(task.createdAt).toISOString(),
         dependencies: { added: [], removed: [] },
         id: `event-${task.id}`,
         tasks: [{ after: structuredClone(task), before: null, id: task.id }],
@@ -122,7 +127,7 @@ function tamper(write: TaskStoreWrite & { events: TaskEvent[] }): void {
 }
 
 async function kept(records: WorkspaceRecords) {
-  const { tasks } = await records.taskStore.snapshot();
+  const tasks = await records.taskStore.list();
   const changes = await records.log.read({ after: 0, source: "tasks" });
   return {
     changes: changes.map(

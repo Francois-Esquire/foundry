@@ -1,6 +1,8 @@
-import type { Artifacts, ContentId } from "@foundry/artifacts";
+import type { ArtifactSubstrate, ContentId } from "@foundry/artifacts";
 import type { Page, PageInput } from "@foundry/core/pagination";
-import { assertOwnsArtifactCommit } from "./cross-store";
+import { type Clock, systemClock, type Timestamp } from "@foundry/lib/time";
+import { createModuleAccess, type ModuleAccess } from "./access";
+import { assertOwnsArtifactCommit } from "./artifact-commit";
 import type {
   Installation,
   InstallationId,
@@ -9,16 +11,21 @@ import type {
   ModuleVersion,
 } from "./domain";
 import { installationIdSchema } from "./domain";
-import { ModuleStoreConflictError, ModuleStoreNotFoundError } from "./errors";
+import {
+  ModuleNotFoundError,
+  ModuleStoreConflictError,
+  ModuleStoreNotFoundError,
+} from "./errors";
+import type { ModuleCapabilityProvider } from "./gateway/types";
+import type {
+  ModuleCommands,
+  ModuleGatewayContext,
+  ModuleUnit,
+} from "./modules";
 import { importModulePackage } from "./package";
 import type { ModuleProgramSupervisor } from "./platform/contracts";
 import type { ModuleProjects } from "./projects";
 import { createModuleProjects } from "./projects";
-import type {
-  ModuleCommands,
-  ModuleGatewayContext,
-  ModuleRegistryUnit,
-} from "./registry";
 import { createModuleVersions } from "./version";
 
 export interface ModuleView {
@@ -58,17 +65,15 @@ export interface ModuleManagement extends ModuleProjects {
 }
 
 export function ensureInstallation(input: {
-  readonly store: ModuleRegistryUnit<
-    "createInstallation" | "loadGatewayContext"
-  >;
+  readonly store: ModuleUnit<"createInstallation" | "getGatewayContext">;
   readonly installationId: InstallationId;
   readonly version: ModuleVersion;
-  readonly now: Date;
+  readonly now: Timestamp;
 }): Promise<Installation> {
   const { installationId, store } = input;
   return store.transaction(
     async (registry) =>
-      (await registry.loadGatewayContext(installationId))?.installation ??
+      (await registry.getGatewayContext(installationId))?.installation ??
       (await registry.createInstallation({
         id: installationId,
         now: input.now,
@@ -78,22 +83,32 @@ export function ensureInstallation(input: {
 }
 
 export function createModuleManagement(options: {
-  readonly artifacts: Artifacts;
+  readonly access?: Pick<ModuleAccess, "requests" | "carryOver">;
+  readonly artifacts: ArtifactSubstrate;
+  readonly providers?: readonly ModuleCapabilityProvider[];
   readonly store: ModuleCommands;
   readonly programs: Pick<ModuleProgramSupervisor, "selectVersion" | "delete">;
-  readonly now?: () => Date;
+  readonly now?: Clock;
   readonly createInstallationId?: () => InstallationId;
 }): ModuleManagement {
   const { artifacts, store, programs } = options;
+  const access =
+    options.access ??
+    (store.durability === "host"
+      ? undefined
+      : createModuleAccess({
+          providers: options.providers ?? [],
+          store,
+        }));
   const versions = createModuleVersions({ artifacts, store });
   const projects = createModuleProjects({ artifacts, store });
-  const now = options.now ?? (() => new Date());
+  const now = options.now ?? systemClock;
   const createInstallationId =
     options.createInstallationId ??
     (() => installationIdSchema.parse(crypto.randomUUID()));
 
   async function requireVersion(moduleId: ModuleId, contentId: ContentId) {
-    const version = await versions.load({ contentId, moduleId });
+    const version = await versions.get({ contentId, moduleId });
     if (version === null) {
       throw new ModuleStoreConflictError(
         `Content ${contentId} is not a version of Module ${moduleId}`
@@ -119,11 +134,9 @@ export function createModuleManagement(options: {
       programs.delete(input),
     async deleteModule({ moduleId }: { readonly moduleId: ModuleId }) {
       await assertOwnsArtifactCommit(artifacts, "Module delete");
-      const module = await store.loadModule(moduleId);
+      const module = await store.getModule(moduleId);
       if (module === null) {
-        throw new ModuleStoreConflictError(
-          `Module ${moduleId} is not registered`
-        );
+        throw new ModuleNotFoundError(moduleId);
       }
       const installations: Installation[] = [];
       let cursor: string | undefined;
@@ -142,10 +155,8 @@ export function createModuleManagement(options: {
         });
       }
       await store.transaction(async (registry) => {
-        if ((await registry.loadModule(moduleId)) === null) {
-          throw new ModuleStoreConflictError(
-            `Module ${moduleId} is not registered`
-          );
+        if ((await registry.getModule(moduleId)) === null) {
+          throw new ModuleNotFoundError(moduleId);
         }
         const [selecting] = (
           await registry.listInstallations({ limit: 1, moduleId })
@@ -168,7 +179,7 @@ export function createModuleManagement(options: {
       installationId,
     }: {
       readonly installationId: InstallationId;
-    }) => store.loadGatewayContext(installationId),
+    }) => store.getGatewayContext(installationId),
     importPackage: ({ encoded }: { readonly encoded: string }) =>
       importModulePackage({ artifacts, encoded, modules: store }),
     listInstallations: (input?: PageInput) => store.listInstallations(input),
@@ -176,13 +187,16 @@ export function createModuleManagement(options: {
     listVersions: (input: Parameters<ModuleManagement["listVersions"]>[0]) =>
       versions.list(input),
     selectVersion: (input: Parameters<ModuleManagement["selectVersion"]>[0]) =>
-      programs.selectVersion(input),
+      programs.selectVersion({
+        ...input,
+        ...(access === undefined ? {} : { selection: { access } }),
+      }),
     async views({
       installationId,
     }: {
       readonly installationId: InstallationId;
     }) {
-      const context = await store.loadGatewayContext(installationId);
+      const context = await store.getGatewayContext(installationId);
       if (context === null) {
         throw new ModuleStoreNotFoundError(installationId);
       }

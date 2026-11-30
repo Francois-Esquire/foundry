@@ -1,27 +1,13 @@
-export type {
-  Blob,
-  BlobFiles,
-  BlobSource,
-  BlobStagingArea,
-  ContentTree,
-  StoredFile,
-} from "./blob";
 // biome-ignore lint/performance/noBarrelFile: Preserve the public package entry point shared with Agents.
-export { validateBlob } from "./blob";
+export { Artifacts, type ArtifactsOptions } from "./artifacts";
 export {
-  ARTIFACT_SOURCE,
-  ARTIFACT_STATUSES,
+  type BlobFileEntry,
+  type BlobFiles,
+  type BlobStagingArea,
   CHUNK_BYTES,
-  CONTENT_STATES,
   MAX_FILE_BYTES,
   MAX_TREE_BYTES,
-} from "./constants";
-export type {
-  ArtifactLifecycleStatus,
-  ArtifactMetadata,
-  ContentMetadata,
-  ContentState,
-} from "./content";
+} from "./blob-staging";
 export {
   digestTree,
   filePointers,
@@ -29,8 +15,10 @@ export {
   rootPath,
 } from "./content";
 export {
+  ARTIFACT_ERROR_CODES,
   ArtifactApplicationError,
   ArtifactError,
+  type ArtifactErrorCode,
   ArtifactExistsError,
   ArtifactInUseError,
   ArtifactNotFoundError,
@@ -42,17 +30,30 @@ export {
   FileTooLargeError,
   InvalidArtifactInputError,
   StaleContentError,
+  type StaleContentState,
   TransactionRolledBackError,
 } from "./errors";
+export type { ArtifactId, BlobId, ContentId } from "./ids";
+export { artifactIdSchema, blobIdSchema, contentIdSchema } from "./ids";
 export type { ArtifactCursor } from "./listing";
 export { artifactCursor, normalizeArtifactQuery } from "./listing";
-export { ArtifactManager, type ArtifactManagerOptions } from "./manager";
-export type { ArtifactId, BlobId, ContentId } from "./ref";
-export { artifactIdSchema, blobIdSchema, contentIdSchema } from "./ref";
 export type {
   ArtifactEvent,
   ArtifactEventType,
+  ArtifactLifecycleStatus,
+  ArtifactMetadata,
   ArtifactRecords,
+  Blob,
+  BlobSource,
+  ContentMetadata,
+  ContentState,
+  ContentTree,
+  StoredFile,
+} from "./schema";
+export {
+  ARTIFACT_STATUSES,
+  CONTENT_STATES,
+  validateBlob,
 } from "./schema";
 export type {
   Artifact,
@@ -60,9 +61,10 @@ export type {
   ArtifactObserver,
   ArtifactOperations,
   ArtifactResolved,
-  Artifacts,
+  ArtifactSubstrate,
   Content,
   ContentResolved,
+  ContentSelector,
   ContentSummary,
   CreateArtifactInput,
   EntryInput,
@@ -74,8 +76,16 @@ export type {
   FreezeOption,
   ListArtifactsInput,
   ListContentsInput,
+  RecoverOptions,
+  RecoverResult,
   ReviseInput,
   TreeChanges,
   WriteFence,
   WriteInput,
 } from "./substrate";
+export type {
+  ArtifactTransactionOptions,
+  ArtifactTransactionResult,
+  OperationEffects,
+} from "./transaction";
+export { runArtifactTransaction } from "./transaction";

@@ -6,12 +6,12 @@ import type {
   SessionChangeEvent,
   SessionMessage,
   SessionRecord,
-} from "@foundry/agents/schema";
+} from "@foundry/agents/session";
 import { Sessions } from "@foundry/agents/session";
 import type { SessionStoreWrite } from "@foundry/agents/store";
 import { SqliteSessionStore } from "@foundry/agents/store/sqlite";
-import type { RecordingSessionStorage } from "@foundry/agents/testing/store";
-import { describeSessionStore } from "@foundry/agents/testing/store";
+import type { RecordingSessionStorage } from "@foundry/agents/testing";
+import { describeSessionStore } from "@foundry/agents/testing";
 import { afterAll, describe, expect, it } from "vitest";
 import { Catalog } from "~/authoring/catalog";
 import { createEngine } from "~/create";
@@ -19,12 +19,13 @@ import { ChangeRecorder } from "~/database/changes";
 import { fileIdentity, queuedFiles } from "~/database/client";
 import type { WorkspaceDatabase } from "~/database/managed";
 import { openWorkspaceDatabase } from "~/database/managed";
-import { readResourceView } from "~/database/resources";
+
+import { readResourceView } from "~/database/open";
 import { DatabaseSessionStore } from "~/database/sessions";
 import { stateDatabase } from "~/layout";
-import { workspaceState } from "~/lib/state/workspace";
-import type { ListedSessionStore } from "~/lib/usage-evidence";
-import { listsSessions } from "~/lib/usage-evidence";
+import type { ListedSessionStore } from "~/lib/usage/evidence";
+import { listsSessions } from "~/lib/usage/evidence";
+import { workspaceState } from "~/state/workspace";
 import type { TestMachine } from "./helpers/records";
 import { testMachine } from "./helpers/records";
 import { temporaryDirectory } from "./helpers/temporary";
@@ -406,7 +407,7 @@ describe("the sessions of an engine that opens its own database", () => {
   it("keeps the handle for a session written after its records close, and closes it with the rest", async () => {
     const state = temporaryDirectory("marbles-sessions-order-");
     const database = openWorkspaceDatabase({ state, workspaceId: "ws" });
-    await database.records.taskStore.snapshot();
+    await database.records.taskStore.list();
     await database.records.close();
     await database.sessions.commit({ putSessions: [session("late")] });
     const identity = fileIdentity(stateDatabase(state));
@@ -417,6 +418,47 @@ describe("the sessions of an engine that opens its own database", () => {
       "closed"
     );
   });
+
+  it("forwards pushdown query methods (listActiveMessages, getMessages, listMessagesPage) on ManagedSessionStore", async () => {
+    const state = temporaryDirectory("marbles-sessions-pushdown-");
+    const database = openWorkspaceDatabase({ state, workspaceId: "ws" });
+    opened.push(database);
+    const sessions = new Sessions({ store: database.sessions });
+    await sessions.createSession({ id: "pd" });
+    const m1 = await sessions.appendMessage({
+      parts: [{ text: "old", type: "text" }],
+      role: "user",
+      sessionId: "pd",
+      summarized: true,
+    });
+    const m2 = await sessions.appendMessage({
+      parts: [{ text: "active-user", type: "text" }],
+      role: "user",
+      sessionId: "pd",
+    });
+    const m3 = await sessions.appendMessage({
+      parts: [{ text: "active-sys", type: "text" }],
+      role: "system",
+      sessionId: "pd",
+    });
+
+    expect(database.sessions.listActiveMessages).toBeTypeOf("function");
+    expect(database.sessions.getMessages).toBeTypeOf("function");
+    expect(database.sessions.listMessagesPage).toBeTypeOf("function");
+
+    const active = await database.sessions.listActiveMessages?.("pd");
+    expect(active?.map((m) => m.id)).toEqual([m2.id, m3.id]);
+
+    const fetched = await database.sessions.getMessages?.([m1.id, m3.id]);
+    expect(fetched?.map((m) => m.id).sort()).toEqual([m1.id, m3.id].sort());
+
+    const sysPage = await database.sessions.listMessagesPage?.("pd", {
+      limit: 10,
+      role: "system",
+      summarized: false,
+    });
+    expect(sysPage?.items.map((m) => m.id)).toEqual([m3.id]);
+  });
 });
 
 describe("an engine Marbles creates over a workspace's state", () => {
@@ -426,7 +468,6 @@ describe("an engine Marbles creates over a workspace's state", () => {
     return {
       engine: createEngine({
         catalog: new Catalog(),
-        dry: false,
         print: () => undefined,
         root: workspace.root,
         stateDir: workspace.dir,

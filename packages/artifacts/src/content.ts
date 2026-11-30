@@ -4,16 +4,10 @@ import { validateStorageTree } from "@foundry/core/storage";
 import { sha256Hex } from "@foundry/lib/digest";
 import { canonicalizeJson } from "@foundry/lib/json";
 import { byCodeUnit } from "@foundry/lib/ordering";
+import { mergeMetadata as mergePatchMetadata } from "@foundry/lib/patch";
 
 import { FilePointerError } from "./errors";
 import type { ContentMetadata, ContentState } from "./schema";
-
-export type {
-  ArtifactLifecycleStatus,
-  ArtifactMetadata,
-  ContentMetadata,
-  ContentState,
-} from "./schema";
 
 export function isUsableContent<T extends { readonly state: ContentState }>(
   content: T | null | undefined
@@ -21,7 +15,7 @@ export function isUsableContent<T extends { readonly state: ContentState }>(
   return content?.state === "ready" || content?.state === "frozen";
 }
 
-export const PROVENANCE_METADATA_KEYS = [
+const PROVENANCE_METADATA_KEYS = [
   "failure",
   "generation",
   "messageId",
@@ -29,17 +23,13 @@ export const PROVENANCE_METADATA_KEYS = [
   "sessionId",
 ] as const;
 
-export const ANNOTATION_METADATA_KEYS = ["label", "pinned"] as const;
+const ANNOTATION_METADATA_KEYS = ["label", "pinned"] as const;
 
 export function mergeMetadata(
   base: ContentMetadata,
   patch?: Readonly<Record<string, unknown>>
 ): ContentMetadata {
-  return Object.fromEntries(
-    Object.entries({ ...base, ...patch }).filter(
-      ([, value]) => value !== undefined
-    )
-  );
+  return mergePatchMetadata(base, patch, { label: "metadata" });
 }
 
 export function successorMetadata(source: {
@@ -66,7 +56,7 @@ export function assertJsonMetadata(metadata: Readonly<object>): void {
   canonicalizeJson(metadata);
 }
 
-export function pointerEntries(
+function pointerEntries(
   metadata: ContentMetadata
 ): readonly (readonly [key: string, path: string])[] {
   return [

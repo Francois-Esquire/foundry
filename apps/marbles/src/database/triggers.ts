@@ -1,24 +1,24 @@
-import { isGone, type ProcessIdentity } from "@foundry/lib/process-identity";
+import type { ProcessIdentity } from "@foundry/lib/process-identity";
 import type { JobOutcome, Occurrence } from "@foundry/scheduling";
 import type { ScheduleStoreService } from "@foundry/scheduling/store";
 import { makeSqliteScheduleStore } from "@foundry/scheduling/store/sqlite";
 import { and, eq } from "drizzle-orm";
 import { asBusy } from "~/database/busy";
 import { readExecution } from "~/database/executions";
-import type { StoreDatabase } from "~/database/open";
-import { readDatabase } from "~/database/open";
 import { marblesMonitorStates } from "~/database/tables";
-import { stateDatabase } from "~/layout";
-import { RecordsGate } from "~/lib/events/records";
+import type { StoreDatabase } from "~/database/types";
+import { RecordsGate } from "~/lib/events/records-gate";
+import type { OwnerLiveness } from "~/lib/recovery/liveness";
+import { PORTABLE_OWNER_LIVENESS } from "~/lib/recovery/liveness";
+import { runStoreEffect } from "~/lib/runs/records";
 import { outcomeOf, scheduledTarget } from "~/lib/schedule";
-import { refusedAt } from "~/lib/schedule-dispatch";
-import type { MonitorState, TriggerStore } from "~/lib/trigger-store";
+import { refusedAt } from "~/lib/schedule/dispatch";
+import type { MonitorState, TriggerStore } from "~/lib/schedule/store";
 import {
   gatedScheduleStore,
   monitorStateSchema,
   storedMonitorState,
-} from "~/lib/trigger-store";
-import { runStoreEffect } from "~/lib/workflow-runs";
+} from "~/lib/schedule/store";
 
 export interface DatabaseTriggerStoreOptions {
   readonly database: StoreDatabase;
@@ -150,13 +150,17 @@ interface LatestOutcome {
 
 const isoOf = (at: number) => new Date(at).toISOString();
 
-const liveOwner = (owner: ProcessIdentity | undefined): number | null =>
-  owner === undefined || isGone(owner) ? null : owner.pid;
+const liveOwner = (
+  owner: ProcessIdentity | undefined,
+  liveness: OwnerLiveness
+): number | null =>
+  owner === undefined || liveness.isGone(owner) ? null : owner.pid;
 
 async function latestOutcomeOf(
   database: StoreDatabase,
   scope: string,
-  occurrence: Occurrence | undefined
+  occurrence: Occurrence | undefined,
+  liveness: OwnerLiveness
 ): Promise<LatestOutcome> {
   if (occurrence === undefined) {
     return { running: null };
@@ -170,7 +174,7 @@ async function latestOutcomeOf(
     };
   }
   if (state.kind === "claimed") {
-    return { running: liveOwner(state.lease.owner) };
+    return { running: liveOwner(state.lease.owner, liveness) };
   }
   if (state.kind !== "dispatched") {
     return { running: null };
@@ -189,7 +193,7 @@ async function latestOutcomeOf(
   }
   const outcome = outcomeOf(run.status);
   return outcome === undefined
-    ? { running: liveOwner(run.owner) }
+    ? { running: liveOwner(run.owner, liveness) }
     : {
         lastSettledAt: run.timestamps.settledAt ?? run.timestamps.updatedAt,
         lastStatus: outcome,
@@ -197,22 +201,10 @@ async function latestOutcomeOf(
       };
 }
 
-export async function readStoredSchedules(
-  state: string,
-  scope: string
-): Promise<readonly ScheduleSnapshot[]> {
-  return (
-    (await asBusy(() =>
-      readDatabase(stateDatabase(state), (database) =>
-        storedSchedules(database, scope)
-      )
-    )) ?? []
-  );
-}
-
 export function storedSchedules(
   database: StoreDatabase,
-  scope: string
+  scope: string,
+  liveness: OwnerLiveness = PORTABLE_OWNER_LIVENESS
 ): Promise<readonly ScheduleSnapshot[]> {
   return asBusy(async () => {
     const store = makeSqliteScheduleStore({ database, scope });
@@ -242,7 +234,8 @@ export function storedSchedules(
       const latest = await latestOutcomeOf(
         database,
         scope,
-        occurrences.filter((each) => each.state.kind !== "skipped").at(-1)
+        occurrences.filter((each) => each.state.kind !== "skipped").at(-1),
+        liveness
       );
       const settled = cursor?.lastSettledAt;
       const nextDueAt = cursor?.nextDueAt ?? null;

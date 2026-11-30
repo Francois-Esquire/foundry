@@ -3,14 +3,25 @@ import type { StorageNode } from "@foundry/core/storage";
 
 import { isStoragePath, withParentDirectories } from "@foundry/core/storage";
 import { canonicalizeJson } from "@foundry/lib/json";
-
-import type { Blob, BlobFiles, ContentTree, StoredFile } from "./blob";
+import {
+  INITIAL_REVISION,
+  nextRevision,
+  type Revision,
+} from "@foundry/lib/revision";
+import { type Clock, systemClock, type Timestamp } from "@foundry/lib/time";
 import type { BlobEffects } from "./blob-repository";
 import { BlobRepository } from "./blob-repository";
-import type { ByteInput, Ownership } from "./blob-staging";
-import { BlobStaging, isReferenceInput } from "./blob-staging";
-import type { ArtifactChange, EventInput } from "./change";
-import type { ContentMetadata } from "./content";
+import type { BlobFiles, ByteInput, Ownership } from "./blob-staging";
+import {
+  BlobStaging,
+  isExternalBlobInput,
+  isReferenceInput,
+  MAX_FILE_BYTES,
+  MAX_TREE_BYTES,
+  resolveChunkBytes,
+} from "./blob-staging";
+import type { EventInput } from "./change";
+import { ArtifactChange } from "./change";
 import {
   assertJsonMetadata,
   digestTree,
@@ -30,16 +41,20 @@ import {
   FileTooLargeError,
   InvalidArtifactInputError,
   StaleContentError,
+  TransactionRolledBackError,
 } from "./errors";
+import type { ArtifactId, BlobId, ContentId } from "./ids";
+import { artifactIdSchema, contentIdSchema } from "./ids";
 import type { ArtifactCursor } from "./listing";
-import type { ArtifactId, BlobId, ContentId } from "./ref";
-import { artifactIdSchema, contentIdSchema } from "./ref";
+import type { Blob, ContentMetadata, ContentTree, StoredFile } from "./schema";
+import type { ArtifactStore } from "./store";
 import type {
   Artifact,
   ArtifactOperations,
   ArtifactResolved,
   Content,
   ContentResolved,
+  ContentSelector,
   ContentSummary,
   CreateArtifactInput,
   EntryInput,
@@ -69,9 +84,119 @@ export function operationEffects(): OperationEffects {
 }
 
 export interface TransactionLimits {
+  readonly chunkBytes?: number;
+  readonly clock?: Clock;
   readonly files?: BlobFiles;
+  readonly id?: () => string;
   readonly maxFileBytes: number;
+  readonly maxReadBytes?: number;
   readonly maxTreeBytes: number;
+}
+
+export interface ArtifactTransactionOptions {
+  readonly chunkBytes?: number;
+  readonly clock?: Clock;
+  readonly files?: BlobFiles;
+  readonly id?: () => string;
+  readonly maxFileBytes?: number;
+  readonly maxReadBytes?: number;
+  readonly maxTreeBytes?: number;
+  readonly readOnly?: boolean;
+}
+
+export interface ArtifactTransactionResult<T> {
+  readonly effects: OperationEffects;
+  readonly value: T;
+}
+
+async function discardPublished(
+  files: BlobFiles | undefined,
+  published: ReadonlySet<string>
+): Promise<void> {
+  if (files === undefined) {
+    return;
+  }
+  for (const path of published) {
+    await files.remove(path).catch(() => undefined);
+  }
+}
+
+export function validateMaxReadBytes(value: number): number {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new RangeError("maxReadBytes must be a non-negative safe integer");
+  }
+  return value;
+}
+
+export function runArtifactTransaction<T>(
+  store: ArtifactStore,
+  operation: (artifacts: ArtifactOperations) => Promise<T>,
+  options: ArtifactTransactionOptions = {}
+): Promise<ArtifactTransactionResult<T>> {
+  if (options.chunkBytes !== undefined) {
+    resolveChunkBytes(options.chunkBytes);
+  }
+  if (options.maxReadBytes !== undefined) {
+    validateMaxReadBytes(options.maxReadBytes);
+  }
+  const effects = operationEffects();
+  const limits: TransactionLimits = {
+    ...(options.chunkBytes === undefined
+      ? {}
+      : { chunkBytes: options.chunkBytes }),
+    ...(options.clock ? { clock: options.clock } : {}),
+    ...(options.files ? { files: options.files } : {}),
+    ...(options.id ? { id: options.id } : {}),
+    maxFileBytes: options.maxFileBytes ?? MAX_FILE_BYTES,
+    ...(options.maxReadBytes === undefined
+      ? {}
+      : { maxReadBytes: options.maxReadBytes }),
+    maxTreeBytes: options.maxTreeBytes ?? MAX_TREE_BYTES,
+  };
+  const changeOptions = {
+    ...(options.clock ? { clock: options.clock } : {}),
+    ...(options.id ? { id: options.id } : {}),
+    ...(options.readOnly === undefined ? {} : { readOnly: options.readOnly }),
+  };
+  const execute = async (
+    target: ArtifactStore
+  ): Promise<ArtifactTransactionResult<T>> => {
+    const change = ArtifactChange.begin(target, changeOptions);
+    const staging = new BlobStaging(limits);
+    let attempted = false;
+    try {
+      const transaction = new ArtifactTransaction(
+        change,
+        effects,
+        limits,
+        staging
+      );
+      const value = await operation(transaction);
+      if (change.failure) {
+        throw new TransactionRolledBackError({ cause: change.failure.error });
+      }
+      if (!change.readOnly) {
+        await transaction.reclaim();
+        const write = change.write();
+        if (write) {
+          attempted = true;
+          await target.commit(write);
+        }
+      }
+      return { effects, value };
+    } catch (error) {
+      if (!attempted) {
+        await discardPublished(options.files, effects.published);
+      }
+      throw error;
+    } finally {
+      change.settle();
+      await staging.discard();
+    }
+  };
+  return store.transaction === undefined
+    ? execute(store)
+    : store.transaction(execute);
 }
 
 export interface LocatedFile {
@@ -112,8 +237,8 @@ export class ArtifactTransaction implements ArtifactOperations {
       Object.defineProperty(ArtifactTransaction.prototype, name, {
         configurable: true,
         value(this: ArtifactTransaction, ...args: unknown[]) {
-          return this.#change.operation(() =>
-            Reflect.apply(operation, this, args)
+          return this.#change.operation((scoped) =>
+            Reflect.apply(operation, this.#fork(scoped), args)
           );
         },
         writable: true,
@@ -122,8 +247,11 @@ export class ArtifactTransaction implements ArtifactOperations {
   }
 
   readonly #change: ArtifactChange;
+  readonly #clock: Clock;
   readonly #effects: OperationEffects;
+  readonly #id: () => string;
   readonly #blobs: BlobRepository;
+  readonly #limits: TransactionLimits;
   readonly #maxTreeBytes: number;
   readonly #staging: BlobStaging;
 
@@ -133,11 +261,29 @@ export class ArtifactTransaction implements ArtifactOperations {
     limits: TransactionLimits,
     staging: BlobStaging = new BlobStaging(limits)
   ) {
+    if (limits.chunkBytes !== undefined) {
+      resolveChunkBytes(limits.chunkBytes);
+    }
+    if (limits.maxReadBytes !== undefined) {
+      validateMaxReadBytes(limits.maxReadBytes);
+    }
     this.#change = change;
+    this.#clock = limits.clock ?? systemClock;
     this.#effects = effects;
+    this.#id = limits.id ?? (() => crypto.randomUUID());
     this.#blobs = new BlobRepository(change, effects, { ...limits, staging });
+    this.#limits = limits;
     this.#maxTreeBytes = limits.maxTreeBytes;
     this.#staging = staging;
+  }
+
+  #fork(change: ArtifactChange): ArtifactTransaction {
+    return new ArtifactTransaction(
+      change,
+      this.#effects,
+      this.#limits,
+      this.#staging
+    );
   }
 
   async checkCreate(input: CreateArtifactInput): Promise<void> {
@@ -152,7 +298,7 @@ export class ArtifactTransaction implements ArtifactOperations {
 
   async checkWrite(input: WriteInput): Promise<ArtifactResolved> {
     const artifact = await this.#requireArtifact(input.artifactId);
-    fence(artifact, input);
+    fence(artifact, input, this.#change);
     const active = artifact.content;
     if (active && active.state !== "ready") {
       throw new ContentStateError(active.id, active.state, "write");
@@ -169,10 +315,14 @@ export class ArtifactTransaction implements ArtifactOperations {
   }> {
     const artifact = await this.#requireArtifact(input.artifactId);
     const source = await this.#requireOwnContent(artifact, input.contentId);
-    fence(artifact, {
-      expectedContentId: input.contentId,
-      expectedUpdatedAt: input.expectedUpdatedAt,
-    });
+    fence(
+      artifact,
+      {
+        expectedContentId: input.contentId,
+        expectedRevision: input.expectedRevision,
+      },
+      this.#change
+    );
     if (!isUsableContent(source)) {
       throw new ContentStateError(source.id, source.state, "revise");
     }
@@ -187,7 +337,11 @@ export class ArtifactTransaction implements ArtifactOperations {
   ): Promise<void> {
     const active = artifact.content;
     for (const [path, entry] of Object.entries(entries ?? {})) {
-      if (isStructural(entry) || isReferenceInput(entry)) {
+      if (
+        isStructural(entry) ||
+        isReferenceInput(entry) ||
+        isExternalBlobInput(entry)
+      ) {
         continue;
       }
       const previous =
@@ -210,6 +364,7 @@ export class ArtifactTransaction implements ArtifactOperations {
       } else if (!this.#staging.confirmOwnership(key, now)) {
         throw new StaleContentError(artifact.id, {
           contentId: artifact.contentId,
+          revision: active?.revision ?? null,
           updatedAt: active?.updatedAt ?? null,
         });
       }
@@ -218,7 +373,12 @@ export class ArtifactTransaction implements ArtifactOperations {
 
   async #checkReferences(entries: EntryInputs | undefined): Promise<void> {
     for (const [path, entry] of Object.entries(entries ?? {})) {
-      if (!isStructural(entry) && isReferenceInput(entry)) {
+      if (isStructural(entry)) {
+        continue;
+      }
+      if (isExternalBlobInput(entry)) {
+        this.#blobs.checkExternal(path, entry);
+      } else if (isReferenceInput(entry)) {
         await this.#blobs.resolve(path, entry);
       }
     }
@@ -279,7 +439,7 @@ export class ArtifactTransaction implements ArtifactOperations {
     return this.#updateArtifact(
       id,
       (row) => ({
-        archivedAt: row.archivedAt ?? new Date(),
+        archivedAt: row.archivedAt ?? this.#clock(),
         status: "archived",
       }),
       () => ({ artifactId: id, type: "artifact.archived" })
@@ -302,7 +462,7 @@ export class ArtifactTransaction implements ArtifactOperations {
     readonly expectedContentId: ContentId;
   }): Promise<ArtifactResolved> {
     const artifact = await this.#requireArtifact(input.artifactId);
-    fence(artifact, input);
+    fence(artifact, input, this.#change);
     const content = await this.#requireContent(input.expectedContentId);
     if (content.state !== "failed") {
       throw new ContentStateError(content.id, content.state, "clear");
@@ -316,10 +476,10 @@ export class ArtifactTransaction implements ArtifactOperations {
     return this.#requireArtifact(artifact.id);
   }
 
-  async delete(id: ArtifactId): Promise<boolean> {
+  async delete(id: ArtifactId): Promise<void> {
     const artifact = await this.#change.getArtifact(id);
     if (!artifact) {
-      return false;
+      throw new ArtifactNotFoundError(id);
     }
     await this.#point(id, null);
     for (const content of await this.#change.listContents(id)) {
@@ -332,7 +492,6 @@ export class ArtifactTransaction implements ArtifactOperations {
       name: artifact.name,
       type: "artifact.removed",
     });
-    return true;
   }
 
   async write(input: WriteInput): Promise<ContentResolved> {
@@ -363,8 +522,9 @@ export class ArtifactTransaction implements ArtifactOperations {
         ...active,
         digest: await digestTree(tree),
         metadata,
+        revision: nextRevision(active.revision),
         tree,
-        updatedAt: nextTime(active),
+        updatedAt: this.#clock(),
       };
       await this.#change.putContent(content);
       this.#releaseTree(active.tree);
@@ -405,17 +565,18 @@ export class ArtifactTransaction implements ArtifactOperations {
 
   async freeze(
     id: ContentId,
-    option: FreezeOption & { readonly expectedUpdatedAt?: Date } = {}
+    option: FreezeOption & { readonly expectedRevision?: Revision } = {}
   ): Promise<Content> {
     const row = await this.#requireContent(id);
-    if (
-      option.expectedUpdatedAt !== undefined &&
-      option.expectedUpdatedAt.getTime() !== row.updatedAt.getTime()
-    ) {
-      throw new StaleContentError(row.artifactId, {
-        contentId: id,
-        updatedAt: row.updatedAt,
-      });
+    if (option.expectedRevision !== undefined) {
+      if (option.expectedRevision !== row.revision) {
+        throw new StaleContentError(row.artifactId, {
+          contentId: id,
+          revision: row.revision,
+          updatedAt: row.updatedAt,
+        });
+      }
+      this.#change.expectContentRevision(id, option.expectedRevision);
     }
     if (!isUsableContent(row)) {
       throw new ContentStateError(id, row.state, "freeze");
@@ -452,7 +613,7 @@ export class ArtifactTransaction implements ArtifactOperations {
     readonly expectedContentId?: ContentId | null;
   }): Promise<ArtifactResolved> {
     const artifact = await this.#requireArtifact(input.artifactId);
-    fence(artifact, input);
+    fence(artifact, input, this.#change);
     const target = await this.#requireOwnContent(artifact, input.contentId);
     const displacesUsable =
       !isUsableContent(target) && isUsableContent(artifact.content);
@@ -512,7 +673,11 @@ export class ArtifactTransaction implements ArtifactOperations {
     if (row.tag === tag) {
       return row;
     }
-    const content = { ...row, tag };
+    const content = {
+      ...row,
+      revision: nextRevision(row.revision),
+      tag,
+    };
     await this.#change.putContent(content);
     this.#effects.changed.add(row.artifactId);
     this.#change.record({
@@ -540,7 +705,12 @@ export class ArtifactTransaction implements ArtifactOperations {
     if (sameJson(row.metadata, metadata)) {
       return row;
     }
-    const content = { ...row, metadata, updatedAt: nextTime(row) };
+    const content = {
+      ...row,
+      metadata,
+      revision: nextRevision(row.revision),
+      updatedAt: this.#clock(),
+    };
     await this.#change.putContent(content);
     this.#effects.changed.add(row.artifactId);
     this.#change.record({
@@ -551,8 +721,21 @@ export class ArtifactTransaction implements ArtifactOperations {
     return content;
   }
 
-  async getContent(id: ContentId): Promise<ContentResolved | null> {
-    const content = await this.#change.getContent(id);
+  async getContent(selector: ContentSelector): Promise<ContentResolved | null> {
+    let content: Content | null;
+    if (typeof selector === "string") {
+      content = await this.#change.getContent(selector);
+    } else if ("tag" in selector) {
+      content = await this.#change.getContentByTag(
+        selector.artifactId,
+        selector.tag
+      );
+    } else {
+      content = await this.#change.getContentByLookup(selector.artifactId, {
+        messageId: selector.messageId,
+        sessionId: selector.sessionId,
+      });
+    }
     if (!content) {
       return null;
     }
@@ -569,21 +752,6 @@ export class ArtifactTransaction implements ArtifactOperations {
   ): Promise<readonly ContentSummary[]> {
     return (await this.#change.listContents(id, input)).map(
       ({ tree: _tree, ...content }) => content
-    );
-  }
-
-  async findContent(
-    id: ArtifactId,
-    by: { readonly sessionId: string; readonly messageId: string }
-  ): Promise<Content | null> {
-    return (
-      [...(await this.#change.listContents(id))]
-        .reverse()
-        .find(
-          (row) =>
-            row.metadata.sessionId === by.sessionId &&
-            row.metadata.messageId === by.messageId
-        ) ?? null
     );
   }
 
@@ -661,11 +829,71 @@ export class ArtifactTransaction implements ArtifactOperations {
     return this.#readFrom(content, content.metadata.thumbnail);
   }
 
+  async resolveFileUrl(
+    id: ContentId,
+    path: string,
+    options?: {
+      readonly expiresInSeconds?: number;
+      readonly signal?: AbortSignal;
+    }
+  ): Promise<string | null> {
+    if (this.#limits.files?.url === undefined) {
+      return null;
+    }
+    const content = await this.#requireContent(id);
+    const located = await this.#locate(content, path);
+    if (!located || located.blob.path === undefined) {
+      return null;
+    }
+    return this.#limits.files.url(located.blob.path, {
+      ...(located.entry.mime === null
+        ? {}
+        : { contentType: located.entry.mime }),
+      ...(options?.expiresInSeconds === undefined
+        ? {}
+        : { expiresInSeconds: options.expiresInSeconds }),
+      ...(options?.signal === undefined ? {} : { signal: options.signal }),
+    });
+  }
+
   async sweep(input: {
-    readonly olderThan: Date;
-  }): Promise<{ readonly contents: number; readonly blobs: number }> {
+    readonly cursor?: ContentId;
+    readonly limit?: number;
+    readonly olderThan: Timestamp;
+  }): Promise<{
+    readonly blobs: number;
+    readonly contents: number;
+    readonly nextCursor?: ContentId;
+  }> {
+    const paged = input.limit !== undefined;
+    let batch: readonly Content[];
+    let nextCursor: ContentId | undefined;
+    if (paged) {
+      const page = await this.#change.listContentsPage({
+        ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+        limit: input.limit,
+        state: ["ready", "failed"],
+      });
+      ({ items: batch, nextCursor } = page);
+    } else {
+      const allCandidates = [
+        ...(await this.#change.listContents(undefined, {
+          state: ["ready", "failed"],
+        })),
+      ].sort((a, b) => {
+        if (a.id < b.id) {
+          return -1;
+        }
+        return a.id > b.id ? 1 : 0;
+      });
+      const { cursor } = input;
+      batch =
+        cursor === undefined
+          ? allCandidates
+          : allCandidates.filter((content) => content.id > cursor);
+    }
     let contents = 0;
-    for (const content of await this.#change.listContents()) {
+    for (const content of batch) {
       if (
         (content.state !== "ready" && content.state !== "failed") ||
         content.updatedAt >= input.olderThan
@@ -677,6 +905,11 @@ export class ArtifactTransaction implements ArtifactOperations {
         continue;
       }
       await this.#change.deleteContent(content.id);
+      this.#blobs.release(
+        Object.values(content.tree).flatMap((node) =>
+          node.type === "file" ? [node.blobId] : []
+        )
+      );
       contents += 1;
       this.#effects.changed.add(content.artifactId);
       this.#change.record({
@@ -685,7 +918,14 @@ export class ArtifactTransaction implements ArtifactOperations {
         type: "artifact.discarded",
       });
     }
-    return { blobs: await this.#blobs.reclaimAll(), contents };
+    const blobs = paged
+      ? await this.#blobs.reclaim()
+      : await this.#blobs.reclaimAll();
+    return {
+      blobs,
+      contents,
+      ...(nextCursor === undefined ? {} : { nextCursor }),
+    };
   }
 
   async locateFile(id: ContentId, path: string): Promise<LocatedFile | null> {
@@ -700,8 +940,22 @@ export class ArtifactTransaction implements ArtifactOperations {
     content: Content,
     path: string | undefined
   ): Promise<FileResolved | null> {
-    const located =
-      path === undefined ? null : await this.#locate(content, path);
+    if (path === undefined) {
+      return null;
+    }
+    const entry = Object.hasOwn(content.tree, path)
+      ? content.tree[path]
+      : undefined;
+    if (entry?.type !== "file") {
+      return null;
+    }
+    if (
+      this.#limits.maxReadBytes !== undefined &&
+      entry.bytes > this.#limits.maxReadBytes
+    ) {
+      throw new FileTooLargeError(path, entry.bytes, this.#limits.maxReadBytes);
+    }
+    const located = await this.#locate(content, path);
     if (!located) {
       return null;
     }
@@ -755,6 +1009,10 @@ export class ArtifactTransaction implements ArtifactOperations {
     for (const [path, entry] of puts) {
       if (isStructural(entry)) {
         tree[path] = structuralNode(entry);
+      } else if (isExternalBlobInput(entry)) {
+        const blob = await this.#blobs.attach(path, entry);
+        assigned.add(blob.id);
+        tree[path] = storedFile(blob, entry.mime);
       } else if (isReferenceInput(entry)) {
         const blob = await this.#blobs.resolve(path, entry);
         assigned.add(blob.id);
@@ -806,14 +1064,15 @@ export class ArtifactTransaction implements ArtifactOperations {
     metadata: ContentMetadata
   ): Promise<Content> {
     validatePointers(metadata, tree);
-    const now = new Date();
+    const now = this.#clock();
     const content: Content = {
       artifactId,
       createdAt: now,
       digest: await digestTree(tree),
       frozenAt: null,
-      id: contentIdSchema.parse(crypto.randomUUID()),
+      id: contentIdSchema.parse(this.#id()),
       metadata,
+      revision: INITIAL_REVISION,
       state: "ready",
       tag: null,
       tree,
@@ -824,10 +1083,11 @@ export class ArtifactTransaction implements ArtifactOperations {
   }
 
   async #markFrozen(row: Content): Promise<Content> {
-    const now = nextTime(row);
+    const now = this.#clock();
     const content: Content = {
       ...row,
       frozenAt: now,
+      revision: nextRevision(row.revision),
       state: "frozen",
       updatedAt: now,
     };
@@ -843,8 +1103,11 @@ export class ArtifactTransaction implements ArtifactOperations {
 
   async #file(input: CreateArtifactInput): Promise<ArtifactId> {
     await this.checkCreate(input);
-    const id = input.id ?? artifactIdSchema.parse(crypto.randomUUID());
-    const now = new Date();
+    const id = input.id ?? artifactIdSchema.parse(this.#id());
+    if (input.id === undefined && (await this.#change.getArtifact(id))) {
+      throw new ArtifactExistsError(id);
+    }
+    const now = this.#clock();
     await this.#change.putArtifact({
       archivedAt: null,
       contentId: null,
@@ -876,7 +1139,7 @@ export class ArtifactTransaction implements ArtifactOperations {
     if (!touches && sameArtifact(previous, updated)) {
       return previous;
     }
-    const artifact = { ...updated, updatedAt: new Date() };
+    const artifact = { ...updated, updatedAt: this.#clock() };
     await this.#change.putArtifact(artifact);
     this.#effects.changed.add(id);
     const made = event();
@@ -893,9 +1156,7 @@ export class ArtifactTransaction implements ArtifactOperations {
   async #assertTagFree(row: Content, tag: string): Promise<void> {
     nonEmpty("tag", tag);
     if (
-      (await this.#change.listContents(row.artifactId)).some(
-        (other) => other.id !== row.id && other.tag === tag
-      )
+      (await this.#change.getContentByTag(row.artifactId, tag, row.id)) !== null
     ) {
       throw new DuplicateTagError(row.artifactId, tag);
     }
@@ -1005,18 +1266,32 @@ function assertStoragePaths(changes: TreeChanges): void {
   }
 }
 
-function fence(artifact: ArtifactResolved, expected: WriteFence): void {
+function fence(
+  artifact: ArtifactResolved,
+  expected: WriteFence,
+  change?: ArtifactChange
+): void {
   if (
     (expected.expectedContentId !== undefined &&
       expected.expectedContentId !== artifact.contentId) ||
-    (expected.expectedUpdatedAt !== undefined &&
-      expected.expectedUpdatedAt.getTime() !==
-        artifact.content?.updatedAt.getTime())
+    (expected.expectedRevision !== undefined &&
+      expected.expectedRevision !== artifact.content?.revision)
   ) {
     throw new StaleContentError(artifact.id, {
       contentId: artifact.contentId,
+      revision: artifact.content?.revision ?? null,
       updatedAt: artifact.content?.updatedAt ?? null,
     });
+  }
+  if (expected.expectedContentId !== undefined) {
+    change?.expectArtifactContent(artifact.id, expected.expectedContentId);
+  }
+  if (expected.expectedRevision !== undefined && artifact.content !== null) {
+    change?.expectArtifactContent(artifact.id, artifact.contentId);
+    change?.expectContentRevision(
+      artifact.content.id,
+      expected.expectedRevision
+    );
   }
 }
 
@@ -1050,19 +1325,15 @@ function sameArtifact(left: Artifact, right: Artifact): boolean {
     left.type === right.type &&
     left.status === right.status &&
     left.contentId === right.contentId &&
-    left.createdAt.getTime() === right.createdAt.getTime() &&
-    left.archivedAt?.getTime() === right.archivedAt?.getTime() &&
-    left.publishedAt?.getTime() === right.publishedAt?.getTime() &&
+    left.createdAt === right.createdAt &&
+    left.archivedAt === right.archivedAt &&
+    left.publishedAt === right.publishedAt &&
     sameJson(left.metadata, right.metadata)
   );
 }
 
 function sameJson(left: Readonly<object>, right: Readonly<object>): boolean {
   return canonicalizeJson(left) === canonicalizeJson(right);
-}
-
-function nextTime(row: Content): Date {
-  return new Date(Math.max(Date.now(), row.updatedAt.getTime() + 1));
 }
 
 function nonEmpty(field: string, value: string): void {
