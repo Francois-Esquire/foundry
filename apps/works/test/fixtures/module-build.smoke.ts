@@ -5,7 +5,6 @@ import path from "node:path";
 import { createMicrosandboxDriver } from "@foundry/sandbox/providers/microsandbox";
 import { app, type BrowserWindow } from "electron";
 import { registerRpcTransport } from "~/main/api/transport";
-import { modulePersistence } from "~/main/modules/artifact-store";
 import { ModuleBuilds } from "~/main/modules/builds/controller";
 import { createBuildRuntime } from "~/main/modules/builds/runtime";
 import { moduleFolder } from "~/main/modules/local-library";
@@ -22,6 +21,7 @@ import { createMainWindow } from "~/main/window";
 import { registerWindowIpc } from "~/main/window-ipc";
 import { captureThemes, waitFor } from "../helpers/electron";
 import { inlineExecution } from "../helpers/inline-execution";
+import { emptyCapabilityCatalog } from "../helpers/module-library";
 import {
   openLibrary,
   replaceSource,
@@ -84,7 +84,8 @@ async function smoke() {
   app.setPath("userData", userData);
   await app.whenReady();
   const moduleRoot = path.join(userData, "foundry", "modules");
-  const { library: modules, store } = await openTestLocalLibrary(moduleRoot);
+  const { library: modules, persistence } =
+    await openTestLocalLibrary(moduleRoot);
   const capacity = new SandboxCapacity();
   const sandboxes = new ModuleSandboxes({
     capacity,
@@ -94,7 +95,7 @@ async function smoke() {
   const builds = new ModuleBuilds({
     execution: inlineExecution,
     library: modules,
-    runtime: createBuildRuntime(sandboxes),
+    runtime: createBuildRuntime(sandboxes, emptyCapabilityCatalog()),
   });
   const sessions = new ModuleSessions({
     execution: inlineExecution,
@@ -102,7 +103,7 @@ async function smoke() {
     runtime: await createModuleRuntime({
       capacity,
       execution: inlineExecution,
-      persistence: modulePersistence(store),
+      persistence,
       providers: [],
       root: moduleRoot,
     }),

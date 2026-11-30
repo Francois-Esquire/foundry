@@ -1,6 +1,12 @@
 import type { RestrictionKind } from "@foundry/authorization";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ChangeEvent, type FormEvent, useCallback, useState } from "react";
+import {
+  type ChangeEvent,
+  type FormEvent,
+  useCallback,
+  useId,
+  useState,
+} from "react";
 import { worksApi } from "~/app/api/client";
 import { Button } from "~/app/components/button";
 import { Input } from "~/app/components/input";
@@ -181,16 +187,125 @@ function RestrictionItem({
         </span>
         <p className="text-muted-foreground">{restriction.reason}</p>
       </div>
-      <Button
-        aria-label={`Lift restriction on ${restriction.target}`}
-        disabled={busy}
-        onClick={onLift}
-        size="xs"
-        variant="outline"
-      >
-        Lift
-      </Button>
+      {restriction.liftable ? (
+        <Button
+          aria-label={`Lift restriction on ${restriction.target}`}
+          disabled={busy}
+          onClick={onLift}
+          size="xs"
+          variant="outline"
+        >
+          Lift
+        </Button>
+      ) : (
+        <span className="text-muted-foreground text-xs">Host restriction</span>
+      )}
     </li>
+  );
+}
+
+function RestrictionForm({
+  busy,
+  onSubmit,
+  suggestions,
+}: {
+  busy: boolean;
+  onSubmit: (
+    input: { capability: string; kind: RestrictionKind; reason: string },
+    reset: () => void
+  ) => void;
+  suggestions: readonly string[];
+}) {
+  const listId = useId();
+  const [capability, setCapability] = useState("");
+  const [kind, setKind] = useState<RestrictionKind>("deny");
+  const [reason, setReason] = useState("");
+
+  const changeCapability = useCallback(
+    (event: ChangeEvent<HTMLInputElement>) => setCapability(event.target.value),
+    []
+  );
+  const changeKind = useCallback(
+    (event: ChangeEvent<HTMLSelectElement>) =>
+      setKind(event.target.value as RestrictionKind),
+    []
+  );
+  const changeReason = useCallback(
+    (event: ChangeEvent<HTMLInputElement>) => setReason(event.target.value),
+    []
+  );
+  const submit = useCallback(
+    (event: FormEvent) => {
+      event.preventDefault();
+      const trimmedCapability = capability.trim();
+      const trimmedReason = reason.trim();
+      if (!(trimmedCapability && trimmedReason)) {
+        return;
+      }
+      onSubmit(
+        { capability: trimmedCapability, kind, reason: trimmedReason },
+        () => {
+          setCapability("");
+          setReason("");
+        }
+      );
+    },
+    [capability, kind, onSubmit, reason]
+  );
+
+  return (
+    <form
+      aria-label="Add restriction"
+      className="mt-3 flex flex-col gap-2 rounded-xl border border-border/40 p-3"
+      onSubmit={submit}
+    >
+      <div className="flex flex-wrap gap-2">
+        <Input
+          aria-label="Restriction capability"
+          className="h-7 min-w-32 flex-1 font-mono text-xs"
+          disabled={busy}
+          list={suggestions.length > 0 ? listId : undefined}
+          onChange={changeCapability}
+          placeholder="Capability (e.g. network)"
+          value={capability}
+        />
+        {suggestions.length > 0 && (
+          <datalist id={listId}>
+            {suggestions.map((item) => (
+              <option key={item} value={item} />
+            ))}
+          </datalist>
+        )}
+        <select
+          aria-label="Restriction kind"
+          className="h-7 rounded-md border border-border bg-background px-2 text-xs"
+          disabled={busy}
+          onChange={changeKind}
+          value={kind}
+        >
+          <option value="deny">Deny</option>
+          <option value="require-direct-grant">Require direct grant</option>
+        </select>
+      </div>
+      <div className="flex gap-2">
+        <Input
+          aria-label="Restriction reason"
+          className="h-7 flex-1 text-xs"
+          disabled={busy}
+          onChange={changeReason}
+          placeholder="Reason for restriction"
+          value={reason}
+        />
+        <Button
+          disabled={busy || !capability.trim() || !reason.trim()}
+          size="xs"
+          type="submit"
+          variant="outline"
+        >
+          Add restriction
+        </Button>
+      </div>
+    </form>
   );
 }
 
@@ -221,11 +336,6 @@ export function ModuleAccessPanel({ moduleId }: { moduleId: string }) {
     restrict.isPending ||
     liftRestriction.isPending;
 
-  const [restrictionCapability, setRestrictionCapability] = useState("");
-  const [restrictionKind, setRestrictionKind] =
-    useState<RestrictionKind>("deny");
-  const [restrictionReason, setRestrictionReason] = useState("");
-
   const onApprove = useCallback(
     (capability: string) => approve.mutate({ capability, id: moduleId }),
     [approve.mutate, moduleId]
@@ -239,51 +349,14 @@ export function ModuleAccessPanel({ moduleId }: { moduleId: string }) {
       liftRestriction.mutate({ id: moduleId, restrictionId }),
     [liftRestriction.mutate, moduleId]
   );
-  const changeCapability = useCallback(
-    (event: ChangeEvent<HTMLInputElement>) =>
-      setRestrictionCapability(event.target.value),
-    []
-  );
-  const changeKind = useCallback(
-    (event: ChangeEvent<HTMLSelectElement>) =>
-      setRestrictionKind(event.target.value as RestrictionKind),
-    []
-  );
-  const changeReason = useCallback(
-    (event: ChangeEvent<HTMLInputElement>) =>
-      setRestrictionReason(event.target.value),
-    []
-  );
-  const submitRestriction = useCallback(
-    (event: FormEvent) => {
-      event.preventDefault();
-      const capability = restrictionCapability.trim();
-      const reason = restrictionReason.trim();
-      if (!(capability && reason)) {
-        return;
-      }
-      restrict.mutate(
-        {
-          capability,
-          id: moduleId,
-          kind: restrictionKind,
-          reason,
-        },
-        {
-          onSuccess: () => {
-            setRestrictionCapability("");
-            setRestrictionReason("");
-          },
-        }
-      );
+  const onRestrict = useCallback(
+    (
+      input: { capability: string; kind: RestrictionKind; reason: string },
+      reset: () => void
+    ) => {
+      restrict.mutate({ ...input, id: moduleId }, { onSuccess: reset });
     },
-    [
-      moduleId,
-      restrict,
-      restrictionCapability,
-      restrictionKind,
-      restrictionReason,
-    ]
+    [moduleId, restrict]
   );
   const retry = useCallback(() => {
     view.refetch().catch(() => undefined);
@@ -291,6 +364,9 @@ export function ModuleAccessPanel({ moduleId }: { moduleId: string }) {
   const { data } = view;
   const error =
     approve.error ?? revoke.error ?? restrict.error ?? liftRestriction.error;
+  const suggestions = data
+    ? [...new Set(data.requests.map((request) => request.capability))]
+    : [];
   return (
     <section aria-labelledby="module-access-heading" className="min-w-0">
       <h2 className="font-medium text-sm" id="module-access-heading">
@@ -391,56 +467,11 @@ export function ModuleAccessPanel({ moduleId }: { moduleId: string }) {
               ))}
             </ul>
           )}
-          <form
-            aria-label="Add restriction"
-            className="mt-3 flex flex-col gap-2 rounded-xl border border-border/40 p-3"
-            onSubmit={submitRestriction}
-          >
-            <div className="flex flex-wrap gap-2">
-              <Input
-                aria-label="Restriction capability"
-                className="h-7 min-w-32 flex-1 font-mono text-xs"
-                disabled={busy}
-                onChange={changeCapability}
-                placeholder="Capability (e.g. network)"
-                value={restrictionCapability}
-              />
-              <select
-                aria-label="Restriction kind"
-                className="h-7 rounded-md border border-border bg-background px-2 text-xs"
-                disabled={busy}
-                onChange={changeKind}
-                value={restrictionKind}
-              >
-                <option value="deny">Deny</option>
-                <option value="require-direct-grant">
-                  Require direct grant
-                </option>
-              </select>
-            </div>
-            <div className="flex gap-2">
-              <Input
-                aria-label="Restriction reason"
-                className="h-7 flex-1 text-xs"
-                disabled={busy}
-                onChange={changeReason}
-                placeholder="Reason for restriction"
-                value={restrictionReason}
-              />
-              <Button
-                disabled={
-                  busy ||
-                  !restrictionCapability.trim() ||
-                  !restrictionReason.trim()
-                }
-                size="xs"
-                type="submit"
-                variant="outline"
-              >
-                Add restriction
-              </Button>
-            </div>
-          </form>
+          <RestrictionForm
+            busy={busy}
+            onSubmit={onRestrict}
+            suggestions={suggestions}
+          />
         </>
       )}
       {error && (

@@ -1,9 +1,10 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRouterClient } from "@orpc/server";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { router } from "~/main/api";
+import { moduleFolder } from "~/main/modules/local-library";
 import type { ThemeFeed } from "~/main/modules/theme-capability";
 import { composeWorks } from "~/main/works";
 import { openFakeVault } from "../helpers/fake-api";
@@ -35,7 +36,7 @@ describe("Headless control plane (composeWorks)", () => {
     async () => {
       const directory = await tempDir("works-compose-");
       const vault = await openFakeVault();
-      const { works } = await composeTestWorks(directory, { vault });
+      const { works } = await composeTestWorks(directory);
       try {
         const client = createRouterClient(router, {
           context: { ...works.rpc, vault },
@@ -47,7 +48,6 @@ describe("Headless control plane (composeWorks)", () => {
         expect(details?.source["packages/app/src/App.tsx"]).toContain(
           "Headless app"
         );
-        // Without a ThemeFeed, works.system.theme is not advertised in generated capabilities.
         expect(
           details?.source["packages/module-sdk/src/gateway.ts"] ?? ""
         ).not.toContain("works.system.theme");
@@ -76,7 +76,7 @@ describe("Headless control plane (composeWorks)", () => {
           yield { effective: "dark", mode: "dark", revision: 1 };
         },
       };
-      const { works } = await composeTestWorks(directory, { theme, vault });
+      const { works } = await composeTestWorks(directory, { theme });
       try {
         const client = createRouterClient(router, {
           context: { ...works.rpc, vault },
@@ -105,4 +105,41 @@ describe("Headless control plane (composeWorks)", () => {
       })
     ).rejects.toThrow("runtime boot failed");
   });
+
+  it(
+    "reopens cleanly and captures offline disk source edits without crashing startup",
+    async () => {
+      const directory = await tempDir("works-offline-edit-");
+      const moduleRoot = path.join(directory, "modules");
+      let moduleId: string;
+      {
+        const { works } = await composeTestWorks(directory);
+        try {
+          const created = await works.rpc.modules.create("Offline edited app");
+          moduleId = created.id;
+        } finally {
+          await works.close();
+        }
+      }
+
+      const appFile = path.join(
+        moduleFolder(moduleRoot, moduleId).source,
+        "packages/app/src/App.tsx"
+      );
+      await writeFile(appFile, "export const editedOffline = true;\n", "utf8");
+
+      {
+        const { works } = await composeTestWorks(directory);
+        try {
+          const details = await works.rpc.modules.details(moduleId);
+          expect(details?.source["packages/app/src/App.tsx"]).toBe(
+            "export const editedOffline = true;\n"
+          );
+        } finally {
+          await works.close();
+        }
+      }
+    },
+    COMPOSED_WORKS_TIMEOUT_MS
+  );
 });

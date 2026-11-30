@@ -39,23 +39,15 @@ function checkpoints(run: ExecutionRun): string[] {
 
 function protectedRuns(runs: readonly ExecutionRun[]): Set<string> {
   const latest = new Map<string, ExecutionRun>();
-  const first = new Map<string, ExecutionRun>();
   for (const run of runs) {
     for (const checkpoint of checkpoints(run)) {
       const current = latest.get(checkpoint);
       if (!current || current.sequence < run.sequence) {
         latest.set(checkpoint, run);
       }
-      const earliest = first.get(checkpoint);
-      if (
-        checkpoint.endsWith(":file") &&
-        (!earliest || earliest.sequence > run.sequence)
-      ) {
-        first.set(checkpoint, run);
-      }
     }
   }
-  return new Set([...latest.values(), ...first.values()].map((run) => run.id));
+  return new Set([...latest.values()].map((run) => run.id));
 }
 
 function retentionCandidates(

@@ -1,19 +1,25 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { ModuleVersion } from "@foundry/modules";
+import { installationIdSchema, type ModuleVersion } from "@foundry/modules";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { createBuildRuntime } from "~/main/modules/builds/runtime";
+import { moduleFolder } from "~/main/modules/local-library";
 import { ModulePower } from "~/main/modules/power";
 import { ModuleRuntimeError } from "~/main/modules/runtime/controller";
+import { admitModuleData } from "~/main/modules/runtime/data-move";
 import { programResources } from "~/main/modules/runtime/preflight";
-import { filesPersistence } from "~/main/modules/runtime/private-files";
+import {
+  createModulePrivateFiles,
+  filesPersistence,
+} from "~/main/modules/runtime/private-files";
 import { createModuleProxy } from "~/main/modules/runtime/proxy";
 import { checkSqlite, snapshotSqlite } from "~/main/modules/runtime/sqlite";
 import { SandboxCapacity } from "~/main/modules/sandboxes/capacity";
 import { ModuleSettings } from "~/main/modules/settings";
 import { inlineExecution } from "../helpers/inline-execution";
+import { emptyCapabilityCatalog } from "../helpers/module-library";
 import { fakeModuleSandboxes } from "../helpers/module-sandboxes";
 
 const MIB = 1024 * 1024;
@@ -42,7 +48,6 @@ describe("Sandbox capacity and coordinator", () => {
     await Promise.resolve();
     expect(waited).toBe(true);
 
-    // Abort while waiting rejects immediately without leaking budget.
     const abort = new AbortController();
     const thirdPromise = capacity.acquire(512 * MIB, {
       signal: abort.signal,
@@ -59,7 +64,10 @@ describe("Sandbox capacity and coordinator", () => {
 
   it("borrows, reuses, and shuts down module build sandboxes cleanly", async () => {
     const { driver, sandboxes } = fakeModuleSandboxes();
-    const buildRuntime = createBuildRuntime(sandboxes);
+    const buildRuntime = createBuildRuntime(
+      sandboxes,
+      emptyCapabilityCatalog()
+    );
     const result = await buildRuntime.run({
       moduleId: "mod-build-1",
       progress: () => undefined,
@@ -74,7 +82,6 @@ describe("Sandbox capacity and coordinator", () => {
     expect(result.outputs["packages/server/dist/index.js"]).toBeDefined();
     expect(driver.handles).toHaveLength(1);
 
-    // Second borrow for same module reuses the warm container.
     await buildRuntime.run({
       moduleId: "mod-build-1",
       progress: () => undefined,
@@ -112,6 +119,40 @@ describe("ModulePower, ModuleSettings, and preflight", () => {
     expect((await reopened.get("mod-1")).on).toBe(false);
   });
 
+  it("stops the sandbox even when session stop rejects and reports truthful live sandbox state", async () => {
+    const dir = await tempDir("works-power-partial-");
+    const file = path.join(dir, "power.json");
+    let sandboxStopped = false;
+    let sandboxLive = true;
+    const power = new ModulePower({ execution: inlineExecution, file });
+    power.govern({
+      stop: () => Promise.reject(new Error("session stop failed")),
+    });
+    power.govern({
+      live: () => sandboxLive,
+      stop: async () => {
+        sandboxStopped = true;
+      },
+    });
+
+    await expect(power.set("mod-2", false)).rejects.toThrow(
+      "session stop failed"
+    );
+    expect(sandboxStopped).toBe(true);
+    expect(await power.get("mod-2")).toEqual({
+      moduleId: "mod-2",
+      on: false,
+      sandbox: true,
+    });
+
+    sandboxLive = false;
+    expect(await power.get("mod-2")).toEqual({
+      moduleId: "mod-2",
+      on: false,
+      sandbox: false,
+    });
+  });
+
   it("resolves manifest minimums, user overrides, and refuses requests above host ceiling", async () => {
     const dir = await tempDir("works-settings-");
     const manifest = {
@@ -130,6 +171,14 @@ describe("ModulePower, ModuleSettings, and preflight", () => {
     });
 
     expect(filesPersistence(manifest)).toBe("none");
+    const defaultStrictManifest = {
+      capabilities: [],
+      compatibility: { gateway: "1", runtime: "bun@1" },
+      format: "foundry.module-manifest/1",
+      program: { entry: "outputs/program.js" },
+      views: { main: { path: "/" } },
+    } as unknown as ModuleVersion["manifest"];
+    expect(filesPersistence(defaultStrictManifest)).toBe("installation");
     expect(programResources({ manifest }, {})).toEqual({
       cpus: 1.5,
       memoryBytes: 1024 * MIB,
@@ -145,7 +194,6 @@ describe("ModulePower, ModuleSettings, and preflight", () => {
       memoryBytes: 1536 * MIB,
     });
 
-    // Refuses manifest exceeding host ceiling.
     const huge = {
       ...manifest,
       resources: { cpus: 1, memoryBytes: 64 * 1024 * MIB },
@@ -176,6 +224,60 @@ describe("SQLite snapshot/check and proxy hardening", () => {
     };
     copy.close();
     expect(row.body).toBe("hello");
+  });
+
+  it("restores a healthy backup even when the live data.sqlite is corrupt", async () => {
+    const root = await tempDir("works-restore-corrupt-");
+    const installationId = installationIdSchema.parse("mod-corrupt");
+    const files = createModulePrivateFiles({
+      checkDatabase: checkSqlite,
+      root,
+      snapshotDatabase: snapshotSqlite,
+    });
+    const prepared = await files.prepare({
+      installationId,
+      persistence: "installation",
+    });
+    if (!prepared.hostPath) {
+      throw new Error("Expected persistent hostPath");
+    }
+    const liveDbPath = path.join(prepared.hostPath, "data.sqlite");
+    const db = new DatabaseSync(liveDbPath);
+    db.exec("CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT);");
+    db.exec("INSERT INTO items (label) VALUES ('saved-before-crash');");
+    db.close();
+
+    await files.backup(installationId);
+    await writeFile(liveDbPath, "this is not a valid sqlite database");
+    await expect(checkSqlite(liveDbPath)).rejects.toThrow();
+
+    await expect(files.restoreBackup(installationId)).resolves.toBe(true);
+    await expect(checkSqlite(liveDbPath)).resolves.toBeUndefined();
+
+    const restored = new DatabaseSync(liveDbPath, { readOnly: true });
+    const row = restored.prepare("SELECT label FROM items").get() as {
+      label: string;
+    };
+    restored.close();
+    expect(row.label).toBe("saved-before-crash");
+  });
+
+  it("migrates legacy .data directory cleanly when target data directory is absent", async () => {
+    const root = await tempDir("works-legacy-data-");
+    const legacyDir = path.join(root, ".data", "mod-legacy");
+    const targetDir = moduleFolder(root, "mod-legacy").data;
+    await mkdir(legacyDir, { recursive: true });
+    await writeFile(path.join(legacyDir, "notes.txt"), "kept data", "utf8");
+
+    await admitModuleData({
+      checkDatabase: checkSqlite,
+      from: legacyDir,
+      to: targetDir,
+    });
+
+    expect(await readFile(path.join(targetDir, "notes.txt"), "utf8")).toBe(
+      "kept data"
+    );
   });
 
   it("enforces POST body size limit (413) on /_module/ requests", async () => {

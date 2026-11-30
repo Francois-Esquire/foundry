@@ -1,4 +1,8 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { contentIdSchema } from "@foundry/artifacts";
+import { JsonArtifactStore } from "@foundry/artifacts/node";
 import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import {
   createModuleProjects,
@@ -7,8 +11,11 @@ import {
   ModuleStoreConflictError,
   moduleIdSchema,
 } from "@foundry/modules";
-import { describe, expect, it } from "vitest";
-import { modulePersistence } from "~/main/modules/artifact-store";
+import { describe, expect, it, onTestFinished } from "vitest";
+import {
+  createModulePersistence,
+  openSqliteModulePersistence,
+} from "~/main/modules/artifact-store";
 
 const source = {
   "foundry.module.json": JSON.stringify({
@@ -20,9 +27,9 @@ const source = {
   }),
 };
 
-describe("Module persistence over Artifact metadata", () => {
+describe("Module persistence", () => {
   it("lets exactly one of two concurrent creates of one id register it", async () => {
-    const persistence = modulePersistence(new MemoryArtifactStore());
+    const persistence = createModulePersistence(new MemoryArtifactStore());
     const projects = createModuleProjects({
       artifacts: persistence.artifacts,
       store: persistence.modules,
@@ -39,14 +46,12 @@ describe("Module persistence over Artifact metadata", () => {
       true,
     ]);
     expect(created[0]?.artifactId).toBe(created[1]?.artifactId);
-    const registered = await persistence.moduleArtifacts();
-    expect(registered.map((artifact) => artifact.metadata.moduleId)).toEqual([
-      id,
-    ]);
+    const registered = await persistence.registeredArtifacts();
+    expect(registered.map((entry) => entry.moduleId)).toEqual([id]);
   });
 
   it("lets exactly one of two concurrent registrations of one id on two Artifacts land", async () => {
-    const persistence = modulePersistence(new MemoryArtifactStore());
+    const persistence = createModulePersistence(new MemoryArtifactStore());
     const [a, b] = await Promise.all(
       ["a", "b"].map((name) =>
         persistence.artifacts.create({ name, type: MODULE_MIME })
@@ -69,21 +74,21 @@ describe("Module persistence over Artifact metadata", () => {
     expect((results[1] as PromiseRejectedResult).reason).toBeInstanceOf(
       ModuleStoreConflictError
     );
-    expect(await persistence.moduleArtifacts()).toHaveLength(1);
+    expect(await persistence.registeredArtifacts()).toHaveLength(1);
   });
 
   it("lets exactly one of two concurrent, different retained manifests for one Content land", async () => {
-    const persistence = modulePersistence(new MemoryArtifactStore());
+    const persistence = createModulePersistence(new MemoryArtifactStore());
     const artifact = await persistence.artifacts.create({
       name: "a",
       type: MODULE_MIME,
     });
     const module = { artifactId: artifact.id, id: moduleIdSchema.parse("m") };
     const contentId = contentIdSchema.parse("content");
-    const manifestOf = (path: string) =>
+    const manifestOf = (viewPath: string) =>
       ({
         ...JSON.parse(source["foundry.module.json"]),
-        views: { home: { path } },
+        views: { home: { path: viewPath } },
       }) as ModuleManifest;
 
     const results = await Promise.allSettled([
@@ -108,83 +113,37 @@ describe("Module persistence over Artifact metadata", () => {
     );
   });
 
-  it("joins nested artifacts and modules calls into an open transaction and sees uncommitted writes", async () => {
-    const persistence = modulePersistence(new MemoryArtifactStore());
-    const id = moduleIdSchema.parse("joined");
-
-    const seen = await persistence.artifacts.transaction(async () => {
-      const created = await persistence.artifacts.create({
-        name: "Joined",
-        type: MODULE_MIME,
-      });
-      await persistence.modules.registerModule({
-        module: { artifactId: created.id, id },
-      });
-      return {
-        artifact: await persistence.artifacts.get(created.id),
-        module: await persistence.modules.getModule(id),
-      };
-    });
-
-    expect(seen.artifact?.metadata.moduleId).toBe(id);
-    expect(seen.module).toEqual({
-      artifactId: seen.artifact?.id,
-      id,
-    });
-    expect(await persistence.modules.getModule(id)).toEqual(seen.module);
-  });
-
-  it("rolls back the whole transaction when a joined call fails, even if the callback catches it", async () => {
-    const persistence = modulePersistence(new MemoryArtifactStore());
-    const created = await persistence.artifacts.create({
-      name: "Before",
-      type: MODULE_MIME,
-    });
-    const id = moduleIdSchema.parse("rolled-back");
-    let caught: unknown;
-
-    await expect(
-      persistence.artifacts.transaction(async () => {
-        await persistence.artifacts.rename(created.id, "After");
-        try {
-          await persistence.modules.registerModule({
-            module: {
-              artifactId: "missing-artifact" as never,
-              id,
-            },
-          });
-        } catch (error) {
-          caught = error;
-        }
-      })
-    ).rejects.toBeInstanceOf(ModuleStoreConflictError);
-
-    expect(caught).toBeInstanceOf(ModuleStoreConflictError);
-    expect((await persistence.artifacts.get(created.id))?.name).toBe("Before");
-    expect(await persistence.modules.getModule(id)).toBeNull();
-  });
-
-  it("does not join work scheduled during a transaction after it settles", async () => {
-    const persistence = modulePersistence(new MemoryArtifactStore());
-    const created = await persistence.artifacts.create({
-      name: "Initial",
-      type: MODULE_MIME,
-    });
-    let delayed: Promise<unknown> | undefined;
-
-    await persistence.artifacts.transaction(async () => {
-      await persistence.artifacts.rename(created.id, "InTransaction");
-      delayed = new Promise<void>((resolve) => {
-        setTimeout(resolve, 10);
-      }).then(() => persistence.artifacts.rename(created.id, "AfterSettle"));
-    });
-
-    expect((await persistence.artifacts.get(created.id))?.name).toBe(
-      "InTransaction"
+  it("keeps a module deleted after reopening SqliteModuleStore", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "works-sqlite-mod-"));
+    onTestFinished(() =>
+      rm(directory, { force: true, maxRetries: 5, recursive: true })
     );
-    await delayed;
-    expect((await persistence.artifacts.get(created.id))?.name).toBe(
-      "AfterSettle"
+    const artifactPath = path.join(directory, "artifacts.json");
+    const databasePath = path.join(directory, "modules.sqlite");
+
+    const first = await openSqliteModulePersistence(
+      new JsonArtifactStore({ path: artifactPath }),
+      { databasePath }
     );
+    const id = moduleIdSchema.parse("removable-module");
+    const projects = createModuleProjects({
+      artifacts: first.artifacts,
+      store: first.modules,
+    });
+    await projects.create({ id, name: "Removable", source });
+    expect(await first.modules.getModule(id)).not.toBeNull();
+
+    await first.modules.deleteModule({ moduleId: id });
+    expect(await first.modules.getModule(id)).toBeNull();
+    expect(await first.registeredArtifacts()).toEqual([]);
+    first.close();
+
+    const reopened = await openSqliteModulePersistence(
+      new JsonArtifactStore({ path: artifactPath }),
+      { databasePath }
+    );
+    onTestFinished(() => reopened.close());
+    expect(await reopened.modules.getModule(id)).toBeNull();
+    expect(await reopened.registeredArtifacts()).toEqual([]);
   });
 });

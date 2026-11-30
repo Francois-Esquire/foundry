@@ -9,9 +9,9 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { openModuleLibrary } from "~/main/modules/library";
 import { moduleDirectory, moduleFolder } from "~/main/modules/local-library";
 import { buildResult, TEST_BUILD_RUN } from "../helpers/module-build";
+import { openModuleLibrary } from "../helpers/module-library";
 import { openTestLocalLibrary } from "../helpers/source-saves";
 
 const roots: string[] = [];
@@ -112,7 +112,7 @@ it("migrates the existing Works library without deleting the original", async ()
   const root = await mkdtemp(path.join(tmpdir(), "works-migration-"));
   roots.push(root);
   const legacy = path.join(root, "legacy-profile");
-  const original = openModuleLibrary(legacy);
+  const original = await openModuleLibrary(legacy);
   const module = await original.create("Existing app");
   const destination = path.join(root, "foundry/modules");
   const migrated = await openTestLocalLibrary(destination, {
@@ -130,6 +130,8 @@ it("migrates the existing Works library without deleting the original", async ()
   ).toContain("Existing app");
   expect(await original.list()).toHaveLength(1);
   expect(moduleDirectory("../../outside")).not.toContain("/");
+  migrated.close();
+  original.close();
 });
 
 it("does not create or write source through a workspace symlink", async () => {

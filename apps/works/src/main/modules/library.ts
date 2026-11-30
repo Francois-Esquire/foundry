@@ -1,7 +1,4 @@
-import { join } from "node:path";
 import { artifactIdSchema, contentIdSchema } from "@foundry/artifacts";
-import { JsonArtifactStore } from "@foundry/artifacts/node";
-import type { ArtifactStore } from "@foundry/artifacts/store";
 import { toIsoString, toTimestamp } from "@foundry/lib/time";
 import {
   admitModuleSource,
@@ -25,12 +22,35 @@ import type {
   ModuleSourceRevision,
   ModuleSummary,
 } from "~/shared/modules";
-import { modulePersistence } from "./artifact-store";
-import { worksCapabilityCatalog } from "./capabilities";
+import type {
+  ModulePersistence,
+  RegisteredModuleArtifact,
+} from "./artifact-store";
 import { moduleStarter } from "./starter";
 
 const MANIFEST_PATH = `source/${MODULE_MANIFEST_SOURCE_PATH}`;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
+
+export async function readModuleManifest(
+  persistence: Pick<ModulePersistence, "artifacts" | "modules">,
+  id: string
+): Promise<ModuleManifest | null> {
+  const module = await persistence.modules.getModule(moduleIdSchema.parse(id));
+  if (!module) {
+    throw new Error("Module not found");
+  }
+  const content = (await persistence.artifacts.get(module.artifactId))?.content;
+  if (
+    !(content && "tree" in content) ||
+    content.tree[MANIFEST_PATH]?.type !== "file"
+  ) {
+    return null;
+  }
+  const file = await persistence.artifacts.readFile(content.id, MANIFEST_PATH);
+  return file === null
+    ? null
+    : parseModuleManifestSourceText(utf8.decode(file.blob));
+}
 
 export interface ModuleLibrary {
   create(name: string): Promise<ModuleSummary>;
@@ -126,66 +146,33 @@ export function savingLibrary(
   };
 }
 
-export function openModuleLibrary(userData: string): ModuleRecords {
-  return createModuleRecords(
-    new JsonArtifactStore({ path: join(userData, "modules", "artifacts.json") })
-  );
-}
-
-export function createModuleLibrary(
-  store: ArtifactStore,
-  options: ModuleRecordsOptions & { readonly saves?: SourceSaves } = {}
-): ModuleLibrary {
-  const saves: SourceSaves = options.saves ?? {
-    admit: () => Promise.resolve(),
-    run: async (save, commit) => {
-      const { value } = await commit(
-        {
-          actor: save.actor,
-          at: new Date().toISOString(),
-          kind: save.kind,
-          ...(save.actor === "build" ? { parentRunId: save.builtBy } : {}),
-          runId: `inline-${crypto.randomUUID()}`,
-        },
-        () => undefined
-      );
-      return value;
-    },
-  };
-  return savingLibrary(
-    createModuleRecords(store, options),
-    saves,
-    (_moduleId, operation) => operation()
-  );
-}
-
 export interface ModuleRecordsOptions {
-  readonly catalog?: ModuleCapabilityCatalog;
+  readonly catalog: ModuleCapabilityCatalog;
   readonly sourceLimits?: (id: string) => Promise<ModuleSourceLimits>;
 }
 
 export function createModuleRecords(
-  store: ArtifactStore,
-  options: ModuleRecordsOptions = {}
+  persistence: ModulePersistence,
+  options: ModuleRecordsOptions
 ): ModuleRecords {
-  const catalog = options.catalog ?? worksCapabilityCatalog();
-  const { artifacts, moduleArtifacts, modules } = modulePersistence(store);
+  const { artifacts, modules, registeredArtifact, registeredArtifacts } =
+    persistence;
+  const { catalog } = options;
   const projects = createModuleProjects({ artifacts, store: modules });
   const versions = createModuleVersions({ artifacts, store: modules });
-  function summary(
-    artifact: Awaited<ReturnType<typeof moduleArtifacts>>[number]
-  ): ModuleSummary {
+  function summary({
+    artifact,
+    moduleId,
+  }: RegisteredModuleArtifact): ModuleSummary {
     return {
       artifactId: artifact.id,
-      id: moduleIdSchema.parse(artifact.metadata.moduleId),
+      id: moduleId,
       name: artifact.name,
       updatedAt: toIsoString(artifact.content?.updatedAt ?? artifact.updatedAt),
     };
   }
   async function requireSummary(id: string): Promise<ModuleSummary> {
-    const found = (await moduleArtifacts()).find(
-      (record) => record.metadata.moduleId === id
-    );
+    const found = await registeredArtifact(id);
     if (!found) {
       throw new Error("Module registration was not saved");
     }
@@ -266,24 +253,10 @@ export function createModuleRecords(
       return requireSummary(version.moduleId);
     },
     async list() {
-      return (await moduleArtifacts()).map(summary);
+      return (await registeredArtifacts()).map(summary);
     },
-    async manifest(id) {
-      const module = await modules.getModule(moduleIdSchema.parse(id));
-      if (!module) {
-        throw new Error("Module not found");
-      }
-      const content = (await artifacts.get(module.artifactId))?.content;
-      if (
-        !(content && "tree" in content) ||
-        content.tree[MANIFEST_PATH]?.type !== "file"
-      ) {
-        return null;
-      }
-      const file = await artifacts.readFile(content.id, MANIFEST_PATH);
-      return file === null
-        ? null
-        : parseModuleManifestSourceText(utf8.decode(file.blob));
+    manifest(id) {
+      return readModuleManifest(persistence, id);
     },
     release(id, contentId) {
       return versions.get({

@@ -3,6 +3,7 @@ import type { InstallationId, ModuleVersion } from "@foundry/modules";
 import { AsyncIteratorClass } from "@orpc/server";
 import type { WorksExecution } from "~/main/execution/contract";
 import { Changing, latest } from "~/main/platform/latest";
+import { KeyedTurns } from "~/main/platform/turns";
 import { WORKS_TASKS } from "~/shared/execution";
 import type { ModuleSession } from "~/shared/modules";
 import type { ModuleLibrary } from "../library";
@@ -52,7 +53,6 @@ interface OpenApp {
     readonly launch: () => ProgramLifetime;
     lifetime: ProgramLifetime;
   };
-  restarts: Promise<unknown>;
   readonly signal: AbortSignal;
   readonly state: Changing<AppState>;
 }
@@ -68,6 +68,7 @@ export interface ModuleSessionsOptions {
 export class ModuleSessions {
   readonly #active = new Map<string, ModuleEndpoint>();
   readonly #apps = new Set<OpenApp>();
+  readonly #restarts = new KeyedTurns<string>();
   readonly #shutdown = new AbortController();
   readonly #admit: (moduleId: string) => Promise<void>;
   readonly #calls: Pick<ProgramCalls, "attach"> | undefined;
@@ -121,7 +122,6 @@ export class ModuleSessions {
     const app: OpenApp = {
       controller,
       moduleId: id,
-      restarts: Promise.resolve(),
       signal,
       state,
     };
@@ -167,7 +167,6 @@ export class ModuleSessions {
     app.closed ??= (async () => {
       app.controller.abort();
       try {
-        await app.restarts.catch(() => undefined);
         app.program?.lifetime.stop();
         await app.program?.lifetime.settled;
       } finally {
@@ -235,49 +234,74 @@ export class ModuleSessions {
           }
         }
       ),
-      stop: () => stop.abort(),
+      stop: () => {
+        if (!running) {
+          cancel.abort(new Error("Restarting module session"));
+        }
+        stop.abort();
+      },
     };
     lifetime.settled.catch((error: unknown) => started.reject(error));
     started.promise.then(
       (token) => app.state.set({ kind: "up", origin: `module-app://${token}` }),
-      (error: unknown) => app.state.set({ error, kind: "failed" })
+      (error: unknown) => {
+        if (!stop.signal.aborted) {
+          app.state.set({ error, kind: "failed" });
+        }
+      }
     );
     return lifetime;
   }
 
-  async restart(moduleId: string): Promise<number> {
-    const apps = [...this.#apps].filter((app) => app.moduleId === moduleId);
-    const replaced = await Promise.all(
-      apps.map((app) => {
-        const next = app.restarts.then(() => this.#replace(app));
-        app.restarts = next.catch(() => undefined);
-        return next;
-      })
-    );
-    return replaced.filter(Boolean).length;
-  }
+  restart(moduleId: string): Promise<number> {
+    return this.#restarts.run(moduleId, async () => {
+      const targets = [...this.#apps].filter(
+        (app): app is OpenApp & { program: NonNullable<OpenApp["program"]> } =>
+          app.moduleId === moduleId &&
+          app.program !== undefined &&
+          !app.signal.aborted
+      );
+      if (targets.length === 0) {
+        return 0;
+      }
+      const stopResults = await Promise.allSettled(
+        targets.map(async (app) => {
+          if (app.state.value.kind === "up") {
+            app.state.set({
+              kind: "restarting",
+              origin: app.state.value.origin,
+            });
+          }
+          app.program.lifetime.stop();
+          await app.program.lifetime.settled;
+        })
+      );
+      const stopFailures = stopResults.flatMap((result) =>
+        result.status === "rejected" && !isRestartCancel(result.reason)
+          ? [result.reason]
+          : []
+      );
+      if (stopFailures.length === 1) {
+        throw stopFailures[0];
+      }
+      if (stopFailures.length > 1) {
+        throw new AggregateError(
+          stopFailures,
+          "One or more module sessions failed to stop during restart"
+        );
+      }
 
-  async #replace(app: OpenApp): Promise<boolean> {
-    const { program } = app;
-    if (!program || app.signal.aborted) {
-      return false;
-    }
-    const previous = program.lifetime;
-    let token: string;
-    try {
-      token = await previous.origin;
-    } catch {
-      return false;
-    }
-    app.state.set({ kind: "restarting", origin: `module-app://${token}` });
-    previous.stop();
-    await previous.settled;
-    if (app.signal.aborted) {
-      return true;
-    }
-    program.lifetime = program.launch();
-    await program.lifetime.origin.catch(() => undefined);
-    return true;
+      const live = targets.filter((app) => !app.signal.aborted);
+      let restarted = 0;
+      for (const [index, app] of live.entries()) {
+        app.program.lifetime = app.program.launch();
+        restarted += 1;
+        if (index === 0) {
+          await app.program.lifetime.origin.catch(() => undefined);
+        }
+      }
+      return restarted;
+    });
   }
 
   async stop(moduleId: string): Promise<void> {
@@ -303,6 +327,15 @@ export class ModuleSessions {
       throw new AggregateError(failures, "Module runtime cleanup failed");
     }
   }
+}
+
+function isRestartCancel(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.message === "Restarting module session" ||
+      error.name === "AbortError" ||
+      error.name === "ExecutionCancelledError")
+  );
 }
 
 async function closeAll(

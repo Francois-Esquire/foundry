@@ -1,7 +1,6 @@
 import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import { describe, expect, it, vi } from "vitest";
 import { ModuleBuilds } from "~/main/modules/builds/controller";
-import { createModuleLibrary } from "~/main/modules/library";
 import { fakeClient, openFakeVault } from "../helpers/fake-api";
 import { inlineExecution } from "../helpers/inline-execution";
 import {
@@ -9,6 +8,7 @@ import {
   successfulBuildRuntime,
   TEST_BUILD_RUN,
 } from "../helpers/module-build";
+import { createModuleLibrary } from "../helpers/module-library";
 import { unrecordedSaves } from "../helpers/source-saves";
 
 async function fixture() {

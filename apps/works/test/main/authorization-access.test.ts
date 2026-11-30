@@ -3,14 +3,19 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import {
+  MODULE_CAPABILITY_ACTION,
+  ModuleAccessError,
   moduleInstallationPrincipal,
   resolveCapabilityDigest,
   runtimeInstanceIdSchema,
 } from "@foundry/modules";
 import { createRouterClient } from "@orpc/server";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { router } from "~/main/api";
+import { executionCapabilities } from "~/main/execution/capabilities";
+import { ModuleWorkflows } from "~/main/execution/module-workflows";
+import { WorkflowRegistry } from "~/main/execution/workflows";
 import { authorizeRuntimePermit } from "~/main/gateway/authority";
 import {
   defineStream,
@@ -23,7 +28,9 @@ import {
   required,
   text,
 } from "~/main/gateway/provider-kit";
+import { ModuleAccess, networkAccess } from "~/main/modules/access";
 import { moduleInstallationId } from "~/main/modules/runtime/installation";
+import { startTestExecution } from "../helpers/execution";
 import { openFakeVault } from "../helpers/fake-api";
 import { inlineExecution } from "../helpers/inline-execution";
 import { installedProcess } from "../helpers/installed-programs";
@@ -137,7 +144,6 @@ describe("Unified @foundry/authorization lifecycle", () => {
       null
     );
 
-    // Before approval, authorizeRuntimePermit throws unauthorized.
     await expect(
       authorizeRuntimePermit(
         host.modules,
@@ -147,7 +153,6 @@ describe("Unified @foundry/authorization lifecycle", () => {
       )
     ).rejects.toMatchObject({ code: "unauthorized" });
 
-    // Approve both grants via ModuleAccess (which persists into @foundry/authorization).
     const afterEcho = await host.access.approve(created.id, "works.test.echo");
     expect(
       afterEcho.requests.find(
@@ -155,7 +160,6 @@ describe("Unified @foundry/authorization lifecycle", () => {
       )?.approved
     ).toBe(true);
 
-    // Verify a Permit is issued through @foundry/authorization.
     const { permit } = await authorizeRuntimePermit(
       host.modules,
       principal,
@@ -164,7 +168,6 @@ describe("Unified @foundry/authorization lifecycle", () => {
     );
     expect(permit.signal.aborted).toBe(false);
 
-    // Approve watch grant, acquire a live Permit, then revoke -> permit signal aborts!
     await host.access.approve(created.id, "works.test.watch");
     const { permit: streamPermit } = await authorizeRuntimePermit(
       host.modules,
@@ -189,7 +192,6 @@ describe("Unified @foundry/authorization lifecycle", () => {
       )?.approved
     ).toBe(false);
 
-    // Apply a "deny" restriction on works.test.echo -> blocks requests and runtime permits!
     const restricted = await host.access.restrict(created.id, {
       capability: "works.test.echo",
       kind: "deny",
@@ -219,7 +221,6 @@ describe("Unified @foundry/authorization lifecycle", () => {
       )
     ).rejects.toMatchObject({ code: "unauthorized" });
 
-    // Lift the restriction -> previously approved grant becomes active again!
     const restrictionId = restricted.restrictions[0]?.id;
     if (!restrictionId) {
       throw new Error("Expected restriction id");
@@ -232,13 +233,11 @@ describe("Unified @foundry/authorization lifecycle", () => {
     expect(echoAfterLift?.approved).toBe(true);
     expect(echoAfterLift?.blockedBy).toBeUndefined();
 
-    // Verify principal identity matches @foundry/modules convention.
     expect(moduleInstallationPrincipal(installationId)).toMatchObject({
       id: installationId,
       kind: "module.installation",
     });
 
-    // Verify denied helper produces structured gateway denial.
     expect(denied("no access").code).toBe("unauthorized");
 
     await open.return();
@@ -266,7 +265,6 @@ describe("Unified @foundry/authorization lifecycle", () => {
     expect(first.done).toBe(false);
     expect(host.networks).toEqual([null]);
 
-    // Approving networkAccess restarts the running session with the approved destination.
     const nextOrigin = session.next();
     await host.access.approve(created.id, "network");
     const restarted = await nextOrigin;
@@ -276,7 +274,6 @@ describe("Unified @foundry/authorization lifecycle", () => {
       { host: "api.example.com", ports: [443] },
     ]);
 
-    // Revoking networkAccess restarts the session back to unapproved (null).
     const afterRevokeOrigin = session.next();
     await host.access.revoke(created.id, "network");
     const downgraded = await afterRevokeOrigin;
@@ -295,7 +292,7 @@ describe("Unified @foundry/authorization lifecycle", () => {
       const vault = await openFakeVault();
       let moduleId: string;
       {
-        const { works } = await composeTestWorks(directory, { vault });
+        const { works } = await composeTestWorks(directory);
         try {
           const client = createRouterClient(router, {
             context: { ...works.rpc, vault },
@@ -330,9 +327,8 @@ describe("Unified @foundry/authorization lifecycle", () => {
         }
       }
 
-      // Reopen a brand new composeWorks instance against the same directory.
       {
-        const { works } = await composeTestWorks(directory, { vault });
+        const { works } = await composeTestWorks(directory);
         try {
           const client = createRouterClient(router, {
             context: { ...works.rpc, vault },
@@ -349,6 +345,7 @@ describe("Unified @foundry/authorization lifecycle", () => {
           expect(access.restrictions[0]).toMatchObject({
             capability: "network",
             kind: "deny",
+            liftable: true,
             reason: "Offline only",
           });
         } finally {
@@ -358,4 +355,240 @@ describe("Unified @foundry/authorization lifecycle", () => {
     },
     COMPOSED_WORKS_TIMEOUT_MS
   );
+
+  it("refuses lifting Vault, global, or other-module restrictions", async () => {
+    const root = await tempDir("works-lift-scope-");
+    const host = installedProcess(
+      new MemoryArtifactStore(),
+      inlineExecution,
+      root
+    );
+    const modA = await host.library.create("Module A");
+    const modB = await host.library.create("Module B");
+    const auth = host.persistence.authorization;
+
+    const vaultRestriction = await auth.restrict({
+      kind: "deny",
+      reason: "Vault locked",
+      scope: {
+        action: "vault.read",
+        target: { kind: "any" },
+      },
+    });
+    const globalRestriction = await auth.restrict({
+      kind: "deny",
+      reason: "Global network freeze",
+      scope: {
+        action: MODULE_CAPABILITY_ACTION,
+        target: { kind: "exact", value: "network@1" },
+      },
+    });
+    await host.access.restrict(modB.id, {
+      capability: "network",
+      kind: "deny",
+      reason: "Module B only",
+    });
+    const modBRestriction = (await host.access.get(modB.id)).restrictions.find(
+      (entry) => entry.reason === "Module B only"
+    );
+    if (!modBRestriction) {
+      throw new Error("Expected Module B restriction");
+    }
+
+    const modAView = await host.access.get(modA.id);
+    const seenGlobal = modAView.restrictions.find(
+      (entry) => entry.id === globalRestriction.id
+    );
+    expect(seenGlobal?.liftable).toBe(false);
+
+    for (const foreignId of [
+      vaultRestriction.id,
+      globalRestriction.id,
+      modBRestriction.id,
+    ]) {
+      await expect(
+        host.access.liftRestriction(modA.id, foreignId)
+      ).rejects.toThrow(ModuleAccessError);
+      expect(await auth.getRestriction(foreignId as never)).not.toBeNull();
+    }
+
+    await host.sessions.shutdown();
+  });
+
+  it("records committed access audit observations even when capability restart fails", async () => {
+    const root = await tempDir("works-access-audit-fail-");
+    const execution = await startTestExecution();
+    const host = installedProcess(new MemoryArtifactStore(), execution, root);
+    const created = await host.library.create("Failing restart");
+    await host.release(created.id, "0.1.0", {
+      capabilities: [],
+      network: {
+        destinations: [{ host: "api.example.com", ports: [443] }],
+        reason: "External API",
+      },
+    });
+    const failingAccess = new ModuleAccess({
+      capabilities: [
+        networkAccess(() => Promise.reject(new Error("container stuck"))),
+      ],
+      execution,
+      library: host.library,
+      runtime: host.runtime,
+      store: host.modules,
+    });
+
+    await expect(failingAccess.approve(created.id, "network")).rejects.toThrow(
+      ModuleAccessError
+    );
+    await expect(failingAccess.revoke(created.id, "network")).rejects.toThrow(
+      ModuleAccessError
+    );
+
+    const actions = execution.runs
+      .list()
+      .flatMap((run) => run.observations)
+      .flatMap((observation) =>
+        observation.kind === "result"
+          ? [(observation.data as { action?: string }).action]
+          : []
+      );
+    expect(actions).toContain("approve");
+    expect(actions).toContain("revoke");
+
+    await host.sessions.shutdown();
+  });
+
+  it("aborts an in-flight Gateway workflow invocation via live Permit when its grant is revoked", async () => {
+    const root = await tempDir("works-live-permit-workflow-");
+    const started = Promise.withResolvers<void>();
+    const aborted = Promise.withResolvers<void>();
+    const registry = new WorkflowRegistry([
+      {
+        description: "Long-running workflow for live permit revocation test",
+        id: "works.test.long",
+        input: z.object({}),
+        run: async (_input, { signal }) => {
+          started.resolve();
+          await new Promise<void>((resolve) => {
+            if (signal.aborted) {
+              aborted.resolve();
+              resolve();
+              return;
+            }
+            signal.addEventListener(
+              "abort",
+              () => {
+                aborted.resolve();
+                resolve();
+              },
+              { once: true }
+            );
+          });
+          signal.throwIfAborted();
+          return { done: true };
+        },
+        version: 1,
+      },
+    ]);
+    const execution = await startTestExecution({ workflows: registry });
+    const workflows = new ModuleWorkflows({
+      execution,
+      models: {
+        route: () => {
+          throw new Error("No models");
+        },
+      },
+      registry,
+    });
+    const store = new MemoryArtifactStore();
+    const host = installedProcess(store, execution, root);
+    const [startCap] = executionCapabilities(
+      { modules: host.modules, workflows },
+      registry
+    );
+    if (!startCap?.provider) {
+      throw new Error("Expected start capability");
+    }
+    const wiredHost = installedProcess(
+      new MemoryArtifactStore(),
+      execution,
+      root,
+      executionCapabilities({ modules: host.modules, workflows }, registry)
+    );
+    const created = await wiredHost.library.create("Permit workflow");
+    const version = await wiredHost.release(created.id, "0.1.0", {
+      capabilities: [
+        {
+          alias: "start",
+          capability: "works.execution.start",
+          constraints: { workflows: ["works.test.long@1"] },
+          reason: "Run long workflow",
+          version: 1,
+        },
+      ],
+    });
+    const [wiredStart] = executionCapabilities(
+      { modules: wiredHost.modules, workflows },
+      registry
+    );
+    const registration = wiredStart?.provider?.registration;
+    if (registration?.mode !== "unary") {
+      throw new Error("Expected unary start registration");
+    }
+
+    await wiredHost.access.approve(created.id, "works.execution.start");
+    const open = wiredHost.sessions.watch(created.id, version.contentId);
+    await open.next();
+
+    const installationId = moduleInstallationId(created.id);
+    const context = await wiredHost.modules.getGatewayContext(installationId);
+    if (!context) {
+      throw new Error("Expected gateway context");
+    }
+    const principal = {
+      contentId: version.contentId,
+      generation: context.installation.generation,
+      installationId,
+      moduleId: version.moduleId,
+      runtimeInstanceId: runtimeInstanceIdSchema.parse("runtime-permit-1"),
+    };
+
+    const launched = (await registration.invoke(
+      {
+        input: {},
+        request: "req-live-permit",
+        version: 1,
+        workflow: "works.test.long",
+      },
+      {
+        constraints: { workflows: ["works.test.long@1"] },
+        invocationId: "inv-live-permit-1",
+        principal,
+        signal: new AbortController().signal,
+      }
+    )) as { execution: string };
+
+    await started.promise;
+    const cancelSpy = vi.spyOn(workflows, "cancelInstallation");
+    const [activeGrant] = await wiredHost.modules.authorization.listGrants({
+      action: MODULE_CAPABILITY_ACTION,
+      principal: moduleInstallationPrincipal(installationId),
+      state: "active",
+    });
+    if (!activeGrant) {
+      throw new Error("Expected active grant for works.execution.start");
+    }
+    await wiredHost.modules.authorization.revoke(
+      { grantId: activeGrant.id, kind: "grant" },
+      { reason: "Revoked directly through authorization hub" }
+    );
+
+    await aborted.promise;
+    expect(cancelSpy).not.toHaveBeenCalled();
+    expect(execution.runs.get(launched.execution)?.status).not.toBe("complete");
+
+    await open.return();
+    await wiredHost.sessions.shutdown();
+    await host.sessions.shutdown();
+  });
 });

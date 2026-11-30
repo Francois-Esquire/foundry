@@ -6,6 +6,73 @@ interface QuitEvent {
   preventDefault(): void;
 }
 
+export interface QuitWindow {
+  close(): void;
+  isDestroyed(): boolean;
+  once(event: "closed", listener: () => void): unknown;
+  removeListener(event: "closed", listener: () => void): unknown;
+  readonly webContents: {
+    on(
+      event: "will-prevent-unload",
+      listener: (event: QuitEvent) => void
+    ): unknown;
+  };
+}
+
+export class QuitWindows<T extends QuitWindow = QuitWindow> {
+  readonly #cancelWaiters = new Map<T, () => void>();
+  readonly #confirmUnload: (window: T) => boolean;
+  readonly #windows = new Set<T>();
+
+  constructor(confirmUnload: (window: T) => boolean) {
+    this.#confirmUnload = confirmUnload;
+  }
+
+  track(window: T): T {
+    if (this.#windows.has(window)) {
+      return window;
+    }
+    this.#windows.add(window);
+    window.once("closed", () => {
+      this.#windows.delete(window);
+      this.#cancelWaiters.delete(window);
+    });
+    window.webContents.on("will-prevent-unload", (event) => {
+      if (this.#confirmUnload(window)) {
+        event.preventDefault();
+        return;
+      }
+      this.#cancelWaiters.get(window)?.();
+    });
+    return window;
+  }
+
+  async confirmQuit(): Promise<boolean> {
+    for (const window of [...this.#windows]) {
+      if (window.isDestroyed()) {
+        this.#windows.delete(window);
+        continue;
+      }
+      const closed = await new Promise<boolean>((resolve) => {
+        const settle = (value: boolean) => {
+          window.removeListener("closed", onClosed);
+          this.#cancelWaiters.delete(window);
+          resolve(value);
+        };
+        const onClosed = () => settle(true);
+        const onCancel = () => settle(false);
+        this.#cancelWaiters.set(window, onCancel);
+        window.once("closed", onClosed);
+        window.close();
+      });
+      if (!closed) {
+        return false;
+      }
+    }
+    return true;
+  }
+}
+
 export interface QuitHost {
   on(event: "before-quit", listener: (event: QuitEvent) => void): unknown;
   quit(): void;

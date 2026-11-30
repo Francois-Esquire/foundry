@@ -10,10 +10,8 @@ import {
   ModuleAuthoring,
   type ModuleAuthoringOptions,
 } from "~/main/modules/authoring/service";
-import {
-  createModuleLibrary,
-  type ModuleLibrary,
-} from "~/main/modules/library";
+import type { ModuleLibrary } from "~/main/modules/library";
+import { createModuleLibrary } from "./module-library";
 import { fakeModuleSandboxes } from "./module-sandboxes";
 import { unrecordedSaves } from "./source-saves";
 

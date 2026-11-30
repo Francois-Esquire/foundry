@@ -14,12 +14,12 @@ import { ModuleWorkspace } from "~/app/modules/module-workspace";
 import { ModuleManagementPage } from "~/app/pages/module-management";
 import { ThemeProvider } from "~/app/theme/theme";
 import { ModuleBuilds } from "~/main/modules/builds/controller";
-import { createModuleLibrary } from "~/main/modules/library";
 import { ModuleSessions } from "~/main/modules/runtime/controller";
 import type { ModuleDetails } from "~/shared/modules";
 import { fakeApi, openFakeVault } from "../helpers/fake-api";
 import { inlineExecution } from "../helpers/inline-execution";
 import { successfulBuildRuntime } from "../helpers/module-build";
+import { createModuleLibrary } from "../helpers/module-library";
 import { unrecordedSaves } from "../helpers/source-saves";
 
 vi.mock(

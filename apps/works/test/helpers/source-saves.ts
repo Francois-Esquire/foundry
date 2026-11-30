@@ -1,16 +1,16 @@
-import type { ArtifactStore } from "@foundry/artifacts/store";
 import type { WorksExecution } from "~/main/execution/contract";
 import {
   SourceEvidence,
   type SourceSaves,
 } from "~/main/execution/source-evidence";
-import { modulePersistence } from "~/main/modules/artifact-store";
+import type { ModulePersistence } from "~/main/modules/artifact-store";
 import { createModuleRecords } from "~/main/modules/library";
 import {
-  type ModuleStoreOptions,
+  type LocalModulePersistenceOptions,
   openLocalModuleLibrary,
-  openModuleStore,
+  openLocalModulePersistence,
 } from "~/main/modules/local-library";
+import { emptyCapabilityCatalog } from "./module-library";
 
 export const unrecordedSaves: SourceSaves = {
   admit: () => Promise.resolve(),
@@ -30,30 +30,38 @@ export const unrecordedSaves: SourceSaves = {
 
 function recordedSaves(
   execution: Pick<WorksExecution, "dispatch" | "runs">,
-  store: ArtifactStore
+  persistence: ModulePersistence
 ): SourceEvidence {
   return new SourceEvidence({
     execution,
-    moduleArtifacts: modulePersistence(store).moduleArtifacts,
+    registeredArtifact: persistence.registeredArtifact,
+    registeredArtifacts: persistence.registeredArtifacts,
   });
 }
 
 export async function openTestLocalLibrary(
   root: string,
-  options: ModuleStoreOptions & {
+  options: LocalModulePersistenceOptions & {
     readonly execution?: Pick<WorksExecution, "dispatch" | "runs">;
   } = {}
 ) {
-  const store = await openModuleStore(root, options);
+  const persistence = await openLocalModulePersistence(root, options);
   let saves: SourceSaves = unrecordedSaves;
   if (options.execution) {
-    const evidence = recordedSaves(options.execution, store);
+    const evidence = recordedSaves(options.execution, persistence);
     await evidence.recoverAll();
     saves = evidence;
   }
   const library = await openLocalModuleLibrary(root, {
-    records: createModuleRecords(store),
+    records: createModuleRecords(persistence, {
+      catalog: emptyCapabilityCatalog(),
+    }),
     saves,
   });
-  return { library, saves, store };
+  return {
+    close: () => persistence.close(),
+    library,
+    persistence,
+    saves,
+  };
 }

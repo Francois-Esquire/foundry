@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { auditModuleBuildWorkspace } from "@foundry/modules";
 import type { ModuleCapabilityCatalog } from "@foundry/modules/gateway";
 import type { Container, SandboxProcessesFacet } from "@foundry/sandbox";
-import { worksCapabilityCatalog } from "../capabilities";
 import type { ModuleSandboxes } from "../sandboxes/coordinator";
 import type { BuildRuntime } from "./controller";
 
@@ -18,7 +17,7 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 
 export function createBuildRuntime(
   sandboxes: Pick<ModuleSandboxes, "borrow">,
-  catalog: ModuleCapabilityCatalog = worksCapabilityCatalog()
+  catalog: ModuleCapabilityCatalog
 ): BuildRuntime {
   return {
     async run({ moduleId, progress, signal, source }) {

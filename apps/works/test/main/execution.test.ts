@@ -9,12 +9,16 @@ import { ExecutionAudit } from "~/main/execution/audit";
 import { executionCapabilities } from "~/main/execution/capabilities";
 import { ModuleWorkflows } from "~/main/execution/module-workflows";
 import { WorkflowRegistry } from "~/main/execution/workflows";
-import { modulePersistence } from "~/main/modules/artifact-store";
-import { createModuleLibrary } from "~/main/modules/library";
+import { createModulePersistence } from "~/main/modules/artifact-store";
+import {
+  capabilityProviders,
+  worksCapabilityCatalog,
+} from "~/main/modules/capabilities";
 import { ensureModuleInstallation } from "~/main/modules/runtime/installation";
 import { applyAuditEvent } from "~/shared/audit";
 import { startTestExecution } from "../helpers/execution";
 import { publishStrict } from "../helpers/module-build";
+import { createModuleLibrary } from "../helpers/module-library";
 import { unrecordedSaves } from "../helpers/source-saves";
 
 async function tempDir(prefix: string) {
@@ -78,7 +82,6 @@ describe("Marbles execution engine, FIFO pools, workflows, and audit", () => {
       return "sys";
     });
 
-    // Other module and system finish while mod-a's second task waits in FIFO order.
     await expect(otherModule).resolves.toBe("other");
     await expect(systemWork).resolves.toBe("sys");
     expect(order).not.toContain("a-2:start");
@@ -129,8 +132,28 @@ describe("Marbles execution engine, FIFO pools, workflows, and audit", () => {
       workflows: registry,
     });
     const store = new MemoryArtifactStore();
-    const persistence = modulePersistence(store);
-    const library = createModuleLibrary(store, { saves: unrecordedSaves });
+    const persistence = createModulePersistence(store);
+    const workflows = new ModuleWorkflows({
+      execution,
+      models: {
+        route: () => {
+          throw new Error("No models");
+        },
+      },
+      registry,
+    });
+    const catalog = worksCapabilityCatalog(
+      capabilityProviders(
+        executionCapabilities(
+          { modules: persistence.modules, workflows },
+          registry
+        )
+      )
+    );
+    const library = createModuleLibrary(persistence, {
+      catalog,
+      saves: unrecordedSaves,
+    });
     const created = await library.create("Workflow caller");
     const version = await publishStrict(library, created.id, "0.1.0", {
       capabilities: [
@@ -159,16 +182,6 @@ describe("Marbles execution engine, FIFO pools, workflows, and audit", () => {
       version,
       new Date()
     );
-
-    const workflows = new ModuleWorkflows({
-      execution,
-      models: {
-        route: () => {
-          throw new Error("No models");
-        },
-      },
-      registry,
-    });
     const owner = {
       contentId: version.contentId,
       generation: 1,
@@ -177,7 +190,6 @@ describe("Marbles execution engine, FIFO pools, workflows, and audit", () => {
       runtimeInstanceId: runtimeInstanceIdSchema.parse("runtime-1"),
     };
 
-    // Start with receipt -> idempotent replay returns same execution id.
     const started = await workflows.start(owner, {
       input: { total: 2 },
       request: "req-1",
@@ -192,7 +204,6 @@ describe("Marbles execution engine, FIFO pools, workflows, and audit", () => {
     });
     expect(replay.execution).toBe(started.execution);
 
-    // Reusing the same receipt with different input is rejected.
     await expect(
       workflows.start(owner, {
         input: { total: 3 },
@@ -202,7 +213,6 @@ describe("Marbles execution engine, FIFO pools, workflows, and audit", () => {
       })
     ).rejects.toThrow();
 
-    // Watch until settled.
     const updates = await Array.fromAsync(
       workflows.watch(owner, started.execution, new AbortController().signal)
     );
@@ -211,7 +221,6 @@ describe("Marbles execution engine, FIFO pools, workflows, and audit", () => {
       status: "complete",
     });
 
-    // Start a long-running workflow and cancel it.
     const held = await workflows.start(owner, {
       input: {},
       request: "req-hold",
@@ -222,7 +231,6 @@ describe("Marbles execution engine, FIFO pools, workflows, and audit", () => {
     const cancelled = await workflows.cancel(owner, held.execution);
     expect(["cancelled", "running"]).toContain(cancelled.status);
 
-    // Verify executionCapabilities builds all three capability providers.
     const caps = executionCapabilities(
       { modules: persistence.modules, workflows },
       registry

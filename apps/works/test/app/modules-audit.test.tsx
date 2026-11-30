@@ -2,11 +2,11 @@ import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import { cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ExecutionAudit } from "~/main/execution/audit";
-import { createModuleLibrary } from "~/main/modules/library";
 import type { AuditRun } from "~/shared/audit";
 import { WORKS_TASKS } from "~/shared/execution";
 import { OBSERVATION } from "~/shared/observations";
 import { fakeApi, openFakeVault } from "../helpers/fake-api";
+import { createModuleLibrary } from "../helpers/module-library";
 import { renderApp } from "../helpers/render-app";
 import { unrecordedSaves } from "../helpers/source-saves";
 
@@ -73,14 +73,12 @@ describe("ModulesPage and Audit UI", () => {
     renderApp("/modules");
     expect(await screen.findByText("Audited app")).toBeDefined();
 
-    // Switch to Dashboard tab.
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Dashboard" }), {
       button: 0,
       ctrlKey: false,
     });
     expect(await screen.findByText("Source save")).toBeDefined();
 
-    // Switch to Execution Runs tab -> verify pool column displays module FIFO pool name.
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Execution Runs" }), {
       button: 0,
       ctrlKey: false,
@@ -89,7 +87,6 @@ describe("ModulesPage and Audit UI", () => {
       await screen.findByText(`module/${module.id}/workflows`)
     ).toBeDefined();
 
-    // Switch to Artifact Saves tab -> verify committed source save row renders.
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Artifact Saves" }), {
       button: 0,
       ctrlKey: false,

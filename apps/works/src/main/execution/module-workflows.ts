@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { Permit } from "@foundry/authorization";
 import {
   ModuleGatewayError,
   type ModulePrincipal,
@@ -82,7 +83,7 @@ export class ModuleWorkflows {
   start(
     principal: ModulePrincipal,
     start: WorkflowStart,
-    authorize: () => Promise<void> = () => Promise.resolve()
+    authorize?: () => Promise<Permit | undefined>
   ): Promise<WorkflowStarted> {
     const identity = workflowIdentity(start.workflow, start.version);
     const workflow = this.#registry.get(identity);
@@ -148,31 +149,39 @@ export class ModuleWorkflows {
             receipt.status,
         };
       }
-      await authorize();
-      const { id, result } = await this.#execution.launch(
-        identity,
-        {
-          correlation: {
-            input: digest,
-            installationId,
-            moduleId,
-            request: start.request,
-            runtimeInstanceId,
-            workflow: identity,
+      const permit = await authorize?.();
+      let launched: Awaited<ReturnType<WorksExecution["launch"]>>;
+      try {
+        launched = await this.#execution.launch(
+          identity,
+          {
+            correlation: {
+              input: digest,
+              installationId,
+              moduleId,
+              request: start.request,
+              runtimeInstanceId,
+              workflow: identity,
+            },
+            queue: { kind: "workflows", moduleId },
+            ...(permit === undefined ? {} : { signal: permit.signal }),
           },
-          queue: { kind: "workflows", moduleId },
-        },
-        async (context) => {
-          const output = await workflow.run(input, {
-            models: this.#models,
-            progress: (value) => context.progress(value),
-            signal: context.signal,
-            task: context,
-          });
-          this.#remember(context.run.id, output);
-          return output;
-        }
-      );
+          async (context) => {
+            const output = await workflow.run(input, {
+              models: this.#models,
+              progress: (value) => context.progress(value),
+              signal: context.signal,
+              task: context,
+            });
+            this.#remember(context.run.id, output);
+            return output;
+          }
+        );
+      } catch (error) {
+        permit?.release();
+        throw error;
+      }
+      const { id, result } = launched;
       const retained: StartReceipt = {
         execution: id,
         input: digest,
@@ -180,14 +189,18 @@ export class ModuleWorkflows {
         status: "queued",
       };
       receipts.set(start.request, retained);
-      result.then(
-        () => {
-          retained.status = "complete";
-        },
-        () => {
-          retained.status = this.#execution.runs.get(id)?.status ?? "failed";
-        }
-      );
+      result
+        .then(
+          () => {
+            retained.status = "complete";
+          },
+          () => {
+            retained.status = this.#execution.runs.get(id)?.status ?? "failed";
+          }
+        )
+        .finally(() => {
+          permit?.release();
+        });
       return {
         execution: id,
         retried: false,

@@ -1,37 +1,40 @@
-import { DatabaseSync } from "node:sqlite";
+import { createClient } from "@libsql/client";
 
-export function snapshotSqlite(
+export async function snapshotSqlite(
   source: string,
   destination: string
 ): Promise<void> {
-  const database = new DatabaseSync(source, { readOnly: true });
+  const client = createClient({ url: `file:${source}` });
+  let mode: unknown;
   try {
-    const mode = database.prepare("PRAGMA journal_mode").get()?.journal_mode;
-    database.prepare("VACUUM INTO ?").run(destination);
-    if (mode === "wal") {
-      const copy = new DatabaseSync(destination);
-      try {
-        copy.exec("PRAGMA journal_mode = WAL");
-      } finally {
-        copy.close();
-      }
-    }
+    const journal = await client.execute("PRAGMA journal_mode");
+    mode = journal.rows[0]?.[0];
+    await client.execute({
+      args: [destination],
+      sql: "VACUUM INTO ?",
+    });
   } finally {
-    database.close();
+    client.close();
   }
-  return Promise.resolve();
+  if (mode === "wal") {
+    const copy = createClient({ url: `file:${destination}` });
+    try {
+      await copy.execute("PRAGMA journal_mode = WAL");
+    } finally {
+      copy.close();
+    }
+  }
 }
 
-export function checkSqlite(file: string): Promise<void> {
-  const database = new DatabaseSync(file);
+export async function checkSqlite(file: string): Promise<void> {
+  const client = createClient({ url: `file:${file}` });
   try {
-    const rows = database.prepare("PRAGMA integrity_check").all();
-    const result = rows.map((row) => Object.values(row)[0]);
-    if (result.length !== 1 || result[0] !== "ok") {
-      throw new Error(`SQLite integrity check failed: ${result.join("; ")}`);
+    const result = await client.execute("PRAGMA integrity_check");
+    const values = result.rows.map((row) => row[0]);
+    if (values.length !== 1 || values[0] !== "ok") {
+      throw new Error(`SQLite integrity check failed: ${values.join("; ")}`);
     }
   } finally {
-    database.close();
+    client.close();
   }
-  return Promise.resolve();
 }

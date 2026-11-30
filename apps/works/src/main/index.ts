@@ -6,7 +6,7 @@ import {
   resolveFoundryPaths,
 } from "@foundry/core/paths";
 import { Models } from "@foundry.sh/marbles/engine";
-import { app, BrowserWindow } from "electron";
+import { app, BrowserWindow, dialog } from "electron";
 import { registerRpcTransport } from "./api/transport";
 import { openWorksAuthorization } from "./authorization";
 import { vaultAuthoringModels } from "./modules/authoring/models";
@@ -14,7 +14,7 @@ import {
   registerModuleProtocol,
   registerModuleScheme,
 } from "./modules/runtime/protocol";
-import { registerQuitCleanup } from "./quit";
+import { QuitWindows, registerQuitCleanup } from "./quit";
 import { electronNativeTheme } from "./system/native-theme";
 import { systemTheme } from "./system/theme";
 import { openAppVault } from "./vault/safe-storage";
@@ -55,16 +55,27 @@ app
       path.sep
     );
     const works = await composeWorks({
-      authorization: worksAuthorization.authorization,
-      authorizationStore: worksAuthorization.store,
+      authority: worksAuthorization,
       models,
       moduleRoot,
       print,
       routes,
       theme: systemTheme,
       userData,
-      vault,
     });
+    const quitWindows = new QuitWindows<BrowserWindow>((window) => {
+      const choice = dialog.showMessageBoxSync(window, {
+        buttons: ["Leave", "Stay"],
+        cancelId: 1,
+        defaultId: 1,
+        detail: "Leave anyway and close this window?",
+        message: "You have unsaved module source changes.",
+        title: "Unsaved changes",
+        type: "question",
+      });
+      return choice === 0;
+    });
+    const openMainWindow = () => quitWindows.track(createMainWindow());
     registerModuleProtocol(works.rpc.sessions);
     registerQuitCleanup(
       app,
@@ -83,16 +94,16 @@ app
       ],
       (reason) => {
         print(`Module runtime cleanup failed: ${String(reason)}`);
-      }
+      },
+      () => quitWindows.confirmQuit()
     );
-    await works.rpc.modules.list();
     registerRpcTransport({ ...works.rpc, theme: systemTheme, vault });
     registerWindowIpc();
-    createMainWindow();
+    openMainWindow();
 
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) {
-        createMainWindow();
+        openMainWindow();
       }
     });
   })

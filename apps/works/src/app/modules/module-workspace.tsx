@@ -7,12 +7,12 @@ import { SidePanel, SidePanelHeader } from "~/app/layout/side-panel";
 import type { AuthoringProposalFiles } from "~/shared/authoring";
 import type { ModuleBuildEvent, ModuleDetails } from "~/shared/modules";
 import { ModuleAccessPanel } from "./module-access";
+import { ModuleChangesPanel } from "./module-changes";
 import { ModuleChatPanel } from "./module-chat";
-import { ModuleCode, ModuleFileDiff } from "./module-code";
+import { ModuleCode } from "./module-code";
 import { ModulePreviewPanel } from "./module-preview";
 import { ModuleSettingsPanel } from "./module-settings";
 import { ModuleTree } from "./module-tree";
-import type { ProposalConflict } from "./proposal";
 import { useModuleChat } from "./use-module-chat";
 import { useModuleEditor } from "./use-module-editor";
 
@@ -26,52 +26,6 @@ function buildStatus(event: ModuleBuildEvent) {
   return `Build: ${event.phase}…`;
 }
 const views = ["Source", "Changes", "Releases", "Access & settings"] as const;
-
-function ConflictFile({
-  conflict,
-  resolve,
-}: {
-  conflict: ProposalConflict;
-  resolve: (conflict: ProposalConflict, choice: "draft" | "proposal") => void;
-}) {
-  const keep = useCallback(
-    () => resolve(conflict, "draft"),
-    [conflict, resolve]
-  );
-  const take = useCallback(
-    () => resolve(conflict, "proposal"),
-    [conflict, resolve]
-  );
-  return (
-    <div className="mb-3 overflow-hidden rounded-xl border border-border/40">
-      <div className="flex items-center gap-2 px-4 py-2">
-        <span className="mr-auto truncate font-mono text-xs">
-          {conflict.path}
-        </span>
-        <Button
-          aria-label={`Keep my draft of ${conflict.path}`}
-          onClick={keep}
-          size="xs"
-          variant="outline"
-        >
-          Keep my draft
-        </Button>
-        <Button
-          aria-label={`Use the proposal for ${conflict.path}`}
-          onClick={take}
-          size="xs"
-        >
-          Use proposal
-        </Button>
-      </div>
-      <ModuleFileDiff
-        after={conflict.proposal ?? undefined}
-        before={conflict.draft ?? undefined}
-        path={conflict.path}
-      />
-    </div>
-  );
-}
 
 export function ModuleWorkspace({
   details,
@@ -204,74 +158,16 @@ export function ModuleWorkspace({
           className="min-h-0 flex-1 overflow-auto p-2"
           value="Changes"
         >
-          {editor.conflicts.length > 0 && (
-            <section aria-label="Conflicts" className="mb-6">
-              <h2 className="px-4 pt-2 pb-3 font-medium text-xs">
-                Conflicts with chat proposals
-              </h2>
-              <p className="px-4 pb-3 text-muted-foreground text-xs">
-                You and the agent changed these files differently. Each shows
-                your draft as the old side and the proposal as the new side;
-                choose one whole version.
-              </p>
-              {editor.conflicts.map((conflict) => (
-                <ConflictFile
-                  conflict={conflict}
-                  key={`${conflict.turnId}:${conflict.path}`}
-                  resolve={chat.resolveConflict}
-                />
-              ))}
-            </section>
-          )}
-          {reviewError && (
-            <p className="px-4 pb-3 text-destructive text-xs" role="alert">
-              {reviewError}
-            </p>
-          )}
-          {review && (
-            <section aria-label="Proposal review" className="mb-6">
-              <div className="flex items-center gap-2 px-4 pt-2 pb-3">
-                <h2 className="mr-auto font-medium text-xs">
-                  Proposed changes, against the draft the request started from
-                </h2>
-                <Button onClick={closeReview} size="xs" variant="ghost">
-                  Close review
-                </Button>
-              </div>
-              {Object.keys(review.proposal)
-                .sort()
-                .map((path) => (
-                  <div
-                    className="mb-3 overflow-hidden rounded-xl border border-border/40"
-                    key={path}
-                  >
-                    <ModuleFileDiff
-                      after={review.proposal[path] ?? undefined}
-                      before={review.base[path] ?? undefined}
-                      path={path}
-                    />
-                  </div>
-                ))}
-            </section>
-          )}
-          {changed.length === 0 ? (
-            <p className="p-6 text-muted-foreground text-sm">
-              No unsaved changes.
-            </p>
-          ) : (
-            changed.map((path) => (
-              <div
-                className="mb-3 overflow-hidden rounded-xl border border-border/40"
-                key={path}
-              >
-                <ModuleFileDiff
-                  after={editor.source[path]}
-                  before={editor.baseline[path]}
-                  path={path}
-                />
-              </div>
-            ))
-          )}
+          <ModuleChangesPanel
+            baseline={editor.baseline}
+            changed={changed}
+            closeReview={closeReview}
+            conflicts={editor.conflicts}
+            resolveConflict={chat.resolveConflict}
+            review={review}
+            reviewError={reviewError}
+            source={editor.source}
+          />
         </Tabs.Content>
         <Tabs.Content
           className="flex min-h-0 flex-1 flex-col gap-3 p-6"

@@ -12,8 +12,6 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import { blobFiles, JsonArtifactStore } from "@foundry/artifacts/node";
-import type { Authorization } from "@foundry/authorization";
-import type { AuthorizationStore } from "@foundry/authorization/store";
 import {
   hasErrorCode,
   readJsonFile,
@@ -22,13 +20,17 @@ import {
 import { admitModuleSource, isPortableRelativePath } from "@foundry/modules";
 import { captureModuleWorkspaceSource } from "@foundry/modules/node";
 import { z } from "zod";
+import type { WorksAuthorization } from "~/main/authorization";
 import {
   SourceEvidenceRequired,
   type SourceSaves,
 } from "~/main/execution/source-evidence";
 import { KeyedTurns } from "~/main/platform/turns";
 import type { ModuleDetails, ModuleSourceRevision } from "~/shared/modules";
-import { modulePersistence } from "./artifact-store";
+import {
+  type ModulePersistence,
+  openSqliteModulePersistence,
+} from "./artifact-store";
 import {
   type ModuleLibrary,
   type ModuleRecords,
@@ -77,9 +79,8 @@ export function moduleFolder(root: string, id: string): ModuleFolder {
   };
 }
 
-export interface ModuleStoreOptions {
-  readonly authorization?: Authorization;
-  readonly authorizationStore?: AuthorizationStore;
+export interface LocalModulePersistenceOptions {
+  readonly authority?: WorksAuthorization;
   readonly legacyUserData?: string;
   readonly maxFileBytes?: number;
 }
@@ -113,35 +114,87 @@ async function exists(file: string) {
   }
 }
 
-export async function openModuleStore(
+async function importLegacyModuleDatabase(
+  store: JsonArtifactStore,
+  persistence: ModulePersistence,
+  legacyDbPath: string
+): Promise<void> {
+  if ((await persistence.store.listModules({ limit: 1 })).items.length > 0) {
+    return;
+  }
+  const legacyPersistence = await openSqliteModulePersistence(store, {
+    databasePath: legacyDbPath,
+  });
+  try {
+    const legacyModules = await legacyPersistence.store.listModules({
+      limit: 1000,
+    });
+    const legacyManifests = await legacyPersistence.store.listManifests();
+    const legacyInstallations = await legacyPersistence.store.listInstallations(
+      { limit: 1000 }
+    );
+    if (
+      legacyModules.items.length === 0 &&
+      legacyManifests.length === 0 &&
+      legacyInstallations.items.length === 0
+    ) {
+      return;
+    }
+    await persistence.store.commit({
+      ...(legacyInstallations.items.length > 0
+        ? { putInstallations: legacyInstallations.items }
+        : {}),
+      ...(legacyManifests.length > 0 ? { putManifests: legacyManifests } : {}),
+      ...(legacyModules.items.length > 0
+        ? { putModules: legacyModules.items }
+        : {}),
+    });
+  } finally {
+    legacyPersistence.close();
+  }
+}
+
+export async function openLocalModulePersistence(
   root: string,
-  options: ModuleStoreOptions = {}
-): Promise<JsonArtifactStore> {
+  options: LocalModulePersistenceOptions = {}
+): Promise<ModulePersistence> {
   const { legacyUserData } = options;
   const privateRoot = path.join(root, ".library");
   await mkdir(privateRoot, { mode: 0o700, recursive: true });
   const artifactFile = path.join(privateRoot, "artifacts.json");
+  let migratedLegacyDb: string | undefined;
   if (legacyUserData && !(await exists(artifactFile))) {
     const legacy = path.join(legacyUserData, "modules", "artifacts.json");
     if (await exists(legacy)) {
       await copyFile(legacy, artifactFile, constants.COPYFILE_EXCL);
+      const legacyDb = path.join(legacyUserData, "modules", "modules.sqlite");
+      if (await exists(legacyDb)) {
+        migratedLegacyDb = legacyDb;
+      }
     }
   }
+  const databasePath = path.join(privateRoot, "modules.sqlite");
+  if (
+    options.authority === undefined &&
+    migratedLegacyDb !== undefined &&
+    !(await exists(databasePath))
+  ) {
+    await copyFile(migratedLegacyDb, databasePath, constants.COPYFILE_EXCL);
+  }
   const store = new JsonArtifactStore({ path: artifactFile });
-  const { artifacts } = modulePersistence(store, {
-    ...(options.authorization === undefined
-      ? {}
-      : { authorization: options.authorization }),
-    ...(options.authorizationStore === undefined
-      ? {}
-      : { authorizationStore: options.authorizationStore }),
+  const persistence = await openSqliteModulePersistence(store, {
+    ...(options.authority === undefined
+      ? { databasePath }
+      : { authority: options.authority }),
     files: blobFiles(path.join(privateRoot, "blobs")),
     ...(options.maxFileBytes === undefined
       ? {}
       : { maxFileBytes: options.maxFileBytes }),
   });
-  await artifacts.recover();
-  return store;
+  if (options.authority !== undefined && migratedLegacyDb !== undefined) {
+    await importLegacyModuleDatabase(store, persistence, migratedLegacyDb);
+  }
+  return persistence;
 }
 
 export async function openLocalModuleLibrary(

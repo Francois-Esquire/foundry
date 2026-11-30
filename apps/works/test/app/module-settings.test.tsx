@@ -12,10 +12,10 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ModuleSettingsPanel } from "~/app/modules/module-settings";
-import { createModuleLibrary } from "~/main/modules/library";
 import { ModuleSettings } from "~/main/modules/settings";
 import { fakeApi, openFakeVault } from "../helpers/fake-api";
 import { inlineExecution } from "../helpers/inline-execution";
+import { createModuleLibrary } from "../helpers/module-library";
 import { unrecordedSaves } from "../helpers/source-saves";
 
 const active = vi.hoisted(() => ({
@@ -88,13 +88,11 @@ describe("ModuleSettingsPanel", () => {
     fireEvent.change(cpuInput, { target: { value: "2" } });
     fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
 
-    // While save is in-flight, inputs MUST be disabled so newer edits cannot be silently clobbered.
     await waitFor(() => {
       expect(cpuInput.disabled).toBe(true);
       expect(memInput.disabled).toBe(true);
     });
 
-    // Release the in-flight save and verify persisted state and re-enabled inputs.
     gate.resolve();
     await waitFor(() => {
       expect(cpuInput.disabled).toBe(false);
@@ -129,7 +127,6 @@ describe("ModuleSettingsPanel", () => {
       );
     });
 
-    // Clearing the field and saving resets the override back to host default.
     fireEvent.change(cpuInput, { target: { value: "" } });
     fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
     await waitFor(async () => {

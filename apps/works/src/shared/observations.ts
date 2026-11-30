@@ -1,6 +1,5 @@
 export const OBSERVATION = {
   access: "access",
-  attempt: "save-attempt",
   create: "create",
   gateway: "gateway-call",
   gatewayUnrecorded: "gateway-calls-unrecorded",
@@ -11,13 +10,11 @@ export const OBSERVATION = {
   settings: "settings",
 } as const;
 
-type SourceSaveActor = "build" | "disk" | "user";
-type FileSaveActor = "disk" | "module" | "user";
-export type SaveActor = FileSaveActor | SourceSaveActor;
+export type SaveActor = "build" | "disk" | "user";
 
 // biome-ignore lint/style/useConsistentTypeDefinitions: A type alias is assignable to the JSON observation data an interface is not.
 export type SourceSaveEvidence = {
-  readonly actor: SourceSaveActor;
+  readonly actor: SaveActor;
   readonly artifactId: string;
   readonly contentId: string;
   readonly kind: "release" | "source";
@@ -27,33 +24,7 @@ export type SourceSaveEvidence = {
   readonly updatedAt: string;
 };
 
-// biome-ignore lint/style/useConsistentTypeDefinitions: A type alias is assignable to the JSON observation data an interface is not.
-type FileSaveEvidence = {
-  readonly actor: FileSaveActor;
-  readonly artifactId: string;
-  readonly contentId: string;
-  readonly kind: "file";
-  readonly moduleId?: string;
-  readonly operation: string;
-  readonly path?: string | null;
-  readonly recoveredFrom?: string;
-  readonly updatedAt: string;
-};
-
-export type SaveEvidence = FileSaveEvidence | SourceSaveEvidence;
-
-// biome-ignore lint/style/useConsistentTypeDefinitions: A type alias is assignable to the JSON observation data an interface is not.
-export type SaveAttempt = {
-  readonly artifactId: string | null;
-  readonly kind: "file";
-  readonly outcome:
-    | "conflict"
-    | "denied"
-    | "failed"
-    | "refused"
-    | "stale"
-    | "uncertain";
-};
+export type SaveEvidence = SourceSaveEvidence;
 
 // biome-ignore lint/style/useConsistentTypeDefinitions: A type alias is assignable to the JSON observation data an interface is not.
 type ModuleAdded = {
@@ -75,7 +46,6 @@ export type UnrecordedGatewayCalls = {
 };
 
 export interface WorksResults {
-  readonly [OBSERVATION.attempt]: SaveAttempt;
   readonly [OBSERVATION.create]: ModuleAdded | SaveEvidence;
   readonly [OBSERVATION.import]: ModuleAdded;
   readonly [OBSERVATION.save]: SaveEvidence;
@@ -88,15 +58,6 @@ interface Recorded {
 }
 
 const SOURCE_ACTORS: ReadonlySet<unknown> = new Set(["build", "disk", "user"]);
-const FILE_ACTORS: ReadonlySet<unknown> = new Set(["disk", "module", "user"]);
-const ATTEMPT_OUTCOMES: ReadonlySet<unknown> = new Set([
-  "conflict",
-  "denied",
-  "failed",
-  "refused",
-  "stale",
-  "uncertain",
-]);
 
 function dataOf(
   observation: Recorded,
@@ -127,22 +88,10 @@ export function savedEvidence(observation: Recorded): SaveEvidence | null {
   ) {
     return null;
   }
-  if (data.kind === "file") {
-    return FILE_ACTORS.has(data.actor) && typeof data.operation === "string"
-      ? (data as FileSaveEvidence)
-      : null;
-  }
   return (data.kind === "source" || data.kind === "release") &&
     SOURCE_ACTORS.has(data.actor) &&
     typeof data.moduleId === "string"
     ? (data as SourceSaveEvidence)
-    : null;
-}
-
-export function saveAttempt(observation: Recorded): SaveAttempt | null {
-  const data = dataOf(observation, "result", [OBSERVATION.attempt]);
-  return data && ATTEMPT_OUTCOMES.has(data.outcome)
-    ? (data as SaveAttempt)
     : null;
 }
 

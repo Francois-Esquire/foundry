@@ -259,11 +259,3 @@ export function defineStream<Input, Value>(
 export function denied(message: string): ModuleGatewayError {
   return new ModuleGatewayError("unauthorized", message);
 }
-
-export function unavailable<Services extends object>(what: string): Services {
-  return new Proxy({} as Services, {
-    get() {
-      throw new Error(`${what} are unavailable`);
-    },
-  });
-}

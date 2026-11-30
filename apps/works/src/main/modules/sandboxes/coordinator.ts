@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { withAbort } from "@foundry/lib/abort";
 import { MODULE_SETTING_HOST_POLICY } from "@foundry/modules";
 import {
   type Container,
@@ -104,7 +105,9 @@ export class ModuleSandboxes {
       entry.waiters.add(notify);
       let container: Container;
       try {
-        container = await abortable(entry.ready, signal);
+        container = signal
+          ? await withAbort(entry.ready, signal)
+          : await entry.ready;
       } finally {
         entry.waiters.delete(notify);
       }
@@ -267,25 +270,4 @@ export class ModuleSandboxes {
     }
     return this.#prepared;
   }
-}
-
-function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) {
-    return promise;
-  }
-  signal.throwIfAborted();
-  return new Promise<T>((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-    promise.then(
-      (value) => {
-        signal.removeEventListener("abort", abort);
-        resolve(value);
-      },
-      (error: unknown) => {
-        signal.removeEventListener("abort", abort);
-        reject(error);
-      }
-    );
-  });
 }

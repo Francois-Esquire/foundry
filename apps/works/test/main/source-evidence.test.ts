@@ -31,7 +31,6 @@ describe("SourceEvidence and local library turn ordering", () => {
       throw new Error("Expected starter binding");
     }
 
-    // 1. User saves source -> recorded with SourceSaveEvidence.
     const nextBinding = await library.saveSource(
       created.id,
       { ...details.source, "README.md": "user edit" },
@@ -39,17 +38,12 @@ describe("SourceEvidence and local library turn ordering", () => {
     );
     expect(nextBinding.revision).toBeGreaterThan(details.binding.revision);
 
-    // 2. External edit on disk followed by a saveSource call:
-    // Previously this deadlocked / threw ReentrantCallError because savingLibrary
-    // entered saves.run before local-library's synchronize() tried to save disk edits
-    // inside another saves.run on the same module.
     const sourceDir = moduleFolder(
       path.join(root, "modules"),
       created.id
     ).source;
     await writeFile(path.join(sourceDir, "README.md"), "external disk edit");
 
-    // Stale editor save rejects with conflict (after syncing disk edit without deadlocking!).
     await expect(
       library.saveSource(
         created.id,
@@ -58,7 +52,6 @@ describe("SourceEvidence and local library turn ordering", () => {
       )
     ).rejects.toThrow();
 
-    // Fresh details reflect the synced external edit and can be published cleanly.
     const synced = await library.details(created.id);
     if (!synced?.binding) {
       throw new Error("Expected synced binding");
@@ -72,7 +65,6 @@ describe("SourceEvidence and local library turn ordering", () => {
     });
     expect(published.version.tag).toBe("0.1.0");
 
-    // Verify all committed saves (user save, disk sync, release publish) were recorded in execution runs.
     const runs = (await execution.runs.list()) as unknown as AuditRun[];
     const saves = artifactSaves(runs);
     expect(
@@ -94,7 +86,6 @@ describe("SourceEvidence and local library turn ordering", () => {
   it("recovers unrecorded committed source saves across a fresh execution engine", async () => {
     const root = await tempDir("works-source-recover-");
     const modulesRoot = path.join(root, "modules");
-    // Save once using unrecordedSaves (simulating a crash before evidence landed in execution store).
     const { library: initial } = await openTestLocalLibrary(modulesRoot);
     const created = await initial.create("Recoverable module");
     const details = await initial.details(created.id);
@@ -107,7 +98,6 @@ describe("SourceEvidence and local library turn ordering", () => {
       details.binding
     );
 
-    // Reopen with a brand-new execution engine and SourceEvidence.recoverAll().
     const execution = await startTestExecution({
       directory: path.join(root, "execution"),
     });

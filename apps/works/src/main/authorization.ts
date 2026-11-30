@@ -61,6 +61,7 @@ export interface WorksAuthorization {
   readonly authorization: Authorization;
   close(): void;
   readonly database: AuthorizationDatabase;
+  readonly scope: string;
   readonly store: SqliteAuthorizationStore;
 }
 
@@ -102,6 +103,7 @@ export async function openWorksAuthorization(
       client.close();
     },
     database,
+    scope,
     store,
   };
 }

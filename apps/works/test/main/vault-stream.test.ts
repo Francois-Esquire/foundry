@@ -6,10 +6,10 @@ import { RPCHandler } from "@orpc/server/message-port";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorksClient } from "~/app/api/client";
 import { router } from "~/main/api";
-import { createModuleLibrary } from "~/main/modules/library";
 import type { Vault } from "~/main/vault/vault";
 import type { VaultStatus } from "~/shared/vault";
 import { fakeClient, openFakeVault } from "../helpers/fake-api";
+import { createModuleLibrary } from "../helpers/module-library";
 
 const ports: MessagePort[] = [];
 

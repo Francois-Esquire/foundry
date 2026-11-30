@@ -1,3 +1,4 @@
+import { withAbort } from "@foundry/lib/abort";
 import type {
   Installation,
   InstallationId,
@@ -44,30 +45,127 @@ export interface InstalledProgramsOptions {
   >;
 }
 
+type SlotPhase =
+  | "starting"
+  | "running"
+  | "stopping"
+  | "cleanup-pending"
+  | "closed";
+
+class ProgramSlot {
+  readonly #closing = Promise.withResolvers<void>();
+  readonly #onClosed: () => void;
+  readonly #onCleanupPending: (slot: ProgramSlot) => void;
+  readonly #stopProgram: () => Promise<void>;
+  readonly #afterStop: () => Promise<void>;
+  #activeClose: Promise<void> | undefined;
+  #phase: SlotPhase = "starting";
+  #reservation: SandboxReservation | undefined;
+  retrying = false;
+
+  constructor(options: {
+    readonly afterStop: () => Promise<void>;
+    readonly onCleanupPending: (slot: ProgramSlot) => void;
+    readonly onClosed: () => void;
+    readonly stopProgram: () => Promise<void>;
+  }) {
+    this.#afterStop = options.afterStop;
+    this.#onCleanupPending = options.onCleanupPending;
+    this.#onClosed = options.onClosed;
+    this.#stopProgram = options.stopProgram;
+  }
+
+  get phase(): SlotPhase {
+    return this.#phase;
+  }
+
+  get closed(): Promise<void> {
+    return this.#closing.promise;
+  }
+
+  reserve(reservation: SandboxReservation): void {
+    this.#reservation = reservation;
+  }
+
+  markRunning(): void {
+    if (this.#phase === "starting") {
+      this.#phase = "running";
+    }
+  }
+
+  close(forceStop = false): Promise<void> {
+    if (this.#phase === "closed") {
+      return Promise.resolve();
+    }
+    this.#activeClose ??= this.#stop(forceStop).finally(() => {
+      this.#activeClose = undefined;
+    });
+    return this.#activeClose;
+  }
+
+  async #stop(forceStop: boolean): Promise<void> {
+    const needsProgramStop =
+      this.#phase === "running" ||
+      this.#phase === "cleanup-pending" ||
+      forceStop;
+    this.#phase = "stopping";
+    if (!needsProgramStop) {
+      this.#finish();
+      return;
+    }
+    try {
+      await this.#stopProgram();
+    } catch (error) {
+      this.#phase = "cleanup-pending";
+      this.#closing.resolve();
+      if (stillCleaning(error) && !this.retrying) {
+        this.#onCleanupPending(this);
+      }
+      throw error;
+    }
+    try {
+      await this.#afterStop();
+    } finally {
+      this.#finish();
+    }
+  }
+
+  #finish(): void {
+    if (this.#phase === "closed") {
+      return;
+    }
+    this.#phase = "closed";
+    this.#reservation?.release();
+    this.#reservation = undefined;
+    this.#onClosed();
+    this.#closing.resolve();
+  }
+}
+
 export function createInstalledPrograms(
   options: InstalledProgramsOptions
 ): ModuleRuntime {
   const { programs, recovery } = options.system;
   const { store } = options;
   const now = options.now ?? (() => new Date());
-  const running = new Map<string, RunningProgram>();
+  const running = new Map<string, ProgramSlot>();
   const firstRetryMs = options.stopRetryMs ?? DEFAULT_STOP_RETRY_MS;
   const retries = new Set<ReturnType<typeof setTimeout>>();
   let shuttingDown = false;
-  function retryLater(entry: RunningProgram, waitMs: number) {
-    const close = entry.retry;
-    if (shuttingDown || !close) {
-      entry.retrying = false;
+
+  function scheduleCleanupRetry(slot: ProgramSlot, waitMs: number) {
+    if (shuttingDown || slot.phase !== "cleanup-pending") {
+      slot.retrying = false;
       return;
     }
-    entry.retrying = true;
+    slot.retrying = true;
     const timer = setTimeout(() => {
       retries.delete(timer);
-      close().catch((error: unknown) => {
+      slot.close(true).catch((error: unknown) => {
         if (stillCleaning(error)) {
-          retryLater(entry, Math.min(waitMs * 2, MAX_STOP_RETRY_MS));
+          scheduleCleanupRetry(slot, Math.min(waitMs * 2, MAX_STOP_RETRY_MS));
         } else {
-          entry.retrying = false;
+          slot.retrying = false;
         }
       });
     }, waitMs);
@@ -83,18 +181,19 @@ export function createInstalledPrograms(
     store,
   });
 
-  const reconcile = async () => {
-    await recovery.recover();
-  };
   let reconciled: Promise<void> | undefined;
   function reconcileOnce() {
-    reconciled ??= reconcile().catch((error: unknown) => {
-      reconciled = undefined;
-      throw error;
-    });
+    reconciled ??= recovery.recover().then(
+      () => undefined,
+      (error: unknown) => {
+        reconciled = undefined;
+        throw error;
+      }
+    );
     return reconciled;
   }
   reconcileOnce().catch(() => undefined);
+
   let prepared: Promise<void> | undefined;
   function prepare() {
     prepared ??= (async () => {
@@ -167,74 +266,42 @@ export function createInstalledPrograms(
         previous;
         previous = running.get(version.moduleId)
       ) {
-        if (previous.retry) {
-          await previous.retry();
+        if (previous.phase === "cleanup-pending") {
+          await previous.close(true);
         } else {
-          await waitForClose(previous.closing, signal);
+          await withAbort(previous.closed, signal);
         }
         signal.throwIfAborted();
       }
-      const slot = Promise.withResolvers<void>();
-      const entry: RunningProgram = { closing: slot.promise };
-      running.set(version.moduleId, entry);
       const installationId = moduleInstallationId(version.moduleId);
-      let started = false;
-      let mustStop = false;
-      let reservation: SandboxReservation | undefined;
-      let finished = false;
-      function finish() {
-        if (finished) {
-          return;
-        }
-        finished = true;
-        reservation?.release();
-        running.delete(version.moduleId);
-        slot.resolve();
-      }
-      async function stop() {
-        mustStop ||= started || signal.aborted;
-        started = false;
-        if (!mustStop) {
-          finish();
-          return;
-        }
-        try {
+      const slot = new ProgramSlot({
+        afterStop: async () => {
+          await options.files.stopped(installationId);
+          await options.stopped?.(installationId);
+        },
+        onCleanupPending: (pending) =>
+          scheduleCleanupRetry(pending, firstRetryMs),
+        onClosed: () => {
+          if (running.get(version.moduleId) === slot) {
+            running.delete(version.moduleId);
+          }
+        },
+        stopProgram: async () => {
           if (await store.getGatewayContext(installationId)) {
             await installations.stop({
               installationId,
               reason: "Module app closed",
             });
           }
-        } catch (error) {
-          entry.retry = close;
-          slot.resolve();
-          if (stillCleaning(error) && !entry.retrying) {
-            retryLater(entry, firstRetryMs);
-          }
-          throw error;
-        }
-        mustStop = false;
-        entry.retry = undefined;
-        try {
-          await options.files.stopped(installationId);
-          await options.stopped?.(installationId);
-        } finally {
-          finish();
-        }
-      }
-      let closing: Promise<void> | undefined;
-      function close(): Promise<void> {
-        closing ??= stop().finally(() => {
-          closing = undefined;
-        });
-        return closing;
-      }
+        },
+      });
+      running.set(version.moduleId, slot);
       try {
         const user = await options.settings.user(version.moduleId);
         const allocated = programResources(version, user);
-        reservation = await options.capacity.acquire(allocated.memoryBytes, {
-          signal,
-        });
+        slot.reserve(
+          await options.capacity.acquire(allocated.memoryBytes, { signal })
+        );
         let installation = await ensureModuleInstallation(
           store,
           version,
@@ -260,24 +327,18 @@ export function createInstalledPrograms(
               ? releaseRefusal(error.facts)
               : error;
           });
-        started = true;
+        slot.markRunning();
         const endpoint = await programs.viewEndpoint({ installationId });
         if (!endpoint) {
           throw new Error("Module did not publish a view endpoint");
         }
-        return { close, origin: endpoint.origin };
+        return { close: () => slot.close(true), origin: endpoint.origin };
       } catch (error) {
-        await close().catch(() => undefined);
+        await slot.close(signal.aborted).catch(() => undefined);
         throw error;
       }
     },
   };
-}
-
-interface RunningProgram {
-  readonly closing: Promise<void>;
-  retry?: (() => Promise<void>) | undefined;
-  retrying?: boolean;
 }
 
 const DEFAULT_STOP_RETRY_MS = 1000;
@@ -288,21 +349,4 @@ function stillCleaning(error: unknown): boolean {
     error instanceof ModuleProgramSupervisorError &&
     error.code === "cleanup-pending"
   );
-}
-
-async function waitForClose(
-  previous: Promise<void> | undefined,
-  signal: AbortSignal
-) {
-  signal.throwIfAborted();
-  let abort: () => void = () => undefined;
-  const cancelled = new Promise<never>((_resolve, reject) => {
-    abort = () => reject(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-  });
-  try {
-    await Promise.race([previous, cancelled]);
-  } finally {
-    signal.removeEventListener("abort", abort);
-  }
 }

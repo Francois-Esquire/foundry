@@ -2,11 +2,11 @@ import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import type { ModuleVersion } from "@foundry/modules";
 import { expect, it, vi } from "vitest";
 import { ModuleBuilds } from "~/main/modules/builds/controller";
-import { createModuleLibrary } from "~/main/modules/library";
 import { openModuleApp } from "~/main/modules/open-app";
 import { ModuleSessions } from "~/main/modules/runtime/controller";
 import { inlineExecution } from "../helpers/inline-execution";
 import { successfulBuildRuntime } from "../helpers/module-build";
+import { createModuleLibrary } from "../helpers/module-library";
 import { unrecordedSaves } from "../helpers/source-saves";
 
 it("builds on first open, opens the latest release next time, and closes each app VM", async () => {

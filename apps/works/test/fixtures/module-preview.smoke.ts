@@ -4,8 +4,7 @@ import path from "node:path";
 import { JsonArtifactStore } from "@foundry/artifacts/node";
 import { app, BrowserWindow, type WebFrameMain } from "electron";
 import { registerRpcTransport } from "~/main/api/transport";
-import { modulePersistence } from "~/main/modules/artifact-store";
-import { createModuleLibrary } from "~/main/modules/library";
+import { createModulePersistence } from "~/main/modules/artifact-store";
 import {
   type ModuleRuntime,
   ModuleSessions,
@@ -21,6 +20,7 @@ import { createMainWindow } from "~/main/window";
 import { registerWindowIpc } from "~/main/window-ipc";
 import { captureThemes, waitFor } from "../helpers/electron";
 import { inlineExecution } from "../helpers/inline-execution";
+import { createModuleLibrary } from "../helpers/module-library";
 import {
   moduleReleasePackage,
   PREVIEW_HTML,
@@ -40,7 +40,8 @@ async function smoke() {
   const store = new JsonArtifactStore({
     path: path.join(userData, "modules", "artifacts.json"),
   });
-  const library = createModuleLibrary(store, { saves: unrecordedSaves });
+  const persistence = createModulePersistence(store);
+  const library = createModuleLibrary(persistence, { saves: unrecordedSaves });
   const { encoded, version } = await moduleReleasePackage();
   await library.importPackage(encoded);
   const server = createServer((request, response) => {
@@ -60,7 +61,7 @@ async function smoke() {
     ? await createModuleRuntime({
         capacity: new SandboxCapacity(),
         execution: inlineExecution,
-        persistence: modulePersistence(store),
+        persistence,
         providers: [],
         root: path.join(userData, "modules"),
       })

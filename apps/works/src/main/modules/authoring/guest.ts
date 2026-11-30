@@ -74,17 +74,20 @@ export function authoringGuest(container: Container): Container {
     path: string,
     options: SandboxListOptions = {}
   ): Promise<readonly SandboxDirectoryEntry[]> {
-    const listed = await exec([
-      "find",
-      "-P",
-      at(path),
-      "-mindepth",
-      "1",
-      ...(options.recursive ? [] : ["-maxdepth", "1"]),
-      "-printf",
-      "%y %p\\0",
-    ]);
-    return listed.stdout
+    const listed = await succeeded(
+      [
+        "find",
+        "-P",
+        at(path),
+        "-mindepth",
+        "1",
+        ...(options.recursive ? [] : ["-maxdepth", "1"]),
+        "-printf",
+        "%y %p\\0",
+      ],
+      `${path} could not be listed`
+    );
+    return listed
       .split("\0")
       .filter(Boolean)
       .map((line) => ({

@@ -8,7 +8,7 @@ import {
   executionCapabilities,
 } from "~/main/execution/capabilities";
 import type { WorkflowRegistry } from "~/main/execution/workflows";
-import { unavailable, type WorksCapability } from "~/main/gateway/provider-kit";
+import type { WorksCapability } from "~/main/gateway/provider-kit";
 import { type ThemeFeed, themeCapability } from "./theme-capability";
 
 export interface WorksCapabilityServices {
@@ -32,17 +32,8 @@ export function capabilityProviders(
   return capabilities.flatMap(({ provider }) => (provider ? [provider] : []));
 }
 
-function describedCapabilities(): readonly WorksCapability[] {
-  return worksCapabilities({
-    execution: unavailable("Workflows"),
-    theme: unavailable("System theme services"),
-  });
-}
-
 export function worksCapabilityCatalog(
-  providers: readonly ModuleCapabilityProvider[] = capabilityProviders(
-    describedCapabilities()
-  )
+  providers: readonly ModuleCapabilityProvider[]
 ): ModuleCapabilityCatalog {
   return createModuleCapabilityCatalog({
     generation: 1,

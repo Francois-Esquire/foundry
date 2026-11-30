@@ -8,16 +8,15 @@ import {
 } from "@foundry/modules";
 import type { TaskContext } from "@foundry.sh/marbles/engine";
 import { AsyncIteratorClass, EventPublisher } from "@orpc/server";
+import { KeyedTurns } from "~/main/platform/turns";
 import {
   type AuthoringAcceptResult,
   type AuthoringAnswer,
   type AuthoringConversationView,
   type AuthoringEvent,
-  type AuthoringItem,
   type AuthoringProposalFiles,
   type AuthoringRoute,
   type AuthoringTurnView,
-  appendText,
   isSettledTurn,
   type ProposalFiles,
 } from "~/shared/authoring";
@@ -29,12 +28,17 @@ import type { ModuleSandboxes } from "../sandboxes/coordinator";
 import type { AuthoringTurnLimits } from "../settings";
 import {
   AUTHORING_LIMITS,
-  type AuthoringApprovalHandler,
-  type AuthoringQuestionHandler,
   type AuthoringTurnRunner,
   runAuthoringAgent,
 } from "./agent";
+import { type InputCallbacks, PendingInputBroker } from "./inputs";
 import { AuthoringStore, type TurnRecord } from "./store";
+import {
+  applySessionEvent,
+  hasOpenInput,
+  interruptOpenItems,
+  settleOpenItems,
+} from "./transcript";
 import { collectWorkspace, seedWorkspace } from "./workspace";
 
 const RETAINED_TURNS = 50;
@@ -65,14 +69,10 @@ export interface SendTurn {
   readonly source: Record<string, string>;
 }
 
-interface PendingInput {
-  answer(answer: AuthoringAnswer): void;
-}
-
 interface LiveTurn {
   readonly controller: AbortController;
   done?: Promise<void>;
-  readonly inputs: Map<string, PendingInput>;
+  readonly inputs: PendingInputBroker;
 }
 
 interface ModuleState {
@@ -89,6 +89,7 @@ class CancelledTurnError extends Error {
 }
 
 export class ModuleAuthoring {
+  readonly #admissions = new KeyedTurns<string>();
   readonly #deadlineMs: number | undefined;
   readonly #execution: Pick<WorksExecution, "launch">;
   readonly #library: Pick<ModuleLibrary, "details">;
@@ -138,12 +139,12 @@ export class ModuleAuthoring {
       writes: Promise.resolve(),
     };
     for (const turn of records) {
-      if (!isSettledTurn(turn.status) || turn.items.some(isOpenInput)) {
+      if (!isSettledTurn(turn.status) || hasOpenInput(turn.items)) {
         if (!isSettledTurn(turn.status)) {
           turn.status = "interrupted";
           turn.error = "Works closed before this request finished.";
         }
-        turn.items = turn.items.map(interrupted);
+        turn.items = interruptOpenItems(turn.items);
         await this.#store.writeTurn(turn);
       }
     }
@@ -193,67 +194,73 @@ export class ModuleAuthoring {
       maxSteps: this.#maxSteps ?? configured.maxSteps,
     };
     admitModuleSource(request.source, limits.source);
-    const state = await this.#state(moduleId);
-    const route = this.#models.route();
-    let { sessionId } = state;
-    let notice: string | undefined;
-    if (sessionId === undefined || state.route?.provider !== route.provider) {
-      if (sessionId !== undefined && state.route) {
-        notice = `The model provider changed from ${state.route.provider} to ${route.provider}, so this request starts a new conversation.`;
+    return await this.#admissions.run(moduleId, async () => {
+      const state = await this.#state(moduleId);
+      const route = this.#models.route();
+      let { sessionId } = state;
+      let notice: string | undefined;
+      if (sessionId === undefined || state.route?.provider !== route.provider) {
+        if (sessionId !== undefined && state.route) {
+          notice = `The model provider changed from ${state.route.provider} to ${route.provider}, so this request starts a new conversation.`;
+        }
+        sessionId = randomUUID();
       }
-      sessionId = randomUUID();
-    }
-    const turn: TurnRecord = {
-      agentSessionId: sessionId,
-      binding: request.binding,
-      createdAt: new Date().toISOString(),
-      id: randomUUID(),
-      items: [],
-      moduleId,
-      ...(notice === undefined ? {} : { notice }),
-      prompt: request.prompt,
-      route,
-      status: "queued",
-    };
-    await this.#store.writeSnapshot(moduleId, turn.id, request.source);
-    await this.#store.writeTurn(turn);
-    state.sessionId = sessionId;
-    state.route = route;
-    await this.#store.writeConversation(moduleId, { route, sessionId });
-    state.turns.set(turn.id, turn);
-    this.#publish(state, { turn: view(turn), type: "turn" });
-    const live: LiveTurn = {
-      controller: new AbortController(),
-      inputs: new Map(),
-    };
-    state.live.set(turn.id, live);
-    try {
-      const launched = await this.#execution.launch(
-        WORKS_TASKS.authoringTurn,
-        {
-          correlation: { agentSessionId: sessionId, moduleId, turnId: turn.id },
-          queue: { kind: "authoring", moduleId },
-          recordErrorMessage: false,
-          signal: live.controller.signal,
-        },
-        (context) =>
-          this.#run(context, state, turn, {
-            limits,
-            live,
-            source: request.source,
-          })
-      );
-      turn.runId = launched.id;
-      this.#keep(state, turn);
-      live.done = launched.result.then(
-        () => this.#settled(state, turn, live),
-        (error: unknown) => this.#settled(state, turn, live, error)
-      );
-    } catch (error) {
-      this.#settled(state, turn, live, error);
-    }
-    await this.#prune(moduleId, state).catch(() => undefined);
-    return view(turn);
+      const turn: TurnRecord = {
+        agentSessionId: sessionId,
+        binding: request.binding,
+        createdAt: new Date().toISOString(),
+        id: randomUUID(),
+        items: [],
+        moduleId,
+        ...(notice === undefined ? {} : { notice }),
+        prompt: request.prompt,
+        route,
+        status: "queued",
+      };
+      await this.#store.writeSnapshot(moduleId, turn.id, request.source);
+      await this.#store.writeTurn(turn);
+      state.sessionId = sessionId;
+      state.route = route;
+      await this.#store.writeConversation(moduleId, { route, sessionId });
+      state.turns.set(turn.id, turn);
+      this.#publish(state, { turn: view(turn), type: "turn" });
+      const live: LiveTurn = {
+        controller: new AbortController(),
+        inputs: new PendingInputBroker(),
+      };
+      state.live.set(turn.id, live);
+      try {
+        const launched = await this.#execution.launch(
+          WORKS_TASKS.authoringTurn,
+          {
+            correlation: {
+              agentSessionId: sessionId,
+              moduleId,
+              turnId: turn.id,
+            },
+            queue: { kind: "authoring", moduleId },
+            recordErrorMessage: false,
+            signal: live.controller.signal,
+          },
+          (context) =>
+            this.#run(context, state, turn, {
+              limits,
+              live,
+              source: request.source,
+            })
+        );
+        turn.runId = launched.id;
+        this.#keep(state, turn);
+        live.done = launched.result.then(
+          () => this.#settled(state, turn, live),
+          (error: unknown) => this.#settled(state, turn, live, error)
+        );
+      } catch (error) {
+        this.#settled(state, turn, live, error);
+      }
+      await this.#prune(moduleId, state).catch(() => undefined);
+      return view(turn);
+    });
   }
 
   async cancel(moduleId: string, turnId: string): Promise<void> {
@@ -268,11 +275,11 @@ export class ModuleAuthoring {
     answer: AuthoringAnswer
   ): Promise<void> {
     const state = await this.#state(moduleId);
-    const pending = state.live.get(turnId)?.inputs.get(inputId);
-    if (!pending) {
+    const live = state.live.get(turnId);
+    if (!live) {
       throw new Error("The agent is no longer waiting for this answer.");
     }
-    pending.answer(answer);
+    live.inputs.answer(inputId, answer);
   }
 
   async proposal(
@@ -385,17 +392,18 @@ export class ModuleAuthoring {
       this.#keep(state, turn);
     }
     const signal = AbortSignal.any([context.signal, loan.signal, deadline]);
+    const callbacks = this.#inputCallbacks(state, turn);
     try {
       await seedWorkspace(loan.container, source, signal);
       await this.#runner({
-        approve: this.#approval(state, turn, live),
+        approve: live.inputs.approval(callbacks),
         container: loan.container,
         context,
         maxSteps: limits.maxSteps,
         onEvent: (event, policyDenied) =>
           this.#event(state, turn, event, policyDenied),
         prompt: turn.prompt,
-        question: this.#question(state, turn, live),
+        question: live.inputs.question(callbacks),
         route: turn.route,
         sessionId: turn.agentSessionId,
         signal,
@@ -446,6 +454,26 @@ export class ModuleAuthoring {
     }
   }
 
+  #inputCallbacks(state: ModuleState, turn: TurnRecord): InputCallbacks {
+    return {
+      open: async (item) => {
+        const record = structuredClone(turn);
+        record.items = [...record.items, item];
+        await this.#write(state, record);
+        turn.items = [...turn.items, item];
+        this.#publish(state, { turn: view(turn), type: "turn" });
+      },
+      update: (item, status) => {
+        turn.items = turn.items.map((entry) =>
+          entry.kind === item.kind && entry.id === item.id
+            ? { ...entry, status }
+            : entry
+        );
+        this.#keep(state, turn);
+      },
+    };
+  }
+
   #settled(
     state: ModuleState,
     turn: TurnRecord,
@@ -468,18 +496,7 @@ export class ModuleAuthoring {
           ? error.message
           : "The request failed.";
     }
-    turn.items = turn.items.map((item) => {
-      if (item.kind === "tool" && item.status === "running") {
-        return { ...item, status: "cancelled" };
-      }
-      if (
-        (item.kind === "question" || item.kind === "approval") &&
-        item.status === "open"
-      ) {
-        return { ...item, status: "cancelled" };
-      }
-      return item;
-    });
+    turn.items = settleOpenItems(turn.items);
     this.#keep(state, turn);
   }
 
@@ -489,131 +506,20 @@ export class ModuleAuthoring {
     event: SessionEvent,
     policyDenied = false
   ): void {
-    if (event.type === "text-delta") {
-      turn.items = appendText(turn.items, event.delta);
+    const update = applySessionEvent(turn.items, event, policyDenied);
+    if (!update) {
+      return;
+    }
+    turn.items = [...update.items];
+    if (update.kind === "text") {
       this.#publish(state, {
-        delta: event.delta,
+        delta: update.delta,
         turnId: turn.id,
         type: "text",
       });
       return;
     }
-    if (event.type === "tool-call" && event.name !== "ask_user") {
-      turn.items = [
-        ...turn.items,
-        {
-          id: event.toolCallId,
-          kind: "tool",
-          name: event.name,
-          status: "running",
-        },
-      ];
-      this.#publish(state, { turn: view(turn), type: "turn" });
-      return;
-    }
-    if (event.type === "tool-result" && !event.preliminary) {
-      const denial = policyDenied ? deniedReason(event.output) : undefined;
-      turn.items = turn.items.map((item) => {
-        if (item.kind !== "tool" || item.id !== event.toolCallId) {
-          return item;
-        }
-        if (denial !== undefined) {
-          return { ...item, reason: denial, status: "denied" };
-        }
-        return { ...item, status: event.isError ? "failed" : "complete" };
-      });
-      this.#publish(state, { turn: view(turn), type: "turn" });
-    }
-  }
-
-  #question(
-    state: ModuleState,
-    turn: TurnRecord,
-    live: LiveTurn
-  ): AuthoringQuestionHandler {
-    return (request) =>
-      this.#wait(state, turn, live, request.signal, {
-        id: request.toolCallId,
-        kind: "question",
-        questions: request.questions,
-        status: "open",
-      }).then((answer) => {
-        if (answer.kind === "answer") {
-          return { answers: answer.answers, outcome: "answered" };
-        }
-        return {
-          outcome: "declined",
-          reason:
-            answer.kind === "decline" && answer.reason
-              ? answer.reason
-              : "The user declined to answer.",
-        };
-      });
-  }
-
-  #approval(
-    state: ModuleState,
-    turn: TurnRecord,
-    live: LiveTurn
-  ): AuthoringApprovalHandler {
-    return (request) =>
-      this.#wait(state, turn, live, request.signal, {
-        id: request.approvalId,
-        kind: "approval",
-        status: "open",
-        summary: request.inputSummary ?? "",
-        toolName: request.toolName,
-      }).then((answer) => ({
-        approved: answer.kind === "approval" && answer.approved,
-        lifetime: "once",
-        ...(answer.kind === "approval" ? {} : { reason: "Declined." }),
-      }));
-  }
-
-  async #wait(
-    state: ModuleState,
-    turn: TurnRecord,
-    live: LiveTurn,
-    signal: AbortSignal,
-    item: Extract<AuthoringItem, { kind: "question" | "approval" }>
-  ): Promise<AuthoringAnswer> {
-    signal.throwIfAborted();
-    const mark = (status: typeof item.status) => {
-      turn.items = turn.items.map((entry) =>
-        entry.kind === item.kind && entry.id === item.id
-          ? { ...entry, status }
-          : entry
-      );
-      this.#keep(state, turn);
-    };
-    const record = structuredClone(turn);
-    record.items = [...record.items, item];
-    await this.#write(state, record);
-    turn.items = [...turn.items, item];
-    if (signal.aborted) {
-      mark("cancelled");
-      signal.throwIfAborted();
-    }
     this.#publish(state, { turn: view(turn), type: "turn" });
-    return await new Promise<AuthoringAnswer>((resolve, reject) => {
-      const stop = () => {
-        live.inputs.delete(item.id);
-        mark("cancelled");
-        reject(signal.reason);
-      };
-      signal.addEventListener("abort", stop, { once: true });
-      live.inputs.set(item.id, {
-        answer: (answer) => {
-          if ((item.kind === "approval") !== (answer.kind === "approval")) {
-            throw new Error("That answer does not fit this request.");
-          }
-          signal.removeEventListener("abort", stop);
-          live.inputs.delete(item.id);
-          mark(answer.kind === "decline" ? "declined" : "answered");
-          resolve(answer);
-        },
-      });
-    });
   }
 
   #save(state: ModuleState, turn: TurnRecord): Promise<void> {
@@ -669,30 +575,4 @@ function view(turn: TurnRecord): AuthoringTurnView {
     status: turn.status,
     ...(turn.waiting ? { waiting: true } : {}),
   };
-}
-
-function isOpenInput(item: AuthoringItem) {
-  return (
-    (item.kind === "question" || item.kind === "approval") &&
-    item.status === "open"
-  );
-}
-
-function interrupted(item: AuthoringItem): AuthoringItem {
-  if (isOpenInput(item)) {
-    return { ...item, status: "interrupted" } as AuthoringItem;
-  }
-  if (item.kind === "tool" && item.status === "running") {
-    return { ...item, status: "cancelled" };
-  }
-  return item;
-}
-
-function deniedReason(output: unknown): string | undefined {
-  if (typeof output === "object" && output !== null) {
-    return "reason" in output && typeof output.reason === "string"
-      ? output.reason
-      : "Denied.";
-  }
-  return undefined;
 }

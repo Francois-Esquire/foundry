@@ -8,14 +8,12 @@ import { AuditRow, AuditTable, Time } from "./audit-table";
 import { ModuleLink, type Names, RunLink } from "./scope";
 
 const SAVE_KINDS = {
-  file: "File",
   release: "Release",
   source: "Source",
 } as const;
 const ORIGINS = {
   build: "Build",
   disk: "Disk edit",
-  module: "Module app",
   user: "You",
 } as const;
 
@@ -50,14 +48,7 @@ export function ArtifactSaves({
     >
       {rows.map((row) => (
         <AuditRow key={row.id}>
-          <td>
-            {names.artifact(row.artifactId)}
-            {row.path && (
-              <span className="block font-mono text-muted-foreground text-xs">
-                {row.path}
-              </span>
-            )}
-          </td>
+          <td>{names.artifact(row.artifactId)}</td>
           <td>{saveKind(row)}</td>
           <td>{ORIGINS[row.origin]}</td>
           <td>

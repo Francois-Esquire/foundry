@@ -51,7 +51,7 @@ export class ModulePower {
     return {
       moduleId,
       on,
-      sandbox: on && this.#parts.some((part) => part.live?.(moduleId)),
+      sandbox: this.#parts.some((part) => part.live?.(moduleId)),
     };
   }
 
@@ -76,16 +76,31 @@ export class ModulePower {
           await writeRecord(this.#file, [...off].sort());
           this.#off = Promise.resolve(off);
         });
-        if (!on) {
-          for (const part of this.#parts) {
-            await part.stop(moduleId);
+        try {
+          if (!on) {
+            const settled = await Promise.allSettled(
+              this.#parts.map((part) => part.stop(moduleId))
+            );
+            const failures = settled.flatMap((result) =>
+              result.status === "rejected" ? [result.reason] : []
+            );
+            if (failures.length === 1) {
+              throw failures[0];
+            }
+            if (failures.length > 1) {
+              throw new AggregateError(
+                failures,
+                "One or more module runtimes failed to stop"
+              );
+            }
           }
+        } finally {
+          await context.observe({
+            data: { moduleId, on },
+            kind: "result",
+            type: OBSERVATION.power,
+          });
         }
-        context.observe({
-          data: { moduleId, on },
-          kind: "result",
-          type: OBSERVATION.power,
-        });
         return this.get(moduleId);
       }
     );

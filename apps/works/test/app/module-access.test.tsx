@@ -93,14 +93,11 @@ describe("ModuleAccessPanel", () => {
       </QueryClientProvider>
     );
 
-    // Initially pending approval.
     expect(await screen.findByText("Needs approval to start")).toBeDefined();
 
-    // Approve grant.
     fireEvent.click(screen.getByRole("button", { name: "Approve weather" }));
     expect(await screen.findByText("Approved")).toBeDefined();
 
-    // Add a deny restriction -> blocks the capability.
     fireEvent.change(screen.getByLabelText("Restriction capability"), {
       target: { value: "works.test.weather" },
     });
@@ -110,14 +107,12 @@ describe("ModuleAccessPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add restriction" }));
     expect(await screen.findByText("Deny: Paused by operator")).toBeDefined();
 
-    // Lift restriction -> capability returns to Approved.
     fireEvent.click(screen.getByRole("button", { name: LIFT_RESTRICTION }));
     await waitFor(() => {
       expect(screen.queryByText("Deny: Paused by operator")).toBeNull();
     });
     expect(await screen.findByText("Approved")).toBeDefined();
 
-    // Revoke grant -> returns to Needs approval to start.
     fireEvent.click(screen.getByRole("button", { name: REVOKE_WEATHER }));
     expect(await screen.findByText("Needs approval to start")).toBeDefined();
   });

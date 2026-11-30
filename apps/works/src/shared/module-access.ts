@@ -19,6 +19,7 @@ export interface ModuleAccessRestrictionView {
   readonly capability: string | null;
   readonly id: string;
   readonly kind: RestrictionKind;
+  readonly liftable: boolean;
   readonly reason: string;
   readonly target: string;
 }

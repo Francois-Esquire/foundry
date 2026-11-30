@@ -47,7 +47,6 @@ describe("Sandboxed module authoring chat", () => {
       source: fixture.details.source,
     });
 
-    // Drain stream until the turn settles.
     for (;;) {
       const next = await stream.next();
       if (next.done) {
@@ -69,7 +68,6 @@ describe("Sandboxed module authoring chat", () => {
     expect(finished?.proposal?.paths).toContain("packages/app/src/greeting.ts");
     expect(finished?.proposal?.status).toBe("pending");
 
-    // Inspect proposal files & accept against matching binding.
     const files = await fixture.service.proposal(fixture.module.id, sent.id);
     expect(files.proposal["packages/app/src/greeting.ts"]).toContain(
       "Hello from agent"
@@ -78,7 +76,6 @@ describe("Sandboxed module authoring chat", () => {
     const accepted = await fixture.service.accept(fixture.module.id, sent.id);
     expect(accepted.status).toBe("ready");
 
-    // Save newer source directly and verify a still-pending proposal reports "stale".
     const updatedBinding = await fixture.library.saveSource(
       fixture.module.id,
       { ...fixture.details.source, "README.md": "changed externally" },
@@ -88,7 +85,6 @@ describe("Sandboxed module authoring chat", () => {
     const stale = await fixture.service.accept(fixture.module.id, sent.id);
     expect(stale.status).toBe("stale");
 
-    // Settle as applied -> subsequent accept rejects because it is no longer pending.
     await fixture.service.settleProposal(fixture.module.id, sent.id, "applied");
     await expect(
       fixture.service.accept(fixture.module.id, sent.id)
@@ -100,6 +96,48 @@ describe("Sandboxed module authoring chat", () => {
     await fixture.sandboxes.shutdown();
   });
 
+  it("serializes concurrent first send calls so they share a single agent session", async () => {
+    const execution = await startTestExecution();
+    const seenSessions: string[] = [];
+    const fixture = await authoringFixture({
+      execution,
+      runner: async ({ onEvent, sessionId }) => {
+        seenSessions.push(sessionId);
+        onEvent({ delta: "Done", type: "text-delta" });
+      },
+    });
+
+    const [first, second] = await Promise.all([
+      fixture.service.send(fixture.module.id, {
+        binding: fixture.binding,
+        prompt: "First concurrent message",
+        source: fixture.details.source,
+      }),
+      fixture.service.send(fixture.module.id, {
+        binding: fixture.binding,
+        prompt: "Second concurrent message",
+        source: fixture.details.source,
+      }),
+    ]);
+
+    const runs = execution.runs
+      .list()
+      .filter(
+        (run) =>
+          run.correlation.turnId === first.id ||
+          run.correlation.turnId === second.id
+      );
+    expect(runs).toHaveLength(2);
+    expect(runs[0]?.correlation.agentSessionId).toBeDefined();
+    expect(runs[0]?.correlation.agentSessionId).toBe(
+      runs[1]?.correlation.agentSessionId
+    );
+
+    await fixture.service.shutdown();
+    await fixture.sandboxes.shutdown();
+    expect(new Set(seenSessions).size).toBeLessThanOrEqual(1);
+  });
+
   it("routes authoring models from Vault credentials and throws when none are configured", async () => {
     const vault = await openFakeVault({ env: {} });
     const { factories, keys, models } = credentialedScriptedModels([]);
@@ -107,10 +145,8 @@ describe("Sandboxed module authoring chat", () => {
       gateway: factories.gateway as never,
     });
 
-    // Without any API key configured, routing explains how to configure a provider.
     expect(() => router.route()).toThrow();
 
-    // Once a Gateway key is saved in Vault, routing selects it cleanly.
     await vault.set("gateway", "apiKey", "test-secret-key");
     const selected = router.route();
     expect(selected.model).toBe("scripted/coder");

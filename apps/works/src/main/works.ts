@@ -1,6 +1,5 @@
 import path from "node:path";
 import type { Authorization } from "@foundry/authorization";
-import type { AuthorizationStore } from "@foundry/authorization/store";
 import type { Driver } from "@foundry/sandbox";
 import { Models } from "@foundry.sh/marbles/engine";
 import type { RouterContext } from "./api/context";
@@ -14,20 +13,11 @@ import { startWorksEngine, type WorksEngineOptions } from "./execution/engine";
 import { routeModuleLibrary } from "./execution/library";
 import { ModuleWorkflows } from "./execution/module-workflows";
 import { ExecutionRetention } from "./execution/retention";
-import {
-  type SourceCommitter,
-  SourceEvidence,
-  type SourceSave,
-  type SourceSaves,
-} from "./execution/source-evidence";
+import { SourceEvidence } from "./execution/source-evidence";
 import { WORKS_WORKFLOWS } from "./execution/workflows";
 import type { WorksCapability } from "./gateway/provider-kit";
 import { ModuleAccess, networkAccess } from "./modules/access";
-import {
-  type ModulePersistence,
-  modulePersistence,
-} from "./modules/artifact-store";
-import { vaultAuthoringModels } from "./modules/authoring/models";
+import type { ModulePersistence } from "./modules/artifact-store";
 import {
   type AuthoringModels,
   ModuleAuthoring,
@@ -39,10 +29,14 @@ import {
   worksCapabilities,
   worksCapabilityCatalog,
 } from "./modules/capabilities";
-import { createModuleRecords, type ModuleLibrary } from "./modules/library";
+import {
+  createModuleRecords,
+  type ModuleLibrary,
+  readModuleManifest,
+} from "./modules/library";
 import {
   openLocalModuleLibrary,
-  openModuleStore,
+  openLocalModulePersistence,
 } from "./modules/local-library";
 import { ModulePower } from "./modules/power";
 import {
@@ -59,11 +53,9 @@ import { ModuleSandboxes } from "./modules/sandboxes/coordinator";
 import { ModuleSettings } from "./modules/settings";
 import type { ThemeFeed } from "./modules/theme-capability";
 import { type QuitCleanup, shutdownInStages } from "./quit";
-import type { Vault } from "./vault/vault";
 
 export interface WorksOptions {
-  readonly authorization?: Authorization;
-  readonly authorizationStore?: AuthorizationStore;
+  readonly authority?: WorksAuthorization;
   readonly builds?: (sandboxes: ModuleSandboxes) => BuildRuntime;
   readonly driver?: () => Promise<Driver>;
   readonly executionStore?: WorksEngineOptions["executionStore"];
@@ -74,7 +66,6 @@ export interface WorksOptions {
   readonly routes?: AuthoringModels;
   readonly theme?: ThemeFeed;
   readonly userData: string;
-  readonly vault?: Pick<Vault, "resolve">;
 }
 
 interface WorksServices {
@@ -102,22 +93,38 @@ export interface Works {
   };
 }
 
+class TeardownStages {
+  readonly #stages: [
+    QuitCleanup[],
+    QuitCleanup[],
+    QuitCleanup[],
+    QuitCleanup[],
+  ] = [[], [], [], []];
+
+  add(stage: 0 | 1 | 2 | 3, part: QuitCleanup): void {
+    this.#stages[stage].push(part);
+  }
+
+  ordered(): readonly (readonly QuitCleanup[])[] {
+    return this.#stages
+      .filter((stage) => stage.length > 0)
+      .map((stage) => [...stage]);
+  }
+}
+
 export async function composeWorks(options: WorksOptions): Promise<Works> {
   const { userData } = options;
   const print = options.print ?? (() => undefined);
   const models = options.models ?? new Models();
-  const opened: QuitCleanup[] = [];
+  const teardown = new TeardownStages();
 
-  let ownedAuth: WorksAuthorization | undefined;
-  let { authorization, authorizationStore } = options;
-  if (authorization === undefined) {
-    ownedAuth = await openWorksAuthorization(
-      path.join(userData, "authorization.sqlite")
-    );
-    ({ authorization, store: authorizationStore } = ownedAuth);
-    opened.unshift({
+  const authority =
+    options.authority ??
+    (await openWorksAuthorization(path.join(userData, "authorization.sqlite")));
+  if (options.authority === undefined) {
+    teardown.add(3, {
       shutdown: () => {
-        ownedAuth?.close();
+        authority.close();
         return Promise.resolve();
       },
     });
@@ -125,8 +132,7 @@ export async function composeWorks(options: WorksOptions): Promise<Works> {
 
   try {
     const execution = await startWorksEngine({
-      authorization,
-      ...(authorizationStore === undefined ? {} : { authorizationStore }),
+      authorization: authority.authorization,
       directory: path.join(userData, "engine"),
       ...(options.executionStore === undefined
         ? {}
@@ -135,25 +141,14 @@ export async function composeWorks(options: WorksOptions): Promise<Works> {
       print,
       workflows: WORKS_WORKFLOWS,
     });
-    opened.unshift({ shutdown: () => execution.close() });
+    teardown.add(2, { shutdown: () => execution.close() });
     return await composeOver(
       execution,
-      {
-        ...options,
-        authorization,
-        authorizationStore,
-        models,
-        ownedAuth,
-        print,
-      },
-      (part) => {
-        opened.unshift(part);
-      }
+      { ...options, authority, models, print },
+      teardown
     );
   } catch (error) {
-    for (const failure of await shutdownInStages(
-      opened.map((part) => [part])
-    )) {
+    for (const failure of await shutdownInStages(teardown.ordered())) {
       print(`Works startup cleanup failed: ${String(failure)}`);
     }
     throw error;
@@ -161,79 +156,81 @@ export async function composeWorks(options: WorksOptions): Promise<Works> {
 }
 
 interface ResolvedComposeOptions extends WorksOptions {
-  readonly authorization: Authorization;
-  readonly authorizationStore: AuthorizationStore | undefined;
+  readonly authority: WorksAuthorization;
   readonly models: Models;
-  readonly ownedAuth: WorksAuthorization | undefined;
   readonly print: (line: string) => void;
 }
 
 async function composeOver(
   execution: WorksExecution,
   options: ResolvedComposeOptions,
-  opened: (part: QuitCleanup) => void
+  teardown: TeardownStages
 ): Promise<Works> {
-  const {
-    authorization,
-    authorizationStore,
-    models,
-    moduleRoot,
-    ownedAuth,
-    print,
-    userData,
-  } = options;
-  const routes: AuthoringModels =
-    options.routes ??
-    (options.vault
-      ? vaultAuthoringModels(models, options.vault)
-      : {
-          route() {
-            throw new Error(
-              "Add a Gateway or Vercel API key in Settings to use the chat."
-            );
-          },
-        });
-  const store = await openModuleStore(moduleRoot, {
-    authorization,
-    ...(authorizationStore === undefined ? {} : { authorizationStore }),
+  const { authority, moduleRoot, print, userData } = options;
+  const routes: AuthoringModels = options.routes ?? {
+    route() {
+      throw new Error(
+        "Add a Gateway or Vercel API key in Settings to use the chat."
+      );
+    },
+  };
+  const persistence = await openLocalModulePersistence(moduleRoot, {
+    authority,
     legacyUserData: userData,
   });
-  const persistence = modulePersistence(store);
+  teardown.add(3, {
+    shutdown: () => {
+      persistence.close();
+      return Promise.resolve();
+    },
+  });
+
+  const moduleSettings = new ModuleSettings({
+    directory: path.join(userData, "module-settings"),
+    execution,
+    library: {
+      manifest: (id) => readModuleManifest(persistence, id),
+    },
+  });
   const sourceEvidence = new SourceEvidence({
     execution,
-    moduleArtifacts: persistence.moduleArtifacts,
+    onCommitted: async (moduleId) => {
+      try {
+        await moduleSettings.applyQueues(moduleId);
+      } catch (error) {
+        print(`Module queue settings not applied: ${String(error)}`);
+      }
+    },
+    registeredArtifact: persistence.registeredArtifact,
+    registeredArtifacts: persistence.registeredArtifacts,
   });
-  let applyQueues: (moduleId: string) => Promise<void> = () =>
-    Promise.resolve();
-  const saves = followSaves(sourceEvidence, async (moduleId) => {
-    await applyQueues(moduleId).catch((error: unknown) => {
-      print(`Module queue settings not applied: ${String(error)}`);
-    });
+
+  const workflows = new ModuleWorkflows({ execution, models: routes });
+  teardown.add(0, workflows);
+  const gateway = worksCapabilities({
+    execution: { modules: persistence.modules, workflows },
+    ...(options.theme === undefined ? {} : { theme: options.theme }),
   });
-  let moduleSettings!: ModuleSettings;
-  const records = createModuleRecords(store, {
+  const providers = capabilityProviders(gateway);
+  const catalog = worksCapabilityCatalog(providers);
+
+  const records = createModuleRecords(persistence, {
+    catalog,
     sourceLimits: async (id) =>
       (await moduleSettings.authoringLimits(id)).source,
   });
   const localModules = await openLocalModuleLibrary(moduleRoot, {
     records,
-    saves,
+    saves: sourceEvidence,
   });
   const modules = routeModuleLibrary(localModules, execution, {
-    added: (moduleId) => applyQueues(moduleId),
+    added: (moduleId) => moduleSettings.applyQueues(moduleId),
   });
-  moduleSettings = new ModuleSettings({
-    directory: path.join(userData, "module-settings"),
-    execution,
-    library: modules,
-  });
-  applyQueues = (moduleId) => moduleSettings.applyQueues(moduleId);
 
   for (const { error, moduleId } of await sourceEvidence.recoverAll()) {
     print(`Module ${moduleId} save recovery failed: ${String(error)}`);
   }
 
-  const workflows = new ModuleWorkflows({ execution, models: routes });
   const capacity = new SandboxCapacity();
   const power = new ModulePower({
     execution,
@@ -254,20 +251,16 @@ async function composeOver(
     instance: moduleRoot,
     resources: (moduleId) => moduleSettings.sandboxResources(moduleId),
   });
-  opened(sandboxes);
+  teardown.add(1, sandboxes);
 
-  const gateway = worksCapabilities({
-    execution: { modules: persistence.modules, workflows },
-    ...(options.theme === undefined ? {} : { theme: options.theme }),
-  });
-  const providers = capabilityProviders(gateway);
   const builds = new ModuleBuilds({
     execution,
     library: modules,
     runtime:
-      options.builds?.(sandboxes) ??
-      createBuildRuntime(sandboxes, worksCapabilityCatalog(providers)),
+      options.builds?.(sandboxes) ?? createBuildRuntime(sandboxes, catalog),
   });
+  teardown.add(0, builds);
+
   const calls = new ProgramCalls();
   const runtime = await (options.programs ?? createModuleRuntime)({
     capacity,
@@ -289,7 +282,7 @@ async function composeOver(
     library: modules,
     runtime,
   });
-  opened(sessions);
+  teardown.add(0, sessions);
   power.govern(sessions);
   power.govern({
     live: (moduleId) => sandboxes.live().includes(moduleId),
@@ -315,38 +308,28 @@ async function composeOver(
     models: routes,
     sandboxes,
   });
+  teardown.add(0, authoring);
+
   const retention = new ExecutionRetention({
     policy: (moduleId) => moduleSettings.auditRetention(moduleId),
     runs: execution.runs,
   });
+  teardown.add(0, retention);
 
   for (const module of await modules.list()) {
-    await applyQueues(module.id);
+    try {
+      await moduleSettings.applyQueues(module.id);
+    } catch (error) {
+      print(`Module ${module.id} queue settings not applied: ${String(error)}`);
+    }
   }
-  opened(retention);
   try {
     await retention.start();
   } catch (error) {
     print(`Run retention failed: ${String(error)}`);
   }
 
-  const stages: Works["stages"] = [
-    [authoring, builds, sessions, workflows, retention],
-    [sandboxes],
-    [{ shutdown: () => execution.close() }],
-    ...(ownedAuth
-      ? [
-          [
-            {
-              shutdown: () => {
-                ownedAuth.close();
-                return Promise.resolve();
-              },
-            },
-          ],
-        ]
-      : []),
-  ];
+  const stages = teardown.ordered();
   const rpc = {
     access,
     audit: new ExecutionAudit({ retention, runs: execution.runs }),
@@ -358,7 +341,7 @@ async function composeOver(
     sessions,
   } satisfies Omit<RouterContext, "vault">;
   return {
-    authorization,
+    authorization: authority.authorization,
     async close(): Promise<void> {
       const failures = await shutdownInStages(stages);
       if (failures.length) {
@@ -373,32 +356,6 @@ async function composeOver(
       persistence,
       runtime,
       workflows,
-    },
-  };
-}
-
-function followSaves(
-  saves: SourceSaves,
-  changed: (moduleId: string) => Promise<void>
-): SourceSaves {
-  return {
-    admit: (moduleId) => saves.admit(moduleId),
-    async run<T>(save: SourceSave, commit: SourceCommitter<T>): Promise<T> {
-      let committed = false;
-      try {
-        const value = await saves.run<T>(save, (origin, record) =>
-          commit(origin, (saved) => {
-            committed = true;
-            record(saved);
-          })
-        );
-        committed = true;
-        return value;
-      } finally {
-        if (committed) {
-          await changed(save.moduleId);
-        }
-      }
     },
   };
 }

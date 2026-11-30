@@ -2,7 +2,6 @@ import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import { createRouterClient } from "@orpc/server";
 import { describe, expect, it, vi } from "vitest";
 import { router } from "~/main/api";
-import { createModuleLibrary } from "~/main/modules/library";
 import {
   ModuleRuntimeError,
   ModuleSessions,
@@ -10,6 +9,7 @@ import {
 import { createModuleProxy } from "~/main/modules/runtime/proxy";
 import { openFakeVault } from "../helpers/fake-api";
 import { inlineExecution } from "../helpers/inline-execution";
+import { createModuleLibrary } from "../helpers/module-library";
 import { moduleReleasePackage } from "../helpers/module-release";
 import { unrecordedSaves } from "../helpers/source-saves";
 

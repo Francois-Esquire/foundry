@@ -22,7 +22,7 @@ export function filesPersistence(
   manifest: ModuleManifest
 ): ModuleFilesPersistence {
   return isStrictModuleManifest(manifest)
-    ? (manifest.persistence?.files ?? "none")
+    ? (manifest.persistence?.files ?? "installation")
     : "installation";
 }
 
@@ -67,9 +67,10 @@ export function createModulePrivateFiles(options: {
   }
   const disposableId = (id: InstallationId) =>
     installationIdSchema.parse(moduleDirectory(id));
-  function admit(id: InstallationId) {
+  function admit(id: InstallationId, databases?: readonly string[]) {
     return admitModuleData({
       checkDatabase: options.checkDatabase,
+      ...(databases === undefined ? {} : { databases }),
       from: path.join(root, ".data", moduleDirectory(id)),
       to: moduleFolder(root, id).data,
     });
@@ -123,7 +124,7 @@ export function createModulePrivateFiles(options: {
         ? disposable.release(disposableId(id))
         : persistent(id).release(DATA),
     async restoreBackup(id) {
-      await admit(id);
+      await admit(id, ["data.sqlite.bak"]);
       return await persistent(id).restoreBackup(DATA);
     },
     async stopped(id) {

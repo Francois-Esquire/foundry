@@ -12,7 +12,6 @@ import { WORKS_TASKS } from "./execution";
 import {
   gatewayCall,
   type SaveActor,
-  saveAttempt,
   savedEvidence,
   unrecordedGatewayCalls,
 } from "./observations";
@@ -148,7 +147,7 @@ const SAVE_TASKS: ReadonlySet<string> = new Set([
   WORKS_TASKS.sourceSync,
 ]);
 
-type SavedKind = "file" | "release" | "source";
+type SavedKind = "release" | "source";
 
 export interface ArtifactSaveRow {
   readonly action: "created" | "saved";
@@ -158,7 +157,6 @@ export interface ArtifactSaveRow {
   readonly kind: SavedKind;
   readonly moduleId?: string;
   readonly origin: SaveActor;
-  readonly path?: string | null;
   readonly recoveredFrom?: string;
   readonly runId: string;
   readonly tag?: string;
@@ -171,7 +169,6 @@ function committedSaves(run: AuditRun): ArtifactSaveRow[] {
     if (!data) {
       return [];
     }
-    const moduleId = data.moduleId ?? runModule(run);
     return [
       {
         action:
@@ -182,16 +179,13 @@ function committedSaves(run: AuditRun): ArtifactSaveRow[] {
         contentId: data.contentId,
         id: `${run.id}/${observation.id}`,
         kind: data.kind,
-        ...(moduleId === undefined ? {} : { moduleId }),
+        moduleId: data.moduleId,
         origin: data.actor,
-        ...(data.kind === "file" ? { path: data.path } : {}),
         ...(data.recoveredFrom === undefined
           ? {}
           : { recoveredFrom: data.recoveredFrom }),
         runId: run.id,
-        ...(data.kind !== "file" && data.tag !== undefined
-          ? { tag: data.tag }
-          : {}),
+        ...(data.tag === undefined ? {} : { tag: data.tag }),
         updatedAt: data.updatedAt,
       },
     ];
@@ -221,12 +215,6 @@ export function failedSaveAttempt(run: AuditRun): string | null {
     committedSaves(run).length > 0
   ) {
     return null;
-  }
-  for (const observation of run.observations) {
-    const attempt = saveAttempt(observation);
-    if (attempt) {
-      return attempt.outcome;
-    }
   }
   if (run.error) {
     return run.error.code;

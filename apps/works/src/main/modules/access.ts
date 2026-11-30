@@ -13,6 +13,7 @@ import {
   grantToInstallationGrant,
   type Installation,
   type InstallationGrant,
+  type InstallationId,
   isGranted,
   MODULE_CAPABILITY_ACTION,
   ModuleAccessError,
@@ -147,21 +148,26 @@ export class ModuleAccess {
           target.installation ??
           (await ensureModuleInstallation(this.#store, version, this.#now()));
         await this.#grants.approve({ capability, installation, version });
-        const restarted = await this.#capability(capability)?.approved?.({
-          installationId: installation.id,
-          moduleId,
-        });
-        context.observe({
-          data: {
-            action: "approve",
-            capability,
+        let restarted: { readonly restarted?: number } | undefined;
+        try {
+          const result = await this.#capability(capability)?.approved?.({
+            installationId: installation.id,
             moduleId,
-            tag: version.tag,
-            ...restarted,
-          },
-          kind: "result",
-          type: OBSERVATION.access,
-        });
+          });
+          restarted = result ?? undefined;
+        } finally {
+          await context.observe({
+            data: {
+              action: "approve",
+              capability,
+              moduleId,
+              tag: version.tag,
+              ...restarted,
+            },
+            kind: "result",
+            type: OBSERVATION.access,
+          });
+        }
         return this.get(moduleId);
       }
     );
@@ -174,20 +180,25 @@ export class ModuleAccess {
       async (context) => {
         const installationId = moduleInstallationId(moduleId);
         await this.#grants.revoke({ capability, installationId });
-        const restarted = await this.#capability(capability)?.revoked?.({
-          installationId,
-          moduleId,
-        });
-        context.observe({
-          data: {
-            action: "revoke",
-            capability,
+        let restarted: { readonly restarted?: number } | undefined;
+        try {
+          const result = await this.#capability(capability)?.revoked?.({
+            installationId,
             moduleId,
-            ...restarted,
-          },
-          kind: "result",
-          type: OBSERVATION.access,
-        });
+          });
+          restarted = result ?? undefined;
+        } finally {
+          await context.observe({
+            data: {
+              action: "revoke",
+              capability,
+              moduleId,
+              ...restarted,
+            },
+            kind: "result",
+            type: OBSERVATION.access,
+          });
+        }
         return this.get(moduleId);
       }
     );
@@ -217,29 +228,32 @@ export class ModuleAccess {
           },
         });
         let restarted: { readonly restarted?: number } | undefined;
-        if (input.kind === "deny") {
-          this.#runtime.revoked({
-            capability: input.capability,
-            installationId,
+        try {
+          if (input.kind === "deny") {
+            this.#runtime.revoked({
+              capability: input.capability,
+              installationId,
+            });
+            const result = await this.#capability(input.capability)?.revoked?.({
+              installationId,
+              moduleId,
+            });
+            restarted = result ?? undefined;
+          }
+        } finally {
+          await context.observe({
+            data: {
+              action: "restrict",
+              capability: input.capability,
+              kind: input.kind,
+              moduleId,
+              restrictionId: restriction.id,
+              ...restarted,
+            },
+            kind: "result",
+            type: OBSERVATION.access,
           });
-          const result = await this.#capability(input.capability)?.revoked?.({
-            installationId,
-            moduleId,
-          });
-          restarted = result ?? undefined;
         }
-        context.observe({
-          data: {
-            action: "restrict",
-            capability: input.capability,
-            kind: input.kind,
-            moduleId,
-            restrictionId: restriction.id,
-            ...restarted,
-          },
-          kind: "result",
-          type: OBSERVATION.access,
-        });
         return this.get(moduleId);
       }
     );
@@ -254,28 +268,38 @@ export class ModuleAccess {
         const parsedId = restrictionId(id);
         const existing =
           await this.#store.authorization.getRestriction(parsedId);
-        await this.#store.authorization.liftRestriction(parsedId);
-        const capability =
-          existing === null ? null : capabilityOfRestriction(existing);
-        let restarted: { readonly restarted?: number } | undefined;
-        if (capability === NETWORK_GRANT.capability) {
-          const result = await this.#capability(capability)?.approved?.({
-            installationId,
-            moduleId,
-          });
-          restarted = result ?? undefined;
+        if (existing === null) {
+          throw new ModuleAccessError("Restriction not found");
         }
-        context.observe({
-          data: {
-            action: "lift-restriction",
-            ...(capability === null ? {} : { capability }),
-            moduleId,
-            restrictionId: parsedId,
-            ...restarted,
-          },
-          kind: "result",
-          type: OBSERVATION.access,
-        });
+        if (!isModuleRestriction(existing, installationId)) {
+          throw new ModuleAccessError(
+            "This restriction does not belong to this module and cannot be lifted here"
+          );
+        }
+        await this.#store.authorization.liftRestriction(parsedId);
+        const capability = capabilityOfRestriction(existing);
+        let restarted: { readonly restarted?: number } | undefined;
+        try {
+          if (capability === NETWORK_GRANT.capability) {
+            const result = await this.#capability(capability)?.approved?.({
+              installationId,
+              moduleId,
+            });
+            restarted = result ?? undefined;
+          }
+        } finally {
+          await context.observe({
+            data: {
+              action: "lift-restriction",
+              ...(capability === null ? {} : { capability }),
+              moduleId,
+              restrictionId: parsedId,
+              ...restarted,
+            },
+            kind: "result",
+            type: OBSERVATION.access,
+          });
+        }
         return this.get(moduleId);
       }
     );
@@ -381,6 +405,19 @@ export class ModuleAccess {
       version,
     });
   }
+}
+
+function isModuleRestriction(
+  restriction: Restriction,
+  installationId: InstallationId
+): boolean {
+  const principal = moduleInstallationPrincipal(installationId);
+  return (
+    restriction.scope.action === MODULE_CAPABILITY_ACTION &&
+    restriction.holder?.kind === "exact" &&
+    restriction.holder.principal.kind === principal.kind &&
+    restriction.holder.principal.id === principal.id
+  );
 }
 
 function capabilityOfRestriction(restriction: Restriction): string | null {
@@ -505,6 +542,10 @@ function view(
         capability: capabilityOfRestriction(restriction),
         id: restriction.id,
         kind: restriction.kind,
+        liftable: isModuleRestriction(
+          restriction,
+          moduleInstallationId(moduleId)
+        ),
         reason: restriction.reason,
         target: restrictionTargetLabel(restriction),
       })

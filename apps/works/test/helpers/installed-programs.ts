@@ -20,12 +20,11 @@ import { vi } from "vitest";
 import type { WorksExecution } from "~/main/execution/contract";
 import type { WorksCapability } from "~/main/gateway/provider-kit";
 import { ModuleAccess, networkAccess } from "~/main/modules/access";
-import { modulePersistence } from "~/main/modules/artifact-store";
+import { createModulePersistence } from "~/main/modules/artifact-store";
 import {
   capabilityProviders,
   worksCapabilityCatalog,
 } from "~/main/modules/capabilities";
-import { createModuleLibrary } from "~/main/modules/library";
 import { moduleFolder } from "~/main/modules/local-library";
 import { ModuleSessions } from "~/main/modules/runtime/controller";
 import { createInstalledPrograms } from "~/main/modules/runtime/installed";
@@ -33,6 +32,7 @@ import type { ProgramCalls } from "~/main/modules/runtime/program-calls";
 import type { ModuleRuntimeOptions } from "~/main/modules/runtime/runtime";
 import { SandboxCapacity } from "~/main/modules/sandboxes/capacity";
 import { publishStrict } from "./module-build";
+import { createModuleLibrary } from "./module-library";
 import { unrecordedSaves } from "./source-saves";
 
 export function fakePrograms(
@@ -160,7 +160,7 @@ export function installedProcess(
     readonly timing?: Parameters<typeof fakePrograms>[1];
   } = {}
 ) {
-  const persistence = modulePersistence(store);
+  const persistence = createModulePersistence(store);
   const providers = capabilityProviders(capabilities);
   const programs = fakePrograms(
     {
@@ -177,7 +177,7 @@ export function installedProcess(
     options.timing
   );
   const { modules, runtime } = programs;
-  const library = createModuleLibrary(store, {
+  const library = createModuleLibrary(persistence, {
     catalog: worksCapabilityCatalog(providers),
     saves: unrecordedSaves,
   });

@@ -11,7 +11,7 @@ layout, theme, and routes.
 | ------------------ | --------------------------------------------------------------------- |
 | `src/main/`        | Electron app lifecycle, window controls, router transport, vault, and module library |
 | `src/main/api/` | `index.ts` exposes the API; context and transport stay here, and `router/index.ts` composes the routes |
-| `src/main/modules/` | Artifact-backed module persistence and library operations |
+| `src/main/modules/` | SQLite-backed module registry (`SqliteModuleStore`), artifact content, builds, authoring chat, access, settings, and runtime |
 | `src/preload.ts`   | Exposes `window.worksWindow` through `contextBridge` and forwards the RPC port to main |
 | `src/shared/`      | Types, channel names, and the vault registry both processes use       |
 | `src/app/`         | Renderer: `index.tsx`, `routes.tsx`, `layout/`, `components/`, `theme/`, `pages/` |
@@ -66,31 +66,46 @@ their caches only after persistence succeeds.
 
 ## Modules
 
-The library reuses `createModuleProjects` and `importModulePackage` from
-`@foundry/modules`. Editable workspaces live at `~/.foundry/modules/<moduleId>`.
-Immutable Artifact source and releases live in `.library/artifacts.json` under
-that root. Workspace metadata and staging stay in `.library`; persistent app
-data stays in `.data/<moduleId>`. Disposable executable checkouts stay in
-`.runtime` and are removed after runtime shutdown.
+The library reuses `createModuleProjects`, `importModulePackage`, and
+`SqliteModuleStore` from `@foundry/modules`. Module registrations, retained
+manifests, and installations share the Works SQLite database alongside
+`@foundry/authorization` grants and restrictions. Each module's files live
+under `~/.foundry/modules/<moduleId>/`:
+
+- `source/` — editable workspace files mirrored from saved source
+- `artifact/` — checked-out immutable release mounted read-only into the runtime
+- `data/` — persistent private app data mounted read-write (retained across runs by default unless `persistence.files` is set to `"none"`)
+
+Immutable Artifact content and blobs live in `.library/artifacts.json` and
+`.library/blobs/` under the module root; workspace markers, staging, and
+disposable `"none"` persistence folders stay under `.library/`. Legacy
+`~/.foundry/modules/.data/<moduleId>` directories migrate into
+`<moduleId>/data/` automatically when safe, and refuse if competing copies or a
+`.data-moving` staging directory exist.
 
 On first startup using this location, Works copies an existing user-data Module
-Artifact store if the new store is absent, preserving the old store. Reading or
-building a module captures external workspace edits. Stale saves/builds fail
-rather than overwriting newer source. Ignored local files are retained and are
-excluded from sandbox build input.
+Artifact store if the new store is absent, preserving the old store, and
+imports any legacy artifact-metadata module records into `SqliteModuleStore`.
+Reading or building a module captures external workspace edits. Stale
+saves/builds fail rather than overwriting newer source. Ignored local files
+are retained and are excluded from sandbox build input.
 
 New modules contain a runnable starter. Builds consume a source snapshot in a
-disposable Microsandbox VM with no host mounts or credentials. They install,
-generate, typecheck, and build before publishing an immutable release. Opening
-an app starts the latest release; if none exists, Works builds the first one.
-Imported output-only releases remain runnable with an empty-source state.
+Microsandbox VM with no host mounts or credentials. They install, generate,
+typecheck, and build before publishing an immutable release. Opening an app
+starts the latest release; if none exists, Works builds the first one. Imported
+output-only releases remain runnable with an empty-source state.
 
-`src/main/modules/runtime/` composes the shared Module system, supervisor,
+`src/main/modules/runtime/` composes the shared Module platform, supervisor,
 checkouts, installation files, transport, and container runtime. App launches
-and management previews use the same session implementation and persistent
-module data. No host capability providers or grants are supplied. Required
-capabilities fail through the shared Gateway. Temporary Installation records
-and runtime checkouts are released after confirmed VM shutdown.
+and management previews share the same session controller and persistent module
+data. Host capabilities (`works.execution.start`, `works.execution.watch`,
+`works.execution.cancel`, `works.system.theme`, and approved HTTPS `network`
+destinations) are governed by the unified `@foundry/authorization` hub:
+requests require explicit user approval, live `Permit` handles abort in-flight
+invocations and workflows when grants are revoked or `deny` restrictions are
+added, and module-scoped restrictions can be created or lifted from the
+Access & settings tab.
 
 Views use a random `module-app:` origin with a sandboxed iframe and no preload
 bridge. The protocol proxies declared views, assets, and the Module GraphQL

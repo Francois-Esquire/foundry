@@ -1,6 +1,7 @@
 import type { ArtifactResolved } from "@foundry/artifacts";
 import { toIsoString } from "@foundry/lib/time";
 import type { ExecutionRun, TaskContext } from "@foundry.sh/marbles/engine";
+import type { RegisteredModuleArtifact } from "~/main/modules/artifact-store";
 import { KeyedTurns } from "~/main/platform/turns";
 import { WORKS_TASKS } from "~/shared/execution";
 import {
@@ -61,7 +62,13 @@ export class SourceEvidenceRequired extends Error {
 
 export interface SourceEvidenceOptions {
   readonly execution: Pick<WorksExecution, "dispatch" | "runs">;
-  readonly moduleArtifacts: () => Promise<readonly ArtifactResolved[]>;
+  readonly onCommitted?: (moduleId: string) => Promise<void> | void;
+  readonly registeredArtifact: (
+    moduleId: string
+  ) => Promise<RegisteredModuleArtifact | null>;
+  readonly registeredArtifacts: () => Promise<
+    readonly RegisteredModuleArtifact[]
+  >;
 }
 
 export class SourceEvidence implements SourceSaves {
@@ -71,24 +78,26 @@ export class SourceEvidence implements SourceSaves {
   readonly #blocked = new Set<string>();
   readonly #checked = new Set<string>();
   readonly #execution: SourceEvidenceOptions["execution"];
-  readonly #moduleArtifacts: SourceEvidenceOptions["moduleArtifacts"];
+  readonly #onCommitted: SourceEvidenceOptions["onCommitted"];
+  readonly #registeredArtifact: SourceEvidenceOptions["registeredArtifact"];
+  readonly #registeredArtifacts: SourceEvidenceOptions["registeredArtifacts"];
 
   constructor(options: SourceEvidenceOptions) {
     this.#execution = options.execution;
-    this.#moduleArtifacts = options.moduleArtifacts;
+    this.#onCommitted = options.onCommitted;
+    this.#registeredArtifact = options.registeredArtifact;
+    this.#registeredArtifacts = options.registeredArtifacts;
   }
 
   async admit(moduleId: string): Promise<void> {
     if (this.#checked.has(moduleId) && !this.#blocked.has(moduleId)) {
       return;
     }
-    const artifact = (await this.#moduleArtifacts()).find(
-      (candidate) => candidate.metadata.moduleId === moduleId
-    );
-    await this.#admit(moduleId, artifact);
+    const found = await this.#registeredArtifact(moduleId);
+    await this.#admit(moduleId, found?.artifact);
   }
 
-  run<T>(save: SourceSave, commit: SourceCommitter<T>): Promise<T> {
+  async run<T>(save: SourceSave, commit: SourceCommitter<T>): Promise<T> {
     const { actor, kind, moduleId } = save;
     const parentRunId = save.actor === "build" ? save.builtBy : undefined;
     const task = {
@@ -96,68 +105,72 @@ export class SourceEvidence implements SourceSaves {
       disk: WORKS_TASKS.sourceSync,
       user: WORKS_TASKS.save,
     }[actor];
-    return this.#turns.run(moduleId, () =>
-      this.#execution.dispatch(
-        task,
-        {
-          correlation: {
-            moduleId,
-            ...(parentRunId === undefined ? {} : { parentRunId }),
-          },
-        },
-        async (context) => {
-          let recorded = false;
-          let recording: Promise<void> | undefined;
-          const record = (saved: SourceCommit<T>["saved"]) => {
-            if (recorded) {
-              return;
-            }
-            recorded = true;
-            recording = this.#record(context, {
-              actor,
-              artifactId: saved.artifactId,
-              contentId: saved.contentId,
-              kind,
+    let committed = false;
+    try {
+      return await this.#turns.run(moduleId, () =>
+        this.#execution.dispatch(
+          task,
+          {
+            correlation: {
               moduleId,
-              ...(saved.tag === undefined ? {} : { tag: saved.tag }),
-              updatedAt: saved.updatedAt,
-            });
-          };
-          try {
-            const { saved, value } = await commit(
-              {
+              ...(parentRunId === undefined ? {} : { parentRunId }),
+            },
+          },
+          async (context) => {
+            let recorded = false;
+            let recording: Promise<void> | undefined;
+            const record = (saved: SourceCommit<T>["saved"]) => {
+              if (recorded) {
+                return;
+              }
+              recorded = true;
+              committed = true;
+              recording = this.#record(context, {
                 actor,
-                at: new Date().toISOString(),
+                artifactId: saved.artifactId,
+                contentId: saved.contentId,
                 kind,
-                ...(parentRunId === undefined ? {} : { parentRunId }),
-                runId: context.run.id,
-              },
-              record
-            );
-            record(saved);
-            return value;
-          } catch (error) {
-            if (!recorded) {
-              this.#checked.delete(moduleId);
+                moduleId,
+                ...(saved.tag === undefined ? {} : { tag: saved.tag }),
+                updatedAt: saved.updatedAt,
+              });
+            };
+            try {
+              const { saved, value } = await commit(
+                {
+                  actor,
+                  at: new Date().toISOString(),
+                  kind,
+                  ...(parentRunId === undefined ? {} : { parentRunId }),
+                  runId: context.run.id,
+                },
+                record
+              );
+              record(saved);
+              return value;
+            } catch (error) {
+              if (!recorded) {
+                this.#checked.delete(moduleId);
+              }
+              throw error;
+            } finally {
+              await recording;
             }
-            throw error;
-          } finally {
-            await recording;
           }
-        }
-      )
-    );
+        )
+      );
+    } finally {
+      if (committed) {
+        await this.#onCommitted?.(moduleId);
+      }
+    }
   }
 
   async recoverAll(): Promise<
     readonly { readonly error: unknown; readonly moduleId: string }[]
   > {
     const failures: { error: unknown; moduleId: string }[] = [];
-    for (const artifact of await this.#moduleArtifacts()) {
-      const { moduleId } = artifact.metadata;
-      if (typeof moduleId !== "string") {
-        continue;
-      }
+    for (const { artifact, moduleId } of await this.#registeredArtifacts()) {
       try {
         await this.#admit(moduleId, artifact);
       } catch (error) {
@@ -234,7 +247,7 @@ export class SourceEvidence implements SourceSaves {
 function savesOf(run: ExecutionRun): SourceSaveEvidence[] {
   return run.observations.flatMap((observation) => {
     const evidence = savedEvidence(observation);
-    return evidence && evidence.kind !== "file" ? [evidence] : [];
+    return evidence ? [evidence] : [];
   });
 }
 

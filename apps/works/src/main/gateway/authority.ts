@@ -13,32 +13,6 @@ export interface RequiredGrant {
   readonly version?: number;
 }
 
-export async function authorizeRuntime(
-  store: Pick<ModuleCommands, "authorization" | "getGatewayContext">,
-  principal: ModulePrincipal,
-  grants: readonly RequiredGrant[]
-): Promise<ModuleGatewayContext> {
-  const context = await admitLiveRuntime(store, principal);
-  for (const { capability, digest, version = 1 } of grants) {
-    const decision = await store.authorization.check(
-      moduleCapabilityAccessRequest({
-        capability,
-        constraintsDigest: digest,
-        installationId: principal.installationId,
-        version,
-      })
-    );
-    if (decision.kind !== "allow") {
-      throw denied(
-        decision.kind === "deny"
-          ? `${capability} is restricted: ${decision.reason}`
-          : `${capability} is not approved`
-      );
-    }
-  }
-  return context;
-}
-
 export async function authorizeRuntimePermit(
   store: Pick<ModuleCommands, "authorization" | "getGatewayContext">,
   principal: ModulePrincipal,

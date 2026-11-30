@@ -1,7 +1,7 @@
 import type { ModuleCommands } from "@foundry/modules";
 import { EXECUTION_STATUSES } from "@foundry.sh/marbles/statuses";
 import { z } from "zod";
-import { authorizeRuntime } from "~/main/gateway/authority";
+import { authorizeRuntimePermit } from "~/main/gateway/authority";
 import {
   constrained,
   defineStream,
@@ -98,15 +98,21 @@ function startCapability(
         text("A host-registered workflow id, such as works.text.summarize.")
       ),
     }),
-    invoke(request, { principal }, { digest, value }) {
+    invoke(request, { invocationId, principal, signal }, { digest, value }) {
+      signal.throwIfAborted();
       const identity = workflowIdentity(request.workflow, request.version);
       if (!value.workflows.includes(identity)) {
         throw denied(`Starting ${identity} is not approved`);
       }
       return host.workflows.start(principal, request, async () => {
-        await authorizeRuntime(host.modules, principal, [
+        signal.throwIfAborted();
+        const { permit } = await authorizeRuntimePermit(
+          host.modules,
+          principal,
           { capability, digest },
-        ]);
+          `${invocationId}:workflow`
+        );
+        return permit;
       });
     },
     output: object(
