@@ -9,39 +9,47 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { openModuleLibrary } from "~/main/modules/library";
-import {
-  moduleDirectory,
-  openLocalModuleLibrary,
-} from "~/main/modules/local-library";
-import { buildResult } from "../helpers/module-build";
+import { moduleDirectory, moduleFolder } from "~/main/modules/local-library";
+import { buildResult, TEST_BUILD_RUN } from "../helpers/module-build";
+import { openModuleLibrary } from "../helpers/module-library";
+import { openTestLocalLibrary } from "../helpers/source-saves";
 
 const roots: string[] = [];
+const closers: (() => void)[] = [];
 afterEach(async () => {
+  for (const close of closers.splice(0)) {
+    close();
+  }
   for (const root of roots.splice(0)) {
     await rm(root, { force: true, recursive: true });
   }
 });
+
 async function fixture() {
   const root = await mkdtemp(path.join(tmpdir(), "works-local-modules-"));
   roots.push(root);
-  const { library } = await openLocalModuleLibrary(root);
+  const opened = await openTestLocalLibrary(root);
+  closers.push(() => opened.close());
+  const { library } = opened;
   const module = await library.create("Local app");
   const details = await library.details(module.id);
   if (!details?.binding) {
     throw new Error("Source missing");
   }
   return {
+    close: opened.close,
     details,
     expected: details.binding,
-    folder: path.join(root, moduleDirectory(module.id)),
+    folder: moduleFolder(root, module.id).source,
     library,
     module,
     root,
   };
 }
+
 it("stores an ordinary workspace on disk and reopens saved source", async () => {
-  const { root, library, module, folder, details, expected } = await fixture();
+  const { close, root, library, module, folder, details, expected } =
+    await fixture();
   expect(
     await readFile(path.join(folder, "packages/app/src/App.tsx"), "utf8")
   ).toContain("Local app");
@@ -53,11 +61,12 @@ it("stores an ordinary workspace on disk and reopens saved source", async () => 
   expect(
     await readFile(path.join(folder, "packages/app/src/App.tsx"), "utf8")
   ).toBe("saved edit");
-  expect(
-    (await (await openLocalModuleLibrary(root)).library.details(module.id))
-      ?.source
-  ).toEqual(source);
-});
+  close();
+  const reopened = await openTestLocalLibrary(root);
+  closers.push(() => reopened.close());
+  expect((await reopened.library.details(module.id))?.source).toEqual(source);
+}, 15_000);
+
 it("captures external edits and rejects a stale editor save", async () => {
   const { library, module, folder, details, expected } = await fixture();
   await writeFile(
@@ -74,6 +83,7 @@ it("captures external edits and rejects a stale editor save", async () => {
     await readFile(path.join(folder, "packages/app/src/App.tsx"), "utf8")
   ).toBe("external edit");
 });
+
 it("preserves ignored local files while updating authored source", async () => {
   const { library, module, folder, details, expected } = await fixture();
   await writeFile(path.join(folder, ".env.local"), "LOCAL_SETTING=kept");
@@ -89,12 +99,14 @@ it("preserves ignored local files while updating authored source", async () => {
     (await library.details(module.id))?.source[".env.local"]
   ).toBeUndefined();
 });
+
 it("prevents publication over an external edit made during compilation", async () => {
   const { library, module, folder, details, expected } = await fixture();
   await writeFile(path.join(folder, "README.md"), "edited while building");
   await expect(
     library.publish(module.id, expected, {
       ...buildResult(details.source),
+      builtBy: TEST_BUILD_RUN,
       tag: "0.1.0",
     })
   ).rejects.toThrow("changed during the build");
@@ -103,20 +115,22 @@ it("prevents publication over an external edit made during compilation", async (
     "edited while building"
   );
 });
+
 it("migrates the existing Works library without deleting the original", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "works-migration-"));
   roots.push(root);
   const legacy = path.join(root, "legacy-profile");
-  const original = openModuleLibrary(legacy);
+  const original = await openModuleLibrary(legacy);
   const module = await original.create("Existing app");
   const destination = path.join(root, "foundry/modules");
-  const migrated = await openLocalModuleLibrary(destination, legacy);
+  const migrated = await openTestLocalLibrary(destination, {
+    legacyUserData: legacy,
+  });
   expect((await migrated.library.list())[0]?.id).toBe(module.id);
   expect(
     await readFile(
       path.join(
-        destination,
-        moduleDirectory(module.id),
+        moduleFolder(destination, module.id).source,
         "packages/app/src/App.tsx"
       ),
       "utf8"
@@ -124,6 +138,8 @@ it("migrates the existing Works library without deleting the original", async ()
   ).toContain("Existing app");
   expect(await original.list()).toHaveLength(1);
   expect(moduleDirectory("../../outside")).not.toContain("/");
+  migrated.close();
+  original.close();
 });
 
 it("does not create or write source through a workspace symlink", async () => {

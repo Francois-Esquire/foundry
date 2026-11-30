@@ -106,7 +106,7 @@ describe("rail navigation", () => {
 
     fireEvent.click(railLink("Modules"));
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Your modules" })
+      await screen.findByRole("heading", { level: 1, name: "Modules" })
     ).toBeDefined();
 
     fireEvent.click(railLink("Settings"));

@@ -1,0 +1,15 @@
+export const WORKS_TASKS = {
+  access: "works.module.access",
+  authoringTurn: "works.authoring.turn",
+  build: "works.module.build",
+  create: "works.module.create",
+  import: "works.module.import",
+  power: "works.module.power",
+  program: "works.module.program",
+  publish: "works.module.publish",
+  save: "works.source.save",
+  select: "works.module.select",
+  settings: "works.module.settings",
+  sourceRecover: "works.source.recover",
+  sourceSync: "works.source.sync",
+} as const;

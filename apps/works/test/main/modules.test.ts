@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Artifacts } from "@foundry/artifacts";
+import { JsonArtifactStore } from "@foundry/artifacts/node";
 import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import { interceptCommits } from "@foundry/artifacts/testing";
 import {
@@ -10,12 +11,20 @@ import {
   MODULE_MIME,
   moduleIdSchema,
 } from "@foundry/modules";
-import { afterEach, describe, expect, it } from "vitest";
-import { createModuleLibrary, openModuleLibrary } from "~/main/modules/library";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { openSqliteModulePersistence } from "~/main/modules/artifact-store";
 import { fakeClient, openFakeVault } from "../helpers/fake-api";
+import {
+  createModuleLibrary,
+  openModuleLibrary,
+} from "../helpers/module-library";
 
 const directories: string[] = [];
+const closers: (() => void)[] = [];
 afterEach(async () => {
+  for (const close of closers.splice(0)) {
+    close();
+  }
   for (const directory of directories.splice(0)) {
     await rm(directory, { force: true, recursive: true });
   }
@@ -24,7 +33,9 @@ afterEach(async () => {
 async function temporaryLibrary() {
   const path = await mkdtemp(join(tmpdir(), "works-modules-"));
   directories.push(path);
-  return { library: openModuleLibrary(path), path };
+  const library = await openModuleLibrary(path);
+  closers.push(() => library.close());
+  return { library, path };
 }
 
 describe("Module library", () => {
@@ -80,7 +91,8 @@ describe("Module library", () => {
       artifactId: first.artifactId,
       id: first.id,
     });
-    const reopened = openModuleLibrary(path);
+    const reopened = await openModuleLibrary(path);
+    closers.push(() => reopened.close());
     expect(await reopened.list()).toHaveLength(1);
     expect(await reopened.details(module.id)).toMatchObject({
       name: "Imported release",
@@ -88,24 +100,35 @@ describe("Module library", () => {
     });
   });
 
-  it("rejects malformed persisted Module identity", async () => {
-    const store = new MemoryArtifactStore();
-    const library = createModuleLibrary(store);
-    const module = await library.create("Corrupt registration");
-    const manager = new Artifacts({ store });
-    const [artifact] = (await manager.list()).items;
-    if (!artifact) {
-      throw new Error("Expected artifact");
-    }
-    expect(artifact.id).toBe(module.artifactId);
-    await manager.patchArtifactMetadata(artifact.id, { moduleId: 42 });
-    await expect(library.list()).rejects.toThrow();
+  it("skips a legacy artifact with a malformed moduleId during one-time migration and reports it", async () => {
+    const reported = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    onTestFinished(() => reported.mockRestore());
+    const directory = await mkdtemp(join(tmpdir(), "works-legacy-corrupt-"));
+    directories.push(directory);
+    const artifactStore = new JsonArtifactStore({
+      path: join(directory, "artifacts.json"),
+    });
+    const artifacts = new Artifacts({ store: artifactStore });
+    const created = await artifacts.create({
+      name: "Corrupt registration",
+      type: MODULE_MIME,
+    });
+    await artifacts.patchArtifactMetadata(created.id, { moduleId: 42 });
+    const persistence = await openSqliteModulePersistence(artifactStore, {
+      databasePath: join(directory, "modules.sqlite"),
+    });
+    closers.push(() => persistence.close());
+    await expect(persistence.registeredArtifacts()).resolves.toEqual([]);
+    expect(reported).toHaveBeenCalledWith(
+      `Module records skipped: Module Artifact ${created.id} has an invalid Module id\n`
+    );
   });
 
   it("persists Module identity and authored bytes across a fresh host", async () => {
     const { path, library } = await temporaryLibrary();
     const module = await library.create("My persistent module");
-    const reopened = openModuleLibrary(path);
+    const reopened = await openModuleLibrary(path);
+    closers.push(() => reopened.close());
     expect(await reopened.list()).toEqual([module]);
     const details = await reopened.details(module.id);
     expect(details?.artifactId).toBe(module.artifactId);
@@ -121,9 +144,11 @@ describe("Module library", () => {
       library.create("First"),
       library.create("Second"),
     ]);
-    expect(
-      (await openModuleLibrary(path).list()).map((module) => module.id).sort()
-    ).toEqual(created.map((module) => module.id).sort());
+    const reopened = await openModuleLibrary(path);
+    closers.push(() => reopened.close());
+    expect((await reopened.list()).map((module) => module.id).sort()).toEqual(
+      created.map((module) => module.id).sort()
+    );
   });
 
   it("does not overwrite corrupt storage with an empty library", async () => {
@@ -131,7 +156,7 @@ describe("Module library", () => {
     await library.create("Keep me");
     const file = join(path, "modules", "artifacts.json");
     await writeFile(file, "broken records");
-    await expect(openModuleLibrary(path).create("Must fail")).rejects.toThrow();
+    await expect(openModuleLibrary(path)).rejects.toThrow();
     expect(await readFile(file, "utf8")).toBe("broken records");
   });
 

@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { app } from "electron";
 import { registerRpcTransport } from "~/main/api/transport";
-import { openModuleLibrary } from "~/main/modules/library";
+import { savingLibrary } from "~/main/modules/library";
 import { openAppVault } from "~/main/vault/safe-storage";
 import { createMainWindow } from "~/main/window";
 import { registerWindowIpc } from "~/main/window-ipc";
 import { captureThemes, waitFor } from "../helpers/electron";
+import { openModuleLibrary } from "../helpers/module-library";
+import { unrecordedSaves } from "../helpers/source-saves";
 
 app.on("window-all-closed", () => undefined);
 
@@ -33,7 +35,13 @@ async function smoke(): Promise<void> {
     };
   };
 
-  registerRpcTransport({ modules: openModuleLibrary(userData), vault });
+  const opened = await openModuleLibrary(userData);
+  registerRpcTransport({
+    modules: savingLibrary(opened, unrecordedSaves, (_id, operation) =>
+      operation()
+    ),
+    vault,
+  });
   registerWindowIpc();
   const window = createMainWindow();
   try {

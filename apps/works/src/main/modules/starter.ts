@@ -12,12 +12,12 @@ export async function moduleStarter(
           '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Module</title></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>',
         "package.json": JSON.stringify(
           {
-            dependencies: { react: "19.3.0", "react-dom": "19.3.0" },
+            dependencies: { react: "19.3.1", "react-dom": "19.3.1" },
             devDependencies: {
-              "@tailwindcss/vite": "4.3.3",
+              "@tailwindcss/vite": "4.3.5",
               "@vitejs/plugin-react": "5.2.0",
-              tailwindcss: "4.3.3",
-              vite: "8.2.2",
+              tailwindcss: "4.3.5",
+              vite: "8.3.8",
             },
             name: "module-app",
             private: true,

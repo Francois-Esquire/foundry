@@ -14,11 +14,13 @@ import { ModuleWorkspace } from "~/app/modules/module-workspace";
 import { ModuleManagementPage } from "~/app/pages/module-management";
 import { ThemeProvider } from "~/app/theme/theme";
 import { ModuleBuilds } from "~/main/modules/builds/controller";
-import { createModuleLibrary } from "~/main/modules/library";
 import { ModuleSessions } from "~/main/modules/runtime/controller";
 import type { ModuleDetails } from "~/shared/modules";
 import { fakeApi, openFakeVault } from "../helpers/fake-api";
+import { inlineExecution } from "../helpers/inline-execution";
 import { successfulBuildRuntime } from "../helpers/module-build";
+import { createModuleLibrary } from "../helpers/module-library";
+import { unrecordedSaves } from "../helpers/source-saves";
 
 vi.mock(
   "~/app/modules/module-code",
@@ -38,18 +40,29 @@ afterEach(() => {
 });
 
 async function fixture() {
-  const library = createModuleLibrary(new MemoryArtifactStore());
+  const library = createModuleLibrary(new MemoryArtifactStore(), {
+    saves: unrecordedSaves,
+  });
   const module = await library.create("Editor test");
   const details = await library.details(module.id);
   if (!details?.binding) {
     throw new Error("Module source missing");
   }
-  const builds = new ModuleBuilds(library, successfulBuildRuntime);
+  const builds = new ModuleBuilds({
+    execution: inlineExecution,
+    library,
+    runtime: successfulBuildRuntime,
+  });
   const close = vi.fn(async () => undefined);
-  const sessions = new ModuleSessions(library, {
-    shutdown: vi.fn(async () => undefined),
-    async start() {
-      return { close, origin: "http://127.0.0.1:3000" };
+  const sessions = new ModuleSessions({
+    execution: inlineExecution,
+    library,
+    runtime: {
+      revoked: () => undefined,
+      shutdown: vi.fn(async () => undefined),
+      async start() {
+        return { close, origin: "http://127.0.0.1:3000" };
+      },
     },
   });
   active.api = fakeApi(await openFakeVault(), library, { builds, sessions });
