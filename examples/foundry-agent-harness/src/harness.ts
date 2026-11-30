@@ -1,18 +1,18 @@
 import {
   agent,
   artifact,
-  defineSkill,
-  Output,
+  skills as marblesSkills,
   tasks,
 } from "@foundry.sh/marbles";
 import {
   Artifacts,
-  claudeCodeProvider,
   Engine,
   MemoryArtifactStore,
   MemorySessionStore,
   Models,
-} from "@foundry.sh/marbles/engine";
+} from "@foundry.sh/marbles/lib";
+import { claudeCodeProvider } from "@foundry.sh/marbles/providers/claude-code";
+import { Output } from "ai";
 import { file, Glob } from "bun";
 import { initLogger } from "evlog";
 import { z } from "zod";
@@ -49,7 +49,7 @@ const skills = await Promise.all(
   ]
     .sort()
     .map(async (path) => {
-      const { description, name } = defineSkill({
+      const { description, name } = marblesSkills.define({
         manifest: await file(`${root}/${path}`).text(),
       });
       return { description, name };

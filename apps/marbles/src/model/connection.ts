@@ -30,7 +30,7 @@ export interface WorkspaceSummary {
   readonly state: WorkspaceState;
 }
 
-export interface RunControls {
+interface RunControls {
   cancel(runId: string): Promise<void>;
   deleteTrigger(id: string): Promise<void>;
   pause(runId: string, stepId: string): Promise<void>;
@@ -70,7 +70,7 @@ export interface WorkspaceConfig {
   readonly source: string | null;
 }
 
-export interface ObserverEntry {
+interface ObserverEntry {
   readonly name: string;
   readonly source: string;
   readonly types?: readonly string[];

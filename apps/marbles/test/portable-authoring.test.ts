@@ -13,19 +13,25 @@ import { pathToFileURL } from "node:url";
 import {
   agent,
   artifact,
-  Catalog,
-  collectCatalog,
   defineConfig,
-  defineWorkspace,
   monitor,
   observe,
+  prompt,
   sandbox,
   schedule,
+  skills,
   step,
   workflow,
   workspace,
 } from "@foundry.sh/marbles";
+import {
+  Catalog,
+  collectCatalog,
+  defineWorkspace,
+} from "@foundry.sh/marbles/lib";
 import { defineProvider } from "@foundry.sh/marbles/providers";
+import { claudeCode } from "@foundry.sh/marbles/providers/claude-code";
+import { gateway } from "@foundry.sh/marbles/providers/gateway";
 import { vercel } from "@foundry.sh/marbles/providers/vercel";
 import { afterEach, describe, expect, it } from "vitest";
 import type { InstanceRuntime } from "~/authoring/runtime";
@@ -156,6 +162,237 @@ describe("portable authoring and export-based registration", () => {
     expect(sequential.poolForDefinition(namedTwo)).toBe("slow");
   });
 
+  it("exposes only the finalized authoring exports, folds skills.define, and accepts providers in defineConfig", async () => {
+    const authoring = await import("@foundry.sh/marbles");
+    expect(
+      Object.keys(authoring).sort(),
+      "top-level authoring exports"
+    ).toEqual([
+      "agent",
+      "artifact",
+      "bail",
+      "defineConfig",
+      "durable",
+      "models",
+      "monitor",
+      "observe",
+      "prompt",
+      "runs",
+      "sandbox",
+      "schedule",
+      "skills",
+      "step",
+      "tasks",
+      "usage",
+      "workflow",
+      "workspace",
+    ]);
+
+    const review = skills.define({
+      files: { "notes.md": "Check edge cases." },
+      manifest:
+        "---\nname: review\ndescription: Review diffs\n---\nBe concise.",
+    });
+    expect(review.name).toBe("review");
+    expect(prompt`Use ${review}.`.text).toContain("review");
+
+    const fromDefined = skills.load().add(review).pick("review");
+    const fromSource = skills.none().add({
+      manifest: "---\nname: inline\ndescription: Inline\n---\nCheck types.",
+    });
+    expect(fromDefined.ops[1]).toEqual({ kind: "skill", skill: review });
+    expect(fromSource.ops[0]).toMatchObject({
+      kind: "skill",
+      skill: { description: "Inline", name: "inline" },
+    });
+
+    const shared = defineConfig({
+      pool: "review",
+      pools: { review: 2 },
+      providers: [vercel, gateway, claudeCode],
+    });
+    const collected = Catalog.collect([
+      { exports: { default: shared }, file: ".foundry/marbles/index.ts" },
+      { exports: { default: shared }, file: ".foundry/marbles/other.ts" },
+    ]);
+    expect([...collected.providers.keys()].sort(), "config providers").toEqual([
+      "gateway",
+      "vercel",
+    ]);
+
+    const wrapped = defineProvider(vercel);
+    const withWrapped = Catalog.collect([
+      {
+        exports: { default: defineConfig({ providers: [wrapped] }) },
+        file: ".foundry/marbles/index.ts",
+      },
+    ]);
+    expect(withWrapped.providers.has("vercel")).toBe(true);
+    expect(withWrapped.hasCollected(wrapped)).toBe(true);
+
+    expect(() =>
+      Catalog.collect([
+        {
+          exports: { default: defineConfig({ providers: [vercel] }) },
+          file: "a.ts",
+        },
+        {
+          exports: { default: defineConfig({ providers: [vercel] }) },
+          file: "b.ts",
+        },
+      ])
+    ).toThrow('provider "vercel" already defined');
+
+    expect(() =>
+      Catalog.collect([
+        {
+          exports: {
+            default: defineConfig({ providers: [{} as never] }),
+          },
+          file: ".foundry/marbles/index.ts",
+        },
+      ])
+    ).toThrow("invalid Marbles config");
+  });
+
+  it("loads .foundry/marbles/index.ts first and filters workspace modules with include and exclude", async () => {
+    const root = mkdtempSync(join(tmpdir(), "marbles-index-config-"));
+    try {
+      const marblesDir = join(root, ".foundry", "marbles");
+      mkdirSync(join(marblesDir, "workflows", "drafts"), { recursive: true });
+
+      writeFileSync(
+        join(marblesDir, "index.ts"),
+        `import { defineConfig, step } from "@foundry.sh/marbles";
+import { vercel } from "@foundry.sh/marbles/providers/vercel";
+
+export default defineConfig({
+  exclude: ["workflows/drafts/", "workflows/skip.ts"],
+  include: ["./workflows/**/*.ts", "daily.ts"],
+  pools: { release: 1 },
+  providers: [vercel],
+});
+
+export const indexStep = step("from-index").do(() => "index");
+`
+      );
+      writeFileSync(
+        join(marblesDir, "daily.ts"),
+        `import { step } from "@foundry.sh/marbles";
+export const daily = step("daily").do(() => "daily");
+`
+      );
+      writeFileSync(
+        join(marblesDir, "workflows", "release.ts"),
+        `import { defineConfig, step } from "@foundry.sh/marbles";
+export default defineConfig({ pool: "release" });
+export const release = step("release").do(() => "release");
+`
+      );
+      for (const skipped of [
+        join(marblesDir, "ignored.ts"),
+        join(marblesDir, "workflows", "skip.ts"),
+        join(marblesDir, "workflows", "drafts", "wip.ts"),
+      ]) {
+        writeFileSync(
+          skipped,
+          `throw new Error("should not have loaded ${skipped}");\n`
+        );
+      }
+
+      const home = testHome({ providers: false });
+      const opened = await openWorkspace(
+        {
+          artifacts: home.layout.artifacts,
+          config: marblesDir,
+          state: home.layout.state,
+        },
+        { print: () => undefined }
+      );
+
+      expect(
+        [...opened.catalog.definitions.keys()].sort(),
+        "included definitions"
+      ).toEqual(["daily", "from-index", "release"]);
+      expect(opened.catalog.providers.has("vercel"), "index provider").toBe(
+        true
+      );
+      expect(opened.catalog.poolForDefinition("release"), "sibling pool").toBe(
+        "release"
+      );
+
+      // Empty include loads only index.ts
+      writeFileSync(
+        join(marblesDir, "index.ts"),
+        `import { defineConfig, step } from "@foundry.sh/marbles";
+export default defineConfig({ include: [] });
+export const onlyIndex = step("only-index").do(() => "only");
+`
+      );
+      const onlyIndexOpened = await openWorkspace(
+        {
+          artifacts: home.layout.artifacts,
+          config: marblesDir,
+          state: home.layout.state,
+        },
+        { print: () => undefined }
+      );
+      expect(
+        [...onlyIndexOpened.catalog.definitions.keys()],
+        "empty include keeps index.ts"
+      ).toEqual(["only-index"]);
+
+      // Non-index files cannot declare include/exclude
+      writeFileSync(
+        join(marblesDir, "index.ts"),
+        `import { defineConfig } from "@foundry.sh/marbles";
+export default defineConfig({ include: ["daily.ts"] });
+`
+      );
+      writeFileSync(
+        join(marblesDir, "daily.ts"),
+        `import { defineConfig } from "@foundry.sh/marbles";
+export default defineConfig({ exclude: ["ignored.ts"] });
+`
+      );
+      await expect(
+        openWorkspace(
+          {
+            artifacts: home.layout.artifacts,
+            config: marblesDir,
+            state: home.layout.state,
+          },
+          { print: () => undefined }
+        )
+      ).rejects.toThrow(
+        `workspace-level options; configure them in ${join(marblesDir, "index.ts")}`
+      );
+
+      // Standalone source files get a directory-migration instruction instead of `<file>/index.ts`
+      const standaloneFile = join(root, "standalone.ts");
+      writeFileSync(
+        standaloneFile,
+        `import { defineConfig } from "@foundry.sh/marbles";
+export default defineConfig({ include: ["daily.ts"] });
+`
+      );
+      await expect(
+        openWorkspace(
+          {
+            artifacts: home.layout.artifacts,
+            config: standaloneFile,
+            state: home.layout.state,
+          },
+          { print: () => undefined }
+        )
+      ).rejects.toThrow(
+        "workspace-level options; move this configuration into a source directory with an index.ts file"
+      );
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
   it("isolates load scope from unrelated steps and routes post-load callbacks once hosted", async () => {
     let release!: () => void;
     const paused = new Promise<void>((done) => {
@@ -231,17 +468,16 @@ describe("portable authoring and export-based registration", () => {
     const root = mkdtempSync(join(tmpdir(), "marbles-dist-probe-"));
     try {
       const distLib = pathToFileURL(resolve(distDir, "lib.js")).href;
-      const distEngine = pathToFileURL(resolve(distDir, "engine.js")).href;
       const dir = join(root, ".foundry", "marbles");
       mkdirSync(dir, { recursive: true });
       writeFileSync(
         join(dir, "main.ts"),
-        `import { CommandError, step } from "@foundry.sh/marbles";
+        `import { step } from "@foundry.sh/marbles";
+import { CommandError } from "@foundry.sh/marbles/lib";
 const boom = step("boom").exec("false");
 const inner = step("inner").do(({ run }) => run.id);
 export const check = step("check").do(async ({ run }) => {
   await import(${JSON.stringify(`${distLib}?copy=2`)});
-  await import(${JSON.stringify(`${distEngine}?copy=2`)});
   const nestedRunId = await inner.run();
   let instanceofOk = false;
   try {

@@ -10,11 +10,15 @@ import {
   SANDBOX_HANDLE,
   SCHEDULE_META,
 } from "~/lib/definitions/handles";
+import type { ProviderPlugin } from "~/lib/providers/plugins";
 
 export type PoolConfig = number | { readonly limit: number };
 export interface MarblesConfig {
+  readonly exclude?: readonly string[];
+  readonly include?: readonly string[];
   readonly pool?: string;
   readonly pools?: Readonly<Record<string, PoolConfig>>;
+  readonly providers?: readonly ProviderPlugin[];
 }
 export function defineConfig(config: MarblesConfig): MarblesConfig {
   return config;
@@ -32,7 +36,23 @@ const nameSchema = z
     (value) => value.length > 0 && value.trim() === value,
     "a pool name must be non-blank with no leading or trailing whitespace"
   );
+const patternSchema = z
+  .string()
+  .refine(
+    (value) => value.length > 0 && value.trim() === value,
+    "a file pattern must be non-blank with no leading or trailing whitespace"
+  );
+const providerSchema = z.custom<ProviderPlugin>(
+  (value) =>
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { id?: unknown }).id === "string" &&
+    typeof (value as { create?: unknown }).create === "function",
+  "each provider must be a provider plugin with an id and create()"
+);
 const schema = z.strictObject({
+  exclude: z.array(patternSchema).readonly().optional(),
+  include: z.array(patternSchema).readonly().optional(),
   pool: nameSchema.optional(),
   pools: z
     .record(
@@ -40,6 +60,7 @@ const schema = z.strictObject({
       z.union([limitSchema, z.strictObject({ limit: limitSchema })])
     )
     .optional(),
+  providers: z.array(providerSchema).readonly().optional(),
 });
 
 const NON_CONFIG_MARKERS = [

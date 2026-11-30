@@ -65,3 +65,6 @@ export const pi: ProviderPlugin<Bin> = Object.defineProperty(
   DEFAULT_PROVIDER,
   { value: true }
 );
+
+// biome-ignore lint/performance/noBarrelFile: Public provider subpath re-exports its model provider factory.
+export { piProvider } from "@foundry/models/providers/pi";

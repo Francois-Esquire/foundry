@@ -1,3 +1,4 @@
+import { defineSkill, type SkillSource } from "@foundry/agents/skills";
 import { canonicalizeJson } from "@foundry/lib/json";
 import type { Output } from "ai";
 import type { AgentDeclaration, DefineAgent } from "~/authoring/instances";
@@ -151,10 +152,11 @@ function skillSet(ops: readonly SkillOp[]): SkillSet {
   return {
     add(source) {
       if (typeof source !== "string") {
-        if (!source.name.trim()) {
+        const skill = "manifest" in source ? defineSkill(source) : source;
+        if (!skill.name.trim()) {
           throw new Error("skills.add(): a skill needs a name");
         }
-        return skillSet([...ops, { kind: "skill", skill: source }]);
+        return skillSet([...ops, { kind: "skill", skill }]);
       }
       if (!source.trim()) {
         throw new Error("skills.add(): a glob is required");
@@ -173,6 +175,9 @@ function skillSet(ops: readonly SkillOp[]): SkillSet {
 }
 
 export const skills = {
+  define(source: SkillSource) {
+    return defineSkill(source);
+  },
   load(): SkillSet {
     return skillSet([{ kind: "load" }]);
   },

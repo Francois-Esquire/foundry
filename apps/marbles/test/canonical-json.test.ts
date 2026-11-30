@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { canonicalizeJson } from "@foundry/lib/json";
-import { agent, Catalog, schedule, step } from "@foundry.sh/marbles";
+import { agent, schedule, step } from "@foundry.sh/marbles";
+import { Catalog } from "@foundry.sh/marbles/lib";
 import { expect, it } from "vitest";
 import { z } from "zod";
 import { jsonData } from "~/state/json";

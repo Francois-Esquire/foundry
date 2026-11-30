@@ -1,4 +1,5 @@
-import { agent, artifact, monitor, Output, step } from "@foundry.sh/marbles";
+import { agent, artifact, monitor, step } from "@foundry.sh/marbles";
+import { Output } from "ai";
 import { z } from "zod";
 
 const finding = z.object({

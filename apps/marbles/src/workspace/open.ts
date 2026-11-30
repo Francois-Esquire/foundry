@@ -1,6 +1,7 @@
-import { dirname, isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { Tasks } from "@foundry/tasks";
 import { Catalog, type ModuleSource } from "~/authoring/catalog";
+import { configOf } from "~/authoring/config";
 import {
   isAgent,
   isDefinition,
@@ -25,8 +26,11 @@ import { insideState, workspaceAt, workspaceState } from "~/state/workspace";
 import { openLoadSession, realPathOf } from "~/workspace/loader";
 import {
   DEFAULT_SOURCE,
+  filterSourceFiles,
+  isSourceDirectory,
   resolveSource,
   sourceFiles,
+  sourceIndexFile,
   sourceRoot,
 } from "~/workspace/source";
 
@@ -108,6 +112,19 @@ function warnUnexported(
   );
 }
 
+function workspaceOptionsError(
+  file: string,
+  configPath: string,
+  directorySource: boolean
+): Error {
+  const location = directorySource
+    ? `configure them in ${join(configPath, "index.ts")}`
+    : "move this configuration into a source directory with an index.ts file (such as .foundry/marbles/index.ts)";
+  return new Error(
+    `${file}: "include" and "exclude" are workspace-level options; ${location}`
+  );
+}
+
 async function loadSource(
   configPath: string,
   {
@@ -125,6 +142,8 @@ async function loadSource(
   if (files === undefined) {
     return false;
   }
+  const directorySource = isSourceDirectory(configPath);
+  const indexFile = sourceIndexFile(configPath);
   const session = await openLoadSession(read === undefined ? {} : { read });
   try {
     const {
@@ -133,9 +152,37 @@ async function loadSource(
       value: modules,
     } = await runLoadScope({ workspaceId }, async () => {
       const loaded: ModuleSource[] = [];
-      for (const file of files) {
+      let include: readonly string[] | undefined;
+      let exclude: readonly string[] | undefined;
+
+      if (indexFile !== undefined) {
+        const realIndex = realPathOf(indexFile);
+        const imported = await session.importModule(realIndex);
+        const indexConfig = configOf(realIndex, imported.default);
+        include = indexConfig?.include;
+        exclude = indexConfig?.exclude;
+        loaded.push(moduleSource(imported, realIndex));
+      }
+
+      const candidates =
+        indexFile === undefined
+          ? files
+          : files.filter((file) => file !== indexFile);
+      const selected = filterSourceFiles(configPath, candidates, {
+        ...(exclude === undefined ? {} : { exclude }),
+        ...(include === undefined ? {} : { include }),
+      });
+
+      for (const file of selected) {
         const real = realPathOf(file);
         const imported = await session.importModule(real);
+        const fileConfig = configOf(real, imported.default);
+        if (
+          fileConfig?.include !== undefined ||
+          fileConfig?.exclude !== undefined
+        ) {
+          throw workspaceOptionsError(real, configPath, directorySource);
+        }
         loaded.push(moduleSource(imported, real));
       }
       return loaded;

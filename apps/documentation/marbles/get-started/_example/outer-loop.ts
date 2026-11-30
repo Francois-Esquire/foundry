@@ -1,11 +1,5 @@
-import {
-  observe,
-  runs,
-  step,
-  TaskError,
-  tasks,
-  workflow,
-} from "@foundry.sh/marbles";
+import { observe, runs, step, tasks, workflow } from "@foundry.sh/marbles";
+import { TaskError } from "@foundry.sh/marbles/lib";
 import { z } from "zod";
 
 const checkTask = step("check-task")

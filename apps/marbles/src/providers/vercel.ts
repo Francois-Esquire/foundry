@@ -43,3 +43,9 @@ export const vercel: ProviderPlugin<z.infer<typeof VERCEL>> = {
   secrets: ["apiKey"],
   settings: VERCEL,
 };
+
+// biome-ignore lint/performance/noBarrelFile: Public provider subpath re-exports its model provider factories.
+export {
+  vercelModels,
+  vercelProvider,
+} from "@foundry/models/providers/vercel";

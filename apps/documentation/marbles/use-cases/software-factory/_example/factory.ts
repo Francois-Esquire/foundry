@@ -1,4 +1,5 @@
-import { observe, step, TaskError, tasks, workflow } from "@foundry.sh/marbles";
+import { observe, step, tasks, workflow } from "@foundry.sh/marbles";
+import { TaskError } from "@foundry.sh/marbles/lib";
 import { z } from "zod";
 import { build } from "./_factory/build";
 import { verify } from "./_factory/verify";

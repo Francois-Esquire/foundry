@@ -56,3 +56,6 @@ export const codex: ProviderPlugin<Bin> = Object.defineProperty(
   DEFAULT_PROVIDER,
   { value: true }
 );
+
+// biome-ignore lint/performance/noBarrelFile: Public provider subpath re-exports its model provider factory.
+export { codexProvider } from "@foundry/models/providers/codex";

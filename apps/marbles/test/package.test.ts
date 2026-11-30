@@ -505,42 +505,62 @@ step(123);
       `
 import { packedWorkflow } from "./marbles.config";
 import { step } from "@foundry.sh/marbles";
-import { Artifacts, Engine, MemoryArtifactStore, MemorySessionStore, Models, Workspaces, directory, git, nodeObserver, piProvider } from "@foundry.sh/marbles/engine";
-import { MemoryRunOutputSink, PORTABLE_OWNER_LIVENESS } from "@foundry.sh/marbles/lib";
-import { claimProcess, readProcess } from "@foundry.sh/marbles/process";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-const inventory = step("host-inventory").do(async ({ workspaces }) => (await workspaces.current.files()).length);
+import {
+  Artifacts,
+  Engine,
+  MemoryArtifactStore,
+  MemoryRunOutputSink,
+  MemorySessionStore,
+  Models,
+  PORTABLE_OWNER_LIVENESS,
+  Sessions,
+  Tasks,
+} from "@foundry.sh/marbles/lib";
+import type { SessionStore, SessionStoreWrite } from "@foundry.sh/marbles/lib";
+import { piProvider } from "@foundry.sh/marbles/providers/pi";
 const root = ".";
+const inner = new MemorySessionStore();
+const sessions: SessionStore = {
+  commit: (write: SessionStoreWrite) => inner.commit(write),
+  getMessage: (id) => inner.getMessage(id),
+  getSession: (id) => inner.getSession(id),
+  listMessages: (sessionId) => inner.listMessages(sessionId),
+  transaction: (work) => inner.transaction(work),
+};
+const written = new Sessions({ store: sessions });
+await written.createSession({ id: "host" });
+await written.appendMessage({ parts: [{ text: "hi", type: "text" }], role: "user", sessionId: "host" });
 const instances = {
   artifacts: new Artifacts({ store: new MemoryArtifactStore() }),
   containers: () => Promise.reject(new Error("this host has no sandbox runtime")),
   models: new Models({ providers: [piProvider()] }),
-  sessions: new MemorySessionStore(),
-  workspaces: new Workspaces().extend(directory({ observer: nodeObserver }), git()),
+  pools: { system: { limit: Number.POSITIVE_INFINITY } },
+  sessions,
 };
 const engine = new Engine({ ...instances, root, workspaceId: "host" });
-const stateDir = mkdtempSync(join(tmpdir(), "marbles-host-"));
-const claim = claimProcess(stateDir, { config: null, host: "worker" });
-if (readProcess(stateDir)?.pid !== process.pid) throw new Error("The host must hold its workspace");
 if (instances.models.providers.find((provider) => provider.id === "pi")?.available) throw new Error("Unconfigured Pi must stay unavailable");
 if (typeof PORTABLE_OWNER_LIVENESS.identity !== "function" || !(new MemoryRunOutputSink())) throw new Error("Portable lib exports must be available");
 // @ts-expect-error An engine needs every instance.
 new Engine({ root, workspaceId: "host" });
 engine.define(packedWorkflow);
-engine.define(inventory);
-// The managers answer on the engine itself, before anything runs.
-const direct = (await engine.workspaces.current.files()).some((file) => file.path === "host.ts");
+engine.task<{ n: number }, number>({
+  name: "host-save",
+  pool: "system",
+  run: (input, context) => {
+    context.observe({ kind: "result", type: "save" });
+    return input.n + 1;
+  },
+});
 await engine.start();
 const greeted = await engine.run<{ greeting: string }>("packed-workflow", { name: "host" });
-const files = await engine.run<number>("host-inventory", {});
+const value = await engine.run<number>("host-save", { n: 1 });
+const recorded = engine.executions.list().find((entry) => entry.name === "host-save");
+const created = await new Tasks({ store: engine.taskStore }).create({ title: "Packed task" });
 const listed = engine.definitions().map((entry) => entry.name).join(",");
 await engine.stop();
 await engine.dispose();
-claim.release();
-if (readProcess(stateDir) !== undefined) throw new Error("Release must clear the claim");
-console.log(greeted.greeting, files > 0 && direct ? "sees files" : "sees nothing", listed);
+console.log(greeted.greeting, value, recorded?.pool, recorded?.status, recorded?.observations.length, created.title, listed);
+console.log("host sessions", (await sessions.listMessages("host")).length, typeof sessions.transaction);
 `
     );
     writeFileSync(
@@ -573,90 +593,11 @@ console.log(all.length);
     writeFileSync(
       join(consumer, "prompt.ts"),
       `
-import { type Prompt, PromptError, prompt } from "@foundry.sh/marbles";
+import { type Prompt, prompt } from "@foundry.sh/marbles";
+import { PromptError } from "@foundry.sh/marbles/lib";
 const review: Prompt = prompt\`$code-review, then ask @"reviewer (agent)".\`;
 const nested: Prompt = prompt\`\${review} Use @AGENTS.md.\`;
 console.log(nested.text, "|", typeof PromptError === "function");
-`
-    );
-    writeFileSync(
-      join(consumer, "embedded.ts"),
-      `
-import { Tasks } from "@foundry.sh/marbles";
-import { Artifacts, Engine, MemoryArtifactStore, MemorySessionStore, Models, Sessions } from "@foundry.sh/marbles/engine";
-import type { SessionStore, SessionStoreWrite } from "@foundry.sh/marbles/engine";
-import { openWorkspaceRecords, type WorkspaceRecords } from "@foundry.sh/marbles/workspace";
-import { existsSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-// A host can wrap the store it hands the engine and still write sessions.
-const inner = new MemorySessionStore();
-const sessions: SessionStore = {
-  commit: (write: SessionStoreWrite) => inner.commit(write),
-  getMessage: (id) => inner.getMessage(id),
-  getSession: (id) => inner.getSession(id),
-  listMessages: (sessionId) => inner.listMessages(sessionId),
-  // Forwarded, so writes from two Sessions over this store still exclude each other.
-  transaction: (work) => inner.transaction(work),
-};
-const written = new Sessions({ store: sessions });
-await written.createSession({ id: "host" });
-await written.appendMessage({ parts: [{ text: "hi", type: "text" }], role: "user", sessionId: "host" });
-const engine = new Engine({
-  artifacts: new Artifacts({ store: new MemoryArtifactStore() }),
-  containers: () => Promise.reject(new Error("this host has no sandbox runtime")),
-  models: new Models(),
-  pools: { system: { limit: Number.POSITIVE_INFINITY } },
-  root: ".",
-  sessions,
-  workspaceId: "embedded",
-});
-engine.task<{ n: number }, number>({
-  name: "host-save",
-  pool: "system",
-  run: (input, context) => {
-    context.observe({ kind: "result", type: "save" });
-    return input.n + 1;
-  },
-});
-await engine.start();
-const value = await engine.run<number>("host-save", { n: 1 });
-const [recorded] = engine.executions.list();
-await engine.dispose();
-console.log("embedded", value, recorded?.pool, recorded?.status, recorded?.observations.length);
-// Given a state dir, the engine keeps its tasks across a dispose, in the
-// Marbles database it opens there; a host may hand in its own records.
-const state = mkdtempSync(join(tmpdir(), "marbles-embedded-"));
-const persisted = () => new Engine({
-  artifacts: new Artifacts({ store: new MemoryArtifactStore() }),
-  containers: () => Promise.reject(new Error("this host has no sandbox runtime")),
-  models: new Models(),
-  root: ".",
-  sessions: new MemorySessionStore(),
-  state,
-  workspaceId: "embedded",
-});
-const writer = persisted();
-const created = await new Tasks({ store: writer.taskStore }).create({ title: "Kept across a dispose" });
-await writer.dispose();
-const reader = persisted();
-const kept = await new Tasks({ store: reader.taskStore }).get(created.id);
-await reader.dispose();
-const stateRoot = mkdtempSync(join(tmpdir(), "marbles-records-"));
-const records: WorkspaceRecords = openWorkspaceRecords({ state: stateRoot, workspaceId: "own" });
-const own = new Engine({
-  artifacts: new Artifacts({ store: new MemoryArtifactStore() }),
-  containers: () => Promise.reject(new Error("this host has no sandbox runtime")),
-  models: new Models(),
-  records,
-  root: ".",
-  sessions: new MemorySessionStore(),
-  workspaceId: "own",
-});
-await new Tasks({ store: own.taskStore }).create({ title: "In the host's records" });
-await own.dispose();
-console.log("persisted", kept?.title, existsSync(join(state, "marbles.db")), existsSync(join(stateRoot, "marbles.db")));
-console.log("host sessions", (await sessions.listMessages("host")).length, typeof sessions.transaction);
 `
     );
     for (const sdk of OPTIONAL_PROVIDER_SDKS) {
@@ -669,13 +610,10 @@ console.log("host sessions", (await sessions.listMessages("host")).length, typeo
     const entries = [
       "cli",
       "daemon",
-      "engine",
       "generation",
       "index",
       "lib",
-      "process",
       "providers",
-      "workspace",
     ];
     for (const entry of [...entries, ...PROVIDER_ENTRIES]) {
       expect(
@@ -685,7 +623,6 @@ console.log("host sessions", (await sessions.listMessages("host")).length, typeo
         `${entry} eagerly imports an optional provider SDK`
       ).toEqual([]);
     }
-    expect(staticImports(join(installed, "dist"), "statuses.js")).toEqual([]);
     const graphText = (entry: string) =>
       staticGraph(join(installed, "dist"), `${entry}.js`)
         .map((file) => readFileSync(join(installed, "dist", file), "utf8"))
@@ -729,7 +666,6 @@ console.log("host sessions", (await sessions.listMessages("host")).length, typeo
         "bundler",
         "types.ts",
         "host.ts",
-        "embedded.ts",
         "prompt.ts",
         "providers.ts",
       ],
@@ -738,13 +674,11 @@ console.log("host sessions", (await sessions.listMessages("host")).length, typeo
     expect(run("bun", ["prompt.ts"], consumer)).toContain(
       '$code-review, then ask @"reviewer (agent)". Use @AGENTS.md. | true'
     );
-    expect(run("bun", ["host.ts"], consumer)).toContain(
-      "Hello host sees files packed-workflow,host-inventory"
+    const hostOut = run("bun", ["host.ts"], consumer);
+    expect(hostOut).toContain(
+      "Hello host 2 system complete 1 Packed task packed-workflow"
     );
-    const embedded = run("bun", ["embedded.ts"], consumer);
-    expect(embedded).toContain("embedded 2 system complete 1");
-    expect(embedded).toContain("persisted Kept across a dispose true true");
-    expect(embedded).toContain("host sessions 1 function");
+    expect(hostOut).toContain("host sessions 1 function");
     const cli = join(consumer, "node_modules/.bin/marbles");
     const home = testHome();
     const { state } = home.layout;

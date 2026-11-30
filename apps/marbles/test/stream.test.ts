@@ -1,5 +1,6 @@
 import type { ChannelMessage } from "@foundry/workflows/channels";
-import { Catalog, step } from "@foundry.sh/marbles";
+import { step } from "@foundry.sh/marbles";
+import { Catalog } from "@foundry.sh/marbles/lib";
 import { describe, expect, it } from "vitest";
 import { createEngine } from "~/create";
 

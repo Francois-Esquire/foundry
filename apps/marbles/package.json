@@ -19,21 +19,9 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
-    "./engine": {
-      "types": "./dist/engine.d.ts",
-      "default": "./dist/engine.js"
-    },
     "./lib": {
       "types": "./dist/lib.d.ts",
       "default": "./dist/lib.js"
-    },
-    "./statuses": {
-      "types": "./dist/statuses.d.ts",
-      "default": "./dist/statuses.js"
-    },
-    "./process": {
-      "types": "./dist/process.d.ts",
-      "default": "./dist/process.js"
     },
     "./providers": {
       "types": "./dist/providers.d.ts",
@@ -58,10 +46,6 @@
     "./providers/vercel": {
       "types": "./dist/providers/vercel.d.ts",
       "default": "./dist/providers/vercel.js"
-    },
-    "./workspace": {
-      "types": "./dist/workspace.d.ts",
-      "default": "./dist/workspace.js"
     }
   },
   "bin": {

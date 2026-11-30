@@ -1,4 +1,5 @@
-import { Catalog, schedule, step, workflow } from "@foundry.sh/marbles";
+import { schedule, step, workflow } from "@foundry.sh/marbles";
+import { Catalog } from "@foundry.sh/marbles/lib";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
