@@ -189,7 +189,7 @@ beforeAll(() => {
       type: "module",
     })
   );
-  run("bun", ["install"], consumer);
+  run("bun", ["install", "--offline", "--ignore-scripts"], consumer);
   cpSync(FIXTURE, workspace, { recursive: true });
   mkdirSync(join(workspace, ".foundry/spyglass"), { recursive: true });
   writeFileSync(

@@ -206,7 +206,7 @@ test("the documented Claude override shares one Agent SDK with the adapter", () 
         type: "module",
       })
     );
-    run("bun", ["install", "--ignore-scripts"], consumer);
+    run("bun", ["install", "--offline", "--ignore-scripts"], consumer);
     const resolved = JSON.parse(
       run(
         "bun",
@@ -372,7 +372,7 @@ test("consumer peer repairs omit development tooling and preserve the dashboard"
         type: "module",
       })
     );
-    run("bun", ["install", "--ignore-scripts"], consumer);
+    run("bun", ["install", "--offline", "--ignore-scripts"], consumer);
     for (const dependency of ["react-devtools-core", "typescript"]) {
       expect(existsSync(join(consumer, "node_modules", dependency))).toBe(
         false
@@ -423,7 +423,7 @@ test("the tarball installs and shares the library registry with the CLI", async 
         type: "module",
       })
     );
-    run("bun", ["install"], consumer);
+    run("bun", ["install", "--offline", "--ignore-scripts"], consumer);
     const installed = join(consumer, "node_modules/@foundry.sh/marbles");
     const manifest = JSON.parse(
       readFileSync(join(installed, "package.json"), "utf8")
