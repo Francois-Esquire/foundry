@@ -28,22 +28,25 @@ multi-step handoffs, approvals, sessions, sandboxes, or task/observer loops.
    file's runs to a named pool).
 3. **Definitions describe defaults; nothing runs until used.** `agent`,
    `workspace`, `sandbox`, `artifact`, and `skills` declare reusable resources.
-   Calling `reviewer.generate(...)` runs one turn; `agents.session(reviewer)`
-   runs a multi-turn conversation.
+   Calling `reviewer.generate(...)` runs one turn; `reviewer.session()` runs a
+   multi-turn conversation.
 4. **Steps do the work; locking builds trees; workflows name trees.**
    `step("name").input(s).output(s).do(fn)` (or `.exec(cmd)`) defines a unit of
-   work. Calling a definition locks a node — children first, literal input
-   second (`publish({ findings: review({}, { target: "." }) })`).
-   `workflow("weekly", tree)` names the tree for launching, scheduling, or
-   nesting.
+   work where `fn` receives **just `(input)`** — no `ctx` bag. Use top-level
+   ambient `run` (`run.exec`, `run.ask`, `run.signal`, `run.invoke`, `run.get`,
+   `run.list`, `run.stream`, `run.abort`), `feed` (`feed.milestone`,
+   `feed.result`, `feed.artifact`, `feed.log`), and `workflow.results` anywhere
+   inside a step or helper.
 5. **Triggers and observers react automatically.** Export `schedule(...)`,
    `monitor(...)`, and `observe(...)` to drive work on a clock, on file/HTTP
-   changes, or on workspace events (`workflow`, `agent`, `artifact`, `sandbox`,
-   `workspace`, `tasks`).
+   changes, or on workspace events (`workflow`, `run`, `agent`, `artifact`,
+   `sandbox`, `workspace`, `tasks`). `observe` handlers run lightweight by
+   default (`run.id === null`) — call `durable(...)` or `run.invoke(...)` /
+   `run.enqueue(...)` inside an observer when you want durable execution.
 
 ## Top-level API (`@foundry.sh/marbles`)
 
-All authoring imports come from one compact, portable entry point (18 exports):
+All authoring imports come from one compact, portable entry point (19 exports):
 
 ```ts
 import {
@@ -52,11 +55,12 @@ import {
   bail,
   defineConfig,
   durable,
+  feed,
   models,
   monitor,
   observe,
   prompt,
-  runs,
+  run,
   sandbox,
   schedule,
   skills,
@@ -157,20 +161,21 @@ Understanding *why* these rules exist helps you avoid load errors and replay bug
   fails — wrap trees with children in an exported `workflow("name", tree)`
   first. Monitor handlers must return a locked node (`nightly()`), not a bare
   definition (`nightly`).
-- **Step bodies replay from the top after `ask` or pause.** Managed calls
-  (`agents.session`, `sandboxes.start`, `ask.*`, `report.artifact`, one-shot
+- **Step bodies replay from the top after `run.ask` or pause.** Managed calls
+  (`reviewer.session`, `sandbox.start`, `run.ask.*`, `feed.artifact`, one-shot
   `agent.generate`) match recorded results by call order. Keep their call order
   deterministic, branch only on recorded `input`, and place non-repeatable
-  effects *after* the final `ask` or in a preceding child step.
+  effects *after* the final `run.ask` or in a preceding child step.
 - **Workflow setup (`.do`) is not durable.** It runs on every resume to rebuild
-  the tree — do no side effects there; pass data into steps via input.
+  the tree — do no side effects there; pass data into steps via input (and read
+  completed step outputs inside downstream steps via `workflow.results.get(stepDef)`).
 - **Step outputs must be plain JSON.** Never return a `Session`, `SandboxHandle`,
   worktree path, `Date`, or `Map`. Return `session.ref`, an artifact version
   ID, a branch name + commit SHA, or an ISO string.
 - **Retries are opt-in and per-step.** Configure `.config({ retry: { maxAttempts: 3 }, timeout: "10m" })`.
   Return `bail(reason)` to fail a step immediately without retrying.
-- **`ask.*` needs the dashboard.** Launch flows containing `ask.approval` or
-  `ask.question` while the dashboard (`marbles`) is available to answer them.
+- **`run.ask.*` needs the dashboard.** Launch flows containing `run.ask.approval`
+  or `run.ask.question` while the dashboard (`marbles`) is available to answer them.
 - **Sandboxes only mount trusted roots.** `mount: "."` mounts the step's active
   working directory (including inside `withWorktree`); `mount: myWorkspace`
   mounts a declared `workspace(...)`. Use `sandbox({ files: { ... } })` for a
@@ -196,9 +201,11 @@ import {
   agent,
   artifact,
   defineConfig,
+  feed,
   monitor,
   observe,
   prompt,
+  run,
   schedule,
   skills,
   step,
@@ -232,17 +239,17 @@ export const review = step("review")
   .input(z.object({ target: z.string().default("."), branch: z.string().optional() }))
   .output(z.string())
   .config({ timeout: "10m", retry: { maxAttempts: 2 } })
-  .do(async ({ input: { target, branch }, agents, log }) => {
-    log("reviewing", branch ?? target);
-    const session = await agents.session(reviewer);
+  .do(async ({ target, branch }) => {
+    feed.log("reviewing", branch ?? target);
+    const session = await reviewer.session();
     const subject = branch ? `branch ${branch} against main` : target;
     return (await session.generate(`Review ${subject}.`)).text;
   });
 
 export const publish = step("publish")
   .input(z.object({ findings: z.string() }))
-  .do(async ({ input: { findings }, report }) => {
-    const version = await report.artifact(
+  .do(async ({ findings }) => {
+    const version = await feed.artifact(
       reviewReport,
       { "report.md": findings },
       { body: findings }
@@ -260,20 +267,20 @@ export const weeklySchedule = schedule(weekly).at({ weekday: "fri", hour: 16 });
 export const srcWatch = monitor("src/**/*.ts")
   .name("src-watch")
   .every("10m")
-  .do(({ files, log }) => {
+  .do(({ files }) => {
     if (files?.modified.length) {
-      log(files.modified.length, "files modified");
+      feed.log(files.modified.length, "files modified");
     }
   });
 
 export const auditRuns = observe(
-  workflow,
+  run,
   (event) => {
-    if (event.type === "run.updated") {
-      console.log(event.run.id, event.run.status);
+    if (event.type === "run.completed") {
+      feed.log("completed", event.runId);
     }
   },
-  { types: ["run.updated"] }
+  { types: ["run.completed"] }
 );
 ```
 

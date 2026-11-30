@@ -10,15 +10,33 @@ import {
   sandboxInstance,
   workspaceInstance,
 } from "~/authoring/instances";
-import { trackCreatedDeclaration } from "~/authoring/runtime";
+import {
+  activeHost,
+  instanceRuntime,
+  ownRun,
+  trackCreatedDeclaration,
+} from "~/authoring/runtime";
+import type { ManagerArgs } from "~/lib/definitions/bindings";
 import type {
   Agent,
+  AgentLike,
+  Agents,
   ArtifactInstance,
   DeferredAgent,
+  LoadedWorkspace,
+  SandboxDefinition,
+  Sandboxes,
+  SandboxHandle,
   SandboxInstance,
   SandboxSpec,
+  ScopedArtifacts,
+  ScopedWorkspaces,
+  Session,
+  SessionOptions,
   SkillOp,
   SkillSet,
+  WorkspaceDefinition,
+  WorkspaceHandle,
   WorkspaceInstance,
 } from "~/lib/definitions/types";
 import {
@@ -30,6 +48,20 @@ import {
 } from "~/lib/events/source";
 import { sha256HexSync } from "~/lib/shared/hash";
 import { jsonData } from "~/lib/shared/json-data";
+
+function runArgs(): {
+  readonly args: ManagerArgs;
+  readonly bindings: NonNullable<ReturnType<typeof ownRun>>["bindings"];
+} | null {
+  const running = ownRun();
+  if (running === undefined) {
+    return null;
+  }
+  return {
+    args: { frame: running.frame, scope: running.scope, write: running.write },
+    bindings: running.bindings,
+  };
+}
 
 function checkedName(name: string | undefined): string | undefined {
   if (name !== undefined && name.trim() === "") {
@@ -64,17 +96,20 @@ function agentFromFunction<OUTPUT extends Output.Output, INPUT>(
   return created;
 }
 
-export function agent<OUTPUT extends Output.Output = never>(
-  spec: AgentDeclaration<OUTPUT>
-): Agent<OUTPUT>;
-export function agent<OUTPUT extends Output.Output = never, INPUT = undefined>(
-  define: DefineAgent<OUTPUT, INPUT>
-): DeferredAgent<OUTPUT, INPUT>;
-export function agent<OUTPUT extends Output.Output = never, INPUT = undefined>(
-  name: string,
-  define: DefineAgent<OUTPUT, INPUT>
-): DeferredAgent<OUTPUT, INPUT>;
-export function agent<OUTPUT extends Output.Output = never, INPUT = undefined>(
+export interface AgentResource extends Agents {
+  <OUTPUT extends Output.Output = never>(
+    spec: AgentDeclaration<OUTPUT>
+  ): Agent<OUTPUT>;
+  <OUTPUT extends Output.Output = never, INPUT = undefined>(
+    define: DefineAgent<OUTPUT, INPUT>
+  ): DeferredAgent<OUTPUT, INPUT>;
+  <OUTPUT extends Output.Output = never, INPUT = undefined>(
+    name: string,
+    define: DefineAgent<OUTPUT, INPUT>
+  ): DeferredAgent<OUTPUT, INPUT>;
+}
+
+function createAgent<OUTPUT extends Output.Output = never, INPUT = undefined>(
   spec: AgentDeclaration<OUTPUT> | DefineAgent<OUTPUT, INPUT> | string,
   define?: DefineAgent<OUTPUT, INPUT>
 ): Agent<OUTPUT> | DeferredAgent<OUTPUT, INPUT> {
@@ -109,7 +144,35 @@ export function agent<OUTPUT extends Output.Output = never, INPUT = undefined>(
   return created;
 }
 
-export function workspace(spec: { readonly path: string }): WorkspaceInstance {
+export const agent: AgentResource = Object.assign(
+  createAgent as AgentResource,
+  {
+    session<OUTPUT extends Output.Output = never>(
+      target: AgentLike<OUTPUT>,
+      options?: SessionOptions
+    ): Promise<Session<OUTPUT>> {
+      const running = runArgs();
+      if (running !== null) {
+        return running.bindings.agents(running.args).session(target, options);
+      }
+      return instanceRuntime().then((runtime) =>
+        runtime.agents.session(target, options)
+      );
+    },
+  }
+);
+
+export interface WorkspaceResource extends ScopedWorkspaces {
+  (spec: { readonly path: string }): WorkspaceInstance;
+}
+
+const currentWorkspaceFallback: WorkspaceHandle = workspaceInstance({
+  id: "workspace#current",
+  kind: "workspace",
+  path: ".",
+});
+
+function createWorkspace(spec: { readonly path: string }): WorkspaceInstance {
   if (!spec.path.trim()) {
     throw new Error("workspace(): a path is required");
   }
@@ -121,7 +184,45 @@ export function workspace(spec: { readonly path: string }): WorkspaceInstance {
   });
 }
 
-export function sandbox(spec: SandboxSpec): SandboxInstance {
+Object.defineProperties(createWorkspace, {
+  current: {
+    enumerable: true,
+    get(): WorkspaceHandle {
+      const running = runArgs();
+      if (running !== null) {
+        return running.bindings.workspaces(running.args).current;
+      }
+      let host: ReturnType<typeof activeHost>;
+      try {
+        host = activeHost();
+      } catch {
+        host = undefined;
+      }
+      return host?.workspaces.current ?? currentWorkspaceFallback;
+    },
+  },
+  load: {
+    enumerable: true,
+    value(
+      ref: WorkspaceDefinition | { readonly path: string }
+    ): Promise<LoadedWorkspace> {
+      const running = runArgs();
+      if (running !== null) {
+        return running.bindings.workspaces(running.args).load(ref);
+      }
+      return instanceRuntime().then((runtime) => runtime.workspaces.load(ref));
+    },
+  },
+});
+
+export const workspace: WorkspaceResource =
+  createWorkspace as WorkspaceResource;
+
+export interface SandboxResource extends Sandboxes {
+  (spec: SandboxSpec): SandboxInstance;
+}
+
+function createSandbox(spec: SandboxSpec): SandboxInstance {
   if ("files" in spec && Object.keys(spec.files).length === 0) {
     throw new Error("sandbox({ files }): give it at least one file");
   }
@@ -133,7 +234,39 @@ export function sandbox(spec: SandboxSpec): SandboxInstance {
   });
 }
 
-export function artifact(spec: {
+export const sandbox: SandboxResource = Object.assign(
+  createSandbox as SandboxResource,
+  {
+    open(id: string): Promise<SandboxHandle> {
+      const running = runArgs();
+      if (running !== null) {
+        return running.bindings.sandboxes(running.args).open(id);
+      }
+      return instanceRuntime().then((runtime) => runtime.sandboxes.open(id));
+    },
+    start(spec: SandboxDefinition | SandboxSpec): Promise<SandboxHandle> {
+      const running = runArgs();
+      if (running !== null) {
+        return running.bindings.sandboxes(running.args).start(spec);
+      }
+      return instanceRuntime().then((runtime) => runtime.sandboxes.start(spec));
+    },
+  }
+);
+
+export interface ArtifactResource extends ScopedArtifacts {
+  (spec: { readonly name: string; readonly type: string }): ArtifactInstance;
+}
+
+function artifactsManager(): Promise<ScopedArtifacts> {
+  const running = runArgs();
+  if (running !== null) {
+    return Promise.resolve(running.bindings.artifacts(running.args));
+  }
+  return instanceRuntime().then((runtime) => runtime.artifacts);
+}
+
+function createArtifact(spec: {
   readonly name: string;
   readonly type: string;
 }): ArtifactInstance {
@@ -147,6 +280,28 @@ export function artifact(spec: {
     ...spec,
   });
 }
+
+export const artifact: ArtifactResource = Object.assign(
+  createArtifact as ArtifactResource,
+  {
+    create: (...args: Parameters<ScopedArtifacts["create"]>) =>
+      artifactsManager().then((manager) => manager.create(...args)),
+    get: (...args: Parameters<ScopedArtifacts["get"]>) =>
+      artifactsManager().then((manager) => manager.get(...args)),
+    getContent: (...args: Parameters<ScopedArtifacts["getContent"]>) =>
+      artifactsManager().then((manager) => manager.getContent(...args)),
+    latest: (...args: Parameters<ScopedArtifacts["latest"]>) =>
+      artifactsManager().then((manager) => manager.latest(...args)),
+    listContents: (...args: Parameters<ScopedArtifacts["listContents"]>) =>
+      artifactsManager().then((manager) => manager.listContents(...args)),
+    readFile: (...args: Parameters<ScopedArtifacts["readFile"]>) =>
+      artifactsManager().then((manager) => manager.readFile(...args)),
+    readRoot: (...args: Parameters<ScopedArtifacts["readRoot"]>) =>
+      artifactsManager().then((manager) => manager.readRoot(...args)),
+    write: (...args: Parameters<ScopedArtifacts["write"]>) =>
+      artifactsManager().then((manager) => manager.write(...args)),
+  }
+);
 
 function skillSet(ops: readonly SkillOp[]): SkillSet {
   return {

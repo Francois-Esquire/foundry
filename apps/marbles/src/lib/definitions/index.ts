@@ -1,11 +1,9 @@
 import type { RetryPolicy } from "@foundry/workflows/types";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 
-import type { Context, SetupContext } from "~/lib/definitions/types";
-
-export type StepFn<I, O> = (context: Context<I>) => O | Promise<O>;
+export type StepFn<I, O> = (input: I) => O | Promise<O>;
 export type SetupFn<I, O = unknown> = (
-  context: SetupContext<I>
+  input: I
 ) => LockedNode<O> | Promise<LockedNode<O>>;
 
 export interface LockedNode<O = unknown> {
@@ -39,9 +37,10 @@ export interface StepRecord<I = never, O = unknown> extends Shared {
   readonly output?: StandardSchemaV1;
 }
 
-export interface WorkflowRecord<I = never> extends Shared {
+export interface WorkflowRecord<I = never, O = unknown> extends Shared {
+  readonly __output?: O;
   readonly kind: "workflow";
-  readonly setup: SetupFn<I>;
+  readonly setup: SetupFn<I, O>;
 }
 
 export type AnyDefinition = StepRecord | WorkflowRecord;

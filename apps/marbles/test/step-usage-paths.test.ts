@@ -19,17 +19,17 @@ function flatten(steps: readonly StepSnapshot[]): StepSnapshot[] {
 
 it("a step named `a.b` keeps its own turns: its sibling `a`, and `a`'s dynamic child, never take them", async () => {
   const reviewer = agent({ name: "reviewer", prompt: "Review." });
-  const shared = step("shared").do(async ({ agents }) => {
-    const session = await agents.session(reviewer);
+  const shared = step("shared").do(async () => {
+    const session = await reviewer.session();
     return (await session.generate("shared")).text;
   });
-  const own = step("a").do(async ({ agents }) => {
-    const session = await agents.session(reviewer);
+  const own = step("a").do(async () => {
+    const session = await reviewer.session();
     await session.generate("a");
     return await shared.run();
   });
-  const dotted = step("a.b").do(async ({ agents }) => {
-    const session = await agents.session(reviewer);
+  const dotted = step("a.b").do(async () => {
+    const session = await reviewer.session();
     return (await session.generate("dotted")).text;
   });
   const join = step()

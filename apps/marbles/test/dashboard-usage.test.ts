@@ -11,6 +11,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it } from "vitest";
 import { step, workflow } from "~/authoring/builder";
+import { feed } from "~/authoring/feed";
 import { agent } from "~/authoring/resources";
 import type { Engine } from "~/lib/engine";
 import type { DirectUsageFact, RunUsageFact, UsageCost } from "~/lib/usage";
@@ -221,12 +222,12 @@ it("groups by workflow and agent, scoped to the workspace, and carries unreadabl
 
 it("projects recorded turns onto real runs and steps, and catalog origins onto the workspace", async () => {
   const reviewer = agent({ name: "reviewer", prompt: "Review." });
-  const nested = step("nested").do(async ({ agents }) => {
-    const session = await agents.session(reviewer);
+  const nested = step("nested").do(async () => {
+    const session = await reviewer.session();
     return (await session.generate("nested turn")).text;
   });
-  const outer = step("outer").do(async ({ agents }) => {
-    const session = await agents.session(reviewer);
+  const outer = step("outer").do(async () => {
+    const session = await reviewer.session();
     await session.generate("first");
     return await nested.run();
   });
@@ -276,9 +277,9 @@ it("a step's log line shows once in Logs, attributed to its run and step, even w
   const diagnostics = new Diagnostics();
   const statuses: string[] = [];
   const output = hostOutput(diagnostics, (line) => statuses.push(line));
-  const hear = step("hear").do(({ log }) => {
-    log("heard");
-    log("[worker] hello");
+  const hear = step("hear").do(() => {
+    feed.log("heard");
+    feed.log("[worker] hello");
     return 1;
   });
   const engine = await startEngine({
@@ -367,8 +368,8 @@ it("after a restart, a malformed leaf in a run's document makes that run's, its 
   const state = mkdtempSync(join(tmpdir(), "marbles-unreadable-"));
   try {
     const reviewer = agent({ name: "reviewer", prompt: "Review." });
-    const priced = step("priced").do(async ({ agents }) => {
-      const session = await agents.session(reviewer);
+    const priced = step("priced").do(async () => {
+      const session = await reviewer.session();
       await session.generate("one");
     });
     const otherStep = step("other").do(() => "no agents here");
@@ -603,14 +604,14 @@ it("a workflow's setup lines stay in Logs with their run and no step; body lines
   const diagnostics = new Diagnostics();
   const statuses: string[] = [];
   const output = hostOutput(diagnostics, (line) => statuses.push(line));
-  const body = step("body").do(({ log }) => {
-    log("plain body");
-    log("[worker] body");
+  const body = step("body").do(() => {
+    feed.log("plain body");
+    feed.log("[worker] body");
     return 1;
   });
-  const flow = workflow("flow").do(({ log }) => {
-    log("plain setup");
-    log("[worker] setup");
+  const flow = workflow("flow").do(() => {
+    feed.log("plain setup");
+    feed.log("[worker] setup");
     return body({});
   });
   const engine = await startEngine({

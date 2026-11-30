@@ -84,7 +84,7 @@ function greeter(name: string): string {
     `import { z } from ${JSON.stringify(zodPath)};`,
     `export const ${name} = step(${JSON.stringify(name)})`,
     "  .input(z.object({ name: z.string() }))",
-    '  .do(({ input }) => ({ greeting: "Hello " + input.name }));',
+    '  .do((input) => ({ greeting: "Hello " + input.name }));',
     "",
   ].join("\n");
 }

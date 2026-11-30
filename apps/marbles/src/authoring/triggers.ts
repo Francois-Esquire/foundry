@@ -105,12 +105,18 @@ export function schedule(
       "schedule(): a locked tree has children; wrap it in a named workflow first"
     );
   }
-  const definition = node ? node.definition : (target as AnyDefinition);
+  const candidate: unknown = node ? node.definition : target;
   if (
-    definition === null ||
-    definition === undefined ||
-    (definition.kind !== "step" && definition.kind !== "workflow")
+    candidate === null ||
+    candidate === undefined ||
+    (typeof candidate !== "object" && typeof candidate !== "function")
   ) {
+    throw new TypeError(
+      "schedule(): expected a step, workflow, or locked node"
+    );
+  }
+  const definition = candidate as AnyDefinition;
+  if (definition.kind !== "step" && definition.kind !== "workflow") {
     throw new TypeError(
       "schedule(): expected a step, workflow, or locked node"
     );

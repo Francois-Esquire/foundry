@@ -4,6 +4,7 @@ import {
   agent,
   artifact,
   observe,
+  run,
   sandbox,
   step,
   tasks,
@@ -116,16 +117,16 @@ describe("tasks", () => {
 
   it("a handler's call starts its own run, even when a step's write woke delivery; a call in a step body still joins that step's run", async () => {
     const ids: Record<string, string> = {};
-    const asked = step("observed-question").do(async ({ ask, run }) => {
-      ids.asked = run.id;
-      return await ask.question({ title: "Proceed?" });
+    const asked = step("observed-question").do(async () => {
+      ids.asked = run.id ?? "";
+      return await run.ask.question({ title: "Proceed?" });
     });
-    const nested = step("nested-call").do(({ run }) => {
-      ids.nested = run.id;
+    const nested = step("nested-call").do(() => {
+      ids.nested = run.id ?? "";
       return "nested";
     });
-    const writer = step("waking-writer").do(async ({ run }) => {
-      ids.writer = run.id;
+    const writer = step("waking-writer").do(async () => {
+      ids.writer = run.id ?? "";
       await tasks.create({ title: "Trigger" });
       return await nested.run();
     });
@@ -149,7 +150,7 @@ describe("tasks", () => {
     expect(ids.nested).toBe(ids.writer);
     const suspended = await vi.waitFor(async () => {
       const found = (await first.runs()).find(
-        (run) => run.step === "observed-question"
+        (item) => item.step === "observed-question"
       );
       expect(found?.status).toBe("suspended");
       return found;
@@ -158,7 +159,7 @@ describe("tasks", () => {
     expect(suspended?.id).toBe(ids.asked);
     expect(ids.asked).not.toBe(ids.writer);
     expect(
-      (await first.runs()).find((run) => run.id === ids.writer)?.status
+      (await first.runs()).find((item) => item.id === ids.writer)?.status
     ).toBe("complete");
 
     await first.stop({ cancel: true });
@@ -176,18 +177,18 @@ describe("tasks", () => {
     await next.answer(question?.id ?? "", "yes");
     await vi.waitFor(async () =>
       expect(
-        (await next.runs()).find((run) => run.id === ids.asked)?.status
+        (await next.runs()).find((item) => item.id === ids.asked)?.status
       ).toBe("complete")
     );
     expect(
-      (await next.runs()).filter((run) => run.step === "observed-question")
+      (await next.runs()).filter((item) => item.step === "observed-question")
     ).toHaveLength(1);
   });
 
   it("an engine built inside a step body delivers outside that step's run", async () => {
     const seen: string[] = [];
     let inner: Engine | undefined;
-    const builder = step("engine-builder").do(async ({ run }) => {
+    const builder = step("engine-builder").do(async () => {
       inner = testEngine({
         print: () => undefined,
         state: temporaryDirectory("marbles-inner-"),
@@ -201,7 +202,7 @@ describe("tasks", () => {
         { name: "inner" }
       );
       await inner.start();
-      return run.id;
+      return run.id ?? "";
     });
     const outer = host(temporaryDirectory("marbles-tasks-"));
     await outer.start();
@@ -250,8 +251,8 @@ describe("tasks", () => {
     expect(byFunctionObs).toMatchObject({ name: "byFunction" });
     const runs = observe(
       workflow,
-      (run) => {
-        handed.push(run.runId);
+      (event) => {
+        handed.push(event.runId);
       },
       { name: "runs", types: ["run.failed"] }
     );

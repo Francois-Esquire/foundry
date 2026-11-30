@@ -7,7 +7,9 @@ import { createFakeDriver } from "@foundry/sandbox/testing";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { step, workflow } from "~/authoring/builder";
+import { feed } from "~/authoring/feed";
 import { agent, artifact, sandbox, workspace } from "~/authoring/resources";
+import { run } from "~/authoring/run";
 import { dispose, setDefaultRuntime, setHost } from "~/authoring/runtime";
 import type { FeedEntrySnapshot } from "~/lib/feed/read";
 import type { Reply } from "../helpers/echo";
@@ -99,11 +101,11 @@ describe("an agent", () => {
     const designer = agent({ name: "designer", prompt: "Design." });
     const reviewer = agent({ name: "reviewer", prompt: "Review." });
     const sessions: string[] = [];
-    const sketch = step("sketch").do(async ({ agents, ask }) => {
+    const sketch = step("sketch").do(async () => {
       const { text } = await designer.generate("Sketch a logo.");
-      const session = await agents.session(reviewer);
+      const session = await reviewer.session();
       sessions.push(session.ref.id);
-      await ask.approval({ title: "Keep it?" });
+      await run.ask.approval({ title: "Keep it?" });
       return text;
     });
     const store = openFeed(undefined, { id: "ws", root });
@@ -143,7 +145,7 @@ describe("a step or workflow", () => {
     host();
     const double = step()
       .input(z.object({ n: z.number() }))
-      .do(({ input }) => input.n * 2);
+      .do((input) => input.n * 2);
     await expect(double.run({ n: 2 })).resolves.toBe(4);
   });
 
@@ -152,7 +154,7 @@ describe("a step or workflow", () => {
     const one = step("one").do(() => 1);
     const sum = step("sum")
       .input(z.object({ a: z.number(), b: z.number() }))
-      .do(({ input }) => input.a + input.b);
+      .do((input) => input.a + input.b);
     const pair = workflow("pair", sum({ a: one({}), b: one({}) }));
     await expect(pair.run()).resolves.toBe(2);
   });
@@ -163,9 +165,9 @@ describe("a step or workflow", () => {
       inner += 1;
       return "counted";
     });
-    const outer = step("outer").do(async ({ ask }) => {
+    const outer = step("outer").do(async () => {
       const value = await count.run();
-      await ask.approval({ title: "Go on?" });
+      await run.ask.approval({ title: "Go on?" });
       return value;
     });
     const store = openFeed(undefined, { id: "ws", root });
@@ -193,7 +195,7 @@ describe("a step or workflow", () => {
 
   it("says when a step asked a person with no one to answer", async () => {
     host();
-    const asks = step().do(({ ask }) => ask.question({ title: "Name?" }));
+    const asks = step().do(() => run.ask.question({ title: "Name?" }));
     await expect(asks.run()).rejects.toThrow(ASKED_PATTERN);
   });
 });
@@ -294,13 +296,13 @@ describe("a workspace, a sandbox, or an artifact", () => {
 
 it("direct calls publish through their host engine and stop using it after disposal", async () => {
   const engine = host();
-  const publish = step("direct-report").do(({ report, run }) => {
-    report.result({ title: "Direct result" });
+  const publish = step("direct-report").do(() => {
+    feed.result({ title: "Direct result" });
     return run.id;
   });
   const id = await publish.run();
   expect((await engine.feed()).map((entry) => entry.run)).toEqual([id]);
-  expect((await engine.runs()).map((run) => run.id)).toEqual([id]);
+  expect((await engine.runs()).map((entry) => entry.id)).toEqual([id]);
   await engine.dispose();
   setDefaultRuntime(() => Promise.resolve(testEngine({ root })));
   const next = await publish.run();

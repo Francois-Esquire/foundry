@@ -505,7 +505,7 @@ function answering(word?: string): Answer | undefined {
   return sole === undefined ? undefined : answerOf(sole);
 }
 
-function activeHost(): InstanceRuntime | undefined {
+export function activeHost(): InstanceRuntime | undefined {
   return answering()?.runtime;
 }
 

@@ -4,6 +4,8 @@ import { Workflow } from "@foundry/workflows/workflow";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { step, workflow } from "~/authoring/builder";
+import { feed } from "~/authoring/feed";
+import { run } from "~/authoring/run";
 import type { AnyDefinition } from "~/lib/definitions";
 import type { Bindings } from "~/lib/definitions/bindings";
 import { RunScopes } from "~/lib/runs/scope";
@@ -67,7 +69,7 @@ describe("trees", () => {
     const review = step()
       .input(z.object({ target: z.string().default(".") }))
       .output(z.string())
-      .do(({ input }) => {
+      .do((input) => {
         order.push(`review:${input.target}`);
         return `reviewed ${input.target}`;
       });
@@ -83,7 +85,7 @@ describe("trees", () => {
           title: z.string(),
         })
       )
-      .do(({ input }) => {
+      .do((input) => {
         order.push("publish");
         return `${input.title}: ${input.findings} (${input.exitCode})`;
       });
@@ -120,7 +122,7 @@ describe("trees", () => {
     });
     const sum = step()
       .input(z.object({ a: z.number(), b: z.number() }))
-      .do(({ input }) => input.a + input.b);
+      .do((input) => input.a + input.b);
 
     const inSeries = workflow("series", sum({ a: slow({}), b: fast({}) }));
     await expect((await launch(inSeries)).wf.run()).resolves.toBe(3);
@@ -139,7 +141,7 @@ describe("trees", () => {
     const typed = step("typed")
       .input(z.object({ n: z.number() }))
       .output(z.string())
-      .do(({ input }) => (input.n > 0 ? "ok" : (42 as unknown as string)));
+      .do((input) => (input.n > 0 ? "ok" : (42 as unknown as string)));
 
     await expect(
       factoryFor(named(typed), () => bindings, scopes)({ n: "x" }, undefined)
@@ -155,10 +157,10 @@ describe("trees", () => {
     let setups = 0;
     const echo = step()
       .input(z.object({ task: z.string() }))
-      .do(({ input }) => input.task.toUpperCase());
+      .do((input) => input.task.toUpperCase());
     const ship = workflow("ship")
       .input(z.object({ task: z.string() }))
-      .do(({ input }) => {
+      .do((input) => {
         setups += 1;
         return echo({}, { task: input.task });
       });
@@ -177,9 +179,9 @@ describe("trees", () => {
     });
     const approve = step()
       .input(z.object({ notes: z.string() }))
-      .do(async ({ ask, input }) => {
+      .do(async (input) => {
         ran.push("approve");
-        const { approved } = await ask.approval({
+        const { approved } = await run.ask.approval({
           body: input.notes,
           title: "Ship it?",
         });
@@ -198,14 +200,14 @@ describe("trees", () => {
   });
 
   it("identifies asks and reports by their position in the body", async () => {
-    const twice = step("twice").do(async ({ ask, report }) => {
-      report.milestone({ title: "start" });
-      const first = await ask.question({ title: "first?" });
-      const second = await ask.question({
+    const twice = step("twice").do(async () => {
+      feed.milestone({ title: "start" });
+      const first = await run.ask.question({ title: "first?" });
+      const second = await run.ask.question({
         choices: ["a", "b"],
         title: "second?",
       });
-      report.result({ body: "done", key: "final", title: "end" });
+      feed.result({ body: "done", key: "final", title: "end" });
       return `${first}/${second}`;
     });
     const { root, wf } = await launch(twice);
@@ -268,14 +270,14 @@ describe("trees", () => {
   it("stream.write tags chunks with the step path and log reaches the host", async () => {
     const talk = step()
       .input(z.object({ who: z.string() }))
-      .do(({ input, log, stream }) => {
-        stream.write(`hi ${input.who}`);
-        log("logged", input.who);
+      .do((input) => {
+        run.stream.write(`hi ${input.who}`);
+        feed.log("logged", input.who);
         return input.who;
       });
     const join = step()
       .input(z.object({ a: z.string(), b: z.string() }))
-      .do(({ input }) => `${input.a}+${input.b}`);
+      .do((input) => `${input.a}+${input.b}`);
     const flow = workflow(
       "chat",
       join({ a: talk({}, { who: "x" }), b: talk({}, { who: "y" }) })
@@ -297,21 +299,22 @@ describe("trees", () => {
   it("run.abort fails the run and aborts every frame's signal", async () => {
     const seen: boolean[] = [];
     const hang = step().do(
-      ({ signal }) =>
+      () =>
         new Promise<string>((_resolve, reject) => {
-          signal.addEventListener("abort", () => {
+          const { signal } = run;
+          signal?.addEventListener("abort", () => {
             seen.push(signal.aborted);
             reject(signal.reason);
           });
         })
     );
-    const bail = step().do(({ run }) => {
+    const bail = step().do(() => {
       run.abort(new Error("unrecoverable"));
       return "never";
     });
     const both = step()
       .input(z.object({ a: z.string(), b: z.string() }))
-      .do(({ input }) => input);
+      .do((input) => input);
     const flow = workflow("abort", both.parallel({ a: hang({}), b: bail({}) }));
     const { wf } = await launch(flow);
     await expect(wf.run()).rejects.toThrow("unrecoverable");
@@ -322,11 +325,15 @@ describe("trees", () => {
 
   it("exposes the run scope with id, path, and a stable session reference", async () => {
     let observed:
-      | { id: string; path: readonly string[]; session: string }
+      | {
+          id: string | null;
+          path: readonly string[] | null;
+          session: string | undefined;
+        }
       | undefined;
-    const peek = step("peek").do(({ run }) => {
-      observed = { id: run.id, path: run.path, session: run.session.id };
-      return run.session.id;
+    const peek = step("peek").do(() => {
+      observed = { id: run.id, path: run.path, session: run.session?.id };
+      return run.session?.id;
     });
     const { wf } = await launch(peek);
     const result = await wf.run();
@@ -337,9 +344,9 @@ describe("trees", () => {
 
   it("a failing parallel sibling aborts the others, and the run fails only once they have stopped", async () => {
     const seen: string[] = [];
-    const hang = step().do(async ({ signal }) => {
+    const hang = step().do(async () => {
       await new Promise((resolve) => setTimeout(resolve, 30));
-      seen.push(signal.aborted ? "stopped after the abort" : "ran");
+      seen.push(run.signal?.aborted ? "stopped after the abort" : "ran");
       return "late";
     });
     const bail = step().do((): string => {
@@ -347,7 +354,7 @@ describe("trees", () => {
     });
     const both = step()
       .input(z.object({ a: z.string(), b: z.string() }))
-      .do(({ input }) => input);
+      .do((input) => input);
     const flow = workflow("fails", both.parallel({ a: hang({}), b: bail({}) }));
     const { wf } = await launch(flow);
     await expect(wf.run()).rejects.toThrow("boom");
@@ -367,7 +374,7 @@ describe("trees", () => {
   it("a rejected launch registers no run scope", async () => {
     const typed = step("typed")
       .input(z.object({ n: z.number() }))
-      .do(({ input }) => input.n);
+      .do((input) => input.n);
     await expect(
       factoryFor(named(typed), () => bindings, scopes)({ n: "x" }, undefined)
     ).rejects.toThrow(TYPED_INPUT);
@@ -397,7 +404,7 @@ describe("trees", () => {
   it("parses launch input once, so a transform sees the raw value", async () => {
     const coerce = step("coerce")
       .input(z.object({ n: z.string().transform(Number) }))
-      .do(({ input }) => ({ n: input.n, type: typeof input.n }));
+      .do((input) => ({ n: input.n, type: typeof input.n }));
     await expect((await launch(coerce, { n: "2" })).wf.run()).resolves.toEqual({
       n: 2,
       type: "number",
@@ -411,9 +418,10 @@ describe("step config", () => {
     const slow = step("slow")
       .config({ timeout: 30 })
       .do(
-        ({ signal }) =>
+        () =>
           new Promise((resolve) => {
-            signal.addEventListener("abort", () => {
+            const { signal } = run;
+            signal?.addEventListener("abort", () => {
               seen = signal.reason;
               resolve("too late");
             });

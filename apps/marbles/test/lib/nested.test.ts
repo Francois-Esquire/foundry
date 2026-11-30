@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { step } from "~/authoring/builder";
+import { feed } from "~/authoring/feed";
+import { run } from "~/authoring/run";
 import type { Engine } from "~/lib/engine";
 import { startEngine } from "../helpers/engine";
 
@@ -46,11 +48,11 @@ it("nested calls share run identity, reporting, streaming, and suspension", asyn
         }),
       })
     )
-    .do(async ({ ask, input, report, run, stream }) => {
-      report.result({ title: "Nested result" });
-      stream.write("nested output");
+    .do(async (input) => {
+      feed.result({ title: "Nested result" });
+      run.stream.write("nested output");
       return {
-        answer: await ask.question({ title: "Continue child?" }),
+        answer: await run.ask.question({ title: "Continue child?" }),
         input: input.value,
         path: run.path,
         run: run.id,
@@ -93,9 +95,9 @@ it("nested calls share run identity, reporting, streaming, and suspension", asyn
 it("a parent timeout aborts and settles a nested body", async () => {
   let stopped = false;
   const child = step("waiting-child").do(
-    ({ signal }) =>
+    () =>
       new Promise<void>((resolve) => {
-        signal.addEventListener(
+        run.signal?.addEventListener(
           "abort",
           () => {
             stopped = true;
@@ -118,8 +120,8 @@ it("a parent timeout aborts and settles a nested body", async () => {
 it("nested questions recover in the parent run after a restart", async () => {
   const state = await mkdtemp(join(tmpdir(), "marbles-nested-"));
   try {
-    const child = step("recover-child").do(({ ask }) =>
-      ask.question({ title: "Recover child?" })
+    const child = step("recover-child").do(() =>
+      run.ask.question({ title: "Recover child?" })
     );
     const parent = step("recover-parent").do(() => child.run());
     const first = await startEngine({
@@ -163,8 +165,8 @@ it("parallel nested calls resume from the checkpoint, running again a sibling th
     await gate;
     return "slow";
   });
-  const asks = step("asking-nested").do(({ ask }) =>
-    ask.question({ title: "Parallel child?" })
+  const asks = step("asking-nested").do(() =>
+    run.ask.question({ title: "Parallel child?" })
   );
   const parent = step("parallel-parent").do(() =>
     Promise.all([slow.run(), asks.run()])
@@ -193,9 +195,9 @@ it("a failing nested sibling stops the others before returning the failure", asy
   });
   let stopped = false;
   const slow = step("cancel-nested").do(
-    ({ signal }) =>
+    () =>
       new Promise<void>((resolve) => {
-        signal.addEventListener(
+        run.signal?.addEventListener(
           "abort",
           () => {
             stopped = true;
@@ -225,7 +227,7 @@ it("a failing nested sibling stops the others before returning the failure", asy
 it("answers parallel child questions at their own step paths", async () => {
   const asks = step("parallel-question")
     .input(z.object({ title: z.string() }))
-    .do(({ ask, input }) => ask.question({ title: input.title }));
+    .do((input) => run.ask.question({ title: input.title }));
   const twoQuestions = step("two-questions").do(() =>
     Promise.all([
       asks.run({ title: "First child?" }),
@@ -255,11 +257,11 @@ it("answers parallel child questions at their own step paths", async () => {
 
 it("pauses and resumes a parent while a dynamic child is running", async () => {
   let calls = 0;
-  const child = step("pausable-child").do(async ({ signal }) => {
+  const child = step("pausable-child").do(async () => {
     calls += 1;
     if (calls === 1) {
       await new Promise<void>((resolve) =>
-        signal.addEventListener("abort", () => resolve(), { once: true })
+        run.signal?.addEventListener("abort", () => resolve(), { once: true })
       );
     }
     return "resumed";

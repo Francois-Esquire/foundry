@@ -92,7 +92,7 @@ it("persists declarative records, keeps stable ids and restores enabled state", 
   const state = temp();
   const target = step("target")
     .input(z.object({ value: z.number() }))
-    .do(({ input }) => input.value);
+    .do((input) => input.value);
   const service = await serviceAt(state, [target]);
   const spec = {
     at: "1h",

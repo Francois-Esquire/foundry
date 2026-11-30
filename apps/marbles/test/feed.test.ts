@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Artifacts } from "@foundry/artifacts";
 import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
-import { step } from "@foundry.sh/marbles";
+import { feed, run, step } from "@foundry.sh/marbles";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { localFeedPayload } from "~/host/feed-media";
@@ -80,9 +80,9 @@ describe("feed posts", () => {
 
 describe("feed store", () => {
   it("publishes an Artifact per key and updates it when the key repeats", async () => {
-    const feed = openFeed(join(root, "artifacts"), workspace());
+    const store = openFeed(join(root, "artifacts"), workspace());
     const source = { definition: "summary", path: ["summary"], runId: "rn-1" };
-    const first = await feed.publisher.publish(
+    const first = await store.publisher.publish(
       {
         body: "draft",
         key: "report",
@@ -92,7 +92,7 @@ describe("feed store", () => {
       },
       source
     );
-    const second = await feed.publisher.publish(
+    const second = await store.publisher.publish(
       {
         body: "final",
         key: "report",
@@ -104,7 +104,7 @@ describe("feed store", () => {
     );
     expect(second).toBe(first);
 
-    const entries = await feed.read();
+    const entries = await store.read();
     expect(entries).toHaveLength(1);
     expect(entries[0]).toMatchObject({
       body: "# Final\n\nfinal\n",
@@ -121,8 +121,8 @@ describe("feed store", () => {
     const clip = join(root, "clip.mp4");
     await writeFile(chart, PNG);
     await writeFile(clip, "not really a video");
-    const feed = openFeed(join(root, "artifacts"), workspace());
-    await feed.publisher.publish(
+    const store = openFeed(join(root, "artifacts"), workspace());
+    await store.publisher.publish(
       {
         body: "![chart](media/chart.png)",
         key: "chart",
@@ -134,7 +134,7 @@ describe("feed store", () => {
     );
     await rm(chart);
 
-    const [entry] = await feed.read();
+    const [entry] = await store.read();
     expect(entry?.media.map(({ kind, path }) => ({ kind, path }))).toEqual([
       { kind: "image", path: "media/chart.png" },
       { kind: "video", path: "media/clip.mp4" },
@@ -179,8 +179,8 @@ describe("engine", () => {
     const store = openFeed(undefined, workspace());
     const summarize = step("summarize")
       .input(z.object({ text: z.string() }))
-      .do(({ input, report }) => {
-        report.result({ body: input.text, key: "summary", title: "Summary" });
+      .do((input) => {
+        feed.result({ body: input.text, key: "summary", title: "Summary" });
         return input.text;
       });
     const engine = await engineOver(store, {
@@ -211,8 +211,8 @@ describe("questions", () => {
     const store = openFeed(undefined, workspace());
     const deploy = step("deploy")
       .input(z.object({ version: z.string() }))
-      .do(async ({ ask, input }) => {
-        const answer = await ask.question({
+      .do(async (input) => {
+        const answer = await run.ask.question({
           body: `Deploy ${input.version}?`,
           choices: ["yes", "no"],
           key: "confirm",

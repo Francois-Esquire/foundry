@@ -22,8 +22,8 @@ afterEach(async () => {
 
 test("a step definition that only ran inside another workflow says where its usage counts, instead of only 'no usage recorded'", async () => {
   const reviewer = agent({ name: "reviewer", prompt: "Review." });
-  const shared = step("shared").do(async ({ agents }) => {
-    const session = await agents.session(reviewer);
+  const shared = step("shared").do(async () => {
+    const session = await reviewer.session();
     return (await session.generate("shared")).text;
   });
   const flow = workflow("flow").do(() => shared({}));

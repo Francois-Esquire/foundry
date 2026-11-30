@@ -28,14 +28,14 @@ it("delivers a loaded module's observers of every word the facts of a step's wor
   await writeFile(
     source,
     `import { appendFileSync } from "node:fs";
-import { agent, artifact, observe, runs, sandbox, step, tasks, workflow, workspace } from "@foundry.sh/marbles";
+import { agent, artifact, observe, run, sandbox, step, tasks, workflow, workspace } from "@foundry.sh/marbles";
 const log = (line) => {
   appendFileSync(${JSON.stringify(seen)}, line + "\\n");
   globalThis.observed?.();
 };
 export const runFacts = observe(workflow, async function runFacts(fact) {
-  const run = await runs.get(fact.runId);
-  log("runs " + fact.type + " " + run?.name + " " + run?.status);
+  const view = await run.get(fact.runId);
+  log("runs " + fact.type + " " + view?.name + " " + view?.status);
 }, { types: ["run.completed"] });
 export const artifactFacts = observe(artifact, function artifactFacts(fact) {
   log("artifacts " + fact.type);
@@ -47,7 +47,7 @@ export const sandboxFacts = observe(sandbox, () => undefined, { name: "sandboxFa
 export const workspaceFacts = observe(workspace, () => undefined, { name: "workspaceFacts" });
 export const sessionFacts = observe(agent, () => undefined, { name: "sessionFacts" });
 export const notes = artifact({ name: "notes", type: "text/markdown" });
-export const write = step("write").do(async ({ run }) => {
+export const write = step("write").do(async () => {
   await tasks.create({ title: "from a step" });
   await notes.write({ "a.md": "# A" });
   return run.id;

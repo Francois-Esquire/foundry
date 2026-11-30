@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { step } from "~/authoring/builder";
 import type { CollectInput } from "~/authoring/catalog";
+import { run } from "~/authoring/run";
 import type { Engine } from "~/lib/engine";
 import { startEngine } from "../helpers/engine";
 
@@ -69,7 +70,7 @@ describe("command steps", () => {
   it("takes argv from a function", async () => {
     const listed = step("listed")
       .input(z.object({ words: z.array(z.string()) }))
-      .exec(({ input }) => ["echo", ...input.words]);
+      .exec((input) => ["echo", ...input.words]);
     const host = await start([listed]);
     await expect(
       host.run("listed", { words: ["one", "two"] })
@@ -93,8 +94,8 @@ describe("command steps", () => {
 
 describe("a body's exec", () => {
   it("runs a command from a body with the same rules", async () => {
-    const body = step("body").do(async ({ exec }) => {
-      const { stdout } = await exec(["echo", "$HOME is not expanded"]);
+    const body = step("body").do(async () => {
+      const { stdout } = await run.exec(["echo", "$HOME is not expanded"]);
       return stdout.trim();
     });
     const host = await start([body]);

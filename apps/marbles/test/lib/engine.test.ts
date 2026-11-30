@@ -5,7 +5,9 @@ import { MemorySessionStore } from "@foundry/agents/store/memory";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { step, workflow } from "~/authoring/builder";
+import { feed } from "~/authoring/feed";
 import { agent } from "~/authoring/resources";
+import { run } from "~/authoring/run";
 import type { FeedEntrySnapshot } from "~/lib/feed/read";
 
 import { bindMock } from "../helpers/bindings";
@@ -42,13 +44,13 @@ async function openEntry(
 
 describe("lib2 through the engine", () => {
   it("suspends on an approval, resumes on the answer, and settles the run scope", async () => {
-    const release = step("release").do(async ({ ask, report, run }) => {
-      report.milestone({ title: "Ready to release" });
-      const { approved, note } = await ask.approval({
+    const release = step("release").do(async () => {
+      feed.milestone({ title: "Ready to release" });
+      const { approved, note } = await run.ask.approval({
         body: "Ship v2?",
         title: "Release v2",
       });
-      report.result({ body: approved ? "shipped" : "held", title: "Outcome" });
+      feed.result({ body: approved ? "shipped" : "held", title: "Outcome" });
       return { approved, note, run: run.id };
     });
     const store = openFeed(undefined, { id: "ws", root });
@@ -119,14 +121,14 @@ describe("lib2 through the engine", () => {
     const reviewer = agent({ prompt: "Review." });
     const bodies: number[] = [];
     const define = () =>
-      step("release").do(async ({ agents, ask, report, run }) => {
-        bodies.push(run.session.id.length);
-        const session = await agents.session(reviewer);
-        const { approved } = await ask.approval({ title: "Release v2" });
-        report.result({
+      step("release").do(async () => {
+        bodies.push(run.session?.id.length ?? 0);
+        const session = await agent.session(reviewer);
+        const { approved } = await run.ask.approval({ title: "Release v2" });
+        feed.result({
           body: JSON.stringify({
             approved,
-            runSession: run.session.id,
+            runSession: run.session?.id,
             session: session.ref.id,
           }),
           title: "Outcome",
@@ -208,7 +210,7 @@ describe("lib2 through the engine", () => {
     });
     const done = await openEntry(
       async () =>
-        (await two.runs()).map((run) => ({ status: run.status })) as never,
+        (await two.runs()).map((entry) => ({ status: entry.status })) as never,
       (entry) => (entry as unknown as { status: string }).status === "complete"
     );
     expect(done).toBeDefined();
@@ -225,15 +227,16 @@ describe("lib2 through the engine", () => {
     const feedRoot = join(root, "feed");
     let held: (() => void) | undefined;
     const define = () => [
-      step("release").do(async ({ ask }) => {
-        const { approved } = await ask.approval({ title: "Release v2" });
+      step("release").do(async () => {
+        const { approved } = await run.ask.approval({ title: "Release v2" });
         return approved;
       }),
       step("linger").do(
-        ({ signal }) =>
+        () =>
           new Promise<void>((resolve, reject) => {
             held = resolve;
-            signal.addEventListener("abort", () => reject(signal.reason), {
+            const { signal } = run;
+            signal?.addEventListener("abort", () => reject(signal.reason), {
               once: true,
             });
           })
@@ -267,7 +270,7 @@ describe("lib2 through the engine", () => {
     expect(held).toBeDefined();
     expect(await lingered).toBeInstanceOf(Error);
     const statuses = new Map(
-      (await one.runs()).map((run) => [run.id, run.status])
+      (await one.runs()).map((entry) => [entry.id, entry.status])
     );
     expect(statuses.get(running.id)).toBe("cancelled");
     expect(statuses.get(suspended.id)).toBe("suspended");
@@ -291,13 +294,13 @@ describe("lib2 through the engine", () => {
     await two.answer(question.id, "reject");
     const done = await openEntry(
       async () =>
-        (await two.runs()).map((run) => ({
-          id: run.id,
-          status: run.status,
+        (await two.runs()).map((entry) => ({
+          id: entry.id,
+          status: entry.status,
         })) as never,
       (entry) => {
-        const run = entry as unknown as { id: string; status: string };
-        return run.id === suspended.id && run.status === "complete";
+        const item = entry as unknown as { id: string; status: string };
+        return item.id === suspended.id && item.status === "complete";
       }
     );
     expect(done).toBeDefined();
@@ -311,7 +314,7 @@ describe("lib2 through the engine", () => {
     const state = join(root, "state");
     const feedRoot = join(root, "feed");
     const release = step("release").do(
-      async ({ ask }) => (await ask.approval({ title: "Go?" })).approved
+      async () => (await run.ask.approval({ title: "Go?" })).approved
     );
     const feedOne = openFeed(feedRoot, { id: "ws", root });
     const one = await startEngine({
@@ -342,7 +345,7 @@ describe("lib2 through the engine", () => {
       artifacts: openFeed(feedRoot, { id: "ws", root }).artifacts,
       collect: [
         step("release").do(
-          async ({ ask }) => (await ask.approval({ title: "Go?" })).approved
+          async () => (await run.ask.approval({ title: "Go?" })).approved
         ),
       ],
       print: () => undefined,
@@ -357,7 +360,7 @@ describe("lib2 through the engine", () => {
       askable: true,
       collect: [
         step("ship").do(
-          async ({ ask }) => (await ask.approval({ title: "Go?" })).approved
+          async () => (await run.ask.approval({ title: "Go?" })).approved
         ),
       ],
       print: () => undefined,
@@ -383,15 +386,16 @@ describe("lib2 through the engine", () => {
       release = resolve;
     });
     const attempts: string[] = [];
-    const review = step("review").do(async ({ agents, signal, stream }) => {
-      const session = await agents.session(reviewer);
+    const review = step("review").do(async () => {
+      const session = await agent.session(reviewer);
       attempts.push(session.ref.id);
       const reply = await session.generate("look at the tests");
-      stream.write("waiting\n");
+      run.stream.write("waiting\n");
+      const { signal } = run;
       await Promise.race([
         gate,
         new Promise((_, reject) => {
-          signal.addEventListener("abort", () => reject(signal.reason), {
+          signal?.addEventListener("abort", () => reject(signal.reason), {
             once: true,
           });
         }),
@@ -409,8 +413,8 @@ describe("lib2 through the engine", () => {
       openEntry(
         async () =>
           (await engine.runs())
-            .filter((run) => run.id === launched.id)
-            .map((run) => ({ status: run.status })) as never,
+            .filter((entry) => entry.id === launched.id)
+            .map((entry) => ({ status: entry.status })) as never,
         (entry) => (entry as unknown as { status: string }).status === wanted
       );
     await openEntry(
@@ -449,8 +453,8 @@ describe("lib2 through the engine", () => {
     const started = new Promise<void>((resolve) => {
       stop = resolve;
     });
-    const child = step("child").do(async ({ agents, signal }) => {
-      const session = await agents.session(reviewer);
+    const child = step("child").do(async () => {
+      const session = await agent.session(reviewer);
       turns += 1;
       const turn = session.generate(turns === 1 ? "count slowly" : "again");
       if (turns === 1) {
@@ -458,12 +462,12 @@ describe("lib2 through the engine", () => {
         stop?.();
       }
       const reply = await turn;
-      after.push(signal.aborted ? "ran while aborted" : "ran");
+      after.push(run.signal?.aborted ? "ran while aborted" : "ran");
       return reply.text;
     });
     const parent = step("parent")
       .input(z.object({ text: z.string() }))
-      .do(({ input }) => input.text.toUpperCase());
+      .do((input) => input.text.toUpperCase());
     const flow = workflow("flow", parent({ text: child({}) }));
     const engine = await startEngine({
       ...mock.instances,
@@ -477,7 +481,9 @@ describe("lib2 through the engine", () => {
     const suspended = await openEntry(
       async () =>
         (await engine.runs())
-          .filter((run) => run.id === launched.id && run.status === "suspended")
+          .filter(
+            (entry) => entry.id === launched.id && entry.status === "suspended"
+          )
           .map(() => ({})) as never,
       () => true
     );
@@ -497,12 +503,13 @@ describe("lib2 through the engine", () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const gated = step("gated").do(async ({ ask, signal }) => {
-      const { approved } = await ask.approval({ title: "Go?" });
+    const gated = step("gated").do(async () => {
+      const { approved } = await run.ask.approval({ title: "Go?" });
+      const { signal } = run;
       await Promise.race([
         gate,
         new Promise((_, reject) => {
-          signal.addEventListener("abort", () => reject(signal.reason), {
+          signal?.addEventListener("abort", () => reject(signal.reason), {
             once: true,
           });
         }),
@@ -552,8 +559,8 @@ describe("lib2 through the engine", () => {
     const define = () => {
       const tally = step("tally")
         .input(z.object({ n: z.number() }))
-        .do(async ({ ask, input }) => {
-          await ask.approval({ title: "Count?" });
+        .do(async (input) => {
+          await run.ask.approval({ title: "Count?" });
           return input.n;
         });
       return [tally, workflow("counting").do(() => tally({}, { n: seed }))];
@@ -568,9 +575,9 @@ describe("lib2 through the engine", () => {
     });
     const launched = await one.launch<number>("counting", {});
     launched.result.catch(() => undefined);
-    const feed = openFeed(feedRoot, { id: "ws", root });
+    const store = openFeed(feedRoot, { id: "ws", root });
     const question = await openEntry(
-      feed.read,
+      store.read,
       (entry) => entry.input?.status === "open"
     );
     await one.stop();
@@ -596,8 +603,10 @@ describe("lib2 through the engine", () => {
     const done = await openEntry(
       async () =>
         (await two.runs())
-          .filter((run) => run.id === launched.id && run.status === "complete")
-          .map((run) => ({ output: run.output })) as never,
+          .filter(
+            (entry) => entry.id === launched.id && entry.status === "complete"
+          )
+          .map((entry) => ({ output: entry.output })) as never,
       () => true
     );
     expect((done as unknown as { output: number }).output).toBe(1);
@@ -607,7 +616,7 @@ describe("lib2 through the engine", () => {
 
   it("cancelling a suspended run closes its question", async () => {
     const release = step("release").do(
-      async ({ ask }) => (await ask.approval({ title: "Go?" })).approved
+      async () => (await run.ask.approval({ title: "Go?" })).approved
     );
     const store = openFeed(undefined, { id: "ws", root });
     const engine = await startEngine({
@@ -649,7 +658,7 @@ describe("lib2 through the engine", () => {
           }),
         })
       )
-      .do(({ input }) => input.n);
+      .do((input) => input.n);
     const engine = await startEngine({
       collect: [typed],
       print: () => undefined,
@@ -666,9 +675,10 @@ describe("lib2 through the engine", () => {
 
   it("cancels one run", async () => {
     const wait = step("wait").do(
-      ({ signal }) =>
+      () =>
         new Promise((_, reject) => {
-          signal.addEventListener("abort", () => reject(signal.reason), {
+          const { signal } = run;
+          signal?.addEventListener("abort", () => reject(signal.reason), {
             once: true,
           });
         })
@@ -687,9 +697,9 @@ describe("lib2 through the engine", () => {
 
   it("records a cancelled run as cancelled when its body rejects with its own error", async () => {
     const wait = step("wait").do(
-      ({ signal }) =>
+      () =>
         new Promise((_, reject) => {
-          signal.addEventListener(
+          run.signal?.addEventListener(
             "abort",
             () => reject(new Error("aborted inside")),
             { once: true }
@@ -714,17 +724,17 @@ describe("lib2 through the engine", () => {
 
   it("a parallel child that asks suspends the run and its sibling finishes", async () => {
     const sibling: string[] = [];
-    const asks = step("asks").do(async ({ ask }) =>
-      (await ask.approval({ title: "Go?" })).approved ? "yes" : "no"
+    const asks = step("asks").do(async () =>
+      (await run.ask.approval({ title: "Go?" })).approved ? "yes" : "no"
     );
-    const slow = step("slow").do(async ({ signal }) => {
+    const slow = step("slow").do(async () => {
       await new Promise((resolve) => setTimeout(resolve, 30));
-      sibling.push(signal.aborted ? "aborted" : "done");
+      sibling.push(run.signal?.aborted ? "aborted" : "done");
       return "slow";
     });
     const both = step("both")
       .input(z.object({ a: z.string(), b: z.string() }))
-      .do(({ input }) => `${input.a}+${input.b}`);
+      .do((input) => `${input.a}+${input.b}`);
     const pair = workflow("pair", both.parallel({ a: asks({}), b: slow({}) }));
     const store = openFeed(undefined, { id: "ws", root });
     const engine = await startEngine({

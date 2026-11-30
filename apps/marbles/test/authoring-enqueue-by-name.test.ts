@@ -5,7 +5,7 @@ import { DEFAULT_POOL } from "@foundry/queue";
 import {
   monitor,
   observe,
-  runs,
+  run,
   step,
   tasks,
   workflow,
@@ -116,7 +116,7 @@ describe("step.enqueue(name) and workflow.enqueue(name)", () => {
   it("launches the step or workflow the workspace declares by that name, with the input it is given", async () => {
     const build = step("by-name-build")
       .input(z.object({ ref: z.string() }))
-      .do(({ input }) => `built ${input.ref}`);
+      .do((input) => `built ${input.ref}`);
     const leaf = step("by-name-leaf").do(() => "leaf");
     const flow = workflow("by-name-flow", () => leaf());
     const engine = host({ collect: { build, flow, leaf } });
@@ -124,10 +124,10 @@ describe("step.enqueue(name) and workflow.enqueue(name)", () => {
 
     const built = await step.enqueue<string>("by-name-build", { ref: "main" });
     await expect(built.result).resolves.toBe("built main");
-    expect((await runs.get(built.id))?.name).toBe("by-name-build");
+    expect((await run.get(built.id))?.name).toBe("by-name-build");
     const flowed = await workflow.enqueue("by-name-flow");
     await expect(flowed.result).resolves.toBe("leaf");
-    expect((await runs.get(flowed.id))?.name).toBe("by-name-flow");
+    expect((await run.get(flowed.id))?.name).toBe("by-name-flow");
   });
 
   it("refuses a blank name, a name the workspace does not declare, a monitor's key, and the other kind", async () => {
@@ -158,7 +158,7 @@ describe("step.enqueue(name) and workflow.enqueue(name)", () => {
     let bodies = 0;
     const build = step("by-name-keyed")
       .input(z.object({ ref: z.string() }))
-      .do(({ input }) => {
+      .do((input) => {
         bodies += 1;
         return `built ${input.ref}`;
       });
@@ -208,7 +208,7 @@ describe("step.enqueue(name) and workflow.enqueue(name)", () => {
     let deliveries = 0;
     const review = step("by-name-review")
       .input(z.object({ title: z.string() }))
-      .do(({ input }) => {
+      .do((input) => {
         bodies += 1;
         return `reviewed ${input.title}`;
       });
@@ -239,7 +239,7 @@ describe("step.enqueue(name) and workflow.enqueue(name)", () => {
     await engine.start();
 
     const created = await tasks.create({ title: "first" });
-    const run = await vi.waitFor(
+    const runId = await vi.waitFor(
       async () => {
         const saved = (await tasks.get(created.id))?.metadata?.run;
         expect(saved).toBeTypeOf("string");
@@ -247,9 +247,9 @@ describe("step.enqueue(name) and workflow.enqueue(name)", () => {
       },
       { timeout: 5000 }
     );
-    expect(launched).toEqual([run, run]);
+    expect(launched).toEqual([runId, runId]);
     await vi.waitFor(async () =>
-      expect((await runs.get(run))?.output).toBe("reviewed first")
+      expect((await run.get(runId))?.output).toBe("reviewed first")
     );
     expect(bodies).toBe(1);
   });
@@ -261,10 +261,10 @@ describe("step.enqueue(name) and workflow.enqueue(name)", () => {
       children += 1;
       return "child";
     });
-    const parent = step("by-name-parent").do(async ({ ask }) => {
+    const parent = step("by-name-parent").do(async () => {
       bodies += 1;
       const launched = await step.enqueue<string>("by-name-child");
-      await ask.question({ title: "Continue?" });
+      await run.ask.question({ title: "Continue?" });
       return { id: launched.id, value: await launched.result };
     });
     const engine = unhosted({ askable: true, collect: { child, parent } });
@@ -278,7 +278,7 @@ describe("step.enqueue(name) and workflow.enqueue(name)", () => {
     expect(outcome.value).toBe("child");
     expect(engine.executions.get(outcome.id)?.name).toBe("by-name-child");
     expect(
-      engine.executions.list().filter((run) => run.name === "by-name-child")
+      engine.executions.list().filter((entry) => entry.name === "by-name-child")
     ).toHaveLength(1);
   });
 
@@ -352,9 +352,9 @@ describe("step.enqueue(name) and workflow.enqueue(name)", () => {
     await vi.waitFor(() => {
       const children = engine.executions
         .list()
-        .filter((run) => run.name === "by-name-failing");
+        .filter((entry) => entry.name === "by-name-failing");
       expect(children).toHaveLength(2);
-      expect(children.every((run) => run.status === "failed")).toBe(true);
+      expect(children.every((entry) => entry.status === "failed")).toBe(true);
     });
   });
 

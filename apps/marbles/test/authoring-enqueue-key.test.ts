@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import { observe, runs, step, tasks, workflow } from "@foundry.sh/marbles";
+import { observe, run, step, tasks, workflow } from "@foundry.sh/marbles";
 import {
   afterAll,
   afterEach,
@@ -62,7 +62,7 @@ describe(".enqueue(input, { key })", () => {
     let bodies = 0;
     const build = step("keyed-build")
       .input(z.object({ ref: z.string() }))
-      .do(async ({ input }) => {
+      .do(async (input) => {
         bodies += 1;
         await release.promise;
         return `built ${input.ref}`;
@@ -83,7 +83,7 @@ describe(".enqueue(input, { key })", () => {
     await expect(after.result).resolves.toBe("built main");
     expect(bodies).toBe(1);
     expect(
-      engine.executions.list().filter((run) => run.name === "keyed-build")
+      engine.executions.list().filter((entry) => entry.name === "keyed-build")
     ).toHaveLength(1);
 
     const other = await build.enqueue({ ref: "next" }, { key: "task-2" });
@@ -129,7 +129,7 @@ describe(".enqueue(input, { key })", () => {
     let deliveries = 0;
     const review = step("keyed-review")
       .input(z.object({ title: z.string() }))
-      .do(({ input }) => {
+      .do((input) => {
         bodies += 1;
         return `reviewed ${input.title}`;
       });
@@ -159,7 +159,7 @@ describe(".enqueue(input, { key })", () => {
     await engine.start();
 
     const created = await tasks.create({ title: "first" });
-    const run = await vi.waitFor(
+    const runId = await vi.waitFor(
       async () => {
         const saved = (await tasks.get(created.id))?.metadata?.run;
         expect(saved).toBeTypeOf("string");
@@ -168,9 +168,9 @@ describe(".enqueue(input, { key })", () => {
       { timeout: 5000 }
     );
     expect(deliveries).toBe(2);
-    expect(launched).toEqual([run, run]);
+    expect(launched).toEqual([runId, runId]);
     await vi.waitFor(async () =>
-      expect((await runs.get(run))?.output).toBe("reviewed first")
+      expect((await run.get(runId))?.output).toBe("reviewed first")
     );
     expect(bodies).toBe(1);
   });
@@ -179,7 +179,7 @@ describe(".enqueue(input, { key })", () => {
     const definitions = () =>
       step("keyed-handover")
         .input(z.object({ ref: z.string() }))
-        .do(({ input }) => `built ${input.ref}`);
+        .do((input) => `built ${input.ref}`);
     const state = machine.workspace();
     const before = definitions();
     const first = host(state, [before]);
@@ -196,7 +196,9 @@ describe(".enqueue(input, { key })", () => {
     expect(again.id).toBe(launched.id);
     await expect(again.result).resolves.toBe("built a");
     expect(
-      second.executions.list().filter((run) => run.name === "keyed-handover")
+      second.executions
+        .list()
+        .filter((entry) => entry.name === "keyed-handover")
     ).toHaveLength(1);
   });
 
@@ -208,7 +210,7 @@ describe(".enqueue(input, { key })", () => {
     const declare = () => ({
       build: step("keyed-remote")
         .input(z.object({ ref: z.string() }))
-        .do(async ({ input }) => {
+        .do(async (input) => {
           okBodies += 1;
           await release.promise;
           return `remote ${input.ref}`;
@@ -377,7 +379,7 @@ it("stop() before start() does not poison later nonlocal result lookups", async 
   await expect(
     owner
       .enqueueDefinition<string>(childA, {}, { key: "pre-stop" })
-      .then((run) => run.result)
+      .then((entry) => entry.result)
   ).resolves.toBe("ready");
 
   const childB = step("pre-stop-child").do(() => "unused");

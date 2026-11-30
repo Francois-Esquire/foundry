@@ -1,4 +1,4 @@
-import { schedule, step, workflow } from "@foundry.sh/marbles";
+import { feed, schedule, step, workflow } from "@foundry.sh/marbles";
 import { Catalog } from "@foundry.sh/marbles/lib";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { describe, expect, it } from "vitest";
@@ -30,7 +30,7 @@ describe("definitions", () => {
   it("register by name and list in the catalog with their kind", () => {
     const shout = step("shout")
       .input(text)
-      .do(({ input }) => input.text.toUpperCase());
+      .do((input) => input.text.toUpperCase());
     const loud = workflow("loud", shout({}, { text: "hi" }));
     const collected = Catalog.collect([shout, loud]);
     expect(collected.definitions.get("shout")).toBe(shout);
@@ -58,7 +58,7 @@ describe("definitions", () => {
     };
     const opaqueStep = step("opaque")
       .input(opaque)
-      .do(({ input }) => input.n);
+      .do((input) => input.n);
     const bare = step("bare").do(() => 1);
     expect(
       declared([opaqueStep, bare])
@@ -81,8 +81,8 @@ describe("definitions", () => {
   it("run a step body against the bindings it is given", async () => {
     const seen = step("seen")
       .input(text)
-      .do(({ input, log }) => {
-        log(input.text);
+      .do((input) => {
+        feed.log(input.text);
         return input.text;
       });
 
@@ -96,20 +96,20 @@ describe("definitions", () => {
     bindLog([]);
     const shout = step("shout")
       .input(text)
-      .do(({ input }) => input.text.toUpperCase());
+      .do((input) => input.text.toUpperCase());
     const bang = step()
       .input(z.object({ a: z.string() }))
-      .do(({ input }) => `${input.a}!`);
+      .do((input) => `${input.a}!`);
     const twice = workflow("twice")
       .input(text)
-      .do(({ input }) => bang({ a: shout({}, input) }));
+      .do((input) => bang({ a: shout({}, input) }));
     expect(twice.name).toBe("twice");
     await expect(launch(twice, { text: "hey" })).resolves.toBe("HEY!");
   });
 
   it("hand a body without an input schema an empty object, never null", async () => {
     bindLog([]);
-    const bare = step("bare").do(({ input }) => input);
+    const bare = step("bare").do((input) => input);
     await expect(launch(bare)).resolves.toEqual({});
     await expect(launch(bare, null)).resolves.toEqual({});
   });
@@ -117,7 +117,7 @@ describe("definitions", () => {
   it("schedule a definition, bare or locked, keyed by target and input", () => {
     const shout = step("shout")
       .input(text)
-      .do(({ input }) => input.text);
+      .do((input) => input.text);
     const s1 = schedule(shout({}, { text: "a" })).every("6h");
     const s2 = schedule(shout({}, { text: "a" })).every("30m");
     const s3 = schedule(shout({}, { text: "b" })).every("1h");
@@ -154,7 +154,7 @@ describe("definitions", () => {
   it("refuses a tree with children and a nameless target", () => {
     const shout = step("shout")
       .input(text)
-      .do(({ input }) => input.text);
+      .do((input) => input.text);
     const say = step("say").do(() => "x");
     expect(() => schedule(shout({ text: say({}) }))).toThrow(WRAP_PATTERN);
     const unnamed = schedule(step().do(() => 1)).every("1h");

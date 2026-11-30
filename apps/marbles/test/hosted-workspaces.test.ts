@@ -38,11 +38,11 @@ async function workspace(
 }
 
 function sourceText(name: string, tail = ""): string {
-  return `import { agent, monitor, observe, schedule, step, tasks } from "@foundry.sh/marbles";
+  return `import { agent, monitor, observe, run, schedule, step, tasks } from "@foundry.sh/marbles";
 export const helper = agent({ name: "helper", prompt: "Help ${name}." });
-export const build = step("build").do(async ({ exec }) => {
+export const build = step("build").do(async () => {
   await tasks.create({ title: "built ${name}" });
-  const { stdout } = await exec(["sh", "-c", "pwd -P; printf %s ${name}"]);
+  const { stdout } = await run.exec(["sh", "-c", "pwd -P; printf %s ${name}"]);
   return stdout;
 });
 export const dailyBuild = schedule(build).every("1d");
@@ -598,8 +598,8 @@ it("recovers each workspace on its own start, leaving what another workspace in 
   const a = await workspace(
     root,
     "alpha",
-    `export const hold = step("hold").do(async ({ exec }) => {
-  await exec(["sleep", "60"]);
+    `export const hold = step("hold").do(async () => {
+  await run.exec(["sleep", "60"]);
   return "held";
 });
 `

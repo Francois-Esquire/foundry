@@ -2,6 +2,7 @@ import { thisProcess } from "@foundry/lib/node/process-identity";
 import { Tasks } from "@foundry/tasks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { step } from "~/authoring/builder";
+import { run } from "~/authoring/run";
 import { setHost } from "~/authoring/runtime";
 import type { Engine } from "~/lib/engine";
 import { TASKS } from "~/lib/events/source";
@@ -80,35 +81,35 @@ describe("an engine that has begun to retire", () => {
       await observing.promise;
     });
     engine.define({
-      fn: async ({ signal }: { readonly signal: AbortSignal }) => {
+      fn: async () => {
         resumed.push("entered");
         await new Promise((resolve) =>
-          signal.addEventListener("abort", resolve)
+          run.signal?.addEventListener("abort", resolve)
         );
       },
       kind: "step",
       name: "paused",
     });
     await engine.start();
-    const run = await engine.launch("paused", {});
-    run.result.catch(() => undefined);
+    const launched = await engine.launch("paused", {});
+    launched.result.catch(() => undefined);
     await vi.waitFor(() => expect(resumed).toEqual(["entered"]));
-    expect(engine.pause(run.id, "paused", "hold")).toBe(true);
+    expect(engine.pause(launched.id, "paused", "hold")).toBe(true);
     await vi.waitFor(() =>
-      expect(engine.executions.get(run.id)?.status).toBe("suspended")
+      expect(engine.executions.get(launched.id)?.status).toBe("suspended")
     );
     await new Tasks({ store: engine.taskStore }).create({ title: "held" });
     await entered.promise;
     const retiring = engine.retire(successor());
     observing.resolve();
     await (await retiring).ended;
-    await engine.resume(run.id, "paused");
+    await engine.resume(launched.id, "paused");
     await vi.waitFor(() =>
-      expect(engine.executions.get(run.id)?.status).toBe("queued")
+      expect(engine.executions.get(launched.id)?.status).toBe("queued")
     );
     await vi.waitFor(async () =>
       expect(
-        (await engine.runs()).find((each) => each.id === run.id)?.status
+        (await engine.runs()).find((each) => each.id === launched.id)?.status
       ).toBe("queued")
     );
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -294,12 +295,12 @@ describe("an engine that has begun to retire", () => {
       },
     });
     engine.define({
-      fn: async ({ signal }: { readonly signal: AbortSignal }) => {
+      fn: async () => {
         const child = await engine.launch("child", {});
         child.result.catch(() => undefined);
         childLaunched.resolve(child.id);
         await new Promise((resolve) =>
-          signal.addEventListener("abort", resolve)
+          run.signal?.addEventListener("abort", resolve)
         );
       },
       kind: "step",
@@ -398,7 +399,7 @@ describe("an engine that has begun to retire", () => {
       engine.task({ name: "child", pool: "child", run: () => 42 });
       const inner = step("inner")
         .input(launching(engine, gate.promise, entered.resolve))
-        .do(({ input }) => input);
+        .do((input) => input);
       engine.define({
         kind: "workflow",
         name: "parent",
@@ -558,10 +559,10 @@ describe("an engine that has begun to retire", () => {
     const { ended } = await old.retire(successor());
     gate.resolve();
     expect(await outcome(parent.result)).toBe(42);
-    expect(old.executions.list().some((run) => run.name === "child")).toBe(
+    expect(old.executions.list().some((entry) => entry.name === "child")).toBe(
       true
     );
-    expect(next.executions.list().some((run) => run.name === "child")).toBe(
+    expect(next.executions.list().some((entry) => entry.name === "child")).toBe(
       false
     );
     await ended;

@@ -1,14 +1,14 @@
 import type { ChannelMessage } from "@foundry/workflows/channels";
-import { step } from "@foundry.sh/marbles";
+import { run, step } from "@foundry.sh/marbles";
 import { Catalog } from "@foundry.sh/marbles/lib";
 import { describe, expect, it } from "vitest";
 import { createEngine } from "~/create";
 
 describe("stream", () => {
   it("streams text and data from a step body to run subscribers", async () => {
-    const counting = step("counting").do(async ({ stream: output }) => {
-      output.write("one ");
-      await output.pipe(
+    const counting = step("counting").do(async () => {
+      run.stream.write("one ");
+      await run.stream.pipe(
         (async function* () {
           yield "two ";
           yield { done: true };

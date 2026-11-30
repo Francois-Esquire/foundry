@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { schedule, step, workflow } from "@foundry.sh/marbles";
+import { feed, run, schedule, step, workflow } from "@foundry.sh/marbles";
 import { Catalog } from "@foundry.sh/marbles/lib";
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -47,19 +47,19 @@ it("projects real nested runs, logs and trigger provenance, including restored h
   const dir = mkdtempSync(join(tmpdir(), "marbles-dashboard-"));
   const shout = step("shout")
     .input(text)
-    .do(({ input, log }) => {
-      log(`heard ${input.text}`);
+    .do((input) => {
+      feed.log(`heard ${input.text}`);
       return input.text.toUpperCase();
     });
   const bang = step()
     .input(z.object({ first: z.string() }))
-    .do(({ input, log }) => {
-      log(`heard ${input.first}!`);
+    .do((input) => {
+      feed.log(`heard ${input.first}!`);
       return `${input.first}!`;
     });
   const twice = workflow("twice")
     .input(text)
-    .do(({ input }) => bang({ first: shout({}, input) }));
+    .do((input) => bang({ first: shout({}, input) }));
   const s1 = schedule(twice({}, { text: "hi" })).every("1h");
   const s2 = schedule(twice({}, { text: "other" })).every("1d");
   const collected = Catalog.collect({
@@ -143,11 +143,11 @@ it("shows a running step and cancels it on shutdown without starting queued work
   let calls = 0;
   let aborted = false;
   const wait = step("wait").do(
-    ({ signal, log }) =>
+    () =>
       new Promise<void>((resolve) => {
         calls += 1;
-        log("waiting");
-        signal.addEventListener(
+        feed.log("waiting");
+        run.signal?.addEventListener(
           "abort",
           () => {
             aborted = true;
@@ -168,7 +168,8 @@ it("shows a running step and cancels it on shutdown without starting queued work
       .catch((error: unknown) => error);
     const snapshot = dashboardSnapshot(await engine.runs(), await view(engine));
     expect(
-      snapshot.runs.find((run) => run.triggerId === "watch")?.steps[0]?.status
+      snapshot.runs.find((entry) => entry.triggerId === "watch")?.steps[0]
+        ?.status
     ).toBe("running");
     await engine.stop({ cancel: true });
     expect(await result).toBeInstanceOf(Error);
@@ -176,7 +177,7 @@ it("shows a running step and cancels it on shutdown without starting queued work
     expect(aborted).toBe(true);
     expect(calls).toBe(1);
     expect(
-      (await engine.runs()).every((run) => run.status === "cancelled")
+      (await engine.runs()).every((entry) => entry.status === "cancelled")
     ).toBe(true);
     await expect(engine.run("wait", {})).rejects.toThrow("engine is stopping");
   } finally {
@@ -188,7 +189,7 @@ it("shows a suspended step as cancelled and keeps its completed prerequisite", a
   const prepare = step("prepare").do(() => "draft");
   const askForReview = step("ask-review")
     .input(z.object({ draft: z.string() }))
-    .do(({ ask, input }) => ask.question({ title: `Keep ${input.draft}?` }));
+    .do((input) => run.ask.question({ title: `Keep ${input.draft}?` }));
   const review = workflow("review").do(() =>
     askForReview({ draft: prepare({}) })
   );
@@ -198,13 +199,13 @@ it("shows a suspended step as cancelled and keeps its completed prerequisite", a
     collect: [prepare, askForReview, review],
   });
   try {
-    const run = await engine.launch("review", {});
-    const result = run.result.catch((error: unknown) => error);
+    const launched = await engine.launch("review", {});
+    const result = launched.result.catch((error: unknown) => error);
     await vi.waitFor(async () => {
       expect((await engine.runs())[0]?.status).toBe("suspended");
     });
 
-    await engine.cancel(run.id);
+    await engine.cancel(launched.id);
     expect(await result).toBeInstanceOf(Error);
     const records = await engine.runs();
     const [record] = records;
@@ -221,7 +222,7 @@ it("shows a suspended step as cancelled and keeps its completed prerequisite", a
     expect(runSteps(record)).toMatchObject(steps);
     const snapshot = dashboardSnapshot(records, await view(engine));
     expect(snapshot.runs[0]).toMatchObject({
-      id: run.id,
+      id: launched.id,
       status: "cancelled",
       steps,
       timing: { endedAt: expect.any(Number), startedAt: expect.any(Number) },

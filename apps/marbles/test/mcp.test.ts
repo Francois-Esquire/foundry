@@ -84,11 +84,11 @@ it("dispatches workflows and agents through the MCP tools, over a workspace a ho
 import { z } from ${JSON.stringify(schemaLibrary)};
 export const helper = agent({ name: "helper", prompt: "You help with tasks." });
 export const triage = observe(tasks, () => undefined, { name: "triage", types: ["tasks.changed"] });
-export const greet = step("greet").input(z.object({ name: z.string() })).do(({ input }) => {
+export const greet = step("greet").input(z.object({ name: z.string() })).do((input) => {
   console.error("workflow diagnostic");
   return { greeting: "Hello " + input.name };
 });
-export const greeting = workflow("greeting").input(z.object({ name: z.string() })).do(({ input }) => greet({}, input));`
+export const greeting = workflow("greeting").input(z.object({ name: z.string() })).do((input) => greet({}, input));`
   );
   const transport = new RecordedStdioTransport({
     args: ["--no-env-file", resolve("test/fixtures/mcp-host.ts"), source],
@@ -751,8 +751,8 @@ it("serves a workspace the Marbles process hosts, by default and by id", async (
     source,
     `import { step, workflow } from "@foundry.sh/marbles";
 import { z } from ${JSON.stringify(schemaLibrary)};
-export const greet = step("greet").input(z.object({ name: z.string() })).do(({ input }) => ({ greeting: "Hello " + input.name }));
-export const greeting = workflow("greeting").input(z.object({ name: z.string() })).do(({ input }) => greet({}, input));`
+export const greet = step("greet").input(z.object({ name: z.string() })).do((input) => ({ greeting: "Hello " + input.name }));
+export const greeting = workflow("greeting").input(z.object({ name: z.string() })).do((input) => greet({}, input));`
   );
   const transport = new RecordedStdioTransport({
     args: ["--no-env-file", resolve("src/cli.ts"), "mcp", "--source", source],

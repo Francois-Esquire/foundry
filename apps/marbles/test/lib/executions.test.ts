@@ -62,7 +62,7 @@ it.each(["anonymous", "registered"] as const)(
     const release = gate();
     const definition = (kind === "registered" ? step("direct") : step())
       .input(z.object({ n: z.number() }))
-      .do(async ({ input }) => {
+      .do(async (input) => {
         started.push(input.n);
         await release.opened;
         return input.n;

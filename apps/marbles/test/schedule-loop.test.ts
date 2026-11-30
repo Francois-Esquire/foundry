@@ -4,7 +4,7 @@ import {
   ScheduleDispatch,
   type Schedule as StoredSchedule,
 } from "@foundry/scheduling";
-import { monitor, step } from "@foundry.sh/marbles";
+import { monitor, run, step } from "@foundry.sh/marbles";
 import { Catalog } from "@foundry.sh/marbles/lib";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -253,7 +253,7 @@ describe("the schedule loop", { timeout: 20_000 }, () => {
     const again = await submitThrough(dispatcherFor());
     finish.resolve();
     expect(again).toEqual(first);
-    expect(engine.executions.list().map((run) => run.id)).toEqual([
+    expect(engine.executions.list().map((item) => item.id)).toEqual([
       first.jobId,
     ]);
   });
@@ -280,8 +280,12 @@ describe("the schedule loop", { timeout: 20_000 }, () => {
 
   it("cancels the runs it started when its cancel signal aborts", async () => {
     const started = Promise.withResolvers<void>();
-    const hold = step("hold").do(async ({ signal }) => {
+    const hold = step("hold").do(async () => {
       started.resolve();
+      const { signal } = run;
+      if (!signal) {
+        throw new Error("expected active run signal");
+      }
       await new Promise((resolve) =>
         signal.addEventListener("abort", resolve, { once: true })
       );
@@ -292,14 +296,12 @@ describe("the schedule loop", { timeout: 20_000 }, () => {
     await started.promise;
     await scheduler.stop();
     expect(
-      engine.executions.list().map((run) => [run.name, run.status])
+      engine.executions.list().map((item) => [item.name, item.status])
     ).toEqual([["hold", "cancelled"]]);
   });
 
   it("stops waiting for a run it started once that run is suspended, leaving it suspended", async () => {
-    const hold = step("hold").do(({ ask }) =>
-      ask.question({ title: "Go on?" })
-    );
+    const hold = step("hold").do(() => run.ask.question({ title: "Go on?" }));
     const engine = await startEngine({
       askable: true,
       collect: [hold],

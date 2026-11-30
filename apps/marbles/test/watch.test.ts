@@ -8,6 +8,7 @@ import { queueRuns } from "@foundry/queue/store/tables";
 import { eq } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
 import { Catalog } from "~/authoring/catalog";
+import { run } from "~/authoring/run";
 import { watchRun } from "~/cli/watch";
 import { executionScopes } from "~/database/executions";
 import { initializeDatabase } from "~/database/open";
@@ -62,9 +63,9 @@ it("uses real engine run IDs for agents and exposes their output to a separate C
   await engine.start();
   try {
     const started = await runs.start({ prompt: "Answer" });
-    expect((await engine.runs()).some((run) => run.id === started.runId)).toBe(
-      true
-    );
+    expect(
+      (await engine.runs()).some((item) => item.id === started.runId)
+    ).toBe(true);
     await vi.waitFor(async () =>
       expect((await runs.get(started.runId)).status).toBe("completed")
     );
@@ -92,11 +93,11 @@ it("records workflow stream output including the last chunk before completion", 
   const root = await mkdtemp(join(tmpdir(), "marbles-watch-workflow-"));
   const engine = testEngine({ state: join(root, "workspace") });
   engine.define({
-    fn: ({ stream }) => {
+    fn: () => {
       for (let index = 0; index < 100; index += 1) {
-        stream.write(`${index},`);
+        run.stream.write(`${index},`);
       }
-      stream.write("last chunk 🌿");
+      run.stream.write("last chunk 🌿");
       return "done";
     },
     kind: "step",
@@ -137,10 +138,14 @@ it.each(["failed", "cancelled"] as const)(
     const engine = testEngine({ state: join(root, "workspace") });
     const { promise: entered, resolve: enter } = Promise.withResolvers<void>();
     engine.define({
-      fn: async ({ signal, stream }) => {
-        stream.write("before ending");
+      fn: async () => {
+        run.stream.write("before ending");
         enter();
         if (status === "cancelled") {
+          const { signal } = run;
+          if (!signal) {
+            throw new Error("expected active run signal");
+          }
           await new Promise<void>((resolve) => {
             signal.addEventListener("abort", () => resolve(), { once: true });
           });
@@ -516,14 +521,14 @@ it("finds an unowned fresh queued run without an execution annex and watches it 
   const opened = await storedRun(root, { status: "queued" });
   try {
     const rows = await opened.database.select().from(queueRuns);
-    const run = rows.find((row) => row.id === "rn-test");
-    if (run?.body.state.kind !== "queued") {
+    const queued = rows.find((row) => row.id === "rn-test");
+    if (queued?.body.state.kind !== "queued") {
       throw new Error("expected a queued seed");
     }
-    const { owner: _owner, ...state } = run.body.state;
+    const { owner: _owner, ...state } = queued.body.state;
     await opened.database
       .update(queueRuns)
-      .set({ body: { ...run.body, state } })
+      .set({ body: { ...queued.body, state } })
       .where(eq(queueRuns.id, "rn-test" as Run["id"]));
     expect(await opened.database.select().from(marblesExecutions)).toEqual([]);
     expect(await executionScopes(opened.database, "rn-test")).toEqual([

@@ -5,12 +5,12 @@ import { prompt } from "@foundry/prompts";
 import type { RunStatus } from "@foundry/workflows/types";
 import type { Output } from "ai";
 import type { Catalog } from "~/authoring/catalog";
+import { activeRunSignal, writeRunStream } from "~/lib/definitions/context";
 import { AGENT_DEFINITION, AGENT_PROMPT } from "~/lib/definitions/handles";
 import type {
   AgentDefinition,
   AgentLike,
   AgentRoute,
-  Context,
   Session,
   SessionOptions,
   SessionRef,
@@ -242,17 +242,17 @@ export class BackgroundRuns {
       throw new Error(`reserved definition "${AGENT_DISPATCH}" already exists`);
     }
     engine.define({
-      fn: (context: Context<AgentInput>) => this.#dispatch(context),
+      fn: (input: AgentInput) => this.#dispatch(input),
       kind: "step",
       name: AGENT_DISPATCH,
     });
   }
 
-  async #dispatch({
-    input,
-    signal,
-    stream,
-  }: Context<AgentInput>): Promise<AgentResult> {
+  async #dispatch(input: AgentInput): Promise<AgentResult> {
+    const signal = activeRunSignal();
+    if (signal === null) {
+      throw new Error("agent dispatch requires an active run");
+    }
     const opened = this.#sessions.get(input.session.id);
     const session = opened ?? (await this.#reopen(input));
     const timeout = new AbortController();
@@ -266,7 +266,7 @@ export class BackgroundRuns {
     const turnSignal = AbortSignal.any([signal, timeout.signal]);
     try {
       const reply = await session.generate(input.prompt, {
-        onText: (text) => stream.write(text),
+        onText: (text) => writeRunStream(text),
         signal: turnSignal,
       });
       turnSignal.throwIfAborted();

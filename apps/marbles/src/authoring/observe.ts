@@ -9,6 +9,7 @@ import type {
   sandbox,
   workspace,
 } from "~/authoring/resources";
+import type { run } from "~/authoring/run";
 import { trackCreatedDeclaration } from "~/authoring/runtime";
 import { OBSERVER_META } from "~/lib/definitions/handles";
 import type { Fact, Handler, Observable, Source } from "~/lib/events/source";
@@ -29,7 +30,7 @@ export function observe<T extends Fact>(
   options?: ObserveOptions<T>
 ): Observer;
 export function observe(
-  source: typeof workflow,
+  source: typeof run | typeof workflow,
   handler: Handler<RunEvent>,
   options?: ObserveOptions<RunEvent>
 ): Observer;

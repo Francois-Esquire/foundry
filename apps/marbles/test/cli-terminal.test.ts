@@ -290,8 +290,8 @@ import { z } from ${JSON.stringify(ZOD)};
 export const tick = step("tick").do(() => { appendFileSync(${JSON.stringify(ticks)}, "tick\\n"); });
 export const tickSchedule = schedule(tick).every("1s");
 const message = z.object({ message: z.string(), enabled: z.boolean().default(false), count: z.number().default(0) });
-const echo = step("echo").input(message).do(({ input }) => { writeFileSync(${JSON.stringify(marker)}, JSON.stringify(input)); return input; });
-export const manual = workflow("manual").input(message).do(({ input }) => echo({}, input));
+const echo = step("echo").input(message).do((input) => { writeFileSync(${JSON.stringify(marker)}, JSON.stringify(input)); return input; });
+export const manual = workflow("manual").input(message).do((input) => echo({}, input));
 `
   );
   const terminal = openTestCli(testHome(), config, []);
@@ -485,7 +485,7 @@ test("trigger explains bad input in one line", () => {
     config,
     `import { schedule, step } from "@foundry.sh/marbles";
 import { z } from ${JSON.stringify(ZOD)};
-export const greet = step("greet").input(z.object({ name: z.string() })).do(({ input }) => input.name);
+export const greet = step("greet").input(z.object({ name: z.string() })).do((input) => input.name);
 export const greetSchedule = schedule(greet({}, { name: "Ada" })).every("1h");`
   );
   const runNow = (...args: string[]) =>

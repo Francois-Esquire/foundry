@@ -215,8 +215,8 @@ it("records a CLI harness's own tool events, and closes calls a turn left open",
 
 it("records a workflow step's agent turns on its run", async () => {
   const reviewer = agent({ prompt: "Review in private." });
-  const review = step("review").do(async ({ agents }) => {
-    const session = await agents.session(reviewer);
+  const review = step("review").do(async () => {
+    const session = await reviewer.session();
     return (await session.generate("look at the private tests")).text;
   });
   const engine = testEngine({

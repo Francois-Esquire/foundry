@@ -53,7 +53,7 @@ describe("step.enqueue(name) in a script no workspace hosts", () => {
 
 const BUILD = `import { defineConfig, step, workflow } from "@foundry.sh/marbles";
 export default defineConfig({ pools: { children: 1 }, pool: "children" });
-export const build = step("build").do(({ input }) => {
+export const build = step("build").do((input) => {
   globalThis.bodies = (globalThis.bodies ?? 0) + 1;
   return \`built \${input.ref}\`;
 });

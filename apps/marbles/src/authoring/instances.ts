@@ -27,6 +27,8 @@ import type {
   SandboxDefinition,
   SandboxHandle,
   SandboxInstance,
+  Session,
+  SessionOptions,
   SessionReply,
   TurnInput,
   WorkspaceDefinition,
@@ -185,6 +187,17 @@ function invocable<INSTANCE extends AgentLike<Output.Output>>(
       turnsOf(runtime.bindings).generate(self, input, options)
     );
   };
+  const session = (
+    options?: SessionOptions
+  ): Promise<Session<Output.Output>> => {
+    const run = inRun();
+    if (run) {
+      return run.bindings.agents(run.args).session(self, options);
+    }
+    return scope(instanceRuntime).then((runtime) =>
+      runtime.agents.session(self, options)
+    );
+  };
   const stream = <CALL extends Output.Output>(
     input: TurnInput,
     options?: TurnOptions<CALL>
@@ -202,6 +215,7 @@ function invocable<INSTANCE extends AgentLike<Output.Output>>(
   return Object.defineProperties(target, {
     extend: { value: extend },
     generate: { value: generate },
+    session: { value: session },
     stream: { value: stream },
   }) as INSTANCE;
 }
@@ -508,6 +522,77 @@ export async function enqueueNamed(
   const { runtime } = await enqueuingRuntime(`${kind}.enqueue()`);
   const definition = enqueueable(kind, name, runtime.definition(name));
   return quiet(await runtime.enqueueDefinition(definition, input, options));
+}
+
+export async function enqueueAnyNamed(
+  name: unknown,
+  input: unknown,
+  options: DefinitionLaunch = {}
+): Promise<Launched<unknown>> {
+  if (typeof name !== "string" || name.trim() === "") {
+    throw new TypeError(
+      "run.enqueue(): give it the name of a step or workflow the workspace declares"
+    );
+  }
+  const running = ownRun();
+  const runs = running?.bindings.runs;
+  if (running !== undefined && runs !== undefined) {
+    const scoped = runs({
+      frame: running.frame,
+      scope: running.scope,
+      write: running.write,
+    });
+    const found = scoped.named(name);
+    if (found === undefined) {
+      throw new Error(
+        `run.enqueue(${JSON.stringify(name)}): this workspace declares no step or workflow named ${JSON.stringify(name)}`
+      );
+    }
+    return await scoped.enqueue(found, input, options).then(quiet);
+  }
+  const { runtime } = await enqueuingRuntime("run.enqueue()");
+  const definition = runtime.definition(name);
+  if (definition === undefined) {
+    throw new Error(
+      `run.enqueue(${JSON.stringify(name)}): this workspace declares no step or workflow named ${JSON.stringify(name)}`
+    );
+  }
+  return quiet(await runtime.enqueueDefinition(definition, input, options));
+}
+
+export async function invokeNamed(
+  name: unknown,
+  input: unknown
+): Promise<unknown> {
+  if (typeof name !== "string" || name.trim() === "") {
+    throw new TypeError(
+      "run.invoke(): give it the name of a step or workflow the workspace declares"
+    );
+  }
+  const running = ownRun();
+  const runs = running?.bindings.runs;
+  if (running !== undefined && runs !== undefined) {
+    const scoped = runs({
+      frame: running.frame,
+      scope: running.scope,
+      write: running.write,
+    });
+    const found = scoped.named(name);
+    if (found === undefined) {
+      throw new Error(
+        `run.invoke(${JSON.stringify(name)}): this workspace declares no step or workflow named ${JSON.stringify(name)}`
+      );
+    }
+    return await running.run(found, input);
+  }
+  const runtime = await instanceRuntime();
+  const definition = runtime.definition(name);
+  if (definition === undefined) {
+    throw new Error(
+      `run.invoke(${JSON.stringify(name)}): this workspace declares no step or workflow named ${JSON.stringify(name)}`
+    );
+  }
+  return await runtime.execute(definition, input);
 }
 
 export function workspaceInstance(

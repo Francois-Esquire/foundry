@@ -5,6 +5,7 @@ import { gatewayProvider } from "@foundry/models/providers/gateway";
 import { expect, it } from "vitest";
 import { step } from "~/authoring/builder";
 import { Catalog } from "~/authoring/catalog";
+import { agent, sandbox } from "~/authoring/resources";
 import { createEngine } from "~/create";
 import { DatabaseAutomationStore } from "~/database/automations";
 import { openDatabase } from "~/database/open";
@@ -41,9 +42,9 @@ for (const harness of ["builtin", "claude-code", "codex"] as const) {
     let nativeApprovals = 0;
     let parentReply = "";
     let bodyCount = 0;
-    const coding = step("activity-coding").do(async ({ agents, sandboxes }) => {
+    const coding = step("activity-coding").do(async () => {
       bodyCount += 1;
-      const sandbox = await sandboxes.start({
+      const box = await sandbox.start({
         executable: true,
         image: "docker.io/oven/bun:1-slim",
         network:
@@ -62,7 +63,7 @@ for (const harness of ["builtin", "claude-code", "codex"] as const) {
                 mode: "allowlist",
               },
       });
-      const session = await agents.session(
+      const session = await agent.session(
         {
           id: `activity-${harness}`,
           kind: "agent",
@@ -94,7 +95,7 @@ for (const harness of ["builtin", "claude-code", "codex"] as const) {
             mode: "attended",
             unresolved: "ask",
           },
-          sandbox,
+          sandbox: box,
         }
       );
       parentReply = (

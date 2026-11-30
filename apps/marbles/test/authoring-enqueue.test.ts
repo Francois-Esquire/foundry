@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { thisProcess } from "@foundry/lib/node/process-identity";
 import type { Enqueued, EnqueueOptions, RunView } from "@foundry.sh/marbles";
-import { observe, runs, step, tasks, workflow } from "@foundry.sh/marbles";
+import { observe, run, step, tasks, workflow } from "@foundry.sh/marbles";
 import type { CollectInput } from "@foundry.sh/marbles/lib";
 import {
   afterAll,
@@ -135,8 +135,10 @@ describe(".enqueue()", () => {
   it("admits a run from an observer and hands back its id at once, so the observer keeps its place while the run waits on a question", async () => {
     const review = step("held-review")
       .input(z.object({ title: z.string() }))
-      .do(async ({ ask, input }) => {
-        const answer = await ask.question({ title: `Ship ${input.title}?` });
+      .do(async (input) => {
+        const answer = await run.ask.question({
+          title: `Ship ${input.title}?`,
+        });
         return `${input.title}: ${String(answer)}`;
       });
     const handed: string[] = [];
@@ -159,32 +161,32 @@ describe(".enqueue()", () => {
 
     const first = await tasks.create({ title: "first" });
     const firstRun = await vi.waitFor(async () => {
-      const run = (await tasks.get(first.id))?.metadata?.run;
-      expect(run).toBeTypeOf("string");
-      return run as string;
+      const saved = (await tasks.get(first.id))?.metadata?.run;
+      expect(saved).toBeTypeOf("string");
+      return saved as string;
     });
     await vi.waitFor(async () =>
-      expect((await runs.get(firstRun))?.status).toBe("suspended")
+      expect((await run.get(firstRun))?.status).toBe("suspended")
     );
 
     const second = await tasks.create({ title: "second" });
     await vi.waitFor(() => expect(handed).toEqual(["first", "second"]));
-    expect((await runs.get(firstRun))?.status).toBe("suspended");
+    expect((await run.get(firstRun))?.status).toBe("suspended");
     const secondRun = (await tasks.get(second.id))?.metadata?.run as string;
     expect(secondRun).not.toBe(firstRun);
 
     await answerOpen(engine);
     await answerOpen(engine);
     await vi.waitFor(async () => {
-      const done = await runs.list({
+      const done = await run.list({
         name: "held-review",
         status: "complete",
       });
-      expect(done.map((run) => run.id).sort()).toEqual(
+      expect(done.map((entry) => entry.id).sort()).toEqual(
         [firstRun, secondRun].sort()
       );
     });
-    expect((await runs.get(firstRun))?.output).toBe("first: yes");
+    expect((await run.get(firstRun))?.output).toBe("first: yes");
   });
 
   it("launches named and anonymous definitions, steps and workflows alike, resolving before they end", async () => {
@@ -202,11 +204,11 @@ describe(".enqueue()", () => {
     expect(named.id).toMatch(RUN_ID);
     expect(unnamed.id).toMatch(RUN_ID);
     expect(engine.executions.get(named.id)?.status).toBe("running");
-    expect((await runs.get(named.id))?.name).toBe("held-leaf");
+    expect((await run.get(named.id))?.name).toBe("held-leaf");
     release.resolve();
     await expect(named.result).resolves.toBe("held");
     await expect(unnamed.result).resolves.toBe("held");
-    expect((await runs.get(unnamed.id))?.status).toBe("complete");
+    expect((await run.get(unnamed.id))?.status).toBe("complete");
   });
 
   it("leaves no unhandled rejection when nobody awaits a failed run's result", async () => {
@@ -220,9 +222,9 @@ describe(".enqueue()", () => {
       await engine.start();
       const { id } = await failing.enqueue();
       await vi.waitFor(async () =>
-        expect((await runs.get(id))?.status).toBe("failed")
+        expect((await run.get(id))?.status).toBe("failed")
       );
-      expect((await runs.get(id))?.error).toContain("broke");
+      expect((await run.get(id))?.error).toContain("broke");
       await new Promise((done) => setTimeout(done, 20));
       expect(unhandled).not.toHaveBeenCalled();
     } finally {
@@ -243,10 +245,10 @@ describe(".enqueue()", () => {
   it("from a step body launches a top-level run of that step's own engine, once per call however often the body runs again", async () => {
     let bodies = 0;
     const child = step("launched-child").do(() => "child");
-    const parent = step("launching-parent").do(async ({ ask }) => {
+    const parent = step("launching-parent").do(async () => {
       bodies += 1;
       const launched = await child.enqueue();
-      await ask.question({ title: "Continue?" });
+      await run.ask.question({ title: "Continue?" });
       return { child: launched.id, value: await launched.result };
     });
     const engine = unhosted({ askable: true, collect: [child, parent] });
@@ -262,7 +264,9 @@ describe(".enqueue()", () => {
     expect(bodies).toBe(2);
     expect(engine.executions.get(outcome.child)?.name).toBe("launched-child");
     expect(
-      engine.executions.list().filter((run) => run.name === "launched-child")
+      engine.executions
+        .list()
+        .filter((entry) => entry.name === "launched-child")
     ).toHaveLength(1);
     const view = await engine.readRun(outcome.child);
     expect(view).toMatchObject({
@@ -274,14 +278,14 @@ describe(".enqueue()", () => {
   });
 });
 
-describe("runs", () => {
+describe("run", () => {
   it("reads the run an observer of workflow is told of, by its id", async () => {
     const seen: (RunView | null)[] = [];
     const greet = step("greet-run").do(() => "hello");
     const completions = observe(
       workflow,
       async (fact: RunEvent) => {
-        seen.push(await runs.get(fact.runId));
+        seen.push(await run.get(fact.runId));
       },
       { name: "completions", types: ["run.completed"] }
     );
@@ -303,9 +307,9 @@ describe("runs", () => {
   it("reads inside a step, answers null for an unknown id, and filters a listing", async () => {
     const first = step("listed-a").do(() => 1);
     const second = step("listed-b").do(() => 2);
-    const reader = step("reader").do(async ({ run }) => ({
-      self: (await runs.get(run.id))?.status,
-      unknown: await runs.get("rn-missing"),
+    const reader = step("reader").do(async () => ({
+      self: (await run.get(run.id ?? ""))?.status,
+      unknown: await run.get("rn-missing"),
     }));
     const engine = host();
     await engine.start();
@@ -317,20 +321,20 @@ describe("runs", () => {
       unknown: null,
     });
     expect(
-      (await runs.list({ name: "listed-a" })).map((run) => run.name)
+      (await run.list({ name: "listed-a" })).map((entry) => entry.name)
     ).toEqual(["listed-a"]);
     expect(
-      (await runs.list({ status: ["complete"] })).map((run) => run.name)
+      (await run.list({ status: ["complete"] })).map((entry) => entry.name)
     ).toEqual(expect.arrayContaining(["listed-a", "listed-b", "reader"]));
-    await expect(runs.get("")).rejects.toThrow(TypeError);
+    await expect(run.get("")).rejects.toThrow(TypeError);
   });
 
   it("refuses once its host is disposed, like tasks", async () => {
     const engine = host();
     await engine.start();
     await engine.dispose();
-    await expect(runs.get("rn-1")).rejects.toThrow(DISPOSED_RUNS);
-    await expect(runs.list()).rejects.toThrow(DISPOSED_RUNS);
+    await expect(run.get("rn-1")).rejects.toThrow(DISPOSED_RUNS);
+    await expect(run.list()).rejects.toThrow(DISPOSED_RUNS);
   });
 });
 
@@ -339,10 +343,10 @@ describe(".enqueue() at its edges", () => {
     let bodies = 0;
     const first = step("first-choice").do(() => "first");
     const second = step("second-choice").do(() => "second");
-    const chooser = step("chooser").do(async ({ ask }) => {
+    const chooser = step("chooser").do(async () => {
       bodies += 1;
       const launched = await (bodies === 1 ? first : second).enqueue();
-      await ask.question({ title: "Again?" });
+      await run.ask.question({ title: "Again?" });
       return launched.id;
     });
     const engine = unhosted({
@@ -359,7 +363,7 @@ describe(".enqueue() at its edges", () => {
     expect(
       engine.executions
         .list()
-        .map((run) => run.name)
+        .map((entry) => entry.name)
         .filter((name) => name.endsWith("-choice"))
     ).toEqual(["first-choice", "second-choice"]);
   });
@@ -368,10 +372,10 @@ describe(".enqueue() at its edges", () => {
     const first = step().do(() => "first");
     const second = step().do(() => "second");
     let bodies = 0;
-    const chooser = step("closure-chooser").do(async ({ ask }) => {
+    const chooser = step("closure-chooser").do(async () => {
       bodies += 1;
       const launched = await (bodies === 1 ? first : second).enqueue();
-      await ask.question({ title: "Again?" });
+      await run.ask.question({ title: "Again?" });
       return launched.id;
     });
     const engine = unhosted({
@@ -390,7 +394,7 @@ describe(".enqueue() at its edges", () => {
 
   it("distinguishes unnamed inline definitions on replay and reuses the same unnamed definition", async () => {
     let switchBodies = 0;
-    const switcher = step("unnamed-switcher").do(async ({ ask }) => {
+    const switcher = step("unnamed-switcher").do(async () => {
       switchBodies += 1;
       const launched =
         switchBodies === 1
@@ -400,13 +404,13 @@ describe(".enqueue() at its edges", () => {
           : await step()
               .do(() => "second-anon")
               .enqueue();
-      await ask.question({ title: "Switch?" });
+      await run.ask.question({ title: "Switch?" });
       return launched.id;
     });
 
     let sameBodies = 0;
     let sameRuns = 0;
-    const repeater = step("unnamed-repeater").do(async ({ ask }) => {
+    const repeater = step("unnamed-repeater").do(async () => {
       sameBodies += 1;
       const launched = await step()
         .do(() => {
@@ -414,7 +418,7 @@ describe(".enqueue() at its edges", () => {
           return "same-anon";
         })
         .enqueue();
-      await ask.question({ title: "Repeat?" });
+      await run.ask.question({ title: "Repeat?" });
       return launched.id;
     });
 
@@ -444,7 +448,7 @@ describe(".enqueue() at its edges", () => {
   it("rejects a launch whose input its schema refuses before any run exists, whether or not its queue has room", async () => {
     const typed = step("typed-leaf")
       .input(z.object({ count: z.number() }))
-      .do(({ input }) => input.count);
+      .do((input) => input.count);
     const release = Promise.withResolvers<void>();
     const hold = step("hold-lane").do(() => release.promise);
     const unhandled = vi.fn();
@@ -456,9 +460,9 @@ describe(".enqueue() at its edges", () => {
       await expect(typed.enqueue(wrong)).rejects.toThrow(SCHEMA);
 
       const held = await hold.enqueue();
-      const before = (await runs.list()).length;
+      const before = (await run.list()).length;
       await expect(typed.enqueue(wrong)).rejects.toThrow(SCHEMA);
-      expect(await runs.list()).toHaveLength(before);
+      expect(await run.list()).toHaveLength(before);
       release.resolve();
       await held.result;
       await new Promise((done) => setTimeout(done, 20));
@@ -483,7 +487,7 @@ describe(".enqueue() at its edges", () => {
     releaseEngine(engine);
 
     await expect(scope(() => leaf.enqueue())).rejects.toThrow(RELEASED);
-    await expect(scope(() => runs.get("rn-1"))).rejects.toThrow(RELEASED);
+    await expect(scope(() => run.get("rn-1"))).rejects.toThrow(RELEASED);
   });
 });
 
@@ -515,10 +519,10 @@ async function replayedEnqueue(
   pick: (body: number) => Enqueueable
 ): Promise<{ readonly bodies: number; readonly output: unknown }> {
   let bodies = 0;
-  const chooser = step(name).do(async ({ ask }) => {
+  const chooser = step(name).do(async () => {
     bodies += 1;
     const launched = await pick(bodies).enqueue();
-    await ask.question({ title: "Again?" });
+    await run.ask.question({ title: "Again?" });
     return launched.id;
   });
   const engine = isolated(name);
@@ -608,11 +612,11 @@ describe("an unnamed .enqueue() on replay", () => {
       return leaf();
     });
     let bodies = 0;
-    const parent = step("setup-then-launch").do(async ({ ask }) => {
+    const parent = step("setup-then-launch").do(async () => {
       bodies += 1;
       await child.run();
       const launched = await make("after-setup").enqueue();
-      await ask.question({ title: "Again?" });
+      await run.ask.question({ title: "Again?" });
       return launched.id;
     });
     const engine = isolated("setup-then-launch");
@@ -703,10 +707,10 @@ describe("an unnamed .enqueue() on replay", () => {
               return value;
             });
           const built = [make(1), make(2)];
-          const parent = step("restart-launcher").do(async ({ ask }) => {
+          const parent = step("restart-launcher").do(async () => {
             parentCalls += 1;
             const launched = await (built[1] as Enqueueable).enqueue();
-            await ask.approval({ title: "Keep the enqueued result?" });
+            await run.ask.approval({ title: "Keep the enqueued result?" });
             return { id: launched.id, value: await launched.result };
           });
           const flow = workflow("restart-launch", () => parent());
@@ -735,10 +739,10 @@ describe("an unnamed .enqueue() on replay", () => {
       });
       const childId = await vi.waitFor(async () => {
         const all = await one.runs();
-        expect(all.find((run) => run.id === launched.id)?.status).toBe(
+        expect(all.find((entry) => entry.id === launched.id)?.status).toBe(
           "suspended"
         );
-        const child = all.find((run) => run.id !== launched.id);
+        const child = all.find((entry) => entry.id !== launched.id);
         expect(child?.status).toBe("complete");
         return child?.id;
       });
@@ -761,9 +765,11 @@ describe("an unnamed .enqueue() on replay", () => {
       engines.push(two);
       await two.answer(question?.id ?? "", "approve");
       await vi.waitFor(async () => {
-        const run = (await two.runs()).find((each) => each.id === launched.id);
-        expect(run?.status).toBe("complete");
-        expect(run?.output).toEqual({ id: childId, value: 2 });
+        const found = (await two.runs()).find(
+          (each) => each.id === launched.id
+        );
+        expect(found?.status).toBe("complete");
+        expect(found?.output).toEqual({ id: childId, value: 2 });
       });
       expect({ childCalls, parentCalls }).toEqual({
         childCalls: 1,

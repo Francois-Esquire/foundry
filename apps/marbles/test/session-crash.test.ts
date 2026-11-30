@@ -21,8 +21,8 @@ import { openWorkspaceDatabase } from ${JSON.stringify(join(SRC, "database/manag
 import { testEngine } from ${JSON.stringify(join(HELPERS, "engine.ts"))};
 const state = ${JSON.stringify(state)};
 const reviewer = agent({ prompt: "Review." });
-const talk = step("talk").do(async ({ agents }) => {
-  const session = await agents.session(reviewer);
+const talk = step("talk").do(async () => {
+  const session = await reviewer.session();
   writeFileSync(${JSON.stringify(join(home.path, "ref.json"))}, JSON.stringify(session.ref));
   return (await session.generate("count slowly")).text;
 });

@@ -508,12 +508,12 @@ describe("what the session opens with", () => {
     expect(chunks.join("")).toBe(text);
   });
 
-  it("is what a step's own agents.session and generate use", async () => {
+  it("is what a step's own agent.session and generate use", async () => {
     hostEngine();
     const seen: AgentRoute[] = [];
     const reviewer = usageRoutedReviewer(seen);
-    const review = step().do(async ({ agents }) => {
-      const session = await agents.session(reviewer);
+    const review = step().do(async () => {
+      const session = await agent.session(reviewer);
       const first = await session.generate("Look.");
       const direct = await reviewer
         .extend({ provider: "codex" })

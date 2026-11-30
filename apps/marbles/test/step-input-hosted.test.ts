@@ -25,10 +25,10 @@ const GREETER = [
 
 function moduleText(revision: number): string {
   return [
-    'import { step } from "@foundry.sh/marbles";',
-    'export const greet = step("greet").do(async ({ exec }) => {',
+    'import { run, step } from "@foundry.sh/marbles";',
+    'export const greet = step("greet").do(async () => {',
     `  const script = ${JSON.stringify(GREETER)}.replace("OWNER", String(process.pid));`,
-    '  const result = await exec([process.execPath, "-e", script]);',
+    '  const result = await run.exec([process.execPath, "-e", script]);',
     "  return result.stdout;",
     "});",
     `export const revision = ${String(revision)};`,

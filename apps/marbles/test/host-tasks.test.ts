@@ -292,7 +292,7 @@ export const seenTitles = observe(tasks, function seenTitles(payload) {
 const titles = async () => (await tasks.list()).items.map((task) => task.title);
 export const add = step("add")
   .input(z.object({ title: z.string() }))
-  .do(async ({ input }) => {
+  .do(async (input) => {
     await tasks.create({ title: input.title });
     return titles();
   });

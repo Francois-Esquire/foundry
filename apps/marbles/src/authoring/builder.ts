@@ -6,6 +6,7 @@ import {
   ownRun,
   trackCreatedDeclaration,
 } from "~/authoring/runtime";
+import { ambient } from "~/lib/async-context";
 import type { CommandResult, ExecOptions } from "~/lib/commands";
 import { fillArgv, parseArgv, placeholdersOf } from "~/lib/commands/argv";
 import type {
@@ -16,6 +17,7 @@ import type {
   StepFn,
 } from "~/lib/definitions";
 import { isLockedNode } from "~/lib/definitions";
+import { captureRunExec } from "~/lib/definitions/context";
 import {
   DEFINITION_IDENTITY,
   EXPLICIT_NAME,
@@ -23,8 +25,8 @@ import {
 } from "~/lib/definitions/handles";
 import type { Input, Output } from "~/lib/definitions/schema";
 import { inputKeysOf } from "~/lib/definitions/schema";
-import type { Context } from "~/lib/definitions/types";
 import { observable, RUNS } from "~/lib/events/source";
+import { definitionIdOf } from "~/lib/runs/workflow-scope";
 import { timeoutMs } from "~/lib/schedule/cadence";
 import { sha256HexSync } from "~/lib/shared/hash";
 import { enqueueNamed } from "./instances";
@@ -76,7 +78,8 @@ function anonymousIdentity(
   const running = ownRun();
   if (running !== undefined) {
     const { occurrence } = running.scope.claim(running.frame, "definition");
-    return `run:definition#${String(occurrence)}:${hash}`;
+    const owner = running.scope.durablePath(running.frame.path).join(".");
+    return `run:${owner}:definition#${String(occurrence)}:${hash}`;
   }
   const loaded = claimLoadDefinition(hash);
   if (loaded !== undefined) {
@@ -152,12 +155,8 @@ export class StepBuilder<I = Empty, R = Empty, Ret = unknown, O = unknown> {
   }
 
   exec(
-    command:
-      | string
-      | ((context: Context<I>) => CommandLine | Promise<CommandLine>),
-    options?:
-      | ExecOptions
-      | ((context: Context<I>) => ExecOptions | Promise<ExecOptions>)
+    command: string | ((input: I) => CommandLine | Promise<CommandLine>),
+    options?: ExecOptions | ((input: I) => ExecOptions | Promise<ExecOptions>)
   ): StepDefinition<I, CommandResult, R> {
     const run =
       typeof command === "string"
@@ -173,11 +172,12 @@ export class StepBuilder<I = Empty, R = Empty, Ret = unknown, O = unknown> {
       ...(fields.description === undefined
         ? {}
         : { description: fields.description }),
-      fn: async (context) => {
-        const line = await run(context);
-        return context.exec(
+      fn: async (input) => {
+        const exec = captureRunExec();
+        const line = await run(input);
+        return await exec(
           line,
-          typeof options === "function" ? await options(context) : options
+          typeof options === "function" ? await options(input) : options
         );
       },
       ...(fields.name === undefined
@@ -213,7 +213,7 @@ type CommandLine = readonly string[];
 function templateCommand(
   template: string,
   { input, name }: StepFields
-): (context: Context<unknown>) => CommandLine {
+): (values: unknown) => CommandLine {
   const where = `step(${name === undefined ? "" : JSON.stringify(name)}).exec(${JSON.stringify(template)})`;
   let args: ReturnType<typeof parseArgv>;
   try {
@@ -240,7 +240,7 @@ function templateCommand(
       `${where}: ${unknown.map((key) => `$${key}`).join(", ")} ${unknown.length === 1 ? "is" : "are"} not ${input ? "an input key" : "declared; add it to .input()"}`
     );
   }
-  return ({ input: values }) =>
+  return (values) =>
     fillArgv(args, (values ?? {}) as Readonly<Record<string, unknown>>);
 }
 
@@ -255,7 +255,7 @@ step.enqueue = <O = unknown>(
 ): Promise<Enqueued<O>> =>
   enqueueNamed("step", name, input ?? {}, options) as Promise<Enqueued<O>>;
 
-export class WorkflowBuilder<I = Empty, R = Empty> {
+class WorkflowBuilder<I = Empty, R = Empty> {
   readonly #name: string | undefined;
   readonly #description: string | undefined;
   readonly #input: StandardSchemaV1 | undefined;
@@ -305,13 +305,90 @@ function finishWorkflow<I, O, R = I>(
 
 type TreeArg<O = unknown> = LockedNode<O> | (() => LockedNode<O>);
 
-export function workflow<O>(tree: TreeArg<O>): WorkflowDefinition<Empty, O>;
-export function workflow<O>(
-  name: string,
-  tree: TreeArg<O>
-): WorkflowDefinition<Empty, O>;
-export function workflow(name?: string): WorkflowBuilder;
-export function workflow(
+export type ResultTarget<O = unknown> =
+  | {
+      readonly __output?: O;
+      readonly fn: (input: never) => unknown;
+      readonly kind: "step";
+      readonly name?: string;
+    }
+  | {
+      readonly __output?: O;
+      readonly kind: "workflow";
+      readonly name?: string;
+      readonly setup: SetupFn<never, O>;
+    }
+  | {
+      readonly __output?: O;
+      readonly kind: "step" | "workflow";
+      readonly name: string;
+    };
+
+export interface WorkflowResults {
+  all<O>(target: ResultTarget<O>): readonly O[];
+  byName(name: string): unknown;
+  entries(): readonly (readonly [string, unknown])[];
+  get<O>(target: ResultTarget<O>): O | undefined;
+}
+
+const workflowResults: WorkflowResults = Object.freeze({
+  all<O>(target: ResultTarget<O>): readonly O[] {
+    const scope = ambient.currentWorkflow.get();
+    if (scope === undefined) {
+      return [];
+    }
+    const id = definitionIdOf(target as AnyDefinition);
+    return scope
+      .results()
+      .filter((entry) => entry.definitionId === id)
+      .map((entry) => entry.value as O);
+  },
+  byName(name: string): unknown {
+    const scope = ambient.currentWorkflow.get();
+    if (scope === undefined) {
+      return undefined;
+    }
+    const matches = scope.results().filter((entry) => entry.name === name);
+    return matches.at(-1)?.value;
+  },
+  entries(): readonly (readonly [string, unknown])[] {
+    const scope = ambient.currentWorkflow.get();
+    if (scope === undefined) {
+      return [];
+    }
+    return scope
+      .results()
+      .map((entry) => [entry.name ?? entry.path.join("."), entry.value]);
+  },
+  get<O>(target: ResultTarget<O>): O | undefined {
+    const scope = ambient.currentWorkflow.get();
+    if (scope === undefined) {
+      return undefined;
+    }
+    const id = definitionIdOf(target as AnyDefinition);
+    const matches = scope
+      .results()
+      .filter((entry) => entry.definitionId === id);
+    return matches.at(-1)?.value as O | undefined;
+  },
+});
+
+export interface WorkflowExport {
+  enqueue<O = unknown>(
+    name: string,
+    input?: Record<string, unknown>,
+    options?: EnqueueOptions
+  ): Promise<Enqueued<O>>;
+  readonly id: string | null;
+  readonly input: Readonly<Record<string, unknown>> | null;
+  readonly name: string | null;
+  readonly results: WorkflowResults;
+  <O>(tree: TreeArg<O>): WorkflowDefinition<Empty, O>;
+  <O>(name: string, tree: TreeArg<O>): WorkflowDefinition<Empty, O>;
+  (name?: string): WorkflowBuilder;
+}
+
+function createWorkflow(
   first?: string | TreeArg,
   second?: TreeArg
 ): WorkflowDefinition | WorkflowBuilder {
@@ -331,11 +408,37 @@ export function workflow(
   return finishWorkflow(name, undefined, undefined, () => tree, tree);
 }
 
-workflow.enqueue = <O = unknown>(
-  name: string,
-  input?: Record<string, unknown>,
-  options?: EnqueueOptions
-): Promise<Enqueued<O>> =>
-  enqueueNamed("workflow", name, input ?? {}, options) as Promise<Enqueued<O>>;
+Object.defineProperties(createWorkflow, {
+  enqueue: {
+    enumerable: true,
+    value: <O = unknown>(
+      name: string,
+      input?: Record<string, unknown>,
+      options?: EnqueueOptions
+    ): Promise<Enqueued<O>> =>
+      enqueueNamed("workflow", name, input ?? {}, options) as Promise<
+        Enqueued<O>
+      >,
+  },
+  id: {
+    enumerable: true,
+    get: (): string | null => ambient.currentWorkflow.get()?.id ?? null,
+  },
+  input: {
+    enumerable: true,
+    get: (): Readonly<Record<string, unknown>> | null =>
+      ambient.currentWorkflow.get()?.input ?? null,
+  },
+  name: {
+    enumerable: true,
+    get: (): string | null => ambient.currentWorkflow.get()?.name ?? null,
+  },
+  results: {
+    enumerable: true,
+    value: workflowResults,
+  },
+});
+
+export const workflow: WorkflowExport = createWorkflow as WorkflowExport;
 
 observable(workflow, RUNS);

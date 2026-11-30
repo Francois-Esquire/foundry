@@ -289,8 +289,8 @@ it("refuses a provider defined twice, naming both places, and takes the defaults
 const ASKING = `import { agent, step } from "@foundry.sh/marbles";
 export const byId = agent({ name: "by-id", prompt: "Answer.", provider: "vercel" });
 export const byModel = agent({ name: "by-model", prompt: "Answer.", model: "vercel/vendor/chat" });
-export const byIdStep = step("by-id").do(async ({ agents }) => (await (await agents.session(byId)).generate("Hi.")).text);
-export const byModelStep = step("by-model").do(async ({ agents }) => (await (await agents.session(byModel)).generate("Hi.")).text);
+export const byIdStep = step("by-id").do(async () => (await (await byId.session()).generate("Hi.")).text);
+export const byModelStep = step("by-model").do(async () => (await (await byModel.session()).generate("Hi.")).text);
 `;
 
 it("fails a run through the Marbles process that asks for a saved provider the workspace does not define, saying what to add", async () => {
