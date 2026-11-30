@@ -61,15 +61,6 @@ export interface CallbackScheduleBuilder {
   };
 }
 
-function callbackSchedule(
-  name: string,
-  handler: StepFn<Record<string, never>, unknown>,
-  trigger: Trigger
-): Schedule {
-  const target = step(name).do(handler);
-  return scheduled(target, null, trigger, true);
-}
-
 export function schedule(name: string): CallbackScheduleBuilder;
 export function schedule(
   target: AnyDefinition | LockedNode | StepFn<Record<string, never>, unknown>
@@ -87,10 +78,12 @@ export function schedule(
     }
     return {
       at: (slot) => ({
-        do: (handler) => callbackSchedule(target, handler, parseAt(slot)),
+        do: (handler) =>
+          scheduled(step(target).do(handler), null, parseAt(slot), true),
       }),
       every: (interval) => ({
-        do: (handler) => callbackSchedule(target, handler, parseAt(interval)),
+        do: (handler) =>
+          scheduled(step(target).do(handler), null, parseAt(interval), true),
       }),
     };
   }
@@ -100,9 +93,10 @@ export function schedule(
     Reflect.get(target, "kind") !== "workflow"
   ) {
     const name = `schedule-${sha256HexSync(target.toString()).slice(0, 16)}`;
+    const definition = step(name).do(target);
     return {
-      at: (slot) => callbackSchedule(name, target, parseAt(slot)),
-      every: (interval) => callbackSchedule(name, target, parseAt(interval)),
+      at: (slot) => scheduled(definition, null, parseAt(slot), true),
+      every: (interval) => scheduled(definition, null, parseAt(interval), true),
     };
   }
   const node = isLockedNode(target) ? target : undefined;

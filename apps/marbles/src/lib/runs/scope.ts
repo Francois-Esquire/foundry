@@ -1,6 +1,6 @@
 import type { ChannelMessage } from "@foundry/workflows/channels";
 import { parseSuspensionOccurrenceKey } from "@foundry/workflows/executable";
-import type { Step } from "@foundry/workflows/step";
+import type { Step, StepContext } from "@foundry/workflows/step";
 import { ambient, type ContextVariable } from "~/lib/async-context";
 import type { AnyDefinition } from "~/lib/definitions";
 import type { Bindings, HostBindings } from "~/lib/definitions/bindings";
@@ -39,6 +39,7 @@ export interface Current {
   readonly frame: Frame;
   readonly run: (definition: AnyDefinition, input: unknown) => Promise<unknown>;
   readonly scope: RunScope;
+  readonly stepContext?: StepContext;
   readonly write: (value: unknown) => void;
 }
 
@@ -105,6 +106,7 @@ export type StoredScopes = (
 
 export class RunScope {
   durableOwner: string | undefined;
+  readonly #durablePaths = new Map<string, readonly string[]>();
   readonly controller = new AbortController();
   readonly cwd: string;
   readonly frames = new Map<string, Frame>();
@@ -133,6 +135,22 @@ export class RunScope {
     for (const [key, literal] of Object.entries(previous?.literals ?? {})) {
       this.literals.set(key, literal);
     }
+  }
+
+  identifyDurable(path: readonly string[], identity: readonly string[]): void {
+    this.#durablePaths.set(JSON.stringify(path), identity);
+  }
+
+  durablePath(path: readonly string[]): readonly string[] {
+    for (let depth = path.length; depth > 0; depth -= 1) {
+      const identity = this.#durablePaths.get(
+        JSON.stringify(path.slice(0, depth))
+      );
+      if (identity !== undefined) {
+        return [...identity, ...path.slice(depth)];
+      }
+    }
+    return [this.durableOwner ?? path[0] ?? "", ...path.slice(1)];
   }
 
   recorded(): RecordedScope {

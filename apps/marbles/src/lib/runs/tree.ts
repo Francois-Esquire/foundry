@@ -164,6 +164,7 @@ async function runBody(
       return pending;
     },
     scope,
+    stepContext: ctx,
     write: (value: unknown) => ctx.write(value),
   };
   const timer = startTimeout(step, where, frame);
@@ -174,11 +175,7 @@ async function runBody(
         setupCounters.exit(() =>
           Promise.resolve(
             withinDurableContext(
-              [
-                "step",
-                scope.durableOwner ?? frame.path[0] ?? "",
-                ...frame.path.slice(1),
-              ],
+              ["step", ...scope.durablePath(frame.path)],
               () =>
                 step.fn(buildContext({ bindings, ctx, frame, input, scope }))
             )
@@ -275,7 +272,8 @@ async function runNested(
     nameOfNested(definition, key),
     input,
     scope,
-    bindings
+    bindings,
+    ctx.path
   );
   return await ctx
     .fork(
@@ -310,7 +308,12 @@ async function runChild(
   if (notJson(input) === undefined) {
     scope.ledger.set(key, { input });
   }
-  const node = await rootNode(definition, name, input, scope, bindings);
+  const path = [...parent.path, name];
+  scope.identifyDurable(path, [
+    ...scope.durablePath(parent.path),
+    `$run-${occurrence}`,
+  ]);
+  const node = await rootNode(definition, name, input, scope, bindings, path);
   frame.signal.throwIfAborted();
   const child = parent.fork(
     materialize(node, name, scope, bindings, parent.path, nestingOf(definition))
@@ -479,12 +482,13 @@ async function rootNode(
   name: string,
   input: Input,
   scope: RunScope,
-  bindings: Bindings
+  bindings: Bindings,
+  path: readonly string[] = [name]
 ): Promise<LockedNode> {
   if (!isWorkflow(definition)) {
     return rootLock(definition, input);
   }
-  return await setupTree(definition, name, input, scope, bindings);
+  return await setupTree(definition, name, input, scope, bindings, path);
 }
 
 async function setupTree(
@@ -492,19 +496,17 @@ async function setupTree(
   name: string,
   input: Input,
   scope: RunScope,
-  bindings: Bindings
+  bindings: Bindings,
+  path: readonly string[]
 ): Promise<LockedNode> {
   const tree: unknown = await setupCounters.run(new Map(), () =>
-    withinDurableContext(
-      ["workflow", scope.durableOwner ?? name, ...name.split(".").slice(1)],
-      () =>
-        definition.setup({
-          input,
-          log:
-            bindings.setupLog?.({ id: scope.id, workflow: name }) ??
-            bindings.log,
-          run: { id: scope.id },
-        })
+    withinDurableContext(["workflow", ...scope.durablePath(path)], () =>
+      definition.setup({
+        input,
+        log:
+          bindings.setupLog?.({ id: scope.id, workflow: name }) ?? bindings.log,
+        run: { id: scope.id },
+      })
     )
   );
   if (!isLockedNode(tree)) {

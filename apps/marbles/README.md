@@ -129,7 +129,10 @@ remain reusable if dependencies return to an earlier value.
 Use dependencies for captured inputs that should trigger recomputation.
 Callback source does not include captured variables or the implementation of
 imported functions. Results and dependencies must be plain JSON data;
-results may also be `undefined`. Each caller receives its own result copy.
+results may also be `undefined`. Each caller receives its own result copy. Shared computation executes in its own
+run frame; cancelling a waiting caller does not abort commands owned by that
+computation. Resources acquired outside the durable callback retain their
+original ownership.
 
 Durable calls work in step and workflow bodies, function-defined agents,
 schedule and monitor callbacks, and observers. Embedded hosts must provide

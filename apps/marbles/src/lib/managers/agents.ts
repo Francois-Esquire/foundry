@@ -52,6 +52,7 @@ import type {
   TurnInput,
 } from "~/lib/definitions/types";
 import { withinDurableContext } from "~/lib/durable";
+import { executionArgs } from "~/lib/durable/execution";
 import type { ExecutionObservation } from "~/lib/executions";
 import type { RecordObservation } from "~/lib/executions/observations";
 import {
@@ -1370,10 +1371,11 @@ export class AgentsManager implements Agents {
   }
 
   scoped(args: ManagerArgs): Agents {
-    const { observe } = this.#observing(args.scope.id);
-    return this.#agents((agentId) =>
-      frameSite(this.#deps, args, agentId, observe)
-    );
+    return this.#agents((agentId) => {
+      const active = executionArgs(args);
+      const { observe } = this.#observing(active.scope.id);
+      return frameSite(this.#deps, active, agentId, observe);
+    });
   }
 
   #agents(siteFor: (agentId: string) => SessionSite): Agents {
