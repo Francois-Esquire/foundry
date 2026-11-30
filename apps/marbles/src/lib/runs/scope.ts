@@ -435,7 +435,13 @@ export class RunScopes implements ReadonlyRunScopes {
     await previous?.end();
     const recorded = (await this.#stored(id)) ?? previous?.recorded();
     const scope = new RunScope(id, cwd, host, recorded, resolutions);
-    const root = await build(scope);
+    let root: Step;
+    try {
+      root = await build(scope);
+    } catch (error) {
+      await scope.settle("failed");
+      throw error;
+    }
     scope.attach(root);
     this.#live.set(id, scope);
     return root;

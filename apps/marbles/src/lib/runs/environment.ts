@@ -284,6 +284,7 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
 
   let ownSandboxPromise: Promise<SandboxHandle | null> | undefined;
   let ownSandboxHandle: SandboxHandle | undefined;
+  let disposed = false;
   const extraInstances = new Map<string, Promise<SandboxHandle>>();
   const extraHandles = new Set<SandboxHandle>();
 
@@ -292,17 +293,57 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
     write: () => ambient.currentRun.get()?.write,
   });
 
-  const validatePersistentWorktreeInvariant = (hasWorktree: boolean): void => {
+  const assertNotPersistentWorktree = (
+    spec: SandboxDefinition | SandboxSpec | null,
+    hasWorktree: boolean
+  ): void => {
     if (
       hasWorktree &&
-      ownSandboxSpec !== null &&
-      persistentMetaOf(ownSandboxSpec) !== undefined &&
-      sameWorkspaceMount(ownSandboxSpec, config, root, workspaceRoot)
+      spec !== null &&
+      persistentMetaOf(spec) !== undefined &&
+      sameWorkspaceMount(spec, config, root, workspaceRoot)
     ) {
       throw new Error(
         `persistent sandbox cannot bind-mount an ephemeral per-run worktree; set worktree: false on "${name}" or pass a non-persistent sandbox template`
       );
     }
+  };
+
+  const bootSharedSandbox = async (
+    spec: SandboxDefinition | SandboxSpec,
+    ledgerKey: string,
+    onReady: (handle: SandboxHandle) => void
+  ): Promise<SandboxHandle> => {
+    if (disposed) {
+      throw new Error(`environment "${name}" has been disposed`);
+    }
+    await prepare();
+    assertNotPersistentWorktree(spec, activeWorktree !== null);
+    const overrideMountSource = sameWorkspaceMount(
+      spec,
+      config,
+      root,
+      workspaceRoot
+    )
+      ? effectiveCwd
+      : undefined;
+    const recordedId = ledger.get<string>(ledgerKey);
+    const site = dynamicSite();
+    const started = await sandboxes.startShared(spec, {
+      ...(overrideMountSource === undefined ? {} : { overrideMountSource }),
+      ...(recordedId === undefined ? {} : { recordedId }),
+      signal: site.signal,
+      write: site.write,
+    });
+    if (disposed) {
+      await started.handle.close().catch(() => undefined);
+      throw new Error(
+        `environment "${name}" was disposed while starting sandbox`
+      );
+    }
+    ledger.set(ledgerKey, started.containerId);
+    onReady(started.handle);
+    return started.handle;
   };
 
   const prepare = async (): Promise<void> => {
@@ -316,7 +357,7 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
         effectiveCwd = parent.cwd;
         activeWorktree = parent.worktree;
       }
-      validatePersistentWorktreeInvariant(activeWorktree !== null);
+      assertNotPersistentWorktree(ownSandboxSpec, activeWorktree !== null);
       return;
     }
     if (ownWorktreePolicy === null) {
@@ -331,7 +372,7 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
       }
       return;
     }
-    validatePersistentWorktreeInvariant(true);
+    assertNotPersistentWorktree(ownSandboxSpec, true);
     const opened = await openOrCutWorktree({
       git,
       ledger,
@@ -358,34 +399,18 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
     }
     if (ownSandboxPromise === undefined) {
       const spec = ownSandboxSpec;
-      const boot = (async () => {
-        await prepare();
-        const overrideMountSource = sameWorkspaceMount(
-          spec,
-          config,
-          root,
-          workspaceRoot
-        )
-          ? effectiveCwd
-          : undefined;
-        const recordedId = ledger.get<string>(sandboxLedgerKey);
-        const site = dynamicSite();
-        const started = await sandboxes.startShared(spec, {
-          ...(overrideMountSource === undefined ? {} : { overrideMountSource }),
-          ...(recordedId === undefined ? {} : { recordedId }),
-          signal: site.signal,
-          write: site.write,
-        });
-        ledger.set(sandboxLedgerKey, started.containerId);
-        ownSandboxHandle = started.handle;
-        return started.handle;
-      })();
-      ownSandboxPromise = boot.catch((error: unknown) => {
-        if (ownSandboxPromise === boot) {
-          ownSandboxPromise = undefined;
-        }
-        throw error;
+      const boot = bootSharedSandbox(spec, sandboxLedgerKey, (handle) => {
+        ownSandboxHandle = handle;
       });
+      const tracked: Promise<SandboxHandle | null> = boot.catch(
+        (error: unknown) => {
+          if (ownSandboxPromise === tracked) {
+            ownSandboxPromise = undefined;
+          }
+          throw error;
+        }
+      );
+      ownSandboxPromise = tracked;
     }
     return ownSandboxPromise;
   };
@@ -415,28 +440,9 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
       return existing;
     }
     const instanceLedgerKey = `marbles:env-sandbox-instance:${pathKey}:${cacheKey}`;
-    const boot = (async () => {
-      await prepare();
-      const overrideMountSource = sameWorkspaceMount(
-        definition,
-        config,
-        root,
-        workspaceRoot
-      )
-        ? effectiveCwd
-        : undefined;
-      const recordedId = ledger.get<string>(instanceLedgerKey);
-      const site = dynamicSite();
-      const started = await sandboxes.startShared(definition, {
-        ...(overrideMountSource === undefined ? {} : { overrideMountSource }),
-        ...(recordedId === undefined ? {} : { recordedId }),
-        signal: site.signal,
-        write: site.write,
-      });
-      ledger.set(instanceLedgerKey, started.containerId);
-      extraHandles.add(started.handle);
-      return started.handle;
-    })();
+    const boot = bootSharedSandbox(definition, instanceLedgerKey, (handle) => {
+      extraHandles.add(handle);
+    });
     const tracked = boot.catch((error: unknown) => {
       if (extraInstances.get(cacheKey) === tracked) {
         extraInstances.delete(cacheKey);
@@ -448,12 +454,13 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
   };
 
   const dispose = async (outcome: EnvironmentOutcome): Promise<void> => {
+    disposed = true;
     const handlesToClose: SandboxHandle[] = [];
     if (ownSandboxHandle !== undefined) {
       handlesToClose.push(ownSandboxHandle);
       ownSandboxHandle = undefined;
-      ownSandboxPromise = undefined;
     }
+    ownSandboxPromise = undefined;
     for (const handle of extraHandles) {
       handlesToClose.push(handle);
     }

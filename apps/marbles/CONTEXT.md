@@ -41,14 +41,18 @@ survives suspensions and retries within that run and is removed on terminal
 settlement according to its cleanup policy.
 
 **Workflow sandbox**:
-The single shared container provisioned for a run, mounting the active checkout
-(the workflow worktree when present, otherwise the workflow workspace) and
-shared across every step, agent session, and command in that run.
+The single shared container provisioned for an active run attempt, mounting the
+active checkout (the workflow worktree when present, otherwise the workflow
+workspace) and shared across every step, agent session, and command in that
+attempt. An ephemeral workflow sandbox is released when a run suspends and
+re-provisioned against the preserved checkout on resume, whereas a persistent
+sandbox reconnects to its live container.
 
 **Persistent sandbox**:
 A sandbox explicitly opted in to cross-run reuse via `.persistent()`. Unlike a
 sandbox template (which creates a fresh container per run), a persistent
-sandbox reconnects to an existing warm container across runs and cannot
+sandbox reconnects to a live warm container while it remains running or paused;
+if stopped or removed, the next run provisions a fresh container. It cannot
 bind-mount an ephemeral per-run worktree.
 
 **Session activity**:

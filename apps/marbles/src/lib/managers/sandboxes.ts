@@ -23,11 +23,8 @@ import { workingDirectory } from "~/lib/runs/scope";
 const PERSISTENT_KEY_LABEL = "marbles.persistent";
 const PERSISTENT_MOUNT_LABEL = "marbles.persistent.mount";
 const REUSABLE_ROW_STATUSES: ReadonlySet<string> = new Set([
-  "starting",
   "running",
   "paused",
-  "restarting",
-  "stopped",
 ]);
 
 export function persistentMetaOf(
@@ -254,9 +251,17 @@ function wrap(container: Container, site: HandleSite): SandboxHandle {
 
 async function closeAfterFailure(
   error: unknown,
-  container: Container
+  container: Container,
+  containers?: Containers,
+  destroyPersistent = false
 ): Promise<never> {
-  const [closed] = await Promise.allSettled([container.close()]);
+  const cleanup = async (): Promise<void> => {
+    await container.close();
+    if (destroyPersistent && containers !== undefined) {
+      await containers.delete(container.id);
+    }
+  };
+  const [closed] = await Promise.allSettled([cleanup()]);
   if (closed.status === "rejected") {
     throw new AggregateError(
       [error, closed.reason],
@@ -265,6 +270,28 @@ async function closeAfterFailure(
     );
   }
   throw error;
+}
+
+function raceSignal<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (signal === undefined) {
+    return work;
+  }
+  if (signal.aborted) {
+    return Promise.reject(signal.reason);
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(resolve, reject).finally(() => {
+      signal.removeEventListener("abort", onAbort);
+    });
+  });
+}
+
+interface PendingPersistentBoot {
+  readonly promise: Promise<Container>;
+  settledContainer?: Container;
+  waiters: number;
 }
 
 function errorMessage(error: unknown): string {
@@ -292,7 +319,7 @@ function labelsOfRow(specJson: string): Readonly<Record<string, string>> {
 export class SandboxesManager implements Sandboxes {
   readonly #deps: SandboxesDeps;
   readonly #handles = new WeakMap<SandboxHandle, Container>();
-  readonly #persistentPending = new Map<string, Promise<Container>>();
+  readonly #persistentPending = new Map<string, PendingPersistentBoot>();
   readonly #started = new Set<string>();
   #opened: Promise<Containers> | undefined;
 
@@ -345,6 +372,108 @@ export class SandboxesManager implements Sandboxes {
     return undefined;
   }
 
+  async #bootOrReusePersistent(
+    sandbox: SandboxDefinition | SandboxSpec,
+    containers: Containers,
+    dirs: MountDirs,
+    options: {
+      readonly key: string;
+      readonly overrideMountSource?: string;
+      readonly resolvedMount: string;
+      readonly workspaceMaterialization?: WorkspaceMaterialization;
+    }
+  ): Promise<Container> {
+    const existingId = await this.#findPersistent(
+      containers,
+      options.key,
+      options.resolvedMount
+    );
+    if (existingId !== undefined) {
+      try {
+        const reopened = await containers.open(existingId);
+        this.#started.add(reopened.id);
+        return reopened;
+      } catch {
+        // Fall through and boot a fresh persistent container if reattach fails
+      }
+    }
+    return await this.#bootFresh(sandbox, containers, dirs, {
+      extraLabels: {
+        [PERSISTENT_KEY_LABEL]: options.key,
+        [PERSISTENT_MOUNT_LABEL]: options.resolvedMount,
+      },
+      ...(options.overrideMountSource === undefined
+        ? {}
+        : { overrideMountSource: options.overrideMountSource }),
+      persistent: true,
+      ...(options.workspaceMaterialization === undefined
+        ? {}
+        : { workspaceMaterialization: options.workspaceMaterialization }),
+    });
+  }
+
+  async #acquirePersistent(
+    sandbox: SandboxDefinition | SandboxSpec,
+    containers: Containers,
+    dirs: MountDirs,
+    options: {
+      readonly key: string;
+      readonly overrideMountSource?: string;
+      readonly resolvedMount: string;
+      readonly signal?: AbortSignal;
+      readonly workspaceMaterialization?: WorkspaceMaterialization;
+    }
+  ): Promise<Container> {
+    options.signal?.throwIfAborted();
+    const cacheKey = `${options.key}\0${options.resolvedMount}`;
+    let entry = this.#persistentPending.get(cacheKey);
+    if (entry === undefined) {
+      const created: PendingPersistentBoot = {
+        promise: this.#bootOrReusePersistent(sandbox, containers, dirs, {
+          key: options.key,
+          ...(options.overrideMountSource === undefined
+            ? {}
+            : { overrideMountSource: options.overrideMountSource }),
+          resolvedMount: options.resolvedMount,
+          ...(options.workspaceMaterialization === undefined
+            ? {}
+            : { workspaceMaterialization: options.workspaceMaterialization }),
+        }).then((container) => {
+          created.settledContainer = container;
+          return container;
+        }),
+        waiters: 0,
+      };
+      entry = created;
+      this.#persistentPending.set(cacheKey, entry);
+      created.promise
+        .finally(() => {
+          if (this.#persistentPending.get(cacheKey) === created) {
+            this.#persistentPending.delete(cacheKey);
+          }
+          if (created.waiters === 0 && created.settledContainer !== undefined) {
+            const orphan = created.settledContainer;
+            created.settledContainer = undefined;
+            orphan.close().catch(() => undefined);
+          }
+        })
+        .catch(() => undefined);
+    }
+    entry.waiters += 1;
+    try {
+      const base = await raceSignal(entry.promise, options.signal);
+      options.signal?.throwIfAborted();
+      return await containers.open(base.id, options.signal);
+    } finally {
+      entry.waiters -= 1;
+      if (entry.waiters === 0 && entry.settledContainer !== undefined) {
+        const base = entry.settledContainer;
+        entry.settledContainer = undefined;
+        await base.close().catch(() => undefined);
+      }
+    }
+  }
+
   async #start(
     sandbox: SandboxDefinition | SandboxSpec,
     signal?: AbortSignal,
@@ -360,46 +489,15 @@ export class SandboxesManager implements Sandboxes {
         : (overrideMountSource ?? mountSource(sandbox, dirs));
 
     if (persistent !== undefined) {
-      const cacheKey = `${persistent.key}\0${resolvedMount}`;
-      const existingPending = this.#persistentPending.get(cacheKey);
-      if (existingPending !== undefined) {
-        const container = await existingPending;
-        return containers.open(container.id, signal);
-      }
-      const boot = (async () => {
-        const existingId = await this.#findPersistent(
-          containers,
-          persistent.key,
-          resolvedMount
-        );
-        if (existingId !== undefined) {
-          try {
-            const reopened = await containers.open(existingId, signal);
-            this.#started.add(reopened.id);
-            return reopened;
-          } catch {
-            // Fall through and boot a fresh persistent container if reattach fails
-          }
-        }
-        return await this.#bootFresh(sandbox, containers, dirs, {
-          extraLabels: {
-            [PERSISTENT_KEY_LABEL]: persistent.key,
-            [PERSISTENT_MOUNT_LABEL]: resolvedMount,
-          },
-          overrideMountSource,
-          persistent: true,
-          signal,
-          workspaceMaterialization,
-        });
-      })();
-      this.#persistentPending.set(cacheKey, boot);
-      try {
-        return await boot;
-      } finally {
-        if (this.#persistentPending.get(cacheKey) === boot) {
-          this.#persistentPending.delete(cacheKey);
-        }
-      }
+      return await this.#acquirePersistent(sandbox, containers, dirs, {
+        key: persistent.key,
+        ...(overrideMountSource === undefined ? {} : { overrideMountSource }),
+        resolvedMount,
+        ...(signal === undefined ? {} : { signal }),
+        ...(workspaceMaterialization === undefined
+          ? {}
+          : { workspaceMaterialization }),
+      });
     }
 
     return await this.#bootFresh(sandbox, containers, dirs, {
@@ -457,7 +555,9 @@ export class SandboxesManager implements Sandboxes {
     if ("files" in sandbox) {
       await container.files
         .copyIn(guestFiles(sandbox.files))
-        .catch((error: unknown) => closeAfterFailure(error, container));
+        .catch((error: unknown) =>
+          closeAfterFailure(error, container, containers, options.persistent)
+        );
     } else if (
       typeof workspaceMaterialization === "function" &&
       sandbox.mount !== "none"
@@ -466,7 +566,9 @@ export class SandboxesManager implements Sandboxes {
       await workspaceMaterialization(container, {
         source: options.overrideMountSource ?? mountSource(sandbox, dirs),
         target,
-      }).catch((error: unknown) => closeAfterFailure(error, container));
+      }).catch((error: unknown) =>
+        closeAfterFailure(error, container, containers, options.persistent)
+      );
     }
     this.#started.add(container.id);
     return container;
@@ -478,14 +580,19 @@ export class SandboxesManager implements Sandboxes {
   ): Promise<{ readonly containerId: string; readonly handle: SandboxHandle }> {
     const signal = options.signal();
     let container: Container | undefined;
-    if (
-      options.recordedId !== undefined &&
-      this.#started.has(options.recordedId)
-    ) {
-      try {
-        container = await this.#open(options.recordedId, signal);
-      } catch {
-        container = undefined;
+    if (options.recordedId !== undefined) {
+      const containers = await this.containers();
+      const row = await containers.get(options.recordedId);
+      if (row !== null && REUSABLE_ROW_STATUSES.has(row.status)) {
+        try {
+          container = await containers.open(options.recordedId, signal);
+          this.#started.add(container.id);
+        } catch (error) {
+          if (signal?.aborted) {
+            throw error;
+          }
+          container = undefined;
+        }
       }
     }
     container ??= await this.#start(
