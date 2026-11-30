@@ -1,0 +1,106 @@
+export const OBSERVATION = {
+  access: "access",
+  create: "create",
+  gateway: "gateway-call",
+  gatewayUnrecorded: "gateway-calls-unrecorded",
+  import: "import",
+  power: "power",
+  save: "save",
+  select: "select",
+  settings: "settings",
+} as const;
+
+export type SaveActor = "build" | "disk" | "user";
+
+// biome-ignore lint/style/useConsistentTypeDefinitions: A type alias is assignable to the JSON observation data an interface is not.
+export type SourceSaveEvidence = {
+  readonly actor: SaveActor;
+  readonly artifactId: string;
+  readonly contentId: string;
+  readonly kind: "release" | "source";
+  readonly moduleId: string;
+  readonly recoveredFrom?: string;
+  readonly tag?: string;
+  readonly updatedAt: string;
+};
+
+export type SaveEvidence = SourceSaveEvidence;
+
+// biome-ignore lint/style/useConsistentTypeDefinitions: A type alias is assignable to the JSON observation data an interface is not.
+type ModuleAdded = {
+  readonly artifactId: string;
+  readonly moduleId: string;
+};
+
+// biome-ignore lint/style/useConsistentTypeDefinitions: A type alias is assignable to the JSON observation data an interface is not.
+export type GatewayCall = {
+  readonly capability?: string;
+  readonly mode: string;
+  readonly runtimeInstanceId: string;
+  readonly version?: number;
+};
+
+// biome-ignore lint/style/useConsistentTypeDefinitions: A type alias is assignable to the JSON observation data an interface is not.
+export type UnrecordedGatewayCalls = {
+  readonly count: number;
+};
+
+export interface WorksResults {
+  readonly [OBSERVATION.create]: ModuleAdded | SaveEvidence;
+  readonly [OBSERVATION.import]: ModuleAdded;
+  readonly [OBSERVATION.save]: SaveEvidence;
+}
+
+interface Recorded {
+  readonly data?: unknown;
+  readonly kind: string;
+  readonly type?: string;
+}
+
+const SOURCE_ACTORS: ReadonlySet<unknown> = new Set(["build", "disk", "user"]);
+
+function dataOf(
+  observation: Recorded,
+  kind: string,
+  types: readonly string[]
+): Readonly<Record<string, unknown>> | null {
+  const { data } = observation;
+  return observation.kind === kind &&
+    observation.type !== undefined &&
+    types.includes(observation.type) &&
+    typeof data === "object" &&
+    data !== null &&
+    !Array.isArray(data)
+    ? (data as Readonly<Record<string, unknown>>)
+    : null;
+}
+
+export function savedEvidence(observation: Recorded): SaveEvidence | null {
+  const data = dataOf(observation, "result", [
+    OBSERVATION.save,
+    OBSERVATION.create,
+  ]);
+  if (
+    !data ||
+    typeof data.artifactId !== "string" ||
+    typeof data.contentId !== "string" ||
+    typeof data.updatedAt !== "string"
+  ) {
+    return null;
+  }
+  return (data.kind === "source" || data.kind === "release") &&
+    SOURCE_ACTORS.has(data.actor) &&
+    typeof data.moduleId === "string"
+    ? (data as SourceSaveEvidence)
+    : null;
+}
+
+export function gatewayCall(observation: Recorded): GatewayCall | null {
+  const data = dataOf(observation, "effect", [OBSERVATION.gateway]);
+  return data && typeof data.mode === "string" ? (data as GatewayCall) : null;
+}
+
+export function unrecordedGatewayCalls(observation: Recorded): number {
+  const data = dataOf(observation, "effect", [OBSERVATION.gatewayUnrecorded]);
+  return typeof data?.count === "number" ? data.count : 0;
+}

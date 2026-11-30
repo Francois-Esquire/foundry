@@ -70,3 +70,30 @@ async function readUnlessAborted<Value>(
     signal.removeEventListener("abort", stop);
   }
 }
+
+export class Changing<Value> {
+  readonly #listeners = new Set<() => void>();
+  #value: Value;
+
+  constructor(value: Value) {
+    this.#value = value;
+  }
+
+  get value(): Value {
+    return this.#value;
+  }
+
+  set(value: Value): void {
+    this.#value = value;
+    for (const listener of [...this.#listeners]) {
+      listener();
+    }
+  }
+
+  subscribe(changed: () => void): () => void {
+    this.#listeners.add(changed);
+    return () => {
+      this.#listeners.delete(changed);
+    };
+  }
+}

@@ -5,24 +5,22 @@ import {
   FOUNDRY_ROOT_ENV,
   resolveFoundryPaths,
 } from "@foundry/core/paths";
-import { app, BrowserWindow } from "electron";
+import { Models } from "@foundry.sh/marbles/lib";
+import { app, BrowserWindow, dialog } from "electron";
 import { registerRpcTransport } from "./api/transport";
 import { openWorksAuthorization } from "./authorization";
-import { ModuleBuilds } from "./modules/builds/controller";
-import { createBuildRuntime } from "./modules/builds/runtime";
-import { openLocalModuleLibrary } from "./modules/local-library";
-import { ModuleSessions } from "./modules/runtime/controller";
+import { vaultAuthoringModels } from "./modules/authoring/models";
 import {
   registerModuleProtocol,
   registerModuleScheme,
 } from "./modules/runtime/protocol";
-import { createModuleRuntime } from "./modules/runtime/runtime";
-import { registerQuitCleanup } from "./quit";
+import { QuitWindows, registerQuitCleanup } from "./quit";
 import { electronNativeTheme } from "./system/native-theme";
 import { systemTheme } from "./system/theme";
 import { openAppVault } from "./vault/safe-storage";
 import { createMainWindow, themeBackground } from "./window";
 import { registerWindowIpc } from "./window-ipc";
+import { composeWorks } from "./works";
 
 registerModuleScheme();
 
@@ -30,6 +28,9 @@ app
   .whenReady()
   .then(async () => {
     const userData = app.getPath("userData");
+    const print = (line: string) => {
+      process.stderr.write(`${line}\n`);
+    };
     await systemTheme.open({
       file: path.join(userData, "theme.json"),
       native: electronNativeTheme,
@@ -45,62 +46,64 @@ app
     const vault = await openAppVault(userData, {
       authorization: worksAuthorization.authorization,
     });
+    const models = new Models();
+    const routes = vaultAuthoringModels(models, vault);
     const { modules: moduleRoot } = resolveFoundryPaths(
       path.resolve(
         process.env[FOUNDRY_ROOT_ENV] || path.join(homedir(), FOUNDRY_ROOT_DIR)
       ),
       path.sep
     );
-    const { library: modules, store } = await openLocalModuleLibrary(
+    const works = await composeWorks({
+      authority: worksAuthorization,
+      models,
       moduleRoot,
-      userData
-    );
-    const builds = new ModuleBuilds(
-      modules,
-      await createBuildRuntime(moduleRoot)
-    );
-    const sessions = new ModuleSessions(
-      modules,
-      await createModuleRuntime(moduleRoot, store, {
-        authorization: worksAuthorization.authorization,
-        authorizationStore: worksAuthorization.store,
-      })
-    );
-    registerModuleProtocol(sessions);
+      print,
+      routes,
+      theme: systemTheme,
+      userData,
+    });
+    const quitWindows = new QuitWindows<BrowserWindow>((window) => {
+      const choice = dialog.showMessageBoxSync(window, {
+        buttons: ["Leave", "Stay"],
+        cancelId: 1,
+        defaultId: 1,
+        detail: "Leave anyway and close this window?",
+        message: "You have unsaved module source changes.",
+        title: "Unsaved changes",
+        type: "question",
+      });
+      return choice === 0;
+    });
+    const openMainWindow = () => quitWindows.track(createMainWindow());
+    registerModuleProtocol(works.rpc.sessions);
     registerQuitCleanup(
       app,
       [
-        builds,
-        sessions,
-        {
-          shutdown: () => {
-            stopThemeSync();
-            systemTheme.close();
-            worksAuthorization.close();
-            return Promise.resolve();
+        ...works.stages,
+        [
+          {
+            shutdown: () => {
+              stopThemeSync();
+              systemTheme.close();
+              worksAuthorization.close();
+              return Promise.resolve();
+            },
           },
-        },
+        ],
       ],
       (reason) => {
-        process.stderr.write(
-          `Module runtime cleanup failed: ${String(reason)}\n`
-        );
-      }
+        print(`Module runtime cleanup failed: ${String(reason)}`);
+      },
+      () => quitWindows.confirmQuit()
     );
-    await modules.list();
-    registerRpcTransport({
-      builds,
-      modules,
-      sessions,
-      theme: systemTheme,
-      vault,
-    });
+    registerRpcTransport({ ...works.rpc, theme: systemTheme, vault });
     registerWindowIpc();
-    createMainWindow();
+    openMainWindow();
 
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) {
-        createMainWindow();
+        openMainWindow();
       }
     });
   })

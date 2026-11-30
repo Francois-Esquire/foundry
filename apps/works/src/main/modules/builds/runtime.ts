@@ -1,161 +1,135 @@
-import { createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { auditModuleBuildWorkspace } from "@foundry/modules";
+import type { ModuleCapabilityCatalog } from "@foundry/modules/gateway";
 import type { Container, SandboxProcessesFacet } from "@foundry/sandbox";
-import { createContainers } from "@foundry/sandbox";
-import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
+import type { ModuleSandboxes } from "../sandboxes/coordinator";
 import type { BuildRuntime } from "./controller";
-import { auditBuildWorkspace } from "./workspace";
 
-const ROOT = "/workspace";
+const MODULE_BUILDS_ROOT = "/builds";
+
+const BUILD_USER = "root";
+
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 const MAX_OUTPUT_FILES = 4096;
 const LOG_CHARACTERS = 32_768;
 const RETAINED_OUTPUT_BYTES = 4 * LOG_CHARACTERS;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
-export async function createBuildRuntime(
-  userData: string
-): Promise<BuildRuntime> {
-  const { createMicrosandboxDriver } = await import(
-    "@foundry/sandbox/providers/microsandbox"
-  );
-  const driver = createMicrosandboxDriver();
-  const containers = createContainers({
-    driver,
-    instanceLabel: createHash("sha256")
-      .update(`${userData}/modules/build`)
-      .digest("hex")
-      .slice(0, 16),
-    store: new MemoryContainerStore(),
-  });
-  const cleanup = new Map<string, () => Promise<void>>();
-  let prepared: Promise<void> | undefined;
-  async function prepare() {
-    prepared ??= (async () => {
-      if (driver.isInstalled !== undefined && !(await driver.isInstalled())) {
-        throw new Error(
-          "Module builds require the Microsandbox runtime. Install it before building."
-        );
-      }
-      await containers.sweep();
-    })().catch((error: unknown) => {
-      prepared = undefined;
-      throw error;
-    });
-    await prepared;
-  }
+export function createBuildRuntime(
+  sandboxes: Pick<ModuleSandboxes, "borrow">,
+  catalog: ModuleCapabilityCatalog
+): BuildRuntime {
   return {
-    async run(source, signal, progress) {
-      await prepare();
-      signal.throwIfAborted();
-      const container = await containers.start(
-        {
-          image: "docker.io/oven/bun:1-slim",
-          mounts: [],
-          network: "open",
-          resources: {
-            cpus: 1,
-            memoryBytes: 2 * 1024 * 1024 * 1024,
-            pids: 256,
-          },
-          workdir: ROOT,
-        },
-        signal
-      );
-      async function close() {
-        await container.close();
-        await containers.delete(container.id);
-        cleanup.delete(container.id);
+    async run({ moduleId, progress, signal, source }) {
+      const loan = await sandboxes.borrow(moduleId, {
+        signal,
+        waiting: () =>
+          progress({
+            log: "Waiting for a sandbox. Turn off another Module to free one.",
+            phase: "preparing",
+          }),
+      });
+      const { container } = loan;
+      const { processes } = container;
+      const spawn = processes?.spawn?.bind(processes);
+      if (!spawn) {
+        loan.release();
+        throw new Error("Build sandbox does not support spawning processes");
       }
-      cleanup.set(container.id, close);
-      const built = await buildIn(container, source, signal, progress).catch(
-        (error: unknown) => closeAfterFailure(error, close)
-      );
-      await close();
-      return built;
-    },
-    async shutdown() {
-      await Promise.all([...cleanup.values()].map((close) => close()));
-      await containers.shutdown();
+      const lifetime = AbortSignal.any([signal, loan.signal]);
+      const root = `${MODULE_BUILDS_ROOT}/${randomUUID()}`;
+      const catalogPath = `${root}.catalog.json`;
+      const temporary = `${root}.tmp`;
+      try {
+        const scratch = await container.commands.exec(
+          [
+            "sh",
+            "-c",
+            'mkdir -p "$1" && chmod 0700 "$1" && mkdir -m 0700 "$2"',
+            "scratch",
+            MODULE_BUILDS_ROOT,
+            temporary,
+          ],
+          { signal: lifetime, user: BUILD_USER }
+        );
+        if (scratch.exitCode !== 0) {
+          throw new Error("The build directory could not be prepared");
+        }
+        await container.files.copyIn({
+          ...Object.fromEntries(
+            Object.entries(source).map(([path, text]) => [
+              `${root}/${path}`,
+              text,
+            ])
+          ),
+          [catalogPath]: JSON.stringify(catalog),
+        });
+        const commands = [
+          {
+            argv: [
+              "bun",
+              "install",
+              "--ignore-scripts",
+              ...(source["bun.lock"] ? ["--frozen-lockfile"] : []),
+            ],
+            phase: "installing",
+          },
+          { argv: ["bun", "run", "generate"], phase: "generating" },
+          { argv: ["bun", "run", "typecheck"], phase: "checking" },
+          { argv: ["bun", "run", "build"], phase: "building" },
+        ] as const;
+        for (const { phase, argv } of commands) {
+          lifetime.throwIfAborted();
+          progress({ phase });
+          const { exitCode, log } = await runBuildCommand({ spawn }, argv, {
+            cwd: root,
+            environment: {
+              FOUNDRY_MODULE_CATALOG_PATH: catalogPath,
+              TMPDIR: temporary,
+            },
+            signal: lifetime,
+            user: BUILD_USER,
+          });
+          progress({ log, phase });
+          if (exitCode !== 0) {
+            throw new Error(`${phase} failed (exit ${exitCode}).\n${log}`);
+          }
+        }
+        await auditModuleBuildWorkspace(
+          container.files,
+          source,
+          lifetime,
+          root
+        );
+        const lock = decoder.decode(
+          await container.files.readFile(`${root}/bun.lock`)
+        );
+        const outputs = await collectOutputs(container, root, lifetime);
+        lifetime.throwIfAborted();
+        return { outputs, source: { ...source, "bun.lock": lock } };
+      } finally {
+        await container.commands
+          .exec(["rm", "-rf", root, catalogPath, temporary], {
+            user: BUILD_USER,
+          })
+          .catch(() => undefined);
+        loan.release();
+      }
     },
   };
 }
 
-async function buildIn(
-  container: Container,
-  source: Record<string, string>,
-  signal: AbortSignal,
-  progress: Parameters<BuildRuntime["run"]>[2]
-): ReturnType<BuildRuntime["run"]> {
-  await container.files.copyIn(
-    Object.fromEntries(
-      Object.entries(source).map(([path, text]) => [`${ROOT}/${path}`, text])
-    )
-  );
-  const commands = [
-    {
-      argv: [
-        "bun",
-        "install",
-        "--ignore-scripts",
-        ...(source["bun.lock"] ? ["--frozen-lockfile"] : []),
-      ],
-      phase: "installing",
-    },
-    { argv: ["bun", "run", "generate"], phase: "generating" },
-    { argv: ["bun", "run", "typecheck"], phase: "checking" },
-    { argv: ["bun", "run", "build"], phase: "building" },
-  ] as const;
-  for (const { phase, argv } of commands) {
-    signal.throwIfAborted();
-    progress({ phase });
-    if (container.processes?.spawn === undefined) {
-      throw new Error("Build container driver must support piped processes");
-    }
-    const { exitCode, log } = await runBuildCommand(container.processes, argv, {
-      cwd: ROOT,
-      signal,
-    });
-    progress({ log, phase });
-    if (exitCode !== 0) {
-      throw new Error(`${phase} failed (exit ${exitCode}).\n${log}`);
-    }
-  }
-  await auditBuildWorkspace(container.files, source, signal);
-  const lock = decoder.decode(
-    await container.files.readFile(`${ROOT}/bun.lock`)
-  );
-  const outputs = await collectOutputs(container, signal);
-  signal.throwIfAborted();
-  return { outputs, source: { ...source, "bun.lock": lock } };
-}
-
-async function closeAfterFailure(
-  error: unknown,
-  close: () => Promise<void>
-): Promise<never> {
-  const [closed] = await Promise.allSettled([close()]);
-  if (closed.status === "rejected") {
-    throw new AggregateError(
-      [error, closed.reason],
-      `${errorMessage(error)}\nBuild container cleanup also failed: ${errorMessage(closed.reason)}`,
-      { cause: error }
-    );
-  }
-  throw error;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
+/** Runs one guest command and keeps the last 32,768 UTF-16 code units of its combined output. */
 export async function runBuildCommand(
-  processes: Pick<SandboxProcessesFacet, "spawn">,
+  processes: { readonly spawn: NonNullable<SandboxProcessesFacet["spawn"]> },
   argv: readonly string[],
-  options: { readonly cwd: string; readonly signal: AbortSignal }
-): Promise<{ readonly exitCode: number; readonly log: string }> {
-  if (processes.spawn === undefined) {
-    throw new Error("Build container driver must support piped processes");
+  options: {
+    readonly cwd: string;
+    readonly signal: AbortSignal;
+    readonly user?: string;
+    readonly environment?: Readonly<Record<string, string>>;
   }
+): Promise<{ readonly exitCode: number; readonly log: string }> {
   const child = await processes.spawn(argv, options);
   child.stdin.end();
   try {
@@ -209,13 +183,9 @@ async function outputTail(stream: AsyncIterable<Uint8Array>): Promise<string> {
 
 async function collectOutputs(
   container: Container,
+  root: string,
   signal: AbortSignal
 ): Promise<Record<string, Uint8Array>> {
-  const { storage } = container;
-  if (storage === undefined) {
-    throw new Error("Build container driver must support storage inspection");
-  }
-  const activeStorage = storage;
   const outputs: Record<string, Uint8Array> = {};
   let bytes = 0;
   let count = 0;
@@ -224,8 +194,10 @@ async function collectOutputs(
       throw new Error("Build outputs have too many nested directories");
     }
     signal.throwIfAborted();
-    for (const entry of await activeStorage.readDirectory(`${ROOT}/${path}`)) {
-      const file = `${path}/${entry.name}`;
+    const entries = await container.files.list(`${root}/${path}`);
+    for (const entry of entries) {
+      const name = entry.path.slice(`${root}/${path}/`.length);
+      const file = `${path}/${name}`;
       if (entry.type === "directory") {
         await visit(file, depth + 1);
       } else if (entry.type === "file") {
@@ -233,7 +205,7 @@ async function collectOutputs(
         if (count > MAX_OUTPUT_FILES) {
           throw new Error("Build emitted too many files");
         }
-        const value = await container.files.readFile(`${ROOT}/${file}`);
+        const value = await container.files.readFile(`${root}/${file}`);
         bytes += value.byteLength;
         if (bytes > MAX_OUTPUT_BYTES) {
           throw new Error("Build outputs exceed 64 MiB");
@@ -244,18 +216,19 @@ async function collectOutputs(
       }
     }
   }
-  for (const entry of await storage.readDirectory(`${ROOT}/packages`)) {
-    if (
-      entry.type === "directory" &&
-      (await container.files.isDirectory(`${ROOT}/packages/${entry.name}/dist`))
-    ) {
-      if (
-        (await storage.lstat(`${ROOT}/packages/${entry.name}/dist`)).type !==
-        "directory"
-      ) {
-        throw new Error("Build dist must be a directory");
+  for (const entry of await container.files.list(`${root}/packages`)) {
+    if (entry.type === "directory") {
+      const name = entry.path.slice(`${root}/packages/`.length);
+      const distPath = `${root}/packages/${name}/dist`;
+      const isDir = await container.files.isDirectory(distPath);
+      if (isDir) {
+        const listed = await container.files.list(`${root}/packages/${name}`);
+        const distEntry = listed.find((item) => item.path === distPath);
+        if (distEntry && distEntry.type !== "directory") {
+          throw new Error("Build dist must be a directory");
+        }
+        await visit(`packages/${name}/dist`);
       }
-      await visit(`packages/${entry.name}/dist`);
     }
   }
   if (!count) {

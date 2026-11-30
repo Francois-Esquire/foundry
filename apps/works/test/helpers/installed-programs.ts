@@ -1,0 +1,203 @@
+import type { ArtifactStore } from "@foundry/artifacts/store";
+import {
+  approvedNetworkDestinations,
+  createModuleVersions,
+  type NetworkDestination,
+  runtimeInstanceIdSchema,
+} from "@foundry/modules";
+import {
+  createModuleGatewayRuntimeDispatcher,
+  type ModuleGateway,
+  type ModuleGatewayClose,
+} from "@foundry/modules/gateway";
+import { createModuleSelectedCheckouts } from "@foundry/modules/node";
+import {
+  createModuleProgramSupervisor,
+  createModuleRuntimeRecovery,
+  type ModuleInstallationFiles,
+} from "@foundry/modules/platform";
+import { vi } from "vitest";
+import type { WorksExecution } from "~/main/execution/contract";
+import type { WorksCapability } from "~/main/gateway/provider-kit";
+import { ModuleAccess, networkAccess } from "~/main/modules/access";
+import { createModulePersistence } from "~/main/modules/artifact-store";
+import {
+  capabilityProviders,
+  worksCapabilityCatalog,
+} from "~/main/modules/capabilities";
+import { moduleFolder } from "~/main/modules/local-library";
+import { ModuleSessions } from "~/main/modules/runtime/controller";
+import { createInstalledPrograms } from "~/main/modules/runtime/installed";
+import type { ProgramCalls } from "~/main/modules/runtime/program-calls";
+import type { ModuleRuntimeOptions } from "~/main/modules/runtime/runtime";
+import { SandboxCapacity } from "~/main/modules/sandboxes/capacity";
+import { publishStrict } from "./module-build";
+import { createModuleLibrary } from "./module-library";
+import { unrecordedSaves } from "./source-saves";
+
+export function fakePrograms(
+  options: ModuleRuntimeOptions,
+  timing: {
+    readonly teardownObservationMs?: number;
+    readonly stopRetryMs?: number;
+  } = {}
+) {
+  const { root } = options;
+  const { artifacts, modules } = options.persistence;
+  const releases = createModuleSelectedCheckouts({
+    artifacts,
+    checkoutPath: (moduleId) => moduleFolder(root, moduleId).artifact,
+  });
+  const mounted: string[] = [];
+  const networks: (readonly NetworkDestination[] | null)[] = [];
+  const files = {
+    backup: vi.fn(() => Promise.resolve()),
+    delete: vi.fn(() => Promise.resolve()),
+    discardBackup: vi.fn(() => Promise.resolve()),
+    prepare: vi.fn(
+      ({ installationId }: Parameters<ModuleInstallationFiles["prepare"]>[0]) =>
+        Promise.resolve({ hostPath: "/files", installationId })
+    ),
+    release: vi.fn(() => Promise.resolve()),
+    restoreBackup: vi.fn(() => Promise.resolve(false)),
+  };
+  let runtimes = 0;
+  const stopped = vi.fn(() => Promise.resolve());
+  const gateway = {
+    connect: () =>
+      Promise.resolve({
+        close: () => Promise.resolve(),
+        closed: new Promise<ModuleGatewayClose>(() => undefined),
+        mode: "runtime",
+        publishCatalogChange: () => Promise.resolve(),
+      }),
+  } as unknown as ModuleGateway;
+  const programs = createModuleProgramSupervisor({
+    files,
+    gateway,
+    removeContainer: () => Promise.resolve(),
+    runtime: {
+      start: async ({ installationId, version }) => {
+        const checkout = await releases.ensure({ version });
+        if (checkout.hostPath) {
+          mounted.push(checkout.hostPath);
+        }
+        networks.push(
+          await approvedNetworkDestinations({
+            authorization: modules.authorization,
+            installationId,
+            manifest: version.manifest,
+          })
+        );
+        runtimes += 1;
+        return Promise.resolve({
+          programOrigin: "http://program.test",
+          runtimeInstanceId: runtimeInstanceIdSchema.parse(
+            `runtime-${String(runtimes)}`
+          ),
+          stop: stopped,
+          transport: {} as never,
+        });
+      },
+    },
+    stopRetainedContainer: () => Promise.resolve(),
+    store: modules,
+    ...(timing.teardownObservationMs === undefined
+      ? {}
+      : { teardownObservationMs: timing.teardownObservationMs }),
+    versions: createModuleVersions({ artifacts, store: modules }),
+  });
+  const invocations = createModuleGatewayRuntimeDispatcher({
+    ...(options.observeInvocation === undefined
+      ? {}
+      : { observe: options.observeInvocation }),
+    providers: options.providers,
+    store: modules,
+  });
+  const runtime = createInstalledPrograms({
+    capacity: options.capacity,
+    execution: options.execution,
+    files: { stopped: () => Promise.resolve() },
+    providers: options.providers,
+    releases,
+    settings: options.settings ?? { user: () => Promise.resolve({}) },
+    ...(options.stopped === undefined ? {} : { stopped: options.stopped }),
+    ...(timing.stopRetryMs === undefined
+      ? {}
+      : { stopRetryMs: timing.stopRetryMs }),
+    store: modules,
+    system: {
+      invocations,
+      programs,
+      recovery: createModuleRuntimeRecovery({
+        store: modules,
+        supervisor: programs,
+      }),
+    },
+  });
+  return {
+    artifacts,
+    invocations,
+    modules,
+    mounted,
+    networks,
+    programs,
+    releases,
+    runtime,
+    stopped,
+  };
+}
+
+export function installedProcess(
+  store: ArtifactStore,
+  execution: Pick<WorksExecution, "dispatch">,
+  root: string,
+  capabilities: readonly WorksCapability[] = [],
+  options: {
+    readonly calls?: ProgramCalls;
+    readonly capacity?: SandboxCapacity;
+    readonly stopped?: (installationId: string) => Promise<void>;
+    readonly timing?: Parameters<typeof fakePrograms>[1];
+  } = {}
+) {
+  const persistence = createModulePersistence(store);
+  const providers = capabilityProviders(capabilities);
+  const programs = fakePrograms(
+    {
+      capacity: options.capacity ?? new SandboxCapacity(),
+      execution,
+      ...(options.calls === undefined
+        ? {}
+        : { observeInvocation: options.calls.record }),
+      persistence,
+      providers,
+      root,
+      ...(options.stopped === undefined ? {} : { stopped: options.stopped }),
+    },
+    options.timing
+  );
+  const { modules, runtime } = programs;
+  const library = createModuleLibrary(persistence, {
+    catalog: worksCapabilityCatalog(providers),
+    saves: unrecordedSaves,
+  });
+  const sessions = new ModuleSessions({
+    ...(options.calls === undefined ? {} : { calls: options.calls }),
+    execution,
+    library,
+    runtime,
+  });
+  const access = new ModuleAccess({
+    capabilities: [
+      ...capabilities,
+      networkAccess((moduleId) => sessions.restart(moduleId)),
+    ],
+    execution,
+    library,
+    runtime,
+    store: modules,
+  });
+  const release = (moduleId: string, tag: string, manifest: object) =>
+    publishStrict(library, moduleId, tag, manifest);
+  return { ...programs, access, library, persistence, release, sessions };
+}

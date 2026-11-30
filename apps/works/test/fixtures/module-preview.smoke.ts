@@ -4,7 +4,7 @@ import path from "node:path";
 import { JsonArtifactStore } from "@foundry/artifacts/node";
 import { app, BrowserWindow, type WebFrameMain } from "electron";
 import { registerRpcTransport } from "~/main/api/transport";
-import { createModuleLibrary } from "~/main/modules/library";
+import { createModulePersistence } from "~/main/modules/artifact-store";
 import {
   type ModuleRuntime,
   ModuleSessions,
@@ -14,16 +14,20 @@ import {
   registerModuleScheme,
 } from "~/main/modules/runtime/protocol";
 import { createModuleRuntime } from "~/main/modules/runtime/runtime";
+import { SandboxCapacity } from "~/main/modules/sandboxes/capacity";
 import { openAppVault } from "~/main/vault/safe-storage";
 import { createMainWindow } from "~/main/window";
 import { registerWindowIpc } from "~/main/window-ipc";
 import { captureThemes, waitFor } from "../helpers/electron";
+import { inlineExecution } from "../helpers/inline-execution";
+import { createModuleLibrary } from "../helpers/module-library";
 import {
   moduleReleasePackage,
   PREVIEW_HTML,
   PREVIEW_SCRIPT,
 } from "../helpers/module-release";
 import { openLibrary, selectManagementView } from "../helpers/module-source";
+import { unrecordedSaves } from "../helpers/source-saves";
 
 const [, , profilePath, mode] = process.argv;
 assert.ok(profilePath);
@@ -36,7 +40,8 @@ async function smoke() {
   const store = new JsonArtifactStore({
     path: path.join(userData, "modules", "artifacts.json"),
   });
-  const library = createModuleLibrary(store);
+  const persistence = createModulePersistence(store);
+  const library = createModuleLibrary(persistence, { saves: unrecordedSaves });
   const { encoded, version } = await moduleReleasePackage();
   await library.importPackage(encoded);
   const server = createServer((request, response) => {
@@ -53,8 +58,15 @@ async function smoke() {
   let closes = 0;
   const real = mode === "runtime";
   const backing: ModuleRuntime = real
-    ? await createModuleRuntime(userData, store)
+    ? await createModuleRuntime({
+        capacity: new SandboxCapacity(),
+        execution: inlineExecution,
+        persistence,
+        providers: [],
+        root: path.join(userData, "modules"),
+      })
     : {
+        revoked: () => undefined,
         shutdown: async () => undefined,
         async start() {
           return {
@@ -64,6 +76,7 @@ async function smoke() {
         },
       };
   const runtime: ModuleRuntime = {
+    revoked: (input) => backing.revoked(input),
     shutdown: () => backing.shutdown(),
     async start(release, signal) {
       const handle = await backing.start(release, signal);
@@ -77,7 +90,11 @@ async function smoke() {
       };
     },
   };
-  const sessions = new ModuleSessions(library, runtime);
+  const sessions = new ModuleSessions({
+    execution: inlineExecution,
+    library,
+    runtime,
+  });
   registerModuleProtocol(sessions);
   registerRpcTransport({
     modules: library,

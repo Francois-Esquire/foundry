@@ -19,11 +19,14 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@foundry.sh/marbles": "workspace:*",
+    "@foundry/agents": "workspace:*",
     "@foundry/artifacts": "workspace:*",
     "@foundry/authorization": "workspace:*",
     "@foundry/core": "workspace:*",
     "@foundry/lib": "workspace:*",
     "@foundry/modules": "workspace:*",
+    "@foundry/queue": "workspace:*",
     "@foundry/sandbox": "workspace:*",
     "@libsql/client": "^0.18.0",
     "@orpc/client": "1.16.4",
@@ -52,6 +55,7 @@
     "@types/node": "^26.6.6",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
+    "ai": "7.0.179",
     "electron": "45.4.1",
     "electron-builder": "^26.18.0",
     "electron-vite": "6.0.0",
