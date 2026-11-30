@@ -927,15 +927,22 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     const root = temporaryDirectory("marbles-sandbox-hardening-");
     initGitRepo(root);
 
-    // 1. Stopped persistent sandbox is not silently reopened without files; failed copyIn destroys broken row
+    // 1. Stopped persistent sandbox is not silently reopened without files;
+    //    failed copyIn destroys broken row even when container.close() also rejects
     const seedDriver = createFakeDriver({ connect: true });
-    let failFirstWrite = true;
+    let failMode: "none" | "write" | "write-and-disconnect" = "write";
     const origCreate = seedDriver.create.bind(seedDriver);
     seedDriver.create = async (spec, signal) => {
       const handle = await origCreate(spec, signal);
-      if (failFirstWrite) {
-        failFirstWrite = false;
+      if (failMode === "write") {
+        failMode = "write-and-disconnect";
         handle.writeFile = () => Promise.reject(new Error("disk full on seed"));
+      } else if (failMode === "write-and-disconnect") {
+        failMode = "none";
+        handle.writeFile = () =>
+          Promise.reject(new Error("disk full on second seed"));
+        handle.disconnect = () =>
+          Promise.reject(new Error("disconnect failed during cleanup"));
       }
       return handle;
     };
@@ -960,6 +967,15 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     expect(
       await seedContainers.list(),
       "failed persistent init deletes row so next start does not reuse unseeded container"
+    ).toHaveLength(0);
+
+    await expect(
+      seedManager.start(seededPersistent),
+      "copyIn + close failure surfaces AggregateError"
+    ).rejects.toThrow("disconnect failed during cleanup");
+    expect(
+      await seedContainers.list(),
+      "failed persistent init still deletes row even when container.close() rejects"
     ).toHaveLength(0);
 
     const healthy = await seedManager.start(seededPersistent);

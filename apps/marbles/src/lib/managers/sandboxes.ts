@@ -255,17 +255,23 @@ async function closeAfterFailure(
   containers?: Containers,
   destroyPersistent = false
 ): Promise<never> {
-  const cleanup = async (): Promise<void> => {
-    await container.close();
-    if (destroyPersistent && containers !== undefined) {
-      await containers.delete(container.id);
-    }
-  };
-  const [closed] = await Promise.allSettled([cleanup()]);
+  const cleanupErrors: unknown[] = [];
+  const [closed] = await Promise.allSettled([container.close()]);
   if (closed.status === "rejected") {
+    cleanupErrors.push(closed.reason);
+  }
+  if (destroyPersistent && containers !== undefined) {
+    const [deleted] = await Promise.allSettled([
+      containers.delete(container.id),
+    ]);
+    if (deleted.status === "rejected") {
+      cleanupErrors.push(deleted.reason);
+    }
+  }
+  if (cleanupErrors.length > 0) {
     throw new AggregateError(
-      [error, closed.reason],
-      `${errorMessage(error)}\nSandbox cleanup also failed: ${errorMessage(closed.reason)}`,
+      [error, ...cleanupErrors],
+      `${errorMessage(error)}\nSandbox cleanup also failed: ${cleanupErrors.map(errorMessage).join("; ")}`,
       { cause: error }
     );
   }
