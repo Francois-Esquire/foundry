@@ -2,6 +2,9 @@ import path from "node:path";
 import type { Authorization } from "@foundry/authorization";
 import type { Driver } from "@foundry/sandbox";
 import { Models } from "@foundry.sh/marbles/lib";
+import { ModuleAgents } from "./ai/agents";
+import { ModuleTokenBudget } from "./ai/budget";
+import { ModuleAi } from "./ai/service";
 import type { RouterContext } from "./api/context";
 import {
   openWorksAuthorization,
@@ -207,7 +210,18 @@ async function composeOver(
 
   const workflows = new ModuleWorkflows({ execution, models: routes });
   teardown.add(0, workflows);
+  const tokenBudget = new ModuleTokenBudget();
+  const ai = new ModuleAi({ budget: tokenBudget, execution, models: routes });
+  const agents = new ModuleAgents({
+    authorization: authority.authorization,
+    budget: tokenBudget,
+    execution,
+    models: routes,
+  });
+  teardown.add(0, agents);
   const gateway = worksCapabilities({
+    agents: { agents, modules: persistence.modules },
+    ai,
     execution: { modules: persistence.modules, workflows },
     ...(options.theme === undefined ? {} : { theme: options.theme }),
   });
@@ -272,7 +286,18 @@ async function composeOver(
     root: moduleRoot,
     settings: moduleSettings,
     stopped: async (installationId) => {
-      await workflows.stoppedInstallation(installationId);
+      ai.stoppedInstallation(installationId);
+      const results = await Promise.allSettled([
+        workflows.stoppedInstallation(installationId),
+        agents.stoppedInstallation(installationId),
+      ]);
+      for (const result of results) {
+        if (result.status === "rejected") {
+          print(
+            `Module ${installationId} stop cleanup failed: ${String(result.reason)}`
+          );
+        }
+      }
     },
   });
   const sessions = new ModuleSessions({
