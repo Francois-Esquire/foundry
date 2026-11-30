@@ -1,8 +1,14 @@
 import path from "node:path";
 import { BrowserWindow, nativeTheme, screen, shell } from "electron";
+import type { ThemeAppearance } from "~/shared/theme";
 import type { WindowMode } from "~/shared/window-bridge";
+import { systemTheme } from "./system/theme";
 
 const SHELL_SCALE = 0.75;
+
+export function themeBackground(appearance: ThemeAppearance): string {
+  return appearance === "dark" ? "#0a0a0a" : "#ffffff";
+}
 
 function shellSize(): { height: number; width: number } {
   const { width, height } = screen.getPrimaryDisplay().workAreaSize;
@@ -15,7 +21,10 @@ function shellSize(): { height: number; width: number } {
 export function createMainWindow(): BrowserWindow {
   const window = new BrowserWindow({
     ...shellSize(),
-    backgroundColor: nativeTheme.shouldUseDarkColors ? "#0a0a0a" : "#ffffff",
+    backgroundColor: themeBackground(
+      systemTheme.snapshot()?.effective ??
+        (nativeTheme.shouldUseDarkColors ? "dark" : "light")
+    ),
     center: true,
     frame: false,
     show: true,
