@@ -1,4 +1,5 @@
 import { ambient } from "~/lib/async-context";
+import { withinDurableContext } from "~/lib/durable";
 import type { LoggedChange, MoveOutcome, ObserverKey } from "~/lib/events/log";
 import { CHANGE_BATCH } from "~/lib/events/log";
 import type { WorkspaceRecords } from "~/lib/events/records";
@@ -533,7 +534,12 @@ export class Delivery {
   async #call(observer: Observer, change: LoggedChange): Promise<Outcome> {
     const fact = structuredClone(change.fact);
     const settled: Promise<Outcome> = Promise.resolve()
-      .then(() => observer.handler(fact))
+      .then(() =>
+        withinDurableContext(
+          ["observer", observer.key.source, observer.key.name],
+          () => observer.handler(fact)
+        )
+      )
       .then(
         () => ({ kind: "completed" }),
         (error: unknown) => ({ error, kind: "threw" })

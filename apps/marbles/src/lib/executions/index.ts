@@ -32,6 +32,7 @@ import { SETTLED_EXECUTION_STATUSES } from "~/lib/executions/statuses";
 import type { ExecutionStore } from "~/lib/executions/store";
 import { storedObservation, storedProgress } from "~/lib/executions/store";
 import { PORTABLE_OWNER_LIVENESS } from "~/lib/recovery/liveness";
+import { DURABLE_SOURCE } from "~/lib/runs/durable";
 import type { RunQueue } from "~/lib/runs/queue";
 import { runStoreEffect } from "~/lib/runs/records";
 import type { RunStore } from "~/lib/runs/store";
@@ -400,6 +401,10 @@ export class Executions implements ExecutionRuns {
     for (const id of new Set(ids)) {
       const run = await this.peek(id);
       if (!(run && SETTLED_EXECUTION_STATUSES.has(run.status))) {
+        continue;
+      }
+      const job = await queue.getJob(run.jobId as JobId);
+      if (job?.links.source === DURABLE_SOURCE) {
         continue;
       }
       try {
