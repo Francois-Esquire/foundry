@@ -16,6 +16,7 @@ import {
   ownRun,
   trackCreatedDeclaration,
 } from "~/authoring/runtime";
+import { ambient } from "~/lib/async-context";
 import type { ManagerArgs } from "~/lib/definitions/bindings";
 import type {
   Agent,
@@ -191,6 +192,11 @@ Object.defineProperties(createWorkspace, {
       const running = runArgs();
       if (running !== null) {
         return running.bindings.workspaces(running.args).current;
+      }
+      const workflowWorkspace =
+        ambient.currentWorkflow.get()?.environment?.workspace;
+      if (workflowWorkspace !== undefined) {
+        return workflowWorkspace;
       }
       let host: ReturnType<typeof activeHost>;
       try {

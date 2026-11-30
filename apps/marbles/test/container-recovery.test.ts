@@ -4,11 +4,13 @@ import type { ProcessIdentity } from "@foundry/lib/node/process-identity";
 import { createContainers } from "@foundry/sandbox/node";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
 import { createFakeDriver } from "@foundry/sandbox/testing";
+import { sandbox } from "@foundry.sh/marbles";
 import { afterEach, expect, it } from "vitest";
 import { readLastRecovery } from "~/database/open";
 import { DatabaseRecoveryLog } from "~/database/recoveries";
 import { workspaceStores } from "~/database/stores";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
+import { SandboxesManager } from "~/lib/managers/sandboxes";
 import { CrashRecovery } from "~/lib/recovery";
 import { HarnessActivities } from "~/lib/sandbox/activities";
 import { containerHolder, leftBehind } from "~/lib/sandbox/holders";
@@ -358,4 +360,94 @@ it("binds a workspace's container store identity to its database file: a copy of
       location: `${at}.copy`,
     }).containers.identity()
   ).not.toBe(original);
+});
+
+it("preserves live persistent containers across crash recovery after a process restart and reattaches them via startShared", async () => {
+  const machine = await testMachine();
+  machines.push(machine);
+  const stores = workspaceStores(machine.database.database, "ws");
+  const runtime = createFakeDriver({ connect: true });
+  const gone = await goneProcess();
+  const previousContainers = createContainers({
+    driver: runtime,
+    holder: JSON.stringify({ ...gone, registry: "gone" }),
+    instanceLabel: "marbles-ws",
+    store: stores.containers,
+  });
+
+  // Process 1: starts an ephemeral container (orphaned by crash) and a persistent container (kept warm)
+  const ephemeralOrphan = await previousContainers.start(SPEC);
+  const previousManager = new SandboxesManager({
+    containers: () => Promise.resolve(previousContainers),
+    root: machine.root,
+  });
+  const persistentBox = sandbox({ image: "img:restart" }).persistent({
+    key: "survives-restart",
+  });
+  const firstShared = await previousManager.startShared(persistentBox, {
+    signal: () => undefined,
+  });
+  await firstShared.handle.files.copyIn({ "/tmp/state.txt": "before-restart" });
+  await firstShared.handle.close();
+
+  const ephemeralRow = await stores.containers.get(ephemeralOrphan.id);
+  const persistentRow = await stores.containers.get(firstShared.containerId);
+  expect(
+    ephemeralRow !== null && leftBehind(ephemeralRow, NODE_OWNER_LIVENESS),
+    "ephemeral orphan from gone process is recovered"
+  ).toBe(true);
+  expect(
+    persistentRow !== null && leftBehind(persistentRow, NODE_OWNER_LIVENESS),
+    "live persistent container is not treated as left behind"
+  ).toBe(false);
+
+  // Process 2: fresh Containers registry + CrashRecovery before resuming work
+  const restartedContainers = createContainers({
+    driver: runtime,
+    holder: containerHolder(NODE_OWNER_LIVENESS),
+    instanceLabel: "marbles-ws",
+    store: stores.containers,
+  });
+  const lines: string[] = [];
+  const recovery = new CrashRecovery({
+    activities: new HarnessActivities(),
+    artifacts: { recover: () => Promise.resolve({}) },
+    containerRows: stores.containers,
+    containers: () => Promise.resolve(restartedContainers),
+    executions: () => [],
+    liveness: NODE_OWNER_LIVENESS,
+    print: (line) => lines.push(line),
+  });
+  await recovery.recover(RUNS);
+
+  expect(lines).toEqual([
+    "[recovery] containers: done, 1 container(s) removed, 0 VM(s) swept",
+  ]);
+  expect((await stores.containers.list()).map((row) => row.id)).toEqual([
+    firstShared.containerId,
+  ]);
+
+  // Process 2's fresh SandboxesManager reattaches to the recorded live persistent container
+  const restartedManager = new SandboxesManager({
+    containers: () => Promise.resolve(restartedContainers),
+    root: machine.root,
+  });
+  const reattached = await restartedManager.startShared(persistentBox, {
+    recordedId: firstShared.containerId,
+    signal: () => undefined,
+  });
+  expect(
+    reattached.containerId,
+    "restarted manager reattaches to the live persistent container after CrashRecovery"
+  ).toBe(firstShared.containerId);
+  expect(
+    new TextDecoder().decode(
+      (await reattached.handle.files.readFile("/tmp/state.txt")) ??
+        new Uint8Array()
+    ),
+    "container-local state survived crash recovery and restart"
+  ).toBe("before-restart");
+
+  await reattached.handle.close();
+  await restartedContainers.shutdown();
 });

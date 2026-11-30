@@ -1,19 +1,37 @@
 import type { JsonValue } from "@foundry/lib/json";
-import type { RunId } from "@foundry/queue";
+import type { RunId, RunOutcome } from "@foundry/queue";
 import type { QueueClient } from "@foundry/queue/client";
 import { workflowHandler } from "@foundry/workflows/queue-handler";
-import { Effect } from "effect";
+import { Cause, Effect, Exit } from "effect";
 import { ambient } from "~/lib/async-context";
 import type { Bindings } from "~/lib/definitions/bindings";
 import type { DurableWork } from "~/lib/durable";
 import { withinDurableExecution } from "~/lib/durable/execution";
 import { asRun } from "~/lib/runs/calling";
+import type { EnvironmentOutcome } from "~/lib/runs/environment";
 import { current, type RunScopes } from "~/lib/runs/scope";
 import { factoryFor } from "~/lib/runs/tree";
 import { storableJson } from "~/lib/shared/json-data";
 
 export const DURABLE_SOURCE = "marbles.durable";
 const DURABLE_POOL = "marbles.durable";
+
+function outcomeOfExit(
+  exit: Exit.Exit<RunOutcome, unknown>
+): EnvironmentOutcome {
+  if (Exit.isFailure(exit)) {
+    return Cause.isInterruptedOnly(exit.cause) ? "cancelled" : "failed";
+  }
+  switch (exit.value.kind) {
+    case "complete":
+      return "complete";
+    case "suspended":
+    case "yield":
+      return "suspended";
+    default:
+      return "failed";
+  }
+}
 
 export class DurableRuns {
   readonly #client: QueueClient;
@@ -111,7 +129,11 @@ export class DurableRuns {
       registered = this.#client
         .register(name, (context) =>
           handler(context).pipe(
-            Effect.ensuring(Effect.promise(() => scopes.settle(context.run.id)))
+            Effect.onExit((exit) =>
+              Effect.promise(() =>
+                scopes.settle(context.run.id, outcomeOfExit(exit))
+              )
+            )
           )
         )
         .catch((error: unknown) => {

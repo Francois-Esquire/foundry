@@ -104,9 +104,18 @@ export function testEngine(options: TestEngineOptions = {}): Engine {
     ? environment.FOUNDRY_MODELS_DEV_URL
     : undefined;
   const instances = testInstances(options);
+  const effective =
+    givenCatalog ??
+    (collect === undefined ? undefined : Catalog.collect(collect));
+  const mergedDefaults = {
+    ...effective?.executionDefaults(),
+    ...given.defaults,
+  };
+  const hasDefaults = Object.keys(mergedDefaults).length > 0;
   const engineOptions: EngineOptions = {
     commandRunner,
     createMcpClient: createNodeMcpClient,
+    ...(hasDefaults ? { defaults: mergedDefaults } : {}),
     ensureWorktreeDir,
     environment,
     gitAt: nodeGitAt(instances.git),
@@ -136,6 +145,7 @@ export function testEngine(options: TestEngineOptions = {}): Engine {
     workspaceId,
     worktrees: DatabaseEngine.worktreesFor(given.state),
     ...given,
+    ...(hasDefaults ? { defaults: mergedDefaults } : {}),
     ...instances,
   };
   const { state } = engineOptions;
@@ -146,9 +156,6 @@ export function testEngine(options: TestEngineOptions = {}): Engine {
           records: new MemoryWorkspaceRecords(),
           ...engineOptions,
         });
-  const effective =
-    givenCatalog ??
-    (collect === undefined ? undefined : Catalog.collect(collect));
   if (effective !== undefined) {
     declareCatalog(engine, effective);
   }

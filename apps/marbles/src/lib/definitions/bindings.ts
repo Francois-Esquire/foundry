@@ -1,6 +1,7 @@
 import type { Exec } from "~/lib/commands";
 import type {
   Agents,
+  ExecutionConfig,
   Sandboxes,
   ScopedArtifacts,
   ScopedWorkspaces,
@@ -9,9 +10,18 @@ import type { AgentTurns } from "~/lib/managers/agents";
 import type { Runs } from "~/lib/managers/runs";
 import type { WorkspaceCatalogue } from "~/lib/managers/workspaces";
 import type { ExecutionContext } from "~/lib/runs/context";
+import type { RunEnvironment } from "~/lib/runs/environment";
 import type { Frame, RunScope } from "~/lib/runs/scope";
 import type { TriggerStore } from "~/lib/schedule/store";
 import type { Log } from "~/lib/shared/log";
+
+interface EnvironmentRequest {
+  readonly config?: ExecutionConfig;
+  readonly name: string;
+  readonly parent?: RunEnvironment;
+  readonly path: readonly string[];
+  readonly scope: RunScope;
+}
 
 export interface ManagerArgs {
   readonly frame: Frame;
@@ -28,6 +38,7 @@ export interface Bindings {
   readonly agents: (args: ManagerArgs) => Agents;
   readonly artifacts: (args: ManagerArgs) => ScopedArtifacts;
   readonly context?: ExecutionContext;
+  readonly environment?: (request: EnvironmentRequest) => RunEnvironment;
   readonly exec?: (args: ManagerArgs) => Exec;
   readonly host?: HostBindings;
   readonly log: Log;

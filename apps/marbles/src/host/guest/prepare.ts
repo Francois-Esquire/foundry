@@ -129,6 +129,8 @@ interface PrepareGuestOptions<H extends CliHarness> {
   readonly signal: AbortSignal;
 }
 
+const preparedHarnesses = new WeakMap<Container, Map<CliHarness, string>>();
+
 export async function prepareGuest<H extends CliHarness>(
   container: Container,
   options: PrepareGuestOptions<H>
@@ -158,6 +160,22 @@ export async function prepareGuest<H extends CliHarness>(
         ...descriptor.env(state, options.auth),
       },
       executable: options.preinstalledExecutable,
+    };
+  }
+
+  const cachedExecutable = preparedHarnesses
+    .get(container)
+    ?.get(options.harness);
+  if (cachedExecutable !== undefined) {
+    await exec(["mkdir", "-p", `${state}/${descriptor.stateDir}`]);
+    return {
+      environment: {
+        HOME: state,
+        LANG: "C.UTF-8",
+        PATH: "/opt/foundry/bin:/opt/foundry/codex-path:/usr/local/bin:/usr/bin:/bin",
+        ...descriptor.env(state, options.auth),
+      },
+      executable: cachedExecutable,
     };
   }
 
@@ -216,6 +234,9 @@ export async function prepareGuest<H extends CliHarness>(
       );
     }
   }
+  const cached = preparedHarnesses.get(container) ?? new Map();
+  cached.set(options.harness, artifact.executable);
+  preparedHarnesses.set(container, cached);
   return {
     environment: {
       HOME: state,

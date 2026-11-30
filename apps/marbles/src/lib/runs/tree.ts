@@ -16,6 +16,7 @@ import { notJson, validate } from "~/lib/definitions/schema";
 import { withinDurableContext } from "~/lib/durable";
 import { asRun } from "~/lib/runs/calling";
 import { withinContext } from "~/lib/runs/context";
+import type { RunEnvironment } from "~/lib/runs/environment";
 import type { RunExecution } from "~/lib/runs/queue";
 import type { Frame, RunScope, RunScopes } from "~/lib/runs/scope";
 import {
@@ -111,6 +112,41 @@ async function driveParallel(
   }
 }
 
+async function resolveStepEnvironment(
+  step: StepRecord<Input, unknown>,
+  key: string,
+  frame: Frame,
+  scope: RunScope,
+  bindings: Bindings,
+  workflowScope?: WorkflowScope,
+  inheritedEnv?: RunEnvironment
+): Promise<RunEnvironment | undefined> {
+  const baseEnv =
+    inheritedEnv ?? workflowScope?.environment ?? scope.environment;
+  const isRootStep = workflowScope === undefined && frame.path.length === 1;
+  const { config } = step;
+  const hasOverride =
+    !isRootStep &&
+    config !== undefined &&
+    (config.workspace !== undefined ||
+      config.worktree !== undefined ||
+      config.sandbox !== undefined ||
+      config.profile !== undefined);
+  if (!(hasOverride && bindings.environment !== undefined)) {
+    return baseEnv;
+  }
+  const env = bindings.environment({
+    config,
+    name: step.name ?? key,
+    ...(baseEnv === undefined ? {} : { parent: baseEnv }),
+    path: frame.path,
+    scope,
+  });
+  await env.prepare();
+  scope.registerEnvironment(env);
+  return env;
+}
+
 async function runBody(
   node: LockedNode,
   body: Body,
@@ -119,7 +155,8 @@ async function runBody(
   scope: RunScope,
   bindings: Bindings,
   nesting: Nesting,
-  workflowScope?: WorkflowScope
+  workflowScope?: WorkflowScope,
+  inheritedEnv?: RunEnvironment
 ): Promise<unknown> {
   const frame = scope.frame(ctx.path);
   await scope.enter(frame);
@@ -151,7 +188,9 @@ async function runBody(
           scope,
           bindings,
           nesting,
-          node.children.length
+          node.children.length,
+          workflowScope,
+          inheritedEnv
         )
       )
     );
@@ -164,9 +203,19 @@ async function runBody(
     return outcome.output;
   }
   const { step } = body;
+  const activeEnv = await resolveStepEnvironment(
+    step,
+    key,
+    frame,
+    scope,
+    bindings,
+    workflowScope,
+    inheritedEnv
+  );
   const store = {
     bindings,
-    cwd: workingDirectory(scope.cwd),
+    cwd: activeEnv?.cwd ?? workingDirectory(scope.cwd),
+    ...(activeEnv === undefined ? {} : { environment: activeEnv }),
     frame,
     run: (called: AnyDefinition, raw: unknown) => {
       const pending = runChild(
@@ -176,7 +225,8 @@ async function runBody(
         scope,
         frame,
         bindings,
-        workflowScope
+        workflowScope,
+        activeEnv
       );
       frame.detached = [...frame.detached, pending];
       pending.catch(() => undefined);
@@ -275,7 +325,9 @@ async function runNested(
   scope: RunScope,
   bindings: Bindings,
   nesting: Nesting,
-  declaredChildren: number
+  declaredChildren: number,
+  parentWorkflow?: WorkflowScope,
+  inheritedEnv?: RunEnvironment
 ): Promise<unknown> {
   if (nesting.includes(definition)) {
     const chain = [...nesting, definition]
@@ -297,7 +349,9 @@ async function runNested(
     input,
     scope,
     bindings,
-    ctx.path
+    ctx.path,
+    parentWorkflow,
+    inheritedEnv
   );
   return await ctx
     .fork(
@@ -321,7 +375,8 @@ async function runChild(
   scope: RunScope,
   frame: Frame,
   bindings: Bindings,
-  workflowScope?: WorkflowScope
+  workflowScope?: WorkflowScope,
+  inheritedEnv?: RunEnvironment
 ): Promise<unknown> {
   frame.signal.throwIfAborted();
   const { key, occurrence } = scope.claim(frame, "step.run");
@@ -343,7 +398,16 @@ async function runChild(
     ...scope.durablePath(parent.path),
     `$run-${occurrence}`,
   ]);
-  const root = await rootNode(definition, name, input, scope, bindings, path);
+  const root = await rootNode(
+    definition,
+    name,
+    input,
+    scope,
+    bindings,
+    path,
+    workflowScope,
+    inheritedEnv
+  );
   frame.signal.throwIfAborted();
   const child = parent.fork(
     materialize(
@@ -353,7 +417,8 @@ async function runChild(
       bindings,
       parent.path,
       nestingOf(definition),
-      root.workflowScope ?? workflowScope
+      root.workflowScope ?? workflowScope,
+      root.workflowScope === undefined ? inheritedEnv : undefined
     )
   );
   const output = await child.run();
@@ -397,7 +462,8 @@ function materialize(
   bindings: Bindings,
   parent: readonly string[] = [],
   nesting: Nesting = [],
-  workflowScope?: WorkflowScope
+  workflowScope?: WorkflowScope,
+  inheritedEnv?: RunEnvironment
 ): StepSpec<unknown, unknown> {
   const path = [...parent, key];
   const node: LockedNode = {
@@ -414,7 +480,16 @@ function materialize(
     );
   }
   const children = node.children.map(([childKey, child]) =>
-    materialize(child, childKey, scope, bindings, path, nesting, workflowScope)
+    materialize(
+      child,
+      childKey,
+      scope,
+      bindings,
+      path,
+      nesting,
+      workflowScope,
+      inheritedEnv
+    )
   );
   const retry =
     body.kind === "step"
@@ -434,7 +509,8 @@ function materialize(
             scope,
             bindings,
             nesting,
-            workflowScope
+            workflowScope,
+            inheritedEnv
           );
         return workflowScope === undefined
           ? executeBody()
@@ -511,6 +587,19 @@ async function openRun(
       scope.durableOwner =
         definition.name ??
         `${definition.kind}:${sha256HexSync(source.toString())}`;
+      if (!isWorkflow(definition) && bound.environment !== undefined) {
+        const environment = bound.environment({
+          ...(definition.config === undefined
+            ? {}
+            : { config: definition.config }),
+          name: definition.name ?? name,
+          path: [name],
+          scope,
+        });
+        await environment.prepare();
+        scope.environment = environment;
+        scope.registerEnvironment(environment);
+      }
       const root = await rootNode(definition, name, input, scope, bound);
       return Step.create(
         materialize(
@@ -541,7 +630,9 @@ async function rootNode(
   input: Input,
   scope: RunScope,
   bindings: Bindings,
-  path: readonly string[] = [name]
+  path: readonly string[] = [name],
+  parentWorkflow?: WorkflowScope,
+  inheritedEnv?: RunEnvironment
 ): Promise<{
   readonly node: LockedNode;
   readonly workflowScope?: WorkflowScope;
@@ -555,7 +646,9 @@ async function rootNode(
     input,
     scope,
     bindings,
-    path
+    path,
+    parentWorkflow,
+    inheritedEnv
   );
   return { node: tree, workflowScope };
 }
@@ -566,12 +659,27 @@ async function setupTree(
   input: Input,
   scope: RunScope,
   bindings: Bindings,
-  path: readonly string[]
+  path: readonly string[],
+  parentWorkflow?: WorkflowScope,
+  inheritedEnv?: RunEnvironment
 ): Promise<{
   readonly tree: LockedNode;
   readonly workflowScope: WorkflowScope;
 }> {
+  const parentEnv =
+    inheritedEnv ?? parentWorkflow?.environment ?? scope.environment;
+  const environment = bindings.environment?.({
+    ...(definition.config === undefined ? {} : { config: definition.config }),
+    name: definition.name ?? name,
+    ...(parentEnv === undefined ? {} : { parent: parentEnv }),
+    path,
+    scope,
+  });
+  if (environment !== undefined) {
+    await environment.prepare();
+  }
   const workflowScope = createWorkflowScope({
+    ...(environment === undefined ? {} : { environment }),
     id: scope.id,
     input,
     ledger: scope.ledger,
@@ -581,17 +689,31 @@ async function setupTree(
         workflow: definition.name ?? name,
       }) ?? bindings.log,
     name: definition.name ?? name,
+    ...(parentWorkflow === undefined ? {} : { parent: parentWorkflow }),
+    parentSessions: scope.sessions,
     path,
   });
-  const tree: unknown = await setupCounters.run(new Map(), () =>
-    ambient.currentWorkflow.run(workflowScope, () =>
-      withinDurableContext(["workflow", ...scope.durablePath(path)], () =>
-        definition.setup(input)
+  let tree: unknown;
+  try {
+    tree = await current.exit(() =>
+      setupCounters.run(new Map(), () =>
+        ambient.currentWorkflow.run(workflowScope, () =>
+          withinDurableContext(["workflow", ...scope.durablePath(path)], () =>
+            definition.setup(input)
+          )
+        )
       )
-    )
-  );
-  if (!isLockedNode(tree)) {
-    throw new Error(`"${name}": setup must return a locked node`);
+    );
+    if (!isLockedNode(tree)) {
+      throw new Error(`"${name}": setup must return a locked node`);
+    }
+  } catch (error) {
+    await environment?.dispose("failed");
+    throw error;
+  }
+  if (environment !== undefined) {
+    scope.registerEnvironment(environment);
+    scope.environment ??= environment;
   }
   return { tree, workflowScope };
 }

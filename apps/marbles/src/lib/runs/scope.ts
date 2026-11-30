@@ -5,7 +5,15 @@ import { ambient, type ContextVariable } from "~/lib/async-context";
 import type { AnyDefinition } from "~/lib/definitions";
 import type { Bindings, HostBindings } from "~/lib/definitions/bindings";
 import type { SessionRef } from "~/lib/definitions/types";
+import type {
+  EnvironmentOutcome,
+  RunEnvironment,
+} from "~/lib/runs/environment";
 import { Ledger } from "~/lib/runs/ledger";
+import {
+  createSessionTracker,
+  type SessionTracker,
+} from "~/lib/runs/session-tracker";
 import type { LiveWork, StepInput } from "~/lib/runs/step-work";
 import { StepInputError, StepWork } from "~/lib/runs/step-work";
 
@@ -36,6 +44,7 @@ export interface Frame {
 export interface Current {
   readonly bindings: Bindings;
   readonly cwd: string;
+  readonly environment?: RunEnvironment;
   readonly frame: Frame;
   readonly run: (definition: AnyDefinition, input: unknown) => Promise<unknown>;
   readonly scope: RunScope;
@@ -106,7 +115,9 @@ export type StoredScopes = (
 
 export class RunScope {
   durableOwner: string | undefined;
+  environment: RunEnvironment | undefined;
   readonly #durablePaths = new Map<string, readonly string[]>();
+  readonly #environments: RunEnvironment[] = [];
   readonly controller = new AbortController();
   readonly cwd: string;
   readonly frames = new Map<string, Frame>();
@@ -115,6 +126,7 @@ export class RunScope {
   readonly ledger: Ledger;
   readonly literals = new Map<string, Literal>();
   readonly session: SessionRef;
+  readonly sessions: SessionTracker;
   readonly #answers: ReadonlyMap<string, readonly unknown[]>;
   #ended: Promise<void> | undefined;
   #root: Step | undefined;
@@ -132,6 +144,10 @@ export class RunScope {
     this.host = host;
     this.ledger = new Ledger(previous?.ledger);
     this.session = previous?.session ?? { id: crypto.randomUUID() };
+    this.sessions = createSessionTracker({
+      ledger: this.ledger,
+      ledgerKey: "marbles:run-sessions",
+    });
     for (const [key, literal] of Object.entries(previous?.literals ?? {})) {
       this.literals.set(key, literal);
     }
@@ -361,18 +377,24 @@ export class RunScope {
     return { key: Ledger.key(frame.path, kind, occurrence), occurrence };
   }
 
+  registerEnvironment(environment: RunEnvironment): void {
+    if (!this.#environments.includes(environment)) {
+      this.#environments.push(environment);
+    }
+  }
+
   end(): Promise<void> {
     this.#ended ??= (async () => {
       this.abort(new Error(`run ${this.id}'s attempt ended`));
       await Promise.allSettled(
         [...this.frames.values()].flatMap((frame) => frame.detached)
       );
-      await this.settle();
+      await this.settle("suspended");
     })();
     return this.#ended;
   }
 
-  async settle(): Promise<void> {
+  async settle(outcome: EnvironmentOutcome = "complete"): Promise<void> {
     for (const frame of [...this.frames.values()].reverse()) {
       for (const handle of [...frame.opened].reverse()) {
         await Promise.resolve()
@@ -380,6 +402,10 @@ export class RunScope {
           .catch(() => undefined);
       }
       frame.opened.clear();
+    }
+    const environments = this.#environments.splice(0).reverse();
+    for (const environment of environments) {
+      await environment.dispose(outcome).catch(() => undefined);
     }
   }
 }
@@ -409,7 +435,13 @@ export class RunScopes implements ReadonlyRunScopes {
     await previous?.end();
     const recorded = (await this.#stored(id)) ?? previous?.recorded();
     const scope = new RunScope(id, cwd, host, recorded, resolutions);
-    const root = await build(scope);
+    let root: Step;
+    try {
+      root = await build(scope);
+    } catch (error) {
+      await scope.settle("failed");
+      throw error;
+    }
     scope.attach(root);
     this.#live.set(id, scope);
     return root;
@@ -427,8 +459,11 @@ export class RunScopes implements ReadonlyRunScopes {
     return this.#live.size;
   }
 
-  async settle(runId: string): Promise<void> {
-    await this.#live.get(runId)?.settle();
+  async settle(
+    runId: string,
+    outcome: EnvironmentOutcome = "complete"
+  ): Promise<void> {
+    await this.#live.get(runId)?.settle(outcome);
     this.#live.delete(runId);
   }
 
