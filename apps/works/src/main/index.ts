@@ -9,6 +9,7 @@ import { Models } from "@foundry.sh/marbles/lib";
 import { app, BrowserWindow, dialog } from "electron";
 import { registerRpcTransport } from "./api/transport";
 import { openWorksAuthorization } from "./authorization";
+import { createElectronDesktopBridge } from "./desktop/electron-bridge";
 import { vaultAuthoringModels } from "./modules/authoring/models";
 import {
   registerModuleProtocol,
@@ -54,13 +55,18 @@ app
       ),
       path.sep
     );
+    const desktop = createElectronDesktopBridge({
+      parentWindow: () =>
+        BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0],
+      theme: systemTheme,
+    });
     const works = await composeWorks({
       authority: worksAuthorization,
+      desktop,
       models,
       moduleRoot,
       print,
       routes,
-      theme: systemTheme,
       userData,
     });
     const quitWindows = new QuitWindows<BrowserWindow>((window) => {
