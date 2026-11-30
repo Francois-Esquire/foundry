@@ -1,20 +1,18 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
-  type ArtifactCursor,
   type ArtifactOperations,
-  type ArtifactResolved,
   type ArtifactSubstrate,
   Artifacts,
+  type BlobFiles,
 } from "@foundry/artifacts";
 import type { ArtifactStore } from "@foundry/artifacts/store";
+import type { Authorization } from "@foundry/authorization";
+import type { AuthorizationStore } from "@foundry/authorization/store";
+import { Modules } from "@foundry/modules";
 import {
-  MODULE_MIME,
-  type Module,
-  ModuleStoreConflictError,
-  type ModuleUnit,
-  moduleIdSchema,
-  parseModuleManifest,
-} from "@foundry/modules";
+  type ArtifactModuleStore,
+  createArtifactModuleStore,
+} from "./store/artifact";
 
 type Effects = Parameters<Parameters<ArtifactSubstrate["transaction"]>[0]>[1];
 
@@ -25,12 +23,24 @@ interface ActiveTransaction {
   readonly ops: ArtifactOperations;
 }
 
-type PersistenceUnit = ModuleUnit<
-  "getModule" | "getRetainedManifest" | "registerModule" | "retainManifest"
->;
+export interface ModulePersistence {
+  readonly artifacts: ArtifactSubstrate;
+  readonly authorization: Authorization;
+  readonly moduleArtifacts: ArtifactModuleStore["moduleArtifacts"];
+  readonly modules: Modules;
+  readonly store: ArtifactModuleStore;
+}
 
-export function createModulePersistence(store: ArtifactStore) {
-  const base = new Artifacts({ store });
+export interface ModulePersistenceOptions {
+  readonly authorization?: Authorization;
+  readonly authorizationStore?: AuthorizationStore;
+  readonly files?: BlobFiles;
+  readonly maxFileBytes?: number;
+}
+
+const persistence = new WeakMap<ArtifactStore, ModulePersistence>();
+
+function transactionalArtifacts(base: Artifacts): ArtifactSubstrate {
   const active = new AsyncLocalStorage<ActiveTransaction>();
 
   function current(): ActiveTransaction | undefined {
@@ -68,128 +78,7 @@ export function createModulePersistence(store: ArtifactStore) {
     });
   }
 
-  async function registered(
-    ops: ArtifactOperations = activeOps()
-  ): Promise<ArtifactResolved[]> {
-    const records: ArtifactResolved[] = [];
-    let cursor: ArtifactCursor | undefined;
-    do {
-      const page = await ops.list({
-        type: MODULE_MIME,
-        ...(cursor ? { cursor } : {}),
-      });
-      records.push(...page.items);
-      cursor = page.nextCursor;
-    } while (cursor);
-    const identities = new Set<string>();
-    return records.filter((artifact) => {
-      if (artifact.metadata.moduleId === undefined) {
-        return false;
-      }
-      const id = moduleIdSchema.parse(artifact.metadata.moduleId);
-      if (identities.has(id)) {
-        throw new Error("Duplicate Module identity in Artifact records");
-      }
-      identities.add(id);
-      return true;
-    });
-  }
-
-  async function getModule(
-    ops: ArtifactOperations,
-    id: Module["id"]
-  ): Promise<Module | null> {
-    const artifact = (await registered(ops)).find(
-      (record) => record.metadata.moduleId === id
-    );
-    return artifact ? { artifactId: artifact.id, id } : null;
-  }
-
-  async function getRetainedManifest(
-    ops: ArtifactOperations,
-    contentId: Parameters<PersistenceUnit["getRetainedManifest"]>[0]
-  ) {
-    for (const artifact of await registered(ops)) {
-      const manifests = artifact.metadata.retainedManifests;
-      if (typeof manifests === "object" && manifests !== null) {
-        const value: unknown = Object.getOwnPropertyDescriptor(
-          manifests,
-          contentId
-        )?.value;
-        if (value !== undefined) {
-          return parseModuleManifest(value);
-        }
-      }
-    }
-    return null;
-  }
-
-  async function registerModule(
-    ops: ArtifactOperations,
-    { module }: Parameters<PersistenceUnit["registerModule"]>[0]
-  ): Promise<Module> {
-    const existing = await getModule(ops, module.id);
-    const artifact = await ops.get(module.artifactId);
-    if (
-      !artifact ||
-      artifact.type !== MODULE_MIME ||
-      (existing && existing.artifactId !== module.artifactId) ||
-      (artifact.metadata.moduleId && artifact.metadata.moduleId !== module.id)
-    ) {
-      throw new ModuleStoreConflictError(
-        "Module identity conflicts with its Artifact"
-      );
-    }
-    await ops.patchArtifactMetadata(module.artifactId, {
-      moduleId: module.id,
-    });
-    return module;
-  }
-
-  async function retainManifest(
-    ops: ArtifactOperations,
-    {
-      module,
-      contentId,
-      manifest,
-    }: Parameters<PersistenceUnit["retainManifest"]>[0]
-  ): Promise<void> {
-    await registerModule(ops, { module });
-    const artifact = await ops.get(module.artifactId);
-    const retained = artifact?.metadata.retainedManifests ?? {};
-    if (
-      typeof retained !== "object" ||
-      retained === null ||
-      Array.isArray(retained)
-    ) {
-      throw new Error("Invalid retained Module manifests");
-    }
-    const previous = Object.getOwnPropertyDescriptor(
-      retained,
-      contentId
-    )?.value;
-    if (previous && JSON.stringify(previous) !== JSON.stringify(manifest)) {
-      throw new ModuleStoreConflictError(
-        "Module version already retains a different manifest"
-      );
-    }
-    await ops.patchArtifactMetadata(module.artifactId, {
-      retainedManifests: { ...retained, [contentId]: manifest },
-    });
-  }
-
-  function unitOver(ops: ArtifactOperations): PersistenceUnit {
-    return {
-      getModule: (id) => getModule(ops, id),
-      getRetainedManifest: (contentId) => getRetainedManifest(ops, contentId),
-      registerModule: (input) => registerModule(ops, input),
-      retainManifest: (input) => retainManifest(ops, input),
-      transaction: (work) =>
-        inTransaction((txOps, effects) => work(unitOver(txOps), effects)),
-    };
-  }
-
-  const artifacts: ArtifactSubstrate = {
+  return {
     archive: (id) => activeOps().archive(id),
     bind: (apply) => base.bind(apply),
     clearFailedContent: (input) => activeOps().clearFailedContent(input),
@@ -222,18 +111,48 @@ export function createModulePersistence(store: ArtifactStore) {
     unarchive: (id) => activeOps().unarchive(id),
     write: (input) => activeOps().write(input),
   };
+}
 
-  const modules: PersistenceUnit = {
-    getModule: (id) => getModule(activeOps(), id),
-    getRetainedManifest: (contentId) =>
-      getRetainedManifest(activeOps(), contentId),
-    registerModule: (input) =>
-      inTransaction((txOps) => registerModule(txOps, input)),
-    retainManifest: (input) =>
-      inTransaction((txOps) => retainManifest(txOps, input)),
-    transaction: (work) =>
-      inTransaction((txOps, effects) => work(unitOver(txOps), effects)),
-  };
-
-  return { artifacts, modules, registered };
+export function modulePersistence(
+  store: ArtifactStore,
+  options?: ModulePersistenceOptions
+): ModulePersistence {
+  let found = persistence.get(store);
+  if (found && options) {
+    throw new Error("Module persistence is already composed for this store");
+  }
+  if (!found) {
+    const base = new Artifacts({
+      store,
+      ...(options?.files === undefined ? {} : { files: options.files }),
+      ...(options?.maxFileBytes === undefined
+        ? {}
+        : { maxFileBytes: options.maxFileBytes }),
+    });
+    const artifacts = transactionalArtifacts(base);
+    const moduleStore = createArtifactModuleStore(artifacts, {
+      skipped: (error) =>
+        process.stderr.write(`Module records skipped: ${error.message}\n`),
+    });
+    const modules = new Modules({
+      artifactOfContent: async (contentId) =>
+        (await artifacts.getContent(contentId))?.artifactId ?? null,
+      ...(options?.authorization === undefined
+        ? {}
+        : { authorization: options.authorization }),
+      ...(options?.authorizationStore === undefined
+        ? {}
+        : { authorizationStore: options.authorizationStore }),
+      store: moduleStore,
+    });
+    found = Object.freeze({
+      artifacts,
+      authorization: modules.authorization,
+      moduleArtifacts: () => moduleStore.moduleArtifacts(),
+      modules,
+      store: moduleStore,
+    });
+    persistence.set(store, found);
+  }
+  return found;
 }

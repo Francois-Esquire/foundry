@@ -10,6 +10,7 @@ import {
 } from "~/main/modules/library";
 import { MemoryStore } from "~/main/vault/store";
 import { Vault, type VaultOptions } from "~/main/vault/vault";
+import { unrecordedSaves } from "./source-saves";
 
 export async function openFakeVault(
   options: VaultOptions = { env: {} }
@@ -20,10 +21,23 @@ export async function openFakeVault(
   );
 }
 
+type Services = Pick<
+  RouterContext,
+  | "access"
+  | "audit"
+  | "authoring"
+  | "builds"
+  | "moduleSettings"
+  | "power"
+  | "sessions"
+>;
+
 export function fakeClient(
   vault: Vault,
-  modules: ModuleLibrary = createModuleLibrary(new MemoryArtifactStore()),
-  services: Pick<RouterContext, "builds" | "sessions"> = {}
+  modules: ModuleLibrary = createModuleLibrary(new MemoryArtifactStore(), {
+    saves: unrecordedSaves,
+  }),
+  services: Services = {}
 ): WorksClient {
   return createRouterClient(router, {
     context: { ...services, modules, vault },
@@ -33,7 +47,7 @@ export function fakeClient(
 export function fakeApi(
   vault: Vault,
   modules?: ModuleLibrary,
-  services?: Pick<RouterContext, "builds" | "sessions">
+  services?: Services
 ): WorksApi {
   return createTanstackQueryUtils(fakeClient(vault, modules, services));
 }

@@ -5,22 +5,20 @@ import {
   FOUNDRY_ROOT_ENV,
   resolveFoundryPaths,
 } from "@foundry/core/paths";
+import { Models } from "@foundry.sh/marbles/engine";
 import { app, BrowserWindow } from "electron";
 import { registerRpcTransport } from "./api/transport";
 import { openWorksAuthorization } from "./authorization";
-import { ModuleBuilds } from "./modules/builds/controller";
-import { createBuildRuntime } from "./modules/builds/runtime";
-import { openLocalModuleLibrary } from "./modules/local-library";
-import { ModuleSessions } from "./modules/runtime/controller";
+import { vaultAuthoringModels } from "./modules/authoring/models";
 import {
   registerModuleProtocol,
   registerModuleScheme,
 } from "./modules/runtime/protocol";
-import { createModuleRuntime } from "./modules/runtime/runtime";
 import { registerQuitCleanup } from "./quit";
 import { openAppVault } from "./vault/safe-storage";
 import { createMainWindow } from "./window";
 import { registerWindowIpc } from "./window-ipc";
+import { composeWorks } from "./works";
 
 registerModuleScheme();
 
@@ -28,54 +26,53 @@ app
   .whenReady()
   .then(async () => {
     const userData = app.getPath("userData");
+    const print = (line: string) => {
+      process.stderr.write(`${line}\n`);
+    };
     const worksAuthorization = await openWorksAuthorization(
       path.join(userData, "authorization.sqlite")
     );
     const vault = await openAppVault(userData, {
       authorization: worksAuthorization.authorization,
     });
+    const models = new Models();
+    const routes = vaultAuthoringModels(models, vault);
     const { modules: moduleRoot } = resolveFoundryPaths(
       path.resolve(
         process.env[FOUNDRY_ROOT_ENV] || path.join(homedir(), FOUNDRY_ROOT_DIR)
       ),
       path.sep
     );
-    const { library: modules, store } = await openLocalModuleLibrary(
+    const works = await composeWorks({
+      authorization: worksAuthorization.authorization,
+      authorizationStore: worksAuthorization.store,
+      models,
       moduleRoot,
-      userData
-    );
-    const builds = new ModuleBuilds(
-      modules,
-      await createBuildRuntime(moduleRoot)
-    );
-    const sessions = new ModuleSessions(
-      modules,
-      await createModuleRuntime(moduleRoot, store, {
-        authorization: worksAuthorization.authorization,
-        authorizationStore: worksAuthorization.store,
-      })
-    );
-    registerModuleProtocol(sessions);
+      print,
+      routes,
+      userData,
+      vault,
+    });
+    registerModuleProtocol(works.rpc.sessions);
     registerQuitCleanup(
       app,
       [
-        builds,
-        sessions,
-        {
-          shutdown: () => {
-            worksAuthorization.close();
-            return Promise.resolve();
+        ...works.stages,
+        [
+          {
+            shutdown: () => {
+              worksAuthorization.close();
+              return Promise.resolve();
+            },
           },
-        },
+        ],
       ],
       (reason) => {
-        process.stderr.write(
-          `Module runtime cleanup failed: ${String(reason)}\n`
-        );
+        print(`Module runtime cleanup failed: ${String(reason)}`);
       }
     );
-    await modules.list();
-    registerRpcTransport({ builds, modules, sessions, vault });
+    await works.rpc.modules.list();
+    registerRpcTransport({ ...works.rpc, vault });
     registerWindowIpc();
     createMainWindow();
 

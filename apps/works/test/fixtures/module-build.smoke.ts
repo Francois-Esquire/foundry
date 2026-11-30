@@ -2,24 +2,26 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { createMicrosandboxDriver } from "@foundry/sandbox/providers/microsandbox";
 import { app, type BrowserWindow } from "electron";
 import { registerRpcTransport } from "~/main/api/transport";
+import { modulePersistence } from "~/main/modules/artifact-store";
 import { ModuleBuilds } from "~/main/modules/builds/controller";
 import { createBuildRuntime } from "~/main/modules/builds/runtime";
-import {
-  moduleDirectory,
-  openLocalModuleLibrary,
-} from "~/main/modules/local-library";
+import { moduleFolder } from "~/main/modules/local-library";
 import { ModuleSessions } from "~/main/modules/runtime/controller";
 import {
   registerModuleProtocol,
   registerModuleScheme,
 } from "~/main/modules/runtime/protocol";
 import { createModuleRuntime } from "~/main/modules/runtime/runtime";
+import { SandboxCapacity } from "~/main/modules/sandboxes/capacity";
+import { ModuleSandboxes } from "~/main/modules/sandboxes/coordinator";
 import { openAppVault } from "~/main/vault/safe-storage";
 import { createMainWindow } from "~/main/window";
 import { registerWindowIpc } from "~/main/window-ipc";
 import { captureThemes, waitFor } from "../helpers/electron";
+import { inlineExecution } from "../helpers/inline-execution";
 import {
   openLibrary,
   replaceSource,
@@ -27,6 +29,7 @@ import {
   selectSourceFile,
   sourceText,
 } from "../helpers/module-source";
+import { openTestLocalLibrary } from "../helpers/source-saves";
 
 const managementRoute = /^#\/modules\/[^/]+$/;
 const applicationRoute = /^#\/m\/[^/]+$/;
@@ -81,15 +84,29 @@ async function smoke() {
   app.setPath("userData", userData);
   await app.whenReady();
   const moduleRoot = path.join(userData, "foundry", "modules");
-  const { library: modules, store } = await openLocalModuleLibrary(moduleRoot);
-  const builds = new ModuleBuilds(
-    modules,
-    await createBuildRuntime(moduleRoot)
-  );
-  const sessions = new ModuleSessions(
-    modules,
-    await createModuleRuntime(moduleRoot, store)
-  );
+  const { library: modules, store } = await openTestLocalLibrary(moduleRoot);
+  const capacity = new SandboxCapacity();
+  const sandboxes = new ModuleSandboxes({
+    capacity,
+    driver: () => Promise.resolve(createMicrosandboxDriver()),
+    instance: moduleRoot,
+  });
+  const builds = new ModuleBuilds({
+    execution: inlineExecution,
+    library: modules,
+    runtime: createBuildRuntime(sandboxes),
+  });
+  const sessions = new ModuleSessions({
+    execution: inlineExecution,
+    library: modules,
+    runtime: await createModuleRuntime({
+      capacity,
+      execution: inlineExecution,
+      persistence: modulePersistence(store),
+      providers: [],
+      root: moduleRoot,
+    }),
+  });
   registerModuleProtocol(sessions);
   registerRpcTransport({
     builds,
@@ -317,7 +334,7 @@ async function smoke() {
     assert.equal(
       (
         await (
-          await openLocalModuleLibrary(moduleRoot)
+          await openTestLocalLibrary(moduleRoot)
         ).library.details(module.id)
       )?.releases.length,
       2
@@ -326,8 +343,7 @@ async function smoke() {
       (
         await readFile(
           path.join(
-            moduleRoot,
-            moduleDirectory(module.id),
+            moduleFolder(moduleRoot, module.id).source,
             "packages/app/src/App.tsx"
           ),
           "utf8"

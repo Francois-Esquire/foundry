@@ -28,17 +28,36 @@ function deferredCleanup() {
 }
 
 describe("registerQuitCleanup", () => {
-  it("runs every cleanup, reports failures, and quits once they settle", async () => {
+  it("runs every cleanup in stages, reports failures, and quits once they settle", async () => {
     const { host, requestQuit } = fakeHost();
     const report = vi.fn();
-    const failing = { shutdown: vi.fn(() => Promise.reject(new Error("vm"))) };
-    const working = { shutdown: vi.fn(() => Promise.resolve()) };
-    registerQuitCleanup(host, [failing, working], report);
+    const order: string[] = [];
+    const failing = {
+      shutdown: vi.fn(() => {
+        order.push("failing");
+        return Promise.reject(new Error("vm"));
+      }),
+    };
+    const working = {
+      shutdown: vi.fn(() => {
+        order.push("working");
+        return Promise.resolve();
+      }),
+    };
+    const later = {
+      shutdown: vi.fn(() => {
+        order.push("later");
+        return Promise.resolve();
+      }),
+    };
+    registerQuitCleanup(host, [[failing, working], [later]], report);
 
     expect(await requestQuit()).toBe(false);
 
     expect(failing.shutdown).toHaveBeenCalledOnce();
     expect(working.shutdown).toHaveBeenCalledOnce();
+    expect(later.shutdown).toHaveBeenCalledOnce();
+    expect(order.at(-1)).toBe("later");
     expect(report).toHaveBeenCalledOnce();
     expect(report.mock.calls[0]?.[0]).toMatchObject({ message: "vm" });
     expect(host.quit).toHaveBeenCalledOnce();
@@ -47,7 +66,7 @@ describe("registerQuitCleanup", () => {
   it("holds repeat quit requests during cleanup without starting it twice", async () => {
     const { host, requestQuit } = fakeHost();
     const cleanup = deferredCleanup();
-    registerQuitCleanup(host, [cleanup], () => undefined);
+    registerQuitCleanup(host, [[cleanup]], () => undefined);
 
     const first = requestQuit();
     expect(await requestQuit()).toBe(false);
@@ -62,7 +81,7 @@ describe("registerQuitCleanup", () => {
   it("lets the quit proceed once cleanup has settled, even after a failure", async () => {
     const { host, requestQuit } = fakeHost();
     const cleanup = deferredCleanup();
-    registerQuitCleanup(host, [cleanup], () => undefined);
+    registerQuitCleanup(host, [[cleanup]], () => undefined);
 
     const first = requestQuit();
     cleanup.reject(new Error("stuck"));

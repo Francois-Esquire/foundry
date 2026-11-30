@@ -25,6 +25,7 @@ export interface ModuleRelease {
 
 export interface ModuleSession {
   origin: string;
+  restarting?: true;
   views: ModuleView[];
 }
 
@@ -33,6 +34,18 @@ export interface ModuleSourceRevision {
   contentId: string;
   revision: number;
   updatedAt: string;
+}
+
+export function sameRevision(
+  left: ModuleSourceRevision,
+  right: ModuleSourceRevision
+): boolean {
+  return (
+    left.artifactId === right.artifactId &&
+    left.contentId === right.contentId &&
+    left.revision === right.revision &&
+    left.updatedAt === right.updatedAt
+  );
 }
 
 export type ModuleBuildEvent =
@@ -56,5 +69,6 @@ export type ModuleBuildEvent =
 export type ModuleAppEvent =
   | { phase: "building"; step: string }
   | { phase: "starting" }
+  | { phase: "restarting" }
   | { phase: "failed"; message: string }
   | { phase: "ready"; app: ModuleSession };

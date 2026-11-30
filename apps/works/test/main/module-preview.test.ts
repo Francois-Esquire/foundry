@@ -1,5 +1,4 @@
 import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
-import type { ModuleVersion } from "@foundry/modules";
 import { createRouterClient } from "@orpc/server";
 import { describe, expect, it, vi } from "vitest";
 import { router } from "~/main/api";
@@ -8,16 +7,16 @@ import {
   ModuleRuntimeError,
   ModuleSessions,
 } from "~/main/modules/runtime/controller";
-import {
-  WORKS_MODULE_SETTINGS,
-  worksModuleLaunch,
-} from "~/main/modules/runtime/launch";
 import { createModuleProxy } from "~/main/modules/runtime/proxy";
 import { openFakeVault } from "../helpers/fake-api";
+import { inlineExecution } from "../helpers/inline-execution";
 import { moduleReleasePackage } from "../helpers/module-release";
+import { unrecordedSaves } from "../helpers/source-saves";
 
 async function fixture() {
-  const library = createModuleLibrary(new MemoryArtifactStore());
+  const library = createModuleLibrary(new MemoryArtifactStore(), {
+    saves: unrecordedSaves,
+  });
   const { encoded } = await moduleReleasePackage();
   const imported = await library.importPackage(encoded);
   const release = (await library.details(imported.id))?.releases[0];
@@ -30,9 +29,14 @@ async function fixture() {
   }
   const close = vi.fn(async () => undefined);
   const start = vi.fn(async () => ({ close, origin: "http://127.0.0.1:3000" }));
-  const sessions = new ModuleSessions(library, {
-    shutdown: vi.fn(async () => undefined),
-    start,
+  const sessions = new ModuleSessions({
+    execution: inlineExecution,
+    library,
+    runtime: {
+      revoked: () => undefined,
+      shutdown: vi.fn(async () => undefined),
+      start,
+    },
   });
   return { close, library, sessions, start, version };
 }
@@ -63,13 +67,18 @@ describe("Module sessions", () => {
     const { library, version } = await fixture();
     let finish: (() => void) | undefined;
     const close = vi.fn(async () => undefined);
-    const sessions = new ModuleSessions(library, {
-      shutdown: async () => undefined,
-      start: async () => {
-        await new Promise<void>((resolve) => {
-          finish = resolve;
-        });
-        return { close, origin: "http://127.0.0.1:3000" };
+    const sessions = new ModuleSessions({
+      execution: inlineExecution,
+      library,
+      runtime: {
+        revoked: () => undefined,
+        shutdown: async () => undefined,
+        start: async () => {
+          await new Promise<void>((resolve) => {
+            finish = resolve;
+          });
+          return { close, origin: "http://127.0.0.1:3000" };
+        },
       },
     });
     const abort = new AbortController();
@@ -79,11 +88,10 @@ describe("Module sessions", () => {
       abort.signal
     );
     const pending = watch.next();
-    const rejection = expect(pending).rejects.toThrow();
     await vi.waitFor(() => expect(finish).toBeDefined());
     abort.abort();
     finish?.();
-    await rejection;
+    await expect(pending).resolves.toMatchObject({ done: true });
     expect(close).toHaveBeenCalledTimes(1);
   });
 
@@ -158,6 +166,7 @@ describe("Module sessions", () => {
   it("rejects external endpoints, redirects, and stale responses", async () => {
     const endpoint = {
       origin: "http://example.com",
+      signal: new AbortController().signal,
       views: [{ id: "main", path: "/" }],
     };
     const fetcher = vi.fn<typeof fetch>(async () =>
@@ -179,13 +188,13 @@ describe("Module sessions", () => {
 
   it("rejects double-encoded dot segments targeting internal paths", async () => {
     const fetchMock = vi.fn(() => Promise.resolve(new Response("secret")));
+    const endpoint = {
+      origin: "http://127.0.0.1:3000",
+      signal: new AbortController().signal,
+      views: [{ id: "main", path: "/", title: "Fixture" }],
+    };
     const proxy = createModuleProxy(
-      {
-        endpoint: () => ({
-          origin: "http://127.0.0.1:3000",
-          views: [{ id: "main", path: "/", title: "Fixture" }],
-        }),
-      },
+      { endpoint: () => endpoint },
       fetchMock as unknown as typeof fetch
     );
     expect(
@@ -214,12 +223,17 @@ it("shutdown cancels active watches and waits for runtime cleanup", async () => 
 
 it("returns a useful startup error over the real router", async () => {
   const { library, version } = await fixture();
-  const sessions = new ModuleSessions(library, {
-    shutdown: async () => undefined,
-    start: () =>
-      Promise.reject(
-        new ModuleRuntimeError("Install the runtime before previewing")
-      ),
+  const sessions = new ModuleSessions({
+    execution: inlineExecution,
+    library,
+    runtime: {
+      revoked: () => undefined,
+      shutdown: async () => undefined,
+      start: () =>
+        Promise.reject(
+          new ModuleRuntimeError("Install the runtime before previewing")
+        ),
+    },
   });
   const client = createRouterClient(router, {
     context: { modules: library, sessions, vault: await openFakeVault() },
@@ -231,50 +245,5 @@ it("returns a useful startup error over the real router", async () => {
   await expect(stream.next()).rejects.toMatchObject({
     code: "PRECONDITION_FAILED",
     message: "Install the runtime before previewing",
-  });
-});
-
-describe("Module launch", () => {
-  const MIB = 1024 * 1024;
-  function strict(extra: object): Pick<ModuleVersion, "manifest"> {
-    return {
-      manifest: {
-        capabilities: [],
-        compatibility: { gateway: "1", runtime: "bun@1" },
-        format: "foundry.module-manifest/1",
-        program: { entry: "outputs/program.js" },
-        views: { main: { path: "/" } },
-        ...extra,
-      } as ModuleVersion["manifest"],
-    };
-  }
-
-  it("starts a legacy release as before: 1 CPU, 512 MiB, files kept", async () => {
-    const { version } = await fixture();
-    expect(worksModuleLaunch(version)).toEqual({
-      files: "installation",
-      resources: { cpus: 1, memoryBytes: 512 * MIB },
-    });
-  });
-
-  it("raises resources to the Manifest's minimums and keeps its declared persistence", () => {
-    expect(
-      worksModuleLaunch(
-        strict({
-          persistence: { files: "none" },
-          resources: { cpus: 1.5, memoryBytes: 1024 * MIB },
-        })
-      )
-    ).toEqual({
-      files: "none",
-      resources: { cpus: 1.5, memoryBytes: 1024 * MIB },
-    });
-  });
-
-  it("refuses a release asking for more than the host ceiling instead of starting it smaller", () => {
-    const { ceiling } = WORKS_MODULE_SETTINGS.policy["resources.memoryBytes"];
-    expect(() =>
-      worksModuleLaunch(strict({ resources: { memoryBytes: ceiling * 2 } }))
-    ).toThrow(ModuleRuntimeError);
   });
 });

@@ -8,7 +8,7 @@ import {
   moduleIdSchema,
 } from "@foundry/modules";
 import { describe, expect, it } from "vitest";
-import { createModulePersistence } from "~/main/modules/artifact-store";
+import { modulePersistence } from "~/main/modules/artifact-store";
 
 const source = {
   "foundry.module.json": JSON.stringify({
@@ -22,7 +22,7 @@ const source = {
 
 describe("Module persistence over Artifact metadata", () => {
   it("lets exactly one of two concurrent creates of one id register it", async () => {
-    const persistence = createModulePersistence(new MemoryArtifactStore());
+    const persistence = modulePersistence(new MemoryArtifactStore());
     const projects = createModuleProjects({
       artifacts: persistence.artifacts,
       store: persistence.modules,
@@ -39,14 +39,14 @@ describe("Module persistence over Artifact metadata", () => {
       true,
     ]);
     expect(created[0]?.artifactId).toBe(created[1]?.artifactId);
-    const registered = await persistence.registered();
+    const registered = await persistence.moduleArtifacts();
     expect(registered.map((artifact) => artifact.metadata.moduleId)).toEqual([
       id,
     ]);
   });
 
   it("lets exactly one of two concurrent registrations of one id on two Artifacts land", async () => {
-    const persistence = createModulePersistence(new MemoryArtifactStore());
+    const persistence = modulePersistence(new MemoryArtifactStore());
     const [a, b] = await Promise.all(
       ["a", "b"].map((name) =>
         persistence.artifacts.create({ name, type: MODULE_MIME })
@@ -69,11 +69,11 @@ describe("Module persistence over Artifact metadata", () => {
     expect((results[1] as PromiseRejectedResult).reason).toBeInstanceOf(
       ModuleStoreConflictError
     );
-    expect(await persistence.registered()).toHaveLength(1);
+    expect(await persistence.moduleArtifacts()).toHaveLength(1);
   });
 
   it("lets exactly one of two concurrent, different retained manifests for one Content land", async () => {
-    const persistence = createModulePersistence(new MemoryArtifactStore());
+    const persistence = modulePersistence(new MemoryArtifactStore());
     const artifact = await persistence.artifacts.create({
       name: "a",
       type: MODULE_MIME,
@@ -109,7 +109,7 @@ describe("Module persistence over Artifact metadata", () => {
   });
 
   it("joins nested artifacts and modules calls into an open transaction and sees uncommitted writes", async () => {
-    const persistence = createModulePersistence(new MemoryArtifactStore());
+    const persistence = modulePersistence(new MemoryArtifactStore());
     const id = moduleIdSchema.parse("joined");
 
     const seen = await persistence.artifacts.transaction(async () => {
@@ -135,7 +135,7 @@ describe("Module persistence over Artifact metadata", () => {
   });
 
   it("rolls back the whole transaction when a joined call fails, even if the callback catches it", async () => {
-    const persistence = createModulePersistence(new MemoryArtifactStore());
+    const persistence = modulePersistence(new MemoryArtifactStore());
     const created = await persistence.artifacts.create({
       name: "Before",
       type: MODULE_MIME,
@@ -165,7 +165,7 @@ describe("Module persistence over Artifact metadata", () => {
   });
 
   it("does not join work scheduled during a transaction after it settles", async () => {
-    const persistence = createModulePersistence(new MemoryArtifactStore());
+    const persistence = modulePersistence(new MemoryArtifactStore());
     const created = await persistence.artifacts.create({
       name: "Initial",
       type: MODULE_MIME,

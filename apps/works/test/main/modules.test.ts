@@ -10,9 +10,10 @@ import {
   MODULE_MIME,
   moduleIdSchema,
 } from "@foundry/modules";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createModuleLibrary, openModuleLibrary } from "~/main/modules/library";
 import { fakeClient, openFakeVault } from "../helpers/fake-api";
+import { unrecordedSaves } from "../helpers/source-saves";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -88,9 +89,11 @@ describe("Module library", () => {
     });
   });
 
-  it("rejects malformed persisted Module identity", async () => {
+  it("leaves a Module with a malformed persisted identity out, and says so", async () => {
+    const reported = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    onTestFinished(() => reported.mockRestore());
     const store = new MemoryArtifactStore();
-    const library = createModuleLibrary(store);
+    const library = createModuleLibrary(store, { saves: unrecordedSaves });
     const module = await library.create("Corrupt registration");
     const manager = new Artifacts({ store });
     const [artifact] = (await manager.list()).items;
@@ -99,7 +102,10 @@ describe("Module library", () => {
     }
     expect(artifact.id).toBe(module.artifactId);
     await manager.patchArtifactMetadata(artifact.id, { moduleId: 42 });
-    await expect(library.list()).rejects.toThrow();
+    await expect(library.list()).resolves.toEqual([]);
+    expect(reported).toHaveBeenCalledWith(
+      `Module records skipped: Module Artifact ${artifact.id} has an invalid Module id\n`
+    );
   });
 
   it("persists Module identity and authored bytes across a fresh host", async () => {
