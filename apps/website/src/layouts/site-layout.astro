@@ -1,5 +1,6 @@
 ---
 import Arrow from "../components/arrow.astro";
+import { PondFooter } from "../components/pond-footer";
 import { navigation, site } from "../site";
 import "@fontsource-variable/bricolage-grotesque";
 import "../styles/global.css";
@@ -50,13 +51,6 @@ const canonical = new URL(Astro.url.pathname, Astro.site);
     <main id="main" tabindex="-1">
       <slot />
     </main>
-    <footer class="site-footer wrap">
-      <a class="wordmark" href="/" aria-label="Foundry home">foundry<span>.sh</span></a>
-      <p>Local, open-source tools. MIT licensed.</p>
-      <nav aria-label="Footer navigation">
-        <a href={site.docs}>Documentation</a>
-        <a href={site.repository}>GitHub</a>
-      </nav>
-    </footer>
+    <PondFooter client:visible docsHref={site.docs} repositoryHref={site.repository} />
   </body>
 </html>
