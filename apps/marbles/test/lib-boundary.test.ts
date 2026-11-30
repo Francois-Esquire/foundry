@@ -107,7 +107,11 @@ describe("src/lib runtime-agnostic boundary", () => {
     expect(violations).toEqual([]);
   });
 
-  it.each(["src/lib/index.ts", "src/lib/engine/index.ts"])(
+  it.each([
+    "src/entries/lib.ts",
+    "src/lib/index.ts",
+    "src/lib/engine/index.ts",
+  ])(
     "bundles %s for browser target with zero Node/Bun built-ins",
     async (entry) => {
       const forbidden: string[] = [];

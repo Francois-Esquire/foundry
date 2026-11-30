@@ -13,17 +13,6 @@ export { MemoryTaskStore } from "@foundry/tasks/store/memory";
 export type { ChannelMessage } from "@foundry/workflows/channels";
 export { Workspaces } from "@foundry/workspaces";
 export type {
-  CollectInput,
-  DeclaredObserver,
-  ModuleSource,
-  WorkspaceDeclaration,
-  WorkspaceDeclarationItem,
-  WorkspaceInput,
-  WorkspaceModule,
-} from "~/authoring/catalog";
-export { Catalog, collectCatalog } from "~/authoring/catalog";
-export { defineWorkspace, moduleSource } from "~/authoring/declarations";
-export type {
   ContextKey,
   ContextRuntime,
   ContextSnapshot,

@@ -21,7 +21,7 @@ const PROVIDER_MODULES = ["claude-code", "codex", "gateway", "pi", "vercel"];
 
 const SELF_URLS: ReadonlyMap<string, string> = new Map([
   ["@foundry.sh/marbles", entryUrl("../authoring/index.ts", "index.js")],
-  ["@foundry.sh/marbles/lib", entryUrl("../lib/index.ts", "lib.js")],
+  ["@foundry.sh/marbles/lib", entryUrl("../entries/lib.ts", "lib.js")],
   [
     "@foundry.sh/marbles/providers",
     entryUrl("../authoring/providers.ts", "providers.js"),

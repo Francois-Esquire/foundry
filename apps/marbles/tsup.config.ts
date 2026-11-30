@@ -77,7 +77,7 @@ export default defineConfig([
     dts: false,
     entry: {
       index: "src/authoring/index.ts",
-      lib: "src/lib/index.ts",
+      lib: "src/entries/lib.ts",
       providers: "src/authoring/providers.ts",
     },
     esbuildOptions(options) {
@@ -122,7 +122,7 @@ export default defineConfig([
       daemon: "src/process/daemon-entry.ts",
       generation: "src/process/generation.ts",
       index: "src/authoring/index.ts",
-      lib: "src/lib/index.ts",
+      lib: "src/entries/lib.ts",
       providers: "src/authoring/providers.ts",
       ...providerEntries,
     },
