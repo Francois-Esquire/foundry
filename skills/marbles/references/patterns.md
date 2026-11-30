@@ -235,19 +235,43 @@ export const docsWatcher = monitor("docs/**/*.md")
 ## Task-driven outer loop (`tasks` + `observe` + `runs`)
 
 Use `observe(tasks, ...)` to react to task changes, check `runs.list(...)` to
-avoid overlapping work, and enqueue a workflow by reference or name:
+avoid overlapping work, and claim a task with `tasks.start(...)` before
+enqueueing `workTask`. If `workTask.enqueue(...)` rejects (for example while
+the engine is stopping), reopen the claimed task at `started.revision` so
+`tasks.ready()` can select it again. Inside the step, complete the task only
+when verification succeeds; on failure, record diagnostics, reopen the task
+without the `"auto"` tag (preventing an immediate retry loop while leaving it
+recoverable), and `bail(...)` the step:
 
 ```ts
-import { observe, runs, step, tasks, workflow } from "@foundry.sh/marbles";
+import { bail, observe, runs, step, tasks, workflow } from "@foundry.sh/marbles";
 import { z } from "zod";
 
 export const handleTask = step("handle-task")
   .input(z.object({ taskId: z.string() }))
   .do(async ({ input: { taskId }, exec }) => {
     const res = await exec(["bun", "run", "test"], { check: false });
-    await tasks.update(taskId, { metadata: { exitCode: res.exitCode } });
+    if (res.exitCode !== 0) {
+      const current = await tasks.get(taskId);
+      await tasks.update(taskId, {
+        metadata: { exitCode: res.exitCode },
+        status: "open",
+        ...(current
+          ? {
+              tags: [
+                ...new Set([
+                  ...current.tags.filter((tag) => tag !== "auto"),
+                  "failed",
+                ]),
+              ],
+            }
+          : {}),
+      });
+      return bail({ exitCode: res.exitCode, reason: "tests-failed" });
+    }
+    await tasks.update(taskId, { metadata: { exitCode: 0 } });
     await tasks.complete(taskId);
-    return { exitCode: res.exitCode };
+    return { exitCode: 0 };
   });
 
 export const workTask = workflow("work-task")
@@ -265,8 +289,16 @@ export const dispatchReady = observe(tasks, async () => {
   const next = items[0];
   if (!next) return;
 
-  await tasks.start(next.id, { expectedRevision: next.revision, requireReady: true });
-  await workTask.enqueue({ taskId: next.id }, { key: `task-${next.id}` });
+  const started = await tasks.start(next.id, {
+    expectedRevision: next.revision,
+    requireReady: true,
+  });
+  try {
+    await workTask.enqueue({ taskId: started.id }, { key: `task-${started.id}` });
+  } catch (error) {
+    await tasks.reopen(started.id, { expectedRevision: started.revision });
+    throw error;
+  }
 });
 ```
 
@@ -334,7 +366,8 @@ export const testInSandbox = step("test-in-sandbox")
   `schedule(...)`, `monitor(...).do(...)`, and `observe(...)` statements are not
   registered and emit a load warning.
 - **Putting `include` / `exclude` outside `.foundry/marbles/index.ts`.**
-  Workspace filtering is rejected in sibling modules.
+  Workspace filtering is rejected in any loaded non-index module (excluded
+  siblings are never imported).
 - **Returning live handles or non-JSON values.** Never return a `Session`,
   `SandboxHandle`, worktree directory path, `Date`, or `Map` from a step.
 - **Side effects before `ask.*`.** Code before `ask.*` runs again on replay; put

@@ -43,7 +43,7 @@ multi-step handoffs, approvals, sessions, sandboxes, or task/observer loops.
 
 ## Top-level API (`@foundry.sh/marbles`)
 
-All authoring imports come from one compact, portable entry point (17 exports):
+All authoring imports come from one compact, portable entry point (18 exports):
 
 ```ts
 import {
@@ -51,6 +51,7 @@ import {
   artifact,
   bail,
   defineConfig,
+  durable,
   models,
   monitor,
   observe,
@@ -145,8 +146,10 @@ Understanding *why* these rules exist helps you avoid load errors and replay bug
   `schedule(weekly).at(...)`, `monitor(...).do(...)`, or `observe(...)` without
   exporting it registers nothing because discovery reads module exports only.
 - **`include` and `exclude` belong only in `.foundry/marbles/index.ts`.**
-  Putting them in a sibling module fails at load so filtering rules always have
-  one source of truth. `index.ts` itself always loads even with `include: []`.
+  Declaring them in any loaded non-index module (or standalone source file)
+  fails at load so filtering rules always have one source of truth. Excluded
+  siblings are not imported, and `index.ts` itself always loads even with
+  `include: []`.
 - **Children first, literal input second.** `review({ branch: impl({}, { task }) })`
   passes a child; `review({}, { target: "." })` passes literal input. A key in
   both, or a child key missing from the parent's `.input()` schema, fails at load.
@@ -279,7 +282,7 @@ export const auditRuns = observe(
 | Error contains | Cause | Fix |
 | --- | --- | --- |
 | `unexported declaration(s) ... will not be registered` | Missing `export const` on a workflow, schedule, monitor, or observer | Add `export const <name> = ...` |
-| `"include" and "exclude" are workspace-level options` | `include`/`exclude` set in a non-index file | Move `include`/`exclude` into `.foundry/marbles/index.ts` |
+| `"include" and "exclude" are workspace-level options` | `include`/`exclude` set in a loaded non-index module (or standalone source file) | Move `include`/`exclude` into `.foundry/marbles/index.ts` |
 | `a locked tree has children; wrap it in a named workflow first` | Tree with children passed directly to `schedule` or returned from `monitor` | Wrap in `export const w = workflow("name", tree)` and target `w` |
 | `has no name; give it one` | Anonymous step/workflow passed to `schedule` | Name it (`step("name")`) or export it as a named constant |
 | `child "x" is not a locked node` | Passed definition instead of calling it | Call it: `x({})` |

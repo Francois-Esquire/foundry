@@ -27,6 +27,7 @@ import { openLoadSession, realPathOf } from "~/workspace/loader";
 import {
   DEFAULT_SOURCE,
   filterSourceFiles,
+  isSourceDirectory,
   resolveSource,
   sourceFiles,
   sourceIndexFile,
@@ -111,6 +112,19 @@ function warnUnexported(
   );
 }
 
+function workspaceOptionsError(
+  file: string,
+  configPath: string,
+  directorySource: boolean
+): Error {
+  const location = directorySource
+    ? `configure them in ${join(configPath, "index.ts")}`
+    : "move this configuration into a source directory with an index.ts file (such as .foundry/marbles/index.ts)";
+  return new Error(
+    `${file}: "include" and "exclude" are workspace-level options; ${location}`
+  );
+}
+
 async function loadSource(
   configPath: string,
   {
@@ -128,6 +142,7 @@ async function loadSource(
   if (files === undefined) {
     return false;
   }
+  const directorySource = isSourceDirectory(configPath);
   const indexFile = sourceIndexFile(configPath);
   const session = await openLoadSession(read === undefined ? {} : { read });
   try {
@@ -166,9 +181,7 @@ async function loadSource(
           fileConfig?.include !== undefined ||
           fileConfig?.exclude !== undefined
         ) {
-          throw new Error(
-            `${real}: "include" and "exclude" are workspace-level options; configure them in ${join(configPath, "index.ts")}`
-          );
+          throw workspaceOptionsError(real, configPath, directorySource);
         }
         loaded.push(moduleSource(imported, real));
       }

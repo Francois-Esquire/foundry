@@ -364,7 +364,30 @@ export default defineConfig({ exclude: ["ignored.ts"] });
           },
           { print: () => undefined }
         )
-      ).rejects.toThrow("workspace-level options");
+      ).rejects.toThrow(
+        `workspace-level options; configure them in ${join(marblesDir, "index.ts")}`
+      );
+
+      // Standalone source files get a directory-migration instruction instead of `<file>/index.ts`
+      const standaloneFile = join(root, "standalone.ts");
+      writeFileSync(
+        standaloneFile,
+        `import { defineConfig } from "@foundry.sh/marbles";
+export default defineConfig({ include: ["daily.ts"] });
+`
+      );
+      await expect(
+        openWorkspace(
+          {
+            artifacts: home.layout.artifacts,
+            config: standaloneFile,
+            state: home.layout.state,
+          },
+          { print: () => undefined }
+        )
+      ).rejects.toThrow(
+        "workspace-level options; move this configuration into a source directory with an index.ts file"
+      );
     } finally {
       rmSync(root, { force: true, recursive: true });
     }

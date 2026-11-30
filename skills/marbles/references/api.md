@@ -21,7 +21,7 @@ triggers, observers, ambient facades, providers, and CLI commands.
 
 ### Top-level authoring entry (`@foundry.sh/marbles`)
 
-Portable, Web-standard entry point (17 runtime exports + companion TypeScript types):
+Portable, Web-standard entry point (18 runtime exports + companion TypeScript types):
 
 ```ts
 import {
@@ -29,6 +29,7 @@ import {
   artifact,
   bail,
   defineConfig,
+  durable,
   models,
   monitor,
   observe,
@@ -238,6 +239,7 @@ export const install = step("install")
 ```
 
 - `bail(error)` — return from `.do()` to fail the step immediately without retrying (skips output schema validation).
+- `durable([name,] work, deps?)` — retain a durable call's successful JSON value across retries, scheduled executions, and engine generations under a durable key derived from the owning callback, optional name, callback source, and `deps`.
 - Direct execution: `await build.run({ target: "marbles" })` (in-process).
 - Queueing: `await build.enqueue({ target: "marbles" }, { key? })` or `await step.enqueue("build", { target: "marbles" })`.
 

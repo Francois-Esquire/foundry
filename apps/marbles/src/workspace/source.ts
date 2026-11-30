@@ -80,9 +80,14 @@ export function sourceFiles(
   return files.sort();
 }
 
+export function isSourceDirectory(path: string): boolean {
+  const absolute = resolve(path);
+  return existsSync(absolute) && statSync(absolute).isDirectory();
+}
+
 export function sourceRoot(path: string): string {
   const absolute = resolve(path);
-  const isDirectory = existsSync(absolute) && statSync(absolute).isDirectory();
+  const isDirectory = isSourceDirectory(absolute);
   const directory =
     isDirectory || !isModulePath(absolute) ? absolute : dirname(absolute);
   let ancestor = directory;
@@ -100,7 +105,7 @@ export function sourceRoot(path: string): string {
 
 export function sourceIndexFile(path: string): string | undefined {
   const absolute = resolve(path);
-  if (!(existsSync(absolute) && statSync(absolute).isDirectory())) {
+  if (!isSourceDirectory(absolute)) {
     return undefined;
   }
   for (const name of INDEX_FILES) {
