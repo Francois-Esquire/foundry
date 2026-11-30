@@ -6,6 +6,7 @@ import type { QueueHandlerContext } from "@foundry/queue/client";
 import type { Container } from "@foundry/sandbox";
 import { ambient, type ContextSnapshot } from "~/lib/async-context";
 import type { Agents, SandboxHandle } from "~/lib/definitions/types";
+import { withinDurableContext } from "~/lib/durable";
 import type { Executions } from "~/lib/executions";
 import { errorCode } from "~/lib/executions/observations";
 import type { ExecutionRun } from "~/lib/executions/record";
@@ -772,7 +773,11 @@ export class Launcher {
     return withinContext(this.#options.context, async () => {
       try {
         signal.throwIfAborted();
-        return await asRun(id, () => task.run(input, context));
+        return await asRun(id, () =>
+          withinDurableContext(["task", task.name], () =>
+            task.run(input, context)
+          )
+        );
       } finally {
         lifetime.abort(new Error(`run ${id} resource lifetime ended`));
         for (const closable of [...opened].reverse()) {

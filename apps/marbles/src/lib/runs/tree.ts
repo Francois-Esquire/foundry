@@ -13,6 +13,7 @@ import { isLockedNode, rootLock } from "~/lib/definitions";
 import type { Bindings } from "~/lib/definitions/bindings";
 import { buildContext } from "~/lib/definitions/context";
 import { notJson, validate } from "~/lib/definitions/schema";
+import { withinDurableContext } from "~/lib/durable";
 import { asRun } from "~/lib/runs/calling";
 import { withinContext } from "~/lib/runs/context";
 import type { RunExecution } from "~/lib/runs/queue";
@@ -25,6 +26,7 @@ import {
   workingDirectory,
 } from "~/lib/runs/scope";
 import { timeoutMs } from "~/lib/schedule/cadence";
+import { sha256HexSync } from "~/lib/shared/hash";
 
 type Input = Readonly<Record<string, unknown>>;
 
@@ -162,6 +164,7 @@ async function runBody(
       return pending;
     },
     scope,
+    stepContext: ctx,
     write: (value: unknown) => ctx.write(value),
   };
   const timer = startTimeout(step, where, frame);
@@ -171,7 +174,11 @@ async function runBody(
       current.run(store, () =>
         setupCounters.exit(() =>
           Promise.resolve(
-            step.fn(buildContext({ bindings, ctx, frame, input, scope }))
+            withinDurableContext(
+              ["step", ...scope.durablePath(frame.path)],
+              () =>
+                step.fn(buildContext({ bindings, ctx, frame, input, scope }))
+            )
           )
         )
       )
@@ -265,7 +272,8 @@ async function runNested(
     nameOfNested(definition, key),
     input,
     scope,
-    bindings
+    bindings,
+    ctx.path
   );
   return await ctx
     .fork(
@@ -300,7 +308,12 @@ async function runChild(
   if (notJson(input) === undefined) {
     scope.ledger.set(key, { input });
   }
-  const node = await rootNode(definition, name, input, scope, bindings);
+  const path = [...parent.path, name];
+  scope.identifyDurable(path, [
+    ...scope.durablePath(parent.path),
+    `$run-${occurrence}`,
+  ]);
+  const node = await rootNode(definition, name, input, scope, bindings, path);
   frame.signal.throwIfAborted();
   const child = parent.fork(
     materialize(node, name, scope, bindings, parent.path, nestingOf(definition))
@@ -436,8 +449,13 @@ async function openRun(
     runId,
     bound.context?.cwd ?? bound.root,
     bound.host,
-    async (scope) =>
-      Step.create(
+    async (scope) => {
+      const source =
+        definition.kind === "step" ? definition.fn : definition.setup;
+      scope.durableOwner =
+        definition.name ??
+        `${definition.kind}:${sha256HexSync(source.toString())}`;
+      return Step.create(
         materialize(
           await rootNode(definition, name, input, scope, bound),
           name,
@@ -446,7 +464,8 @@ async function openRun(
           [],
           nestingOf(definition)
         )
-      ),
+      );
+    },
     resolutions
   );
 }
@@ -463,12 +482,13 @@ async function rootNode(
   name: string,
   input: Input,
   scope: RunScope,
-  bindings: Bindings
+  bindings: Bindings,
+  path: readonly string[] = [name]
 ): Promise<LockedNode> {
   if (!isWorkflow(definition)) {
     return rootLock(definition, input);
   }
-  return await setupTree(definition, name, input, scope, bindings);
+  return await setupTree(definition, name, input, scope, bindings, path);
 }
 
 async function setupTree(
@@ -476,15 +496,18 @@ async function setupTree(
   name: string,
   input: Input,
   scope: RunScope,
-  bindings: Bindings
+  bindings: Bindings,
+  path: readonly string[]
 ): Promise<LockedNode> {
   const tree: unknown = await setupCounters.run(new Map(), () =>
-    definition.setup({
-      input,
-      log:
-        bindings.setupLog?.({ id: scope.id, workflow: name }) ?? bindings.log,
-      run: { id: scope.id },
-    })
+    withinDurableContext(["workflow", ...scope.durablePath(path)], () =>
+      definition.setup({
+        input,
+        log:
+          bindings.setupLog?.({ id: scope.id, workflow: name }) ?? bindings.log,
+        run: { id: scope.id },
+      })
+    )
   );
   if (!isLockedNode(tree)) {
     throw new Error(`"${name}": setup must return a locked node`);

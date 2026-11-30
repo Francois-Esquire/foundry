@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { agent, artifact, Output, step, workflow } from "@foundry.sh/marbles";
+import { agent, artifact, step, workflow } from "@foundry.sh/marbles";
+import { Output } from "ai";
 import { z } from "zod";
 
 const timestamp = z.iso.datetime({ offset: true });

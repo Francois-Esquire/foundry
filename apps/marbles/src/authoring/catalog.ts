@@ -27,7 +27,7 @@ import { collectBatch, normalizedPath, walkStaticTree } from "./collect";
 import type { PoolConfig } from "./config";
 import { configOf } from "./config";
 import type { CollectInput, DeclaredObserver } from "./declarations";
-import { isWorkspaceDefinition } from "./declarations";
+import { isWorkspaceDefinition, taggedProvider } from "./declarations";
 import type { AgentMeta } from "./instances";
 import type { ObserverMeta } from "./observe";
 import type { MonitorMeta, ScheduleMeta } from "./triggers";
@@ -76,6 +76,7 @@ export class Catalog {
   readonly #nestedDefinitions = new Set<AnyDefinition>();
   readonly #structuralIdentities = new Map<AnyDefinition, string>();
   readonly #agentIds = new Map<object, string>();
+  readonly #seenConfigs = new Set<object>();
   readonly #seenMonitors = new Set<object>();
   readonly #seenObservers = new Set<object>();
   readonly #seenProviders = new Set<object>();
@@ -118,6 +119,14 @@ export class Catalog {
     }
     if (config.pool !== undefined) {
       this.filePools.set(normalizedPath(file), config.pool);
+    }
+    if (!this.#seenConfigs.has(source)) {
+      this.#seenConfigs.add(source);
+      for (const item of config.providers ?? []) {
+        const plugin = taggedProvider(item) ?? item;
+        this.#seenProviders.add(item);
+        this.provide(plugin, file);
+      }
     }
   }
 
@@ -441,6 +450,12 @@ export class Catalog {
     const meta = (entry.value as { [SCHEDULE_META]?: ScheduleMeta })[
       SCHEDULE_META
     ];
+    if (meta?.callback === true && !this.#definitionNames.has(meta.target)) {
+      this.#registerDefinitionEntry({
+        value: meta.target,
+        ...(entry.file === undefined ? {} : { file: entry.file }),
+      });
+    }
     const workflow = this.#resolveScheduleTarget(entry.value.workflow, meta);
     const inputData = entry.value.input;
     const key = this.uniqueKey(scheduleKeyBase(workflow, inputData));
@@ -657,6 +672,7 @@ export class Catalog {
     this.#nestedDefinitions.clear();
     this.#structuralIdentities.clear();
     this.#agentIds.clear();
+    this.#seenConfigs.clear();
     this.#seenMonitors.clear();
     this.#seenObservers.clear();
     this.#seenProviders.clear();

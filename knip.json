@@ -37,6 +37,7 @@
         "ignore"
       ],
       "entry": [
+        "src/providers/*.ts",
         "stories/**/*.stories.tsx",
         "test/fixtures/*.ts",
         "vitest.package.config.ts"

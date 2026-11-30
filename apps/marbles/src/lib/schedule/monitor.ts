@@ -5,6 +5,7 @@ import type { StepFn } from "~/lib/definitions";
 import { isLockedNode } from "~/lib/definitions";
 import type { HostBindings } from "~/lib/definitions/bindings";
 import type { Context } from "~/lib/definitions/types";
+import { withinDurableContext } from "~/lib/durable";
 import type { WorkspaceCatalogue } from "~/lib/managers/workspaces";
 import type { Launch } from "~/lib/runs/launch";
 import { launchTarget } from "~/lib/runs/launch";
@@ -112,7 +113,9 @@ export function handlerResponse(
   handler: MonitorHandler
 ): MonitorResponse {
   return async (context) => {
-    const handled = await handler(context);
+    const handled = await withinDurableContext(["monitor", key], () =>
+      handler(context)
+    );
     return isLockedNode(handled)
       ? launchTarget(handled, `monitor "${key}"`)
       : undefined;

@@ -43,3 +43,9 @@ export const gateway: ProviderPlugin<z.infer<typeof GATEWAY>> = {
   secrets: ["apiKey"],
   settings: GATEWAY,
 };
+
+// biome-ignore lint/performance/noBarrelFile: Public provider subpath re-exports its model provider factories.
+export {
+  gatewayModels,
+  gatewayProvider,
+} from "@foundry/models/providers/gateway";

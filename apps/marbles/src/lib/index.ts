@@ -1,6 +1,15 @@
 // biome-ignore lint/performance/noBarrelFile: This is the public package entry point for programmatic hosts.
+export { PromptError } from "@foundry/prompts";
 export { createContainers } from "@foundry/sandbox";
 export { MemoryContainerStore } from "@foundry/sandbox/store/memory";
+export {
+  TaskConflictError,
+  TaskError,
+  TaskNotFoundError,
+  TaskRevisionConflictError,
+  Tasks,
+} from "@foundry/tasks";
+export { MemoryTaskStore } from "@foundry/tasks/store/memory";
 export type { ChannelMessage } from "@foundry/workflows/channels";
 export { Workspaces } from "@foundry/workspaces";
 export type {

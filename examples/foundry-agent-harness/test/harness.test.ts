@@ -19,8 +19,9 @@ const served = vi.hoisted(() => ({
 vi.mock("@foundry.sh/marbles", () => ({
   agent: (definition: unknown) => definition,
   artifact: (definition: unknown) => definition,
-  defineSkill: () => ({ description: "", name: "skill" }),
-  Output: { object: (shape: unknown) => shape },
+  skills: {
+    define: () => ({ description: "", name: "skill" }),
+  },
   tasks: {
     cancel: (id: string) => {
       seen.queue.splice(seen.queue.indexOf(id), 1);
@@ -44,7 +45,11 @@ vi.mock("@foundry.sh/marbles", () => ({
   },
 }));
 
-vi.mock("@foundry.sh/marbles/engine", () => {
+vi.mock("@foundry.sh/marbles/providers/claude-code", () => ({
+  claudeCodeProvider: () => ({}),
+}));
+
+vi.mock("@foundry.sh/marbles/lib", () => {
   const usage = { inputTokens: 100, outputTokens: 10 };
   const generate =
     (agent: string) =>
@@ -74,7 +79,6 @@ vi.mock("@foundry.sh/marbles/engine", () => {
   const Empty = class {};
   return {
     Artifacts: Empty,
-    claudeCodeProvider: () => ({}),
     Engine,
     MemoryArtifactStore: Empty,
     MemorySessionStore: Empty,

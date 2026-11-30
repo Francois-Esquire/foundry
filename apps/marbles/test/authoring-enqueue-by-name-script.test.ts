@@ -49,26 +49,6 @@ describe("step.enqueue(name) in a script no workspace hosts", () => {
     });
     await expect(parent.run()).resolves.toBe("leaf and leaf");
   });
-
-  it("installs the default Node runtime when @foundry.sh/marbles/engine is imported in a standalone script", () => {
-    const top = temporaryDirectory("marbles-standalone-engine-");
-    const script = join(top, "standalone.ts");
-    writeFileSync(
-      script,
-      `import { step } from ${JSON.stringify(resolve("dist/index.js"))};
-import ${JSON.stringify(resolve("dist/engine.js"))};
-const answer = step("standalone-answer").do(() => 42);
-process.stdout.write(JSON.stringify(await answer.run()));
-process.exit(0);
-`
-    );
-    const output = execFileSync("node", [script], {
-      cwd: top,
-      encoding: "utf8",
-      timeout: 30_000,
-    });
-    expect(JSON.parse(output)).toBe(42);
-  });
 });
 
 const BUILD = `import { defineConfig, step, workflow } from "@foundry.sh/marbles";

@@ -18,6 +18,7 @@ import type {
   LatestArtifact,
   ScopedArtifacts,
 } from "~/lib/definitions/types";
+import { executionArgs } from "~/lib/durable/execution";
 import { sha256HexSync } from "~/lib/shared/hash";
 
 export interface ArtifactsDeps {
@@ -211,15 +212,12 @@ export class ArtifactsManager implements ScopedArtifacts {
     return this.#deps.artifacts.readRoot(contentIdSchema.parse(versionId));
   }
 
-  scoped({ frame, scope }: ManagerArgs): ScopedArtifacts {
-    const provenance: Provenance = {
-      runId: scope.id,
-      sessionId: scope.session.id,
-    };
+  scoped(args: ManagerArgs): ScopedArtifacts {
     const once = async (
       kind: string,
-      make: () => Promise<ArtifactVersion>
+      make: (provenance: Provenance) => Promise<ArtifactVersion>
     ): Promise<ArtifactVersion> => {
+      const { frame, scope } = executionArgs(args);
       const { key } = scope.claim(frame, kind);
       const recorded = scope.ledger.get<string>(key);
       if (typeof recorded === "string") {
@@ -228,13 +226,16 @@ export class ArtifactsManager implements ScopedArtifacts {
           return versionOf(found);
         }
       }
-      const version = await make();
+      const version = await make({
+        runId: scope.id,
+        sessionId: scope.session.id,
+      });
       scope.ledger.set(key, version.id);
       return version;
     };
     return {
       create: (input) =>
-        once(CREATE_KIND, () => this.#create(input, provenance)),
+        once(CREATE_KIND, (provenance) => this.#create(input, provenance)),
       get: (artifact) => this.get(artifact),
       getContent: (versionId) => this.getContent(versionId),
       latest: (artifact) => this.latest(artifact),
@@ -242,7 +243,9 @@ export class ArtifactsManager implements ScopedArtifacts {
       readFile: (versionId, path) => this.readFile(versionId, path),
       readRoot: (versionId) => this.readRoot(versionId),
       write: (definition, files, options) =>
-        once(KIND, () => this.#write(definition, files, options, provenance)),
+        once(KIND, (provenance) =>
+          this.#write(definition, files, options, provenance)
+        ),
     };
   }
 }

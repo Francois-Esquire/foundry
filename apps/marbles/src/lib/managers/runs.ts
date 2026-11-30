@@ -1,6 +1,7 @@
 import type { AnyDefinition } from "~/lib/definitions";
 import type { ManagerArgs } from "~/lib/definitions/bindings";
 import { DEFINITION_IDENTITY } from "~/lib/definitions/handles";
+import { executionArgs } from "~/lib/durable/execution";
 import type { ExecutionRun } from "~/lib/executions/record";
 import type { ExecutionStatus } from "~/lib/executions/statuses";
 import type { DefinitionLaunch, Launched } from "~/lib/runs";
@@ -165,11 +166,12 @@ export function engineRuns(source: RunsSource): Runs {
   };
 }
 
-export function scopedRuns(source: RunsSource, args: ManagerArgs): Runs {
+export function scopedRuns(source: RunsSource, fallback: ManagerArgs): Runs {
   const plain = engineRuns(source);
   return {
     ...plain,
     async enqueue(definition, input, options) {
+      const args = executionArgs(fallback);
       const { key } = args.scope.claim(args.frame, LAUNCH_KIND);
       const recorded = args.scope.ledger.get<RecordedLaunch>(key);
       const identity = definitionIdentity(definition, source);

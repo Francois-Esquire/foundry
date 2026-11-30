@@ -2,45 +2,33 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { step as publishedStep } from "@foundry.sh/marbles";
-import { Engine as PublishedEngine } from "@foundry.sh/marbles/engine";
 import { Engine as PublishedLibEngine } from "@foundry.sh/marbles/lib";
-import { startDaemon as publishedStartDaemon } from "@foundry.sh/marbles/process";
 import { defineProvider as publishedDefineProvider } from "@foundry.sh/marbles/providers";
 import { claudeCode as publishedClaudeCode } from "@foundry.sh/marbles/providers/claude-code";
 import { codex as publishedCodex } from "@foundry.sh/marbles/providers/codex";
 import { gateway as publishedGateway } from "@foundry.sh/marbles/providers/gateway";
 import { pi as publishedPi } from "@foundry.sh/marbles/providers/pi";
 import { vercel as publishedVercel } from "@foundry.sh/marbles/providers/vercel";
-import { EXECUTION_STATUSES as PUBLISHED_STATUSES } from "@foundry.sh/marbles/statuses";
-import { createStarter as publishedCreateStarter } from "@foundry.sh/marbles/workspace";
 import { describe, expect, it } from "vitest";
 
 import { step } from "~/authoring/index";
 import { defineProvider } from "~/authoring/providers";
-import { Engine } from "~/entries/engine";
-import { EXECUTION_STATUSES } from "~/lib/executions/statuses";
 import { Engine as PortableEngine } from "~/lib/index";
-import { startDaemon } from "~/process/index";
 import { claudeCode } from "~/providers/claude-code";
 import { codex } from "~/providers/codex";
 import { gateway } from "~/providers/gateway";
 import { pi } from "~/providers/pi";
 import { vercel } from "~/providers/vercel";
-import { createStarter } from "~/workspace/index";
 
 const subpaths: [string, unknown, unknown][] = [
   [".", publishedStep, step],
-  ["./engine", PublishedEngine, Engine],
   ["./lib", PublishedLibEngine, PortableEngine],
-  ["./process", publishedStartDaemon, startDaemon],
   ["./providers", publishedDefineProvider, defineProvider],
   ["./providers/claude-code", publishedClaudeCode, claudeCode],
   ["./providers/codex", publishedCodex, codex],
   ["./providers/gateway", publishedGateway, gateway],
   ["./providers/pi", publishedPi, pi],
   ["./providers/vercel", publishedVercel, vercel],
-  ["./statuses", PUBLISHED_STATUSES, EXECUTION_STATUSES],
-  ["./workspace", publishedCreateStarter, createStarter],
 ];
 
 const manifest = JSON.parse(

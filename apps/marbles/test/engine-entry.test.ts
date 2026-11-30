@@ -8,8 +8,6 @@ import { createEngine } from "~/create";
 import { fileIdentity, queuedFiles } from "~/database/client";
 import { openWorkspaceRecords } from "~/database/managed";
 import { providerStoreForState } from "~/database/open";
-import { DatabaseProviderStore } from "~/database/providers";
-import { Engine as EmbeddedEntryEngine } from "~/entries/embedded";
 import { Engine } from "~/entries/engine";
 import { stateDatabase } from "~/layout";
 import { Engine as PortableEngine } from "~/lib/engine";
@@ -85,13 +83,12 @@ describe("the published Engine", () => {
     expect(existsSync(stateDatabase(workspace.dir))).toBe(false);
   });
 
-  it("is the class the engine entry publishes and extends the portable lib Engine", async () => {
-    expect(EmbeddedEntryEngine).toBe(Engine);
+  it("extends the portable lib Engine", async () => {
     expect(LibEntryEngine).toBe(PortableEngine);
     const state = join(scratch(), "lib-state");
     const make = () => {
       const root = scratch();
-      return new EmbeddedEntryEngine({
+      return new Engine({
         ...testInstances({ root }),
         root,
         state,
@@ -101,13 +98,8 @@ describe("the published Engine", () => {
     expect((await across(make)).read).toBe("Kept");
   });
 
-  it("publishes the provider store of a state root on the engine entry as a class, not a loose function", async () => {
-    const embedded: Record<string, unknown> = await import(
-      "~/entries/embedded"
-    );
+  it("keeps Node-only stores off the portable lib entry", async () => {
     const lib: Record<string, unknown> = await import("~/lib/index");
-    expect(Object.keys(embedded)).not.toContain("stateProviders");
-    expect(embedded.DatabaseProviderStore).toBe(DatabaseProviderStore);
     expect(Object.keys(lib)).not.toContain("DatabaseProviderStore");
     expect(Object.keys(lib)).not.toContain("FileRunOutputSink");
     const state = join(scratch(), "provider-state");
@@ -190,7 +182,6 @@ describe("the published Engine", () => {
     });
     try {
       expect(engine).toBeInstanceOf(Engine);
-      expect(engine).toBeInstanceOf(EmbeddedEntryEngine);
       expect(engine).toBeInstanceOf(LibEntryEngine);
     } finally {
       await engine.dispose();

@@ -5,12 +5,12 @@ import { Workspaces } from "@foundry/workspaces";
 import { directory } from "@foundry/workspaces/node";
 import { git } from "@foundry/workspaces/node/git";
 import {
-  Catalog,
   schedule as declareSchedule,
   monitor,
   step,
   workflow,
 } from "@foundry.sh/marbles";
+import { Catalog } from "@foundry.sh/marbles/lib";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { defaultWorkspaceTriggers } from "~/database/managed";

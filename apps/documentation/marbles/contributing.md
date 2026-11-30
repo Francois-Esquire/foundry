@@ -65,9 +65,9 @@ local archive and does not publish a release.
 Project skills for coding agents live in the top-level `skills/` directory, one
 folder per skill with a `SKILL.md`, laid out for the
 [skills CLI](https://github.com/vercel-labs/skills)
-(`npx skills add Francois-Esquire/foundry --skill marbles-config`). A skill is
+(`npx skills add Francois-Esquire/foundry --skill marbles`). A skill is
 self-contained: an installed copy cannot read this repository, so
-`skills/marbles-config/references/api.md` restates the public authoring API from
+`skills/marbles/references/api.md` restates the public authoring API from
 `reference/api.md`. Public docs and current source own the supported contract.
 Update the companion API reference in the same commit when that contract changes.
 The repository's own `.agents/skills` and `skills-lock.json` are skills

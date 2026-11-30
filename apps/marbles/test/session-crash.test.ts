@@ -15,7 +15,8 @@ function host(home: TestHome, name: string, body: string): string {
   writeFileSync(
     script,
     `import { writeFileSync } from "node:fs";
-import { agent, Catalog, step } from ${JSON.stringify(join(SRC, "authoring/index.ts"))};
+import { Catalog } from ${JSON.stringify(join(SRC, "authoring/catalog.ts"))};
+import { agent, step } from ${JSON.stringify(join(SRC, "authoring/index.ts"))};
 import { openWorkspaceDatabase } from ${JSON.stringify(join(SRC, "database/managed.ts"))};
 import { testEngine } from ${JSON.stringify(join(HELPERS, "engine.ts"))};
 const state = ${JSON.stringify(state)};

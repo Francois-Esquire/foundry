@@ -7,7 +7,6 @@ import {
   DEFAULT_SANDBOX_WORKING_DIRECTORY,
   SandboxError,
 } from "@foundry/sandbox";
-
 import type { ManagerArgs } from "~/lib/definitions/bindings";
 import type {
   ImageSandbox,
@@ -16,6 +15,7 @@ import type {
   SandboxHandle,
   SandboxSpec,
 } from "~/lib/definitions/types";
+import { executionArgs } from "~/lib/durable/execution";
 import { workingDirectory } from "~/lib/runs/scope";
 
 type WorkspaceMaterializer = (
@@ -331,8 +331,11 @@ export class SandboxesManager implements Sandboxes {
     });
   }
 
-  scoped({ frame, scope, write }: ManagerArgs): Sandboxes {
-    const attach = (container: Container): SandboxHandle => {
+  scoped(fallback: ManagerArgs): Sandboxes {
+    const attach = (
+      container: Container,
+      { frame, write }: ManagerArgs
+    ): SandboxHandle => {
       const handle = this.#handle(container, {
         signal: () => frame.signal,
         write,
@@ -341,21 +344,26 @@ export class SandboxesManager implements Sandboxes {
       return handle;
     };
     return {
-      open: async (id) => attach(await this.#open(id, frame.signal)),
+      open: async (id) => {
+        const args = executionArgs(fallback);
+        return attach(await this.#open(id, args.frame.signal), args);
+      },
       start: async (sandbox) => {
+        const args = executionArgs(fallback);
+        const { frame, scope } = args;
         const { key } = scope.claim(frame, KIND);
         await this.containers();
         const recorded = scope.ledger.get<string>(key);
         if (recorded !== undefined && this.#started.has(recorded)) {
           try {
-            return attach(await this.#open(recorded, frame.signal));
+            return attach(await this.#open(recorded, frame.signal), args);
           } catch {
             scope.ledger.set(key, undefined);
           }
         }
         const container = await this.#start(sandbox, frame.signal);
         scope.ledger.set(key, container.id);
-        return attach(container);
+        return attach(container, args);
       },
     };
   }

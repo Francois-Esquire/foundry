@@ -1,12 +1,12 @@
 import {
   agent,
   artifact,
-  Output,
   type SessionRef,
   step,
   tasks,
   workflow,
 } from "@foundry.sh/marbles";
+import { Output } from "ai";
 import { z } from "zod";
 import { deliver } from "./deliver";
 import { sendBack } from "./revise";

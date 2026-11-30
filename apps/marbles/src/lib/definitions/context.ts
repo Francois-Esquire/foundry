@@ -14,6 +14,7 @@ import type {
   Run,
   ScopedArtifacts,
 } from "~/lib/definitions/types";
+import { executionArgs, executionContext } from "~/lib/durable/execution";
 import {
   FEED_INPUT_KIND,
   FEED_POST_EVENT,
@@ -70,10 +71,11 @@ function answered(resolution: unknown, mode: string): Answered {
 }
 
 async function suspendFor(
-  { ctx, frame, scope }: AskArgs,
+  args: AskArgs,
   raw: z.input<typeof questionSchema>,
   correlationId?: string
 ): Promise<Answered> {
+  const { ctx, frame, scope } = executionContext(args);
   const parsed = questionSchema.safeParse(raw);
   if (!parsed.success) {
     throw new Error(
@@ -156,8 +158,9 @@ function buildReport({
     entry: ReportEntry,
     artifact?: { readonly artifactId: string; readonly contentId: string }
   ) => {
-    const { occurrence } = scope.claim(frame, "report");
-    ctx.emit(FEED_POST_EVENT, {
+    const active = executionContext({ ctx, frame, scope });
+    const { occurrence } = active.scope.claim(active.frame, "report");
+    active.ctx.emit(FEED_POST_EVENT, {
       ...feedPayload(
         {
           ...(entry.body === undefined ? {} : { body: entry.body }),
@@ -207,58 +210,73 @@ export function buildContext<I>({
   input,
   scope,
 }: ContextArgs<I>): Context<I> {
-  const write = (value: unknown) => ctx.write(value);
+  const write = (value: unknown) =>
+    executionContext({ ctx, frame, scope }).ctx.write(value);
   const managerArgs = { frame, scope, write };
   const run: Run = {
-    abort: (reason) => scope.abort(reason),
-    id: scope.id,
-    path: ctx.path,
-    session: scope.session,
-    signal: scope.signal,
+    abort: (reason) =>
+      executionContext({ ctx, frame, scope }).scope.abort(reason),
+    get id() {
+      return executionContext({ ctx, frame, scope }).scope.id;
+    },
+    get path() {
+      return executionContext({ ctx, frame, scope }).ctx.path;
+    },
+    get session() {
+      return executionContext({ ctx, frame, scope }).scope.session;
+    },
+    get signal() {
+      return executionContext({ ctx, frame, scope }).scope.signal;
+    },
     get stream() {
-      return scope.stream();
+      return executionContext({ ctx, frame, scope }).scope.stream();
     },
   };
   const log = createLog((level, message) => {
-    ctx.step.log(level, message);
+    executionContext({ ctx, frame, scope }).ctx.step.log(level, message);
     bindings.log[level](message);
   });
   const askArgs = { ctx, frame, scope };
   return {
     get agents() {
-      return bindings.agents(managerArgs);
+      return bindings.agents(executionArgs(managerArgs));
     },
     get artifacts() {
-      return bindings.artifacts(managerArgs);
+      return bindings.artifacts(executionArgs(managerArgs));
     },
     ask: buildAsk(askArgs),
-    exec:
-      bindings.exec?.(managerArgs) ??
-      (() => {
+    exec: (argv, options) => {
+      const exec = bindings.exec?.(executionArgs(managerArgs));
+      if (exec === undefined) {
         throw new Error(
           "ctx.exec is not available: no commandRunner was configured on the engine"
         );
-      }),
+      }
+      return exec(argv, options);
+    },
     input,
     log,
     report: buildReport({
       ...askArgs,
-      artifacts: () => bindings.artifacts(managerArgs),
+      artifacts: () => bindings.artifacts(executionArgs(managerArgs)),
       ...(bindings.resolveFeedMedia === undefined
         ? {}
         : { resolveFeedMedia: bindings.resolveFeedMedia }),
     }),
     run,
     get sandboxes() {
-      return bindings.sandboxes(managerArgs);
+      return bindings.sandboxes(executionArgs(managerArgs));
     },
-    signal: frame.signal,
+    get signal() {
+      return executionContext({ ctx, frame, scope }).frame.signal;
+    },
     stream: {
-      pipe: (source) => ctx.pipe(source),
+      pipe: (source) =>
+        executionContext({ ctx, frame, scope }).ctx.pipe(source),
       write,
     },
     get workspaces() {
-      return bindings.workspaces(managerArgs);
+      return bindings.workspaces(executionArgs(managerArgs));
     },
   };
 }
