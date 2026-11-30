@@ -20,10 +20,12 @@ export async function openFakeVault(
   );
 }
 
+type Services = Pick<RouterContext, "builds" | "sessions" | "theme">;
+
 export function fakeClient(
   vault: Vault,
   modules: ModuleLibrary = createModuleLibrary(new MemoryArtifactStore()),
-  services: Pick<RouterContext, "builds" | "sessions"> = {}
+  services: Services = {}
 ): WorksClient {
   return createRouterClient(router, {
     context: { ...services, modules, vault },
@@ -33,7 +35,7 @@ export function fakeClient(
 export function fakeApi(
   vault: Vault,
   modules?: ModuleLibrary,
-  services?: Pick<RouterContext, "builds" | "sessions">
+  services?: Services
 ): WorksApi {
   return createTanstackQueryUtils(fakeClient(vault, modules, services));
 }
