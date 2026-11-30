@@ -2,9 +2,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
+import { AuthorizationStateError, grantId } from "@foundry/authorization";
 import {
   MODULE_CAPABILITY_ACTION,
+  MODULE_HOST_PRINCIPAL,
   ModuleAccessError,
+  moduleCapabilityScope,
   moduleInstallationPrincipal,
   resolveCapabilityDigest,
   runtimeInstanceIdSchema,
@@ -16,7 +19,9 @@ import { router } from "~/main/api";
 import { executionCapabilities } from "~/main/execution/capabilities";
 import { ModuleWorkflows } from "~/main/execution/module-workflows";
 import { WorkflowRegistry } from "~/main/execution/workflows";
+import { ModuleApprovals } from "~/main/gateway/approvals";
 import { authorizeRuntimePermit } from "~/main/gateway/authority";
+import { createModuleDelegation } from "~/main/gateway/delegation";
 import {
   defineStream,
   defineUnary,
@@ -589,6 +594,259 @@ describe("Unified @foundry/authorization lifecycle", () => {
 
     await open.return();
     await wiredHost.sessions.shutdown();
+    await host.sessions.shutdown();
+  });
+
+  it("lists, watches, and resolves live pending approvals and revokes session/pending grants on stop", async () => {
+    const root = await tempDir("works-live-approvals-");
+    const execution = await startTestExecution();
+    const host = installedProcess(new MemoryArtifactStore(), execution, root);
+    const created = await host.library.create("Approvals app");
+    const version = await host.release(created.id, "0.1.0", {
+      capabilities: [],
+    });
+    const open = host.sessions.watch(created.id, version.contentId);
+    await open.next();
+
+    const installationId = moduleInstallationId(created.id);
+    const principal = moduleInstallationPrincipal(installationId);
+    const gwContext = await host.modules.getGatewayContext(installationId);
+    const runtimeInstanceId = gwContext?.installation.runtimeInstanceId;
+    if (!runtimeInstanceId) {
+      throw new Error("Expected live runtimeInstanceId");
+    }
+
+    const approvals = new ModuleApprovals({
+      execution,
+      library: host.library,
+      store: host.modules,
+    });
+
+    const controller = new AbortController();
+    const stream = approvals.watch(controller.signal);
+    const initial = await stream.next();
+    expect(initial.done).toBe(false);
+    expect(initial.value?.pending).toEqual([]);
+
+    const openPending = (capability: string, reason: string) =>
+      host.modules.authorization.request({
+        holder: { kind: "exact", principal },
+        reason,
+        requestedBy: principal,
+        scope: moduleCapabilityScope({
+          capability,
+          constraintsDigest: "digest",
+          version: 1,
+        }),
+      });
+
+    const nextSnapshot = stream.next();
+    const denyGrant = await openPending("works.test.deny", "Deny me");
+    const seenPending = await nextSnapshot;
+    expect(seenPending.value?.pending).toEqual([
+      expect.objectContaining({
+        capability: "works.test.deny",
+        grantId: denyGrant.id,
+        moduleId: created.id,
+        moduleName: "Approvals app",
+        reason: "Deny me",
+        version: 1,
+      }),
+    ]);
+
+    const afterDenySnapshot = stream.next();
+    await approvals.resolve({
+      decision: "deny",
+      grantId: denyGrant.id,
+      reason: "No thanks",
+    });
+    expect((await afterDenySnapshot).value?.pending).toEqual([]);
+    expect(
+      (await host.modules.authorization.getGrant(denyGrant.id))?.state
+    ).toBe("denied");
+
+    // Already-resolved grant refuses with AuthorizationStateError
+    await expect(
+      approvals.resolve({ decision: "always", grantId: denyGrant.id })
+    ).rejects.toThrow(AuthorizationStateError);
+
+    // Missing and non-module pending grants refuse with ModuleAccessError
+    await expect(
+      approvals.resolve({ decision: "deny", grantId: grantId("missing-grant") })
+    ).rejects.toThrow(ModuleAccessError);
+    const foreignPending = await host.modules.authorization.request({
+      holder: { kind: "exact", principal: { id: "user-1", kind: "user" } },
+      requestedBy: { id: "user-1", kind: "user" },
+      scope: { action: "vault.read", target: { kind: "any" } },
+    });
+    await expect(
+      approvals.resolve({ decision: "always", grantId: foreignPending.id })
+    ).rejects.toThrow(ModuleAccessError);
+
+    // Once, session, and always decisions
+    const onceGrant = await openPending("works.test.once", "One shot");
+    await approvals.resolve({ decision: "once", grantId: onceGrant.id });
+    expect(
+      await host.modules.authorization.getGrant(onceGrant.id)
+    ).toMatchObject({
+      state: "active",
+      usesRemaining: 1,
+    });
+
+    const sessionGrant = await openPending(
+      "works.test.session",
+      "For this run"
+    );
+    await approvals.resolve({ decision: "session", grantId: sessionGrant.id });
+    expect(
+      await host.modules.authorization.getGrant(sessionGrant.id)
+    ).toMatchObject({
+      sessionId: runtimeInstanceId,
+      state: "active",
+    });
+
+    const alwaysGrant = await openPending("works.test.always", "Standing");
+    await approvals.resolve({ decision: "always", grantId: alwaysGrant.id });
+    expect(
+      await host.modules.authorization.getGrant(alwaysGrant.id)
+    ).toMatchObject({
+      state: "active",
+    });
+    expect(
+      (await host.modules.authorization.getGrant(alwaysGrant.id))?.sessionId
+    ).toBeUndefined();
+
+    // Pending + session grants are revoked when the installation stops; standing always grant stays active
+    const danglingPending = await openPending(
+      "works.test.dangling",
+      "Still waiting"
+    );
+    await approvals.stoppedInstallation(installationId);
+    expect(
+      (await host.modules.authorization.getGrant(danglingPending.id))?.state
+    ).toBe("revoked");
+    expect(
+      (await host.modules.authorization.getGrant(sessionGrant.id))?.state
+    ).toBe("revoked");
+    expect(
+      (await host.modules.authorization.getGrant(alwaysGrant.id))?.state
+    ).toBe("active");
+
+    const decisions = execution.runs
+      .list()
+      .flatMap((run) => run.observations)
+      .flatMap((observation) =>
+        observation.kind === "result" &&
+        (observation.data as { action?: string }).action === "resolve-approval"
+          ? [(observation.data as { decision?: string }).decision]
+          : []
+      );
+    expect(decisions).toHaveLength(4);
+    expect(new Set(decisions)).toEqual(
+      new Set(["deny", "once", "session", "always"])
+    );
+
+    controller.abort();
+    await stream.return();
+    await open.return();
+    await host.sessions.shutdown();
+  });
+
+  it("attenuates delegated module grants and cascades parent revocation to active permits", async () => {
+    const root = await tempDir("works-delegation-");
+    const host = installedProcess(
+      new MemoryArtifactStore(),
+      inlineExecution,
+      root
+    );
+    const created = await host.library.create("Delegation app");
+    const installationId = moduleInstallationId(created.id);
+    const parentPrincipal = moduleInstallationPrincipal(installationId);
+    const delegation = createModuleDelegation(host.modules.authorization);
+
+    const parentGrant = await host.modules.authorization.grant({
+      canDelegate: true,
+      holder: { kind: "exact", principal: parentPrincipal },
+      requestedBy: MODULE_HOST_PRINCIPAL,
+      scope: {
+        action: MODULE_CAPABILITY_ACTION,
+        target: { kind: "prefix", value: "works.ai." },
+      },
+    });
+
+    const childPrincipal = delegation.principal(created.id, "agent-run-1");
+    const narrowedScope = {
+      action: MODULE_CAPABILITY_ACTION,
+      target: { kind: "exact" as const, value: "works.ai.generate@1" },
+    };
+    const childGrant = await delegation.delegate({
+      delegate: childPrincipal,
+      parentGrantId: parentGrant.id,
+      parentPrincipal,
+      reason: "Single model call for agent run",
+      scope: narrowedScope,
+      usesRemaining: 2,
+    });
+    expect(childGrant.parentIds).toEqual([parentGrant.id]);
+    expect(childGrant.canDelegate).toBe(false);
+
+    // Refuses scope widening beyond parent grant
+    await expect(
+      delegation.delegate({
+        delegate: delegation.principal(created.id, "widened"),
+        parentGrantId: parentGrant.id,
+        parentPrincipal,
+        scope: {
+          action: MODULE_CAPABILITY_ACTION,
+          target: { kind: "exact", value: "works.execution.start@1" },
+        },
+      })
+    ).rejects.toThrow(AuthorizationStateError);
+
+    // Refuses re-delegation from a non-delegable child grant
+    await expect(
+      delegation.delegate({
+        delegate: delegation.principal(created.id, "grandchild"),
+        parentGrantId: childGrant.id,
+        parentPrincipal: childPrincipal,
+        scope: narrowedScope,
+      })
+    ).rejects.toThrow(AuthorizationStateError);
+
+    // Authorizes a live Permit for the delegated principal within narrowed scope
+    const permit = await delegation.authorize({
+      invocationId: "delegate-inv-1",
+      request: {
+        action: MODULE_CAPABILITY_ACTION,
+        principal: childPrincipal,
+        target: "works.ai.generate@1",
+      },
+    });
+    expect(permit.signal.aborted).toBe(false);
+
+    // Refuses action outside the delegated scope
+    await expect(
+      delegation.authorize({
+        invocationId: "delegate-inv-outside",
+        request: {
+          action: MODULE_CAPABILITY_ACTION,
+          principal: childPrincipal,
+          target: "works.ai.stream@1",
+        },
+      })
+    ).rejects.toMatchObject({ code: "unauthorized" });
+
+    // Revoking the parent grant cascades and aborts the active delegated permit immediately
+    const aborted = new Promise<void>((resolve) => {
+      permit.signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+    await host.modules.authorization.revoke(
+      { grantId: parentGrant.id, kind: "grant" },
+      "Parent capability revoked"
+    );
+    await aborted;
+    expect(permit.signal.aborted).toBe(true);
+
     await host.sessions.shutdown();
   });
 });

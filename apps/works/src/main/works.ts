@@ -1,5 +1,7 @@
 import path from "node:path";
 import type { Authorization } from "@foundry/authorization";
+import type { InstallationId } from "@foundry/modules";
+import type { ModuleLiveApprovalsOptions } from "@foundry/modules/gateway";
 import type { Driver } from "@foundry/sandbox";
 import { Models } from "@foundry.sh/marbles/lib";
 import type { RouterContext } from "./api/context";
@@ -15,6 +17,11 @@ import { ModuleWorkflows } from "./execution/module-workflows";
 import { ExecutionRetention } from "./execution/retention";
 import { SourceEvidence } from "./execution/source-evidence";
 import { WORKS_WORKFLOWS } from "./execution/workflows";
+import { ModuleApprovals } from "./gateway/approvals";
+import {
+  createModuleDelegation,
+  type ModuleDelegation,
+} from "./gateway/delegation";
 import type { WorksCapability } from "./gateway/provider-kit";
 import { ModuleAccess, networkAccess } from "./modules/access";
 import type { ModulePersistence } from "./modules/artifact-store";
@@ -59,6 +66,7 @@ export interface WorksOptions {
   readonly builds?: (sandboxes: ModuleSandboxes) => BuildRuntime;
   readonly driver?: () => Promise<Driver>;
   readonly executionStore?: WorksEngineOptions["executionStore"];
+  readonly liveApprovals?: boolean | ModuleLiveApprovalsOptions;
   readonly models?: Models;
   readonly moduleRoot: string;
   readonly print?: (line: string) => void;
@@ -70,6 +78,7 @@ export interface WorksOptions {
 
 interface WorksServices {
   readonly access: ModuleAccess;
+  readonly approvals: ModuleApprovals;
   readonly audit: ExecutionAudit;
   readonly authoring: ModuleAuthoring;
   readonly builds: ModuleBuilds;
@@ -82,6 +91,7 @@ interface WorksServices {
 export interface Works {
   readonly authorization: Authorization;
   close(): Promise<void>;
+  readonly delegation: ModuleDelegation;
   readonly rpc: WorksServices;
   readonly stages: readonly (readonly QuitCleanup[])[];
   readonly testing: {
@@ -261,18 +271,29 @@ async function composeOver(
   });
   teardown.add(0, builds);
 
+  const approvals = new ModuleApprovals({
+    execution,
+    library: modules,
+    store: persistence.modules,
+  });
+  const delegation = createModuleDelegation(authority.authorization);
+
   const calls = new ProgramCalls();
   const runtime = await (options.programs ?? createModuleRuntime)({
     capacity,
     ...(options.driver === undefined ? {} : { driver: options.driver }),
     execution,
+    liveApprovals: options.liveApprovals ?? true,
     observeInvocation: calls.record,
     persistence,
     providers,
     root: moduleRoot,
     settings: moduleSettings,
     stopped: async (installationId) => {
-      await workflows.stoppedInstallation(installationId);
+      await Promise.allSettled([
+        workflows.stoppedInstallation(installationId),
+        approvals.stoppedInstallation(installationId as InstallationId),
+      ]);
     },
   });
   const sessions = new ModuleSessions({
@@ -332,6 +353,7 @@ async function composeOver(
   const stages = teardown.ordered();
   const rpc = {
     access,
+    approvals,
     audit: new ExecutionAudit({ retention, runs: execution.runs }),
     authoring,
     builds,
@@ -348,6 +370,7 @@ async function composeOver(
         throw new AggregateError(failures, "Works cleanup failed");
       }
     },
+    delegation,
     rpc,
     stages,
     testing: {

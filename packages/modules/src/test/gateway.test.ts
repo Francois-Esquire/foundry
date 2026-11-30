@@ -4,7 +4,11 @@ import path from "node:path";
 import { contentIdSchema } from "@foundry/artifacts";
 import {
   installationIdSchema,
+  MODULE_CAPABILITY_ACTION,
+  MODULE_HOST_PRINCIPAL,
+  moduleInstallationPrincipal,
   PORTABLE_SCHEMA_DIALECT,
+  runtimeInstanceIdSchema,
 } from "@foundry/modules";
 import {
   createModuleCapabilityCatalog,
@@ -566,6 +570,206 @@ describe("the Module Gateway serving a Program", () => {
       expect.stringContaining("Property 'call' does not exist"),
     ]);
   }, 30_000);
+
+  it("resolves ungranted declared capabilities through live pending approvals", async () => {
+    const host = await runningInstallation([
+      { alias: "notify", capability: "platform.notifications", grant: false },
+    ]);
+    let calls = 0;
+    const dispatcher = createModuleGatewayRuntimeDispatcher({
+      liveApprovals: true,
+      providers: [
+        unaryProvider("platform.notifications", async (input) => {
+          calls += 1;
+          return { calls, input };
+        }),
+      ],
+      store: host.store,
+    });
+
+    const waitForPending = async () => {
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        const pending = await host.store.authorization.listGrants({
+          action: MODULE_CAPABILITY_ACTION,
+          principal: moduleInstallationPrincipal(host.runtime.installationId),
+          state: "pending",
+        });
+        const [firstPending] = pending;
+        if (firstPending !== undefined) {
+          return firstPending;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      throw new Error("Expected a pending grant to be opened");
+    };
+
+    const callNotify = (
+      id: string,
+      options: {
+        readonly runtime?: typeof host.runtime;
+        readonly signal?: AbortSignal;
+      } = {}
+    ) =>
+      dispatcher.dispatch({
+        capabilities: host.capabilities,
+        request: {
+          alias: "notify",
+          id,
+          input: { id },
+          kind: "invoke",
+          mode: "unary",
+        },
+        runtime: options.runtime ?? host.runtime,
+        signal: options.signal ?? new AbortController().signal,
+      });
+
+    // 1. Deny a pending approval -> rejects with unauthorized
+    const deniedCall = callNotify("live-deny");
+    const deniedPending = await waitForPending();
+    expect(deniedPending.sessionId, "pending omits sessionId").toBeUndefined();
+    expect(
+      deniedPending.usesRemaining,
+      "pending omits usesRemaining"
+    ).toBeUndefined();
+    await host.store.authorization.deny(deniedPending.id, {
+      approver: MODULE_HOST_PRINCIPAL,
+      reason: "User declined",
+    });
+    await expect(deniedCall, "denied live request").rejects.toMatchObject({
+      code: "unauthorized",
+    });
+    expect(calls, "handler never ran on deny").toBe(0);
+
+    // 2. Allow once -> succeeds once and exhausts the grant
+    const onceCall = callNotify("live-once-1");
+    const oncePending = await waitForPending();
+    await host.store.authorization.approve(oncePending.id, {
+      approver: MODULE_HOST_PRINCIPAL,
+      rootAuthority: true,
+      usesRemaining: 1,
+    });
+    expect(await onceCall, "once approval succeeds").toEqual({
+      mode: "unary",
+      output: { calls: 1, input: { id: "live-once-1" } },
+    });
+
+    // Next call opens a fresh pending grant; approve for this session
+    const sessionCall1 = callNotify("live-session-1");
+    const sessionPending = await waitForPending();
+    expect(sessionPending.id, "fresh pending after once").not.toBe(
+      oncePending.id
+    );
+    await host.store.authorization.approve(sessionPending.id, {
+      approver: MODULE_HOST_PRINCIPAL,
+      rootAuthority: true,
+      sessionId: host.runtime.runtimeInstanceId,
+    });
+    expect(await sessionCall1, "session approval first call").toEqual({
+      mode: "unary",
+      output: { calls: 2, input: { id: "live-session-1" } },
+    });
+    expect(
+      await callNotify("live-session-2"),
+      "session approval covers second call on same runtime"
+    ).toEqual({
+      mode: "unary",
+      output: { calls: 3, input: { id: "live-session-2" } },
+    });
+
+    // A different runtime instance does not match the session-scoped grant
+    const otherRuntime = {
+      ...host.runtime,
+      runtimeInstanceId: runtimeInstanceIdSchema.parse("runtime-2"),
+    };
+    const otherCall = callNotify("live-other-runtime", {
+      runtime: otherRuntime,
+    });
+    const otherPending = await waitForPending();
+    await host.store.authorization.deny(otherPending.id, {
+      approver: MODULE_HOST_PRINCIPAL,
+      reason: "Different session",
+    });
+    await expect(
+      otherCall,
+      "session grant does not cross runtime instances"
+    ).rejects.toMatchObject({ code: "unauthorized" });
+
+    // Revoke session grant so subsequent calls require approval again
+    await host.store.authorization.revoke(
+      { grantId: sessionPending.id, kind: "grant" },
+      "Session ended"
+    );
+
+    // 3. Caller abort cancels the pending grant cleanly
+    const abortController = new AbortController();
+    const abortedCall = callNotify("live-abort", {
+      signal: abortController.signal,
+    });
+    const abortedPending = await waitForPending();
+    abortController.abort();
+    await expect(abortedCall, "aborted live approval").rejects.toMatchObject({
+      code: "cancelled",
+    });
+    expect(
+      (await host.store.authorization.getGrant(abortedPending.id))?.state,
+      "aborted pending grant is revoked"
+    ).toBe("revoked");
+
+    // 4. Timeout cancels the pending grant and rejects unauthorized
+    const timingOutDispatcher = createModuleGatewayRuntimeDispatcher({
+      liveApprovals: { timeoutMs: 25 },
+      providers: [
+        unaryProvider("platform.notifications", async () => ({ ok: true })),
+      ],
+      store: host.store,
+    });
+    const timedOutCall = timingOutDispatcher.dispatch({
+      capabilities: host.capabilities,
+      request: {
+        alias: "notify",
+        id: "live-timeout",
+        input: {},
+        kind: "invoke",
+        mode: "unary",
+      },
+      runtime: host.runtime,
+      signal: new AbortController().signal,
+    });
+    const timedOutPending = await waitForPending();
+    await expect(timedOutCall, "timed out approval").rejects.toMatchObject({
+      code: "unauthorized",
+    });
+    expect(
+      (await host.store.authorization.getGrant(timedOutPending.id))?.state,
+      "timed out pending grant is revoked"
+    ).toBe("revoked");
+
+    // 5. Blocking deny restriction fails immediately without opening a pending grant
+    await host.store.authorization.restrict({
+      holder: {
+        kind: "exact",
+        principal: moduleInstallationPrincipal(host.runtime.installationId),
+      },
+      kind: "deny",
+      reason: "Blocked by policy",
+      scope: {
+        action: MODULE_CAPABILITY_ACTION,
+        target: { kind: "exact", value: "platform.notifications@1" },
+      },
+    });
+    await expect(
+      callNotify("live-restricted"),
+      "restricted capability does not wait for approval"
+    ).rejects.toMatchObject({ code: "unauthorized" });
+    expect(
+      await host.store.authorization.listGrants({
+        action: MODULE_CAPABILITY_ACTION,
+        principal: moduleInstallationPrincipal(host.runtime.installationId),
+        state: "pending",
+      }),
+      "no pending grant created under deny restriction"
+    ).toEqual([]);
+  });
 
   it("refuses connections it cannot bind", async () => {
     const host = await runningInstallation([]);

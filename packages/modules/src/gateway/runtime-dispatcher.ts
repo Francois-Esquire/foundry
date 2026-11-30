@@ -1,9 +1,16 @@
-import type { Authorization, GrantId, Permit } from "@foundry/authorization";
+import {
+  type Authorization,
+  AuthorizationDeniedError,
+  type Grant,
+  type GrantId,
+  type Permit,
+} from "@foundry/authorization";
 import { withAbort } from "@foundry/lib/abort";
 import {
   grantToInstallationGrant,
   MODULE_CAPABILITY_ACTION,
   moduleCapabilityAccessRequest,
+  moduleCapabilityScope,
   moduleInstallationPrincipal,
   resolveCapabilityDigest,
 } from "../grants";
@@ -26,8 +33,13 @@ import type {
 } from "./types";
 import { ModuleGatewayError } from "./types";
 
+export interface ModuleLiveApprovalsOptions {
+  readonly timeoutMs?: number;
+}
+
 export interface CreateModuleGatewayRuntimeDispatcherOptions {
   readonly authorization?: Authorization;
+  readonly liveApprovals?: boolean | ModuleLiveApprovalsOptions;
   readonly now?: () => Date;
   readonly observe?: (record: ModuleGatewayInvocationRecord) => void;
   readonly providers: readonly ModuleCapabilityProvider[];
@@ -38,6 +50,7 @@ export function createModuleGatewayRuntimeDispatcher(
   options: CreateModuleGatewayRuntimeDispatcherOptions
 ): ModuleGatewayRuntimeDispatcher {
   const authorization = options.authorization ?? options.store.authorization;
+  const liveApprovals = normalizeLiveApprovals(options.liveApprovals);
   const providers = providerIndex(options.providers);
   const admissions = new Set<{
     readonly capability: string;
@@ -164,6 +177,7 @@ export function createModuleGatewayRuntimeDispatcher(
       authorization,
       callerSignal: input.signal,
       invocationId,
+      liveApprovals,
       principal,
       provider,
       runtime: input.runtime,
@@ -280,6 +294,28 @@ function observedStream(
   })();
 }
 
+interface NormalizedLiveApprovals {
+  readonly enabled: boolean;
+  readonly timeoutMs?: number;
+}
+
+function normalizeLiveApprovals(
+  option: boolean | ModuleLiveApprovalsOptions | undefined
+): NormalizedLiveApprovals {
+  if (option === true) {
+    return { enabled: true };
+  }
+  if (typeof option === "object" && option !== null) {
+    return {
+      enabled: true,
+      ...(option.timeoutMs === undefined
+        ? {}
+        : { timeoutMs: option.timeoutMs }),
+    };
+  }
+  return { enabled: false };
+}
+
 async function authorizeInvocation(input: {
   readonly admissions: Set<{
     readonly capability: string;
@@ -289,13 +325,15 @@ async function authorizeInvocation(input: {
   readonly authorization: Authorization;
   readonly callerSignal: AbortSignal;
   readonly invocationId: string;
+  readonly liveApprovals: NormalizedLiveApprovals;
   readonly store: ModuleCommands;
   readonly runtime: ModuleRuntimeIdentity;
   readonly provider: ModuleCapabilityProvider;
   readonly selection: ModuleCapabilityRequest;
   readonly principal: ModulePrincipal;
 }): Promise<Permit> {
-  const { admissions, authorization, callerSignal, selection } = input;
+  const { admissions, authorization, callerSignal, liveApprovals, selection } =
+    input;
   assertNotCancelled(callerSignal);
 
   const candidateGrants = await authorization.listGrants({
@@ -351,25 +389,223 @@ async function authorizeInvocation(input: {
   await admitRuntimeContext(input.store, input.runtime);
   assertNotCancelled(callerSignal);
 
+  const sessionAccessRequest = moduleCapabilityAccessRequest({
+    capability: selection.capability,
+    constraintsDigest,
+    installationId: input.principal.installationId,
+    sessionId: input.runtime.runtimeInstanceId,
+    version: selection.version,
+  });
+
   const decision = await authorization.authorize(
-    moduleCapabilityAccessRequest({
-      capability: selection.capability,
-      constraintsDigest,
-      installationId: input.principal.installationId,
-      version: selection.version,
-    }),
+    sessionAccessRequest,
     input.invocationId,
     { openPending: false, signal: callerSignal }
   );
-  if (decision.kind !== "permitted") {
+  if (decision.kind === "permitted") {
+    return validatePermitSignal(decision.permit);
+  }
+  if (!liveApprovals.enabled) {
     assertNotCancelled(callerSignal);
     throw failure("unauthorized", "Gateway capability is not granted");
   }
-  if (decision.permit.signal.aborted) {
-    decision.permit.release();
+  if (decision.kind === "denied" && decision.restrictionId !== undefined) {
+    assertNotCancelled(callerSignal);
+    throw failure("unauthorized", decision.reason);
+  }
+
+  const installationPrincipal = moduleInstallationPrincipal(
+    input.principal.installationId
+  );
+  let pendingGrant: Grant;
+  try {
+    pendingGrant = await authorization.request({
+      holder: { kind: "exact", principal: installationPrincipal },
+      ...(selection.reason === undefined ? {} : { reason: selection.reason }),
+      requestedBy: installationPrincipal,
+      scope: moduleCapabilityScope({
+        capability: selection.capability,
+        constraintsDigest,
+        version: selection.version,
+      }),
+    });
+  } catch (error) {
+    if (error instanceof AuthorizationDeniedError) {
+      throw failure("unauthorized", error.message);
+    }
+    throw error;
+  }
+
+  await waitForPendingGrant({
+    admissions,
+    authorization,
+    callerSignal,
+    capability: selection.capability,
+    grant: pendingGrant,
+    installationId: input.principal.installationId,
+    ...(liveApprovals.timeoutMs === undefined
+      ? {}
+      : { timeoutMs: liveApprovals.timeoutMs }),
+  });
+
+  await admitRuntimeContext(input.store, input.runtime);
+  assertNotCancelled(callerSignal);
+
+  const finalDecision = await authorization.authorize(
+    sessionAccessRequest,
+    input.invocationId,
+    { openPending: false, signal: callerSignal }
+  );
+  if (finalDecision.kind !== "permitted") {
+    assertNotCancelled(callerSignal);
+    throw failure("unauthorized", "Gateway capability is not granted");
+  }
+  return validatePermitSignal(finalDecision.permit);
+}
+
+function validatePermitSignal(permit: Permit): Permit {
+  if (permit.signal.aborted) {
+    permit.release();
     throw failure("cancelled", "Gateway request was cancelled");
   }
-  return decision.permit;
+  return permit;
+}
+
+async function waitForPendingGrant(input: {
+  readonly admissions: Set<{
+    readonly capability: string;
+    readonly controller: AbortController;
+    readonly installationId: string;
+  }>;
+  readonly authorization: Authorization;
+  readonly callerSignal: AbortSignal;
+  readonly capability: string;
+  readonly grant: Grant;
+  readonly installationId: string;
+  readonly timeoutMs?: number;
+}): Promise<void> {
+  const { authorization, callerSignal, grant } = input;
+  const controller = new AbortController();
+  const admissionEntry = {
+    capability: input.capability,
+    controller,
+    installationId: input.installationId,
+  };
+  input.admissions.add(admissionEntry);
+
+  let settled = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const waiter = Promise.withResolvers<void>();
+
+  const cancelPending = (reason: string): void => {
+    authorization
+      .revoke({ grantId: grant.id, kind: "grant" }, reason)
+      .catch(() => undefined);
+  };
+
+  const resolve = (): void => {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    waiter.resolve();
+  };
+
+  const reject = (error: ModuleGatewayError): void => {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    waiter.reject(error);
+  };
+
+  const inspectGrant = (current: Grant | null): void => {
+    if (current === null) {
+      reject(failure("unauthorized", "Approval request was removed"));
+      return;
+    }
+    if (current.state === "active") {
+      resolve();
+      return;
+    }
+    if (current.state === "denied") {
+      reject(
+        failure(
+          "unauthorized",
+          current.deniedBy?.reason ?? "Gateway capability was denied"
+        )
+      );
+      return;
+    }
+    if (current.state === "revoked" || current.state === "exhausted") {
+      reject(
+        failure(
+          "unauthorized",
+          current.revokedReason ?? "Gateway capability approval was cancelled"
+        )
+      );
+    }
+  };
+
+  const onCallerAbort = (): void => {
+    cancelPending("Caller cancelled pending approval");
+    reject(failure("cancelled", "Gateway request was cancelled"));
+  };
+
+  const onRevokeAbort = (): void => {
+    cancelPending("Grant revoked while awaiting approval");
+    reject(failure("unauthorized", "Gateway capability approval was revoked"));
+  };
+
+  const unwatch = authorization.watch((event) => {
+    if (event.type === "grant.approved" && event.grant.id === grant.id) {
+      inspectGrant(event.grant);
+    } else if (event.type === "grant.denied" && event.grant.id === grant.id) {
+      inspectGrant(event.grant);
+    } else if (
+      event.type === "grant.revoked" &&
+      event.grantIds.includes(grant.id)
+    ) {
+      reject(
+        failure(
+          "unauthorized",
+          event.reason ?? "Gateway capability approval was cancelled"
+        )
+      );
+    }
+  });
+
+  if (callerSignal.aborted) {
+    onCallerAbort();
+  } else {
+    callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+  }
+  if (controller.signal.aborted) {
+    onRevokeAbort();
+  } else {
+    controller.signal.addEventListener("abort", onRevokeAbort, { once: true });
+  }
+  if (input.timeoutMs !== undefined && input.timeoutMs > 0) {
+    timer = setTimeout(() => {
+      cancelPending("Approval request timed out");
+      reject(failure("unauthorized", "Gateway capability approval timed out"));
+    }, input.timeoutMs);
+  }
+
+  try {
+    if (!settled) {
+      inspectGrant(await authorization.getGrant(grant.id));
+    }
+    await waiter.promise;
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+    input.admissions.delete(admissionEntry);
+    unwatch();
+    callerSignal.removeEventListener("abort", onCallerAbort);
+    controller.signal.removeEventListener("abort", onRevokeAbort);
+  }
 }
 
 async function resolveConstraints(
