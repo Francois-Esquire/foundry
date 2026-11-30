@@ -1,42 +1,10 @@
 ---
 import Arrow from "../components/arrow.astro";
+import ExplodedStack from "../components/exploded-stack.astro";
 import { KiteHero } from "../components/kite-hero";
 import { MarblesSnippet } from "../components/marbles-snippet";
 import SiteLayout from "../layouts/site-layout.astro";
-import { site } from "../site";
-
-const libraries = [
-  {
-    description: "Steps, workflows, runs, and queues.",
-    path: "workflows",
-    usedBy: "Marbles",
-  },
-  {
-    description: "Agent sessions, tools, and authorization.",
-    path: "agents",
-    usedBy: "Marbles",
-  },
-  {
-    description: "One registry for providers, CLI harnesses, and local models.",
-    path: "models",
-    usedBy: "Marbles",
-  },
-  {
-    description: "A durable catalog over your files.",
-    path: "workspaces",
-    usedBy: "Marbles",
-  },
-  {
-    description: "Versioned outputs with a stable identity.",
-    path: "artifacts",
-    usedBy: "Marbles, Works",
-  },
-  {
-    description: "A portable filesystem and command runner.",
-    path: "sandbox",
-    usedBy: "Marbles, Works",
-  },
-];
+import { libraries, site } from "../site";
 ---
 
 <SiteLayout title="Foundry — Tools that come apart. On purpose.">
@@ -47,13 +15,13 @@ const libraries = [
         <div class="hero-copy">
           <p class="section-label hero-label">Local · Open source · MIT</p>
           <h1 id="hero-title">Tools that come apart.<br /> On&nbsp;purpose.</h1>
-          <p class="hero-description">Foundry builds local, open-source tools for working with agents, creating things, and understanding code.</p>
-          <a class="button" href="#tools">Explore the tools <Arrow /></a>
+          <p class="hero-description">Foundry builds Marbles and the local, open-source TypeScript libraries that power it.</p>
+          <a class="button" href="#marbles">Explore Marbles <Arrow /></a>
         </div>
       </div>
 
-      <article class="marbles-fold" id="tools" aria-labelledby="marbles-name marbles-title">
-        <p class="product-name" id="marbles-name">Tools · Marbles</p>
+      <article class="marbles-fold" id="marbles" aria-labelledby="marbles-name marbles-title">
+        <p class="product-name" id="marbles-name">Marbles</p>
         <h2 id="marbles-title">Agentic infrastructure, unpacked.</h2>
         <p class="marbles-fold-description">Write workflows in TypeScript, give agents a workspace, and decide what happens next.</p>
         <div class="marbles-fold-links">
@@ -69,52 +37,25 @@ const libraries = [
     </div>
   </section>
 
-  <section class="tools-section" aria-labelledby="products-title">
+  <section class="tools-section" id="libraries" aria-labelledby="parts-title">
     <div class="wrap">
-      <div class="product-sections">
-        <article class="product-section" id="products" aria-labelledby="works-name works-title">
-          <p class="product-name" id="works-name">Products · Works <span class="release-status">Coming soon</span></p>
-          <div class="product-content">
-            <div class="product-copy">
-              <h3 id="works-title">Make something. Make the tool fit.</h3>
-              <p>Create documents, images, videos, and apps with tools you can change. Each editor is a module: a small app you can customize, build yourself, or share.</p>
-              <a class="text-link" href="/works/">Explore Works <Arrow /></a>
-            </div>
-            <div class="works-example">
-              <p class="works-joke">Found a bug in your word processor? Fix it without applying for a job there first.</p>
-              <p class="works-example-description">For example, add a citation checker to your document editor, then use it to review your next draft. The editor is the module. The document is the artifact.</p>
-            </div>
-          </div>
-        </article>
-        <article class="product-section" id="research" aria-labelledby="research-name research-title">
-          <p class="product-name" id="research-name">Research <span class="release-status">Pending</span></p>
-          <div class="product-content">
-            <div class="product-copy">
-              <h3 id="research-title">Working notes from the bench.</h3>
-              <p>We are documenting our research on local agent runtimes, composable editors, and browser-native graphics. First studies are on the way.</p>
-              <a class="text-link" href="/research/">View Research <Arrow /></a>
-            </div>
-            <div class="works-example">
-              <p class="works-joke">Published in the open as the work takes shape.</p>
-              <p class="works-example-description">Each note will pair real code and interactive studies with what we learned building Foundry's tools.</p>
-            </div>
-          </div>
-        </article>
-      </div>
       <div class="parts-section">
-        <div class="product-head">
-          <div>
-            <p class="product-name" id="products-title">Parts</p>
-            <h3 id="parts-title">And the parts to build your own.</h3>
+        <div class="parts-layout">
+          <div class="parts-copy">
+            <p class="product-name">Libraries</p>
+            <h2 id="parts-title">And the parts that power it.</h2>
+            <p class="parts-intro">Marbles is assembled from six focused TypeScript libraries. Every one lives in the same repository, and you can read or reuse any piece on its own.</p>
+            <table class="parts-list" aria-labelledby="parts-title">
+              <thead><tr><th scope="col">Package</th><th scope="col">What it is</th></tr></thead>
+              <tbody>
+                {libraries.map((library) => <tr><th scope="row"><a class="part-link" href={`${site.repository}/tree/main/packages/${library.path}`}>@foundry/{library.path}</a></th><td>{library.description}</td></tr>)}
+              </tbody>
+            </table>
           </div>
-          <p class="product-head-copy">Marbles and Works are assembled from these libraries. Every one lives in the same repository, and you can read it.</p>
+          <figure class="parts-figure">
+            <ExplodedStack />
+          </figure>
         </div>
-        <table class="parts-list" aria-labelledby="parts-title">
-          <thead><tr><th scope="col">Package</th><th scope="col">What it is</th><th scope="col">Used by</th></tr></thead>
-          <tbody>
-            {libraries.map((library) => <tr><th scope="row"><a class="part-link" href={`${site.repository}/tree/main/packages/${library.path}`}>@foundry/{library.path}</a></th><td>{library.description}</td><td>{library.usedBy}</td></tr>)}
-          </tbody>
-        </table>
       </div>
     </div>
   </section>
@@ -126,9 +67,9 @@ const libraries = [
     </div>
     <div class="vision-copy">
       <p>Every Foundry tool runs on your machine and keeps its state on disk.</p>
-      <p>The source is open and MIT licensed, and the tools are built from libraries you can read in the same repository. When a tool doesn’t fit, you can see why, and you can change it.</p>
+      <p>The source is open and MIT licensed, and Marbles is built from libraries you can read in the same repository. When a tool doesn’t fit, you can see why, and you can change it.</p>
       <a class="text-link" href={site.repository}>Read the source <Arrow /></a>
     </div>
   </section>
-  <section class="closing-section" aria-labelledby="closing-title"><div class="wrap closing-content"><h2 id="closing-title">Pick a tool.<br />Take it apart.</h2><div><p>Marbles runs from a checkout of the repository today, with Works and Research on the way.</p><a class="button" href={site.docs}>Read the docs <Arrow /></a></div></div></section>
+  <section class="closing-section" aria-labelledby="closing-title"><div class="wrap closing-content"><h2 id="closing-title">Pick a tool.<br />Take it apart.</h2><div><p>Marbles and the libraries behind it run from a checkout of the repository today.</p><a class="button" href={site.docs}>Read the docs <Arrow /></a></div></div></section>
 </SiteLayout>

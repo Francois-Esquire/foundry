@@ -15,7 +15,6 @@
     "apps/website": {
       "ignore": [
         "src/components/ascii-*.{ts,tsx}",
-        "src/components/exploded-stack.astro",
         "src/examples/marbles-walkthrough.ts"
       ],
       "ignoreDependencies": [

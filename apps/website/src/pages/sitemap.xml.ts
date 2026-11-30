@@ -1,7 +1,7 @@
 import type { APIRoute } from "astro";
 
 export const GET: APIRoute = ({ site }) => {
-  const urls = ["/", "/marbles/", "/spyglass/", "/works/"]
+  const urls = ["/", "/marbles/", "/tools/", "/research/"]
     .map((path) => `<url><loc>${new URL(path, site)}</loc></url>`)
     .join("");
   return new Response(
