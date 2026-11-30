@@ -5,7 +5,7 @@ import type {
   SandboxAgentOptions,
   SessionEvent,
   TaskContext,
-} from "@foundry.sh/marbles/engine";
+} from "@foundry.sh/marbles/lib";
 import type { AuthoringRoute } from "~/shared/authoring";
 import { authoringGuest } from "./guest";
 

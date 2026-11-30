@@ -1,4 +1,4 @@
-import type { ExecutionRun, ExecutionRuns } from "@foundry.sh/marbles/engine";
+import type { ExecutionRun, ExecutionRuns } from "@foundry.sh/marbles/lib";
 import { AsyncIteratorClass } from "@orpc/server";
 import type { AuditEvent, AuditGap, AuditRun } from "~/shared/audit";
 import type { Compaction, ExecutionRetention } from "./retention";

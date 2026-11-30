@@ -1,5 +1,5 @@
 import { MODULE_SETTING_HOST_POLICY } from "@foundry/modules";
-import type { ExecutionRuns, TaskContext } from "@foundry.sh/marbles/engine";
+import type { ExecutionRuns, TaskContext } from "@foundry.sh/marbles/lib";
 import type { WorksResults } from "~/shared/observations";
 
 export const SYSTEM_QUEUE = "system";

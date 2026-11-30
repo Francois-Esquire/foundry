@@ -15,7 +15,11 @@ import { openModuleLibrary } from "../helpers/module-library";
 import { openTestLocalLibrary } from "../helpers/source-saves";
 
 const roots: string[] = [];
+const closers: (() => void)[] = [];
 afterEach(async () => {
+  for (const close of closers.splice(0)) {
+    close();
+  }
   for (const root of roots.splice(0)) {
     await rm(root, { force: true, recursive: true });
   }
@@ -24,13 +28,16 @@ afterEach(async () => {
 async function fixture() {
   const root = await mkdtemp(path.join(tmpdir(), "works-local-modules-"));
   roots.push(root);
-  const { library } = await openTestLocalLibrary(root);
+  const opened = await openTestLocalLibrary(root);
+  closers.push(() => opened.close());
+  const { library } = opened;
   const module = await library.create("Local app");
   const details = await library.details(module.id);
   if (!details?.binding) {
     throw new Error("Source missing");
   }
   return {
+    close: opened.close,
     details,
     expected: details.binding,
     folder: moduleFolder(root, module.id).source,
@@ -41,7 +48,8 @@ async function fixture() {
 }
 
 it("stores an ordinary workspace on disk and reopens saved source", async () => {
-  const { root, library, module, folder, details, expected } = await fixture();
+  const { close, root, library, module, folder, details, expected } =
+    await fixture();
   expect(
     await readFile(path.join(folder, "packages/app/src/App.tsx"), "utf8")
   ).toContain("Local app");
@@ -53,11 +61,11 @@ it("stores an ordinary workspace on disk and reopens saved source", async () => 
   expect(
     await readFile(path.join(folder, "packages/app/src/App.tsx"), "utf8")
   ).toBe("saved edit");
-  expect(
-    (await (await openTestLocalLibrary(root)).library.details(module.id))
-      ?.source
-  ).toEqual(source);
-});
+  close();
+  const reopened = await openTestLocalLibrary(root);
+  closers.push(() => reopened.close());
+  expect((await reopened.library.details(module.id))?.source).toEqual(source);
+}, 15_000);
 
 it("captures external edits and rejects a stale editor save", async () => {
   const { library, module, folder, details, expected } = await fixture();

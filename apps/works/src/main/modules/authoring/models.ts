@@ -3,7 +3,7 @@ import {
   type Models,
   type Provider,
   vercelProvider,
-} from "@foundry.sh/marbles/engine";
+} from "@foundry.sh/marbles/lib";
 import type { Vault } from "~/main/vault/vault";
 import type { AuthoringModels } from "./service";
 

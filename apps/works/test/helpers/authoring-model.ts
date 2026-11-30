@@ -1,4 +1,4 @@
-import { Models, type Provider } from "@foundry.sh/marbles/engine";
+import { Models, type Provider } from "@foundry.sh/marbles/lib";
 import { simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 

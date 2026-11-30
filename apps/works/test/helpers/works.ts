@@ -1,5 +1,5 @@
 import path from "node:path";
-import { Models } from "@foundry.sh/marbles/engine";
+import { Models } from "@foundry.sh/marbles/lib";
 import { composeWorks, type WorksOptions } from "~/main/works";
 import { fakePrograms } from "./installed-programs";
 

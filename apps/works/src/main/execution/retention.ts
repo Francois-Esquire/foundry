@@ -1,10 +1,10 @@
 import { MODULE_SETTING_HOST_POLICY } from "@foundry/modules";
-import type {
-  ExecutionRun,
-  ExecutionRuns,
-  RetentionGap,
-} from "@foundry.sh/marbles/engine";
-import { SETTLED_EXECUTION_STATUSES } from "@foundry.sh/marbles/statuses";
+import {
+  type ExecutionRun,
+  type ExecutionRuns,
+  type RetentionGap,
+  SETTLED_EXECUTION_STATUSES,
+} from "@foundry.sh/marbles/lib";
 import { savedEvidence } from "~/shared/observations";
 
 const HOST_AUDIT_SCOPE = "host";

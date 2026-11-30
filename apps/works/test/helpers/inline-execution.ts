@@ -1,4 +1,4 @@
-import type { TaskContext } from "@foundry.sh/marbles/engine";
+import type { TaskContext } from "@foundry.sh/marbles/lib";
 import type { RunBody, WorksExecution } from "~/main/execution/contract";
 
 let runs = 0;

@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { Authorization } from "@foundry/authorization";
 import type { Driver } from "@foundry/sandbox";
-import { Models } from "@foundry.sh/marbles/engine";
+import { Models } from "@foundry.sh/marbles/lib";
 import type { RouterContext } from "./api/context";
 import {
   openWorksAuthorization,

@@ -1,6 +1,6 @@
 import type { ArtifactResolved } from "@foundry/artifacts";
 import { toIsoString } from "@foundry/lib/time";
-import type { ExecutionRun, TaskContext } from "@foundry.sh/marbles/engine";
+import type { ExecutionRun, TaskContext } from "@foundry.sh/marbles/lib";
 import type { RegisteredModuleArtifact } from "~/main/modules/artifact-store";
 import { KeyedTurns } from "~/main/platform/turns";
 import { WORKS_TASKS } from "~/shared/execution";

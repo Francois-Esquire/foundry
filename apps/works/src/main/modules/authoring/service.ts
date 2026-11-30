@@ -6,7 +6,7 @@ import {
   moduleSourceChanges,
   validateModuleSourceProposal,
 } from "@foundry/modules";
-import type { TaskContext } from "@foundry.sh/marbles/engine";
+import type { TaskContext } from "@foundry.sh/marbles/lib";
 import { AsyncIteratorClass, EventPublisher } from "@orpc/server";
 import { KeyedTurns } from "~/main/platform/turns";
 import {

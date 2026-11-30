@@ -26,6 +26,7 @@
     "@foundry/core": "workspace:*",
     "@foundry/lib": "workspace:*",
     "@foundry/modules": "workspace:*",
+    "@foundry/queue": "workspace:*",
     "@foundry/sandbox": "workspace:*",
     "@libsql/client": "^0.18.0",
     "@orpc/client": "1.16.4",

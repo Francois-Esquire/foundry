@@ -1,5 +1,5 @@
 import type { ModuleGatewayInvocationRecord } from "@foundry/modules/gateway";
-import type { TaskContext } from "@foundry.sh/marbles/engine";
+import type { TaskContext } from "@foundry.sh/marbles/lib";
 import {
   type GatewayCall,
   OBSERVATION,

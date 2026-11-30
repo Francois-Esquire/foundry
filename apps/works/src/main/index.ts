@@ -5,7 +5,7 @@ import {
   FOUNDRY_ROOT_ENV,
   resolveFoundryPaths,
 } from "@foundry/core/paths";
-import { Models } from "@foundry.sh/marbles/engine";
+import { Models } from "@foundry.sh/marbles/lib";
 import { app, BrowserWindow, dialog } from "electron";
 import { registerRpcTransport } from "./api/transport";
 import { openWorksAuthorization } from "./authorization";

@@ -4,11 +4,11 @@ import {
   ModuleGatewayError,
   type ModulePrincipal,
 } from "@foundry/modules/gateway";
-import type { ExecutionRun } from "@foundry.sh/marbles/engine";
 import {
+  type ExecutionRun,
   type ExecutionStatus,
   SETTLED_EXECUTION_STATUSES,
-} from "@foundry.sh/marbles/statuses";
+} from "@foundry.sh/marbles/lib";
 import { latest } from "~/main/platform/latest";
 import { KeyedTurns } from "~/main/platform/turns";
 import type { WorksExecution } from "./contract";

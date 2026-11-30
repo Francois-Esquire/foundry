@@ -1,5 +1,5 @@
 import type { ModuleCommands } from "@foundry/modules";
-import { EXECUTION_STATUSES } from "@foundry.sh/marbles/statuses";
+import { EXECUTION_STATUSES } from "@foundry.sh/marbles/lib";
 import { z } from "zod";
 import { authorizeRuntimePermit } from "~/main/gateway/authority";
 import {
