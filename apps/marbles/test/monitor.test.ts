@@ -751,6 +751,38 @@ describe("http detector", () => {
       url: "https://cdn.example.test/logo.png",
     });
   });
+
+  it("honors active run cancellation even when an explicit live options.signal is supplied", async () => {
+    hostIn("/nowhere");
+    const callerController = new AbortController();
+    let handled = 0;
+    let seenSignal: AbortSignal | null | undefined;
+    const fetchImpl: Fetch = (_url, init) => {
+      seenSignal = init.signal;
+      run.abort("run cancelled");
+      return Promise.resolve(json({ v: 1 })());
+    };
+    const detect = detector(
+      "r-abort",
+      httpSpec(),
+      () => {
+        handled += 1;
+      },
+      {
+        fetch: fetchImpl,
+        host: () => hosted,
+        log: hostedLog,
+        signal: callerController.signal,
+      }
+    );
+    const poll = step("poll-abort").do(() => detect({}));
+
+    await expect(launch(poll)).rejects.toThrow();
+    expect(callerController.signal.aborted).toBe(false);
+    expect(seenSignal?.aborted).toBe(true);
+    expect(handled).toBe(0);
+    expect(await hosted.triggers.monitorState("r-abort")).toBeUndefined();
+  });
 });
 
 describe("monitor factory", () => {

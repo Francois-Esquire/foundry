@@ -17,7 +17,7 @@ import type {
   StepFn,
 } from "~/lib/definitions";
 import { isLockedNode } from "~/lib/definitions";
-import { execInRun } from "~/lib/definitions/context";
+import { captureRunExec } from "~/lib/definitions/context";
 import {
   DEFINITION_IDENTITY,
   EXPLICIT_NAME,
@@ -78,7 +78,8 @@ function anonymousIdentity(
   const running = ownRun();
   if (running !== undefined) {
     const { occurrence } = running.scope.claim(running.frame, "definition");
-    return `run:definition#${String(occurrence)}:${hash}`;
+    const owner = running.scope.durablePath(running.frame.path).join(".");
+    return `run:${owner}:definition#${String(occurrence)}:${hash}`;
   }
   const loaded = claimLoadDefinition(hash);
   if (loaded !== undefined) {
@@ -172,8 +173,9 @@ export class StepBuilder<I = Empty, R = Empty, Ret = unknown, O = unknown> {
         ? {}
         : { description: fields.description }),
       fn: async (input) => {
+        const exec = captureRunExec();
         const line = await run(input);
-        return execInRun(
+        return await exec(
           line,
           typeof options === "function" ? await options(input) : options
         );
@@ -304,11 +306,22 @@ function finishWorkflow<I, O, R = I>(
 type TreeArg<O = unknown> = LockedNode<O> | (() => LockedNode<O>);
 
 export type ResultTarget<O = unknown> =
-  | { readonly __output?: O; readonly kind: "step"; readonly name?: string }
+  | {
+      readonly __output?: O;
+      readonly fn: (input: never) => unknown;
+      readonly kind: "step";
+      readonly name?: string;
+    }
   | {
       readonly __output?: O;
       readonly kind: "workflow";
       readonly name?: string;
+      readonly setup: SetupFn<never, O>;
+    }
+  | {
+      readonly __output?: O;
+      readonly kind: "step" | "workflow";
+      readonly name: string;
     };
 
 export interface WorkflowResults {

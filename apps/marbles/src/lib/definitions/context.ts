@@ -1,7 +1,7 @@
 import type { StepContext } from "@foundry/workflows/step";
 import { z } from "zod";
 import { ambient } from "~/lib/async-context";
-import type { CommandResult, ExecOptions } from "~/lib/commands";
+import type { CommandResult, Exec, ExecOptions } from "~/lib/commands";
 import type { Bindings, ManagerArgs } from "~/lib/definitions/bindings";
 import type {
   Approval,
@@ -152,11 +152,11 @@ export function writeRunLog(
   fallback?.[level](message);
 }
 
-export async function execInRun(
+async function runCapturedExec(
+  active: ActiveStepExecution,
   argv: readonly string[],
   options?: ExecOptions
 ): Promise<CommandResult> {
-  const active = requireExecution("run.exec()");
   const exec = active.bindings.exec?.(active.managerArgs);
   if (exec === undefined) {
     throw new Error(
@@ -164,6 +164,22 @@ export async function execInRun(
     );
   }
   return await exec(argv, options);
+}
+
+export function captureRunExec(): Exec {
+  const active = activeExecution();
+  if (active === undefined) {
+    return execInRun;
+  }
+  return (argv, options) => runCapturedExec(active, argv, options);
+}
+
+export async function execInRun(
+  argv: readonly string[],
+  options?: ExecOptions
+): Promise<CommandResult> {
+  const active = requireExecution("run.exec()");
+  return await runCapturedExec(active, argv, options);
 }
 
 interface Answered {

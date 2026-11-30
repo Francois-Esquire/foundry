@@ -33,11 +33,23 @@ export function definitionIdOf(definition: AnyDefinition): string {
   if (typeof identity === "string" && identity.length > 0) {
     return identity;
   }
-  const source =
-    definition.kind === "step"
-      ? definition.fn.toString()
-      : definition.setup.toString();
-  return `${definition.kind}:${sha256HexSync(source).slice(0, 16)}`;
+  const source: unknown =
+    definition.kind === "step" ? definition.fn : definition.setup;
+  if (typeof source !== "function") {
+    throw new Error(
+      `workflow.results: anonymous ${definition.kind} target must be a step or workflow definition`
+    );
+  }
+  return `${definition.kind}:${sha256HexSync(source.toString()).slice(0, 16)}`;
+}
+
+function cloneEntry(entry: WorkflowResultEntry): WorkflowResultEntry {
+  return {
+    definitionId: entry.definitionId,
+    name: entry.name,
+    path: [...entry.path],
+    value: structuredClone(entry.value),
+  };
 }
 
 function ledgerKeyOf(workflowPath: readonly string[]): string {
@@ -64,7 +76,7 @@ export function createWorkflowScope({
   const key = ledgerKeyOf(path);
   const existing = ledger.get<readonly WorkflowResultEntry[]>(key);
   const entries: WorkflowResultEntry[] = Array.isArray(existing)
-    ? [...existing]
+    ? existing.map(cloneEntry)
     : [];
 
   return {
@@ -78,7 +90,7 @@ export function createWorkflowScope({
         definitionId: definitionIdOf(definition),
         name: definition.name,
         path: [...stepPath],
-        value,
+        value: structuredClone(value),
       };
       const stepKey = stepPath.join(".");
       const index = entries.findIndex(
@@ -89,10 +101,10 @@ export function createWorkflowScope({
       } else {
         entries[index] = entry;
       }
-      ledger.set(key, [...entries]);
+      ledger.set(key, entries.map(cloneEntry));
     },
     results() {
-      return [...entries];
+      return entries.map(cloneEntry);
     },
   };
 }

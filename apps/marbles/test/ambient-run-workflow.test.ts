@@ -25,7 +25,6 @@ import { testMachine } from "./helpers/records";
 import { temporaryDirectory } from "./helpers/temporary";
 
 const RUN_ID_RE = /^rn-/;
-const RUN_COMPLETED_RE = /^run\.completed:rn-/;
 
 const engines: Engine[] = [];
 let machine: TestMachine;
@@ -148,6 +147,7 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
               : new TextDecoder().decode(readBack.blob),
           reply: reply.text,
           reply2: reply2.text,
+          runId: run.id,
           selfStatus: self?.status,
           workspaceRoot: workspace.current.root,
         };
@@ -262,9 +262,11 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
     expect(observedTasks[0]?.durableRunId).toMatch(RUN_ID_RE);
 
     await expect
-      .poll(() => observedRuns.length, { timeout: 5000 })
-      .toBeGreaterThanOrEqual(1);
-    expect(observedRuns[0]).toMatch(RUN_COMPLETED_RE);
+      .poll(
+        () => observedRuns.includes(`run.completed:${String(result.runId)}`),
+        { timeout: 5000 }
+      )
+      .toBe(true);
   });
 
   it("tracks typed workflow.results durably across DAG steps, repeated invocations, nested workflows, and ask suspensions", async () => {
@@ -279,12 +281,28 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
       .input(z.object({ sha: z.string() }))
       .do(({ sha }) => ({
         artifact: `dist-${sha}`,
+        files: ["a.js"],
         workflowName: workflow.name,
       }));
 
     const check = step("check")
       .input(z.object({ target: z.string() }))
       .do(({ target }) => `checked:${target}`);
+
+    const makeAnonymousStep = (label: string) => step().do(() => label);
+
+    const workerA = step("worker-a").do(async () => {
+      const local = makeAnonymousStep("from-a");
+      await run.invoke(local);
+      await run.invoke(local);
+      return [...workflow.results.all(local)];
+    });
+
+    const workerB = step("worker-b").do(async () => {
+      const local = makeAnonymousStep("from-b");
+      await run.invoke(local);
+      return [...workflow.results.all(local)];
+    });
 
     const innerStep = step("inner-step").do(() => ({
       innerWorkflowName: workflow.name,
@@ -294,8 +312,14 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
     const innerWorkflow = workflow("inner-wf").do(() => innerStep());
 
     const finalize = step("finalize")
-      .input(z.object({ built: z.object({ artifact: z.string() }) }))
-      .do(async ({ built }) => {
+      .input(
+        z.object({
+          a: z.array(z.string()),
+          b: z.array(z.string()),
+          built: z.object({ artifact: z.string() }),
+        })
+      )
+      .do(async ({ a, b, built }) => {
         const firstCheck = await run.invoke(check, { target: "lint" });
         const secondCheck = await run.invoke(check, { target: "typecheck" });
         const nested = await run.invoke(innerWorkflow);
@@ -303,20 +327,37 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
         // Durable suspension — workflow.results must survive suspend/resume!
         const approval = await run.ask.approval({ title: "Ship release?" });
 
+        // Mutation isolation: mutating a returned result must not mutate the ledger
+        const snapshot = workflow.results.get(build);
+        snapshot?.files.push("scratch.js");
+        const freshAfterMutation = workflow.results.get(build);
+
+        // Defensive runtime guard if a nameless non-definition is forced past types
+        let invalidTargetError: string | null = null;
+        try {
+          workflow.results.get({ kind: "step" } as never);
+        } catch (error) {
+          invalidTargetError =
+            error instanceof Error ? error.message : String(error);
+        }
+
         return {
           allChecks: workflow.results.all(check),
           approved: approval.approved,
           builtFromInput: built.artifact,
-          builtFromResults: workflow.results.get(build),
+          builtFromResults: freshAfterMutation,
           byNameBuild: workflow.results.byName("build"),
           checks: [firstCheck, secondCheck],
           entryKeys: workflow.results.entries().map(([key]) => key),
+          invalidTargetError,
           latestCheck: workflow.results.get(check),
           nestedResult: workflow.results.get(innerWorkflow),
           nestedValue: nested,
           wfId: workflow.id,
           wfInput: workflow.input,
           wfName: workflow.name,
+          workerAResults: a,
+          workerBResults: b,
         };
       });
 
@@ -329,12 +370,18 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
           name: workflow.name,
         });
         feed.log(`setting up release ${input.sha}`);
-        return finalize({ built: build({}, { sha: input.sha }) });
+        return finalize({
+          a: workerA(),
+          b: workerB(),
+          built: build({}, { sha: input.sha }),
+        });
       });
 
     const catalog = Catalog.collect([
       build,
       check,
+      workerA,
+      workerB,
       innerStep,
       innerWorkflow,
       finalize,
@@ -385,10 +432,12 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
       builtFromInput: "dist-deadbeef",
       builtFromResults: {
         artifact: "dist-deadbeef",
+        files: ["a.js"],
         workflowName: "release",
       },
       byNameBuild: {
         artifact: "dist-deadbeef",
+        files: ["a.js"],
         workflowName: "release",
       },
       latestCheck: "checked:typecheck",
@@ -396,7 +445,10 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
       nestedValue: { innerWorkflowName: "inner-wf", value: 42 },
       wfInput: { sha: "deadbeef" },
       wfName: "release",
+      workerAResults: ["from-a", "from-a"],
+      workerBResults: ["from-b"],
     });
+    expect(output.invalidTargetError).toContain("anonymous step target");
     expect(output.wfId).toBe(launched.id);
   });
 });

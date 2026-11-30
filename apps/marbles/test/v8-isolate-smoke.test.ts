@@ -1261,6 +1261,16 @@ globalThis.__smokeResult = (async () => {
 
   const marblesStep = step("greet").do(async () => "hi v8");
   const marblesWf = workflow("pipeline").do(() => marblesStep());
+  const marblesExecStep = step("greet-exec").exec("echo hello");
+  const marblesReadStep = step("read-exec").do(() => ({
+    execStdout: workflow.results.get(marblesExecStep)?.stdout ?? null,
+    wfName: workflow.name,
+  }));
+  const marblesExecWf = workflow("exec-pipeline").do(() =>
+    (marblesReadStep as unknown as (children: Record<string, unknown>) => ReturnType<typeof marblesReadStep>)({
+      exec: marblesExecStep(),
+    })
+  );
   const marblesWorkspace = defineWorkspace({
     definitions: [marblesStep, marblesWf],
   });
@@ -1272,6 +1282,11 @@ globalThis.__smokeResult = (async () => {
   const marblesOutput = new MemoryRunOutputSink();
   const marblesEngine = new MarblesEngine({
     artifacts: new Artifacts({ store: new MemoryArtifactStore() }),
+    commandRunner: () => async (argv) => ({
+      exitCode: 0,
+      stderr: "",
+      stdout: argv.join(" "),
+    }),
     containers: () => Promise.reject(new Error("no sandbox in isolate")),
     liveness: MARBLES_PORTABLE_OWNER_LIVENESS,
     models: new Models(),
@@ -1283,8 +1298,12 @@ globalThis.__smokeResult = (async () => {
   });
   marblesEngine.define(marblesStep);
   marblesEngine.define(marblesWf);
+  marblesEngine.define(marblesExecStep);
+  marblesEngine.define(marblesReadStep);
+  marblesEngine.define(marblesExecWf);
   await marblesEngine.start();
   const marblesRunOutput = await marblesEngine.run("pipeline", undefined);
+  const marblesExecOutput = await marblesEngine.run("exec-pipeline", undefined);
   await marblesEngine.dispose();
 
   return {
@@ -1299,6 +1318,7 @@ globalThis.__smokeResult = (async () => {
     formattedModel,
     idPrefix: id.startsWith("iso_"),
     libChecks,
+    marblesExecOutput,
     marblesItems: marblesWorkspace.input.definitions?.length ?? 0,
     marblesRunOutput,
     modelsChecks,
@@ -1526,6 +1546,10 @@ describe("Non-Node V8 isolate smoke test", () => {
         roundTripped: "v8",
         sqliteBytesType: "function",
         turnRan: "ok",
+      },
+      marblesExecOutput: {
+        execStdout: "echo hello",
+        wfName: "exec-pipeline",
       },
       marblesItems: 2,
       marblesRunOutput: "hi v8",

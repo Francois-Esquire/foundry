@@ -187,16 +187,19 @@ async function runBody(
     write: (value: unknown) => ctx.write(value),
   };
   const timer = startTimeout(step, where, frame);
+  const invokeStep = () =>
+    withinDurableContext(["step", ...scope.durablePath(frame.path)], () =>
+      step.fn(input)
+    );
   let outcome: Attempt;
   try {
     outcome = await settle(frame, ctx, scope, () =>
       current.run(store, () =>
         setupCounters.exit(() =>
           Promise.resolve(
-            withinDurableContext(
-              ["step", ...scope.durablePath(frame.path)],
-              () => step.fn(input)
-            )
+            workflowScope === undefined
+              ? invokeStep()
+              : ambient.currentWorkflow.run(workflowScope, invokeStep)
           )
         )
       )

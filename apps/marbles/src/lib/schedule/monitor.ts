@@ -162,7 +162,11 @@ export function detector(
   options: DetectorOptions = {}
 ): StepFn<MonitorInput, Detection> {
   return async () => {
-    const signal = options.signal ?? activeRunSignal() ?? undefined;
+    const runSignal = activeRunSignal();
+    const signal =
+      options.signal && runSignal
+        ? AbortSignal.any([options.signal, runSignal])
+        : (options.signal ?? runSignal ?? undefined);
     signal?.throwIfAborted();
     const host = hostOf(key, options);
     const triggers = triggersOf(key, host);
@@ -176,6 +180,7 @@ export function detector(
     try {
       observed = await observe(previous, signal);
     } catch (error) {
+      signal?.throwIfAborted();
       writeRunLog(
         "info",
         `[monitor] ${key} poll failed: ${String(error)}`,
