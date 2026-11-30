@@ -148,12 +148,16 @@
       "dependencies": {
         "@astrojs/react": "7.1.9",
         "@fontsource-variable/bricolage-grotesque": "5.3.0",
+        "@pierre/diffs": "1.6.4",
         "@react-three/fiber": "9.8.2",
         "@react-three/postprocessing": "3.2.2",
+        "@vgpu/wgsl": "0.6.0",
+        "@vgpu/wgsl-std": "0.6.0",
         "postprocessing": "6.39.6",
         "react": "19.3.1",
         "react-dom": "19.3.1",
         "three": "^0.187.0",
+        "vgpu": "0.6.0",
       },
       "devDependencies": {
         "@astrojs/check": "0.9.12",

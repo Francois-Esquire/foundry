@@ -1,0 +1,21 @@
+---
+import SiteLayout from "../layouts/site-layout.astro";
+import { site } from "../site";
+---
+<SiteLayout title="Research — Foundry" description="Notes, experiments, and technical studies from Foundry.">
+  <article class="wrap product-page">
+    <header>
+      <p class="section-label">Research · Pending</p>
+      <h1>Working notes from the bench.</h1>
+      <p class="product-page-intro">We are publishing our research on local agent runtimes, composable tools, and browser-native graphics here soon.</p>
+      <a class="button" href={site.repository}>Follow on GitHub</a>
+    </header>
+    <section>
+      <h2>Status</h2>
+      <div>
+        <p>First write-ups are in progress. In the meantime, the experiments and libraries live in the open repository.</p>
+        <a class="text-link" href="/">Back to home →</a>
+      </div>
+    </section>
+  </article>
+</SiteLayout>

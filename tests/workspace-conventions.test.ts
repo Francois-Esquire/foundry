@@ -14,6 +14,8 @@ import {
 
 const BUN_TEST_PATTERN = /\bbun\s+test\b/;
 const FLOATING_EXEC_PATTERN = /\b(?:bunx|npx)\b/;
+const BUN_INSTALL_CALL_PATTERN =
+  /["']bun["']\s*,\s*\[([^\]]*["']install["'][^\]]*)\]/g;
 const CLEAN_FORBIDDEN_SEGMENT =
   /(?:^|\s)(?:\.\/)?(?:\.env\S*|node_modules|src)(?:\/|\s|$)/;
 const _CONTEXT_LINK_PATTERN = /\[[^\]]+\]\((\.\/[^)#]+)\)/g;
@@ -78,6 +80,29 @@ describe("workspace manifest, script, and repository conventions", () => {
             FLOATING_EXEC_PATTERN.test(line)
           ) {
             violations.push(`.github/workflows/${entry}:${index + 1}: ${line}`);
+          }
+        }
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it("forbids online or script-running bun install calls in tests", () => {
+    const violations: string[] = [];
+    for (const dir of ALL_WORKSPACES) {
+      for (const file of sourceFiles(dir)) {
+        if (!TEST_FILE_PATTERN.test(file)) {
+          continue;
+        }
+        const content = readFileSync(file, "utf8");
+        for (const match of content.matchAll(BUN_INSTALL_CALL_PATTERN)) {
+          const args = match[1] ?? "";
+          const isolated =
+            args.includes("--offline") || args.includes("--registry=");
+          if (!(isolated && args.includes("--ignore-scripts"))) {
+            violations.push(
+              `${relative(REPO_ROOT, file)}: bun install must be offline/local-registry and pass --ignore-scripts`
+            );
           }
         }
       }

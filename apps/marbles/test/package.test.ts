@@ -41,6 +41,7 @@ import {
 } from "~/process/daemon-binary";
 
 import { testHome } from "./helpers/home";
+import { installFromLockedCache } from "./helpers/local-registry";
 import { rawMcpSession, strayLines } from "./helpers/mcp-stdio";
 import { inspectDashboard } from "./helpers/terminal";
 
@@ -48,6 +49,7 @@ const QUEUED_RUN_ID = /^rn-\S+$/;
 const CURRENT_GENERATION = /engine generation \d+: pid \d+ · current/;
 
 const PACKAGE_ROOT = resolve(import.meta.dirname, "..");
+const REPO_ROOT = resolve(PACKAGE_ROOT, "../..");
 const SCOPE_MARK = /^@/;
 const REQUIRE_CALLS = new Set(["require", "__require"]);
 function loadsModule(callee: Node): boolean {
@@ -185,7 +187,7 @@ const OPTIONAL_PROVIDER_SDKS = [
   "ai-sdk-provider-pi",
 ];
 
-test("the documented Claude override shares one Agent SDK with the adapter", () => {
+test("the documented Claude override shares one Agent SDK with the adapter", async () => {
   const consumer = mkdtempSync(join(tmpdir(), "marbles-claude-sdk-"));
   try {
     const { dependencies, devDependencies } = JSON.parse(
@@ -214,7 +216,7 @@ test("the documented Claude override shares one Agent SDK with the adapter", () 
         type: "module",
       })
     );
-    run("bun", ["install", "--ignore-scripts"], consumer);
+    await installFromLockedCache(consumer, REPO_ROOT);
     const resolved = JSON.parse(
       run(
         "bun",
@@ -442,7 +444,7 @@ test("consumer peer repairs omit development tooling and preserve the dashboard"
         type: "module",
       })
     );
-    run("bun", ["install", "--ignore-scripts"], consumer);
+    await installFromLockedCache(consumer, REPO_ROOT);
     for (const dependency of ["react-devtools-core", "typescript"]) {
       expect(existsSync(join(consumer, "node_modules", dependency))).toBe(
         false
@@ -487,6 +489,9 @@ test("the tarball installs and shares the library registry with the CLI", async 
       })
     ) as { optionalDependencies?: Record<string, string> };
     const daemonDep = hostDaemonDependency(consumer, archiveManifest);
+    const { packageExtensions } = JSON.parse(
+      readFileSync(resolve(PACKAGE_ROOT, "../../package.json"), "utf8")
+    );
     writeFileSync(
       join(consumer, "package.json"),
       JSON.stringify({
@@ -496,11 +501,12 @@ test("the tarball installs and shares the library registry with the CLI", async 
           zod: "^4.4.3",
         },
         name: "marbles-package-consumer",
+        packageExtensions,
         private: true,
         type: "module",
       })
     );
-    run("bun", ["install"], consumer);
+    await installFromLockedCache(consumer, REPO_ROOT);
     const installed = join(consumer, "node_modules/@foundry.sh/marbles");
     const manifest = JSON.parse(
       readFileSync(join(installed, "package.json"), "utf8")

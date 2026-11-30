@@ -13,11 +13,15 @@
       "ignoreDependencies": ["@vgpu/wgsl-std"]
     },
     "apps/website": {
-      "ignore": ["src/components/ascii-*.{ts,tsx}"],
+      "ignore": [
+        "src/components/ascii-*.{ts,tsx}",
+        "src/examples/marbles-walkthrough.ts"
+      ],
       "ignoreDependencies": [
         "@react-three/fiber",
         "@react-three/postprocessing",
         "@types/three",
+        "@vgpu/wgsl-std",
         "postprocessing",
         "three"
       ]
