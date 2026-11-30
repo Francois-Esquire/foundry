@@ -1,0 +1,444 @@
+import { randomUUID } from "node:crypto";
+import type { ThemeFeed } from "~/main/modules/theme-capability";
+import { latest } from "~/main/platform/latest";
+import type { ThemeSnapshot } from "~/shared/theme";
+
+type RemoteDesktopMethod =
+  | "clipboard.read"
+  | "clipboard.write"
+  | "dialogs.open"
+  | "dialogs.save"
+  | "notifications.show";
+
+type RemoteDesktopFrame =
+  | {
+      readonly id: string;
+      readonly kind: "request";
+      readonly method: RemoteDesktopMethod;
+      readonly params: unknown;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "response";
+      readonly ok: true;
+      readonly result: unknown;
+    }
+  | {
+      readonly code: string;
+      readonly id: string;
+      readonly kind: "response";
+      readonly message: string;
+      readonly ok: false;
+    }
+  | {
+      readonly kind: "theme.snapshot";
+      readonly snapshot: ThemeSnapshot;
+    }
+  | {
+      readonly kind: "detach";
+      readonly reason?: string;
+    };
+
+interface RemoteDesktopTransport {
+  close(reason?: string): void;
+  onClose(listener: (reason?: string) => void): () => void;
+  onFrame(listener: (frame: RemoteDesktopFrame) => void): () => void;
+  send(frame: RemoteDesktopFrame): void;
+}
+
+export class RemoteDesktopError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.code = code;
+    this.name = "RemoteDesktopError";
+  }
+}
+
+interface RemoteDesktopClientHandlers {
+  readonly handlers: Partial<
+    Record<
+      RemoteDesktopMethod,
+      (params: unknown, signal: AbortSignal) => Promise<unknown>
+    >
+  >;
+  readonly theme?: ThemeFeed;
+}
+
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+
+interface PendingCall {
+  readonly reject: (error: Error) => void;
+  readonly resolve: (value: unknown) => void;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+
+export class RemoteDesktopHost {
+  readonly #pending = new Map<string, PendingCall>();
+  readonly #themeListeners = new Set<() => void>();
+  readonly #timeoutMs: number;
+  #latestTheme: ThemeSnapshot | undefined;
+  #transport: RemoteDesktopTransport | undefined;
+  #unsubClose: (() => void) | undefined;
+  #unsubFrame: (() => void) | undefined;
+
+  readonly theme: ThemeFeed = {
+    watch: (signal?: AbortSignal) => this.#watchTheme(signal),
+  };
+
+  async *#watchTheme(
+    signal?: AbortSignal
+  ): AsyncGenerator<ThemeSnapshot, void> {
+    if (this.#latestTheme === undefined) {
+      if (signal?.aborted) {
+        return;
+      }
+      await new Promise<void>((resolve) => {
+        const wake = () => {
+          this.#themeListeners.delete(wake);
+          signal?.removeEventListener("abort", wake);
+          resolve();
+        };
+        this.#themeListeners.add(wake);
+        signal?.addEventListener("abort", wake, { once: true });
+        if (this.#latestTheme !== undefined || signal?.aborted) {
+          wake();
+        }
+      });
+    }
+    if (this.#latestTheme === undefined || signal?.aborted) {
+      return;
+    }
+    yield* latest({
+      read: () => this.#latestTheme,
+      same: (previous, next) => previous.revision === next.revision,
+      signal,
+      subscribe: (changed) => {
+        this.#themeListeners.add(changed);
+        return () => {
+          this.#themeListeners.delete(changed);
+        };
+      },
+    });
+  }
+
+  constructor(options: { readonly timeoutMs?: number } = {}) {
+    this.#timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  }
+
+  available(): boolean {
+    return this.#transport !== undefined;
+  }
+
+  latestTheme(): ThemeSnapshot | undefined {
+    return this.#latestTheme;
+  }
+
+  attach(transport: RemoteDesktopTransport): () => void {
+    this.detach("Replaced by a newer desktop client");
+    this.#transport = transport;
+    this.#unsubFrame = transport.onFrame((frame) => {
+      this.#handleFrame(frame);
+    });
+    this.#unsubClose = transport.onClose((reason) => {
+      if (this.#transport === transport) {
+        this.detach(reason ?? "Remote desktop client disconnected");
+      }
+    });
+    return () => {
+      if (this.#transport === transport) {
+        this.detach("Remote desktop client detached");
+      }
+    };
+  }
+
+  detach(reason = "Remote desktop client detached"): void {
+    const previous = this.#transport;
+    this.#transport = undefined;
+    this.#unsubFrame?.();
+    this.#unsubFrame = undefined;
+    this.#unsubClose?.();
+    this.#unsubClose = undefined;
+    for (const [id, entry] of this.#pending) {
+      clearTimeout(entry.timer);
+      entry.reject(new RemoteDesktopError("desktop-unavailable", reason));
+      this.#pending.delete(id);
+    }
+    previous?.close(reason);
+  }
+
+  call<Result = unknown>(
+    method: RemoteDesktopMethod,
+    params: unknown,
+    signal?: AbortSignal
+  ): Promise<Result> {
+    if (!this.#transport) {
+      return Promise.reject(
+        new RemoteDesktopError(
+          "desktop-unavailable",
+          `Remote desktop client is not attached for ${method}`
+        )
+      );
+    }
+    if (signal?.aborted) {
+      return Promise.reject(
+        new RemoteDesktopError(
+          "cancelled",
+          `Desktop call ${method} was aborted`
+        )
+      );
+    }
+    const id = randomUUID();
+    const transport = this.#transport;
+    return new Promise<Result>((resolve, reject) => {
+      const cleanup = () => {
+        signal?.removeEventListener("abort", onAbort);
+      };
+      const onAbort = () => {
+        const entry = this.#pending.get(id);
+        if (!entry) {
+          return;
+        }
+        clearTimeout(entry.timer);
+        this.#pending.delete(id);
+        cleanup();
+        reject(
+          new RemoteDesktopError(
+            "cancelled",
+            `Desktop call ${method} was aborted`
+          )
+        );
+      };
+      const timer = setTimeout(() => {
+        this.#pending.delete(id);
+        cleanup();
+        reject(
+          new RemoteDesktopError(
+            "timeout",
+            `Remote desktop call ${method} timed out after ${this.#timeoutMs}ms`
+          )
+        );
+      }, this.#timeoutMs);
+      this.#pending.set(id, {
+        reject: (error) => {
+          cleanup();
+          reject(error);
+        },
+        resolve: (value) => {
+          cleanup();
+          resolve(value as Result);
+        },
+        timer,
+      });
+      signal?.addEventListener("abort", onAbort, { once: true });
+      try {
+        transport.send({ id, kind: "request", method, params });
+      } catch (error) {
+        clearTimeout(timer);
+        this.#pending.delete(id);
+        cleanup();
+        reject(
+          new RemoteDesktopError(
+            "desktop-unavailable",
+            `Failed to deliver ${method} to remote desktop client`,
+            { cause: error }
+          )
+        );
+      }
+    });
+  }
+
+  #handleFrame(frame: RemoteDesktopFrame): void {
+    if (frame.kind === "theme.snapshot") {
+      this.#latestTheme = frame.snapshot;
+      for (const listener of this.#themeListeners) {
+        listener();
+      }
+      return;
+    }
+    if (frame.kind === "detach") {
+      this.detach(frame.reason ?? "Remote desktop client detached");
+      return;
+    }
+    if (frame.kind === "response") {
+      const entry = this.#pending.get(frame.id);
+      if (!entry) {
+        return;
+      }
+      clearTimeout(entry.timer);
+      this.#pending.delete(frame.id);
+      if (frame.ok) {
+        entry.resolve(frame.result);
+      } else {
+        entry.reject(new RemoteDesktopError(frame.code, frame.message));
+      }
+    }
+  }
+}
+
+export function connectRemoteDesktopClient(
+  transport: RemoteDesktopTransport,
+  client: RemoteDesktopClientHandlers
+): { close(): void } {
+  const controller = new AbortController();
+  let closed = false;
+
+  const unsubFrame = transport.onFrame((frame) => {
+    if (frame.kind !== "request" || closed) {
+      return;
+    }
+    const handler = client.handlers[frame.method];
+    if (!handler) {
+      transport.send({
+        code: "desktop-unavailable",
+        id: frame.id,
+        kind: "response",
+        message: `Desktop surface "${frame.method}" is not supported by this client`,
+        ok: false,
+      });
+      return;
+    }
+    handler(frame.params, controller.signal).then(
+      (result) => {
+        if (!closed) {
+          transport.send({ id: frame.id, kind: "response", ok: true, result });
+        }
+      },
+      (error: unknown) => {
+        if (!closed) {
+          const code =
+            error instanceof RemoteDesktopError
+              ? error.code
+              : "provider-failure";
+          const message =
+            error instanceof Error ? error.message : String(error);
+          transport.send({
+            code,
+            id: frame.id,
+            kind: "response",
+            message,
+            ok: false,
+          });
+        }
+      }
+    );
+  });
+
+  const { theme } = client;
+  if (theme) {
+    const pumpTheme = async () => {
+      try {
+        for await (const snapshot of theme.watch(controller.signal)) {
+          if (closed) {
+            break;
+          }
+          transport.send({ kind: "theme.snapshot", snapshot });
+        }
+      } catch {
+        // Stream ends cleanly when client closes or disconnects.
+      }
+    };
+    pumpTheme().catch(() => undefined);
+  }
+
+  const close = () => {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    controller.abort();
+    unsubFrame();
+    try {
+      transport.send({ kind: "detach", reason: "Desktop client closed" });
+    } catch {
+      // Transport may already be closed.
+    }
+    transport.close("Desktop client closed");
+  };
+
+  const unsubClose = transport.onClose(() => {
+    if (!closed) {
+      closed = true;
+      controller.abort();
+      unsubFrame();
+    }
+  });
+
+  return {
+    close: () => {
+      unsubClose();
+      close();
+    },
+  };
+}
+
+export function createMemoryDesktopRelayPair(): {
+  readonly client: RemoteDesktopTransport;
+  readonly host: RemoteDesktopTransport;
+} {
+  let closed = false;
+  const hostFrames = new Set<(frame: RemoteDesktopFrame) => void>();
+  const clientFrames = new Set<(frame: RemoteDesktopFrame) => void>();
+  const hostClose = new Set<(reason?: string) => void>();
+  const clientClose = new Set<(reason?: string) => void>();
+
+  const closeBoth = (reason?: string) => {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    for (const listener of [...hostClose]) {
+      listener(reason);
+    }
+    for (const listener of [...clientClose]) {
+      listener(reason);
+    }
+  };
+
+  const deliver = (
+    listeners: Set<(frame: RemoteDesktopFrame) => void>,
+    frame: RemoteDesktopFrame
+  ) => {
+    if (closed) {
+      throw new Error("Transport is closed");
+    }
+    const serialized = JSON.parse(JSON.stringify(frame)) as RemoteDesktopFrame;
+    queueMicrotask(() => {
+      if (closed) {
+        return;
+      }
+      for (const listener of [...listeners]) {
+        listener(serialized);
+      }
+    });
+  };
+
+  const makeSide = (
+    inbound: Set<(frame: RemoteDesktopFrame) => void>,
+    outbound: Set<(frame: RemoteDesktopFrame) => void>,
+    closeListeners: Set<(reason?: string) => void>
+  ): RemoteDesktopTransport => ({
+    close: closeBoth,
+    onClose(listener) {
+      closeListeners.add(listener);
+      return () => {
+        closeListeners.delete(listener);
+      };
+    },
+    onFrame(listener) {
+      inbound.add(listener);
+      return () => {
+        inbound.delete(listener);
+      };
+    },
+    send(frame) {
+      deliver(outbound, frame);
+    },
+  });
+
+  return {
+    client: makeSide(clientFrames, hostFrames, clientClose),
+    host: makeSide(hostFrames, clientFrames, hostClose),
+  };
+}
