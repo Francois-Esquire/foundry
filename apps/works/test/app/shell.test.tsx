@@ -1,11 +1,7 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
+import { cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { worksApi } from "~/app/api/client";
-import { Shell } from "~/app/layout/shell";
-import { WorksRoutes } from "~/app/routes";
-import { ThemeProvider } from "~/app/theme/theme";
+import { renderApp } from "../helpers/render-app";
 
 vi.mock(
   "~/app/modules/module-code",
@@ -20,23 +16,6 @@ vi.mock("~/app/api/client", async () => {
   const api = fakeApi(await openFakeVault());
   return { worksApi: () => api };
 });
-
-function renderApp(path: string) {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <ThemeProvider>
-        <MemoryRouter initialEntries={[path]}>
-          <Shell>
-            <WorksRoutes />
-          </Shell>
-        </MemoryRouter>
-      </ThemeProvider>
-    </QueryClientProvider>
-  );
-}
 
 afterEach(() => {
   cleanup();
