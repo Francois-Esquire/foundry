@@ -172,6 +172,7 @@ describe("portable authoring and export-based registration", () => {
       "artifact",
       "bail",
       "defineConfig",
+      "durable",
       "models",
       "monitor",
       "observe",

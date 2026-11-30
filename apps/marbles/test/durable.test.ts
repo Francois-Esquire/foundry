@@ -4,13 +4,13 @@ import { createQueueClient } from "@foundry/queue/client";
 import { Tasks } from "@foundry/tasks";
 import {
   agent,
-  Catalog,
   durable,
   monitor,
   schedule,
   step,
   workflow,
 } from "@foundry.sh/marbles";
+import { Catalog } from "@foundry.sh/marbles/lib";
 import { spawn } from "bun";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Engine } from "~/lib/engine";
