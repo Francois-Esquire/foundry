@@ -363,7 +363,7 @@ test("CI runs parallel jobs behind one Verify check, main keeps its tested archi
   const commandsOf = (id: string) =>
     job(id).steps.flatMap(({ run }) => (run ? [run] : []));
   const bunWork = ["docs", "release", "test", "test-spyglass", "validate"];
-  const work = ["changes", "rust", ...bunWork].sort();
+  const work = ["build-binaries", "changes", ...bunWork].sort();
   expect(Object.keys(ci.jobs).sort()).toEqual([...work, "verify"].sort());
   for (const id of Object.keys(ci.jobs)) {
     expect(job(id).permissions).toBeUndefined();
@@ -373,20 +373,37 @@ test("CI runs parallel jobs behind one Verify check, main keeps its tested archi
     expect(commandsOf(id)).not.toContain("bun run docs:typecheck");
   }
 
-  const rust = job("rust");
-  expect(rust.needs).toEqual(["changes"]);
-  expect(rust.if).toBe(
-    actionExpression("needs.changes.outputs.rust == 'true'")
+  const buildBinaries = job("build-binaries");
+  expect(buildBinaries.needs).toEqual(["changes"]);
+  expect(buildBinaries.if).toBe(
+    actionExpression("needs.changes.outputs.binaries == 'true'")
   );
+  expect(buildBinaries.strategy?.matrix?.include).toHaveLength(4);
   expect(
-    rust.steps.find(({ uses }) => uses?.startsWith("actions/cache@"))?.if
+    buildBinaries.steps.find(({ uses }) => uses?.startsWith("actions/cache@"))
+      ?.if
   ).toBe("github.event_name == 'pull_request'");
   expect(
-    rust.steps.some(({ run }) =>
+    buildBinaries.steps.find(({ run }) =>
       run?.includes("cargo clippy --workspace --locked")
-    )
-  ).toBe(true);
-  expect(commandsOf("rust")).toContain("cargo test --workspace --locked");
+    )?.if
+  ).toBe("matrix.name == 'linux-x64'");
+  expect(
+    buildBinaries.steps.find(
+      ({ run }) => run === "cargo test --workspace --locked"
+    )?.if
+  ).toBe("matrix.name == 'linux-x64'");
+  expect(
+    buildBinaries.steps.find(
+      ({ run }) => run === "cargo test --workspace --locked -- --ignored"
+    )?.if
+  ).toBe("matrix.name == 'linux-x64'");
+  expect(
+    buildBinaries.steps.find(({ uses }) => uses === "./.github/actions/setup")
+      ?.if
+  ).toBe("matrix.name == 'linux-x64'");
+  expect(job("test").needs).toEqual(["changes", "build-binaries"]);
+  expect(job("release").needs).toEqual(["changes", "build-binaries"]);
 
   const verify = job("verify");
   expect(verify.name).toBe("Verify");
