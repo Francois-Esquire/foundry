@@ -783,6 +783,38 @@ describe("http detector", () => {
     expect(handled).toBe(0);
     expect(await hosted.triggers.monitorState("r-abort")).toBeUndefined();
   });
+
+  it("stops instead of returning a pending launch when aborted while reading monitor state", async () => {
+    hostIn("/nowhere");
+    const controller = new AbortController();
+    const baseTriggers = hosted.triggers;
+    await baseTriggers.saveMonitorState("r-pending-abort", {
+      observed: { hash: "h1" },
+      pending: { input: null, workflow: "ship" },
+    });
+    const triggers: TriggerStore = {
+      clearPendingLaunch: (key) => baseTriggers.clearPendingLaunch(key),
+      close: () => baseTriggers.close(),
+      forgetMonitor: (key) => baseTriggers.forgetMonitor(key),
+      monitorState: async (key) => {
+        const kept = await baseTriggers.monitorState(key);
+        controller.abort(new Error("poll cancelled during state read"));
+        return kept;
+      },
+      saveMonitorState: (key, state) =>
+        baseTriggers.saveMonitorState(key, state),
+      schedules: () => baseTriggers.schedules(),
+    };
+    const detect = detector("r-pending-abort", httpSpec(), () => undefined, {
+      host: () => ({ ...hosted, triggers }),
+      log: hostedLog,
+      signal: controller.signal,
+    });
+
+    await expect(detect({})).rejects.toThrow(
+      "poll cancelled during state read"
+    );
+  });
 });
 
 describe("monitor factory", () => {

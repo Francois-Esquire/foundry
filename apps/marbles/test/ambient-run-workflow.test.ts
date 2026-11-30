@@ -311,6 +311,11 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
 
     const innerWorkflow = workflow("inner-wf").do(() => innerStep());
 
+    const sameNameStep = step("shared-label").do(() => "from-step");
+    const sameNameWorkflow = workflow("shared-label").do(() =>
+      step().do(() => "from-workflow")()
+    );
+
     const finalize = step("finalize")
       .input(
         z.object({
@@ -323,6 +328,8 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
         const firstCheck = await run.invoke(check, { target: "lint" });
         const secondCheck = await run.invoke(check, { target: "typecheck" });
         const nested = await run.invoke(innerWorkflow);
+        await run.invoke(sameNameStep);
+        await run.invoke(sameNameWorkflow);
 
         // Durable suspension — workflow.results must survive suspend/resume!
         const approval = await run.ask.approval({ title: "Ship release?" });
@@ -353,6 +360,8 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
           latestCheck: workflow.results.get(check),
           nestedResult: workflow.results.get(innerWorkflow),
           nestedValue: nested,
+          sameNameStepResult: workflow.results.get(sameNameStep),
+          sameNameWorkflowResult: workflow.results.get(sameNameWorkflow),
           wfId: workflow.id,
           wfInput: workflow.input,
           wfName: workflow.name,
@@ -443,6 +452,8 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
       latestCheck: "checked:typecheck",
       nestedResult: { innerWorkflowName: "inner-wf", value: 42 },
       nestedValue: { innerWorkflowName: "inner-wf", value: 42 },
+      sameNameStepResult: "from-step",
+      sameNameWorkflowResult: "from-workflow",
       wfInput: { sha: "deadbeef" },
       wfName: "release",
       workerAResults: ["from-a", "from-a"],

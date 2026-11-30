@@ -171,6 +171,7 @@ export function detector(
     const host = hostOf(key, options);
     const triggers = triggersOf(key, host);
     const kept = await triggers.monitorState(key);
+    signal?.throwIfAborted();
     if (kept?.pending) {
       return { changed: true, launch: kept.pending };
     }

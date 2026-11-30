@@ -27,7 +27,7 @@ export interface WorkflowScope {
 
 export function definitionIdOf(definition: AnyDefinition): string {
   if (definition.name !== undefined) {
-    return `name:${definition.name}`;
+    return `${definition.kind}:name:${definition.name}`;
   }
   const identity: unknown = Reflect.get(definition, DEFINITION_IDENTITY);
   if (typeof identity === "string" && identity.length > 0) {
