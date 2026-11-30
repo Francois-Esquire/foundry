@@ -87,7 +87,7 @@ describe("workspace manifest, script, and repository conventions", () => {
     expect(violations).toEqual([]);
   });
 
-  it("runs bun install in tests offline and with --ignore-scripts", () => {
+  it("forbids online or script-running bun install calls in tests", () => {
     const violations: string[] = [];
     for (const dir of ALL_WORKSPACES) {
       for (const file of sourceFiles(dir)) {
@@ -97,11 +97,11 @@ describe("workspace manifest, script, and repository conventions", () => {
         const content = readFileSync(file, "utf8");
         for (const match of content.matchAll(BUN_INSTALL_CALL_PATTERN)) {
           const args = match[1] ?? "";
-          if (
-            !(args.includes("--offline") && args.includes("--ignore-scripts"))
-          ) {
+          const isolated =
+            args.includes("--offline") || args.includes("--registry=");
+          if (!(isolated && args.includes("--ignore-scripts"))) {
             violations.push(
-              `${relative(REPO_ROOT, file)}: bun install missing --offline and/or --ignore-scripts`
+              `${relative(REPO_ROOT, file)}: bun install must be offline/local-registry and pass --ignore-scripts`
             );
           }
         }

@@ -37,7 +37,10 @@ import {
 
 const NO_DATASET = /^No dataset found for /;
 
+import { installFromLockedCache } from "./helpers/local-registry";
+
 const PACKAGE_ROOT = resolve(import.meta.dirname, "..");
+const REPO_ROOT = resolve(PACKAGE_ROOT, "../..");
 const FIXTURE = join(PACKAGE_ROOT, "test/lib/fixtures/semantics");
 const SERVER_URL = /Spyglass: (http:\/\/\S+)/;
 const SERVER_TIMEOUT_MS = 20_000;
@@ -167,7 +170,7 @@ let installed = "";
 let cli = "";
 let workspace = "";
 
-beforeAll(() => {
+beforeAll(async () => {
   consumer = mkdtempSync(join(tmpdir(), "spyglass-package-"));
   installed = join(consumer, "node_modules/@foundry.sh/spyglass");
   cli = join(consumer, "node_modules/.bin/spyglass");
@@ -189,7 +192,7 @@ beforeAll(() => {
       type: "module",
     })
   );
-  run("bun", ["install", "--offline", "--ignore-scripts"], consumer);
+  await installFromLockedCache(consumer, REPO_ROOT);
   cpSync(FIXTURE, workspace, { recursive: true });
   mkdirSync(join(workspace, ".foundry/spyglass"), { recursive: true });
   writeFileSync(
