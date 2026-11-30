@@ -1,4 +1,5 @@
 import type { Current } from "~/lib/runs/scope";
+import type { WorkflowScope } from "~/lib/runs/workflow-scope";
 import type { ExecutionContext } from "./model";
 import {
   type ContextRuntime,
@@ -16,6 +17,7 @@ export type {
 } from "./runtime";
 
 const CURRENT_RUN_KEY = Symbol.for("marbles.scope.current-run.v1");
+const CURRENT_WORKFLOW_KEY = Symbol.for("marbles.scope.current-workflow.v1");
 const SETUP_COUNTERS_KEY = Symbol.for("marbles.scope.setup-counters.v1");
 const ACTIVE_CONTEXT_KEY = Symbol.for("marbles.scope.active-context.v1");
 const CALLING_RUN_KEY = Symbol.for("marbles.scope.calling-run.v1");
@@ -24,6 +26,7 @@ export interface AmbientScope {
   activeWorkspace(): ExecutionContext | undefined;
   readonly callingRun: ContextVariable<string>;
   readonly currentRun: ContextVariable<Current>;
+  readonly currentWorkflow: ContextVariable<WorkflowScope>;
   readonly setupCounters: ContextVariable<Map<string, number>>;
   snapshot(): ContextSnapshot;
   withinWorkspace<T>(context: ExecutionContext | undefined, work: () => T): T;
@@ -34,6 +37,7 @@ export function createAmbientScope(
   runtime: ContextRuntime = createPortableContextRuntime()
 ): AmbientScope {
   const currentRun = runtime.variable<Current>(CURRENT_RUN_KEY);
+  const currentWorkflow = runtime.variable<WorkflowScope>(CURRENT_WORKFLOW_KEY);
   const setupCounters =
     runtime.variable<Map<string, number>>(SETUP_COUNTERS_KEY);
   const workspace = runtime.variable<ExecutionContext>(ACTIVE_CONTEXT_KEY);
@@ -44,6 +48,7 @@ export function createAmbientScope(
       currentRun.get()?.bindings.context ?? workspace.get(),
     callingRun,
     currentRun,
+    currentWorkflow,
     setupCounters,
     snapshot: () => runtime.snapshot(),
     withinWorkspace<T>(
@@ -55,7 +60,9 @@ export function createAmbientScope(
       }
       const inherited = currentRun.get();
       if (inherited !== undefined && inherited.bindings.context !== context) {
-        return currentRun.exit(() => workspace.run(context, work));
+        return currentRun.exit(() =>
+          currentWorkflow.exit(() => workspace.run(context, work))
+        );
       }
       return workspace.run(context, work);
     },

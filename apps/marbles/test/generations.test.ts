@@ -81,15 +81,15 @@ function moduleText(
   return [
     'import { appendFileSync, existsSync } from "node:fs";',
     "export default { pools: { default: 1 } };",
-    'import { observe, schedule, step, tasks } from "@foundry.sh/marbles";',
+    'import { observe, run, schedule, step, tasks } from "@foundry.sh/marbles";',
     `import { z } from ${JSON.stringify(zodPath)};`,
     broken ? 'throw new Error("boom in revision");' : "",
     `const note = (what) => appendFileSync(${JSON.stringify(fixture.log)}, what + " " + process.pid + "\\n");`,
     'export const where = step("where").do(() => { note("where"); return process.pid; });',
     holds,
-    `export const asking = step("asking").do(async ({ ask }) => {
+    `export const asking = step("asking").do(async () => {
   note("asking");
-  const answer = await ask.question({ title: "Go on?", choices: ["yes", "no"] });
+  const answer = await run.ask.question({ title: "Go on?", choices: ["yes", "no"] });
   note("answered");
   return answer;
 });`,
@@ -102,9 +102,9 @@ function moduleText(
 export const tickSchedule = schedule(tick).every("1s");`
       : "",
     asking
-      ? `export const scheduledAsk = step("scheduled-ask").do(async ({ ask }) => {
+      ? `export const scheduledAsk = step("scheduled-ask").do(async () => {
   note("scheduled-ask");
-  const answer = await ask.question({ title: "Scheduled?", choices: ["yes", "no"] });
+  const answer = await run.ask.question({ title: "Scheduled?", choices: ["yes", "no"] });
   note("scheduled-answered");
   return answer;
 });
@@ -122,32 +122,32 @@ export const scheduledAskSchedule = schedule(scheduledAsk).every("1s");`
 export const scheduledHoldSchedule = schedule(scheduledHold).every("1s");`
       : "",
     suspending
-      ? `export const scheduledLate = step("scheduled-late").do(async ({ ask }) => {
+      ? `export const scheduledLate = step("scheduled-late").do(async () => {
   note("scheduled-late");
   while (!existsSync(${JSON.stringify(join(fixture.gates, "scheduled-late"))})) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  const answer = await ask.question({ title: "Scheduled late?", choices: ["yes", "no"] });
+  const answer = await run.ask.question({ title: "Scheduled late?", choices: ["yes", "no"] });
   note("scheduled-late-answered");
   return answer;
 });
 export const scheduledLateSchedule = schedule(scheduledLate).every("1s");`
       : "",
     'export const crash = step("crash").do(() => process.exit(1));',
-    `export const late = step("late").do(async ({ ask }) => {
+    `export const late = step("late").do(async () => {
   note("late");
   while (!existsSync(${JSON.stringify(join(fixture.gates, "late"))})) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  const answer = await ask.question({ title: "Late?", choices: ["yes", "no"] });
+  const answer = await run.ask.question({ title: "Late?", choices: ["yes", "no"] });
   note("answered-late");
   return answer;
 });`,
     `export const picky = step("picky")
   .input(z.object({ n: ${strict ? "z.string()" : "z.number()"} }))
-  .do(async ({ ask }) => {
+  .do(async () => {
     note("picky");
-    return await ask.question({ title: "Picky?", choices: ["yes", "no"] });
+    return await run.ask.question({ title: "Picky?", choices: ["yes", "no"] });
   });`,
     `export const seenObserver = observe(tasks, function seen(payload) {
   for (const change of payload.tasks) {
@@ -156,7 +156,7 @@ export const scheduledLateSchedule = schedule(scheduledLate).every("1s");`
 });
 export const add = step("add")
   .input(z.object({ title: z.string() }))
-  .do(async ({ input }) => {
+  .do(async (input) => {
     await tasks.create({ title: input.title });
   });`,
     `// revision ${String(revision)}`,

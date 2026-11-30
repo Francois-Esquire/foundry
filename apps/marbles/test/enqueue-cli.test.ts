@@ -39,7 +39,7 @@ export const blocker = step("blocker").do(async () => {
   }
   return "unblocked";
 });
-export const echo = step("echo").do(({ input }) => input);
+export const echo = step("echo").do((input) => input);
 `);
     const marbles = marblesIn(home, root, file);
 

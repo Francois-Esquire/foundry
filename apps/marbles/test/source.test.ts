@@ -99,9 +99,9 @@ it("loads the default folder, imports ignored helpers, and operates on the proje
     );
     await writeFile(
       join(source, "inspect.ts"),
-      `import { step } from "@foundry.sh/marbles";
+      `import { step, workspace } from "@foundry.sh/marbles";
 import { value } from "./_helper";
-export const inspect = step("inspect").do(({ workspaces }) => ({ root: workspaces.current.root, value }));`
+export const inspect = step("inspect").do(() => ({ root: workspace.current.root, value }));`
     );
     await writeFile(
       join(source, "nested", "second.ts"),

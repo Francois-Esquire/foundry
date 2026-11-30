@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { StepFn } from "~/lib/definitions";
 import { isLockedNode } from "~/lib/definitions";
 import type { HostBindings } from "~/lib/definitions/bindings";
-import type { Context } from "~/lib/definitions/types";
+import { activeRunSignal, writeRunLog } from "~/lib/definitions/context";
 import { withinDurableContext } from "~/lib/durable";
 import type { WorkspaceCatalogue } from "~/lib/managers/workspaces";
 import type { Launch } from "~/lib/runs/launch";
@@ -14,6 +14,7 @@ import type { MonitorState, TriggerStore } from "~/lib/schedule/store";
 import { storedMonitorState } from "~/lib/schedule/store";
 import { sha256HexSync } from "~/lib/shared/hash";
 import { isRecord, jsonData, storableJson } from "~/lib/shared/json-data";
+import type { Log } from "~/lib/shared/log";
 
 export const monitorSpecSchema = z.discriminatedUnion("kind", [
   z.object({ glob: z.string().min(1), kind: z.literal("files") }),
@@ -45,7 +46,7 @@ export type Change = FileChange | HttpChange;
 
 export type MonitorInput = Record<string, never>;
 
-export interface MonitorContext extends Context<MonitorInput> {
+export interface MonitorContext {
   readonly change: Change;
   readonly files?: FileChange;
   readonly response?: Response;
@@ -85,7 +86,9 @@ export type MonitorRequest =
 export interface DetectorOptions {
   readonly fetch?: Fetch;
   readonly host?: () => MonitorHost;
+  readonly log?: Log;
   readonly request?: MonitorRequest;
+  readonly signal?: AbortSignal;
 }
 
 interface Observation {
@@ -134,7 +137,7 @@ function observer(
   spec: MonitorSpec,
   host: MonitorHost,
   options: DetectorOptions
-): (previous: unknown, signal: AbortSignal) => Promise<Observation> {
+): (previous: unknown, signal?: AbortSignal) => Promise<Observation> {
   switch (spec.kind) {
     case "files": {
       const { catalogue } = host;
@@ -158,9 +161,9 @@ export function detector(
   respond: MonitorResponse,
   options: DetectorOptions = {}
 ): StepFn<MonitorInput, Detection> {
-  return async (context) => {
-    const { log, signal } = context;
-    signal.throwIfAborted();
+  return async () => {
+    const signal = options.signal ?? activeRunSignal() ?? undefined;
+    signal?.throwIfAborted();
     const host = hostOf(key, options);
     const triggers = triggersOf(key, host);
     const kept = await triggers.monitorState(key);
@@ -173,10 +176,14 @@ export function detector(
     try {
       observed = await observe(previous, signal);
     } catch (error) {
-      log(`[monitor] ${key} poll failed: ${String(error)}`);
+      writeRunLog(
+        "info",
+        `[monitor] ${key} poll failed: ${String(error)}`,
+        options.log
+      );
       return { changed: false };
     }
-    signal.throwIfAborted();
+    signal?.throwIfAborted();
     if (observed.change === undefined) {
       return { changed: false };
     }
@@ -184,14 +191,13 @@ export function detector(
       observed: observed.state,
     });
     const launch = await respond({
-      ...context,
       change: observed.change,
       ...(observed.change.kind === "files" ? { files: observed.change } : {}),
       ...(observed.response === undefined
         ? {}
         : { response: observed.response }),
     });
-    signal.throwIfAborted();
+    signal?.throwIfAborted();
     let state: MonitorState;
     try {
       state = storedMonitorState(key, {

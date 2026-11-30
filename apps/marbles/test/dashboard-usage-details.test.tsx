@@ -44,8 +44,8 @@ afterEach(async () => {
 async function damagedSnapshot(): Promise<DashboardSnapshot> {
   state = mkdtempSync(join(tmpdir(), "marbles-details-"));
   const reviewer = agent({ name: "reviewer", prompt: "Review." });
-  const priced = step("priced").do(async ({ agents }) => {
-    const session = await agents.session(reviewer);
+  const priced = step("priced").do(async () => {
+    const session = await reviewer.session();
     await session.generate("one");
   });
   const dir = state;
@@ -198,9 +198,9 @@ test("a known workflow whose running run the reader cannot load shows an unattri
     opened = resolve;
   });
   const consumer = () =>
-    step("consumer").do(async ({ agents }) => {
+    step("consumer").do(async () => {
       if (ref) {
-        const session = await agents.session(helper, { session: ref });
+        const session = await helper.session({ session: ref });
         await session.generate("fact and marker both fail");
         opened();
         await gate;

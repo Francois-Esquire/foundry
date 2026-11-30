@@ -83,7 +83,7 @@ export interface WorkflowDefinition<
   I = Record<string, never>,
   O = unknown,
   R = I,
-> extends WorkflowRecord<I>,
+> extends WorkflowRecord<I, O>,
     Lockable<R, O>,
     Runnable<R, O> {}
 

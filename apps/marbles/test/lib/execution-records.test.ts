@@ -3,11 +3,11 @@ import { join } from "node:path";
 import { thisProcess } from "@foundry/lib/node/process-identity";
 import { expect, it, vi } from "vitest";
 import { step } from "~/authoring/builder";
+import { run } from "~/authoring/run";
 import { DatabaseExecutionStore } from "~/database/executions";
 import { readDatabase } from "~/database/open";
 import { marblesExecutions } from "~/database/tables";
 import { stateDatabase } from "~/layout";
-import type { Context } from "~/lib/definitions/types";
 import type { Engine } from "~/lib/engine";
 import type { ExecutionRun } from "~/lib/executions";
 import type { ExecutionStore } from "~/lib/executions/store";
@@ -54,11 +54,11 @@ it("writes a run when it is queued, before it starts, and when it settles", asyn
   await until(() => started.length === 1);
 
   const stored = async (id: string) => {
-    const run = await storedExecution(state, id);
-    if (!run) {
+    const record = await storedExecution(state, id);
+    if (!record) {
       throw new Error(`${id} is not stored`);
     }
-    return run;
+    return record;
   };
   expect(await stored(first.id)).toMatchObject({
     correlation: { moduleId: "notes" },
@@ -190,20 +190,20 @@ it("records a running run's observations one at a time, beside its record, and k
   await engine.start();
   const launched = await engine.launch("program", {});
   const live = await vi.waitFor(() => {
-    const run = engine.executions.get(launched.id);
-    expect(run?.observations.at(-1)).toMatchObject({
+    const record = engine.executions.get(launched.id);
+    expect(record?.observations.at(-1)).toMatchObject({
       id: "call-1",
       status: "complete",
     });
-    return run;
+    return record;
   });
   expect(live?.observations.map(({ id, status }) => `${id}:${status}`)).toEqual(
     ["call-0:running", "call-2:running", "call-1:complete"]
   );
   const running = await vi.waitFor(async () => {
-    const run = await storedExecution(state, launched.id);
-    expect(run?.revision).toBe(live?.revision);
-    return run;
+    const record = await storedExecution(state, launched.id);
+    expect(record?.revision).toBe(live?.revision);
+    return record;
   });
   expect(running).toMatchObject({
     revision: live?.revision,
@@ -291,15 +291,15 @@ it("prunes only settled runs, records the gap first, and drops a workflow's Run 
   );
   await until(() => started.includes("held"));
   const storedIds = async () =>
-    (await readStoredRuns(state, "test")).map((run) => run.id);
+    (await readStoredRuns(state, "test")).map((entry) => entry.id);
   expect(await storedIds()).toContain(flow.id);
   expect(existsSync(join(state, "output", `${flow.id}.jsonl`))).toBe(true);
 
   const removed = await engine.executions.prune(
     [flow.id, held.id, "rn-unknown"],
-    (run) => run.correlation.moduleId ?? "host"
+    (entry) => entry.correlation.moduleId ?? "host"
   );
-  expect(removed.map((run) => run.id)).toEqual([flow.id]);
+  expect(removed.map((entry) => entry.id)).toEqual([flow.id]);
   expect(engine.executions.get(flow.id)).toBeUndefined();
   expect(engine.executions.get(held.id)?.status).toBe("running");
   expect(await storedExecution(state, flow.id)).toBeUndefined();
@@ -334,11 +334,13 @@ it("subscribes with a snapshot and every change after, reconcilable by revision"
 
   const seen = new Map<string, ExecutionRun>();
   const updates: ExecutionRun[] = [];
-  const { snapshot, unsubscribe } = await engine.executions.subscribe((run) => {
-    updates.push(run);
-  });
-  for (const run of snapshot) {
-    seen.set(run.id, run);
+  const { snapshot, unsubscribe } = await engine.executions.subscribe(
+    (entry) => {
+      updates.push(entry);
+    }
+  );
+  for (const entry of snapshot) {
+    seen.set(entry.id, entry);
   }
   const second = await engine.launch("step", 2);
   await second.result;
@@ -347,26 +349,26 @@ it("subscribes with a snapshot and every change after, reconcilable by revision"
   await (await engine.launch("step", 4)).result;
 
   let duplicates = 0;
-  for (const run of updates) {
-    const known = seen.get(run.id);
-    if (known && known.revision >= run.revision) {
+  for (const entry of updates) {
+    const known = seen.get(entry.id);
+    if (known && known.revision >= entry.revision) {
       duplicates += 1;
       continue;
     }
-    seen.set(run.id, run);
+    seen.set(entry.id, entry);
   }
   expect(duplicates).toBe(0);
-  expect(updates.slice(0, 2).map((run) => run.status)).toEqual([
+  expect(updates.slice(0, 2).map((entry) => entry.status)).toEqual([
     "queued",
     "running",
   ]);
   expect(seen.size).toBe(3);
-  expect([...seen.values()].every((run) => run.status === "complete")).toBe(
+  expect([...seen.values()].every((entry) => entry.status === "complete")).toBe(
     true
   );
   const latest = engine.executions.list();
   expect(latest).toHaveLength(4);
-  const savedSecond = latest.find((run) => run.id === second.id);
+  const savedSecond = latest.find((entry) => entry.id === second.id);
   expect(savedSecond).toEqual(seen.get(second.id));
   expect(savedSecond?.progress).toEqual({ at: 2 });
   expect(savedSecond?.observations).toEqual([
@@ -444,8 +446,8 @@ it("keeps an observation's start when a task completes it without one", async ()
   });
   await engine.start();
   let first: string | undefined;
-  const subscription = await engine.executions.subscribe((run) => {
-    first ??= run.observations.find((item) => item.id === "w")?.startedAt;
+  const subscription = await engine.executions.subscribe((entry) => {
+    first ??= entry.observations.find((item) => item.id === "w")?.startedAt;
   });
   const launched = await engine.launch("save", {});
   await launched.result;
@@ -507,14 +509,14 @@ it("takes in another engine's runs and prunes when a host subscribes again", asy
   await elsewhere.result;
   const fresh = await first.executions.subscribe(() => undefined);
   fresh.unsubscribe();
-  expect(fresh.snapshot.find((run) => run.id === elsewhere.id)?.status).toBe(
-    "complete"
-  );
+  expect(
+    fresh.snapshot.find((entry) => entry.id === elsewhere.id)?.status
+  ).toBe("complete");
 
   await second.executions.prune([elsewhere.id], () => "host");
   const after = await first.executions.subscribe(() => undefined);
   after.unsubscribe();
-  expect(after.snapshot.map((run) => run.id)).not.toContain(elsewhere.id);
+  expect(after.snapshot.map((entry) => entry.id)).not.toContain(elsewhere.id);
   expect(first.executions.gaps()).toMatchObject([
     { removed: 1, scope: "host" },
   ]);
@@ -564,7 +566,7 @@ it("keeps a run's record when its cleanup fails, so pruning it again retries", a
   expect(await storedExecution(state, flow.id)).toMatchObject({
     status: "complete",
   });
-  expect((await engine.runs()).map((run) => run.id)).toContain(flow.id);
+  expect((await engine.runs()).map((entry) => entry.id)).toContain(flow.id);
 
   rmSync(file, { recursive: true });
   expect(await engine.executions.prune([flow.id], () => "host")).toHaveLength(
@@ -574,7 +576,7 @@ it("keeps a run's record when its cleanup fails, so pruning it again retries", a
     { removed: 1, scope: "host" },
   ]);
   expect(engine.executions.get(flow.id)).toBeUndefined();
-  expect((await engine.runs()).map((run) => run.id)).not.toContain(flow.id);
+  expect((await engine.runs()).map((entry) => entry.id)).not.toContain(flow.id);
 });
 
 it("accumulates retention across engines without counting the same removal twice", async () => {
@@ -621,7 +623,7 @@ it("counts each removal once when two engines prune the same runs at once", asyn
   expect(
     removed
       .flat()
-      .map((run) => run.id)
+      .map((entry) => entry.id)
       .sort()
   ).toEqual([...ids].sort());
   const reader = engineWith({ state });
@@ -637,7 +639,7 @@ it("keeps a suspended run's progress in the store the engine was handed, and non
   const store = new MemoryExecutionStore();
   const engine = engineWith({ askable: true, executionStore: store, state });
   engine.define({
-    fn: ({ ask }: Context) => ask.question({ title: "continue?" }),
+    fn: () => run.ask.question({ title: "continue?" }),
     kind: "step",
     name: "probe",
   });

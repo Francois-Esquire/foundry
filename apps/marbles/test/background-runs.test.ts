@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, resolve as resolvePath } from "node:path";
 import { Models } from "@foundry/models";
-import { step } from "@foundry.sh/marbles";
+import { run, step } from "@foundry.sh/marbles";
 import { simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, expect, it, vi } from "vitest";
@@ -39,11 +39,11 @@ async function dispatches(options: Parameters<typeof testEngine>[0] = {}) {
   return jobs;
 }
 
-function sessionOf(run: RunInfo): SessionRef {
-  if (!run.session) {
+function sessionOf(info: RunInfo): SessionRef {
+  if (!info.session) {
     throw new Error("agent run has no session");
   }
-  return run.session;
+  return info.session;
 }
 
 it("returns before a held agent finishes, then cancels it", async () => {
@@ -296,7 +296,11 @@ it("reports cancellation requested directly through the engine", async () => {
   const engine = testEngine();
   engines.push(engine);
   engine.define({
-    fn: async ({ signal }) => {
+    fn: async () => {
+      const { signal } = run;
+      if (!signal) {
+        throw new Error("missing run signal");
+      }
       await new Promise<void>((resolve) => {
         if (signal.aborted) {
           resolve();
@@ -328,9 +332,9 @@ it("reuses one registered agent step and records serializable dispatch input", a
     const jobs = new BackgroundRuns(engine, new Catalog());
     await engine.start();
     for (const prompt of ["First", "Second", "Third"]) {
-      const run = await jobs.start({ prompt, timeoutMs: 1000 });
+      const started = await jobs.start({ prompt, timeoutMs: 1000 });
       await vi.waitFor(async () =>
-        expect((await jobs.get(run.runId)).status).toBe("completed")
+        expect((await jobs.get(started.runId)).status).toBe("completed")
       );
     }
     const names = registrations.mock.calls.map(([name]) => name);
@@ -358,9 +362,9 @@ it("can register the MCP dispatcher after the engine has started", async () => {
   engines.push(engine);
   await engine.start();
   const jobs = new BackgroundRuns(engine, new Catalog());
-  const run = await jobs.start({ prompt: "Hello" });
+  const started = await jobs.start({ prompt: "Hello" });
   await vi.waitFor(async () => {
-    expect((await jobs.get(run.runId)).status).toBe("completed");
+    expect((await jobs.get(started.runId)).status).toBe("completed");
   });
   await jobs.close();
 });
@@ -426,9 +430,9 @@ it.each(["running", "suspended"] as const)(
   async (status) => {
     const state = await mkdtemp(join(tmpdir(), "marbles-background-peer-"));
     const release = Promise.withResolvers<void>();
-    const peerKeyed = step("peer-keyed").do(async ({ ask }) => {
+    const peerKeyed = step("peer-keyed").do(async () => {
       if (status === "suspended") {
-        await ask.approval({ title: "Continue?" });
+        await run.ask.approval({ title: "Continue?" });
       } else {
         await release.promise;
       }
@@ -469,7 +473,7 @@ it.each(["running", "suspended"] as const)(
         "owner after peer close"
       ).toBe(status);
       expect(
-        (await owner.runs()).find((run) => run.id === started.runId)?.status
+        (await owner.runs()).find((entry) => entry.id === started.runId)?.status
       ).toBe(status);
     } finally {
       release.resolve();

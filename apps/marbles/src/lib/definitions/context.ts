@@ -1,18 +1,17 @@
 import type { StepContext } from "@foundry/workflows/step";
 import { z } from "zod";
-import type { Bindings } from "~/lib/definitions/bindings";
+import { ambient } from "~/lib/async-context";
+import type { CommandResult, ExecOptions } from "~/lib/commands";
+import type { Bindings, ManagerArgs } from "~/lib/definitions/bindings";
 import type {
   Approval,
   ApprovalRequest,
   ArtifactDefinition,
   ArtifactFiles,
-  Ask,
-  Context,
+  ArtifactVersion,
   Question,
-  Report,
   ReportEntry,
-  Run,
-  ScopedArtifacts,
+  SessionRef,
 } from "~/lib/definitions/types";
 import { executionArgs, executionContext } from "~/lib/durable/execution";
 import {
@@ -20,8 +19,9 @@ import {
   FEED_POST_EVENT,
   feedPayload,
 } from "~/lib/feed/entry";
-import type { Frame, RunScope } from "~/lib/runs/scope";
-import { createLog } from "~/lib/shared/log";
+import { callingRun } from "~/lib/runs/calling";
+import type { Current, Frame, RunScope } from "~/lib/runs/scope";
+import type { Log, LogLevel } from "~/lib/shared/log";
 
 const ASK_NAME = "marbles.ask";
 const APPROVE = "approve";
@@ -38,10 +38,132 @@ const questionSchema = z.object({
   title: z.string().trim().min(1, "questions need a title"),
 });
 
-interface AskArgs {
+interface ActiveStepExecution {
+  readonly bindings: Bindings;
   readonly ctx: StepContext;
+  readonly cwd: string;
   readonly frame: Frame;
+  readonly managerArgs: ManagerArgs;
   readonly scope: RunScope;
+  readonly write: (value: unknown) => void;
+}
+
+function activeExecution(): ActiveStepExecution | undefined {
+  const store: Current | undefined = ambient.currentRun.get();
+  if (store?.stepContext === undefined) {
+    return undefined;
+  }
+  const fallback = {
+    ctx: store.stepContext,
+    frame: store.frame,
+    scope: store.scope,
+  };
+  const active = executionContext(fallback);
+  const write = (value: unknown) => active.ctx.write(value);
+  const managerArgs = executionArgs({
+    frame: active.frame,
+    scope: active.scope,
+    write,
+  });
+  return {
+    bindings: store.bindings,
+    ctx: active.ctx,
+    cwd: store.cwd,
+    frame: active.frame,
+    managerArgs,
+    scope: active.scope,
+    write,
+  };
+}
+
+function requireExecution(word: string): ActiveStepExecution {
+  const active = activeExecution();
+  if (active === undefined) {
+    throw new Error(
+      `${word} requires an active run; call it inside a step, schedule, monitor, or durable() block`
+    );
+  }
+  return active;
+}
+
+export function isInActiveRun(): boolean {
+  return activeExecution() !== undefined;
+}
+
+export function activeRunId(): string | null {
+  return (
+    activeExecution()?.scope.id ??
+    ambient.currentWorkflow.get()?.id ??
+    callingRun() ??
+    null
+  );
+}
+
+export function activeRunPath(): readonly string[] | null {
+  return activeExecution()?.ctx.path ?? null;
+}
+
+export function activeRunSignal(): AbortSignal | null {
+  return activeExecution()?.frame.signal ?? null;
+}
+
+export function activeRunSession(): SessionRef | null {
+  return activeExecution()?.scope.session ?? null;
+}
+
+export function activeRunCwd(): string | null {
+  return activeExecution()?.cwd ?? null;
+}
+
+export function abortActiveRun(reason?: unknown): void {
+  activeExecution()?.scope.abort(reason);
+}
+
+export function writeRunStream(value: unknown): void {
+  activeExecution()?.ctx.write(value);
+}
+
+export async function pipeRunStream<T>(
+  source: ReadableStream<T> | AsyncIterable<T>
+): Promise<void> {
+  const active = activeExecution();
+  if (active === undefined) {
+    return;
+  }
+  await active.ctx.pipe(source);
+}
+
+export function writeRunLog(
+  level: LogLevel,
+  message: string,
+  fallback?: Log
+): void {
+  const active = activeExecution();
+  if (active !== undefined) {
+    active.ctx.step.log(level, message);
+    active.bindings.log[level](message);
+    return;
+  }
+  const workflowLog = ambient.currentWorkflow.get()?.log;
+  if (workflowLog !== undefined) {
+    workflowLog[level](message);
+    return;
+  }
+  fallback?.[level](message);
+}
+
+export async function execInRun(
+  argv: readonly string[],
+  options?: ExecOptions
+): Promise<CommandResult> {
+  const active = requireExecution("run.exec()");
+  const exec = active.bindings.exec?.(active.managerArgs);
+  if (exec === undefined) {
+    throw new Error(
+      "run.exec() is not available: no commandRunner was configured on the engine"
+    );
+  }
+  return await exec(argv, options);
 }
 
 interface Answered {
@@ -71,11 +193,10 @@ function answered(resolution: unknown, mode: string): Answered {
 }
 
 async function suspendFor(
-  args: AskArgs,
   raw: z.input<typeof questionSchema>,
   correlationId?: string
 ): Promise<Answered> {
-  const { ctx, frame, scope } = executionContext(args);
+  const { ctx, frame, scope } = requireExecution(`run.ask.${raw.mode}()`);
   const parsed = questionSchema.safeParse(raw);
   if (!parsed.success) {
     throw new Error(
@@ -105,178 +226,76 @@ async function suspendFor(
   return answer;
 }
 
-function buildAsk(args: AskArgs): Ask {
+export async function askApproval(request: ApprovalRequest): Promise<Approval> {
+  const answer = await suspendFor(
+    {
+      ...request,
+      choices: [APPROVE, REJECT],
+      ...(request.key === undefined && request.grantId !== undefined
+        ? { key: request.grantId }
+        : {}),
+      mode: "approval",
+    },
+    request.grantId
+  );
   return {
-    async approval(request: ApprovalRequest): Promise<Approval> {
-      const answer = await suspendFor(
-        args,
-        {
-          ...request,
-          choices: [APPROVE, REJECT],
-          ...(request.key === undefined && request.grantId !== undefined
-            ? { key: request.grantId }
-            : {}),
-          mode: "approval",
-        },
-        request.grantId
-      );
-      return {
-        approved: answer.choice === APPROVE,
-        ...(request.grantId === undefined ? {} : { grantId: request.grantId }),
-        ...(answer.note === undefined ? {} : { note: answer.note }),
-      };
-    },
-    async question(question: Question): Promise<string> {
-      const answer = await suspendFor(args, {
-        ...(question.body === undefined ? {} : { body: question.body }),
-        ...(question.choices === undefined
-          ? {}
-          : { choices: [...question.choices] }),
-        ...(question.key === undefined ? {} : { key: question.key }),
-        mode: "question",
-        title: question.title,
-      });
-      return answer.choice;
-    },
+    approved: answer.choice === APPROVE,
+    ...(request.grantId === undefined ? {} : { grantId: request.grantId }),
+    ...(answer.note === undefined ? {} : { note: answer.note }),
   };
 }
 
-interface ReportArgs extends AskArgs {
-  readonly artifacts: () => ScopedArtifacts;
-  readonly resolveFeedMedia?: (path: string) => string;
-}
-
-function buildReport({
-  artifacts,
-  ctx,
-  frame,
-  resolveFeedMedia,
-  scope,
-}: ReportArgs): Report {
-  const post = (
-    kind: "milestone" | "result",
-    entry: ReportEntry,
-    artifact?: { readonly artifactId: string; readonly contentId: string }
-  ) => {
-    const active = executionContext({ ctx, frame, scope });
-    const { occurrence } = active.scope.claim(active.frame, "report");
-    active.ctx.emit(FEED_POST_EVENT, {
-      ...feedPayload(
-        {
-          ...(entry.body === undefined ? {} : { body: entry.body }),
-          key: entry.key ?? `${kind}:${occurrence}`,
-          kind,
-          ...(entry.media === undefined ? {} : { media: entry.media }),
-          title: entry.title,
-        },
-        resolveFeedMedia === undefined
-          ? undefined
-          : { resolveMedia: resolveFeedMedia }
-      ),
-      ...(artifact === undefined ? {} : { artifact }),
-    });
-  };
-  return {
-    async artifact(
-      definition: ArtifactDefinition,
-      files: ArtifactFiles,
-      entry?: Partial<ReportEntry>
-    ) {
-      const version = await artifacts().write(definition, files);
-      post(
-        "result",
-        { ...entry, title: entry?.title ?? definition.name },
-        { artifactId: version.artifactId, contentId: version.id }
-      );
-      return version;
-    },
-    milestone: (entry) => post("milestone", entry),
-    result: (entry) => post("result", entry),
-  };
-}
-
-export interface ContextArgs<I> {
-  readonly bindings: Bindings;
-  readonly ctx: StepContext;
-  readonly frame: Frame;
-  readonly input: I;
-  readonly scope: RunScope;
-}
-
-export function buildContext<I>({
-  bindings,
-  ctx,
-  frame,
-  input,
-  scope,
-}: ContextArgs<I>): Context<I> {
-  const write = (value: unknown) =>
-    executionContext({ ctx, frame, scope }).ctx.write(value);
-  const managerArgs = { frame, scope, write };
-  const run: Run = {
-    abort: (reason) =>
-      executionContext({ ctx, frame, scope }).scope.abort(reason),
-    get id() {
-      return executionContext({ ctx, frame, scope }).scope.id;
-    },
-    get path() {
-      return executionContext({ ctx, frame, scope }).ctx.path;
-    },
-    get session() {
-      return executionContext({ ctx, frame, scope }).scope.session;
-    },
-    get signal() {
-      return executionContext({ ctx, frame, scope }).scope.signal;
-    },
-    get stream() {
-      return executionContext({ ctx, frame, scope }).scope.stream();
-    },
-  };
-  const log = createLog((level, message) => {
-    executionContext({ ctx, frame, scope }).ctx.step.log(level, message);
-    bindings.log[level](message);
+export async function askQuestion(question: Question): Promise<string> {
+  const answer = await suspendFor({
+    ...(question.body === undefined ? {} : { body: question.body }),
+    ...(question.choices === undefined
+      ? {}
+      : { choices: [...question.choices] }),
+    ...(question.key === undefined ? {} : { key: question.key }),
+    mode: "question",
+    title: question.title,
   });
-  const askArgs = { ctx, frame, scope };
-  return {
-    get agents() {
-      return bindings.agents(executionArgs(managerArgs));
-    },
-    get artifacts() {
-      return bindings.artifacts(executionArgs(managerArgs));
-    },
-    ask: buildAsk(askArgs),
-    exec: (argv, options) => {
-      const exec = bindings.exec?.(executionArgs(managerArgs));
-      if (exec === undefined) {
-        throw new Error(
-          "ctx.exec is not available: no commandRunner was configured on the engine"
-        );
-      }
-      return exec(argv, options);
-    },
-    input,
-    log,
-    report: buildReport({
-      ...askArgs,
-      artifacts: () => bindings.artifacts(executionArgs(managerArgs)),
-      ...(bindings.resolveFeedMedia === undefined
-        ? {}
-        : { resolveFeedMedia: bindings.resolveFeedMedia }),
-    }),
-    run,
-    get sandboxes() {
-      return bindings.sandboxes(executionArgs(managerArgs));
-    },
-    get signal() {
-      return executionContext({ ctx, frame, scope }).frame.signal;
-    },
-    stream: {
-      pipe: (source) =>
-        executionContext({ ctx, frame, scope }).ctx.pipe(source),
-      write,
-    },
-    get workspaces() {
-      return bindings.workspaces(executionArgs(managerArgs));
-    },
-  };
+  return answer.choice;
+}
+
+export function postFeedEntry(
+  kind: "milestone" | "result",
+  entry: ReportEntry,
+  artifact?: { readonly artifactId: string; readonly contentId: string }
+): void {
+  const active = requireExecution(`feed.${kind}()`);
+  const { occurrence } = active.scope.claim(active.frame, "report");
+  const { resolveFeedMedia } = active.bindings;
+  active.ctx.emit(FEED_POST_EVENT, {
+    ...feedPayload(
+      {
+        ...(entry.body === undefined ? {} : { body: entry.body }),
+        key: entry.key ?? `${kind}:${occurrence}`,
+        kind,
+        ...(entry.media === undefined ? {} : { media: entry.media }),
+        title: entry.title,
+      },
+      resolveFeedMedia === undefined
+        ? undefined
+        : { resolveMedia: resolveFeedMedia }
+    ),
+    ...(artifact === undefined ? {} : { artifact }),
+  });
+}
+
+export async function postFeedArtifact(
+  definition: ArtifactDefinition,
+  files: ArtifactFiles,
+  entry?: Partial<ReportEntry>
+): Promise<ArtifactVersion> {
+  const active = requireExecution("feed.artifact()");
+  const version = await active.bindings
+    .artifacts(active.managerArgs)
+    .write(definition, files);
+  postFeedEntry(
+    "result",
+    { ...entry, title: entry?.title ?? definition.name },
+    { artifactId: version.artifactId, contentId: version.id }
+  );
+  return version;
 }

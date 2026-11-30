@@ -9,6 +9,7 @@ import { Authorization } from "@foundry/authorization";
 import { SqliteAuthorizationStore } from "@foundry/authorization/store/sqlite";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { step } from "~/authoring/builder";
+import { run } from "~/authoring/run";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseSessionStore } from "~/database/sessions";
 import type { FeedEntrySnapshot } from "~/lib/feed/read";
@@ -213,8 +214,11 @@ it("routes live answers through the real engine without suspending or replaying 
   const f = await fixture();
   let bodies = 0;
   let bridge: HarnessInteractions | undefined;
-  const coding = step("coding").do(async ({ run }) => {
+  const coding = step("coding").do(async () => {
     bodies += 1;
+    if (!(run.id && run.signal)) {
+      throw new Error("expected active run");
+    }
     return bridge?.question(
       { ...source, runId: run.id },
       {
@@ -239,7 +243,7 @@ it("routes live answers through the real engine without suspending or replaying 
     const launched = await engine.launch("coding", {});
     const entry = await f.open();
     expect(
-      (await engine.runs()).find((run) => run.id === launched.id)?.status
+      (await engine.runs()).find((item) => item.id === launched.id)?.status
     ).toBe("running");
     await engine.answer(entry.id, "Ada");
     expect(await launched.result).toEqual({

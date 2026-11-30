@@ -7,6 +7,7 @@ import { git } from "@foundry/workspaces/node/git";
 import {
   schedule as declareSchedule,
   monitor,
+  run,
   step,
   workflow,
 } from "@foundry.sh/marbles";
@@ -30,12 +31,11 @@ import type {
 import { detector, handlerResponse } from "~/lib/schedule/monitor";
 import type { TriggerStore } from "~/lib/schedule/store";
 import { MemoryTriggerStore } from "~/lib/schedule/store";
-import { createLog } from "~/lib/shared/log";
+import { createLog, type Log } from "~/lib/shared/log";
 import { isRecord, NotStorableError } from "~/state/json";
 
 import { declared, startEngine, testEngine } from "./helpers/engine";
 import { bindLaunch, launch } from "./helpers/launch";
-import { monitorContext } from "./helpers/monitor";
 import { temporaryDirectory } from "./helpers/temporary";
 
 const SHA_256_HEX_PATTERN = /^[0-9a-f]{64}$/;
@@ -56,10 +56,13 @@ let hosted: MonitorHost & { readonly triggers: TriggerStore } & Pick<
     EngineOptions,
     "root" | "state" | "workspaces"
   >;
+let hostedLog: Log;
+let hostedSignal: AbortSignal;
 
 function hostIn(root: string, state?: string) {
   const lines: string[] = [];
   const log = createLog((_level, message) => lines.push(message));
+  const { signal } = new AbortController();
   const catalogue = new Workspaces().extend(directory(), git());
   catalogues.push(catalogue);
   const stateOption = state === undefined ? {} : { state };
@@ -68,6 +71,8 @@ function hostIn(root: string, state?: string) {
       ? new MemoryTriggerStore()
       : defaultWorkspaceTriggers(state, root, "test");
   hosted = { catalogue, root, triggers, workspaces: catalogue, ...stateOption };
+  hostedLog = log;
+  hostedSignal = signal;
   bindLaunch(
     testEngine({
       print: (line) => lines.push(line),
@@ -77,7 +82,7 @@ function hostIn(root: string, state?: string) {
       ...stateOption,
     }).bindings
   );
-  return { context: monitorContext(log), lines };
+  return { lines, log, signal };
 }
 
 const detectorIn = (
@@ -88,6 +93,8 @@ const detectorIn = (
 ) =>
   detector(key, spec, handlerResponse(key, handler), {
     host: () => hosted,
+    log: hostedLog,
+    signal: hostedSignal,
     ...options,
   });
 
@@ -129,11 +136,11 @@ describe("files detector", () => {
     writeFileSync(join(root, "a.md"), "one\n");
     writeFileSync(join(root, "sub", "b.md"), "two\n");
     writeFileSync(join(root, "c.txt"), "ignored\n");
-    const { context } = hostIn(root);
+    hostIn(root);
     const { changes, contexts, handler } = recorder();
     const detect = detectorIn("m", spec, handler);
 
-    await expect(detect(context)).resolves.toEqual({ changed: true });
+    await expect(detect({})).resolves.toEqual({ changed: true });
     expect(changes[0]).toMatchObject({
       kind: "files",
       modified: [],
@@ -143,14 +150,12 @@ describe("files detector", () => {
       changes[0]?.kind === "files" && changes[0].added.map((f) => f.path)
     ).toEqual(["a.md", "sub/b.md"]);
     expect(contexts[0]?.files).toBe(changes[0]);
-    expect(contexts[0]?.input).toEqual({});
-    expect(typeof contexts[0]?.log).toBe("function");
 
-    await expect(detect(context)).resolves.toEqual({ changed: false });
+    await expect(detect({})).resolves.toEqual({ changed: false });
     expect(changes).toHaveLength(1);
 
     writeFileSync(join(root, "a.md"), "one more\n");
-    await detect(context);
+    await detect({});
     expect(changes[1]).toMatchObject({
       added: [],
       modified: [{ path: "a.md" }],
@@ -158,7 +163,7 @@ describe("files detector", () => {
     });
 
     rmSync(join(root, "sub", "b.md"));
-    await detect(context);
+    await detect({});
     const removed = changes[2]?.kind === "files" ? changes[2].removed : [];
     expect(removed).toHaveLength(1);
     expect(removed[0]?.path).toBe("sub/b.md");
@@ -170,19 +175,22 @@ describe("files detector", () => {
     const state = temporaryDirectory("marbles-mon-state-");
     writeFileSync(join(root, "a.md"), "one\n");
 
+    hostIn(root, state);
     const first = recorder();
-    await detectorIn("m", spec, first.handler)(hostIn(root, state).context);
+    await detectorIn("m", spec, first.handler)({});
     const stored = await hosted.triggers.monitorState("m");
     const files = isRecord(stored?.observed.files) ? stored.observed.files : {};
     expect(files["a.md"]).toMatch(SHA_256_HEX_PATTERN_2);
 
+    hostIn(root, state);
     const second = recorder();
     const detect = detectorIn("m", spec, second.handler);
-    await expect(detect(hostIn(root, state).context)).resolves.toEqual({
+    await expect(detect({})).resolves.toEqual({
       changed: false,
     });
     writeFileSync(join(root, "a.md"), "two\n");
-    await detect(hostIn(root, state).context);
+    hostIn(root, state);
+    await detect({});
     expect(second.changes[0]).toMatchObject({ modified: [{ path: "a.md" }] });
   });
 
@@ -192,11 +200,11 @@ describe("files detector", () => {
       mkdirSync(join(root, "empty.md"));
       writeFileSync(join(root, "a.md"), "one\n");
       symlinkSync("a.md", join(root, "link.md"));
-      const { context } = hostIn(root);
+      hostIn(root);
       const { changes, handler } = recorder();
       const detect = detectorIn("m", spec, handler);
 
-      await expect(detect(context)).resolves.toEqual({ changed: true });
+      await expect(detect({})).resolves.toEqual({ changed: true });
       expect(changes[0]).toEqual({
         added: [
           {
@@ -210,7 +218,7 @@ describe("files detector", () => {
       });
       rmSync(join(root, "empty.md"), { recursive: true });
       rmSync(join(root, "link.md"));
-      await expect(detect(context)).resolves.toEqual({
+      await expect(detect({})).resolves.toEqual({
         changed: false,
       });
     } finally {
@@ -221,8 +229,14 @@ describe("files detector", () => {
   it("runs as the registered step with an empty poll input", async () => {
     const root = temporaryDirectory("marbles-mon-");
     writeFileSync(join(root, "guide.md"), "one\n");
-    const { changes, contexts, handler } = recorder();
-    const collected = Catalog.collect([monitor("**/*.md").do(handler)]);
+    const { changes, handler } = recorder();
+    const paths: (readonly string[] | null)[] = [];
+    const collected = Catalog.collect([
+      monitor("**/*.md").do((context) => {
+        paths.push(run.path);
+        return handler(context);
+      }),
+    ]);
     hostIn(root);
     const [key] = [...collected.monitors.keys()] as [string];
     const guides = declared(collected).definitions.get(key);
@@ -235,8 +249,7 @@ describe("files detector", () => {
       added: [{ path: "guide.md" }],
       kind: "files",
     });
-    expect(contexts[0]?.input).toEqual({});
-    expect(contexts[0]?.run.path).toEqual([key]);
+    expect(paths).toEqual([[key]]);
     await expect(launch(guides)).resolves.toEqual({ changed: false });
   });
 
@@ -245,7 +258,7 @@ describe("files detector", () => {
     writeFileSync(join(root, "guide.md"), "one\n");
     const ship = step("ship")
       .input(z.object({ task: z.string() }))
-      .do(({ input }) => input.task);
+      .do((input) => input.task);
     const watched = monitor("**/*.md").do(({ files }) =>
       ship({}, { task: files?.added[0]?.path ?? "" })
     );
@@ -266,26 +279,26 @@ describe("files detector", () => {
     writeFileSync(join(root, "guide.md"), "one\n");
     const ship = step("ship")
       .input(z.object({ task: z.string() }))
-      .do(({ input }) => input.task);
+      .do((input) => input.task);
+    hostIn(root, state);
     let handled = 0;
     const detect = detectorIn("m", spec, ({ files }) => {
       handled += 1;
       return ship({}, { task: files?.added[0]?.path ?? "" });
     });
-    const { context } = hostIn(root, state);
     const expected = {
       changed: true,
       launch: { input: { task: "guide.md" }, workflow: "ship" },
     };
-    await expect(detect(context)).resolves.toEqual(expected);
+    await expect(detect({})).resolves.toEqual(expected);
     expect(await hosted.triggers.monitorState("m")).toMatchObject({
       pending: expected.launch,
     });
-    await expect(detect(context)).resolves.toEqual(expected);
+    await expect(detect({})).resolves.toEqual(expected);
     expect(handled).toBe(1);
     await hosted.triggers.clearPendingLaunch("m");
     expect((await hosted.triggers.monitorState("m"))?.pending).toBeUndefined();
-    await expect(detect(context)).resolves.toEqual({ changed: false });
+    await expect(detect({})).resolves.toEqual({ changed: false });
   });
 
   it("a tick starts the launch once, and a target that fails is not started again", async () => {
@@ -295,7 +308,7 @@ describe("files detector", () => {
     let attempts = 0;
     const ship = step("ship")
       .input(z.object({ task: z.string() }))
-      .do(({ input }) => {
+      .do((input) => {
         attempts += 1;
         throw new Error(`cannot ship ${input.task}`);
       });
@@ -401,23 +414,23 @@ describe("files detector", () => {
       writeFileSync(join(root, "guide.md"), "one\n");
       const ship = step("ship")
         .input(z.object({ task: z.string() }))
-        .do(({ input }) => input.task);
+        .do((input) => input.task);
+      hostIn(root, persisted ? state : undefined);
       let handled = 0;
       const detect = detectorIn("m", spec, ({ files }) => {
         handled += 1;
         return ship({}, { task: files?.added[0]?.path ?? "" });
       });
-      const { context } = hostIn(root, persisted ? state : undefined);
       await hosted.triggers.forgetMonitor("m");
       const expected = {
         changed: true,
         launch: { input: { task: "guide.md" }, workflow: "ship" },
       };
-      await expect(detect(context)).resolves.toEqual(expected);
-      await expect(detect(context)).resolves.toEqual(expected);
+      await expect(detect({})).resolves.toEqual(expected);
+      await expect(detect({})).resolves.toEqual(expected);
       expect(handled).toBe(1);
       await hosted.triggers.clearPendingLaunch("m");
-      await expect(detect(context)).resolves.toEqual({ changed: false });
+      await expect(detect({})).resolves.toEqual({ changed: false });
       expect(handled).toBe(1);
     }
   );
@@ -507,7 +520,7 @@ describe("files detector", () => {
     const a = step("a").do(() => 1);
     const b = step("b")
       .input(z.object({ a: z.number() }))
-      .do(({ input }) => input.a);
+      .do((input) => input.a);
     const watched = monitor("**/*.md").do(() => b({ a: a({}) }));
     const collected = Catalog.collect([a, b, watched]);
     hostIn(root);
@@ -549,11 +562,11 @@ describe("http detector", () => {
       kind: "http",
       url: "https://example.test/releases",
     };
-    const { context } = hostIn("/nowhere");
+    hostIn("/nowhere");
     const { changes, contexts, handler } = recorder();
     const detect = detectorIn("r", spec, handler, { fetch });
 
-    await expect(detect(context)).resolves.toEqual({ changed: true });
+    await expect(detect({})).resolves.toEqual({ changed: true });
     expect(changes[0]).toEqual({
       current: { tags: ["v1"] },
       kind: "http",
@@ -566,9 +579,9 @@ describe("http detector", () => {
     });
     expect(contexts[0]).not.toHaveProperty("files");
 
-    await expect(detect(context)).resolves.toEqual({ changed: false });
+    await expect(detect({})).resolves.toEqual({ changed: false });
 
-    await detect(context);
+    await detect({});
     expect(changes[1]).toMatchObject({
       current: { tags: ["v1", "v2"] },
       previous: { tags: ["v1"] },
@@ -585,18 +598,18 @@ describe("http detector", () => {
       json("a"),
     ]);
     const spec: MonitorSpec = { kind: "http", url: "https://example.test" };
-    const { context, lines } = hostIn("/nowhere");
+    const { lines } = hostIn("/nowhere");
     const { changes, handler } = recorder();
     const detect = detectorIn("r", spec, handler, { fetch });
 
-    await detect(context);
-    await expect(detect(context)).resolves.toEqual({ changed: false });
-    await expect(detect(context)).resolves.toEqual({ changed: false });
+    await detect({});
+    await expect(detect({})).resolves.toEqual({ changed: false });
+    await expect(detect({})).resolves.toEqual({ changed: false });
     expect(lines).toEqual([
       "[monitor] r poll failed: Error: HTTP 401 from https://example.test; check the credentials its request sends",
       "[monitor] r poll failed: Error: offline",
     ]);
-    await expect(detect(context)).resolves.toEqual({ changed: false });
+    await expect(detect({})).resolves.toEqual({ changed: false });
     expect(changes).toHaveLength(1);
   });
 
@@ -614,12 +627,12 @@ describe("http detector", () => {
           () => new Response(body),
           () => new Response(body),
         ]);
-        const { context } = hostIn("/nowhere", state);
+        hostIn("/nowhere", state);
         const { changes, handler } = recorder();
         const detect = detectorIn("r", httpSpec(), handler, { fetch });
 
-        await expect(detect(context)).resolves.toEqual({ changed: true });
-        await expect(detect(context)).resolves.toEqual({ changed: false });
+        await expect(detect({})).resolves.toEqual({ changed: true });
+        await expect(detect({})).resolves.toEqual({ changed: false });
         expect(changes).toEqual([
           expect.objectContaining({ current: seen, kind: "http" }),
         ]);
@@ -630,7 +643,7 @@ describe("http detector", () => {
 
   it("keeps what the handler saw when the launch it asks for cannot be kept, and never hands it the change again", async () => {
     const { fetch } = stub([json({ n: 1 }), json({ n: 1 })]);
-    const { context } = hostIn(
+    const { log, signal } = hostIn(
       "/nowhere",
       temporaryDirectory("marbles-mon-state-")
     );
@@ -642,11 +655,11 @@ describe("http detector", () => {
         handled += 1;
         return Promise.resolve({ input: { at: 1n }, workflow: "ship" });
       },
-      { fetch, host: () => hosted }
+      { fetch, host: () => hosted, log, signal }
     );
 
-    await expect(detect(context)).rejects.toThrow(NotStorableError);
-    await expect(detect(context)).resolves.toEqual({ changed: false });
+    await expect(detect({})).rejects.toThrow(NotStorableError);
+    await expect(detect({})).resolves.toEqual({ changed: false });
     expect(handled).toBe(1);
     expect(await hosted.triggers.monitorState("r")).toMatchObject({
       observed: { current: { n: 1 } },
@@ -663,23 +676,23 @@ describe("http detector", () => {
       json("a"),
     ]);
     const spec: MonitorSpec = { kind: "http", url: "https://example.test" };
-    const { context } = hostIn("/nowhere");
+    hostIn("/nowhere");
     const { changes, contexts, handler } = recorder();
     const detect = detectorIn("r", spec, handler, { fetch });
 
-    await detect(context);
-    await expect(detect(context)).resolves.toEqual({ changed: true });
+    await detect({});
+    await expect(detect({})).resolves.toEqual({ changed: true });
     expect(changes[1]).toMatchObject({ current: "a", status: 500 });
     expect(contexts[1]?.response?.status).toBe(500);
-    await expect(detect(context)).resolves.toEqual({ changed: false });
-    await expect(detect(context)).resolves.toEqual({ changed: true });
+    await expect(detect({})).resolves.toEqual({ changed: false });
+    await expect(detect({})).resolves.toEqual({ changed: true });
     expect(changes[2]).toMatchObject({ status: 200 });
   });
 
   it("sends the monitor's request, calling a function at every poll", async () => {
     const { fetch, calls } = stub([json("a"), json("a")]);
     const spec: MonitorSpec = { kind: "http", url: "https://example.test" };
-    const { context } = hostIn("/nowhere");
+    hostIn("/nowhere");
     const { handler } = recorder();
     let polls = 0;
     const detect = detectorIn("r", spec, handler, {
@@ -690,8 +703,8 @@ describe("http detector", () => {
       },
     });
 
-    await detect(context);
-    await detect(context);
+    await detect({});
+    await detect({});
     expect(polls).toBe(2);
     expect(
       calls.map((call) => new Headers(call.headers).get("X-Token"))
@@ -720,9 +733,9 @@ describe("http detector", () => {
       kind: "http",
       url: "https://example.test/logo",
     };
-    const { context } = hostIn("/nowhere");
+    hostIn("/nowhere");
     const { changes, contexts, handler } = recorder();
-    await detectorIn("r", spec, handler, { fetch })(context);
+    await detectorIn("r", spec, handler, { fetch })({});
 
     expect(changes[0]?.kind === "http" && changes[0].current).toEqual({
       bytes: 6,

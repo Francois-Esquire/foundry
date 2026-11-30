@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WorkflowDefinition } from "@foundry.sh/marbles";
-import { step, workflow } from "@foundry.sh/marbles";
+import { run, step, workflow } from "@foundry.sh/marbles";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { Engine } from "~/lib/engine";
@@ -56,16 +56,16 @@ function incrementing() {
   const paths: string[][] = [];
   const add = step("add")
     .input(z.object({ n: z.number() }))
-    .do(({ input, run }) => {
-      paths.push([...run.path]);
+    .do((input) => {
+      paths.push([...(run.path ?? [])]);
       return input.n + 1;
     });
   const plusOne = workflow("plus-one")
     .input(z.object({ n: z.number() }))
-    .do(({ input }) => add({}, { n: input.n }));
+    .do((input) => add({}, { n: input.n }));
   const sum = step("sum")
     .input(z.object({ a: z.number(), b: z.number() }))
-    .do(({ input }) => input.a + input.b);
+    .do((input) => input.a + input.b);
   return { paths, plusOne, sum };
 }
 
@@ -124,7 +124,7 @@ describe("a workflow locked inside another", () => {
     const both = Promise.withResolvers<void>();
     const wait = step("wait")
       .input(z.object({ label: z.string() }))
-      .do(async ({ input }) => {
+      .do(async (input) => {
         arrived.push(input.label);
         if (arrived.length === 2) {
           both.resolve();
@@ -134,10 +134,10 @@ describe("a workflow locked inside another", () => {
       });
     const waiting = workflow("waiting")
       .input(z.object({ label: z.string() }))
-      .do(({ input }) => wait({}, { label: input.label }));
+      .do((input) => wait({}, { label: input.label }));
     const joined = step("join")
       .input(z.object({ a: z.string(), b: z.string() }))
-      .do(({ input }) => `${input.a}+${input.b}`);
+      .do((input) => `${input.a}+${input.b}`);
     const outer = workflow("side-by-side", () =>
       joined.parallel({
         a: waiting({}, { label: "left" }),
@@ -157,16 +157,16 @@ describe("a workflow locked inside another", () => {
     });
     const shout = step("shout")
       .input(z.object({ text: z.string() }))
-      .do(({ input }) => input.text.toUpperCase());
+      .do((input) => input.text.toUpperCase());
     const greet = workflow("greet")
       .input(z.object({ name: z.string() }))
-      .do(({ input }) => {
+      .do((input) => {
         order.push(`setup ${input.name}`);
         return shout({}, { text: `hi ${input.name}` });
       });
     const wrap = step("wrap")
       .input(z.object({ greeting: z.string() }))
-      .do(({ input }) => `[${input.greeting}]`);
+      .do((input) => `[${input.greeting}]`);
     const outer = workflow("greeting", () =>
       wrap({ greeting: greet({ name: fetchName() }) })
     );
@@ -194,7 +194,7 @@ describe("a workflow locked inside another", () => {
     const pong: WorkflowDefinition = workflow("pong").do(() => ping());
     const countdown = step("countdown")
       .input(z.object({ n: z.number() }))
-      .do(async ({ input }): Promise<number> => {
+      .do(async (input): Promise<number> => {
         if (input.n === 0) {
           return 0;
         }
@@ -204,7 +204,7 @@ describe("a workflow locked inside another", () => {
       "counting"
     )
       .input(z.object({ n: z.number() }))
-      .do(({ input }) => countdown({}, { n: input.n }));
+      .do((input) => countdown({}, { n: input.n }));
     const engine = await engineFor();
 
     await expect(engine.execute(selfish, {})).rejects.toThrow(SELF_NESTED);
@@ -218,10 +218,10 @@ describe("a workflow locked inside another", () => {
     const paths: string[] = [];
     for (const nested of [false, true]) {
       let calls = 0;
-      const flaky = step(`flaky-${String(nested)}`).do(({ run }): string => {
+      const flaky = step(`flaky-${String(nested)}`).do((): string => {
         calls += 1;
         if (nested) {
-          paths.push(run.path.join("."));
+          paths.push((run.path ?? []).join("."));
         }
         if (calls === 1) {
           throw new Error("first call fails");
@@ -232,7 +232,7 @@ describe("a workflow locked inside another", () => {
       const parent = step(`retrying-${String(nested)}`)
         .config({ retry: { maxAttempts: 2 } })
         .input(z.object({ value: z.string() }))
-        .do(({ input }) => input.value);
+        .do((input) => input.value);
       const outer = workflow(`retried-${String(nested)}`, () =>
         parent({ value: nested ? holder() : flaky() })
       );
@@ -258,10 +258,10 @@ describe("a workflow locked inside another", () => {
     const named = step("named").do(() => "text");
     const words = step("words")
       .input(z.object({ text: z.string() }))
-      .do(({ input }) => input.text);
+      .do((input) => input.text);
     const typed = workflow("typed")
       .input(z.object({ n: z.number() }))
-      .do(({ input }) => plusOne({}, { n: input.n }));
+      .do((input) => plusOne({}, { n: input.n }));
     expect(() => {
       typed({ n: plusOne({}, { n: 1 }) });
       sum({ a: typed({}, { n: 1 }), b: typed({}, { n: 2 }) });
@@ -276,10 +276,10 @@ describe("a workflow locked inside another", () => {
     const leaf = step("leaf").do(() => "child-value");
     const body = step("body")
       .input(z.object({ label: z.string() }))
-      .do(({ input }) => `ran:${input.label}`);
+      .do((input) => `ran:${input.label}`);
     const inner = workflow("reserved-input")
       .input(z.object({ $workflow: z.string() }))
-      .do(({ input }) => body({}, { label: input.$workflow }));
+      .do((input) => body({}, { label: input.$workflow }));
     expect(() => inner({ $workflow: leaf() })).toThrow(RESERVED_WORKFLOW_CHILD);
 
     const outer = workflow("literal-reserved", () =>
@@ -303,20 +303,20 @@ describe("a nested workflow's run", () => {
     });
     const approve = step("approve")
       .input(z.object({ prepared: z.string(), state: z.string() }))
-      .do(async ({ ask, input }) => {
+      .do(async (input) => {
         counts.approve += 1;
-        const { approved } = await ask.approval({ title: "Ship it?" });
+        const { approved } = await run.ask.approval({ title: "Ship it?" });
         return `${input.state} ${input.prepared}: ${approved ? "shipped" : "held"}`;
       });
     const gate = workflow("gate")
       .input(z.object({ state: z.string() }))
-      .do(({ input }) => {
+      .do((input) => {
         counts.setup += 1;
         return approve({ prepared: prep() }, { state: input.state });
       });
     const report = step("report")
       .input(z.object({ outcome: z.string() }))
-      .do(({ input }) => `report ${input.outcome}`);
+      .do((input) => `report ${input.outcome}`);
     const release = workflow("release", () =>
       report({ outcome: gate({ state: before() }) })
     );
@@ -353,7 +353,7 @@ describe("a nested workflow's run", () => {
     const question = await openQuestion(feedOne.read);
     await vi.waitFor(async () =>
       expect(
-        (await one.runs()).find((run) => run.id === launched.id)?.status
+        (await one.runs()).find((entry) => entry.id === launched.id)?.status
       ).toBe("suspended")
     );
     await one.dispose();
@@ -370,13 +370,13 @@ describe("a nested workflow's run", () => {
       state,
     });
     expect(
-      (await two.runs()).find((run) => run.id === launched.id)?.status
+      (await two.runs()).find((entry) => entry.id === launched.id)?.status
     ).toBe("suspended");
     await two.answer(question.id, "approve");
     await vi.waitFor(async () => {
-      const run = (await two.runs()).find((each) => each.id === launched.id);
-      expect(run?.status).toBe("complete");
-      expect(run?.output).toBe("report ready prepared: shipped");
+      const record = (await two.runs()).find((each) => each.id === launched.id);
+      expect(record?.status).toBe("complete");
+      expect(record?.output).toBe("report ready prepared: shipped");
     });
     expect(first.counts).toEqual({ approve: 1, before: 0, prep: 0, setup: 1 });
   });
@@ -395,15 +395,15 @@ describe("a nested workflow's run", () => {
       });
       const second = step("sequence-second")
         .input(z.object({ value: z.number() }))
-        .do(({ input }) => {
+        .do((input) => {
           secondCalls += 1;
           return input.value * 3;
         });
-      const sequence = step("sequence-body").do(async ({ ask }) => {
+      const sequence = step("sequence-body").do(async () => {
         parentCalls += 1;
         const prior = await first.run();
         const result = await second.run(prior);
-        await ask.approval({ title: "Keep saved result?" });
+        await run.ask.approval({ title: "Keep saved result?" });
         return { prior, result };
       });
       return workflow("sequential-output", () => sequence());
@@ -421,7 +421,7 @@ describe("a nested workflow's run", () => {
     const question = await openQuestion(feedOne.read);
     await vi.waitFor(async () =>
       expect(
-        (await one.runs()).find((run) => run.id === launched.id)?.status
+        (await one.runs()).find((entry) => entry.id === launched.id)?.status
       ).toBe("suspended")
     );
     await one.dispose();
@@ -442,9 +442,9 @@ describe("a nested workflow's run", () => {
     });
     await two.answer(question.id, "approve");
     await vi.waitFor(async () => {
-      const run = (await two.runs()).find((each) => each.id === launched.id);
-      expect(run?.status).toBe("complete");
-      expect(run?.output).toEqual({ prior: { value: 7 }, result: 21 });
+      const record = (await two.runs()).find((each) => each.id === launched.id);
+      expect(record?.status).toBe("complete");
+      expect(record?.output).toEqual({ prior: { value: 7 }, result: 21 });
     });
     expect({ firstCalls, parentCalls, secondCalls }).toEqual({
       firstCalls: 1,
@@ -459,7 +459,7 @@ describe("a nested workflow's run", () => {
     const slow = step("slow")
       .input(z.object({ ready: z.string() }))
       .do(
-        ({ signal }) =>
+        () =>
           new Promise<string>((resolve, reject) => {
             attempts += 1;
             if (attempts > 1) {
@@ -467,7 +467,8 @@ describe("a nested workflow's run", () => {
               return;
             }
             started.resolve();
-            signal.addEventListener("abort", () => reject(signal.reason), {
+            const { signal } = run;
+            signal?.addEventListener("abort", () => reject(signal.reason), {
               once: true,
             });
           })
@@ -480,7 +481,7 @@ describe("a nested workflow's run", () => {
     const inner = workflow("inner", () => slow({ ready: prepare() }));
     const shell = step("shell")
       .input(z.object({ value: z.string() }))
-      .do(({ input }) => input.value.toUpperCase());
+      .do((input) => input.value.toUpperCase());
     const paused = workflow("paused", () => shell({ value: inner() }));
     const engine = await engineFor({ collect: [paused] });
 
@@ -489,7 +490,7 @@ describe("a nested workflow's run", () => {
     expect(engine.pause(launched.id, "paused.value", "hold")).toBe(true);
     await vi.waitFor(async () =>
       expect(
-        (await engine.runs()).find((run) => run.id === launched.id)?.status
+        (await engine.runs()).find((entry) => entry.id === launched.id)?.status
       ).toBe("suspended")
     );
     await engine.resume(launched.id, "paused.value");
@@ -502,10 +503,11 @@ describe("a nested workflow's run", () => {
     const started = Promise.withResolvers<void>();
     let aborted = false;
     const hang = step("hang").do(
-      ({ signal }) =>
+      () =>
         new Promise<string>((_resolve, reject) => {
           started.resolve();
-          signal.addEventListener(
+          const { signal } = run;
+          signal?.addEventListener(
             "abort",
             () => {
               aborted = true;
@@ -518,7 +520,7 @@ describe("a nested workflow's run", () => {
     const inner = workflow("hanging", () => hang());
     const shell = step("hang-shell")
       .input(z.object({ value: z.string() }))
-      .do(({ input }) => input.value);
+      .do((input) => input.value);
     const cancelledOuter = workflow("cancelled-outer", () =>
       shell({ value: inner() })
     );
@@ -535,10 +537,11 @@ describe("a nested workflow's run", () => {
     const started = Promise.withResolvers<void>();
     let aborted = false;
     const hang = step("sibling-hang").do(
-      ({ signal }) =>
+      () =>
         new Promise<string>((_resolve, reject) => {
           started.resolve();
-          signal.addEventListener(
+          const { signal } = run;
+          signal?.addEventListener(
             "abort",
             () => {
               aborted = true;
@@ -555,7 +558,7 @@ describe("a nested workflow's run", () => {
     });
     const both = step("both")
       .input(z.object({ a: z.string(), b: z.string() }))
-      .do(({ input }) => input.a + input.b);
+      .do((input) => input.a + input.b);
     const outer = workflow("failing-parallel", () =>
       both.parallel({ a: inner(), b: failing() })
     );
@@ -571,14 +574,15 @@ it("resumes an explicit suspension inside a nested workflow after restart", asyn
   let calls = 0;
   let started = Promise.withResolvers<void>();
   const declare = () => {
-    const work = step("restart-work").do(({ signal }) => {
+    const work = step("restart-work").do(() => {
       calls += 1;
       if (calls > 1) {
         return "resumed";
       }
       started.resolve();
+      const { signal } = run;
       return new Promise<string>((_resolve, reject) => {
-        signal.addEventListener("abort", () => reject(signal.reason), {
+        signal?.addEventListener("abort", () => reject(signal.reason), {
           once: true,
         });
       });
@@ -586,7 +590,7 @@ it("resumes an explicit suspension inside a nested workflow after restart", asyn
     const inner = workflow("restart-inner", () => work());
     const output = step("restart-output")
       .input(z.object({ value: z.string() }))
-      .do(({ input }) => input.value);
+      .do((input) => input.value);
     return workflow("restart-outer", () => output({ value: inner() }));
   };
   const firstDef = declare();
@@ -597,7 +601,7 @@ it("resumes an explicit suspension inside a nested workflow after restart", asyn
   expect(first.pause(launched.id, "restart-outer.value", "hold")).toBe(true);
   await vi.waitFor(async () => {
     expect(
-      (await first.runs()).find((run) => run.id === launched.id)?.status
+      (await first.runs()).find((entry) => entry.id === launched.id)?.status
     ).toBe("suspended");
   });
   await first.dispose();
@@ -607,7 +611,7 @@ it("resumes an explicit suspension inside a nested workflow after restart", asyn
   await second.resume(launched.id, "restart-outer.value");
   await vi.waitFor(async () => {
     expect(
-      (await second.runs()).find((run) => run.id === launched.id)
+      (await second.runs()).find((entry) => entry.id === launched.id)
     ).toMatchObject({ output: "resumed", status: "complete" });
   });
 });

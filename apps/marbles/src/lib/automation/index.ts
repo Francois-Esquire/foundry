@@ -98,10 +98,10 @@ export class AutomationService {
     this.#registry = options.registry;
     this.#store = options.store;
     const poll: StepFn<z.infer<typeof monitorInput>, Detection> = async (
-      context
+      input
     ) => {
       await this.#refresh();
-      const { error, record } = this.#loaded.get(context.input.id) ?? {};
+      const { error, record } = this.#loaded.get(input.id) ?? {};
       if (error !== undefined || !(record?.enabled && record.source)) {
         return { changed: false };
       }
@@ -116,8 +116,8 @@ export class AutomationService {
         () => ({ input: record.input ?? null, workflow: record.workflow }),
         { fetch: noRedirects }
       );
-      const input: MonitorInput = {};
-      return await body({ ...context, input });
+      const empty: MonitorInput = {};
+      return await body(empty);
     };
     this.#registry.define({
       fn: poll,

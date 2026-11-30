@@ -8,8 +8,8 @@ const reviewer = agent({
 
 export const summarizeCodebaseStep = step("summarize-codebase")
   .describe("A short, read-only codebase orientation for a product teammate.")
-  .do(async ({ agents }) => {
-    const session = await agents.session(reviewer);
+  .do(async () => {
+    const session = await reviewer.session();
     const reply = await session.generate(
       [
         "Summarize this codebase for a product teammate in at most 400 words. Explain its purpose, main apps and packages, how they fit together, and where to start reading.",

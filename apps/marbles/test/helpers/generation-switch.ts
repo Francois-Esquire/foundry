@@ -41,12 +41,12 @@ function moduleText(
   return [
     'import { appendFileSync, existsSync } from "node:fs";',
     "export default { pools: { default: 1 } };",
-    'import { step } from "@foundry.sh/marbles";',
+    'import { run, step } from "@foundry.sh/marbles";',
     `const note = (what) => appendFileSync(${JSON.stringify(fixture.log)}, what + " " + process.pid + "\\n");`,
     holds,
-    `export const asking = step("asking").do(async ({ ask }) => {
+    `export const asking = step("asking").do(async () => {
   note("asking");
-  return await ask.question({ title: "Go on?", choices: ["yes", "no"] });
+  return await run.ask.question({ title: "Go on?", choices: ["yes", "no"] });
 });`,
     `export const revision = ${String(revision)};`,
     "",

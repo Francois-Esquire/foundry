@@ -319,12 +319,12 @@ describe("workspace-scoped prompt resolution", () => {
       model: "claude-code/opus",
       prompt: prompt`Use $tdd on @container-only.ts.`,
     });
-    const run = step("in-sandbox").do(async ({ agents, sandboxes }) => {
-      const started = await sandboxes.start(box);
-      const session = await agents.session(worker, { sandbox: started });
+    const inSandbox = step("in-sandbox").do(async () => {
+      const started = await sandbox.start(box);
+      const session = await worker.session({ sandbox: started });
       return (await session.generate("Go.")).text;
     });
-    engine.define(run);
+    engine.define(inSandbox);
     await engine.start();
     const out = await engine.run("in-sandbox", undefined);
     expect(out).toContain("Use /tdd on @container-only.ts.");

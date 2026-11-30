@@ -7,7 +7,7 @@ import { Models } from "@foundry/models";
 import { createQueueClient } from "@foundry/queue/client";
 import type { Containers } from "@foundry/sandbox";
 import { createSchedulerClient } from "@foundry/scheduling/client";
-import { step, workflow } from "@foundry.sh/marbles";
+import { run, step, workflow } from "@foundry.sh/marbles";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Engine } from "~/lib/engine";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
@@ -90,8 +90,8 @@ describe("portable Engine execution", () => {
       engines.push(engine);
       expect(fetchSpy).not.toHaveBeenCalled();
 
-      const runStep = step("greet").do(async (ctx) => {
-        const result = await ctx.exec(["echo", "hello"]);
+      const runStep = step("greet").do(async () => {
+        const result = await run.exec(["echo", "hello"]);
         return `ok:${result.stdout.trim()}`;
       });
       const wf = workflow("portable-wf").do(() => runStep());

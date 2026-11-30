@@ -12,6 +12,7 @@ import { sql } from "drizzle-orm";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { step } from "~/authoring/builder";
 import { agent } from "~/authoring/resources";
+import { run } from "~/authoring/run";
 import type { MarblesDatabase } from "~/database/open";
 import { initializeDatabase, openDatabase } from "~/database/open";
 import { DatabaseSessionStore } from "~/database/sessions";
@@ -113,12 +114,12 @@ async function started(options: Parameters<typeof startEngine>[0] = {}) {
 
 it("records one fact per turn, attributed to the run, its root definition, and the step it ran in", async () => {
   const reviewer = agent({ name: "reviewer", prompt: "Review." });
-  const nested = step("nested").do(async ({ agents }) => {
-    const session = await agents.session(reviewer);
+  const nested = step("nested").do(async () => {
+    const session = await reviewer.session();
     return (await session.generate("nested turn")).text;
   });
-  const outer = step("outer").do(async ({ agents }) => {
-    const session = await agents.session(reviewer);
+  const outer = step("outer").do(async () => {
+    const session = await reviewer.session();
     await session.generate("first");
     await session.generate("second");
     return await nested.run();
@@ -181,11 +182,15 @@ it("a replayed one-turn call records nothing new; a turn run again records once 
   let gate = new Promise<void>(() => undefined);
   let release: () => void = () => undefined;
   let attempts = 0;
-  const review = step("review").do(async ({ agents, signal }) => {
+  const review = step("review").do(async () => {
     attempts += 1;
     await reviewer.generate("one-turn call");
-    const session = await agents.session(reviewer);
+    const session = await reviewer.session();
     await session.generate("session turn");
+    const { signal } = run;
+    if (!signal) {
+      throw new Error("expected active run signal");
+    }
     await Promise.race([
       gate,
       new Promise((_, reject) => {
@@ -445,8 +450,8 @@ it("a second turn whose usage cannot be saved leaves a marker, so the first turn
   const usageStore = await failingUsage((write) => write === 2);
   const warnings: string[] = [];
   const reviewer = agent({ name: "reviewer", prompt: "Review." });
-  const two = step("two").do(async ({ agents }) => {
-    const session = await agents.session(reviewer);
+  const two = step("two").do(async () => {
+    const session = await reviewer.session();
     await session.generate("first");
     await session.generate("second");
     return "done";
@@ -488,8 +493,8 @@ it("when the fact and its marker both fail, a new engine over the same disk find
   const sessions = state;
   const reviewer = agent({ name: "reviewer", prompt: "Review." });
   let sessionId = "";
-  const two = step("two").do(async ({ agents }) => {
-    const session = await agents.session(reviewer);
+  const two = step("two").do(async () => {
+    const session = await reviewer.session();
     sessionId = session.ref.id;
     await session.generate("first");
     await session.generate("second");
@@ -541,9 +546,9 @@ it("when the fact and its marker both fail, a new engine over the same disk find
     usage: records,
     workspaceId: "test",
   });
-  const run = snapshot.runs.find((item) => item.id === launched.id);
-  expect(run?.usage).toMatchObject({ turns: 1, unattributed: 1 });
-  expect(costLabel(run?.usage)).toBe(
+  const entry = snapshot.runs.find((item) => item.id === launched.id);
+  expect(entry?.usage).toMatchObject({ turns: 1, unattributed: 1 });
+  expect(costLabel(entry?.usage)).toBe(
     "$2.00 reported · may be incomplete: 1 unattributed turn"
   );
   expect(
@@ -698,8 +703,8 @@ it("a transcript that failed to read is read again at the same stamp, keeps only
 it("an unreadable or missing transcript a settled run names is owned by nothing: its total, and every other, says it may be incomplete instead of restoring the surviving price as whole", async () => {
   const reviewer = agent({ name: "reviewer", prompt: "Review." });
   let sessionId = "";
-  const two = step("two").do(async ({ agents }) => {
-    const session = await agents.session(reviewer);
+  const two = step("two").do(async () => {
+    const session = await reviewer.session();
     sessionId = session.ref.id;
     await session.generate("first");
     await session.generate("second");
@@ -728,8 +733,8 @@ it("an unreadable or missing transcript a settled run names is owned by nothing:
     unowned: 1,
   });
   const snapshot = snapshotOf(second, records, await second.runs());
-  const run = snapshot.runs.find((item) => item.id === launched.id);
-  expect(costLabel(run?.usage)).toBe(
+  const entry = snapshot.runs.find((item) => item.id === launched.id);
+  expect(costLabel(entry?.usage)).toBe(
     "$2.00 reported · may be incomplete: 1 unreadable usage record"
   );
   expect(
@@ -870,8 +875,8 @@ it("a direct turn in a session a workflow only continued is not claimed by the o
   const ready = new Promise<void>((resolve) => {
     opened = resolve;
   });
-  const continues = step("continues").do(async ({ agents }) => {
-    await agents.session(helper, continued ? { session: continued } : {});
+  const continues = step("continues").do(async () => {
+    await helper.session(continued ? { session: continued } : {});
     opened();
     await gate;
     return "no compute";
@@ -903,9 +908,9 @@ it("a direct turn in a session a workflow only continued is not claimed by the o
   });
   expect(found).not.toHaveProperty("runId");
   const snapshot = snapshotOf(second, records, await second.runs());
-  const run = snapshot.runs.find((item) => item.id === launched.id);
-  expect(run?.usage).toMatchObject({ turns: 0, unattributed: 1 });
-  expect(costLabel(run?.usage)).toBe(
+  const entry = snapshot.runs.find((item) => item.id === launched.id);
+  expect(entry?.usage).toMatchObject({ turns: 0, unattributed: 1 });
+  expect(costLabel(entry?.usage)).toBe(
     "unknown · 1 unattributed turn may belong here"
   );
   expect(snapshot.usage?.outsideRuns).toMatchObject({
@@ -926,14 +931,14 @@ it("a saved marker's own attribution goes to the recovered leaf, which replaces 
   const ready = new Promise<void>((resolve) => {
     opened = resolve;
   });
-  const continues = step("continues").do(async ({ agents }) => {
-    await agents.session(helper, continued ? { session: continued } : {});
+  const continues = step("continues").do(async () => {
+    await helper.session(continued ? { session: continued } : {});
     opened();
     await gate;
     return "no compute";
   });
-  const computes = step("computes").do(async ({ agents }) => {
-    const session = await agents.session(helper);
+  const computes = step("computes").do(async () => {
+    const session = await helper.session();
     await session.generate("only its marker saves");
     await session.generate("saved");
     return "done";
@@ -1059,7 +1064,7 @@ it("attributes a run's turn only on per-turn proof, a one-turn call's message, n
     },
     session: "run-session",
   };
-  const run: ReconciledRun = {
+  const reconciledRun: ReconciledRun = {
     active: false,
     createdAt: Date.now() - 60_000,
     definition: "flow",
@@ -1087,7 +1092,7 @@ it("attributes a run's turn only on per-turn proof, a one-turn call's message, n
   );
   const { facts, unreadable } = await evidence.unrecorded(
     { ...NO_RECORDS, facts: [later] },
-    [run],
+    [reconciledRun],
     "ws"
   );
   expect(unreadable).toEqual({ runs: new Map(), unowned: 0 });
@@ -1116,7 +1121,7 @@ it("attributes a run's turn only on per-turn proof, a one-turn call's message, n
   const recording = await turn("opened", Date.now());
   const live = await running.unrecorded(
     NO_RECORDS,
-    [{ ...run, active: true, status: "running" }],
+    [{ ...reconciledRun, active: true, status: "running" }],
     "ws"
   );
   expect(live.facts.map((fact) => fact.sessionId).sort()).toEqual([
@@ -1174,8 +1179,8 @@ it("a turn the host takes directly in a session a run opened is not claimed by t
   const helper = agent({ name: "helper", prompt: "Help." });
   const wait = gated();
   let ref: SessionRef | undefined;
-  const opens = step("opens").do(async ({ agents }) => {
-    const session = await agents.session(helper);
+  const opens = step("opens").do(async () => {
+    const session = await helper.session();
     ({ ref } = session);
     await session.generate("saved in the run");
     wait.opened();
@@ -1208,9 +1213,9 @@ it("a turn the host takes directly in a session a run opened is not claimed by t
   expect(found).not.toHaveProperty("runId");
   expect(found?.tokens?.total).toBeGreaterThan(0);
   const snapshot = snapshotOf(second, records, await second.runs());
-  const run = snapshot.runs.find((item) => item.id === launched.id);
-  expect(run?.usage).toMatchObject({ missing: 0, turns: 1, unattributed: 1 });
-  expect(run?.steps[0]?.usage?.direct).toMatchObject({
+  const entry = snapshot.runs.find((item) => item.id === launched.id);
+  expect(entry?.usage).toMatchObject({ missing: 0, turns: 1, unattributed: 1 });
+  expect(entry?.steps[0]?.usage?.direct).toMatchObject({
     turns: 1,
     unattributed: 1,
   });
@@ -1226,8 +1231,8 @@ it("a workflow continuing another workflow's session keeps its unrecorded turn: 
   const wait = gated();
   let ref: SessionRef | undefined;
   let failing = false;
-  const creator = step("creator").do(async ({ agents }) => {
-    const session = await agents.session(helper);
+  const creator = step("creator").do(async () => {
+    const session = await helper.session();
     ({ ref } = session);
     await session.generate("saved");
     failing = true;
@@ -1236,11 +1241,11 @@ it("a workflow continuing another workflow's session keeps its unrecorded turn: 
     await wait.gate;
     return "created";
   });
-  const consumer = step("consumer").do(async ({ agents }) => {
+  const consumer = step("consumer").do(async () => {
     if (!ref) {
       throw new Error("no session to continue");
     }
-    const session = await agents.session(helper, { session: ref });
+    const session = await helper.session({ session: ref });
     await session.generate("the consumer's turn, fact and marker both fail");
     return "consumed";
   });
@@ -1299,9 +1304,9 @@ it("a direct session a workflow continues in another engine, whose fact and mark
   const wait = gated();
   let ref: SessionRef | undefined;
   const consumer = () =>
-    step("consumer").do(async ({ agents }) => {
+    step("consumer").do(async () => {
       if (ref) {
-        const session = await agents.session(helper, { session: ref });
+        const session = await helper.session({ session: ref });
         await session.generate(
           "the workflow's turn, fact and marker both fail"
         );
@@ -1422,9 +1427,9 @@ it("a direct session a workflow continues in another engine, whose fact and mark
       after.facts.find((fact) => fact.turnId === lostTurn?.id)
     ).toMatchObject({ scope: "unattributed" });
     const settledSnapshot = snapshotOf(settled, after, await settled.runs());
-    const run = settledSnapshot.runs.find((item) => item.id === consuming.id);
-    expect(run?.usage).toMatchObject({ turns: 0, unattributed: 1 });
-    expect(costLabel(run?.steps[0]?.usage?.inclusive)).toBe(
+    const entry = settledSnapshot.runs.find((item) => item.id === consuming.id);
+    expect(entry?.usage).toMatchObject({ turns: 0, unattributed: 1 });
+    expect(costLabel(entry?.steps[0]?.usage?.inclusive)).toBe(
       "unknown · 1 unattributed turn may belong here"
     );
     expect(labelOf(settledSnapshot, "consumer")).toBe(
@@ -1442,15 +1447,15 @@ it("a session one settled run names, which a workflow in another engine continue
   let ref: SessionRef | undefined;
   const define = () => [
     helper,
-    step("producer").do(async ({ agents }) => {
-      const session = await agents.session(helper);
+    step("producer").do(async () => {
+      const session = await helper.session();
       ({ ref } = session);
       await session.generate("the producer's saved turn");
       return "produced";
     }),
-    step("consumer").do(async ({ agents }) => {
+    step("consumer").do(async () => {
       if (ref) {
-        const session = await agents.session(helper, { session: ref });
+        const session = await helper.session({ session: ref });
         await session.generate(
           "the consumer's turn, fact and marker both fail"
         );
@@ -1516,8 +1521,8 @@ it("a session one settled run names, which a workflow in another engine continue
     expect(workflowLabel("producer")).toBe(
       "unknown · 1 turn unpriced · may be incomplete: 1 unreadable usage record"
     );
-    const run = snapshot.runs.find((item) => item.id === producing.id);
-    expect(run?.usage).toMatchObject({ turns: 1, unreadable: 1 });
+    const entry = snapshot.runs.find((item) => item.id === producing.id);
+    expect(entry?.usage).toMatchObject({ turns: 1, unreadable: 1 });
     expect(costLabel(snapshot.usage?.outsideRuns)).toBe(
       "unknown · 1 unreadable usage record may belong here"
     );
@@ -1536,8 +1541,8 @@ it("damaged stored facts stay with the owner they are filed under: a run's with 
   const reviewer = agent({ name: "reviewer", prompt: "Review." });
   const define = () => [
     reviewer,
-    step("priced").do(async ({ agents }) => {
-      const session = await agents.session(reviewer);
+    step("priced").do(async () => {
+      const session = await reviewer.session();
       await session.generate("one");
       return "done";
     }),
@@ -1699,11 +1704,11 @@ it("a listing that fails on a new reader's first read still reads the named sess
     unattributed: 1,
     unreadable: 1,
   });
-  const run = snapshot.runs.find((item) => item.id === idle.id);
-  expect(costLabel(run?.usage)).toBe(
+  const entry = snapshot.runs.find((item) => item.id === idle.id);
+  expect(costLabel(entry?.usage)).toBe(
     "unknown · 1 unreadable usage record may belong here"
   );
-  expect(run?.steps[0]?.usage?.inclusive).toMatchObject({
+  expect(entry?.steps[0]?.usage?.inclusive).toMatchObject({
     turns: 0,
     unreadable: 1,
   });
@@ -1866,8 +1871,8 @@ it("a running run continuing a session recovers an earlier engine's lost turn im
   await writer.dispose();
 
   const wait = gated();
-  const continues = step("continues").do(async ({ agents }) => {
-    const session = await agents.session(helper, { session: ref });
+  const continues = step("continues").do(async () => {
+    const session = await helper.session({ session: ref });
     await session.generate("the run's own turn");
     wait.opened();
     await wait.gate;

@@ -2,8 +2,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { thisProcess } from "@foundry/lib/node/process-identity";
+import { feed, run } from "@foundry.sh/marbles";
 import { expect, it, vi } from "vitest";
-import type { Context } from "~/lib/definitions/types";
 import { testEngine, testInstances } from "./helpers/engine";
 import { storedRun } from "./helpers/stored-runs";
 
@@ -33,11 +33,16 @@ it.each(["publication", "cleanup"] as const)(
     }
     const engine = testEngine(instances);
     engine.define({
-      fn: ({ report, run }) => {
+      fn: () => {
         if (stage === "cleanup") {
+          const runId = run.id;
+          const runPath = run.path;
+          if (runId === null || runPath === null) {
+            throw new Error("expected an active run");
+          }
           engine.scopes
-            .get(run.id)
-            ?.frames.get(run.path.join("."))
+            .get(runId)
+            ?.frames.get(runPath.join("."))
             ?.opened.add({
               async close() {
                 entered.resolve();
@@ -45,7 +50,7 @@ it.each(["publication", "cleanup"] as const)(
               },
             });
         }
-        report.result({ title: "done" });
+        feed.result({ title: "done" });
         return 42;
       },
       kind: "step",
@@ -81,7 +86,7 @@ it("a start that fails leaves a suspended run as it was, for the next engine to 
   const state = await mkdtemp(join(tmpdir(), "marbles-lifecycle-"));
   const first = testEngine({ askable: true, state });
   const definition = {
-    fn: ({ ask }: Context) => ask.question({ title: "continue?" }),
+    fn: () => run.ask.question({ title: "continue?" }),
     kind: "step" as const,
     name: "probe",
   };

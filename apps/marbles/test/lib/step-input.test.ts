@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { step } from "~/authoring/builder";
 import { agent } from "~/authoring/resources";
+import { run } from "~/authoring/run";
 import { commandRunner } from "~/host/command";
 import type { SandboxHandle } from "~/lib/definitions/types";
 import type { Engine } from "~/lib/engine";
@@ -56,8 +57,8 @@ function liveIn(host: Engine, runId: string): LiveWork | undefined {
 
 describe("input to live work in a step", () => {
   it("a command started in a step takes a line of input through the step and finishes", async () => {
-    const greet = step("greet").do(async ({ exec }) => {
-      const result = await exec([process.execPath, "-e", GREETER]);
+    const greet = step("greet").do(async () => {
+      const result = await run.exec([process.execPath, "-e", GREETER]);
       return result.stdout;
     });
     engine = await startEngine({
@@ -79,7 +80,7 @@ describe("input to live work in a step", () => {
   });
 
   it("refuses input once the command has ended, and for a run that is not here", async () => {
-    const quick = step("quick").do(({ exec }) => exec(["true"]));
+    const quick = step("quick").do(() => run.exec(["true"]));
     engine = await startEngine({
       collect: [quick],
       print: () => undefined,
@@ -96,8 +97,8 @@ describe("input to live work in a step", () => {
   });
 
   it("leaving the stream does not stop the command, and input still reaches it", async () => {
-    const greet = step("greet").do(async ({ exec }) => {
-      const result = await exec([process.execPath, "-e", GREETER]);
+    const greet = step("greet").do(async () => {
+      const result = await run.exec([process.execPath, "-e", GREETER]);
       return result.stdout;
     });
     engine = await startEngine({
@@ -119,8 +120,8 @@ describe("input to live work in a step", () => {
   });
 
   it("pausing a step still stops its command, and input aimed at it is refused", async () => {
-    const greet = step("greet").do(async ({ exec }) => {
-      const result = await exec([process.execPath, "-e", GREETER]);
+    const greet = step("greet").do(async () => {
+      const result = await run.exec([process.execPath, "-e", GREETER]);
       return result.stdout;
     });
     engine = await startEngine({
@@ -185,8 +186,8 @@ describe("input to live work in a step", () => {
       { hold: ({ prompt }) => prompt.endsWith("count slowly"), root }
     );
     const reviewer = agent({ prompt: "Review." });
-    const review = step("review").do(async ({ agents }) => {
-      const session = await agents.session(reviewer);
+    const review = step("review").do(async () => {
+      const session = await reviewer.session();
       const reply = await session.generate("count slowly");
       return reply.text;
     });

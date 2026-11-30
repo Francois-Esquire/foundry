@@ -250,8 +250,8 @@ async function twoTurns(models: () => Promise<Models>) {
   const { totalOf } = await import("~/workspace/usage");
   const { costCell } = await import("~/tui/state/usage-format");
   const reviewer = agent({ name: "reviewer", prompt: "Review." });
-  const review = step("review").do(async ({ agents }) => {
-    const session = await agents.session(reviewer);
+  const review = step("review").do(async () => {
+    const session = await reviewer.session();
     await session.generate("first");
     await session.generate("second");
     return "done";

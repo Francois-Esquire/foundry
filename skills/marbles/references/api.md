@@ -8,10 +8,10 @@ triggers, observers, ambient facades, providers, and CLI commands.
 1. [Exports & Subpaths](#exports--subpaths)
 2. [Workspace Config (`defineConfig`)](#workspace-config-defineconfig)
 3. [Resources (`agent`, `prompt`, `skills`, `workspace`, `sandbox`, `artifact`)](#resources)
-4. [Steps, Workflows & Locking (`step`, `workflow`, `bail`)](#steps-workflows--locking)
-5. [Step Context](#step-context)
+4. [Steps, Workflows & Locking (`step`, `workflow`, `bail`, `durable`)](#steps-workflows--locking)
+5. [Ambient Runtime (`run` & `feed`)](#ambient-runtime-run--feed)
 6. [Triggers & Observers (`schedule`, `monitor`, `observe`)](#triggers--observers)
-7. [Ambient Facades (`runs`, `tasks`, `models`, `usage`)](#ambient-facades)
+7. [Ambient Facades (`tasks`, `models`, `usage`)](#ambient-facades)
 8. [Providers (`@foundry.sh/marbles/providers/*`)](#providers)
 9. [CLI Reference](#cli-reference)
 
@@ -21,7 +21,7 @@ triggers, observers, ambient facades, providers, and CLI commands.
 
 ### Top-level authoring entry (`@foundry.sh/marbles`)
 
-Portable, Web-standard entry point (18 runtime exports + companion TypeScript types):
+Portable, Web-standard entry point (19 runtime exports + companion TypeScript types):
 
 ```ts
 import {
@@ -30,11 +30,12 @@ import {
   bail,
   defineConfig,
   durable,
+  feed,
   models,
   monitor,
   observe,
   prompt,
-  runs,
+  run,
   sandbox,
   schedule,
   skills,
@@ -123,7 +124,8 @@ export const specialist = agent(
 );
 ```
 
-Instance methods:
+Instance methods & static helpers:
+- `reviewer.session(options?)` or `agent.session(reviewer, options?)` — open a multi-turn conversation (`{ cwd?, session?, sandbox?, maxTurns?, compaction?, authorization? }`); returns `{ generate, stream, ref, harness }`.
 - `reviewer.generate(input, options?)` — single turn on a fresh session; returns `{ text, output, usage, result? }`.
 - `reviewer.stream(input, options?)` — streaming turn (`SessionStream`).
 - `reviewer.extend({ provider?, model?, settings?, input? })` — returns a new agent preserving the same ID (settings deep-merge; `output` and arrays replace whole).
@@ -162,6 +164,8 @@ const empty = skills.none();   // start with no global/workspace skills
 
 ```ts
 export const docs = workspace({ path: "../docs" }); // relative to workspace root
+const files = await workspace.current.files();      // active workspace handle
+const loaded = await workspace.load({ path: "../docs" });
 ```
 
 Instance operations: `root`, `files()`, `entries()`, `read(fileId)`,
@@ -188,7 +192,8 @@ export const scratch = sandbox({
 
 Instance operations (lazily starts container on first call): `exec(cmd, opts?)`,
 `filesystem` (`readFile`, `writeFile`, ...), `commands`, `processes`, `services`,
-`ports`, `shell`, `volumes`, `close()`.
+`ports`, `shell`, `volumes`, `close()`. Static helpers: `sandbox.start(defOrSpec)`
+and `sandbox.open(id)`.
 
 ### `artifact`
 
@@ -199,9 +204,10 @@ export const weeklyReport = artifact({
 });
 ```
 
-Instance operations:
+Instance operations & static helpers:
 - `await weeklyReport.write({ "report.md": "# ..." }, { metadata?, replace? })` — appends a version.
 - `const latest = await weeklyReport.latest()` — `{ version, text(path), bytes(path) }` or `undefined`.
+- Static helpers: `artifact.create(...)`, `artifact.get(ref)`, `artifact.latest(ref)`, `artifact.listContents(ref)`, `artifact.getContent(versionId)`, `artifact.readFile(versionId, path)`, `artifact.readRoot(versionId)`, `artifact.write(def, files, opts?)`.
 
 ---
 
@@ -221,12 +227,12 @@ export const build = step("build")
       backoff: { kind: "exponential", initial: "2s", factor: 2, max: "30s" },
     },
   })
-  .do(async ({ input, exec }) => {
-    const res = await exec(["bun", "run", "build", "--filter", input.target], {
+  .do(async ({ target }) => {
+    const res = await run.exec(["bun", "run", "build", "--filter", target], {
       check: false,
     });
     if (res.exitCode === 2) {
-      return bail({ reason: "bad-target", target: input.target });
+      return bail({ reason: "bad-target", target });
     }
     if (res.exitCode !== 0) throw new Error(res.stderr);
     return { ok: true };
@@ -240,8 +246,8 @@ export const install = step("install")
 
 - `bail(error)` — return from `.do()` to fail the step immediately without retrying (skips output schema validation).
 - `durable([name,] work, deps?)` — retain a durable call's successful JSON value across retries, scheduled executions, and engine generations under a durable key derived from the owning callback, optional name, callback source, and `deps`.
-- Direct execution: `await build.run({ target: "marbles" })` (in-process).
-- Queueing: `await build.enqueue({ target: "marbles" }, { key? })` or `await step.enqueue("build", { target: "marbles" })`.
+- Direct execution: `await run.invoke(build, { target: "marbles" })` or `await build.run({ target: "marbles" })`.
+- Queueing: `await run.enqueue(build, { target: "marbles" }, { key? })`, `await build.enqueue(...)`, or `await step.enqueue("build", ...)`.
 
 ### `workflow` and locking
 
@@ -255,36 +261,50 @@ export const release = workflow(
   })
 );
 
-// Dynamic/parameterized setup (setup receives { input, log, run: { id } } only)
+// Dynamic/parameterized setup (receives validated input directly)
 export const deploy = workflow("deploy")
   .describe("Deploy to an environment")
   .input(z.object({ env: z.enum(["staging", "prod"]) }))
-  .do(({ input }) => push({ build: build({}, { target: input.env }) }));
+  .do((input) => push({ build: build({}, { target: input.env }) }));
 ```
 
+- Ambient workflow properties (read from the active workflow run, `null`/empty outside a workflow):
+  - `workflow.id` (`string | null`), `workflow.name` (`string | null`), `workflow.input` (`Record<string, unknown> | null`).
+  - `workflow.results.get(stepDef)` — typed latest completed output for `stepDef` (durable across crash/replay).
+  - `workflow.results.all(stepDef)` — typed array of all completed outputs when `stepDef` ran multiple times.
+  - `workflow.results.byName(name)` and `workflow.results.entries()`.
 - Default call `parent({ a: x(), b: y() })` runs children in **series** (`.series(...)`); `parent.parallel({ ... })` runs children concurrently.
 - A workflow can be locked as a child inside another workflow (`$workflow` is a reserved child key; cycles are rejected).
-- Running / queueing: `await release.run()`, `await deploy.enqueue({ env: "prod" }, { key: "prod-1" })`, `await workflow.enqueue("release")`.
+- Running / queueing: `await run.invoke(release)`, `await release.run()`, `await run.enqueue(deploy, { env: "prod" }, { key: "prod-1" })`.
 
 ---
 
-## Step Context
+## Ambient Runtime (`run` & `feed`)
 
-`step().do(async (ctx) => ...)` receives:
+Callbacks take only their own data (`step().do(input)`, `workflow().do(input)`, `schedule(...).do()`, `monitor().do({ change, files, response })`, `observe(src, event)`). Use `run` and `feed` anywhere inside steps, schedules, monitors, `durable()` blocks, or shared helper functions.
 
-| Property | Purpose |
+### `run`
+
+| Member | Outside a run | Inside a run |
+| --- | --- | --- |
+| `run.active` | `false` | `true` |
+| `run.id`, `run.path`, `run.signal`, `run.session`, `run.cwd` | `null` (failsafe; `fetch(url, { signal: run.signal })` works directly) | Live active run/frame metadata (`run.signal` aborts on run cancel or step timeout) |
+| `run.invoke(targetOrName, input?)` | Starts a fresh run on the active host | Runs as a durable child frame under the current run |
+| `run.enqueue(targetOrName, input?, opts?)` | Enqueues a background run | Enqueues a background run linked to the current run |
+| `run.get(runId)` / `run.list(query?)` | Queries run history | Queries run history |
+| `run.exec(argv, opts?)` | Throws (`requires an active run`) | Runs tracked command (`{ check?, cwd?, environment?, sandbox? }`) |
+| `run.ask.question(...)` / `run.ask.approval(...)` | Throws (`requires an active run`) | Suspends the run durably until answered |
+| `run.stream.write(v)` / `run.stream.pipe(src)` | No-op | Writes to the active run stream |
+| `run.abort(reason?)` | No-op | Aborts the active run |
+
+### `feed`
+
+| Member | Behavior |
 | --- | --- |
-| `input` | Validated literal input merged with child step outputs. |
-| `exec(argv, opts?)` | Run command (`{ check?, cwd?, environment?, sandbox? }`), returning `{ exitCode, stdout, stderr }`. Non-zero exits throw `CommandError` unless `check: false`. |
-| `agents.session(agent, opts?)` | Open a conversation (`{ cwd?, session?, sandbox?, maxTurns?, compaction?, authorization? }`). Returns `{ generate, stream, ref, harness }`. |
-| `workspaces` | `workspaces.current` and `workspaces.load(defOrPath)`. |
-| `sandboxes` | `sandboxes.start(defOrSpec)` and `sandboxes.open(id)`. |
-| `artifacts` | `write`, `create`, `get`, `latest`, `listContents`, `getContent`, `readFile`, `readRoot`. |
-| `ask` | `ask.approval({ title, body?, key?, grantId? })` → `{ approved, note? }`; `ask.question({ title, body?, choices?, key? })` → `string`. |
-| `report` | `report.milestone(entry)`, `report.result(entry)`, `report.artifact(def, files, entry?)`. |
-| `log`, `stream` | `log(...args)` / `.debug/.info/.warn/.error`; `stream.write(val)`, `stream.pipe(iterable)`. |
-| `signal` | `AbortSignal` for custom I/O (`fetch(url, { signal })`). |
-| `run` | `{ id, path, session, signal, stream, abort(reason?) }`. |
+| `feed.milestone(entry)` | Emits a Feed milestone entry for the active run (throws outside a run). |
+| `feed.result(entry)` | Emits a Feed result entry for the active run (throws outside a run). |
+| `feed.artifact(def, files, entry?)` | Writes an artifact version and posts a linked Feed result entry (throws outside a run). |
+| `feed.log(...args)` / `.debug/.info/.warn/.error` | Logs to the active step/workflow run, falling back safely to host logging outside a run. |
 
 ---
 
@@ -330,20 +350,22 @@ export const apiWatch = monitor("https://status.example.com/health")
 
 ### `observe`
 
-Subscribe to workspace events emitted by `workflow`, `agent`, `artifact`,
-`sandbox`, `workspace`, or `tasks`:
+Subscribe to workspace events emitted by `workflow`, `run`, `agent`, `artifact`,
+`sandbox`, `workspace`, or `tasks`. Observers run lightweight by default
+(`run.active === false`, `run.id === null`); call `durable(...)`, `run.invoke(...)`,
+or `run.enqueue(...)` inside an observer to start a durable run:
 
 ```ts
 export const onRunChange = observe(
-  workflow,
+  run,
   (event) => {
-    if (event.type === "run.updated") {
-      console.log(event.run.id, event.run.status);
+    if (event.type === "run.completed") {
+      feed.log("completed", event.runId);
     }
   },
   {
     name: "audit-runs",        // optional if exported as a named const
-    types: ["run.updated"],    // optional event-type filter
+    types: ["run.completed"],  // optional event-type filter
     timeout: 5_000,            // optional ms timeout per invocation
   }
 );
@@ -352,13 +374,6 @@ export const onRunChange = observe(
 ---
 
 ## Ambient Facades
-
-### `runs`
-
-```ts
-const active = await runs.list({ name: "release", status: ["queued", "running"] });
-const one = active[0] ? await runs.get(active[0].id) : null;
-```
 
 ### `tasks`
 

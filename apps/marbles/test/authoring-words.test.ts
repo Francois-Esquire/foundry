@@ -104,7 +104,7 @@ describe("step().exec(command, options)", () => {
     root = await realpath(await mkdtemp(join(tmpdir(), "marbles-exec-")));
     const where = step("where-in")
       .input(z.object({ dir: z.string(), greeting: z.string() }))
-      .exec("sh -c 'pwd; printf %s \"$GREETING\"'", ({ input }) => ({
+      .exec("sh -c 'pwd; printf %s \"$GREETING\"'", (input) => ({
         cwd: input.dir,
         environment: { GREETING: input.greeting },
       }));
@@ -189,10 +189,10 @@ describe("locking a leaf", () => {
   it("still asks for the input a definition requires", () => {
     const greet = step("needs-input")
       .input(z.object({ name: z.string() }))
-      .do(({ input }) => input.name);
+      .do((input) => input.name);
     const review = step("needs-child")
       .input(z.object({ code: z.string() }))
-      .do(({ input }) => input.code);
+      .do((input) => input.code);
     const typeOnly = () => {
       // @ts-expect-error a definition with required input cannot lock with nothing
       greet();

@@ -6,6 +6,7 @@ import { thisProcess } from "@foundry/lib/node/process-identity";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { step } from "~/authoring/builder";
 import { agent } from "~/authoring/resources";
+import { run } from "~/authoring/run";
 import type { Engine } from "~/lib/engine";
 import { bindMock } from "../helpers/bindings";
 import { startEngine } from "../helpers/engine";
@@ -47,7 +48,7 @@ it("a retiring engine finishes its running run untouched, and the next engine an
   const linger = Promise.withResolvers<void>();
   let lingered = 0;
   const release = step("release").do(
-    async ({ ask }) => (await ask.approval({ title: "Ship?" })).approved
+    async () => (await run.ask.approval({ title: "Ship?" })).approved
   );
   const lingerStep = step("linger").do(async () => {
     lingered += 1;
@@ -103,13 +104,13 @@ it("a run paused on a retiring engine, resumed there, runs on the next one with 
   };
   const reviewer = agent({ prompt: "Review." });
   const sessionIds: string[] = [];
-  const review = step("review").do(async ({ agents, signal }) => {
-    const session = await agents.session(reviewer);
+  const review = step("review").do(async () => {
+    const session = await reviewer.session();
     sessionIds.push(session.ref.id);
     const answer = await session.generate("look at the tests");
     if (sessionIds.length === 1) {
       await new Promise((resolve) =>
-        signal.addEventListener("abort", resolve, { once: true })
+        run.signal?.addEventListener("abort", resolve, { once: true })
       );
     }
     return answer.text;
@@ -154,7 +155,7 @@ it("a run paused on a retiring engine, resumed there, runs on the next one with 
 it("cancels a suspended run, and closes its question, from an engine that never ran it", async () => {
   const state = join(root, "state");
   const release = step("release").do(
-    async ({ ask }) => (await ask.approval({ title: "Ship?" })).approved
+    async () => (await run.ask.approval({ title: "Ship?" })).approved
   );
   const old = await generation({ collect: [release] });
   const launched = await old.engine.launch<boolean>("release", {});

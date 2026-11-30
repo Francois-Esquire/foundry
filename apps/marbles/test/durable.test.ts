@@ -4,8 +4,10 @@ import { createQueueClient } from "@foundry/queue/client";
 import { Tasks } from "@foundry/tasks";
 import {
   agent,
+  artifact,
   durable,
   monitor,
+  run,
   schedule,
   step,
   workflow,
@@ -173,7 +175,7 @@ it("retains values across history pruning, database reopen, and overlapping engi
   expect(values).toEqual([{ count: 1 }, { count: 1 }]);
   expect(calls, "one persisted computation").toBe(1);
   await first.executions.prune(
-    first.executions.list().map((run) => run.id),
+    first.executions.list().map((entry) => entry.id),
     () => "test"
   );
   await Promise.all([first.dispose(), second.dispose()]);
@@ -276,7 +278,7 @@ it("recovers an interrupted computation after its process is killed", async () =
   const log = join(home.path, "computations");
   const entered = join(home.path, "entered");
   const helper = resolve(import.meta.dirname, "fixtures/durable-process.ts");
-  const run = (hold: boolean) => {
+  const launchProcess = (hold: boolean) => {
     const child = spawn(
       [
         process.execPath,
@@ -294,7 +296,7 @@ it("recovers an interrupted computation after its process is killed", async () =
     home.track(child.pid, false);
     return child;
   };
-  const first = run(true);
+  const first = launchProcess(true);
   try {
     await vi.waitFor(
       () => {
@@ -308,7 +310,7 @@ it("recovers an interrupted computation after its process is killed", async () =
     await first.exited;
   }
   for (const stage of ["recovery", "saved result reuse"]) {
-    const next = run(false);
+    const next = launchProcess(false);
     const output = new Response(next.stdout).text();
     const errors = new Response(next.stderr).text();
     try {
@@ -526,37 +528,35 @@ it("surviving waiter can use captured helpers in the durable execution", async (
   const joined = Promise.withResolvers();
   const gate = Promise.withResolvers();
   let callers = 0;
-  const definition = step("shared-exec").do(
-    ({ exec, agents, artifacts, run }) => {
-      callers += 1;
-      if (callers === 2) {
-        joined.resolve();
-      }
-      return durable(async () => {
-        entered.resolve();
-        await gate.promise;
-        const session = await agents.session(
-          agent({
-            model: CODEX.model,
-            prompt: "Reply.",
-            provider: CODEX.provider,
-          })
-        );
-        await session.generate("ok");
-        const version = await artifacts.create({
-          entries: { "note.txt": "ok" },
-          name: "durable-note",
-          type: "text/plain",
-        });
-        const command = await exec(["printf", "ok"]);
-        return {
-          metadata: version.metadata,
-          runId: run.id,
-          stdout: command.stdout,
-        };
-      });
+  const definition = step("shared-exec").do(() => {
+    callers += 1;
+    if (callers === 2) {
+      joined.resolve();
     }
-  );
+    return durable(async () => {
+      entered.resolve();
+      await gate.promise;
+      const session = await agent.session(
+        agent({
+          model: CODEX.model,
+          prompt: "Reply.",
+          provider: CODEX.provider,
+        })
+      );
+      await session.generate("ok");
+      const version = await artifact.create({
+        entries: { "note.txt": "ok" },
+        name: "durable-note",
+        type: "text/plain",
+      });
+      const command = await run.exec(["printf", "ok"]);
+      return {
+        metadata: version.metadata,
+        runId: run.id,
+        stdout: command.stdout,
+      };
+    });
+  });
   const engine = regressionEngine({ pools: { default: { limit: 2 } } });
   engine.define(definition);
   await engine.start();

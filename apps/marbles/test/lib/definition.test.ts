@@ -4,7 +4,6 @@ import { z } from "zod";
 import { step, workflow } from "~/authoring/builder";
 import { Catalog } from "~/authoring/catalog";
 import { isLockedNode } from "~/lib/definitions";
-import { createLog } from "~/lib/shared/log";
 import { declared } from "../helpers/engine";
 
 const ALREADY_REGISTERED = /already registered/;
@@ -32,10 +31,10 @@ describe("definitions and locking", () => {
   it("locks into a node with children and literal input", () => {
     const leaf = step()
       .input(z.object({ target: z.string() }))
-      .do(({ input }) => input.target);
+      .do((input) => input.target);
     const parent = step()
       .input(z.object({ findings: z.string(), flag: z.boolean() }))
-      .do(({ input }) => input);
+      .do((input) => input);
     const node = parent.parallel(
       { findings: leaf({}, { target: "." }) },
       { flag: true }
@@ -70,7 +69,7 @@ describe("definitions and locking", () => {
     const leaf = step().do(() => 1);
     const parent = step("publish")
       .input(z.object({ findings: z.string() }))
-      .do(({ input }) => input.findings);
+      .do((input) => input.findings);
     expect(() =>
       (parent as unknown as (c: object) => unknown)({ other: leaf({}) })
     ).toThrow(UNDECLARED_CHILD);
@@ -88,7 +87,7 @@ describe("definitions and locking", () => {
     const inner = workflow("inner", step().do(() => 1)({}));
     const parent = step()
       .input(z.object({ a: z.number() }))
-      .do(({ input }) => input.a);
+      .do((input) => input.a);
     const node = parent({ a: inner({}) });
     expect(
       node.children.map(([key, child]) => [key, child.definition])
@@ -103,13 +102,7 @@ describe("definitions and locking", () => {
     const fromBuilder = workflow("c")
       .input(z.object({ task: z.string() }))
       .do(() => leaf({}));
-    expect(
-      await fromTree.setup({
-        input: {},
-        log: createLog(() => undefined),
-        run: { id: "run" },
-      })
-    ).toBe(tree);
+    expect(await fromTree.setup({})).toBe(tree);
     expect(fromFn.setup).toBeDefined();
     expect(fromBuilder.setup).toBeDefined();
     expect(fromBuilder.input).toBeDefined();
@@ -128,14 +121,14 @@ describe("definitions and locking", () => {
           target: z.string().default("."),
         })
       )
-      .do(({ input }) => input.target);
+      .do((input) => input.target);
     const count = step().do(() => 1);
     const publish = step()
       .input(z.object({ exitCode: z.number(), findings: z.string() }))
-      .do(({ input }) => input);
+      .do((input) => input);
     const coerce = step()
       .input(z.object({ n: z.string().transform(Number) }))
-      .do(({ input }) => input.n);
+      .do((input) => input.n);
 
     review({});
     const chain = review({ branch: implement({}, { task: "t" }) });
@@ -169,7 +162,7 @@ describe("definitions and locking", () => {
       .describe("A typed step")
       .input(z.object({ n: z.number() }))
       .output(z.string())
-      .do(({ input }) => String(input.n));
+      .do((input) => String(input.n));
     expect(def.description).toBe("A typed step");
     expect(def.input).toBeDefined();
     expect(def.output).toBeDefined();

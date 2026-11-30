@@ -98,13 +98,13 @@ describe("Engine", () => {
     const text = z.object({ text: z.string() });
     const shout = step()
       .input(text)
-      .do(({ input }) => input.text.toUpperCase());
+      .do((input) => input.text.toUpperCase());
     const join = step()
       .input(z.object({ a: z.string(), b: z.string() }))
-      .do(({ input }) => `${input.a}${input.b}`);
+      .do((input) => `${input.a}${input.b}`);
     const twice = workflow("twice")
       .input(text)
-      .do(({ input }) =>
+      .do((input) =>
         join({ a: shout({}, input), b: shout({}, { text: "!" }) })
       );
     const engine = await startEngine({ collect: [twice], print });

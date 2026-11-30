@@ -27,9 +27,9 @@ it("loads a workspace with a .env.schema file and runs it with the Marbles proce
   const source = join(dir, "marbles.ts");
   await writeFile(
     source,
-    `import { step } from "@foundry.sh/marbles";
-export const read = step("read").do(async ({ exec }) => {
-  const { stdout } = await exec(["sh", "-c", 'printf %s "$MARBLES_TEST_VALUE:$MARBLES_TEST_SCHEMA_ONLY"']);
+    `import { run, step } from "@foundry.sh/marbles";
+export const read = step("read").do(async () => {
+  const { stdout } = await run.exec(["sh", "-c", 'printf %s "$MARBLES_TEST_VALUE:$MARBLES_TEST_SCHEMA_ONLY"']);
   return stdout;
 });
 `

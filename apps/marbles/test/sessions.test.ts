@@ -40,8 +40,8 @@ describe("sessions kept in the Marbles database", () => {
     const reviewer = agent({ prompt: "Review." });
     const ask = step("ask")
       .input(text)
-      .do(async ({ agents, input }) => {
-        const session = await agents.session(reviewer, {
+      .do(async (input) => {
+        const session = await reviewer.session({
           session: { id: "nightly" },
         });
         await session.generate(input.text);
@@ -73,8 +73,8 @@ describe("sessions kept in the Marbles database", () => {
     const chatty = agent({ prompt: "Talk." });
     const ask = step("ask")
       .input(text)
-      .do(async ({ agents, input }) => {
-        const session = await agents.session(chatty, {
+      .do(async (input) => {
+        const session = await chatty.session({
           compaction: {
             keepTokens: 20,
             model: { contextWindow: 400, id: "opus", maxOutputTokens: 50 },

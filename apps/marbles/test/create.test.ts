@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { agent, step } from "@foundry.sh/marbles";
+import { agent, step, workspace } from "@foundry.sh/marbles";
 import { expect, it } from "vitest";
 import { z } from "zod";
 import { Catalog } from "~/authoring/catalog";
@@ -115,7 +115,7 @@ it("runs deterministic steps without any provider", async () => {
     bindLaunch(engine.bindings);
     const count = step("count")
       .input(z.object({ text: z.string() }))
-      .do(({ input }) => input.text.length);
+      .do((input) => input.text.length);
     await expect(launch(count, { text: "hello" })).resolves.toBe(5);
   } finally {
     await engine.dispose();
@@ -160,10 +160,10 @@ it("builds an engine over the instances a host hands in", async () => {
   const engine = new Engine({ ...instances, root, workspaceId: "ws" });
   const reviewer = agent({ prompt: "Review." });
   engine.define(
-    step("review").do(async ({ agents, workspaces: seen }) => {
-      const session = await agents.session(reviewer);
+    step("review").do(async () => {
+      const session = await reviewer.session();
       await session.generate("Look.");
-      return { root: seen.current.root, session: session.ref.id };
+      return { root: workspace.current.root, session: session.ref.id };
     })
   );
   try {
@@ -192,8 +192,8 @@ it("runs model-free work without provider configuration, and refuses a session w
   await mkdir(stateRoot);
   const reviewer = agent({ prompt: "Review." });
   const count = step("count").do(() => 1);
-  const review = step("review").do(async ({ agents }) => {
-    const session = await agents.session(reviewer);
+  const review = step("review").do(async () => {
+    const session = await reviewer.session();
     return (await session.generate("Look.")).text;
   });
   const engine = createEngine({

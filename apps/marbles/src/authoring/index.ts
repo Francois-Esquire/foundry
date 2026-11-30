@@ -58,19 +58,22 @@ export type {
   AgentSettings,
   Agents,
   Approval,
+  ApprovalRequest,
   ArtifactDefinition,
   ArtifactInstance,
   ArtifactRef,
   ArtifactVersion,
   ArtifactWriteOptions,
   Ask,
-  Context,
   DeferredAgent,
+  Feed,
   FilesSandbox,
   ImageSandbox,
   LatestArtifact,
   LoadedWorkspace,
+  Question,
   Report,
+  ReportEntry,
   Run,
   SandboxDefinition,
   Sandboxes,
@@ -108,9 +111,15 @@ export type {
   Weekday,
 } from "~/lib/schedule/triggers";
 export type { Log, LogLevel } from "~/lib/shared/log";
+export type {
+  ResultTarget,
+  WorkflowExport,
+  WorkflowResults,
+} from "./builder";
 export { step, workflow } from "./builder";
 export type { MarblesConfig, PoolConfig } from "./config";
 export { defineConfig } from "./config";
+export { feed } from "./feed";
 export type { AgentSpec, DefineAgent } from "./instances";
 export type {
   Enqueued,
@@ -123,8 +132,8 @@ export { models } from "./models";
 export type { ObserveOptions, Observer } from "./observe";
 export { observe } from "./observe";
 export { agent, artifact, sandbox, skills, workspace } from "./resources";
-export type { RunReads } from "./runs";
-export { runs } from "./runs";
+export type { RunApi, RunReads } from "./run";
+export { run } from "./run";
 export { tasks } from "./tasks";
 export type {
   CallbackScheduleBuilder,

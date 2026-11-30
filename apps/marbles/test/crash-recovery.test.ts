@@ -27,10 +27,10 @@ function phase(home: TestHome, name: string, body: string): string {
   writeFileSync(
     script,
     `import { Catalog } from ${JSON.stringify(join(SRC, "authoring/catalog.ts"))};
-import { step } from ${JSON.stringify(join(SRC, "authoring/index.ts"))};
+import { run, step } from ${JSON.stringify(join(SRC, "authoring/index.ts"))};
 import { testEngine } from ${JSON.stringify(join(HELPERS, "engine.ts"))};
-const hold = step("hold").do(async ({ exec }) => {
-  await exec(["sleep", "300"]);
+const hold = step("hold").do(async () => {
+  await run.exec(["sleep", "300"]);
   return "done";
 });
 const lines = [];

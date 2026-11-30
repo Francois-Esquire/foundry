@@ -40,7 +40,7 @@ async function host(options: TestEngineOptions) {
     prompt: "Help with tasks.",
   });
   engine.define({
-    fn: ({ input }: { readonly input: { readonly n: number } }) => input.n + 1,
+    fn: (input: { readonly n: number }) => input.n + 1,
     kind: "step",
     name: "next",
   });

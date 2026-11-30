@@ -486,8 +486,8 @@ test("the tarball installs and shares the library registry with the CLI", async 
 import { step, workflow } from "@foundry.sh/marbles";
 import { z } from "zod";
 const named = z.object({ name: z.string() });
-const greet = step("packed-greet").input(named).do(({ input }) => ({ greeting: \`Hello \${input.name}\` }));
-export const packedWorkflow = workflow("packed-workflow").input(named).do(({ input }) => greet({}, { name: input.name }));
+const greet = step("packed-greet").input(named).do((input) => ({ greeting: \`Hello \${input.name}\` }));
+export const packedWorkflow = workflow("packed-workflow").input(named).do((input) => greet({}, { name: input.name }));
 `
     );
     writeFileSync(
@@ -495,7 +495,7 @@ export const packedWorkflow = workflow("packed-workflow").input(named).do(({ inp
       `
 import { step } from "@foundry.sh/marbles";
 import { z } from "zod";
-step("typed").input(z.object({ text: z.string() })).do(({ input }) => input.text.length);
+step("typed").input(z.object({ text: z.string() })).do((input) => input.text.length);
 // @ts-expect-error Step names must be strings.
 step(123);
 `
@@ -781,9 +781,9 @@ console.log(nested.text, "|", typeof PromptError === "function");
     writeFileSync(
       join(authoring, "inventory.ts"),
       `
-import { step } from "@foundry.sh/marbles";
+import { step, workspace } from "@foundry.sh/marbles";
 
-export const inventory = step("inventory").do(async ({ workspaces }) => ({ paths: (await workspaces.current.files()).map((file) => file.path) }));
+export const inventory = step("inventory").do(async () => ({ paths: (await workspace.current.files()).map((file) => file.path) }));
 `
     );
     const standaloneHome = testHome();

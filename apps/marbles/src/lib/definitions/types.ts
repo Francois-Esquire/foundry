@@ -211,6 +211,7 @@ interface AgentCalls<DEFAULT extends Output.Output> {
     input: TurnInput,
     options?: TurnOptions<OUTPUT>
   ): Promise<SessionReply<OUTPUT>>;
+  session(options?: SessionOptions): Promise<Session<DEFAULT>>;
   stream<OUTPUT extends Output.Output = DEFAULT>(
     input: TurnInput,
     options?: TurnOptions<OUTPUT>
@@ -418,6 +419,10 @@ export interface Report {
   result(entry: ReportEntry): void;
 }
 
+export interface Feed extends Report {
+  readonly log: Log;
+}
+
 export interface Stream {
   pipe<T>(source: ReadableStream<T> | AsyncIterable<T>): Promise<void>;
   write(value: unknown): void;
@@ -425,30 +430,13 @@ export interface Stream {
 
 export interface Run {
   abort(reason?: unknown): void;
-  readonly id: string;
-  readonly path: readonly string[];
-  readonly session: SessionRef;
-  readonly signal: AbortSignal;
-  readonly stream: ReadableStream<unknown>;
-}
-
-export interface Context<I = Record<string, never>> {
-  readonly agents: Agents;
-  readonly artifacts: ScopedArtifacts;
+  readonly active: boolean;
   readonly ask: Ask;
+  readonly cwd: string | null;
   readonly exec: Exec;
-  readonly input: I;
-  readonly log: Log;
-  readonly report: Report;
-  readonly run: Run;
-  readonly sandboxes: Sandboxes;
-  readonly signal: AbortSignal;
+  readonly id: string | null;
+  readonly path: readonly string[] | null;
+  readonly session: SessionRef | null;
+  readonly signal: AbortSignal | null;
   readonly stream: Stream;
-  readonly workspaces: ScopedWorkspaces;
-}
-
-export interface SetupContext<I> {
-  readonly input: I;
-  readonly log: Log;
-  readonly run: { readonly id: string };
 }

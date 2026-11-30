@@ -9,7 +9,7 @@ import { z } from "zod";
 import { step } from "~/authoring/builder";
 import { Catalog } from "~/authoring/catalog";
 import { observe } from "~/authoring/observe";
-import { runs } from "~/authoring/runs";
+import { run } from "~/authoring/run";
 import type { InstanceRuntime, Scope } from "~/authoring/runtime";
 import {
   captureScope,
@@ -330,7 +330,7 @@ describe("every place an engine calls an author's code", () => {
       output: probingSchema(seen.output),
     };
     const parent: StepRecord = {
-      fn: ({ input }) => (input as { inner: unknown }).inner,
+      fn: (input) => (input as { inner: unknown }).inner,
       kind: "step",
       name: "parent",
     };
@@ -502,8 +502,8 @@ describe("load-time routing and cross-workspace isolation", () => {
         await expect(tasks.list()).rejects.toThrow(
           "workspace ws-a: tasks is not available while its source loads"
         );
-        await expect(runs.list()).rejects.toThrow(
-          "workspace ws-a: runs.list() is not available while its source loads"
+        await expect(run.list()).rejects.toThrow(
+          "workspace ws-a: run.list() is not available while its source loads"
         );
         await expect(step.enqueue("top-level-during-load")).rejects.toThrow(
           "workspace ws-a: step.enqueue() is not available while its source loads"
@@ -551,7 +551,7 @@ describe("load-time routing and cross-workspace isolation", () => {
         async () => {
           const listed = await tasks.list();
           const runtime = await instanceRuntime();
-          const runViews = await runs.list();
+          const runViews = await run.list();
           return {
             listed: listed.items.map((item) => item.title),
             runCount: runViews.length,

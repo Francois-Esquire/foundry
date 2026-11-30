@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { thisProcess } from "@foundry/lib/node/process-identity";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Context } from "~/lib/definitions/types";
+import { run } from "~/authoring/run";
 import type { Engine } from "~/lib/engine";
 import type { WorkspaceRecords } from "~/lib/events/records";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
@@ -45,7 +45,7 @@ function exitedPid(): number {
   return pid;
 }
 
-async function leftBehind(run: SeededRun): Promise<void> {
+async function leftBehind(seed: SeededRun): Promise<void> {
   const at = new Date().toISOString();
   await withExecutions(state, async (seeds) => {
     await seedExecution(seeds, {
@@ -55,7 +55,7 @@ async function leftBehind(run: SeededRun): Promise<void> {
       pool: "system",
       status: "queued",
       timestamps: { queuedAt: at, updatedAt: at },
-      ...run,
+      ...seed,
     });
   });
 }
@@ -128,7 +128,7 @@ it("lets a run in again after delivery starts, on an engine that accepts launche
 
 async function suspendedThenOrphaned(): Promise<string> {
   const definition = {
-    fn: ({ ask }: Context) => ask.question({ title: "continue?" }),
+    fn: () => run.ask.question({ title: "continue?" }),
     kind: "step" as const,
     name: "probe",
   };
@@ -167,7 +167,7 @@ it("never resumes a suspended run that was cancelled after its process exited", 
 
   const next = engineWith({ askable: true });
   next.define({
-    fn: ({ ask }: Context) => ask.question({ title: "continue?" }),
+    fn: () => run.ask.question({ title: "continue?" }),
     kind: "step",
     name: "probe",
   });

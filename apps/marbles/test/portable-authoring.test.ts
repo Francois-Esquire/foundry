@@ -173,11 +173,12 @@ describe("portable authoring and export-based registration", () => {
       "bail",
       "defineConfig",
       "durable",
+      "feed",
       "models",
       "monitor",
       "observe",
       "prompt",
-      "runs",
+      "run",
       "sandbox",
       "schedule",
       "skills",
@@ -472,11 +473,11 @@ export default defineConfig({ include: ["daily.ts"] });
       mkdirSync(dir, { recursive: true });
       writeFileSync(
         join(dir, "main.ts"),
-        `import { step } from "@foundry.sh/marbles";
+        `import { run, step } from "@foundry.sh/marbles";
 import { CommandError } from "@foundry.sh/marbles/lib";
 const boom = step("boom").exec("false");
-const inner = step("inner").do(({ run }) => run.id);
-export const check = step("check").do(async ({ run }) => {
+const inner = step("inner").do(() => run.id);
+export const check = step("check").do(async () => {
   await import(${JSON.stringify(`${distLib}?copy=2`)});
   const nestedRunId = await inner.run();
   let instanceofOk = false;

@@ -3,6 +3,7 @@ import type { StepContext, StepSpec } from "@foundry/workflows/step";
 import { Step } from "@foundry/workflows/step";
 import type { RetryPolicy } from "@foundry/workflows/types";
 import { isBail } from "@foundry/workflows/types";
+import { ambient } from "~/lib/async-context";
 import type {
   AnyDefinition,
   LockedNode,
@@ -11,7 +12,6 @@ import type {
 } from "~/lib/definitions";
 import { isLockedNode, rootLock } from "~/lib/definitions";
 import type { Bindings } from "~/lib/definitions/bindings";
-import { buildContext } from "~/lib/definitions/context";
 import { notJson, validate } from "~/lib/definitions/schema";
 import { withinDurableContext } from "~/lib/durable";
 import { asRun } from "~/lib/runs/calling";
@@ -25,6 +25,10 @@ import {
   setupCounters,
   workingDirectory,
 } from "~/lib/runs/scope";
+import {
+  createWorkflowScope,
+  type WorkflowScope,
+} from "~/lib/runs/workflow-scope";
 import { timeoutMs } from "~/lib/schedule/cadence";
 import { sha256HexSync } from "~/lib/shared/hash";
 
@@ -114,7 +118,8 @@ async function runBody(
   ctx: StepContext,
   scope: RunScope,
   bindings: Bindings,
-  nesting: Nesting
+  nesting: Nesting,
+  workflowScope?: WorkflowScope
 ): Promise<unknown> {
   const frame = scope.frame(ctx.path);
   await scope.enter(frame);
@@ -150,7 +155,13 @@ async function runBody(
         )
       )
     );
-    return "suspended" in outcome ? outcome.suspended : outcome.output;
+    if ("suspended" in outcome) {
+      return outcome.suspended;
+    }
+    if (!isBail(outcome.output)) {
+      workflowScope?.recordOutput(body.workflow, frame.path, outcome.output);
+    }
+    return outcome.output;
   }
   const { step } = body;
   const store = {
@@ -158,7 +169,15 @@ async function runBody(
     cwd: workingDirectory(scope.cwd),
     frame,
     run: (called: AnyDefinition, raw: unknown) => {
-      const pending = runChild(called, raw, ctx, scope, frame, bindings);
+      const pending = runChild(
+        called,
+        raw,
+        ctx,
+        scope,
+        frame,
+        bindings,
+        workflowScope
+      );
       frame.detached = [...frame.detached, pending];
       pending.catch(() => undefined);
       return pending;
@@ -176,8 +195,7 @@ async function runBody(
           Promise.resolve(
             withinDurableContext(
               ["step", ...scope.durablePath(frame.path)],
-              () =>
-                step.fn(buildContext({ bindings, ctx, frame, input, scope }))
+              () => step.fn(input)
             )
           )
         )
@@ -199,6 +217,9 @@ async function runBody(
     throw new Error(
       `${where} returned a value that is not JSON: ${problem}; return plain data (an ISO string for a date)`
     );
+  }
+  if (!isBail(result)) {
+    workflowScope?.recordOutput(step, frame.path, result);
   }
   return result;
 }
@@ -267,7 +288,7 @@ async function runNested(
   if (existing) {
     return await existing.run();
   }
-  const tree = await setupTree(
+  const { tree, workflowScope } = await setupTree(
     definition,
     nameOfNested(definition, key),
     input,
@@ -277,10 +298,15 @@ async function runNested(
   );
   return await ctx
     .fork(
-      materialize(tree, NESTED, scope, bindings, ctx.path, [
-        ...nesting,
-        definition,
-      ])
+      materialize(
+        tree,
+        NESTED,
+        scope,
+        bindings,
+        ctx.path,
+        [...nesting, definition],
+        workflowScope
+      )
     )
     .run();
 }
@@ -291,7 +317,8 @@ async function runChild(
   parent: StepContext,
   scope: RunScope,
   frame: Frame,
-  bindings: Bindings
+  bindings: Bindings,
+  workflowScope?: WorkflowScope
 ): Promise<unknown> {
   frame.signal.throwIfAborted();
   const { key, occurrence } = scope.claim(frame, "step.run");
@@ -313,12 +340,24 @@ async function runChild(
     ...scope.durablePath(parent.path),
     `$run-${occurrence}`,
   ]);
-  const node = await rootNode(definition, name, input, scope, bindings, path);
+  const root = await rootNode(definition, name, input, scope, bindings, path);
   frame.signal.throwIfAborted();
   const child = parent.fork(
-    materialize(node, name, scope, bindings, parent.path, nestingOf(definition))
+    materialize(
+      root.node,
+      name,
+      scope,
+      bindings,
+      parent.path,
+      nestingOf(definition),
+      root.workflowScope ?? workflowScope
+    )
   );
-  return child.run();
+  const output = await child.run();
+  if (isWorkflow(definition) && !isBail(output)) {
+    workflowScope?.recordOutput(definition, path, output);
+  }
+  return output;
 }
 
 async function childInput(
@@ -354,7 +393,8 @@ function materialize(
   scope: RunScope,
   bindings: Bindings,
   parent: readonly string[] = [],
-  nesting: Nesting = []
+  nesting: Nesting = [],
+  workflowScope?: WorkflowScope
 ): StepSpec<unknown, unknown> {
   const path = [...parent, key];
   const node: LockedNode = {
@@ -371,7 +411,7 @@ function materialize(
     );
   }
   const children = node.children.map(([childKey, child]) =>
-    materialize(child, childKey, scope, bindings, path, nesting)
+    materialize(child, childKey, scope, bindings, path, nesting, workflowScope)
   );
   const retry =
     body.kind === "step"
@@ -381,9 +421,22 @@ function materialize(
     children,
     ...(retry === undefined ? {} : { config: { retry } }),
     execute: (_input, ctx) =>
-      asRunWork(scope.id, bindings, () =>
-        runBody(node, body, key, ctx as StepContext, scope, bindings, nesting)
-      ),
+      asRunWork(scope.id, bindings, () => {
+        const executeBody = () =>
+          runBody(
+            node,
+            body,
+            key,
+            ctx as StepContext,
+            scope,
+            bindings,
+            nesting,
+            workflowScope
+          );
+        return workflowScope === undefined
+          ? executeBody()
+          : ambient.currentWorkflow.run(workflowScope, executeBody);
+      }),
     input: node.literal,
     name: key,
   };
@@ -455,14 +508,16 @@ async function openRun(
       scope.durableOwner =
         definition.name ??
         `${definition.kind}:${sha256HexSync(source.toString())}`;
+      const root = await rootNode(definition, name, input, scope, bound);
       return Step.create(
         materialize(
-          await rootNode(definition, name, input, scope, bound),
+          root.node,
           name,
           scope,
           bound,
           [],
-          nestingOf(definition)
+          nestingOf(definition),
+          root.workflowScope
         )
       );
     },
@@ -484,11 +539,22 @@ async function rootNode(
   scope: RunScope,
   bindings: Bindings,
   path: readonly string[] = [name]
-): Promise<LockedNode> {
+): Promise<{
+  readonly node: LockedNode;
+  readonly workflowScope?: WorkflowScope;
+}> {
   if (!isWorkflow(definition)) {
-    return rootLock(definition, input);
+    return { node: rootLock(definition, input) };
   }
-  return await setupTree(definition, name, input, scope, bindings, path);
+  const { tree, workflowScope } = await setupTree(
+    definition,
+    name,
+    input,
+    scope,
+    bindings,
+    path
+  );
+  return { node: tree, workflowScope };
 }
 
 async function setupTree(
@@ -498,19 +564,31 @@ async function setupTree(
   scope: RunScope,
   bindings: Bindings,
   path: readonly string[]
-): Promise<LockedNode> {
+): Promise<{
+  readonly tree: LockedNode;
+  readonly workflowScope: WorkflowScope;
+}> {
+  const workflowScope = createWorkflowScope({
+    id: scope.id,
+    input,
+    ledger: scope.ledger,
+    log:
+      bindings.setupLog?.({
+        id: scope.id,
+        workflow: definition.name ?? name,
+      }) ?? bindings.log,
+    name: definition.name ?? name,
+    path,
+  });
   const tree: unknown = await setupCounters.run(new Map(), () =>
-    withinDurableContext(["workflow", ...scope.durablePath(path)], () =>
-      definition.setup({
-        input,
-        log:
-          bindings.setupLog?.({ id: scope.id, workflow: name }) ?? bindings.log,
-        run: { id: scope.id },
-      })
+    ambient.currentWorkflow.run(workflowScope, () =>
+      withinDurableContext(["workflow", ...scope.durablePath(path)], () =>
+        definition.setup(input)
+      )
     )
   );
   if (!isLockedNode(tree)) {
     throw new Error(`"${name}": setup must return a locked node`);
   }
-  return tree;
+  return { tree, workflowScope };
 }
