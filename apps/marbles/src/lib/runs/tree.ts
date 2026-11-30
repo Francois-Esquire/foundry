@@ -16,6 +16,7 @@ import { notJson, validate } from "~/lib/definitions/schema";
 import { withinDurableContext } from "~/lib/durable";
 import { asRun } from "~/lib/runs/calling";
 import { withinContext } from "~/lib/runs/context";
+import type { RunEnvironment } from "~/lib/runs/environment";
 import type { RunExecution } from "~/lib/runs/queue";
 import type { Frame, RunScope, RunScopes } from "~/lib/runs/scope";
 import {
@@ -111,6 +112,39 @@ async function driveParallel(
   }
 }
 
+async function resolveStepEnvironment(
+  step: StepRecord<Input, unknown>,
+  key: string,
+  frame: Frame,
+  scope: RunScope,
+  bindings: Bindings,
+  workflowScope?: WorkflowScope
+): Promise<RunEnvironment | undefined> {
+  const baseEnv = workflowScope?.environment ?? scope.environment;
+  const isRootStep = workflowScope === undefined && frame.path.length === 1;
+  const { config } = step;
+  const hasOverride =
+    !isRootStep &&
+    config !== undefined &&
+    (config.workspace !== undefined ||
+      config.worktree !== undefined ||
+      config.sandbox !== undefined ||
+      config.profile !== undefined);
+  if (!(hasOverride && bindings.environment !== undefined)) {
+    return baseEnv;
+  }
+  const env = bindings.environment({
+    config,
+    name: step.name ?? key,
+    ...(baseEnv === undefined ? {} : { parent: baseEnv }),
+    path: frame.path,
+    scope,
+  });
+  await env.prepare();
+  scope.registerEnvironment(env);
+  return env;
+}
+
 async function runBody(
   node: LockedNode,
   body: Body,
@@ -151,7 +185,8 @@ async function runBody(
           scope,
           bindings,
           nesting,
-          node.children.length
+          node.children.length,
+          workflowScope
         )
       )
     );
@@ -164,9 +199,18 @@ async function runBody(
     return outcome.output;
   }
   const { step } = body;
+  const activeEnv = await resolveStepEnvironment(
+    step,
+    key,
+    frame,
+    scope,
+    bindings,
+    workflowScope
+  );
   const store = {
     bindings,
-    cwd: workingDirectory(scope.cwd),
+    cwd: activeEnv?.cwd ?? workingDirectory(scope.cwd),
+    ...(activeEnv === undefined ? {} : { environment: activeEnv }),
     frame,
     run: (called: AnyDefinition, raw: unknown) => {
       const pending = runChild(
@@ -275,7 +319,8 @@ async function runNested(
   scope: RunScope,
   bindings: Bindings,
   nesting: Nesting,
-  declaredChildren: number
+  declaredChildren: number,
+  parentWorkflow?: WorkflowScope
 ): Promise<unknown> {
   if (nesting.includes(definition)) {
     const chain = [...nesting, definition]
@@ -297,7 +342,8 @@ async function runNested(
     input,
     scope,
     bindings,
-    ctx.path
+    ctx.path,
+    parentWorkflow
   );
   return await ctx
     .fork(
@@ -343,7 +389,15 @@ async function runChild(
     ...scope.durablePath(parent.path),
     `$run-${occurrence}`,
   ]);
-  const root = await rootNode(definition, name, input, scope, bindings, path);
+  const root = await rootNode(
+    definition,
+    name,
+    input,
+    scope,
+    bindings,
+    path,
+    workflowScope
+  );
   frame.signal.throwIfAborted();
   const child = parent.fork(
     materialize(
@@ -511,6 +565,19 @@ async function openRun(
       scope.durableOwner =
         definition.name ??
         `${definition.kind}:${sha256HexSync(source.toString())}`;
+      if (!isWorkflow(definition) && bound.environment !== undefined) {
+        const environment = bound.environment({
+          ...(definition.config === undefined
+            ? {}
+            : { config: definition.config }),
+          name: definition.name ?? name,
+          path: [name],
+          scope,
+        });
+        await environment.prepare();
+        scope.environment = environment;
+        scope.registerEnvironment(environment);
+      }
       const root = await rootNode(definition, name, input, scope, bound);
       return Step.create(
         materialize(
@@ -541,7 +608,8 @@ async function rootNode(
   input: Input,
   scope: RunScope,
   bindings: Bindings,
-  path: readonly string[] = [name]
+  path: readonly string[] = [name],
+  parentWorkflow?: WorkflowScope
 ): Promise<{
   readonly node: LockedNode;
   readonly workflowScope?: WorkflowScope;
@@ -555,7 +623,8 @@ async function rootNode(
     input,
     scope,
     bindings,
-    path
+    path,
+    parentWorkflow
   );
   return { node: tree, workflowScope };
 }
@@ -566,12 +635,27 @@ async function setupTree(
   input: Input,
   scope: RunScope,
   bindings: Bindings,
-  path: readonly string[]
+  path: readonly string[],
+  parentWorkflow?: WorkflowScope
 ): Promise<{
   readonly tree: LockedNode;
   readonly workflowScope: WorkflowScope;
 }> {
+  const parentEnv = parentWorkflow?.environment ?? scope.environment;
+  const environment = bindings.environment?.({
+    ...(definition.config === undefined ? {} : { config: definition.config }),
+    name: definition.name ?? name,
+    ...(parentEnv === undefined ? {} : { parent: parentEnv }),
+    path,
+    scope,
+  });
+  if (environment !== undefined) {
+    await environment.prepare();
+    scope.registerEnvironment(environment);
+    scope.environment ??= environment;
+  }
   const workflowScope = createWorkflowScope({
+    ...(environment === undefined ? {} : { environment }),
     id: scope.id,
     input,
     ledger: scope.ledger,
@@ -581,6 +665,8 @@ async function setupTree(
         workflow: definition.name ?? name,
       }) ?? bindings.log,
     name: definition.name ?? name,
+    ...(parentWorkflow === undefined ? {} : { parent: parentWorkflow }),
+    parentSessions: scope.sessions,
     path,
   });
   const tree: unknown = await setupCounters.run(new Map(), () =>

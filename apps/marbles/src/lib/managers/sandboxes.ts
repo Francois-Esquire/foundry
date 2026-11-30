@@ -8,8 +8,10 @@ import {
   SandboxError,
 } from "@foundry/sandbox";
 import type { ManagerArgs } from "~/lib/definitions/bindings";
+import { SANDBOX_PERSISTENT } from "~/lib/definitions/handles";
 import type {
   ImageSandbox,
+  PersistentSandboxMeta,
   SandboxDefinition,
   Sandboxes,
   SandboxHandle,
@@ -17,6 +19,30 @@ import type {
 } from "~/lib/definitions/types";
 import { executionArgs } from "~/lib/durable/execution";
 import { workingDirectory } from "~/lib/runs/scope";
+
+const PERSISTENT_KEY_LABEL = "marbles.persistent";
+const PERSISTENT_MOUNT_LABEL = "marbles.persistent.mount";
+const REUSABLE_ROW_STATUSES: ReadonlySet<string> = new Set([
+  "starting",
+  "running",
+  "paused",
+  "restarting",
+  "stopped",
+]);
+
+export function persistentMetaOf(
+  sandbox: SandboxDefinition | SandboxSpec
+): PersistentSandboxMeta | undefined {
+  const meta: unknown = Reflect.get(sandbox, SANDBOX_PERSISTENT);
+  if (
+    typeof meta === "object" &&
+    meta !== null &&
+    typeof (meta as PersistentSandboxMeta).key === "string"
+  ) {
+    return meta as PersistentSandboxMeta;
+  }
+  return undefined;
+}
 
 type WorkspaceMaterializer = (
   container: Container,
@@ -97,7 +123,12 @@ export function guestFiles(
 export function constraintsFor(
   spec: SandboxSpec,
   dirs: MountDirs,
-  options?: { readonly bindWorkspace?: boolean }
+  options?: {
+    readonly bindWorkspace?: boolean;
+    readonly extraLabels?: Readonly<Record<string, string>>;
+    readonly overrideMountSource?: string;
+    readonly persistent?: boolean;
+  }
 ): ContainerSpecInput {
   const target =
     ("target" in spec ? spec.target : undefined) ?? WORKSPACE_TARGET;
@@ -110,8 +141,17 @@ export function constraintsFor(
     !("files" in spec) &&
     spec.mount !== "none" &&
     (options?.bindWorkspace ?? true);
+  const labels =
+    options?.extraLabels === undefined
+      ? spec.labels
+      : { ...spec.labels, ...options.extraLabels };
+  const lifetime = options?.persistent
+    ? { ...spec.lifetime, whenReleased: "keep" as const }
+    : spec.lifetime;
   return {
     ...passed,
+    ...(labels === undefined ? {} : { labels }),
+    ...(lifetime === undefined ? {} : { lifetime }),
     mounts: shouldBind
       ? [
           {
@@ -120,7 +160,7 @@ export function constraintsFor(
             id: "workspace",
             source: {
               kind: "host-directory" as const,
-              path: mountSource(spec, dirs),
+              path: options?.overrideMountSource ?? mountSource(spec, dirs),
             },
             target,
           },
@@ -231,9 +271,28 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+export interface SharedSandboxOptions {
+  readonly overrideMountSource?: string;
+  readonly recordedId?: string;
+  readonly signal: () => AbortSignal | undefined;
+  readonly write?: () => ((value: unknown) => void) | undefined;
+}
+
+function labelsOfRow(specJson: string): Readonly<Record<string, string>> {
+  try {
+    const parsed = JSON.parse(specJson) as {
+      readonly labels?: Readonly<Record<string, string>>;
+    };
+    return parsed.labels ?? {};
+  } catch {
+    return {};
+  }
+}
+
 export class SandboxesManager implements Sandboxes {
   readonly #deps: SandboxesDeps;
   readonly #handles = new WeakMap<SandboxHandle, Container>();
+  readonly #persistentPending = new Map<string, Promise<Container>>();
   readonly #started = new Set<string>();
   #opened: Promise<Containers> | undefined;
 
@@ -265,13 +324,105 @@ export class SandboxesManager implements Sandboxes {
     return containers.open(id, signal);
   }
 
+  async #findPersistent(
+    containers: Containers,
+    key: string,
+    mountTag: string
+  ): Promise<string | undefined> {
+    const rows = await containers.list();
+    for (const row of rows) {
+      if (!REUSABLE_ROW_STATUSES.has(row.status)) {
+        continue;
+      }
+      const labels = labelsOfRow(row.spec);
+      if (
+        labels[PERSISTENT_KEY_LABEL] === key &&
+        labels[PERSISTENT_MOUNT_LABEL] === mountTag
+      ) {
+        return row.id;
+      }
+    }
+    return undefined;
+  }
+
   async #start(
     sandbox: SandboxDefinition | SandboxSpec,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    overrideMountSource?: string
   ): Promise<Container> {
     const { root, workspaceMaterialization } = this.#deps;
     const containers = await this.containers();
-    const dirs = { cwd: workingDirectory(root), root };
+    const dirs = { cwd: overrideMountSource ?? workingDirectory(root), root };
+    const persistent = persistentMetaOf(sandbox);
+    const resolvedMount =
+      "files" in sandbox || sandbox.mount === "none"
+        ? "none"
+        : (overrideMountSource ?? mountSource(sandbox, dirs));
+
+    if (persistent !== undefined) {
+      const cacheKey = `${persistent.key}\0${resolvedMount}`;
+      const existingPending = this.#persistentPending.get(cacheKey);
+      if (existingPending !== undefined) {
+        const container = await existingPending;
+        return containers.open(container.id, signal);
+      }
+      const boot = (async () => {
+        const existingId = await this.#findPersistent(
+          containers,
+          persistent.key,
+          resolvedMount
+        );
+        if (existingId !== undefined) {
+          try {
+            const reopened = await containers.open(existingId, signal);
+            this.#started.add(reopened.id);
+            return reopened;
+          } catch {
+            // Fall through and boot a fresh persistent container if reattach fails
+          }
+        }
+        return await this.#bootFresh(sandbox, containers, dirs, {
+          extraLabels: {
+            [PERSISTENT_KEY_LABEL]: persistent.key,
+            [PERSISTENT_MOUNT_LABEL]: resolvedMount,
+          },
+          overrideMountSource,
+          persistent: true,
+          signal,
+          workspaceMaterialization,
+        });
+      })();
+      this.#persistentPending.set(cacheKey, boot);
+      try {
+        return await boot;
+      } finally {
+        if (this.#persistentPending.get(cacheKey) === boot) {
+          this.#persistentPending.delete(cacheKey);
+        }
+      }
+    }
+
+    return await this.#bootFresh(sandbox, containers, dirs, {
+      overrideMountSource,
+      persistent: false,
+      signal,
+      workspaceMaterialization,
+    });
+  }
+
+  async #bootFresh(
+    sandbox: SandboxDefinition | SandboxSpec,
+    containers: Containers,
+    dirs: MountDirs,
+    options: {
+      readonly extraLabels?: Readonly<Record<string, string>>;
+      readonly overrideMountSource?: string;
+      readonly persistent: boolean;
+      readonly signal?: AbortSignal;
+      readonly workspaceMaterialization?: WorkspaceMaterialization;
+    }
+  ): Promise<Container> {
+    const { workspaceMaterialization } = options;
     const driverSupportsBind =
       containers.capabilities.mounts === undefined ||
       containers.capabilities.mounts.includes("host-directory");
@@ -291,8 +442,17 @@ export class SandboxesManager implements Sandboxes {
       );
     }
     const container = await containers.start(
-      constraintsFor(sandbox, dirs, { bindWorkspace }),
-      signal
+      constraintsFor(sandbox, dirs, {
+        bindWorkspace,
+        ...(options.extraLabels === undefined
+          ? {}
+          : { extraLabels: options.extraLabels }),
+        ...(options.overrideMountSource === undefined
+          ? {}
+          : { overrideMountSource: options.overrideMountSource }),
+        persistent: options.persistent,
+      }),
+      options.signal
     );
     if ("files" in sandbox) {
       await container.files
@@ -304,12 +464,45 @@ export class SandboxesManager implements Sandboxes {
     ) {
       const target = sandbox.target ?? WORKSPACE_TARGET;
       await workspaceMaterialization(container, {
-        source: mountSource(sandbox, dirs),
+        source: options.overrideMountSource ?? mountSource(sandbox, dirs),
         target,
       }).catch((error: unknown) => closeAfterFailure(error, container));
     }
     this.#started.add(container.id);
     return container;
+  }
+
+  async startShared(
+    sandbox: SandboxDefinition | SandboxSpec,
+    options: SharedSandboxOptions
+  ): Promise<{ readonly containerId: string; readonly handle: SandboxHandle }> {
+    const signal = options.signal();
+    let container: Container | undefined;
+    if (
+      options.recordedId !== undefined &&
+      this.#started.has(options.recordedId)
+    ) {
+      try {
+        container = await this.#open(options.recordedId, signal);
+      } catch {
+        container = undefined;
+      }
+    }
+    container ??= await this.#start(
+      sandbox,
+      signal,
+      options.overrideMountSource
+    );
+    const { write } = options;
+    const handle = this.#handle(container, {
+      signal: options.signal,
+      ...(write === undefined
+        ? {}
+        : {
+            write: (value) => write()?.(value),
+          }),
+    });
+    return { containerId: container.id, handle };
   }
 
   adopt(container: Container, signal?: AbortSignal): SandboxHandle {

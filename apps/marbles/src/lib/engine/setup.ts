@@ -25,6 +25,7 @@ import { engineRuns, scopedRuns } from "~/lib/managers/runs";
 import type { SandboxesManager } from "~/lib/managers/sandboxes";
 import type { WorkspacesManager } from "~/lib/managers/workspaces";
 import type { ExecutionContext } from "~/lib/runs/context";
+import { createRunEnvironment } from "~/lib/runs/environment";
 import type { ReadonlyRunScopes, RecordedScope } from "~/lib/runs/scope";
 import { workingDirectory } from "~/lib/runs/scope";
 import type { RunStore } from "~/lib/runs/store";
@@ -234,6 +235,22 @@ export function bindingsOf(
     agents: (args) => parts.agents.scoped(args),
     artifacts: (args) => parts.artifacts.scoped(args),
     context,
+    environment: (request) =>
+      createRunEnvironment({
+        ...(request.config === undefined ? {} : { config: request.config }),
+        ...(options.defaults === undefined
+          ? {}
+          : { defaults: options.defaults }),
+        ledger: request.scope.ledger,
+        name: request.name,
+        ...(request.parent === undefined ? {} : { parent: request.parent }),
+        path: request.path,
+        root: options.cwd ?? options.root,
+        runId: request.scope.id,
+        sandboxes: parts.sandboxes,
+        signal: () => request.scope.signal,
+        workspaces: parts.workspaces,
+      }),
     exec: ({ frame, scope, write }) => {
       if (options.commandRunner === undefined) {
         const unavailable: Exec = () => {

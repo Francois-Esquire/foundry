@@ -4,6 +4,7 @@ import { withReference } from "@foundry/core/agents";
 import { isPrompt, type Prompt } from "@foundry/prompts";
 import type { WorkspaceGit } from "@foundry/workspaces";
 import type { Output } from "ai";
+import { ambient } from "~/lib/async-context";
 import type { AnyDefinition } from "~/lib/definitions";
 import type { Bindings, ManagerArgs } from "~/lib/definitions/bindings";
 import {
@@ -11,6 +12,7 @@ import {
   AGENT_META,
   AGENT_PROMPT,
   SANDBOX_HANDLE,
+  SANDBOX_PERSISTENT,
 } from "~/lib/definitions/handles";
 import type {
   Agent,
@@ -24,6 +26,9 @@ import type {
   ArtifactVersion,
   ArtifactWriteOptions,
   DeferredAgent,
+  PersistentSandbox,
+  PersistentSandboxMeta,
+  PersistentSandboxOptions,
   SandboxDefinition,
   SandboxHandle,
   SandboxInstance,
@@ -674,18 +679,40 @@ function lazyFacet(
 }
 
 export function sandboxInstance(
-  definition: SandboxDefinition
+  definition: SandboxDefinition,
+  persistentMeta?: PersistentSandboxMeta
 ): SandboxInstance {
   const scope = captureScope();
   const attempts = new WeakMap<AbortSignal, Promise<SandboxHandle>>();
   const outside = new WeakMap<InstanceRuntime, Promise<SandboxHandle>>();
+  const spec: SandboxDefinition =
+    persistentMeta === undefined
+      ? definition
+      : Object.defineProperty(
+          {
+            ...definition,
+            lifetime: {
+              ...definition.lifetime,
+              whenReleased: "keep" as const,
+            },
+          },
+          SANDBOX_PERSISTENT,
+          { enumerable: false, value: persistentMeta }
+        );
   const started = (): Promise<SandboxHandle> => {
     const run = inRun();
     if (run) {
+      const env =
+        ownRun()?.environment ??
+        ambient.currentWorkflow.get()?.environment ??
+        run.args.scope.environment;
+      if (env !== undefined) {
+        return env.sharedInstance(spec);
+      }
       const { signal } = run.args.frame;
       let handle = attempts.get(signal);
       if (!handle) {
-        handle = run.bindings.sandboxes(run.args).start(definition);
+        handle = run.bindings.sandboxes(run.args).start(spec);
         attempts.set(signal, handle);
       }
       return handle;
@@ -693,7 +720,7 @@ export function sandboxInstance(
     return scope(instanceRuntime).then((runtime) => {
       let handle = outside.get(runtime);
       if (!handle) {
-        handle = runtime.sandboxes.start(definition);
+        handle = runtime.sandboxes.start(spec);
         outside.set(runtime, handle);
       }
       return handle;
@@ -710,6 +737,12 @@ export function sandboxInstance(
     cache.delete(key);
     await (await handle)?.close();
   };
+  const persistent = (
+    options?: PersistentSandboxOptions
+  ): PersistentSandbox => {
+    const key = options?.key?.trim() || definition.id;
+    return sandboxInstance(definition, { key }) as PersistentSandbox;
+  };
   const facets = Object.fromEntries(
     Object.entries(SANDBOX_FACETS).map(([name, facet]) => [
       name,
@@ -721,9 +754,13 @@ export function sandboxInstance(
     close,
     exec: (...args: Parameters<SandboxHandle["exec"]>) =>
       started().then((handle) => handle.exec(...args)),
+    persistent,
     [SANDBOX_HANDLE]: started,
+    ...(persistentMeta === undefined
+      ? {}
+      : { [SANDBOX_PERSISTENT]: persistentMeta }),
   };
-  return new Proxy(definition, {
+  return new Proxy(spec, {
     get: (target, property) =>
       Object.hasOwn(methods, property)
         ? methods[property]

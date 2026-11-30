@@ -1,5 +1,6 @@
 import type { RetryPolicy } from "@foundry/workflows/types";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
+import type { ExecutionConfig } from "~/lib/definitions/types";
 
 export type StepFn<I, O> = (input: I) => O | Promise<O>;
 export type SetupFn<I, O = unknown> = (
@@ -24,10 +25,12 @@ export interface Shared {
   readonly origin?: string;
 }
 
-export interface StepConfig {
+export interface StepConfig extends ExecutionConfig {
   readonly retry?: RetryPolicy;
   readonly timeout?: number | string;
 }
+
+export type WorkflowConfig = ExecutionConfig;
 
 export interface StepRecord<I = never, O = unknown> extends Shared {
   readonly __output?: O;
@@ -39,6 +42,7 @@ export interface StepRecord<I = never, O = unknown> extends Shared {
 
 export interface WorkflowRecord<I = never, O = unknown> extends Shared {
   readonly __output?: O;
+  readonly config?: WorkflowConfig;
   readonly kind: "workflow";
   readonly setup: SetupFn<I, O>;
 }
