@@ -3,7 +3,11 @@ import { generateId } from "@foundry/lib/id";
 import { pageAfter } from "@foundry/lib/pagination";
 import { cloneMetadataPatch, mergeMetadata } from "@foundry/lib/patch";
 import { type Clock, systemClock } from "@foundry/lib/time";
-import { MessageNotFoundError, SessionNotFoundError } from "../errors";
+import {
+  MessageNotFoundError,
+  SessionNotFoundError,
+  SessionRevisionError,
+} from "../errors";
 import type {
   MessageMetadata,
   MessageStatus,
@@ -17,6 +21,7 @@ import type {
 import type { MessagePageQuery, SessionStore } from "../store";
 import { MemorySessionStore } from "../store/memory";
 import { metadataFault, partsFault } from "../store/message-shape";
+import { listActiveMessages, listFoldHistory } from "./queries";
 import { keptValue } from "./serialize";
 
 export interface CreateSessionInput {
@@ -73,6 +78,8 @@ export interface SessionsOptions {
   readonly store?: SessionStore;
 }
 
+const MAX_APPEND_RETRIES = 16;
+
 export class Sessions {
   readonly #clock: Clock;
   readonly #id: () => string;
@@ -122,7 +129,7 @@ export class Sessions {
   }
 
   async activeMessages(sessionId: string): Promise<SessionMessage[]> {
-    return activeView(await this.#store.listMessages(sessionId));
+    return activeView(await listActiveMessages(this.#store, sessionId));
   }
 
   createSession(input: CreateSessionInput = {}): Promise<SessionRecord> {
@@ -140,8 +147,22 @@ export class Sessions {
       if (existing) {
         return existing;
       }
-      await store.commit({ events: [created], putSessions: [record] });
-      return record;
+      try {
+        await store.commit({
+          events: [created],
+          expectedRevision: { [record.id]: null },
+          putSessions: [record],
+        });
+        return record;
+      } catch (error) {
+        if (error instanceof SessionRevisionError) {
+          const raced = await store.getSession(record.id);
+          if (raced) {
+            return raced;
+          }
+        }
+        throw error;
+      }
     });
   }
 
@@ -156,9 +177,11 @@ export class Sessions {
       if (!current) {
         throw new SessionNotFoundError(id);
       }
-      const next = keptSession(
-        patchSessionRecord(current, taken, this.#clock())
-      );
+      const expected = current.revision ?? 0;
+      const next = keptSession({
+        ...patchSessionRecord(current, taken, this.#clock()),
+        revision: expected + 1,
+      });
       const changed =
         next.title !== current.title || next.status !== current.status;
       await store.commit({
@@ -169,6 +192,7 @@ export class Sessions {
               ],
             }
           : {}),
+        expectedRevision: { [id]: expected },
         putSessions: [next],
       });
       return next;
@@ -183,17 +207,33 @@ export class Sessions {
       return Promise.reject(error);
     }
     const appended = messagesAppended(message, this.#id());
-    return this.#mutation(async (store) => {
-      const session = await store.getSession(message.sessionId);
-      if (!session) {
-        throw new SessionNotFoundError(message.sessionId);
+    return this.#serialized(async () => {
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          return await this.#transaction(async (store) => {
+            const session = await store.getSession(message.sessionId);
+            if (!session) {
+              throw new SessionNotFoundError(message.sessionId);
+            }
+            const expected = session.revision ?? 0;
+            await store.commit({
+              events: [appended],
+              expectedRevision: { [session.id]: expected },
+              putMessages: [message],
+              putSessions: [touched(session, message)],
+            });
+            return message;
+          });
+        } catch (error) {
+          if (
+            error instanceof SessionRevisionError &&
+            attempt < MAX_APPEND_RETRIES
+          ) {
+            continue;
+          }
+          throw error;
+        }
       }
-      await store.commit({
-        events: [appended],
-        putMessages: [message],
-        putSessions: [touched(session, message)],
-      });
-      return message;
     });
   }
 
@@ -213,11 +253,13 @@ export class Sessions {
       if (!session) {
         throw new SessionNotFoundError(message.sessionId);
       }
-      if (!admits(await store.listMessages(message.sessionId))) {
+      if (!admits(await listActiveMessages(store, message.sessionId))) {
         return null;
       }
+      const expected = session.revision ?? 0;
       await store.commit({
         events: [appended],
+        expectedRevision: { [session.id]: expected },
         putMessages: [message],
         putSessions: [touched(session, message)],
       });
@@ -240,6 +282,10 @@ export class Sessions {
       if (!current) {
         throw new MessageNotFoundError(id);
       }
+      const session = await store.getSession(current.sessionId);
+      if (!session) {
+        throw new SessionNotFoundError(current.sessionId);
+      }
       const next = keptMessage(
         patchSessionMessage(current, taken, this.#clock()),
         {
@@ -247,7 +293,12 @@ export class Sessions {
           parts: taken.parts !== undefined,
         }
       );
-      await store.commit({ putMessages: [next] });
+      const expected = session.revision ?? 0;
+      await store.commit({
+        expectedRevision: { [session.id]: expected },
+        putMessages: [next],
+        putSessions: [keptSession({ ...session, revision: expected + 1 })],
+      });
       return next;
     });
   }
@@ -276,9 +327,12 @@ export class Sessions {
     const appended = messagesAppended(summary, this.#id());
     return this.#mutation(async (store) => {
       const session = await store.getSession(sessionId);
-      const messages = await store.listMessages(sessionId);
+      if (!session) {
+        return null;
+      }
+      const messages = await listFoldHistory(store, sessionId, messageId);
       const fold = foldSet(messages, messageId);
-      if (!session || fold.length === 0) {
+      if (fold.length === 0) {
         return null;
       }
       const now = this.#clock();
@@ -288,8 +342,10 @@ export class Sessions {
           parts: false,
         })
       );
+      const expected = session.revision ?? 0;
       await store.commit({
         events: [appended],
+        expectedRevision: { [session.id]: expected },
         putMessages: [...folded, summary],
         putSessions: [touched(session, summary)],
       });
@@ -346,6 +402,7 @@ function touched(
 ): SessionRecord {
   return keptSession({
     ...session,
+    revision: (session.revision ?? 0) + 1,
     updatedAt: Math.max(session.updatedAt, message.createdAt),
   });
 }
@@ -428,6 +485,20 @@ function withoutUndefined<T extends object>(record: T): T {
   ) as T;
 }
 
+function isHarnessControlMessage(message: SessionMessage): boolean {
+  return (
+    message.role === "system" &&
+    message.parts.length > 0 &&
+    message.parts.every(
+      (part) =>
+        part.type === "harness_session" ||
+        part.type === "harness_activity" ||
+        part.type === "harness_tool" ||
+        part.type === "harness_question"
+    )
+  );
+}
+
 export function messagesToSummarize(
   messages: SessionMessage[],
   messageId: string
@@ -438,7 +509,10 @@ export function messagesToSummarize(
   }
   return messages
     .slice(0, idx)
-    .filter((m) => !m.summarized && m.role !== "summary");
+    .filter(
+      (m) =>
+        !m.summarized && m.role !== "summary" && !isHarnessControlMessage(m)
+    );
 }
 
 function latestActiveSummary(
@@ -471,7 +545,7 @@ export function foldSet(
   return prior ? [prior, ...pending] : pending;
 }
 
-export function newSessionRecord(
+function newSessionRecord(
   input: CreateSessionInput = {},
   now: number = Date.now(),
   id: () => string = generateId
@@ -490,7 +564,7 @@ export function newSessionRecord(
   };
 }
 
-export function patchSessionRecord(
+function patchSessionRecord(
   current: SessionRecord,
   patch: UpdateSessionInput,
   now: number = Date.now()
@@ -503,7 +577,7 @@ export function patchSessionRecord(
   };
 }
 
-export function newSessionMessage(
+function newSessionMessage(
   input: CreateMessageInput,
   now: number = Date.now(),
   id: () => string = generateId
@@ -521,7 +595,7 @@ export function newSessionMessage(
   };
 }
 
-export function patchSessionMessage(
+function patchSessionMessage(
   current: SessionMessage,
   patch: UpdateMessageInput,
   now: number = systemClock()

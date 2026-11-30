@@ -1,661 +1,1130 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import path from "node:path";
-
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createContainers } from "../containers/containers";
+import { join } from "node:path";
 import {
+  CONTAINER_ENVIRONMENT_ID_LABEL,
   CONTAINER_ID_LABEL,
   CONTAINER_INSTANCE_LABEL,
   CONTAINER_MANAGED_BY_LABEL,
   CONTAINER_MANAGED_BY_VALUE,
-} from "../containers/defaults";
-import type { ContainerSpecInput } from "../containers/spec";
-import { createFakeDriver } from "../testing/index";
+  CONTAINER_SANDBOX_BASE_LABEL,
+  CONTAINER_STORE_LABEL,
+  type Container,
+  type ContainerSpecInput,
+  type Containers,
+  containerRowSchema,
+  containerSpecSchema,
+  createContainers,
+  isAbsoluteGuestPath,
+  type Sandbox,
+  sandboxEventSchema,
+} from "@foundry/sandbox";
+import { prepareSandboxProcess } from "@foundry/sandbox/node";
+import type { ContainerStore } from "@foundry/sandbox/store";
+import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
+import { SqliteContainerStore } from "@foundry/sandbox/store/sqlite";
 import {
-  CONTAINER_SPEC,
-  CONTAINER_STORES,
-  fixture,
-  gatedStore,
-  newStore,
-  puts,
-  useStore,
-} from "./helpers/containers-fixture";
+  createFakeDriver,
+  type FakeDriver,
+  type FakeExecHandler,
+} from "@foundry/sandbox/testing";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { text } from "./helpers/containers";
+import { fakeFetch } from "./helpers/fetch";
+import { hostProcess } from "./helpers/host-process";
+import { RecordingStore } from "./helpers/recording-store";
+import { libsqlDatabases } from "./helpers/sqlite";
 
-const MISSING_HYPERVISOR_ERROR = /no hypervisor/;
-const MISSING_CONTAINER_ERROR = /does not exist/;
-const DUPLICATE_CONTAINER_ERROR = /already exists/;
-const REMOVING_CONTAINER_ERROR = /being removed/;
-const CLOSED_DURING_RESTART_ERROR = /closed before its restart finished/;
-const INVALID_SPEC_ERROR = /invalid container spec/;
-const LIVE_CONTAINER_ERROR = /live/;
-const SHUTDOWN_ERROR = /shut down/;
-const FILES_MOUNT_PATH = /\/foundry\/files/;
+const memory = libsqlDatabases("memory");
+const files = libsqlDatabases("file");
 
-describe.each(CONTAINER_STORES)("containers over %s", (_name, open) => {
-  beforeEach(() => {
-    useStore(open);
-  });
+const STORES: [string, () => Promise<ContainerStore>][] = [
+  ["memory", () => Promise.resolve(new MemoryContainerStore())],
+  [
+    "SQLite in memory",
+    async () =>
+      new SqliteContainerStore({ database: await memory.open(), scope: "s" }),
+  ],
+  [
+    "SQLite on a file",
+    async () =>
+      new SqliteContainerStore({ database: await files.open(), scope: "s" }),
+  ],
+];
 
-  describe("creation and opening", () => {
-    it("resolves every spec over the containers' config defaults", async () => {
-      const runtime = createFakeDriver();
-      const containers = createContainers({
+const MIB = 1024 * 1024;
+const ALPINE = "docker.io/library/alpine:3";
+const BUN = "docker.io/oven/bun:1";
+const START = Date.parse("2026-11-29T00:00:00.000Z");
+
+const roots: string[] = [];
+afterEach(async () => {
+  vi.useRealTimers();
+  await Promise.all(
+    roots.splice(0).map((root) => rm(root, { force: true, recursive: true }))
+  );
+});
+
+async function scratch(): Promise<string> {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "sandbox-test-")));
+  roots.push(root);
+  return root;
+}
+
+function steppingClock(): () => number {
+  let now = START;
+  return () => {
+    now += 1000;
+    return now;
+  };
+}
+
+const reporting: FakeExecHandler = (argv, options) => ({
+  exitCode: argv[0] === "false" ? 1 : 0,
+  stderr: "",
+  stdout: JSON.stringify({
+    argv,
+    cwd: options.cwd,
+    env: options.env,
+    user: options.user ?? null,
+  }),
+});
+
+const ran = async (
+  sandbox: Sandbox,
+  ...args: Parameters<Sandbox["commands"]["exec"]>
+) => JSON.parse((await sandbox.commands.exec(...args)).stdout);
+
+describe.each(STORES)("containers on the %s store", (_name, open) => {
+  describe("container lifecycle", () => {
+    let root: string;
+    let store: RecordingStore;
+    let lines: string[];
+    let probes: string[];
+    let runtime: FakeDriver;
+    let containers: Containers;
+    let own: string;
+    let plain: Container;
+    let web: Container;
+    let mounted: Container;
+    let kept: Container;
+    const webSpec: ContainerSpecInput = {
+      expose: [{ port: 3000 }, { port: 5173, protocol: "ws" }],
+      labels: { [CONTAINER_ENVIRONMENT_ID_LABEL]: "forged", tier: "web" },
+      network: {
+        destinations: [{ host: "API.Example.com" }],
+        mode: "allowlist",
+      },
+      publicEnvironment: { NODE_ENV: "test", TZ: "Asia/Tokyo" },
+      resources: { cpus: 3.2, memoryBytes: 512 * MIB + 1, pids: 64 },
+      secrets: [{ hosts: ["api.example.com"], name: "TOKEN" }],
+      workdir: "/home/app",
+    };
+
+    const native = (id: string) =>
+      runtime.handles.filter(
+        (handle) => handle.spec.labels[CONTAINER_ID_LABEL] === id
+      );
+
+    beforeEach(async () => {
+      root = await scratch();
+      store = new RecordingStore(await open());
+      lines = [];
+      probes = [];
+      runtime = createFakeDriver({
+        connect: true,
+        exec: reporting,
+        inventory: { pageSize: 1 },
+        pause: true,
+        probePort: () => true,
+        spawn: (argv) => hostProcess(argv),
+      });
+      containers = createContainers({
+        clock: steppingClock(),
         defaults: {
-          env: { NODE_ENV: "production", TZ: "UTC" },
-          image: "docker.io/library/alpine:3",
+          env: { TZ: "UTC" },
+          expose: [{ port: 8080 }],
+          image: ALPINE,
           labels: { team: "core" },
+          lifetime: { idleTimeoutMs: 60_000 },
           network: "open",
           pull: "never",
+          resources: { cpus: 2 },
+          workdir: "/srv",
         },
         driver: runtime,
-        instanceLabel: "defaults",
-        store: newStore(),
-      });
-
-      const inherited = await containers.start({});
-      expect(runtime.handles[0]?.spec).toMatchObject({
-        env: { NODE_ENV: "production", TZ: "UTC" },
-        image: "docker.io/library/alpine:3",
-        labels: { team: "core" },
-        network: "open",
-        pull: "never",
-      });
-
-      const own = await containers.start({
-        image: "docker.io/oven/bun:1",
-        labels: { team: "edge" },
-        network: "none",
-        publicEnvironment: { NODE_ENV: "test" },
-      });
-      expect(runtime.handles[1]?.spec).toMatchObject({
-        env: { NODE_ENV: "test", TZ: "UTC" },
-        image: "docker.io/oven/bun:1",
-        labels: { team: "edge" },
-        network: "none",
-        pull: "never",
-      });
-
-      await inherited.close();
-      await own.close();
-    });
-
-    it("start inserts a row, boots a labeled VM, and hands back a ready sandbox", async () => {
-      const { runtime, store, containers } = fixture();
-      const c = await containers.start(CONTAINER_SPEC);
-
-      const row = await store.get(c.id);
-      expect(row).toMatchObject({
-        id: c.id,
-        nativeId: `${c.id}-1`,
-        status: "running",
-      });
-      expect(JSON.parse(row?.spec ?? "")).toEqual(CONTAINER_SPEC);
-      expect(runtime.handles[0]?.spec.labels).toMatchObject({
-        [CONTAINER_MANAGED_BY_LABEL]: CONTAINER_MANAGED_BY_VALUE,
-        [CONTAINER_INSTANCE_LABEL]: "instance-a",
-        [CONTAINER_ID_LABEL]: c.id,
-      });
-      expect(runtime.handles[0]?.spec.image).toBe("docker.io/oven/bun:1");
-      expect(c.volumes).toBeUndefined();
-      expect(c).not.toHaveProperty("native");
-      await c.commands.exec(["echo", "hi"]);
-      expect(runtime.handles[0]?.commands).toContainEqual(["echo", "hi"]);
-      await c.close();
-    });
-
-    it("open on a live row shares the sandbox; the last close stops the VM", async () => {
-      const { runtime, store, containers } = fixture();
-      const first = await containers.start(CONTAINER_SPEC);
-      const second = await containers.open(first.id);
-      expect(second.files).toBe(first.files);
-      expect(runtime.handles).toHaveLength(1);
-
-      await first.close();
-      await first.close();
-      expect(runtime.handles[0]?.removed).toBe(false);
-      expect((await store.get(first.id))?.status).toBe("running");
-
-      await second.close();
-      expect(runtime.handles[0]?.removed).toBe(true);
-      expect((await store.get(first.id))?.status).toBe("stopped");
-      expect(await containers.list()).toHaveLength(1);
-    });
-
-    it("open restarts a stopped row under the same id with the next native name", async () => {
-      const { runtime, store, containers } = fixture();
-      const first = await containers.start(CONTAINER_SPEC);
-      await first.close();
-
-      const again = await containers.open(first.id);
-      expect(again.id).toBe(first.id);
-      expect(again.files).not.toBe(first.files);
-      expect(runtime.handles.map((i) => i.id)).toEqual([
-        `${first.id}-1`,
-        `${first.id}-2`,
-      ]);
-      expect((await store.get(first.id))?.nativeId).toBe(`${first.id}-2`);
-      await again.close();
-    });
-
-    it("open after a process restart removes the old native and boots anew", async () => {
-      const runtime = createFakeDriver();
-      const store = newStore();
-      const before = createContainers({
-        driver: runtime,
-        instanceLabel: "instance-a",
+        fetch: fakeFetch((input) => {
+          probes.push(String(input));
+          return Promise.resolve(new Response("ok"));
+        }),
+        holder: "worker-a",
+        instanceLabel: "sweep",
+        mountTargetRoot: "/mnt",
+        report: (line) => lines.push(line),
         store,
       });
-      const c = await before.start(CONTAINER_SPEC);
-      const after = createContainers({
-        driver: runtime,
-        instanceLabel: "instance-a",
-        store,
-      });
-      const reopened = await after.open(c.id);
-      expect(runtime.handles[0]?.removed).toBe(true);
-      expect(runtime.handles[1]?.id).toBe(`${c.id}-2`);
-      expect(reopened.row.status).toBe("running");
-      await reopened.close();
-    });
 
-    it("stops on release by default and retains only when lifetime.whenReleased is keep", async () => {
-      const { runtime, containers } = fixture();
-      const attached = await containers.start(CONTAINER_SPEC);
-      const detached = await containers.start({
-        ...CONTAINER_SPEC,
-        lifetime: { whenReleased: "keep" },
-      });
-      expect(
-        runtime.handles.map((i) => i.spec.lifetime?.whenReleased === "keep")
-      ).toEqual([false, true]);
-      await attached.close();
-      await detached.close();
-    });
-
-    it("marks the row failed when the VM will not boot", async () => {
-      const runtime = createFakeDriver();
-      runtime.create = () => Promise.reject(new Error("no hypervisor"));
-      const store = newStore();
-      const containers = createContainers({
-        driver: runtime,
-        instanceLabel: "instance-a",
-        store,
-      });
-      await expect(containers.start(CONTAINER_SPEC)).rejects.toThrow(
-        MISSING_HYPERVISOR_ERROR
-      );
-      const [row] = await containers.list();
-      expect(row?.status).toBe("failed");
-    });
-
-    it("rejects an unknown id and an invalid spec", async () => {
-      const { containers } = fixture();
-      await expect(containers.open("nope")).rejects.toThrow(
-        MISSING_CONTAINER_ERROR
-      );
-      await expect(
-        containers.start({
-          ...CONTAINER_SPEC,
-          expose: [{ port: 3000 }, { port: 3000 }],
-        })
-      ).rejects.toThrow(INVALID_SPEC_ERROR);
-    });
-  });
-
-  describe("restart", () => {
-    it("restart replaces the VM under open handles, with a new spec when given", async () => {
-      const { store, writes } = gatedStore({ transactional: true });
-      const runtime = createFakeDriver();
-      const containers = createContainers({
-        driver: runtime,
-        instanceLabel: "instance-a",
-        store,
-      });
-      const a = await containers.start(CONTAINER_SPEC);
-      const b = await containers.open(a.id);
-      const before = a.files;
-      writes.length = 0;
-
-      await containers.restart(a.id, {
-        ...CONTAINER_SPEC,
-        expose: [{ port: 3000 }, { port: 5173 }],
-      });
-
-      expect(puts(writes)).toEqual([
-        { nativeId: `${a.id}-1`, status: "restarting" },
-        { nativeId: `${a.id}-2`, status: "restarting" },
-        { nativeId: `${a.id}-2`, status: "running" },
-      ]);
-      expect(runtime.handles[0]?.removed).toBe(true);
-      expect(runtime.handles[1]?.id).toBe(`${a.id}-2`);
-      expect(runtime.handles[1]?.spec.expose.map((e) => e.port)).toEqual([
-        3000, 5173,
-      ]);
-      expect(a.files).not.toBe(before);
-      expect(a.files).toBe(b.files);
-      expect(JSON.parse((await store.get(a.id))?.spec ?? "")).toMatchObject({
-        expose: [{ port: 3000 }, { port: 5173 }],
-      });
-
-      await containers.restart(a.id);
-      expect(runtime.handles[2]?.id).toBe(`${a.id}-3`);
-      await a.close();
-      expect(runtime.handles[2]?.removed).toBe(false);
-      await b.close();
-      expect(runtime.handles[2]?.removed).toBe(true);
-      expect((await store.get(a.id))?.status).toBe("stopped");
-    });
-
-    it("restart on a row not live here only records the new spec for the next open", async () => {
-      const { runtime, store, containers } = fixture();
-      const c = await containers.start(CONTAINER_SPEC);
-      await c.close();
-      await containers.restart(c.id, {
-        ...CONTAINER_SPEC,
-        image: "docker.io/library/node:22",
-      });
-      expect(runtime.handles).toHaveLength(1);
-      expect((await store.get(c.id))?.status).toBe("stopped");
-      const reopened = await containers.open(c.id);
-      expect(runtime.handles[1]?.spec.image).toBe("docker.io/library/node:22");
-      await reopened.close();
-    });
-  });
-
-  describe("stored rows", () => {
-    it("keeps the memory store when given none", async () => {
-      const containers = createContainers({
-        driver: createFakeDriver(),
-        instanceLabel: "instance-a",
-      });
-      const c = await containers.start(CONTAINER_SPEC);
-      expect((await containers.list()).map((row) => row.status)).toEqual([
-        "running",
-      ]);
-      await c.close();
-      expect((await containers.list())[0]?.status).toBe("stopped");
-    });
-
-    it("refuses to write back a row deleted under a live handle", async () => {
-      const { store, containers } = fixture();
-      const c = await containers.start(CONTAINER_SPEC);
-      await store.commit({ deleteContainers: [c.id] });
-      await expect(c.close()).rejects.toThrow(MISSING_CONTAINER_ERROR);
-      expect(await store.get(c.id)).toBeNull();
-    });
-
-    it("commits a new row once, under its first native name, before the VM boots", async () => {
-      const { store, writes } = gatedStore();
-      const containers = createContainers({
-        driver: createFakeDriver(),
-        instanceLabel: "instance-a",
-        store,
-      });
-      const c = await containers.start(CONTAINER_SPEC);
-      expect(puts(writes)).toEqual([
-        { nativeId: `${c.id}-1`, status: "starting" },
-        { nativeId: `${c.id}-1`, status: "running" },
-      ]);
-      await c.close();
-      writes.length = 0;
-
-      const reopened = await containers.open(c.id);
-      expect(puts(writes)).toEqual([
-        { nativeId: `${c.id}-2`, status: "starting" },
-        { nativeId: `${c.id}-2`, status: "running" },
-      ]);
-      await reopened.close();
-    });
-  });
-
-  describe("removal and shutdown", () => {
-    it("remove deletes a closed row and refuses a live one", async () => {
-      const { runtime, store, containers } = fixture();
-      const c = await containers.start(CONTAINER_SPEC);
-      await expect(containers.delete(c.id)).rejects.toThrow(
-        LIVE_CONTAINER_ERROR
-      );
-      await c.close();
-      await containers.delete(c.id);
-      expect(await store.get(c.id)).toBeNull();
-      expect(runtime.handles[0]?.removed).toBe(true);
-      await expect(containers.delete(c.id)).rejects.toThrow(
-        MISSING_CONTAINER_ERROR
-      );
-    });
-
-    it("shutdown stops everything and refuses further use", async () => {
-      const { runtime, store, containers } = fixture();
-      const a = await containers.start(CONTAINER_SPEC);
-      const b = await containers.start(CONTAINER_SPEC);
-      await containers.shutdown();
-      expect(runtime.handles.every((i) => i.removed)).toBe(true);
-      expect((await store.get(a.id))?.status).toBe("stopped");
-      expect((await store.get(b.id))?.status).toBe("stopped");
-      await expect(containers.open(a.id)).rejects.toThrow(SHUTDOWN_ERROR);
-      await a.close();
-    });
-  });
-
-  describe("mounts", () => {
-    it("resolves mounts under the allowlist and target root, exposing volumes", async () => {
-      const directory = await mkdtemp(
-        path.join(tmpdir(), "foundry-containers-")
-      );
-      const source = path.join(directory, "files", "installation-1");
-      await mkdir(source, { recursive: true });
-      try {
-        const runtime = createFakeDriver();
-        const containers = createContainers({
-          driver: runtime,
-          instanceLabel: "instance-a",
-          mountTargetRoot: "/foundry/files",
-          store: newStore(),
-        });
-        const mount = {
-          access: "read-write" as const,
-          id: "files",
-          source: { kind: "host-directory" as const, path: source },
-          target: "/foundry/files",
-        };
-        const spec: ContainerSpecInput = {
-          mounts: [mount],
-        };
-        const c = await containers.start(spec);
-        expect(runtime.handles[0]?.spec.mounts).toEqual([
+      own = await store.identity();
+      plain = await containers.start({});
+      web = await containers.start(webSpec);
+      mounted = await containers.start({
+        mounts: [
+          {
+            access: "read-only",
+            id: "data",
+            source: { kind: "host-directory", path: root },
+            target: "/mnt/data",
+          },
           {
             access: "read-write",
-            id: "files",
-            source: { kind: "host-directory", path: source },
-            target: "/foundry/files",
+            id: "cache",
+            source: { kind: "volume", name: "cache" },
+            target: "/mnt/cache",
           },
-        ]);
-        expect(await c.volumes?.list()).toEqual([
-          { access: "read-write", id: "files", target: "/foundry/files" },
-        ]);
-        await c.close();
+        ],
+      });
 
-        await expect(
-          containers.start({
-            ...spec,
-            mounts: [{ ...mount, target: "/elsewhere" }],
-          })
-        ).rejects.toThrow(FILES_MOUNT_PATH);
-      } finally {
-        await rm(directory, { force: true, recursive: true });
+      kept = await containers.start({
+        image: BUN,
+        lifetime: { whenReleased: "keep" },
+      });
+    });
+
+    it("starts containers from the defaults, a spec of its own, mounts and a kept lifetime, and reads them back", async () => {
+      expect(containers.capabilities, "capabilities").toMatchObject({
+        listing: true,
+        pause: true,
+        reconnect: true,
+      });
+
+      expect(native(plain.id)[0]?.spec, "defaults fill an empty spec").toEqual({
+        cpus: 2,
+        env: { TZ: "UTC" },
+        expose: [{ port: 8080 }],
+        image: ALPINE,
+        labels: {
+          [CONTAINER_SANDBOX_BASE_LABEL]: "1",
+          team: "core",
+          [CONTAINER_MANAGED_BY_LABEL]: CONTAINER_MANAGED_BY_VALUE,
+          [CONTAINER_INSTANCE_LABEL]: "sweep",
+          [CONTAINER_ID_LABEL]: plain.id,
+          [CONTAINER_STORE_LABEL]: own,
+          [CONTAINER_ENVIRONMENT_ID_LABEL]: `${plain.id}-1`,
+        },
+        lifetime: { idleTimeoutMs: 60_000 },
+        memoryMib: 1024,
+        mounts: [],
+        name: `${plain.id}-1`,
+        network: "open",
+        pull: "never",
+        secrets: [],
+        workdir: "/srv",
+      });
+      expect(
+        native(web.id)[0]?.spec,
+        "a spec of its own over the defaults"
+      ).toMatchObject({
+        cpus: 4,
+        env: { NODE_ENV: "test", TZ: "Asia/Tokyo" },
+        expose: [{ port: 3000 }, { port: 5173, protocol: "ws" }],
+        labels: {
+          [CONTAINER_ENVIRONMENT_ID_LABEL]: `${web.id}-1`,
+          team: "core",
+          tier: "web",
+        },
+        memoryMib: 513,
+        network: {
+          destinations: [{ host: "api.example.com" }],
+          mode: "allowlist",
+        },
+        pidsLimit: 64,
+        secrets: [{ hosts: ["api.example.com"], name: "TOKEN" }],
+        workdir: "/home/app",
+      });
+      expect(native(mounted.id)[0]?.spec.mounts, "mounts").toEqual([
+        {
+          access: "read-only",
+          id: "data",
+          source: { kind: "host-directory", path: root },
+          target: "/mnt/data",
+        },
+        {
+          access: "read-write",
+          id: "cache",
+          source: { kind: "volume", name: "cache" },
+          target: "/mnt/cache",
+        },
+      ]);
+      expect(
+        native(web.id)[0]?.directories,
+        "workdir made before handover"
+      ).toEqual(["/home/app"]);
+      expect(web.row, "row after start").toMatchObject({
+        createdAt: START + 1000 * 3,
+        holder: "worker-a",
+        id: web.id,
+        nativeId: `${web.id}-1`,
+        status: "running",
+      });
+      expect(JSON.parse(web.row.spec), "spec recorded as given").toMatchObject({
+        network: { destinations: [{ host: "api.example.com" }] },
+        workdir: "/home/app",
+      });
+      expect(await containers.get(web.id), "get").toEqual(web.row);
+      expect(
+        (await containers.list()).map((row) => row.id),
+        "list"
+      ).toEqual([plain.id, web.id, mounted.id, kept.id]);
+      expect(plain.volumes, "no mounts, no volumes").toBeUndefined();
+      expect(plain, "no native handle").not.toHaveProperty("native");
+
+      for (const event of store.writes.flatMap((write) => write.events ?? [])) {
+        expect(sandboxEventSchema.parse(event), "event shape").toEqual(event);
       }
+      expect(lines, "nothing reported").toEqual([]);
+    });
+
+    it("writes and reads files, runs commands, a shell, processes and services, and reaches ports and volumes", async () => {
+      await web.files.writeFile("notes/a.txt", "alpha");
+      await web.files.copyIn({
+        "/etc/motd": "banner",
+        "notes/b.bin": new Uint8Array([0, 255]),
+      });
+      expect(
+        text(await web.files.readFile("/home/app/notes/a.txt")),
+        "read back"
+      ).toBe("alpha");
+      expect(text(await web.files.readFile("/etc/motd")), "copied in").toBe(
+        "banner"
+      );
+      expect(await web.files.list("notes"), "one level").toEqual([
+        { path: "/home/app/notes/a.txt", type: "file" },
+        { path: "/home/app/notes/b.bin", type: "file" },
+      ]);
+      expect(
+        (await web.files.list("/home", { recursive: true }))
+          .map((entry) => entry.path)
+          .sort(),
+        "the whole tree"
+      ).toEqual([
+        "/home/app",
+        "/home/app/notes",
+        "/home/app/notes/a.txt",
+        "/home/app/notes/b.bin",
+      ]);
+      expect(await web.files.copyOut("notes"), "copied out").toEqual({
+        "/home/app/notes/a.txt": new TextEncoder().encode("alpha"),
+        "/home/app/notes/b.bin": new Uint8Array([0, 255]),
+      });
+      expect(
+        Object.keys(await web.files.copyOut("notes/a.txt")),
+        "one file out"
+      ).toEqual(["/home/app/notes/a.txt"]);
+      await expect(
+        web.files.copyOut("absent"),
+        "nothing to copy out"
+      ).rejects.toMatchObject({
+        code: "invalid_contract",
+      });
+      expect(await web.files.isDirectory("notes"), "a directory").toBe(true);
+      expect(await web.files.isDirectory("notes/a.txt"), "a file").toBe(false);
+      await expect(
+        web.files.writeFile("../escape", "x"),
+        "traversal"
+      ).rejects.toMatchObject({
+        code: "invalid_contract",
+      });
+
+      const { storage } = web;
+      expect(storage?.separator, "storage separator").toBe("/");
+      expect(await storage?.lstat("notes/a.txt"), "lstat").toEqual({
+        type: "file",
+      });
+      expect(await storage?.readDirectory("notes"), "readDirectory").toEqual([
+        { name: "a.txt", type: "file" },
+        { name: "b.bin", type: "file" },
+      ]);
+      expect(await storage?.realpath?.("notes"), "realpath").toBe(
+        "/home/app/notes"
+      );
+      await storage?.replaceFile(
+        "notes/a.txt",
+        new TextEncoder().encode("beta")
+      );
+      await storage?.writeFile("notes/c.txt", "gamma");
+      expect(text(await storage?.readFile("notes/a.txt")), "replaced").toBe(
+        "beta"
+      );
+      expect(
+        text(await web.files.readFile("notes/c.txt")),
+        "storage writes"
+      ).toBe("gamma");
+      await expect(
+        storage?.readLink?.("notes/a.txt"),
+        "not a link"
+      ).rejects.toThrow();
+      expect(web.files.lstat, "files carry storage").toBeTypeOf("function");
+
+      expect(await ran(web, "echo hi"), "a shell line").toEqual({
+        argv: ["sh", "-c", "echo hi"],
+        cwd: "/home/app",
+        env: { NODE_ENV: "test", TZ: "Asia/Tokyo" },
+        user: null,
+      });
+      expect(
+        await ran(web, ["ls", "-l"], {
+          cwd: "notes",
+          environment: { TZ: "UTC", X: "1" },
+          user: "app",
+        }),
+        "argv with options"
+      ).toEqual({
+        argv: ["ls", "-l"],
+        cwd: "/home/app/notes",
+        env: { NODE_ENV: "test", TZ: "UTC", X: "1" },
+        user: "app",
+      });
+      expect(
+        await web.commands.exec(["false"]),
+        "a failing command"
+      ).toMatchObject({ exitCode: 1 });
+
+      const shell = await web.shell?.open({
+        command: "bash",
+        cwd: "notes",
+        environment: { X: "1" },
+      });
+      const chunks: string[] = [];
+      const unsubscribe = shell?.onData((chunk) => chunks.push(chunk));
+      shell?.write("ls\n");
+      unsubscribe?.();
+      shell?.write("ignored\n");
+      await shell?.close();
+      await shell?.close();
+      expect(chunks, "the shell's stream").toEqual(["ls\n"]);
+      expect(native(web.id)[0]?.commands.at(-1), "the shell ran").toEqual([
+        "sh",
+        "-c",
+        "bash",
+      ]);
+
+      const started = await web.processes?.start(["serve"], { cwd: "notes" });
+      expect(started?.status, "process running").toBe("running");
+      await started?.terminate();
+      expect(await started?.wait(), "process ended").toEqual({
+        exitCode: 137,
+        stderr: "",
+        stdout: "",
+      });
+      expect(started?.status, "process terminated").toBe("terminated");
+      await started?.kill?.();
+
+      const piped = prepareSandboxProcess(async () => {
+        const spawned = await web.processes?.spawn?.(["cat"]);
+        if (spawned === undefined) {
+          throw new Error("no spawn");
+        }
+        return spawned;
+      });
+      const output = Array.fromAsync(piped.stdout);
+      piped.stderr.resume();
+      piped.stdin.end("piped bytes");
+      expect(
+        Buffer.concat(await output).toString(),
+        "piped through a real process"
+      ).toBe("piped bytes");
+      expect(await piped.exited, "piped exit").toEqual({ exitCode: 0 });
+
+      const { services } = web;
+      const program = await services?.start({
+        argv: ["bun", "start"],
+        environment: { PORT: "3000" },
+        id: "program",
+        readiness: { kind: "started" },
+      });
+      const api = await services?.start({
+        argv: ["bun", "api"],
+        id: "api",
+        readiness: { kind: "tcp", port: 3000, timeoutMs: 1000 },
+      });
+      const site = await services?.start({
+        argv: ["bun", "site"],
+        id: "site",
+        readiness: {
+          kind: "http",
+          path: "/health",
+          port: 5173,
+          timeoutMs: 1000,
+        },
+      });
+      expect(
+        [program?.status, api?.status, site?.status],
+        "services ready"
+      ).toEqual(["ready", "ready", "ready"]);
+      expect(probes, "http readiness on the endpoint").toEqual([
+        "ws://127.0.0.1:45173/health",
+      ]);
+      expect(
+        (await services?.list())?.map((service) => service.id),
+        "services listed"
+      ).toEqual(["program", "api", "site"]);
+      await services?.stop("api");
+      expect(await api?.wait(), "a stopped service").toMatchObject({
+        exitCode: 143,
+        terminationRequested: true,
+      });
+      expect(api?.status, "service terminated").toBe("terminated");
+      expect(
+        (await services?.list())?.map((service) => service.id),
+        "after stop"
+      ).toEqual(["program", "site"]);
+
+      expect(await web.ports?.endpoint(3000), "loopback endpoint").toEqual({
+        access: "loopback",
+        host: "127.0.0.1",
+        port: 43_000,
+        protocol: "http",
+        url: "http://127.0.0.1:43000",
+      });
+      expect(await web.ports?.endpoint(9999), "unexposed port").toBeUndefined();
+
+      expect(await mounted.volumes?.list(), "volumes").toEqual([
+        { access: "read-only", id: "data", target: "/mnt/data" },
+        { access: "read-write", id: "cache", target: "/mnt/cache" },
+      ]);
+      await mounted.volumes?.unmount("data");
+      await mounted.volumes?.unmount("data");
+      expect(await mounted.volumes?.list(), "after unmount").toEqual([
+        { access: "read-write", id: "cache", target: "/mnt/cache" },
+      ]);
+      await expect(
+        mounted.volumes?.unmount("elsewhere"),
+        "a foreign mount"
+      ).rejects.toThrow("does not belong");
+
+      for (const event of store.writes.flatMap((write) => write.events ?? [])) {
+        expect(sandboxEventSchema.parse(event), "event shape").toEqual(event);
+      }
+      expect(lines, "nothing reported").toEqual([]);
+    });
+
+    it("shares a container between two opens, stops it at the last close, reopens and restarts it, and deletes one restarted while released", async () => {
+      const second = await containers.open(web.id);
+      expect(second.files, "a second handle shares the sandbox").toBe(
+        web.files
+      );
+      await web.close();
+      await web.close();
+      expect(native(web.id)[0]?.removed, "kept while a handle is open").toBe(
+        false
+      );
+      await second.close();
+      expect(native(web.id)[0]?.removed, "removed at the last close").toBe(
+        true
+      );
+      expect(
+        (await containers.get(web.id))?.status,
+        "stopped at the last close"
+      ).toBe("stopped");
+      await expect(
+        web.commands.exec("true"),
+        "a closed handle"
+      ).rejects.toMatchObject({
+        code: "invalid_transition",
+      });
+
+      const reopened = await containers.open(web.id);
+      expect(reopened.row, "reopened under the next name").toMatchObject({
+        nativeId: `${web.id}-2`,
+        status: "running",
+      });
+      expect(reopened.files, "a new sandbox").not.toBe(web.files);
+      await containers.restart(web.id, { ...webSpec, image: BUN });
+      expect(
+        native(web.id).map((handle) => [handle.spec.image, handle.removed]),
+        "restarted live"
+      ).toEqual([
+        [ALPINE, true],
+        [ALPINE, true],
+        [BUN, false],
+      ]);
+      await containers.restart(web.id);
+      expect(
+        reopened.row,
+        "restarted again with the stored spec"
+      ).toMatchObject({
+        nativeId: `${web.id}-4`,
+        status: "running",
+      });
+      expect(native(web.id).at(-1)?.spec.image, "stored spec").toBe(BUN);
+      await reopened.close();
+
+      await plain.close();
+      await containers.restart(plain.id, { image: BUN });
+      expect(native(plain.id), "a detached restart boots nothing").toHaveLength(
+        1
+      );
+      const replain = await containers.open(plain.id);
+      expect(
+        native(plain.id).at(-1)?.spec.image,
+        "the next open boots the new spec"
+      ).toBe(BUN);
+      await replain.close();
+      await containers.stop(plain.id);
+      await containers.delete(plain.id);
+      expect(await containers.get(plain.id), "deleted").toBeNull();
+      expect(
+        native(plain.id).every((handle) => handle.removed),
+        "nothing left of it"
+      ).toBe(true);
+
+      for (const event of store.writes.flatMap((write) => write.events ?? [])) {
+        expect(sandboxEventSchema.parse(event), "event shape").toEqual(event);
+      }
+      expect(lines, "nothing reported").toEqual([]);
+    });
+
+    it("keeps a container on release, reconnects, pauses, resumes, stops and deletes it", async () => {
+      await kept.close();
+      const [keptNative] = native(kept.id);
+      expect(
+        [keptNative?.disconnected, keptNative?.removed],
+        "kept on release"
+      ).toEqual([true, false]);
+      expect((await containers.get(kept.id))?.status, "kept running").toBe(
+        "running"
+      );
+      const rejoined = await containers.open(kept.id);
+      expect(native(kept.id), "reconnected, not rebooted").toHaveLength(1);
+      expect(keptNative?.disconnected, "reconnected").toBe(false);
+      await containers.pause(kept.id);
+      expect(
+        [keptNative?.paused, keptNative?.disconnected],
+        "paused live"
+      ).toEqual([true, true]);
+      expect(
+        (await containers.list({ status: "paused" })).map((row) => row.id),
+        "paused rows"
+      ).toEqual([kept.id]);
+      await expect(
+        rejoined.commands.exec("true"),
+        "a paused handle"
+      ).rejects.toMatchObject({
+        code: "invalid_transition",
+      });
+      const resumed = await containers.resume(kept.id);
+      expect([keptNative?.paused, resumed.row.status], "resumed").toEqual([
+        false,
+        "running",
+      ]);
+      await resumed.close();
+      await containers.pause(kept.id);
+      expect(keptNative?.nativeStatus, "paused detached").toBe("paused");
+      const again = await containers.resume(kept.id);
+      await again.close();
+      await rejoined.close();
+      await containers.stop(kept.id);
+      expect([keptNative?.stopped, keptNative?.removed], "stopped").toEqual([
+        true,
+        true,
+      ]);
+      expect((await containers.get(kept.id))?.status, "stopped row").toBe(
+        "stopped"
+      );
+
+      await containers.delete(kept.id);
+      expect(await containers.get(kept.id), "deleted").toBeNull();
+      expect(
+        store
+          .events()
+          .filter(([, id]) => id === kept.id)
+          .map(([type]) => type),
+        "events"
+      ).toEqual([
+        "sandbox.created",
+        "sandbox.started",
+        "sandbox.paused",
+        "sandbox.resumed",
+        "sandbox.paused",
+        "sandbox.resumed",
+        "sandbox.stopped",
+        "sandbox.destroyed",
+      ]);
+
+      for (const event of store.writes.flatMap((write) => write.events ?? [])) {
+        expect(sandboxEventSchema.parse(event), "event shape").toEqual(event);
+      }
+      expect(lines, "nothing reported").toEqual([]);
+    });
+
+    it("lists by holder and status, then recovers on a new worker what a dead one left", async () => {
+      await web.close();
+      await plain.close();
+      await containers.delete(plain.id);
+      await kept.close();
+      await containers.stop(kept.id);
+
+      expect(
+        (
+          await containers.list({
+            holder: "worker-a",
+            status: ["running", "stopped"],
+          })
+        ).map((row) => row.status),
+        "filtered list"
+      ).toEqual(["stopped", "running", "stopped"]);
+      expect(
+        await containers.list({ holder: "worker-b" }),
+        "another holder"
+      ).toEqual([]);
+
+      const orphaned = await containers.start({});
+      await store.commit({ deleteContainers: [orphaned.id] });
+      const next = createContainers({
+        driver: runtime,
+        holder: "worker-b",
+        instanceLabel: "sweep",
+        store,
+      });
+      const recovered = await next.recover((row) => row.holder === "worker-a");
+      expect(
+        recovered,
+        "a restarted process recovers what the dead one left"
+      ).toEqual({
+        conflicts: [],
+        kept: [],
+        passedOver: [],
+        removed: [web.id, mounted.id, kept.id],
+        swept: [`${orphaned.id}-1`],
+      });
+      expect(await next.list(), "nothing left").toEqual([]);
+      expect(
+        runtime.handles.every((handle) => handle.removed),
+        "every VM gone"
+      ).toBe(true);
+      expect(await next.sweep(), "nothing to sweep").toEqual([]);
+      expect(lines, "nothing reported").toEqual([]);
+      for (const event of store.writes.flatMap((write) => write.events ?? [])) {
+        expect(sandboxEventSchema.parse(event), "event shape").toEqual(event);
+      }
+
+      await next.shutdown();
+      await next.shutdown();
+      await expect(next.start({}), "after shutdown").rejects.toThrow(
+        "shut down"
+      );
     });
   });
 });
 
-describe.each(CONTAINER_STORES)("containers racing over %s", (_name, open) => {
-  beforeEach(() => {
-    useStore(open);
-  });
-
-  describe("concurrent opens and closes", () => {
-    it("concurrent opens on one stopped row share a single start", async () => {
-      const { runtime, containers } = fixture();
-      const c = await containers.start(CONTAINER_SPEC);
-      await c.close();
-      const [a, b] = await Promise.all([
-        containers.open(c.id),
-        containers.open(c.id),
-      ]);
-      expect(a.files).toBe(b.files);
-      expect(runtime.handles).toHaveLength(2);
-      await a.close();
-      expect(runtime.handles[1]?.removed).toBe(false);
-      await b.close();
-      expect(runtime.handles[1]?.removed).toBe(true);
+describe("container refusals", () => {
+  it("refuses what a caller may not do, and changes nothing", async () => {
+    const root = await scratch();
+    const runtime = createFakeDriver({
+      capabilities: { lifetime: {}, secrets: false },
     });
-
-    it("open during the last close waits for the stop, then boots anew", async () => {
-      const { runtime, store, containers } = fixture();
-      const c = await containers.start(CONTAINER_SPEC);
-      const [vm] = runtime.handles;
-      if (vm === undefined) {
-        throw new Error("no VM booted");
-      }
-      const remove = vm.remove.bind(vm);
-      let finishRemove = (): void => undefined;
-      vm.remove = () =>
-        new Promise<void>((resolve, reject) => {
-          finishRemove = () => {
-            remove().then(resolve, reject);
-          };
+    const containers = createContainers({
+      driver: runtime,
+      instanceLabel: "refusals",
+      mountTargetRoot: "/mnt",
+    });
+    const bare = createContainers({
+      driver: { ...createFakeDriver(), capabilities: undefined },
+      instanceLabel: "bare",
+    });
+    const volumeless = createContainers({
+      driver: createFakeDriver({
+        capabilities: { mounts: ["host-directory"] },
+      }),
+      instanceLabel: "volumeless",
+    });
+    const closed = createContainers({
+      driver: createFakeDriver(),
+      instanceLabel: "closed",
+    });
+    await closed.shutdown();
+    const repeated = createContainers({
+      defaults: { expose: [{ port: 3000 }, { port: 3000 }] },
+      driver: createFakeDriver(),
+      instanceLabel: "repeated",
+    });
+    const outOfRange = createContainers({
+      defaults: { expose: [{ port: 70_000 }] },
+      driver: createFakeDriver(),
+      instanceLabel: "range",
+    });
+    const live = await containers.start({ expose: [{ port: 3000 }] });
+    const stopped = await containers.start({});
+    await stopped.close();
+    const { services } = live;
+    if (services === undefined) {
+      throw new Error("expected services");
+    }
+    await services.start({
+      argv: ["serve"],
+      id: "taken",
+      readiness: { kind: "started" },
+    });
+    const service =
+      (input: Partial<Parameters<typeof services.start>[0]>) => () =>
+        services.start({
+          argv: ["serve"],
+          id: "svc",
+          readiness: { kind: "started" },
+          ...input,
         });
+    const before = (await containers.list()).map(({ id, status }) => ({
+      id,
+      status,
+    }));
 
-      const closing = c.close();
-      const reopening = containers.open(c.id);
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(runtime.handles).toHaveLength(1);
-      finishRemove();
-      const reopened = await reopening;
-      await closing;
+    const refusals: [string, () => Promise<unknown>, Record<string, string>][] =
+      [
+        [
+          "an unknown id",
+          () => containers.open("nowhere"),
+          { code: "not_found" },
+        ],
+        [
+          "an invalid spec",
+          () => containers.start({ expose: [{ port: 3000 }, { port: 3000 }] }),
+          { code: "invalid_contract" },
+        ],
+        [
+          "an unknown spec field",
+          () => containers.start({ gpu: true } as ContainerSpecInput),
+          { code: "invalid_contract" },
+        ],
+        [
+          "a public environment secret",
+          () => containers.start({ publicEnvironment: { API_KEY: "x" } }),
+          { code: "invalid_contract" },
+        ],
+        [
+          "a relative workdir",
+          () => containers.start({ workdir: "srv" }),
+          { code: "invalid_contract" },
+        ],
+        [
+          "a mount outside the target root",
+          () =>
+            containers.start({
+              mounts: [
+                {
+                  access: "read-only",
+                  id: "data",
+                  source: { kind: "host-directory", path: root },
+                  target: "/elsewhere",
+                },
+              ],
+            }),
+          { code: "invalid_contract" },
+        ],
+        [
+          "repeated mount targets",
+          () =>
+            containers.start({
+              mounts: [
+                {
+                  access: "read-only",
+                  id: "a",
+                  source: { kind: "volume", name: "a" },
+                  target: "/mnt/a",
+                },
+                {
+                  access: "read-only",
+                  id: "b",
+                  source: { kind: "volume", name: "b" },
+                  target: "/mnt/a",
+                },
+              ],
+            }),
+          { code: "invalid_contract" },
+        ],
+        [
+          "secrets the driver cannot bind",
+          () =>
+            containers.start({
+              secrets: [{ hosts: ["api.example.com"], name: "T" }],
+            }),
+          { code: "unsupported" },
+        ],
+        [
+          "a TTL the driver cannot enforce",
+          () => containers.start({ lifetime: { ttlMs: 1 } }),
+          { code: "unsupported" },
+        ],
+        [
+          "an idle timeout the driver cannot enforce",
+          () => containers.start({ lifetime: { idleTimeoutMs: 1 } }),
+          { code: "unsupported" },
+        ],
+        [
+          "an endpoint access the driver lacks",
+          () => containers.start({ expose: [{ access: "public", port: 80 }] }),
+          { code: "unsupported" },
+        ],
+        [
+          "any network on a driver declaring none",
+          () => bare.start({}),
+          { code: "unsupported" },
+        ],
+        [
+          "a mount kind the driver lacks",
+          () =>
+            volumeless.start({
+              mounts: [
+                {
+                  access: "read-only",
+                  id: "v",
+                  source: { kind: "volume", name: "v" },
+                  target: "/v",
+                },
+              ],
+              network: "none" as const,
+            }),
+          {
+            code: "unsupported",
+            message: 'driver does not support "volume" mounts (mount "v")',
+          },
+        ],
+        [
+          "deleting a live container",
+          () => containers.delete(live.id),
+          { code: "invalid_transition" },
+        ],
+        [
+          "stopping a live container",
+          () => containers.stop(live.id),
+          { code: "invalid_transition" },
+        ],
+        [
+          "deleting an unknown id",
+          () => containers.delete("nowhere"),
+          { code: "not_found" },
+        ],
+        [
+          "resuming a running container",
+          () => containers.resume(live.id),
+          { code: "unsupported" },
+        ],
+        [
+          "pausing on a driver that cannot",
+          () => containers.pause(live.id),
+          { code: "unsupported" },
+        ],
+        [
+          "a service with a bad id",
+          service({ id: "Bad Id" }),
+          { code: "invalid_contract" },
+        ],
+        [
+          "a service with an empty argument",
+          service({ argv: ["serve", ""] }),
+          { code: "invalid_contract" },
+        ],
+        [
+          "a service with too many arguments",
+          service({
+            argv: ["serve", ...Array.from({ length: 256 }, () => "x")],
+          }),
+          { code: "invalid_contract" },
+        ],
+        [
+          "a service with too long a grace",
+          service({ terminationGraceMs: 30_001 }),
+          { code: "invalid_contract" },
+        ],
+        [
+          "a service with a bad environment name",
+          service({ environment: { "1X": "y" } }),
+          { code: "invalid_contract" },
+        ],
+        [
+          "a service with unbounded readiness",
+          service({ readiness: { kind: "tcp", port: 3000, timeoutMs: 0 } }),
+          { code: "invalid_contract" },
+        ],
+        [
+          "a service with too fast a poll",
+          service({
+            readiness: {
+              intervalMs: 1,
+              kind: "http",
+              port: 3000,
+              timeoutMs: 10,
+            },
+          }),
+          { code: "invalid_contract" },
+        ],
+        [
+          "a service id already taken",
+          service({ id: "taken" }),
+          { code: "invalid_contract" },
+        ],
+        [
+          "a readiness port not exposed",
+          service({ readiness: { kind: "tcp", port: 9999, timeoutMs: 10 } }),
+          { code: "invalid_contract" },
+        ],
+        [
+          "TCP readiness the driver cannot probe",
+          service({ readiness: { kind: "tcp", port: 3000, timeoutMs: 10 } }),
+          { code: "unsupported" },
+        ],
+        [
+          "stopping an unknown service",
+          () => services.stop("nowhere"),
+          { code: "invalid_contract" },
+        ],
+        [
+          "opening after shutdown",
+          () => closed.open("x"),
+          { code: "invalid_transition" },
+        ],
+        [
+          "default ports repeated",
+          () => repeated.start({}),
+          { code: "invalid_contract" },
+        ],
+        [
+          "a default port out of range",
+          () => outOfRange.start({}),
+          { code: "invalid_contract" },
+        ],
+        [
+          "starting after shutdown",
+          () => closed.start({}),
+          { code: "invalid_transition" },
+        ],
+        [
+          "sweeping after shutdown",
+          () => closed.sweep(),
+          { code: "invalid_transition" },
+        ],
+        [
+          "recovering after shutdown",
+          () => closed.recover(() => true),
+          { code: "invalid_transition" },
+        ],
+      ];
+    for (const [label, attempt, expected] of refusals) {
+      await expect(
+        Promise.resolve().then(attempt),
+        label
+      ).rejects.toMatchObject(expected);
+    }
+    const after = await containers.list();
+    expect(
+      after.slice(0, before.length).map(({ id, status }) => ({ id, status })),
+      "the rows already there are unchanged"
+    ).toEqual(before);
+    expect(
+      after.slice(before.length).map((row) => row.status),
+      "a refused capability leaves a failed row"
+    ).toEqual(["failed", "failed", "failed", "failed", "failed"]);
+    expect(runtime.handles, "no VM booted for a refusal").toHaveLength(2);
+    expect(
+      (await services.list()).map((each) => each.id),
+      "only the first service"
+    ).toEqual(["taken"]);
+    await containers.shutdown();
+  });
+});
 
-      expect(runtime.handles.map((i) => i.removed)).toEqual([true, false]);
-      expect(reopened.row.status).toBe("running");
-      expect((await store.get(c.id))?.status).toBe("running");
-      await reopened.close();
-      expect((await store.get(c.id))?.status).toBe("stopped");
+describe("container specs", () => {
+  it("converts resources to VM units, rounding memory up, and stamps an id label no caller can forge", async () => {
+    const runtime = createFakeDriver();
+    const containers = createContainers({
+      driver: runtime,
+      instanceLabel: "units",
     });
+    await containers.start({
+      labels: { [CONTAINER_ENVIRONMENT_ID_LABEL]: "forged" },
+      resources: { cpus: 1.5, memoryBytes: 512 * 1024 * 1024 + 1, pids: 256 },
+    });
+    expect(runtime.handles[0]?.spec, "units").toMatchObject({
+      cpus: 2,
+      memoryMib: 513,
+      pidsLimit: 256,
+    });
+    expect(
+      runtime.handles[0]?.spec.labels[CONTAINER_ENVIRONMENT_ID_LABEL],
+      "not forged"
+    ).toBe(runtime.handles[0]?.id);
+    await containers.shutdown();
   });
 
-  describe("writes racing a reopen", () => {
-    it("keeps a spec recorded while a reopen is writing its native name", async () => {
-      const { hold, store } = gatedStore();
-      const containers = createContainers({
-        driver: createFakeDriver(),
-        instanceLabel: "instance-a",
-        store,
-      });
-      const c = await containers.start(CONTAINER_SPEC);
-      await c.close();
-      const alpine = { ...CONTAINER_SPEC, image: "docker.io/library/alpine:3" };
-
-      const gate = hold(
-        (write) => write.putContainers?.[0]?.nativeId === `${c.id}-2`
-      );
-      const reopening = containers.open(c.id);
-      await gate.caught;
-      const restarting = containers.restart(c.id, alpine);
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      gate.release();
-      await restarting;
-      const reopened = await reopening;
-
-      expect(JSON.parse((await store.get(c.id))?.spec ?? "")).toMatchObject({
-        image: "docker.io/library/alpine:3",
-      });
-      expect((await store.get(c.id))?.nativeId).toBe(`${c.id}-2`);
-      await reopened.close();
+  it("normalizes exact destinations and refuses any host that is not one", () => {
+    expect(
+      containerSpecSchema.parse({
+        network: {
+          destinations: [{ host: "API.OpenAI.com", ports: [443] }],
+          mode: "allowlist",
+        },
+      }).network,
+      "lowercased"
+    ).toEqual({
+      destinations: [{ host: "api.openai.com", ports: [443] }],
+      mode: "allowlist",
     });
-
-    it("keeps a spec another Containers instance records while a reopen is writing", async () => {
-      const { hold, store } = gatedStore({ transactional: true });
-      const runtime = createFakeDriver();
-      const first = createContainers({
-        driver: runtime,
-        instanceLabel: "a",
-        store,
-      });
-      const second = createContainers({
-        driver: runtime,
-        instanceLabel: "a",
-        store,
-      });
-      const c = await first.start(CONTAINER_SPEC);
-      await c.close();
-      const alpine = { ...CONTAINER_SPEC, image: "docker.io/library/alpine:3" };
-
-      const gate = hold(
-        (write) => write.putContainers?.[0]?.nativeId === `${c.id}-2`
-      );
-      const reopening = first.open(c.id);
-      await gate.caught;
-      const restarting = second.restart(c.id, alpine);
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      gate.release();
-      await restarting;
-      const reopened = await reopening;
-
-      expect(JSON.parse((await store.get(c.id))?.spec ?? "")).toMatchObject({
-        image: "docker.io/library/alpine:3",
-      });
-      expect((await store.get(c.id))?.nativeId).toBe(`${c.id}-2`);
-      await reopened.close();
-    });
-
-    it("boots two registries reopening one row under different native names", async () => {
-      const { store } = gatedStore({ transactional: true });
-      const runtime = createFakeDriver();
-      const first = createContainers({
-        driver: runtime,
-        instanceLabel: "a",
-        store,
-      });
-      const second = createContainers({
-        driver: runtime,
-        instanceLabel: "a",
-        store,
-      });
-      const c = await first.start(CONTAINER_SPEC);
-      await c.close();
-
-      const handles = await Promise.all([first.open(c.id), second.open(c.id)]);
-      expect(runtime.handles.map((instance) => instance.id)).toEqual([
-        `${c.id}-1`,
-        `${c.id}-2`,
-        `${c.id}-3`,
-      ]);
-      await Promise.all(handles.map((handle) => handle.close()));
-    });
+    for (const host of [
+      "https://api.openai.com",
+      "*.openai.com",
+      "api.openai.com:443",
+      "127.0.0.1",
+      "api.openai.com/",
+      "api.openai.com\u0000",
+    ]) {
+      expect(
+        containerSpecSchema.safeParse({
+          network: { destinations: [{ host }], mode: "allowlist" },
+        }).success,
+        host
+      ).toBe(false);
+    }
   });
 
-  describe("rows being created or removed", () => {
-    it("refuses a new row whose generated id is already taken", async () => {
-      const { store, containers } = fixture();
-      const first = await containers.start(CONTAINER_SPEC);
-      await first.close();
-      const before = await store.get(first.id);
-      const uuid = vi
-        .spyOn(globalThis.crypto, "randomUUID")
-        .mockReturnValue(first.id as ReturnType<Crypto["randomUUID"]>);
-      try {
-        await expect(
-          containers.start({
-            ...CONTAINER_SPEC,
-            image: "docker.io/library/alpine:3",
-          })
-        ).rejects.toThrow(DUPLICATE_CONTAINER_ERROR);
-      } finally {
-        uuid.mockRestore();
-      }
-      expect(await store.get(first.id)).toEqual(before);
-      expect(await containers.list()).toHaveLength(1);
-    });
-
-    it("refuses an open that begins while the row is being removed", async () => {
-      const { hold, store } = gatedStore({ transactional: true });
-      const runtime = createFakeDriver();
-      const containers = createContainers({
-        driver: runtime,
-        instanceLabel: "instance-a",
-        store,
-      });
-      const c = await containers.start(CONTAINER_SPEC);
-      await c.close();
-
-      const gate = hold(
-        (write) => write.deleteContainers?.includes(c.id) ?? false
-      );
-      const removing = containers.delete(c.id);
-      await gate.caught;
-      const opening = containers.open(c.id);
-      const restarting = containers.restart(c.id, CONTAINER_SPEC);
-      gate.release();
-
-      await expect(opening).rejects.toThrow(REMOVING_CONTAINER_ERROR);
-      await expect(restarting).rejects.toThrow(REMOVING_CONTAINER_ERROR);
-      await removing;
-      expect(await store.get(c.id)).toBeNull();
-      expect(runtime.handles).toHaveLength(1);
-    });
+  it("accepts OS-agnostic absolute guest paths, Windows drives included, and nothing that walks up", () => {
+    expect(
+      [
+        "/workspace/src",
+        "C:\\workspace\\src",
+        "C:/workspace/src",
+        "C:\\workspace\\..\\escape",
+        "relative/path",
+        "/a//b",
+        "/a/\0",
+      ].map(isAbsoluteGuestPath),
+      "paths"
+    ).toEqual([true, true, true, false, false, false, false]);
+    expect(
+      containerSpecSchema.parse({ workdir: "C:\\workspace" }).workdir,
+      "a Windows workdir"
+    ).toBe("C:\\workspace");
   });
 
-  describe("restarts racing a close", () => {
-    it("stops a restart whose last handle closes and leaves no VM behind", async () => {
-      const { hold, store } = gatedStore({ transactional: true });
-      const runtime = createFakeDriver();
-      const containers = createContainers({
-        driver: runtime,
-        instanceLabel: "instance-a",
-        store,
-      });
-      const c = await containers.start(CONTAINER_SPEC);
-
-      const gate = hold(
-        (write) => write.putContainers?.[0]?.nativeId === `${c.id}-2`
-      );
-      const restarting = containers.restart(c.id);
-      await gate.caught;
-      const closing = c.close();
-      gate.release();
-
-      await expect(restarting).rejects.toThrow(CLOSED_DURING_RESTART_ERROR);
-      await closing;
-      expect(runtime.handles.every((instance) => instance.removed)).toBe(true);
-      expect((await store.get(c.id))?.status).toBe("stopped");
-    });
-
-    it("stops a restart whose last handle closes while it boots", async () => {
-      const { hold, store } = gatedStore({ transactional: true });
-      const runtime = createFakeDriver();
-      const containers = createContainers({
-        driver: runtime,
-        instanceLabel: "instance-a",
-        store,
-      });
-      const c = await containers.start(CONTAINER_SPEC);
-
-      const gate = hold((write) => {
-        const row = write.putContainers?.[0];
-        return row?.nativeId === `${c.id}-2` && row.status === "running";
-      });
-      const restarting = containers.restart(c.id);
-      await gate.caught;
-      const closing = c.close();
-      gate.release();
-
-      await expect(restarting).rejects.toThrow(CLOSED_DURING_RESTART_ERROR);
-      await closing;
-      expect(runtime.handles).toHaveLength(2);
-      expect(runtime.handles.every((instance) => instance.removed)).toBe(true);
-      expect((await store.get(c.id))?.status).toBe("stopped");
-    });
-
-    it("boots the spec a queued restart left stored when given none", async () => {
-      const { runtime, store, containers } = fixture();
-      const c = await containers.start(CONTAINER_SPEC);
-
-      await Promise.all([
-        containers.restart(c.id, {
-          ...CONTAINER_SPEC,
-          expose: [{ port: 5173 }],
-        }),
-        containers.restart(c.id),
-      ]);
-
-      expect(runtime.handles).toHaveLength(3);
-      for (const instance of runtime.handles.slice(1)) {
-        expect(instance.spec.expose.map((e) => e.port)).toEqual([5173]);
-      }
-      expect(JSON.parse((await store.get(c.id))?.spec ?? "")).toMatchObject({
-        expose: [{ port: 5173 }],
-      });
-      await c.close();
-    });
+  it("reads rows with any id and numeric timestamp the stores accept", () => {
+    const row = {
+      createdAt: 1.5,
+      id: "",
+      nativeId: undefined,
+      spec: "{}",
+      status: "starting",
+      updatedAt: -1,
+    } as const;
+    expect(containerRowSchema.parse(row), "loose").toEqual(row);
+    expect(
+      containerRowSchema.safeParse({ ...row, createdAt: Number.NaN }).success,
+      "NaN"
+    ).toBe(true);
+    expect(
+      containerRowSchema.safeParse({ ...row, createdAt: "1" }).success,
+      "text"
+    ).toBe(false);
+    expect(
+      containerRowSchema.safeParse({ ...row, status: "hibernating" }).success,
+      "unknown status"
+    ).toBe(false);
   });
 });

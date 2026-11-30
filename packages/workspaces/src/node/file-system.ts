@@ -17,6 +17,7 @@ import type {
   EntryStats,
   Storage,
   StorageFileCreator,
+  SymlinkStorageReader,
 } from "@foundry/core/storage";
 
 function entryStats(stats: {
@@ -27,12 +28,15 @@ function entryStats(stats: {
   isFIFO(): boolean;
   isBlockDevice(): boolean;
   isCharacterDevice(): boolean;
+  size?: number;
 }): EntryStats {
   if (stats.isSymbolicLink()) {
     return { type: "symlink" };
   }
   if (stats.isFile()) {
-    return { type: "file" };
+    return stats.size === undefined
+      ? { type: "file" }
+      : { bytes: stats.size, type: "file" };
   }
   if (stats.isDirectory()) {
     return { type: "directory" };
@@ -73,7 +77,9 @@ async function writeSibling(
   return temp;
 }
 
-export const nodeFileSystem: Storage & StorageFileCreator = {
+export const nodeFileSystem: Storage &
+  SymlinkStorageReader &
+  StorageFileCreator = {
   async createFile(path, bytes) {
     const temp = await writeSibling(path, bytes);
     try {

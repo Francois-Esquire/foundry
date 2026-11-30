@@ -108,6 +108,25 @@ export class WorkspacePersistenceError extends WorkspaceError {
   }
 }
 
+export class WorkspaceConflictError extends WorkspaceError {
+  readonly workspaceId: string;
+
+  constructor(
+    workspaceId: string,
+    reason = "Workspace changed before commit",
+    options?: DomainErrorOptions
+  ) {
+    super("conflict", `${reason}: ${workspaceId}`, {
+      ...options,
+      details: {
+        ...(options?.details ?? {}),
+        workspaceId,
+      },
+    });
+    this.workspaceId = workspaceId;
+  }
+}
+
 export class WorkspaceSourceUnsupportedError extends WorkspaceError {
   constructor(
     source: string,

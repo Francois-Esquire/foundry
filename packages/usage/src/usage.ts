@@ -24,8 +24,6 @@ export interface AccountCallOptions {
   readonly billingTimeoutMs?: number;
   readonly catalog?: ModelsDevCatalogSource;
   readonly clock?: () => Date;
-  readonly fetch?: typeof globalThis.fetch;
-  readonly maxBillingPages?: number;
   readonly signal?: AbortSignal;
 }
 
@@ -48,6 +46,7 @@ export interface Provider {
 export type DurationText = `${number}${"m" | "h" | "d" | "w"}`;
 
 export interface QueryOptions {
+  readonly history?: boolean;
   readonly signal?: AbortSignal;
   readonly since?: Date | DurationText;
 }
@@ -60,8 +59,7 @@ export interface UsageOptions {
   readonly billingTimeoutMs?: number;
   readonly catalog?: ModelsDevCatalogSource;
   readonly clock?: () => Date;
-  readonly fetch?: typeof globalThis.fetch;
-  readonly maxBillingPages?: number;
+  readonly concurrency?: number;
 }
 
 export interface Budget {
@@ -99,6 +97,7 @@ export interface Usage {
 
 const MINUTE: Duration = 60_000;
 const WEEK: Duration = 10_080 * MINUTE;
+const DEFAULT_CONCURRENCY = 8;
 const UNIT_DURATIONS = new Map<string, Duration>([
   ["m", MINUTE],
   ["h", 60 * MINUTE],
@@ -129,27 +128,64 @@ const weekStart = (reading: Reading | undefined, at: Date): Date => {
     : new Date(at.getTime() - WEEK);
 };
 
+export const mapWithConcurrency = async <T, R>(
+  items: readonly T[],
+  limit: number,
+  mapper: (item: T) => Promise<R>
+): Promise<R[]> => {
+  if (!Number.isInteger(limit) || limit < 1) {
+    throw new RangeError("Concurrency limit must be a positive integer.");
+  }
+  if (items.length === 0) {
+    return [];
+  }
+  const workers = Math.min(items.length, limit);
+  const results = new Array<R>(items.length);
+  let next = 0;
+  let failed = false;
+  const run = async () => {
+    while (!failed && next < items.length) {
+      const index = next;
+      next += 1;
+      try {
+        results[index] = await mapper(items[index] as T);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: workers }, run));
+  return results;
+};
+
 const read = async (
   account: Account,
   options: {
     readonly callOptions: AccountCallOptions;
     readonly clock: () => Date;
+    readonly history: boolean;
     readonly since?: Date;
   }
 ): Promise<Snapshot> => {
-  const { callOptions, clock, since } = options;
+  const { callOptions, clock, history: includeHistory, since } = options;
   const { signal } = callOptions;
   signal?.throwIfAborted();
   const at = clock();
   const reading = account.limits(callOptions);
-  const historyPromise = since
-    ? account.history(since, callOptions)
-    : reading
-        .catch(() => undefined)
-        .then((found) => {
-          signal?.throwIfAborted();
-          return account.history(weekStart(found, at), callOptions);
-        });
+  let historyPromise: Promise<Consumption | undefined>;
+  if (!includeHistory) {
+    historyPromise = Promise.resolve(undefined);
+  } else if (since) {
+    historyPromise = account.history(since, callOptions);
+  } else {
+    historyPromise = reading
+      .catch(() => undefined)
+      .then((found) => {
+        signal?.throwIfAborted();
+        return account.history(weekStart(found, at), callOptions);
+      });
+  }
   const [limits, history] = await Promise.allSettled([reading, historyPromise]);
   signal?.throwIfAborted();
   return snapshotOf(
@@ -202,11 +238,11 @@ const readBudget = async (
 
 const validateUsageOptions = (options: UsageOptions): void => {
   if (
-    options.maxBillingPages !== undefined &&
-    (!Number.isInteger(options.maxBillingPages) || options.maxBillingPages < 1)
+    options.concurrency !== undefined &&
+    (!Number.isInteger(options.concurrency) || options.concurrency < 1)
   ) {
     throw new RangeError(
-      "Usage option `maxBillingPages` must be a finite integer >= 1."
+      "Usage option `concurrency` must be a finite integer >= 1."
     );
   }
   if (
@@ -223,16 +259,13 @@ const validateUsageOptions = (options: UsageOptions): void => {
 export const createUsage = (options: UsageOptions = {}): Usage => {
   validateUsageOptions(options);
   const clock = options.clock ?? (() => new Date());
+  const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
   const baseCallOptions: AccountCallOptions = {
     ...(options.billingTimeoutMs === undefined
       ? {}
       : { billingTimeoutMs: options.billingTimeoutMs }),
     ...(options.catalog === undefined ? {} : { catalog: options.catalog }),
     clock,
-    ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-    ...(options.maxBillingPages === undefined
-      ? {}
-      : { maxBillingPages: options.maxBillingPages }),
   };
 
   const providers = new Map<string, Provider>();
@@ -294,20 +327,19 @@ export const createUsage = (options: UsageOptions = {}): Usage => {
           named.signal ? { signal: named.signal } : undefined
         ),
         clock,
+        history: named.history ?? true,
         since: sinceDate(named.since, clock),
       });
     }
-    const { provider, signal, since } = nameOrOptions ?? {};
+    const { history = true, provider, signal, since } = nameOrOptions ?? {};
     signal?.throwIfAborted();
     const start = sinceDate(since, clock);
     const callOptions = callOptionsOf(signal ? { signal } : undefined);
     const selected = [...accounts.values()].filter(
       (account) => provider === undefined || provider === account.provider?.id
     );
-    return Promise.all(
-      selected.map((account) =>
-        read(account, { callOptions, clock, since: start })
-      )
+    return mapWithConcurrency(selected, concurrency, (account) =>
+      read(account, { callOptions, clock, history, since: start })
     );
   };
 

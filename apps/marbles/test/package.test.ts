@@ -644,11 +644,10 @@ console.log(all.length);
     writeFileSync(
       join(consumer, "prompt.ts"),
       `
-import { direct, Prompt, prompt } from "@foundry.sh/marbles";
+import { type Prompt, PromptError, prompt } from "@foundry.sh/marbles";
 const review: Prompt = prompt\`$code-review, then ask @"reviewer (agent)".\`;
 const nested: Prompt = prompt\`\${review} Use @AGENTS.md.\`;
-// Prompt is a class at run time too, as the declarations say.
-console.log(nested.render(direct).text, "|", review instanceof Prompt);
+console.log(nested.text, "|", typeof PromptError === "function");
 `
     );
     writeFileSync(
@@ -809,7 +808,7 @@ console.log("host sessions", (await sessions.listMessages("host")).length, typeo
       consumer
     );
     expect(run("bun", ["prompt.ts"], consumer)).toContain(
-      'skill "code-review", then ask agent "reviewer". Use `AGENTS.md`. | true'
+      '$code-review, then ask @"reviewer (agent)". Use @AGENTS.md. | true'
     );
     expect(run("bun", ["host.ts"], consumer)).toContain(
       "Hello host sees files packed-workflow,host-inventory"

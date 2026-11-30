@@ -1,104 +1,131 @@
-import { describe, expect, it } from "vitest";
+import { ownedEvents, ownedWrite, plainJson } from "@foundry/lib/plain-json";
+import { expect, it } from "vitest";
 
-import { ownedEvents, ownedWrite, plainJson } from "../plain-json";
+function holed(): unknown[] {
+  const array: unknown[] = [];
+  array[1] = 1;
+  return array;
+}
 
-describe("plainJson", () => {
-  it("copies plain JSON, each part its own", () => {
-    const value = { a: [1, "two", true, null], b: { c: 3 } };
-    const copy = plainJson("value", value);
-    expect(copy).toStrictEqual(value);
-    expect(copy).not.toBe(value);
-    expect((copy as typeof value).a).not.toBe(value.a);
+function accessor(target: object, key: PropertyKey, onRead: () => void) {
+  Object.defineProperty(target, key, {
+    enumerable: true,
+    get: () => {
+      onRead();
+      return 1;
+    },
   });
+  return target;
+}
 
-  it("keeps a __proto__ key an own property unless forbidProto is set", () => {
-    const value = JSON.parse('{"__proto__":{"x":1}}') as object;
-    const copy = plainJson("value", value) as object;
-    expect(Object.keys(copy)).toEqual(["__proto__"]);
-    expect(Object.getPrototypeOf(copy)).toBe(Object.prototype);
-    expect(() => plainJson("value", value, { forbidProto: true })).toThrow(
-      TypeError
-    );
-  });
+function refusal(work: () => unknown): string {
+  try {
+    work();
+  } catch (error) {
+    return (error as Error).message;
+  }
+  return "accepted";
+}
 
-  it("refuses object and array accessors without invoking getters when forbidAccessors is set", () => {
-    let called = false;
-    const withGetter = {};
-    Object.defineProperty(withGetter, "x", {
-      enumerable: true,
-      get: () => {
-        called = true;
-        return 1;
-      },
-    });
-    expect(() => plainJson("v", withGetter, { forbidAccessors: true })).toThrow(
-      "v.x must be a plain data property"
-    );
-
-    const arrayWithGetter: unknown[] = [1];
-    Object.defineProperty(arrayWithGetter, 0, {
-      enumerable: true,
-      get: () => {
-        called = true;
-        return 1;
-      },
-    });
-    expect(() =>
-      plainJson("v", arrayWithGetter, { forbidAccessors: true })
-    ).toThrow("v[0] must be a plain data property");
-    expect(called).toBe(false);
-  });
-
-  const holed = (): unknown[] => {
-    const array: unknown[] = [];
-    array[1] = 1;
-    return array;
+it("takes ownership of a store write: events as plain JSON, the rest cloned", () => {
+  const write = {
+    events: [{ at: 1, payload: { tags: ["a"] }, type: "created" }],
+    puts: [{ at: new Date(0), id: "a" }],
   };
-  const tagged = (): unknown[] => Object.assign([1], { extra: 2 });
-  const refused: [string, unknown][] = [
-    ["v must be a finite number other than -0", Number.NaN],
-    ["v must be a finite number other than -0", -0],
-    ["v has no JSON form (bigint)", 1n],
-    ["v has no JSON form (undefined)", undefined],
-    ["v.f has no JSON form (function)", { f: () => undefined }],
-    ["v must be a plain object", new Date(0)],
-    ["v must be a plain object", { [Symbol("s")]: 1 }],
-    ["v[0] is a hole in an array", holed()],
-    ["v must be a plain array holding only its entries", tagged()],
+  const owned = ownedWrite(write);
+
+  expect(owned, "owned").toStrictEqual(write);
+  expect(owned.events, "events copied").not.toBe(write.events);
+  expect(owned.puts[0], "rest cloned").not.toBe(write.puts[0]);
+  expect(owned.puts.at(0)?.at, "rest keeps Dates").toStrictEqual(new Date(0));
+  expect(
+    "events" in
+      ownedWrite<{ events?: unknown[]; puts: unknown[] }>({ puts: [] }),
+    "no events field"
+  ).toBe(false);
+  expect(ownedEvents(undefined), "no events").toBeUndefined();
+
+  const value = { a: [1, "two", true, null], b: { c: 3 } };
+  const copy = plainJson("value", value) as typeof value;
+  expect(copy, "plain copy").toStrictEqual(value);
+  expect([copy === value, copy.a === value.a], "each part its own").toEqual([
+    false,
+    false,
+  ]);
+  const shared = { x: 1 };
+  expect(plainJson("v", [shared, shared]), "shared twice").toStrictEqual([
+    shared,
+    shared,
+  ]);
+  const proto = plainJson("v", JSON.parse('{"__proto__":{"x":1}}')) as object;
+  expect(
+    [Object.keys(proto), Object.getPrototypeOf(proto) === Object.prototype],
+    "own __proto__ kept as data"
+  ).toEqual([["__proto__"], true]);
+});
+
+it("refuses values with no plain JSON form, naming where", () => {
+  let read = false;
+  const onRead = () => {
+    read = true;
+  };
+  const cyclic: Record<string, unknown> = {};
+  cyclic.self = cyclic;
+  const refusals: [() => unknown, string][] = [
+    [
+      () => plainJson("v", Number.NaN),
+      "v must be a finite number other than -0",
+    ],
+    [() => plainJson("v", -0), "v must be a finite number other than -0"],
+    [() => plainJson("v", 1n), "v has no JSON form (bigint)"],
+    [() => plainJson("v", undefined), "v has no JSON form (undefined)"],
+    [() => plainJson("v", { f: () => 1 }), "v.f has no JSON form (function)"],
+    [
+      () => plainJson("v", new Date(0)),
+      "v must be a plain object whose own properties are all enumerable",
+    ],
+    [
+      () => plainJson("v", { [Symbol("s")]: 1 }),
+      "v must be a plain object whose own properties are all enumerable",
+    ],
+    [() => plainJson("v", holed()), "v[0] is a hole in an array"],
+    [
+      () => plainJson("v", holed(), { forbidAccessors: true }),
+      "v[0] is a hole in an array",
+    ],
+    [
+      () => plainJson("v", Object.assign([1], { extra: 2 })),
+      "v must be a plain array holding only its entries",
+    ],
+    [
+      () => plainJson("v", Object.assign([1], { [Symbol("s")]: 2 })),
+      "v must be a plain array holding only its entries",
+    ],
+    [() => plainJson("v", cyclic), "v.self contains itself"],
+    [
+      () =>
+        plainJson("v", JSON.parse('{"__proto__":{}}'), { forbidProto: true }),
+      'v must not define own "__proto__" property',
+    ],
+    [
+      () =>
+        plainJson("v", accessor({}, "x", onRead), { forbidAccessors: true }),
+      "v.x must be a plain data property",
+    ],
+    [
+      () => plainJson("v", accessor([1], 0, onRead), { forbidAccessors: true }),
+      "v[0] must be a plain data property",
+    ],
+    [() => ownedEvents({}), "events must be an array"],
+    [
+      () => ownedEvents([{ at: new Date(0) }]),
+      "events[0].at must be a plain object whose own properties are all enumerable",
+    ],
   ];
-  it.each(refused)("refuses with '%s'", (message, value) => {
-    expect(() => plainJson("v", value)).toThrow(TypeError);
-    expect(() => plainJson("v", value)).toThrow(message);
-  });
 
-  it("refuses a value that contains itself, and takes one seen twice", () => {
-    const cyclic: Record<string, unknown> = {};
-    cyclic.self = cyclic;
-    expect(() => plainJson("v", cyclic)).toThrow("v.self contains itself");
-    const shared = { x: 1 };
-    expect(plainJson("v", [shared, shared])).toStrictEqual([shared, shared]);
-  });
-});
-
-describe("ownedEvents", () => {
-  it("is undefined for no events and refuses a list that is not an array", () => {
-    expect(ownedEvents(undefined)).toBeUndefined();
-    expect(() => ownedEvents({})).toThrow("events must be an array");
-    expect(() => ownedEvents([{ at: new Date(0) }])).toThrow(
-      "events[0].at must be a plain object"
-    );
-  });
-});
-
-describe("ownedWrite", () => {
-  it("takes the events as plain JSON and clones the rest, leaving no events field for none", () => {
-    const write = { events: [{ type: "x" }], puts: [{ at: new Date(0) }] };
-    const copy = ownedWrite(write);
-    expect(copy).toStrictEqual(write);
-    const [put] = copy.puts;
-    expect(put).not.toBe(write.puts[0]);
-    expect(put).toStrictEqual({ at: new Date(0) });
-    const none: { events?: unknown[]; puts: unknown[] } = { puts: [] };
-    expect("events" in ownedWrite(none)).toBe(false);
-  });
+  expect(
+    refusals.map(([work]) => refusal(work)),
+    "refusals"
+  ).toEqual(refusals.map(([, message]) => message));
+  expect(read, "no getter invoked").toBe(false);
 });

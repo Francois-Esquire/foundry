@@ -21,8 +21,7 @@ import type { SessionStore } from "@foundry/agents/store";
 import type { Authorization } from "@foundry/authorization";
 import { canonicalizeJson } from "@foundry/lib/json";
 import type { ModelSelection, Models, Resolution } from "@foundry/models";
-import { observeAgentTurn } from "@foundry/models";
-import type { Dialect, Prompt, PromptNames } from "@foundry/prompts";
+import type { Dialect, Prompt, PromptSource } from "@foundry/prompts";
 import { direct, PromptError } from "@foundry/prompts";
 import type { Container } from "@foundry/sandbox";
 import { DEFAULT_SANDBOX_WORKING_DIRECTORY } from "@foundry/sandbox";
@@ -96,6 +95,15 @@ import {
   TurnLimitUnsupportedError,
 } from "./session-options";
 
+interface WorkspacePromptContext {
+  readonly cwd: string;
+  readonly sandbox?: boolean;
+}
+
+export type PromptSourcesResolver = (
+  context: WorkspacePromptContext
+) => Promise<PromptSource | undefined> | PromptSource | undefined;
+
 export interface AgentsDeps {
   readonly activities: HarnessActivities;
   readonly agentIdOf?: (agent: AgentLike<Output.Output>) => string | undefined;
@@ -110,7 +118,7 @@ export interface AgentsDeps {
     options?: McpClientOptions
   ) => McpClient;
   readonly cwd: string;
-  readonly declaredAgents?: () => ReadonlySet<string>;
+  readonly declaredAgents?: () => ReadonlySet<string> | undefined;
   readonly defaultExecutor: () => TurnExecutorRef;
   readonly dialectOf?: (provider: string) => Dialect | undefined;
   readonly dialects?: () => readonly Dialect[];
@@ -120,10 +128,11 @@ export interface AgentsDeps {
   readonly interactions: HarnessInteractions;
   readonly models: Models;
   readonly observe?: (runId: string, observation: ExecutionObservation) => void;
+  readonly promptSources?: PromptSourcesResolver;
   readonly requireProviders?: () => void;
   readonly sandboxGuest?: SandboxGuestSetup;
   readonly sessions: SessionStore;
-  readonly skills: (set?: SkillSet) => Promise<Skill[]>;
+  readonly skills: (set?: SkillSet, workspace?: string) => Promise<Skill[]>;
   readonly undefinedProvider?: (id: string) => string | undefined;
   readonly usage?: {
     readonly ledger: UsageLedger;
@@ -161,25 +170,94 @@ function dialectFor(deps: AgentsDeps, providerId: string): Dialect {
 
 function promptSourcesOf(
   deps: AgentsDeps,
-  skills: readonly Skill[],
-  mcp: readonly McpClient[]
-): PromptNames | undefined {
-  const agents = deps.declaredAgents?.();
-  const sources: PromptNames = {};
-  let covered = false;
-  if (skills.length > 0) {
-    sources.skill = skills.map((skill) => skill.name);
-    covered = true;
+  input: {
+    readonly explicitSkills: boolean;
+    readonly mcp: readonly McpClient[];
+    readonly skills: readonly Skill[];
+    readonly workspace?: PromptSource;
   }
-  if (agents && agents.size > 0) {
-    sources.agent = agents;
-    covered = true;
+): PromptSource | undefined {
+  const { explicitSkills, mcp, skills, workspace } = input;
+  const declaredAgents = deps.declaredAgents?.();
+  const skillNames = explicitSkills
+    ? new Set(skills.map((skill) => skill.name))
+    : undefined;
+  const mcpIds =
+    mcp.length > 0 ? new Set(mcp.map((client) => client.id)) : undefined;
+
+  if (
+    workspace === undefined &&
+    skillNames === undefined &&
+    declaredAgents === undefined &&
+    mcpIds === undefined
+  ) {
+    return undefined;
   }
-  if (mcp.length > 0) {
-    sources.mcp = mcp.map((client) => client.id);
-    covered = true;
+
+  return {
+    covers(kind) {
+      if (kind === "skill") {
+        return (
+          skillNames !== undefined || (workspace?.covers("skill") ?? false)
+        );
+      }
+      if (kind === "agent") {
+        return (
+          declaredAgents !== undefined || (workspace?.covers("agent") ?? false)
+        );
+      }
+      if (kind === "mcp") {
+        return mcpIds !== undefined || (workspace?.covers("mcp") ?? false);
+      }
+      return workspace?.covers(kind) ?? false;
+    },
+    has(kind, name) {
+      if (kind === "skill") {
+        return skillNames === undefined
+          ? (workspace?.has("skill", name) ?? false)
+          : skillNames.has(name);
+      }
+      if (kind === "agent") {
+        return (
+          (declaredAgents?.has(name) ?? false) ||
+          (workspace?.has("agent", name) ?? false)
+        );
+      }
+      if (kind === "mcp") {
+        return (
+          (mcpIds?.has(name) ?? false) || (workspace?.has("mcp", name) ?? false)
+        );
+      }
+      return workspace?.has(kind, name) ?? false;
+    },
+  };
+}
+
+function sessionCwd(site: SessionSite, options: SessionOptions): string {
+  return options.sandbox
+    ? workingDirectory(site.cwd)
+    : (options.cwd ?? workingDirectory(site.cwd));
+}
+
+function promptCompiler(
+  deps: AgentsDeps,
+  provider: string,
+  input: {
+    readonly explicitSkills: boolean;
+    readonly mcp: readonly McpClient[];
+    readonly skills: readonly Skill[];
+    readonly workspace?: PromptSource;
   }
-  return covered ? sources : undefined;
+): (authored: Prompt) => string {
+  const dialect = dialectFor(deps, provider);
+  const siblings = deps.dialects?.() ?? [];
+  const sources = promptSourcesOf(deps, input);
+  return (authored: Prompt): string =>
+    compilePrompt(authored, dialect, {
+      siblings,
+      ...(sources === undefined ? {} : { sources }),
+      warn: deps.warn,
+    });
 }
 
 function compilePrompt(
@@ -187,7 +265,7 @@ function compilePrompt(
   dialect: Dialect,
   options: {
     readonly siblings: readonly Dialect[];
-    readonly sources?: PromptNames;
+    readonly sources?: PromptSource;
     readonly warn: (message: string) => void;
   }
 ): string {
@@ -871,16 +949,17 @@ async function openBuilt<OUTPUT extends Output.Output>(
     options.sandbox || options.maxTurns === undefined
       ? undefined
       : resolveTurnLimit(options.maxTurns, turnLimitMode(resolution));
-  const resolvedSkills = await deps.skills(definition.skills);
-  const dialect = dialectFor(deps, resolution.provider);
-  const siblings = deps.dialects?.() ?? [];
-  const sources = promptSourcesOf(deps, resolvedSkills, mcp);
-  const compile = (authored: Prompt): string =>
-    compilePrompt(authored, dialect, {
-      siblings,
-      ...(sources === undefined ? {} : { sources }),
-      warn: deps.warn,
-    });
+  const cwd = sessionCwd(site, options);
+  const [resolvedSkills, workspaceSources] = await Promise.all([
+    deps.skills(definition.skills, cwd),
+    deps.promptSources?.({ cwd, sandbox: Boolean(options.sandbox) }),
+  ]);
+  const compile = promptCompiler(deps, resolution.provider, {
+    explicitSkills: definition.skills !== undefined,
+    mcp,
+    skills: resolvedSkills,
+    ...(workspaceSources === undefined ? {} : { workspace: workspaceSources }),
+  });
   const opening: Opening = {
     definition,
     execution,
@@ -917,10 +996,10 @@ async function openBuilt<OUTPUT extends Output.Output>(
   );
 }
 
-function turnObserver(site: SessionSite) {
+function turnObserver(models: Models, site: SessionSite) {
   return site.observe
-    ? composeObservers(observeAgentTurn, runTurnObserver(site.observe))
-    : observeAgentTurn;
+    ? composeObservers(models.observeAgentTurn, runTurnObserver(site.observe))
+    : models.observeAgentTurn;
 }
 
 async function openSandboxSession(
@@ -960,7 +1039,7 @@ async function openSandboxSession(
     hostToolsForSession: (sessionId) =>
       deps.automations.tools({ agentId: definition.id, sessionId, source }),
     modelId: executor.model,
-    observe: turnObserver(site),
+    observe: turnObserver(deps.models, site),
     ...(site.observe ? { record: site.observe } : {}),
     onActivity: (event) => deps.activities.record(event, source),
     onChildSession: (sessionId, session) =>
@@ -1028,7 +1107,7 @@ async function openLocalSession(
         )
       ),
     model: () => model,
-    observe: turnObserver(site),
+    observe: turnObserver(deps.models, site),
     skills: () => Promise.resolve(skills),
     store: deps.sessions,
   }).createSession({

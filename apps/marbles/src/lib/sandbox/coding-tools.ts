@@ -82,10 +82,12 @@ function assertWorkspace(path: string): string {
 
 export function createCodingTools(container: CodingToolsContainer): ToolSet {
   let canonicalRoot: Promise<void> | undefined;
-  const resolveRealpath = (target: string): Promise<string> | undefined =>
-    container.storage
-      ? container.storage.realpath(target)
-      : container.files.realpath?.(target);
+  const resolveRealpath = (target: string): Promise<string> | undefined => {
+    if (container.storage?.realpath !== undefined) {
+      return container.storage.realpath(target);
+    }
+    return container.files.realpath?.(target);
+  };
   const checkRoot = (): Promise<void> => {
     canonicalRoot ??= (() => {
       const resolved = resolveRealpath(WORKSPACE);
@@ -118,7 +120,7 @@ export function createCodingTools(container: CodingToolsContainer): ToolSet {
   ): Promise<string> => {
     const requested = assertWorkspace(path);
     if (
-      container.storage === undefined &&
+      container.storage?.realpath === undefined &&
       container.files.realpath === undefined
     ) {
       return requested;

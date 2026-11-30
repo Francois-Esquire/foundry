@@ -1,4 +1,3 @@
-import "../helpers/mock-module-source";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
@@ -7,6 +6,14 @@ import { Shell } from "~/app/layout/shell";
 import { WorksRoutes } from "~/app/routes";
 import { ThemeProvider } from "~/app/theme/theme";
 
+vi.mock(
+  "~/app/modules/module-code",
+  () => import("../helpers/mock-module-source")
+);
+vi.mock(
+  "~/app/modules/module-tree",
+  () => import("../helpers/mock-module-source")
+);
 vi.mock("~/app/api/client", async () => {
   const { fakeApi, openFakeVault } = await import("../helpers/fake-api");
   const api = fakeApi(await openFakeVault());

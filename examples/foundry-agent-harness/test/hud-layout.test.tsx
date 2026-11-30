@@ -13,7 +13,7 @@ import {
   scorecards,
   threads,
 } from "../stories/fixtures/threads";
-import { frameWith, mount, unmount } from "./helpers/render";
+import { capture, frameWith, mount, unmount } from "./helpers/render";
 
 const TALL = { height: 44, width: 120 };
 const WHITESPACE = /\s+/g;
@@ -59,7 +59,7 @@ function layout(
 afterEach(unmount);
 
 test("an idle thread invites a goal and shows a fresh, unused rail", async () => {
-  const frame = (await layout(threads.idle)).captureCharFrame();
+  const frame = await capture(await layout(threads.idle));
 
   expect(frame).toContain("Give the harness a goal. It will:");
   expect(frame).toContain("No to-dos yet.");
@@ -75,15 +75,15 @@ test("an idle thread invites a goal and shows a fresh, unused rail", async () =>
 });
 
 test("a draft shows in the goal field", async () => {
-  const frame = (
+  const frame = await capture(
     await layout(threads.idle, { draft: "list the files" })
-  ).captureCharFrame();
+  );
 
   expect(frame).toContain("› list the files");
 });
 
 test("a planning thread says so in the steps and the goal field", async () => {
-  const frame = (await layout(threads.planning)).captureCharFrame();
+  const frame = await capture(await layout(threads.planning));
 
   expect(frame).toContain("⠸ Planning the goal into to-dos");
   expect(frame).toContain("Working. The next goal can go in");
@@ -91,7 +91,7 @@ test("a planning thread says so in the steps and the goal field", async () => {
 });
 
 test("a working thread shows its steps, tool calls, tallies and health", async () => {
-  const frame = (await layout(threads.working)).captureCharFrame();
+  const frame = await capture(await layout(threads.working));
 
   expect(frame).toContain("✓ 1");
   expect(frame).toContain("⠸ 2 Identify the scripts and what each one runs");
@@ -121,7 +121,7 @@ test("a failed thread shows the tool's error and why the harness stopped", async
 });
 
 test("a finished thread says what it kept", async () => {
-  const frame = (await layout(threads.done)).captureCharFrame();
+  const frame = await capture(await layout(threads.done));
 
   expect(frame).toContain("◆ notes 3f9a1c2e · 1 kept");
   expect(frame).toContain("18.4k in · 912 out");
@@ -129,21 +129,21 @@ test("a finished thread says what it kept", async () => {
 });
 
 test("the vitals show the level and the XP toward the next one", async () => {
-  const fresh = (await layout(threads.idle)).captureCharFrame();
+  const fresh = await capture(await layout(threads.idle));
   expect(fresh).toContain("LV 1");
   expect(fresh).toContain("0/100 xp");
 
-  const seasoned = (
+  const seasoned = await capture(
     await layout(threads.done, { levels: progress.seasoned })
-  ).captureCharFrame();
+  );
   expect(seasoned).toContain("LV 4");
   expect(seasoned).toContain("100/400 xp");
 });
 
 test("a finished, unjudged encounter shows its facts and the verdict keys", async () => {
-  const frame = (
+  const frame = await capture(
     await layout(threads.done, { results: scorecards.pending })
-  ).captureCharFrame();
+  );
 
   expect(frame).toContain("RESULTS");
   expect(frame).toContain("awaiting verdict");
@@ -156,9 +156,9 @@ test("a finished, unjudged encounter shows its facts and the verdict keys", asyn
 });
 
 test("an accepted encounter shows its rank, line items and total", async () => {
-  const frame = (
+  const frame = await capture(
     await layout(threads.done, { results: scorecards.accepted })
-  ).captureCharFrame();
+  );
 
   expect(frame).toContain("RANK S · +175 XP");
   expect(frame).toContain("Accepted +50");
@@ -169,9 +169,9 @@ test("an accepted encounter shows its rank, line items and total", async () => {
 });
 
 test("a rejected encounter banks nothing", async () => {
-  const frame = (
+  const frame = await capture(
     await layout(threads.done, { results: scorecards.rejected })
-  ).captureCharFrame();
+  );
 
   expect(frame).toContain("RANK C · +0 XP");
   expect(frame).toContain("Rejected · nothing banked");
@@ -182,9 +182,9 @@ test("the verdict keys fit the hint bar at 80 and 60 columns", async () => {
     { height: 24, width: 80 },
     { height: 24, width: 60 },
   ]) {
-    const frame = (
+    const frame = await capture(
       await layout(threads.done, { results: scorecards.pending, size })
-    ).captureCharFrame();
+    );
     const hints = frame.trimEnd().split("\n").at(-1) ?? "";
     expect(hints).toContain("A  Accept");
     expect(hints).toContain("^C  Quit");
@@ -210,9 +210,9 @@ test("a judged card keeps every line item, the cap first, at 80 and 60 columns",
     [{ height: 24, width: 60 }, 0],
   ] as const) {
     const accepted = mainText(
-      (
+      await capture(
         await layout(threads.done, { results: scorecards.accepted, size })
-      ).captureCharFrame(),
+      ),
       from
     );
     expect(accepted).toContain(
@@ -220,9 +220,9 @@ test("a judged card keeps every line item, the cap first, at 80 and 60 columns",
     );
 
     const consoled = mainText(
-      (
+      await capture(
         await layout(threads.failed, { results: scorecards.consoled, size })
-      ).captureCharFrame(),
+      ),
       from
     );
     expect(consoled).toContain("RANK C · +10 XP");
@@ -233,12 +233,12 @@ test("a judged card keeps every line item, the cap first, at 80 and 60 columns",
 });
 
 test("a pending card at 80 columns keeps every fact", async () => {
-  const frame = (
+  const frame = await capture(
     await layout(threads.done, {
       results: scorecards.pending,
       size: { height: 24, width: 80 },
     })
-  ).captureCharFrame();
+  );
 
   expect(frame).toContain("3/3 steps");
   expect(frame).toContain("42s");
@@ -246,19 +246,19 @@ test("a pending card at 80 columns keeps every fact", async () => {
 });
 
 test("a short screen drops the results card and keeps the conversation", async () => {
-  const frame = (
+  const frame = await capture(
     await layout(threads.done, {
       results: scorecards.pending,
       size: { height: 16, width: 120 },
     })
-  ).captureCharFrame();
+  );
 
   expect(frame).not.toContain("RESULTS");
   expect(frame).toContain("A  Accept");
 });
 
 test("the rail shows the locked loadout and the toolkit", async () => {
-  const frame = (await layout(threads.idle)).captureCharFrame();
+  const frame = await capture(await layout(threads.idle));
 
   expect(frame).toContain("SONNET");
   expect(frame).toContain("locked");
@@ -273,17 +273,17 @@ test("the rail shows the locked loadout and the toolkit", async () => {
 });
 
 test("the toolkit marks the selected slot and describes it", async () => {
-  const slot = (
+  const slot = await capture(
     await layout(threads.idle, { rail: { focus: "slot", slot: 1 } })
-  ).captureCharFrame();
+  );
   expect(slot).toContain("▶ 02 backlog");
   expect(slot).toContain("The harness's own to-do list");
 });
 
 test("an 80 by 24 screen keeps the vitals card and folds the rest into rows", async () => {
-  const frame = (
+  const frame = await capture(
     await layout(threads.working, { size: { height: 24, width: 80 } })
-  ).captureCharFrame();
+  );
 
   expect(frame).toContain("SMITH");
   expect(frame).toContain("VITALS");
@@ -376,12 +376,12 @@ describe("the geometry", () => {
 });
 
 test("a typed draft keeps the keys in the goal field when an encounter ends", async () => {
-  const frame = (
+  const frame = await capture(
     await layout(threads.done, {
       draft: "a rare goal",
       results: scorecards.pending,
     })
-  ).captureCharFrame();
+  );
   const hints = frame.trimEnd().split("\n").at(-1) ?? "";
 
   expect(frame).toContain("› a rare goal");
@@ -390,19 +390,19 @@ test("a typed draft keeps the keys in the goal field when an encounter ends", as
 });
 
 test("a narrow screen shortens the goal prompt and the notes instead of clipping them", async () => {
-  const frame = (
+  const frame = await capture(
     await layout(threads.done, {
       results: scorecards.pending,
       size: { height: 24, width: 60 },
     })
-  ).captureCharFrame();
+  );
   expect(frame).toContain("› Rate the result first");
   expect(frame).toContain("◆ 1 kept");
   expect(frame).not.toContain("...");
 
-  const roomy = (
+  const roomy = await capture(
     await layout(threads.done, { results: scorecards.pending })
-  ).captureCharFrame();
+  );
   expect(roomy).toContain("Accept, reject or skip the result");
   expect(roomy).toContain("◆ notes 3f9a1c2e · 1 kept");
 });

@@ -1,16 +1,22 @@
 import { existsSync } from "node:fs";
 import { basename, join, relative } from "node:path";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import {
+  exportedNames,
   packageDirs,
   parseModuleImports,
+  parseSourceFile,
   readManifest,
+  resolveExportTarget,
   sourceFiles,
+  TESTING_SUBPATH,
+  TESTING_TARGET,
 } from "./helpers/scan";
 
 const DRIZZLE_IMPORT = /^drizzle-orm(?:\/|$)/;
 const LIBSQL_IMPORT = /^@libsql\//;
-const NON_PRODUCTION_DIRS = ["node_modules", "dist", "test", "testing"];
+const NON_PRODUCTION_DIRS = ["node_modules", "dist", "test"];
 
 const ALLOWED_DRIZZLE_FILES: Readonly<Record<string, readonly string[]>> = {
   lib: ["sqlite.ts"],
@@ -22,7 +28,6 @@ const CANONICAL_STORE_SUBPATHS = [
   "./store/memory",
   "./store/sqlite",
   "./store/tables",
-  "./testing/store",
 ] as const;
 
 const ALL_PACKAGES = packageDirs().map((dir) => ({
@@ -30,6 +35,49 @@ const ALL_PACKAGES = packageDirs().map((dir) => ({
   manifest: readManifest(dir),
   name: basename(dir),
 }));
+
+const HELPERS_STORE = "src/test/helpers/store.ts";
+
+function reExportsStore(barrel: string): boolean {
+  return parseSourceFile(barrel).statements.some(
+    (statement) =>
+      ts.isExportDeclaration(statement) &&
+      statement.exportClause === undefined &&
+      !statement.isTypeOnly &&
+      statement.moduleSpecifier !== undefined &&
+      ts.isStringLiteral(statement.moduleSpecifier) &&
+      statement.moduleSpecifier.text === "./store"
+  );
+}
+
+function barrelSuiteNames(dir: string, testingExport: unknown): string[] {
+  const store = join(dir, HELPERS_STORE);
+  if (
+    resolveExportTarget(testingExport) !== TESTING_TARGET ||
+    !existsSync(store) ||
+    !reExportsStore(join(dir, TESTING_TARGET))
+  ) {
+    return [];
+  }
+  return exportedNames(parseSourceFile(store));
+}
+
+function calleeName(expression: ts.Expression): string | undefined {
+  if (ts.isIdentifier(expression)) {
+    return expression.text;
+  }
+  return ts.isPropertyAccessExpression(expression)
+    ? expression.name.text
+    : undefined;
+}
+
+function callsAny(file: string, names: readonly string[]): boolean {
+  const visit = (node: ts.Node): boolean =>
+    (ts.isCallExpression(node) &&
+      names.includes(calleeName(node.expression) ?? "")) ||
+    (ts.forEachChild(node, visit) ?? false);
+  return visit(parseSourceFile(file));
+}
 
 describe("SQLite / Drizzle store isolation", () => {
   it.each(ALL_PACKAGES)(
@@ -79,7 +127,7 @@ describe("SQLite / Drizzle store isolation", () => {
     }
   );
 
-  it("keeps canonical Domain store subpaths symmetric and wired to ./testing/store", () => {
+  it("keeps canonical Domain store subpaths symmetric and wired to a shared store suite", () => {
     const violations: string[] = [];
     for (const { dir, manifest, name } of ALL_PACKAGES) {
       const exports = manifest.exports ?? {};
@@ -95,20 +143,27 @@ describe("SQLite / Drizzle store isolation", () => {
         }
       }
 
+      const suiteNames = barrelSuiteNames(dir, exports[TESTING_SUBPATH]);
+      if (suiteNames.length === 0) {
+        violations.push(
+          `packages/${name}: missing a store suite at ${TESTING_SUBPATH}`
+        );
+        continue;
+      }
+
       const testDir = join(dir, "src/test");
       const exercisesSuite =
         existsSync(testDir) &&
         sourceFiles(testDir, { extensions: [".ts", ".tsx"] }).some((file) =>
           parseModuleImports(file).some(
             ({ specifier }) =>
-              specifier === "../testing/store" ||
-              specifier === "../../testing/store" ||
-              specifier === `${manifest.name}/testing/store`
+              specifier === `${manifest.name}/testing` &&
+              callsAny(file, suiteNames)
           )
         );
       if (!exercisesSuite) {
         violations.push(
-          `packages/${name}: src/test/ does not import ./testing/store conformance suite`
+          `packages/${name}: src/test/ does not import the store suite`
         );
       }
     }

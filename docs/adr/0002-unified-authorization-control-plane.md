@@ -30,7 +30,7 @@ We introduce `@foundry/authorization` in the **Domains** tier, modeled around **
    - Alongside the collective/Effect/DSL singular exemptions in ADR-0001 (`Queue`, `Scheduler`, `Workflow`, `Step`), `Authorization` is documented as a collective domain noun for the primary entry point of `@foundry/authorization`.
 
 5. **Runtime seams**:
-   - `.`, `./store`, `./store/memory`, and `./testing/store` are 100% Web-standard (zero `node:*` imports, zero unguarded Node/Bun globals, zero import-time I/O).
+   - `.`, `./store`, and `./store/memory` are 100% Web-standard (zero `node:*` imports, zero unguarded Node/Bun globals, zero import-time I/O).
    - `./store/sqlite` and `./store/tables` provide the Drizzle/SQLite persistence adapter with `Turns` reentrancy protection and `SQLiteTransaction` host-durability detection.
 
 ## Deferred Phase 2 Migrations

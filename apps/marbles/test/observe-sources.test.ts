@@ -154,6 +154,7 @@ describe("observing every source", () => {
         id: crypto.randomUUID() as WorkspaceId,
         lastReconciledAt: now,
         name: "alpha",
+        revision: 1,
         source: { kind: "host", path: "/src/alpha", sourceId: null },
         updatedAt: now,
       },
@@ -311,6 +312,7 @@ describe("a write the recorder hands a store", () => {
       id: id as WorkspaceId,
       lastReconciledAt: now,
       name: "alpha",
+      revision: 1,
       source: { kind: "host", path: `/src/${id}`, sourceId: null },
       updatedAt: now,
     });

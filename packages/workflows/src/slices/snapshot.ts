@@ -1,6 +1,7 @@
 import type { Scope } from "effect";
 
 import { Effect, Match, Stream, SubscriptionRef } from "effect";
+import { type ClockNow, isoTimestamp } from "../clock";
 import { defineOwnEntry } from "../own-entry";
 import type {
   SnapshotState,
@@ -18,31 +19,40 @@ export type {
   WorkflowStepNode,
 } from "../schema";
 
-const emptyState = (): SnapshotState => ({
+const emptyState = (now: ClockNow): SnapshotState => ({
   results: {},
   steps: {},
-  updatedAt: new Date().toISOString(),
+  updatedAt: isoTimestamp(now),
   workflow: null,
 });
 
+export interface SnapshotOptions {
+  readonly now?: ClockNow;
+}
+
 export class Snapshot {
+  readonly #now: ClockNow;
   readonly #seeded = new Map<string, unknown>();
   readonly #state: SubscriptionRef.SubscriptionRef<SnapshotState>;
 
   private constructor(args: {
+    now: ClockNow;
     state: SubscriptionRef.SubscriptionRef<SnapshotState>;
   }) {
+    this.#now = args.now;
     this.#state = args.state;
   }
 
   /** @internal */
   static make(
-    initial?: Partial<SnapshotState>
+    initial?: Partial<SnapshotState>,
+    options: SnapshotOptions = {}
   ): Effect.Effect<Snapshot, never, Scope.Scope> {
     return Effect.gen(function* () {
-      const seed: SnapshotState = { ...emptyState(), ...initial };
+      const now = options.now ?? Date.now;
+      const seed: SnapshotState = { ...emptyState(now), ...initial };
       const state = yield* SubscriptionRef.make<SnapshotState>(seed);
-      return new Snapshot({ state });
+      return new Snapshot({ now, state });
     });
   }
 
@@ -217,9 +227,14 @@ export class Snapshot {
         ...prev,
         results: mergedResults,
         steps: { ...prev.steps, ...steps },
-        updatedAt: new Date().toISOString(),
+        updatedAt: isoTimestamp(this.#now),
       };
     });
+  }
+
+  /** @internal */
+  hasSeeded(key: string): boolean {
+    return this.#seeded.has(key);
   }
 
   /** @internal */
@@ -239,7 +254,7 @@ export class Snapshot {
   setWorkflow(workflow: WorkflowSnapshot): Effect.Effect<void> {
     return SubscriptionRef.update(this.#state, (prev) => {
       const seeded: Record<string, StepSnapshot> = { ...prev.steps };
-      const at = new Date().toISOString();
+      const at = isoTimestamp(this.#now);
       forEachLeaf(workflow.steps, (node, namespace) => {
         if (Object.hasOwn(seeded, node.key)) {
           return;
@@ -261,7 +276,7 @@ export class Snapshot {
         ? prev
         : {
             ...prev,
-            updatedAt: new Date().toISOString(),
+            updatedAt: isoTimestamp(this.#now),
             workflow: { ...prev.workflow, cursor: key },
           }
     );
@@ -270,7 +285,7 @@ export class Snapshot {
   markSkipped(path: readonly string[]): Effect.Effect<void> {
     return SubscriptionRef.update(this.#state, (prev) =>
       withStep(
-        { ...prev, updatedAt: new Date().toISOString() },
+        { ...prev, updatedAt: isoTimestamp(this.#now) },
         path,
         (cur) => ({ ...(cur ?? blankStep(path)), status: "skipped" })
       )
@@ -280,7 +295,7 @@ export class Snapshot {
   markAborted(path: readonly string[]): Effect.Effect<void> {
     return SubscriptionRef.update(this.#state, (prev) =>
       withStep(
-        { ...prev, updatedAt: new Date().toISOString() },
+        { ...prev, updatedAt: isoTimestamp(this.#now) },
         path,
         (cur) => ({ ...(cur ?? blankStep(path)), status: "aborted" })
       )

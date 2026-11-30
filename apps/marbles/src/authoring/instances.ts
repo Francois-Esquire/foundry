@@ -2,7 +2,7 @@ import type { TurnOptions } from "@foundry/agents/harness";
 import type { SessionStream } from "@foundry/agents/session";
 import { withReference } from "@foundry/core/agents";
 import { isPrompt, type Prompt } from "@foundry/prompts";
-import type { Git } from "@foundry/workspaces/node/git";
+import type { WorkspaceGit } from "@foundry/workspaces";
 import type { Output } from "ai";
 import type { AnyDefinition } from "~/lib/definitions";
 import type { Bindings, ManagerArgs } from "~/lib/definitions/bindings";
@@ -524,7 +524,7 @@ export function workspaceInstance(
           workspaces.load(definition)
         );
   };
-  const git = new Proxy({} as Git, {
+  const git = new Proxy({} as WorkspaceGit, {
     get(_target, property) {
       if (property === "root") {
         return root();

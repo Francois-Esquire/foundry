@@ -9,7 +9,7 @@ import { AppView } from "../src/views/app";
 import { BriefingView } from "../src/views/briefing";
 import { context, threads } from "../stories/fixtures/threads";
 import { fakeRun } from "./helpers/fake-run";
-import { frameWith, mount, press, unmount } from "./helpers/render";
+import { capture, frameWith, mount, press, unmount } from "./helpers/render";
 
 const TALL = { height: 44, width: 120 };
 
@@ -29,7 +29,7 @@ afterEach(async () => {
 });
 
 test("the menu lines up every character with the loadout and the toolkit", async () => {
-  const frame = (await mount(briefing().node, TALL)).captureCharFrame();
+  const frame = await capture(await mount(briefing().node, TALL));
 
   expect(frame).toContain("GET STARTED");
   expect(frame).toContain("SMITH");
@@ -49,23 +49,23 @@ test("Left and Right change the choice, Up and Down move between them, and Enter
   const ui = await mount(node, TALL);
 
   await press(ui, "ARROW_RIGHT");
-  expect(ui.captureCharFrame()).toContain("◂ 2/10 ▸");
+  expect(await capture(ui)).toContain("◂ 2/10 ▸");
   await press(ui, "ARROW_LEFT");
   await press(ui, "ARROW_LEFT");
-  expect(ui.captureCharFrame()).toContain("◂ 10/10 ▸");
+  expect(await capture(ui)).toContain("◂ 10/10 ▸");
   await press(ui, "ARROW_DOWN");
-  expect(ui.captureCharFrame()).toContain("←/→  Model");
+  expect(await capture(ui)).toContain("←/→  Model");
   await press(ui, "ARROW_RIGHT");
-  expect(ui.captureCharFrame()).toContain("▶ OPUS");
+  expect(await capture(ui)).toContain("▶ OPUS");
   await press(ui, "TAB");
   await press(ui, "ARROW_RIGHT");
-  expect(ui.captureCharFrame()).toContain("▶ ▮▮▮");
+  expect(await capture(ui)).toContain("▶ ▮▮▮");
   await press(ui, "ARROW_LEFT");
   await press(ui, "ARROW_LEFT");
-  expect(ui.captureCharFrame()).toContain("▶ ▮▯▯");
+  expect(await capture(ui)).toContain("▶ ▮▯▯");
   await press(ui, "ARROW_UP");
   await press(ui, "ARROW_UP");
-  expect(ui.captureCharFrame()).toContain("←/→  Character");
+  expect(await capture(ui)).toContain("←/→  Character");
   expect(started).toEqual([]);
 
   await press(ui, "RETURN");
@@ -86,11 +86,11 @@ test("clicking a character picks it", async () => {
 test("a narrow screen shows only the chosen character", async () => {
   const ui = await mount(briefing().node, { height: 30, width: 60 });
 
-  expect(ui.captureCharFrame()).toContain("SMITH");
-  expect(ui.captureCharFrame()).not.toContain("WELDER");
+  expect(await capture(ui)).toContain("SMITH");
+  expect(await capture(ui)).not.toContain("WELDER");
   await press(ui, "ARROW_RIGHT");
-  expect(ui.captureCharFrame()).toContain("WELDER");
-  expect(ui.captureCharFrame()).toContain("◂ 2/10 ▸");
+  expect(await capture(ui)).toContain("WELDER");
+  expect(await capture(ui)).toContain("◂ 2/10 ▸");
 });
 
 test("the geometry picks the biggest line-up that fits, then one character, then drops the extras", () => {
@@ -137,12 +137,12 @@ test("the menu fits the screen at every size without spilling", async () => {
     [40, 20],
   ] as const) {
     const ui = await mount(briefing().node, { height, width });
-    const lines = ui.captureCharFrame().trimEnd().split("\n");
+    const lines = (await capture(ui)).trimEnd().split("\n");
 
     expect(lines.length).toBeLessThanOrEqual(height);
     expect(lines.at(-1)).toContain("←/→  Character");
-    expect(ui.captureCharFrame()).toContain("SMITH");
-    expect(ui.captureCharFrame()).toContain("SONNET");
+    expect(await capture(ui)).toContain("SMITH");
+    expect(await capture(ui)).toContain("SONNET");
     await unmount();
   }
 });
@@ -154,7 +154,7 @@ test("the app opens on the menu and carries the picks into the mission", async (
     TALL
   );
 
-  expect(ui.captureCharFrame()).toContain("GET STARTED");
+  expect(await capture(ui)).toContain("GET STARTED");
   await press(ui, "ARROW_RIGHT");
   await press(ui, "ARROW_DOWN");
   await press(ui, "ARROW_RIGHT");

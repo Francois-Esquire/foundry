@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
 import type { HarnessTurnDriver, StreamPart } from "@foundry/core/agents";
 import { validateHarnessProfile } from "@foundry/core/agents";
+import { sha256Hex } from "@foundry/lib/digest";
 import type { CliProcess } from "../harness/cli-process";
 import { eventStream } from "../harness/event-stream";
 import { inputText, record } from "../harness/payload";
@@ -114,11 +114,11 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
         );
         signal.throwIfAborted();
         const nativeId =
-          run.nativeSessionId ??
-          createHash("sha256").update(run.sessionId).digest("hex");
+          run.nativeSessionId ?? (await sha256Hex(run.sessionId));
         if (!NATIVE_ID.test(nativeId)) {
           throw new Error("Invalid Pi session id.");
         }
+        signal.throwIfAborted();
         const child = await options.spawn(
           piArguments(options, tools, extension, nativeId),
           { cwd: options.cwd, env: options.env ?? {}, signal }

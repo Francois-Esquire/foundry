@@ -34,13 +34,13 @@ Do not run clean concurrently with builds, tests, or typechecking.
 
 ## Package architecture and runtime seams
 
-See [ADR-0001](./docs/adr/0001-package-architecture-and-runtime-boundaries.md), [ADR-0003](./docs/adr/0003-domain-crud-and-store-conventions.md), and [CONTEXT-MAP.md](./CONTEXT-MAP.md) for the full architecture, domain CRUD/store conventions, and domain map.
+See [ADR-0001](./docs/adr/0001-package-architecture-and-runtime-boundaries.md), [ADR-0003](./docs/adr/0003-domain-crud-and-store-conventions.md), and [CONTEXT-MAP.md](./docs/CONTEXT-MAP.md) for the full architecture, domain CRUD/store conventions, and domain map.
 
 - **Three tiers (`packages/*`)**: **Primitives** (`core`, `lib`), **Tools / Engines** (`prompts`, `usage`, `models`), and **Domains** (`workspaces`, `artifacts`, `tasks`, `modules`, `agents`, `sandbox`, `workflows`, `queue`, `scheduling`). Dependencies are strictly acyclic across tiers (`Primitives` ← `Tools / Engines` ← `Domains`); tools never depend on domains, and shared contracts move down to `@foundry/core`.
 - **Naming**: Primary Domain entry points use plural domain nouns (`Workspaces`, `Artifacts`, `Tasks`, `Modules`, `Sessions`, and `Containers` in `@foundry/sandbox/node` alongside the portable `Sandbox` interface in `@foundry/sandbox`); documented exemptions are collective/Effect/DSL nouns (`Queue`, `Scheduler`, `Workflow`, `Step`). Never use `*Manager` or `*System` in `packages/*` (`*Manager` is reserved for host facades in `apps/*/src/lib/managers/`). Name in-memory store adapters `Memory<Domain>Store` (not `InMemory*Store`). In `@foundry/artifacts`, the port interface is `ArtifactSubstrate` so `Artifacts` names the concrete class.
 - **No unsolicited renames**: Prevent renaming existing exported types, interfaces, functions, classes, options, or files unless explicitly instructed to do so. If a new symbol would collide with an existing export, name the new symbol differently instead of renaming the existing one.
 - **Web-standard `.` and `./store/memory`**: Both entry points must be 100% Web-standard JS/TS — zero direct or transitive `node:*` imports, zero unguarded Node/Bun globals (`process`, `Buffer`, `Bun`, `__dirname`, `__filename`, `setImmediate`), zero import-time I/O, and no Node-dependent defaults.
-- **Explicit canonical subpaths**: Declare explicit `exports` in `package.json` with no `./*` wildcards. Domain packages use `.`, `./store`, `./store/{memory,sqlite,tables}`, `./testing/store`, and `./node` (for OS/fs/git/watch/child-process adapters and Node convenience factories). Provider-specific adapters and outputs in any package live at the opt-in `./providers/*`, never under `./node`; `.` never imports them.
+- **Explicit canonical subpaths**: Declare explicit `exports` in `package.json` with no `./*` wildcards. `./testing` is the one entry point for test helpers: it targets `src/test/helpers/index.ts`, a barrel of every helper in that folder. Domain packages use `.`, `./store`, `./store/{memory,sqlite,tables}`, `./testing`, and `./node` (for OS/fs/git/watch/child-process adapters and Node convenience factories). Provider-specific adapters and outputs in any package live at the opt-in `./providers/*`, never under `./node`; `.` never imports them.
 - **`AsyncScope` discipline**: Runtime-conditional `"node"`/`"bun"` vs. `"default"` exports (`@foundry/lib/async-scope`) are permitted only for best-effort diagnostics and guards (such as `Turns` reentrancy errors), never for load-bearing control flow.
 
 ## Code style
@@ -53,5 +53,8 @@ paths you changed. The `ultracite` skill holds the full code standards.
 - Vitest is the only test runner; never `bun test`. A package's `test` script is
   one `vitest run`. Packages whose code needs Bun (OpenTUI, `Bun.serve`) run it
   on Bun with `bun ../../node_modules/vitest/vitest.mjs run`.
-- Packages keep tests in `src/test/`; apps keep tests in root `test/`.
-- Shared test helpers belong in that test directory's `helpers/` folder.
+- Packages keep tests in `src/test/`; apps keep tests in root `test/`. That
+  folder is the `<tests>/` the skill refers to.
+- The `test-discipline` skill ([skills/test-discipline](./skills/test-discipline/SKILL.md))
+  holds what to test, how to lay out a test folder, and how to write helpers.
+  Load it before writing, moving, or reviewing tests.

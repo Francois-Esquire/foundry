@@ -166,7 +166,7 @@ function setUp({
 
 const failingStop = join(
   import.meta.dirname,
-  "helpers",
+  "fixtures",
   "generation-failing-stop.ts"
 );
 
@@ -838,7 +838,7 @@ describe("engine generations", () => {
         daemon: {
           generationEntry: join(
             import.meta.dirname,
-            "helpers",
+            "fixtures",
             "generation-held-retire.ts"
           ),
           print: (line) => lines.push(line),
@@ -870,7 +870,7 @@ describe("engine generations", () => {
         daemon: {
           generationEntry: join(
             import.meta.dirname,
-            "helpers",
+            "fixtures",
             "generation-failing-handover.ts"
           ),
         },
@@ -900,7 +900,7 @@ describe("engine generations", () => {
         daemon: {
           generationEntry: join(
             import.meta.dirname,
-            "helpers",
+            "fixtures",
             "generation-retiring-launch.ts"
           ),
         },
@@ -1146,7 +1146,7 @@ describe("engine generations", () => {
       daemon: {
         generationEntry: join(
           import.meta.dirname,
-          "helpers",
+          "fixtures",
           "generation-slow-unregister.ts"
         ),
         print: (line) => lines.push(line),
@@ -1599,7 +1599,7 @@ describe("engine generations", () => {
         daemon: {
           generationEntry: join(
             import.meta.dirname,
-            "helpers",
+            "fixtures",
             "generation-with-standin.ts"
           ),
         },

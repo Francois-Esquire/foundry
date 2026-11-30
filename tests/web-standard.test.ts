@@ -9,6 +9,7 @@ import {
   parseSourceFile,
   readManifest,
   resolveExportTarget,
+  TESTING_SUBPATH,
 } from "./helpers/scan";
 
 const JS_EXT_PATTERN = /\.(?:mjs|cjs|js)$/;
@@ -22,10 +23,11 @@ const NODE_GLOBALS = new Set([
   "setImmediate",
 ]);
 const NODE_IMPORT_META = new Set(["dirname", "filename"]);
+const STORE_CONTRACT_SUITE = "src/test/helpers/store.ts";
 
 const EXTRA_WEB_STANDARD_SUBPATHS: Readonly<Record<string, readonly string[]>> =
   {
-    core: ["./testing/storage"],
+    core: ["./testing"],
     models: ["./providers/gateway", "./providers/vercel"],
   };
 
@@ -48,11 +50,11 @@ const ALLOWED_PORTABLE_EXTERNAL_PACKAGES = new Set([
 ]);
 
 function isOptInSubpath(subpath: string): boolean {
-  if (subpath === "./testing/store") {
-    return false;
-  }
-  return ["./node", "./providers", "./testing"].some(
-    (root) => subpath === root || subpath.startsWith(`${root}/`)
+  return (
+    subpath === TESTING_SUBPATH ||
+    ["./node", "./providers"].some(
+      (root) => subpath === root || subpath.startsWith(`${root}/`)
+    )
   );
 }
 
@@ -353,11 +355,12 @@ function buildWorkspaceGraph(): {
 function auditWebStandard(
   packageDir: string,
   subpaths: readonly string[],
-  graph: ReturnType<typeof buildWorkspaceGraph>
+  graph: ReturnType<typeof buildWorkspaceGraph>,
+  entryFiles: readonly string[] = []
 ): string[] {
   const manifest = readManifest(packageDir);
   const violations: string[] = [];
-  const pending: string[] = [];
+  const pending: string[] = [...entryFiles];
 
   for (const subpath of subpaths) {
     const target = resolveExportTarget(manifest.exports?.[subpath]);
@@ -445,6 +448,9 @@ const ALL_PACKAGES = packageDirs().map((dir) => ({
   dir,
   name: basename(dir),
 }));
+const STORE_PACKAGES = ALL_PACKAGES.filter(
+  ({ dir }) => readManifest(dir).exports?.["./store"] !== undefined
+);
 
 describe("Web-standard portable exports", () => {
   it("discovers every package under packages/*", () => {
@@ -466,6 +472,15 @@ describe("Web-standard portable exports", () => {
       ];
       expect(subpaths.length).toBeGreaterThan(0);
       expect(auditWebStandard(dir, subpaths, WORKSPACE_GRAPH)).toEqual([]);
+    }
+  );
+
+  it.each(STORE_PACKAGES)(
+    "keeps the store contract suite of packages/$name Web-standard",
+    ({ dir }) => {
+      const suite = join(dir, STORE_CONTRACT_SUITE);
+      expect(existsSync(suite)).toBe(true);
+      expect(auditWebStandard(dir, [], WORKSPACE_GRAPH, [suite])).toEqual([]);
     }
   );
 });

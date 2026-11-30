@@ -4,6 +4,7 @@ import {
   withParentDirectories,
 } from "@foundry/core/storage";
 import { FILE_KINDS } from "@foundry/lib/file-classification";
+import type { Revision } from "@foundry/lib/revision";
 import { z } from "zod";
 
 export type WorkspaceId = string & { readonly __brand: "WorkspaceId" };
@@ -32,6 +33,7 @@ export const workspaceSourceSchema = z
 export type WorkspaceSource = z.infer<typeof workspaceSourceSchema>;
 
 const epochMs = z.int();
+const revisionSchema = z.int().min(1) as z.ZodType<Revision, Revision>;
 
 export const workspaceRegistrationSchema = z
   .strictObject({
@@ -39,6 +41,7 @@ export const workspaceRegistrationSchema = z
     id: workspaceIdSchema,
     lastReconciledAt: epochMs,
     name: z.string(),
+    revision: revisionSchema,
     source: workspaceSourceSchema,
     updatedAt: epochMs,
   })

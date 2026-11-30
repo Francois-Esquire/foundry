@@ -1,4 +1,5 @@
 import type { FileKind } from "@foundry/lib/file-classification";
+import type { Revision } from "@foundry/lib/revision";
 import {
   index,
   integer,
@@ -15,6 +16,7 @@ export const workspaces = sqliteTable(
     id: text("id").$type<WorkspaceId>().notNull(),
     lastReconciledAt: integer("last_reconciled_at").notNull(),
     name: text("name").notNull(),
+    revision: integer("revision").$type<Revision>().notNull(),
     scope: text("scope").notNull(),
     sourceId: text("source_id"),
     sourceKind: text("source_kind").notNull(),

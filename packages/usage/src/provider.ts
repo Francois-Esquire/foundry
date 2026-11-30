@@ -55,7 +55,6 @@ export const defineProvider = <Id extends string, O extends object, C>(
 };
 
 export type {
-  AdminKeySource,
   BillingAccountOptions,
   BillingReadRuntime,
   ManagedBilling,
@@ -68,10 +67,6 @@ export {
   billingSignal,
   markBillingAccount,
   meteredAccount,
-  readPaginatedCosts,
-  resolveAdminKey,
-  utcMonthWindow,
-  validateAdminKey,
   validateBillingCap,
 } from "./billing-account";
 export type {

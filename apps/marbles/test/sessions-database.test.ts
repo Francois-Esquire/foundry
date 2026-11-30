@@ -10,8 +10,8 @@ import type {
 import { Sessions } from "@foundry/agents/session";
 import type { SessionStoreWrite } from "@foundry/agents/store";
 import { SqliteSessionStore } from "@foundry/agents/store/sqlite";
-import type { RecordingSessionStorage } from "@foundry/agents/testing/store";
-import { describeSessionStore } from "@foundry/agents/testing/store";
+import type { RecordingSessionStorage } from "@foundry/agents/testing";
+import { describeSessionStore } from "@foundry/agents/testing";
 import { afterAll, describe, expect, it } from "vitest";
 import { Catalog } from "~/authoring/catalog";
 import { createEngine } from "~/create";
@@ -417,6 +417,47 @@ describe("the sessions of an engine that opens its own database", () => {
     await expect(database.sessions.getSession("late")).rejects.toThrow(
       "closed"
     );
+  });
+
+  it("forwards pushdown query methods (listActiveMessages, getMessages, listMessagesPage) on ManagedSessionStore", async () => {
+    const state = temporaryDirectory("marbles-sessions-pushdown-");
+    const database = openWorkspaceDatabase({ state, workspaceId: "ws" });
+    opened.push(database);
+    const sessions = new Sessions({ store: database.sessions });
+    await sessions.createSession({ id: "pd" });
+    const m1 = await sessions.appendMessage({
+      parts: [{ text: "old", type: "text" }],
+      role: "user",
+      sessionId: "pd",
+      summarized: true,
+    });
+    const m2 = await sessions.appendMessage({
+      parts: [{ text: "active-user", type: "text" }],
+      role: "user",
+      sessionId: "pd",
+    });
+    const m3 = await sessions.appendMessage({
+      parts: [{ text: "active-sys", type: "text" }],
+      role: "system",
+      sessionId: "pd",
+    });
+
+    expect(database.sessions.listActiveMessages).toBeTypeOf("function");
+    expect(database.sessions.getMessages).toBeTypeOf("function");
+    expect(database.sessions.listMessagesPage).toBeTypeOf("function");
+
+    const active = await database.sessions.listActiveMessages?.("pd");
+    expect(active?.map((m) => m.id)).toEqual([m2.id, m3.id]);
+
+    const fetched = await database.sessions.getMessages?.([m1.id, m3.id]);
+    expect(fetched?.map((m) => m.id).sort()).toEqual([m1.id, m3.id].sort());
+
+    const sysPage = await database.sessions.listMessagesPage?.("pd", {
+      limit: 10,
+      role: "system",
+      summarized: false,
+    });
+    expect(sysPage?.items.map((m) => m.id)).toEqual([m3.id]);
   });
 });
 

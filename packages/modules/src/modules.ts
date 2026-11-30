@@ -13,12 +13,12 @@ import { ReentrantCallError, Turns } from "@foundry/lib/turns";
 import type {
   Installation,
   InstallationId,
-  InstallationStatus,
   Module,
   ModuleId,
   ModuleVersion,
+  RuntimeInstanceId,
 } from "./domain";
-import { createDisabledInstallation } from "./domain";
+import { createDisabledInstallation, MAX_START_ATTEMPTS } from "./domain";
 import {
   ModuleNotFoundError,
   ModuleStoreConflictError,
@@ -30,20 +30,33 @@ import {
   moduleInstallationPrincipal,
 } from "./grants";
 import type { ModuleManifest } from "./manifest";
+import {
+  allManifests,
+  copyInstallation,
+  copyModule,
+  everything,
+  MODULE_SHAPE as MODULE,
+  mapPageErrors,
+  ownedInput,
+  PAGE_SHAPE as PAGE,
+  TARGET_SHAPE as TARGET,
+  TRANSITION_SHAPE as TRANSITION,
+  VERSION_SHAPE as VERSION,
+  withoutTransaction,
+} from "./module-input";
 import { page } from "./page";
 import type {
+  InstallationFields,
   InstallationGrant,
+  InstallationIn,
   RetainedManifest,
   StoredInstallation,
 } from "./records";
 import type {
   ModuleStore,
   ModuleStoreDurability,
-  ModuleStorePage,
-  ModuleStorePageQuery,
   ModuleStoreWrite,
 } from "./store";
-import { plainCopy } from "./store/captured";
 import { MemoryModuleStore } from "./store/memory";
 
 export type { InstallationGrant, RetainedManifest } from "./records";
@@ -70,6 +83,10 @@ export interface ListInstallationsInput extends PageInput {
   readonly moduleId?: ModuleId;
 }
 
+export interface ListRetainedManifestsInput extends PageInput {
+  readonly moduleId?: ModuleId;
+}
+
 export interface CreateInstallationInput {
   readonly id: InstallationId;
   readonly now: Timestamp;
@@ -82,18 +99,43 @@ export interface InstallationTransitionInput {
   readonly now: Timestamp;
 }
 
-export interface BeginInstallationTransitionInput
-  extends InstallationTransitionInput {
-  readonly resetStartAttempts?: boolean;
-  readonly status: Extract<InstallationStatus, "starting" | "stopping">;
+export interface HeldInstallationInput extends InstallationTransitionInput {
+  readonly holder: string;
 }
 
-export interface SettleInstallationStatusInput
-  extends InstallationTransitionInput {
-  readonly status: Extract<
-    InstallationStatus,
-    "active" | "disabled" | "failed"
-  >;
+export interface StartInstallationInput extends HeldInstallationInput {
+  readonly by: "user" | "automatic";
+  readonly leaseExpiresAt: Timestamp | null;
+}
+
+export type StopInstallationCause = "user" | "release" | "failure" | "takeover";
+
+export interface StopInstallationInput extends HeldInstallationInput {
+  readonly by: StopInstallationCause;
+  readonly expectedHolder?: string | null;
+  readonly expectedLeaseExpiresAt?: Timestamp | null;
+  readonly leaseExpiresAt: Timestamp | null;
+}
+
+export type SettleInstallationInput = HeldInstallationInput &
+  (
+    | {
+        readonly to: "active";
+        readonly leaseExpiresAt: Timestamp | null;
+        readonly runtimeInstanceId: RuntimeInstanceId;
+      }
+    | { readonly to: "detached" | "stopped" }
+  );
+
+export interface AttachInstallationInput extends HeldInstallationInput {
+  readonly expectedHolder: string | null;
+  readonly expectedLeaseExpiresAt: Timestamp | null;
+  readonly leaseExpiresAt: Timestamp | null;
+  readonly runtimeInstanceId: RuntimeInstanceId;
+}
+
+export interface RenewInstallationLeaseInput extends HeldInstallationInput {
+  readonly leaseExpiresAt: Timestamp | null;
 }
 
 export interface SelectInstallationVersionInput
@@ -154,8 +196,6 @@ const SETTLED =
   "Modules transaction has settled; register an effect while its work runs";
 
 const BOUND = new WeakSet<Modules>();
-
-const STORE_PAGE_LIMIT = 500;
 
 export class Modules {
   readonly authorization: Authorization;
@@ -336,9 +376,51 @@ export class Modules {
   }
 
   async listRetainedManifests(): Promise<readonly RetainedManifest[]> {
-    return (await this.#store.listManifests())
+    const items = await allManifests(this.#store);
+    return items
       .toSorted(byCodeUnit((stored) => stored.contentId))
       .map(({ contentId, manifest }) => Object.freeze({ contentId, manifest }));
+  }
+
+  async listRetainedManifestsPage(
+    input: ListRetainedManifestsInput = {}
+  ): Promise<Page<RetainedManifest>> {
+    const { moduleId, ...pageInput } = ownedInput<ListRetainedManifestsInput>(
+      input,
+      { ...PAGE, moduleId: "value" }
+    );
+    return await this.#consistent(async (store) => {
+      const { listManifestsPage } = store;
+      if (listManifestsPage !== undefined) {
+        const result = await mapPageErrors(() =>
+          listManifestsPage.call(store, {
+            ...(pageInput.cursor === undefined
+              ? {}
+              : { cursor: pageInput.cursor }),
+            limit: pageLimit(pageInput.limit, { max: 100 }),
+            ...(moduleId === undefined ? {} : { moduleId }),
+          })
+        );
+        return Object.freeze({
+          ...result,
+          items: Object.freeze(
+            result.items.map(({ contentId, manifest }) =>
+              Object.freeze({ contentId, manifest })
+            )
+          ),
+        });
+      }
+      return page(
+        (await store.listManifests(moduleId === undefined ? {} : { moduleId }))
+          .map(({ contentId, manifest }) =>
+            Object.freeze({ contentId, manifest })
+          )
+          .toSorted(byCodeUnit((retained) => retained.contentId)),
+        pageInput,
+        (retained) => retained.contentId,
+        (retained) => retained
+      );
+    });
   }
 
   async dropRetainedManifest(contentId: ContentId): Promise<void> {
@@ -396,7 +478,7 @@ export class Modules {
           `Module ${moduleId} still has Installation ${selecting.installation.id}`
         );
       }
-      const retained = await store.listManifests({ moduleId });
+      const retained = await allManifests(store, moduleId);
       await store.commit({
         deleteManifests: retained.map((stored) => stored.contentId),
         deleteModules: [moduleId],
@@ -465,8 +547,104 @@ export class Modules {
       if ((await store.getInstallation(id)) !== null) {
         throw new ModuleStoreConflictError(`Installation ${id} already exists`);
       }
-      await store.commit({ putInstallations: [created] });
+      await store.commit({
+        preconditions: { installationGenerations: { [id]: null } },
+        putInstallations: [created],
+      });
       return copyInstallation(created.installation);
+    });
+  }
+
+  async startInstallation(
+    input: StartInstallationInput
+  ): Promise<Installation> {
+    const owned = ownedInput<StartInstallationInput>(input, HELD_LEASE);
+    return await this.#change(owned, ({ installation }) => {
+      const user = owned.by === "user";
+      const startable = user
+        ? installation.status === "idle" || installation.status === "failed"
+        : installation.status === "idle" && installation.enabled;
+      if (!startable) {
+        throw notFrom(installation, `start (${owned.by})`);
+      }
+      return {
+        ...unowned(installation),
+        enabled: true,
+        generation: installation.generation + 1,
+        holder: owned.holder,
+        leaseExpiresAt: owned.leaseExpiresAt,
+        startAttempts: user ? 0 : installation.startAttempts,
+        status: "starting",
+        updatedAt: owned.now,
+      };
+    });
+  }
+
+  async stopInstallation(input: StopInstallationInput): Promise<Installation> {
+    const owned = ownedInput<StopInstallationInput>(input, {
+      ...HELD_LEASE,
+      expectedHolder: "value",
+      expectedLeaseExpiresAt: "value",
+    });
+    return await this.#change(owned, ({ installation }) =>
+      stopped(installation, owned)
+    );
+  }
+
+  async settleInstallation(
+    input: SettleInstallationInput
+  ): Promise<Installation> {
+    const owned = ownedInput<SettleInstallationInput>(input, {
+      ...HELD,
+      leaseExpiresAt: "value",
+      runtimeInstanceId: "value",
+      to: "value",
+    });
+    return await this.#change(owned, ({ installation }) =>
+      settled(installation, owned)
+    );
+  }
+
+  async attachInstallation(
+    input: AttachInstallationInput
+  ): Promise<Installation> {
+    const owned = ownedInput<AttachInstallationInput>(input, {
+      ...HELD_LEASE,
+      expectedHolder: "value",
+      expectedLeaseExpiresAt: "value",
+      runtimeInstanceId: "value",
+    });
+    return await this.#change(owned, ({ installation }) => {
+      if (
+        installation.status !== "detached" &&
+        installation.status !== "active"
+      ) {
+        throw notFrom(installation, "attach");
+      }
+      assertObservedOwner(installation, owned);
+      return {
+        ...installation,
+        enabled: true,
+        holder: owned.holder,
+        leaseExpiresAt: owned.leaseExpiresAt,
+        runtimeInstanceId: owned.runtimeInstanceId,
+        status: "active",
+        updatedAt: owned.now,
+      };
+    });
+  }
+
+  async renewInstallationLease(
+    input: RenewInstallationLeaseInput
+  ): Promise<Installation> {
+    const owned = ownedInput<RenewInstallationLeaseInput>(input, HELD_LEASE);
+    return await this.#change(owned, ({ installation }) => {
+      const held = heldBy(installation, owned.holder, "renew its lease");
+      return {
+        ...held,
+        leaseExpiresAt: owned.leaseExpiresAt,
+        updatedAt: owned.now,
+      };
     });
   }
 
@@ -477,46 +655,11 @@ export class Modules {
       ...TRANSITION,
       containerId: "value",
     });
-    return await this.#change(owned, (stored) =>
-      patched(stored, { containerId: owned.containerId, updatedAt: owned.now })
-    );
-  }
-
-  async beginInstallationTransition(
-    input: BeginInstallationTransitionInput
-  ): Promise<Installation> {
-    const owned = ownedInput<BeginInstallationTransitionInput>(input, {
-      ...TRANSITION,
-      resetStartAttempts: "value",
-      status: "value",
-    });
-    return await this.#change(owned, (stored) =>
-      patched(stored, {
-        generation: stored.installation.generation + 1,
-        status: owned.status,
-        ...(owned.resetStartAttempts === true ? { startAttempts: 0 } : {}),
-        updatedAt: owned.now,
-      })
-    );
-  }
-
-  async settleInstallationStatus(
-    input: SettleInstallationStatusInput
-  ): Promise<Installation> {
-    const owned = ownedInput<SettleInstallationStatusInput>(input, {
-      ...TRANSITION,
-      status: "value",
-    });
-    return await this.#change(owned, (stored) =>
-      patched(stored, {
-        startAttempts: settledStartAttempts(
-          owned.status,
-          stored.installation.startAttempts
-        ),
-        status: owned.status,
-        updatedAt: owned.now,
-      })
-    );
+    return await this.#change(owned, ({ installation }) => ({
+      ...installation,
+      containerId: owned.containerId,
+      updatedAt: owned.now,
+    }));
   }
 
   async selectInstallationVersion(
@@ -527,30 +670,38 @@ export class Modules {
       version: VERSION,
     });
     await this.#assertContent(owned.version);
-    return await this.#change(owned, async (stored, store) => {
+    return await this.#change(owned, async ({ installation }, store) => {
       await assertModuleVersion(store, owned.version);
-      if (stored.installation.moduleId !== owned.version.moduleId) {
+      if (installation.moduleId !== owned.version.moduleId) {
         throw new ModuleStoreConflictError(
-          `Content ${owned.version.contentId} does not belong to Installation ${stored.installation.id}'s Module`
+          `Content ${owned.version.contentId} does not belong to Installation ${installation.id}'s Module`
         );
       }
-      return patched(stored, {
+      if (installation.status !== "idle" && installation.status !== "failed") {
+        throw notFrom(installation, "select a version");
+      }
+      return {
+        ...installation,
         contentId: owned.version.contentId,
-        generation: stored.installation.generation + 1,
+        generation: installation.generation + 1,
         startAttempts: 0,
+        status: "idle",
         updatedAt: owned.now,
-      });
+      };
     });
   }
 
   async deleteInstallation(input: DeleteInstallationInput): Promise<void> {
     const owned = ownedInput<DeleteInstallationInput>(input, TARGET);
     if (BOUND.has(this)) {
-      atGeneration(
+      const { installation } = atGeneration(
         await this.#store.getInstallation(owned.installationId),
         owned.installationId,
         owned.expectedGeneration
       );
+      if (installation.status !== "idle" && installation.status !== "failed") {
+        throw notFrom(installation, "delete");
+      }
       await this.authorization.revoke(
         {
           kind: "principal",
@@ -560,6 +711,11 @@ export class Modules {
       );
       await this.#store.commit({
         deleteInstallations: [owned.installationId],
+        preconditions: {
+          installationGenerations: {
+            [owned.installationId]: owned.expectedGeneration,
+          },
+        },
       });
       return;
     }
@@ -604,7 +760,7 @@ export class Modules {
     }
   }
 
-  #change<Result>(
+  #change(
     target: Pick<
       InstallationTransitionInput,
       "expectedGeneration" | "installationId"
@@ -612,17 +768,28 @@ export class Modules {
     rule: (
       stored: StoredInstallation,
       store: ModuleStore
-    ) => InstallationChange<Result> | Promise<InstallationChange<Result>>
-  ): Promise<Result> {
+    ) => InstallationFields | Promise<InstallationFields>
+  ): Promise<Installation> {
     return this.#exclusive(async (store) => {
       const stored = atGeneration(
         await store.getInstallation(target.installationId),
         target.installationId,
         target.expectedGeneration
       );
-      const { next, result } = await rule(stored, store);
-      await store.commit({ putInstallations: [next] });
-      return result;
+      const installation = copyInstallation(await rule(stored, store));
+      await store.commit({
+        preconditions: {
+          installationLeases: {
+            [target.installationId]: {
+              generation: target.expectedGeneration,
+              holder: stored.installation.holder,
+              leaseExpiresAt: stored.installation.leaseExpiresAt,
+            },
+          },
+        },
+        putInstallations: [{ ...stored, installation }],
+      });
+      return installation;
     });
   }
 
@@ -640,75 +807,6 @@ export class Modules {
       ? work(store)
       : store.transaction(work);
   }
-}
-
-interface InputShape {
-  readonly [field: string]:
-    | "data"
-    | "value"
-    | InputShape
-    | readonly [InputShape];
-}
-
-const MODULE = { artifactId: "value", id: "value" } as const;
-const TARGET = {
-  expectedGeneration: "value",
-  installationId: "value",
-} as const;
-const TRANSITION = { ...TARGET, now: "value" } as const;
-const VERSION = {
-  artifactId: "value",
-  contentId: "value",
-  moduleId: "value",
-} as const;
-const PAGE = { cursor: "value", limit: "value" } as const;
-
-function ownedInput<T>(input: unknown, shape: InputShape): T {
-  return structuredClone(readInput(input, shape, "input")) as T;
-}
-
-function readInput(
-  input: unknown,
-  shape: InputShape,
-  at: string
-): Record<string, unknown> {
-  if (typeof input !== "object" || input === null) {
-    throw new TypeError(`${at} must be an object`);
-  }
-  const read: Record<string, unknown> = {};
-  for (const [field, kind] of Object.entries(shape)) {
-    const value: unknown = Reflect.get(input, field);
-    if (value === undefined) {
-      continue;
-    }
-    const fieldAt = `${at}.${field}`;
-    if (kind === "value") {
-      read[field] = value;
-    } else if (kind === "data") {
-      read[field] = plainCopy(value, fieldAt);
-    } else if (isListShape(kind)) {
-      if (!Array.isArray(value)) {
-        throw new TypeError(`${fieldAt} must be an array`);
-      }
-      read[field] = Array.from({ length: value.length }, (_, index) =>
-        readInput(value[index], kind[0], `${fieldAt}[${index}]`)
-      );
-    } else {
-      read[field] = readInput(value, kind, fieldAt);
-    }
-  }
-  return read;
-}
-
-function isListShape(
-  kind: InputShape | readonly [InputShape]
-): kind is readonly [InputShape] {
-  return Array.isArray(kind);
-}
-
-interface InstallationChange<Result> {
-  readonly next: StoredInstallation;
-  readonly result: Result;
 }
 
 interface Registration {
@@ -769,100 +867,167 @@ function atGeneration(
   return stored;
 }
 
-function settledStartAttempts(
-  status: SettleInstallationStatusInput["status"],
-  startAttempts: number
-): number {
-  if (status === "active") {
-    return 0;
-  }
-  if (status === "failed") {
-    return startAttempts + 1;
-  }
-  return startAttempts;
+const HELD = { ...TRANSITION, holder: "value" } as const;
+const HELD_LEASE = { ...HELD, by: "value", leaseExpiresAt: "value" } as const;
+
+function notFrom(
+  installation: Installation,
+  command: string
+): ModuleStoreConflictError {
+  return new ModuleStoreConflictError(
+    `Installation ${installation.id} is ${installation.status} and cannot ${command}`
+  );
 }
 
-function patched(
-  stored: StoredInstallation,
-  patch: Partial<Installation>
-): InstallationChange<Installation> {
-  const installation = copyInstallation({ ...stored.installation, ...patch });
+function unowned(installation: InstallationFields): InstallationFields {
   return {
-    next: { ...stored, installation },
-    result: copyInstallation(installation),
+    ...installation,
+    holder: null,
+    leaseExpiresAt: null,
+    runtimeInstanceId: null,
   };
 }
 
-function withoutTransaction(
-  view: ModuleStore,
-  durability: ModuleStoreDurability
-): ModuleStore {
-  const { listInstallationsPage, listModulesPage } = view;
-  return {
-    commit: (write) => view.commit(write),
-    durability: view.durability ?? durability,
-    getInstallation: (id) => view.getInstallation(id),
-    getManifest: (contentId) => view.getManifest(contentId),
-    getModule: (id) => view.getModule(id),
-    listInstallations: (query) => view.listInstallations(query),
-    ...(listInstallationsPage === undefined
-      ? {}
-      : {
-          listInstallationsPage: (query) =>
-            listInstallationsPage.call(view, query),
-        }),
-    listManifests: (query) => view.listManifests(query),
-    listModules: (query) => view.listModules(query),
-    ...(listModulesPage === undefined
-      ? {}
-      : {
-          listModulesPage: (query) => listModulesPage.call(view, query),
-        }),
-  };
-}
-
-async function mapPageErrors<T>(read: () => Promise<T>): Promise<T> {
-  try {
-    return await read();
-  } catch (error) {
-    if (error instanceof RangeError) {
-      throw new ModuleStoreConflictError(error.message, { cause: error });
-    }
-    throw error;
-  }
-}
-
-async function everything<T>(
-  list: (query: ModuleStorePageQuery) => Promise<ModuleStorePage<T>>
-): Promise<T[]> {
-  const items: T[] = [];
-  let after: number | undefined;
-  do {
-    const read = await list(
-      after === undefined
-        ? { limit: STORE_PAGE_LIMIT }
-        : { after, limit: STORE_PAGE_LIMIT }
+function heldBy(
+  installation: Installation,
+  holder: string,
+  command: string
+): InstallationIn<"starting" | "active" | "stopping"> {
+  if (
+    (installation.status !== "starting" &&
+      installation.status !== "active" &&
+      installation.status !== "stopping") ||
+    installation.holder !== holder
+  ) {
+    throw new ModuleStoreConflictError(
+      `Installation ${installation.id} is ${installation.status} under ${String(installation.holder)}, so ${holder} cannot ${command}`
     );
-    items.push(...read.items);
-    after = read.next;
-  } while (after !== undefined);
-  return items;
+  }
+  return installation;
 }
 
-function copyModule(value: Module): Module {
-  return Object.freeze({ artifactId: value.artifactId, id: value.id });
+function assertObservedOwner(
+  installation: Installation,
+  observed: {
+    readonly expectedHolder?: string | null;
+    readonly expectedLeaseExpiresAt?: Timestamp | null;
+  }
+): void {
+  if (
+    (observed.expectedHolder !== undefined &&
+      installation.holder !== observed.expectedHolder) ||
+    (observed.expectedLeaseExpiresAt !== undefined &&
+      installation.leaseExpiresAt !== observed.expectedLeaseExpiresAt)
+  ) {
+    throw new ModuleStoreConflictError(
+      `Installation ${installation.id} ownership changed since it was observed`
+    );
+  }
 }
 
-function copyInstallation(value: Installation): Installation {
-  return Object.freeze({
-    containerId: value.containerId,
-    contentId: value.contentId,
-    createdAt: value.createdAt,
-    generation: value.generation,
-    id: value.id,
-    moduleId: value.moduleId,
-    startAttempts: value.startAttempts,
-    status: value.status,
-    updatedAt: value.updatedAt,
-  });
+function stopped(
+  installation: Installation,
+  input: StopInstallationInput
+): InstallationFields {
+  const base = { ...installation, updatedAt: input.now };
+  if (input.by === "user") {
+    if (installation.status === "idle" || installation.status === "failed") {
+      return {
+        ...unowned(base),
+        enabled: false,
+        generation: installation.generation + 1,
+        status: "idle",
+      };
+    }
+    if (installation.status === "stopping") {
+      return {
+        ...installation,
+        enabled: false,
+        generation: installation.generation + 1,
+        updatedAt: input.now,
+      };
+    }
+    return {
+      ...base,
+      enabled: false,
+      generation: installation.generation + 1,
+      holder: input.holder,
+      leaseExpiresAt: input.leaseExpiresAt,
+      status: "stopping",
+    };
+  }
+  const claim = {
+    ...base,
+    generation: installation.generation + 1,
+    holder: input.holder,
+    leaseExpiresAt: input.leaseExpiresAt,
+    status: "stopping" as const,
+  };
+  if (input.by === "takeover") {
+    if (
+      installation.status !== "starting" &&
+      installation.status !== "active" &&
+      installation.status !== "stopping"
+    ) {
+      throw notFrom(installation, "be taken over");
+    }
+    assertObservedOwner(installation, input);
+    return {
+      ...claim,
+      startAttempts:
+        installation.startAttempts +
+        (installation.status === "starting" ? 1 : 0),
+    };
+  }
+  if (input.by === "release" && installation.status === "detached") {
+    return claim;
+  }
+  const held = heldBy(installation, input.holder, input.by);
+  if (held.status === "stopping") {
+    throw notFrom(installation, input.by);
+  }
+  return {
+    ...claim,
+    startAttempts: held.startAttempts + (input.by === "failure" ? 1 : 0),
+  };
+}
+
+function settled(
+  installation: Installation,
+  input: SettleInstallationInput
+): InstallationFields {
+  const held = heldBy(installation, input.holder, `settle ${input.to}`);
+  if (input.to === "active") {
+    if (held.status !== "starting") {
+      throw notFrom(installation, "settle active");
+    }
+    return {
+      ...held,
+      leaseExpiresAt: input.leaseExpiresAt,
+      runtimeInstanceId: input.runtimeInstanceId,
+      status: "active",
+      updatedAt: input.now,
+    };
+  }
+  if (input.to === "detached") {
+    if (held.status !== "active") {
+      throw notFrom(installation, "settle detached");
+    }
+    return {
+      ...held,
+      holder: null,
+      leaseExpiresAt: null,
+      status: "detached",
+      updatedAt: input.now,
+    };
+  }
+  if (held.status !== "stopping") {
+    throw notFrom(installation, "settle stopped");
+  }
+  const exhausted = held.enabled && held.startAttempts >= MAX_START_ATTEMPTS;
+  return {
+    ...unowned(held),
+    status: exhausted ? "failed" : "idle",
+    updatedAt: input.now,
+  };
 }

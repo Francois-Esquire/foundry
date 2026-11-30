@@ -79,6 +79,9 @@ export function readManifest(packageDir: string): PackageManifest {
   ) as PackageManifest;
 }
 
+export const TESTING_SUBPATH = "./testing";
+export const TESTING_TARGET = "./src/test/helpers/index.ts";
+
 export function resolveExportTarget(target: unknown): string | undefined {
   if (typeof target === "string") {
     return target;
@@ -263,4 +266,56 @@ export function collectModuleImports(
 
 export function parseModuleImports(file: string): ModuleImport[] {
   return collectModuleImports(parseSourceFile(file));
+}
+
+function bindingNames(name: ts.BindingName): string[] {
+  if (ts.isIdentifier(name)) {
+    return [name.text];
+  }
+  return name.elements.flatMap((element) =>
+    ts.isBindingElement(element) ? bindingNames(element.name) : []
+  );
+}
+
+function reExportedNames({ exportClause }: ts.ExportDeclaration): string[] {
+  if (exportClause && ts.isNamedExports(exportClause)) {
+    return exportClause.elements.map((element) => element.name.text);
+  }
+  return exportClause && ts.isNamespaceExport(exportClause)
+    ? [exportClause.name.text]
+    : [];
+}
+
+function declaredNames(statement: ts.Statement): string[] {
+  const isExported =
+    ts.canHaveModifiers(statement) &&
+    (ts.getModifiers(statement) ?? []).some(
+      (modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword
+    );
+  if (!isExported) {
+    return [];
+  }
+  if (ts.isVariableStatement(statement)) {
+    return statement.declarationList.declarations.flatMap((declaration) =>
+      bindingNames(declaration.name)
+    );
+  }
+  if (
+    ts.isClassDeclaration(statement) ||
+    ts.isFunctionDeclaration(statement) ||
+    ts.isInterfaceDeclaration(statement) ||
+    ts.isTypeAliasDeclaration(statement) ||
+    ts.isEnumDeclaration(statement)
+  ) {
+    return statement.name ? [statement.name.text] : [];
+  }
+  return [];
+}
+
+export function exportedNames(sourceFile: ts.SourceFile): string[] {
+  return sourceFile.statements.flatMap((statement) =>
+    ts.isExportDeclaration(statement)
+      ? reExportedNames(statement)
+      : declaredNames(statement)
+  );
 }

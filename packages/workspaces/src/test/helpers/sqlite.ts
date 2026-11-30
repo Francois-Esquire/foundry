@@ -2,13 +2,13 @@ import {
   type DatabaseLocation,
   type LibsqlDatabases,
   libsqlDatabases as openLibsqlDatabases,
-} from "@foundry/lib/testing/sqlite";
-import { workspaceEntries, workspaces } from "../../store/tables";
+} from "@foundry/lib/testing";
+import { workspaceEntries, workspaces } from "@foundry/workspaces/store/tables";
 
 export type {
   DatabaseLocation,
   LibsqlDatabases,
-} from "@foundry/lib/testing/sqlite";
+} from "@foundry/lib/testing";
 
 export function libsqlDatabases(location: DatabaseLocation): LibsqlDatabases {
   return openLibsqlDatabases(location, {

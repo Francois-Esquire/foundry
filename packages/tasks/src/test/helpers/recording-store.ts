@@ -1,6 +1,6 @@
-import type { TaskEvent } from "../../schema";
-import type { TaskStore, TaskStoreWrite } from "../../store/index";
-import { MemoryTaskStore } from "../../store/memory";
+import type { TaskEvent } from "@foundry/tasks";
+import type { TaskStore, TaskStoreWrite } from "@foundry/tasks/store";
+import { MemoryTaskStore } from "@foundry/tasks/store/memory";
 
 export class RecordingStore implements TaskStore {
   readonly writes: TaskStoreWrite[] = [];

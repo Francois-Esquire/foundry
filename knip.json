@@ -34,14 +34,12 @@
       ],
       "entry": [
         "stories/**/*.stories.tsx",
-        "test/helpers/mcp-host.ts",
-        "test/helpers/generation-*.ts",
-        "test/helpers/store-writer.ts",
+        "test/fixtures/*.ts",
         "vitest.package.config.ts"
       ]
     },
     "apps/works": {
-      "entry": ["electron-builder.config.mjs", "test/electron/*.smoke.ts"],
+      "entry": ["electron-builder.config.mjs", "test/fixtures/*.smoke.ts"],
       "ignore": ["src/app/**/*.css"],
       "ignoreDependencies": ["tailwindcss", "tw-animate-css"]
     },
@@ -71,6 +69,7 @@
       "entry": ["src/cli.ts", "src/extension-cli.ts", "src/prepare.ts"]
     },
     "tooling/vscode-extension": {
+      "entry": ["src/extension.ts", "src/server.ts"],
       "ignore": ["fixtures/**"]
     },
     ".": {

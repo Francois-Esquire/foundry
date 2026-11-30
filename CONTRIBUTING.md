@@ -49,8 +49,9 @@ or use `bun run typecheck --filter=@foundry.sh/marbles` for Turbo filtering.
 
 `apps/` owns runnable applications, `packages/` owns shared libraries, and
 `tooling/` owns repository tools and configuration. Packages keep tests in
-`src/test/`; apps keep tests in root `test/`. Shared test helpers go in the
-corresponding `test/helpers/` directory.
+`src/test/`; apps keep tests in root `test/`. The
+[`test-discipline` skill](./skills/test-discipline/SKILL.md) holds what to
+test and how to lay out that folder.
 
 Keep build, test, and clean implementations in each package. Declare actual
 outputs in Turbo. Typechecking waits for dependency builds; tests wait for their

@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import { createVSIX } from "@vscode/vsce";
-import { file } from "bun";
+import { build, file } from "bun";
 
 const root = resolve(import.meta.dirname, "..");
 const staging = resolve(root, ".cache/vsix");
@@ -19,6 +19,21 @@ const clean = git("status", "--porcelain", "--", ".", "../../LICENSE") === "";
 await rm(staging, { force: true, recursive: true });
 await mkdir(staging, { recursive: true });
 await mkdir(output, { recursive: true });
+const bundle = await build({
+  entrypoints: [
+    resolve(root, "src/extension.ts"),
+    resolve(root, "src/server.ts"),
+  ],
+  external: ["vscode"],
+  format: "cjs",
+  minify: true,
+  naming: "[name].cjs",
+  outdir: output,
+  target: "node",
+});
+for (const { path } of bundle.outputs) {
+  await cp(path, resolve(staging, "dist", basename(path)));
+}
 for (const path of [".vscodeignore", "README.md", "syntaxes"]) {
   await cp(resolve(root, path), resolve(staging, path), { recursive: true });
 }
@@ -31,6 +46,7 @@ await writeFile(
   resolve(staging, "package.json"),
   `${JSON.stringify(
     {
+      activationEvents: manifest.activationEvents,
       bugs: manifest.bugs,
       categories: manifest.categories,
       contributes: manifest.contributes,
@@ -40,6 +56,7 @@ await writeFile(
       homepage: manifest.homepage,
       keywords: manifest.keywords,
       license: manifest.license,
+      main: manifest.main,
       name: "prompts",
       preview: manifest.preview,
       publisher: manifest.publisher,

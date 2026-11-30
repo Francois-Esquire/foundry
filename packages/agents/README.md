@@ -336,7 +336,7 @@ the conformance suite. `open` returns fresh, empty storage as a store per
 scope:
 
 ```typescript
-import { describeSessionStore } from "@foundry/agents/testing/store";
+import { describeSessionStore } from "@foundry/agents/testing";
 
 describeSessionStore(
   "MyStore",
@@ -402,7 +402,7 @@ writes. Every store does the same with a write: it takes its own copy when
 | `@foundry/agents/store/memory`  | `MemorySessionStore`, the default `Sessions` uses.        |
 | `@foundry/agents/store/sqlite`  | `SqliteSessionStore`, over a host's Drizzle database, and `capturedSessionWrite`, the copy its `commit` takes. |
 | `@foundry/agents/store/tables`  | Its Drizzle tables: `agent_sessions`, `agent_messages`.   |
-| `@foundry/agents/testing/store` | `describeSessionStore`, the suite every store passes.     |
+| `@foundry/agents/testing`       | The one entry point for test helpers, including `describeSessionStore`, the suite every store passes. |
 
 `capturedSessionWrite(write)` is the copy `SqliteSessionStore.commit` takes
 of a write when it is called, checked by the same rules and throwing the same

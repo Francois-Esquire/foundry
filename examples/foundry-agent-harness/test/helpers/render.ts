@@ -52,11 +52,15 @@ export async function type(ui: Rendered, text: string) {
   await flush(ui);
 }
 
+export function capture(ui: Rendered): Promise<string> {
+  return ui.waitForFrame(() => true);
+}
+
 export async function frameWith(ui: Rendered, text: string): Promise<string> {
   const deadline = Date.now() + 3000;
   for (;;) {
     await flush(ui);
-    const frame = ui.captureCharFrame();
+    const frame = await capture(ui);
     if (frame.includes(text) || Date.now() > deadline) {
       return frame;
     }

@@ -1,5 +1,3 @@
-import { describe, expect, it } from "vitest";
-
 import {
   assertExpectedRevision,
   assertRevision,
@@ -7,96 +5,111 @@ import {
   INITIAL_REVISION,
   isRevision,
   nextRevision,
-} from "../revision";
+} from "@foundry/lib/revision";
+import { expect, it } from "vitest";
 
-describe("revision", () => {
-  it("validates and advances integer revisions", () => {
-    expect(INITIAL_REVISION).toBe(1);
-    expect(isRevision(0)).toBe(true);
-    expect(isRevision(1)).toBe(true);
-    expect(nextRevision()).toBe(1);
-    expect(nextRevision(null)).toBe(1);
-    expect(nextRevision(0)).toBe(1);
-    expect(nextRevision(4)).toBe(5);
+const NOT_REVISIONS: readonly unknown[] = [
+  -1,
+  -0,
+  1.5,
+  Number.NaN,
+  Number.POSITIVE_INFINITY,
+  Number.MAX_SAFE_INTEGER + 1,
+  "1",
+  null,
+];
 
-    for (const invalid of [
-      -1,
-      -0,
-      1.5,
-      Number.NaN,
-      Number.POSITIVE_INFINITY,
-      Number.MAX_SAFE_INTEGER + 1,
-      "1",
-      null,
-    ]) {
-      expect(isRevision(invalid)).toBe(false);
-      expect(() => assertRevision(invalid)).toThrow(RangeError);
+function conflict(info: {
+  actual: number | null;
+  expected: number | null;
+  id?: string;
+}): Error {
+  return new Error(
+    `${info.id ?? "row"}: expected ${String(info.expected)} got ${String(info.actual)}`
+  );
+}
+
+it("advances rows through revisions and refuses writes that expect another", () => {
+  const stored = new Map<string, number>();
+  const write = (id: string, expected?: number | null): string | number => {
+    try {
+      assertExpectedRevision(stored.get(id), expected, conflict);
+    } catch (error) {
+      return (error as Error).message;
     }
-  });
+    const next = nextRevision(stored.get(id));
+    stored.set(id, next);
+    return next;
+  };
 
-  it("checks single expected revisions and delegates conflict creation", () => {
-    expect(() =>
-      assertExpectedRevision(2, undefined, () => new Error("unreachable"))
-    ).not.toThrow();
-    expect(() =>
-      assertExpectedRevision(2, 2, () => new Error("unreachable"))
-    ).not.toThrow();
-    expect(() =>
-      assertExpectedRevision(undefined, null, () => new Error("unreachable"))
-    ).not.toThrow();
+  expect(write("a", null), "create expecting absent").toBe(INITIAL_REVISION);
+  expect(write("a"), "unconditional update").toBe(2);
+  expect(write("a", 2), "conditional update").toBe(3);
+  expect(write("a", 2), "stale update").toBe("row: expected 2 got 3");
+  expect(write("b", 1), "update of absent").toBe("row: expected 1 got null");
+  expect(write("a", null), "create over present").toBe(
+    "row: expected null got 3"
+  );
+  expect(write("a", -1), "invalid expectation").toBe(
+    "expectedRevision must be a non-negative safe integer"
+  );
+  expect(
+    [nextRevision(), nextRevision(null), nextRevision(0)],
+    "first"
+  ).toEqual([1, 1, 1]);
 
-    expect(() =>
-      assertExpectedRevision(
-        3,
-        2,
-        ({ actual, expected }) =>
-          new Error(`expected ${String(expected)} got ${String(actual)}`)
-      )
-    ).toThrow("expected 2 got 3");
-
-    expect(() =>
-      assertExpectedRevision(
-        undefined,
-        1,
-        ({ actual, expected }) =>
-          new Error(`expected ${String(expected)} got ${String(actual)}`)
-      )
-    ).toThrow("expected 1 got null");
-  });
-
-  it("checks keyed revision maps and entry arrays", () => {
-    const stored = new Map<string, number>([
-      ["a", 1],
-      ["b", 4],
-    ]);
-
-    expect(() =>
+  stored.set("b", 4);
+  expect(
+    () =>
       checkExpectedRevisions(
-        { a: 1, b: 4, c: null },
+        { a: 3, b: 4, c: null, d: undefined } as unknown as Record<
+          string,
+          number | null
+        >,
         (id) => stored.get(id),
-        ({ id }) => new Error(`conflict:${id}`)
-      )
-    ).not.toThrow();
-
-    expect(() =>
-      checkExpectedRevisions(
-        { a: 1, b: 3 },
-        (id) => stored.get(id),
-        ({ actual, expected, id }) =>
-          new Error(`${id}:${String(expected)}!=${String(actual)}`)
-      )
-    ).toThrow("b:3!=4");
-
-    expect(() =>
+        conflict
+      ),
+    "batch by map agrees"
+  ).not.toThrow();
+  expect(
+    () =>
+      checkExpectedRevisions({ a: 3, b: 3 }, (id) => stored.get(id), conflict),
+    "batch by map"
+  ).toThrow("b: expected 3 got 4");
+  expect(
+    () =>
       checkExpectedRevisions(
         [
-          { id: "a", revision: 1 },
+          { id: "a", revision: 3 },
           { id: "c", revision: 0 },
         ],
         (id) => stored.get(id),
-        ({ actual, expected, id }) =>
-          new Error(`${id}:${String(expected)}!=${String(actual)}`)
-      )
-    ).toThrow("c:0!=null");
-  });
+        conflict
+      ),
+    "batch by entries"
+  ).toThrow("c: expected 0 got null");
+  expect(
+    () =>
+      checkExpectedRevisions(
+        [
+          { id: "a", revision: 3 },
+          { id: "c", revision: null },
+        ],
+        (id) => stored.get(id),
+        conflict
+      ),
+    "batch by entries agrees"
+  ).not.toThrow();
+  expect(
+    () => checkExpectedRevisions(undefined, () => 1, conflict),
+    "no expectations"
+  ).not.toThrow();
+
+  expect([isRevision(0), isRevision(1)], "revisions").toEqual([true, true]);
+  expect(NOT_REVISIONS.filter(isRevision), "not revisions").toEqual([]);
+  for (const value of NOT_REVISIONS) {
+    expect(() => assertRevision(value, "rev"), String(value)).toThrow(
+      new RangeError("rev must be a non-negative safe integer")
+    );
+  }
 });

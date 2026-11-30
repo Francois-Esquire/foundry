@@ -47,6 +47,7 @@ import { FIRST_PARTY_DRIVERS } from "~/host/guest/drivers";
 import { prepareGuest } from "~/host/guest/prepare";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { allowedMountRoots } from "~/host/mounts";
+import { workspacePromptSources } from "~/host/prompt-sources";
 import { skillResolver } from "~/host/skills";
 import {
   ensureWorktreeDir,
@@ -532,6 +533,7 @@ export function createEngine(options: CreateEngineOptions): Engine {
     ...(options.log ? { log: options.log } : {}),
     ...modelsFor(options, assembled?.providers),
     print,
+    promptSources: workspacePromptSources({ home }),
     readFeedMedia,
     resolveFeedMedia,
     ...kept,

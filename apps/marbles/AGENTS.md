@@ -608,3 +608,24 @@ Local callers supply workspace acceptance, Node owner liveness, and the run
 cause resolver. Import portability does not establish D1 or Durable Objects
 SQLite runtime compatibility: these stores use asynchronous interactive
 transactions.
+
+# Prompts
+
+- `@foundry.sh/marbles` (`src/authoring/index.ts`) exports only `prompt`,
+  `PromptError`, and `type Prompt` from `@foundry/prompts`. Do **not**
+  re-export `ref`, `assemble`, `PromptSource`, `PromptNames`, `Dialect`, or
+  other host/compiler primitives on the authoring surface—authors write bare
+  ``prompt`...` `` templates (Foundry dialect, recognized inline by
+  `@foundry/linting` and `tooling/vscode-extension`) and Marbles compiles them
+  for whichever harness executes the turn.
+- Workspace prompt scoping is strictly internal to Marbles (no consumer-facing
+  scoping API). `host/prompt-sources.ts` (`workspacePromptSources`) discovers
+  workspace/home skills, live file existence at the active session `cwd`
+  (including worktrees and `{ cwd }` overrides; skipped for sandbox sessions),
+  file-based agents (`.agents/agents`, `.claude/agents`), `.mcp.json`,
+  `.claude/commands`, and `.codex/prompts` / `.pi/prompts`, and is injected
+  into `EngineOptions.promptSources` so `src/lib/` stays Web-standard.
+- `AgentsManager` (`lib/managers/agents.ts`) combines session-level sources
+  with `promptSources`: explicit `agent({ skills })` overrides workspace skill
+  discovery (including `skills.none()`), while `Catalog` agents and connected
+  `mcp` clients union with workspace-discovered agents and `.mcp.json`.

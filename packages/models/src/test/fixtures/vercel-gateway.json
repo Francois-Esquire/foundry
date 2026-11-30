@@ -1,0 +1,118 @@
+{
+  "embedding": {
+    "embeddings": [[0.1, 0.2], [0.3, 0.4]],
+    "usage": { "tokens": 4 }
+  },
+  "generate": {
+    "content": [{ "text": "<think>plan</think>answer", "type": "text" }],
+    "finishReason": { "raw": "stop", "unified": "stop" },
+    "usage": {
+      "inputTokens": {
+        "cacheRead": 4,
+        "cacheWrite": 0,
+        "noCache": 8,
+        "total": 12
+      },
+      "outputTokens": { "reasoning": 0, "text": 5, "total": 5 }
+    },
+    "warnings": []
+  },
+  "image": { "images": ["aW1hZ2U="] },
+  "models": {
+    "data": [
+      {
+        "context_window": 256000,
+        "description": "Thinking-mode Qwen with tool support.",
+        "id": "alibaba/qwen3-max-thinking",
+        "max_tokens": 65536,
+        "name": "Qwen 3 Max Thinking",
+        "owned_by": "alibaba",
+        "pricing": {
+          "input": "0.0000012",
+          "input_cache_read": "0.00000024",
+          "input_tiers": [
+            { "cost": "0.0000012", "max": 32001, "min": 0 },
+            { "cost": "0.0000024", "max": 128001, "min": 32001 },
+            { "cost": "0.000003", "min": 128001 },
+            { "cost": "free", "min": 256000 }
+          ],
+          "output": "0.000006",
+          "output_tiers": [{ "cost": "unpriced" }]
+        },
+        "tags": ["reasoning", "tool-use", "implicit-caching"],
+        "type": "language"
+      },
+      {
+        "context_window": 1000000,
+        "id": "alibaba/qwen3.5-flash",
+        "max_tokens": 64000,
+        "name": "Qwen 3.5 Flash",
+        "pricing": {
+          "input": "0.0000001",
+          "input_cache_read": "0.000000001",
+          "input_cache_write": "0.000000125",
+          "input_tiers": [],
+          "output": "0.0000004"
+        },
+        "tags": [
+          "vision",
+          "explicit-caching",
+          "file-input",
+          "reasoning",
+          "tool-use",
+          "web-search"
+        ],
+        "type": "language"
+      },
+      {
+        "id": "openai/text-embedding-3-small",
+        "name": "Text Embedding 3 Small",
+        "pricing": { "input": "0.00000002", "output": "0" },
+        "type": "embedding"
+      },
+      {
+        "id": "openai/gpt-image-1",
+        "pricing": { "input": "0.000005" },
+        "tags": ["caching"],
+        "type": "image"
+      },
+      { "id": "some/video-model", "name": "Video Model", "type": "video" },
+      { "id": "some/untyped-model" },
+      {
+        "id": "some/unpriced-model",
+        "name": "Unpriced",
+        "tags": [],
+        "type": "language"
+      },
+      {
+        "id": "some/nan-model",
+        "pricing": { "input": "n/a", "output": "0.000001" },
+        "type": "language"
+      },
+      {
+        "context_window": 8192,
+        "id": "some/windowed-model",
+        "type": "language"
+      }
+    ]
+  },
+  "stream": [
+    { "id": "t1", "type": "text-start" },
+    { "delta": "<think>plan</think>", "id": "t1", "type": "text-delta" },
+    { "delta": "answer", "id": "t1", "type": "text-delta" },
+    { "id": "t1", "type": "text-end" },
+    {
+      "finishReason": { "raw": "stop", "unified": "stop" },
+      "type": "finish",
+      "usage": {
+        "inputTokens": {
+          "cacheRead": 4,
+          "cacheWrite": 0,
+          "noCache": 8,
+          "total": 12
+        },
+        "outputTokens": { "reasoning": 0, "text": 5, "total": 5 }
+      }
+    }
+  ]
+}

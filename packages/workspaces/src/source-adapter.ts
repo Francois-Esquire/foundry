@@ -7,10 +7,21 @@ import type {
 import type { FileClassification } from "@foundry/lib/file-classification";
 import type { WorkspaceFile } from "./schema";
 
+export interface SourceOperationOptions {
+  readonly signal?: AbortSignal;
+}
+
 export interface WorkspaceSourceAdapter {
-  insertFile?(path: string, bytes: Uint8Array): Promise<WriteOutcome>;
-  readFile?(file: WorkspaceFile): Promise<FileContentResult>;
-  scan(): Promise<readonly ObservedFacts[]>;
+  insertFile?(
+    path: string,
+    bytes: Uint8Array,
+    options?: SourceOperationOptions
+  ): Promise<WriteOutcome>;
+  readFile?(
+    file: WorkspaceFile,
+    options?: SourceOperationOptions
+  ): Promise<FileContentResult>;
+  scan(options?: SourceOperationOptions): Promise<readonly ObservedFacts[]>;
   watch?(
     changed: () => void,
     failed: (error: unknown) => void
@@ -18,7 +29,8 @@ export interface WorkspaceSourceAdapter {
   writeFile?(
     file: WorkspaceFile,
     bytes: Uint8Array,
-    expectedDigest: string
+    expectedDigest: string,
+    options?: SourceOperationOptions
   ): Promise<WriteOutcome>;
 }
 

@@ -66,18 +66,22 @@ are Grants, never settings.
 
 An Installation selects one version by `contentId`. The registry refuses a version whose
 Artifact is not its Module's, and, given `artifactOfContent` (see [Storage](#storage)),
-one whose Content does not exist or belongs to another Artifact. It starts disabled with
-generation `0`. Lifecycle beginnings and version selection increment the generation;
-settlement keeps it. Every change to an existing Installation presents the generation
-it observed, so stale callers receive `ModuleStoreConflictError` instead of overwriting
-newer state.
+one whose Content does not exist or belongs to another Artifact. It starts `idle`, not
+enabled, with generation `0`. `enabled` records whether the user wants it to run;
+`status` records what its runtime is doing. Starts, stops, take-overs, and version
+selection increment the generation; settlement, attach, and lease renewal keep it.
+Every change to an existing Installation presents the generation it observed, so stale
+callers receive `ModuleStoreConflictError` instead of overwriting newer state. A
+command from a status the lifecycle does not allow fails the same way; see the
+transition table in [Architecture](ARCHITECTURE.md#installation-lifecycle).
 
 `containerId` starts `null` and identifies the installation's registry container.
 `setInstallationContainerId` checks the generation without incrementing it.
 
-Failed starts increment `startAttempts`. Reaching `active`, an explicit user start, or a
-version change resets the counter. `MAX_START_ATTEMPTS` is the recovery ceiling shared
-with the platform supervisor.
+Failed starts, failed Programs, and starts a dead host interrupted increment
+`startAttempts`. A user start or a version change resets the counter. Once it reaches
+`MAX_START_ATTEMPTS`, the next teardown of an enabled Installation settles `failed`, and
+only a user start or a version selection moves it again.
 
 Capability requests in a Manifest are not authority. `preflightModuleActivation`
 reports runtime and resource requirements the host cannot meet and requested
@@ -127,7 +131,7 @@ The package publishes explicit canonical subpaths with no wildcards. The `.` roo
 | `@foundry/modules/node`           | `createNodeModulePlatform`, disk source capture, digest-named and selected checkouts, Installation files and backup, and recovery observation                         |
 | `@foundry/modules/sdk`            | Emitted `@foundry/module-sdk` pack builder                                                                                                                            |
 | `@foundry/modules/template`       | Compose a Module workspace from a `ModuleBase` and upgrade composed workspaces                                                                                        |
-| `@foundry/modules/testing/store`  | Run the shared `ModuleStore` conformance suite against a store                                                                                                        |
+| `@foundry/modules/testing`        | Test helpers, including the shared `ModuleStore` conformance suite to run against a store                                                                             |
 
 The package has no sandbox backend or network provider; the host supplies the runtime
 and provider implementations. See [Storage](#storage) for where Module records live.
@@ -328,9 +332,11 @@ and dispatcher. `selectVersion` carries Grants over before the supervisor record
 the selection, inside a selected checkout's swap when the host keeps one per Module;
 `start` preflights against the Grants left after selection and the host's settings
 policy, throws `ModuleActivationRefusedError` with the blocking facts, and starts at
-the selected generation; `stop` stops at the current generation. Each is a separate
-call, so the host can run selection as its own unit of work. At boot such a host calls
-`recovery.stopInterrupted(reason)` instead of `recoverEnabled`.
+the selected generation; `stop` is the user's stop at the current generation. Each is a
+separate call, so the host can run selection as its own unit of work. At boot such a
+host calls `recovery.recover()` without a launch: it settles what dead hosts left and
+starts nothing. A host that keeps Programs running passes a launch, and recovery also
+starts every enabled `idle` Installation.
 `createModuleSelectedCheckouts` from `@foundry/modules/node`
 keeps one checkout per Module at a host-chosen path and implements both
 `ModuleCheckouts` and the swap.

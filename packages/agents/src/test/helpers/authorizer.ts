@@ -1,12 +1,12 @@
-import type { Authorization } from "@foundry/authorization";
+import type { Capability } from "@foundry/agents/authorization";
 import {
   agentPrincipal,
   agentPrincipalMatcher,
   capabilityToScope,
   createMemoryAuthorization,
   HOST_APPROVER,
-} from "../../authorization/authorization";
-import type { Capability } from "../../authorization/capability";
+} from "@foundry/agents/authorization";
+import type { Authorization } from "@foundry/authorization";
 
 const ALL_CAPABILITY_ACTIONS = [
   "web.fetch",

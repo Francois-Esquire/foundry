@@ -1,7 +1,5 @@
 import { z } from "zod";
 
-import type { JsonValue } from "./json-value";
-import { isJsonValue } from "./json-value";
 import { defineOwnEntry } from "./own-entry";
 
 const anyNumber = z.union([
@@ -55,13 +53,6 @@ function isDictionary(
 
 const unknownRecord = recordOf(z.unknown());
 
-export const JSON_VALUE_MESSAGE = "Expected a finite, acyclic JSON value";
-
-export const JsonValueSchema = z.custom<JsonValue>(
-  isJsonValue,
-  JSON_VALUE_MESSAGE
-);
-
 export const ErrorShapeSchema = z.object({
   message: z.string(),
   name: z.string(),
@@ -93,7 +84,7 @@ export type WorkflowStepNode = z.infer<
   readonly children?: readonly WorkflowStepNode[];
 };
 
-export interface WorkflowStepNodeShape
+interface WorkflowStepNodeShape
   extends Readonly<typeof workflowStepNodeFields> {
   readonly children: z.ZodOptional<
     ReadonlyArraySchema<WorkflowStepNodeObjectSchema>
@@ -120,6 +111,19 @@ export const WorkflowSnapshotSchema = z.object({
 });
 export type WorkflowSnapshot = z.infer<typeof WorkflowSnapshotSchema>;
 
+export const SuspensionStateSchema = z.object({
+  correlationId: z.string().optional(),
+  kind: z.string().optional(),
+  meta: unknownRecord.optional(),
+  name: z.string(),
+  occurrence: counter.optional(),
+  reason: z.string(),
+  request: z.unknown().optional(),
+  stepPath: stringList.optional(),
+  suspendedAt: z.string(),
+});
+export type SuspensionState = z.infer<typeof SuspensionStateSchema>;
+
 export const StepSnapshotSchema = z.object({
   attempt: anyNumber,
   bail: z.unknown().optional(),
@@ -133,15 +137,7 @@ export const StepSnapshotSchema = z.object({
   startedAt: z.string().optional(),
   status: StepStatusSchema,
   suspendedAt: z.string().optional(),
-  suspension: z
-    .object({
-      correlationId: z.string().optional(),
-      meta: unknownRecord.optional(),
-      name: z.string(),
-      reason: z.string(),
-      suspendedAt: z.string(),
-    })
-    .optional(),
+  suspension: SuspensionStateSchema.optional(),
 });
 export type StepSnapshot = z.infer<typeof StepSnapshotSchema>;
 
@@ -152,19 +148,6 @@ export const SnapshotStateSchema = z.object({
   workflow: WorkflowSnapshotSchema.nullable(),
 });
 export type SnapshotState = z.infer<typeof SnapshotStateSchema>;
-
-export const SuspensionStateSchema = z.object({
-  correlationId: z.string().optional(),
-  kind: z.string().optional(),
-  meta: unknownRecord.optional(),
-  name: z.string(),
-  occurrence: counter.optional(),
-  reason: z.string(),
-  request: z.unknown().optional(),
-  stepPath: stringList.optional(),
-  suspendedAt: z.string(),
-});
-export type SuspensionState = z.infer<typeof SuspensionStateSchema>;
 
 const lifecycleFields = {
   at: z.string(),
