@@ -1,8 +1,9 @@
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createNodeMcpClient } from "@foundry/agents/node";
 import { stopOrphans } from "@foundry/lib/node/orphans";
-import { stageCopyOnWrite } from "@foundry/sandbox/node";
+import { DEFAULT_SANDBOX_WORKING_DIRECTORY } from "@foundry/sandbox";
+import { resolveHostMountSpecs, stageCopyOnWrite } from "@foundry/sandbox/node";
 import { createModelsDevFeed } from "@foundry/usage/pricing";
 import { withWorkspaceDatabase } from "~/database/managed";
 import { installNodeContextRuntime } from "~/host/async-context";
@@ -14,6 +15,7 @@ import { guestAuth } from "~/host/guest/credentials";
 import { FIRST_PARTY_DRIVERS } from "~/host/guest/drivers";
 import { prepareGuest } from "~/host/guest/prepare";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
+import { allowedMountRoots } from "~/host/mounts";
 import { workspacePromptSources } from "~/host/prompt-sources";
 import { skillResolver } from "~/host/skills";
 import {
@@ -21,7 +23,7 @@ import {
   localWorkspaces,
   nodeGitAt,
 } from "~/host/workspaces";
-import type { EngineOptions } from "~/lib/engine";
+import type { CatalogIdentity, EngineOptions } from "~/lib/engine";
 import { Engine as LibEngine } from "~/lib/engine";
 import { inTurn } from "~/lib/shared/in-turn";
 import { FileRunOutputSink } from "~/state/output";
@@ -30,7 +32,8 @@ installNodeContextRuntime();
 
 function withNodeDefaults(
   options: EngineOptions,
-  state: string | undefined
+  state: string | undefined,
+  catalogRef: { current: CatalogIdentity | undefined }
 ): EngineOptions {
   const home = options.home ?? homedir();
   const environment = options.environment ?? environmentSnapshot();
@@ -40,6 +43,7 @@ function withNodeDefaults(
   const outputSink =
     options.outputSink ??
     (state === undefined ? undefined : new FileRunOutputSink(state));
+  const worktrees = options.worktrees ?? Engine.worktreesFor(state);
   return {
     commandRunner,
     createMcpClient: createNodeMcpClient,
@@ -56,13 +60,32 @@ function withNodeDefaults(
       prepareGuest,
     },
     skills: skillResolver({ home, workspace: options.root }),
-    stageCopyOnWrite: (source, stageOptions) => {
+    stageCopyOnWrite: async (source, stageOptions) => {
+      const declared = [...(catalogRef.current?.workspaces ?? [])].map((path) =>
+        resolve(options.root, path)
+      );
+      const trustedRoots = allowedMountRoots([
+        options.root,
+        worktrees,
+        ...declared,
+      ]);
+      await resolveHostMountSpecs(
+        [
+          {
+            access: "read-only",
+            id: "workspace",
+            source: { kind: "host-directory", path: source },
+            target: DEFAULT_SANDBOX_WORKING_DIRECTORY,
+          },
+        ],
+        trustedRoots
+      );
       const stagingRoot = prepareCowMountRoot(state, [options.root, source]);
-      return stageCopyOnWrite(source, { ...stageOptions, stagingRoot });
+      return await stageCopyOnWrite(source, { ...stageOptions, stagingRoot });
     },
     stopOrphans,
     workspaces: localWorkspaces(options.git ?? {}),
-    worktrees: Engine.worktreesFor(state),
+    worktrees,
     ...options,
     ...(outputSink === undefined ? {} : { outputSink }),
     priceFeed:
@@ -74,6 +97,7 @@ function withNodeDefaults(
 }
 
 export class Engine extends LibEngine {
+  readonly #catalogRef: { current: CatalogIdentity | undefined };
   readonly #release: () => Promise<void>;
   #disposing: Promise<void> | undefined;
 
@@ -90,13 +114,22 @@ export class Engine extends LibEngine {
 
   constructor(options: EngineOptions) {
     const { state } = LibEngine.persistence(options);
-    const withHostDefaults = withNodeDefaults(options, state);
+    const catalogRef: { current: CatalogIdentity | undefined } = {
+      current: options.catalog,
+    };
+    const withHostDefaults = withNodeDefaults(options, state, catalogRef);
     const kept =
       state === undefined
         ? undefined
         : withWorkspaceDatabase({ ...withHostDefaults, state });
     super(kept?.options ?? withHostDefaults);
+    this.#catalogRef = catalogRef;
     this.#release = kept?.release ?? (() => Promise.resolve());
+  }
+
+  override bindCatalog(catalog: CatalogIdentity): void {
+    this.#catalogRef.current = catalog;
+    super.bindCatalog(catalog);
   }
 
   override dispose(): Promise<void> {

@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -497,6 +498,34 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
       "PublishedEngine default stager avoids staging inside actual CoW mount source"
     ).toBe(false);
     expect(existsSync(pubResult.mountSource)).toBe(false);
+
+    // Direct PublishedEngine rejects untrusted CoW mount sources even when the driver
+    // does not implement optional validateMounts().
+    await expect(
+      publishedEngine.sandboxes.start({
+        access: "copy-on-write",
+        image: "img:base",
+        mount: { id: "untrusted", kind: "workspace", path: untrustedDir },
+      }),
+      "PublishedEngine default stager rejects untrusted CoW source before staging"
+    ).rejects.toThrow("escapes the trusted host roots");
+
+    // Existing read-only (0o500) state-local cow-mounts dir is skipped in favor of a writable candidate.
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      const roStateDir = temporaryDirectory("marbles-ro-cow-state-");
+      const roCowDir = join(roStateDir, "cow-mounts");
+      mkdirSync(roCowDir, { mode: 0o500, recursive: true });
+      chmodSync(roCowDir, 0o500);
+      try {
+        const selected = PublishedEngine.cowMountsFor(roStateDir, [root]);
+        expect(
+          selected,
+          "cowMountsFor skips existing non-writable 0o500 directory"
+        ).not.toBe(roCowDir);
+      } finally {
+        chmodSync(roCowDir, 0o700);
+      }
+    }
   });
 
   it("materializes workspaces on non-bind remote drivers via createArchiveMaterializer with exclusions", async () => {

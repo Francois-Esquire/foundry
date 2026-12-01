@@ -1,4 +1,10 @@
-import { lstatSync, mkdirSync, realpathSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  lstatSync,
+  mkdirSync,
+  realpathSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { SandboxError } from "@foundry/sandbox";
@@ -43,7 +49,16 @@ function isSafeCandidateDirSync(candidate: string): boolean {
   const isWorldWritable = (info.mode & WORLD_WRITE_MASK) !== 0;
   const isRootSticky = info.uid === 0 && isSticky;
   const isOwnedPrivate = info.uid === process.getuid() && !isWorldWritable;
-  return isRootSticky || isOwnedPrivate;
+  if (!(isRootSticky || isOwnedPrivate)) {
+    return false;
+  }
+  try {
+    // biome-ignore lint/suspicious/noBitwiseOperators: POSIX access mode bitmask checks directory write and traverse permissions.
+    accessSync(candidate, constants.W_OK | constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function isWithinPath(root: string, candidate: string): boolean {

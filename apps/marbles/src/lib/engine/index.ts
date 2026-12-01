@@ -110,6 +110,7 @@ export interface CatalogIdentity {
   agentIdOf(agent: AgentLike<Output.Output>): string | undefined;
   agentNames?(): ReadonlySet<string>;
   structuralIdentityOf(definition: AnyDefinition): string | undefined;
+  readonly workspaces?: ReadonlySet<string>;
 }
 
 export interface EngineOptions {

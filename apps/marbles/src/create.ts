@@ -18,6 +18,7 @@ import type { Containers, Driver } from "@foundry/sandbox";
 import {
   createContainers,
   DEFAULT_SANDBOX_WORKING_DIRECTORY,
+  SandboxError,
 } from "@foundry/sandbox";
 import { resolveHostMountSpecs, stageCopyOnWrite } from "@foundry/sandbox/node";
 import type { ContainerStore } from "@foundry/sandbox/store";
@@ -517,12 +518,16 @@ export function createEngine(options: CreateEngineOptions): Engine {
     resolve(root, path)
   );
   const baseExcludedCowRoots = [root, ...declaredWorkspaces];
+  let cowMountProvisioned = false;
   let provisionedCowMountHome: string | undefined;
   const provisionCowMountHome = (): string | undefined => {
-    provisionedCowMountHome ??= tryPrepareCowMountRoot(
-      state,
-      baseExcludedCowRoots
-    );
+    if (!cowMountProvisioned) {
+      cowMountProvisioned = true;
+      provisionedCowMountHome = tryPrepareCowMountRoot(
+        state,
+        baseExcludedCowRoots
+      );
+    }
     return provisionedCowMountHome;
   };
   const { database, stores: injected } = options;
@@ -604,10 +609,20 @@ export function createEngine(options: CreateEngineOptions): Engine {
         trustedRoots
       );
       const cached = provisionCowMountHome();
-      const stagingRoot =
-        cached !== undefined && isCandidateOutsideRoots(cached, [source])
-          ? cached
-          : prepareCowMountRoot(state, [...baseExcludedCowRoots, source]);
+      let stagingRoot: string;
+      if (cached !== undefined && isCandidateOutsideRoots(cached, [source])) {
+        stagingRoot = cached;
+      } else if (options.sandboxDriver === undefined) {
+        throw new SandboxError(
+          "invalid_contract",
+          "no writable copy-on-write staging root is registered with the sandbox driver"
+        );
+      } else {
+        stagingRoot = prepareCowMountRoot(state, [
+          ...baseExcludedCowRoots,
+          source,
+        ]);
+      }
       return await stageCopyOnWrite(source, { ...stageOptions, stagingRoot });
     },
     state,
