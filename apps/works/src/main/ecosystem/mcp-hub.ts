@@ -57,6 +57,8 @@ export interface McpReadResourcePolicy {
   readonly uriPrefixes: readonly string[];
 }
 
+const RAW_URI_TRAVERSAL = /(?:^|[/?#\\])(?:\.|%2e){2}(?:$|[/?#\\])/i;
+
 function toolQualifiedName(server: string, tool: string): string {
   return `${server}:${tool}`;
 }
@@ -73,6 +75,80 @@ function isToolAllowed(
     allowlist.includes(tool) ||
     allowlist.includes(toolQualifiedName(server, tool))
   );
+}
+
+function uriMatchesPrefix(parsedUri: URL, rawPrefix: string): boolean {
+  if (RAW_URI_TRAVERSAL.test(rawPrefix) || rawPrefix.includes("\\")) {
+    return false;
+  }
+  const parsedPrefix = URL.parse(rawPrefix);
+  if (parsedPrefix === null || parsedUri.protocol !== parsedPrefix.protocol) {
+    return false;
+  }
+  if (
+    rawPrefix.endsWith("://") &&
+    parsedPrefix.host === "" &&
+    parsedPrefix.pathname === ""
+  ) {
+    return true;
+  }
+  if (rawPrefix.includes("://")) {
+    if (parsedUri.host !== parsedPrefix.host) {
+      return false;
+    }
+    if (
+      parsedPrefix.search !== "" &&
+      parsedUri.search !== parsedPrefix.search
+    ) {
+      return false;
+    }
+    const prefixPath = parsedPrefix.pathname;
+    if (prefixPath === "") {
+      return true;
+    }
+    const uriPath = parsedUri.pathname;
+    if (prefixPath.endsWith("/")) {
+      return uriPath.startsWith(prefixPath);
+    }
+    return uriPath === prefixPath || uriPath.startsWith(`${prefixPath}/`);
+  }
+  const prefixHref = parsedPrefix.href;
+  const uriHref = parsedUri.href;
+  if (prefixHref.endsWith(":") || prefixHref.endsWith("/")) {
+    return uriHref.startsWith(prefixHref);
+  }
+  return (
+    uriHref === prefixHref ||
+    uriHref.startsWith(`${prefixHref}/`) ||
+    uriHref.startsWith(`${prefixHref}:`)
+  );
+}
+
+function normalizeAndVerifyResourceUri(
+  rawUri: string,
+  uriPrefixes: readonly string[]
+): string {
+  if (rawUri.includes("\\") || RAW_URI_TRAVERSAL.test(rawUri)) {
+    throw denied(
+      `MCP resource URI "${rawUri}" contains disallowed path traversal segments`
+    );
+  }
+  const parsedUri = URL.parse(rawUri);
+  if (parsedUri === null) {
+    throw new ModuleGatewayError(
+      "invalid-input",
+      `MCP resource URI "${rawUri}" must be a valid URI`
+    );
+  }
+  if (
+    uriPrefixes.length > 0 &&
+    !uriPrefixes.some((prefix) => uriMatchesPrefix(parsedUri, prefix))
+  ) {
+    throw denied(
+      `MCP resource URI "${rawUri}" is outside this Module's approved URI prefixes`
+    );
+  }
+  return parsedUri.href;
 }
 
 export class ModuleMcpHub {
@@ -94,11 +170,22 @@ export class ModuleMcpHub {
     if (id.length === 0) {
       throw new Error("MCP server id must be non-empty");
     }
+    if (this.#servers.has(id)) {
+      throw new Error(
+        `MCP server "${id}" is already registered; unregister it before replacing`
+      );
+    }
     this.#servers.set(id, server);
   }
 
-  unregister(serverId: string): boolean {
-    return this.#servers.delete(serverId);
+  async unregister(serverId: string): Promise<boolean> {
+    const existing = this.#servers.get(serverId);
+    if (existing === undefined) {
+      return false;
+    }
+    this.#servers.delete(serverId);
+    await existing.close?.();
+    return true;
   }
 
   serverIds(): readonly string[] {
@@ -195,7 +282,6 @@ export class ModuleMcpHub {
           server: input.server,
           tool: input.tool,
         },
-        queue: { kind: "workflows", moduleId: principal.moduleId },
         signal,
       },
       (context) => adapter.callTool(input.tool, input.arguments, context.signal)
@@ -203,6 +289,7 @@ export class ModuleMcpHub {
   }
 
   async readResource(
+    principal: ModulePrincipal,
     input: { readonly server: string; readonly uri: string },
     policy: McpReadResourcePolicy,
     signal: AbortSignal
@@ -212,14 +299,10 @@ export class ModuleMcpHub {
         `MCP server "${input.server}" is not in this Module's approved server allowlist`
       );
     }
-    if (
-      policy.uriPrefixes.length > 0 &&
-      !policy.uriPrefixes.some((prefix) => input.uri.startsWith(prefix))
-    ) {
-      throw denied(
-        `MCP resource URI "${input.uri}" is outside this Module's approved URI prefixes`
-      );
-    }
+    const normalizedUri = normalizeAndVerifyResourceUri(
+      input.uri,
+      policy.uriPrefixes
+    );
     const adapter = this.#servers.get(input.server);
     if (adapter === undefined) {
       throw new ModuleGatewayError(
@@ -227,26 +310,42 @@ export class ModuleMcpHub {
         `MCP server "${input.server}" is not connected`
       );
     }
-    if (adapter.readResource === undefined) {
+    const readFromAdapter = adapter.readResource;
+    if (readFromAdapter === undefined) {
       throw new ModuleGatewayError(
         "provider-failure",
         `MCP server "${input.server}" does not support reading resources`
       );
     }
-    const result = await adapter.readResource(input.uri, signal);
+    const result = await this.#execution.dispatch(
+      WORKS_TASKS.mcpResource,
+      {
+        correlation: {
+          installationId: principal.installationId,
+          moduleId: principal.moduleId,
+          runtimeInstanceId: principal.runtimeInstanceId,
+          server: input.server,
+          uri: normalizedUri,
+        },
+        signal,
+      },
+      (context) => readFromAdapter.call(adapter, normalizedUri, context.signal)
+    );
     const bytes = Buffer.byteLength(result.text, "utf8");
     if (bytes > MCP_LIMITS.maxResourceBytes) {
       throw new ModuleGatewayError(
         "invalid-output",
-        `MCP resource "${input.uri}" (${bytes} bytes) exceeds the ${MCP_LIMITS.maxResourceBytes}-byte limit`
+        `MCP resource "${normalizedUri}" (${bytes} bytes) exceeds the ${MCP_LIMITS.maxResourceBytes}-byte limit`
       );
     }
     return result;
   }
 
   async shutdown(): Promise<void> {
+    const servers = [...this.#servers.values()];
+    this.#servers.clear();
     await Promise.allSettled(
-      [...this.#servers.values()].map(async (server) => {
+      servers.map(async (server) => {
         await server.close?.();
       })
     );

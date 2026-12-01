@@ -18,7 +18,11 @@ import {
 } from "~/main/ecosystem/mcp-hub";
 import { WORKS_MCP_ACTION, WorksMcpServer } from "~/main/ecosystem/mcp-server";
 import { ModuleBus } from "~/main/ecosystem/module-bus";
-import { SecretProxy } from "~/main/ecosystem/secret-proxy";
+import {
+  type HostLookup,
+  SECRET_PROXY_LIMITS,
+  SecretProxy,
+} from "~/main/ecosystem/secret-proxy";
 import { MCP_CAPABILITIES, mcpCapabilities } from "~/main/gateway/mcp";
 import {
   MODULE_BUS_CAPABILITIES,
@@ -77,10 +81,25 @@ function unary(capabilities: readonly WorksCapability[], name: string) {
   };
 }
 
+class PrefixFormatterHandler {
+  readonly #prefix: string;
+
+  constructor(prefix: string) {
+    this.#prefix = prefix;
+  }
+
+  handle(input: unknown): Promise<unknown> {
+    return Promise.resolve({
+      formatted: `${this.#prefix}${String((input as { text: string }).text).toUpperCase()}`,
+    });
+  }
+}
+
 describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bus", () => {
-  it("governs outbound MCP listTools, callTool, and readResource with allowlists, size bounds, and audit attribution", async () => {
+  it("governs outbound MCP listTools, callTool, and readResource with allowlists, URI guards, lifecycle cleanup, and audit attribution", async () => {
     const execution = await startTestExecution();
     const closed = vi.fn(() => Promise.resolve());
+    const adminClosed = vi.fn(() => Promise.resolve());
     const linearServer: McpServerAdapter = {
       callTool: (name, args) =>
         Promise.resolve({ content: { args, invoked: name } }),
@@ -103,6 +122,7 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
     };
     const secretServer: McpServerAdapter = {
       callTool: () => Promise.resolve({ content: "secret" }),
+      close: adminClosed,
       id: "internal-admin",
       listTools: () => Promise.resolve([{ name: "admin.nuke" }]),
     };
@@ -111,6 +131,11 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
       execution,
       servers: [linearServer, secretServer],
     });
+    onTestFinished(() => hub.shutdown());
+
+    // Duplicate registration is rejected to avoid leaking open adapters
+    expect(() => hub.register(linearServer)).toThrow("already registered");
+
     const caps = mcpCapabilities(hub);
     const catalog = worksCapabilityCatalog(capabilityProviders(caps));
     expect(catalog.capabilities.map((cap) => cap.capability)).toEqual([
@@ -168,7 +193,7 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
       )
     ).rejects.toMatchObject({ code: "unauthorized" });
 
-    // readResource enforces URI prefixes and byte cap
+    // readResource enforces URI prefixes, traversal/sibling boundary checks, and byte cap
     expect(
       await readResource.call(
         { server: "linear", uri: "linear://issues/42" },
@@ -182,15 +207,52 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
       text: "Resource for linear://issues/42",
       uri: "linear://issues/42",
     });
-    await expect(
-      readResource.call(
-        { server: "linear", uri: "linear://secrets/root" },
+    expect(
+      await readResource.call(
+        { server: "linear", uri: "file:///workspace/docs/readme.md" },
         makeCtx("mod-a", {
           servers: ["linear"],
-          uriPrefixes: ["linear://issues/"],
+          uriPrefixes: ["file:///workspace/docs"],
         })
       )
-    ).rejects.toMatchObject({ code: "unauthorized" });
+    ).toEqual({
+      mimeType: "text/plain",
+      text: "Resource for file:///workspace/docs/readme.md",
+      uri: "file:///workspace/docs/readme.md",
+    });
+    for (const escaped of [
+      {
+        prefix: "linear://issues/",
+        uri: "linear://secrets/root",
+      },
+      {
+        prefix: "file:///workspace/docs",
+        uri: "file:///workspace/docs/../../etc/passwd",
+      },
+      {
+        prefix: "file:///workspace/docs",
+        uri: "file:///workspace/docs/%2e%2e/secret",
+      },
+      {
+        prefix: "file:///workspace/docs",
+        uri: "file:///workspace/docs-secret/x",
+      },
+      {
+        prefix: "https://api.example.com",
+        uri: "https://api.example.com.evil.net/data",
+      },
+    ]) {
+      await expect(
+        readResource.call(
+          { server: "linear", uri: escaped.uri },
+          makeCtx("mod-a", {
+            servers: ["linear"],
+            uriPrefixes: [escaped.prefix],
+          })
+        ),
+        `reject escaped URI ${escaped.uri}`
+      ).rejects.toMatchObject({ code: "unauthorized" });
+    }
     await expect(
       readResource.call(
         { server: "linear", uri: "linear://huge" },
@@ -198,7 +260,7 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
       )
     ).rejects.toMatchObject({ code: "invalid-output" });
 
-    // Dashboard attributes MCP tool invocations to mod-a
+    // Dashboard attributes both MCP tool and MCP resource invocations to mod-a
     const runs = scopedRuns(
       {
         gaps: [],
@@ -208,21 +270,36 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
       },
       { moduleId: "mod-a" }
     );
-    expect(runs.map(runLabel)).toContain("MCP tool");
+    const labels = runs.map(runLabel);
+    expect(labels).toContain("MCP tool");
+    expect(labels).toContain("MCP resource");
 
+    // Unregistering closes the displaced adapter immediately
+    expect(await hub.unregister("internal-admin")).toBe(true);
+    expect(adminClosed).toHaveBeenCalledTimes(1);
+    expect(hub.serverIds()).toEqual(["linear"]);
+
+    await hub.shutdown();
+    expect(closed).toHaveBeenCalledTimes(1);
+    // Repeated shutdown is idempotent
     await hub.shutdown();
     expect(closed).toHaveBeenCalledTimes(1);
   });
 
-  it("exposes Works as a governed inbound MCP server gated by @foundry/authorization", async () => {
+  it("exposes Works as a governed inbound MCP server gated by per-operation @foundry/authorization", async () => {
     const root = await tempDir("works-inbound-mcp-");
     const execution = await startTestExecution();
     const host = installedProcess(new MemoryArtifactStore(), execution, root);
+    onTestFinished(() => host.sessions.shutdown());
     const created = await host.library.create("Notes Module");
     const bus = new ModuleBus({ execution });
     bus.registerOperation(created.id, "search", {
       description: "Search notes",
       handle: (input) => Promise.resolve({ hits: [input] }),
+    });
+    bus.registerOperation(created.id, "delete", {
+      description: "Delete notes",
+      handle: () => Promise.resolve({ deleted: true }),
     });
 
     const server = new WorksMcpServer({
@@ -232,6 +309,7 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
       modules: host.library,
     });
     const caller = { id: "claude-code", kind: "mcp.client" };
+    const narrowCaller = { id: "search-only-agent", kind: "mcp.client" };
 
     expect(
       await server.handle(
@@ -269,6 +347,82 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
       caller
     );
     expect(deniedReply.error?.code).toBe(-32_003);
+
+    // Least-privilege caller permitted for one operation is denied another
+    await host.modules.authorization.grant({
+      holder: { kind: "exact", principal: narrowCaller },
+      requestedBy: MODULE_HOST_PRINCIPAL,
+      scope: {
+        action: WORKS_MCP_ACTION,
+        target: {
+          kind: "exact",
+          value: `works_modules_invoke:${created.id}:search`,
+        },
+      },
+    });
+    const narrowAllowed = await server.handle(
+      {
+        id: 31,
+        jsonrpc: "2.0",
+        method: "tools/call",
+        params: {
+          arguments: {
+            input: { query: "notes" },
+            operation: "search",
+            targetModuleId: created.id,
+          },
+          name: "works_modules_invoke",
+        },
+      },
+      narrowCaller
+    );
+    expect(narrowAllowed.result).toMatchObject({
+      isError: false,
+      structuredContent: {
+        output: { hits: [{ query: "notes" }] },
+        target: `${created.id}:search`,
+      },
+    });
+    const narrowDenied = await server.handle(
+      {
+        id: 32,
+        jsonrpc: "2.0",
+        method: "tools/call",
+        params: {
+          arguments: {
+            input: {},
+            operation: "delete",
+            targetModuleId: created.id,
+          },
+          name: "works_modules_invoke",
+        },
+      },
+      narrowCaller
+    );
+    expect(narrowDenied.error?.code).toBe(-32_003);
+
+    // Colon-smuggled identifiers are rejected as invalid params before authorization
+    const invalidTarget = await server.handle(
+      {
+        id: 33,
+        jsonrpc: "2.0",
+        method: "tools/call",
+        params: {
+          arguments: {
+            operation: "search",
+            targetModuleId: `${created.id}:delete`,
+          },
+          name: "works_modules_invoke",
+        },
+      },
+      narrowCaller
+    );
+    expect(invalidTarget.error?.code).toBe(-32_602);
+
+    // External invocations are recorded on the execution audit trail
+    expect((execution.runs.list() as AuditRun[]).map(runLabel)).toContain(
+      "Inter-module call"
+    );
 
     // Grant prefix scope for works_modules_* to the external caller
     const grant = await host.modules.authorization.grant({
@@ -337,14 +491,29 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
       caller
     );
     expect(afterRevoke.error?.code).toBe(-32_003);
-
-    await host.sessions.shutdown();
   });
 
-  it("injects Vault secrets in the host without leaking credentials and blocks SSRF/disallowed targets", async () => {
+  it("injects Vault secrets in the host without leaking credentials, blocks DNS-rebound SSRF, and bounds streaming bodies", async () => {
     const execution = await startTestExecution();
     const vault = await openFakeVault();
     await vault.set("claude", "apiKey", "sk-ant-super-secret-value");
+    await vault.set("fal", "apiKey", "k9!");
+
+    const dnsAnswers: Record<
+      string,
+      readonly { readonly address: string; readonly family: 4 | 6 }[]
+    > = {
+      "api.anthropic.com": [{ address: "93.184.216.34", family: 4 }],
+      "fcm.googleapis.com": [{ address: "142.250.80.10", family: 4 }],
+      "fdic.gov": [{ address: "151.101.1.69", family: 4 }],
+      "rebind-ipv4.example.com": [{ address: "127.0.0.1", family: 4 }],
+      "rebind-ipv6-mapped.example.com": [
+        { address: "::ffff:10.0.0.5", family: 6 },
+      ],
+      "rebind-ula.example.com": [{ address: "fd12:3456::1", family: 6 }],
+    };
+    const fakeLookup: HostLookup = (hostname) =>
+      Promise.resolve(dnsAnswers[hostname] ?? []);
 
     const seenRequests: {
       headers: Headers;
@@ -352,23 +521,42 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
       redirect: RequestRedirect | undefined;
       url: string;
     }[] = [];
+    let chunksPulled = 0;
     const fakeFetch: typeof fetch = (input, init) => {
+      const url = String(input);
       seenRequests.push({
         headers: new Headers(init?.headers),
         method: init?.method,
         redirect: init?.redirect,
-        url: String(input),
+        url,
       });
+      if (url.includes("/stream-huge")) {
+        const chunk = new Uint8Array(64 * 1024).fill(65); // 64 KiB of 'A'
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            chunksPulled += 1;
+            if (chunksPulled > 200) {
+              controller.close();
+              return;
+            }
+            controller.enqueue(chunk);
+          },
+        });
+        return Promise.resolve(new Response(stream, { status: 200 }));
+      }
       return Promise.resolve(
         new Response(
           JSON.stringify({
             echoed: "sk-ant-super-secret-value",
             ok: true,
+            shortEcho: "k9!",
           }),
           {
             headers: {
               "content-type": "application/json",
+              location: "https://api.anthropic.com/next?token=k9%21",
               "set-cookie": "session=secret-cookie",
+              "x-echo-secret": "prefix-sk-ant-super-secret-value-k9!",
               "x-request-id": "req-123",
             },
             status: 200,
@@ -377,16 +565,28 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
       );
     };
 
-    const proxy = new SecretProxy({ execution, fetch: fakeFetch, vault });
+    const proxy = new SecretProxy({
+      execution,
+      fetch: fakeFetch,
+      lookup: fakeLookup,
+      vault,
+    });
     const caps = secretCapabilities(proxy);
     const secretFetch = unary(caps, SECRET_CAPABILITIES.fetch);
     const policy = {
-      hosts: ["api.anthropic.com"],
+      hosts: [
+        "api.anthropic.com",
+        "fcm.googleapis.com",
+        "fdic.gov",
+        "rebind-ipv4.example.com",
+        "rebind-ipv6-mapped.example.com",
+        "rebind-ula.example.com",
+      ],
       methods: ["POST"],
-      secrets: ["claude:apiKey"],
+      secrets: ["claude:apiKey", "fal:apiKey"],
     };
 
-    // Host injects Vault secret, sets redirect:manual, scrubs Set-Cookie and echoed secret
+    // Host injects Vault secrets, sets redirect:manual, scrubs Set-Cookie, and redacts short & long secrets in body AND headers
     const result = (await secretFetch.call(
       {
         body: JSON.stringify({ ping: true }),
@@ -395,6 +595,10 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
           {
             header: "x-api-key",
             secret: "claude:apiKey",
+          },
+          {
+            header: "x-short-key",
+            secret: "fal:apiKey",
           },
         ],
         method: "POST",
@@ -416,8 +620,64 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
     expect(result.status).toBe(200);
     expect(result.headers["x-request-id"]).toBe("req-123");
     expect(result.headers["set-cookie"]).toBeUndefined();
+    expect(result.headers["x-echo-secret"]).toBe(
+      "prefix-[REDACTED]-[REDACTED]"
+    );
+    expect(result.headers.location).toBe(
+      "https://api.anthropic.com/next?token=[REDACTED]"
+    );
     expect(result.body).not.toContain("sk-ant-super-secret-value");
+    expect(result.body).not.toContain("k9!");
     expect(result.body).toContain("[REDACTED]");
+
+    // Legitimate fc*/fd* DNS hosts (fcm.googleapis.com, fdic.gov) are accepted
+    for (const host of ["fcm.googleapis.com", "fdic.gov"]) {
+      const ok = (await secretFetch.call(
+        {
+          inject: [{ header: "x-api-key", secret: "claude:apiKey" }],
+          method: "POST",
+          url: `https://${host}/v1/send`,
+        },
+        makeCtx("mod-secret", policy)
+      )) as { status: number };
+      expect(ok.status, `allow ${host}`).toBe(200);
+    }
+
+    // Approved domains resolving to private/loopback/ULA/IPv4-mapped addresses are blocked before fetch
+    const callsBeforeRebind = seenRequests.length;
+    for (const host of [
+      "rebind-ipv4.example.com",
+      "rebind-ipv6-mapped.example.com",
+      "rebind-ula.example.com",
+    ]) {
+      await expect(
+        secretFetch.call(
+          {
+            inject: [{ header: "x-api-key", secret: "claude:apiKey" }],
+            method: "POST",
+            url: `https://${host}/secret`,
+          },
+          makeCtx("mod-secret", policy)
+        ),
+        `block private DNS resolution for ${host}`
+      ).rejects.toMatchObject({ code: "unauthorized" });
+    }
+    expect(seenRequests).toHaveLength(callsBeforeRebind);
+
+    // Huge streaming response stops reading early without buffering the whole stream
+    const huge = (await secretFetch.call(
+      {
+        inject: [{ header: "x-api-key", secret: "claude:apiKey" }],
+        method: "POST",
+        url: "https://api.anthropic.com/stream-huge",
+      },
+      makeCtx("mod-secret", policy)
+    )) as { body: string; truncated: boolean };
+    expect(huge.truncated).toBe(true);
+    expect(Buffer.byteLength(huge.body, "utf8")).toBeLessThanOrEqual(
+      SECRET_PROXY_LIMITS.maxResponseBodyBytes
+    );
+    expect(chunksPulled).toBeLessThan(60);
 
     // Rejects HTTP, unapproved hosts, SSRF/loopback, unapproved methods, unapproved secrets, and header collisions
     await expect(
@@ -463,7 +723,7 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
     await expect(
       secretFetch.call(
         {
-          inject: [{ header: "authorization", secret: "fal:apiKey" }],
+          inject: [{ header: "authorization", secret: "openai:apiKey" }],
           method: "POST",
           url: "https://api.anthropic.com/v1/messages",
         },
@@ -488,18 +748,14 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
     expect((runs as AuditRun[]).map(runLabel)).toContain("Secret proxy fetch");
   });
 
-  it("governs inter-module calls with target allowlists, self-call prevention, and cycle/depth guards", async () => {
+  it("governs inter-module calls with target allowlists, stateful handlers, cycle/depth guards, and non-blocking dispatch", async () => {
     const execution = await startTestExecution();
     const bus = new ModuleBus({ execution });
     const caps = moduleBusCapabilities(bus);
     const callMod = unary(caps, MODULE_BUS_CAPABILITIES.call);
 
-    bus.registerOperation("mod-b", "format", {
-      handle: (input) =>
-        Promise.resolve({
-          formatted: String((input as { text: string }).text).toUpperCase(),
-        }),
-    });
+    // Stateful class-backed handler preserves `this` on both internal and external calls
+    bus.registerOperation("mod-b", "format", new PrefixFormatterHandler("OK:"));
     bus.registerOperation("mod-cycle", "bounce", {
       handle: async (_input, { signal }) =>
         await bus.call(
@@ -513,20 +769,60 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
       handle: () => Promise.resolve({ pong: true }),
     });
 
-    // Allowed inter-module call succeeds
-    expect(
-      await callMod.call(
-        {
-          input: { text: "hello" },
-          operation: "format",
-          targetModuleId: "mod-b",
-        },
-        makeCtx("mod-a", { targets: ["mod-b:format"] })
-      )
-    ).toEqual({
-      output: { formatted: "HELLO" },
-      target: "mod-b:format",
+    // Allowed inter-module call succeeds even while mod-a's workflows queue slot (concurrency 1) is occupied
+    let releaseWorkflow: (() => void) | undefined;
+    let workflowStarted: (() => void) | undefined;
+    const workflowRunning = new Promise<void>((resolve) => {
+      workflowStarted = resolve;
     });
+    const holdWorkflow = new Promise<void>((resolve) => {
+      releaseWorkflow = resolve;
+    });
+    const launched = await execution.launch(
+      "works.test.workflow",
+      {
+        correlation: { moduleId: "mod-a", workflow: "works.test.workflow@1" },
+        queue: { kind: "workflows", moduleId: "mod-a" },
+      },
+      async () => {
+        workflowStarted?.();
+        await holdWorkflow;
+        return "done";
+      }
+    );
+    await workflowRunning;
+
+    try {
+      expect(
+        await callMod.call(
+          {
+            input: { text: "hello" },
+            operation: "format",
+            targetModuleId: "mod-b",
+          },
+          makeCtx("mod-a", { targets: ["mod-b:format"] })
+        )
+      ).toEqual({
+        output: { formatted: "OK:HELLO" },
+        target: "mod-b:format",
+      });
+
+      expect(
+        await bus.invokeExternal({
+          caller: { id: "ext-1", kind: "mcp.client" },
+          input: { text: "world" },
+          operation: "format",
+          signal: new AbortController().signal,
+          targetModuleId: "mod-b",
+        })
+      ).toEqual({
+        output: { formatted: "OK:WORLD" },
+        target: "mod-b:format",
+      });
+    } finally {
+      releaseWorkflow?.();
+      await launched.result;
+    }
 
     // Unlisted target is refused
     await expect(

@@ -35,6 +35,13 @@ interface ModuleBusOperationDescriptor {
   readonly target: string;
 }
 
+interface RegisteredOperation {
+  readonly description?: string;
+  readonly handler: ModuleBusOperationHandler;
+  readonly moduleId: string;
+  readonly operation: string;
+}
+
 function moduleBusTarget(moduleId: string, operation: string): string {
   return `${moduleId}:${operation}`;
 }
@@ -42,15 +49,7 @@ function moduleBusTarget(moduleId: string, operation: string): string {
 export class ModuleBus {
   readonly #chain = new AsyncLocalStorage<readonly string[]>();
   readonly #execution: Pick<WorksExecution, "dispatch">;
-  readonly #operations = new Map<
-    string,
-    {
-      readonly description?: string;
-      readonly handler: ModuleBusOperationHandler["handle"];
-      readonly moduleId: string;
-      readonly operation: string;
-    }
-  >();
+  readonly #operations = new Map<string, RegisteredOperation>();
 
   constructor(options: {
     readonly execution: Pick<WorksExecution, "dispatch">;
@@ -68,7 +67,7 @@ export class ModuleBus {
       ...(handler.description === undefined
         ? {}
         : { description: handler.description }),
-      handler: handler.handle,
+      handler,
       moduleId,
       operation,
     });
@@ -121,49 +120,24 @@ export class ModuleBus {
       );
     }
     const existingChain = this.#chain.getStore() ?? [principal.moduleId];
-    if (existingChain.includes(input.targetModuleId)) {
-      throw new ModuleGatewayError(
-        "invalid-input",
-        `Cyclic inter-module call detected: ${[...existingChain, input.targetModuleId].join(" -> ")}`
-      );
-    }
-    if (existingChain.length >= MODULE_BUS_LIMITS.maxCallDepth) {
-      throw new ModuleGatewayError(
-        "capacity-exceeded",
-        `Inter-module call depth limit (${MODULE_BUS_LIMITS.maxCallDepth}) exceeded`
-      );
-    }
-    const entry = this.#operations.get(target);
-    if (!entry) {
-      throw new ModuleGatewayError(
-        "provider-failure",
-        `Target operation "${target}" is not available`
-      );
-    }
-    const caller: Principal = {
-      id: principal.installationId,
-      kind: "module.installation",
-    };
-    const nextChain = [...existingChain, input.targetModuleId];
-    const output = await this.#execution.dispatch(
-      WORKS_TASKS.moduleCall,
-      {
-        correlation: {
-          installationId: principal.installationId,
-          moduleId: principal.moduleId,
-          operation: input.operation,
-          runtimeInstanceId: principal.runtimeInstanceId,
-          targetModuleId: input.targetModuleId,
-        },
-        queue: { kind: "workflows", moduleId: principal.moduleId },
-        signal,
+    return await this.#invoke({
+      caller: {
+        id: principal.installationId,
+        kind: "module.installation",
       },
-      (context) =>
-        this.#chain.run(nextChain, () =>
-          entry.handler(input.input, { caller, signal: context.signal })
-        )
-    );
-    return { output, target };
+      correlation: {
+        installationId: principal.installationId,
+        moduleId: principal.moduleId,
+        operation: input.operation,
+        runtimeInstanceId: principal.runtimeInstanceId,
+        targetModuleId: input.targetModuleId,
+      },
+      existingChain,
+      input: input.input,
+      operation: input.operation,
+      signal,
+      targetModuleId: input.targetModuleId,
+    });
   }
 
   async invokeExternal(input: {
@@ -173,13 +147,67 @@ export class ModuleBus {
     readonly signal: AbortSignal;
     readonly targetModuleId: string;
   }): Promise<{ readonly output: unknown; readonly target: string }> {
-    const target = moduleBusTarget(input.targetModuleId, input.operation);
+    const existingChain = this.#chain.getStore() ?? [];
+    return await this.#invoke({
+      caller: input.caller,
+      correlation: {
+        callerId: input.caller.id,
+        callerKind: input.caller.kind,
+        moduleId: input.targetModuleId,
+        operation: input.operation,
+        targetModuleId: input.targetModuleId,
+      },
+      existingChain,
+      input: input.input,
+      operation: input.operation,
+      signal: input.signal,
+      targetModuleId: input.targetModuleId,
+    });
+  }
+
+  async #invoke(request: {
+    readonly caller: Principal;
+    readonly correlation: Readonly<Record<string, string>>;
+    readonly existingChain: readonly string[];
+    readonly input: unknown;
+    readonly operation: string;
+    readonly signal: AbortSignal;
+    readonly targetModuleId: string;
+  }): Promise<{ readonly output: unknown; readonly target: string }> {
+    if (request.existingChain.includes(request.targetModuleId)) {
+      throw new ModuleGatewayError(
+        "invalid-input",
+        `Cyclic inter-module call detected: ${[...request.existingChain, request.targetModuleId].join(" -> ")}`
+      );
+    }
+    if (request.existingChain.length >= MODULE_BUS_LIMITS.maxCallDepth) {
+      throw new ModuleGatewayError(
+        "capacity-exceeded",
+        `Inter-module call depth limit (${MODULE_BUS_LIMITS.maxCallDepth}) exceeded`
+      );
+    }
+    const target = moduleBusTarget(request.targetModuleId, request.operation);
     const entry = this.#operations.get(target);
     if (!entry) {
-      throw new Error(`Target operation "${target}" is not registered`);
+      throw new ModuleGatewayError(
+        "provider-failure",
+        `Target operation "${target}" is not available`
+      );
     }
-    const output = await this.#chain.run([input.targetModuleId], () =>
-      entry.handler(input.input, { caller: input.caller, signal: input.signal })
+    const nextChain = [...request.existingChain, request.targetModuleId];
+    const output = await this.#execution.dispatch(
+      WORKS_TASKS.moduleCall,
+      {
+        correlation: request.correlation,
+        signal: request.signal,
+      },
+      (context) =>
+        this.#chain.run(nextChain, () =>
+          entry.handler.handle(request.input, {
+            caller: request.caller,
+            signal: context.signal,
+          })
+        )
     );
     return { output, target };
   }

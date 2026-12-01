@@ -118,6 +118,7 @@ const LABELS: Readonly<Record<string, string>> = {
   [WORKS_TASKS.build]: "Build",
   [WORKS_TASKS.create]: "Module create",
   [WORKS_TASKS.import]: "Module import",
+  [WORKS_TASKS.mcpResource]: "MCP resource",
   [WORKS_TASKS.mcpTool]: "MCP tool",
   [WORKS_TASKS.moduleCall]: "Inter-module call",
   [WORKS_TASKS.power]: "Module on/off",

@@ -183,7 +183,7 @@ function readResourceCapability(hub: ModuleMcpHub): WorksCapability {
       ),
     }),
     invoke: (input, context, policy) =>
-      hub.readResource(input, policy.value, context.signal),
+      hub.readResource(context.principal, input, policy.value, context.signal),
     output: object(
       {
         mimeType: text("Optional MIME type."),

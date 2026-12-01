@@ -4,6 +4,7 @@ export const WORKS_TASKS = {
   build: "works.module.build",
   create: "works.module.create",
   import: "works.module.import",
+  mcpResource: "works.mcp.resources.read",
   mcpTool: "works.mcp.tools.call",
   moduleCall: "works.modules.call",
   power: "works.module.power",

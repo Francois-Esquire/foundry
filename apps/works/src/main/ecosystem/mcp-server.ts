@@ -12,6 +12,12 @@ import type { ModuleBus } from "./module-bus";
 
 export const WORKS_MCP_ACTION = "works.mcp.invoke";
 
+const BUS_SEGMENT_PATTERN = /^[A-Za-z0-9._-]+$/;
+
+class InvalidToolParamsError extends Error {
+  override readonly name = "InvalidToolParamsError";
+}
+
 interface McpJsonRpcRequest {
   readonly id?: number | string | null;
   readonly jsonrpc: "2.0";
@@ -30,6 +36,7 @@ interface McpJsonRpcResponse {
 }
 
 interface WorksMcpToolDefinition {
+  authorizeTarget?(args: Readonly<Record<string, unknown>>): string;
   readonly description: string;
   execute(
     args: Readonly<Record<string, unknown>>,
@@ -70,6 +77,27 @@ function asObject(value: unknown): Readonly<Record<string, unknown>> {
     return value as Readonly<Record<string, unknown>>;
   }
   return {};
+}
+
+function parseInvokeTarget(args: Readonly<Record<string, unknown>>): {
+  readonly operation: string;
+  readonly targetModuleId: string;
+} {
+  const targetModuleId =
+    typeof args.targetModuleId === "string" ? args.targetModuleId.trim() : "";
+  const operation =
+    typeof args.operation === "string" ? args.operation.trim() : "";
+  if (
+    !(
+      BUS_SEGMENT_PATTERN.test(targetModuleId) &&
+      BUS_SEGMENT_PATTERN.test(operation)
+    )
+  ) {
+    throw new InvalidToolParamsError(
+      "targetModuleId and operation must be non-empty alphanumeric identifiers"
+    );
+  }
+  return { operation, targetModuleId };
 }
 
 export class WorksMcpServer {
@@ -137,13 +165,22 @@ export class WorksMcpServer {
       return rpcError(id, -32_602, `Unknown Works MCP tool "${name}"`);
     }
     const args = asObject(params?.arguments);
+    let target: string;
+    try {
+      target = tool.authorizeTarget ? tool.authorizeTarget(args) : tool.name;
+    } catch (error) {
+      if (error instanceof InvalidToolParamsError) {
+        return rpcError(id, -32_602, error.message);
+      }
+      throw error;
+    }
     try {
       const output = await withPermit(
         this.#authorization,
         {
           action: WORKS_MCP_ACTION,
           principal: caller,
-          target: tool.name,
+          target,
         },
         `works-mcp:${randomUUID()}`,
         (permit) => tool.execute(args, { caller, signal: permit.signal }),
@@ -162,7 +199,7 @@ export class WorksMcpServer {
         return rpcError(
           id,
           -32_003,
-          `Caller ${caller.kind}:${caller.id} is not authorized for "${tool.name}"`
+          `Caller ${caller.kind}:${caller.id} is not authorized for "${target}"`
         );
       }
       return rpcResult(id, {
@@ -249,16 +286,14 @@ export class WorksMcpServer {
       });
 
       this.registerTool({
+        authorizeTarget: (args) => {
+          const { operation, targetModuleId } = parseInvokeTarget(args);
+          return `works_modules_invoke:${targetModuleId}:${operation}`;
+        },
         description:
           "Invoke an operation exported by a Foundry Works Module via the host ModuleBus.",
         execute: (args, context) => {
-          const targetModuleId =
-            typeof args.targetModuleId === "string" ? args.targetModuleId : "";
-          const operation =
-            typeof args.operation === "string" ? args.operation : "";
-          if (!(targetModuleId && operation)) {
-            throw new Error("targetModuleId and operation are required");
-          }
+          const { operation, targetModuleId } = parseInvokeTarget(args);
           return bus.invokeExternal({
             caller: context.caller,
             input: args.input ?? {},
