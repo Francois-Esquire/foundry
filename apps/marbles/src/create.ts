@@ -15,7 +15,12 @@ import type { Provider } from "@foundry/models";
 import { Models } from "@foundry/models";
 import { DEFAULT_POOL } from "@foundry/queue";
 import type { Containers, Driver } from "@foundry/sandbox";
-import { createContainers } from "@foundry/sandbox";
+import {
+  createContainers,
+  DEFAULT_SANDBOX_WORKING_DIRECTORY,
+  SandboxError,
+} from "@foundry/sandbox";
+import { resolveHostMountSpecs, stageCopyOnWrite } from "@foundry/sandbox/node";
 import type { ContainerStore } from "@foundry/sandbox/store";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
 import { createUsage } from "@foundry/usage";
@@ -40,6 +45,11 @@ import { assembleSqliteWorkspaceStores } from "~/database/stores";
 import { Engine as PublishedEngine } from "~/entries/engine";
 import { installNodeContextRuntime } from "~/host/async-context";
 import { commandRunner } from "~/host/command";
+import {
+  isCandidateOutsideRoots,
+  prepareCowMountRoot,
+  tryPrepareCowMountRoot,
+} from "~/host/cow-mounts";
 import { environmentSnapshot } from "~/host/environment";
 import { readFeedMedia, resolveFeedMedia } from "~/host/feed-media";
 import { guestAuth } from "~/host/guest/credentials";
@@ -431,6 +441,7 @@ function containersFor(
     workspaceId,
   }: CreateEngineOptions,
   worktreeHome: string,
+  provisionCowMountHome: () => string | undefined,
   store: ContainerStore | undefined
 ): () => Promise<Containers> {
   const resolveDriver = async (): Promise<Driver> => {
@@ -440,12 +451,18 @@ function containersFor(
         : sandboxDriver;
     }
     mkdirSync(worktreeHome, { recursive: true });
+    const cowMountHome = provisionCowMountHome();
     const declared = [...catalog.workspaces].map((path) => resolve(root, path));
     const { createMicrosandboxDriver } = await import(
       "@foundry/sandbox/providers/microsandbox"
     );
     return createMicrosandboxDriver({
-      allowedMountRoots: allowedMountRoots([root, worktreeHome, ...declared]),
+      allowedMountRoots: allowedMountRoots([
+        root,
+        worktreeHome,
+        ...(cowMountHome === undefined ? [] : [cowMountHome]),
+        ...declared,
+      ]),
     });
   };
   return async () =>
@@ -497,6 +514,22 @@ export function createEngine(options: CreateEngineOptions): Engine {
     ...(options.stateDir === undefined ? {} : { state: options.stateDir }),
   });
   const worktrees = PublishedEngine.worktreesFor(state);
+  const declaredWorkspaces = [...catalog.workspaces].map((path) =>
+    resolve(root, path)
+  );
+  const baseExcludedCowRoots = [root, ...declaredWorkspaces];
+  let cowMountProvisioned = false;
+  let provisionedCowMountHome: string | undefined;
+  const provisionCowMountHome = (): string | undefined => {
+    if (!cowMountProvisioned) {
+      cowMountProvisioned = true;
+      provisionedCowMountHome = tryPrepareCowMountRoot(
+        state,
+        baseExcludedCowRoots
+      );
+    }
+    return provisionedCowMountHome;
+  };
   const { database, stores: injected } = options;
   const assembled = databaseStoresFor(options, database);
   const { own, ...kept } = recordsFor(state, injected, options, assembled);
@@ -525,7 +558,12 @@ export function createEngine(options: CreateEngineOptions): Engine {
     catalog,
     commandRunner,
     ...(containerStore === undefined ? {} : { containerRows: containerStore }),
-    containers: containersFor(options, worktrees, containerStore),
+    containers: containersFor(
+      options,
+      worktrees,
+      provisionCowMountHome,
+      containerStore
+    ),
     createMcpClient: createNodeMcpClient,
     ensureWorktreeDir,
     gitAt: nodeGitAt(),
@@ -553,6 +591,40 @@ export function createEngine(options: CreateEngineOptions): Engine {
     },
     skills: skillResolver({ home, workspace: root }),
     ...(spawned === undefined ? {} : { spawned }),
+    stageCopyOnWrite: async (source, stageOptions) => {
+      const trustedRoots = allowedMountRoots([
+        root,
+        worktrees,
+        ...declaredWorkspaces,
+      ]);
+      await resolveHostMountSpecs(
+        [
+          {
+            access: "read-only",
+            id: "workspace",
+            source: { kind: "host-directory", path: source },
+            target: DEFAULT_SANDBOX_WORKING_DIRECTORY,
+          },
+        ],
+        trustedRoots
+      );
+      const cached = provisionCowMountHome();
+      let stagingRoot: string;
+      if (cached !== undefined && isCandidateOutsideRoots(cached, [source])) {
+        stagingRoot = cached;
+      } else if (options.sandboxDriver === undefined) {
+        throw new SandboxError(
+          "invalid_contract",
+          "no writable copy-on-write staging root is registered with the sandbox driver"
+        );
+      } else {
+        stagingRoot = prepareCowMountRoot(state, [
+          ...baseExcludedCowRoots,
+          source,
+        ]);
+      }
+      return await stageCopyOnWrite(source, { ...stageOptions, stagingRoot });
+    },
     state,
     stopOrphans,
     workspaceId,

@@ -921,6 +921,14 @@ export function createContainers(options: CreateContainersOptions): Containers {
       assertOpen();
       return await inventory.sweep(signal);
     },
+    ...(driver.validateMounts === undefined
+      ? {}
+      : {
+          async validateMounts(mounts) {
+            assertOpen();
+            await driver.validateMounts?.(mounts);
+          },
+        }),
   };
   return Object.freeze(containers);
 }
