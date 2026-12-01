@@ -1,0 +1,100 @@
+{
+  "name": "@foundry/sheets",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Sheets Module: workbooks of formulas calculated by HyperFormula.",
+  "license": "MIT AND GPL-3.0-only",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./composition": {
+      "types": "./src/composition.ts",
+      "import": "./src/composition.ts",
+      "default": "./src/composition.ts"
+    },
+    "./editor/artifact-host": {
+      "types": "./src/editor/artifact-host.ts",
+      "import": "./src/editor/artifact-host.ts",
+      "default": "./src/editor/artifact-host.ts"
+    },
+    "./editor/editor-state": {
+      "types": "./src/editor/editor-state.ts",
+      "import": "./src/editor/editor-state.ts",
+      "default": "./src/editor/editor-state.ts"
+    },
+    "./editor/host": {
+      "types": "./src/editor/host.ts",
+      "import": "./src/editor/host.ts",
+      "default": "./src/editor/host.ts"
+    },
+    "./editor/pending": {
+      "types": "./src/editor/pending.ts",
+      "import": "./src/editor/pending.ts",
+      "default": "./src/editor/pending.ts"
+    },
+    "./editor/session": {
+      "types": "./src/editor/session.ts",
+      "import": "./src/editor/session.ts",
+      "default": "./src/editor/session.ts"
+    },
+    "./workbook/address": {
+      "types": "./src/workbook/address.ts",
+      "import": "./src/workbook/address.ts",
+      "default": "./src/workbook/address.ts"
+    },
+    "./workbook/contents": {
+      "types": "./src/workbook/contents.ts",
+      "import": "./src/workbook/contents.ts",
+      "default": "./src/workbook/contents.ts"
+    },
+    "./workbook/errors": {
+      "types": "./src/workbook/errors.ts",
+      "import": "./src/workbook/errors.ts",
+      "default": "./src/workbook/errors.ts"
+    },
+    "./workbook/file": {
+      "types": "./src/workbook/file.ts",
+      "import": "./src/workbook/file.ts",
+      "default": "./src/workbook/file.ts"
+    },
+    "./workbook/value": {
+      "types": "./src/workbook/value.ts",
+      "import": "./src/workbook/value.ts",
+      "default": "./src/workbook/value.ts"
+    },
+    "./workbook/workbook": {
+      "types": "./src/workbook/workbook.ts",
+      "import": "./src/workbook/workbook.ts",
+      "default": "./src/workbook/workbook.ts"
+    }
+  },
+  "scripts": {
+    "build": "bun src/build.ts",
+    "clean": "rm -rf dist .cache .turbo coverage",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "hyperformula": "3.5.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@foundry/artifacts": "workspace:*",
+    "@foundry/modules": "workspace:*",
+    "@foundry/tsconfig": "workspace:*",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
+    "@types/bun": "1.4.5",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "happy-dom": "^21.0.4",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.1"
+  }
+}
