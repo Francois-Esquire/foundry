@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import {
+  chmod,
   cp,
   lstat,
   mkdir,
+  mkdtemp,
   readdir,
   readlink,
   realpath,
@@ -521,6 +522,33 @@ function computeDiffSets(
     : diffAgainstManifest(baseline.entries, workPath, options);
 }
 
+const PRIVATE_DIR_MODE = 0o700;
+const STICKY_BIT_MASK = 0o1000;
+const WORLD_WRITE_MASK = 0o002;
+
+async function assertSafeStagingRoot(stagingRoot: string): Promise<void> {
+  const info = await lstat(stagingRoot);
+  if (!info.isDirectory() || info.isSymbolicLink()) {
+    throw new SandboxError(
+      "invalid_contract",
+      `copy-on-write stagingRoot must be a real directory: ${stagingRoot}`
+    );
+  }
+  if (typeof process.getuid !== "function") {
+    return;
+  }
+  // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode bitmask checks sticky and world-writable bits.
+  const isSticky = (info.mode & STICKY_BIT_MASK) !== 0;
+  // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode bitmask checks sticky and world-writable bits.
+  const isWorldWritable = (info.mode & WORLD_WRITE_MASK) !== 0;
+  if (!isSticky && (info.uid !== process.getuid() || isWorldWritable)) {
+    throw new SandboxError(
+      "invalid_contract",
+      `copy-on-write stagingRoot must be owned by the current user and not world-writable: ${stagingRoot}`
+    );
+  }
+}
+
 export async function stageCopyOnWrite(
   sourcePath: string,
   options?: CopyOnWriteStageOptions
@@ -546,7 +574,7 @@ export async function stageCopyOnWrite(
       "copy-on-write stagingRoot cannot be inside the source directory"
     );
   }
-  await mkdir(baseStagingRoot, { recursive: true });
+  await mkdir(baseStagingRoot, { mode: PRIVATE_DIR_MODE, recursive: true });
   const resolvedStagingRoot = await realpath(baseStagingRoot);
   if (isWithin(source, resolvedStagingRoot)) {
     throw new SandboxError(
@@ -554,7 +582,8 @@ export async function stageCopyOnWrite(
       "copy-on-write stagingRoot cannot be inside the source directory"
     );
   }
-  const stageContainerDir = join(resolvedStagingRoot, `cow-${randomUUID()}`);
+  await assertSafeStagingRoot(resolvedStagingRoot);
+  const stageContainerDir = await mkdtemp(join(resolvedStagingRoot, "cow-"));
   const workPath = join(stageContainerDir, "work");
   const basePath = join(stageContainerDir, "base");
 
@@ -562,7 +591,7 @@ export async function stageCopyOnWrite(
   let strategy: CopyOnWriteStrategy;
   let baseline: StageBaseline;
   try {
-    await mkdir(stageContainerDir, { recursive: true });
+    await chmod(stageContainerDir, PRIVATE_DIR_MODE);
     strategy =
       exclude !== undefined && exclude.length > 0
         ? await cloneFiltered(

@@ -442,7 +442,7 @@ function containersFor(
         : sandboxDriver;
     }
     mkdirSync(worktreeHome, { recursive: true });
-    mkdirSync(cowMountHome, { recursive: true });
+    mkdirSync(cowMountHome, { mode: 0o700, recursive: true });
     const declared = [...catalog.workspaces].map((path) => resolve(root, path));
     const { createMicrosandboxDriver } = await import(
       "@foundry/sandbox/providers/microsandbox"

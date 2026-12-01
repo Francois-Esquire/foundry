@@ -13,7 +13,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { stageCopyOnWrite } from "@foundry/sandbox/node";
 import { describe, expect, it, onTestFinished } from "vitest";
 
@@ -47,6 +47,14 @@ describe("copy-on-write staging", () => {
 
     const staged = await stageCopyOnWrite(source, { stagingRoot });
     onTestFinished(() => staged.dispose());
+
+    if (process.platform !== "win32") {
+      const containerStat = await lstat(dirname(staged.path));
+      // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode mask verifies private 0o700 permissions.
+      expect(containerStat.mode & 0o777, "stage container dir is 0o700").toBe(
+        0o700
+      );
+    }
 
     if (process.platform === "darwin") {
       expect(staged.strategy, "macOS APFS clonefile strategy").toBe(
@@ -328,6 +336,16 @@ describe("copy-on-write staging", () => {
       stageCopyOnWrite(source, { stagingRoot: dotDotPrefixedInside }),
       "stagingRoot starting with '..' inside source is still rejected"
     ).rejects.toMatchObject({ code: "invalid_contract" });
+
+    if (process.platform !== "win32") {
+      const worldWritableRoot = join(root, "world-writable-staging");
+      await mkdir(worldWritableRoot, { recursive: true });
+      await chmod(worldWritableRoot, 0o777);
+      await expect(
+        stageCopyOnWrite(source, { stagingRoot: worldWritableRoot }),
+        "world-writable non-sticky stagingRoot is rejected"
+      ).rejects.toMatchObject({ code: "invalid_contract" });
+    }
 
     await expect(
       stageCopyOnWrite(regularFile),

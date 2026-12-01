@@ -24,12 +24,22 @@ import type {
 import { executionArgs } from "~/lib/durable/execution";
 import { workingDirectory } from "~/lib/runs/scope";
 
+const PERSISTENT_ACCESS_LABEL = "marbles.persistent.access";
 const PERSISTENT_KEY_LABEL = "marbles.persistent";
 const PERSISTENT_MOUNT_LABEL = "marbles.persistent.mount";
 const REUSABLE_ROW_STATUSES: ReadonlySet<string> = new Set([
   "running",
   "paused",
 ]);
+
+function resolvedAccessFor(
+  sandbox: SandboxDefinition | SandboxSpec
+): "none" | "read-write" | "read-only" | "copy-on-write" {
+  if ("files" in sandbox || sandbox.mount === "none") {
+    return "none";
+  }
+  return sandbox.access ?? "read-write";
+}
 
 export function persistentMetaOf(
   sandbox: SandboxDefinition | SandboxSpec
@@ -414,7 +424,8 @@ export class SandboxesManager implements Sandboxes {
   async #findPersistent(
     containers: Containers,
     key: string,
-    mountTag: string
+    mountTag: string,
+    accessTag: string
   ): Promise<string | undefined> {
     const rows = await containers.list();
     for (const row of rows) {
@@ -422,9 +433,13 @@ export class SandboxesManager implements Sandboxes {
         continue;
       }
       const labels = labelsOfRow(row.spec);
+      const rowAccess =
+        labels[PERSISTENT_ACCESS_LABEL] ??
+        (mountTag === "none" ? "none" : "read-write");
       if (
         labels[PERSISTENT_KEY_LABEL] === key &&
-        labels[PERSISTENT_MOUNT_LABEL] === mountTag
+        labels[PERSISTENT_MOUNT_LABEL] === mountTag &&
+        rowAccess === accessTag
       ) {
         return row.id;
       }
@@ -439,6 +454,7 @@ export class SandboxesManager implements Sandboxes {
     options: {
       readonly key: string;
       readonly overrideMountSource?: string;
+      readonly resolvedAccess: string;
       readonly resolvedMount: string;
       readonly workspaceMaterialization?: WorkspaceMaterialization;
     }
@@ -446,7 +462,8 @@ export class SandboxesManager implements Sandboxes {
     const existingId = await this.#findPersistent(
       containers,
       options.key,
-      options.resolvedMount
+      options.resolvedMount,
+      options.resolvedAccess
     );
     if (existingId !== undefined) {
       try {
@@ -459,6 +476,7 @@ export class SandboxesManager implements Sandboxes {
     }
     return await this.#bootFresh(sandbox, containers, dirs, {
       extraLabels: {
+        [PERSISTENT_ACCESS_LABEL]: options.resolvedAccess,
         [PERSISTENT_KEY_LABEL]: options.key,
         [PERSISTENT_MOUNT_LABEL]: options.resolvedMount,
       },
@@ -479,13 +497,14 @@ export class SandboxesManager implements Sandboxes {
     options: {
       readonly key: string;
       readonly overrideMountSource?: string;
+      readonly resolvedAccess: string;
       readonly resolvedMount: string;
       readonly signal?: AbortSignal;
       readonly workspaceMaterialization?: WorkspaceMaterialization;
     }
   ): Promise<Container> {
     options.signal?.throwIfAborted();
-    const cacheKey = `${options.key}\0${options.resolvedMount}`;
+    const cacheKey = `${options.key}\0${options.resolvedMount}\0${options.resolvedAccess}`;
     let entry = this.#persistentPending.get(cacheKey);
     if (entry === undefined) {
       const created: PendingPersistentBoot = {
@@ -494,6 +513,7 @@ export class SandboxesManager implements Sandboxes {
           ...(options.overrideMountSource === undefined
             ? {}
             : { overrideMountSource: options.overrideMountSource }),
+          resolvedAccess: options.resolvedAccess,
           resolvedMount: options.resolvedMount,
           ...(options.workspaceMaterialization === undefined
             ? {}
@@ -547,13 +567,9 @@ export class SandboxesManager implements Sandboxes {
       "files" in sandbox || sandbox.mount === "none"
         ? "none"
         : (overrideMountSource ?? mountSource(sandbox, dirs));
+    const resolvedAccess = resolvedAccessFor(sandbox);
 
-    if (
-      persistent !== undefined &&
-      !("files" in sandbox) &&
-      sandbox.mount !== "none" &&
-      sandbox.access === "copy-on-write"
-    ) {
+    if (persistent !== undefined && resolvedAccess === "copy-on-write") {
       throw new Error(
         'persistent sandbox cannot use access: "copy-on-write"; use access: "read-write" or "read-only", or a non-persistent sandbox template'
       );
@@ -563,6 +579,7 @@ export class SandboxesManager implements Sandboxes {
       return await this.#acquirePersistent(sandbox, containers, dirs, {
         key: persistent.key,
         ...(overrideMountSource === undefined ? {} : { overrideMountSource }),
+        resolvedAccess,
         resolvedMount,
         ...(signal === undefined ? {} : { signal }),
         ...(workspaceMaterialization === undefined
@@ -685,6 +702,17 @@ export class SandboxesManager implements Sandboxes {
         "driver does not support host-directory mounts and no workspaceMaterialization callback is configured"
       );
     }
+    const requestedAccess = resolvedAccessFor(sandbox);
+    if (
+      !bindWorkspace &&
+      requestedAccess !== "none" &&
+      requestedAccess !== "read-write"
+    ) {
+      throw new SandboxError(
+        "unsupported",
+        `sandbox access "${requestedAccess}" requires a host-directory bind mount`
+      );
+    }
     const staged = await this.#stageCowMount(sandbox, dirs, {
       bindWorkspace,
       ...(options.overrideMountSource === undefined
@@ -713,18 +741,23 @@ export class SandboxesManager implements Sandboxes {
       await staged?.dispose().catch(() => undefined);
       throw error;
     }
+    try {
+      await this.#materializeContainer(container, containers, sandbox, dirs, {
+        ...(options.overrideMountSource === undefined
+          ? {}
+          : { overrideMountSource: options.overrideMountSource }),
+        persistent: options.persistent,
+        ...(workspaceMaterialization === undefined
+          ? {}
+          : { workspaceMaterialization }),
+      });
+    } catch (error: unknown) {
+      await staged?.dispose().catch(() => undefined);
+      throw error;
+    }
     if (staged !== undefined) {
       this.#staged.set(container.id, { handles: 0, staged });
     }
-    await this.#materializeContainer(container, containers, sandbox, dirs, {
-      ...(options.overrideMountSource === undefined
-        ? {}
-        : { overrideMountSource: options.overrideMountSource }),
-      persistent: options.persistent,
-      ...(workspaceMaterialization === undefined
-        ? {}
-        : { workspaceMaterialization }),
-    });
     this.#started.add(container.id);
     return container;
   }

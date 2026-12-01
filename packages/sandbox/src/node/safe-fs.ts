@@ -158,11 +158,19 @@ export async function openContainedFile(
   return handle;
 }
 
-export async function writeContainedFile(
+export async function ensureContainedDirectory(
+  root: string,
+  relativePath: string
+): Promise<string> {
+  const safe = assertSafeRelativePath(relativePath);
+  return await walkContainedParents(root, safe.split("/"), true, relativePath);
+}
+
+export async function openContainedWriteFile(
   root: string,
   relativePath: string,
-  bytes: Uint8Array
-): Promise<void> {
+  mode: number = REGULAR_FILE_MODE
+): Promise<FileHandle> {
   const safe = assertSafeRelativePath(relativePath);
   const parts = safe.split("/");
   const parentDir = await walkContainedParents(
@@ -178,7 +186,7 @@ export async function writeContainedFile(
       full,
       // biome-ignore lint/suspicious/noBitwiseOperators: POSIX open flags require a bitmask to reject symlinks on write without truncating before containment verification.
       constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW,
-      REGULAR_FILE_MODE
+      mode
     );
   } catch (error: unknown) {
     if (
@@ -205,21 +213,43 @@ export async function writeContainedFile(
     }
     await assertHandleIdentity(root, full, info, relativePath);
     await handle.truncate(0);
-    let offset = 0;
-    while (offset < bytes.byteLength) {
-      const { bytesWritten } = await handle.write(
-        bytes,
-        offset,
-        bytes.byteLength - offset
+    return handle;
+  } catch (error: unknown) {
+    await handle.close().catch(() => undefined);
+    throw error;
+  }
+}
+
+export async function writeHandleBytes(
+  handle: FileHandle,
+  bytes: Uint8Array,
+  label: string
+): Promise<void> {
+  let offset = 0;
+  while (offset < bytes.byteLength) {
+    const { bytesWritten } = await handle.write(
+      bytes,
+      offset,
+      bytes.byteLength - offset
+    );
+    if (bytesWritten === 0) {
+      throw new SandboxError(
+        "provider_failed",
+        `short write while writing ${JSON.stringify(label)}`
       );
-      if (bytesWritten === 0) {
-        throw new SandboxError(
-          "provider_failed",
-          `short write while writing ${JSON.stringify(relativePath)}`
-        );
-      }
-      offset += bytesWritten;
     }
+    offset += bytesWritten;
+  }
+}
+
+export async function writeContainedFile(
+  root: string,
+  relativePath: string,
+  bytes: Uint8Array
+): Promise<void> {
+  const handle = await openContainedWriteFile(root, relativePath);
+  try {
+    await writeHandleBytes(handle, bytes, relativePath);
   } finally {
     await handle.close().catch(() => undefined);
   }

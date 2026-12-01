@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { lstat, mkdir, realpath, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { createGzip } from "node:zlib";
 import type { Container } from "../containers/contracts";
 import { SandboxError } from "../errors";
 import { normalizeSandboxPath } from "../path";
@@ -21,6 +22,7 @@ import {
   readHandleBounded,
   writeContainedFile,
 } from "./safe-fs";
+import { createTarPayloadCounter, extractGzipTarStream } from "./tar-extract";
 
 export interface ArchiveTransferOptions {
   readonly concurrency?: number;
@@ -240,7 +242,7 @@ async function streamTarIn(
   guestTar.stdout.resume();
 
   const hostArgs = [
-    "-czf",
+    "-cf",
     "-",
     ...tarExcludeArgs(options?.exclude),
     "-C",
@@ -251,39 +253,64 @@ async function streamTarIn(
     stdio: ["ignore", "pipe", "pipe"],
   });
   const hostExitPromise = watchChildExit(hostTar);
-
   const hostStderrPromise = drainText(hostTar.stderr).catch(() => "");
   const guestStderrPromise = drainText(guestTar.stderr).catch(() => "");
+
+  const gzip = createGzip();
+  ignoreStreamError(gzip);
+  const countPayload = createTarPayloadCounter({
+    ...(options?.maxBytes === undefined ? {} : { maxBytes: options.maxBytes }),
+    ...(options?.maxFiles === undefined ? {} : { maxFiles: options.maxFiles }),
+  });
 
   const abortBoth = (): void => {
     hostTar.kill("SIGTERM");
     guestTar.kill("SIGTERM");
+    gzip.destroy();
   };
   const signal = options?.signal;
   signal?.addEventListener("abort", abortBoth, { once: true });
 
+  let feedError: unknown;
   let streamError: unknown;
-  let totalBytes = 0;
+  const feedGzip = (async () => {
+    try {
+      for await (const chunk of hostTar.stdout) {
+        assertNotAborted(signal, "archive transfer was cancelled");
+        const bytes =
+          chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+        countPayload(bytes);
+        if (gzip.destroyed) {
+          return;
+        }
+        await writeWithBackpressure(gzip, bytes, signal);
+      }
+      if (!gzip.destroyed) {
+        gzip.end();
+      }
+    } catch (error: unknown) {
+      if (streamError === undefined) {
+        feedError = error;
+      }
+      abortBoth();
+    }
+  })();
+
   try {
-    for await (const chunk of hostTar.stdout) {
-      if (signal?.aborted === true) {
-        throw new SandboxError("cancelled", "archive transfer was cancelled");
-      }
-      const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
-      totalBytes += bytes.byteLength;
-      if (options?.maxBytes !== undefined && totalBytes > options.maxBytes) {
-        abortBoth();
-        throw new SandboxError(
-          "invalid_contract",
-          `transferDirectoryIn stream (${String(totalBytes)} bytes) exceeds maxBytes limit (${String(options.maxBytes)})`,
-          { details: { maxBytes: options.maxBytes, totalBytes } }
-        );
-      }
+    for await (const compressed of gzip) {
+      assertNotAborted(signal, "archive transfer was cancelled");
+      const bytes =
+        compressed instanceof Uint8Array
+          ? compressed
+          : new Uint8Array(compressed);
       await writeWithBackpressure(guestTar.stdin, bytes, signal);
     }
+    await feedGzip;
     guestTar.stdin.end();
   } catch (error: unknown) {
-    streamError = error;
+    if (feedError === undefined) {
+      streamError = error;
+    }
     abortBoth();
     guestTar.stdin.end();
   }
@@ -297,10 +324,14 @@ async function streamTarIn(
       ),
       hostStderrPromise,
       guestStderrPromise,
+      feedGzip,
     ]).finally(() => {
       signal?.removeEventListener("abort", abortBoth);
     });
 
+  if (feedError !== undefined) {
+    throw feedError;
+  }
   if (streamError !== undefined) {
     throw streamError;
   }
@@ -356,84 +387,51 @@ async function streamTarOut(
       ...(options?.signal === undefined ? {} : { signal: options.signal }),
     }
   );
-  const hostTar = spawn(
-    "tar",
-    ["-xzf", "-", "--no-same-owner", "-C", hostDir],
-    {
-      stdio: ["pipe", "ignore", "pipe"],
-    }
-  );
-  const hostExitPromise = watchChildExit(hostTar);
-  hostTar.stdin.on("error", () => undefined);
-
-  const hostStderrPromise = drainText(hostTar.stderr).catch(() => "");
   const guestStderrPromise = drainText(guestTar.stderr).catch(() => "");
 
-  const abortBoth = (): void => {
+  const abortGuest = (): void => {
     guestTar.kill("SIGTERM");
-    hostTar.kill("SIGTERM");
   };
   const signal = options?.signal;
-  signal?.addEventListener("abort", abortBoth, { once: true });
+  signal?.addEventListener("abort", abortGuest, { once: true });
 
-  let streamError: unknown;
-  let totalBytes = 0;
+  let extractError: unknown;
   try {
-    for await (const chunk of guestTar.stdout) {
-      if (signal?.aborted === true) {
-        throw new SandboxError("cancelled", "archive transfer was cancelled");
-      }
-      totalBytes += chunk.byteLength;
-      if (options?.maxBytes !== undefined && totalBytes > options.maxBytes) {
-        abortBoth();
-        throw new SandboxError(
-          "invalid_contract",
-          `transferDirectoryOut stream (${String(totalBytes)} bytes) exceeds maxBytes limit (${String(options.maxBytes)})`,
-          { details: { maxBytes: options.maxBytes, totalBytes } }
-        );
-      }
-      await writeWithBackpressure(hostTar.stdin, chunk, signal);
-    }
-    hostTar.stdin.end();
+    await extractGzipTarStream(guestTar.stdout, hostDir, {
+      ...(options?.maxBytes === undefined
+        ? {}
+        : { maxBytes: options.maxBytes }),
+      ...(options?.maxFiles === undefined
+        ? {}
+        : { maxFiles: options.maxFiles }),
+      ...(signal === undefined ? {} : { signal }),
+    });
   } catch (error: unknown) {
-    streamError = error;
-    abortBoth();
-    hostTar.stdin.end();
+    extractError = error;
+    abortGuest();
   }
 
-  const [guestExitResult, hostExitResult, hostStderr, guestStderr] =
-    await Promise.all([
-      guestTar.exited.then(
-        (exit) => ({ exit, ok: true as const }),
-        (error: unknown) => ({ error, ok: false as const })
-      ),
-      hostExitPromise,
-      hostStderrPromise,
-      guestStderrPromise,
-    ]).finally(() => {
-      signal?.removeEventListener("abort", abortBoth);
-    });
+  const [guestExitResult, guestStderr] = await Promise.all([
+    guestTar.exited.then(
+      (exit) => ({ exit, ok: true as const }),
+      (error: unknown) => ({ error, ok: false as const })
+    ),
+    guestStderrPromise,
+  ]).finally(() => {
+    signal?.removeEventListener("abort", abortGuest);
+  });
 
-  if (streamError !== undefined) {
-    throw streamError;
+  if (extractError !== undefined) {
+    throw extractError;
   }
   assertNotAborted(signal, "archive transfer was cancelled");
   if (!guestExitResult.ok) {
     throw guestExitResult.error;
   }
-  if (!hostExitResult.ok) {
-    throw hostExitResult.error;
-  }
   if (guestExitResult.exit.exitCode !== 0) {
     throw new SandboxError(
       "provider_failed",
       `guest tar archive failed (${String(guestExitResult.exit.exitCode)}): ${guestStderr.trim() || "unknown error"}`
-    );
-  }
-  if (hostExitResult.code !== 0) {
-    throw new SandboxError(
-      "provider_failed",
-      `host tar extract failed (${String(hostExitResult.code)}): ${hostStderr.trim() || "unknown error"}`
     );
   }
 }
@@ -455,10 +453,7 @@ export async function transferDirectoryIn(
       `transferDirectoryIn source must be a directory: ${hostDir}`
     );
   }
-  if (
-    sandbox.processes?.spawn !== undefined &&
-    options?.maxFiles === undefined
-  ) {
+  if (sandbox.processes?.spawn !== undefined) {
     await streamTarIn(sandbox, resolvedSource, targetDir, options);
     return;
   }
@@ -493,10 +488,7 @@ export async function transferDirectoryOut(
   assertNotAborted(options?.signal, "archive transfer was cancelled");
   await mkdir(hostDir, { recursive: true });
   const resolvedDest = await realpath(resolve(hostDir));
-  if (
-    sandbox.processes?.spawn !== undefined &&
-    options?.maxFiles === undefined
-  ) {
+  if (sandbox.processes?.spawn !== undefined) {
     await streamTarOut(sandbox, guestDir, resolvedDest, options);
     return;
   }

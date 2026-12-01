@@ -515,6 +515,49 @@ describe("directory archive transfer", () => {
       "streamTarOut enforces maxBytes"
     ).rejects.toMatchObject({ code: "invalid_contract" });
 
+    // Highly compressible zero-filled files compress well below 1 KiB in gzip
+    // yet must still trip uncompressed maxBytes in both streaming directions.
+    const compressibleSrc = join(root, "compressible-src");
+    await mkdir(compressibleSrc, { recursive: true });
+    await writeFile(
+      join(compressibleSrc, "zeros.bin"),
+      new Uint8Array(262_144)
+    );
+    await expect(
+      transferDirectoryIn(container, compressibleSrc, "zeros-in", {
+        maxBytes: 4096,
+      }),
+      "streamTarIn enforces uncompressed maxBytes against compressible payloads"
+    ).rejects.toMatchObject({ code: "invalid_contract" });
+
+    const guestCompressible = join(guestWorkdir, "guest-zeros");
+    await mkdir(guestCompressible, { recursive: true });
+    await writeFile(
+      join(guestCompressible, "zeros.bin"),
+      new Uint8Array(262_144)
+    );
+    await expect(
+      transferDirectoryOut(container, "guest-zeros", join(root, "zeros-out"), {
+        maxBytes: 4096,
+      }),
+      "streamTarOut enforces uncompressed maxBytes against gzip-compressible payloads"
+    ).rejects.toMatchObject({ code: "invalid_contract" });
+
+    // Guest archive containing a symlink must be rejected without materializing
+    // the unsafe entry on the host.
+    const guestUnsafe = join(guestWorkdir, "guest-unsafe");
+    const unsafeOut = join(root, "unsafe-out");
+    await mkdir(guestUnsafe, { recursive: true });
+    await symlink("/etc/hosts", join(guestUnsafe, "evil-link"));
+    await expect(
+      transferDirectoryOut(container, "guest-unsafe", unsafeOut),
+      "streamTarOut rejects symlinks in guest archives"
+    ).rejects.toMatchObject({ code: "invalid_contract" });
+    await expect(
+      lstat(join(unsafeOut, "evil-link")),
+      "rejected symlink is never created on host"
+    ).rejects.toThrow();
+
     const singleFile = join(root, "file.txt");
     await writeFile(singleFile, "not a dir");
     await expect(

@@ -112,16 +112,18 @@ export class Engine extends LibEngine {
     excludedRoots: readonly string[] = []
   ): string {
     const canonicalExcluded = excludedRoots.map(resolveCanonicalSync);
+    const uidSuffix =
+      typeof process.getuid === "function"
+        ? `-${String(process.getuid())}`
+        : "";
+    const tempName = `marbles-cow-mounts${uidSuffix}`;
     const candidates = [
       ...(state === undefined ? [] : [join(state, "cow-mounts")]),
-      join(tmpdir(), "marbles-cow-mounts"),
       join(homedir(), ".cache", "marbles", "cow-mounts"),
+      join(tmpdir(), tempName),
       ...(process.platform === "win32"
         ? []
-        : [
-            join("/var/tmp", "marbles-cow-mounts"),
-            join("/tmp", "marbles-cow-mounts"),
-          ]),
+        : [join("/var/tmp", tempName), join("/tmp", tempName)]),
     ];
     for (const candidate of candidates) {
       const canonicalCandidate = resolveCanonicalSync(candidate);

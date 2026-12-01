@@ -60,6 +60,10 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
       access: "read-write",
       image: "img:cow",
     }).persistent({ key: "bad-cow" });
+    const validPersistentRo = sandbox({
+      access: "read-only",
+      image: "img:cow",
+    }).persistent({ key: "bad-cow" });
     const invalidPersistentCow = cowBox.persistent({ key: "bad-cow" });
 
     let capturedCowMountPath: string | undefined;
@@ -138,6 +142,10 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
       .config({ sandbox: validPersistentRw, worktree: false })
       .do(() => roStep());
 
+    const validPersistentRoWf = workflow("valid-persistent-ro-wf")
+      .config({ sandbox: validPersistentRo, worktree: false })
+      .do(() => roStep());
+
     const invalidPersistentCowWf = workflow("invalid-persistent-cow-wf")
       .config({ sandbox: invalidPersistentCow, worktree: false })
       .do(() => roStep());
@@ -152,6 +160,7 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
       failingCowStep,
       failingCowWf,
       validPersistentRwWf,
+      validPersistentRoWf,
       invalidPersistentCowWf,
     ]);
     const engine = await startEngine({
@@ -231,9 +240,28 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
     ).toBe(false);
 
     // 4. Persistent + copy-on-write fails fast even when a read-write
-    // persistent sandbox with the same key is already running.
-    const existingPersistentId = await run.invoke(validPersistentRwWf);
-    expect(existingPersistentId).toBeTruthy();
+    // persistent sandbox with the same key is already running, AND a
+    // read-only persistent sandbox with the same key gets its own container.
+    const existingPersistent = (await run.invoke(validPersistentRwWf)) as {
+      readonly boxId: string | undefined;
+    };
+    expect(existingPersistent.boxId).toBeTruthy();
+
+    const readOnlyPersistent = (await run.invoke(validPersistentRoWf)) as {
+      readonly boxId: string | undefined;
+    };
+    expect(readOnlyPersistent.boxId).toBeTruthy();
+    expect(
+      readOnlyPersistent.boxId,
+      "read-only persistent sandbox does not reuse existing read-write persistent container"
+    ).not.toBe(existingPersistent.boxId);
+    expect(
+      driver.handles
+        .at(-1)
+        ?.spec.mounts.find((mount) => mount.id === "workspace")?.access,
+      "read-only persistent sandbox mounted read-only"
+    ).toBe("read-only");
+
     await expect(run.invoke(invalidPersistentCowWf)).rejects.toThrow(
       'persistent sandbox cannot use access: "copy-on-write"'
     );
@@ -388,10 +416,21 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
       return Object.keys(files).sort();
     });
     const remoteWf = workflow("remote-wf")
+      .config({ sandbox: { image: "img:remote" } })
+      .do(() => remoteStep());
+    const remoteCowWf = workflow("remote-cow-wf")
       .config({ sandbox: { access: "copy-on-write", image: "img:remote" } })
       .do(() => remoteStep());
+    const remoteRoWf = workflow("remote-ro-wf")
+      .config({ sandbox: { access: "read-only", image: "img:remote" } })
+      .do(() => remoteStep());
 
-    const catalog = Catalog.collect([remoteStep, remoteWf]);
+    const catalog = Catalog.collect([
+      remoteStep,
+      remoteWf,
+      remoteCowWf,
+      remoteRoWf,
+    ]);
     const engine = await startEngine({
       catalog,
       containers,
@@ -410,5 +449,18 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
       files,
       "remote driver materialized workspace via archive transfer while excluding node_modules"
     ).toEqual(["/workspace/src/index.ts"]);
+
+    await expect(
+      run.invoke(remoteCowWf),
+      "non-bind remote driver rejects copy-on-write explicitly"
+    ).rejects.toThrow(
+      'sandbox access "copy-on-write" requires a host-directory bind mount'
+    );
+    await expect(
+      run.invoke(remoteRoWf),
+      "non-bind remote driver rejects read-only explicitly"
+    ).rejects.toThrow(
+      'sandbox access "read-only" requires a host-directory bind mount'
+    );
   });
 });
