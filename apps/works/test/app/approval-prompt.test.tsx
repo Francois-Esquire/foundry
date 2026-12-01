@@ -62,7 +62,9 @@ describe("ApprovalPrompt", () => {
     client.api = fakeApi(await openFakeVault(), host.library, { approvals });
 
     render(<ApprovalPrompt />);
-    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(
+      screen.queryByRole("region", { name: "Capability approval request" })
+    ).toBeNull();
 
     const principal = moduleInstallationPrincipal(
       moduleInstallationId(created.id)
@@ -88,7 +90,7 @@ describe("ApprovalPrompt", () => {
       }),
     });
 
-    await screen.findByRole("alertdialog", {
+    await screen.findByRole("region", {
       name: "Capability approval request",
     });
     expect(
@@ -96,7 +98,9 @@ describe("ApprovalPrompt", () => {
     ).toBeDefined();
     expect(screen.getByText("works.desktop.notify@1")).toBeDefined();
     expect(screen.getByText("Send desktop notification")).toBeDefined();
-    expect(screen.getByText("1 of 2")).toBeDefined();
+    await waitFor(() => {
+      expect(screen.getByText("1 of 2")).toBeDefined();
+    });
 
     fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
 
@@ -109,12 +113,54 @@ describe("ApprovalPrompt", () => {
       usesRemaining: 1,
     });
 
+    // A failed resolve shows an error on the current grant and clears when advancing
+    const third = await host.modules.authorization.request({
+      holder: { kind: "exact", principal },
+      reason: "Write clipboard text",
+      requestedBy: principal,
+      scope: moduleCapabilityScope({
+        capability: "works.desktop.clipboard.write",
+        constraintsDigest: "digest",
+        version: 1,
+      }),
+    });
+    await waitFor(() => {
+      expect(screen.getByText("1 of 2")).toBeDefined();
+    });
+
+    const originalResolve = approvals.resolve.bind(approvals);
+    let failOnce = true;
+    vi.spyOn(approvals, "resolve").mockImplementation((input) => {
+      if (failOnce) {
+        failOnce = false;
+        return Promise.reject(new Error("Temporary conflict"));
+      }
+      return originalResolve(input);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toBe("Temporary conflict");
+    });
+
+    // Retrying succeeds and the next prompt does not inherit the stale error
+    fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+    await waitFor(() => {
+      expect(screen.getByText("works.desktop.clipboard.write@1")).toBeDefined();
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect((await host.modules.authorization.getGrant(second.id))?.state).toBe(
+      "denied"
+    );
+
     fireEvent.click(screen.getByRole("button", { name: "Deny" }));
 
     await waitFor(() => {
-      expect(screen.queryByRole("alertdialog")).toBeNull();
+      expect(
+        screen.queryByRole("region", { name: "Capability approval request" })
+      ).toBeNull();
     });
-    expect((await host.modules.authorization.getGrant(second.id))?.state).toBe(
+    expect((await host.modules.authorization.getGrant(third.id))?.state).toBe(
       "denied"
     );
 

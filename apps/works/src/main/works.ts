@@ -290,10 +290,19 @@ async function composeOver(
     root: moduleRoot,
     settings: moduleSettings,
     stopped: async (installationId) => {
-      await Promise.allSettled([
+      const results = await Promise.allSettled([
         workflows.stoppedInstallation(installationId),
         approvals.stoppedInstallation(installationId as InstallationId),
       ]);
+      const failures = results.flatMap((result) =>
+        result.status === "rejected" ? [result.reason] : []
+      );
+      if (failures.length > 0) {
+        throw new AggregateError(
+          failures,
+          `Module ${installationId} stop cleanup failed`
+        );
+      }
     },
   });
   const sessions = new ModuleSessions({

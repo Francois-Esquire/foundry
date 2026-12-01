@@ -723,6 +723,14 @@ describe("the Module Gateway serving a Program", () => {
       ],
       store: host.store,
     });
+    const timedOutGrantId = new Promise<typeof deniedPending.id>((resolve) => {
+      const unwatch = host.store.authorization.watch((event) => {
+        if (event.type === "grant.requested") {
+          unwatch();
+          resolve(event.grant.id);
+        }
+      });
+    });
     const timedOutCall = timingOutDispatcher.dispatch({
       capabilities: host.capabilities,
       request: {
@@ -735,16 +743,148 @@ describe("the Module Gateway serving a Program", () => {
       runtime: host.runtime,
       signal: new AbortController().signal,
     });
-    const timedOutPending = await waitForPending();
-    await expect(timedOutCall, "timed out approval").rejects.toMatchObject({
+    const timedOutAssertion = expect(
+      timedOutCall,
+      "timed out approval"
+    ).rejects.toMatchObject({
       code: "unauthorized",
     });
+    const capturedTimedOutId = await timedOutGrantId;
+    await timedOutAssertion;
     expect(
-      (await host.store.authorization.getGrant(timedOutPending.id))?.state,
+      (await host.store.authorization.getGrant(capturedTimedOutId))?.state,
       "timed out pending grant is revoked"
     ).toBe("revoked");
 
-    // 5. Blocking deny restriction fails immediately without opening a pending grant
+    // 5. Caller abort or timeout racing with approval never revokes an approved grant
+    const slowLookup = Promise.withResolvers<null>();
+    const getGrantSpy = vi
+      .spyOn(host.store.authorization, "getGrant")
+      .mockImplementationOnce(() => slowLookup.promise);
+    const raceController = new AbortController();
+    const raceCall = callNotify("live-abort-race", {
+      signal: raceController.signal,
+    });
+    const racePending = await waitForPending();
+    await host.store.authorization.approve(racePending.id, {
+      approver: MODULE_HOST_PRINCIPAL,
+      rootAuthority: true,
+      sessionId: host.runtime.runtimeInstanceId,
+    });
+    raceController.abort();
+    slowLookup.resolve(null);
+    getGrantSpy.mockRestore();
+    await raceCall.catch(() => undefined);
+    expect(
+      (await host.store.authorization.getGrant(racePending.id))?.state,
+      "approved grant stays active despite concurrent abort"
+    ).toBe("active");
+    await host.store.authorization.revoke(
+      { grantId: racePending.id, kind: "grant" },
+      "Reset after race test"
+    );
+
+    // 5b. Failed getGrant lookup cancels the pending grant and rethrows
+    const lookupFailSpy = vi
+      .spyOn(host.store.authorization, "getGrant")
+      .mockRejectedValueOnce(new Error("lookup failed"));
+    const lookupFailGrantId = new Promise<typeof deniedPending.id>(
+      (resolve) => {
+        const unwatch = host.store.authorization.watch((event) => {
+          if (event.type === "grant.requested") {
+            unwatch();
+            resolve(event.grant.id);
+          }
+        });
+      }
+    );
+    const lookupFailCall = callNotify("live-lookup-fail");
+    await expect(lookupFailCall, "lookup failure propagates").rejects.toThrow(
+      "lookup failed"
+    );
+    lookupFailSpy.mockRestore();
+    expect(
+      (await host.store.authorization.getGrant(await lookupFailGrantId))?.state,
+      "failed lookup cancels pending grant"
+    ).toBe("revoked");
+
+    // 6. Approving one concurrent request with a reusable grant unblocks siblings and cancels duplicate pending grants
+    const sibling1 = callNotify("live-sibling-1");
+    const sibling2 = callNotify("live-sibling-2");
+    let siblingPending: readonly (typeof deniedPending)[] = [];
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      siblingPending = await host.store.authorization.listGrants({
+        action: MODULE_CAPABILITY_ACTION,
+        principal: moduleInstallationPrincipal(host.runtime.installationId),
+        state: "pending",
+      });
+      if (siblingPending.length === 2) {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(siblingPending, "two pending grants created").toHaveLength(2);
+    const [firstSibling, secondSibling] = siblingPending;
+    if (!(firstSibling && secondSibling)) {
+      throw new Error("Expected two pending sibling grants");
+    }
+    await host.store.authorization.approve(firstSibling.id, {
+      approver: MODULE_HOST_PRINCIPAL,
+      rootAuthority: true,
+      sessionId: host.runtime.runtimeInstanceId,
+    });
+    const [siblingResult1, siblingResult2] = await Promise.all([
+      sibling1,
+      sibling2,
+    ]);
+    expect(siblingResult1.mode, "first sibling succeeds").toBe("unary");
+    expect(siblingResult2.mode, "second sibling unblocks").toBe("unary");
+    expect(
+      (await host.store.authorization.getGrant(secondSibling.id))?.state,
+      "redundant sibling pending grant is revoked"
+    ).toBe("revoked");
+    await host.store.authorization.revoke(
+      { grantId: firstSibling.id, kind: "grant" },
+      "Reset after sibling test"
+    );
+
+    // 7. Revoking while authorization.request is in flight cancels the newly created pending grant
+    const requestGate = Promise.withResolvers<void>();
+    const requestStarted = Promise.withResolvers<void>();
+    const originalRequest = host.store.authorization.request.bind(
+      host.store.authorization
+    );
+    const requestSpy = vi
+      .spyOn(host.store.authorization, "request")
+      .mockImplementationOnce(async (input) => {
+        requestStarted.resolve();
+        await requestGate.promise;
+        return originalRequest(input);
+      });
+    const revokedDuringRequest = callNotify("live-revoke-in-flight");
+    const revokedAssertion = expect(
+      revokedDuringRequest,
+      "revoke during request rejects unauthorized"
+    ).rejects.toMatchObject({ code: "unauthorized" });
+    await requestStarted.promise;
+    dispatcher.revoke({
+      capability: "platform.notifications",
+      installationId: host.runtime.installationId,
+      reason: "Revoked during request creation",
+    });
+    requestGate.resolve();
+    await revokedAssertion;
+    requestSpy.mockRestore();
+    expect(
+      await host.store.authorization.listGrants({
+        action: MODULE_CAPABILITY_ACTION,
+        principal: moduleInstallationPrincipal(host.runtime.installationId),
+        state: "pending",
+      }),
+      "in-flight pending grant cancelled after revoke"
+    ).toEqual([]);
+
+    // 8. Blocking deny restriction fails immediately without opening a pending grant
     await host.store.authorization.restrict({
       holder: {
         kind: "exact",

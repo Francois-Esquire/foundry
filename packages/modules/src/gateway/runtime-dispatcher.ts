@@ -1,8 +1,13 @@
 import {
+  type AccessRequest,
   type Authorization,
   AuthorizationDeniedError,
+  AuthorizationNotFoundError,
+  AuthorizationRevisionError,
+  covers,
   type Grant,
   type GrantId,
+  matchesPrincipal,
   type Permit,
 } from "@foundry/authorization";
 import { withAbort } from "@foundry/lib/abort";
@@ -294,6 +299,8 @@ function observedStream(
   })();
 }
 
+const DEFAULT_LIVE_APPROVAL_TIMEOUT_MS = 5 * 60_000;
+
 interface NormalizedLiveApprovals {
   readonly enabled: boolean;
   readonly timeoutMs?: number;
@@ -303,14 +310,13 @@ function normalizeLiveApprovals(
   option: boolean | ModuleLiveApprovalsOptions | undefined
 ): NormalizedLiveApprovals {
   if (option === true) {
-    return { enabled: true };
+    return { enabled: true, timeoutMs: DEFAULT_LIVE_APPROVAL_TIMEOUT_MS };
   }
   if (typeof option === "object" && option !== null) {
+    const timeoutMs = option.timeoutMs ?? DEFAULT_LIVE_APPROVAL_TIMEOUT_MS;
     return {
       enabled: true,
-      ...(option.timeoutMs === undefined
-        ? {}
-        : { timeoutMs: option.timeoutMs }),
+      ...(timeoutMs > 0 ? { timeoutMs } : {}),
     };
   }
   return { enabled: false };
@@ -417,36 +423,50 @@ async function authorizeInvocation(input: {
   const installationPrincipal = moduleInstallationPrincipal(
     input.principal.installationId
   );
-  let pendingGrant: Grant;
-  try {
-    pendingGrant = await authorization.request({
-      holder: { kind: "exact", principal: installationPrincipal },
-      ...(selection.reason === undefined ? {} : { reason: selection.reason }),
-      requestedBy: installationPrincipal,
-      scope: moduleCapabilityScope({
-        capability: selection.capability,
-        constraintsDigest,
-        version: selection.version,
-      }),
-    });
-  } catch (error) {
-    if (error instanceof AuthorizationDeniedError) {
-      throw failure("unauthorized", error.message);
-    }
-    throw error;
-  }
-
-  await waitForPendingGrant({
-    admissions,
-    authorization,
-    callerSignal,
+  const approvalRevoke = new AbortController();
+  const approvalAdmission = {
     capability: selection.capability,
-    grant: pendingGrant,
+    controller: approvalRevoke,
     installationId: input.principal.installationId,
-    ...(liveApprovals.timeoutMs === undefined
-      ? {}
-      : { timeoutMs: liveApprovals.timeoutMs }),
-  });
+  };
+  admissions.add(approvalAdmission);
+  try {
+    assertNotCancelled(callerSignal);
+    if (approvalRevoke.signal.aborted) {
+      throw failure("unauthorized", "Gateway capability approval was revoked");
+    }
+    let pendingGrant: Grant;
+    try {
+      pendingGrant = await authorization.request({
+        holder: { kind: "exact", principal: installationPrincipal },
+        ...(selection.reason === undefined ? {} : { reason: selection.reason }),
+        requestedBy: installationPrincipal,
+        scope: moduleCapabilityScope({
+          capability: selection.capability,
+          constraintsDigest,
+          version: selection.version,
+        }),
+      });
+    } catch (error) {
+      if (error instanceof AuthorizationDeniedError) {
+        throw failure("unauthorized", error.message, { cause: error });
+      }
+      throw error;
+    }
+
+    await waitForPendingGrant({
+      accessRequest: sessionAccessRequest,
+      authorization,
+      callerSignal,
+      grant: pendingGrant,
+      revokeSignal: approvalRevoke.signal,
+      ...(liveApprovals.timeoutMs === undefined
+        ? {}
+        : { timeoutMs: liveApprovals.timeoutMs }),
+    });
+  } finally {
+    admissions.delete(approvalAdmission);
+  }
 
   await admitRuntimeContext(input.store, input.runtime);
   assertNotCancelled(callerSignal);
@@ -471,51 +491,91 @@ function validatePermitSignal(permit: Permit): Permit {
   return permit;
 }
 
+async function cancelPendingGrant(
+  authorization: Authorization,
+  grant: Pick<Grant, "id" | "revision">,
+  reason: string
+): Promise<void> {
+  try {
+    await authorization.revoke(
+      { expectedRevision: grant.revision, grantId: grant.id, kind: "grant" },
+      reason
+    );
+  } catch (error) {
+    if (
+      error instanceof AuthorizationNotFoundError ||
+      error instanceof AuthorizationRevisionError
+    ) {
+      return;
+    }
+    console.error("[modules] failed to cancel pending approval:", error);
+  }
+}
+
+function coversWaitingRequest(
+  candidate: Grant,
+  accessRequest: AccessRequest
+): boolean {
+  return (
+    candidate.state === "active" &&
+    candidate.usesRemaining === undefined &&
+    candidate.invocationId === undefined &&
+    (candidate.sessionId === undefined ||
+      candidate.sessionId === accessRequest.sessionId) &&
+    matchesPrincipal(candidate.holder, accessRequest.principal, "allow") &&
+    covers(candidate.scope, accessRequest, "allow")
+  );
+}
+
 async function waitForPendingGrant(input: {
-  readonly admissions: Set<{
-    readonly capability: string;
-    readonly controller: AbortController;
-    readonly installationId: string;
-  }>;
+  readonly accessRequest: AccessRequest;
   readonly authorization: Authorization;
   readonly callerSignal: AbortSignal;
-  readonly capability: string;
   readonly grant: Grant;
-  readonly installationId: string;
+  readonly revokeSignal: AbortSignal;
   readonly timeoutMs?: number;
 }): Promise<void> {
-  const { authorization, callerSignal, grant } = input;
-  const controller = new AbortController();
-  const admissionEntry = {
-    capability: input.capability,
-    controller,
-    installationId: input.installationId,
-  };
-  input.admissions.add(admissionEntry);
+  const { accessRequest, authorization, callerSignal, grant, revokeSignal } =
+    input;
 
   let settled = false;
+  let cancelPromise: Promise<void> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let unwatch: (() => void) | undefined;
   const waiter = Promise.withResolvers<void>();
 
-  const cancelPending = (reason: string): void => {
-    authorization
-      .revoke({ grantId: grant.id, kind: "grant" }, reason)
-      .catch(() => undefined);
+  const clearListeners = (): void => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    unwatch?.();
+    unwatch = undefined;
+    callerSignal.removeEventListener("abort", onCallerAbort);
+    revokeSignal.removeEventListener("abort", onRevokeAbort);
   };
 
-  const resolve = (): void => {
+  const resolve = (cancelReason?: string): void => {
     if (settled) {
       return;
     }
     settled = true;
+    clearListeners();
+    if (cancelReason !== undefined) {
+      cancelPromise = cancelPendingGrant(authorization, grant, cancelReason);
+    }
     waiter.resolve();
   };
 
-  const reject = (error: ModuleGatewayError): void => {
+  const reject = (error: unknown, cancelReason?: string): void => {
     if (settled) {
       return;
     }
     settled = true;
+    clearListeners();
+    if (cancelReason !== undefined) {
+      cancelPromise = cancelPendingGrant(authorization, grant, cancelReason);
+    }
     waiter.reject(error);
   };
 
@@ -548,18 +608,30 @@ async function waitForPendingGrant(input: {
   };
 
   const onCallerAbort = (): void => {
-    cancelPending("Caller cancelled pending approval");
-    reject(failure("cancelled", "Gateway request was cancelled"));
+    reject(
+      failure("cancelled", "Gateway request was cancelled"),
+      "Caller cancelled pending approval"
+    );
   };
 
   const onRevokeAbort = (): void => {
-    cancelPending("Grant revoked while awaiting approval");
-    reject(failure("unauthorized", "Gateway capability approval was revoked"));
+    reject(
+      failure("unauthorized", "Gateway capability approval was revoked"),
+      "Grant revoked while awaiting approval"
+    );
   };
 
-  const unwatch = authorization.watch((event) => {
-    if (event.type === "grant.approved" && event.grant.id === grant.id) {
-      inspectGrant(event.grant);
+  unwatch = authorization.watch((event) => {
+    if (event.type === "grant.approved") {
+      if (event.grant.id === grant.id) {
+        inspectGrant(event.grant);
+      } else if (coversWaitingRequest(event.grant, accessRequest)) {
+        resolve("Superseded by another approval");
+      }
+    } else if (event.type === "grant.issued") {
+      if (coversWaitingRequest(event.grant, accessRequest)) {
+        resolve("Superseded by another approval");
+      }
     } else if (event.type === "grant.denied" && event.grant.id === grant.id) {
       inspectGrant(event.grant);
     } else if (
@@ -580,31 +652,38 @@ async function waitForPendingGrant(input: {
   } else {
     callerSignal.addEventListener("abort", onCallerAbort, { once: true });
   }
-  if (controller.signal.aborted) {
+  if (!settled && revokeSignal.aborted) {
     onRevokeAbort();
-  } else {
-    controller.signal.addEventListener("abort", onRevokeAbort, { once: true });
+  } else if (!settled) {
+    revokeSignal.addEventListener("abort", onRevokeAbort, { once: true });
   }
-  if (input.timeoutMs !== undefined && input.timeoutMs > 0) {
+  if (!settled && input.timeoutMs !== undefined && input.timeoutMs > 0) {
     timer = setTimeout(() => {
-      cancelPending("Approval request timed out");
-      reject(failure("unauthorized", "Gateway capability approval timed out"));
+      reject(
+        failure("unauthorized", "Gateway capability approval timed out"),
+        "Approval request timed out"
+      );
     }, input.timeoutMs);
   }
 
+  if (!settled) {
+    authorization.getGrant(grant.id).then(
+      (current) => {
+        if (!settled) {
+          inspectGrant(current);
+        }
+      },
+      (error: unknown) => {
+        reject(error, "Approval lookup failed");
+      }
+    );
+  }
+
   try {
-    if (!settled) {
-      inspectGrant(await authorization.getGrant(grant.id));
-    }
     await waiter.promise;
   } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
-    input.admissions.delete(admissionEntry);
-    unwatch();
-    callerSignal.removeEventListener("abort", onCallerAbort);
-    controller.signal.removeEventListener("abort", onRevokeAbort);
+    clearListeners();
+    await cancelPromise;
   }
 }
 

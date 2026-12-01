@@ -16,7 +16,7 @@ function moduleDelegatePrincipal(
   delegationId: string
 ): Principal {
   return {
-    id: `${moduleId}:${delegationId}`,
+    id: JSON.stringify([moduleId, delegationId]),
     kind: MODULE_DELEGATE_PRINCIPAL_KIND,
   };
 }

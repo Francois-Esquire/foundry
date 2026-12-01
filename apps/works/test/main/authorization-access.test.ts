@@ -12,6 +12,7 @@ import {
   resolveCapabilityDigest,
   runtimeInstanceIdSchema,
 } from "@foundry/modules";
+import { createModuleGatewayRuntimeDispatcher } from "@foundry/modules/gateway";
 import { createRouterClient } from "@orpc/server";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
@@ -689,6 +690,7 @@ describe("Unified @foundry/authorization lifecycle", () => {
     expect(
       await host.modules.authorization.getGrant(onceGrant.id)
     ).toMatchObject({
+      sessionId: runtimeInstanceId,
       state: "active",
       usesRemaining: 1,
     });
@@ -716,7 +718,7 @@ describe("Unified @foundry/authorization lifecycle", () => {
       (await host.modules.authorization.getGrant(alwaysGrant.id))?.sessionId
     ).toBeUndefined();
 
-    // Pending + session grants are revoked when the installation stops; standing always grant stays active
+    // Pending, unused once, and session grants are revoked when the installation stops; standing always grant stays active
     const danglingPending = await openPending(
       "works.test.dangling",
       "Still waiting"
@@ -726,11 +728,47 @@ describe("Unified @foundry/authorization lifecycle", () => {
       (await host.modules.authorization.getGrant(danglingPending.id))?.state
     ).toBe("revoked");
     expect(
+      (await host.modules.authorization.getGrant(onceGrant.id))?.state
+    ).toBe("revoked");
+    expect(
       (await host.modules.authorization.getGrant(sessionGrant.id))?.state
     ).toBe("revoked");
     expect(
       (await host.modules.authorization.getGrant(alwaysGrant.id))?.state
     ).toBe("active");
+
+    // Unexpected revoke failures during stop cleanup surface as AggregateError
+    const failingPending = await openPending(
+      "works.test.revoke-fail",
+      "Storage failure"
+    );
+    const revokeSpy = vi
+      .spyOn(host.modules.authorization, "revoke")
+      .mockRejectedValueOnce(new Error("store offline"));
+    await expect(approvals.stoppedInstallation(installationId)).rejects.toThrow(
+      AggregateError
+    );
+    revokeSpy.mockRestore();
+    await approvals.stoppedInstallation(installationId);
+    expect(
+      (await host.modules.authorization.getGrant(failingPending.id))?.state
+    ).toBe("revoked");
+
+    // Once the installation stops, non-deny approvals (including always) are refused even before cleanup runs
+    await open.return();
+    const afterStopPending = await openPending(
+      "works.test.after-stop",
+      "Late request"
+    );
+    await expect(
+      approvals.resolve({ decision: "always", grantId: afterStopPending.id })
+    ).rejects.toThrow(ModuleAccessError);
+    await expect(
+      approvals.resolve({ decision: "once", grantId: afterStopPending.id })
+    ).rejects.toThrow(ModuleAccessError);
+    expect(
+      (await host.modules.authorization.getGrant(afterStopPending.id))?.state
+    ).toBe("pending");
 
     const decisions = execution.runs
       .list()
@@ -748,6 +786,153 @@ describe("Unified @foundry/authorization lifecycle", () => {
 
     controller.abort();
     await stream.return();
+    await host.sessions.shutdown();
+  });
+
+  it("completes workflow starts through the gateway under both once and session live approvals", async () => {
+    const root = await tempDir("works-workflow-live-approval-");
+    const registry = new WorkflowRegistry([
+      {
+        description: "Fast workflow for live approval test",
+        id: "works.test.echo",
+        input: z.object({ label: z.string() }),
+        run: async ({ label }) => ({ label }),
+        version: 1,
+      },
+    ]);
+    const execution = await startTestExecution({ workflows: registry });
+    const workflows = new ModuleWorkflows({
+      execution,
+      models: {
+        route: () => {
+          throw new Error("No models");
+        },
+      },
+      registry,
+    });
+    const hostRef: {
+      modules?: ReturnType<typeof installedProcess>["modules"];
+    } = {};
+    const caps = executionCapabilities(
+      {
+        modules: {
+          get authorization() {
+            if (!hostRef.modules) {
+              throw new Error("Host not initialized");
+            }
+            return hostRef.modules.authorization;
+          },
+          getGatewayContext: (id) => {
+            if (!hostRef.modules) {
+              throw new Error("Host not initialized");
+            }
+            return hostRef.modules.getGatewayContext(id);
+          },
+        },
+        workflows,
+      },
+      registry
+    );
+    const host = installedProcess(
+      new MemoryArtifactStore(),
+      execution,
+      root,
+      caps
+    );
+    hostRef.modules = host.modules;
+    const providers = caps.flatMap((cap) =>
+      cap.provider ? [cap.provider] : []
+    );
+    const created = await host.library.create("Workflow approval app");
+    const version = await host.release(created.id, "0.1.0", {
+      capabilities: [
+        {
+          alias: "start",
+          capability: "works.execution.start",
+          constraints: { workflows: ["works.test.echo@1"] },
+          reason: "Run echo workflow",
+          version: 1,
+        },
+      ],
+    });
+    const open = host.sessions.watch(created.id, version.contentId);
+    await open.next();
+
+    const installationId = moduleInstallationId(created.id);
+    const gwContext = await host.modules.getGatewayContext(installationId);
+    const runtimeInstanceId = gwContext?.installation.runtimeInstanceId;
+    if (!(gwContext && runtimeInstanceId)) {
+      throw new Error("Expected active gateway context");
+    }
+    const runtime = {
+      contentId: version.contentId,
+      generation: gwContext.installation.generation,
+      installationId,
+      runtimeInstanceId,
+    };
+    const dispatcher = createModuleGatewayRuntimeDispatcher({
+      liveApprovals: true,
+      providers,
+      store: host.modules,
+    });
+    const approvals = new ModuleApprovals({
+      execution,
+      library: host.library,
+      store: host.modules,
+    });
+
+    const nextPendingGrant = () =>
+      new Promise<string>((resolve) => {
+        const unwatch = host.modules.authorization.watch((event) => {
+          if (event.type === "grant.requested") {
+            unwatch();
+            resolve(event.grant.id);
+          }
+        });
+      });
+
+    const startWorkflow = (requestId: string) =>
+      dispatcher.dispatch({
+        capabilities: version.manifest.capabilities,
+        request: {
+          alias: "start",
+          id: requestId,
+          input: {
+            input: { label: requestId },
+            request: requestId,
+            version: 1,
+            workflow: "works.test.echo",
+          },
+          kind: "invoke",
+          mode: "unary",
+        },
+        runtime,
+        signal: new AbortController().signal,
+      });
+
+    // 1. "once" approval succeeds for the workflow start and consumes the single use
+    const oncePendingId = nextPendingGrant();
+    const onceCall = startWorkflow("wf-once-1");
+    await approvals.resolve({ decision: "once", grantId: await oncePendingId });
+    const onceResult = await onceCall;
+    expect(onceResult.mode).toBe("unary");
+    if (onceResult.mode === "unary") {
+      expect(onceResult.output).toMatchObject({ retried: false });
+    }
+
+    // 2. Next workflow start opens a fresh pending grant; "session" approval covers both this and a follow-up start
+    const sessionPendingId = nextPendingGrant();
+    const sessionCall1 = startWorkflow("wf-session-1");
+    await approvals.resolve({
+      decision: "session",
+      grantId: await sessionPendingId,
+    });
+    const sessionResult1 = await sessionCall1;
+    expect(sessionResult1.mode).toBe("unary");
+
+    const sessionResult2 = await startWorkflow("wf-session-2");
+    expect(sessionResult2.mode).toBe("unary");
+
     await open.return();
     await host.sessions.shutdown();
   });
@@ -775,6 +960,9 @@ describe("Unified @foundry/authorization lifecycle", () => {
     });
 
     const childPrincipal = delegation.principal(created.id, "agent-run-1");
+    expect(delegation.principal("a:b", "c").id).not.toBe(
+      delegation.principal("a", "b:c").id
+    );
     const narrowedScope = {
       action: MODULE_CAPABILITY_ACTION,
       target: { kind: "exact" as const, value: "works.ai.generate@1" },

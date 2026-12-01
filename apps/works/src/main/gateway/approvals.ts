@@ -1,10 +1,13 @@
 import {
+  AuthorizationNotFoundError,
+  AuthorizationRevisionError,
   AuthorizationStateError,
   type Grant,
   grantId as parseGrantId,
 } from "@foundry/authorization";
 import {
   grantToInstallationGrant,
+  type Installation,
   type InstallationId,
   MODULE_CAPABILITY_ACTION,
   MODULE_HOST_PRINCIPAL,
@@ -16,6 +19,7 @@ import {
 import type { WorksExecution } from "~/main/execution/contract";
 import type { ModuleLibrary } from "~/main/modules/library";
 import { latest } from "~/main/platform/latest";
+import { KeyedTurns } from "~/main/platform/turns";
 import type {
   ApprovalDecision,
   ApprovalSnapshot,
@@ -40,6 +44,7 @@ export class ModuleApprovals {
   readonly #execution: ModuleApprovalsOptions["execution"];
   readonly #library: ModuleApprovalsOptions["library"];
   readonly #store: ModuleApprovalsOptions["store"];
+  readonly #turns = new KeyedTurns<InstallationId>();
   #revision = 0;
 
   constructor(options: ModuleApprovalsOptions) {
@@ -102,87 +107,144 @@ export class ModuleApprovals {
       WORKS_TASKS.access,
       { correlation: { grantId: parsedId } },
       async (context) => {
-        const existing = await this.#store.authorization.getGrant(parsedId);
-        if (existing === null) {
+        const initial = await this.#store.authorization.getGrant(parsedId);
+        if (initial === null) {
           throw new ModuleAccessError("Approval request was not found");
         }
-        if (existing.state !== "pending") {
-          throw new AuthorizationStateError(
-            `Approval request ${parsedId} is already ${existing.state}`
-          );
-        }
-        const projected = grantToInstallationGrant(existing);
-        const installationId = installationIdOf(existing);
+        const projected = grantToInstallationGrant(initial);
+        const installationId = installationIdOf(initial);
         if (projected === null || installationId === null) {
           throw new ModuleAccessError(
             "This approval request does not belong to a Module capability"
           );
         }
-        const gatewayContext =
-          await this.#store.getGatewayContext(installationId);
-        const moduleId =
-          gatewayContext?.installation.moduleId ?? installationId;
 
-        if (input.decision === "deny") {
-          await this.#store.authorization.deny(parsedId, {
-            approver: MODULE_HOST_PRINCIPAL,
-            reason: input.reason?.trim() || "Denied by user",
-          });
-        } else if (input.decision === "once") {
-          await this.#store.authorization.approve(parsedId, {
-            approver: MODULE_HOST_PRINCIPAL,
-            rootAuthority: true,
-            usesRemaining: 1,
-          });
-        } else if (input.decision === "session") {
-          const runtimeInstanceId =
-            gatewayContext?.installation.runtimeInstanceId;
-          if (!runtimeInstanceId) {
-            throw new ModuleAccessError(
-              "The Module is no longer running, so session approval is unavailable"
+        await this.#turns.run(installationId, async () => {
+          const existing = await this.#store.authorization.getGrant(parsedId);
+          if (existing === null) {
+            throw new ModuleAccessError("Approval request was not found");
+          }
+          if (existing.state !== "pending") {
+            throw new AuthorizationStateError(
+              `Approval request ${parsedId} is already ${existing.state}`
             );
           }
-          await this.#store.authorization.approve(parsedId, {
-            approver: MODULE_HOST_PRINCIPAL,
-            rootAuthority: true,
-            sessionId: runtimeInstanceId,
-          });
-        } else {
-          await this.#store.authorization.approve(parsedId, {
-            approver: MODULE_HOST_PRINCIPAL,
-            rootAuthority: true,
-          });
-        }
 
-        await context.observe({
-          data: {
-            action: "resolve-approval",
-            capability: projected.capability,
-            decision: input.decision,
-            grantId: parsedId,
-            moduleId,
-          },
-          kind: "result",
-          type: OBSERVATION.access,
+          const gatewayContext =
+            await this.#store.getGatewayContext(installationId);
+          const moduleId =
+            gatewayContext?.installation.moduleId ?? installationId;
+
+          await this.#applyDecision(
+            parsedId,
+            input,
+            gatewayContext?.installation
+          );
+
+          await context.observe({
+            data: {
+              action: "resolve-approval",
+              capability: projected.capability,
+              decision: input.decision,
+              grantId: parsedId,
+              moduleId,
+            },
+            kind: "result",
+            type: OBSERVATION.access,
+          });
         });
       }
     );
   }
 
-  async stoppedInstallation(installationId: InstallationId): Promise<void> {
-    const principal = moduleInstallationPrincipal(installationId);
-    const grants = await this.#store.authorization.listGrants({
-      action: MODULE_CAPABILITY_ACTION,
-      principal,
-      state: ["pending", "active"],
-    });
-    for (const grant of grants) {
-      if (grant.state === "pending" || grant.sessionId !== undefined) {
-        await this.#store.authorization
-          .revoke({ grantId: grant.id, kind: "grant" }, "Module stopped")
-          .catch(() => undefined);
+  stoppedInstallation(installationId: InstallationId): Promise<void> {
+    return this.#turns.run(installationId, async () => {
+      const principal = moduleInstallationPrincipal(installationId);
+      const grants = await this.#store.authorization.listGrants({
+        action: MODULE_CAPABILITY_ACTION,
+        principal,
+        state: ["pending", "active"],
+      });
+      const failures: unknown[] = [];
+      for (const grant of grants) {
+        if (
+          grant.state === "pending" ||
+          grant.sessionId !== undefined ||
+          grant.usesRemaining !== undefined
+        ) {
+          try {
+            await this.#store.authorization.revoke(
+              {
+                expectedRevision: grant.revision,
+                grantId: grant.id,
+                kind: "grant",
+              },
+              "Module stopped"
+            );
+          } catch (error) {
+            if (
+              error instanceof AuthorizationNotFoundError ||
+              error instanceof AuthorizationRevisionError
+            ) {
+              continue;
+            }
+            failures.push(error);
+          }
+        }
       }
+      if (failures.length > 0) {
+        throw new AggregateError(
+          failures,
+          `Failed to revoke ${failures.length} module approval grant(s) on stop`
+        );
+      }
+    });
+  }
+
+  async #applyDecision(
+    grantId: ReturnType<typeof parseGrantId>,
+    input: ResolveApprovalInput,
+    installation: Pick<Installation, "runtimeInstanceId" | "status"> | undefined
+  ): Promise<void> {
+    if (input.decision === "deny") {
+      await this.#store.authorization.deny(grantId, {
+        approver: MODULE_HOST_PRINCIPAL,
+        reason: input.reason?.trim() || "Denied by user",
+      });
+      return;
     }
+    if (!isLiveInstallation(installation)) {
+      throw new ModuleAccessError(
+        "The Module is no longer running, so this approval request can no longer be granted"
+      );
+    }
+    const runtimeInstanceId = installation?.runtimeInstanceId;
+    if (input.decision === "once") {
+      await this.#store.authorization.approve(grantId, {
+        approver: MODULE_HOST_PRINCIPAL,
+        rootAuthority: true,
+        ...(runtimeInstanceId ? { sessionId: runtimeInstanceId } : {}),
+        usesRemaining: 1,
+      });
+      return;
+    }
+    if (input.decision === "session") {
+      if (!runtimeInstanceId) {
+        throw new ModuleAccessError(
+          "The Module is no longer running, so session approval is unavailable"
+        );
+      }
+      await this.#store.authorization.approve(grantId, {
+        approver: MODULE_HOST_PRINCIPAL,
+        rootAuthority: true,
+        sessionId: runtimeInstanceId,
+      });
+      return;
+    }
+    await this.#store.authorization.approve(grantId, {
+      approver: MODULE_HOST_PRINCIPAL,
+      rootAuthority: true,
+    });
   }
 
   async #project(
@@ -209,6 +271,15 @@ export class ModuleApprovals {
       version: projected.version,
     };
   }
+}
+
+function isLiveInstallation(
+  installation: Pick<Installation, "status"> | undefined
+): boolean {
+  return (
+    installation !== undefined &&
+    (installation.status === "starting" || installation.status === "active")
+  );
 }
 
 function installationIdOf(grant: Grant): InstallationId | null {

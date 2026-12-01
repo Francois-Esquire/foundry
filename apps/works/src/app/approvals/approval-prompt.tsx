@@ -53,7 +53,10 @@ export function ApprovalPrompt() {
     reduce: reduceApprovals,
   });
   const [pendingGrantId, setPendingGrantId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{
+    readonly grantId: string;
+    readonly message: string;
+  } | null>(null);
 
   const active = snapshot?.pending[0];
   const total = snapshot?.pending.length ?? 0;
@@ -65,12 +68,13 @@ export function ApprovalPrompt() {
       try {
         await worksApi().approvals.resolve.call({ decision, grantId });
       } catch (caught: unknown) {
-        setError(
-          caught instanceof Error
-            ? caught.message
-            : "Could not resolve approval request"
-        );
-      } finally {
+        setError({
+          grantId,
+          message:
+            caught instanceof Error
+              ? caught.message
+              : "Could not resolve approval request",
+        });
         setPendingGrantId((current) => (current === grantId ? null : current));
       }
     },
@@ -81,15 +85,19 @@ export function ApprovalPrompt() {
     return null;
   }
 
+  const activeError =
+    error !== null && error.grantId === active.grantId ? error.message : null;
   const busy = pendingGrantId === active.grantId;
 
   return (
-    <aside
+    <section
       aria-label="Capability approval request"
-      aria-live="assertive"
       className="fixed right-4 bottom-4 z-50 w-[26rem] max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-card p-4 text-card-foreground shadow-lg"
-      role="alertdialog"
     >
+      <div aria-live="polite" className="sr-only">
+        {active.moduleName} requests permission for {active.capability}@
+        {active.version}
+      </div>
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-center gap-2">
           <ShieldAlertIcon className="size-4 shrink-0 text-amber-500" />
@@ -111,9 +119,9 @@ export function ApprovalPrompt() {
         {active.reason && (
           <p className="text-muted-foreground">{active.reason}</p>
         )}
-        {error && (
+        {activeError && (
           <p className="text-destructive" role="alert">
-            {error}
+            {activeError}
           </p>
         )}
       </div>
@@ -131,6 +139,6 @@ export function ApprovalPrompt() {
           />
         ))}
       </div>
-    </aside>
+    </section>
   );
 }
