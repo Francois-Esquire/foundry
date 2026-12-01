@@ -394,6 +394,12 @@ export function createDriverSession(
   };
 
   return {
+    get activity() {
+      if (gate.closed) {
+        return "closed";
+      }
+      return gate.active ? "running" : "idle";
+    },
     capabilities: { ...driver.capabilities, detach: true },
     ...(driver.stopActivity
       ? {

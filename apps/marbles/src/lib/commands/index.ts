@@ -24,7 +24,7 @@ export interface ExecOptions {
   readonly check?: boolean;
   readonly cwd?: string;
   readonly environment?: Readonly<Record<string, string>>;
-  readonly sandbox?: SandboxHandle | SandboxInstance;
+  readonly sandbox?: SandboxHandle | SandboxInstance | false;
 }
 
 export type Exec = (

@@ -213,7 +213,11 @@ export function delegationTool(
             },
           });
           child = stoppable;
-          child = settings.onChildSession?.(id, stoppable) ?? stoppable;
+          child =
+            settings.onChildSession?.(id, stoppable, {
+              agentId: settings.agentId,
+              parentSessionId: settings.sessionId,
+            }) ?? stoppable;
           const reply = await child.generate(task, { signal });
           signal.throwIfAborted();
           if (reply.status === "error") {

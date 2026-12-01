@@ -160,7 +160,10 @@ describe("lib2 through the engine", () => {
     const scope = one.scopes.get(launched.id);
     const recordedSession = scope?.ledger.toJSON();
     const runSession = scope?.session.id;
-    expect(Object.keys(recordedSession ?? {})).toHaveLength(1);
+    const sessionEntries = Object.entries(recordedSession ?? {}).filter(
+      ([key]) => key.includes("|agents.session|")
+    );
+    expect(sessionEntries).toHaveLength(1);
     await vi.waitFor(async () =>
       expect(await storedRun(state, launched.id)).toMatchObject({
         status: "suspended",
@@ -204,9 +207,7 @@ describe("lib2 through the engine", () => {
     expect(JSON.parse(outcome?.body.split("\n").at(-2) ?? "{}")).toEqual({
       approved: true,
       runSession,
-      session: Object.values(recordedSession ?? {}).map(
-        (ref) => (ref as { id: string }).id
-      )[0],
+      session: (sessionEntries[0]?.[1] as { id: string } | undefined)?.id,
     });
     const done = await openEntry(
       async () =>

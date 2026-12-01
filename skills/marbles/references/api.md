@@ -190,10 +190,12 @@ export const scratch = sandbox({
 });
 ```
 
-Instance operations (lazily starts container on first call): `exec(cmd, opts?)`,
-`filesystem` (`readFile`, `writeFile`, ...), `commands`, `processes`, `services`,
-`ports`, `shell`, `volumes`, `close()`. Static helpers: `sandbox.start(defOrSpec)`
-and `sandbox.open(id)`.
+Instance operations (lazily starts container on first call; shared across steps
+within a workflow): `exec(cmd, opts?)`, `filesystem` (`readFile`, `writeFile`,
+...), `commands`, `processes`, `services`, `ports`, `shell`, `volumes`,
+`persistent(opts?)` (opts in to cross-run warm container reuse), `close()`.
+Static helpers: `sandbox.start(defOrSpec)` and `sandbox.open(id)`. `image` is
+optional and defaults to `@foundry/sandbox`'s default container image.
 
 ### `artifact`
 
@@ -261,18 +263,26 @@ export const release = workflow(
   })
 );
 
-// Dynamic/parameterized setup (receives validated input directly)
+// Dynamic/parameterized setup with per-workflow execution environment config
 export const deploy = workflow("deploy")
   .describe("Deploy to an environment")
+  .config({
+    workspace: apiRepo,                               // optional target workspace (default: workspace.current)
+    worktree: { base: "main", cleanup: "on-success" }, // ephemeral git worktree (boolean or policy)
+    sandbox: box,                                     // true | false | SandboxSpec | SandboxInstance | box.persistent()
+  })
   .input(z.object({ env: z.enum(["staging", "prod"]) }))
   .do((input) => push({ build: build({}, { target: input.env }) }));
 ```
 
 - Ambient workflow properties (read from the active workflow run, `null`/empty outside a workflow):
   - `workflow.id` (`string | null`), `workflow.name` (`string | null`), `workflow.input` (`Record<string, unknown> | null`).
+  - `workflow.workspace` (`WorkspaceHandle | null`), `workflow.worktree` (`WorkspaceWorktree | null`), `await workflow.sandbox()` (`Promise<SandboxHandle | null>`).
   - `workflow.results.get(stepDef)` — typed latest completed output for `stepDef` (durable across crash/replay).
   - `workflow.results.all(stepDef)` — typed array of all completed outputs when `stepDef` ran multiple times.
   - `workflow.results.byName(name)` and `workflow.results.entries()`.
+  - `workflow.sessions` — real-time durable session registry across steps and nested workflows: `.list()`, `.get(id)`, `.byAgent(agentOrId)`, `.active()`. Each entry exposes `{ id, agentId, kind, ref, status, stats, stepPath, createdAt, updatedAt }`.
+  - `workflow.stats` — live rollup `{ sessions: { total, running, idle, waiting, closed }, agents: { count, ids }, turns, tokens, costUsd?, durationMs }`.
 - Default call `parent({ a: x(), b: y() })` runs children in **series** (`.series(...)`); `parent.parallel({ ... })` runs children concurrently.
 - A workflow can be locked as a child inside another workflow (`$workflow` is a reserved child key; cycles are rejected).
 - Running / queueing: `await run.invoke(release)`, `await release.run()`, `await run.enqueue(deploy, { env: "prod" }, { key: "prod-1" })`.
@@ -288,11 +298,13 @@ Callbacks take only their own data (`step().do(input)`, `workflow().do(input)`, 
 | Member | Outside a run | Inside a run |
 | --- | --- | --- |
 | `run.active` | `false` | `true` |
-| `run.id`, `run.path`, `run.signal`, `run.session`, `run.cwd` | `null` (failsafe; `fetch(url, { signal: run.signal })` works directly) | Live active run/frame metadata (`run.signal` aborts on run cancel or step timeout) |
+| `run.id`, `run.path`, `run.signal`, `run.session`, `run.cwd`, `run.workspace`, `run.worktree` | `null` (failsafe; `fetch(url, { signal: run.signal })` works directly) | Live active run/frame metadata (`run.cwd` and `run.workspace` follow active worktree/workspace) |
+| `await run.sandbox()` | `null` | Shared sandbox handle for the active run (lazily booted) |
+| `run.sessions` / `run.stats` | Empty collection / zeroed stats | Real-time tracked sessions (`.list()`, `.get(id)`, `.byAgent(...)`, `.active()`) and live token/agent/session stats |
 | `run.invoke(targetOrName, input?)` | Starts a fresh run on the active host | Runs as a durable child frame under the current run |
 | `run.enqueue(targetOrName, input?, opts?)` | Enqueues a background run | Enqueues a background run linked to the current run |
 | `run.get(runId)` / `run.list(query?)` | Queries run history | Queries run history |
-| `run.exec(argv, opts?)` | Throws (`requires an active run`) | Runs tracked command (`{ check?, cwd?, environment?, sandbox? }`) |
+| `run.exec(argv, opts?)` | Throws (`requires an active run`) | Runs tracked command (`{ check?, cwd?, environment?, sandbox? }`; auto-drills active run sandbox, pass `sandbox: false` to opt out) |
 | `run.ask.question(...)` / `run.ask.approval(...)` | Throws (`requires an active run`) | Suspends the run durably until answered |
 | `run.stream.write(v)` / `run.stream.pipe(src)` | No-op | Writes to the active run stream |
 | `run.abort(reason?)` | No-op | Aborts the active run |
@@ -443,6 +455,9 @@ import { vercel } from "@foundry.sh/marbles/providers/vercel";
 
 export default defineConfig({
   providers: [vercel, gateway, pi],
+  // Execution environment defaults for every run (workflows, standalone steps, schedules):
+  sandbox: true, // true | SandboxSpec | SandboxInstance | box.persistent() | false (CI kill-switch)
+  worktree: { base: "HEAD", cleanup: "always", ifNotGit: "skip" }, // or boolean
 });
 ```
 

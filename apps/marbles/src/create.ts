@@ -72,6 +72,7 @@ import type { ProviderPlugin } from "~/lib/providers/plugins";
 import type { ProviderStore } from "~/lib/providers/store";
 import { MemoryProviderStore } from "~/lib/providers/store";
 import type { OwnerLiveness } from "~/lib/recovery/liveness";
+import type { ExecutionDefaults } from "~/lib/runs/environment";
 import type { RunOutputSink } from "~/lib/runs/output";
 import type { RunQueueOptions } from "~/lib/runs/queue";
 import type { RunStore } from "~/lib/runs/store";
@@ -112,6 +113,7 @@ export interface CreateEngineOptions {
   readonly cwd?: string;
   readonly database?: StoreDatabase;
   readonly databaseFile?: string;
+  readonly defaults?: ExecutionDefaults;
   readonly environment?: Readonly<Record<string, string>>;
   readonly home?: string;
   readonly leaseTtlMs?: number;
@@ -538,6 +540,10 @@ export function createEngine(options: CreateEngineOptions): Engine {
     resolveFeedMedia,
     ...kept,
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+    defaults: {
+      ...catalog.executionDefaults(),
+      ...options.defaults,
+    },
     environment: options.environment ?? environmentSnapshot(),
     root,
     sandboxGuest: {

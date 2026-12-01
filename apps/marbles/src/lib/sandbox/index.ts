@@ -97,6 +97,11 @@ export interface SandboxSessionOptions extends SandboxAgentOptions {
   readonly authority: SandboxAuthority;
 }
 
+interface ChildSessionInfo {
+  readonly agentId: string;
+  readonly parentSessionId: string;
+}
+
 export interface SandboxSessionSettings {
   agentId: string;
   authoritySessionId?: string;
@@ -115,7 +120,8 @@ export interface SandboxSessionSettings {
   onActivity?: (event: HarnessActivityEvent) => void | Promise<void>;
   onChildSession?: (
     sessionId: string,
-    session: HarnessSession
+    session: HarnessSession,
+    info: ChildSessionInfo
   ) => HarnessSession;
   options: SandboxSessionOptions;
   parentActivityId?: string;
