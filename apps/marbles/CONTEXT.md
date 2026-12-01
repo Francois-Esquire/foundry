@@ -53,7 +53,13 @@ A sandbox explicitly opted in to cross-run reuse via `.persistent()`. Unlike a
 sandbox template (which creates a fresh container per run), a persistent
 sandbox reconnects to a live warm container while it remains running or paused;
 if stopped or removed, the next run provisions a fresh container. It cannot
-bind-mount an ephemeral per-run worktree.
+bind-mount an ephemeral per-run worktree or use a `copy-on-write` mount.
+
+**Copy-on-write mount**:
+A non-destructive sandbox workspace mount (`access: "copy-on-write"`) that
+stages a host-side shallow copy of the workspace for one container lifetime,
+allowing full guest writes without modifying the host source and exposing a
+changed-file diff before disposal.
 
 **Session activity**:
 The live execution state of an agent session (`idle`, `running`, `waiting`, or

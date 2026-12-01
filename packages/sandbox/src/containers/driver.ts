@@ -204,4 +204,5 @@ export interface Driver<TNative = unknown> {
   removeResource(ref: string): Promise<void>;
   resumeResource?(ref: string): Promise<void>;
   stopResource(ref: string): Promise<void>;
+  validateMounts?(mounts: readonly ContainerMount[]): Promise<void>;
 }

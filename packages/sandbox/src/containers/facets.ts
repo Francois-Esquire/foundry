@@ -17,7 +17,15 @@ import type {
   SandboxStartServiceInput,
   SandboxVolumesFacet,
 } from "../sandbox";
-import { sandboxFromAdapter } from "../sandbox-adapter";
+import { assertNotAborted, sandboxFromAdapter } from "../sandbox-adapter";
+import {
+  assertPositiveLimit,
+  collectCopyOutPaths,
+  prepareCopyInEntries,
+  runBoundedPool,
+  type SandboxCopyInOptions,
+  type SandboxCopyOutOptions,
+} from "../transfer";
 import type { ContainerFacets } from "./contracts";
 import { CONTAINER_PORTABLE_ID_PATTERN } from "./defaults";
 import type {
@@ -132,17 +140,37 @@ function createGuestAdapter(
     return found;
   };
 
+  const collectCopyOutFiles = (
+    root: string,
+    options?: SandboxCopyOutOptions
+  ): Promise<readonly string[]> =>
+    collectCopyOutPaths(
+      root,
+      (directory) => active("copyOut").list(directory),
+      options
+    );
+
   return {
     assertActive(operation: string): void {
       active(operation);
     },
-    async copyIn(files: Readonly<Record<string, string | Uint8Array>>) {
+    async copyIn(
+      files: Readonly<Record<string, string | Uint8Array>>,
+      options?: SandboxCopyInOptions
+    ) {
       active("copyIn");
-      for (const [path, content] of Object.entries(files)) {
-        await active("copyIn").writeFile(path, toBytes(content));
-      }
+      const entries = prepareCopyInEntries(files, toBytes, options);
+      await runBoundedPool(entries, options ?? {}, async ([path, bytes]) => {
+        await active("copyIn").writeFile(path, bytes);
+      });
     },
-    async copyOut(path: string): Promise<Record<string, Uint8Array>> {
+    async copyOut(
+      path: string,
+      options?: SandboxCopyOutOptions
+    ): Promise<Record<string, Uint8Array>> {
+      assertPositiveLimit("maxFiles", options?.maxFiles);
+      assertPositiveLimit("maxBytes", options?.maxBytes);
+      assertNotAborted(options?.signal, "sandbox copyOut was cancelled");
       const type = await active("copyOut").stat(path);
       if (type === undefined) {
         throw new SandboxError("invalid_contract", `No file found at ${path}`, {
@@ -150,17 +178,49 @@ function createGuestAdapter(
         });
       }
       if (type === "file") {
-        return { [path]: await active("copyOut").readFile(path) };
+        if (options?.maxFiles !== undefined && options.maxFiles < 1) {
+          throw new SandboxError(
+            "invalid_contract",
+            `copyOut file count (1) exceeds maxFiles limit (${String(options.maxFiles)})`,
+            { details: { count: 1, maxFiles: options.maxFiles } }
+          );
+        }
+        const bytes = await active("copyOut").readFile(path);
+        if (
+          options?.maxBytes !== undefined &&
+          bytes.byteLength > options.maxBytes
+        ) {
+          throw new SandboxError(
+            "invalid_contract",
+            `copyOut payload size (${String(bytes.byteLength)} bytes) exceeds maxBytes limit (${String(options.maxBytes)})`,
+            {
+              details: {
+                maxBytes: options.maxBytes,
+                totalBytes: bytes.byteLength,
+              },
+            }
+          );
+        }
+        return { [path]: bytes };
       }
       const copied: Record<string, Uint8Array> = {};
       if (type !== "directory") {
         return copied;
       }
-      for (const entry of await list(path, true)) {
-        if (entry.type === "file") {
-          copied[entry.path] = await active("copyOut").readFile(entry.path);
+      const files = await collectCopyOutFiles(path, options);
+      let totalBytes = 0;
+      await runBoundedPool(files, options ?? {}, async (filePath) => {
+        const bytes = await active("copyOut").readFile(filePath);
+        totalBytes += bytes.byteLength;
+        if (options?.maxBytes !== undefined && totalBytes > options.maxBytes) {
+          throw new SandboxError(
+            "invalid_contract",
+            `copyOut payload size (${String(totalBytes)} bytes) exceeds maxBytes limit (${String(options.maxBytes)})`,
+            { details: { maxBytes: options.maxBytes, totalBytes } }
+          );
         }
-      }
+        copied[filePath] = bytes;
+      });
       return copied;
     },
     async endpoint(guestPort: number): Promise<SandboxEndpoint | undefined> {

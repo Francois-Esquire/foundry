@@ -1,7 +1,8 @@
 import { realpath, stat } from "node:fs/promises";
-import { isAbsolute, relative, resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import type { ContainerMount } from "../containers/driver";
 import { SandboxError } from "../errors";
+import { isWithin } from "./safe-fs";
 
 export interface ResolvedHostMount {
   readonly access: "read-only" | "read-write";
@@ -76,9 +77,4 @@ export async function resolveHostMountSpecs(
     );
   }
   return Object.freeze(resolved);
-}
-
-function isWithin(root: string, candidate: string): boolean {
-  const path = relative(root, candidate);
-  return path === "" || !(path.startsWith("..") || isAbsolute(path));
 }

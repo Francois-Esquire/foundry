@@ -118,3 +118,14 @@ export {
   type SandboxEvent,
   sandboxEventSchema,
 } from "./store/schema";
+export {
+  type CopyOnWriteDiff,
+  type CopyOnWriteDiffOptions,
+  type CopyOnWriteExtractOptions,
+  type CopyOnWriteStageOptions,
+  type CopyOnWriteStrategy,
+  DEFAULT_TRANSFER_CONCURRENCY,
+  type SandboxCopyInOptions,
+  type SandboxCopyOutOptions,
+  type StagedCopyOnWrite,
+} from "./transfer";
