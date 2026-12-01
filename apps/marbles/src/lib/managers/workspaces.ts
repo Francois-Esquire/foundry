@@ -1,4 +1,5 @@
 import type { Workspace as PackageWorkspace } from "@foundry/workspaces";
+import { ambient } from "~/lib/async-context";
 import type { ManagerArgs } from "~/lib/definitions/bindings";
 import type {
   LoadedWorkspace,
@@ -198,6 +199,35 @@ export class WorkspacesManager implements ScopedWorkspaces {
     return this.#deps.root;
   }
 
+  gitAt(root: string): WorkspaceGit | undefined {
+    const resolved = resolveWorkspacePath(this.#deps.root, root);
+    const git = this.#deps.gitAt?.(resolved);
+    return git === undefined
+      ? undefined
+      : wrapGit(
+          git,
+          this.#deps.worktreeHome,
+          this.#deps.context,
+          this.#deps.ensureDir
+        );
+  }
+
+  handleFor(root: string, gitOverride?: WorkspaceGit): WorkspaceHandle {
+    const resolved = resolveWorkspacePath(this.#deps.root, root);
+    let cached: Promise<PortableWorkspace> | undefined;
+    return handle(
+      resolved,
+      () => {
+        cached ??= this.#load(resolved);
+        return cached;
+      },
+      () => gitOverride ?? this.#deps.gitAt?.(resolved),
+      this.#deps.worktreeHome,
+      this.#deps.context,
+      this.#deps.ensureDir
+    );
+  }
+
   #load(path: string): Promise<PortableWorkspace> {
     return this.system.load({
       path: resolveWorkspacePath(this.#deps.root, path),
@@ -222,7 +252,16 @@ export class WorkspacesManager implements ScopedWorkspaces {
   }
 
   scoped(_args?: ManagerArgs): ScopedWorkspaces {
-    return { current: this.current, load: (ref) => this.load(ref) };
+    const manager = this;
+    return {
+      get current(): WorkspaceHandle {
+        const env =
+          current.getStore()?.environment ??
+          ambient.currentWorkflow.get()?.environment;
+        return env?.workspace ?? manager.current;
+      },
+      load: (ref) => this.load(ref),
+    };
   }
 
   async close(): Promise<void> {
