@@ -6,6 +6,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { MemorySessionStore } from "@foundry/agents/store/memory";
+import { Artifacts } from "@foundry/artifacts";
+import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import {
   createArchiveMaterializer,
   createContainers,
@@ -17,8 +20,11 @@ import { run, sandbox, step, workflow } from "@foundry.sh/marbles";
 import { Catalog } from "@foundry.sh/marbles/lib";
 import { afterEach, describe, expect, it } from "vitest";
 import { releaseEngine, setHost } from "~/authoring/runtime";
+import { createEngine, declareCatalog } from "~/create";
+import { Engine as PublishedEngine } from "~/entries/engine";
 import type { Engine } from "~/lib/engine";
 import { startEngine } from "./helpers/engine";
+import { mockModels } from "./helpers/mock";
 import { temporaryDirectory } from "./helpers/temporary";
 
 const engines: Engine[] = [];
@@ -49,6 +55,10 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
 
     const roBox = sandbox({ access: "read-only", image: "img:ro" });
     const cowBox = sandbox({ access: "copy-on-write", image: "img:cow" });
+    const validPersistentRw = sandbox({
+      access: "read-write",
+      image: "img:cow",
+    }).persistent({ key: "bad-cow" });
     const invalidPersistentCow = cowBox.persistent({ key: "bad-cow" });
 
     let capturedCowMountPath: string | undefined;
@@ -123,6 +133,10 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
       .config({ sandbox: cowBox, worktree: false })
       .do(() => failingCowStep());
 
+    const validPersistentRwWf = workflow("valid-persistent-rw-wf")
+      .config({ sandbox: validPersistentRw, worktree: false })
+      .do(() => roStep());
+
     const invalidPersistentCowWf = workflow("invalid-persistent-cow-wf")
       .config({ sandbox: invalidPersistentCow, worktree: false })
       .do(() => roStep());
@@ -136,6 +150,7 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
       cowWf,
       failingCowStep,
       failingCowWf,
+      validPersistentRwWf,
       invalidPersistentCowWf,
     ]);
     const engine = await startEngine({
@@ -214,10 +229,117 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
       "staged CoW directory was cleaned up after workflow failure"
     ).toBe(false);
 
-    // 4. Persistent + copy-on-write fails fast
+    // 4. Persistent + copy-on-write fails fast even when a read-write
+    // persistent sandbox with the same key is already running.
+    const existingPersistentId = await run.invoke(validPersistentRwWf);
+    expect(existingPersistentId).toBeTruthy();
     await expect(run.invoke(invalidPersistentCowWf)).rejects.toThrow(
       'persistent sandbox cannot use access: "copy-on-write"'
     );
+  });
+
+  it("stages copy-on-write outside root when stateDir is inside root and provides default staging on PublishedEngine", async () => {
+    const root = temporaryDirectory("marbles-nested-state-");
+    mkdirSync(join(root, "src"), { recursive: true });
+    writeFileSync(join(root, "src", "file.ts"), "export const a = 1;\n");
+
+    const nestedStateDir = join(root, ".marbles");
+    const driver = createFakeDriver();
+    const cowCheckStep = step("cow-check-step").do(async () => {
+      const box = await workflow.sandbox();
+      if (box === null || box.diff === undefined) {
+        throw new Error("expected CoW sandbox with diff()");
+      }
+      const handle = driver.handles.at(-1);
+      const mount = handle?.spec.mounts.find((m) => m.id === "workspace");
+      if (mount?.source.kind !== "host-directory") {
+        throw new Error("expected host-directory workspace mount");
+      }
+      writeFileSync(join(mount.source.path, "added.txt"), "isolated\n");
+      const diff = await box.diff();
+      return { added: diff.added, mountSource: mount.source.path };
+    });
+    const cowCheckWf = workflow("cow-check-wf")
+      .config({
+        sandbox: { access: "copy-on-write", image: "img:base" },
+        worktree: false,
+      })
+      .do(() => cowCheckStep());
+
+    const catalog = Catalog.collect([cowCheckStep, cowCheckWf]);
+    const createdEngine = createEngine({
+      catalog,
+      print: () => undefined,
+      root,
+      sandboxDriver: driver,
+      stateDir: nestedStateDir,
+      workspaceId: "nested-state-test",
+    });
+    engines.push(createdEngine);
+    setHost(createdEngine, catalog);
+
+    const createdResult = (await run.invoke(cowCheckWf)) as {
+      readonly added: readonly string[];
+      readonly mountSource: string;
+    };
+    expect(createdResult.added).toEqual(["added.txt"]);
+    expect(
+      createdResult.mountSource.startsWith(`${root}/`),
+      "staging root fell back outside source tree when stateDir is inside root"
+    ).toBe(false);
+    expect(existsSync(createdResult.mountSource)).toBe(false);
+    await createdEngine.dispose();
+    releaseEngine(createdEngine);
+    engines.pop();
+
+    // Direct PublishedEngine construction also provides Node CoW staging by default.
+    const publishedDriver = createFakeDriver();
+    const publishedContainers = createContainers({
+      driver: publishedDriver,
+      instanceLabel: "published-cow",
+      store: new MemoryContainerStore(),
+    });
+    const pubStep = step("pub-cow-step").do(async () => {
+      const box = await workflow.sandbox();
+      if (box === null || box.diff === undefined) {
+        throw new Error("expected default CoW stager on PublishedEngine");
+      }
+      const mount = publishedDriver.handles
+        .at(-1)
+        ?.spec.mounts.find((m) => m.id === "workspace");
+      if (mount?.source.kind !== "host-directory") {
+        throw new Error("expected host-directory CoW path");
+      }
+      writeFileSync(join(mount.source.path, "pub.txt"), "ok\n");
+      const diff = await box.diff();
+      return { added: diff.added, mountSource: mount.source.path };
+    });
+    const pubWf = workflow("pub-cow-wf")
+      .config({
+        sandbox: { access: "copy-on-write", image: "img:base" },
+        worktree: false,
+      })
+      .do(() => pubStep());
+    const pubCatalog = Catalog.collect([pubStep, pubWf]);
+    const publishedEngine = new PublishedEngine({
+      artifacts: new Artifacts({ store: new MemoryArtifactStore() }),
+      containers: publishedContainers,
+      models: mockModels([], () => ""),
+      print: () => undefined,
+      root,
+      sessions: new MemorySessionStore(),
+      workspaceId: "published-engine-cow",
+    });
+    declareCatalog(publishedEngine, pubCatalog);
+    engines.push(publishedEngine);
+    setHost(publishedEngine, pubCatalog);
+
+    const pubResult = (await run.invoke(pubWf)) as {
+      readonly added: readonly string[];
+      readonly mountSource: string;
+    };
+    expect(pubResult.added).toEqual(["pub.txt"]);
+    expect(existsSync(pubResult.mountSource)).toBe(false);
   });
 
   it("materializes workspaces on non-bind remote drivers via createArchiveMaterializer with exclusions", async () => {

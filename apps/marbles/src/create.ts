@@ -1,6 +1,6 @@
 import { mkdirSync, realpathSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { resolve } from "node:path";
 import { createNodeMcpClient } from "@foundry/agents/node";
 import type { SessionStore } from "@foundry/agents/store";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
@@ -505,10 +505,13 @@ export function createEngine(options: CreateEngineOptions): Engine {
     ...(options.stateDir === undefined ? {} : { state: options.stateDir }),
   });
   const worktrees = PublishedEngine.worktreesFor(state);
-  const cowMounts =
-    state === undefined
-      ? join(tmpdir(), "marbles-cow-mounts")
-      : join(state, "cow-mounts");
+  const declaredWorkspaces = [...catalog.workspaces].map((path) =>
+    resolve(root, path)
+  );
+  const cowMounts = PublishedEngine.cowMountsFor(state, [
+    root,
+    ...declaredWorkspaces,
+  ]);
   const { database, stores: injected } = options;
   const assembled = databaseStoresFor(options, database);
   const { own, ...kept } = recordsFor(state, injected, options, assembled);

@@ -9,6 +9,7 @@ import {
   stat,
   symlink,
   unlink,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -67,13 +68,29 @@ describe("copy-on-write staging", () => {
       "clean clone has no diff"
     ).toEqual({ added: [], deleted: [], modified: [] });
 
+    const originalSameSizeStat = await lstat(
+      join(staged.path, "src/same-size.txt")
+    );
     await writeFile(join(staged.path, "README.md"), "updated readme content\n");
     await writeFile(join(staged.path, "src/same-size.txt"), "omega");
+    await utimes(
+      join(staged.path, "src/same-size.txt"),
+      originalSameSizeStat.atime,
+      originalSameSizeStat.mtime
+    );
     await writeFile(join(staged.path, "src/new.ts"), "export const n = 1;\n");
     await unlink(join(staged.path, "obsolete.txt"));
     await unlink(join(staged.path, "link.txt"));
     await symlink("src/same-size.txt", join(staged.path, "link.txt"));
     await symlink("src/new.ts", join(staged.path, "new-link.txt"));
+
+    // Mutate the live host workspace after staging: host-only edits must not
+    // pollute diff() or extract() as guest changes.
+    await writeFile(
+      join(source, "src/nested/keep.bin"),
+      new Uint8Array([9, 9, 9, 9])
+    );
+    await writeFile(join(source, "host-only-edit.txt"), "host change");
 
     expect(
       await readFile(join(source, "README.md"), "utf8"),
@@ -157,6 +174,11 @@ describe("copy-on-write staging", () => {
     }
 
     await symlink(root, join(staged.path, "escape-dir"));
+    const withSymlinkDirDiff = await staged.diff();
+    expect(
+      withSymlinkDirDiff.added,
+      "diff records symlinked directory as symlink without enumerating outside target"
+    ).toEqual(["escape-dir", "new-link.txt", "src/new.ts"]);
     await expect(
       fullDiff.read("escape-dir/outside-secret.txt"),
       "diff.read rejects symlinked parent escaping root"

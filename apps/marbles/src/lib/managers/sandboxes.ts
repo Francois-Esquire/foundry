@@ -548,6 +548,17 @@ export class SandboxesManager implements Sandboxes {
         ? "none"
         : (overrideMountSource ?? mountSource(sandbox, dirs));
 
+    if (
+      persistent !== undefined &&
+      !("files" in sandbox) &&
+      sandbox.mount !== "none" &&
+      sandbox.access === "copy-on-write"
+    ) {
+      throw new Error(
+        'persistent sandbox cannot use access: "copy-on-write"; use access: "read-write" or "read-only", or a non-persistent sandbox template'
+      );
+    }
+
     if (persistent !== undefined) {
       return await this.#acquirePersistent(sandbox, containers, dirs, {
         key: persistent.key,

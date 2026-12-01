@@ -1,7 +1,9 @@
+import { realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { createNodeMcpClient } from "@foundry/agents/node";
 import { stopOrphans } from "@foundry/lib/node/orphans";
+import { stageCopyOnWrite } from "@foundry/sandbox/node";
 import { createModelsDevFeed } from "@foundry/usage/pricing";
 import { withWorkspaceDatabase } from "~/database/managed";
 import { installNodeContextRuntime } from "~/host/async-context";
@@ -26,6 +28,29 @@ import { FileRunOutputSink } from "~/state/output";
 
 installNodeContextRuntime();
 
+function resolveCanonicalSync(target: string): string {
+  const resolved = resolve(target);
+  let current = resolved;
+  for (;;) {
+    try {
+      const realAncestor = realpathSync(current);
+      const tail = relative(current, resolved);
+      return tail === "" ? realAncestor : join(realAncestor, tail);
+    } catch {
+      const parent = dirname(current);
+      if (parent === current) {
+        return resolved;
+      }
+      current = parent;
+    }
+  }
+}
+
+function isWithinPath(root: string, candidate: string): boolean {
+  const rel = relative(root, candidate);
+  return rel === "" || !(rel.startsWith("..") || isAbsolute(rel));
+}
+
 function withNodeDefaults(
   options: EngineOptions,
   state: string | undefined
@@ -38,6 +63,7 @@ function withNodeDefaults(
   const outputSink =
     options.outputSink ??
     (state === undefined ? undefined : new FileRunOutputSink(state));
+  const cowMounts = Engine.cowMountsFor(state, [options.root]);
   return {
     commandRunner,
     createMcpClient: createNodeMcpClient,
@@ -54,6 +80,8 @@ function withNodeDefaults(
       prepareGuest,
     },
     skills: skillResolver({ home, workspace: options.root }),
+    stageCopyOnWrite: (source, stageOptions) =>
+      stageCopyOnWrite(source, { ...stageOptions, stagingRoot: cowMounts }),
     stopOrphans,
     workspaces: localWorkspaces(options.git ?? {}),
     worktrees: Engine.worktreesFor(state),
@@ -70,6 +98,23 @@ function withNodeDefaults(
 export class Engine extends LibEngine {
   readonly #release: () => Promise<void>;
   #disposing: Promise<void> | undefined;
+
+  static cowMountsFor(
+    state: string | undefined,
+    excludedRoots: readonly string[] = []
+  ): string {
+    if (state !== undefined) {
+      const candidate = join(state, "cow-mounts");
+      const canonicalCandidate = resolveCanonicalSync(candidate);
+      const insideExcluded = excludedRoots.some((root) =>
+        isWithinPath(resolveCanonicalSync(root), canonicalCandidate)
+      );
+      if (!insideExcluded) {
+        return candidate;
+      }
+    }
+    return join(tmpdir(), "marbles-cow-mounts");
+  }
 
   static override worktreesFor(state: string | undefined): string {
     return join(state ?? join(tmpdir(), "marbles"), "worktrees");

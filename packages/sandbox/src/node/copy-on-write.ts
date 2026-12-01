@@ -5,14 +5,13 @@ import {
   lstat,
   mkdir,
   readdir,
-  readFile,
   readlink,
   realpath,
   rm,
   stat,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import { SandboxError } from "../errors";
 import { assertNotAborted } from "../sandbox-adapter";
@@ -27,13 +26,16 @@ import {
   compileExclusions,
   type StagedCopyOnWrite,
 } from "../transfer";
+import {
+  compareHandlesByContent,
+  hashHandleSha256,
+  isWithin,
+  openContainedFile,
+  readContainedDirectory,
+  readHandleBounded,
+} from "./safe-fs";
 
 const execFileAsync = promisify(execFile);
-
-function isWithin(root: string, candidate: string): boolean {
-  const rel = relative(root, candidate);
-  return rel === "" || !(rel.startsWith("..") || isAbsolute(rel));
-}
 
 async function resolveCanonicalPath(target: string): Promise<string> {
   const resolved = resolve(target);
@@ -63,6 +65,10 @@ function defaultCopyOnWriteStrategy(): CopyOnWriteStrategy {
   return "copy";
 }
 
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
+
 async function runCp(
   args: readonly string[],
   signal?: AbortSignal
@@ -72,52 +78,65 @@ async function runCp(
   });
 }
 
+function nativeClonePlan(
+  source: string,
+  destination: string
+):
+  | { readonly args: readonly string[]; readonly strategy: CopyOnWriteStrategy }
+  | undefined {
+  if (process.platform === "darwin") {
+    return {
+      args: ["-c", "-R", source, destination],
+      strategy: "clonefile",
+    };
+  }
+  if (process.platform === "linux") {
+    return {
+      args: ["--reflink=always", "-a", source, destination],
+      strategy: "reflink",
+    };
+  }
+  return undefined;
+}
+
+async function tryNativeCloneDirectory(
+  source: string,
+  destination: string,
+  signal?: AbortSignal
+): Promise<CopyOnWriteStrategy | undefined> {
+  const plan = nativeClonePlan(source, destination);
+  if (plan === undefined) {
+    return undefined;
+  }
+  try {
+    await runCp(plan.args, signal);
+    return plan.strategy;
+  } catch (error: unknown) {
+    assertNotAborted(signal, "copy-on-write staging was cancelled");
+    await rm(destination, { force: true, recursive: true }).catch(
+      () => undefined
+    );
+    if (isAbortError(error)) {
+      // biome-ignore lint/style/useErrorCause: SandboxError accepts ErrorOptions as its third argument.
+      throw new SandboxError(
+        "cancelled",
+        "copy-on-write staging was cancelled",
+        { cause: error }
+      );
+    }
+    return undefined;
+  }
+}
+
 async function cloneDirectory(
   source: string,
   destination: string,
   signal?: AbortSignal
 ): Promise<CopyOnWriteStrategy> {
   assertNotAborted(signal, "copy-on-write staging was cancelled");
-  if (process.platform === "darwin") {
-    try {
-      await runCp(["-c", "-R", source, destination], signal);
-      return "clonefile";
-    } catch (error: unknown) {
-      assertNotAborted(signal, "copy-on-write staging was cancelled");
-      await rm(destination, { force: true, recursive: true }).catch(
-        () => undefined
-      );
-      if (isAbortError(error)) {
-        // biome-ignore lint/style/useErrorCause: SandboxError accepts ErrorOptions as its third argument.
-        throw new SandboxError(
-          "cancelled",
-          "copy-on-write staging was cancelled",
-          {
-            cause: error,
-          }
-        );
-      }
-    }
-  } else if (process.platform === "linux") {
-    try {
-      await runCp(["--reflink=always", "-a", source, destination], signal);
-      return "reflink";
-    } catch (error: unknown) {
-      assertNotAborted(signal, "copy-on-write staging was cancelled");
-      await rm(destination, { force: true, recursive: true }).catch(
-        () => undefined
-      );
-      if (isAbortError(error)) {
-        // biome-ignore lint/style/useErrorCause: SandboxError accepts ErrorOptions as its third argument.
-        throw new SandboxError(
-          "cancelled",
-          "copy-on-write staging was cancelled",
-          {
-            cause: error,
-          }
-        );
-      }
-    }
+  const native = await tryNativeCloneDirectory(source, destination, signal);
+  if (native !== undefined) {
+    return native;
   }
   await cp(source, destination, {
     preserveTimestamps: true,
@@ -125,10 +144,6 @@ async function cloneDirectory(
     verbatimSymlinks: true,
   });
   return "copy";
-}
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
 }
 
 async function cloneEntry(
@@ -206,8 +221,45 @@ async function cloneFiltered(
 
 interface WalkedEntry {
   readonly kind: "file" | "symlink";
-  readonly mtimeNs: bigint;
   readonly size: bigint;
+}
+
+type ManifestEntry =
+  | { readonly kind: "file"; readonly sha256: string; readonly size: bigint }
+  | { readonly kind: "symlink"; readonly target: string };
+
+type StageBaseline =
+  | { readonly kind: "directory"; readonly path: string }
+  | {
+      readonly entries: ReadonlyMap<string, ManifestEntry>;
+      readonly kind: "manifest";
+    };
+
+function matchesIncludePrefixes(
+  rel: string,
+  prefixes: readonly string[] | undefined
+): boolean {
+  if (prefixes === undefined || prefixes.length === 0) {
+    return true;
+  }
+  return prefixes.some(
+    (prefix) => rel === prefix || rel.startsWith(`${prefix}/`)
+  );
+}
+
+function couldMatchIncludePrefixes(
+  dirRel: string,
+  prefixes: readonly string[] | undefined
+): boolean {
+  if (prefixes === undefined || prefixes.length === 0) {
+    return true;
+  }
+  return prefixes.some(
+    (prefix) =>
+      dirRel === prefix ||
+      dirRel.startsWith(`${prefix}/`) ||
+      prefix.startsWith(`${dirRel}/`)
+  );
 }
 
 async function walkTree(
@@ -219,51 +271,22 @@ async function walkTree(
   }
 ): Promise<Map<string, WalkedEntry>> {
   const result = new Map<string, WalkedEntry>();
-  const matchesInclude = (rel: string): boolean => {
-    const prefixes = options.includePrefixes;
-    if (prefixes === undefined || prefixes.length === 0) {
-      return true;
-    }
-    return prefixes.some(
-      (prefix) => rel === prefix || rel.startsWith(`${prefix}/`)
-    );
-  };
-  const couldMatchInclude = (dirRel: string): boolean => {
-    const prefixes = options.includePrefixes;
-    if (prefixes === undefined || prefixes.length === 0) {
-      return true;
-    }
-    return prefixes.some(
-      (prefix) =>
-        dirRel === prefix ||
-        dirRel.startsWith(`${prefix}/`) ||
-        prefix.startsWith(`${dirRel}/`)
-    );
-  };
 
   const recordEntry = async (rel: string, fullPath: string): Promise<void> => {
-    if (!matchesInclude(rel)) {
+    if (!matchesIncludePrefixes(rel, options.includePrefixes)) {
       return;
     }
     const info = await lstat(fullPath, { bigint: true });
     if (info.isSymbolicLink()) {
-      result.set(rel, {
-        kind: "symlink",
-        mtimeNs: info.mtimeNs,
-        size: info.size,
-      });
+      result.set(rel, { kind: "symlink", size: info.size });
     } else if (info.isFile()) {
-      result.set(rel, {
-        kind: "file",
-        mtimeNs: info.mtimeNs,
-        size: info.size,
-      });
+      result.set(rel, { kind: "file", size: info.size });
     }
   };
 
   const visit = async (currentRel: string, dirPath: string): Promise<void> => {
     assertNotAborted(options.signal, "copy-on-write diff was cancelled");
-    const entries = await readdir(dirPath, { withFileTypes: true });
+    const entries = await readContainedDirectory(root, dirPath);
     for (const entry of entries) {
       const rel =
         currentRel === "" ? entry.name : `${currentRel}/${entry.name}`;
@@ -272,7 +295,7 @@ async function walkTree(
       }
       const fullPath = join(dirPath, entry.name);
       if (entry.isDirectory()) {
-        if (couldMatchInclude(rel)) {
+        if (couldMatchIncludePrefixes(rel, options.includePrefixes)) {
           await visit(rel, fullPath);
         }
       } else {
@@ -285,46 +308,217 @@ async function walkTree(
   return result;
 }
 
-function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.byteLength !== b.byteLength) {
-    return false;
-  }
-  for (let i = 0; i < a.byteLength; i += 1) {
-    if (a[i] !== b[i]) {
-      return false;
+async function captureBaselineManifest(
+  workPath: string,
+  signal?: AbortSignal
+): Promise<ReadonlyMap<string, ManifestEntry>> {
+  const entries = await walkTree(workPath, {
+    isExcluded: () => false,
+    ...(signal === undefined ? {} : { signal }),
+  });
+  const manifest = new Map<string, ManifestEntry>();
+  for (const [rel, entry] of entries) {
+    assertNotAborted(signal, "copy-on-write staging was cancelled");
+    if (entry.kind === "symlink") {
+      manifest.set(rel, {
+        kind: "symlink",
+        target: await readlink(join(workPath, rel)),
+      });
+    } else {
+      const handle = await openContainedFile(workPath, rel);
+      try {
+        manifest.set(rel, {
+          kind: "file",
+          sha256: await hashHandleSha256(handle, signal),
+          size: entry.size,
+        });
+      } finally {
+        await handle.close().catch(() => undefined);
+      }
     }
   }
-  return true;
+  return manifest;
 }
 
-async function entryModified(
+async function captureStageBaseline(
+  workPath: string,
+  basePath: string,
+  strategy: CopyOnWriteStrategy,
+  signal?: AbortSignal
+): Promise<StageBaseline> {
+  if (strategy === "clonefile" || strategy === "reflink") {
+    const native = await tryNativeCloneDirectory(workPath, basePath, signal);
+    if (native !== undefined) {
+      return { kind: "directory", path: basePath };
+    }
+  }
+  return {
+    entries: await captureBaselineManifest(workPath, signal),
+    kind: "manifest",
+  };
+}
+
+async function directoryEntryModified(
   rel: string,
-  sourceRoot: string,
-  stagedRoot: string,
-  src: WalkedEntry,
-  dst: WalkedEntry
+  baseRoot: string,
+  workRoot: string,
+  baseEntry: WalkedEntry,
+  workEntry: WalkedEntry,
+  signal?: AbortSignal
 ): Promise<boolean> {
-  if (src.kind !== dst.kind) {
+  if (baseEntry.kind !== workEntry.kind) {
     return true;
   }
-  if (src.kind === "symlink") {
+  if (baseEntry.kind === "symlink") {
     const [a, b] = await Promise.all([
-      readlink(join(sourceRoot, rel)),
-      readlink(join(stagedRoot, rel)),
+      readlink(join(baseRoot, rel)),
+      readlink(join(workRoot, rel)),
     ]);
     return a !== b;
   }
-  if (src.size !== dst.size) {
+  if (baseEntry.size !== workEntry.size) {
     return true;
   }
-  if (src.mtimeNs === dst.mtimeNs) {
-    return false;
-  }
-  const [a, b] = await Promise.all([
-    readFile(join(sourceRoot, rel)),
-    readFile(join(stagedRoot, rel)),
+  const [baseHandle, workHandle] = await Promise.all([
+    openContainedFile(baseRoot, rel),
+    openContainedFile(workRoot, rel),
   ]);
-  return !bytesEqual(a, b);
+  try {
+    return !(await compareHandlesByContent(baseHandle, workHandle, signal));
+  } finally {
+    await Promise.all([
+      baseHandle.close().catch(() => undefined),
+      workHandle.close().catch(() => undefined),
+    ]);
+  }
+}
+
+async function manifestEntryModified(
+  rel: string,
+  workRoot: string,
+  baseEntry: ManifestEntry,
+  workEntry: WalkedEntry,
+  signal?: AbortSignal
+): Promise<boolean> {
+  if (baseEntry.kind !== workEntry.kind) {
+    return true;
+  }
+  if (baseEntry.kind === "symlink") {
+    return (await readlink(join(workRoot, rel))) !== baseEntry.target;
+  }
+  if (baseEntry.size !== workEntry.size) {
+    return true;
+  }
+  const handle = await openContainedFile(workRoot, rel);
+  try {
+    return (await hashHandleSha256(handle, signal)) !== baseEntry.sha256;
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+}
+
+interface DiffWalkOptions {
+  readonly includePrefixes?: readonly string[];
+  readonly isExcluded: (relativePath: string) => boolean;
+  readonly signal?: AbortSignal;
+}
+
+interface DiffSets {
+  readonly added: string[];
+  readonly deleted: string[];
+  readonly modified: string[];
+  readonly stagedEntries: ReadonlyMap<string, WalkedEntry>;
+}
+
+async function diffAgainstDirectory(
+  baseRoot: string,
+  workPath: string,
+  options: DiffWalkOptions
+): Promise<DiffSets> {
+  const [baseEntries, stagedEntries] = await Promise.all([
+    walkTree(baseRoot, options),
+    walkTree(workPath, options),
+  ]);
+  const added: string[] = [];
+  const modified: string[] = [];
+  const deleted: string[] = [];
+  for (const [rel, stagedEntry] of stagedEntries) {
+    assertNotAborted(options.signal, "copy-on-write diff was cancelled");
+    const baseEntry = baseEntries.get(rel);
+    if (baseEntry === undefined) {
+      added.push(rel);
+    } else if (
+      await directoryEntryModified(
+        rel,
+        baseRoot,
+        workPath,
+        baseEntry,
+        stagedEntry,
+        options.signal
+      )
+    ) {
+      modified.push(rel);
+    }
+  }
+  for (const rel of baseEntries.keys()) {
+    if (!stagedEntries.has(rel)) {
+      deleted.push(rel);
+    }
+  }
+  return { added, deleted, modified, stagedEntries };
+}
+
+async function diffAgainstManifest(
+  manifest: ReadonlyMap<string, ManifestEntry>,
+  workPath: string,
+  options: DiffWalkOptions
+): Promise<DiffSets> {
+  const stagedEntries = await walkTree(workPath, options);
+  const baseEntries = new Map<string, ManifestEntry>();
+  for (const [rel, entry] of manifest) {
+    if (
+      !options.isExcluded(rel) &&
+      matchesIncludePrefixes(rel, options.includePrefixes)
+    ) {
+      baseEntries.set(rel, entry);
+    }
+  }
+  const added: string[] = [];
+  const modified: string[] = [];
+  const deleted: string[] = [];
+  for (const [rel, stagedEntry] of stagedEntries) {
+    assertNotAborted(options.signal, "copy-on-write diff was cancelled");
+    const baseEntry = baseEntries.get(rel);
+    if (baseEntry === undefined) {
+      added.push(rel);
+    } else if (
+      await manifestEntryModified(
+        rel,
+        workPath,
+        baseEntry,
+        stagedEntry,
+        options.signal
+      )
+    ) {
+      modified.push(rel);
+    }
+  }
+  for (const rel of baseEntries.keys()) {
+    if (!stagedEntries.has(rel)) {
+      deleted.push(rel);
+    }
+  }
+  return { added, deleted, modified, stagedEntries };
+}
+
+function computeDiffSets(
+  baseline: StageBaseline,
+  workPath: string,
+  options: DiffWalkOptions
+): Promise<DiffSets> {
+  return baseline.kind === "directory"
+    ? diffAgainstDirectory(baseline.path, workPath, options)
+    : diffAgainstManifest(baseline.entries, workPath, options);
 }
 
 export async function stageCopyOnWrite(
@@ -360,22 +554,32 @@ export async function stageCopyOnWrite(
       "copy-on-write stagingRoot cannot be inside the source directory"
     );
   }
-  const stagedPath = join(resolvedStagingRoot, `cow-${randomUUID()}`);
+  const stageContainerDir = join(resolvedStagingRoot, `cow-${randomUUID()}`);
+  const workPath = join(stageContainerDir, "work");
+  const basePath = join(stageContainerDir, "base");
 
   const exclude = options?.exclude;
   let strategy: CopyOnWriteStrategy;
+  let baseline: StageBaseline;
   try {
+    await mkdir(stageContainerDir, { recursive: true });
     strategy =
       exclude !== undefined && exclude.length > 0
         ? await cloneFiltered(
             source,
-            stagedPath,
+            workPath,
             compileExclusions(exclude),
             options?.signal
           )
-        : await cloneDirectory(source, stagedPath, options?.signal);
+        : await cloneDirectory(source, workPath, options?.signal);
+    baseline = await captureStageBaseline(
+      workPath,
+      basePath,
+      strategy,
+      options?.signal
+    );
   } catch (error: unknown) {
-    await rm(stagedPath, { force: true, recursive: true }).catch(
+    await rm(stageContainerDir, { force: true, recursive: true }).catch(
       () => undefined
     );
     throw error;
@@ -391,31 +595,36 @@ export async function stageCopyOnWrite(
     }
   };
 
-  const readStagedFile = async (relativePath: string): Promise<Uint8Array> => {
+  const readStagedFile = async (
+    relativePath: string,
+    readOptions?: {
+      readonly maxBytes?: number;
+      readonly onLimitExceeded?: (bytes: number) => SandboxError;
+      readonly signal?: AbortSignal;
+    }
+  ): Promise<Uint8Array> => {
     assertNotDisposed();
-    const safe = assertSafeRelativePath(relativePath);
-    const full = resolve(stagedPath, safe);
-    if (!isWithin(stagedPath, full)) {
-      throw new SandboxError(
-        "invalid_contract",
-        `path escapes copy-on-write root: ${JSON.stringify(relativePath)}`
-      );
+    const handle = await openContainedFile(workPath, relativePath);
+    try {
+      return await readHandleBounded(handle, {
+        cancelMessage: "copy-on-write read was cancelled",
+        ...(readOptions?.maxBytes === undefined
+          ? {}
+          : { maxBytes: readOptions.maxBytes }),
+        onLimitExceeded:
+          readOptions?.onLimitExceeded ??
+          ((bytes) =>
+            new SandboxError(
+              "invalid_contract",
+              `copy-on-write read size (${String(bytes)} bytes) exceeds maxBytes limit (${String(readOptions?.maxBytes)})`
+            )),
+        ...(readOptions?.signal === undefined
+          ? {}
+          : { signal: readOptions.signal }),
+      });
+    } finally {
+      await handle.close().catch(() => undefined);
     }
-    const info = await lstat(full);
-    if (!info.isFile()) {
-      throw new SandboxError(
-        "invalid_contract",
-        `path is not a regular file: ${JSON.stringify(relativePath)}`
-      );
-    }
-    const realFile = await realpath(full);
-    if (!isWithin(stagedPath, realFile)) {
-      throw new SandboxError(
-        "invalid_contract",
-        `path escapes copy-on-write root: ${JSON.stringify(relativePath)}`
-      );
-    }
-    return new Uint8Array(await readFile(realFile));
   };
 
   return Object.freeze({
@@ -428,107 +637,79 @@ export async function stageCopyOnWrite(
       ];
       const isExcluded = compileExclusions(combinedExcludes);
       const includePrefixes = diffOptions?.include?.map(assertSafeRelativePath);
-      const walkOpts = {
-        ...(includePrefixes === undefined ? {} : { includePrefixes }),
-        isExcluded,
-        ...(diffOptions?.signal === undefined
-          ? {}
-          : { signal: diffOptions.signal }),
-      };
-      const [sourceEntries, stagedEntries] = await Promise.all([
-        walkTree(source, walkOpts),
-        walkTree(stagedPath, walkOpts),
-      ]);
-
-      const added: string[] = [];
-      const modified: string[] = [];
-      const deleted: string[] = [];
-
-      for (const [rel, stagedEntry] of stagedEntries) {
-        assertNotAborted(
-          diffOptions?.signal,
-          "copy-on-write diff was cancelled"
-        );
-        const sourceEntry = sourceEntries.get(rel);
-        if (sourceEntry === undefined) {
-          added.push(rel);
-        } else if (
-          await entryModified(rel, source, stagedPath, sourceEntry, stagedEntry)
-        ) {
-          modified.push(rel);
+      const { added, deleted, modified, stagedEntries } = await computeDiffSets(
+        baseline,
+        workPath,
+        {
+          ...(includePrefixes === undefined ? {} : { includePrefixes }),
+          isExcluded,
+          ...(diffOptions?.signal === undefined
+            ? {}
+            : { signal: diffOptions.signal }),
         }
-      }
-      for (const rel of sourceEntries.keys()) {
-        if (!stagedEntries.has(rel)) {
-          deleted.push(rel);
-        }
-      }
+      );
 
       added.sort();
       modified.sort();
       deleted.sort();
 
       const changed = [...added, ...modified].sort();
-      return Object.freeze({
-        added: Object.freeze(added),
-        deleted: Object.freeze(deleted),
-        async extract(
-          extractOptions?: CopyOnWriteExtractOptions
-        ): Promise<Readonly<Record<string, Uint8Array>>> {
-          assertNotDisposed();
-          assertPositiveLimit("maxFiles", extractOptions?.maxFiles);
-          assertPositiveLimit("maxBytes", extractOptions?.maxBytes);
+      const filesToExtract = changed.filter(
+        (rel) => stagedEntries.get(rel)?.kind === "file"
+      );
+      const extractChanged = async (
+        extractOptions?: CopyOnWriteExtractOptions
+      ): Promise<Readonly<Record<string, Uint8Array>>> => {
+        assertNotDisposed();
+        assertPositiveLimit("maxFiles", extractOptions?.maxFiles);
+        assertPositiveLimit("maxBytes", extractOptions?.maxBytes);
+        assertNotAborted(
+          extractOptions?.signal,
+          "copy-on-write extract was cancelled"
+        );
+        const maxFiles = extractOptions?.maxFiles;
+        if (maxFiles !== undefined && filesToExtract.length > maxFiles) {
+          throw new SandboxError(
+            "invalid_contract",
+            `copy-on-write extract file count (${String(filesToExtract.length)}) exceeds maxFiles limit (${String(maxFiles)})`,
+            { details: { count: filesToExtract.length, maxFiles } }
+          );
+        }
+        const extracted: Record<string, Uint8Array> = {};
+        let totalBytes = 0;
+        const maxBytes = extractOptions?.maxBytes;
+        for (const rel of filesToExtract) {
           assertNotAborted(
             extractOptions?.signal,
             "copy-on-write extract was cancelled"
           );
-          const filesToRead: string[] = [];
-          for (const rel of changed) {
-            const entry = stagedEntries.get(rel);
-            if (entry?.kind === "file") {
-              filesToRead.push(rel);
-            }
-          }
-          if (
-            extractOptions?.maxFiles !== undefined &&
-            filesToRead.length > extractOptions.maxFiles
-          ) {
-            throw new SandboxError(
-              "invalid_contract",
-              `copy-on-write extract file count (${String(filesToRead.length)}) exceeds maxFiles limit (${String(extractOptions.maxFiles)})`,
-              {
-                details: {
-                  count: filesToRead.length,
-                  maxFiles: extractOptions.maxFiles,
-                },
-              }
-            );
-          }
-          const extracted: Record<string, Uint8Array> = {};
-          let totalBytes = 0;
-          for (const rel of filesToRead) {
-            assertNotAborted(
-              extractOptions?.signal,
-              "copy-on-write extract was cancelled"
-            );
-            const bytes = await readStagedFile(rel);
-            totalBytes += bytes.byteLength;
-            if (
-              extractOptions?.maxBytes !== undefined &&
-              totalBytes > extractOptions.maxBytes
-            ) {
-              throw new SandboxError(
+          const remaining =
+            maxBytes === undefined ? undefined : maxBytes - totalBytes;
+          const bytes = await readStagedFile(rel, {
+            ...(remaining === undefined ? {} : { maxBytes: remaining }),
+            onLimitExceeded: (fileBytes) =>
+              new SandboxError(
                 "invalid_contract",
-                `copy-on-write extract size (${String(totalBytes)} bytes) exceeds maxBytes limit (${String(extractOptions.maxBytes)})`,
-                { details: { maxBytes: extractOptions.maxBytes, totalBytes } }
-              );
-            }
-            extracted[rel] = bytes;
-          }
-          return Object.freeze(extracted);
-        },
+                `copy-on-write extract size (${String(totalBytes + fileBytes)} bytes) exceeds maxBytes limit (${String(maxBytes)})`,
+                {
+                  details: { maxBytes, totalBytes: totalBytes + fileBytes },
+                }
+              ),
+            ...(extractOptions?.signal === undefined
+              ? {}
+              : { signal: extractOptions.signal }),
+          });
+          totalBytes += bytes.byteLength;
+          extracted[rel] = bytes;
+        }
+        return Object.freeze(extracted);
+      };
+      return Object.freeze({
+        added: Object.freeze(added),
+        deleted: Object.freeze(deleted),
+        extract: extractChanged,
         modified: Object.freeze(modified),
-        read: readStagedFile,
+        read: (relativePath: string) => readStagedFile(relativePath),
       });
     },
     async dispose(): Promise<void> {
@@ -536,9 +717,9 @@ export async function stageCopyOnWrite(
         return;
       }
       disposed = true;
-      await rm(stagedPath, { force: true, recursive: true });
+      await rm(stageContainerDir, { force: true, recursive: true });
     },
-    path: stagedPath,
+    path: workPath,
     source,
     strategy,
   });

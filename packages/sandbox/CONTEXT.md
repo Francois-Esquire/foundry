@@ -59,7 +59,8 @@ _Avoid_: hostPort, portMapping
 External storage attached at a container path—such as a `read-only` or
 `read-write` host directory, a driver-managed persistent volume, or a host
 `copy-on-write` staged shallow copy that keeps the original host tree untouched
-while exposing changed-file diffing and extraction.
+while exposing changed-file diffing and extraction against the staging-time
+baseline.
 _Avoid_: copy, upload, volume (as a synonym for every mount)
 
 **Transfer**:

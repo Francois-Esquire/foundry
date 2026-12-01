@@ -9,6 +9,7 @@ import {
   mkdtemp,
   readFile,
   rm,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -638,6 +639,39 @@ describe("directory archive transfer", () => {
         }),
         "fallback transferDirectoryIn enforces maxBytes"
       ).rejects.toMatchObject({ code: "invalid_contract" });
+      await expect(
+        sandbox.files.copyOut("limited"),
+        "maxBytes failure writes no files to sandbox"
+      ).rejects.toThrow();
+
+      const outsideDir = join(root, "outside-dir");
+      const outsideFile = join(root, "outside-file.txt");
+      await mkdir(outsideDir, { recursive: true });
+      await writeFile(outsideFile, "untouched");
+
+      const symlinkDirOut = join(root, "out-symlink-dir");
+      await mkdir(symlinkDirOut, { recursive: true });
+      await symlink(outsideDir, join(symlinkDirOut, "nested"));
+      await expect(
+        transferDirectoryOut(sandbox, "app", symlinkDirOut),
+        "fallback transferDirectoryOut rejects pre-existing symlinked subdirectory"
+      ).rejects.toMatchObject({ code: "invalid_contract" });
+      await expect(
+        lstat(join(outsideDir, "data.bin")),
+        "symlinked subdirectory target was not written"
+      ).rejects.toThrow();
+
+      const symlinkFileOut = join(root, "out-symlink-file");
+      await mkdir(symlinkFileOut, { recursive: true });
+      await symlink(outsideFile, join(symlinkFileOut, "hello.txt"));
+      await expect(
+        transferDirectoryOut(sandbox, "app", symlinkFileOut),
+        "fallback transferDirectoryOut rejects pre-existing symlinked destination file"
+      ).rejects.toMatchObject({ code: "invalid_contract" });
+      expect(
+        await readFile(outsideFile, "utf8"),
+        "symlinked leaf target remained untouched"
+      ).toBe("untouched");
 
       await expect(
         transferDirectoryOut(sandbox, "app", join(root, "out-maxfiles"), {
@@ -654,4 +688,63 @@ describe("directory archive transfer", () => {
       ).rejects.toMatchObject({ code: "invalid_contract" });
     }
   );
+
+  it("pauses streaming archive writes when destination stdin signals backpressure", async () => {
+    const root = await makeTempDir("sandbox-tar-backpressure-");
+    const hostSrc = join(root, "host-src");
+    const guestWorkdir = join(root, "guest-work");
+    await mkdir(hostSrc, { recursive: true });
+    await mkdir(guestWorkdir, { recursive: true });
+    await writeFile(join(hostSrc, "payload.bin"), randomBytes(256 * 1024));
+
+    let backpressureWaits = 0;
+    let writesWhilePaused = 0;
+    let paused = false;
+
+    const driver = createFakeDriver({
+      spawn: (command, options) => {
+        const inner = spawnLocalProcess(command, options.signal);
+        const rawStdin = inner.stdin as unknown as NodeJS.WritableStream & {
+          write: (chunk: string | Uint8Array) => boolean;
+        };
+        const originalWrite = rawStdin.write.bind(rawStdin);
+        let first = true;
+        rawStdin.write = (chunk: string | Uint8Array): boolean => {
+          if (paused) {
+            writesWhilePaused += 1;
+          }
+          originalWrite(chunk);
+          if (first) {
+            first = false;
+            paused = true;
+            backpressureWaits += 1;
+            setTimeout(() => {
+              paused = false;
+              rawStdin.emit("drain");
+            }, 15);
+            return false;
+          }
+          return true;
+        };
+        return inner;
+      },
+    });
+    const containers = createContainers({
+      driver,
+      instanceLabel: "tar-backpressure",
+    });
+    onTestFinished(() => containers.shutdown());
+    const container = await containers.start({});
+
+    await transferDirectoryIn(container, hostSrc, guestWorkdir);
+    expect(backpressureWaits, "backpressure path exercised").toBe(1);
+    expect(
+      writesWhilePaused,
+      "producer paused while stdin waited for drain"
+    ).toBe(0);
+    expect(
+      (await readFile(join(guestWorkdir, "payload.bin"))).byteLength,
+      "full payload extracted cleanly after drain"
+    ).toBe(256 * 1024);
+  });
 });

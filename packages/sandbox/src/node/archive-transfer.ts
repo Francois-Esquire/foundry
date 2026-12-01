@@ -1,24 +1,26 @@
 import { spawn } from "node:child_process";
-import {
-  lstat,
-  mkdir,
-  readdir,
-  readFile,
-  realpath,
-  stat,
-  writeFile,
-} from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { lstat, mkdir, realpath, stat } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import type { Container } from "../containers/contracts";
 import { SandboxError } from "../errors";
 import { normalizeSandboxPath } from "../path";
-import type { Sandbox, SandboxProcessesFacet } from "../sandbox";
+import type {
+  Sandbox,
+  SandboxProcessesFacet,
+  SandboxWritable,
+} from "../sandbox";
 import { assertNotAborted } from "../sandbox-adapter";
 import {
   assertPositiveLimit,
   assertSafeRelativePath,
   compileExclusions,
 } from "../transfer";
+import {
+  openContainedFile,
+  readContainedDirectory,
+  readHandleBounded,
+  writeContainedFile,
+} from "./safe-fs";
 
 export interface ArchiveTransferOptions {
   readonly concurrency?: number;
@@ -32,9 +34,9 @@ type TransferableSandbox = Sandbox & {
   readonly processes?: SandboxProcessesFacet;
 };
 
-function isWithin(root: string, candidate: string): boolean {
-  const rel = relative(root, candidate);
-  return rel === "" || !(rel.startsWith("..") || isAbsolute(rel));
+interface DrainableWritable extends SandboxWritable {
+  off?(event: string, listener: (...args: unknown[]) => void): unknown;
+  once?(event: string, listener: (...args: unknown[]) => void): unknown;
 }
 
 async function drainText(stream: AsyncIterable<Uint8Array>): Promise<string> {
@@ -63,6 +65,52 @@ function tarExcludeArgs(patterns: readonly string[] | undefined): string[] {
   return args;
 }
 
+async function writeWithBackpressure(
+  stream: DrainableWritable,
+  chunk: Uint8Array,
+  signal?: AbortSignal
+): Promise<void> {
+  assertNotAborted(signal, "archive transfer was cancelled");
+  if (stream.write(chunk) || stream.destroyed) {
+    return;
+  }
+  if (typeof stream.once !== "function" || typeof stream.off !== "function") {
+    return;
+  }
+  const addOnce = stream.once.bind(stream);
+  const remove = stream.off.bind(stream);
+  await new Promise<void>((resolveDrain, rejectDrain) => {
+    const cleanup = (): void => {
+      remove("drain", onDone);
+      remove("close", onDone);
+      remove("error", onError);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const onDone = (): void => {
+      cleanup();
+      resolveDrain();
+    };
+    const onError = (error: unknown): void => {
+      cleanup();
+      rejectDrain(error);
+    };
+    const onAbort = (): void => {
+      cleanup();
+      rejectDrain(
+        new SandboxError("cancelled", "archive transfer was cancelled")
+      );
+    };
+    addOnce("drain", onDone);
+    addOnce("close", onDone);
+    addOnce("error", onError);
+    if (signal?.aborted === true) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 async function collectHostFiles(
   root: string,
   options?: ArchiveTransferOptions
@@ -76,7 +124,7 @@ async function collectHostFiles(
 
   const recordFile = async (rel: string, fullPath: string): Promise<void> => {
     const info = await lstat(fullPath);
-    if (!info.isFile()) {
+    if (!info.isFile() || info.isSymbolicLink()) {
       return;
     }
     count += 1;
@@ -87,21 +135,39 @@ async function collectHostFiles(
         { details: { count, maxFiles: options.maxFiles } }
       );
     }
-    const bytes = new Uint8Array(await readFile(fullPath));
-    totalBytes += bytes.byteLength;
-    if (options?.maxBytes !== undefined && totalBytes > options.maxBytes) {
-      throw new SandboxError(
-        "invalid_contract",
-        `transferDirectoryIn size (${String(totalBytes)} bytes) exceeds maxBytes limit (${String(options.maxBytes)})`,
-        { details: { maxBytes: options.maxBytes, totalBytes } }
-      );
+    const remaining =
+      options?.maxBytes === undefined
+        ? undefined
+        : options.maxBytes - totalBytes;
+    const handle = await openContainedFile(root, rel);
+    let bytes: Uint8Array;
+    try {
+      bytes = await readHandleBounded(handle, {
+        cancelMessage: "archive transfer was cancelled",
+        ...(remaining === undefined ? {} : { maxBytes: remaining }),
+        onLimitExceeded: (fileBytes) =>
+          new SandboxError(
+            "invalid_contract",
+            `transferDirectoryIn size (${String(totalBytes + fileBytes)} bytes) exceeds maxBytes limit (${String(options?.maxBytes)})`,
+            {
+              details: {
+                maxBytes: options?.maxBytes,
+                totalBytes: totalBytes + fileBytes,
+              },
+            }
+          ),
+        ...(options?.signal === undefined ? {} : { signal: options.signal }),
+      });
+    } finally {
+      await handle.close().catch(() => undefined);
     }
+    totalBytes += bytes.byteLength;
     files[rel] = bytes;
   };
 
   const visit = async (currentRel: string, dirPath: string): Promise<void> => {
     assertNotAborted(options?.signal, "archive transfer was cancelled");
-    const entries = await readdir(dirPath, { withFileTypes: true });
+    const entries = await readContainedDirectory(root, dirPath);
     for (const entry of entries) {
       const rel =
         currentRel === "" ? entry.name : `${currentRel}/${entry.name}`;
@@ -210,7 +276,7 @@ async function streamTarIn(
           { details: { maxBytes: options.maxBytes, totalBytes } }
         );
       }
-      guestTar.stdin.write(bytes);
+      await writeWithBackpressure(guestTar.stdin, bytes, signal);
     }
     guestTar.stdin.end();
   } catch (error: unknown) {
@@ -323,7 +389,7 @@ async function streamTarOut(
           { details: { maxBytes: options.maxBytes, totalBytes } }
         );
       }
-      hostTar.stdin.write(chunk);
+      await writeWithBackpressure(hostTar.stdin, chunk, signal);
     }
     hostTar.stdin.end();
   } catch (error: unknown) {
@@ -450,15 +516,7 @@ export async function transferDirectoryOut(
       ? guestPath.slice(prefix.length)
       : guestPath.replace(LEADING_SLASHES, "");
     const safeRel = assertSafeRelativePath(rel);
-    const outPath = resolve(resolvedDest, safeRel);
-    if (!isWithin(resolvedDest, outPath)) {
-      throw new SandboxError(
-        "invalid_contract",
-        `extracted path escapes destination directory: ${guestPath}`
-      );
-    }
-    await mkdir(dirname(outPath), { recursive: true });
-    await writeFile(outPath, bytes);
+    await writeContainedFile(resolvedDest, safeRel, bytes);
   }
 }
 
