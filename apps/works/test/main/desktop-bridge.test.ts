@@ -1,9 +1,11 @@
 import {
   access,
+  chmod,
   mkdtemp,
   readdir,
   readFile,
   rm,
+  stat,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -474,6 +476,9 @@ describe("DesktopBridge and works.desktop.* capabilities", () => {
       saved: true,
     });
     expect(await readFile(savePath, "utf8")).toBe("hello disk");
+    if (process.platform !== "win32") {
+      await chmod(savePath, 0o600);
+    }
     const overwritten = await bridge.dialogs?.save({
       contentBase64: Buffer.from("updated disk", "utf8").toString("base64"),
       suggestedName: "exported.bin",
@@ -485,6 +490,9 @@ describe("DesktopBridge and works.desktop.* capabilities", () => {
       saved: true,
     });
     expect(await readFile(savePath, "utf8")).toBe("updated disk");
+    if (process.platform !== "win32") {
+      expect((await stat(savePath)).mode % 0o1000).toBe(0o600);
+    }
     expect(
       (await readdir(dir)).filter((entry) => entry.startsWith(".works-save-"))
     ).toEqual([]);

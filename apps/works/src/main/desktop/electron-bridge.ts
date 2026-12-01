@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { open, rename, unlink, writeFile } from "node:fs/promises";
+import { chmod, open, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { withAbort } from "@foundry/lib/abort";
 import {
@@ -166,6 +166,11 @@ async function writeFileAtomically(
   signal?: AbortSignal
 ): Promise<void> {
   assertNotAborted(signal);
+  const existingMode = await stat(filePath).then(
+    (info) => info.mode % 0o1000,
+    () => undefined
+  );
+  assertNotAborted(signal);
   const tempPath = path.join(
     path.dirname(filePath),
     `.works-save-${randomUUID()}.tmp`
@@ -174,9 +179,14 @@ async function writeFileAtomically(
   try {
     await writeFile(tempPath, bytes, {
       flag: "wx",
+      mode: 0o600,
       ...(signal === undefined ? {} : { signal }),
     });
     assertNotAborted(signal);
+    if (existingMode !== undefined) {
+      await chmod(tempPath, existingMode);
+      assertNotAborted(signal);
+    }
     await rename(tempPath, filePath);
     committed = true;
   } catch (error) {
