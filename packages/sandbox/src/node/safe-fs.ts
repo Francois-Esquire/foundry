@@ -232,15 +232,19 @@ export async function openContainedWriteFile(
   try {
     handle = await open(
       full,
-      // biome-ignore lint/suspicious/noBitwiseOperators: POSIX open flags require a bitmask to reject symlinks on write without truncating before containment verification.
-      constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW,
+      // biome-ignore lint/suspicious/noBitwiseOperators: POSIX open flags require a bitmask to reject symlinks and readerless FIFOs on write without truncating before containment verification.
+      constants.O_WRONLY |
+        constants.O_CREAT |
+        constants.O_NOFOLLOW |
+        constants.O_NONBLOCK,
       mode
     );
   } catch (error: unknown) {
     if (
       hasErrorCode(error, "ELOOP") ||
       hasErrorCode(error, "EISDIR") ||
-      hasErrorCode(error, "ENOTDIR")
+      hasErrorCode(error, "ENOTDIR") ||
+      hasErrorCode(error, "ENXIO")
     ) {
       // biome-ignore lint/style/useErrorCause: SandboxError accepts ErrorOptions as its third argument.
       throw new SandboxError(

@@ -23,6 +23,8 @@ const TRAILING_NULS = /\0+$/;
 const LEADING_DOT_SLASH = /^(?:\.\/)+/;
 const TRAILING_SLASHES = /\/+$/;
 const TRAILING_NEWLINE = /\n$/;
+const STRICT_OCTAL = /^[0-7]+$/;
+const STRICT_DECIMAL_INT = /^\d+$/;
 
 const utf8Decoder = new TextDecoder();
 
@@ -65,6 +67,12 @@ function readTarOctal(
     let value = 0;
     for (let i = 1; i < length; i += 1) {
       value = value * 256 + (block[start + i] ?? 0);
+      if (!Number.isSafeInteger(value)) {
+        throw new SandboxError(
+          "invalid_contract",
+          "tar base-256 numeric field exceeds safe integer range"
+        );
+      }
     }
     return { present: true, value };
   }
@@ -74,14 +82,49 @@ function readTarOctal(
   if (raw.length === 0) {
     return { present: false, value: 0 };
   }
+  if (!STRICT_OCTAL.test(raw)) {
+    throw new SandboxError(
+      "invalid_contract",
+      `invalid tar octal field: ${JSON.stringify(raw)}`
+    );
+  }
   const parsed = Number.parseInt(raw, 8);
-  if (!Number.isFinite(parsed) || parsed < 0) {
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
     throw new SandboxError(
       "invalid_contract",
       `invalid tar octal field: ${JSON.stringify(raw)}`
     );
   }
   return { present: true, value: parsed };
+}
+
+function resolveEntrySize(
+  headerSize: number,
+  paxSizeRaw: string | undefined
+): number {
+  if (paxSizeRaw === undefined) {
+    if (!Number.isSafeInteger(headerSize) || headerSize < 0) {
+      throw new SandboxError(
+        "invalid_contract",
+        `invalid tar entry size: ${String(headerSize)}`
+      );
+    }
+    return headerSize;
+  }
+  if (!STRICT_DECIMAL_INT.test(paxSizeRaw)) {
+    throw new SandboxError(
+      "invalid_contract",
+      `invalid PAX size header: ${JSON.stringify(paxSizeRaw)}`
+    );
+  }
+  const parsed = Number(paxSizeRaw);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    throw new SandboxError(
+      "invalid_contract",
+      `PAX size header exceeds safe integer range: ${JSON.stringify(paxSizeRaw)}`
+    );
+  }
+  return parsed;
 }
 
 function verifyTarChecksum(block: Uint8Array): void {
@@ -359,12 +402,7 @@ function resolveEffectiveHeader(
 ): { readonly mode: number; readonly path: string; readonly size: number } {
   const mergedPax = { ...state.globalPax, ...state.nextPax };
   const rawName = mergedPax.path ?? state.pendingLongName ?? header.name;
-  const paxSize =
-    mergedPax.size === undefined ? undefined : Number(mergedPax.size);
-  const size =
-    paxSize !== undefined && Number.isFinite(paxSize) && paxSize >= 0
-      ? paxSize
-      : header.size;
+  const size = resolveEntrySize(header.size, mergedPax.size);
   state.nextPax = {};
   state.pendingLongName = undefined;
   // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode mask strips setuid/setgid/sticky and caps permissions at 0o755.
@@ -658,6 +696,8 @@ export async function extractGzipTarStream(
       throw error;
     }
   })();
+  // Always observe rejections so early consumer exits never produce an unhandled rejection.
+  pumpSource.catch(() => undefined);
 
   const onAbort = (): void => {
     gunzip.destroy(
@@ -684,7 +724,10 @@ export async function extractGzipTarStream(
       queue.push(bytes);
       await drainExtractQueue(queue, destRoot, state, options);
     }
-    if (state.phase !== "eof" && state.phase !== "header") {
+    if (
+      (state.phase !== "eof" && state.phase !== "header") ||
+      (state.phase === "header" && queue.length > 0)
+    ) {
       throw new SandboxError("invalid_contract", "truncated tar archive");
     }
     await applyDirectoryModes(destRoot, state.dirModes);
@@ -698,7 +741,9 @@ export async function extractGzipTarStream(
       await state.activeFile.close().catch(() => undefined);
       state.activeFile = undefined;
     }
-    await pumpSource.catch(() => undefined);
+    if (extractError === undefined && !options.signal?.aborted) {
+      await pumpSource.catch(() => undefined);
+    }
   }
   if (extractError !== undefined) {
     throw extractError;
@@ -741,11 +786,7 @@ function stepCounterHeader(
   }
   const merged = { ...state.globalPax, ...state.nextPax };
   state.nextPax = {};
-  const paxSize = merged.size === undefined ? undefined : Number(merged.size);
-  const size =
-    paxSize !== undefined && Number.isFinite(paxSize) && paxSize >= 0
-      ? paxSize
-      : header.size;
+  const size = resolveEntrySize(header.size, merged.size);
   if (header.typeFlag === "0") {
     state.fileCount += 1;
     assertTransferLimits(
@@ -757,6 +798,14 @@ function stepCounterHeader(
     state.remaining = size;
     state.phase = state.remaining === 0 ? "header" : "data";
     return;
+  }
+  if (header.typeFlag === "1") {
+    state.fileCount += 1;
+    assertTransferLimits(
+      "transferDirectoryIn",
+      { files: state.fileCount, projectedBytes: state.totalBytes },
+      options
+    );
   }
   state.remaining = size + paddingFor(size);
   state.phase = state.remaining === 0 ? "header" : "pad";

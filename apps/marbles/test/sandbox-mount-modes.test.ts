@@ -15,6 +15,7 @@ import {
   createContainers,
   stageCopyOnWrite,
 } from "@foundry/sandbox/node";
+import { createMicrosandboxDriver } from "@foundry/sandbox/providers/microsandbox";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
 import { createFakeDriver } from "@foundry/sandbox/testing";
 import { run, sandbox, step, workflow } from "@foundry.sh/marbles";
@@ -289,6 +290,35 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
       }),
       "recordedId does not bypass persistent copy-on-write rejection"
     ).rejects.toThrow('persistent sandbox cannot use access: "copy-on-write"');
+
+    // 6. Non-persistent sandbox with lifetime.whenReleased: "keep" rejects CoW
+    // so the staged copy is never disposed under a still-running container.
+    await expect(
+      engine.sandboxes.start({
+        access: "copy-on-write",
+        image: "img:cow",
+        lifetime: { whenReleased: "keep" },
+      }),
+      'lifetime.whenReleased: "keep" cannot use copy-on-write'
+    ).rejects.toThrow('lifetime.whenReleased: "keep"');
+
+    // 7. A read-write request with recordedId must NOT reuse a running CoW row.
+    const liveCow = await engine.sandboxes.startShared(cowBox, {
+      signal: () => new AbortController().signal,
+    });
+    const rwFromCowId = await engine.sandboxes.startShared(
+      { access: "read-write", image: "img:cow" },
+      {
+        recordedId: liveCow.containerId,
+        signal: () => new AbortController().signal,
+      }
+    );
+    expect(
+      rwFromCowId.containerId,
+      "read-write request does not reuse a copy-on-write container row"
+    ).not.toBe(liveCow.containerId);
+    await rwFromCowId.handle.close();
+    await liveCow.handle.close();
   });
 
   it("stages copy-on-write outside root when stateDir is inside root and provides default staging on PublishedEngine", async () => {
@@ -357,11 +387,60 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
       "fallback staging root moves outside tmpdir when tmpdir itself is an excluded root"
     ).toBe(false);
 
+    // Excluding every candidate fails loudly instead of returning an excluded root.
+    expect(
+      () =>
+        PublishedEngine.cowMountsFor(join(root, ".marbles"), [
+          root,
+          process.env.HOME ?? "/",
+          tmpdir(),
+          "/var/tmp",
+          "/tmp",
+        ]),
+      "cowMountsFor throws when every candidate is excluded"
+    ).toThrow("no safe copy-on-write staging root");
+
+    // CoW mount of an untrusted host directory outside root is rejected BEFORE staging.
+    const untrustedDir = temporaryDirectory("marbles-untrusted-cow-");
+    writeFileSync(join(untrustedDir, "secret.txt"), "top-secret\n");
+    await expect(
+      createdEngine.sandboxes.start({
+        access: "copy-on-write",
+        image: "img:base",
+        mount: { id: "untrusted", kind: "workspace", path: untrustedDir },
+      }),
+      "createEngine rejects CoW mount of untrusted host directory"
+    ).rejects.toThrow("escapes the trusted host roots");
+
+    // Empty allowedMountRoots on MicroSandbox driver also rejects CoW before staging.
+    const emptyAllowlistEngine = createEngine({
+      catalog,
+      print: () => undefined,
+      root,
+      sandboxDriver: createMicrosandboxDriver({ allowedMountRoots: [] }),
+      workspaceId: "empty-allowlist-cow",
+    });
+    engines.push(emptyAllowlistEngine);
+    await expect(
+      emptyAllowlistEngine.sandboxes.start({
+        access: "copy-on-write",
+        image: "img:base",
+      }),
+      "empty driver allowlist rejects CoW before staging"
+    ).rejects.toThrow("trusted host-root allowlist");
+    await emptyAllowlistEngine.dispose();
+    releaseEngine(emptyAllowlistEngine);
+    engines.pop();
+
     await createdEngine.dispose();
     releaseEngine(createdEngine);
     engines.pop();
 
-    // Direct PublishedEngine construction also provides Node CoW staging by default.
+    // Direct PublishedEngine construction also provides Node CoW staging by default,
+    // and selects a staging root outside the actual CoW mount source even when state
+    // lives inside that mount source.
+    const sharedDir = temporaryDirectory("marbles-shared-cow-");
+    writeFileSync(join(sharedDir, "shared.txt"), "hello\n");
     const publishedDriver = createFakeDriver();
     const publishedContainers = createContainers({
       driver: publishedDriver,
@@ -385,7 +464,11 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
     });
     const pubWf = workflow("pub-cow-wf")
       .config({
-        sandbox: { access: "copy-on-write", image: "img:base" },
+        sandbox: {
+          access: "copy-on-write",
+          image: "img:base",
+          mount: { id: "shared", kind: "workspace", path: sharedDir },
+        },
         worktree: false,
       })
       .do(() => pubStep());
@@ -397,6 +480,7 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
       print: () => undefined,
       root,
       sessions: new MemorySessionStore(),
+      state: join(sharedDir, ".marbles"),
       workspaceId: "published-engine-cow",
     });
     declareCatalog(publishedEngine, pubCatalog);
@@ -408,6 +492,10 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
       readonly mountSource: string;
     };
     expect(pubResult.added).toEqual(["pub.txt"]);
+    expect(
+      pubResult.mountSource.startsWith(`${sharedDir}/`),
+      "PublishedEngine default stager avoids staging inside actual CoW mount source"
+    ).toBe(false);
     expect(existsSync(pubResult.mountSource)).toBe(false);
   });
 

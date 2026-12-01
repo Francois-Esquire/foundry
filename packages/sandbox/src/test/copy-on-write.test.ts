@@ -43,6 +43,8 @@ describe("copy-on-write staging", () => {
       new Uint8Array([1, 2, 3, 4])
     );
     await chmod(join(source, "src/same-size.txt"), 0o644);
+    const fixedTimeSec = 1_700_000_000;
+    await utimes(join(source, "src/same-size.txt"), fixedTimeSec, fixedTimeSec);
     await symlink("README.md", join(source, "link.txt"));
 
     const staged = await stageCopyOnWrite(source, { stagingRoot });
@@ -77,15 +79,24 @@ describe("copy-on-write staging", () => {
     ).toEqual({ added: [], deleted: [], modified: [] });
 
     const originalSameSizeStat = await lstat(
-      join(staged.path, "src/same-size.txt")
+      join(staged.path, "src/same-size.txt"),
+      { bigint: true }
     );
     await writeFile(join(staged.path, "README.md"), "updated readme content\n");
     await writeFile(join(staged.path, "src/same-size.txt"), "omega");
     await utimes(
       join(staged.path, "src/same-size.txt"),
-      originalSameSizeStat.atime,
-      originalSameSizeStat.mtime
+      fixedTimeSec,
+      fixedTimeSec
     );
+    const restoredSameSizeStat = await lstat(
+      join(staged.path, "src/same-size.txt"),
+      { bigint: true }
+    );
+    expect(
+      restoredSameSizeStat.mtimeNs,
+      "same-size edit keeps exact mtimeNs before diff"
+    ).toBe(originalSameSizeStat.mtimeNs);
     await writeFile(join(staged.path, "src/new.ts"), "export const n = 1;\n");
     await unlink(join(staged.path, "obsolete.txt"));
     await unlink(join(staged.path, "link.txt"));

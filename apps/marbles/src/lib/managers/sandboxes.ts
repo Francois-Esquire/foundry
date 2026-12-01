@@ -24,6 +24,7 @@ import type {
 import { executionArgs } from "~/lib/durable/execution";
 import { workingDirectory } from "~/lib/runs/scope";
 
+const MOUNT_ACCESS_LABEL = "marbles.mount.access";
 const PERSISTENT_ACCESS_LABEL = "marbles.persistent.access";
 const PERSISTENT_KEY_LABEL = "marbles.persistent";
 const PERSISTENT_MOUNT_LABEL = "marbles.persistent.mount";
@@ -39,6 +40,25 @@ function resolvedAccessFor(
     return "none";
   }
   return sandbox.access ?? "read-write";
+}
+
+function assertValidCowSpec(
+  sandbox: SandboxDefinition | SandboxSpec,
+  persistent: boolean
+): void {
+  if (resolvedAccessFor(sandbox) !== "copy-on-write") {
+    return;
+  }
+  if (persistent) {
+    throw new Error(
+      'persistent sandbox cannot use access: "copy-on-write"; use access: "read-write" or "read-only", or a non-persistent sandbox template'
+    );
+  }
+  if (sandbox.lifetime?.whenReleased === "keep") {
+    throw new Error(
+      'sandbox with lifetime.whenReleased: "keep" cannot use access: "copy-on-write"; use access: "read-write" or "read-only", or lifetime.whenReleased: "stop"'
+    );
+  }
 }
 
 export function persistentMetaOf(
@@ -585,11 +605,7 @@ export class SandboxesManager implements Sandboxes {
         : (overrideMountSource ?? mountSource(sandbox, dirs));
     const resolvedAccess = resolvedAccessFor(sandbox);
 
-    if (persistent !== undefined && resolvedAccess === "copy-on-write") {
-      throw new Error(
-        'persistent sandbox cannot use access: "copy-on-write"; use access: "read-write" or "read-only", or a non-persistent sandbox template'
-      );
-    }
+    assertValidCowSpec(sandbox, persistent !== undefined);
 
     if (persistent !== undefined) {
       return await this.#acquirePersistent(sandbox, containers, dirs, {
@@ -613,6 +629,7 @@ export class SandboxesManager implements Sandboxes {
   }
 
   async #stageCowMount(
+    containers: Containers,
     sandbox: SandboxDefinition | SandboxSpec,
     dirs: MountDirs,
     options: {
@@ -629,11 +646,7 @@ export class SandboxesManager implements Sandboxes {
     ) {
       return undefined;
     }
-    if (options.persistent) {
-      throw new Error(
-        'persistent sandbox cannot use access: "copy-on-write"; use access: "read-write" or "read-only", or a non-persistent sandbox template'
-      );
-    }
+    assertValidCowSpec(sandbox, options.persistent);
     if (!options.bindWorkspace) {
       return undefined;
     }
@@ -646,6 +659,15 @@ export class SandboxesManager implements Sandboxes {
     }
     const sourcePath =
       options.overrideMountSource ?? mountSource(sandbox, dirs);
+    await containers.validateMounts?.([
+      {
+        access: "read-only",
+        executable: sandbox.executable ?? false,
+        id: "workspace",
+        source: { kind: "host-directory", path: sourcePath },
+        target: sandbox.target ?? WORKSPACE_TARGET,
+      },
+    ]);
     return await stage(sourcePath, {
       ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
@@ -729,7 +751,7 @@ export class SandboxesManager implements Sandboxes {
         `sandbox access "${requestedAccess}" requires a host-directory bind mount`
       );
     }
-    const staged = await this.#stageCowMount(sandbox, dirs, {
+    const staged = await this.#stageCowMount(containers, sandbox, dirs, {
       bindWorkspace,
       ...(options.overrideMountSource === undefined
         ? {}
@@ -738,14 +760,16 @@ export class SandboxesManager implements Sandboxes {
       ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
     const effectiveMountSource = staged?.path ?? options.overrideMountSource;
+    const mergedLabels: Record<string, string> = {
+      ...options.extraLabels,
+      [MOUNT_ACCESS_LABEL]: requestedAccess,
+    };
     let container: Container;
     try {
       container = await containers.start(
         constraintsFor(sandbox, dirs, {
           bindWorkspace,
-          ...(options.extraLabels === undefined
-            ? {}
-            : { extraLabels: options.extraLabels }),
+          extraLabels: mergedLabels,
           ...(effectiveMountSource === undefined
             ? {}
             : { overrideMountSource: effectiveMountSource }),
@@ -789,6 +813,11 @@ export class SandboxesManager implements Sandboxes {
       return this.#staged.has(rowId);
     }
     const { labels, mounts } = parseRowSpec(specJson);
+    const logicalAccess =
+      labels[MOUNT_ACCESS_LABEL] ?? labels[PERSISTENT_ACCESS_LABEL];
+    if (logicalAccess !== undefined && logicalAccess !== requestedAccess) {
+      return false;
+    }
     const workspaceMount = mounts.find((m) => m.id === "workspace");
     if (requestedAccess === "none") {
       return workspaceMount === undefined;
@@ -819,14 +848,7 @@ export class SandboxesManager implements Sandboxes {
   ): Promise<{ readonly containerId: string; readonly handle: SandboxHandle }> {
     const signal = options.signal();
     const persistent = persistentMetaOf(sandbox);
-    if (
-      persistent !== undefined &&
-      resolvedAccessFor(sandbox) === "copy-on-write"
-    ) {
-      throw new Error(
-        'persistent sandbox cannot use access: "copy-on-write"; use access: "read-write" or "read-only", or a non-persistent sandbox template'
-      );
-    }
+    assertValidCowSpec(sandbox, persistent !== undefined);
     let container: Container | undefined;
     if (options.recordedId !== undefined) {
       const containers = await this.containers();

@@ -799,14 +799,20 @@ describe("directory archive transfer", () => {
       gzip.write(buildTarBlock("swapped-dir/", "5", 0, 0o700));
       gzip.flush();
       const swappedPath = join(swapOut, "swapped-dir");
+      let swappedExists = false;
       for (let attempt = 0; attempt < 200; attempt += 1) {
         try {
           await lstat(swappedPath);
+          swappedExists = true;
           break;
         } catch {
           await tick(5);
         }
       }
+      expect(
+        swappedExists,
+        "extracted directory exists before mid-extraction symlink swap"
+      ).toBe(true);
       await rm(swappedPath, { force: true, recursive: true });
       await symlink(externalTarget, swappedPath);
       gzip.end(new Uint8Array(1024));
@@ -822,7 +828,85 @@ describe("directory archive transfer", () => {
       expect(targetMode, "external target directory mode unchanged").toBe(
         0o755
       );
+
+      // Pre-existing FIFO at destination must reject immediately via O_NONBLOCK without hanging.
+      const fifoOut = join(root, "fifo-out");
+      await mkdir(fifoOut, { recursive: true });
+      const fifoPath = join(fifoOut, "pipe.txt");
+      const mkfifoExit = await new Promise<number | null>((resolveExit) => {
+        const child = spawn("mkfifo", [fifoPath], { stdio: "ignore" });
+        child.once("error", () => resolveExit(null));
+        child.once("close", (code) => resolveExit(code));
+      });
+      if (mkfifoExit === 0) {
+        const fifoPayload = new TextEncoder().encode("hi");
+        const fifoTar = gzipSync(
+          concatBytes([
+            buildTarBlock("pipe.txt", "0", fifoPayload.byteLength, 0o644),
+            padTar(fifoPayload),
+            new Uint8Array(1024),
+          ])
+        );
+        const fifoContainers = createContainers({
+          driver: createFakeDriver({
+            spawn: () => spawnSyntheticTar(fifoTar).proc,
+          }),
+          instanceLabel: "synth-fifo-dest",
+        });
+        onTestFinished(() => fifoContainers.shutdown());
+        const fifoContainer = await fifoContainers.start({});
+        await expect(
+          transferDirectoryOut(fifoContainer, "src", fifoOut),
+          "pre-existing FIFO destination rejects without blocking"
+        ).rejects.toMatchObject({ code: "invalid_contract" });
+      }
     }
+
+    // Fractional PAX size is rejected rather than skewing byte accounting.
+    const fractionalPaxRecord = new TextEncoder().encode("13 size=10.5\n");
+    const fractionalPaxTar = gzipSync(
+      concatBytes([
+        buildTarBlock("pax-frac", "x", fractionalPaxRecord.byteLength, 0o644),
+        padTar(fractionalPaxRecord),
+        buildTarBlock("frac.txt", "0", 10, 0o644),
+        new Uint8Array(512),
+        new Uint8Array(1024),
+      ])
+    );
+    const fracContainers = createContainers({
+      driver: createFakeDriver({
+        spawn: () => spawnSyntheticTar(fractionalPaxTar).proc,
+      }),
+      instanceLabel: "synth-pax-frac",
+    });
+    onTestFinished(() => fracContainers.shutdown());
+    const fracContainer = await fracContainers.start({});
+    await expect(
+      transferDirectoryOut(fracContainer, "src", join(root, "frac-out")),
+      "fractional PAX size is rejected"
+    ).rejects.toMatchObject({ code: "invalid_contract" });
+
+    // Partial tar header buffered at gzip EOF is rejected as truncated.
+    const partialPayload = new TextEncoder().encode("ok");
+    const partialHeaderTar = gzipSync(
+      concatBytes([
+        buildTarBlock("ok.txt", "0", partialPayload.byteLength, 0o644),
+        padTar(partialPayload),
+        buildTarBlock("cut.txt", "0", 5, 0o644).subarray(0, 200),
+      ])
+    );
+    const partialContainers = createContainers({
+      driver: createFakeDriver({
+        spawn: () => spawnSyntheticTar(partialHeaderTar).proc,
+      }),
+      instanceLabel: "synth-partial-header",
+    });
+    onTestFinished(() => partialContainers.shutdown());
+    const partialContainer = await partialContainers.start({});
+    await expect(
+      transferDirectoryOut(partialContainer, "src", join(root, "partial-out")),
+      "buffered partial tar header at gzip EOF is rejected"
+    ).rejects.toMatchObject({ code: "invalid_contract" });
 
     const singleFile = join(root, "file.txt");
     await writeFile(singleFile, "not a dir");

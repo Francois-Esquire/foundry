@@ -380,16 +380,15 @@ async function directoryEntryModified(
   if (baseEntry.size !== workEntry.size) {
     return true;
   }
-  const [baseHandle, workHandle] = await Promise.all([
-    openContainedFile(baseRoot, rel),
-    openContainedFile(workRoot, rel),
-  ]);
+  const baseHandle = await openContainedFile(baseRoot, rel);
+  let workHandle: Awaited<ReturnType<typeof openContainedFile>> | undefined;
   try {
+    workHandle = await openContainedFile(workRoot, rel);
     return !(await compareHandlesByContent(baseHandle, workHandle, signal));
   } finally {
     await Promise.all([
       baseHandle.close().catch(() => undefined),
-      workHandle.close().catch(() => undefined),
+      workHandle?.close().catch(() => undefined),
     ]);
   }
 }

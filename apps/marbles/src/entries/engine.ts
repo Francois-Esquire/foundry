@@ -1,6 +1,5 @@
-import { lstatSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { join } from "node:path";
 import { createNodeMcpClient } from "@foundry/agents/node";
 import { stopOrphans } from "@foundry/lib/node/orphans";
 import { stageCopyOnWrite } from "@foundry/sandbox/node";
@@ -8,6 +7,7 @@ import { createModelsDevFeed } from "@foundry/usage/pricing";
 import { withWorkspaceDatabase } from "~/database/managed";
 import { installNodeContextRuntime } from "~/host/async-context";
 import { commandRunner } from "~/host/command";
+import { prepareCowMountRoot, selectCowMountRoot } from "~/host/cow-mounts";
 import { environmentSnapshot } from "~/host/environment";
 import { readFeedMedia, resolveFeedMedia } from "~/host/feed-media";
 import { guestAuth } from "~/host/guest/credentials";
@@ -28,62 +28,6 @@ import { FileRunOutputSink } from "~/state/output";
 
 installNodeContextRuntime();
 
-function resolveCanonicalSync(target: string): string {
-  const resolved = resolve(target);
-  let current = resolved;
-  for (;;) {
-    try {
-      const realAncestor = realpathSync(current);
-      const tail = relative(current, resolved);
-      return tail === "" ? realAncestor : join(realAncestor, tail);
-    } catch {
-      const parent = dirname(current);
-      if (parent === current) {
-        return resolved;
-      }
-      current = parent;
-    }
-  }
-}
-
-const STICKY_BIT_MASK = 0o1000;
-const WORLD_WRITE_MASK = 0o002;
-
-function isSafeCandidateDirSync(candidate: string): boolean {
-  let info: ReturnType<typeof lstatSync>;
-  try {
-    info = lstatSync(candidate);
-  } catch {
-    return true;
-  }
-  if (!info.isDirectory() || info.isSymbolicLink()) {
-    return false;
-  }
-  if (typeof process.getuid !== "function") {
-    return true;
-  }
-  // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode bitmask checks sticky bit.
-  const isSticky = (info.mode & STICKY_BIT_MASK) !== 0;
-  // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode bitmask checks world-writable bit.
-  const isWorldWritable = (info.mode & WORLD_WRITE_MASK) !== 0;
-  const isRootSticky = info.uid === 0 && isSticky;
-  const isOwnedPrivate = info.uid === process.getuid() && !isWorldWritable;
-  return isRootSticky || isOwnedPrivate;
-}
-
-function isWithinPath(root: string, candidate: string): boolean {
-  const rel = relative(root, candidate);
-  return (
-    rel === "" ||
-    !(
-      rel === ".." ||
-      rel.startsWith(`..${sep}`) ||
-      rel.startsWith("../") ||
-      isAbsolute(rel)
-    )
-  );
-}
-
 function withNodeDefaults(
   options: EngineOptions,
   state: string | undefined
@@ -96,7 +40,6 @@ function withNodeDefaults(
   const outputSink =
     options.outputSink ??
     (state === undefined ? undefined : new FileRunOutputSink(state));
-  const cowMounts = Engine.cowMountsFor(state, [options.root]);
   return {
     commandRunner,
     createMcpClient: createNodeMcpClient,
@@ -113,8 +56,10 @@ function withNodeDefaults(
       prepareGuest,
     },
     skills: skillResolver({ home, workspace: options.root }),
-    stageCopyOnWrite: (source, stageOptions) =>
-      stageCopyOnWrite(source, { ...stageOptions, stagingRoot: cowMounts }),
+    stageCopyOnWrite: (source, stageOptions) => {
+      const stagingRoot = prepareCowMountRoot(state, [options.root, source]);
+      return stageCopyOnWrite(source, { ...stageOptions, stagingRoot });
+    },
     stopOrphans,
     workspaces: localWorkspaces(options.git ?? {}),
     worktrees: Engine.worktreesFor(state),
@@ -136,30 +81,7 @@ export class Engine extends LibEngine {
     state: string | undefined,
     excludedRoots: readonly string[] = []
   ): string {
-    const canonicalExcluded = excludedRoots.map(resolveCanonicalSync);
-    const uidSuffix =
-      typeof process.getuid === "function"
-        ? `-${String(process.getuid())}`
-        : "";
-    const tempName = `marbles-cow-mounts${uidSuffix}`;
-    const candidates = [
-      ...(state === undefined ? [] : [join(state, "cow-mounts")]),
-      join(homedir(), ".cache", "marbles", "cow-mounts"),
-      join(tmpdir(), tempName),
-      ...(process.platform === "win32"
-        ? []
-        : [join("/var/tmp", tempName), join("/tmp", tempName)]),
-    ];
-    for (const candidate of candidates) {
-      const canonicalCandidate = resolveCanonicalSync(candidate);
-      const insideExcluded = canonicalExcluded.some((root) =>
-        isWithinPath(root, canonicalCandidate)
-      );
-      if (!insideExcluded && isSafeCandidateDirSync(candidate)) {
-        return candidate;
-      }
-    }
-    return candidates.at(-1) as string;
+    return selectCowMountRoot(state, excludedRoots);
   }
 
   static override worktreesFor(state: string | undefined): string {
