@@ -30,6 +30,8 @@ import type { Prompt, Referenceable } from "@foundry/prompts";
 import type {
   Container,
   ContainerSpecInput,
+  CopyOnWriteDiff,
+  CopyOnWriteDiffOptions,
   SandboxCommand,
   SandboxExecOptions,
   SandboxExecResult,
@@ -129,7 +131,10 @@ interface SandboxOptions
   readonly resources?: SandboxResources;
 }
 
+export type SandboxMountAccess = "read-write" | "read-only" | "copy-on-write";
+
 export interface ImageSandbox extends SandboxOptions {
+  readonly access?: SandboxMountAccess;
   readonly executable?: boolean;
   readonly image?: string;
   readonly mount?: "none" | "." | WorkspaceDefinition;
@@ -324,6 +329,7 @@ export type SandboxInstance = SandboxDefinition &
     SandboxHandle,
     | "close"
     | "commands"
+    | "diff"
     | "exec"
     | "ports"
     | "processes"
@@ -382,7 +388,16 @@ export interface ScopedWorkspaces {
   ): Promise<LoadedWorkspace>;
 }
 
+export type {
+  CopyOnWriteDiff,
+  CopyOnWriteDiffOptions,
+  CopyOnWriteExtractOptions,
+} from "@foundry/sandbox";
+
 export type SandboxHandle = Omit<Container, "row"> & {
+  readonly diff?: (
+    options?: CopyOnWriteDiffOptions
+  ) => Promise<CopyOnWriteDiff>;
   exec(
     command: SandboxCommand,
     options?: SandboxExecOptions

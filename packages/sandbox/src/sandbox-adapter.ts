@@ -10,12 +10,19 @@ import type {
   SandboxFilesystemFacet,
   SandboxListOptions,
 } from "./sandbox";
+import type { SandboxCopyInOptions, SandboxCopyOutOptions } from "./transfer";
 
 export interface SandboxAdapter
   extends Pick<StorageReader, "readFile">,
     StorageWriter {
-  copyIn(files: Readonly<Record<string, string | Uint8Array>>): Promise<void>;
-  copyOut(path: string): Promise<Readonly<Record<string, Uint8Array>>>;
+  copyIn(
+    files: Readonly<Record<string, string | Uint8Array>>,
+    options?: SandboxCopyInOptions
+  ): Promise<void>;
+  copyOut(
+    path: string,
+    options?: SandboxCopyOutOptions
+  ): Promise<Readonly<Record<string, Uint8Array>>>;
   exec(
     command: string | string[],
     options?: SandboxExecOptions
@@ -52,7 +59,10 @@ export function sandboxFromAdapter(adapter: SandboxAdapter): Sandbox {
   const at = (path: string): string =>
     normalizeSandboxPath(path, workingDirectory);
   const files: SandboxFilesystemFacet = Object.freeze({
-    copyIn: (contents: Readonly<Record<string, string | Uint8Array>>) =>
+    copyIn: (
+      contents: Readonly<Record<string, string | Uint8Array>>,
+      options?: SandboxCopyInOptions
+    ) =>
       Promise.resolve().then(() =>
         adapter.copyIn(
           Object.fromEntries(
@@ -60,11 +70,12 @@ export function sandboxFromAdapter(adapter: SandboxAdapter): Sandbox {
               at(path),
               content,
             ])
-          )
+          ),
+          options
         )
       ),
-    copyOut: (path: string) =>
-      Promise.resolve().then(() => adapter.copyOut(at(path))),
+    copyOut: (path: string, options?: SandboxCopyOutOptions) =>
+      Promise.resolve().then(() => adapter.copyOut(at(path), options)),
     isDirectory: (path: string) =>
       Promise.resolve().then(() => adapter.isDirectory(at(path))),
     list: (path: string, options?: SandboxListOptions) =>
