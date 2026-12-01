@@ -23,30 +23,15 @@ export interface WorksCapabilityServices {
   readonly workflows?: WorkflowRegistry;
 }
 
-function resolveDesktopBridge(
-  services: WorksCapabilityServices
-): DesktopBridge {
-  if (services.desktop !== undefined) {
-    if (services.desktop.theme !== undefined || services.theme === undefined) {
-      return services.desktop;
-    }
-    return { ...services.desktop, theme: services.theme };
-  }
-  if (services.theme !== undefined) {
-    return {
-      ...createUnavailableDesktopBridge(),
-      available: () => true,
-      theme: services.theme,
-    };
-  }
-  return createUnavailableDesktopBridge();
-}
-
 export function worksCapabilities(
   services: WorksCapabilityServices
 ): readonly WorksCapability[] {
+  const bridge = services.desktop ?? createUnavailableDesktopBridge();
   return [
-    ...desktopCapabilities(resolveDesktopBridge(services)),
+    ...desktopCapabilities(
+      bridge,
+      services.theme === undefined ? {} : { theme: services.theme }
+    ),
     ...executionCapabilities(services.execution, services.workflows),
   ];
 }

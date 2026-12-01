@@ -1,4 +1,5 @@
 import path from "node:path";
+import { withAbort } from "@foundry/lib/abort";
 import {
   type ModuleCapabilitySchema,
   ModuleGatewayError,
@@ -44,12 +45,13 @@ export interface DesktopCapabilitiesOptions {
     readonly maxPerWindow?: number;
     readonly windowMs?: number;
   };
+  readonly theme?: DesktopThemeBridge;
 }
 
 const FILE_EXTENSION = /^[A-Za-z0-9]{1,16}$/;
 const BASE64_PATTERN =
   /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
-const RELATIVE_ROUTE = /^\/[A-Za-z0-9/_\-?=&.%#]*$/;
+const RELATIVE_ROUTE = /^\/(?:[A-Za-z0-9_\-?=&.%#][A-Za-z0-9/_\-?=&.%#]*)?$/;
 const FORBIDDEN_FILENAME_CHAR = /[/\\<>:"|?*]/;
 
 function isSafeFilename(value: string): boolean {
@@ -117,11 +119,40 @@ function assertDesktopAvailable(bridge: DesktopBridge, surface: string): void {
   }
 }
 
-function mapDesktopError(error: unknown, surface: string): never {
+function cancelledError(cause?: unknown): ModuleGatewayError {
+  return new ModuleGatewayError(
+    "cancelled",
+    "Gateway request was cancelled",
+    cause === undefined ? undefined : { cause }
+  );
+}
+
+function assertSignalActive(signal: AbortSignal): void {
+  if (signal.aborted) {
+    throw cancelledError();
+  }
+}
+
+function runWithSignal<T>(
+  work: () => Promise<T>,
+  signal: AbortSignal
+): Promise<T> {
+  assertSignalActive(signal);
+  return withAbort(work(), signal, () => cancelledError());
+}
+
+function mapDesktopError(
+  error: unknown,
+  surface: string,
+  signal?: AbortSignal
+): never {
   if (error instanceof ModuleGatewayError) {
     throw error;
   }
   if (error instanceof DesktopBridgeError) {
+    if (error.code === "cancelled") {
+      throw cancelledError(error);
+    }
     if (error.code === "desktop-unavailable") {
       throw new ModuleGatewayError(
         "provider-failure",
@@ -132,6 +163,9 @@ function mapDesktopError(error: unknown, surface: string): never {
     throw new ModuleGatewayError("invalid-input", error.message, {
       cause: error,
     });
+  }
+  if (signal?.aborted) {
+    throw cancelledError(error);
   }
   throw new ModuleGatewayError(
     "provider-failure",
@@ -193,19 +227,21 @@ const emptyInput = (
 
 function createThemeStreamCapability(
   capability: string,
-  bridge: DesktopBridge,
-  theme: DesktopThemeBridge
+  theme: DesktopThemeBridge,
+  bridge?: DesktopBridge
 ): WorksCapability {
   return themeCapability(
     {
       async *watch(signal?: AbortSignal): AsyncIterable<ThemeSnapshot> {
-        assertDesktopAvailable(bridge, "theme");
+        if (bridge) {
+          assertDesktopAvailable(bridge, "theme");
+        }
         try {
           for await (const snapshot of theme.watch(signal)) {
             yield snapshot;
           }
         } catch (error) {
-          mapDesktopError(error, "theme");
+          mapDesktopError(error, "theme", signal);
         }
       },
     },
@@ -279,19 +315,29 @@ function createNotifyCapability(
       ),
     }),
     async invoke(input, context) {
+      assertSignalActive(context.signal);
       assertDesktopAvailable(bridge, "notifications");
       rateLimiter.consume(context.principal.installationId);
       try {
-        return await notifications.show({
-          ...(input.body === undefined ? {} : { body: input.body }),
-          installationId: context.principal.installationId,
-          moduleId: context.principal.moduleId,
-          ...(input.route === undefined ? {} : { route: input.route }),
-          ...(input.silent === undefined ? {} : { silent: input.silent }),
-          title: input.title,
-        });
+        const result = await runWithSignal(
+          () =>
+            notifications.show(
+              {
+                ...(input.body === undefined ? {} : { body: input.body }),
+                installationId: context.principal.installationId,
+                moduleId: context.principal.moduleId,
+                ...(input.route === undefined ? {} : { route: input.route }),
+                ...(input.silent === undefined ? {} : { silent: input.silent }),
+                title: input.title,
+              },
+              context.signal
+            ),
+          context.signal
+        );
+        assertSignalActive(context.signal);
+        return result;
       } catch (error) {
-        mapDesktopError(error, "notifications");
+        mapDesktopError(error, "notifications", context.signal);
       }
     },
     output: object(
@@ -343,7 +389,8 @@ function createDialogOpenCapability(
         text("Optional dialog window title.")
       ),
     }),
-    async invoke(input) {
+    async invoke(input, context) {
+      assertSignalActive(context.signal);
       assertDesktopAvailable(bridge, "dialog.open");
       const maxBytes = Math.min(
         input.maxBytes ?? DESKTOP_LIMITS.maxDialogFileBytes,
@@ -352,14 +399,22 @@ function createDialogOpenCapability(
       const multiple = input.multiple ?? false;
       const maxFiles = multiple ? DESKTOP_LIMITS.maxDialogOpenFiles : 1;
       try {
-        const result = await dialogs.open({
-          ...(input.accept === undefined ? {} : { accept: input.accept }),
-          maxBytes,
-          maxFiles,
-          maxTotalBytes: DESKTOP_LIMITS.maxDialogTotalBytes,
-          multiple,
-          ...(input.title === undefined ? {} : { title: input.title }),
-        });
+        const result = await runWithSignal(
+          () =>
+            dialogs.open(
+              {
+                ...(input.accept === undefined ? {} : { accept: input.accept }),
+                maxBytes,
+                maxFiles,
+                maxTotalBytes: DESKTOP_LIMITS.maxDialogTotalBytes,
+                multiple,
+                ...(input.title === undefined ? {} : { title: input.title }),
+              },
+              context.signal
+            ),
+          context.signal
+        );
+        assertSignalActive(context.signal);
         if (result.canceled) {
           return { canceled: true, files: [] };
         }
@@ -390,7 +445,7 @@ function createDialogOpenCapability(
         });
         return { canceled: false, files };
       } catch (error) {
-        mapDesktopError(error, "dialog.open");
+        mapDesktopError(error, "dialog.open", context.signal);
       }
     },
     output: object(
@@ -459,21 +514,30 @@ function createDialogSaveCapability(
         text("Optional dialog window title.")
       ),
     }),
-    async invoke(input) {
+    async invoke(input, context) {
+      assertSignalActive(context.signal);
       assertDesktopAvailable(bridge, "dialog.save");
       validateBase64Content(
         input.contentBase64,
         DESKTOP_LIMITS.maxDialogFileBytes
       );
       try {
-        const result = await dialogs.save({
-          ...(input.accept === undefined ? {} : { accept: input.accept }),
-          contentBase64: input.contentBase64.trim(),
-          ...(input.suggestedName === undefined
-            ? {}
-            : { suggestedName: input.suggestedName }),
-          ...(input.title === undefined ? {} : { title: input.title }),
-        });
+        const result = await runWithSignal(
+          () =>
+            dialogs.save(
+              {
+                ...(input.accept === undefined ? {} : { accept: input.accept }),
+                contentBase64: input.contentBase64.trim(),
+                ...(input.suggestedName === undefined
+                  ? {}
+                  : { suggestedName: input.suggestedName }),
+                ...(input.title === undefined ? {} : { title: input.title }),
+              },
+              context.signal
+            ),
+          context.signal
+        );
+        assertSignalActive(context.signal);
         if (result.canceled || !result.saved) {
           return { bytesWritten: 0, canceled: true, saved: false };
         }
@@ -486,7 +550,7 @@ function createDialogSaveCapability(
           saved: true,
         };
       } catch (error) {
-        mapDesktopError(error, "dialog.save");
+        mapDesktopError(error, "dialog.save", context.signal);
       }
     },
     output: object(
@@ -525,10 +589,15 @@ function createClipboardReadCapability(
     documentation:
       "Read plain text from the desktop clipboard (bounded by host size limits; gated separately from clipboard.write).",
     input: emptyInput(capability),
-    async invoke() {
+    async invoke(_input, context) {
+      assertSignalActive(context.signal);
       assertDesktopAvailable(bridge, "clipboard.read");
       try {
-        const result = await clipboard.read();
+        const result = await runWithSignal(
+          () => clipboard.read(context.signal),
+          context.signal
+        );
+        assertSignalActive(context.signal);
         const bounded = truncateUtf8(
           result.text,
           DESKTOP_LIMITS.maxClipboardBytes
@@ -538,7 +607,7 @@ function createClipboardReadCapability(
           truncated: result.truncated || bounded.truncated,
         };
       } catch (error) {
-        mapDesktopError(error, "clipboard.read");
+        mapDesktopError(error, "clipboard.read", context.signal);
       }
     },
     output: object(
@@ -571,7 +640,8 @@ function createClipboardWriteCapability(
     input: fields({
       text: required(z.string(), text("Plain text to place on the clipboard.")),
     }),
-    async invoke(input) {
+    async invoke(input, context) {
+      assertSignalActive(context.signal);
       assertDesktopAvailable(bridge, "clipboard.write");
       const bytes = Buffer.byteLength(input.text, "utf8");
       if (bytes > DESKTOP_LIMITS.maxClipboardBytes) {
@@ -581,9 +651,14 @@ function createClipboardWriteCapability(
         );
       }
       try {
-        return await clipboard.write(input.text);
+        const result = await runWithSignal(
+          () => clipboard.write(input.text, context.signal),
+          context.signal
+        );
+        assertSignalActive(context.signal);
+        return result;
       } catch (error) {
-        mapDesktopError(error, "clipboard.write");
+        mapDesktopError(error, "clipboard.write", context.signal);
       }
     },
     output: object(
@@ -614,20 +689,34 @@ export function desktopCapabilities(
   const capabilities: WorksCapability[] = [];
   const rateLimiter = new SlidingWindowRateLimiter(options);
 
-  if (bridge.theme) {
+  const standaloneTheme =
+    options.theme !== undefined &&
+    (bridge.theme === undefined || bridge.available?.() === false)
+      ? options.theme
+      : undefined;
+
+  if (standaloneTheme !== undefined) {
+    capabilities.push(
+      createThemeStreamCapability(DESKTOP_CAPABILITIES.theme, standaloneTheme),
+      createThemeStreamCapability(
+        DESKTOP_CAPABILITIES.legacyTheme,
+        standaloneTheme
+      )
+    );
+  } else if (bridge.theme) {
     capabilities.push(
       createThemeStreamCapability(
         DESKTOP_CAPABILITIES.theme,
-        bridge,
-        bridge.theme
+        bridge.theme,
+        bridge
       )
     );
     if (bridge.available?.() !== false) {
       capabilities.push(
         createThemeStreamCapability(
           DESKTOP_CAPABILITIES.legacyTheme,
-          bridge,
-          bridge.theme
+          bridge.theme,
+          bridge
         )
       );
     }

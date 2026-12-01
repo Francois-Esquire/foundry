@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { open, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { withAbort } from "@foundry/lib/abort";
 import {
   type BrowserWindow,
   Notification as ElectronNotification,
@@ -8,6 +9,7 @@ import {
   dialog as electronDialog,
 } from "electron";
 import {
+  assertNotAborted,
   DESKTOP_LIMITS,
   type DesktopBridge,
   DesktopBridgeError,
@@ -66,10 +68,104 @@ function toElectronFilters(
   }));
 }
 
+const READ_CHUNK_BYTES = 64 * 1024;
+
+function cancelledDesktopError(cause?: unknown): DesktopBridgeError {
+  return new DesktopBridgeError(
+    "cancelled",
+    "Desktop operation was cancelled",
+    cause === undefined ? undefined : { cause }
+  );
+}
+
+function awaitDesktop<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  assertNotAborted(signal);
+  if (!signal) {
+    return work;
+  }
+  return withAbort(work, signal, () => cancelledDesktopError());
+}
+
+async function readBoundedFile(
+  filePath: string,
+  limits: {
+    readonly maxBytes: number;
+    readonly maxTotalBytes: number;
+    readonly remainingTotalBytes: number;
+  },
+  signal?: AbortSignal
+): Promise<Buffer> {
+  assertNotAborted(signal);
+  const name = path.basename(filePath);
+  const handle = await open(filePath, "r");
+  try {
+    assertNotAborted(signal);
+    const info = await awaitDesktop(handle.stat(), signal);
+    if (!info.isFile()) {
+      throw new DesktopBridgeError(
+        "invalid-request",
+        `Selected item "${name}" is not a regular file`
+      );
+    }
+    if (info.size > limits.maxBytes) {
+      throw new DesktopBridgeError(
+        "file-too-large",
+        `File "${name}" exceeds the ${limits.maxBytes}-byte limit`
+      );
+    }
+    if (info.size > limits.remainingTotalBytes) {
+      throw new DesktopBridgeError(
+        "file-too-large",
+        `Selected files exceed the ${limits.maxTotalBytes}-byte total limit`
+      );
+    }
+
+    const ceiling = Math.min(limits.maxBytes, limits.remainingTotalBytes);
+    const chunks: Buffer[] = [];
+    let bytesReadTotal = 0;
+
+    for (;;) {
+      assertNotAborted(signal);
+      const toRead = Math.min(READ_CHUNK_BYTES, ceiling - bytesReadTotal + 1);
+      const chunk = Buffer.allocUnsafe(toRead);
+      const { bytesRead } = await awaitDesktop(
+        handle.read(chunk, 0, toRead, null),
+        signal
+      );
+      if (bytesRead === 0) {
+        break;
+      }
+      bytesReadTotal += bytesRead;
+      if (bytesReadTotal > limits.maxBytes) {
+        throw new DesktopBridgeError(
+          "file-too-large",
+          `File "${name}" exceeded the ${limits.maxBytes}-byte limit while reading`
+        );
+      }
+      if (bytesReadTotal > limits.remainingTotalBytes) {
+        throw new DesktopBridgeError(
+          "file-too-large",
+          `Selected files exceeded the ${limits.maxTotalBytes}-byte total limit while reading`
+        );
+      }
+      chunks.push(chunk.subarray(0, bytesRead));
+    }
+
+    if (chunks.length === 1 && chunks[0] !== undefined) {
+      return chunks[0];
+    }
+    return Buffer.concat(chunks, bytesReadTotal);
+  } finally {
+    await handle.close();
+  }
+}
+
 async function readSelectedFiles(
   filePaths: readonly string[],
-  request: DesktopOpenDialogRequest
+  request: DesktopOpenDialogRequest,
+  signal?: AbortSignal
 ): Promise<readonly DesktopDialogFile[]> {
+  assertNotAborted(signal);
   if (filePaths.length > request.maxFiles) {
     throw new DesktopBridgeError(
       "invalid-request",
@@ -79,33 +175,16 @@ async function readSelectedFiles(
   const files: DesktopDialogFile[] = [];
   let totalBytes = 0;
   for (const filePath of filePaths) {
-    const info = await stat(filePath);
-    if (!info.isFile()) {
-      throw new DesktopBridgeError(
-        "invalid-request",
-        `Selected item "${path.basename(filePath)}" is not a regular file`
-      );
-    }
-    if (info.size > request.maxBytes) {
-      throw new DesktopBridgeError(
-        "file-too-large",
-        `File "${path.basename(filePath)}" exceeds the ${request.maxBytes}-byte limit`
-      );
-    }
-    totalBytes += info.size;
-    if (totalBytes > request.maxTotalBytes) {
-      throw new DesktopBridgeError(
-        "file-too-large",
-        `Selected files exceed the ${request.maxTotalBytes}-byte total limit`
-      );
-    }
-    const content = await readFile(filePath);
-    if (content.byteLength > request.maxBytes) {
-      throw new DesktopBridgeError(
-        "file-too-large",
-        `File "${path.basename(filePath)}" exceeded the ${request.maxBytes}-byte limit while reading`
-      );
-    }
+    const content = await readBoundedFile(
+      filePath,
+      {
+        maxBytes: request.maxBytes,
+        maxTotalBytes: request.maxTotalBytes,
+        remainingTotalBytes: request.maxTotalBytes - totalBytes,
+      },
+      signal
+    );
+    totalBytes += content.byteLength;
     files.push({
       contentBase64: content.toString("base64"),
       name: path.basename(filePath),
@@ -138,11 +217,17 @@ export function createElectronDesktopBridge(
   return Object.freeze({
     available: () => true,
     clipboard: {
-      read: async () => {
-        const raw = await runtime.clipboard.readText();
+      read: async (signal?: AbortSignal) => {
+        assertNotAborted(signal);
+        const raw = await awaitDesktop(
+          Promise.resolve(runtime.clipboard.readText()),
+          signal
+        );
+        assertNotAborted(signal);
         return truncateUtf8(raw, DESKTOP_LIMITS.maxClipboardBytes);
       },
-      write: async (text: string) => {
+      write: async (text: string, signal?: AbortSignal) => {
+        assertNotAborted(signal);
         const bytesWritten = Buffer.byteLength(text, "utf8");
         if (bytesWritten > DESKTOP_LIMITS.maxClipboardBytes) {
           throw new DesktopBridgeError(
@@ -150,12 +235,17 @@ export function createElectronDesktopBridge(
             `Clipboard text exceeds the ${DESKTOP_LIMITS.maxClipboardBytes}-byte limit`
           );
         }
-        await runtime.clipboard.writeText(text);
+        await awaitDesktop(
+          Promise.resolve(runtime.clipboard.writeText(text)),
+          signal
+        );
+        assertNotAborted(signal);
         return { bytesWritten, written: true };
       },
     },
     dialogs: {
-      open: async (request: DesktopOpenDialogRequest) => {
+      open: async (request: DesktopOpenDialogRequest, signal?: AbortSignal) => {
+        assertNotAborted(signal);
         const parent = options.parentWindow?.();
         const filters = toElectronFilters(request.accept);
         const dialogOptions = {
@@ -168,17 +258,26 @@ export function createElectronDesktopBridge(
             : (["openFile"] as ("openFile" | "multiSelections")[]),
           ...(request.title ? { title: request.title } : {}),
         };
-        const result =
+        const result = await awaitDesktop(
           parent && !parent.isDestroyed()
-            ? await runtime.dialog.showOpenDialog(parent, dialogOptions)
-            : await runtime.dialog.showOpenDialog(dialogOptions);
+            ? runtime.dialog.showOpenDialog(parent, dialogOptions)
+            : runtime.dialog.showOpenDialog(dialogOptions),
+          signal
+        );
+        assertNotAborted(signal);
         if (result.canceled || result.filePaths.length === 0) {
           return { canceled: true, files: [] };
         }
-        const files = await readSelectedFiles(result.filePaths, request);
+        const files = await readSelectedFiles(
+          result.filePaths,
+          request,
+          signal
+        );
+        assertNotAborted(signal);
         return { canceled: false, files };
       },
-      save: async (request: DesktopSaveDialogRequest) => {
+      save: async (request: DesktopSaveDialogRequest, signal?: AbortSignal) => {
+        assertNotAborted(signal);
         const parent = options.parentWindow?.();
         const filters = toElectronFilters(request.accept);
         const dialogOptions = {
@@ -188,15 +287,31 @@ export function createElectronDesktopBridge(
           ...(filters ? { filters } : {}),
           ...(request.title ? { title: request.title } : {}),
         };
-        const result =
+        const result = await awaitDesktop(
           parent && !parent.isDestroyed()
-            ? await runtime.dialog.showSaveDialog(parent, dialogOptions)
-            : await runtime.dialog.showSaveDialog(dialogOptions);
+            ? runtime.dialog.showSaveDialog(parent, dialogOptions)
+            : runtime.dialog.showSaveDialog(dialogOptions),
+          signal
+        );
+        assertNotAborted(signal);
         if (result.canceled || !result.filePath) {
           return { bytesWritten: 0, canceled: true, saved: false };
         }
         const bytes = Buffer.from(request.contentBase64, "base64");
-        await writeFile(result.filePath, bytes);
+        assertNotAborted(signal);
+        try {
+          await writeFile(
+            result.filePath,
+            bytes,
+            signal === undefined ? undefined : { signal }
+          );
+        } catch (error) {
+          if (signal?.aborted) {
+            throw cancelledDesktopError(error);
+          }
+          throw error;
+        }
+        assertNotAborted(signal);
         return {
           bytesWritten: bytes.byteLength,
           canceled: false,
@@ -206,7 +321,10 @@ export function createElectronDesktopBridge(
       },
     },
     notifications: {
-      show: (request: DesktopNotifyRequest) => {
+      show: (request: DesktopNotifyRequest, signal?: AbortSignal) => {
+        if (signal?.aborted) {
+          return Promise.reject(cancelledDesktopError());
+        }
         if (!runtime.Notification.isSupported()) {
           return Promise.reject(desktopUnavailable("notifications"));
         }
@@ -223,6 +341,9 @@ export function createElectronDesktopBridge(
             ...(request.route === undefined ? {} : { route: request.route }),
           });
         });
+        if (signal?.aborted) {
+          return Promise.reject(cancelledDesktopError());
+        }
         notification.show();
         return Promise.resolve({ delivered: true, id });
       },

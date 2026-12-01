@@ -13,6 +13,7 @@ export const DESKTOP_LIMITS = Object.freeze({
 });
 
 type DesktopBridgeErrorCode =
+  | "cancelled"
   | "desktop-unavailable"
   | "file-too-large"
   | "invalid-request";
@@ -28,6 +29,15 @@ export class DesktopBridgeError extends Error {
     super(message, options);
     this.code = code;
     this.name = "DesktopBridgeError";
+  }
+}
+
+export function assertNotAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new DesktopBridgeError(
+      "cancelled",
+      "Desktop operation was cancelled"
+    );
   }
 }
 
@@ -108,17 +118,29 @@ export interface DesktopThemeBridge {
 }
 
 export interface DesktopNotificationsBridge {
-  show(request: DesktopNotifyRequest): Promise<DesktopNotifyResult>;
+  show(
+    request: DesktopNotifyRequest,
+    signal?: AbortSignal
+  ): Promise<DesktopNotifyResult>;
 }
 
 export interface DesktopDialogsBridge {
-  open(request: DesktopOpenDialogRequest): Promise<DesktopOpenDialogResult>;
-  save(request: DesktopSaveDialogRequest): Promise<DesktopSaveDialogResult>;
+  open(
+    request: DesktopOpenDialogRequest,
+    signal?: AbortSignal
+  ): Promise<DesktopOpenDialogResult>;
+  save(
+    request: DesktopSaveDialogRequest,
+    signal?: AbortSignal
+  ): Promise<DesktopSaveDialogResult>;
 }
 
 export interface DesktopClipboardBridge {
-  read(): Promise<DesktopClipboardReadResult>;
-  write(text: string): Promise<DesktopClipboardWriteResult>;
+  read(signal?: AbortSignal): Promise<DesktopClipboardReadResult>;
+  write(
+    text: string,
+    signal?: AbortSignal
+  ): Promise<DesktopClipboardWriteResult>;
 }
 
 export interface DesktopBridge {

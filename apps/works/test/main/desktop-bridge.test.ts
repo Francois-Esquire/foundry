@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { contentIdSchema } from "@foundry/artifacts";
@@ -21,6 +21,7 @@ import {
   createElectronDesktopBridge,
   type ElectronDesktopRuntime,
 } from "~/main/desktop/electron-bridge";
+import type { ExecutionHost } from "~/main/execution/capabilities";
 import {
   DESKTOP_CAPABILITIES,
   desktopCapabilities,
@@ -28,8 +29,10 @@ import {
 import type { WorksCapability } from "~/main/gateway/provider-kit";
 import {
   capabilityProviders,
+  worksCapabilities,
   worksCapabilityCatalog,
 } from "~/main/modules/capabilities";
+import type { ThemeFeed } from "~/main/modules/theme-capability";
 
 const ELECTRON_IMPORT = /from\s+["']electron["']/;
 const ELECTRON_REQUIRE = /require\(["']electron["']\)/;
@@ -44,7 +47,8 @@ async function tempDir(prefix: string) {
 
 function makeContext(
   installation = "inst-1",
-  module = "mod-1"
+  module = "mod-1",
+  signal: AbortSignal = new AbortController().signal
 ): ModuleCapabilityInvocationContext {
   return {
     constraints: null,
@@ -56,7 +60,7 @@ function makeContext(
       moduleId: moduleIdSchema.parse(module),
       runtimeInstanceId: runtimeInstanceIdSchema.parse("runtime-1"),
     },
-    signal: new AbortController().signal,
+    signal,
   };
 }
 
@@ -223,6 +227,17 @@ describe("DesktopBridge and works.desktop.* capabilities", () => {
       delivered: true,
       id: "notif-4",
     });
+    // Notification route allows root and in-module paths, rejects network-path references
+    expect(notify.parseInput({ route: "/", title: "Root" })).toEqual({
+      route: "/",
+      title: "Root",
+    });
+    expect(() =>
+      notify.parseInput({ route: "//example.com/phish", title: "Bad route" })
+    ).toThrow();
+    expect(() =>
+      notify.parseInput({ route: "//", title: "Bad route" })
+    ).toThrow();
 
     // Dialog open & save strip any host path segments and enforce validation
     const dialogOpen = unary(capabilities, DESKTOP_CAPABILITIES.dialogOpen);
@@ -495,5 +510,210 @@ describe("DesktopBridge and works.desktop.* capabilities", () => {
       DESKTOP_LIMITS.maxClipboardBytes
     );
     expect(readBack?.text.includes("\uFFFD")).toBe(false);
+
+    // Multi-chunk read within limits succeeds and aggregate byte cap is enforced across files
+    const chunkedPath = path.join(dir, "chunked.bin");
+    const chunkedBytes = Buffer.alloc(70 * 1024, 0x42);
+    await writeFile(chunkedPath, chunkedBytes);
+    nextOpenPaths = [chunkedPath];
+    const chunkedOpened = await bridge.dialogs?.open({
+      maxBytes: 80 * 1024,
+      maxFiles: 1,
+      maxTotalBytes: 80 * 1024,
+      multiple: false,
+    });
+    expect(chunkedOpened?.files[0]?.sizeBytes).toBe(chunkedBytes.byteLength);
+
+    const partA = path.join(dir, "part-a.bin");
+    const partB = path.join(dir, "part-b.bin");
+    await writeFile(partA, Buffer.alloc(90, 0x43));
+    await writeFile(partB, Buffer.alloc(90, 0x44));
+    nextOpenPaths = [partA, partB];
+    await expect(
+      bridge.dialogs?.open({
+        maxBytes: 128,
+        maxFiles: 2,
+        maxTotalBytes: 150,
+        multiple: true,
+      })
+    ).rejects.toMatchObject({ code: "file-too-large" });
+  });
+
+  it("aborts pending dialogs and prevents file or clipboard side effects when permission is revoked", async () => {
+    const dir = await tempDir("works-revoke-dialog-");
+    const revokedSavePath = path.join(dir, "revoked.txt");
+    const openSourcePath = path.join(dir, "secret.txt");
+    await writeFile(openSourcePath, "sensitive", "utf8");
+
+    const saveDeferred = Promise.withResolvers<{
+      canceled: boolean;
+      filePath?: string;
+    }>();
+    const openDeferred = Promise.withResolvers<{
+      canceled: boolean;
+      filePaths: string[];
+    }>();
+    const clipboardWrite = vi.fn(() => Promise.resolve());
+    const notificationShow = vi.fn();
+
+    const runtime: ElectronDesktopRuntime = {
+      clipboard: {
+        readText: () => Promise.resolve("secret"),
+        writeText: clipboardWrite,
+      },
+      dialog: {
+        showOpenDialog: vi.fn(
+          () => openDeferred.promise
+        ) as unknown as ElectronDesktopRuntime["dialog"]["showOpenDialog"],
+        showSaveDialog: vi.fn(
+          () => saveDeferred.promise
+        ) as unknown as ElectronDesktopRuntime["dialog"]["showSaveDialog"],
+      },
+      Notification: class FakeNotification {
+        static isSupported() {
+          return true;
+        }
+        on() {
+          // No-op
+        }
+        show() {
+          notificationShow();
+        }
+      },
+    };
+
+    const bridge = createElectronDesktopBridge({
+      runtime,
+      theme: {
+        async *watch() {
+          await Promise.resolve();
+          yield { effective: "dark", mode: "dark", revision: 1 };
+        },
+      },
+    });
+    const capabilities = desktopCapabilities(bridge, {
+      rateLimit: { maxPerWindow: 1, windowMs: 10_000 },
+    });
+
+    // Revoke while save picker is still open -> rejects immediately and never writes file
+    const saveController = new AbortController();
+    const savePending = unary(
+      capabilities,
+      DESKTOP_CAPABILITIES.dialogSave
+    ).call(
+      {
+        contentBase64: Buffer.from("should not write", "utf8").toString(
+          "base64"
+        ),
+        suggestedName: "revoked.txt",
+      },
+      makeContext("inst-1", "mod-1", saveController.signal)
+    );
+    saveController.abort("Grant revoked");
+    await expect(savePending).rejects.toMatchObject({ code: "cancelled" });
+    saveDeferred.resolve({ canceled: false, filePath: revokedSavePath });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    await expect(access(revokedSavePath)).rejects.toThrow();
+
+    // Revoke while open picker is still open -> rejects immediately
+    const openController = new AbortController();
+    const openPending = unary(
+      capabilities,
+      DESKTOP_CAPABILITIES.dialogOpen
+    ).call({}, makeContext("inst-1", "mod-1", openController.signal));
+    openController.abort("Grant revoked");
+    await expect(openPending).rejects.toMatchObject({ code: "cancelled" });
+    openDeferred.resolve({ canceled: false, filePaths: [openSourcePath] });
+
+    // Pre-aborted clipboard write and notification perform no side effects and do not burn rate limit
+    const aborted = new AbortController();
+    aborted.abort("Revoked");
+    await expect(
+      unary(capabilities, DESKTOP_CAPABILITIES.clipboardWrite).call(
+        { text: "blocked" },
+        makeContext("inst-1", "mod-1", aborted.signal)
+      )
+    ).rejects.toMatchObject({ code: "cancelled" });
+    expect(clipboardWrite).not.toHaveBeenCalled();
+
+    await expect(
+      unary(capabilities, DESKTOP_CAPABILITIES.notify).call(
+        { title: "Blocked" },
+        makeContext("inst-rate", "mod-1", aborted.signal)
+      )
+    ).rejects.toMatchObject({ code: "cancelled" });
+    expect(notificationShow).not.toHaveBeenCalled();
+    // Rate limit bucket was untouched by the pre-aborted call
+    expect(
+      await unary(capabilities, DESKTOP_CAPABILITIES.notify).call(
+        { title: "Allowed" },
+        makeContext("inst-rate", "mod-1")
+      )
+    ).toMatchObject({ delivered: true });
+  });
+
+  it("keeps a separately supplied legacy ThemeFeed available when desktop surfaces are detached", async () => {
+    const theme: ThemeFeed = {
+      async *watch() {
+        await Promise.resolve();
+        yield { effective: "dark", mode: "dark", revision: 3 };
+      },
+    };
+    const execution = {
+      modules: {} as ExecutionHost["modules"],
+      workflows: {} as ExecutionHost["workflows"],
+    };
+
+    for (const desktop of [
+      createUnavailableDesktopBridge(),
+      {
+        available: () => false,
+        clipboard: createUnavailableDesktopBridge().clipboard,
+        dialogs: createUnavailableDesktopBridge().dialogs,
+        notifications: createUnavailableDesktopBridge().notifications,
+      } satisfies DesktopBridge,
+      undefined,
+    ]) {
+      const capabilities = worksCapabilities({
+        ...(desktop === undefined ? {} : { desktop }),
+        execution,
+        theme,
+      });
+
+      expect(capabilities.map((cap) => cap.capability)).toEqual(
+        expect.arrayContaining([
+          DESKTOP_CAPABILITIES.theme,
+          DESKTOP_CAPABILITIES.legacyTheme,
+        ])
+      );
+
+      for (const name of [
+        DESKTOP_CAPABILITIES.theme,
+        DESKTOP_CAPABILITIES.legacyTheme,
+      ]) {
+        const iter = stream(capabilities, name)
+          .observe({})
+          [Symbol.asyncIterator]();
+        expect((await iter.next()).value).toEqual({
+          effective: "dark",
+          mode: "dark",
+          revision: 3,
+        });
+      }
+
+      // Non-theme desktop surfaces remain unavailable
+      await expect(
+        unary(capabilities, DESKTOP_CAPABILITIES.notify).call({ title: "Hi" })
+      ).rejects.toMatchObject({
+        code: "provider-failure",
+        message: expect.stringContaining("desktop-unavailable"),
+      });
+      await expect(
+        unary(capabilities, DESKTOP_CAPABILITIES.clipboardRead).call({})
+      ).rejects.toMatchObject({
+        code: "provider-failure",
+        message: expect.stringContaining("desktop-unavailable"),
+      });
+    }
   });
 });
