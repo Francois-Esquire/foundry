@@ -20,6 +20,15 @@ import type {
   SandboxFilesystemFacet,
   SandboxListOptions,
 } from "../sandbox";
+import { assertNotAborted } from "../sandbox-adapter";
+import {
+  assertPositiveLimit,
+  collectCopyOutPaths,
+  prepareCopyInEntries,
+  runBoundedPool,
+  type SandboxCopyInOptions,
+  type SandboxCopyOutOptions,
+} from "../transfer";
 import { ObservableFileSystem } from "./filesystem";
 
 export interface VirtualSandboxOptions {
@@ -99,30 +108,91 @@ function virtualFilesystemFacet(
     }
   }
 
+  const encodeBytes = (content: string | Uint8Array): Uint8Array =>
+    typeof content === "string"
+      ? new TextEncoder().encode(content)
+      : new Uint8Array(content);
+
+  function collectVirtualFiles(
+    target: string,
+    options?: SandboxCopyOutOptions
+  ): Promise<readonly string[]> {
+    return collectCopyOutPaths(
+      target,
+      async (dir) => {
+        const entries: SandboxDirectoryEntry[] = [];
+        for await (const entry of walk(fs, dir, false)) {
+          entries.push(entry);
+        }
+        return entries;
+      },
+      options
+    );
+  }
+
   return Object.freeze({
     async copyIn(
-      files: Readonly<Record<string, string | Uint8Array>>
+      files: Readonly<Record<string, string | Uint8Array>>,
+      options?: SandboxCopyInOptions
     ): Promise<void> {
-      for (const [path, content] of Object.entries(files)) {
-        await write(path, content);
-      }
+      const entries = prepareCopyInEntries(files, encodeBytes, options);
+      await runBoundedPool(entries, options ?? {}, async ([path, bytes]) => {
+        await write(path, bytes);
+      });
     },
-    async copyOut(path: string): Promise<Readonly<Record<string, Uint8Array>>> {
+    async copyOut(
+      path: string,
+      options?: SandboxCopyOutOptions
+    ): Promise<Readonly<Record<string, Uint8Array>>> {
+      assertPositiveLimit("maxFiles", options?.maxFiles);
+      assertPositiveLimit("maxBytes", options?.maxBytes);
+      assertNotAborted(options?.signal, "sandbox copyOut was cancelled");
       const target = at(path);
       const stats = await fs.lstat(target);
       if (stats.isSymbolicLink) {
         return {};
       }
       if (stats.isFile) {
-        return { [target]: await read(target) };
-      }
-      const output: Record<string, Uint8Array> = {};
-      for await (const entry of walk(fs, target, true)) {
-        if (entry.type !== "file") {
-          continue;
+        if (options?.maxFiles !== undefined && options.maxFiles < 1) {
+          throw new SandboxError(
+            "invalid_contract",
+            `copyOut file count (1) exceeds maxFiles limit (${String(options.maxFiles)})`,
+            { details: { count: 1, maxFiles: options.maxFiles } }
+          );
         }
-        output[entry.path] = await read(entry.path);
+        const bytes = await read(target);
+        if (
+          options?.maxBytes !== undefined &&
+          bytes.byteLength > options.maxBytes
+        ) {
+          throw new SandboxError(
+            "invalid_contract",
+            `copyOut payload size (${String(bytes.byteLength)} bytes) exceeds maxBytes limit (${String(options.maxBytes)})`,
+            {
+              details: {
+                maxBytes: options.maxBytes,
+                totalBytes: bytes.byteLength,
+              },
+            }
+          );
+        }
+        return { [target]: bytes };
       }
+      const files = await collectVirtualFiles(target, options);
+      const output: Record<string, Uint8Array> = {};
+      let totalBytes = 0;
+      await runBoundedPool(files, options ?? {}, async (filePath) => {
+        const bytes = await read(filePath);
+        totalBytes += bytes.byteLength;
+        if (options?.maxBytes !== undefined && totalBytes > options.maxBytes) {
+          throw new SandboxError(
+            "invalid_contract",
+            `copyOut payload size (${String(totalBytes)} bytes) exceeds maxBytes limit (${String(options.maxBytes)})`,
+            { details: { maxBytes: options.maxBytes, totalBytes } }
+          );
+        }
+        output[filePath] = bytes;
+      });
       return Object.freeze(output);
     },
     async isDirectory(path: string): Promise<boolean> {

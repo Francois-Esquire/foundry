@@ -3,6 +3,7 @@ import type {
   StorageReader,
   StorageWriter,
 } from "@foundry/core/storage";
+import type { SandboxCopyInOptions, SandboxCopyOutOptions } from "./transfer";
 
 export type SandboxCommand = string | readonly string[];
 
@@ -36,8 +37,14 @@ export interface SandboxListOptions {
 export interface SandboxFilesystemFacet
   extends Pick<StorageReader, "readFile">,
     StorageWriter {
-  copyIn(files: Readonly<Record<string, string | Uint8Array>>): Promise<void>;
-  copyOut(path: string): Promise<Readonly<Record<string, Uint8Array>>>;
+  copyIn(
+    files: Readonly<Record<string, string | Uint8Array>>,
+    options?: SandboxCopyInOptions
+  ): Promise<void>;
+  copyOut(
+    path: string,
+    options?: SandboxCopyOutOptions
+  ): Promise<Readonly<Record<string, Uint8Array>>>;
   isDirectory(path: string): Promise<boolean>;
   list(
     path: string,

@@ -752,6 +752,19 @@ export function sandboxInstance(
   const methods: Record<PropertyKey, unknown> = {
     ...facets,
     close,
+    ...(!("files" in definition) && definition.access === "copy-on-write"
+      ? {
+          diff: (options?: Parameters<NonNullable<SandboxHandle["diff"]>>[0]) =>
+            started().then((handle) => {
+              if (handle.diff === undefined) {
+                throw new Error(
+                  "copy-on-write diff is not available for this sandbox handle"
+                );
+              }
+              return handle.diff(options);
+            }),
+        }
+      : {}),
     exec: (...args: Parameters<SandboxHandle["exec"]>) =>
       started().then((handle) => handle.exec(...args)),
     persistent,

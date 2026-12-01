@@ -179,6 +179,7 @@ Instance operations: `root`, `files()`, `entries()`, `read(fileId)`,
 export const box = sandbox({
   image: "docker.io/oven/bun:1-slim",
   mount: ".",           // "." (active cwd/worktree), "none", or a declared workspace
+  access: "read-write", // "read-write" (default), "read-only", or "copy-on-write"
   executable: true,     // required to execute files from a mounted workspace
   workdir: "/workspace",
   network: "none",
@@ -192,8 +193,11 @@ export const scratch = sandbox({
 
 Instance operations (lazily starts container on first call; shared across steps
 within a workflow): `exec(cmd, opts?)`, `filesystem` (`readFile`, `writeFile`,
-...), `commands`, `processes`, `services`, `ports`, `shell`, `volumes`,
-`persistent(opts?)` (opts in to cross-run warm container reuse), `close()`.
+`copyIn(files, opts?)`, `copyOut(path, opts?)`, ...), `commands`, `processes`,
+`services`, `ports`, `shell`, `volumes`, `diff(opts?)` (available on
+`access: "copy-on-write"` sandboxes to inspect `added`/`modified`/`deleted`
+and `extract()` changed files only), `persistent(opts?)` (opts in to cross-run
+warm container reuse), `close()`.
 Static helpers: `sandbox.start(defOrSpec)` and `sandbox.open(id)`. `image` is
 optional and defaults to `@foundry/sandbox`'s default container image.
 

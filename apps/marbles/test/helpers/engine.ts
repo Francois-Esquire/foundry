@@ -5,7 +5,7 @@ import { MemorySessionStore } from "@foundry/agents/store/memory";
 import { Artifacts } from "@foundry/artifacts";
 import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import { stopOrphans } from "@foundry/lib/node/orphans";
-import { createContainers } from "@foundry/sandbox/node";
+import { createContainers, stageCopyOnWrite } from "@foundry/sandbox/node";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
 import { createFakeDriver } from "@foundry/sandbox/testing";
 import { createModelsDevFeed } from "@foundry/usage/pricing";
@@ -141,6 +141,7 @@ export function testEngine(options: TestEngineOptions = {}): Engine {
       prepareGuest,
     },
     skills: skillResolver({ home, workspace: root }),
+    stageCopyOnWrite,
     stopOrphans,
     workspaceId,
     worktrees: DatabaseEngine.worktreesFor(given.state),
