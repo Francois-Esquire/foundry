@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { open, writeFile } from "node:fs/promises";
+import { open, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { withAbort } from "@foundry/lib/abort";
 import {
@@ -160,6 +160,37 @@ async function readBoundedFile(
   }
 }
 
+async function writeFileAtomically(
+  filePath: string,
+  bytes: Buffer,
+  signal?: AbortSignal
+): Promise<void> {
+  assertNotAborted(signal);
+  const tempPath = path.join(
+    path.dirname(filePath),
+    `.works-save-${randomUUID()}.tmp`
+  );
+  let committed = false;
+  try {
+    await writeFile(tempPath, bytes, {
+      flag: "wx",
+      ...(signal === undefined ? {} : { signal }),
+    });
+    assertNotAborted(signal);
+    await rename(tempPath, filePath);
+    committed = true;
+  } catch (error) {
+    if (signal?.aborted) {
+      throw cancelledDesktopError(error);
+    }
+    throw error;
+  } finally {
+    if (!committed) {
+      await unlink(tempPath).catch(() => undefined);
+    }
+  }
+}
+
 async function readSelectedFiles(
   filePaths: readonly string[],
   request: DesktopOpenDialogRequest,
@@ -298,20 +329,7 @@ export function createElectronDesktopBridge(
           return { bytesWritten: 0, canceled: true, saved: false };
         }
         const bytes = Buffer.from(request.contentBase64, "base64");
-        assertNotAborted(signal);
-        try {
-          await writeFile(
-            result.filePath,
-            bytes,
-            signal === undefined ? undefined : { signal }
-          );
-        } catch (error) {
-          if (signal?.aborted) {
-            throw cancelledDesktopError(error);
-          }
-          throw error;
-        }
-        assertNotAborted(signal);
+        await writeFileAtomically(result.filePath, bytes, signal);
         return {
           bytesWritten: bytes.byteLength,
           canceled: false,

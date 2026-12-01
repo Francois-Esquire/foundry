@@ -1,4 +1,11 @@
-import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  access,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { contentIdSchema } from "@foundry/artifacts";
@@ -455,7 +462,7 @@ describe("DesktopBridge and works.desktop.* capabilities", () => {
       })
     ).rejects.toMatchObject({ code: "file-too-large" });
 
-    // Save dialog writes real bytes to disk and returns only basename
+    // Save dialog writes real bytes to disk, overwrites atomically without leaving temp files, and returns only basename
     const saved = await bridge.dialogs?.save({
       contentBase64: Buffer.from("hello disk", "utf8").toString("base64"),
       suggestedName: "exported.bin",
@@ -467,6 +474,20 @@ describe("DesktopBridge and works.desktop.* capabilities", () => {
       saved: true,
     });
     expect(await readFile(savePath, "utf8")).toBe("hello disk");
+    const overwritten = await bridge.dialogs?.save({
+      contentBase64: Buffer.from("updated disk", "utf8").toString("base64"),
+      suggestedName: "exported.bin",
+    });
+    expect(overwritten).toEqual({
+      bytesWritten: 12,
+      canceled: false,
+      name: "exported.bin",
+      saved: true,
+    });
+    expect(await readFile(savePath, "utf8")).toBe("updated disk");
+    expect(
+      (await readdir(dir)).filter((entry) => entry.startsWith(".works-save-"))
+    ).toEqual([]);
 
     // Notification focuses window and routes click callback
     const notified = await bridge.notifications?.show({
@@ -650,6 +671,50 @@ describe("DesktopBridge and works.desktop.* capabilities", () => {
         makeContext("inst-rate", "mod-1")
       )
     ).toMatchObject({ delivered: true });
+
+    // Aborting mid-save preserves existing destination file contents and cleans up temp files
+    const existingPath = path.join(dir, "existing.txt");
+    await writeFile(existingPath, "original-intact-content", "utf8");
+    const midSaveController = new AbortController();
+    const midSaveBridge = createElectronDesktopBridge({
+      runtime: {
+        ...runtime,
+        dialog: {
+          ...runtime.dialog,
+          showSaveDialog: vi.fn(async () => {
+            queueMicrotask(() =>
+              queueMicrotask(() =>
+                queueMicrotask(() =>
+                  midSaveController.abort("Revoked mid-write")
+                )
+              )
+            );
+            return { canceled: false, filePath: existingPath };
+          }) as unknown as ElectronDesktopRuntime["dialog"]["showSaveDialog"],
+        },
+      },
+      theme: {
+        async *watch() {
+          await Promise.resolve();
+          yield { effective: "dark", mode: "dark", revision: 1 };
+        },
+      },
+    });
+    await expect(
+      midSaveBridge.dialogs?.save(
+        {
+          contentBase64: Buffer.alloc(256 * 1024, 0x58).toString("base64"),
+          suggestedName: "existing.txt",
+        },
+        midSaveController.signal
+      )
+    ).rejects.toMatchObject({ code: "cancelled" });
+    expect(await readFile(existingPath, "utf8")).toBe(
+      "original-intact-content"
+    );
+    expect(
+      (await readdir(dir)).filter((entry) => entry.startsWith(".works-save-"))
+    ).toEqual([]);
   });
 
   it("keeps a separately supplied legacy ThemeFeed available when desktop surfaces are detached", async () => {
