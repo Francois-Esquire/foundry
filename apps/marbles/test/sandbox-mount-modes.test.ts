@@ -5,6 +5,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
 import { Artifacts } from "@foundry/artifacts";
@@ -288,6 +289,22 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
       "staging root fell back outside source tree when stateDir is inside root"
     ).toBe(false);
     expect(existsSync(createdResult.mountSource)).toBe(false);
+
+    const dotDotStateFallback = PublishedEngine.cowMountsFor(
+      join(root, "..marbles"),
+      [root]
+    );
+    expect(
+      dotDotStateFallback.startsWith(`${root}/`),
+      "stateDir named '..marbles' inside root is treated as inside root"
+    ).toBe(false);
+
+    const tmpRootFallback = PublishedEngine.cowMountsFor(undefined, [tmpdir()]);
+    expect(
+      tmpRootFallback.startsWith(`${tmpdir()}/`),
+      "fallback staging root moves outside tmpdir when tmpdir itself is an excluded root"
+    ).toBe(false);
+
     await createdEngine.dispose();
     releaseEngine(createdEngine);
     engines.pop();

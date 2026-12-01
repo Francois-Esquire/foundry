@@ -746,5 +746,34 @@ describe("directory archive transfer", () => {
       (await readFile(join(guestWorkdir, "payload.bin"))).byteLength,
       "full payload extracted cleanly after drain"
     ).toBe(256 * 1024);
+
+    // Stdin that signals backpressure (write() === false) without once/off must fail fast.
+    const unsupportedDriver = createFakeDriver({
+      spawn: (command, options) => {
+        const inner = spawnLocalProcess(command, options.signal);
+        return {
+          ...inner,
+          stdin: {
+            destroy: () => inner.stdin,
+            destroyed: false,
+            end: () => {
+              inner.stdin.end();
+              return inner.stdin;
+            },
+            write: () => false,
+          },
+        };
+      },
+    });
+    const unsupportedContainers = createContainers({
+      driver: unsupportedDriver,
+      instanceLabel: "tar-backpressure-unsupported",
+    });
+    onTestFinished(() => unsupportedContainers.shutdown());
+    const unsupportedContainer = await unsupportedContainers.start({});
+    await expect(
+      transferDirectoryIn(unsupportedContainer, hostSrc, guestWorkdir),
+      "non-drainable stdin signaling backpressure rejects instead of buffering unboundedly"
+    ).rejects.toMatchObject({ code: "unsupported" });
   });
 });

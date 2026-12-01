@@ -75,7 +75,10 @@ async function writeWithBackpressure(
     return;
   }
   if (typeof stream.once !== "function" || typeof stream.off !== "function") {
-    return;
+    throw new SandboxError(
+      "unsupported",
+      "archive transfer stdin signaled backpressure without drain notification support"
+    );
   }
   const addOnce = stream.once.bind(stream);
   const remove = stream.off.bind(stream);

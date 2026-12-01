@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createNodeMcpClient } from "@foundry/agents/node";
 import { stopOrphans } from "@foundry/lib/node/orphans";
 import { stageCopyOnWrite } from "@foundry/sandbox/node";
@@ -48,7 +48,15 @@ function resolveCanonicalSync(target: string): string {
 
 function isWithinPath(root: string, candidate: string): boolean {
   const rel = relative(root, candidate);
-  return rel === "" || !(rel.startsWith("..") || isAbsolute(rel));
+  return (
+    rel === "" ||
+    !(
+      rel === ".." ||
+      rel.startsWith(`..${sep}`) ||
+      rel.startsWith("../") ||
+      isAbsolute(rel)
+    )
+  );
 }
 
 function withNodeDefaults(
@@ -103,17 +111,28 @@ export class Engine extends LibEngine {
     state: string | undefined,
     excludedRoots: readonly string[] = []
   ): string {
-    if (state !== undefined) {
-      const candidate = join(state, "cow-mounts");
+    const canonicalExcluded = excludedRoots.map(resolveCanonicalSync);
+    const candidates = [
+      ...(state === undefined ? [] : [join(state, "cow-mounts")]),
+      join(tmpdir(), "marbles-cow-mounts"),
+      join(homedir(), ".cache", "marbles", "cow-mounts"),
+      ...(process.platform === "win32"
+        ? []
+        : [
+            join("/var/tmp", "marbles-cow-mounts"),
+            join("/tmp", "marbles-cow-mounts"),
+          ]),
+    ];
+    for (const candidate of candidates) {
       const canonicalCandidate = resolveCanonicalSync(candidate);
-      const insideExcluded = excludedRoots.some((root) =>
-        isWithinPath(resolveCanonicalSync(root), canonicalCandidate)
+      const insideExcluded = canonicalExcluded.some((root) =>
+        isWithinPath(root, canonicalCandidate)
       );
       if (!insideExcluded) {
         return candidate;
       }
     }
-    return join(tmpdir(), "marbles-cow-mounts");
+    return candidates.at(-1) as string;
   }
 
   static override worktreesFor(state: string | undefined): string {

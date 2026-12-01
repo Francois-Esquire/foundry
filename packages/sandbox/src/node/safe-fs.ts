@@ -8,7 +8,7 @@ import {
   readdir,
   realpath,
 } from "node:fs/promises";
-import { isAbsolute, join, relative } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { SandboxError } from "../errors";
 import { assertNotAborted } from "../sandbox-adapter";
 import { assertSafeRelativePath } from "../transfer";
@@ -19,7 +19,15 @@ const REGULAR_FILE_MODE = 0o666;
 
 export function isWithin(root: string, candidate: string): boolean {
   const rel = relative(root, candidate);
-  return rel === "" || !(rel.startsWith("..") || isAbsolute(rel));
+  return (
+    rel === "" ||
+    !(
+      rel === ".." ||
+      rel.startsWith(`..${sep}`) ||
+      rel.startsWith("../") ||
+      isAbsolute(rel)
+    )
+  );
 }
 
 function hasErrorCode(error: unknown, code: string): boolean {
@@ -82,6 +90,27 @@ async function walkContainedParents(
   return current;
 }
 
+async function assertHandleIdentity(
+  root: string,
+  full: string,
+  handleStat: { readonly dev: bigint; readonly ino: bigint },
+  label: string
+): Promise<void> {
+  await assertContainedRealPath(root, full, label);
+  const after = await lstat(full, { bigint: true });
+  if (
+    after.isSymbolicLink() ||
+    !after.isFile() ||
+    after.ino !== handleStat.ino ||
+    after.dev !== handleStat.dev
+  ) {
+    throw new SandboxError(
+      "invalid_contract",
+      `file changed or escaped root during open: ${JSON.stringify(label)}`
+    );
+  }
+}
+
 export async function openContainedFile(
   root: string,
   relativePath: string
@@ -114,14 +143,14 @@ export async function openContainedFile(
     throw error;
   }
   try {
-    const info = await handle.stat();
+    const info = await handle.stat({ bigint: true });
     if (!info.isFile()) {
       throw new SandboxError(
         "invalid_contract",
         `path is not a regular file: ${JSON.stringify(relativePath)}`
       );
     }
-    await assertContainedRealPath(root, full, relativePath);
+    await assertHandleIdentity(root, full, info, relativePath);
   } catch (error: unknown) {
     await handle.close().catch(() => undefined);
     throw error;
@@ -147,11 +176,8 @@ export async function writeContainedFile(
   try {
     handle = await open(
       full,
-      // biome-ignore lint/suspicious/noBitwiseOperators: POSIX open flags require a bitmask to reject symlinks on write.
-      constants.O_WRONLY |
-        constants.O_CREAT |
-        constants.O_TRUNC |
-        constants.O_NOFOLLOW,
+      // biome-ignore lint/suspicious/noBitwiseOperators: POSIX open flags require a bitmask to reject symlinks on write without truncating before containment verification.
+      constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW,
       REGULAR_FILE_MODE
     );
   } catch (error: unknown) {
@@ -170,14 +196,15 @@ export async function writeContainedFile(
     throw error;
   }
   try {
-    const info = await handle.stat();
+    const info = await handle.stat({ bigint: true });
     if (!info.isFile()) {
       throw new SandboxError(
         "invalid_contract",
         `destination path is not a regular file: ${JSON.stringify(relativePath)}`
       );
     }
-    await assertContainedRealPath(root, full, relativePath);
+    await assertHandleIdentity(root, full, info, relativePath);
+    await handle.truncate(0);
     let offset = 0;
     while (offset < bytes.byteLength) {
       const { bytesWritten } = await handle.write(
@@ -222,6 +249,7 @@ export async function readContainedDirectory(
     await probe.close().catch(() => undefined);
   }
   const entries = await readdir(dirPath, { withFileTypes: true });
+  await assertContainedRealPath(root, dirPath, dirPath);
   const after = await lstat(dirPath, { bigint: true });
   if (
     after.isSymbolicLink() ||

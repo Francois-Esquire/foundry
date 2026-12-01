@@ -323,6 +323,12 @@ describe("copy-on-write staging", () => {
       "rejected nested stagingRoot does not mutate source"
     ).rejects.toThrow();
 
+    const dotDotPrefixedInside = join(source, "..stage");
+    await expect(
+      stageCopyOnWrite(source, { stagingRoot: dotDotPrefixedInside }),
+      "stagingRoot starting with '..' inside source is still rejected"
+    ).rejects.toMatchObject({ code: "invalid_contract" });
+
     await expect(
       stageCopyOnWrite(regularFile),
       "non-directory source rejected"
