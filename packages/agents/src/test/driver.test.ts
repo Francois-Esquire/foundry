@@ -647,8 +647,10 @@ describe("turns through a native driver", () => {
     };
     const { driver } = nativeDriver([blocked, blocked]);
     const session = createDriverSession(config, driver);
+    expect(session.activity, "idle before turn").toBe("idle");
 
     const interrupted = session.generate("wait");
+    expect(session.activity, "running during turn").toBe("running");
     expect(() => session.stream("overlap"), "overlap").toThrow(
       "A harness session can run only one turn at a time."
     );
@@ -660,6 +662,7 @@ describe("turns through a native driver", () => {
       ]),
       status: "error",
     });
+    expect(session.activity, "idle after interrupt").toBe("idle");
     let unblock!: () => void;
     const second = new Promise<void>((resolve) => {
       unblock = resolve;
@@ -843,11 +846,14 @@ describe("turns through a native driver", () => {
         }),
       "invalid signal"
     ).toThrow(TypeError);
+    expect(harness.activity, "builtin idle before turn").toBe("idle");
     const turn = harness.generate("first");
+    expect(harness.activity, "builtin running during turn").toBe("running");
     expect(() => harness.stream("overlap"), "overlap").toThrow(
       "A coding session can run only one turn at a time."
     );
     expect((await turn).status, "first turn").toBe("complete");
+    expect(harness.activity, "builtin idle after turn").toBe("idle");
     expect((await harness.generate("second")).status, "second turn").toBe(
       "complete"
     );
@@ -856,6 +862,7 @@ describe("turns through a native driver", () => {
       "does not support live steering"
     );
     await harness.close?.();
+    expect(harness.activity, "builtin closed after close").toBe("closed");
     expect(() => harness.stream("after"), "closed").toThrow(
       "Coding session is closed."
     );

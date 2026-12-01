@@ -1345,13 +1345,18 @@ describe("a turn cut short", () => {
       sessionId: "cut",
       store,
     });
+    expect(session.activity, "idle before turn").toBe("idle");
     const aborted = session.stream("go", { signal: aborting.signal });
+    expect(session.activity, "running during turn").toBe("running");
     for await (const event of aborted) {
       if (event.type === "text-delta") {
         aborting.abort();
       }
     }
     expect((await aborted.message).status, "aborted turn").toBe("error");
+    await vi.waitFor(() =>
+      expect(session.activity, "idle after aborted turn").toBe("idle")
+    );
     expect(await aborted.outcome, "aborted outcome").toBe("complete");
     expect(settled[0], "aborted turn settled").toEqual(cancelled);
 

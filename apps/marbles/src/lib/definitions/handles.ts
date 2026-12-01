@@ -1,4 +1,5 @@
 export const SANDBOX_HANDLE = Symbol.for("marbles.sandbox.handle");
+export const SANDBOX_PERSISTENT = Symbol.for("marbles.sandbox.persistent");
 
 export const AGENT_DEFINITION = Symbol.for("marbles.agent.definition");
 export const AGENT_PROMPT = Symbol.for("marbles.agent.prompt");

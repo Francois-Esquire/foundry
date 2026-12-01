@@ -34,7 +34,10 @@ export type {
 } from "./harness/agent-harness";
 export { AgentHarness } from "./harness/agent-harness";
 export { composeTools } from "./harness/compose-tools";
-export type { HarnessSession } from "./harness/harness-session";
+export type {
+  HarnessSession,
+  SessionActivity,
+} from "./harness/harness-session";
 export type {
   ExternalizePartContext,
   PartPolicy,

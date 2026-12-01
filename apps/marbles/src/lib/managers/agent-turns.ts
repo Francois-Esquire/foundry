@@ -15,17 +15,28 @@ import type { InferGenerateOutput, InferStreamOutput, Output } from "ai";
 import type {
   AgentSettings,
   Session,
+  SessionActivity,
   SessionRef,
   SessionReply,
+  SessionStats,
   TurnInput,
 } from "~/lib/definitions/types";
 import type { RecordObservation } from "~/lib/executions/observations";
 import { toolObserver } from "~/lib/executions/observations";
+import {
+  addTurnStats,
+  emptySessionStats,
+  type TurnStatsDelta,
+  turnDeltaOf,
+} from "~/lib/runs/session-tracker";
 import type { StepWork } from "~/lib/runs/step-work";
+import type { RecordedUsageFact } from "~/lib/usage";
 
 export interface LiveSession {
+  markClosed(): void;
   readonly ref: SessionRef;
   running?: Promise<unknown>;
+  setWaiting(waiting: boolean): void;
   steer?: string;
   turn?: AbortController;
 }
@@ -36,8 +47,11 @@ export interface SessionTurnSite {
   consumed?(
     message: SessionMessage,
     usage?: SessionUsage
-  ): Promise<void> | void;
+  ): Promise<RecordedUsageFact | undefined> | RecordedUsageFact | undefined;
+  readonly initialStats?: SessionStats;
   readonly observe?: RecordObservation;
+  onStatus?(status: SessionActivity): void;
+  onTurnComplete?(delta: TurnStatsDelta): void;
   readonly recorded?: SessionRef;
   signal(): AbortSignal;
   takeResume(): string | undefined;
@@ -105,7 +119,46 @@ export function wrapAgentSession<DEFAULT extends Output.Output = never>(
   site: SessionTurnSite,
   settings: AgentSettings<DEFAULT> = {}
 ): Session<DEFAULT> {
-  const live: LiveSession = { ref };
+  let closed = false;
+  let waiting = false;
+  let status: SessionActivity = "idle";
+  let stats: SessionStats =
+    site.initialStats === undefined
+      ? emptySessionStats()
+      : {
+          ...(site.initialStats.costUsd === undefined
+            ? {}
+            : { costUsd: site.initialStats.costUsd }),
+          durationMs: site.initialStats.durationMs,
+          tokens: { ...site.initialStats.tokens },
+          turns: site.initialStats.turns,
+        };
+  const setStatus = (next: SessionActivity) => {
+    if (status === next) {
+      return;
+    }
+    status = next;
+    site.onStatus?.(next);
+  };
+  const live: LiveSession = {
+    markClosed: () => {
+      closed = true;
+      waiting = false;
+      setStatus("closed");
+    },
+    ref,
+    setWaiting: (next) => {
+      if (closed) {
+        return;
+      }
+      waiting = next;
+      if (next) {
+        setStatus("waiting");
+      } else {
+        setStatus(live.turn === undefined ? "idle" : "running");
+      }
+    },
+  };
   site.track(live);
   const check = () => site.signal().throwIfAborted();
   const compileTurn = (input: TurnInput): SessionInput =>
@@ -192,15 +245,49 @@ export function wrapAgentSession<DEFAULT extends Output.Output = never>(
       }
       await publishPartials;
     };
+    const recordUsage = async (
+      turnMessage: SessionMessage,
+      turnUsage?: SessionUsage
+    ) => {
+      const fact = await site.consumed?.(turnMessage, turnUsage);
+      const delta = turnDeltaOf(turnMessage, turnUsage, fact);
+      stats = addTurnStats(stats, delta);
+      site.onTurnComplete?.(delta);
+    };
+    const finishTurn = async (
+      current: SessionStream<OUTPUT>,
+      turnMessage: SessionMessage
+    ) => {
+      ended?.();
+      const turnOutcome = await current.outcome;
+      const turnUsage = await current.usage;
+      await recordUsage(turnMessage, turnUsage);
+      if (turnMessage.status === "complete") {
+        controller.enqueue({
+          message: turnMessage,
+          type: "finish",
+          usage: turnUsage,
+        });
+      }
+      controller.close();
+      partialController.close();
+      return {
+        current,
+        message: turnMessage,
+        outcome: turnOutcome,
+        usage: turnUsage,
+      };
+    };
     const run = async () => {
+      setStatus("running");
       try {
         for (;;) {
           check();
           const current = openTurn(nextInput);
           await publishEvents(current);
-          const message = await current.message;
+          const turnMessage = await current.message;
           if (live.steer !== undefined || site.signal().aborted) {
-            await site.consumed?.(message);
+            await recordUsage(turnMessage);
           }
           check();
           if (live.steer !== undefined) {
@@ -209,16 +296,7 @@ export function wrapAgentSession<DEFAULT extends Output.Output = never>(
             site.write(`\n[steer] ${nextInput}\n`);
             continue;
           }
-          ended?.();
-          const outcome = await current.outcome;
-          const usage = await current.usage;
-          await site.consumed?.(message, usage);
-          if (message.status === "complete") {
-            controller.enqueue({ message, type: "finish", usage });
-          }
-          controller.close();
-          partialController.close();
-          return { current, message, outcome, usage };
+          return await finishTurn(current, turnMessage);
         }
       } catch (error) {
         controller.error(error);
@@ -229,6 +307,10 @@ export function wrapAgentSession<DEFAULT extends Output.Output = never>(
         tools?.end();
         live.turn = undefined;
         live.steer = undefined;
+        waiting = false;
+        if (!closed) {
+          setStatus("idle");
+        }
       }
     };
     const turns = run();
@@ -261,6 +343,7 @@ export function wrapAgentSession<DEFAULT extends Output.Output = never>(
     };
   };
   return {
+    agentId: site.agent ?? "",
     async generate(input, options) {
       const turn = stream(input, options);
       const message = await turn.message;
@@ -279,6 +362,23 @@ export function wrapAgentSession<DEFAULT extends Output.Output = never>(
     },
     harness,
     ref,
+    get stats() {
+      return {
+        ...(stats.costUsd === undefined ? {} : { costUsd: stats.costUsd }),
+        durationMs: stats.durationMs,
+        tokens: { ...stats.tokens },
+        turns: stats.turns,
+      };
+    },
+    get status() {
+      if (closed) {
+        return "closed";
+      }
+      if (waiting) {
+        return "waiting";
+      }
+      return status;
+    },
     stream,
   };
 }

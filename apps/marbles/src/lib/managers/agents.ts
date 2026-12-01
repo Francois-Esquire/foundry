@@ -28,6 +28,7 @@ import { DEFAULT_SANDBOX_WORKING_DIRECTORY } from "@foundry/sandbox";
 import type { BillingModel } from "@foundry/usage";
 import type { ModelsDevCatalogSource } from "@foundry/usage/pricing";
 import type { Output } from "ai";
+import { ambient } from "~/lib/async-context";
 import type { AutomationService } from "~/lib/automation";
 import type { ManagerArgs } from "~/lib/definitions/bindings";
 import {
@@ -68,11 +69,18 @@ import {
 import type { Execution } from "~/lib/providers/plugins";
 import type { ExecutionContext } from "~/lib/runs/context";
 import { withinContext } from "~/lib/runs/context";
+import type { RunEnvironment } from "~/lib/runs/environment";
 import { workingDirectory } from "~/lib/runs/scope";
+import type {
+  SessionTracker,
+  TrackedSessionKind,
+} from "~/lib/runs/session-tracker";
+import { turnDeltaOf } from "~/lib/runs/session-tracker";
 import type { SandboxGuestSetup, SandboxSessionOptions } from "~/lib/sandbox";
 import { createSandboxSession } from "~/lib/sandbox";
 import type { HarnessActivities } from "~/lib/sandbox/activities";
 import type { HarnessInteractions } from "~/lib/sandbox/interactions";
+import { wrapSession } from "~/lib/sandbox/wrapped-session";
 import { inputSnapshot } from "~/lib/shared/json-data";
 import type {
   CostMeter,
@@ -305,12 +313,14 @@ interface SessionSite extends Omit<SessionTurnSite, "consumed" | "track"> {
     usage: SessionUsage | undefined,
     route: SessionRef,
     reported?: ReportedCost
-  ) => Promise<void>;
+  ) => Promise<RecordedUsageFact | undefined>;
   readonly cwd: string;
   readonly parent?: string;
   record(ref: SessionRef): void;
   readonly recorded?: SessionRef;
   retain(closable: Closable): void;
+  readonly sessionKind?: TrackedSessionKind;
+  readonly sessions?: SessionTracker;
   signal(): AbortSignal;
   readonly source: Source;
   takeResume(): string | undefined;
@@ -378,6 +388,7 @@ function consumer(
         `usage for turn ${message.id} was not saved (${outcome.error}); it is marked missing until Marbles restarts, and a restart cannot recover it`
       );
     }
+    return fact;
   };
 }
 
@@ -394,6 +405,7 @@ function frameSite(
     path: [...frame.path],
     runId: scope.id,
   };
+  const sessions = ambient.currentWorkflow.get()?.sessions ?? scope.sessions;
   return {
     agent: agentId,
     consume: consumer(deps, inRun(source, agentId)),
@@ -403,6 +415,8 @@ function frameSite(
     record: (ref) => scope.ledger.set(key, ref),
     ...(recorded === undefined ? {} : { recorded }),
     retain: (closable) => frame.opened.add(closable),
+    sessionKind: "session",
+    sessions,
     signal: () => frame.signal,
     source,
     takeResume: () => scope.takeResumePrompt(frame),
@@ -559,6 +573,43 @@ function resolveRoute(deps: AgentsDeps, route: Route): Resolution<"text"> {
     }
     throw new Error(`cannot use "${asked}": ${problem}`, { cause: error });
   }
+}
+
+function activeEnvironmentOf(args?: ManagerArgs): RunEnvironment | undefined {
+  return (
+    ambient.currentRun.get()?.environment ??
+    ambient.currentWorkflow.get()?.environment ??
+    args?.scope.environment
+  );
+}
+
+async function drillSessionOptions(
+  options: SessionOptions,
+  args?: ManagerArgs
+): Promise<SessionOptions> {
+  if (options.sandbox === false) {
+    const { sandbox: _optedOut, ...rest } = options;
+    return rest;
+  }
+  const env = activeEnvironmentOf(args);
+  if (options.sandbox) {
+    if (options.profile === undefined && env?.profile !== undefined) {
+      return { ...options, profile: env.profile };
+    }
+    return options;
+  }
+  if (env === undefined || !env.sandboxConfigured) {
+    return options;
+  }
+  const box = await env.sandbox();
+  if (box === null) {
+    return options;
+  }
+  return {
+    ...options,
+    ...(env.profile === undefined ? {} : { profile: env.profile }),
+    sandbox: box,
+  } as SessionOptions;
 }
 
 function validateSessionOptions(options: SessionOptions): void {
@@ -862,9 +913,17 @@ async function openSession<OUTPUT extends Output.Output>(
     return session;
   }
   return {
-    ...session,
+    agentId: session.agentId,
     generate: (input, turn) =>
       withinContext(context, () => session.generate(input, turn)),
+    harness: session.harness,
+    ref: session.ref,
+    get stats() {
+      return session.stats;
+    },
+    get status() {
+      return session.status;
+    },
     stream: (input, turn) =>
       withinContext(context, () => session.stream(input, turn)),
   };
@@ -1006,6 +1065,59 @@ function turnObserver(models: Models, site: SessionSite) {
     : models.observeAgentTurn;
 }
 
+function trackDelegatedChild(
+  site: SessionSite,
+  sessionId: string,
+  session: HarnessSession,
+  info: { readonly agentId: string; readonly parentSessionId: string }
+): HarnessSession {
+  const tracker = site.sessions;
+  const routeRef: SessionRef = {
+    id: sessionId,
+    model: session.route.id,
+    provider: session.route.provider,
+  };
+  tracker?.register({
+    agentId: info.agentId,
+    id: sessionId,
+    kind: "delegated",
+    model: session.route.id,
+    parentSessionId: info.parentSessionId,
+    ...(session.route.provider === undefined
+      ? {}
+      : { provider: session.route.provider }),
+    ref: routeRef,
+    stepPath: site.source.path,
+  });
+  let closed = false;
+  return wrapSession(session, {
+    close: async () => {
+      closed = true;
+      try {
+        await session.close?.();
+      } finally {
+        tracker?.setStatus(sessionId, "closed");
+      }
+    },
+    stream: (input, options) => {
+      tracker?.setStatus(sessionId, "running");
+      const turn = session.stream(input, options);
+      Promise.all([turn.message, turn.usage])
+        .then(async ([message, usage]) => {
+          const fact = await site.consume?.(message, usage, routeRef);
+          tracker?.recordTurn(sessionId, turnDeltaOf(message, usage, fact));
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          if (!closed) {
+            tracker?.setStatus(sessionId, "idle");
+          }
+        });
+      return turn;
+    },
+  });
+}
+
 async function openSandboxSession(
   deps: AgentsDeps,
   {
@@ -1028,6 +1140,38 @@ async function openSandboxSession(
     site.retain({ close: () => resolution.release() });
   }
   const sessionOptions = interactionOptions(deps.interactions, source, options);
+  const { approve } = sessionOptions.authority;
+  const { question } = sessionOptions;
+  const trackedOptions: SandboxSessionOptions = {
+    ...sessionOptions,
+    authority: {
+      ...sessionOptions.authority,
+      ...(approve
+        ? {
+            approve: async (request) => {
+              site.sessions?.setStatus(id, "waiting");
+              try {
+                return await approve(request);
+              } finally {
+                site.sessions?.setStatus(id, "running");
+              }
+            },
+          }
+        : {}),
+    },
+    ...(question
+      ? {
+          question: async (request) => {
+            site.sessions?.setStatus(id, "waiting");
+            try {
+              return await question(request);
+            } finally {
+              site.sessions?.setStatus(id, "running");
+            }
+          },
+        }
+      : {}),
+  };
   const harness = await createSandboxSession({
     agentId: definition.id,
     container: deps.containerOf(sandbox),
@@ -1046,8 +1190,12 @@ async function openSandboxSession(
     observe: turnObserver(deps.models, site),
     ...(site.observe ? { record: site.observe } : {}),
     onActivity: (event) => deps.activities.record(event, source),
-    onChildSession: (sessionId, session) =>
-      deps.activities.attach(sessionId, session, { delegated: true }),
+    onChildSession: (sessionId, session, info) =>
+      deps.activities.attach(
+        sessionId,
+        trackDelegatedChild(site, sessionId, session, info),
+        { delegated: true }
+      ),
     ...(deps.sandboxGuest?.prepareGuest
       ? { prepareGuest: deps.sandboxGuest.prepareGuest }
       : {}),
@@ -1056,7 +1204,7 @@ async function openSandboxSession(
     instructions: [prompt, ...skills.map((skill) => skill.instructions ?? "")]
       .filter(Boolean)
       .join("\n\n"),
-    options: sessionOptions,
+    options: trackedOptions,
     sessionId: id,
     signal: site.signal(),
     store: deps.sessions,
@@ -1146,6 +1294,7 @@ function retainSession<OUTPUT extends Output.Output>(
   let live: LiveSession | undefined;
   site.retain({
     close: async () => {
+      live?.markClosed();
       live?.turn?.abort(new Error("the session closed"));
       try {
         await close?.();
@@ -1163,6 +1312,18 @@ function retainSession<OUTPUT extends Output.Output>(
     provider: harness.route.provider,
   };
   site.record(ref);
+  const tracker = site.sessions;
+  const tracked = tracker?.register({
+    agentId: site.agent ?? site.source.definition,
+    id,
+    kind: site.sessionKind ?? "session",
+    model: harness.route.id,
+    ...(harness.route.provider === undefined
+      ? {}
+      : { provider: harness.route.provider }),
+    ref,
+    stepPath: site.source.path,
+  });
   const { consume } = site;
   return wrapAgentSession(
     harness,
@@ -1175,8 +1336,15 @@ function retainSession<OUTPUT extends Output.Output>(
               consume(message, usage, ref, meter?.take()),
           }
         : {}),
-      track: (tracked) => {
-        live = tracked;
+      ...(tracked === undefined ? {} : { initialStats: tracked.stats }),
+      ...(tracker === undefined
+        ? {}
+        : {
+            onStatus: (status) => tracker.setStatus(id, status),
+            onTurnComplete: (delta) => tracker.recordTurn(id, delta),
+          }),
+      track: (trackedLive) => {
+        live = trackedLive;
       },
     },
     settings
@@ -1310,6 +1478,10 @@ export class AgentsManager implements Agents {
       path: [...args.frame.path],
       runId: args.scope.id,
     };
+    const sessions =
+      args === undefined
+        ? undefined
+        : (ambient.currentWorkflow.get()?.sessions ?? args.scope.sessions);
     const site: SessionSite =
       args && source
         ? {
@@ -1320,6 +1492,8 @@ export class AgentsManager implements Agents {
             parent: args.scope.session.id,
             record: () => undefined,
             retain: (closable) => held.add(closable),
+            sessionKind: "turn",
+            ...(sessions === undefined ? {} : { sessions }),
             signal: () => args.frame.signal,
             source,
             takeResume: () => undefined,
@@ -1350,7 +1524,11 @@ export class AgentsManager implements Agents {
         );
         return messages.find((message) => message.id === recorded.message);
       },
-      session: () => openSession(this.#deps, site, definition, {}, agentId),
+      session: async () => {
+        const drilled = await drillSessionOptions({}, args);
+        validateSessionOptions(drilled);
+        return openSession(this.#deps, site, definition, drilled, agentId);
+      },
     };
   }
 
@@ -1371,23 +1549,30 @@ export class AgentsManager implements Agents {
   }
 
   scoped(args: ManagerArgs): Agents {
-    return this.#agents((agentId) => {
-      const active = executionArgs(args);
-      const { observe } = this.#observing(active.scope.id);
-      return frameSite(this.#deps, active, agentId, observe);
-    });
+    return this.#agents(
+      (agentId) => {
+        const active = executionArgs(args);
+        const { observe } = this.#observing(active.scope.id);
+        return frameSite(this.#deps, active, agentId, observe);
+      },
+      () => executionArgs(args)
+    );
   }
 
-  #agents(siteFor: (agentId: string) => SessionSite): Agents {
+  #agents(
+    siteFor: (agentId: string) => SessionSite,
+    resolveArgs?: () => ManagerArgs
+  ): Agents {
     return {
       session: async (definition, options = {}) => {
-        validateSessionOptions(options);
+        const drilled = await drillSessionOptions(options, resolveArgs?.());
+        validateSessionOptions(drilled);
         const agentId = this.#agentId(definition);
         return await openSession(
           this.#deps,
           siteFor(agentId),
           definition,
-          options,
+          drilled,
           agentId
         );
       },

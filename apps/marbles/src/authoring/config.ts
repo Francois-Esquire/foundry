@@ -1,3 +1,4 @@
+import type { HarnessPermissionProfile } from "@foundry/agents/harness";
 import { z } from "zod";
 import {
   AGENT_DEFINITION,
@@ -8,8 +9,10 @@ import {
   OBSERVER_META,
   PROVIDER_DECLARATION,
   SANDBOX_HANDLE,
+  SANDBOX_PERSISTENT,
   SCHEDULE_META,
 } from "~/lib/definitions/handles";
+import type { SandboxPolicy, WorktreePolicy } from "~/lib/definitions/types";
 import type { ProviderPlugin } from "~/lib/providers/plugins";
 
 export type PoolConfig = number | { readonly limit: number };
@@ -18,7 +21,10 @@ export interface MarblesConfig {
   readonly include?: readonly string[];
   readonly pool?: string;
   readonly pools?: Readonly<Record<string, PoolConfig>>;
+  readonly profile?: HarnessPermissionProfile;
   readonly providers?: readonly ProviderPlugin[];
+  readonly sandbox?: SandboxPolicy;
+  readonly worktree?: boolean | WorktreePolicy;
 }
 export function defineConfig(config: MarblesConfig): MarblesConfig {
   return config;
@@ -50,6 +56,32 @@ const providerSchema = z.custom<ProviderPlugin>(
     typeof (value as { create?: unknown }).create === "function",
   "each provider must be a provider plugin with an id and create()"
 );
+const sandboxPolicySchema = z.custom<SandboxPolicy>(
+  (value) =>
+    typeof value === "boolean" || (typeof value === "object" && value !== null),
+  "sandbox must be a boolean, sandbox spec, or sandbox() instance"
+);
+const worktreePolicySchema = z.union([
+  z.boolean(),
+  z.strictObject({
+    base: z.string().trim().min(1).optional(),
+    branch: z
+      .union([
+        z.string().trim().min(1),
+        z.custom<NonNullable<WorktreePolicy["branch"]>>(
+          (value) => typeof value === "function",
+          "branch must be a string or function"
+        ),
+      ])
+      .optional(),
+    cleanup: z.enum(["always", "on-success", "never"]).optional(),
+    ifNotGit: z.enum(["skip", "error"]).optional(),
+  }),
+]);
+const profileSchema = z.custom<HarnessPermissionProfile>(
+  (value) => typeof value === "object" && value !== null,
+  "profile must be a harness permission profile"
+);
 const schema = z.strictObject({
   exclude: z.array(patternSchema).readonly().optional(),
   include: z.array(patternSchema).readonly().optional(),
@@ -60,7 +92,10 @@ const schema = z.strictObject({
       z.union([limitSchema, z.strictObject({ limit: limitSchema })])
     )
     .optional(),
+  profile: profileSchema.optional(),
   providers: z.array(providerSchema).readonly().optional(),
+  sandbox: sandboxPolicySchema.optional(),
+  worktree: worktreePolicySchema.optional(),
 });
 
 const NON_CONFIG_MARKERS = [
@@ -72,6 +107,7 @@ const NON_CONFIG_MARKERS = [
   OBSERVER_META,
   PROVIDER_DECLARATION,
   SANDBOX_HANDLE,
+  SANDBOX_PERSISTENT,
   SCHEDULE_META,
 ] as const;
 

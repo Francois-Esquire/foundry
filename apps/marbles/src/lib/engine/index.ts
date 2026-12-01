@@ -81,6 +81,7 @@ import type {
 } from "~/lib/runs";
 import { idempotencyKeyOf, Launcher } from "~/lib/runs";
 import type { ExecutionContext } from "~/lib/runs/context";
+import type { ExecutionDefaults } from "~/lib/runs/environment";
 import type { RunOutputSink } from "~/lib/runs/output";
 import type { Factory, RunQueueOptions } from "~/lib/runs/queue";
 import { QueuedWorkflows } from "~/lib/runs/queued";
@@ -125,6 +126,7 @@ export interface EngineOptions {
   readonly createMcpClient?: AgentsDeps["createMcpClient"];
   readonly createQueueClient?: RunQueueOptions["createClient"];
   readonly cwd?: string;
+  readonly defaults?: ExecutionDefaults;
   readonly ensureWorktreeDir?: (path: string) => void;
   readonly environment?: Readonly<Record<string, string>>;
   readonly executionStore?: ExecutionStore;
@@ -659,7 +661,7 @@ export class Engine {
         this.#running = undefined;
         for (const scope of this.#scopes) {
           scope.abort(error);
-          await this.#scopes.settle(scope.id);
+          await this.#scopes.settle(scope.id, "cancelled");
         }
       }
       throw error;
@@ -987,7 +989,7 @@ export class Engine {
     await close(() => this.stop({ cancel: true }));
     await close(() => this.#delivery.stop());
     for (const scope of this.#scopes) {
-      await close(() => this.#scopes.settle(scope.id));
+      await close(() => this.#scopes.settle(scope.id, "cancelled"));
     }
     this.#unwatchRecords();
     await close(() => this.#records.close());

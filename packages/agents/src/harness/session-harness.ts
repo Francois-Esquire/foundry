@@ -32,6 +32,7 @@ import { MemorySessionStore } from "../store/memory";
 import type { AgentHarnessSettings } from "./agent-harness";
 import { AgentHarness } from "./agent-harness";
 import { validateMaxBuffer } from "./event-queue";
+import type { SessionActivity } from "./harness-session";
 import type { LoopAgent, TurnCallSettings, TurnContext } from "./loop-agent";
 import { TURN_SETTINGS } from "./loop-agent";
 import type { PartPolicy } from "./part-policy";
@@ -156,6 +157,13 @@ export class SessionHarness {
         .map(([name]) => name)
     );
     this.#baseProviderOptions = settings.providerOptions;
+  }
+
+  get activity(): SessionActivity {
+    if (this.#lifecycle !== "open") {
+      return "closed";
+    }
+    return this.#activeTurns.size > 0 ? "running" : "idle";
   }
 
   stream<OUTPUT extends Output.Output = never>(
