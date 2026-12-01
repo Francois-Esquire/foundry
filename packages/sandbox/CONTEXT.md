@@ -56,14 +56,16 @@ authorization headers.
 _Avoid_: hostPort, portMapping
 
 **Mount**:
-Live external storage attached at a container path—such as a local host
-directory or a driver-managed persistent volume—where writes are visible across
-the boundary.
+External storage attached at a container path—such as a `read-only` or
+`read-write` host directory, a driver-managed persistent volume, or a host
+`copy-on-write` staged shallow copy that keeps the original host tree untouched
+while exposing changed-file diffing and extraction.
 _Avoid_: copy, upload, volume (as a synonym for every mount)
 
 **Transfer**:
-Moving file bytes into or out of a container as a snapshot (`copyIn`, `copyOut`)
-without live synchronization or mount guarantees.
+Moving file bytes into or out of a container as a point-in-time snapshot—via
+bounded concurrent `copyIn`/`copyOut` or streaming archive transfer—without live
+synchronization or mount guarantees.
 _Avoid_: mount
 
 **Secret binding**:

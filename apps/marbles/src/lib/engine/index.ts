@@ -60,6 +60,7 @@ import { harnessOf } from "~/lib/managers/cli-harnesses";
 import type { RunQuery, RunsSource, RunView } from "~/lib/managers/runs";
 import { engineRuns } from "~/lib/managers/runs";
 import {
+  type CopyOnWriteStager,
   SandboxesManager,
   type WorkspaceMaterialization,
 } from "~/lib/managers/sandboxes";
@@ -157,6 +158,7 @@ export interface EngineOptions {
   readonly sessions: SessionStore;
   readonly skills?: (set?: SkillSet, workspace?: string) => Promise<Skill[]>;
   readonly spawned?: string;
+  readonly stageCopyOnWrite?: CopyOnWriteStager;
   readonly state?: string;
   readonly stopOrphans?: CrashRecoveryOptions["stopOrphans"];
   readonly triggers?: TriggerStore;
@@ -431,6 +433,9 @@ export class Engine {
           ? containers
           : () => Promise.resolve(containers),
       root,
+      ...(options.stageCopyOnWrite === undefined
+        ? {}
+        : { stageCopyOnWrite: options.stageCopyOnWrite }),
       ...(options.workspaceMaterialization === undefined
         ? {}
         : { workspaceMaterialization: options.workspaceMaterialization }),

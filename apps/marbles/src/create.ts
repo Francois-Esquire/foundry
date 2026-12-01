@@ -1,6 +1,6 @@
 import { mkdirSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { createNodeMcpClient } from "@foundry/agents/node";
 import type { SessionStore } from "@foundry/agents/store";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
@@ -16,6 +16,7 @@ import { Models } from "@foundry/models";
 import { DEFAULT_POOL } from "@foundry/queue";
 import type { Containers, Driver } from "@foundry/sandbox";
 import { createContainers } from "@foundry/sandbox";
+import { stageCopyOnWrite } from "@foundry/sandbox/node";
 import type { ContainerStore } from "@foundry/sandbox/store";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
 import { createUsage } from "@foundry/usage";
@@ -431,6 +432,7 @@ function containersFor(
     workspaceId,
   }: CreateEngineOptions,
   worktreeHome: string,
+  cowMountHome: string,
   store: ContainerStore | undefined
 ): () => Promise<Containers> {
   const resolveDriver = async (): Promise<Driver> => {
@@ -440,12 +442,18 @@ function containersFor(
         : sandboxDriver;
     }
     mkdirSync(worktreeHome, { recursive: true });
+    mkdirSync(cowMountHome, { recursive: true });
     const declared = [...catalog.workspaces].map((path) => resolve(root, path));
     const { createMicrosandboxDriver } = await import(
       "@foundry/sandbox/providers/microsandbox"
     );
     return createMicrosandboxDriver({
-      allowedMountRoots: allowedMountRoots([root, worktreeHome, ...declared]),
+      allowedMountRoots: allowedMountRoots([
+        root,
+        worktreeHome,
+        cowMountHome,
+        ...declared,
+      ]),
     });
   };
   return async () =>
@@ -497,6 +505,10 @@ export function createEngine(options: CreateEngineOptions): Engine {
     ...(options.stateDir === undefined ? {} : { state: options.stateDir }),
   });
   const worktrees = PublishedEngine.worktreesFor(state);
+  const cowMounts =
+    state === undefined
+      ? join(tmpdir(), "marbles-cow-mounts")
+      : join(state, "cow-mounts");
   const { database, stores: injected } = options;
   const assembled = databaseStoresFor(options, database);
   const { own, ...kept } = recordsFor(state, injected, options, assembled);
@@ -525,7 +537,7 @@ export function createEngine(options: CreateEngineOptions): Engine {
     catalog,
     commandRunner,
     ...(containerStore === undefined ? {} : { containerRows: containerStore }),
-    containers: containersFor(options, worktrees, containerStore),
+    containers: containersFor(options, worktrees, cowMounts, containerStore),
     createMcpClient: createNodeMcpClient,
     ensureWorktreeDir,
     gitAt: nodeGitAt(),
@@ -553,6 +565,8 @@ export function createEngine(options: CreateEngineOptions): Engine {
     },
     skills: skillResolver({ home, workspace: root }),
     ...(spawned === undefined ? {} : { spawned }),
+    stageCopyOnWrite: (source, stageOptions) =>
+      stageCopyOnWrite(source, { ...stageOptions, stagingRoot: cowMounts }),
     state,
     stopOrphans,
     workspaceId,
