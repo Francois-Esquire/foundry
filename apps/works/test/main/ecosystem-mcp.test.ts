@@ -1,4 +1,7 @@
+import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
+import type { ClientRequest, IncomingMessage } from "node:http";
+import https from "node:https";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { contentIdSchema } from "@foundry/artifacts";
@@ -220,6 +223,32 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
       text: "Resource for file:///workspace/docs/readme.md",
       uri: "file:///workspace/docs/readme.md",
     });
+    expect(
+      await readResource.call(
+        { server: "linear", uri: "https://api.example.com/item#approved" },
+        makeCtx("mod-a", {
+          servers: ["linear"],
+          uriPrefixes: ["https://api.example.com/item#approved"],
+        })
+      )
+    ).toEqual({
+      mimeType: "text/plain",
+      text: "Resource for https://api.example.com/item#approved",
+      uri: "https://api.example.com/item#approved",
+    });
+    expect(
+      await readResource.call(
+        { server: "linear", uri: "https://api.example.com/docs/guide.md" },
+        makeCtx("mod-a", {
+          servers: ["linear"],
+          uriPrefixes: ["https://api.example.com/docs"],
+        })
+      )
+    ).toEqual({
+      mimeType: "text/plain",
+      text: "Resource for https://api.example.com/docs/guide.md",
+      uri: "https://api.example.com/docs/guide.md",
+    });
     for (const escaped of [
       {
         prefix: "linear://issues/",
@@ -240,6 +269,18 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
       {
         prefix: "https://api.example.com",
         uri: "https://api.example.com.evil.net/data",
+      },
+      {
+        prefix: "https://api.example.com/item#approved",
+        uri: "https://api.example.com/item#private",
+      },
+      {
+        prefix: "https://api.example.com/item#approved",
+        uri: "https://api.example.com/item",
+      },
+      {
+        prefix: "https://api.example.com/item#approved",
+        uri: "https://api.example.com/item/sub#approved",
       },
     ]) {
       await expect(
@@ -746,6 +787,155 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
     const runs = execution.runs.list();
     expect(JSON.stringify(runs)).not.toContain("sk-ant-super-secret-value");
     expect((runs as AuditRun[]).map(runLabel)).toContain("Secret proxy fetch");
+
+    // Long (>4096-byte) Vault secrets straddling the 2 MiB boundary never leak partial prefixes on either transport
+    const longSecret = `sk-long-boundary-${"x".repeat(5000)}`;
+    await vault.set("claude", "apiKey", longSecret);
+    const padding = "A".repeat(SECRET_PROXY_LIMITS.maxResponseBodyBytes - 100);
+    const boundaryPayload = `${padding}${longSecret}${longSecret}TRAILING`;
+    const boundaryPolicy = {
+      hosts: ["api.anthropic.com"],
+      methods: ["POST"],
+      secrets: ["claude:apiKey"],
+    };
+
+    // 1) Response.body streaming path
+    const fetchBoundaryProxy = new SecretProxy({
+      execution,
+      fetch: () => {
+        const bytes = Buffer.from(boundaryPayload, "utf8");
+        const chunkSize = 64 * 1024;
+        let offset = 0;
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (offset >= bytes.byteLength) {
+              controller.close();
+              return;
+            }
+            const next = Math.min(offset + chunkSize, bytes.byteLength);
+            controller.enqueue(bytes.subarray(offset, next));
+            offset = next;
+          },
+        });
+        return Promise.resolve(new Response(stream, { status: 200 }));
+      },
+      lookup: fakeLookup,
+      vault,
+    });
+    const fetchBoundary = unary(
+      secretCapabilities(fetchBoundaryProxy),
+      SECRET_CAPABILITIES.fetch
+    );
+    const fetchRes = (await fetchBoundary.call(
+      {
+        inject: [{ header: "authorization", secret: "claude:apiKey" }],
+        method: "POST",
+        url: "https://api.anthropic.com/boundary-fetch",
+      },
+      makeCtx("mod-secret", boundaryPolicy)
+    )) as { body: string; truncated: boolean };
+    expect(fetchRes.truncated, "fetch path marks response truncated").toBe(
+      true
+    );
+    expect(
+      Buffer.byteLength(fetchRes.body, "utf8"),
+      "fetch path respects 2 MiB byte cap"
+    ).toBeLessThanOrEqual(SECRET_PROXY_LIMITS.maxResponseBodyBytes);
+    expect(fetchRes.body, "fetch path redacts boundary secret").toContain(
+      "[REDACTED]"
+    );
+    expect(
+      fetchRes.body,
+      "fetch path leaks zero prefix of >4096-byte secret"
+    ).not.toContain("sk-long-boundary-");
+
+    // 2) Default node:https pinned transport path
+    const resDestroy = vi.fn();
+    const reqDestroy = vi.fn();
+    let pinnedAddresses: unknown;
+    const httpsSpy = vi.spyOn(https, "request").mockImplementation(((
+      _url: unknown,
+      requestOptions: https.RequestOptions,
+      callback?: (res: IncomingMessage) => void
+    ) => {
+      const lookupFn = requestOptions.lookup as unknown as (
+        hostname: string,
+        opts: { all: true },
+        cb: (err: Error | null, addrs: unknown) => void
+      ) => void;
+      lookupFn("api.anthropic.com", { all: true }, (_err, addrs) => {
+        pinnedAddresses = addrs;
+      });
+      const req = Object.assign(new EventEmitter(), {
+        destroy: reqDestroy,
+        end: () => {
+          const res = Object.assign(new EventEmitter(), {
+            complete: false,
+            destroy: resDestroy,
+            headers: { "x-echo": `seen:${longSecret}` },
+            statusCode: 200,
+          }) as unknown as IncomingMessage;
+          callback?.(res);
+          const bytes = Buffer.from(boundaryPayload, "utf8");
+          const chunkSize = 64 * 1024;
+          for (let offset = 0; offset < bytes.byteLength; offset += chunkSize) {
+            if (resDestroy.mock.calls.length > 0) {
+              break;
+            }
+            res.emit(
+              "data",
+              bytes.subarray(
+                offset,
+                Math.min(offset + chunkSize, bytes.byteLength)
+              )
+            );
+          }
+          if (resDestroy.mock.calls.length === 0) {
+            (res as { complete: boolean }).complete = true;
+            res.emit("end");
+          }
+        },
+        write: () => true,
+      }) as unknown as ClientRequest;
+      return req;
+    }) as typeof https.request);
+    onTestFinished(() => httpsSpy.mockRestore());
+
+    const httpsBoundaryProxy = new SecretProxy({
+      execution,
+      lookup: fakeLookup,
+      vault,
+    });
+    const httpsBoundary = unary(
+      secretCapabilities(httpsBoundaryProxy),
+      SECRET_CAPABILITIES.fetch
+    );
+    const httpsRes = (await httpsBoundary.call(
+      {
+        inject: [{ header: "authorization", secret: "claude:apiKey" }],
+        method: "POST",
+        url: "https://api.anthropic.com/boundary-https",
+      },
+      makeCtx("mod-secret", boundaryPolicy)
+    )) as { body: string; headers: Record<string, string>; truncated: boolean };
+    expect(pinnedAddresses).toEqual([{ address: "93.184.216.34", family: 4 }]);
+    expect(httpsRes.truncated, "https path marks response truncated").toBe(
+      true
+    );
+    expect(resDestroy).toHaveBeenCalledTimes(1);
+    expect(reqDestroy).toHaveBeenCalledTimes(1);
+    expect(
+      Buffer.byteLength(httpsRes.body, "utf8"),
+      "https path respects 2 MiB byte cap"
+    ).toBeLessThanOrEqual(SECRET_PROXY_LIMITS.maxResponseBodyBytes);
+    expect(httpsRes.body, "https path redacts boundary secret").toContain(
+      "[REDACTED]"
+    );
+    expect(
+      httpsRes.body,
+      "https path leaks zero prefix of >4096-byte secret"
+    ).not.toContain("sk-long-boundary-");
+    expect(httpsRes.headers["x-echo"]).toBe("seen:[REDACTED]");
   });
 
   it("governs inter-module calls with target allowlists, stateful handlers, cycle/depth guards, and non-blocking dispatch", async () => {

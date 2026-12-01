@@ -27,6 +27,7 @@ export const SECRET_PROXY_LIMITS = Object.freeze({
   maxInjections: 4,
   maxRequestBodyBytes: 1_048_576,
   maxResponseBodyBytes: 2 * 1024 * 1024,
+  maxSecretBytes: 64 * 1024,
   maxSecrets: 16,
 });
 
@@ -98,7 +99,6 @@ const TRAILING_DOTS = /\.+$/;
 const RFC3986_EXTRA = /[!'()*]/g;
 const UPPERCASE_HEX_ESCAPE = /%[0-9A-F]{2}/g;
 const REDACTED_MARKER = "[REDACTED]";
-const MAX_SECRET_OVERLAP_BYTES = 4096;
 
 function isBlockedIpv4Octets(a: number, b: number, c: number): boolean {
   return (
@@ -450,13 +450,12 @@ function secretOverlapBytes(needles: readonly string[]): number {
       maxBytes = bytes;
     }
   }
-  return Math.min(maxBytes, MAX_SECRET_OVERLAP_BYTES);
+  return maxBytes;
 }
 
-function truncateUtf8(text: string, maxBytes: number): string {
-  const encoded = Buffer.from(text, "utf8");
+function utf8BoundaryIndex(encoded: Buffer, maxBytes: number): number {
   if (encoded.byteLength <= maxBytes) {
-    return text;
+    return encoded.byteLength;
   }
   // Step back past any incomplete UTF-8 continuation bytes (0x80..0xBF) at the cut boundary.
   let end = maxBytes;
@@ -467,7 +466,66 @@ function truncateUtf8(text: string, maxBytes: number): string {
     }
     end -= 1;
   }
-  return encoded.subarray(0, end).toString("utf8");
+  return end;
+}
+
+function truncateUtf8(text: string, maxBytes: number): string {
+  const encoded = Buffer.from(text, "utf8");
+  const end = utf8BoundaryIndex(encoded, maxBytes);
+  return end === encoded.byteLength
+    ? text
+    : encoded.subarray(0, end).toString("utf8");
+}
+
+function collectBoundaryRedactions(
+  decoded: string,
+  cutIndex: number,
+  needles: readonly string[]
+): readonly { readonly end: number; readonly start: number }[] {
+  const ranges: { readonly end: number; readonly start: number }[] = [];
+  for (const needle of needles) {
+    let from = 0;
+    let found = decoded.indexOf(needle, from);
+    while (found !== -1 && found < cutIndex) {
+      const end = found + needle.length;
+      const overlaps = ranges.some(
+        (existing) => found < existing.end && end > existing.start
+      );
+      if (!overlaps) {
+        ranges.push({ end, start: found });
+      }
+      from = overlaps ? found + 1 : end;
+      found = decoded.indexOf(needle, from);
+    }
+  }
+  return ranges.sort((a, b) => a.start - b.start);
+}
+
+function redactTruncatedPrefix(
+  decoded: string,
+  cutIndex: number,
+  needles: readonly string[]
+): string {
+  const ranges = collectBoundaryRedactions(decoded, cutIndex, needles);
+  if (ranges.length === 0) {
+    return decoded.slice(0, cutIndex);
+  }
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const range of ranges) {
+    if (range.start > cursor) {
+      parts.push(decoded.slice(cursor, range.start));
+    }
+    parts.push(REDACTED_MARKER);
+    cursor = range.end;
+    if (cursor >= cutIndex) {
+      break;
+    }
+  }
+  if (cursor < cutIndex) {
+    parts.push(decoded.slice(cursor, cutIndex));
+  }
+  return parts.join("");
 }
 
 function finalizeBoundedResponse(
@@ -475,10 +533,18 @@ function finalizeBoundedResponse(
   needles: readonly string[]
 ): SecretFetchResult {
   const decoded = raw.bytes.toString("utf8");
-  const redacted = redactSecrets(decoded, needles);
-  const body = raw.truncated
-    ? truncateUtf8(redacted, SECRET_PROXY_LIMITS.maxResponseBodyBytes)
-    : redacted;
+  const maxBytes = SECRET_PROXY_LIMITS.maxResponseBodyBytes;
+  let body: string;
+  if (raw.truncated) {
+    const cutBytes = utf8BoundaryIndex(raw.bytes, maxBytes);
+    const cutIndex = raw.bytes.subarray(0, cutBytes).toString("utf8").length;
+    body = truncateUtf8(
+      redactTruncatedPrefix(decoded, cutIndex, needles),
+      maxBytes
+    );
+  } else {
+    body = redactSecrets(decoded, needles);
+  }
   return {
     body,
     headers: scrubResponseHeaders(raw.headers, needles),
@@ -773,6 +839,15 @@ export class SecretProxy {
         throw new ModuleGatewayError(
           "provider-failure",
           `Vault secret "${injection.secret}" is not configured in Settings`
+        );
+      }
+      if (
+        Buffer.byteLength(secretValue, "utf8") >
+        SECRET_PROXY_LIMITS.maxSecretBytes
+      ) {
+        throw new ModuleGatewayError(
+          "invalid-input",
+          `Vault secret "${injection.secret}" exceeds the ${SECRET_PROXY_LIMITS.maxSecretBytes}-byte proxy limit`
         );
       }
       resolvedInjections.push({

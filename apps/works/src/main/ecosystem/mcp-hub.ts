@@ -77,6 +77,42 @@ function isToolAllowed(
   );
 }
 
+function hierarchicalUriMatchesPrefix(
+  parsedUri: URL,
+  parsedPrefix: URL,
+  rawPrefix: string
+): boolean {
+  if (
+    parsedUri.host !== parsedPrefix.host ||
+    parsedUri.username !== parsedPrefix.username ||
+    parsedUri.password !== parsedPrefix.password
+  ) {
+    return false;
+  }
+  if (parsedPrefix.hash !== "" || rawPrefix.includes("#")) {
+    return (
+      parsedUri.pathname === parsedPrefix.pathname &&
+      parsedUri.search === parsedPrefix.search &&
+      parsedUri.hash === parsedPrefix.hash
+    );
+  }
+  if (parsedPrefix.search !== "") {
+    return (
+      parsedUri.pathname === parsedPrefix.pathname &&
+      parsedUri.search === parsedPrefix.search &&
+      parsedUri.hash === ""
+    );
+  }
+  const prefixPath = parsedPrefix.pathname;
+  if (prefixPath === "") {
+    return true;
+  }
+  const uriPath = parsedUri.pathname;
+  return prefixPath.endsWith("/")
+    ? uriPath.startsWith(prefixPath)
+    : uriPath === prefixPath || uriPath.startsWith(`${prefixPath}/`);
+}
+
 function uriMatchesPrefix(parsedUri: URL, rawPrefix: string): boolean {
   if (RAW_URI_TRAVERSAL.test(rawPrefix) || rawPrefix.includes("\\")) {
     return false;
@@ -93,24 +129,7 @@ function uriMatchesPrefix(parsedUri: URL, rawPrefix: string): boolean {
     return true;
   }
   if (rawPrefix.includes("://")) {
-    if (parsedUri.host !== parsedPrefix.host) {
-      return false;
-    }
-    if (
-      parsedPrefix.search !== "" &&
-      parsedUri.search !== parsedPrefix.search
-    ) {
-      return false;
-    }
-    const prefixPath = parsedPrefix.pathname;
-    if (prefixPath === "") {
-      return true;
-    }
-    const uriPath = parsedUri.pathname;
-    if (prefixPath.endsWith("/")) {
-      return uriPath.startsWith(prefixPath);
-    }
-    return uriPath === prefixPath || uriPath.startsWith(`${prefixPath}/`);
+    return hierarchicalUriMatchesPrefix(parsedUri, parsedPrefix, rawPrefix);
   }
   const prefixHref = parsedPrefix.href;
   const uriHref = parsedUri.href;
