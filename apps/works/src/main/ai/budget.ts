@@ -184,6 +184,13 @@ export function resolveAllowedRoute(
   return defaultRoute;
 }
 
+const CHARS_PER_TOKEN = 4;
+
+export function estimateInputTokens(prompt: string, system?: string): number {
+  const chars = prompt.length + (system?.length ?? 0);
+  return Math.max(1, Math.ceil(chars / CHARS_PER_TOKEN));
+}
+
 export function normalizeUsage(
   raw:
     | {
@@ -199,51 +206,122 @@ export function normalizeUsage(
   return { inputTokens, outputTokens, totalTokens };
 }
 
+export interface TokenBudgetReservation {
+  readonly maxOutputTokens: number;
+  readonly reservedTokens: number;
+  settle(usage?: AiTokenUsage): void;
+}
+
+interface BudgetBucket {
+  consumed: number;
+  readonly epoch: number;
+  reserved: number;
+}
+
 export class ModuleTokenBudget {
-  readonly #consumed = new Map<string, number>();
+  readonly #buckets = new Map<string, BudgetBucket>();
+  readonly #epochs = new Map<string, number>();
 
   #key(installationId: string, runtimeInstanceId: string): string {
     return `${installationId}:${runtimeInstanceId}`;
   }
 
-  consumed(installationId: string, runtimeInstanceId: string): number {
-    return (
-      this.#consumed.get(this.#key(installationId, runtimeInstanceId)) ?? 0
-    );
+  #epoch(installationId: string): number {
+    return this.#epochs.get(installationId) ?? 0;
   }
 
-  assertAvailable(
-    installationId: string,
-    runtimeInstanceId: string,
-    maxTokensPerSession: number
-  ): number {
-    const used = this.consumed(installationId, runtimeInstanceId);
-    const remaining = maxTokensPerSession - used;
-    if (remaining <= 0) {
+  consumed(installationId: string, runtimeInstanceId: string): number {
+    const bucket = this.#buckets.get(
+      this.#key(installationId, runtimeInstanceId)
+    );
+    if (bucket === undefined || bucket.epoch !== this.#epoch(installationId)) {
+      return 0;
+    }
+    return bucket.consumed;
+  }
+
+  reserve(input: {
+    readonly estimatedInputTokens: number;
+    readonly installationId: string;
+    readonly policy: Pick<
+      AiCapabilityPolicy,
+      "maxTokensPerRequest" | "maxTokensPerSession"
+    >;
+    readonly requestedMaxOutputTokens?: number;
+    readonly runtimeInstanceId: string;
+  }): TokenBudgetReservation {
+    const {
+      estimatedInputTokens,
+      installationId,
+      policy,
+      requestedMaxOutputTokens,
+      runtimeInstanceId,
+    } = input;
+    const remainingInRequest =
+      policy.maxTokensPerRequest - estimatedInputTokens;
+    if (remainingInRequest <= 0) {
       throw new ModuleGatewayError(
         "capacity-exceeded",
-        `Session token budget exhausted (${used}/${maxTokensPerSession} tokens)`
+        `Request input (${estimatedInputTokens} estimated tokens) exceeds maxTokensPerRequest (${policy.maxTokensPerRequest})`
       );
     }
-    return remaining;
-  }
 
-  record(
-    installationId: string,
-    runtimeInstanceId: string,
-    usage: AiTokenUsage
-  ): number {
+    const epoch = this.#epoch(installationId);
     const key = this.#key(installationId, runtimeInstanceId);
-    const next = (this.#consumed.get(key) ?? 0) + usage.totalTokens;
-    this.#consumed.set(key, next);
-    return next;
+    let bucket = this.#buckets.get(key);
+    if (bucket === undefined || bucket.epoch !== epoch) {
+      bucket = { consumed: 0, epoch, reserved: 0 };
+      this.#buckets.set(key, bucket);
+    }
+
+    const accounted = bucket.consumed + bucket.reserved;
+    const remainingSession = policy.maxTokensPerSession - accounted;
+    const remainingAfterInput = remainingSession - estimatedInputTokens;
+    if (remainingSession <= 0 || remainingAfterInput <= 0) {
+      throw new ModuleGatewayError(
+        "capacity-exceeded",
+        `Session token budget exhausted (${accounted}/${policy.maxTokensPerSession} tokens)`
+      );
+    }
+
+    const maxOutputTokens = Math.min(
+      requestedMaxOutputTokens ?? remainingInRequest,
+      remainingInRequest,
+      remainingAfterInput
+    );
+    const reservedTokens = estimatedInputTokens + maxOutputTokens;
+    bucket.reserved += reservedTokens;
+
+    let settled = false;
+    return {
+      maxOutputTokens,
+      reservedTokens,
+      settle: (usage?: AiTokenUsage) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        if (this.#epoch(installationId) !== epoch) {
+          return;
+        }
+        const current = this.#buckets.get(key);
+        if (current === undefined || current.epoch !== epoch) {
+          return;
+        }
+        current.reserved = Math.max(0, current.reserved - reservedTokens);
+        if (usage !== undefined && usage.totalTokens > 0) {
+          current.consumed += usage.totalTokens;
+        }
+      },
+    };
   }
 
   clearInstallation(installationId: string): void {
+    this.#epochs.set(installationId, this.#epoch(installationId) + 1);
     const prefix = `${installationId}:`;
-    for (const key of this.#consumed.keys()) {
+    for (const key of this.#buckets.keys()) {
       if (key.startsWith(prefix)) {
-        this.#consumed.delete(key);
+        this.#buckets.delete(key);
       }
     }
   }

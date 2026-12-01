@@ -212,6 +212,7 @@ async function composeOver(
   teardown.add(0, workflows);
   const tokenBudget = new ModuleTokenBudget();
   const ai = new ModuleAi({ budget: tokenBudget, execution, models: routes });
+  teardown.add(0, ai);
   const agents = new ModuleAgents({
     authorization: authority.authorization,
     budget: tokenBudget,
@@ -286,8 +287,8 @@ async function composeOver(
     root: moduleRoot,
     settings: moduleSettings,
     stopped: async (installationId) => {
-      ai.stoppedInstallation(installationId);
       const results = await Promise.allSettled([
+        ai.stoppedInstallation(installationId),
         workflows.stoppedInstallation(installationId),
         agents.stoppedInstallation(installationId),
       ]);
