@@ -242,6 +242,18 @@
         "vitest": "^5.1.1",
       },
     },
+    "modules/documents": {
+      "name": "@foundry/documents",
+      "version": "0.1.0",
+      "devDependencies": {
+        "@foundry/artifacts": "workspace:*",
+        "@foundry/modules": "workspace:*",
+        "@foundry/tsconfig": "workspace:*",
+        "@types/bun": "1.4.5",
+        "typescript": "^6.0.3",
+        "vitest": "^5.1.1",
+      },
+    },
     "packages/agents": {
       "name": "@foundry/agents",
       "version": "0.1.0",
@@ -1069,6 +1081,8 @@
     "@foundry/core": ["@foundry/core@workspace:packages/core"],
 
     "@foundry/docs": ["@foundry/docs@workspace:apps/documentation"],
+
+    "@foundry/documents": ["@foundry/documents@workspace:modules/documents"],
 
     "@foundry/foundry-agent-harness": ["@foundry/foundry-agent-harness@workspace:examples/foundry-agent-harness"],
 

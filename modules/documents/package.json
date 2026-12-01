@@ -1,0 +1,29 @@
+{
+  "name": "@foundry/documents",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Documents Module with Markdown editing and host-registered workflows.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "build": "bun src/build.ts",
+    "clean": "rm -rf dist .cache .turbo coverage",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@foundry/artifacts": "workspace:*",
+    "@foundry/modules": "workspace:*",
+    "@foundry/tsconfig": "workspace:*",
+    "@types/bun": "1.4.5",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.1"
+  }
+}
