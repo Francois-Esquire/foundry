@@ -11,7 +11,12 @@ import type {
 } from "../sandbox";
 import type { ContainerStore } from "../store/index";
 import type { ContainerRow, ContainerRowStatus } from "../store/schema";
-import type { ContainerDefaults, Driver, DriverCapabilities } from "./driver";
+import type {
+  ContainerDefaults,
+  ContainerMount,
+  Driver,
+  DriverCapabilities,
+} from "./driver";
 import type { ContainerSpecInput } from "./spec";
 
 export interface ContainerFacets extends Sandbox {
@@ -64,6 +69,7 @@ export interface Containers {
   start(spec: ContainerSpecInput, signal?: AbortSignal): Promise<Container>;
   stop(id: string): Promise<void>;
   sweep(signal?: AbortSignal): Promise<ContainerSweep>;
+  validateMounts?(mounts: readonly ContainerMount[]): Promise<void>;
 }
 
 export type ContainerSweep = readonly string[] & {

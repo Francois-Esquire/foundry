@@ -1,0 +1,389 @@
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readlink,
+  rm,
+  stat,
+  symlink,
+  unlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { stageCopyOnWrite } from "@foundry/sandbox/node";
+import { describe, expect, it, onTestFinished } from "vitest";
+
+const decode = (bytes: Uint8Array | undefined): string =>
+  new TextDecoder().decode(bytes);
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  onTestFinished(() => rm(dir, { force: true, recursive: true }));
+  return dir;
+}
+
+describe("copy-on-write staging", () => {
+  it("stages a real copy-on-write clone, tracks added, modified, and deleted entries without touching the host, reads and extracts changes within limits, and disposes cleanly", async () => {
+    const root = await makeTempDir("sandbox-cow-sweep-");
+    const source = join(root, "source");
+    const stagingRoot = join(root, "staging");
+    const outsideSecret = join(root, "outside-secret.txt");
+    await writeFile(outsideSecret, "do-not-read");
+
+    await mkdir(join(source, "src/nested"), { recursive: true });
+    await writeFile(join(source, "README.md"), "original readme\n");
+    await writeFile(join(source, "obsolete.txt"), "remove me");
+    await writeFile(join(source, "src/same-size.txt"), "alpha");
+    await writeFile(
+      join(source, "src/nested/keep.bin"),
+      new Uint8Array([1, 2, 3, 4])
+    );
+    await chmod(join(source, "src/same-size.txt"), 0o644);
+    const fixedTimeSec = 1_700_000_000;
+    await utimes(join(source, "src/same-size.txt"), fixedTimeSec, fixedTimeSec);
+    await symlink("README.md", join(source, "link.txt"));
+
+    const staged = await stageCopyOnWrite(source, { stagingRoot });
+    onTestFinished(() => staged.dispose());
+
+    if (process.platform !== "win32") {
+      const containerStat = await lstat(dirname(staged.path));
+      // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode mask verifies private 0o700 permissions.
+      expect(containerStat.mode & 0o777, "stage container dir is 0o700").toBe(
+        0o700
+      );
+    }
+
+    if (process.platform === "darwin") {
+      expect(staged.strategy, "macOS APFS clonefile strategy").toBe(
+        "clonefile"
+      );
+    } else {
+      expect(["reflink", "copy"], "portable CoW strategy").toContain(
+        staged.strategy
+      );
+    }
+
+    const initialDiff = await staged.diff();
+    expect(
+      {
+        added: initialDiff.added,
+        deleted: initialDiff.deleted,
+        modified: initialDiff.modified,
+      },
+      "clean clone has no diff"
+    ).toEqual({ added: [], deleted: [], modified: [] });
+
+    const originalSameSizeStat = await lstat(
+      join(staged.path, "src/same-size.txt"),
+      { bigint: true }
+    );
+    await writeFile(join(staged.path, "README.md"), "updated readme content\n");
+    await writeFile(join(staged.path, "src/same-size.txt"), "omega");
+    await utimes(
+      join(staged.path, "src/same-size.txt"),
+      fixedTimeSec,
+      fixedTimeSec
+    );
+    const restoredSameSizeStat = await lstat(
+      join(staged.path, "src/same-size.txt"),
+      { bigint: true }
+    );
+    expect(
+      restoredSameSizeStat.mtimeNs,
+      "same-size edit keeps exact mtimeNs before diff"
+    ).toBe(originalSameSizeStat.mtimeNs);
+    await writeFile(join(staged.path, "src/new.ts"), "export const n = 1;\n");
+    await unlink(join(staged.path, "obsolete.txt"));
+    await unlink(join(staged.path, "link.txt"));
+    await symlink("src/same-size.txt", join(staged.path, "link.txt"));
+    await symlink("src/new.ts", join(staged.path, "new-link.txt"));
+
+    // Mutate the live host workspace after staging: host-only edits must not
+    // pollute diff() or extract() as guest changes.
+    await writeFile(
+      join(source, "src/nested/keep.bin"),
+      new Uint8Array([9, 9, 9, 9])
+    );
+    await writeFile(join(source, "host-only-edit.txt"), "host change");
+
+    expect(
+      await readFile(join(source, "README.md"), "utf8"),
+      "host README untouched"
+    ).toBe("original readme\n");
+    expect(
+      await readFile(join(source, "src/same-size.txt"), "utf8"),
+      "host same-size file untouched"
+    ).toBe("alpha");
+    expect(
+      await readFile(join(source, "obsolete.txt"), "utf8"),
+      "host deleted file still exists"
+    ).toBe("remove me");
+    expect(
+      await readlink(join(source, "link.txt")),
+      "host symlink target untouched"
+    ).toBe("README.md");
+    await expect(
+      lstat(join(source, "src/new.ts")),
+      "host does not receive staged additions"
+    ).rejects.toThrow();
+
+    const fullDiff = await staged.diff();
+    expect(fullDiff.added, "added files and symlinks").toEqual([
+      "new-link.txt",
+      "src/new.ts",
+    ]);
+    expect(
+      fullDiff.modified,
+      "modified files (including same-size and symlink)"
+    ).toEqual(["README.md", "link.txt", "src/same-size.txt"]);
+    expect(fullDiff.deleted, "deleted files").toEqual(["obsolete.txt"]);
+
+    const srcOnly = await staged.diff({ include: ["src"] });
+    expect(
+      {
+        added: srcOnly.added,
+        deleted: srcOnly.deleted,
+        modified: srcOnly.modified,
+      },
+      "include filter scopes to subtree"
+    ).toEqual({
+      added: ["src/new.ts"],
+      deleted: [],
+      modified: ["src/same-size.txt"],
+    });
+
+    const filteredDiff = await staged.diff({
+      exclude: ["*.md", "src/new.ts", "link.txt"],
+    });
+    expect(
+      {
+        added: filteredDiff.added,
+        deleted: filteredDiff.deleted,
+        modified: filteredDiff.modified,
+      },
+      "exclude filter omits matching paths"
+    ).toEqual({
+      added: ["new-link.txt"],
+      deleted: ["obsolete.txt"],
+      modified: ["src/same-size.txt"],
+    });
+
+    expect(
+      decode(await fullDiff.read("src/same-size.txt")),
+      "diff.read returns updated bytes"
+    ).toBe("omega");
+
+    for (const badPath of [
+      "../outside-secret.txt",
+      "src/../../outside-secret.txt",
+      "/etc/hosts",
+      "",
+      "src",
+      "link.txt",
+    ]) {
+      await expect(
+        fullDiff.read(badPath),
+        `diff.read rejects ${JSON.stringify(badPath)}`
+      ).rejects.toMatchObject({ code: "invalid_contract" });
+    }
+
+    await symlink(root, join(staged.path, "escape-dir"));
+    const withSymlinkDirDiff = await staged.diff();
+    expect(
+      withSymlinkDirDiff.added,
+      "diff records symlinked directory as symlink without enumerating outside target"
+    ).toEqual(["escape-dir", "new-link.txt", "src/new.ts"]);
+    await expect(
+      fullDiff.read("escape-dir/outside-secret.txt"),
+      "diff.read rejects symlinked parent escaping root"
+    ).rejects.toMatchObject({ code: "invalid_contract" });
+    await unlink(join(staged.path, "escape-dir"));
+
+    const extracted = await fullDiff.extract();
+    expect(
+      Object.keys(extracted).sort(),
+      "extract returns only added and modified regular files"
+    ).toEqual(["README.md", "src/new.ts", "src/same-size.txt"]);
+    expect(decode(extracted["README.md"]), "extracted modified content").toBe(
+      "updated readme content\n"
+    );
+    expect(
+      decode(extracted["src/same-size.txt"]),
+      "extracted same-size edit"
+    ).toBe("omega");
+    expect(decode(extracted["src/new.ts"]), "extracted added content").toBe(
+      "export const n = 1;\n"
+    );
+
+    await expect(
+      fullDiff.extract({ maxFiles: 2 }),
+      "extract enforces maxFiles"
+    ).rejects.toMatchObject({ code: "invalid_contract" });
+    await expect(
+      fullDiff.extract({ maxBytes: 10 }),
+      "extract enforces maxBytes"
+    ).rejects.toMatchObject({ code: "invalid_contract" });
+
+    await staged.dispose();
+    await staged.dispose();
+    await expect(
+      stat(staged.path),
+      "staged directory removed after dispose"
+    ).rejects.toThrow();
+
+    await expect(
+      staged.diff(),
+      "diff rejected after dispose"
+    ).rejects.toMatchObject({ code: "invalid_transition" });
+    await expect(
+      fullDiff.read("src/same-size.txt"),
+      "read rejected after dispose"
+    ).rejects.toMatchObject({ code: "invalid_transition" });
+    await expect(
+      fullDiff.extract(),
+      "extract rejected after dispose"
+    ).rejects.toMatchObject({ code: "invalid_transition" });
+  });
+
+  it("skips excluded directories and globs during staging and keeps them out of diffs", async () => {
+    const root = await makeTempDir("sandbox-cow-exclude-");
+    const source = join(root, "source");
+    const stagingRoot = join(root, "staging");
+
+    await mkdir(join(source, "node_modules/pkg"), { recursive: true });
+    await mkdir(join(source, "src/generated/deep"), { recursive: true });
+    await writeFile(
+      join(source, "node_modules/pkg/index.js"),
+      "module.exports = 1;"
+    );
+    await writeFile(join(source, "scratch.tmp"), "temp");
+    await writeFile(
+      join(source, "src/generated/deep/out.ts"),
+      "export const g = 1;"
+    );
+    await writeFile(join(source, "src/keep.ts"), "export const keep = true;\n");
+    await symlink("keep.ts", join(source, "src/link.ts"));
+
+    const staged = await stageCopyOnWrite(source, {
+      exclude: ["node_modules", "*.tmp", "src/generated"],
+      stagingRoot,
+    });
+    onTestFinished(() => staged.dispose());
+
+    await expect(
+      lstat(join(staged.path, "node_modules")),
+      "node_modules skipped"
+    ).rejects.toThrow();
+    await expect(
+      lstat(join(staged.path, "scratch.tmp")),
+      "glob *.tmp skipped"
+    ).rejects.toThrow();
+    await expect(
+      lstat(join(staged.path, "src/generated")),
+      "path pattern src/generated skipped"
+    ).rejects.toThrow();
+    expect(
+      await readFile(join(staged.path, "src/keep.ts"), "utf8"),
+      "non-excluded file copied"
+    ).toBe("export const keep = true;\n");
+    expect(
+      await readlink(join(staged.path, "src/link.ts")),
+      "non-excluded symlink preserved"
+    ).toBe("keep.ts");
+
+    const clean = await staged.diff();
+    expect(
+      { added: clean.added, deleted: clean.deleted, modified: clean.modified },
+      "staging excludes are honored by diff"
+    ).toEqual({ added: [], deleted: [], modified: [] });
+
+    await writeFile(
+      join(staged.path, "src/keep.ts"),
+      "export const keep = false;\n"
+    );
+    await writeFile(join(staged.path, "ephemeral.tmp"), "ignore me");
+
+    const after = await staged.diff();
+    expect(
+      { added: after.added, deleted: after.deleted, modified: after.modified },
+      "only non-excluded edits appear in diff"
+    ).toEqual({
+      added: [],
+      deleted: [],
+      modified: ["src/keep.ts"],
+    });
+  });
+
+  it("refuses stagingRoot inside source, non-directory sources, and aborted signals", async () => {
+    const root = await makeTempDir("sandbox-cow-validation-");
+    const source = join(root, "source");
+    const regularFile = join(root, "not-a-dir.txt");
+    await mkdir(source, { recursive: true });
+    await writeFile(join(source, "file.txt"), "ok");
+    await writeFile(regularFile, "plain file");
+
+    await expect(
+      stageCopyOnWrite(source, { stagingRoot: source }),
+      "stagingRoot equal to source"
+    ).rejects.toMatchObject({ code: "invalid_contract" });
+
+    const nestedInside = join(source, "nested/stage");
+    await expect(
+      stageCopyOnWrite(source, { stagingRoot: nestedInside }),
+      "stagingRoot nested inside source"
+    ).rejects.toMatchObject({ code: "invalid_contract" });
+    await expect(
+      lstat(join(source, "nested")),
+      "rejected nested stagingRoot does not mutate source"
+    ).rejects.toThrow();
+
+    const dotDotPrefixedInside = join(source, "..stage");
+    await expect(
+      stageCopyOnWrite(source, { stagingRoot: dotDotPrefixedInside }),
+      "stagingRoot starting with '..' inside source is still rejected"
+    ).rejects.toMatchObject({ code: "invalid_contract" });
+
+    if (process.platform !== "win32") {
+      const worldWritableRoot = join(root, "world-writable-staging");
+      await mkdir(worldWritableRoot, { recursive: true });
+      await chmod(worldWritableRoot, 0o777);
+      await expect(
+        stageCopyOnWrite(source, { stagingRoot: worldWritableRoot }),
+        "world-writable non-sticky stagingRoot is rejected"
+      ).rejects.toMatchObject({ code: "invalid_contract" });
+    }
+
+    await expect(
+      stageCopyOnWrite(regularFile),
+      "non-directory source rejected"
+    ).rejects.toMatchObject({ code: "invalid_contract" });
+
+    const aborted = new AbortController();
+    aborted.abort();
+    await expect(
+      stageCopyOnWrite(source, { signal: aborted.signal }),
+      "aborted stageCopyOnWrite"
+    ).rejects.toMatchObject({ code: "cancelled" });
+
+    const staged = await stageCopyOnWrite(source, {
+      stagingRoot: join(root, "staging"),
+    });
+    onTestFinished(() => staged.dispose());
+
+    await expect(
+      staged.diff({ signal: aborted.signal }),
+      "aborted diff"
+    ).rejects.toMatchObject({ code: "cancelled" });
+
+    const diff = await staged.diff();
+    await expect(
+      diff.extract({ signal: aborted.signal }),
+      "aborted extract"
+    ).rejects.toMatchObject({ code: "cancelled" });
+  });
+});

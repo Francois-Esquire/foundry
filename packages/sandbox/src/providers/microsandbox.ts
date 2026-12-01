@@ -195,6 +195,9 @@ export function createMicrosandboxDriver(
       const handle = await Sandbox.get(name);
       await handle.stop();
     },
+    async validateMounts(mounts) {
+      await resolveHostMountSpecs(mounts, allowedMountRoots);
+    },
   };
 }
 
