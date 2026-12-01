@@ -11,7 +11,10 @@ import type {
   ArtifactVersion,
   Question,
   ReportEntry,
+  SandboxHandle,
   SessionRef,
+  WorkspaceHandle,
+  WorkspaceWorktree,
 } from "~/lib/definitions/types";
 import { executionArgs, executionContext } from "~/lib/durable/execution";
 import {
@@ -20,7 +23,14 @@ import {
   feedPayload,
 } from "~/lib/feed/entry";
 import { callingRun } from "~/lib/runs/calling";
+import type { RunEnvironment } from "~/lib/runs/environment";
 import type { Current, Frame, RunScope } from "~/lib/runs/scope";
+import {
+  emptyRunStats,
+  type RunStats,
+  type SessionCollection,
+  type SessionTracker,
+} from "~/lib/runs/session-tracker";
 import type { Log, LogLevel } from "~/lib/shared/log";
 
 const ASK_NAME = "marbles.ask";
@@ -111,8 +121,48 @@ export function activeRunSession(): SessionRef | null {
   return activeExecution()?.scope.session ?? null;
 }
 
+export function activeRunSessionTracker(): SessionTracker | undefined {
+  return activeExecution()?.scope.sessions;
+}
+
+export function sessionCollectionOf(
+  tracker: () => SessionTracker | undefined
+): SessionCollection {
+  return Object.freeze<SessionCollection>({
+    active: () => tracker()?.active() ?? [],
+    byAgent: (target) => tracker()?.byAgent(target) ?? [],
+    get: (sessionId) => tracker()?.get(sessionId),
+    list: () => tracker()?.list() ?? [],
+  });
+}
+
+export function activeRunStats(): RunStats {
+  return activeRunSessionTracker()?.stats() ?? emptyRunStats();
+}
+
+function activeRunEnvironment(): RunEnvironment | undefined {
+  const store = ambient.currentRun.get();
+  return (
+    store?.environment ??
+    ambient.currentWorkflow.get()?.environment ??
+    store?.scope.environment
+  );
+}
+
+export function activeRunSandbox(): Promise<SandboxHandle | null> {
+  return activeRunEnvironment()?.sandbox() ?? Promise.resolve(null);
+}
+
+export function activeRunWorkspace(): WorkspaceHandle | null {
+  return activeRunEnvironment()?.workspace ?? null;
+}
+
+export function activeRunWorktree(): WorkspaceWorktree | null {
+  return activeRunEnvironment()?.worktree ?? null;
+}
+
 export function activeRunCwd(): string | null {
-  return activeExecution()?.cwd ?? null;
+  return activeExecution()?.cwd ?? activeRunEnvironment()?.cwd ?? null;
 }
 
 export function abortActiveRun(reason?: unknown): void {
@@ -162,6 +212,15 @@ async function runCapturedExec(
     throw new Error(
       "run.exec() is not available: no commandRunner was configured on the engine"
     );
+  }
+  if (options?.sandbox === undefined) {
+    const env = activeRunEnvironment();
+    if (env?.sandboxConfigured) {
+      const box = await env.sandbox();
+      if (box !== null) {
+        return await exec(argv, { ...options, sandbox: box });
+      }
+    }
   }
   return await exec(argv, options);
 }

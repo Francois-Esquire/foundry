@@ -181,6 +181,9 @@ export function createTurnGate(label: string) {
       active?.controller.abort(new Error(`${label} session closed.`));
       return terminal;
     },
+    get closed() {
+      return closed;
+    },
     interrupt() {
       active?.controller.abort(new Error(`${label} turn interrupted.`));
     },

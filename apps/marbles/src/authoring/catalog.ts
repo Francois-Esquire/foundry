@@ -15,6 +15,7 @@ import type { MonitorRecord } from "~/lib/definitions/registry";
 import type {
   AgentLike,
   ArtifactDefinition,
+  ExecutionConfig,
   SandboxDefinition,
 } from "~/lib/definitions/types";
 import { sourceKey } from "~/lib/events/source";
@@ -66,6 +67,9 @@ export class Catalog {
   readonly sandboxes = new Map<string, SandboxDefinition>();
   readonly schedules = new Map<string, Schedule>();
   readonly workspaces = new Set<string>();
+  #defaults: Omit<ExecutionConfig, "workspace"> = {};
+  #defaultsFile: string | undefined;
+  #defaultsSource: object | undefined;
 
   readonly #counters = new Map<string, number>();
   #syntheticScope = 0;
@@ -120,6 +124,7 @@ export class Catalog {
     if (config.pool !== undefined) {
       this.filePools.set(normalizedPath(file), config.pool);
     }
+    this.#applyExecutionDefaults(file, source, config);
     if (!this.#seenConfigs.has(source)) {
       this.#seenConfigs.add(source);
       for (const item of config.providers ?? []) {
@@ -128,6 +133,38 @@ export class Catalog {
         this.provide(plugin, file);
       }
     }
+  }
+
+  #applyExecutionDefaults(
+    file: string,
+    source: object,
+    config: Pick<ExecutionConfig, "profile" | "sandbox" | "worktree">
+  ): void {
+    if (
+      config.sandbox === undefined &&
+      config.worktree === undefined &&
+      config.profile === undefined
+    ) {
+      return;
+    }
+    if (
+      this.#defaultsSource !== undefined &&
+      this.#defaultsSource !== source &&
+      this.#defaultsFile !== undefined &&
+      normalizedPath(this.#defaultsFile) !== normalizedPath(file)
+    ) {
+      throw new Error(
+        `execution defaults (sandbox/worktree/profile) declared in both ${this.#defaultsFile} and ${file}`
+      );
+    }
+    this.#defaults = {
+      ...(config.profile === undefined ? {} : { profile: config.profile }),
+      ...(config.sandbox === undefined ? {} : { sandbox: config.sandbox }),
+      ...(config.worktree === undefined ? {} : { worktree: config.worktree }),
+    };
+    this.#defaultsFile = file;
+    this.#defaultsSource = source;
+    this.#collectConfigWorkspaces(config);
   }
 
   validateConfig(): void {
@@ -157,6 +194,10 @@ export class Catalog {
     return Object.fromEntries(
       [...this.pools].map(([name, entry]) => [name, entry.config])
     );
+  }
+
+  executionDefaults(): Omit<ExecutionConfig, "workspace"> {
+    return { ...this.#defaults };
   }
 
   poolFor(origin: string | undefined): string | undefined {
@@ -283,6 +324,24 @@ export class Catalog {
     }
     this.define(value, !explicit, { name: resolvedName, origin });
     this.#definitionNames.set(value, resolvedName);
+    this.#collectConfigWorkspaces(value.config);
+  }
+
+  #collectConfigWorkspaces(config: ExecutionConfig | undefined): void {
+    if (config === undefined) {
+      return;
+    }
+    if (config.workspace !== undefined) {
+      this.workspaces.add(config.workspace.path);
+    }
+    if (
+      typeof config.sandbox === "object" &&
+      config.sandbox !== null &&
+      "mount" in config.sandbox &&
+      isWorkspaceDefinition(config.sandbox.mount)
+    ) {
+      this.workspaces.add(config.sandbox.mount.path);
+    }
   }
 
   #preservePoolOrigin(name: string, candidateOrigin: string | undefined): void {
@@ -663,6 +722,9 @@ export class Catalog {
     this.observers.length = 0;
     this.providers.clear();
     this.sandboxes.clear();
+    this.#defaults = {};
+    this.#defaultsFile = undefined;
+    this.#defaultsSource = undefined;
     this.#providerOrigins.clear();
     this.workspaces.clear();
     this.#counters.clear();

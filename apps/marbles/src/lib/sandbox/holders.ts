@@ -33,9 +33,28 @@ export function holderState(
   return "unknown";
 }
 
+const KEPT_LIVE_STATUSES: ReadonlySet<string> = new Set(["running", "paused"]);
+
+function isKeptLiveContainer(row: ContainerRow): boolean {
+  if (!KEPT_LIVE_STATUSES.has(row.status)) {
+    return false;
+  }
+  try {
+    const parsed = JSON.parse(row.spec) as {
+      readonly lifetime?: { readonly whenReleased?: string };
+    };
+    return parsed.lifetime?.whenReleased === "keep";
+  } catch {
+    return false;
+  }
+}
+
 export function leftBehind(
   row: ContainerRow,
   liveness: OwnerLiveness = PORTABLE_OWNER_LIVENESS
 ): boolean {
+  if (isKeptLiveContainer(row)) {
+    return false;
+  }
   return holderState(row, liveness) === "gone";
 }
