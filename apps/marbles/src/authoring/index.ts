@@ -48,7 +48,7 @@ export type {
 } from "@foundry/usage";
 export { bail } from "@foundry/workflows/types";
 export type { CommandResult, Exec, ExecOptions } from "~/lib/commands";
-export type { LockedNode, StepConfig } from "~/lib/definitions";
+export type { LockedNode, StepConfig, WorkflowConfig } from "~/lib/definitions";
 export type { MonitorRecord } from "~/lib/definitions/registry";
 export type {
   Agent,
@@ -66,34 +66,49 @@ export type {
   ArtifactWriteOptions,
   Ask,
   DeferredAgent,
+  ExecutionConfig,
   Feed,
   FilesSandbox,
   ImageSandbox,
   LatestArtifact,
   LoadedWorkspace,
+  PersistentSandbox,
+  PersistentSandboxOptions,
   Question,
   Report,
   ReportEntry,
   Run,
+  RunStats,
   SandboxDefinition,
   Sandboxes,
   SandboxHandle,
   SandboxInstance,
+  SandboxPolicy,
   SandboxResources,
   SandboxSpec,
   ScopedArtifacts,
   ScopedWorkspaces,
   Session,
+  SessionActivity,
+  SessionCollection,
   SessionOptions,
   SessionRef,
   SessionReply,
+  SessionStats,
   SkillSet,
   Stream,
+  TokenStats,
+  TrackedSession,
+  TrackedSessionKind,
   TurnInput,
   TurnOptions,
   WorkspaceDefinition,
   WorkspaceHandle,
   WorkspaceInstance,
+  WorkspaceWorktree,
+  WorktreeBranchContext,
+  WorktreeCleanup,
+  WorktreePolicy,
 } from "~/lib/definitions/types";
 export { durable } from "~/lib/durable";
 export type { RunQuery, RunView } from "~/lib/managers/runs";

@@ -44,6 +44,12 @@ export function createBuiltinCodingHarness(
       harness.stream(input, { ...options, signal })
     );
   return {
+    get activity() {
+      if (gate.closed) {
+        return "closed";
+      }
+      return gate.active ? "running" : "idle";
+    },
     capabilities: { detach: true, interruption: true, steering: false },
     async close() {
       await gate.close();

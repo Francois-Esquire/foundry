@@ -15,9 +15,10 @@ import type {
   SetupFn,
   StepConfig,
   StepFn,
+  WorkflowConfig,
 } from "~/lib/definitions";
 import { isLockedNode } from "~/lib/definitions";
-import { captureRunExec } from "~/lib/definitions/context";
+import { captureRunExec, sessionCollectionOf } from "~/lib/definitions/context";
 import {
   DEFINITION_IDENTITY,
   EXPLICIT_NAME,
@@ -25,7 +26,15 @@ import {
 } from "~/lib/definitions/handles";
 import type { Input, Output } from "~/lib/definitions/schema";
 import { inputKeysOf } from "~/lib/definitions/schema";
+import type {
+  RunStats,
+  SandboxHandle,
+  SessionCollection,
+  WorkspaceHandle,
+  WorkspaceWorktree,
+} from "~/lib/definitions/types";
 import { observable, RUNS } from "~/lib/events/source";
+import { emptyRunStats } from "~/lib/runs/session-tracker";
 import { definitionIdOf } from "~/lib/runs/workflow-scope";
 import { timeoutMs } from "~/lib/schedule/cadence";
 import { sha256HexSync } from "~/lib/shared/hash";
@@ -255,33 +264,42 @@ step.enqueue = <O = unknown>(
 ): Promise<Enqueued<O>> =>
   enqueueNamed("step", name, input ?? {}, options) as Promise<Enqueued<O>>;
 
-class WorkflowBuilder<I = Empty, R = Empty> {
-  readonly #name: string | undefined;
-  readonly #description: string | undefined;
-  readonly #input: StandardSchemaV1 | undefined;
+interface WorkflowFields {
+  readonly config?: WorkflowConfig;
+  readonly description?: string;
+  readonly input?: StandardSchemaV1;
+  readonly name?: string;
+}
 
-  constructor(name?: string, description?: string, input?: StandardSchemaV1) {
-    this.#name = name;
-    this.#description = description;
-    this.#input = input;
+class WorkflowBuilder<I = Empty, R = Empty> {
+  readonly #fields: WorkflowFields;
+
+  constructor(fields: WorkflowFields = {}) {
+    this.#fields = fields;
+  }
+
+  config(config: WorkflowConfig): WorkflowBuilder<I, R> {
+    return new WorkflowBuilder({ ...this.#fields, config });
   }
 
   describe(text: string): WorkflowBuilder<I, R> {
-    return new WorkflowBuilder(this.#name, text, this.#input);
+    return new WorkflowBuilder({ ...this.#fields, description: text });
   }
 
   input<S extends StandardSchemaV1>(
     schema: S
   ): WorkflowBuilder<Output<S>, Input<S>> {
-    return new WorkflowBuilder(this.#name, this.#description, schema);
+    return new WorkflowBuilder({ ...this.#fields, input: schema });
   }
 
   do<O>(setup: SetupFn<I, O>): WorkflowDefinition<I, O, R> {
     return finishWorkflow<I, O, R>(
-      this.#name,
-      this.#description,
-      this.#input,
-      setup
+      this.#fields.name,
+      this.#fields.description,
+      this.#fields.input,
+      setup,
+      undefined,
+      this.#fields.config
     );
   }
 }
@@ -291,9 +309,11 @@ function finishWorkflow<I, O, R = I>(
   description: string | undefined,
   input: StandardSchemaV1 | undefined,
   setup: SetupFn<I, O>,
-  staticTree?: LockedNode
+  staticTree?: LockedNode,
+  config?: WorkflowConfig
 ): WorkflowDefinition<I, O, R> {
   const definition = lockable<WorkflowDefinition<I, O, R>>({
+    ...(config === undefined ? {} : { config }),
     ...(description === undefined ? {} : { description }),
     ...(name === undefined ? { nameHint: nameHintOf("workflow") } : { name }),
     ...(input === undefined ? {} : { input }),
@@ -373,6 +393,10 @@ const workflowResults: WorkflowResults = Object.freeze({
   },
 });
 
+const workflowSessions: SessionCollection = sessionCollectionOf(
+  () => ambient.currentWorkflow.get()?.sessions
+);
+
 export interface WorkflowExport {
   enqueue<O = unknown>(
     name: string,
@@ -383,6 +407,11 @@ export interface WorkflowExport {
   readonly input: Readonly<Record<string, unknown>> | null;
   readonly name: string | null;
   readonly results: WorkflowResults;
+  sandbox(): Promise<SandboxHandle | null>;
+  readonly sessions: SessionCollection;
+  readonly stats: RunStats;
+  readonly workspace: WorkspaceHandle | null;
+  readonly worktree: WorkspaceWorktree | null;
   <O>(tree: TreeArg<O>): WorkflowDefinition<Empty, O>;
   <O>(name: string, tree: TreeArg<O>): WorkflowDefinition<Empty, O>;
   (name?: string): WorkflowBuilder;
@@ -395,7 +424,7 @@ function createWorkflow(
   const name = typeof first === "string" ? first : undefined;
   const tree = typeof first === "string" ? second : first;
   if (tree === undefined) {
-    return new WorkflowBuilder(name);
+    return new WorkflowBuilder(name === undefined ? {} : { name });
   }
   if (typeof tree === "function") {
     return finishWorkflow(name, undefined, undefined, () => tree());
@@ -436,6 +465,31 @@ Object.defineProperties(createWorkflow, {
   results: {
     enumerable: true,
     value: workflowResults,
+  },
+  sandbox: {
+    enumerable: true,
+    value: (): Promise<SandboxHandle | null> =>
+      ambient.currentWorkflow.get()?.environment?.sandbox() ??
+      Promise.resolve(null),
+  },
+  sessions: {
+    enumerable: true,
+    value: workflowSessions,
+  },
+  stats: {
+    enumerable: true,
+    get: (): RunStats =>
+      ambient.currentWorkflow.get()?.sessions.stats() ?? emptyRunStats(),
+  },
+  workspace: {
+    enumerable: true,
+    get: (): WorkspaceHandle | null =>
+      ambient.currentWorkflow.get()?.environment?.workspace ?? null,
+  },
+  worktree: {
+    enumerable: true,
+    get: (): WorkspaceWorktree | null =>
+      ambient.currentWorkflow.get()?.environment?.worktree ?? null,
   },
 });
 

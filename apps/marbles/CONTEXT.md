@@ -22,3 +22,40 @@ empty dependency array are equivalent.
 **Durable value**:
 The successful value retained under a durable key. Its lifetime can span
 multiple runs and engine generations.
+
+## Execution environment
+
+**Run environment**:
+The execution isolation provisioned for a run (workflow, standalone step, or
+scheduled execution): its target workspace, optional ephemeral Git worktree,
+and optional shared sandbox. It is drilled automatically into steps, agent
+sessions, and commands within that run.
+
+**Workflow workspace**:
+The primary directory or repository a workflow operates on—the Marbles root by
+default, or a declared workspace in multi-repository setups.
+
+**Workflow worktree**:
+An ephemeral Git worktree cut from the workflow workspace for a single run. It
+survives suspensions and retries within that run and is removed on terminal
+settlement according to its cleanup policy.
+
+**Workflow sandbox**:
+The single shared container provisioned for an active run attempt, mounting the
+active checkout (the workflow worktree when present, otherwise the workflow
+workspace) and shared across every step, agent session, and command in that
+attempt. An ephemeral workflow sandbox is released when a run suspends and
+re-provisioned against the preserved checkout on resume, whereas a persistent
+sandbox reconnects to its live container.
+
+**Persistent sandbox**:
+A sandbox explicitly opted in to cross-run reuse via `.persistent()`. Unlike a
+sandbox template (which creates a fresh container per run), a persistent
+sandbox reconnects to a live warm container while it remains running or paused;
+if stopped or removed, the next run provisions a fresh container. It cannot
+bind-mount an ephemeral per-run worktree.
+
+**Session activity**:
+The live execution state of an agent session (`idle`, `running`, `waiting`, or
+`closed`), distinct from durable session lifecycle status (`active`,
+`archived`, `error`).

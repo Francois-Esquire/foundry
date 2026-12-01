@@ -37,6 +37,7 @@ import type {
 import type {
   Workspace as PackageWorkspace,
   WorkspaceGit,
+  WorkspaceWorktree,
 } from "@foundry/workspaces";
 import type {
   InferGenerateOutput,
@@ -45,8 +46,27 @@ import type {
   ToolSet,
 } from "ai";
 import type { Exec } from "~/lib/commands";
-import type { AGENT_PROMPT } from "~/lib/definitions/handles";
+import type {
+  AGENT_PROMPT,
+  SANDBOX_PERSISTENT,
+} from "~/lib/definitions/handles";
+import type {
+  RunStats,
+  SessionActivity,
+  SessionCollection,
+  SessionStats,
+} from "~/lib/runs/session-tracker";
 import type { Log } from "~/lib/shared/log";
+
+export type {
+  RunStats,
+  SessionActivity,
+  SessionCollection,
+  SessionStats,
+  TokenStats,
+  TrackedSession,
+  TrackedSessionKind,
+} from "~/lib/runs/session-tracker";
 
 export interface SkillOp {
   readonly glob?: string;
@@ -111,7 +131,7 @@ interface SandboxOptions
 
 export interface ImageSandbox extends SandboxOptions {
   readonly executable?: boolean;
-  readonly image: string;
+  readonly image?: string;
   readonly mount?: "none" | "." | WorkspaceDefinition;
   readonly target?: string;
 }
@@ -127,6 +147,46 @@ export type SandboxDefinition = SandboxSpec & {
   readonly kind: "sandbox";
   readonly id: string;
 };
+
+export interface PersistentSandboxOptions {
+  readonly key?: string;
+}
+
+export interface PersistentSandboxMeta {
+  readonly key: string;
+}
+
+export type PersistentSandbox = SandboxInstance & {
+  readonly [SANDBOX_PERSISTENT]: PersistentSandboxMeta;
+};
+
+export type SandboxPolicy =
+  | boolean
+  | SandboxSpec
+  | SandboxDefinition
+  | SandboxInstance
+  | PersistentSandbox;
+
+export type WorktreeCleanup = "always" | "on-success" | "never";
+
+export interface WorktreeBranchContext {
+  readonly name: string;
+  readonly runId: string;
+}
+
+export interface WorktreePolicy {
+  readonly base?: string;
+  readonly branch?: string | ((context: WorktreeBranchContext) => string);
+  readonly cleanup?: WorktreeCleanup;
+  readonly ifNotGit?: "skip" | "error";
+}
+
+export interface ExecutionConfig {
+  readonly profile?: HarnessPermissionProfile;
+  readonly sandbox?: SandboxPolicy;
+  readonly workspace?: WorkspaceDefinition;
+  readonly worktree?: boolean | WorktreePolicy;
+}
 
 export interface ArtifactDefinition {
   readonly id: string;
@@ -159,7 +219,7 @@ interface HostSessionOptions extends SharedSessionOptions {
   readonly oauthToken?: never;
   readonly profile?: never;
   readonly question?: never;
-  readonly sandbox?: never;
+  readonly sandbox?: false;
 }
 
 export interface SandboxAgentOptions extends SharedSessionOptions {
@@ -194,12 +254,15 @@ export type SessionReply<OUTPUT extends Output.Output = never> =
   };
 
 export interface Session<DEFAULT extends Output.Output = never> {
+  readonly agentId: string;
   generate<OUTPUT extends Output.Output = DEFAULT>(
     input: TurnInput,
     options?: TurnOptions<OUTPUT>
   ): Promise<SessionReply<OUTPUT>>;
   readonly harness: SessionHarness | HarnessSession;
   readonly ref: SessionRef;
+  readonly stats: SessionStats;
+  readonly status: SessionActivity;
   stream<OUTPUT extends Output.Output = DEFAULT>(
     input: TurnInput,
     options?: TurnOptions<OUTPUT>
@@ -269,6 +332,7 @@ export type SandboxInstance = SandboxDefinition &
     | "volumes"
   > & {
     readonly filesystem: SandboxHandle["files"];
+    persistent(options?: PersistentSandboxOptions): PersistentSandbox;
   };
 
 export interface ArtifactInstance extends ArtifactDefinition {
@@ -286,7 +350,11 @@ export interface Agents {
   ): Promise<Session<OUTPUT>>;
 }
 
-export type { WorkspaceGit, WorktreeOptions } from "@foundry/workspaces";
+export type {
+  WorkspaceGit,
+  WorkspaceWorktree,
+  WorktreeOptions,
+} from "@foundry/workspaces";
 
 export type WorkspaceHandle = Pick<
   PackageWorkspace,
@@ -436,7 +504,12 @@ export interface Run {
   readonly exec: Exec;
   readonly id: string | null;
   readonly path: readonly string[] | null;
+  sandbox(): Promise<SandboxHandle | null>;
   readonly session: SessionRef | null;
+  readonly sessions: SessionCollection;
   readonly signal: AbortSignal | null;
+  readonly stats: RunStats;
   readonly stream: Stream;
+  readonly workspace: WorkspaceHandle | null;
+  readonly worktree: WorkspaceWorktree | null;
 }

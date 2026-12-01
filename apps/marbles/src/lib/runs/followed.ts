@@ -241,7 +241,7 @@ export class FollowedRuns {
       return await this.#valueOf(followed, settled.value);
     } finally {
       try {
-        await scopes.settle(runId);
+        await scopes.settle(runId, followed.ended?.status ?? "failed");
       } finally {
         if (this.#followed.get(runId) === followed) {
           this.#followed.delete(runId);

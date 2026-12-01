@@ -23,7 +23,10 @@ import type { PartPolicy } from "./part-policy";
 import type { TurnOptions } from "./session-harness";
 import type { TurnLease } from "./turn-gate";
 
+export type SessionActivity = "idle" | "running" | "closed";
+
 export interface HarnessSession {
+  readonly activity?: SessionActivity;
   readonly capabilities: HarnessCapabilities;
   close?(): Promise<void>;
   detach?(): Promise<void>;

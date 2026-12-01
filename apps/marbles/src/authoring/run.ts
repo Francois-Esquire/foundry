@@ -13,16 +13,32 @@ import {
   activeRunCwd,
   activeRunId,
   activeRunPath,
+  activeRunSandbox,
   activeRunSession,
+  activeRunSessionTracker,
   activeRunSignal,
+  activeRunStats,
+  activeRunWorkspace,
+  activeRunWorktree,
   askApproval,
   askQuestion,
   execInRun,
   isInActiveRun,
   pipeRunStream,
+  sessionCollectionOf,
   writeRunStream,
 } from "~/lib/definitions/context";
-import type { Ask, Run, SessionRef, Stream } from "~/lib/definitions/types";
+import type {
+  Ask,
+  Run,
+  RunStats,
+  SandboxHandle,
+  SessionCollection,
+  SessionRef,
+  Stream,
+  WorkspaceHandle,
+  WorkspaceWorktree,
+} from "~/lib/definitions/types";
 import type { Observable } from "~/lib/events/source";
 import { observable, RUNS } from "~/lib/events/source";
 import type { RunQuery, RunView } from "~/lib/managers/runs";
@@ -105,6 +121,10 @@ const stream: Stream = Object.freeze({
   write: writeRunStream,
 });
 
+const runSessions: SessionCollection = sessionCollectionOf(
+  activeRunSessionTracker
+);
+
 const api = {
   abort(reason?: unknown): void {
     abortActiveRun(reason);
@@ -176,13 +196,28 @@ const api = {
   get path(): readonly string[] | null {
     return activeRunPath();
   },
+  sandbox(): Promise<SandboxHandle | null> {
+    return activeRunSandbox();
+  },
   get session(): SessionRef | null {
     return activeRunSession();
+  },
+  get sessions(): SessionCollection {
+    return runSessions;
   },
   get signal(): AbortSignal | null {
     return activeRunSignal();
   },
+  get stats(): RunStats {
+    return activeRunStats();
+  },
   stream,
+  get workspace(): WorkspaceHandle | null {
+    return activeRunWorkspace();
+  },
+  get worktree(): WorkspaceWorktree | null {
+    return activeRunWorktree();
+  },
 };
 
 export const run: RunApi = Object.freeze(observable(api, RUNS) as RunApi);

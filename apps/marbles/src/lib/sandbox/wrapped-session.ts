@@ -21,6 +21,9 @@ export function wrapSession(
     overrides.stopActivity ?? session.stopActivity?.bind(session);
   const { stream } = overrides;
   return {
+    get activity() {
+      return session.activity;
+    },
     get capabilities() {
       return session.capabilities;
     },

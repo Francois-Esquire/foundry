@@ -44,6 +44,7 @@ export type {
   DriverSessionSettings,
   HarnessAuthoritySettings,
   HarnessSession,
+  SessionActivity,
   SessionExpiredContext,
 } from "./harness-session";
 export type {
