@@ -1,12 +1,12 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { chmod, rm } from "node:fs/promises";
+import { chmod, lstat, rm } from "node:fs/promises";
 import {
   createServer,
   type IncomingMessage,
   type Server,
   type ServerResponse,
 } from "node:http";
-import type { AddressInfo } from "node:net";
+import { type AddressInfo, createConnection, type Socket } from "node:net";
 import { onError } from "@orpc/server";
 import { RPCHandler as FetchRPCHandler } from "@orpc/server/fetch";
 import { RPCHandler as NodeRPCHandler } from "@orpc/server/node";
@@ -51,11 +51,34 @@ export interface DetachedWorksServer {
   readonly token: string;
 }
 
+interface SocketIdentity {
+  readonly dev: number;
+  readonly ino: number;
+}
+
+function errorCode(error: unknown): string | undefined {
+  return typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    typeof error.code === "string"
+    ? error.code
+    : undefined;
+}
+
+function assertNonEmptyToken(token: string): void {
+  if (token.length === 0) {
+    throw new Error("Detached Works server token must not be empty");
+  }
+}
+
 function bearerMatches(
   authorizationHeader: string | null | undefined,
   expectedToken: string
 ): boolean {
-  if (!authorizationHeader?.startsWith("Bearer ")) {
+  if (
+    expectedToken.length === 0 ||
+    !authorizationHeader?.startsWith("Bearer ")
+  ) {
     return false;
   }
   const actual = Buffer.from(
@@ -107,9 +130,87 @@ function isRpcPath(pathname: string): boolean {
   );
 }
 
+function parsePathname(rawUrl: string): string | undefined {
+  try {
+    return new URL(rawUrl, "http://works.local").pathname;
+  } catch {
+    return undefined;
+  }
+}
+
+function probeUnixSocket(socketPath: string): Promise<"active" | "stale"> {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection(socketPath);
+    const finish = (outcome: "active" | "stale" | Error) => {
+      socket.removeAllListeners();
+      socket.destroy();
+      if (outcome instanceof Error) {
+        reject(outcome);
+      } else {
+        resolve(outcome);
+      }
+    };
+    socket.once("connect", () => finish("active"));
+    socket.once("error", (error: NodeJS.ErrnoException) => {
+      if (error.code === "ECONNREFUSED" || error.code === "ENOENT") {
+        finish("stale");
+        return;
+      }
+      finish(error);
+    });
+  });
+}
+
+async function prepareUnixSocketPath(socketPath: string): Promise<void> {
+  let existing: Awaited<ReturnType<typeof lstat>>;
+  try {
+    existing = await lstat(socketPath);
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") {
+      return;
+    }
+    throw error;
+  }
+  if (!existing.isSocket()) {
+    throw new Error(
+      `Refusing to replace non-socket path for detached server: ${socketPath}`
+    );
+  }
+  const status = await probeUnixSocket(socketPath);
+  if (status === "active") {
+    throw new Error(
+      `Detached Works server socket is already in use: ${socketPath}`
+    );
+  }
+  await rm(socketPath, { force: true });
+}
+
+async function unlinkOwnedSocket(
+  socketPath: string,
+  owner: SocketIdentity
+): Promise<void> {
+  let current: Awaited<ReturnType<typeof lstat>>;
+  try {
+    current = await lstat(socketPath);
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") {
+      return;
+    }
+    throw error;
+  }
+  if (
+    current.isSocket() &&
+    current.dev === owner.dev &&
+    current.ino === owner.ino
+  ) {
+    await rm(socketPath, { force: true });
+  }
+}
+
 export function createDetachedWorksFetchHandler(
   options: DetachedWorksHandlerOptions
 ): (request: Request) => Promise<Response> {
+  assertNonEmptyToken(options.token);
   const rpcHandler = new FetchRPCHandler(router, {
     interceptors: [
       onError((error) => {
@@ -179,10 +280,98 @@ function writeJson(
   res.end(JSON.stringify(body));
 }
 
+function createNodeRequestListener(options: {
+  readonly allowedOrigins?: readonly string[];
+  readonly context: RouterContext;
+  readonly desktopRelay?: Pick<RemoteDesktopHost, "available">;
+  readonly onError?: (error: unknown) => void;
+  readonly rpcHandler: NodeRPCHandler<RouterContext>;
+  readonly token: string;
+}): (req: IncomingMessage, res: ServerResponse) => void {
+  return (req, res) => {
+    const origin =
+      typeof req.headers.origin === "string" ? req.headers.origin : undefined;
+    const cors = corsHeaders(origin, options.allowedOrigins);
+
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, cors);
+      res.end();
+      return;
+    }
+
+    const pathname = parsePathname(req.url ?? "/");
+    if (pathname === undefined) {
+      writeJson(res, 400, { error: "Bad request" }, cors);
+      return;
+    }
+
+    if (pathname === "/health" && req.method === "GET") {
+      writeJson(
+        res,
+        200,
+        {
+          desktopAttached: options.desktopRelay?.available() ?? false,
+          ok: true,
+        },
+        cors
+      );
+      return;
+    }
+
+    if (!isRpcPath(pathname)) {
+      writeJson(res, 404, { error: "Not found" }, cors);
+      return;
+    }
+
+    handleNodeRpcRequest(req, res, cors, options);
+  };
+}
+
+function handleNodeRpcRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  cors: Record<string, string>,
+  options: {
+    readonly context: RouterContext;
+    readonly onError?: (error: unknown) => void;
+    readonly rpcHandler: NodeRPCHandler<RouterContext>;
+    readonly token: string;
+  }
+): void {
+  const authHeader =
+    typeof req.headers.authorization === "string"
+      ? req.headers.authorization
+      : undefined;
+  if (!bearerMatches(authHeader, options.token)) {
+    writeJson(res, 401, { error: "Unauthorized" }, cors);
+    return;
+  }
+  for (const [key, value] of Object.entries(cors)) {
+    res.setHeader(key, value);
+  }
+  options.rpcHandler
+    .handle(req, res, {
+      context: options.context,
+      prefix: DETACHED_RPC_PREFIX,
+    })
+    .then((result) => {
+      if (!(result.matched || res.writableEnded)) {
+        writeJson(res, 404, { error: "Not found" }, cors);
+      }
+    })
+    .catch((error: unknown) => {
+      options.onError?.(error);
+      if (!res.writableEnded) {
+        writeJson(res, 500, { error: "Internal server error" }, cors);
+      }
+    });
+}
+
 export async function startDetachedWorksServer(
   options: DetachedWorksServerOptions
 ): Promise<DetachedWorksServer> {
   const token = options.token ?? randomBytes(32).toString("hex");
+  assertNonEmptyToken(token);
   const rpcHandler = new NodeRPCHandler(router, {
     interceptors: [
       onError((error) => {
@@ -192,74 +381,31 @@ export async function startDetachedWorksServer(
   });
 
   if (options.listen.kind === "unix") {
-    await rm(options.listen.socketPath, { force: true });
+    await prepareUnixSocketPath(options.listen.socketPath);
   }
 
   const server: Server = createServer(
-    (req: IncomingMessage, res: ServerResponse) => {
-      const origin =
-        typeof req.headers.origin === "string" ? req.headers.origin : undefined;
-      const cors = corsHeaders(origin, options.allowedOrigins);
-      for (const [key, value] of Object.entries(cors)) {
-        res.setHeader(key, value);
-      }
-
-      if (req.method === "OPTIONS") {
-        res.writeHead(204);
-        res.end();
-        return;
-      }
-
-      const rawUrl = req.url ?? "/";
-      const { pathname } = new URL(rawUrl, "http://works.local");
-
-      if (pathname === "/health" && req.method === "GET") {
-        writeJson(
-          res,
-          200,
-          {
-            desktopAttached: options.desktopRelay?.available() ?? false,
-            ok: true,
-          },
-          cors
-        );
-        return;
-      }
-
-      if (
-        pathname === DETACHED_RPC_PREFIX ||
-        pathname.startsWith(`${DETACHED_RPC_PREFIX}/`)
-      ) {
-        const authHeader =
-          typeof req.headers.authorization === "string"
-            ? req.headers.authorization
-            : undefined;
-        if (!bearerMatches(authHeader, token)) {
-          writeJson(res, 401, { error: "Unauthorized" }, cors);
-          return;
-        }
-        rpcHandler
-          .handle(req, res, {
-            context: options.context,
-            prefix: DETACHED_RPC_PREFIX,
-          })
-          .then((result) => {
-            if (!(result.matched || res.writableEnded)) {
-              writeJson(res, 404, { error: "Not found" }, cors);
-            }
-          })
-          .catch((error: unknown) => {
-            options.onError?.(error);
-            if (!res.writableEnded) {
-              writeJson(res, 500, { error: "Internal server error" }, cors);
-            }
-          });
-        return;
-      }
-
-      writeJson(res, 404, { error: "Not found" }, cors);
-    }
+    createNodeRequestListener({
+      ...(options.allowedOrigins === undefined
+        ? {}
+        : { allowedOrigins: options.allowedOrigins }),
+      context: options.context,
+      ...(options.desktopRelay === undefined
+        ? {}
+        : { desktopRelay: options.desktopRelay }),
+      ...(options.onError === undefined ? {} : { onError: options.onError }),
+      rpcHandler,
+      token,
+    })
   );
+
+  const sockets = new Set<Socket>();
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.once("close", () => {
+      sockets.delete(socket);
+    });
+  });
 
   await new Promise<void>((resolve, reject) => {
     const onListenError = (error: Error) => {
@@ -279,38 +425,59 @@ export async function startDetachedWorksServer(
     }
   });
 
+  let socketOwner: SocketIdentity | undefined;
+  let closing: Promise<void> | undefined;
+  const closeServer = (): Promise<void> => {
+    closing ??= (async () => {
+      try {
+        await new Promise<void>((resolve, reject) => {
+          server.close((error) => {
+            if (error && errorCode(error) !== "ERR_SERVER_NOT_RUNNING") {
+              reject(error);
+            } else {
+              resolve();
+            }
+          });
+          server.closeAllConnections();
+          for (const socket of sockets) {
+            socket.destroy();
+          }
+        });
+      } finally {
+        if (options.listen.kind === "unix" && socketOwner !== undefined) {
+          await unlinkOwnedSocket(options.listen.socketPath, socketOwner);
+        }
+      }
+    })();
+    return closing;
+  };
+
   let address: string;
   let rpcUrl: string;
-  if (options.listen.kind === "unix") {
-    await chmod(options.listen.socketPath, 0o600);
-    address = options.listen.socketPath;
-    rpcUrl = `http://works.local${DETACHED_RPC_PREFIX}`;
-  } else {
-    const bound = server.address() as AddressInfo;
-    const host =
-      bound.address.includes(":") && !bound.address.startsWith("[")
-        ? `[${bound.address}]`
-        : bound.address;
-    address = `http://${host}:${bound.port}`;
-    rpcUrl = `${address}${DETACHED_RPC_PREFIX}`;
+  try {
+    if (options.listen.kind === "unix") {
+      const info = await lstat(options.listen.socketPath);
+      socketOwner = { dev: info.dev, ino: info.ino };
+      await chmod(options.listen.socketPath, 0o600);
+      address = options.listen.socketPath;
+      rpcUrl = `http://works.local${DETACHED_RPC_PREFIX}`;
+    } else {
+      const bound = server.address() as AddressInfo;
+      const host =
+        bound.address.includes(":") && !bound.address.startsWith("[")
+          ? `[${bound.address}]`
+          : bound.address;
+      address = `http://${host}:${bound.port}`;
+      rpcUrl = `${address}${DETACHED_RPC_PREFIX}`;
+    }
+  } catch (error) {
+    await closeServer().catch(() => undefined);
+    throw error;
   }
 
   return {
     address,
-    async close(): Promise<void> {
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => {
-          if (error) {
-            reject(error);
-          } else {
-            resolve();
-          }
-        });
-      });
-      if (options.listen.kind === "unix") {
-        await rm(options.listen.socketPath, { force: true });
-      }
-    },
+    close: closeServer,
     rpcUrl,
     token,
   };

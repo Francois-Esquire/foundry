@@ -1,14 +1,21 @@
 import { randomUUID } from "node:crypto";
 import type { ThemeFeed } from "~/main/modules/theme-capability";
 import { latest } from "~/main/platform/latest";
-import type { ThemeSnapshot } from "~/shared/theme";
+import {
+  isThemeAppearance,
+  isThemeMode,
+  type ThemeMode,
+  type ThemeSnapshot,
+} from "~/shared/theme";
 
 type RemoteDesktopMethod =
   | "clipboard.read"
   | "clipboard.write"
   | "dialogs.open"
   | "dialogs.save"
-  | "notifications.show";
+  | "notifications.show"
+  | "theme.adopt"
+  | "theme.set";
 
 type RemoteDesktopFrame =
   | {
@@ -56,6 +63,11 @@ export class RemoteDesktopError extends Error {
   }
 }
 
+interface RemoteDesktopTheme extends ThemeFeed {
+  adopt?(mode: ThemeMode | null): Promise<ThemeSnapshot>;
+  set?(mode: ThemeMode): Promise<ThemeSnapshot>;
+}
+
 interface RemoteDesktopClientHandlers {
   readonly handlers: Partial<
     Record<
@@ -63,7 +75,8 @@ interface RemoteDesktopClientHandlers {
       (params: unknown, signal: AbortSignal) => Promise<unknown>
     >
   >;
-  readonly theme?: ThemeFeed;
+  readonly onError?: (error: unknown) => void;
+  readonly theme?: RemoteDesktopTheme;
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
@@ -74,22 +87,88 @@ interface PendingCall {
   readonly timer: ReturnType<typeof setTimeout>;
 }
 
+function isThemeSnapshot(value: unknown): value is ThemeSnapshot {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const candidate = value as Partial<ThemeSnapshot>;
+  return (
+    isThemeMode(candidate.mode) &&
+    isThemeAppearance(candidate.effective) &&
+    Number.isSafeInteger(candidate.revision)
+  );
+}
+
 export class RemoteDesktopHost {
   readonly #pending = new Map<string, PendingCall>();
   readonly #themeListeners = new Set<() => void>();
   readonly #timeoutMs: number;
   #latestTheme: ThemeSnapshot | undefined;
+  #themeRevision = 0;
   #transport: RemoteDesktopTransport | undefined;
   #unsubClose: (() => void) | undefined;
   #unsubFrame: (() => void) | undefined;
 
-  readonly theme: ThemeFeed = {
+  readonly theme: {
+    adopt: (mode: ThemeMode | null) => Promise<ThemeSnapshot>;
+    set: (mode: ThemeMode) => Promise<ThemeSnapshot>;
+    watch: (signal?: AbortSignal) => AsyncGenerator<ThemeSnapshot, void>;
+  } = {
+    adopt: (mode) => this.#callTheme("theme.adopt", { mode }),
+    set: (mode) => this.#callTheme("theme.set", { mode }),
     watch: (signal?: AbortSignal) => this.#watchTheme(signal),
   };
+
+  async #callTheme(
+    method: "theme.adopt" | "theme.set",
+    params: unknown
+  ): Promise<ThemeSnapshot> {
+    const result = await this.call<unknown>(method, params);
+    if (!isThemeSnapshot(result)) {
+      throw new RemoteDesktopError(
+        "protocol-error",
+        `Remote desktop returned an invalid theme snapshot for ${method}`
+      );
+    }
+    return this.#recordTheme(result);
+  }
+
+  #recordTheme(snapshot: ThemeSnapshot): ThemeSnapshot {
+    const current = this.#latestTheme;
+    if (
+      current !== undefined &&
+      current.mode === snapshot.mode &&
+      current.effective === snapshot.effective
+    ) {
+      return current;
+    }
+    this.#themeRevision += 1;
+    const normalized: ThemeSnapshot = Object.freeze({
+      effective: snapshot.effective,
+      mode: snapshot.mode,
+      revision: this.#themeRevision,
+    });
+    this.#latestTheme = normalized;
+    this.#notifyThemeListeners();
+    return normalized;
+  }
+
+  #notifyThemeListeners(): void {
+    for (const listener of [...this.#themeListeners]) {
+      listener();
+    }
+  }
 
   async *#watchTheme(
     signal?: AbortSignal
   ): AsyncGenerator<ThemeSnapshot, void> {
+    const transport = this.#transport;
+    if (!transport) {
+      throw new RemoteDesktopError(
+        "desktop-unavailable",
+        "Remote desktop client is not attached for theme.watch"
+      );
+    }
     if (this.#latestTheme === undefined) {
       if (signal?.aborted) {
         return;
@@ -102,16 +181,27 @@ export class RemoteDesktopHost {
         };
         this.#themeListeners.add(wake);
         signal?.addEventListener("abort", wake, { once: true });
-        if (this.#latestTheme !== undefined || signal?.aborted) {
+        if (
+          this.#latestTheme !== undefined ||
+          this.#transport !== transport ||
+          signal?.aborted
+        ) {
           wake();
         }
       });
     }
-    if (this.#latestTheme === undefined || signal?.aborted) {
+    if (signal?.aborted) {
       return;
     }
+    if (this.#transport !== transport || this.#latestTheme === undefined) {
+      throw new RemoteDesktopError(
+        "desktop-unavailable",
+        "Remote desktop client detached before sending a theme snapshot"
+      );
+    }
     yield* latest({
-      read: () => this.#latestTheme,
+      read: () =>
+        this.#transport === transport ? this.#latestTheme : undefined,
       same: (previous, next) => previous.revision === next.revision,
       signal,
       subscribe: (changed) => {
@@ -156,10 +246,12 @@ export class RemoteDesktopHost {
   detach(reason = "Remote desktop client detached"): void {
     const previous = this.#transport;
     this.#transport = undefined;
+    this.#latestTheme = undefined;
     this.#unsubFrame?.();
     this.#unsubFrame = undefined;
     this.#unsubClose?.();
     this.#unsubClose = undefined;
+    this.#notifyThemeListeners();
     for (const [id, entry] of this.#pending) {
       clearTimeout(entry.timer);
       entry.reject(new RemoteDesktopError("desktop-unavailable", reason));
@@ -251,9 +343,8 @@ export class RemoteDesktopHost {
 
   #handleFrame(frame: RemoteDesktopFrame): void {
     if (frame.kind === "theme.snapshot") {
-      this.#latestTheme = frame.snapshot;
-      for (const listener of this.#themeListeners) {
-        listener();
+      if (isThemeSnapshot(frame.snapshot)) {
+        this.#recordTheme(frame.snapshot);
       }
       return;
     }
@@ -277,6 +368,41 @@ export class RemoteDesktopHost {
   }
 }
 
+function resolveClientHandler(
+  client: RemoteDesktopClientHandlers,
+  method: RemoteDesktopMethod
+): ((params: unknown, signal: AbortSignal) => Promise<unknown>) | undefined {
+  const explicit = client.handlers[method];
+  if (explicit) {
+    return explicit;
+  }
+  if (method === "theme.adopt" && client.theme?.adopt) {
+    const adopt = client.theme.adopt.bind(client.theme);
+    return (params) => {
+      const mode = (params as { readonly mode?: unknown } | null)?.mode;
+      if (mode !== null && !isThemeMode(mode)) {
+        return Promise.reject(
+          new RemoteDesktopError("invalid-params", "Invalid theme mode")
+        );
+      }
+      return adopt(mode);
+    };
+  }
+  if (method === "theme.set" && client.theme?.set) {
+    const set = client.theme.set.bind(client.theme);
+    return (params) => {
+      const mode = (params as { readonly mode?: unknown } | null)?.mode;
+      if (!isThemeMode(mode)) {
+        return Promise.reject(
+          new RemoteDesktopError("invalid-params", "Invalid theme mode")
+        );
+      }
+      return set(mode);
+    };
+  }
+  return undefined;
+}
+
 export function connectRemoteDesktopClient(
   transport: RemoteDesktopTransport,
   client: RemoteDesktopClientHandlers
@@ -288,7 +414,7 @@ export function connectRemoteDesktopClient(
     if (frame.kind !== "request" || closed) {
       return;
     }
-    const handler = client.handlers[frame.method];
+    const handler = resolveClientHandler(client, frame.method);
     if (!handler) {
       transport.send({
         code: "desktop-unavailable",
@@ -299,30 +425,37 @@ export function connectRemoteDesktopClient(
       });
       return;
     }
-    handler(frame.params, controller.signal).then(
-      (result) => {
-        if (!closed) {
-          transport.send({ id: frame.id, kind: "response", ok: true, result });
+    Promise.resolve()
+      .then(() => handler(frame.params, controller.signal))
+      .then(
+        (result) => {
+          if (!closed) {
+            transport.send({
+              id: frame.id,
+              kind: "response",
+              ok: true,
+              result,
+            });
+          }
+        },
+        (error: unknown) => {
+          if (!closed) {
+            const code =
+              error instanceof RemoteDesktopError
+                ? error.code
+                : "provider-failure";
+            const message =
+              error instanceof Error ? error.message : String(error);
+            transport.send({
+              code,
+              id: frame.id,
+              kind: "response",
+              message,
+              ok: false,
+            });
+          }
         }
-      },
-      (error: unknown) => {
-        if (!closed) {
-          const code =
-            error instanceof RemoteDesktopError
-              ? error.code
-              : "provider-failure";
-          const message =
-            error instanceof Error ? error.message : String(error);
-          transport.send({
-            code,
-            id: frame.id,
-            kind: "response",
-            message,
-            ok: false,
-          });
-        }
-      }
-    );
+      );
   });
 
   const { theme } = client;
@@ -335,11 +468,18 @@ export function connectRemoteDesktopClient(
           }
           transport.send({ kind: "theme.snapshot", snapshot });
         }
-      } catch {
-        // Stream ends cleanly when client closes or disconnects.
+      } catch (error) {
+        if (closed || controller.signal.aborted) {
+          return;
+        }
+        client.onError?.(error);
       }
     };
-    pumpTheme().catch(() => undefined);
+    pumpTheme().catch((error: unknown) => {
+      if (!(closed || controller.signal.aborted)) {
+        client.onError?.(error);
+      }
+    });
   }
 
   const close = () => {

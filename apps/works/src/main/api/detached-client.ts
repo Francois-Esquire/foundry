@@ -37,14 +37,27 @@ function toFetchHeaders(raw: http.IncomingHttpHeaders): Headers {
   return responseHeaders;
 }
 
+function abortReason(signal: AbortSignal): unknown {
+  return (
+    signal.reason ??
+    new DOMException("The operation was aborted.", "AbortError")
+  );
+}
+
 export function createUnixSocketFetch(socketPath: string): typeof fetch {
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input, init);
+    if (request.signal.aborted) {
+      throw abortReason(request.signal);
+    }
     const url = new URL(request.url);
     const body =
       request.body === null
         ? undefined
         : Buffer.from(await request.arrayBuffer());
+    if (request.signal.aborted) {
+      throw abortReason(request.signal);
+    }
     const headers: Record<string, string> = {};
     request.headers.forEach((value, key) => {
       headers[key] = value;
@@ -63,19 +76,48 @@ export function createUnixSocketFetch(socketPath: string): typeof fetch {
         },
         (res) => {
           const responseHeaders = toFetchHeaders(res.headers);
+          let settled = false;
           const stream = new ReadableStream<Uint8Array>({
             cancel() {
+              settled = true;
+              request.signal.removeEventListener("abort", onAbort);
               res.destroy();
             },
             start(controller) {
-              res.on("data", (chunk: Buffer) => {
-                controller.enqueue(new Uint8Array(chunk));
-              });
-              res.on("end", () => {
+              const finishClose = () => {
+                if (settled) {
+                  return;
+                }
+                settled = true;
+                request.signal.removeEventListener("abort", onAbort);
                 controller.close();
-              });
-              res.on("error", (error) => {
+              };
+              const finishError = (error: unknown) => {
+                if (settled) {
+                  return;
+                }
+                settled = true;
+                request.signal.removeEventListener("abort", onAbort);
                 controller.error(error);
+              };
+
+              res.on("data", (chunk: Buffer) => {
+                if (!settled) {
+                  controller.enqueue(new Uint8Array(chunk));
+                }
+              });
+              res.on("end", finishClose);
+              res.on("error", finishError);
+              res.on("close", () => {
+                if (res.complete) {
+                  finishClose();
+                } else {
+                  finishError(
+                    request.signal.aborted
+                      ? abortReason(request.signal)
+                      : new Error("Unix socket response closed prematurely")
+                  );
+                }
               });
             },
           });
@@ -90,13 +132,11 @@ export function createUnixSocketFetch(socketPath: string): typeof fetch {
       );
 
       const onAbort = () => {
-        req.destroy(request.signal.reason ?? new Error("Request aborted"));
+        const reason = abortReason(request.signal);
+        req.destroy(
+          reason instanceof Error ? reason : new Error(String(reason))
+        );
       };
-      if (request.signal.aborted) {
-        onAbort();
-        return;
-      }
-      request.signal.addEventListener("abort", onAbort, { once: true });
       req.on("error", (error) => {
         request.signal.removeEventListener("abort", onAbort);
         reject(error);
@@ -104,6 +144,7 @@ export function createUnixSocketFetch(socketPath: string): typeof fetch {
       req.on("close", () => {
         request.signal.removeEventListener("abort", onAbort);
       });
+      request.signal.addEventListener("abort", onAbort, { once: true });
       if (body !== undefined) {
         req.write(body);
       }
