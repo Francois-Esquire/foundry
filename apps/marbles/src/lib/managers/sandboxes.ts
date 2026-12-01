@@ -339,15 +339,31 @@ export interface SharedSandboxOptions {
   readonly write?: () => ((value: unknown) => void) | undefined;
 }
 
-function labelsOfRow(specJson: string): Readonly<Record<string, string>> {
+interface ParsedRowMount {
+  readonly access?: string;
+  readonly id?: string;
+}
+
+function parseRowSpec(specJson: string): {
+  readonly labels: Readonly<Record<string, string>>;
+  readonly mounts: readonly ParsedRowMount[];
+} {
   try {
     const parsed = JSON.parse(specJson) as {
       readonly labels?: Readonly<Record<string, string>>;
+      readonly mounts?: readonly ParsedRowMount[];
     };
-    return parsed.labels ?? {};
+    return {
+      labels: parsed.labels ?? {},
+      mounts: Array.isArray(parsed.mounts) ? parsed.mounts : [],
+    };
   } catch {
-    return {};
+    return { labels: {}, mounts: [] };
   }
+}
+
+function labelsOfRow(specJson: string): Readonly<Record<string, string>> {
+  return parseRowSpec(specJson).labels;
 }
 
 interface StagedMountEntry {
@@ -762,16 +778,69 @@ export class SandboxesManager implements Sandboxes {
     return container;
   }
 
+  #recordedRowMatches(
+    rowId: string,
+    specJson: string,
+    sandbox: SandboxDefinition | SandboxSpec,
+    overrideMountSource?: string
+  ): boolean {
+    const requestedAccess = resolvedAccessFor(sandbox);
+    if (requestedAccess === "copy-on-write") {
+      return this.#staged.has(rowId);
+    }
+    const { labels, mounts } = parseRowSpec(specJson);
+    const workspaceMount = mounts.find((m) => m.id === "workspace");
+    if (requestedAccess === "none") {
+      return workspaceMount === undefined;
+    }
+    const persistent = persistentMetaOf(sandbox);
+    if (persistent !== undefined) {
+      const { root } = this.#deps;
+      const dirs = { cwd: overrideMountSource ?? workingDirectory(root), root };
+      const expectedMount = overrideMountSource ?? mountSource(sandbox, dirs);
+      const rowAccess = labels[PERSISTENT_ACCESS_LABEL] ?? "read-write";
+      if (
+        labels[PERSISTENT_KEY_LABEL] !== persistent.key ||
+        labels[PERSISTENT_MOUNT_LABEL] !== expectedMount ||
+        rowAccess !== requestedAccess
+      ) {
+        return false;
+      }
+    }
+    if (workspaceMount !== undefined) {
+      return (workspaceMount.access ?? "read-write") === requestedAccess;
+    }
+    return requestedAccess === "read-write";
+  }
+
   async startShared(
     sandbox: SandboxDefinition | SandboxSpec,
     options: SharedSandboxOptions
   ): Promise<{ readonly containerId: string; readonly handle: SandboxHandle }> {
     const signal = options.signal();
+    const persistent = persistentMetaOf(sandbox);
+    if (
+      persistent !== undefined &&
+      resolvedAccessFor(sandbox) === "copy-on-write"
+    ) {
+      throw new Error(
+        'persistent sandbox cannot use access: "copy-on-write"; use access: "read-write" or "read-only", or a non-persistent sandbox template'
+      );
+    }
     let container: Container | undefined;
     if (options.recordedId !== undefined) {
       const containers = await this.containers();
       const row = await containers.get(options.recordedId);
-      if (row !== null && REUSABLE_ROW_STATUSES.has(row.status)) {
+      if (
+        row !== null &&
+        REUSABLE_ROW_STATUSES.has(row.status) &&
+        this.#recordedRowMatches(
+          row.id,
+          row.spec,
+          sandbox,
+          options.overrideMountSource
+        )
+      ) {
         try {
           container = await containers.open(options.recordedId, signal);
           this.#started.add(container.id);

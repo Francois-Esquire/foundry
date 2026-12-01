@@ -1,4 +1,4 @@
-import type { FileHandle } from "node:fs/promises";
+import { chmod, type FileHandle } from "node:fs/promises";
 import type { Writable } from "node:stream";
 import { createGunzip } from "node:zlib";
 import { SandboxError } from "../errors";
@@ -13,7 +13,12 @@ import {
 const TAR_BLOCK_SIZE = 512;
 const SAFE_FILE_MODE_MASK = 0o755;
 const FALLBACK_FILE_MODE = 0o644;
+const INTERIM_WRITE_MODE = 0o600;
+const MAX_TAR_META_BYTES = 64 * 1024;
+const MAX_TAR_TOTAL_META_BYTES = 256 * 1024;
+const MAX_TAR_TRAILING_BYTES = 64 * 1024;
 const TRAILING_NULS_AND_SPACES = /[\0 ]+$/;
+const TRAILING_NULS = /\0+$/;
 const LEADING_DOT_SLASH = /^(?:\.\/)+/;
 const TRAILING_SLASHES = /\/+$/;
 const TRAILING_NEWLINE = /\n$/;
@@ -21,6 +26,7 @@ const TRAILING_NEWLINE = /\n$/;
 const utf8Decoder = new TextDecoder();
 
 interface ParsedTarHeader {
+  readonly hasMode: boolean;
   readonly mode: number;
   readonly name: string;
   readonly size: number;
@@ -53,19 +59,19 @@ function readTarOctal(
   block: Uint8Array,
   start: number,
   length: number
-): number {
+): { readonly present: boolean; readonly value: number } {
   if (block[start] === 0x80) {
     let value = 0;
     for (let i = 1; i < length; i += 1) {
       value = value * 256 + (block[start + i] ?? 0);
     }
-    return value;
+    return { present: true, value };
   }
   const raw = readTarString(block, start, length)
     .replace(TRAILING_NULS_AND_SPACES, "")
     .trim();
   if (raw.length === 0) {
-    return 0;
+    return { present: false, value: 0 };
   }
   const parsed = Number.parseInt(raw, 8);
   if (!Number.isFinite(parsed) || parsed < 0) {
@@ -74,11 +80,11 @@ function readTarOctal(
       `invalid tar octal field: ${JSON.stringify(raw)}`
     );
   }
-  return parsed;
+  return { present: true, value: parsed };
 }
 
 function verifyTarChecksum(block: Uint8Array): void {
-  const expected = readTarOctal(block, 148, 8);
+  const expected = readTarOctal(block, 148, 8).value;
   let unsignedSum = 0;
   let signedSum = 0;
   for (let i = 0; i < TAR_BLOCK_SIZE; i += 1) {
@@ -99,11 +105,17 @@ function parseTarHeader(block: Uint8Array): ParsedTarHeader | null {
   const rawName = readTarString(block, 0, 100);
   const prefix = readTarString(block, 345, 155);
   const name = prefix.length > 0 ? `${prefix}/${rawName}` : rawName;
-  const mode = readTarOctal(block, 100, 8);
-  const size = readTarOctal(block, 124, 12);
+  const modeField = readTarOctal(block, 100, 8);
+  const sizeField = readTarOctal(block, 124, 12);
   const typeByte = block[156] ?? 0;
   const typeFlag = typeByte === 0 ? "0" : String.fromCharCode(typeByte);
-  return { mode, name, size, typeFlag };
+  return {
+    hasMode: modeField.present,
+    mode: modeField.value,
+    name,
+    size: sizeField.value,
+    typeFlag,
+  };
 }
 
 function parsePaxRecords(bytes: Uint8Array): Readonly<Record<string, string>> {
@@ -180,6 +192,48 @@ function metaKindFor(
   return undefined;
 }
 
+function assertMetadataSize(
+  entryBytes: number,
+  totalMetaBytes: number
+): number {
+  if (entryBytes > MAX_TAR_META_BYTES) {
+    throw new SandboxError(
+      "invalid_contract",
+      `tar metadata entry (${String(entryBytes)} bytes) exceeds limit (${String(MAX_TAR_META_BYTES)} bytes)`
+    );
+  }
+  const nextTotal = totalMetaBytes + entryBytes;
+  if (nextTotal > MAX_TAR_TOTAL_META_BYTES) {
+    throw new SandboxError(
+      "invalid_contract",
+      `tar metadata total (${String(nextTotal)} bytes) exceeds limit (${String(MAX_TAR_TOTAL_META_BYTES)} bytes)`
+    );
+  }
+  return nextTotal;
+}
+
+function verifyTrailingZeroBytes(
+  chunk: Uint8Array,
+  currentTrailing: number
+): number {
+  const next = currentTrailing + chunk.byteLength;
+  if (next > MAX_TAR_TRAILING_BYTES) {
+    throw new SandboxError(
+      "invalid_contract",
+      `trailing data after tar end-of-archive (${String(next)} bytes) exceeds limit (${String(MAX_TAR_TRAILING_BYTES)} bytes)`
+    );
+  }
+  for (let i = 0; i < chunk.byteLength; i += 1) {
+    if (chunk[i] !== 0) {
+      throw new SandboxError(
+        "invalid_contract",
+        "unexpected non-zero trailing data after tar end-of-archive"
+      );
+    }
+  }
+  return next;
+}
+
 class ByteQueue {
   readonly #chunks: Uint8Array[] = [];
   #headOffset = 0;
@@ -187,6 +241,12 @@ class ByteQueue {
 
   get length(): number {
     return this.#length;
+  }
+
+  clear(): void {
+    this.#chunks.length = 0;
+    this.#headOffset = 0;
+    this.#length = 0;
   }
 
   push(chunk: Uint8Array): void {
@@ -242,6 +302,7 @@ interface TarExtractState {
   activeFileSize: number;
   activeMode: number;
   activePath: string;
+  readonly dirModes: Map<string, number>;
   fileCount: number;
   globalPax: Record<string, string>;
   metaChunks: Uint8Array[];
@@ -251,11 +312,14 @@ interface TarExtractState {
   phase: "header" | "file" | "meta" | "pad" | "eof";
   remaining: number;
   totalBytes: number;
+  totalMetaBytes: number;
+  trailingBytes: number;
 }
 
 export interface SafeTarExtractOptions {
   readonly maxBytes?: number;
   readonly maxFiles?: number;
+  readonly onAbort?: () => void;
   readonly signal?: AbortSignal;
 }
 
@@ -303,7 +367,8 @@ function resolveEffectiveHeader(
   state.nextPax = {};
   state.pendingLongName = undefined;
   // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode mask strips setuid/setgid/sticky and caps permissions at 0o755.
-  const safeMode = header.mode & SAFE_FILE_MODE_MASK || FALLBACK_FILE_MODE;
+  const maskedMode = header.mode & SAFE_FILE_MODE_MASK;
+  const safeMode = header.hasMode ? maskedMode : FALLBACK_FILE_MODE;
   return { mode: safeMode, path: rawName, size };
 }
 
@@ -320,6 +385,10 @@ async function handleTarHeader(
   }
   const metaKind = metaKindFor(header.typeFlag);
   if (metaKind !== undefined) {
+    state.totalMetaBytes = assertMetadataSize(
+      header.size,
+      state.totalMetaBytes
+    );
     state.metaChunks = [];
     state.metaKind = metaKind;
     state.remaining = header.size;
@@ -330,7 +399,8 @@ async function handleTarHeader(
   if (header.typeFlag === "5") {
     const rel = normalizeTarEntryPath(effective.path);
     if (rel.length > 0) {
-      await ensureContainedDirectory(destRoot, rel);
+      const dirPath = await ensureContainedDirectory(destRoot, rel);
+      state.dirModes.set(dirPath, effective.mode);
     }
     state.remaining = effective.size + paddingFor(effective.size);
     state.phase = state.remaining === 0 ? "header" : "pad";
@@ -364,7 +434,7 @@ async function handleTarHeader(
   state.activeFile = await openContainedWriteFile(
     destRoot,
     rel,
-    effective.mode
+    INTERIM_WRITE_MODE
   );
   if (effective.size === 0) {
     await state.activeFile.chmod(effective.mode);
@@ -386,7 +456,7 @@ function finishExtractMeta(state: TarExtractState): void {
   } else if (state.metaKind === "gnu-longname") {
     state.pendingLongName = utf8Decoder
       .decode(combined)
-      .replace(TRAILING_NULS_AND_SPACES, "");
+      .replace(TRAILING_NULS, "");
   }
   state.metaChunks = [];
   state.metaKind = undefined;
@@ -468,6 +538,25 @@ async function drainExtractQueue(
     }
     await consumeExtractFileBytes(queue, state, options);
   }
+  if (queue.length > 0) {
+    const leftover = queue.take(queue.length);
+    state.trailingBytes = verifyTrailingZeroBytes(
+      leftover,
+      state.trailingBytes
+    );
+    queue.clear();
+  }
+}
+
+async function applyDirectoryModes(
+  dirModes: ReadonlyMap<string, number>
+): Promise<void> {
+  const ordered = [...dirModes.entries()].sort(
+    ([pathA], [pathB]) => pathB.length - pathA.length
+  );
+  for (const [dirPath, mode] of ordered) {
+    await chmod(dirPath, mode);
+  }
 }
 
 async function writeToNodeWritable(
@@ -523,6 +612,7 @@ export async function extractGzipTarStream(
     activeFileSize: 0,
     activeMode: FALLBACK_FILE_MODE,
     activePath: "",
+    dirModes: new Map<string, number>(),
     fileCount: 0,
     globalPax: {},
     metaChunks: [],
@@ -532,16 +622,31 @@ export async function extractGzipTarStream(
     phase: "header",
     remaining: 0,
     totalBytes: 0,
+    totalMetaBytes: 0,
+    trailingBytes: 0,
+  };
+
+  const iterator = source[Symbol.asyncIterator]();
+  const stopProducer = (): void => {
+    options.onAbort?.();
+    iterator.return?.().catch(() => undefined);
   };
 
   const pumpSource = (async () => {
     try {
-      for await (const chunk of source) {
+      for (;;) {
         assertNotAborted(options.signal, "archive transfer was cancelled");
         if (gunzip.destroyed) {
           return;
         }
-        await writeToNodeWritable(gunzip, chunk, options.signal);
+        const next = await iterator.next();
+        if (next.done === true) {
+          break;
+        }
+        if (gunzip.destroyed) {
+          return;
+        }
+        await writeToNodeWritable(gunzip, next.value, options.signal);
       }
       if (!gunzip.destroyed) {
         gunzip.end();
@@ -556,6 +661,7 @@ export async function extractGzipTarStream(
     gunzip.destroy(
       new SandboxError("cancelled", "archive transfer was cancelled")
     );
+    stopProducer();
   };
   options.signal?.addEventListener("abort", onAbort, { once: true });
 
@@ -566,15 +672,24 @@ export async function extractGzipTarStream(
         decompressed instanceof Uint8Array
           ? decompressed
           : new Uint8Array(decompressed);
+      if (state.phase === "eof") {
+        state.trailingBytes = verifyTrailingZeroBytes(
+          bytes,
+          state.trailingBytes
+        );
+        continue;
+      }
       queue.push(bytes);
       await drainExtractQueue(queue, destRoot, state, options);
     }
     if (state.phase !== "eof" && state.phase !== "header") {
       throw new SandboxError("invalid_contract", "truncated tar archive");
     }
+    await applyDirectoryModes(state.dirModes);
   } catch (error: unknown) {
     extractError = error;
     gunzip.destroy();
+    stopProducer();
   } finally {
     options.signal?.removeEventListener("abort", onAbort);
     if (state.activeFile !== undefined) {
@@ -598,6 +713,7 @@ interface CounterState {
   phase: "header" | "data" | "meta" | "pad" | "eof";
   remaining: number;
   totalBytes: number;
+  totalMetaBytes: number;
 }
 
 function stepCounterHeader(
@@ -611,6 +727,10 @@ function stepCounterHeader(
     return;
   }
   if (header.typeFlag === "x" || header.typeFlag === "g") {
+    state.totalMetaBytes = assertMetadataSize(
+      header.size,
+      state.totalMetaBytes
+    );
     state.metaChunks = [];
     state.metaKind = header.typeFlag === "x" ? "pax-local" : "pax-global";
     state.remaining = header.size;
@@ -686,6 +806,27 @@ function stepCounterBody(
   }
 }
 
+function drainCounterQueue(
+  queue: ByteQueue,
+  state: CounterState,
+  options: { readonly maxBytes?: number; readonly maxFiles?: number }
+): void {
+  while (state.phase !== "eof") {
+    if (state.phase === "header") {
+      if (queue.length < TAR_BLOCK_SIZE) {
+        return;
+      }
+      stepCounterHeader(queue.take(TAR_BLOCK_SIZE), state, options);
+      continue;
+    }
+    if (queue.length === 0) {
+      return;
+    }
+    stepCounterBody(queue, state, options);
+  }
+  queue.clear();
+}
+
 export function createTarPayloadCounter(options: {
   readonly maxBytes?: number;
   readonly maxFiles?: number;
@@ -701,22 +842,14 @@ export function createTarPayloadCounter(options: {
     phase: "header",
     remaining: 0,
     totalBytes: 0,
+    totalMetaBytes: 0,
   };
 
   return (chunk: Uint8Array): void => {
-    queue.push(chunk);
-    while (state.phase !== "eof") {
-      if (state.phase === "header") {
-        if (queue.length < TAR_BLOCK_SIZE) {
-          return;
-        }
-        stepCounterHeader(queue.take(TAR_BLOCK_SIZE), state, options);
-        continue;
-      }
-      if (queue.length === 0) {
-        return;
-      }
-      stepCounterBody(queue, state, options);
+    if (state.phase === "eof") {
+      return;
     }
+    queue.push(chunk);
+    drainCounterQueue(queue, state, options);
   };
 }

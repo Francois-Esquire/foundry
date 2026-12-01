@@ -537,11 +537,13 @@ async function assertSafeStagingRoot(stagingRoot: string): Promise<void> {
   if (typeof process.getuid !== "function") {
     return;
   }
-  // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode bitmask checks sticky and world-writable bits.
+  // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode bitmask checks sticky bit.
   const isSticky = (info.mode & STICKY_BIT_MASK) !== 0;
-  // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode bitmask checks sticky and world-writable bits.
+  // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode bitmask checks world-writable bit.
   const isWorldWritable = (info.mode & WORLD_WRITE_MASK) !== 0;
-  if (!isSticky && (info.uid !== process.getuid() || isWorldWritable)) {
+  const isRootSticky = info.uid === 0 && isSticky;
+  const isOwnedPrivate = info.uid === process.getuid() && !isWorldWritable;
+  if (!(isRootSticky || isOwnedPrivate)) {
     throw new SandboxError(
       "invalid_contract",
       `copy-on-write stagingRoot must be owned by the current user and not world-writable: ${stagingRoot}`

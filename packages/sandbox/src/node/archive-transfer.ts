@@ -404,6 +404,7 @@ async function streamTarOut(
       ...(options?.maxFiles === undefined
         ? {}
         : { maxFiles: options.maxFiles }),
+      onAbort: abortGuest,
       ...(signal === undefined ? {} : { signal }),
     });
   } catch (error: unknown) {

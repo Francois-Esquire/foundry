@@ -14,6 +14,8 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { gzipSync } from "node:zlib";
 import {
   createContainers,
   type Sandbox,
@@ -557,6 +559,189 @@ describe("directory archive transfer", () => {
       lstat(join(unsafeOut, "evil-link")),
       "rejected symlink is never created on host"
     ).rejects.toThrow();
+
+    // Private directory mode (0o700) and mode-zero file (0o000) are preserved,
+    // and a long filename ending in a trailing space keeps its space.
+    const buildTarBlock = (
+      name: string,
+      typeFlag: string,
+      size: number,
+      mode: number
+    ): Uint8Array => {
+      const block = new Uint8Array(512);
+      const enc = new TextEncoder();
+      block.set(enc.encode(name).subarray(0, 100), 0);
+      block.set(enc.encode(`${mode.toString(8).padStart(7, "0")}\0`), 100);
+      block.set(enc.encode("0000000\0"), 108);
+      block.set(enc.encode("0000000\0"), 116);
+      block.set(enc.encode(`${size.toString(8).padStart(11, "0")}\0`), 124);
+      block.set(enc.encode("00000000000\0"), 136);
+      block.fill(0x20, 148, 156);
+      block[156] = typeFlag.charCodeAt(0);
+      block.set(enc.encode("ustar\0"), 257);
+      block.set(enc.encode("00"), 263);
+      let sum = 0;
+      for (let i = 0; i < 512; i += 1) {
+        sum += block[i] ?? 0;
+      }
+      block.set(enc.encode(`${sum.toString(8).padStart(6, "0")}\0 `), 148);
+      return block;
+    };
+    const padTar = (data: Uint8Array): Uint8Array => {
+      const rem = data.byteLength % 512;
+      if (rem === 0) {
+        return data;
+      }
+      const padded = new Uint8Array(data.byteLength + (512 - rem));
+      padded.set(data);
+      return padded;
+    };
+    const concatBytes = (parts: readonly Uint8Array[]): Uint8Array => {
+      const total = parts.reduce((n, p) => n + p.byteLength, 0);
+      const out = new Uint8Array(total);
+      let off = 0;
+      for (const p of parts) {
+        out.set(p, off);
+        off += p.byteLength;
+      }
+      return out;
+    };
+    const spawnSyntheticTar = (gzBytes: Uint8Array, holdOpen = false) => {
+      let killed = false;
+      const stdout = new PassThrough();
+      const stderr = new PassThrough();
+      const stdin = new PassThrough();
+      const exited = Promise.withResolvers<{ readonly exitCode: number }>();
+      stdout.write(gzBytes);
+      if (!holdOpen) {
+        stdout.end();
+        stderr.end();
+        exited.resolve({ exitCode: 0 });
+      }
+      const proc: SandboxPipedProcess = {
+        get exitCode() {
+          return killed ? 143 : 0;
+        },
+        exited: exited.promise,
+        kill() {
+          killed = true;
+          stdout.end();
+          stderr.end();
+          exited.resolve({ exitCode: 143 });
+          return true;
+        },
+        get killed() {
+          return killed;
+        },
+        off() {
+          return proc;
+        },
+        on() {
+          return proc;
+        },
+        once() {
+          return proc;
+        },
+        removeListener() {
+          return proc;
+        },
+        stderr,
+        stdin,
+        stdout,
+      };
+      return {
+        killed: () => killed,
+        proc,
+      };
+    };
+
+    const longName = `${"a".repeat(105)} `;
+    const longNameBytes = new TextEncoder().encode(`${longName}\0`);
+    const filePayload = new TextEncoder().encode("spaced");
+    const validSyntheticTar = gzipSync(
+      concatBytes([
+        buildTarBlock("private-dir/", "5", 0, 0o700),
+        buildTarBlock("private-dir/secret-zero.txt", "0", 0, 0o000),
+        buildTarBlock("././@LongLink", "L", longNameBytes.byteLength, 0o644),
+        padTar(longNameBytes),
+        buildTarBlock("truncated-name", "0", filePayload.byteLength, 0o644),
+        padTar(filePayload),
+        new Uint8Array(1024),
+      ])
+    );
+    const synthContainers = createContainers({
+      driver: createFakeDriver({
+        spawn: () => spawnSyntheticTar(validSyntheticTar).proc,
+      }),
+      instanceLabel: "synth-tar-modes",
+    });
+    onTestFinished(() => synthContainers.shutdown());
+    const synthContainer = await synthContainers.start({});
+    const modesOut = join(root, "modes-out");
+    await transferDirectoryOut(synthContainer, "src", modesOut);
+    if (process.platform !== "win32") {
+      const dirInfo = await lstat(join(modesOut, "private-dir"));
+      const zeroInfo = await lstat(
+        join(modesOut, "private-dir/secret-zero.txt")
+      );
+      // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode mask verifies preserved directory and file permissions.
+      expect(dirInfo.mode & 0o777, "private directory keeps 0o700").toBe(0o700);
+      // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode mask verifies preserved mode-zero file permissions.
+      expect(zeroInfo.mode & 0o777, "mode-zero file keeps 0o000").toBe(0o000);
+      await chmod(join(modesOut, "private-dir/secret-zero.txt"), 0o600);
+    }
+    expect(
+      await readFile(join(modesOut, longName), "utf8"),
+      "GNU longname preserves trailing space"
+    ).toBe("spaced");
+
+    // Oversized PAX metadata rejected without hanging even if guest holds stdout open.
+    const hugePaxTar = gzipSync(
+      concatBytes([
+        buildTarBlock("pax-bomb", "x", 128 * 1024, 0o644),
+        new Uint8Array(128 * 1024),
+        new Uint8Array(1024),
+      ])
+    );
+    let paxKilled = () => false;
+    const paxContainers = createContainers({
+      driver: createFakeDriver({
+        spawn: () => {
+          const spawned = spawnSyntheticTar(hugePaxTar, true);
+          paxKilled = spawned.killed;
+          return spawned.proc;
+        },
+      }),
+      instanceLabel: "synth-pax-bomb",
+    });
+    onTestFinished(() => paxContainers.shutdown());
+    const paxContainer = await paxContainers.start({});
+    await expect(
+      transferDirectoryOut(paxContainer, "src", join(root, "pax-out")),
+      "oversized PAX metadata is rejected without deadlock"
+    ).rejects.toMatchObject({ code: "invalid_contract" });
+    expect(paxKilled(), "guest killed on extraction error").toBe(true);
+
+    // Excess trailing bytes after tar EOF zero block are rejected.
+    const trailingBombTar = gzipSync(
+      concatBytes([new Uint8Array(1024), new Uint8Array(128 * 1024)])
+    );
+    const trailingContainers = createContainers({
+      driver: createFakeDriver({
+        spawn: () => spawnSyntheticTar(trailingBombTar).proc,
+      }),
+      instanceLabel: "synth-trailing-bomb",
+    });
+    onTestFinished(() => trailingContainers.shutdown());
+    const trailingContainer = await trailingContainers.start({});
+    await expect(
+      transferDirectoryOut(
+        trailingContainer,
+        "src",
+        join(root, "trailing-out")
+      ),
+      "excess trailing data after tar EOF is rejected"
+    ).rejects.toMatchObject({ code: "invalid_contract" });
 
     const singleFile = join(root, "file.txt");
     await writeFile(singleFile, "not a dir");

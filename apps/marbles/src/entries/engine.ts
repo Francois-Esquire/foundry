@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createNodeMcpClient } from "@foundry/agents/node";
@@ -44,6 +44,31 @@ function resolveCanonicalSync(target: string): string {
       current = parent;
     }
   }
+}
+
+const STICKY_BIT_MASK = 0o1000;
+const WORLD_WRITE_MASK = 0o002;
+
+function isSafeCandidateDirSync(candidate: string): boolean {
+  let info: ReturnType<typeof lstatSync>;
+  try {
+    info = lstatSync(candidate);
+  } catch {
+    return true;
+  }
+  if (!info.isDirectory() || info.isSymbolicLink()) {
+    return false;
+  }
+  if (typeof process.getuid !== "function") {
+    return true;
+  }
+  // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode bitmask checks sticky bit.
+  const isSticky = (info.mode & STICKY_BIT_MASK) !== 0;
+  // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode bitmask checks world-writable bit.
+  const isWorldWritable = (info.mode & WORLD_WRITE_MASK) !== 0;
+  const isRootSticky = info.uid === 0 && isSticky;
+  const isOwnedPrivate = info.uid === process.getuid() && !isWorldWritable;
+  return isRootSticky || isOwnedPrivate;
 }
 
 function isWithinPath(root: string, candidate: string): boolean {
@@ -130,7 +155,7 @@ export class Engine extends LibEngine {
       const insideExcluded = canonicalExcluded.some((root) =>
         isWithinPath(root, canonicalCandidate)
       );
-      if (!insideExcluded) {
+      if (!insideExcluded && isSafeCandidateDirSync(candidate)) {
         return candidate;
       }
     }

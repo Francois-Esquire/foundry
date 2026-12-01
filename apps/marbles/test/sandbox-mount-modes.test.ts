@@ -262,9 +262,33 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
       "read-only persistent sandbox mounted read-only"
     ).toBe("read-only");
 
-    await expect(run.invoke(invalidPersistentCowWf)).rejects.toThrow(
-      'persistent sandbox cannot use access: "copy-on-write"'
+    await expect(
+      run.invoke(invalidPersistentCowWf),
+      "persistent copy-on-write rejected"
+    ).rejects.toThrow('persistent sandbox cannot use access: "copy-on-write"');
+
+    // 5. startShared() with a recordedId does not reuse a read-write container
+    // when the definition changes to read-only, and still rejects persistent CoW.
+    const replayedRo = await engine.sandboxes.startShared(
+      { access: "read-only", image: "img:cow" },
+      {
+        recordedId: existingPersistent.boxId,
+        signal: () => new AbortController().signal,
+      }
     );
+    expect(
+      replayedRo.containerId,
+      "recordedId reuse skips mismatched read-write container when read-only is requested"
+    ).not.toBe(existingPersistent.boxId);
+    await replayedRo.handle.close();
+
+    await expect(
+      engine.sandboxes.startShared(invalidPersistentCow, {
+        recordedId: existingPersistent.boxId,
+        signal: () => new AbortController().signal,
+      }),
+      "recordedId does not bypass persistent copy-on-write rejection"
+    ).rejects.toThrow('persistent sandbox cannot use access: "copy-on-write"');
   });
 
   it("stages copy-on-write outside root when stateDir is inside root and provides default staging on PublishedEngine", async () => {
@@ -451,16 +475,20 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
     ).toEqual(["/workspace/src/index.ts"]);
 
     await expect(
+      engine.sandboxes.start({ access: "copy-on-write", image: "img:remote" }),
+      "non-bind remote driver rejects copy-on-write with unsupported code"
+    ).rejects.toMatchObject({ code: "unsupported" });
+    await expect(
+      engine.sandboxes.start({ access: "read-only", image: "img:remote" }),
+      "non-bind remote driver rejects read-only with unsupported code"
+    ).rejects.toMatchObject({ code: "unsupported" });
+    await expect(
       run.invoke(remoteCowWf),
-      "non-bind remote driver rejects copy-on-write explicitly"
-    ).rejects.toThrow(
-      'sandbox access "copy-on-write" requires a host-directory bind mount'
-    );
+      "workflow on non-bind remote driver rejects copy-on-write"
+    ).rejects.toThrow("requires a host-directory bind mount");
     await expect(
       run.invoke(remoteRoWf),
-      "non-bind remote driver rejects read-only explicitly"
-    ).rejects.toThrow(
-      'sandbox access "read-only" requires a host-directory bind mount'
-    );
+      "workflow on non-bind remote driver rejects read-only"
+    ).rejects.toThrow("requires a host-directory bind mount");
   });
 });
