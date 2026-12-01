@@ -15,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { gzipSync } from "node:zlib";
+import { createGzip, gzipSync } from "node:zlib";
 import {
   createContainers,
   type Sandbox,
@@ -742,6 +742,87 @@ describe("directory archive transfer", () => {
       ),
       "excess trailing data after tar EOF is rejected"
     ).rejects.toMatchObject({ code: "invalid_contract" });
+
+    // Directory swapped for an external symlink mid-extraction must not be chmodded.
+    if (process.platform !== "win32") {
+      const swapOut = join(root, "swap-out");
+      const externalTarget = join(root, "external-chmod-target");
+      await mkdir(externalTarget, { mode: 0o755, recursive: true });
+      await chmod(externalTarget, 0o755);
+      const gzip = createGzip();
+      const stderr = new PassThrough();
+      const stdin = new PassThrough();
+      const exited = Promise.withResolvers<{ readonly exitCode: number }>();
+      let swapKilled = false;
+      const swapProc: SandboxPipedProcess = {
+        get exitCode() {
+          return swapKilled ? 143 : 0;
+        },
+        exited: exited.promise,
+        kill() {
+          swapKilled = true;
+          gzip.destroy();
+          stderr.end();
+          exited.resolve({ exitCode: 143 });
+          return true;
+        },
+        get killed() {
+          return swapKilled;
+        },
+        off() {
+          return swapProc;
+        },
+        on() {
+          return swapProc;
+        },
+        once() {
+          return swapProc;
+        },
+        removeListener() {
+          return swapProc;
+        },
+        stderr,
+        stdin,
+        stdout: gzip,
+      };
+      const swapContainers = createContainers({
+        driver: createFakeDriver({ spawn: () => swapProc }),
+        instanceLabel: "synth-dir-symlink-swap",
+      });
+      onTestFinished(() => swapContainers.shutdown());
+      const swapContainer = await swapContainers.start({});
+      const transferPromise = transferDirectoryOut(
+        swapContainer,
+        "src",
+        swapOut
+      );
+      gzip.write(buildTarBlock("swapped-dir/", "5", 0, 0o700));
+      gzip.flush();
+      const swappedPath = join(swapOut, "swapped-dir");
+      for (let attempt = 0; attempt < 200; attempt += 1) {
+        try {
+          await lstat(swappedPath);
+          break;
+        } catch {
+          await tick(5);
+        }
+      }
+      await rm(swappedPath, { force: true, recursive: true });
+      await symlink(externalTarget, swappedPath);
+      gzip.end(new Uint8Array(1024));
+      stderr.end();
+      exited.resolve({ exitCode: 0 });
+      await expect(
+        transferPromise,
+        "mid-extraction directory symlink swap is rejected before chmod"
+      ).rejects.toMatchObject({ code: "invalid_contract" });
+      const targetInfo = await lstat(externalTarget);
+      // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode mask verifies external directory permissions were not modified.
+      const targetMode = targetInfo.mode & 0o777;
+      expect(targetMode, "external target directory mode unchanged").toBe(
+        0o755
+      );
+    }
 
     const singleFile = join(root, "file.txt");
     await writeFile(singleFile, "not a dir");

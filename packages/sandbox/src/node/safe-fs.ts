@@ -94,19 +94,22 @@ async function assertHandleIdentity(
   root: string,
   full: string,
   handleStat: { readonly dev: bigint; readonly ino: bigint },
-  label: string
+  label: string,
+  kind: "file" | "directory" = "file"
 ): Promise<void> {
   await assertContainedRealPath(root, full, label);
   const after = await lstat(full, { bigint: true });
+  const kindMatches =
+    kind === "directory" ? after.isDirectory() : after.isFile();
   if (
     after.isSymbolicLink() ||
-    !after.isFile() ||
+    !kindMatches ||
     after.ino !== handleStat.ino ||
     after.dev !== handleStat.dev
   ) {
     throw new SandboxError(
       "invalid_contract",
-      `file changed or escaped root during open: ${JSON.stringify(label)}`
+      `${kind} changed or escaped root during open: ${JSON.stringify(label)}`
     );
   }
 }
@@ -164,6 +167,51 @@ export async function ensureContainedDirectory(
 ): Promise<string> {
   const safe = assertSafeRelativePath(relativePath);
   return await walkContainedParents(root, safe.split("/"), true, relativePath);
+}
+
+export async function chmodContainedDirectory(
+  root: string,
+  relativePath: string,
+  mode: number
+): Promise<void> {
+  const safe = assertSafeRelativePath(relativePath);
+  const full = await walkContainedParents(
+    root,
+    safe.split("/"),
+    false,
+    relativePath
+  );
+  let handle: FileHandle;
+  try {
+    handle = await open(
+      full,
+      // biome-ignore lint/suspicious/noBitwiseOperators: POSIX open flags require a bitmask to open a directory without following symlinks.
+      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
+    );
+  } catch (error: unknown) {
+    if (hasErrorCode(error, "ELOOP") || hasErrorCode(error, "ENOTDIR")) {
+      // biome-ignore lint/style/useErrorCause: SandboxError accepts ErrorOptions as its third argument.
+      throw new SandboxError(
+        "invalid_contract",
+        `destination path is not a real directory: ${JSON.stringify(relativePath)}`,
+        { cause: error }
+      );
+    }
+    throw error;
+  }
+  try {
+    const info = await handle.stat({ bigint: true });
+    if (!info.isDirectory()) {
+      throw new SandboxError(
+        "invalid_contract",
+        `destination path is not a real directory: ${JSON.stringify(relativePath)}`
+      );
+    }
+    await assertHandleIdentity(root, full, info, relativePath, "directory");
+    await handle.chmod(mode);
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
 }
 
 export async function openContainedWriteFile(

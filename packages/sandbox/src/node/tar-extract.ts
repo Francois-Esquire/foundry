@@ -1,10 +1,11 @@
-import { chmod, type FileHandle } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
 import type { Writable } from "node:stream";
 import { createGunzip } from "node:zlib";
 import { SandboxError } from "../errors";
 import { assertNotAborted } from "../sandbox-adapter";
 import { assertSafeRelativePath } from "../transfer";
 import {
+  chmodContainedDirectory,
   ensureContainedDirectory,
   openContainedWriteFile,
   writeHandleBytes,
@@ -399,8 +400,8 @@ async function handleTarHeader(
   if (header.typeFlag === "5") {
     const rel = normalizeTarEntryPath(effective.path);
     if (rel.length > 0) {
-      const dirPath = await ensureContainedDirectory(destRoot, rel);
-      state.dirModes.set(dirPath, effective.mode);
+      await ensureContainedDirectory(destRoot, rel);
+      state.dirModes.set(rel, effective.mode);
     }
     state.remaining = effective.size + paddingFor(effective.size);
     state.phase = state.remaining === 0 ? "header" : "pad";
@@ -549,13 +550,14 @@ async function drainExtractQueue(
 }
 
 async function applyDirectoryModes(
+  destRoot: string,
   dirModes: ReadonlyMap<string, number>
 ): Promise<void> {
   const ordered = [...dirModes.entries()].sort(
-    ([pathA], [pathB]) => pathB.length - pathA.length
+    ([relA], [relB]) => relB.length - relA.length
   );
-  for (const [dirPath, mode] of ordered) {
-    await chmod(dirPath, mode);
+  for (const [rel, mode] of ordered) {
+    await chmodContainedDirectory(destRoot, rel, mode);
   }
 }
 
@@ -685,7 +687,7 @@ export async function extractGzipTarStream(
     if (state.phase !== "eof" && state.phase !== "header") {
       throw new SandboxError("invalid_contract", "truncated tar archive");
     }
-    await applyDirectoryModes(state.dirModes);
+    await applyDirectoryModes(destRoot, state.dirModes);
   } catch (error: unknown) {
     extractError = error;
     gunzip.destroy();
