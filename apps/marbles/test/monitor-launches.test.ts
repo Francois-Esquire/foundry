@@ -178,8 +178,22 @@ describe("monitor launch dispatch and failure lifecycle", () => {
     await expect(
       rollSchedule(engine, schedule, { print: () => undefined })
     ).resolves.toEqual({ value: { changed: false } });
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(seen).toHaveLength(1);
+    await engine.triggers.transitionMonitor("sentinel", {
+      error: new Error("sentinel"),
+      kind: "fail",
+      stage: "poll",
+    });
+    await vi.waitFor(
+      () =>
+        expect(seen.some((event) => event.monitorKey === "sentinel")).toBe(
+          true
+        ),
+      { timeout: 5000 }
+    );
+    expect(seen.map((event) => [event.monitorKey, event.type])).toEqual([
+      ["docs", "monitor.failed"],
+      ["sentinel", "monitor.failed"],
+    ]);
   });
 
   it("fails one tick and drops a pending launch whose target is no longer registered", async () => {
@@ -418,7 +432,10 @@ describe("monitor launch dispatch and failure lifecycle", () => {
 
     const started = await engine.launch("docs", {});
     await started.result;
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(engine.hasMonitorLaunch(started.id)).toBe(true);
+    await vi.waitFor(() =>
+      expect(engine.hasMonitorLaunch(started.id)).toBe(false)
+    );
     expect(engine.takeMonitorLaunch(started.id)).toBeUndefined();
   });
 

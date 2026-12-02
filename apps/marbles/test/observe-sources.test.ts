@@ -107,7 +107,11 @@ describe("observing every source", () => {
       scope,
     });
     const runStore = new DatabaseRunStore({ changes, database, scope });
-    const triggerStore = new DatabaseTriggerStore({ changes, database, scope });
+    const triggerStore = new DatabaseTriggerStore({
+      database,
+      events: { changes, kind: "integrated" },
+      scope,
+    });
 
     const seen = new Map<string, string[]>();
     const delivery = new Delivery({ print: () => undefined, records });
@@ -246,7 +250,11 @@ describe("the run a fact is recorded as made by", () => {
     const { database } = machine.database;
     const stores = workspaceStores(database, scope, { changes });
     const runStore = new DatabaseRunStore({ changes, database, scope });
-    const triggerStore = new DatabaseTriggerStore({ changes, database, scope });
+    const triggerStore = new DatabaseTriggerStore({
+      database,
+      events: { changes, kind: "integrated" },
+      scope,
+    });
     const committers: readonly (readonly [
       string,
       (write: { readonly events: readonly Fact[] }) => Promise<void>,
