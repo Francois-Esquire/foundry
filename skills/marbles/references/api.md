@@ -371,7 +371,9 @@ export const apiWatch = monitor("https://status.example.com/health")
 ### `observe`
 
 Subscribe to workspace events emitted by `workflow`, `run`, `agent`, `artifact`,
-`sandbox`, `workspace`, `tasks`, or `monitor` (`monitor.failed`, `monitor.recovered`). Observers run lightweight by default
+`sandbox`, `workspace`, `tasks`, or `monitor` (`monitor.failed` once per newly
+recorded failure of any stage — `poll`, `handler`, or `launch` — and
+`monitor.recovered` only after a good poll clears a recorded failure). Observers run lightweight by default
 (`run.active === false`, `run.id === null`); call `durable(...)`, `run.invoke(...)`,
 or `run.enqueue(...)` inside an observer to start a durable run:
 

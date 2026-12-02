@@ -723,14 +723,15 @@ monitor("https://tracker.example.com/latest")
   state, `list`, or the feed. `304 Not Modified` is treated as no change and
   is not a failure. Network errors fail the poll, keep the last state, and
   record the failure without calling `.do(fn)`. Any other non-2xx HTTP status
-  also fails the poll and records the failure on the monitor (`401` and `403`
-  include a credentials hint and never log what was sent), and by default still
-  delivers the change with its real `status` and `response` to `.do(fn)` (and
-  launches any locked node it returns). When the handler succeeds, the stored
-  observation advances to that error response before the poll fails, so an
-  unchanged error response does not re-run the handler and the next `2xx`
-  response is a change; the `poll` failure stays recorded on the monitor until
-  a `2xx` (or `304`) poll succeeds.
+  also fails the poll and records the `poll` failure on the monitor before
+  running `.do(fn)` (`401` and `403` include a credentials hint and never log
+  what was sent), so downstream handler or launch failures never hide it; by
+  default it still delivers the change with its real `status` and `response` to
+  `.do(fn)` (and launches any locked node it returns). When the handler succeeds,
+  the stored observation advances to that error response before the poll fails,
+  so an unchanged error response does not re-run the handler and the next `2xx`
+  response is a change; the unresolved `poll` failure stays recorded on the
+  monitor until a `2xx` (or `304`) poll succeeds.
 - **`.strict(enabled?)`** is for an HTTP source only (a glob throws at load;
   defaults to `true` when called, and off when omitted or `false`). When
   enabled, any non-2xx HTTP status (other than `304 Not Modified`) fails the
@@ -900,10 +901,11 @@ artifactId, workspace }`, with the other workspace's id in `workspace`),
 `sandbox.failed`, `sandbox.destroyed`), `workspace` (`workspace.created`,
 `workspace.updated`, `workspace.entries.changed`, `workspace.removed`),
 `agent`, for its sessions (`session.created`, `session.updated`,
-`session.messages.appended`), and `monitor` (`monitor.failed` on each failed
-poll with `monitorKey`, `stage`, `error`, `count`, and `since`;
-`monitor.recovered` when a good poll follows a failure with `monitorKey`,
-`failures`, and `since`). Every fact is `{ type, id, at, ... }` with
+`session.messages.appended`), and `monitor` (`monitor.failed` once per newly
+recorded failure of any stage — `poll`, `handler`, or `launch` — with
+`monitorKey`, `stage`, `error`, `count`, and `since`; `monitor.recovered` only
+when a good poll clears a recorded failure, with `monitorKey`, `failures`, and
+`since`). Every fact is `{ type, id, at, ... }` with
 the ids of what it is about; read the object by id for anything more.
 `options.types` hands the observer only facts of those types. It returns
 the observer's identity, `{ kind: "observer", name, source }`. `marbles list`, MCP `get` (`resource: "workspace"`), and the engine's `describe()` list each declared

@@ -118,22 +118,25 @@ the failed stage (`poll`, `handler`, or `launch`), the last error message, the
 consecutive failure count, and the timestamp since when it has been failing.
 A poll or handler failure leaves the stored observation intact with two
 exceptions: by default (unless `.strict()` is set), a non-2xx HTTP response
-whose handler succeeds advances the observation to that error response before
-the poll fails (so an unchanged error response does not re-run the handler, and
-the next `2xx` response is a change); and when a completed handler returns a
-launch whose input cannot be stored as JSON, the observation still advances so
-the handler is not re-run for the same change, while the launch is recorded as a
-`launch` failure. An unresolved `poll` failure survives pending launch retries
-and clears only on the next good poll; a standalone `launch` failure clears once
-the retried pending launch starts.
+records its `poll` failure before the handler runs so any downstream handler or
+launch failure cannot hide it, and when the handler succeeds the stored
+observation advances to that error response before the poll fails (so an
+unchanged error response does not re-run the handler, and the next `2xx`
+response is a change); and when a completed handler returns a launch whose
+input cannot be stored as JSON, the observation still advances so the handler
+is not re-run for the same change, while the launch is recorded as a `launch`
+failure. An unresolved `poll` failure survives downstream failures and pending
+launch retries and clears only on the next good poll; a standalone `launch`
+failure clears quietly without emitting `monitor.recovered` once the retried
+pending launch starts.
 
 Failing monitors surface in `marbles status`, the dashboard's Triggers panel
 and inspector, and MCP `get` (`resource: "workspace"`). Monitors also emit
-`monitor.failed` on each failed poll and `monitor.recovered` when a good poll
-(or a retried standalone launch) clears a failure; subscribe with
-`observe(monitor, handler)` to alert or react automatically. Every failed
-monitor poll (including a refused target launch) is also a failed run, so it
-emits `run.failed` on the `run` observe source as well.
+`monitor.failed` once per newly recorded failure of any stage (`poll`,
+`handler`, or `launch`) and `monitor.recovered` only when a good poll clears a
+recorded failure; subscribe with `observe(monitor, handler)` to alert or react
+automatically. Every failed monitor poll (including a refused target launch) is
+also a failed run, so it emits `run.failed` on the `run` observe source as well.
 
 ## Launch work from a change
 

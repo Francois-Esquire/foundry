@@ -147,8 +147,9 @@ with no Marbles process running makes and migrates the database under
 the tasks are in memory and nothing is written.
 
 Every change fact a workspace's stores commit (its tasks, workflow Runs,
-artifacts, sandbox containers, agent sessions and workspace catalogue) is
-written to its change log, `marbles_changes`, in the same transaction as the
+monitors, artifacts, sandbox containers, agent sessions and workspace
+catalogue) is written to its change log, `marbles_changes`, in the same
+transaction as the
 change, at the next position of the workspace's counter in
 `marbles_change_logs`, with the run that made it, if one did. Positions
 follow commit order and are never given twice. Each observer's place is a
@@ -334,7 +335,8 @@ a link. On the dashboard this workspace's runs and
 triggers are live, from its engine; another workspace's are read from the
 database at most every two seconds, its triggers from their schedules, cursors and latest occurrences
 (`scheduling_schedules`, `scheduling_cursors`, `scheduling_occurrences`)
-and pending monitor launch (`marbles_monitor_states`), and offer no control there. A run or artifact
+and monitor state (`marbles_monitor_states`: observed baseline, pending launch,
+recorded failure, and unresolved poll failure), and offer no control there. A run or artifact
 its store deletes takes its shares with it in the same transaction. Sharing
 or unsharing an artifact records `artifact.shared` or `artifact.unshared`,
 naming the other workspace, in the owner's change log in the share's own
@@ -522,13 +524,23 @@ remove <path>.break)` when a `.break` is in the way; or `an unknown process
 
 ### Monitor observations and delivery
 
-Monitors are polled on their cadence. A poll compares what it sees with the
-last recorded observation; the handler runs only when something changed, and
-the observation is recorded only after the handler resolves, so a throwing
-handler sees the same change again on the next poll. A launch the handler asked for
-is recorded as `pending` and handed out on every poll until a start succeeds.
-A target that is no longer registered fails one poll and is dropped; a started
-run that later fails or is cancelled is not started again.
+Monitors are polled on their cadence. Each monitor's row in
+`marbles_monitor_states` holds its last recorded observation (`observed`), any
+pending launch (`pending`), its latest recorded failure (`failure`: `stage`,
+`error`, `count`, `since`), and any unresolved poll failure (`poll_failure`:
+`error`, `since`). A poll compares what it sees with the last recorded
+observation; the handler runs only when something changed, and the observation
+is recorded only after the handler resolves, so a throwing handler sees the
+same change again on the next poll (except when a completed handler returns
+non-JSON launch input, where the observation still advances and a `launch`
+failure is recorded). A launch the handler asked for is recorded as `pending`
+and handed out on every poll until a start succeeds. A target that is no longer
+registered fails one poll and is dropped; a started run that later fails or is
+cancelled is not started again. Failure transitions apply atomically with
+`marbles_changes`, emitting `monitor.failed` once per newly recorded failure of
+any stage (`poll`, `handler`, or `launch`) and `monitor.recovered` only after a
+good poll clears a recorded failure (a standalone `launch` failure clears
+quietly once the retried launch starts).
 
 ## Dry runs
 

@@ -72,8 +72,11 @@ The live execution state of an agent session (`idle`, `running`, `waiting`, or
 The recorded failing state of a monitor: its last error message, the failure
 stage (`poll`, `handler`, or `launch`), its consecutive failure count, and the
 timestamp when the current failing streak began. An unresolved `poll` failure
-survives pending launch retries and clears only on the next successful poll; a
-standalone `launch` failure clears once the pending launch starts.
+survives downstream handler or launch failures and pending launch retries, and
+clears only on the next successful poll; a standalone `launch` failure clears
+quietly once the pending launch starts. `monitor.failed` is emitted once per
+newly recorded failure of any stage, and `monitor.recovered` is emitted only
+after a good poll clears a recorded failure.
 
 **Monitor failure stage**:
 The phase of a monitor tick where a failure occurred: `poll` when reading files
