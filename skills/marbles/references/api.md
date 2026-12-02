@@ -398,20 +398,28 @@ Outer workspaces receive propagated facts only when their observers opt in via
 `{ from: "inner" }` (propagated facts only) or `{ from: "all" }` (local and
 propagated). A workspace excluded by the state-directory acceptance check is
 skipped so propagation targets the next accepted registered ancestor.
-`await ctx.propagate()` appends only when that nearest outer workspace has at
-least one registered observer opted in for that source (`"inner"` or `"all"`);
-otherwise it appends nothing and resolves to
-`{ propagated: false, reason: "no-listener" }` without skipping to a farther
-ancestor. With no outer orbit, it resolves to
-`{ propagated: false, reason: "no-outer-orbit" }`. Deduplication keys outlive
-outer log compaction (pruned only once the origin row and any intermediate
-copies are compacted), so redelivery after outer compaction resolves to
-`{ propagated: true, target, position, deduplicated: true }` without appending a
-duplicate row. Each appended propagation also prunes expired rows in the target
-log under the standard retention rule so an unhosted outer workspace cannot
-accumulate rows indefinitely. A newly declared observer starts at the current
-head (no backlog replay), and changing `from` on an existing observer keeps its
-stored position without replaying passed rows.
+`await ctx.propagate()` appends atomically only when that nearest outer
+workspace has at least one live observer opted in for that source (`"inner"` or
+`"all"`, with `seenAt` within the target log's retention window—seven days by
+default, persisted when delivery starts); otherwise it appends nothing and
+resolves to `{ propagated: false, reason: "no-listener" }` without skipping to
+a farther ancestor (a removed listener expires back to `"no-listener"` once its
+liveness passes the target log's retention). With no outer orbit, it resolves to
+`{ propagated: false, reason: "no-outer-orbit" }`. Propagating a fact whose row
+in the propagating workspace's own change log has already been compacted (for
+multi-hop, the intermediate workspace's own row), or calling `propagate()` from
+a stopped delivery, rejects with an `Error` naming the workspace and position
+without appending. Deduplication keys outlive outer log compaction and are
+reclaimed only once the origin workspace compacts past the origin row and no
+other workspace retains a propagated copy (keys from an origin workspace that
+never compacts again are not reclaimed), so redelivery after outer compaction
+resolves to `{ propagated: true, target, position, deduplicated: true }` without
+appending a duplicate row. Each appended propagation also prunes up to a small
+bounded batch (64 rows) of expired rows in the target log under the target log's
+own retention policy so an unhosted outer workspace with a recently seen
+listener cannot accumulate rows indefinitely. A newly declared observer starts
+at the current head (no backlog replay), and changing `from` on an existing
+observer keeps its stored position without replaying passed rows.
 
 ---
 

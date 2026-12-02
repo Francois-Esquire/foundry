@@ -103,7 +103,7 @@ delivered fact:
 | `position` | The fact's monotonic position in the **receiving workspace's** change log (not the origin workspace's log position; the origin position is kept internally as the deduplication key and is not exposed on `context`). |
 | `runId` | The id of the run in the origin workspace that committed the fact, or `null`. |
 | `propagated` | `true` when the fact arrived in this workspace via propagation from an inner orbit; `false` for a local fact. |
-| `propagate()` | Forwards the fact one orbit outward and resolves to `{ propagated: true, target, position, deduplicated }` or `{ propagated: false, reason: "no-outer-orbit" \| "no-listener" }`. |
+| `propagate()` | Forwards the fact one orbit outward and resolves to `{ propagated: true, target, position, deduplicated }` or `{ propagated: false, reason: "no-outer-orbit" \| "no-listener" }`; rejects with an `Error` if the propagating workspace's row is no longer retained or its delivery has stopped. |
 
 ```ts
 import { observe, runs, workflow } from "@foundry.sh/marbles";
@@ -132,19 +132,28 @@ ancestor. A workspace with no accepted registered ancestor has no outer orbit.
 Propagation is explicit. Calling `await ctx.propagate()` inside an observer
 appends the same domain fact to the nearest outer orbit's change log with the
 origin workspace preserved on the envelope, provided that outer workspace has at
-least one registered observer opted in to inner facts (`from: "inner"` or
-`from: "all"`) for that source. It moves one orbit at a time: an outer
-workspace's observer can call `ctx.propagate()` again to forward it another step
-outward. With no outer orbit, `ctx.propagate()` is a safe no-op returning
+least one **live** opted-in observer (`from: "inner"` or `from: "all"`) for that
+source—meaning an observer seen within the target log's configured retention
+window (seven days by default), the same liveness rule compaction uses. It moves
+one orbit at a time: an outer workspace's observer can call `ctx.propagate()`
+again to forward it another step outward. With no outer orbit,
+`ctx.propagate()` is a safe no-op returning
 `{ propagated: false, reason: "no-outer-orbit" }`. When the nearest outer
-workspace has no opted-in listener for that source (including when it has never
-been hosted or declares only local observers), `ctx.propagate()` appends nothing
-and returns `{ propagated: false, reason: "no-listener" }`; it stops at the
-nearest outer workspace and does not skip to a farther ancestor even if one has
-a listener. Propagation is idempotent per origin fact even after the outer
-workspace compacts its propagated row, so redelivering an inner observer call
-never duplicates facts in the outer log while the origin fact (or an
-intermediate copy) can still be re-propagated.
+workspace has no live opted-in listener for that source (including when it has
+never been hosted, declares only local observers, or removed its inner observer
+longer ago than the target log's retention window), `ctx.propagate()` appends
+nothing and returns `{ propagated: false, reason: "no-listener" }`; it stops at
+the nearest outer workspace and does not skip to a farther ancestor even if one
+has a listener. A fact may be propagated only while the row being propagated is
+still retained in the propagating workspace's own change log (for multi-hop
+forwarding, the intermediate workspace's own row) and while its delivery is
+active; calling `ctx.propagate()` after that row has been compacted or after
+delivery has stopped rejects with an `Error` without appending. Propagation is
+idempotent per origin fact even after the outer workspace compacts its
+propagated row: deduplication keys survive outer compaction and are reclaimed
+only once the origin workspace compacts past the origin row and no other
+workspace retains a propagated copy (keys from an origin workspace that never
+compacts again are not reclaimed).
 
 Outer observers opt in with `from`:
 
@@ -163,15 +172,16 @@ export const innerTasks = observe(
 Without `from` (or with `{ from: "local" }`), an observer receives only its own
 workspace's facts—so an outer `observe(tasks, ...)` never receives task ids from
 an inner workspace. Use `{ from: "inner" }` for propagated facts only, or
-`{ from: "all" }` for both local and inner facts. An outer workspace that has
-already registered an opted-in observer for that source still accumulates
-propagated facts while unhosted and delivers them when it is next hosted; each
-propagated append also prunes expired rows in that outer log under the standard
-retention rule so an outer workspace that stays unhosted cannot grow without
-bound. Because a newly declared observer starts at the current head of the log,
-declaring an `inner` or `all` observer for the first time does not deliver
-earlier facts, and changing `from` on an existing observer keeps its stored
-position without replaying rows it has already passed.
+`{ from: "all" }` for both local and inner facts. An outer workspace with a
+recently seen opted-in observer still accumulates propagated facts while
+unhosted (until that observer's liveness expires past the target log's
+retention window) and delivers them when it is next hosted; each propagated
+append also prunes a small bounded batch of expired rows in that outer log
+under the target log's own retention policy so an unhosted outer workspace
+cannot grow without bound. Because a newly declared observer starts at the
+current head of the log, declaring an `inner` or `all` observer for the first
+time does not deliver earlier facts, and changing `from` on an existing
+observer keeps its stored position without replaying rows it has already passed.
 
 An observer is known by its name: `options.name`, else the `const` it is
 assigned to, else the handler's function name. Editing a handler keeps its

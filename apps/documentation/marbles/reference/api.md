@@ -964,23 +964,34 @@ exposed on `context`). Calling `await context.propagate()` appends the fact one 
 nearest registered workspace whose root is a strict ancestor of this workspace's
 root, skipping any workspace excluded by the state-directory acceptance
 check—with the origin workspace preserved, only when that nearest outer
-workspace has at least one registered observer opted in via `{ from: "inner" }`
-or `{ from: "all" }` for that source. If the nearest outer workspace has no
-opted-in listener for that source (including when it has never been hosted or
-declares only local observers), `propagate()` appends nothing and resolves to
-`{ propagated: false, reason: "no-listener" }` without skipping to a farther
+workspace has at least one live observer opted in via `{ from: "inner" }` or
+`{ from: "all" }` for that source (`seenAt` within the target log's retention
+window, the same liveness rule compaction uses). If the nearest outer workspace
+has no live opted-in listener for that source (including when it has never been
+hosted, declares only local observers, or removed its listener longer ago than
+the target log's retention window), `propagate()` appends nothing and resolves
+to `{ propagated: false, reason: "no-listener" }` without skipping to a farther
 ancestor. With no outer orbit, it resolves to
-`{ propagated: false, reason: "no-outer-orbit" }`. Propagation is idempotent per
-origin fact even after the outer row is compacted (deduplication keys survive
-outer compaction until the origin row and any intermediate copies have been
-compacted) and resolves to `{ propagated: true, target, position, deduplicated }`.
-Propagated facts are delivered only to outer observers that opt in via
-`{ from: "inner" }` or `{ from: "all" }`. Each propagated append also prunes
-expired rows in the target log under the standard retention rule, so an unhosted
-outer workspace with a previously registered listener cannot accumulate rows
-indefinitely. An observer declared for the first time starts at the current head
-and does not receive earlier facts, and changing `from` on an existing observer
-keeps its stored position without replaying passed rows. A handler runs
+`{ propagated: false, reason: "no-outer-orbit" }`. Propagation requires the row
+being propagated to remain retained in the propagating workspace's own change
+log (above its compacted watermark; for multi-hop forwarding, the intermediate
+workspace's own row) and delivery to remain active; calling `propagate()` after
+the row has been compacted or after delivery has stopped rejects with an `Error`
+naming the workspace and position without appending. Propagation is idempotent
+per origin fact even after the outer row is compacted: deduplication keys
+survive outer compaction and are pruned only once the origin workspace compacts
+past the origin position and no other workspace still retains a propagated copy
+(keys from an origin workspace that never compacts again are not reclaimed),
+resolving to `{ propagated: true, target, position, deduplicated }`. Propagated
+facts are delivered only to outer observers that opt in via `{ from: "inner" }`
+or `{ from: "all" }`. Each target log owns one retention policy (configured via
+`changeRetention`, seven days by default, persisted when delivery starts) used
+by both scheduled compaction and append-time pruning: each new propagated append
+prunes at most a small bounded batch (64 rows) of expired rows in the target log
+so an unhosted outer workspace with a recently seen listener cannot accumulate
+rows indefinitely. An observer declared for the first time starts at the current
+head and does not receive earlier facts, and changing `from` on an existing
+observer keeps its stored position without replaying passed rows. A handler runs
 outside any write and outside any run, even when a step's write woke delivery,
 so a definition it calls starts a run of its own. It may change things itself.
 

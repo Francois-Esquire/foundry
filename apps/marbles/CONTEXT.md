@@ -83,7 +83,14 @@ workspace where the fact first committed, even after multi-hop propagation.
 **Propagation**:
 The explicit forwarding of a change fact one orbit outward by an observer.
 Propagation appends the same domain fact to the nearest outer orbit's change log
-with its origin envelope preserved only when that outer orbit has an opted-in
-listener for the source (stopping at the nearest outer orbit rather than
-skipping levels), remains idempotent per origin fact even after the outer row is
-compacted, and delivers the fact only to outer observers that opt in.
+with its origin envelope preserved only when that outer orbit has a live
+opted-in listener for the source (seen within the target log's retention
+window, stopping at the nearest outer orbit rather than skipping levels) and
+while the fact is still retained in the propagating workspace's own log
+(rejecting with an error if that row has been compacted or delivery has
+stopped). It remains idempotent per origin fact even after the outer row is
+compacted—reclaiming deduplication keys only once the origin workspace compacts
+past the fact and no other workspace retains a copy (keys from an origin
+workspace that never compacts again are not reclaimed)—prunes expired target
+rows in bounded steps under the target log's retention policy on each append,
+and delivers the fact only to outer observers that opt in.
