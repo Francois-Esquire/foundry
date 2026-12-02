@@ -32,7 +32,7 @@ export type PropagateResult =
     }
   | {
       readonly propagated: false;
-      readonly reason: "no-outer-orbit";
+      readonly reason: "no-listener" | "no-outer-orbit";
     };
 
 export interface ObserveContext {
@@ -222,6 +222,9 @@ export class MemoryOrbits implements Orbits {
     const entry = this.#entries.get(target.id);
     if (entry === undefined) {
       return { propagated: false, reason: "no-outer-orbit" };
+    }
+    if (!(await entry.log.hasInnerListener?.(input.source))) {
+      return { propagated: false, reason: "no-listener" };
     }
     const outcome = await entry.log.recordPropagated(input);
     return {

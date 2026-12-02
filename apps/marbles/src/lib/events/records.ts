@@ -127,8 +127,10 @@ function gated(
 ): ChangeLog {
   return {
     compact: (bound) => gate.run(() => log.compact(bound)),
-    declare: (key, now) => gate.run(() => log.declare(key, now)),
+    declare: (key, now, from) => gate.run(() => log.declare(key, now, from)),
     fail: (key, failure) => gate.run(() => log.fail(key, failure)),
+    hasInnerListener: (source) =>
+      gate.run(() => log.hasInnerListener?.(source) ?? Promise.resolve(false)),
     head: () => gate.run(() => log.head()),
     move: (key, move) => gate.run(() => log.move(key, move)),
     observers: () => gate.run(() => log.observers()),

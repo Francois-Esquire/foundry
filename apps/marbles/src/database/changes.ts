@@ -6,6 +6,7 @@ import {
   eq,
   gt,
   gte,
+  inArray,
   isNotNull,
   isNull,
   lte,
@@ -20,6 +21,7 @@ import {
   marblesChanges,
   marblesDeliveryClaims,
   marblesObservers,
+  marblesPropagations,
 } from "~/database/tables";
 import type { StoreDatabase } from "~/database/types";
 import type {
@@ -35,13 +37,202 @@ import type {
   ObserverState,
   PropagatedRecord,
 } from "~/lib/events/log";
-import { CHANGE_BATCH, COMPACTION_STEP } from "~/lib/events/log";
+import {
+  CHANGE_BATCH,
+  CHANGE_RETENTION_MS,
+  COMPACTION_STEP,
+} from "~/lib/events/log";
 import type { ObserveOrigin, PropagateInput } from "~/lib/events/orbit";
 import { workspaceOf } from "~/lib/events/orbit";
 import { EmitListeners } from "~/lib/events/records-gate";
 import type { Fact } from "~/lib/events/source";
 
 type CommitTransaction = Pick<SqliteDatabase, "insert">;
+type ChangeTransaction = Parameters<
+  Parameters<StoreDatabase["transaction"]>[0]
+>[0];
+
+const UNRETAINED_ELSEWHERE = sql`not exists (select 1 from ${marblesChanges} where ${marblesChanges}.origin_scope = ${marblesPropagations}.origin_scope and ${marblesChanges}.origin_position = ${marblesPropagations}.origin_position and ${marblesChanges}.scope != ${marblesPropagations}.scope)`;
+
+function observerWhere(scope: string, key: ObserverKey) {
+  return and(
+    eq(marblesObservers.scope, scope),
+    eq(marblesObservers.source, key.source),
+    eq(marblesObservers.name, key.name)
+  );
+}
+
+async function hasInnerListenerIn(
+  database: Pick<StoreDatabase, "select">,
+  scope: string,
+  source: string
+): Promise<boolean> {
+  const [row] = await database
+    .select({ name: marblesObservers.name })
+    .from(marblesObservers)
+    .where(
+      and(
+        eq(marblesObservers.scope, scope),
+        eq(marblesObservers.source, source),
+        inArray(marblesObservers.from, ["inner", "all"])
+      )
+    )
+    .limit(1);
+  return row !== undefined;
+}
+
+async function removedOriginsIn(
+  transaction: ChangeTransaction,
+  scope: string,
+  after: number,
+  through: number
+): Promise<Map<string, number[]>> {
+  const rows = await transaction
+    .select({
+      originPosition: marblesChanges.originPosition,
+      originScope: marblesChanges.originScope,
+    })
+    .from(marblesChanges)
+    .where(
+      and(
+        eq(marblesChanges.scope, scope),
+        gt(marblesChanges.position, after),
+        lte(marblesChanges.position, through),
+        isNotNull(marblesChanges.originScope),
+        isNotNull(marblesChanges.originPosition)
+      )
+    );
+  const byOrigin = new Map<string, Set<number>>();
+  for (const row of rows) {
+    if (row.originScope === null || row.originPosition === null) {
+      continue;
+    }
+    let positions = byOrigin.get(row.originScope);
+    if (positions === undefined) {
+      positions = new Set<number>();
+      byOrigin.set(row.originScope, positions);
+    }
+    positions.add(row.originPosition);
+  }
+  return new Map(
+    [...byOrigin.entries()].map(([originScope, positions]) => [
+      originScope,
+      [...positions],
+    ])
+  );
+}
+
+async function prunePropagations(
+  transaction: ChangeTransaction,
+  scope: string,
+  through: number,
+  removedOrigins: ReadonlyMap<string, readonly number[]>
+): Promise<void> {
+  await transaction
+    .delete(marblesPropagations)
+    .where(
+      and(
+        eq(marblesPropagations.originScope, scope),
+        lte(marblesPropagations.originPosition, through),
+        UNRETAINED_ELSEWHERE
+      )
+    );
+  for (const [originScope, positions] of removedOrigins) {
+    if (originScope === scope) {
+      continue;
+    }
+    const origin = await counterOf(transaction, originScope);
+    const compactedPositions = positions.filter(
+      (position) => position <= origin.compacted
+    );
+    for (const batch of batches(compactedPositions)) {
+      await transaction
+        .delete(marblesPropagations)
+        .where(
+          and(
+            eq(marblesPropagations.originScope, originScope),
+            inArray(marblesPropagations.originPosition, batch),
+            UNRETAINED_ELSEWHERE
+          )
+        );
+    }
+  }
+}
+
+async function compactChanges(
+  transaction: ChangeTransaction,
+  scope: string,
+  bound: CompactionBound
+): Promise<CompactionStep> {
+  for (const key of bound.registered) {
+    await transaction
+      .update(marblesObservers)
+      .set({ seenAt: bound.now })
+      .where(observerWhere(scope, key));
+  }
+  const head = await counterOf(transaction, scope);
+  const [lowest] = await transaction
+    .select({ position: min(marblesObservers.position) })
+    .from(marblesObservers)
+    .where(
+      and(
+        eq(marblesObservers.scope, scope),
+        gte(marblesObservers.seenAt, bound.seenSince)
+      )
+    );
+  const floor = Math.min(head.position, lowest?.position ?? head.position);
+  const window = Math.min(
+    floor,
+    head.compacted + (bound.limit ?? COMPACTION_STEP)
+  );
+  const [young] = await transaction
+    .select({ position: min(marblesChanges.position) })
+    .from(marblesChanges)
+    .where(
+      and(
+        eq(marblesChanges.scope, scope),
+        gt(marblesChanges.position, head.compacted),
+        lte(marblesChanges.position, window),
+        gte(marblesChanges.recordedAt, bound.before)
+      )
+    );
+  const youngest = young?.position ?? null;
+  const through = youngest === null ? window : youngest - 1;
+  if (through <= head.compacted) {
+    return { done: true, removed: 0 };
+  }
+  const removedOrigins = await removedOriginsIn(
+    transaction,
+    scope,
+    head.compacted,
+    through
+  );
+  const removed = await transaction
+    .delete(marblesChanges)
+    .where(
+      and(
+        eq(marblesChanges.scope, scope),
+        gt(marblesChanges.position, head.compacted),
+        lte(marblesChanges.position, through)
+      )
+    );
+  await transaction
+    .insert(marblesChangeLogs)
+    .values({
+      compacted: through,
+      position: head.position,
+      scope,
+    })
+    .onConflictDoUpdate({
+      set: { compacted: through },
+      target: marblesChangeLogs.scope,
+    });
+  await prunePropagations(transaction, scope, through, removedOrigins);
+  return {
+    done: through < window || window === floor,
+    removed: (removed as { readonly rowsAffected: number }).rowsAffected,
+  };
+}
 
 async function advanceLogPosition(
   transaction: CommitTransaction,
@@ -61,52 +252,95 @@ async function advanceLogPosition(
   return counter?.position ?? count;
 }
 
-export async function recordPropagatedChange(
-  database: StoreDatabase,
+async function recordPropagatedInTransaction(
+  transaction: ChangeTransaction,
   scope: string,
   input: PropagateInput
 ): Promise<PropagatedRecord> {
   const fact = structuredClone(input.fact);
+  const nextPosition = sql<number>`coalesce((select ${marblesChangeLogs.position} from ${marblesChangeLogs} where ${marblesChangeLogs.scope} = ${scope}), 0) + 1`;
+  const [claimed] = await transaction
+    .insert(marblesPropagations)
+    .values({
+      originPosition: input.origin.position,
+      originScope: input.origin.workspace.id,
+      position: nextPosition,
+      scope,
+    })
+    .onConflictDoNothing()
+    .returning({ position: marblesPropagations.position });
+  if (claimed !== undefined) {
+    await transaction.insert(marblesChanges).values({
+      id: fact.id,
+      originPosition: input.origin.position,
+      originRoot: input.origin.workspace.root,
+      originScope: input.origin.workspace.id,
+      payload: fact,
+      position: claimed.position,
+      recordedAt: input.recordedAt,
+      runId: input.runId,
+      scope,
+      source: input.source,
+      type: fact.type,
+    });
+    await advanceLogPosition(transaction, scope, 1);
+    const bound = input.recordedAt - CHANGE_RETENTION_MS;
+    await compactChanges(transaction, scope, {
+      before: bound,
+      now: input.recordedAt,
+      registered: [],
+      seenSince: bound,
+    });
+    return { deduplicated: false, position: claimed.position };
+  }
+  const [existing] = await transaction
+    .select({ position: marblesPropagations.position })
+    .from(marblesPropagations)
+    .where(
+      and(
+        eq(marblesPropagations.scope, scope),
+        eq(marblesPropagations.originScope, input.origin.workspace.id),
+        eq(marblesPropagations.originPosition, input.origin.position)
+      )
+    );
+  if (existing === undefined) {
+    throw new Error(
+      `propagated fact ${input.origin.workspace.id}:${String(input.origin.position)} conflicted without a propagation record`
+    );
+  }
+  return { deduplicated: true, position: existing.position };
+}
+
+export type PropagateChangeOutcome =
+  | ({ readonly kind: "recorded" } & PropagatedRecord)
+  | { readonly kind: "no-listener" };
+
+export async function propagateChange(
+  database: StoreDatabase,
+  scope: string,
+  input: PropagateInput
+): Promise<PropagateChangeOutcome> {
   return await database.transaction(async (transaction) => {
-    const nextPosition = sql<number>`coalesce((select ${marblesChangeLogs.position} from ${marblesChangeLogs} where ${marblesChangeLogs.scope} = ${scope}), 0) + 1`;
-    const [inserted] = await transaction
-      .insert(marblesChanges)
-      .values({
-        id: fact.id,
-        originPosition: input.origin.position,
-        originRoot: input.origin.workspace.root,
-        originScope: input.origin.workspace.id,
-        payload: fact,
-        position: nextPosition,
-        recordedAt: input.recordedAt,
-        runId: input.runId,
-        scope,
-        source: input.source,
-        type: fact.type,
-      })
-      .onConflictDoNothing()
-      .returning({ position: marblesChanges.position });
-    if (inserted !== undefined) {
-      await advanceLogPosition(transaction, scope, 1);
-      return { deduplicated: false, position: inserted.position };
+    if (!(await hasInnerListenerIn(transaction, scope, input.source))) {
+      return { kind: "no-listener" };
     }
-    const [existing] = await transaction
-      .select({ position: marblesChanges.position })
-      .from(marblesChanges)
-      .where(
-        and(
-          eq(marblesChanges.scope, scope),
-          eq(marblesChanges.originScope, input.origin.workspace.id),
-          eq(marblesChanges.originPosition, input.origin.position)
-        )
-      );
-    if (existing === undefined) {
-      throw new Error(
-        `propagated fact ${input.origin.workspace.id}:${String(input.origin.position)} conflicted without a retained row`
-      );
-    }
-    return { deduplicated: true, position: existing.position };
+    const recorded = await recordPropagatedInTransaction(
+      transaction,
+      scope,
+      input
+    );
+    return { ...recorded, kind: "recorded" };
   });
+}
+
+async function recordPropagatedChange(
+  database: StoreDatabase,
+  scope: string,
+  input: PropagateInput
+): Promise<PropagatedRecord> {
+  return await database.transaction((transaction) =>
+    recordPropagatedInTransaction(transaction, scope, input)
+  );
 }
 
 export class ChangeRecorder {
@@ -256,79 +490,28 @@ export class DatabaseChangeLog implements ChangeLog {
   }
 
   compact(bound: CompactionBound): Promise<CompactionStep> {
-    return this.#database.transaction(async (transaction) => {
-      for (const key of bound.registered) {
-        await transaction
-          .update(marblesObservers)
-          .set({ seenAt: bound.now })
-          .where(this.#where(key));
-      }
-      const head = await counterOf(transaction, this.#scope);
-      const [lowest] = await transaction
-        .select({ position: min(marblesObservers.position) })
-        .from(marblesObservers)
-        .where(
-          and(
-            eq(marblesObservers.scope, this.#scope),
-            gte(marblesObservers.seenAt, bound.seenSince)
-          )
-        );
-      const floor = Math.min(head.position, lowest?.position ?? head.position);
-      const window = Math.min(
-        floor,
-        head.compacted + (bound.limit ?? COMPACTION_STEP)
-      );
-      const [young] = await transaction
-        .select({ position: min(marblesChanges.position) })
-        .from(marblesChanges)
-        .where(
-          and(
-            eq(marblesChanges.scope, this.#scope),
-            gt(marblesChanges.position, head.compacted),
-            lte(marblesChanges.position, window),
-            gte(marblesChanges.recordedAt, bound.before)
-          )
-        );
-      const youngest = young?.position ?? null;
-      const through = youngest === null ? window : youngest - 1;
-      if (through <= head.compacted) {
-        return { done: true, removed: 0 };
-      }
-      const removed = await transaction
-        .delete(marblesChanges)
-        .where(
-          and(
-            eq(marblesChanges.scope, this.#scope),
-            gt(marblesChanges.position, head.compacted),
-            lte(marblesChanges.position, through)
-          )
-        );
-      await transaction
-        .insert(marblesChangeLogs)
-        .values({
-          compacted: through,
-          position: head.position,
-          scope: this.#scope,
-        })
-        .onConflictDoUpdate({
-          set: { compacted: through },
-          target: marblesChangeLogs.scope,
-        });
-      return {
-        done: through < window || window === floor,
-        removed: (removed as { readonly rowsAffected: number }).rowsAffected,
-      };
-    });
+    return this.#database.transaction((transaction) =>
+      compactChanges(transaction, this.#scope, bound)
+    );
   }
 
-  declare(key: ObserverKey, now: number): Promise<ObserverState> {
+  declare(
+    key: ObserverKey,
+    now: number,
+    from: ObserveOrigin = "local"
+  ): Promise<ObserverState> {
     return this.#database.transaction(async (transaction) => {
       const head = await counterOf(transaction, this.#scope);
       await transaction
         .insert(marblesObservers)
-        .values({ ...this.#key(key), position: head.position, seenAt: now })
+        .values({
+          ...this.#key(key),
+          from,
+          position: head.position,
+          seenAt: now,
+        })
         .onConflictDoUpdate({
-          set: { seenAt: now },
+          set: { from, seenAt: now },
           target: [
             marblesObservers.scope,
             marblesObservers.source,
@@ -344,6 +527,10 @@ export class DatabaseChangeLog implements ChangeLog {
       }
       return stateOf(row);
     });
+  }
+
+  hasInnerListener(source: string): Promise<boolean> {
+    return hasInnerListenerIn(this.#database, this.#scope, source);
   }
 
   async fail(key: ObserverKey, failure: ObserverFailure): Promise<boolean> {
@@ -459,11 +646,7 @@ export class DatabaseChangeLog implements ChangeLog {
   }
 
   #where(key: ObserverKey) {
-    return and(
-      eq(marblesObservers.scope, this.#scope),
-      eq(marblesObservers.source, key.source),
-      eq(marblesObservers.name, key.name)
-    );
+    return observerWhere(this.#scope, key);
   }
 }
 

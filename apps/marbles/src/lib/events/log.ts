@@ -12,8 +12,13 @@ export interface PropagatedRecord {
 
 export interface ChangeLog {
   compact(bound: CompactionBound): Promise<CompactionStep>;
-  declare(key: ObserverKey, now: number): Promise<ObserverState>;
+  declare(
+    key: ObserverKey,
+    now: number,
+    from?: ObserveOrigin
+  ): Promise<ObserverState>;
   fail(key: ObserverKey, failure: ObserverFailure): Promise<boolean>;
+  hasInnerListener?(source: string): Promise<boolean>;
   head(): Promise<number>;
   move(key: ObserverKey, move: ObserverMove): Promise<MoveOutcome>;
   observers(): Promise<readonly ObserverState[]>;
@@ -65,6 +70,8 @@ export interface CompactionStep {
   readonly removed: number;
 }
 
+export const CHANGE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
 export const COMPACTION_STEP = 5000;
 
 export interface CompactionBound {
@@ -107,6 +114,7 @@ interface MemoryChange extends RecordedFact {
 
 interface MemoryObserver {
   failures: number;
+  from: ObserveOrigin;
   lastError: string | null;
   missed: { readonly from: number; readonly through: number } | null;
   position: number;
@@ -163,10 +171,21 @@ export class MemoryChangeLog implements ChangeLog {
       source: input.source,
     });
     this.#propagated.set(key, position);
+    const bound = input.recordedAt - CHANGE_RETENTION_MS;
+    this.#compactChanges({
+      before: bound,
+      now: input.recordedAt,
+      registered: [],
+      seenSince: bound,
+    });
     return Promise.resolve({ deduplicated: false, position });
   }
 
   compact(bound: CompactionBound): Promise<CompactionStep> {
+    return Promise.resolve(this.#compactChanges(bound));
+  }
+
+  #compactChanges(bound: CompactionBound): CompactionStep {
     for (const key of bound.registered) {
       const observer = this.#observers.get(KEY(key));
       if (observer !== undefined) {
@@ -191,7 +210,7 @@ export class MemoryChangeLog implements ChangeLog {
     );
     const through = young === undefined ? window : young.position - 1;
     if (through <= this.#compacted) {
-      return Promise.resolve({ done: true, removed: 0 });
+      return { done: true, removed: 0 };
     }
     const first = this.#changes.findIndex(
       (change) => change.position > through
@@ -199,22 +218,22 @@ export class MemoryChangeLog implements ChangeLog {
     const removed = first === -1 ? this.#changes.length : first;
     this.#changes.splice(0, removed);
     this.#compacted = through;
-    for (const [key, position] of this.#propagated) {
-      if (position <= through) {
-        this.#propagated.delete(key);
-      }
-    }
-    return Promise.resolve({
+    return {
       done: through < window || window === floor,
       removed,
-    });
+    };
   }
 
-  declare(key: ObserverKey, now: number): Promise<ObserverState> {
+  declare(
+    key: ObserverKey,
+    now: number,
+    from: ObserveOrigin = "local"
+  ): Promise<ObserverState> {
     let observer = this.#observers.get(KEY(key));
     if (observer === undefined) {
       observer = {
         failures: 0,
+        from,
         key,
         lastError: null,
         missed: null,
@@ -224,9 +243,21 @@ export class MemoryChangeLog implements ChangeLog {
         stuckSince: null,
       };
       this.#observers.set(KEY(key), observer);
+    } else {
+      observer.from = from;
     }
     observer.seenAt = now;
     return Promise.resolve(stateOf(observer.key, observer));
+  }
+
+  hasInnerListener(source: string): Promise<boolean> {
+    return Promise.resolve(
+      [...this.#observers.values()].some(
+        (observer) =>
+          observer.key.source === source &&
+          (observer.from === "inner" || observer.from === "all")
+      )
+    );
   }
 
   fail(key: ObserverKey, failure: ObserverFailure): Promise<boolean> {

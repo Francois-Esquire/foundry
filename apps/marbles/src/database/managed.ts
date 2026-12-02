@@ -464,10 +464,14 @@ class ManagedWorkspaceRecords implements WorkspaceRecords {
     this.log = {
       compact: (bound) =>
         this.#gate.run(async () => (await log()).compact(bound)),
-      declare: (key, now) =>
-        this.#gate.run(async () => (await log()).declare(key, now)),
+      declare: (key, now, from) =>
+        this.#gate.run(async () => (await log()).declare(key, now, from)),
       fail: (key, failure) =>
         this.#gate.run(async () => (await log()).fail(key, failure)),
+      hasInnerListener: (source) =>
+        this.#gate.run(
+          async () => (await (await log()).hasInnerListener?.(source)) ?? false
+        ),
       head: () => this.#gate.run(async () => (await log()).head()),
       move: (key, move) =>
         this.#gate.run(async () => (await log()).move(key, move)),

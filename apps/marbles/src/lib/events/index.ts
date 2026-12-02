@@ -1,7 +1,7 @@
 import { ambient } from "~/lib/async-context";
 import { withinDurableContext } from "~/lib/durable";
 import type { LoggedChange, MoveOutcome, ObserverKey } from "~/lib/events/log";
-import { CHANGE_BATCH } from "~/lib/events/log";
+import { CHANGE_BATCH, CHANGE_RETENTION_MS } from "~/lib/events/log";
 import type {
   FactOrigin,
   ObserveContext,
@@ -18,8 +18,6 @@ import { inContext } from "~/lib/runs/context";
 import { current } from "~/lib/runs/scope";
 
 export const DELIVERY_POLL_MS = 1000;
-
-const CHANGE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
 const COMPACTION_EVERY_MS = 10 * 60 * 1000;
 
@@ -307,7 +305,8 @@ export class Delivery {
   async #declareOne(observer: Observer): Promise<void> {
     const state = await this.#records.log.declare(
       observer.key,
-      this.#clock.now()
+      this.#clock.now(),
+      observer.from
     );
     observer.position = state.position;
     observer.failures = state.failures;

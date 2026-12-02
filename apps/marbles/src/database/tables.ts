@@ -5,7 +5,6 @@ import {
   primaryKey,
   sqliteTable,
   text,
-  uniqueIndex,
 } from "drizzle-orm/sqlite-core";
 
 export const marblesWorkspaces = sqliteTable("marbles_workspaces", {
@@ -40,9 +39,28 @@ export const marblesChanges = sqliteTable(
       table.source,
       table.position
     ),
-    uniqueIndex("marbles_changes_scope_origin")
-      .on(table.scope, table.originScope, table.originPosition)
+    index("marbles_changes_origin")
+      .on(table.originScope, table.originPosition)
       .where(sql`${table.originScope} IS NOT NULL`),
+  ]
+);
+
+export const marblesPropagations = sqliteTable(
+  "marbles_propagations",
+  {
+    originPosition: integer("origin_position").notNull(),
+    originScope: text("origin_scope").notNull(),
+    position: integer().notNull(),
+    scope: text().notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.scope, table.originScope, table.originPosition],
+    }),
+    index("marbles_propagations_origin").on(
+      table.originScope,
+      table.originPosition
+    ),
   ]
 );
 
@@ -56,6 +74,9 @@ export const marblesObservers = sqliteTable(
   "marbles_observers",
   {
     failures: integer().notNull().default(0),
+    from: text({ enum: ["local", "inner", "all"] })
+      .notNull()
+      .default("local"),
     lastError: text("last_error"),
     missedFrom: integer("missed_from"),
     missedThrough: integer("missed_through"),
@@ -67,7 +88,14 @@ export const marblesObservers = sqliteTable(
     source: text().notNull(),
     stuckSince: integer("stuck_since"),
   },
-  (table) => [primaryKey({ columns: [table.scope, table.source, table.name] })]
+  (table) => [
+    primaryKey({ columns: [table.scope, table.source, table.name] }),
+    index("marbles_observers_scope_source_from").on(
+      table.scope,
+      table.source,
+      table.from
+    ),
+  ]
 );
 
 export const marblesSessionRevisions = sqliteTable(

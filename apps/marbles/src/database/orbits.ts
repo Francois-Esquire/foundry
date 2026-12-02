@@ -1,5 +1,5 @@
 import { asBusy } from "~/database/busy";
-import { recordPropagatedChange } from "~/database/changes";
+import { propagateChange } from "~/database/changes";
 import type { StoreDatabase } from "~/database/types";
 import { WorkspaceRegistry } from "~/database/workspaces";
 import type {
@@ -39,11 +39,10 @@ export class DatabaseOrbits implements Orbits {
       if (target === undefined) {
         return { propagated: false, reason: "no-outer-orbit" };
       }
-      const outcome = await recordPropagatedChange(
-        this.#database,
-        target.id,
-        input
-      );
+      const outcome = await propagateChange(this.#database, target.id, input);
+      if (outcome.kind === "no-listener") {
+        return { propagated: false, reason: "no-listener" };
+      }
       if (!outcome.deduplicated) {
         this.#listeners.get(target.id)?.emit();
       }
