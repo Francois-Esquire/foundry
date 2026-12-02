@@ -18,6 +18,7 @@ import type { StoreDatabase } from "~/database/types";
 import type { ChangeLog } from "~/lib/events/log";
 import type { WorkspaceRecords } from "~/lib/events/records";
 import { RecordsGate } from "~/lib/events/records-gate";
+import type { Fact } from "~/lib/events/source";
 import { sourceKey, TASKS } from "~/lib/events/source";
 import type { OwnerLiveness } from "~/lib/recovery/liveness";
 import { PORTABLE_OWNER_LIVENESS } from "~/lib/recovery/liveness";
@@ -151,6 +152,18 @@ export class DatabaseWorkspaceRecords implements WorkspaceRecords {
         ),
       "an owner that kept changing"
     );
+  }
+
+  record(source: string, facts: readonly Fact[]): Promise<void> {
+    return this.#call(async () => {
+      if (facts.length === 0) {
+        return;
+      }
+      const cause = this.changes.cause();
+      await this.#database.transaction(async (transaction) => {
+        await this.changes.record(transaction, source, facts, cause);
+      });
+    });
   }
 
   releaseDelivery(): Promise<void> {

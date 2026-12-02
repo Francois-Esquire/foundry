@@ -616,6 +616,7 @@ function delegate(records: WorkspaceRecords): WorkspaceRecords {
     claimDelivery: () => records.claimDelivery(),
     close: () => records.close(),
     log: records.log,
+    record: (source, facts) => records.record(source, facts),
     releaseDelivery: () => records.releaseDelivery(),
     taskStore: records.taskStore,
     watch: (listener) => records.watch(listener),

@@ -12,6 +12,7 @@ import { EmitListeners, RecordsGate } from "./records-gate";
 export interface WorkspaceRecords extends DeliveryLease {
   close(): Promise<void>;
   readonly log: ChangeLog;
+  record(source: string, facts: readonly Fact[]): Promise<void>;
   readonly taskStore: TaskStore;
   watch(listener: () => void): () => void;
 }
@@ -113,21 +114,24 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
     return this.#gate.close();
   }
 
-  record(source: string, facts: readonly Fact[]): void {
-    if (facts.length === 0) {
-      return;
-    }
-    const recordedAt = Date.now();
-    const runId = causingRun();
-    this.#log.record(
-      facts.map((fact) => ({
-        fact,
-        recordedAt,
-        runId,
-        source,
-      }))
-    );
-    this.#listeners.emit();
+  record(source: string, facts: readonly Fact[]): Promise<void> {
+    return this.#gate.run(() => {
+      if (facts.length === 0) {
+        return Promise.resolve();
+      }
+      const recordedAt = Date.now();
+      const runId = causingRun();
+      this.#log.record(
+        facts.map((fact) => ({
+          fact,
+          recordedAt,
+          runId,
+          source,
+        }))
+      );
+      this.#listeners.emit();
+      return Promise.resolve();
+    });
   }
 
   releaseDelivery(): Promise<void> {

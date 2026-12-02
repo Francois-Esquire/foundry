@@ -10,14 +10,11 @@ import type { StepFn } from "~/lib/definitions";
 import type { Registry } from "~/lib/definitions/registry";
 import { AUTOMATION_MONITOR } from "~/lib/definitions/registry";
 import { validate } from "~/lib/definitions/schema";
-import { current } from "~/lib/runs/scope";
 import { parseAt } from "~/lib/schedule/cadence";
 import type { Detection, Fetch, MonitorInput } from "~/lib/schedule/monitor";
-import {
-  detector,
-  monitorSpecSchema,
-  recordMonitorFailure,
-} from "~/lib/schedule/monitor";
+import { detector, monitorSpecSchema } from "~/lib/schedule/monitor";
+import { failMonitor } from "~/lib/schedule/monitor-state";
+import type { TriggerStore } from "~/lib/schedule/store";
 import type { Schedule } from "~/lib/schedule/triggers";
 import { WEEKDAYS } from "~/lib/schedule/triggers";
 import { sha256HexSync } from "~/lib/shared/hash";
@@ -88,12 +85,14 @@ export interface AutomationOptions {
   readonly allowHttp?: (url: URL) => boolean;
   readonly registry: Registry;
   readonly store: AutomationStore;
+  readonly triggers?: TriggerStore;
 }
 
 export class AutomationService {
   readonly #options: AutomationOptions;
   readonly #registry: Registry;
   readonly #store: AutomationStore;
+  readonly #triggers: TriggerStore | undefined;
   #loaded = new Map<string, Loaded>();
   #read: string | undefined;
   #reading: Promise<void> = Promise.resolve();
@@ -102,6 +101,7 @@ export class AutomationService {
     this.#options = options;
     this.#registry = options.registry;
     this.#store = options.store;
+    this.#triggers = options.triggers;
     const poll: StepFn<z.infer<typeof monitorInput>, Detection> = async (
       input
     ) => {
@@ -114,14 +114,10 @@ export class AutomationService {
         const missing = new Error(
           `Automation target "${record.workflow}" is not registered`
         );
-        const triggers = current.getStore()?.scope.host.triggers;
-        if (triggers !== undefined) {
-          await recordMonitorFailure(
-            triggers,
-            record.id,
-            "launch",
-            missing
-          ).catch(() => undefined);
+        if (this.#triggers !== undefined) {
+          await failMonitor(this.#triggers, record.id, "launch", missing, {
+            clearPending: true,
+          });
         }
         throw missing;
       }

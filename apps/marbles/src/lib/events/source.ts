@@ -53,7 +53,8 @@ export const ARTIFACTS: Source<ArtifactEvent> = defineSource("artifacts");
 export const SANDBOXES: Source<SandboxEvent> = defineSource("sandboxes");
 export const SESSIONS: Source<SessionChangeEvent> = defineSource("sessions");
 export const WORKSPACES: Source<WorkspaceEvent> = defineSource("workspaces");
-export const MONITORS: Source<MonitorEvent> = defineSource("monitors");
+export const MONITORS_KEY = "monitors";
+export const MONITORS: Source<MonitorEvent> = defineSource(MONITORS_KEY);
 
 export function observable<O extends object, T extends Fact>(
   target: O,

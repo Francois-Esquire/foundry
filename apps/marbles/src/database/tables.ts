@@ -5,6 +5,11 @@ import {
   sqliteTable,
   text,
 } from "drizzle-orm/sqlite-core";
+import type { Launch } from "~/lib/runs/launch";
+import type {
+  MonitorFailure,
+  MonitorPollFailure,
+} from "~/lib/schedule/monitor-state";
 
 export const marblesWorkspaces = sqliteTable("marbles_workspaces", {
   config: text(),
@@ -89,18 +94,13 @@ export const marblesWorkflowRuns = sqliteTable(
 export const marblesMonitorStates = sqliteTable(
   "marbles_monitor_states",
   {
-    failure: text({ mode: "json" }).$type<{
-      readonly count: number;
-      readonly error: string;
-      readonly since: string;
-      readonly stage: "poll" | "handler" | "launch";
-    }>(),
+    failure: text({ mode: "json" }).$type<MonitorFailure>(),
     key: text().notNull(),
     observed: text({ mode: "json" }).$type<Record<string, unknown>>().notNull(),
-    pending: text({ mode: "json" }).$type<{
-      readonly input: unknown;
-      readonly workflow: string;
-    }>(),
+    pending: text({ mode: "json" }).$type<Launch>(),
+    pollFailure: text("poll_failure", {
+      mode: "json",
+    }).$type<MonitorPollFailure>(),
     scope: text().notNull(),
   },
   (table) => [primaryKey({ columns: [table.scope, table.key] })]

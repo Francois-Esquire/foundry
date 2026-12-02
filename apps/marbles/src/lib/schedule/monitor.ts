@@ -10,12 +10,14 @@ import type { WorkspaceCatalogue } from "~/lib/managers/workspaces";
 import type { Launch } from "~/lib/runs/launch";
 import { launchTarget } from "~/lib/runs/launch";
 import { current } from "~/lib/runs/scope";
-import type {
-  MonitorFailureStage,
-  MonitorState,
-  TriggerStore,
-} from "~/lib/schedule/store";
-import { nextMonitorFailure, storedMonitorState } from "~/lib/schedule/store";
+import type { MonitorState } from "~/lib/schedule/monitor-state";
+import {
+  completeMonitorPoll,
+  failMonitor,
+  isCancellationError,
+  storedMonitorState,
+} from "~/lib/schedule/monitor-state";
+import type { TriggerStore } from "~/lib/schedule/store";
 import { sha256HexSync } from "~/lib/shared/hash";
 import { isRecord, jsonData, storableJson } from "~/lib/shared/json-data";
 import type { Log } from "~/lib/shared/log";
@@ -161,42 +163,14 @@ function observer(
   }
 }
 
-export async function recordMonitorFailure(
-  triggers: TriggerStore,
-  key: string,
-  stage: MonitorFailureStage,
-  error: unknown,
-  at?: string
-): Promise<void> {
-  const kept = await triggers.monitorState(key);
-  await triggers.saveMonitorState(key, {
-    failure: nextMonitorFailure(kept?.failure, stage, error, at),
-    observed: kept?.observed ?? {},
-    ...(kept?.pending === undefined ? {} : { pending: kept.pending }),
-  });
-}
-
-async function keepFailure(
-  triggers: TriggerStore,
-  key: string,
-  kept: MonitorState | undefined,
-  stage: MonitorFailureStage,
-  error: unknown,
-  log?: Log
-): Promise<void> {
-  try {
-    await triggers.saveMonitorState(key, {
-      failure: nextMonitorFailure(kept?.failure, stage, error),
-      observed: kept?.observed ?? {},
-      ...(kept?.pending === undefined ? {} : { pending: kept.pending }),
-    });
-  } catch (saving) {
+function storageWarning(key: string, log?: Log): (saving: unknown) => void {
+  return (saving) => {
     writeRunLog(
       "warn",
       `[monitor] ${key} failure was not kept: ${String(saving)}`,
       log
     );
-  }
+  };
 }
 
 function pollSignal(
@@ -223,7 +197,10 @@ async function pollObservation(
     return await observe(kept?.observed, signal);
   } catch (error) {
     signal?.throwIfAborted();
-    await keepFailure(triggers, key, kept, "poll", error, options.log);
+    await failMonitor(triggers, key, "poll", error, {
+      onStorageError: storageWarning(key, options.log),
+      signal,
+    });
     throw error;
   }
 }
@@ -233,15 +210,19 @@ async function settleUnchanged(
   key: string,
   kept: MonitorState | undefined,
   httpError: Error | undefined,
-  log: Log | undefined
+  log: Log | undefined,
+  signal: AbortSignal | undefined
 ): Promise<Detection> {
   if (httpError !== undefined) {
-    await keepFailure(triggers, key, kept, "poll", httpError, log);
+    await failMonitor(triggers, key, "poll", httpError, {
+      onStorageError: storageWarning(key, log),
+      signal,
+    });
     throw httpError;
   }
-  if (kept?.failure !== undefined) {
-    await triggers.saveMonitorState(key, { observed: kept.observed });
-  }
+  await completeMonitorPoll(triggers, key, {
+    expectedObserved: kept?.observed ?? {},
+  });
   return { changed: false };
 }
 
@@ -250,7 +231,6 @@ async function invokeHandler(
   observed: Observation & { readonly change: Change },
   triggers: TriggerStore,
   key: string,
-  kept: MonitorState | undefined,
   options: DetectorOptions,
   signal: AbortSignal | undefined
 ): Promise<Launch | undefined> {
@@ -264,44 +244,83 @@ async function invokeHandler(
     });
   } catch (error) {
     signal?.throwIfAborted();
-    await keepFailure(triggers, key, kept, "handler", error, options.log);
+    await failMonitor(triggers, key, "handler", error, {
+      onStorageError: storageWarning(key, options.log),
+      signal,
+    });
     throw error;
   }
 }
 
+async function acceptPendingIfHosted(
+  host: MonitorHost,
+  key: string,
+  launch: Launch,
+  signal: AbortSignal | undefined
+): Promise<void> {
+  if (host.acceptLaunch !== undefined) {
+    await host.acceptLaunch(key, launch, signal);
+  }
+}
+
 async function saveDetection(
+  host: MonitorHost,
   triggers: TriggerStore,
   key: string,
   kept: MonitorState | undefined,
   seen: MonitorState["observed"],
   launch: Launch | undefined,
-  httpError: Error | undefined
+  httpError: Error | undefined,
+  signal: AbortSignal | undefined
 ): Promise<Detection> {
-  const failure =
-    httpError === undefined
-      ? undefined
-      : nextMonitorFailure(kept?.failure, "poll", httpError);
-  let state: MonitorState;
-  try {
-    state = storedMonitorState(key, {
-      ...(failure === undefined ? {} : { failure }),
-      observed: seen,
-      ...(launch === undefined ? {} : { pending: launch }),
-    });
-  } catch (error) {
-    await triggers.saveMonitorState(key, {
-      failure: nextMonitorFailure(kept?.failure, "launch", error),
-      observed: seen,
-    });
-    throw error;
+  const expectedObserved = kept?.observed ?? {};
+  let storedLaunch: Launch | undefined;
+  if (launch !== undefined) {
+    try {
+      storedLaunch = storedMonitorState(key, {
+        observed: seen,
+        pending: launch,
+      }).pending;
+    } catch (error) {
+      await failMonitor(triggers, key, "launch", error, {
+        expectedObserved,
+        observed: seen,
+        signal,
+      });
+      throw error;
+    }
   }
-  await triggers.saveMonitorState(key, state);
   if (httpError !== undefined) {
+    const saved = await failMonitor(triggers, key, "poll", httpError, {
+      expectedObserved,
+      observed: seen,
+      ...(storedLaunch === undefined ? {} : { pending: storedLaunch }),
+      signal,
+    });
+    if (saved?.applied && storedLaunch !== undefined) {
+      try {
+        await acceptPendingIfHosted(host, key, storedLaunch, signal);
+      } catch (launchError) {
+        if (isCancellationError(launchError, signal)) {
+          throw launchError;
+        }
+      }
+    }
     throw httpError;
   }
-  return state.pending === undefined
-    ? { changed: true }
-    : { changed: true, launch: state.pending };
+  const saved = await completeMonitorPoll(triggers, key, {
+    expectedObserved,
+    observed: seen,
+    ...(storedLaunch === undefined ? {} : { pending: storedLaunch }),
+  });
+  if (!saved.applied) {
+    return { changed: false };
+  }
+  if (storedLaunch !== undefined) {
+    await acceptPendingIfHosted(host, key, storedLaunch, signal);
+    return { changed: true, launch: storedLaunch };
+  }
+  return { changed: true };
 }
 
 export function detector(
@@ -318,6 +337,7 @@ export function detector(
     const kept = await triggers.monitorState(key);
     signal?.throwIfAborted();
     if (kept?.pending) {
+      await acceptPendingIfHosted(host, key, kept.pending, signal);
       return { changed: true, launch: kept.pending };
     }
     const observed = await pollObservation(
@@ -336,14 +356,18 @@ export function detector(
         key,
         kept,
         observed.httpError,
-        options.log
+        options.log,
+        signal
       );
     }
     let seen: MonitorState["observed"];
     try {
       seen = storedMonitorState(key, { observed: observed.state }).observed;
     } catch (error) {
-      await keepFailure(triggers, key, kept, "poll", error, options.log);
+      await failMonitor(triggers, key, "poll", error, {
+        onStorageError: storageWarning(key, options.log),
+        signal,
+      });
       throw error;
     }
     const launch = await invokeHandler(
@@ -351,18 +375,19 @@ export function detector(
       { ...observed, change: observed.change },
       triggers,
       key,
-      kept,
       options,
       signal
     );
     signal?.throwIfAborted();
     return await saveDetection(
+      host,
       triggers,
       key,
       kept,
       seen,
       launch,
-      observed.httpError
+      observed.httpError,
+      signal
     );
   };
 }
@@ -456,6 +481,13 @@ async function observeHttp(
     ...init,
     signal,
   });
+  if (response.status === 304) {
+    await response.body?.cancel().catch(() => undefined);
+    return {
+      change: undefined,
+      state: isRecord(previous) ? previous : {},
+    };
+  }
   const httpError = response.ok ? undefined : httpErrorOf(spec.url, response);
   if (httpError !== undefined && !options.runOnHttpError) {
     throw httpError;

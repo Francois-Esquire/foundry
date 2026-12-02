@@ -13,7 +13,7 @@ import {
   startPending,
   startScheduled,
 } from "~/lib/schedule";
-import { recordMonitorFailure } from "~/lib/schedule/monitor";
+import { failMonitor } from "~/lib/schedule/monitor-state";
 import type { Schedule } from "~/lib/schedule/triggers";
 
 const REFUSED = /^refused-(\d+)-/;
@@ -33,7 +33,6 @@ export interface DispatcherOptions {
 
 interface Followed {
   ended: boolean;
-  failed: boolean;
 }
 
 const dispatchEffect = <A>(call: () => Promise<A>) =>
@@ -117,12 +116,23 @@ export class ScheduleDispatcher {
       started = await startScheduled(this.#engine, schedule, idempotencyKey);
     } catch (error) {
       if (schedule.kind === "monitor") {
-        await recordMonitorFailure(
+        const stopSignal = AbortSignal.any([
+          this.#stopping.signal,
+          this.#options.cancel,
+        ]);
+        await failMonitor(
           this.#engine.triggers,
           schedule.key,
           "launch",
-          error
-        ).catch(() => undefined);
+          error,
+          {
+            onStorageError: (saving) =>
+              print(
+                `[schedule] ${schedule.key} failure was not kept: ${String(saving)}`
+              ),
+            signal: stopSignal,
+          }
+        );
       }
       print(`[schedule] ${schedule.key} failed: ${String(error)}`);
       return this.#remember(idempotencyKey, refusedJob(idempotencyKey));
@@ -164,22 +174,20 @@ export class ScheduleDispatcher {
   }
 
   #follow(schedule: Schedule, started: Launched<unknown>): void {
-    const followed: Followed = { ended: false, failed: false };
+    const followed: Followed = { ended: false };
     this.#followed.set(started.id, followed);
     const done = (async () => {
       try {
-        const launch = pendingOf(schedule, await started.result);
-        if (launch !== undefined && !this.#stopping.signal.aborted) {
-          const target = await startPending(this.#engine, schedule.key, launch);
-          this.#track(target.id, target.result);
+        const detected = await started.result;
+        if (schedule.kind === "monitor") {
+          await this.#followMonitorLaunch(schedule, started.id, detected);
         }
       } catch (error) {
-        followed.failed = true;
         this.#options.print(
           `[schedule] ${schedule.key} failed: ${String(error)}`
         );
-        if (schedule.kind === "monitor" && !this.#stopping.signal.aborted) {
-          await this.#startPendingAfterFailure(schedule.key);
+        if (schedule.kind === "monitor") {
+          this.#trackAcceptedMonitorLaunch(started.id);
         }
       } finally {
         followed.ended = true;
@@ -188,18 +196,31 @@ export class ScheduleDispatcher {
     this.#track(started.id, done);
   }
 
-  async #startPendingAfterFailure(key: string): Promise<void> {
-    const state = await this.#engine.triggers
-      .monitorState(key)
-      .catch(() => undefined);
-    if (state?.pending === undefined || state.failure?.stage !== "poll") {
+  #trackAcceptedMonitorLaunch(runId: string): void {
+    const accepted = this.#engine.takeMonitorLaunch?.(runId);
+    if (accepted !== undefined) {
+      this.#track(accepted.id, accepted.result);
+    }
+  }
+
+  async #followMonitorLaunch(
+    schedule: Schedule,
+    runId: string,
+    detected: unknown
+  ): Promise<void> {
+    if (this.#engine.takeMonitorLaunch !== undefined) {
+      this.#trackAcceptedMonitorLaunch(runId);
       return;
     }
-    try {
-      const target = await startPending(this.#engine, key, state.pending);
+    const launch = pendingOf(schedule, detected);
+    if (launch !== undefined && !this.#stopping.signal.aborted) {
+      const target = await startPending(
+        this.#engine,
+        schedule.key,
+        launch,
+        this.#options.cancel
+      );
       this.#track(target.id, target.result);
-    } catch (error) {
-      this.#options.print(`[schedule] ${key} failed: ${String(error)}`);
     }
   }
 
@@ -243,7 +264,7 @@ export class ScheduleDispatcher {
     this.#forget(jobId);
     return {
       kind: "settled",
-      outcome: followed?.failed === true ? "failed" : outcome,
+      outcome,
       settledAt: Date.parse(
         run.timestamps.settledAt ?? run.timestamps.updatedAt
       ),

@@ -4,11 +4,14 @@ import { expectHost, releaseEngine } from "~/authoring/runtime";
 import type { MarblesDatabase } from "~/database/open";
 
 import { openHostDatabase } from "~/database/open";
+import type { AutomationRecord } from "~/lib/automation";
 import { inputFromFields, SchemaError } from "~/lib/definitions/schema";
 import type { Engine } from "~/lib/engine";
 import type { FeedReader } from "~/lib/feed/read";
 import { runStoreEffect } from "~/lib/runs/records";
 import { rollSchedule } from "~/lib/schedule";
+import { parseAt } from "~/lib/schedule/cadence";
+import type { MonitorSpec } from "~/lib/schedule/monitor";
 import type { MonitorFailure } from "~/lib/schedule/store";
 import type { UsageRecords } from "~/lib/usage";
 import type {
@@ -327,17 +330,61 @@ async function monitorFailures(
   keys: readonly string[]
 ): Promise<ReadonlyMap<string, MonitorFailure>> {
   const failures = new Map<string, MonitorFailure>();
-  try {
-    for (const key of keys) {
-      const state = await engine.triggers.monitorState(key);
-      if (state?.failure !== undefined) {
-        failures.set(key, state.failure);
-      }
+  for (const key of keys) {
+    const state = await engine.triggers.monitorState(key);
+    if (state?.failure !== undefined) {
+      failures.set(key, state.failure);
     }
-  } catch {
-    return failures;
   }
   return failures;
+}
+
+async function readMonitorFailures(
+  engine: Engine,
+  keys: readonly string[],
+  read: (error?: unknown) => void
+): Promise<ReadonlyMap<string, MonitorFailure>> {
+  try {
+    const failures = await monitorFailures(engine, keys);
+    read();
+    return failures;
+  } catch (error) {
+    read(error);
+    return new Map();
+  }
+}
+
+function isMonitorAutomation(
+  record: AutomationRecord
+): record is AutomationRecord & { readonly source: MonitorSpec } {
+  return record.source !== undefined;
+}
+
+function describedAutomationMonitors(
+  records: readonly AutomationRecord[],
+  failures: ReadonlyMap<string, MonitorFailure>
+): WorkspaceConfig["monitors"] {
+  const described: WorkspaceConfig["monitors"][number][] = [];
+  for (const record of records) {
+    if (!isMonitorAutomation(record)) {
+      continue;
+    }
+    let trigger: ReturnType<typeof parseAt>;
+    try {
+      trigger = parseAt(record.at);
+    } catch {
+      continue;
+    }
+    const failure = failures.get(record.id);
+    described.push({
+      ...(failure === undefined ? {} : { failure }),
+      key: record.id,
+      label: record.key,
+      source: record.source,
+      trigger,
+    });
+  }
+  return described;
 }
 
 async function nextDues(
@@ -388,6 +435,18 @@ function hosted(
     const line = `[usage] could not be read: ${String(error)}`;
     if (line !== usageFailure) {
       usageFailure = line;
+      diagnostics.add(line, "error");
+    }
+  };
+  let monitorFailureReadError: string | undefined;
+  const monitorFailuresRead = (error?: unknown): void => {
+    if (error === undefined) {
+      monitorFailureReadError = undefined;
+      return;
+    }
+    const line = `[monitors] could not be read: ${String(error)}`;
+    if (line !== monitorFailureReadError) {
+      monitorFailureReadError = line;
       diagnostics.add(line, "error");
     }
   };
@@ -464,9 +523,14 @@ function hosted(
     config,
     configPath,
     async describe(): Promise<WorkspaceConfig> {
-      const failures = await monitorFailures(engine, [
+      const automationList = await automations.list();
+      const monitorKeys = [
         ...catalog.monitors.keys(),
-      ]);
+        ...automationList
+          .filter(isMonitorAutomation)
+          .map((record) => record.id),
+      ];
+      const failures = await monitorFailures(engine, monitorKeys);
       return {
         agents: [...catalog.agents.entries()].map(
           ([id, { model, provider }]) => ({
@@ -476,18 +540,21 @@ function hosted(
           })
         ),
         definitions: dispatches.definitions(),
-        monitors: [...catalog.monitors.values()].map(
-          ({ key, label, source, trigger }) => {
-            const failure = failures.get(key);
-            return {
-              ...(failure === undefined ? {} : { failure }),
-              key,
-              ...(label === undefined ? {} : { label }),
-              source,
-              trigger,
-            };
-          }
-        ),
+        monitors: [
+          ...[...catalog.monitors.values()].map(
+            ({ key, label, source, trigger }) => {
+              const failure = failures.get(key);
+              return {
+                ...(failure === undefined ? {} : { failure }),
+                key,
+                ...(label === undefined ? {} : { label }),
+                source,
+                trigger,
+              };
+            }
+          ),
+          ...describedAutomationMonitors(automationList, failures),
+        ],
         observers: catalog.observerEntries(),
         root: workspace.root,
         schedules: [...catalog.schedules.values()],
@@ -555,6 +622,11 @@ function hosted(
           .filter((record) => !record.enabled && record.source !== undefined)
           .map((record) => record.id),
       ];
+      const failures = await readMonitorFailures(
+        engine,
+        monitorKeys,
+        monitorFailuresRead
+      );
       return dashboardSnapshot(records, {
         activities: activities.list(),
         automationErrors: await automations.errors(),
@@ -563,7 +635,7 @@ function hosted(
         diagnostics: diagnostics.entries,
         feed: entries,
         live: work,
-        monitorFailures: await monitorFailures(engine, monitorKeys),
+        monitorFailures: failures,
         monitors: engine.monitors(),
         nextDue: await nextDues(engine),
         now,

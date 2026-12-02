@@ -13,7 +13,7 @@ import { readExecution } from "~/database/executions";
 import { marblesMonitorStates } from "~/database/tables";
 import type { StoreDatabase } from "~/database/types";
 import { RecordsGate } from "~/lib/events/records-gate";
-import { MONITORS, sourceKey } from "~/lib/events/source";
+import { MONITORS_KEY } from "~/lib/events/source";
 import type { OwnerLiveness } from "~/lib/recovery/liveness";
 import { PORTABLE_OWNER_LIVENESS } from "~/lib/recovery/liveness";
 import { runStoreEffect } from "~/lib/runs/records";
@@ -22,17 +22,18 @@ import { refusedAt } from "~/lib/schedule/dispatch";
 import type {
   MonitorFailure,
   MonitorState,
-  TriggerStore,
-} from "~/lib/schedule/store";
+  MonitorTransition,
+  MonitorTransitionResult,
+} from "~/lib/schedule/monitor-state";
 import {
-  gatedScheduleStore,
+  applyMonitorTransition,
   monitorFailureSchema,
   monitorStateSchema,
   monitorTransitionEvents,
   storedMonitorState,
-} from "~/lib/schedule/store";
-
-const MONITORS_KEY = sourceKey(MONITORS) ?? "monitors";
+} from "~/lib/schedule/monitor-state";
+import type { TriggerStore } from "~/lib/schedule/store";
+import { gatedScheduleStore } from "~/lib/schedule/store";
 
 export interface DatabaseTriggerStoreOptions {
   readonly changes?: ChangeRecorder;
@@ -88,6 +89,7 @@ export class DatabaseTriggerStore implements TriggerStore {
           failure: marblesMonitorStates.failure,
           observed: marblesMonitorStates.observed,
           pending: marblesMonitorStates.pending,
+          pollFailure: marblesMonitorStates.pollFailure,
         })
         .from(marblesMonitorStates)
         .where(this.#monitorKey(key));
@@ -97,16 +99,9 @@ export class DatabaseTriggerStore implements TriggerStore {
 
   saveMonitorState(key: string, state: MonitorState): Promise<void> {
     return this.#call(async () => {
-      const { failure, observed, pending } = storedMonitorState(key, state);
+      const normalized = storedMonitorState(key, state);
       const cause = this.#changes.cause();
-      const values = {
-        failure: failure ?? null,
-        observed,
-        pending:
-          pending === undefined
-            ? null
-            : { input: pending.input, workflow: pending.workflow },
-      };
+      const values = monitorRowValues(normalized);
       await this.#database.transaction(async (transaction) => {
         const [existing] = await transaction
           .select({ failure: marblesMonitorStates.failure })
@@ -120,8 +115,52 @@ export class DatabaseTriggerStore implements TriggerStore {
             set: values,
             target: [marblesMonitorStates.scope, marblesMonitorStates.key],
           });
-        const events = monitorTransitionEvents(key, previous, failure);
+        const events = monitorTransitionEvents(
+          key,
+          previous,
+          normalized.failure
+        );
         await this.#changes.record(transaction, MONITORS_KEY, events, cause);
+      });
+    });
+  }
+
+  transitionMonitor(
+    key: string,
+    transition: MonitorTransition
+  ): Promise<MonitorTransitionResult> {
+    return this.#call(async () => {
+      const cause = this.#changes.cause();
+      return await this.#database.transaction(async (transaction) => {
+        const [existing] = await transaction
+          .select({
+            failure: marblesMonitorStates.failure,
+            observed: marblesMonitorStates.observed,
+            pending: marblesMonitorStates.pending,
+            pollFailure: marblesMonitorStates.pollFailure,
+          })
+          .from(marblesMonitorStates)
+          .where(this.#monitorKey(key));
+        const previous =
+          existing === undefined ? undefined : monitorStateOf(existing);
+        const outcome = applyMonitorTransition(key, previous, transition);
+        if (outcome.changed && outcome.state !== undefined) {
+          const values = monitorRowValues(outcome.state);
+          await transaction
+            .insert(marblesMonitorStates)
+            .values({ ...values, key, scope: this.#scope })
+            .onConflictDoUpdate({
+              set: values,
+              target: [marblesMonitorStates.scope, marblesMonitorStates.key],
+            });
+        }
+        await this.#changes.record(
+          transaction,
+          MONITORS_KEY,
+          outcome.events,
+          cause
+        );
+        return { applied: outcome.applied, state: outcome.state };
       });
     });
   }
@@ -144,8 +183,20 @@ export class DatabaseTriggerStore implements TriggerStore {
 
 type MonitorRow = Pick<
   typeof marblesMonitorStates.$inferSelect,
-  "failure" | "observed" | "pending"
+  "failure" | "observed" | "pending" | "pollFailure"
 >;
+
+function monitorRowValues(state: MonitorState) {
+  return {
+    failure: state.failure ?? null,
+    observed: state.observed as Record<string, unknown>,
+    pending:
+      state.pending === undefined
+        ? null
+        : { input: state.pending.input, workflow: state.pending.workflow },
+    pollFailure: state.pollFailure ?? null,
+  };
+}
 
 function failureOf(value: unknown): MonitorFailure | undefined {
   if (value === null || value === undefined) {
@@ -156,10 +207,11 @@ function failureOf(value: unknown): MonitorFailure | undefined {
 }
 
 function monitorStateOf(row: MonitorRow): MonitorState {
-  const { failure, observed, pending } = monitorStateSchema.parse({
+  const { failure, observed, pending, pollFailure } = monitorStateSchema.parse({
     ...(row.failure === null ? {} : { failure: row.failure }),
     observed: row.observed,
     ...(row.pending === null ? {} : { pending: row.pending }),
+    ...(row.pollFailure === null ? {} : { pollFailure: row.pollFailure }),
   });
   return {
     ...(failure === undefined ? {} : { failure }),
@@ -167,6 +219,7 @@ function monitorStateOf(row: MonitorRow): MonitorState {
     ...(pending === undefined
       ? {}
       : { pending: { input: pending.input, workflow: pending.workflow } }),
+    ...(pollFailure === undefined ? {} : { pollFailure }),
   };
 }
 

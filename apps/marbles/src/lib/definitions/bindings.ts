@@ -9,8 +9,10 @@ import type {
 import type { AgentTurns } from "~/lib/managers/agents";
 import type { Runs } from "~/lib/managers/runs";
 import type { WorkspaceCatalogue } from "~/lib/managers/workspaces";
+import type { Launched } from "~/lib/runs";
 import type { ExecutionContext } from "~/lib/runs/context";
 import type { RunEnvironment } from "~/lib/runs/environment";
+import type { Launch } from "~/lib/runs/launch";
 import type { Frame, RunScope } from "~/lib/runs/scope";
 import type { TriggerStore } from "~/lib/schedule/store";
 import type { Log } from "~/lib/shared/log";
@@ -30,6 +32,11 @@ export interface ManagerArgs {
 }
 
 export interface HostBindings {
+  readonly acceptLaunch?: (
+    key: string,
+    launch: Launch,
+    signal?: AbortSignal
+  ) => Promise<Launched<unknown> | undefined>;
   readonly catalogue?: WorkspaceCatalogue;
   readonly triggers?: TriggerStore;
 }

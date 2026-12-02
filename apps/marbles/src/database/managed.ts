@@ -41,6 +41,7 @@ import type { ChangeLog } from "~/lib/events/log";
 import type { WorkspaceRecords } from "~/lib/events/records";
 import { causingRun } from "~/lib/events/records";
 import { RecordsGate } from "~/lib/events/records-gate";
+import type { Fact } from "~/lib/events/source";
 import type {
   ExecutionObservation,
   RetentionGap,
@@ -50,7 +51,12 @@ import type { ExecutionStore, Removal } from "~/lib/executions/store";
 import { storedObservation, storedProgress } from "~/lib/executions/store";
 import type { RecordedScope } from "~/lib/runs/scope";
 import type { RunStore, StoredScope } from "~/lib/runs/store";
-import type { MonitorState, TriggerStore } from "~/lib/schedule/store";
+import type {
+  MonitorState,
+  MonitorTransition,
+  MonitorTransitionResult,
+  TriggerStore,
+} from "~/lib/schedule/store";
 import { gatedScheduleStore } from "~/lib/schedule/store";
 import { inTurn } from "~/lib/shared/in-turn";
 import type { RecordedUsageFact } from "~/lib/usage";
@@ -515,6 +521,12 @@ class ManagedWorkspaceRecords implements WorkspaceRecords {
     );
   }
 
+  record(source: string, facts: readonly Fact[]): Promise<void> {
+    return this.#gate.run(async () =>
+      (await this.#records.get()).record(source, facts)
+    );
+  }
+
   releaseDelivery(): Promise<void> {
     return this.#gate.run(async () =>
       (await this.#records.get()).releaseDelivery()
@@ -706,6 +718,13 @@ class ManagedTriggerStore implements TriggerStore {
 
   saveMonitorState(key: string, state: MonitorState): Promise<void> {
     return this.#run((store) => store.saveMonitorState(key, state));
+  }
+
+  transitionMonitor(
+    key: string,
+    transition: MonitorTransition
+  ): Promise<MonitorTransitionResult> {
+    return this.#run((store) => store.transitionMonitor(key, transition));
   }
 
   async schedules(): Promise<ScheduleStoreService> {

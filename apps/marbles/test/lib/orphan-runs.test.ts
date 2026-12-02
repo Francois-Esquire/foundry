@@ -80,6 +80,7 @@ it.each([
         declare: () => Promise.reject(new Error("the records cannot be read")),
         head: () => Promise.reject(new Error("the records cannot be read")),
       },
+      record: (source, facts) => memory.record(source, facts),
       releaseDelivery: () => memory.releaseDelivery(),
       taskStore: memory.taskStore,
       watch: (listener) => memory.watch(listener),

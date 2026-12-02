@@ -40,6 +40,7 @@ import {
   sessionListing,
   storedScopes,
   storesOf,
+  watchTriggerEvents,
 } from "~/lib/engine/setup";
 import type { ObserveOptions } from "~/lib/events";
 import { Delivery } from "~/lib/events";
@@ -83,12 +84,13 @@ import type {
 import { idempotencyKeyOf, Launcher } from "~/lib/runs";
 import type { ExecutionContext } from "~/lib/runs/context";
 import type { ExecutionDefaults } from "~/lib/runs/environment";
+import type { Launch } from "~/lib/runs/launch";
 import type { RunOutputSink } from "~/lib/runs/output";
 import type { Factory, RunQueueOptions } from "~/lib/runs/queue";
 import { QueuedWorkflows } from "~/lib/runs/queued";
 import type { RunRecord } from "~/lib/runs/records";
 import type { ReadonlyRunScopes } from "~/lib/runs/scope";
-import { RunScopes } from "~/lib/runs/scope";
+import { current, RunScopes } from "~/lib/runs/scope";
 import type { StepInput } from "~/lib/runs/step-work";
 import type { RunStore } from "~/lib/runs/store";
 import { TERMINAL_RUN_STATUSES } from "~/lib/runs/store";
@@ -97,6 +99,7 @@ import type { SandboxGuestSetup } from "~/lib/sandbox";
 import type { ActivityStore } from "~/lib/sandbox/activities";
 import { HarnessActivities } from "~/lib/sandbox/activities";
 import type { HarnessInteractions } from "~/lib/sandbox/interactions";
+import { startPending } from "~/lib/schedule";
 import type { TriggerStore } from "~/lib/schedule/store";
 import type { Schedule } from "~/lib/schedule/triggers";
 import type { LogLevel, LogOrigin } from "~/lib/shared/log";
@@ -241,8 +244,10 @@ export class Engine {
   #cancelStopping: (() => Promise<void>) | undefined;
   #retiring = false;
   #disposing: Promise<void> | undefined;
+  readonly #monitorLaunches = new Map<string, Launched<unknown>>();
   readonly #unwatch: () => void;
   readonly #unwatchRecords: () => void;
+  readonly #unwatchTriggers: () => void;
   readonly #prices: PriceFeed | undefined;
 
   static worktreesFor(state: string): string {
@@ -295,10 +300,8 @@ export class Engine {
       (() => undefined);
     this.root = root;
     this.#records = options.records ?? new MemoryWorkspaceRecords();
-    const { automations, executions, runs, triggers, usage } = storesOf(
-      options,
-      this.#records
-    );
+    const { automations, executions, runs, triggers, usage } =
+      storesOf(options);
     this.#scopes = new RunScopes(storedScopes(runs));
     this.scopes = this.#scopes;
     this.#definitions = new EngineDefinitions({
@@ -391,6 +394,7 @@ export class Engine {
       retention: options.changeRetention,
     });
     this.#unwatchRecords = this.#records.watch(() => this.#delivery.wake());
+    this.#unwatchTriggers = watchTriggerEvents(this.triggers, this.#records);
     this.taskStore = this.#records.taskStore;
     const catalogue = options.workspaces;
     this.#askable = askable;
@@ -423,6 +427,7 @@ export class Engine {
       allowHttp: configuredMonitorUrl(this.#definitions.registry),
       registry: this.#definitions.registry,
       store: automations,
+      triggers,
     });
     this.authorization = authorizationOf(options);
     this.interactions = interactionsOf(
@@ -472,6 +477,8 @@ export class Engine {
       ...(this.worktrees === "" ? {} : { worktreeHome: this.worktrees }),
     });
     this.bindings = bindingsOf(options, {
+      acceptLaunch: (key, launch, signal) =>
+        this.#acceptMonitorLaunch(key, launch, signal),
       agents: this.agents,
       artifacts: this.artifacts,
       ...(catalogue === undefined ? {} : { catalogue }),
@@ -484,7 +491,32 @@ export class Engine {
     });
   }
 
+  async #acceptMonitorLaunch(
+    key: string,
+    launch: Launch,
+    signal?: AbortSignal
+  ): Promise<Launched<unknown> | undefined> {
+    if (this.#phase === "new") {
+      return undefined;
+    }
+    const launched = await startPending(this, key, launch, signal);
+    const monitorRunId = current.getStore()?.scope.id;
+    if (monitorRunId !== undefined) {
+      this.#monitorLaunches.set(monitorRunId, launched);
+    }
+    return launched;
+  }
+
+  takeMonitorLaunch(runId: string): Launched<unknown> | undefined {
+    const launched = this.#monitorLaunches.get(runId);
+    if (launched !== undefined) {
+      this.#monitorLaunches.delete(runId);
+    }
+    return launched;
+  }
+
   #removeRun(run: ExecutionRun): void {
+    this.#monitorLaunches.delete(run.id);
     if (run.kind !== "workflow") {
       return;
     }
@@ -999,7 +1031,9 @@ export class Engine {
     for (const scope of this.#scopes) {
       await close(() => this.#scopes.settle(scope.id, "cancelled"));
     }
+    this.#unwatchTriggers();
     this.#unwatchRecords();
+    this.#monitorLaunches.clear();
     await close(() => this.#records.close());
     await close(() => this.#runs.close());
     await close(() => this.triggers.close());

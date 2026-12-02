@@ -66,9 +66,12 @@ export type {
 } from "~/lib/runs/tasks";
 export type {
   MonitorEvent,
+  MonitorEventSink,
   MonitorFailure,
   MonitorFailureStage,
   MonitorState,
+  MonitorTransition,
+  MonitorTransitionResult,
   TriggerStore,
 } from "~/lib/schedule/store";
 export { MemoryTriggerStore } from "~/lib/schedule/store";

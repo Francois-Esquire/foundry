@@ -8,13 +8,16 @@ import type {
 } from "@foundry/scheduling";
 import { nextDue as nextOccurrence } from "@foundry/scheduling";
 import { z } from "zod";
+import { ambient } from "~/lib/async-context";
 import type { Engine } from "~/lib/engine";
 import type { ExecutionStatus } from "~/lib/executions/statuses";
 import type { Launched } from "~/lib/runs";
 import type { Launch } from "~/lib/runs/launch";
 import { isLaunch } from "~/lib/runs/launch";
-import { recordMonitorFailure } from "~/lib/schedule/monitor";
-import type { TriggerStore } from "~/lib/schedule/store";
+import {
+  completeMonitorLaunch,
+  failMonitor,
+} from "~/lib/schedule/monitor-state";
 import type {
   CalendarSlot,
   Schedule,
@@ -188,7 +191,8 @@ export type ScheduledEngine = Pick<
   | "launch"
   | "schedules"
   | "triggers"
->;
+> &
+  Partial<Pick<Engine, "takeMonitorLaunch">>;
 
 export async function startScheduled(
   engine: ScheduledEngine,
@@ -215,43 +219,34 @@ export function pendingOf(
     : undefined;
 }
 
-async function acknowledgePendingLaunch(
-  triggers: TriggerStore,
-  key: string
-): Promise<void> {
-  const state = await triggers.monitorState(key);
-  if (state?.failure?.stage === "launch") {
-    await triggers.saveMonitorState(key, { observed: state.observed });
-    return;
-  }
-  await triggers.clearPendingLaunch(key);
-}
-
 export async function startPending(
   engine: ScheduledEngine,
   key: string,
-  launch: Launch
+  launch: Launch,
+  signal?: AbortSignal
 ): Promise<Launched<unknown>> {
+  signal?.throwIfAborted();
   if (!engine.has(launch.workflow)) {
-    await engine.triggers.clearPendingLaunch(key);
     const error = new Error(
       `${key}: launch target "${launch.workflow}" is not registered`
     );
-    await recordMonitorFailure(engine.triggers, key, "launch", error).catch(
-      () => undefined
-    );
+    await failMonitor(engine.triggers, key, "launch", error, {
+      clearPending: true,
+      signal,
+    });
     throw error;
   }
   let started: Launched<unknown>;
   try {
-    started = await engine.launch(launch.workflow, launch.input, key);
-  } catch (error) {
-    await recordMonitorFailure(engine.triggers, key, "launch", error).catch(
-      () => undefined
+    started = await ambient.callingRun.exit(() =>
+      engine.launch(launch.workflow, launch.input, key)
     );
+  } catch (error) {
+    signal?.throwIfAborted();
+    await failMonitor(engine.triggers, key, "launch", error, { signal });
     throw error;
   }
-  await acknowledgePendingLaunch(engine.triggers, key);
+  await completeMonitorLaunch(engine.triggers, key);
   return started;
 }
 
@@ -266,12 +261,12 @@ export async function rollSchedule(
     started = await startScheduled(engine, schedule);
   } catch (error) {
     if (schedule.kind === "monitor") {
-      await recordMonitorFailure(
-        engine.triggers,
-        schedule.key,
-        "launch",
-        error
-      ).catch(() => undefined);
+      await failMonitor(engine.triggers, schedule.key, "launch", error, {
+        onStorageError: (saving) =>
+          print(
+            `[schedule] ${schedule.key} failure was not kept: ${String(saving)}`
+          ),
+      });
     }
     throw error;
   }
@@ -280,19 +275,16 @@ export async function rollSchedule(
     detected = await started.result;
   } catch (error) {
     if (schedule.kind === "monitor") {
-      const state = await engine.triggers
-        .monitorState(schedule.key)
-        .catch(() => undefined);
-      if (state?.pending !== undefined && state.failure?.stage === "poll") {
-        const launched = await startPending(
-          engine,
-          schedule.key,
-          state.pending
-        );
-        await launched.result;
+      const launched = engine.takeMonitorLaunch?.(started.id);
+      if (launched !== undefined) {
+        await launched.result.catch(() => undefined);
       }
     }
     throw error;
+  }
+  if (schedule.kind === "monitor" && engine.takeMonitorLaunch !== undefined) {
+    const launched = engine.takeMonitorLaunch(started.id);
+    return { value: launched === undefined ? detected : await launched.result };
   }
   const launch = pendingOf(schedule, detected);
   if (launch === undefined) {

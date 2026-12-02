@@ -14,8 +14,7 @@ import type { Bindings, HostBindings } from "~/lib/definitions/bindings";
 import type { AgentLike } from "~/lib/definitions/types";
 import type { EngineOptions } from "~/lib/engine";
 import type { WorkspaceRecords } from "~/lib/events/records";
-import { MemoryWorkspaceRecords } from "~/lib/events/records";
-import { MONITORS, sourceKey } from "~/lib/events/source";
+import { MONITORS_KEY } from "~/lib/events/source";
 import type { Executions } from "~/lib/executions";
 import type { ExecutionStore } from "~/lib/executions/store";
 import { MemoryExecutionStore } from "~/lib/executions/store";
@@ -35,7 +34,7 @@ import type { RunStore } from "~/lib/runs/store";
 import { MemoryRunStore } from "~/lib/runs/store";
 import type { HarnessActivities } from "~/lib/sandbox/activities";
 import { HarnessInteractions } from "~/lib/sandbox/interactions";
-import type { MonitorEvent, TriggerStore } from "~/lib/schedule/store";
+import type { TriggerStore } from "~/lib/schedule/store";
 import { MemoryTriggerStore } from "~/lib/schedule/store";
 import { createLog } from "~/lib/shared/log";
 import type { UsageLedger } from "~/lib/usage";
@@ -79,32 +78,29 @@ export function sessionListing(
   return outlives ? { stamps: "unavailable" } : {};
 }
 
-const MONITORS_KEY = sourceKey(MONITORS) ?? "monitors";
+export function watchTriggerEvents(
+  triggers: TriggerStore,
+  records: WorkspaceRecords
+): () => void {
+  return (
+    triggers.observeEvents?.((events) =>
+      records.record(MONITORS_KEY, events)
+    ) ?? (() => undefined)
+  );
+}
 
-export function storesOf(
-  options: EngineOptions,
-  records?: WorkspaceRecords
-): {
+export function storesOf(options: EngineOptions): {
   readonly automations: AutomationStore;
   readonly executions: ExecutionStore;
   readonly runs: RunStore;
   readonly triggers: TriggerStore;
   readonly usage: UsageStore;
 } {
-  const onMonitorEvents =
-    records instanceof MemoryWorkspaceRecords
-      ? (events: readonly MonitorEvent[]) =>
-          records.record(MONITORS_KEY, events)
-      : undefined;
   return {
     automations: options.automationStore ?? new MemoryAutomationStore(),
     executions: options.executionStore ?? new MemoryExecutionStore(),
     runs: options.runs ?? new MemoryRunStore(),
-    triggers:
-      options.triggers ??
-      new MemoryTriggerStore(
-        onMonitorEvents === undefined ? {} : { onEvents: onMonitorEvents }
-      ),
+    triggers: options.triggers ?? new MemoryTriggerStore(),
     usage: options.usageStore ?? new MemoryUsageStore(),
   };
 }
@@ -236,6 +232,7 @@ export function agentsOf(
 export function bindingsOf(
   options: EngineOptions,
   parts: {
+    readonly acceptLaunch?: HostBindings["acceptLaunch"];
     readonly agents: AgentsManager;
     readonly artifacts: ArtifactsManager;
     readonly catalogue?: HostBindings["catalogue"];
@@ -288,6 +285,9 @@ export function bindingsOf(
       });
     },
     host: {
+      ...(parts.acceptLaunch === undefined
+        ? {}
+        : { acceptLaunch: parts.acceptLaunch }),
       ...(parts.catalogue === undefined ? {} : { catalogue: parts.catalogue }),
       triggers: parts.triggers,
     },
