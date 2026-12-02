@@ -1,6 +1,8 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
+import { inList } from "~/database/lists";
 import { marblesWorkspaces } from "~/database/tables";
 import type { StoreDatabase } from "~/database/types";
+import { ancestorRootsOf } from "~/lib/events/orbit";
 import type { Workspace, WorkspaceRecord } from "~/state/workspace";
 
 export interface TouchOptions {
@@ -76,6 +78,25 @@ export class WorkspaceRegistry {
     return record !== undefined && this.#counts(record)
       ? registered(record)
       : undefined;
+  }
+
+  async ancestorsOf(
+    root: string
+  ): Promise<readonly Pick<WorkspaceRecord, "id" | "root">[]> {
+    const ancestors = ancestorRootsOf(root);
+    if (ancestors === undefined || ancestors.roots.length === 0) {
+      return [];
+    }
+    const condition =
+      ancestors.kind === "posix"
+        ? inList(marblesWorkspaces.root, ancestors.roots)
+        : sql`lower(replace(${marblesWorkspaces.root}, '\\', '/')) in (select value from json_each(${JSON.stringify(ancestors.roots)}))`;
+    const records = await this.#database
+      .select({ id: marblesWorkspaces.id, root: marblesWorkspaces.root })
+      .from(marblesWorkspaces)
+      .where(condition)
+      .orderBy(asc(marblesWorkspaces.id));
+    return records.filter((record) => this.#counts(record));
   }
 
   async list(): Promise<readonly WorkspaceRecord[]> {

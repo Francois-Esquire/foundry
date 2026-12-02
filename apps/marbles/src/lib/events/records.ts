@@ -2,7 +2,7 @@ import { ownedWrite } from "@foundry/lib/plain-json";
 import type { TaskStore, TaskStoreWrite } from "@foundry/tasks";
 import { MemoryTaskStore } from "@foundry/tasks/store/memory";
 import type { ChangeLog, RecordedFact } from "~/lib/events/log";
-import { MemoryChangeLog } from "~/lib/events/log";
+import { linkMemoryChangeLog, MemoryChangeLog } from "~/lib/events/log";
 import { sourceKey, TASKS } from "~/lib/events/source";
 import { callingRun } from "~/lib/runs/calling";
 import { current } from "~/lib/runs/scope";
@@ -48,7 +48,8 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
   constructor(options: { readonly workspaceId?: string } = {}) {
     const store = new MemoryTaskStore();
     const log = new MemoryChangeLog(options.workspaceId);
-    this.log = gated(log, this.#gate, () => this.#listeners.emit());
+    this.log = gated(log, this.#gate);
+    linkMemoryChangeLog(this.log, log);
     const recorded =
       (target: TaskStore, into: RecordedFact[]) =>
       (owned: TaskStoreWrite): Promise<void> => {
@@ -120,29 +121,17 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
   }
 }
 
-function gated(
-  log: ChangeLog,
-  gate: RecordsGate,
-  onPropagated: () => void
-): ChangeLog {
+function gated(log: ChangeLog, gate: RecordsGate): ChangeLog {
   return {
     compact: (bound) => gate.run(() => log.compact(bound)),
     declare: (key, now, from) => gate.run(() => log.declare(key, now, from)),
     fail: (key, failure) => gate.run(() => log.fail(key, failure)),
-    hasInnerListener: (source) =>
-      gate.run(() => log.hasInnerListener?.(source) ?? Promise.resolve(false)),
     head: () => gate.run(() => log.head()),
     move: (key, move) => gate.run(() => log.move(key, move)),
     observers: () => gate.run(() => log.observers()),
+    propagate: (input) => gate.run(() => log.propagate(input)),
     read: (query) => gate.run(() => log.read(query)),
-    recordPropagated: (input) =>
-      gate.run(async () => {
-        const outcome = await log.recordPropagated(input);
-        if (!outcome.deduplicated) {
-          onPropagated();
-        }
-        return outcome;
-      }),
+    setRetention: (retention) => gate.run(() => log.setRetention(retention)),
     unstick: (key) => gate.run(() => log.unstick(key)),
   };
 }

@@ -35,12 +35,14 @@ import type {
   ObserverKey,
   ObserverMove,
   ObserverState,
-  PropagatedRecord,
+  PropagateOutcome,
 } from "~/lib/events/log";
 import {
+  APPEND_PRUNE_LIMIT,
   CHANGE_BATCH,
   CHANGE_RETENTION_MS,
   COMPACTION_STEP,
+  unretainedFactError,
 } from "~/lib/events/log";
 import type { ObserveOrigin, PropagateInput } from "~/lib/events/orbit";
 import { workspaceOf } from "~/lib/events/orbit";
@@ -62,10 +64,11 @@ function observerWhere(scope: string, key: ObserverKey) {
   );
 }
 
-async function hasInnerListenerIn(
+async function hasLiveInnerListenerIn(
   database: Pick<StoreDatabase, "select">,
   scope: string,
-  source: string
+  source: string,
+  seenSince: number
 ): Promise<boolean> {
   const [row] = await database
     .select({ name: marblesObservers.name })
@@ -74,7 +77,8 @@ async function hasInnerListenerIn(
       and(
         eq(marblesObservers.scope, scope),
         eq(marblesObservers.source, source),
-        inArray(marblesObservers.from, ["inner", "all"])
+        inArray(marblesObservers.from, ["inner", "all"]),
+        gte(marblesObservers.seenAt, seenSince)
       )
     )
     .limit(1);
@@ -125,6 +129,7 @@ async function removedOriginsIn(
 async function prunePropagations(
   transaction: ChangeTransaction,
   scope: string,
+  after: number,
   through: number,
   removedOrigins: ReadonlyMap<string, readonly number[]>
 ): Promise<void> {
@@ -133,6 +138,7 @@ async function prunePropagations(
     .where(
       and(
         eq(marblesPropagations.originScope, scope),
+        gt(marblesPropagations.originPosition, after),
         lte(marblesPropagations.originPosition, through),
         UNRETAINED_ELSEWHERE
       )
@@ -185,6 +191,9 @@ async function compactChanges(
     floor,
     head.compacted + (bound.limit ?? COMPACTION_STEP)
   );
+  if (window <= head.compacted) {
+    return { done: true, removed: 0 };
+  }
   const [young] = await transaction
     .select({ position: min(marblesChanges.position) })
     .from(marblesChanges)
@@ -227,7 +236,13 @@ async function compactChanges(
       set: { compacted: through },
       target: marblesChangeLogs.scope,
     });
-  await prunePropagations(transaction, scope, through, removedOrigins);
+  await prunePropagations(
+    transaction,
+    scope,
+    head.compacted,
+    through,
+    removedOrigins
+  );
   return {
     done: through < window || window === floor,
     removed: (removed as { readonly rowsAffected: number }).rowsAffected,
@@ -252,11 +267,22 @@ async function advanceLogPosition(
   return counter?.position ?? count;
 }
 
-async function recordPropagatedInTransaction(
+async function propagateInTransaction(
   transaction: ChangeTransaction,
   scope: string,
   input: PropagateInput
-): Promise<PropagatedRecord> {
+): Promise<PropagateOutcome> {
+  const source = await counterOf(transaction, input.fromWorkspace.id);
+  if (input.fromPosition <= source.compacted) {
+    throw unretainedFactError(input.fromWorkspace.id, input.fromPosition);
+  }
+  const target = await counterOf(transaction, scope);
+  const bound = input.recordedAt - target.retention;
+  if (
+    !(await hasLiveInnerListenerIn(transaction, scope, input.source, bound))
+  ) {
+    return { kind: "no-listener" };
+  }
   const fact = structuredClone(input.fact);
   const nextPosition = sql<number>`coalesce((select ${marblesChangeLogs.position} from ${marblesChangeLogs} where ${marblesChangeLogs.scope} = ${scope}), 0) + 1`;
   const [claimed] = await transaction
@@ -284,14 +310,18 @@ async function recordPropagatedInTransaction(
       type: fact.type,
     });
     await advanceLogPosition(transaction, scope, 1);
-    const bound = input.recordedAt - CHANGE_RETENTION_MS;
     await compactChanges(transaction, scope, {
       before: bound,
+      limit: APPEND_PRUNE_LIMIT,
       now: input.recordedAt,
       registered: [],
       seenSince: bound,
     });
-    return { deduplicated: false, position: claimed.position };
+    return {
+      deduplicated: false,
+      kind: "propagated",
+      position: claimed.position,
+    };
   }
   const [existing] = await transaction
     .select({ position: marblesPropagations.position })
@@ -308,39 +338,11 @@ async function recordPropagatedInTransaction(
       `propagated fact ${input.origin.workspace.id}:${String(input.origin.position)} conflicted without a propagation record`
     );
   }
-  return { deduplicated: true, position: existing.position };
-}
-
-export type PropagateChangeOutcome =
-  | ({ readonly kind: "recorded" } & PropagatedRecord)
-  | { readonly kind: "no-listener" };
-
-export async function propagateChange(
-  database: StoreDatabase,
-  scope: string,
-  input: PropagateInput
-): Promise<PropagateChangeOutcome> {
-  return await database.transaction(async (transaction) => {
-    if (!(await hasInnerListenerIn(transaction, scope, input.source))) {
-      return { kind: "no-listener" };
-    }
-    const recorded = await recordPropagatedInTransaction(
-      transaction,
-      scope,
-      input
-    );
-    return { ...recorded, kind: "recorded" };
-  });
-}
-
-async function recordPropagatedChange(
-  database: StoreDatabase,
-  scope: string,
-  input: PropagateInput
-): Promise<PropagatedRecord> {
-  return await database.transaction((transaction) =>
-    recordPropagatedInTransaction(transaction, scope, input)
-  );
+  return {
+    deduplicated: true,
+    kind: "propagated",
+    position: existing.position,
+  };
 }
 
 export class ChangeRecorder {
@@ -483,7 +485,7 @@ export class DatabaseChangeLog implements ChangeLog {
   readonly #scope: string;
   readonly #owner: string;
 
-  constructor(database: StoreDatabase, scope: string, owner: string) {
+  constructor(database: StoreDatabase, scope: string, owner = "") {
     this.#database = database;
     this.#scope = scope;
     this.#owner = owner;
@@ -527,10 +529,6 @@ export class DatabaseChangeLog implements ChangeLog {
       }
       return stateOf(row);
     });
-  }
-
-  hasInnerListener(source: string): Promise<boolean> {
-    return hasInnerListenerIn(this.#database, this.#scope, source);
   }
 
   async fail(key: ObserverKey, failure: ObserverFailure): Promise<boolean> {
@@ -625,8 +623,20 @@ export class DatabaseChangeLog implements ChangeLog {
     }));
   }
 
-  recordPropagated(input: PropagateInput): Promise<PropagatedRecord> {
-    return recordPropagatedChange(this.#database, this.#scope, input);
+  propagate(input: PropagateInput): Promise<PropagateOutcome> {
+    return this.#database.transaction((transaction) =>
+      propagateInTransaction(transaction, this.#scope, input)
+    );
+  }
+
+  async setRetention(retention: number): Promise<void> {
+    await this.#database
+      .insert(marblesChangeLogs)
+      .values({ retention, scope: this.#scope })
+      .onConflictDoUpdate({
+        set: { retention },
+        target: marblesChangeLogs.scope,
+      });
   }
 
   #holds() {
@@ -701,15 +711,26 @@ export function changesAfter(
 export async function counterOf(
   database: Pick<StoreDatabase, "select">,
   scope: string
-): Promise<{ readonly compacted: number; readonly position: number }> {
+): Promise<{
+  readonly compacted: number;
+  readonly position: number;
+  readonly retention: number;
+}> {
   const [row] = await database
     .select({
       compacted: marblesChangeLogs.compacted,
       position: marblesChangeLogs.position,
+      retention: marblesChangeLogs.retention,
     })
     .from(marblesChangeLogs)
     .where(eq(marblesChangeLogs.scope, scope));
-  return row ?? { compacted: 0, position: 0 };
+  return row === undefined
+    ? { compacted: 0, position: 0, retention: CHANGE_RETENTION_MS }
+    : {
+        compacted: row.compacted,
+        position: row.position,
+        retention: row.retention ?? CHANGE_RETENTION_MS,
+      };
 }
 
 export async function readObservers(

@@ -194,11 +194,17 @@ export class Delivery {
       return;
     }
     if (this.#observers.length === 0) {
+      this.#phase = "starting";
+      await this.#records.log.setRetention(this.#retention);
+      if (this.#phase !== "starting") {
+        return;
+      }
       this.#phase = "compacting";
       this.#compactEvery();
       return;
     }
     this.#phase = "starting";
+    await this.#records.log.setRetention(this.#retention);
     await this.#declare();
     if (this.#phase === "starting") {
       this.#compactEvery();
@@ -594,6 +600,9 @@ export class Delivery {
   #contextFor(change: LoggedChange): ObserveContext {
     const propagated = change.origin !== undefined;
     const origin: FactOrigin = change.origin ?? {
+      ...(change.generation === undefined
+        ? {}
+        : { generation: change.generation }),
       position: change.position,
       workspace: this.#workspace,
     };
@@ -601,18 +610,33 @@ export class Delivery {
     const fromWorkspace: ObserveWorkspace = { ...this.#workspace };
     return {
       position: change.position,
-      propagate: () =>
-        this.#orbits.propagate({
+      propagate: () => {
+        if (this.#stopped.gaveUp) {
+          return Promise.reject(
+            new Error(
+              `cannot propagate change ${String(change.position)} from workspace ${fromWorkspace.id}: delivery has stopped`
+            )
+          );
+        }
+        return this.#orbits.propagate({
           fact: structuredClone(sourceFact),
+          ...(change.generation === undefined
+            ? {}
+            : { fromGeneration: change.generation }),
+          fromPosition: change.position,
           fromWorkspace,
           origin: {
+            ...(origin.generation === undefined
+              ? {}
+              : { generation: origin.generation }),
             position: origin.position,
             workspace: { ...origin.workspace },
           },
           recordedAt: this.#clock.now(),
           runId: change.runId,
           source: change.source,
-        }),
+        });
+      },
       propagated,
       runId: change.runId,
       source: change.source,

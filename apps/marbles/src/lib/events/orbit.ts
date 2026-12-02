@@ -1,4 +1,6 @@
 import type { ChangeLog } from "~/lib/events/log";
+import { MemoryOrbitNetwork } from "~/lib/events/log";
+import { EmitListeners } from "~/lib/events/records-gate";
 import type { Fact } from "~/lib/events/source";
 
 const OBSERVE_ORIGINS = ["local", "inner", "all"] as const;
@@ -19,6 +21,7 @@ export interface ObserveWorkspace {
 }
 
 export interface FactOrigin {
+  readonly generation?: string;
   readonly position: number;
   readonly workspace: ObserveWorkspace;
 }
@@ -46,6 +49,8 @@ export interface ObserveContext {
 
 export interface PropagateInput {
   readonly fact: Fact;
+  readonly fromGeneration?: string;
+  readonly fromPosition: number;
   readonly fromWorkspace: ObserveWorkspace;
   readonly origin: FactOrigin;
   readonly recordedAt: number;
@@ -139,6 +144,37 @@ function orbitSegments(root: string): readonly string[] | undefined {
   return undefined;
 }
 
+export function ancestorRootsOf(
+  root: string
+):
+  | { readonly kind: "posix" | "windows"; readonly roots: readonly string[] }
+  | undefined {
+  const segments = orbitSegments(root);
+  if (segments === undefined) {
+    return undefined;
+  }
+  const [head] = segments;
+  if (head === undefined) {
+    return undefined;
+  }
+  const kind: "posix" | "windows" = head === "/" ? "posix" : "windows";
+  const roots: string[] = [];
+  for (let depth = segments.length - 1; depth >= 1; depth -= 1) {
+    if (head === "/") {
+      roots.push(depth === 1 ? "/" : `/${segments.slice(1, depth).join("/")}`);
+    } else if (head === "//") {
+      roots.push(
+        depth === 1 ? "//" : `//${segments.slice(1, depth).join("/")}`
+      );
+    } else if (depth === 1) {
+      roots.push(`${head}/`, head);
+    } else {
+      roots.push(`${head}/${segments.slice(1, depth).join("/")}`);
+    }
+  }
+  return { kind, roots };
+}
+
 function isStrictAncestor(
   ancestor: readonly string[],
   child: readonly string[]
@@ -154,10 +190,10 @@ function isStrictAncestor(
   return true;
 }
 
-export function outerOrbitOf(
+export function outerOrbitOf<T extends ObserveWorkspace>(
   workspace: ObserveWorkspace,
-  candidates: readonly ObserveWorkspace[]
-): ObserveWorkspace | undefined {
+  candidates: readonly T[]
+): T | undefined {
   if (workspace.root === null) {
     return undefined;
   }
@@ -165,9 +201,7 @@ export function outerOrbitOf(
   if (target === undefined) {
     return undefined;
   }
-  let nearest:
-    | { readonly depth: number; readonly workspace: ObserveWorkspace }
-    | undefined;
+  let nearest: { readonly depth: number; readonly workspace: T } | undefined;
   for (const candidate of candidates) {
     if (candidate.id === workspace.id || candidate.root === null) {
       continue;
@@ -187,51 +221,70 @@ export function outerOrbitOf(
   return nearest?.workspace;
 }
 
+interface MemoryOrbitEntry extends ObserveWorkspace {
+  readonly log: ChangeLog;
+}
+
 export class MemoryOrbits implements Orbits {
-  readonly #entries = new Map<
-    string,
-    {
-      readonly log: ChangeLog;
-      readonly workspace: ObserveWorkspace;
-    }
-  >();
+  readonly #entries = new Map<string, MemoryOrbitEntry>();
+  readonly #listeners = new Map<string, EmitListeners>();
+  readonly #network = new MemoryOrbitNetwork();
 
   register(
     workspace: { readonly id: string; readonly root: string },
     log: ChangeLog
   ): () => void {
     const identity = workspaceOf(workspace.id, workspace.root);
-    this.#entries.set(identity.id, { log, workspace: identity });
+    const previous = this.#entries.get(identity.id);
+    if (previous !== undefined && previous.log !== log) {
+      this.#network.detach(identity.id, previous.log);
+    }
+    this.#entries.set(identity.id, { ...identity, log });
+    this.#network.attach(identity.id, log);
     return () => {
-      this.unregister(identity.id);
+      if (this.#entries.get(identity.id)?.log === log) {
+        this.unregister(identity.id);
+      }
     };
   }
 
   unregister(workspaceId: string): void {
+    const entry = this.#entries.get(workspaceId);
+    if (entry === undefined) {
+      return;
+    }
     this.#entries.delete(workspaceId);
+    this.#network.detach(workspaceId, entry.log);
   }
 
   async propagate(input: PropagateInput): Promise<PropagateResult> {
-    const candidates = [...this.#entries.values()].map(
-      (item) => item.workspace
-    );
-    const target = outerOrbitOf(input.fromWorkspace, candidates);
+    const target = outerOrbitOf(input.fromWorkspace, [
+      ...this.#entries.values(),
+    ]);
     if (target === undefined) {
       return { propagated: false, reason: "no-outer-orbit" };
     }
-    const entry = this.#entries.get(target.id);
-    if (entry === undefined) {
-      return { propagated: false, reason: "no-outer-orbit" };
-    }
-    if (!(await entry.log.hasInnerListener?.(input.source))) {
+    const outcome = await target.log.propagate(input);
+    if (outcome.kind === "no-listener") {
       return { propagated: false, reason: "no-listener" };
     }
-    const outcome = await entry.log.recordPropagated(input);
+    if (!outcome.deduplicated) {
+      this.#listeners.get(target.id)?.emit();
+    }
     return {
       deduplicated: outcome.deduplicated,
       position: outcome.position,
       propagated: true,
-      target: { ...target },
+      target: workspaceOf(target.id, target.root),
     };
+  }
+
+  watch(scope: string, listener: () => void): () => void {
+    let listeners = this.#listeners.get(scope);
+    if (listeners === undefined) {
+      listeners = new EmitListeners();
+      this.#listeners.set(scope, listeners);
+    }
+    return listeners.add(listener);
   }
 }

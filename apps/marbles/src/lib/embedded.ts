@@ -86,7 +86,7 @@ export type {
   ObserverKey,
   ObserverMove,
   ObserverState,
-  PropagatedRecord,
+  PropagateOutcome,
 } from "./events/log";
 export { MemoryChangeLog } from "./events/log";
 export type {

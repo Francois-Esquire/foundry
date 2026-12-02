@@ -7,15 +7,19 @@ import {
   text,
 } from "drizzle-orm/sqlite-core";
 
-export const marblesWorkspaces = sqliteTable("marbles_workspaces", {
-  config: text(),
-  cwd: text(),
-  firstSeen: text("first_seen").notNull(),
-  hosted: integer({ mode: "boolean" }).notNull().default(false),
-  id: text().primaryKey(),
-  lastSeen: text("last_seen").notNull(),
-  root: text().notNull(),
-});
+export const marblesWorkspaces = sqliteTable(
+  "marbles_workspaces",
+  {
+    config: text(),
+    cwd: text(),
+    firstSeen: text("first_seen").notNull(),
+    hosted: integer({ mode: "boolean" }).notNull().default(false),
+    id: text().primaryKey(),
+    lastSeen: text("last_seen").notNull(),
+    root: text().notNull(),
+  },
+  (table) => [index("marbles_workspaces_root").on(table.root)]
+);
 
 export const marblesChanges = sqliteTable(
   "marbles_changes",
@@ -67,6 +71,7 @@ export const marblesPropagations = sqliteTable(
 export const marblesChangeLogs = sqliteTable("marbles_change_logs", {
   compacted: integer().notNull().default(0),
   position: integer().notNull().default(0),
+  retention: integer(),
   scope: text().primaryKey(),
 });
 
@@ -93,7 +98,8 @@ export const marblesObservers = sqliteTable(
     index("marbles_observers_scope_source_from").on(
       table.scope,
       table.source,
-      table.from
+      table.from,
+      table.seenAt
     ),
   ]
 );

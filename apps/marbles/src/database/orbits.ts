@@ -1,5 +1,5 @@
 import { asBusy } from "~/database/busy";
-import { propagateChange } from "~/database/changes";
+import { DatabaseChangeLog } from "~/database/changes";
 import type { StoreDatabase } from "~/database/types";
 import { WorkspaceRegistry } from "~/database/workspaces";
 import type {
@@ -32,14 +32,21 @@ export class DatabaseOrbits implements Orbits {
 
   propagate(input: PropagateInput): Promise<PropagateResult> {
     return asBusy(async () => {
-      const workspaces = (await this.#registry.list()).map((record) =>
-        workspaceOf(record.id, record.root)
+      const ancestors =
+        input.fromWorkspace.root === null
+          ? []
+          : await this.#registry.ancestorsOf(input.fromWorkspace.root);
+      const target = outerOrbitOf(
+        input.fromWorkspace,
+        ancestors.map((record) => workspaceOf(record.id, record.root))
       );
-      const target = outerOrbitOf(input.fromWorkspace, workspaces);
       if (target === undefined) {
         return { propagated: false, reason: "no-outer-orbit" };
       }
-      const outcome = await propagateChange(this.#database, target.id, input);
+      const outcome = await new DatabaseChangeLog(
+        this.#database,
+        target.id
+      ).propagate(input);
       if (outcome.kind === "no-listener") {
         return { propagated: false, reason: "no-listener" };
       }

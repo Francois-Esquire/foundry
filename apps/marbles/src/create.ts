@@ -39,6 +39,7 @@ import type { WorkspaceDatabase } from "~/database/managed";
 import { defaultWorkspaceDatabase } from "~/database/managed";
 import type { StoreDatabase } from "~/database/open";
 import { providerStoreForState, readAutomations } from "~/database/open";
+import { DatabaseOrbits } from "~/database/orbits";
 import { DatabaseProviderStore } from "~/database/providers";
 import type { WorkspaceStores } from "~/database/stores";
 import { assembleSqliteWorkspaceStores } from "~/database/stores";
@@ -73,7 +74,7 @@ import type { EngineOptions } from "~/lib/engine";
 import { Engine } from "~/lib/engine";
 import type { Orbits } from "~/lib/events/orbit";
 import type { WorkspaceRecords } from "~/lib/events/records";
-import { causingRun } from "~/lib/events/records";
+import { causingRun, MemoryWorkspaceRecords } from "~/lib/events/records";
 import { sourceKey } from "~/lib/events/source";
 import type { PoolConfig } from "~/lib/executions/record";
 import type { ExecutionStore } from "~/lib/executions/store";
@@ -382,8 +383,24 @@ function recordsFor(
     ...(injected === undefined ? {} : injectedRecords(injected)),
     ...(orbits === undefined ? {} : { orbits }),
   };
+  let resolved: Pick<
+    EngineOptions,
+    | "activityStore"
+    | "authorizationStore"
+    | "automationStore"
+    | "executionStore"
+    | "orbits"
+    | "records"
+    | "recoveryLog"
+    | "runs"
+    | "sessions"
+    | "triggers"
+    | "usageStore"
+  > & {
+    readonly own?: WorkspaceDatabase;
+  };
   if (assembled !== undefined) {
-    return {
+    resolved = {
       activityStore: assembled.activities,
       authorizationStore: assembled.authorization,
       automationStore: assembled.automations,
@@ -397,29 +414,36 @@ function recordsFor(
       usageStore: assembled.usage,
       ...overrides,
     };
+  } else if (state === undefined) {
+    resolved = { sessions: new MemorySessionStore(), ...overrides };
+  } else {
+    const own = defaultWorkspaceDatabase(state, root, workspaceId);
+    resolved = {
+      activityStore: own.activityStore,
+      authorizationStore: own.authorizationStore,
+      automationStore: own.automations,
+      executionStore: own.executions,
+      orbits: own.orbits,
+      own,
+      records: own.records,
+      recoveryLog: own.recoveryLog,
+      runs: own.runs,
+      sessions: own.sessions,
+      triggers: own.triggers,
+      usageStore: own.usage,
+      ...overrides,
+    };
   }
-  if (injected !== undefined && state === undefined) {
-    return { sessions: new MemorySessionStore(), ...overrides };
+  if (
+    resolved.orbits instanceof DatabaseOrbits &&
+    (resolved.records === undefined ||
+      resolved.records instanceof MemoryWorkspaceRecords)
+  ) {
+    throw new Error(
+      "createEngine: DatabaseOrbits requires database-backed records; provide database, stateDir, or database-backed stores.records"
+    );
   }
-  if (state === undefined) {
-    return { sessions: new MemorySessionStore(), ...overrides };
-  }
-  const own = defaultWorkspaceDatabase(state, root, workspaceId);
-  return {
-    activityStore: own.activityStore,
-    authorizationStore: own.authorizationStore,
-    automationStore: own.automations,
-    executionStore: own.executions,
-    orbits: own.orbits,
-    own,
-    records: own.records,
-    recoveryLog: own.recoveryLog,
-    runs: own.runs,
-    sessions: own.sessions,
-    triggers: own.triggers,
-    usageStore: own.usage,
-    ...overrides,
-  };
+  return resolved;
 }
 
 function engineOver(

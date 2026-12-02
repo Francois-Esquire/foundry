@@ -468,17 +468,15 @@ class ManagedWorkspaceRecords implements WorkspaceRecords {
         this.#gate.run(async () => (await log()).declare(key, now, from)),
       fail: (key, failure) =>
         this.#gate.run(async () => (await log()).fail(key, failure)),
-      hasInnerListener: (source) =>
-        this.#gate.run(
-          async () => (await (await log()).hasInnerListener?.(source)) ?? false
-        ),
       head: () => this.#gate.run(async () => (await log()).head()),
       move: (key, move) =>
         this.#gate.run(async () => (await log()).move(key, move)),
       observers: () => this.#gate.run(async () => (await log()).observers()),
+      propagate: (input) =>
+        this.#gate.run(async () => (await log()).propagate(input)),
       read: (query) => this.#gate.run(async () => (await log()).read(query)),
-      recordPropagated: (input) =>
-        this.#gate.run(async () => (await log()).recordPropagated(input)),
+      setRetention: (retention) =>
+        this.#gate.run(async () => (await log()).setRetention(retention)),
       unstick: (key) => this.#gate.run(async () => (await log()).unstick(key)),
     };
     const store = async () => (await this.#records.get()).taskStore;
