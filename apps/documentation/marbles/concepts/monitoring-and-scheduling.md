@@ -99,8 +99,27 @@ when nothing relevant changed; filter them in the handler, as the
 `.request(init)` supplies request options or a function evaluated on every
 poll. A function can read the current token from the environment. Request
 options are not included in the monitor key or stored observation. Network
-errors and `401`/`403` fail the poll; other error statuses are observations
-the handler can inspect. Dry execution still performs monitor I/O.
+errors and any non-2xx HTTP status fail the poll, preserve the last good
+observation, and record the failure on the monitor without calling the handler.
+Add `.runOnHttpError()` to opt in to still running the handler on a non-2xx
+status (for example, to trigger a repair workflow); the handler receives the
+change with its `status` and `response`, while the poll is still recorded as
+failing. Dry execution still performs monitor I/O.
+
+## Monitor failures
+
+Every monitor failure is recorded on the monitor itself rather than swallowed:
+the failed stage (`poll`, `handler`, or `launch`), the last error message, the
+consecutive failure count, and the timestamp since when it has been failing.
+A poll or handler failure never advances the stored observation, so the last
+good state stays intact. The failure clears on the next good poll (or once a
+retried pending launch starts).
+
+Failing monitors surface in `marbles status`, the dashboard's Triggers panel
+and inspector, and MCP `get` (`resource: "workspace"`). Monitors also emit
+`monitor.failed` on each failed poll and `monitor.recovered` when a good poll
+follows a failure; subscribe with `observe(monitor, handler)` to alert or react
+automatically.
 
 ## Launch work from a change
 

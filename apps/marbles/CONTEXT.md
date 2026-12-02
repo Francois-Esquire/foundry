@@ -65,3 +65,18 @@ changed-file diff before disposal.
 The live execution state of an agent session (`idle`, `running`, `waiting`, or
 `closed`), distinct from durable session lifecycle status (`active`,
 `archived`, `error`).
+
+## Monitors
+
+**Monitor failure**:
+The recorded failing state of a monitor: its last error message, the failure
+stage (`poll`, `handler`, or `launch`), its consecutive failure count, and the
+timestamp when the current failing streak began. It is cleared by the next
+successful poll (or, for a launch failure, once the pending launch starts).
+
+**Monitor failure stage**:
+The phase of a monitor tick where a failure occurred: `poll` when reading files
+or fetching an HTTP source fails (including any non-2xx HTTP status), `handler`
+when the monitor callback throws or returns an invalid launch target, and
+`launch` when persisting or starting the returned target (or the monitor's own
+poll run) fails.

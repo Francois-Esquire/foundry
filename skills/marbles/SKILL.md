@@ -40,7 +40,7 @@ multi-step handoffs, approvals, sessions, sandboxes, or task/observer loops.
 5. **Triggers and observers react automatically.** Export `schedule(...)`,
    `monitor(...)`, and `observe(...)` to drive work on a clock, on file/HTTP
    changes, or on workspace events (`workflow`, `run`, `agent`, `artifact`,
-   `sandbox`, `workspace`, `tasks`). `observe` handlers run lightweight by
+   `sandbox`, `workspace`, `tasks`, `monitor`). `observe` handlers run lightweight by
    default (`run.id === null`) — call `durable(...)` or `run.invoke(...)` /
    `run.enqueue(...)` inside an observer when you want durable execution.
 

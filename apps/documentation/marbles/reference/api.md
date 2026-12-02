@@ -43,7 +43,7 @@ import {
 | `step` | `step(name?).describe(text).input(s).output(s).config(c).do(fn)` | One piece of work. |
 | `workflow` | `workflow(name?, tree)`, `workflow(name?, () => tree)`, `workflow(name?).input(s).do(fn)` | A named tree of steps and nested workflows. |
 | `schedule` | `schedule(target).at(slot)` or `.every(interval)` | Runs a step or workflow on a clock. |
-| `monitor` | `monitor(source).name?(key).request?(init).every?(interval).do(fn)` | Runs when files or an HTTP response change. |
+| `monitor` | `monitor(source).name?(key).request?(init).runOnHttpError?(enabled?).every?(interval).do(fn)` | Runs when files or an HTTP response change. |
 | `defineConfig` | `export default defineConfig({ pools, pool })` | Pool limits and routing for this source file. |
 
 Steps, workflows, and triggers register as modules load. Exports are optional
@@ -720,10 +720,14 @@ monitor("https://tracker.example.com/latest")
 - **`.request(init)`** is for an HTTP source only (a glob throws at load):
   a `RequestInit` without `signal`, or a function returning one, sync or
   async, called at every poll. It is never part of the key, the stored
-  state, `list`, or the feed. A `401` or `403` fails the
-  poll and logs the status and the URL, never what was sent; any other
-  status is a reading, so a move to `404` or `500` is a change. A network
-  error fails the poll and keeps the last state.
+  state, `list`, or the feed. Any non-2xx HTTP status or network error fails
+  the poll, keeps the last good state, and records the failure on the monitor
+  (`401` and `403` include a credentials hint and never log what was sent).
+- **`.runOnHttpError(enabled?)`** is for an HTTP source only (a glob throws at
+  load; defaults to `true`). When enabled, a non-2xx HTTP status still delivers
+  the change with its real `status` and `response` to `.do(fn)` (and launches
+  any locked node it returns), while still failing the poll and recording the
+  `poll` failure on the monitor until a `2xx` response succeeds.
 - **A handler that returns a locked node starts it**, attributed to the
   monitor: `ship({}, { task })` or `nightly({})`. Return a childless lock of a
   named definition. A bare definition is ignored; `undefined` launches
@@ -806,7 +810,7 @@ billing identity. It also exports these types:
 | Execution | `Context`, `Ask`, `Approval`, `Report`, `Stream`, `Run`, `Log`, `LogLevel` |
 | Commands | `CommandResult`, `Exec`, `ExecOptions` |
 | Queue | `QueueOptions` |
-| Triggers | `Schedule`, `ScheduleBuilder`, `MonitorBuilder`, `CalendarSlot`, `Weekday`, `Trigger`, `MonitorContext`, `MonitorHandler`, `Change`, `FileChange`, `HttpChange` |
+| Triggers | `Schedule`, `ScheduleBuilder`, `MonitorBuilder`, `CalendarSlot`, `Weekday`, `Trigger`, `MonitorContext`, `MonitorHandler`, `Change`, `FileChange`, `HttpChange`, `MonitorFailure`, `MonitorFailureStage`, `MonitorEvent` |
 | Usage | `Account`, `Snapshot`, `Identity`, `Limit`, `ProviderDetails`, `Window`, `SpendCap`, `Budget`, `Balance`, `CreditBalance`, `Headroom`, `Money`, `Credits`, `Duration`, `Span`, `Consumption`, `SessionConsumption`, `Quantities`, `Charge`, `QueryOptions`, `QueryAllOptions`, `DurationText`, `Usage` |
 
 The main entry also exports `prompt`, `Prompt`, `RenderedPrompt`,
@@ -886,9 +890,12 @@ artifactId, workspace }`, with the other workspace's id in `workspace`),
 `sandbox`
 (`sandbox.created`, `sandbox.started`, `sandbox.stopped`,
 `sandbox.failed`, `sandbox.destroyed`), `workspace` (`workspace.created`,
-`workspace.updated`, `workspace.entries.changed`, `workspace.removed`) and
+`workspace.updated`, `workspace.entries.changed`, `workspace.removed`),
 `agent`, for its sessions (`session.created`, `session.updated`,
-`session.messages.appended`). Every fact is `{ type, id, at, ... }` with
+`session.messages.appended`), and `monitor` (`monitor.failed` on each failed
+poll with `monitorKey`, `stage`, `error`, `count`, and `since`;
+`monitor.recovered` when a good poll follows a failure with `monitorKey`,
+`failures`, and `since`). Every fact is `{ type, id, at, ... }` with
 the ids of what it is about; read the object by id for anything more.
 `options.types` hands the observer only facts of those types. It returns
 the observer's identity, `{ kind: "observer", name, source }`. `marbles list`, MCP `get` (`resource: "workspace"`), and the engine's `describe()` list each declared

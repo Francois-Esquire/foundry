@@ -84,6 +84,7 @@ the source commits in the workspace, from the observer's first start on.
 | `agent` | `session.created`, `session.updated`, `session.messages.appended` |
 | `sandbox` | `sandbox.created`, `sandbox.started`, `sandbox.stopped`, `sandbox.failed`, `sandbox.destroyed` |
 | `workspace` | `workspace.created`, `workspace.updated`, `workspace.entries.changed`, `workspace.removed` |
+| `monitor` | `monitor.failed` (on each failed poll, with `monitorKey`, `stage`, `error`, `count`, `since`) and `monitor.recovered` (when a good poll follows a failure, with `monitorKey`, `failures`, `since`) |
 
 Every fact is `{ type, id, at, ... }` with the ids of what it is about, such
 as `runId` on a run fact. Read the object by id for anything more.

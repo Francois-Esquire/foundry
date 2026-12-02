@@ -352,10 +352,11 @@ export const docsWatch = monitor("docs/**/*.md")
     if (files?.modified.length) return release(); // returning a childless locked node launches it
   });
 
-// HTTP monitor (fires when response hash or non-2xx status changes)
+// HTTP monitor (non-2xx statuses fail the poll by default; add .runOnHttpError() to still run .do() on error statuses while keeping the failure visible)
 export const apiWatch = monitor("https://status.example.com/health")
   .name("api-health")
   .request(async () => ({ headers: { Authorization: `Bearer ${process.env.TOKEN}` } }))
+  .runOnHttpError()
   .every("5m")
   .do(({ change, response }) => {
     if (change.kind === "http" && response?.status !== 200) {
@@ -367,7 +368,7 @@ export const apiWatch = monitor("https://status.example.com/health")
 ### `observe`
 
 Subscribe to workspace events emitted by `workflow`, `run`, `agent`, `artifact`,
-`sandbox`, `workspace`, or `tasks`. Observers run lightweight by default
+`sandbox`, `workspace`, `tasks`, or `monitor` (`monitor.failed`, `monitor.recovered`). Observers run lightweight by default
 (`run.active === false`, `run.id === null`); call `durable(...)`, `run.invoke(...)`,
 or `run.enqueue(...)` inside an observer to start a durable run:
 
