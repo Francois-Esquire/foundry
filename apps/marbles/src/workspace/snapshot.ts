@@ -12,6 +12,7 @@ import type { ActivityRecord } from "~/lib/sandbox/activities";
 import { describeTrigger, nextDue } from "~/lib/schedule";
 import type { MonitorSpec } from "~/lib/schedule/monitor";
 import { describeMonitor } from "~/lib/schedule/monitor";
+import type { MonitorFailure } from "~/lib/schedule/store";
 import type { Schedule } from "~/lib/schedule/triggers";
 import type { RunUsageFact, UsageRecords } from "~/lib/usage";
 import type {
@@ -332,6 +333,99 @@ function nextDueAt(
   );
 }
 
+function triggerStatusOf(
+  kind: Schedule["kind"],
+  latest: RunRecord | undefined,
+  active: boolean,
+  failure: MonitorFailure | undefined
+): TriggerSnapshot["status"] {
+  if (active) {
+    return "running";
+  }
+  if (latest?.status === "failed" || failure !== undefined) {
+    return "failed";
+  }
+  return kind === "monitor" ? "watching" : "waiting";
+}
+
+function scheduleTriggerSnapshot(
+  schedule: Schedule,
+  sorted: readonly RunRecord[],
+  managed: ReadonlyMap<string, AutomationRecord>,
+  options: SnapshotOptions
+): TriggerSnapshot {
+  const automation = managed.get(schedule.key);
+  const latest = sorted.find(
+    (run) => run.extensions.triggerId === schedule.key
+  );
+  const active = sorted.some(
+    (run) => run.extensions.triggerId === schedule.key && isActive(run.status)
+  );
+  const failure =
+    schedule.kind === "monitor"
+      ? options.monitorFailures?.get(schedule.key)
+      : undefined;
+  const nextAt = nextDueAt(schedule, latest, options);
+  const monitor = options.monitors.get(schedule.key)?.source;
+  return {
+    ...(automation
+      ? {
+          lifetime: "durable" as const,
+          managed: true,
+          owner: automation.owner.agentId,
+        }
+      : {}),
+    configuration: json(
+      automation ?? {
+        input: schedule.input,
+        monitor,
+        trigger: schedule.trigger,
+      }
+    ),
+    description: automation
+      ? `${automation.workflow} · ${automation.source ? "change monitor" : "schedule"} · persists across sessions`
+      : description(schedule, monitor),
+    ...(failure === undefined ? {} : { failure }),
+    id: schedule.key,
+    kind: schedule.kind,
+    name: schedule.label,
+    ...(nextAt === undefined
+      ? {}
+      : { next: new Date(nextAt).toLocaleString(), nextAt }),
+    status: triggerStatusOf(schedule.kind, latest, active, failure),
+    targetId: automation?.workflow ?? schedule.workflow,
+  };
+}
+
+function pausedTriggerSnapshots(
+  managed: ReadonlyMap<string, AutomationRecord>,
+  failures: ReadonlyMap<string, MonitorFailure> | undefined
+): TriggerSnapshot[] {
+  const paused: TriggerSnapshot[] = [];
+  for (const automation of managed.values()) {
+    if (automation.enabled) {
+      continue;
+    }
+    const failure = automation.source
+      ? failures?.get(automation.id)
+      : undefined;
+    paused.push({
+      configuration: json(automation),
+      description: `${automation.workflow} · paused`,
+      ...(failure === undefined ? {} : { failure }),
+      id: automation.id,
+      kind: automation.source ? "monitor" : "schedule",
+      lifetime: "durable",
+      managed: true,
+      name: automation.key,
+      owner: automation.owner.agentId,
+      status: "paused",
+      targetId: automation.workflow,
+    });
+  }
+  return paused;
+}
+
 export interface OtherWorkspaces {
   readonly runs: readonly RunSnapshot[];
   readonly triggers: readonly TriggerSnapshot[];
@@ -345,6 +439,7 @@ export interface SnapshotOptions {
   readonly diagnostics?: readonly LogEntry[];
   readonly feed?: readonly FeedEntrySnapshot[];
   readonly live?: ReadonlyMap<string, readonly LiveWork[]>;
+  readonly monitorFailures?: ReadonlyMap<string, MonitorFailure>;
   readonly monitors: ReadonlyMap<string, { readonly source: MonitorSpec }>;
   readonly nextDue?: ReadonlyMap<string, number | null>;
   readonly now?: number;
@@ -428,69 +523,13 @@ export function dashboardSnapshot(
   const managed = new Map(
     (options.automations ?? []).map((record) => [record.id, record])
   );
-  const triggers = options.schedules.map((schedule): TriggerSnapshot => {
-    const automation = managed.get(schedule.key);
-    const latest = sorted.find(
-      (run) => run.extensions.triggerId === schedule.key
-    );
-    const active = sorted.some(
-      (run) => run.extensions.triggerId === schedule.key && isActive(run.status)
-    );
-    let status: TriggerSnapshot["status"] =
-      schedule.kind === "monitor" ? "watching" : "waiting";
-    if (latest?.status === "failed") {
-      status = "failed";
-    }
-    if (active) {
-      status = "running";
-    }
-    const nextAt = nextDueAt(schedule, latest, options);
-    return {
-      ...(automation
-        ? {
-            lifetime: "durable" as const,
-            managed: true,
-            owner: automation.owner.agentId,
-          }
-        : {}),
-      configuration: json(
-        automation ?? {
-          input: schedule.input,
-          monitor: options.monitors.get(schedule.key)?.source,
-          trigger: schedule.trigger,
-        }
-      ),
-      description: automation
-        ? `${automation.workflow} · ${automation.source ? "change monitor" : "schedule"} · persists across sessions`
-        : description(schedule, options.monitors.get(schedule.key)?.source),
-      id: schedule.key,
-      kind: schedule.kind,
-      name: schedule.label,
-      ...(nextAt === undefined
-        ? {}
-        : { next: new Date(nextAt).toLocaleString(), nextAt }),
-      status,
-      targetId: automation?.workflow ?? schedule.workflow,
-    };
-  });
-  for (const automation of managed.values()) {
-    if (automation.enabled) {
-      continue;
-    }
-    triggers.push({
-      configuration: json(automation),
-      description: `${automation.workflow} · paused`,
-      id: automation.id,
-      kind: automation.source ? "monitor" : "schedule",
-      lifetime: "durable",
-      managed: true,
-      name: automation.key,
-      owner: automation.owner.agentId,
-      status: "paused",
-      targetId: automation.workflow,
-    });
-  }
-  triggers.push(...(options.others?.triggers ?? []));
+  const triggers: TriggerSnapshot[] = [
+    ...options.schedules.map((schedule) =>
+      scheduleTriggerSnapshot(schedule, sorted, managed, options)
+    ),
+    ...pausedTriggerSnapshots(managed, options.monitorFailures),
+    ...(options.others?.triggers ?? []),
+  ];
   return {
     definitions: options.definitions.map((entry) => {
       const origin = catalogOrigin(

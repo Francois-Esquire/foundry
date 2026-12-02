@@ -20,6 +20,7 @@ import type { ObserverState } from "~/lib/events/log";
 import type { RecoveryReport } from "~/lib/recovery";
 import { TERMINAL_RUN_STATUSES } from "~/lib/runs/store";
 import { runSteps } from "~/lib/runs/trace";
+import type { MonitorFailure } from "~/lib/schedule/store";
 import type { ProcessStatus } from "~/process/instance";
 import { readProcess } from "~/process/instance";
 import type { WorkspaceRecord } from "~/state/workspace";
@@ -57,6 +58,7 @@ export interface WorkspaceStatus {
 }
 
 interface ScheduleStatus {
+  readonly failure?: MonitorFailure;
   readonly key: string;
   readonly kind: "monitor" | null;
   readonly lastFinish: string | null;
@@ -207,6 +209,7 @@ function readWorkspaceStatus(
 
 function scheduleStatus(stored: ScheduleSnapshot): ScheduleStatus {
   return {
+    ...(stored.failure === undefined ? {} : { failure: stored.failure }),
     key: stored.key,
     kind: stored.kind === "monitor" ? "monitor" : null,
     lastFinish: stored.lastSettledAt ?? null,

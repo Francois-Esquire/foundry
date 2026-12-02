@@ -45,6 +45,23 @@ function triggerRowId(trigger: TriggerSnapshot): string {
     : `trigger:${selectionKey(triggerSelection(trigger))}`;
 }
 
+function triggerDetail(trigger: TriggerSnapshot): string {
+  if (trigger.failure !== undefined) {
+    return `${trigger.failure.stage}: ${trigger.failure.error} · since ${trigger.failure.since}`;
+  }
+  return trigger.next ? `Next: ${trigger.next}` : trigger.description;
+}
+
+function triggerStatus(trigger: TriggerSnapshot) {
+  if (trigger.status === "failed" && trigger.failure !== undefined) {
+    return {
+      label: `failing ×${String(trigger.failure.count)}`,
+      tone: "error" as const,
+    };
+  }
+  return statusDisplay(trigger);
+}
+
 export function triggerRows(
   triggers: readonly TriggerSnapshot[],
   selected?: DashboardSelection
@@ -52,14 +69,14 @@ export function triggerRows(
   return triggers.map((trigger) => {
     const selection = triggerSelection(trigger);
     return {
-      detail: trigger.next ? `Next: ${trigger.next}` : trigger.description,
+      detail: triggerDetail(trigger),
       id: triggerRowId(trigger),
       key: selectionKey(selection),
       kind: trigger.kind,
       name: trigger.name,
       selected: selected?.kind === "trigger" && isSelected(trigger, selected),
       selection,
-      status: statusDisplay(trigger),
+      status: triggerStatus(trigger),
     };
   });
 }

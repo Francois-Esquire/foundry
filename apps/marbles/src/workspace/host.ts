@@ -9,6 +9,7 @@ import type { Engine } from "~/lib/engine";
 import type { FeedReader } from "~/lib/feed/read";
 import { runStoreEffect } from "~/lib/runs/records";
 import { rollSchedule } from "~/lib/schedule";
+import type { MonitorFailure } from "~/lib/schedule/store";
 import type { UsageRecords } from "~/lib/usage";
 import type {
   DispatchInfo,
@@ -321,6 +322,24 @@ async function readUsage(
   }
 }
 
+async function monitorFailures(
+  engine: Engine,
+  keys: readonly string[]
+): Promise<ReadonlyMap<string, MonitorFailure>> {
+  const failures = new Map<string, MonitorFailure>();
+  try {
+    for (const key of keys) {
+      const state = await engine.triggers.monitorState(key);
+      if (state?.failure !== undefined) {
+        failures.set(key, state.failure);
+      }
+    }
+  } catch {
+    return failures;
+  }
+  return failures;
+}
+
 async function nextDues(
   engine: Engine
 ): Promise<ReadonlyMap<string, number | null>> {
@@ -444,8 +463,11 @@ function hosted(
     },
     config,
     configPath,
-    describe(): Promise<WorkspaceConfig> {
-      return Promise.resolve({
+    async describe(): Promise<WorkspaceConfig> {
+      const failures = await monitorFailures(engine, [
+        ...catalog.monitors.keys(),
+      ]);
+      return {
         agents: [...catalog.agents.entries()].map(
           ([id, { model, provider }]) => ({
             id,
@@ -455,18 +477,22 @@ function hosted(
         ),
         definitions: dispatches.definitions(),
         monitors: [...catalog.monitors.values()].map(
-          ({ key, label, source, trigger }) => ({
-            key,
-            ...(label === undefined ? {} : { label }),
-            source,
-            trigger,
-          })
+          ({ key, label, source, trigger }) => {
+            const failure = failures.get(key);
+            return {
+              ...(failure === undefined ? {} : { failure }),
+              key,
+              ...(label === undefined ? {} : { label }),
+              source,
+              trigger,
+            };
+          }
         ),
         observers: catalog.observerEntries(),
         root: workspace.root,
         schedules: [...catalog.schedules.values()],
         source: config,
-      });
+      };
     },
     dispatchAgent: (options: DispatchOptions): Promise<DispatchInfo> =>
       dispatches.start(options),
@@ -519,14 +545,25 @@ function hosted(
         engine.scopes,
         elsewhere
       );
+      const schedules = await engine.schedules();
+      const automationList = await automations.list();
+      const monitorKeys = [
+        ...schedules
+          .filter((schedule) => schedule.kind === "monitor")
+          .map((schedule) => schedule.key),
+        ...automationList
+          .filter((record) => !record.enabled && record.source !== undefined)
+          .map((record) => record.id),
+      ];
       return dashboardSnapshot(records, {
         activities: activities.list(),
         automationErrors: await automations.errors(),
-        automations: await automations.list(),
+        automations: automationList,
         definitions: dispatches.definitions(),
         diagnostics: diagnostics.entries,
         feed: entries,
         live: work,
+        monitorFailures: await monitorFailures(engine, monitorKeys),
         monitors: engine.monitors(),
         nextDue: await nextDues(engine),
         now,
@@ -534,7 +571,7 @@ function hosted(
         questionOwners: await questionOwners(engine.sessions, entries, work),
         queued: engine.executions.list(),
         root: workspace.root,
-        schedules: await engine.schedules(),
+        schedules,
         setupLogs: diagnostics.setupEntries,
         startedAt,
         status: status(),

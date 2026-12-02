@@ -276,6 +276,14 @@ function triggerFacts(
           ?.name ?? trigger.targetId,
     },
     { key: "Status", value: trigger.status },
+    ...(trigger.failure
+      ? [
+          { key: "Failed stage", value: trigger.failure.stage },
+          { key: "Failures", value: String(trigger.failure.count) },
+          { key: "Failing since", value: trigger.failure.since },
+          { key: "Last error", value: trigger.failure.error },
+        ]
+      : []),
     ...(trigger.owner ? [{ key: "Owner", value: trigger.owner }] : []),
     ...(trigger.lifetime ? [{ key: "Lifetime", value: trigger.lifetime }] : []),
     { key: "Next", value: trigger.next ?? "Waiting for an event" },
