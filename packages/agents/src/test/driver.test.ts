@@ -201,11 +201,17 @@ describe.each(stores)("a native driver session on the %s store", (_, open) => {
     });
     const tests: HarnessActivity = {
       actions: ["stop"],
+      command: "bun test --token=private-cmd",
+      deadline: 1_700_000_900_000,
       id: "tests",
       kind: "task",
       lifetime: "session",
       nativeId: "native-tests",
+      prompt: "run suite secret=private-prompt",
+      schedule: "*/5 * * * *",
+      startedAt: 1_700_000_000_000,
       status: "running",
+      stop: { available: true },
       summary: "api_key=private-key",
       title: "Run tests token=private-token",
     };
@@ -214,6 +220,7 @@ describe.each(stores)("a native driver session on the %s store", (_, open) => {
       kind: "subagent",
       lifetime: "sandbox",
       status: "waiting",
+      stop: { available: false, reason: "password=private-stop cannot stop" },
       title: "Review",
     };
     const watcher: HarnessActivity = {
@@ -389,13 +396,19 @@ describe.each(stores)("a native driver session on the %s store", (_, open) => {
       {
         ...tests,
         agentId: "coder",
+        command: "bun test --token=[redacted]",
         harness: "native",
+        prompt: "run suite secret=[redacted]",
         revision: 1,
         sessionId: "host",
         summary: "api_key=[redacted]",
         title: "Run tests token=[redacted]",
       },
-      expect.objectContaining({ id: "review", revision: 1 }),
+      expect.objectContaining({
+        id: "review",
+        revision: 1,
+        stop: { available: false, reason: "password=[redacted] cannot stop" },
+      }),
       expect.objectContaining({ id: "watcher", revision: 1 }),
     ]);
     expect(afterFirst, "question outcomes").toEqual(
@@ -506,8 +519,13 @@ describe.each(stores)("a native driver session on the %s store", (_, open) => {
               toolName: "Write",
             })
           );
-          await options.onActivity({ ...tests, status: "complete" });
+          await options.onActivity({
+            ...tests,
+            endedAt: 1_700_000_123_000,
+            status: "complete",
+          });
           await options.onActivity(tests);
+          await options.onActivity(review);
           await options.onActivity({ ...watcher, status: "complete" });
           await options.onActivity(watcher);
           return [textDelta('{"age":3,"name":"Ada"}')];
@@ -584,6 +602,21 @@ describe.each(stores)("a native driver session on the %s store", (_, open) => {
       ["review", "waiting", 1],
       ["watcher", "running", 3],
     ]);
+    expect(
+      (await activitiesOf(store, "host")).find((event) => event.id === "tests")
+        ?.endedAt,
+      "endedAt persisted"
+    ).toBe(1_700_000_123_000);
+    expect(
+      activityEvents.filter((event) => event.id === "review"),
+      "reopened session re-emits unchanged active activity to host listener without duplicating store revision"
+    ).toHaveLength(2);
+    expect(
+      (await partsOf(store, "host")).filter(
+        (part) => part.type === "harness_activity" && part.event.id === "review"
+      ),
+      "unchanged active activity not duplicated in store"
+    ).toHaveLength(1);
 
     await expect(
       reopened.stopActivity?.("tests"),

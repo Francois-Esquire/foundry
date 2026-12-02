@@ -386,9 +386,21 @@ export function createDriverSession(
         event.harness === driver.id && lifetimes.includes(event.lifetime)
     )) {
       if (isActivityActive(activity)) {
-        await recordActivity({ ...activity, status: "unknown" }, undefined, {
-          expectedRevision: activity.revision,
-        });
+        await recordActivity(
+          {
+            ...activity,
+            actions: [],
+            status: "unknown",
+            stop: {
+              available: false,
+              reason: "Harness session is no longer attached.",
+            },
+          },
+          undefined,
+          {
+            expectedRevision: activity.revision,
+          }
+        );
       }
     }
   };
@@ -414,6 +426,7 @@ export function createDriverSession(
             );
             if (
               !(
+                activity?.stop?.available !== false &&
                 activity?.actions?.includes("stop") &&
                 isActivityActive(activity)
               )

@@ -29,13 +29,24 @@ const providerOptionsSchema = z.record(
 const toolEffectLocationSchema = z.enum(["runtime", "host", "executor"]);
 export type ToolEffectLocation = z.infer<typeof toolEffectLocationSchema>;
 
+const harnessActivityStopSchema = z.discriminatedUnion("available", [
+  z.object({ available: z.literal(true) }),
+  z.object({ available: z.literal(false), reason: z.string() }),
+]);
+
 const harnessActivitySchema = z.object({
   actions: z.array(z.literal("stop")).readonly().optional(),
+  command: z.string().optional(),
+  deadline: epochMs.optional(),
+  endedAt: epochMs.optional(),
   id: recordId,
   kind: z.enum(["subagent", "task", "watch", "schedule"]),
   lifetime: z.enum(["session", "sandbox"]),
   nativeId: z.string().optional(),
   parentId: z.string().optional(),
+  prompt: z.string().optional(),
+  schedule: z.string().optional(),
+  startedAt: epochMs.optional(),
   status: z.enum([
     "running",
     "waiting",
@@ -44,6 +55,7 @@ const harnessActivitySchema = z.object({
     "cancelled",
     "unknown",
   ]),
+  stop: harnessActivityStopSchema.optional(),
   summary: z.string().optional(),
   title: z.string(),
 });

@@ -34,6 +34,45 @@ export function isActivityActive(activity: HarnessActivityEvent): boolean {
 
 const activityWrites = new WeakMap<SessionStore, Map<string, Promise<void>>>();
 
+function preserveDurableActivity(
+  previous: HarnessActivityEvent | undefined,
+  sanitized: HarnessActivity,
+  expectedRevision: number | undefined
+): HarnessActivity {
+  if (
+    expectedRevision !== undefined ||
+    previous?.lifetime !== "sandbox" ||
+    sanitized.lifetime !== "session"
+  ) {
+    return sanitized;
+  }
+  return {
+    ...sanitized,
+    ...(sanitized.deadline === undefined && previous.deadline !== undefined
+      ? { deadline: previous.deadline }
+      : {}),
+    lifetime: "sandbox",
+    ...(previous.startedAt === undefined
+      ? {}
+      : { startedAt: previous.startedAt }),
+    ...(isActivityActive(previous) && sanitized.status === "unknown"
+      ? { status: previous.status }
+      : {}),
+  };
+}
+
+function skipExpectedRevision(
+  previous: HarnessActivityEvent | undefined,
+  expectedRevision: number | undefined
+): boolean {
+  return (
+    expectedRevision !== undefined &&
+    (previous === undefined ||
+      previous.revision !== expectedRevision ||
+      !isActivityActive(previous))
+  );
+}
+
 export function createHarnessActivityRecorder(settings: {
   agentId: string;
   harness: string;
@@ -51,48 +90,58 @@ export function createHarnessActivityRecorder(settings: {
   }
   const key = JSON.stringify([settings.sessionId, settings.harness]);
   const sharedWrites = writes;
+  const observed = new Set<string>();
+  const persistActivity = async (
+    activity: HarnessActivity,
+    options?: { readonly expectedRevision?: number }
+  ): Promise<HarnessActivityEvent | undefined> => {
+    const history = await listActiveRoleMessages(
+      settings.store,
+      settings.sessionId,
+      "system"
+    );
+    const previous = reduceHarnessActivities(history).find(
+      (candidate) =>
+        candidate.harness === settings.harness && candidate.id === activity.id
+    );
+    if (skipExpectedRevision(previous, options?.expectedRevision)) {
+      return;
+    }
+    if (previous && isLateProgress(previous, activity)) {
+      return;
+    }
+    const safe = preserveDurableActivity(
+      previous,
+      sanitizeActivity(activity),
+      options?.expectedRevision
+    );
+    if (previous && sameActivity(previous, safe)) {
+      if (!observed.has(activity.id) && isActivityActive(previous)) {
+        observed.add(activity.id);
+        await settings.onActivity?.(previous);
+        return previous;
+      }
+      return;
+    }
+    const event: HarnessActivityEvent = {
+      ...safe,
+      agentId: settings.agentId,
+      harness: settings.harness,
+      revision: (previous?.revision ?? 0) + 1,
+      sessionId: settings.sessionId,
+    };
+    await new Sessions({ store: settings.store }).appendMessage({
+      parts: [{ event, type: "harness_activity" }],
+      role: "system",
+      sessionId: settings.sessionId,
+    });
+    observed.add(activity.id);
+    await settings.onActivity?.(event);
+    return event;
+  };
   return (activity, options) => {
     const pending = sharedWrites.get(key) ?? Promise.resolve();
-    const write = pending.then(async () => {
-      const history = await listActiveRoleMessages(
-        settings.store,
-        settings.sessionId,
-        "system"
-      );
-      const previous = reduceHarnessActivities(history).find(
-        (candidate) =>
-          candidate.harness === settings.harness && candidate.id === activity.id
-      );
-      if (
-        options?.expectedRevision !== undefined &&
-        (previous === undefined ||
-          previous.revision !== options.expectedRevision ||
-          !isActivityActive(previous))
-      ) {
-        return;
-      }
-      if (previous && isLateProgress(previous, activity)) {
-        return;
-      }
-      const safe = sanitizeActivity(activity);
-      if (previous && sameActivity(previous, safe)) {
-        return;
-      }
-      const event: HarnessActivityEvent = {
-        ...safe,
-        agentId: settings.agentId,
-        harness: settings.harness,
-        revision: (previous?.revision ?? 0) + 1,
-        sessionId: settings.sessionId,
-      };
-      await new Sessions({ store: settings.store }).appendMessage({
-        parts: [{ event, type: "harness_activity" }],
-        role: "system",
-        sessionId: settings.sessionId,
-      });
-      await settings.onActivity?.(event);
-      return event;
-    });
+    const write = pending.then(() => persistActivity(activity, options));
     const settled = write.then(
       () => undefined,
       () => undefined
@@ -132,6 +181,30 @@ function sanitizeActivity(activity: HarnessActivity): HarnessActivity {
     ...(activity.nativeId === undefined ? {} : { nativeId: activity.nativeId }),
     ...(activity.parentId === undefined ? {} : { parentId: activity.parentId }),
     ...(activity.actions === undefined ? {} : { actions: activity.actions }),
+    ...(activity.command === undefined
+      ? {}
+      : { command: redactHarnessSummary(activity.command) }),
+    ...(activity.deadline === undefined ? {} : { deadline: activity.deadline }),
+    ...(activity.endedAt === undefined ? {} : { endedAt: activity.endedAt }),
+    ...(activity.prompt === undefined
+      ? {}
+      : { prompt: redactHarnessSummary(activity.prompt) }),
+    ...(activity.schedule === undefined
+      ? {}
+      : { schedule: redactHarnessSummary(activity.schedule) }),
+    ...(activity.startedAt === undefined
+      ? {}
+      : { startedAt: activity.startedAt }),
+    ...(activity.stop === undefined
+      ? {}
+      : {
+          stop: activity.stop.available
+            ? { available: true }
+            : {
+                available: false,
+                reason: redactHarnessSummary(activity.stop.reason),
+              },
+        }),
     ...(activity.summary === undefined
       ? {}
       : { summary: redactHarnessSummary(activity.summary) }),

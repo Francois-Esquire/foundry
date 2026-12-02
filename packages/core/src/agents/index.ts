@@ -3,6 +3,7 @@
 export type {
   HarnessActivity,
   HarnessActivityEvent,
+  HarnessActivityStop,
   HarnessToolEvent,
 } from "./activity";
 export type { AgentPresetIdentity, AgentSource, AgentSpec } from "./agent";
