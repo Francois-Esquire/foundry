@@ -124,7 +124,10 @@ observe(
 Workspaces on the same machine form **orbits** by directory containment: a
 workspace's **outer orbit** is the nearest registered workspace whose root is a
 strict ancestor directory of its own root (for example, `~/code` is the outer
-orbit of `~/code/my-repo`). A registered workspace excluded by the
+orbit of `~/code/my-repo`). Path matching is case-sensitive on POSIX roots and
+case-insensitive on Windows drive and UNC roots (normalizing separators and
+ignoring trailing separators) while preserving each workspace's original stored
+root on `context.workspace`. A registered workspace excluded by the
 state-directory acceptance check (such as one whose state directory is a symlink
 outside the state root) is skipped, so propagation resolves to the next accepted
 ancestor. A workspace with no accepted registered ancestor has no outer orbit.

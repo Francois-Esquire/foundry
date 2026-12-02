@@ -1,5 +1,4 @@
 import { and, asc, eq, sql } from "drizzle-orm";
-import { inList } from "~/database/lists";
 import { marblesWorkspaces } from "~/database/tables";
 import type { StoreDatabase } from "~/database/types";
 import { ancestorRootsOf } from "~/lib/events/orbit";
@@ -87,10 +86,11 @@ export class WorkspaceRegistry {
     if (ancestors === undefined || ancestors.roots.length === 0) {
       return [];
     }
-    const condition =
+    const normalizedRoot =
       ancestors.kind === "posix"
-        ? inList(marblesWorkspaces.root, ancestors.roots)
-        : sql`lower(replace(${marblesWorkspaces.root}, '\\', '/')) in (select value from json_each(${JSON.stringify(ancestors.roots)}))`;
+        ? sql`case when rtrim(${marblesWorkspaces.root}, '/') = '' and substr(${marblesWorkspaces.root}, 1, 1) = '/' then '/' else rtrim(${marblesWorkspaces.root}, '/') end`
+        : sql`rtrim(lower(replace(${marblesWorkspaces.root}, '\\', '/')), '/')`;
+    const condition = sql`${normalizedRoot} in (select value from json_each(${JSON.stringify(ancestors.roots)}))`;
     const records = await this.#database
       .select({ id: marblesWorkspaces.id, root: marblesWorkspaces.root })
       .from(marblesWorkspaces)

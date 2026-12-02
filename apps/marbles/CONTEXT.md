@@ -72,8 +72,11 @@ The live execution state of an agent session (`idle`, `running`, `waiting`, or
 A registered workspace positioned in a containment hierarchy defined by
 workspace root directories. A workspace's **outer orbit** is the nearest
 registered workspace whose root is a strict ancestor directory of its own root;
-a workspace with no registered ancestor has no outer orbit. Workspaces nested
-beneath a workspace's root are its **inner orbits**.
+a workspace with no registered ancestor has no outer orbit. Path containment is
+case-sensitive on POSIX roots and case-insensitive on Windows drive and UNC
+roots (normalizing separators and ignoring trailing separators) while preserving
+each workspace's original stored root. Workspaces nested beneath a workspace's
+root are its **inner orbits**.
 
 **Origin workspace**:
 The workspace where a change fact was originally committed. For a local fact it

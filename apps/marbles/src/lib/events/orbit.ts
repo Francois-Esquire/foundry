@@ -129,14 +129,14 @@ function orbitSegments(root: string): readonly string[] | undefined {
     return ["/", ...parts];
   }
   if (WINDOWS_DRIVE_PATH.test(root)) {
-    const normalized = root.replace(BACKSLASH, "/");
-    const drive = normalized.slice(0, 2).toLowerCase();
+    const normalized = root.replace(BACKSLASH, "/").toLowerCase();
+    const drive = normalized.slice(0, 2);
     const rest = normalized.slice(2).replace(TRAILING_POSIX_SEPARATORS, "");
     const parts = rest === "" ? [] : collapseSegments(rest.slice(1).split("/"));
     return [drive, ...parts];
   }
   if (root.startsWith("\\\\")) {
-    const normalized = root.replace(BACKSLASH, "/");
+    const normalized = root.replace(BACKSLASH, "/").toLowerCase();
     const rest = normalized.slice(2).replace(TRAILING_POSIX_SEPARATORS, "");
     const parts = rest === "" ? [] : collapseSegments(rest.split("/"));
     return ["//", ...parts];

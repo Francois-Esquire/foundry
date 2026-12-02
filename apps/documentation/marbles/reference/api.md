@@ -962,8 +962,11 @@ fact's monotonic position in the receiving workspace's change log (not the
 origin log's position, which is kept internally for deduplication and not
 exposed on `context`). Calling `await context.propagate()` appends the fact one orbit outward—to the
 nearest registered workspace whose root is a strict ancestor of this workspace's
-root, skipping any workspace excluded by the state-directory acceptance
-check—with the origin workspace preserved, only when that nearest outer
+root (case-sensitive for POSIX roots, case-insensitive with normalized
+separators and ignored trailing separators for Windows drive and UNC roots,
+preserving the original stored root in `context.workspace`), skipping any
+workspace excluded by the state-directory acceptance check—with the origin
+workspace preserved, only when that nearest outer
 workspace has at least one live observer opted in via `{ from: "inner" }` or
 `{ from: "all" }` for that source (`seenAt` within the target log's retention
 window, the same liveness rule compaction uses). If the nearest outer workspace
@@ -971,8 +974,11 @@ has no live opted-in listener for that source (including when it has never been
 hosted, declares only local observers, or removed its listener longer ago than
 the target log's retention window), `propagate()` appends nothing and resolves
 to `{ propagated: false, reason: "no-listener" }` without skipping to a farther
-ancestor. With no outer orbit, it resolves to
-`{ propagated: false, reason: "no-outer-orbit" }`. Propagation requires the row
+ancestor. With no outer orbit—including when a host overrides `records` without
+also supplying `orbits`, in which case automatically assembled database orbits
+are not attached—it resolves to
+`{ propagated: false, reason: "no-outer-orbit" }` (supplying both `records` and
+`orbits` uses that pairing). Propagation requires the row
 being propagated to remain retained in the propagating workspace's own change
 log (above its compacted watermark; for multi-hop forwarding, the intermediate
 workspace's own row) and delivery to remain active; calling `propagate()` after
@@ -985,8 +991,10 @@ past the origin position and no other workspace still retains a propagated copy
 resolving to `{ propagated: true, target, position, deduplicated }`. Propagated
 facts are delivered only to outer observers that opt in via `{ from: "inner" }`
 or `{ from: "all" }`. Each target log owns one retention policy (configured via
-`changeRetention`, seven days by default, persisted when delivery starts) used
-by both scheduled compaction and append-time pruning: each new propagated append
+`changeRetention`, seven days by default, persisted on a best-effort basis when
+delivery starts and retried on subsequent compaction ticks if that write fails
+so startup is not blocked) used by both scheduled compaction and append-time
+pruning: each new propagated append
 prunes at most a small bounded batch (64 rows) of expired rows in the target log
 so an unhosted outer workspace with a recently seen listener cannot accumulate
 rows indefinitely. An observer declared for the first time starts at the current

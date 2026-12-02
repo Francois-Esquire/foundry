@@ -383,6 +383,7 @@ function recordsFor(
     ...(injected === undefined ? {} : injectedRecords(injected)),
     ...(orbits === undefined ? {} : { orbits }),
   };
+  const useAssembledOrbits = overrides.records === undefined;
   let resolved: Pick<
     EngineOptions,
     | "activityStore"
@@ -405,7 +406,7 @@ function recordsFor(
       authorizationStore: assembled.authorization,
       automationStore: assembled.automations,
       executionStore: assembled.executions,
-      orbits: assembled.orbits,
+      ...(useAssembledOrbits ? { orbits: assembled.orbits } : {}),
       records: assembled.records,
       recoveryLog: assembled.recoveryLog,
       runs: assembled.runs,
@@ -423,7 +424,7 @@ function recordsFor(
       authorizationStore: own.authorizationStore,
       automationStore: own.automations,
       executionStore: own.executions,
-      orbits: own.orbits,
+      ...(useAssembledOrbits ? { orbits: own.orbits } : {}),
       own,
       records: own.records,
       recoveryLog: own.recoveryLog,

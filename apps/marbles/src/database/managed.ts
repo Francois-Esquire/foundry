@@ -328,6 +328,9 @@ export function withWorkspaceDatabase(
     };
   };
   const sides = sideStores(database, workspaceId, side, stateRoot);
+  const orbits =
+    options.orbits ??
+    (options.records === undefined ? sides.orbits : undefined);
   return {
     options: {
       ...options,
@@ -335,7 +338,7 @@ export function withWorkspaceDatabase(
       activityStore: options.activityStore ?? sides.activityStore,
       authorizationStore:
         options.authorizationStore ?? sides.authorizationStore,
-      orbits: options.orbits ?? sides.orbits,
+      ...(orbits === undefined ? {} : { orbits }),
       recoveryLog: options.recoveryLog ?? sides.recoveryLog,
     },
     release: claim(),

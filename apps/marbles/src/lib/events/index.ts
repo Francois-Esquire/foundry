@@ -126,6 +126,8 @@ export class Delivery {
   #compactTimer: { cancel(): void } | undefined;
   #compacting: Promise<void> | undefined;
   #compactionProblem: string | undefined;
+  #retentionState: "pending" | "persisted" = "pending";
+  #retentionProblem: string | undefined;
   #problem: string | undefined;
   readonly #built = ambient.snapshot();
 
@@ -193,48 +195,48 @@ export class Delivery {
     if (this.#phase !== "new") {
       return;
     }
-    if (this.#observers.length === 0) {
-      this.#phase = "starting";
-      await this.#records.log.setRetention(this.#retention);
-      if (this.#phase !== "starting") {
+    this.#phase = "starting";
+    try {
+      await this.#persistRetention();
+      if (this.#observers.length === 0) {
+        if (this.#phase !== "starting") {
+          return;
+        }
+        this.#phase = "compacting";
+        this.#compactEvery();
         return;
       }
-      this.#phase = "compacting";
-      this.#compactEvery();
-      return;
-    }
-    this.#phase = "starting";
-    await this.#records.log.setRetention(this.#retention);
-    await this.#declare();
-    if (this.#phase === "starting") {
-      this.#compactEvery();
-    }
-    const holder = await this.#claim();
-    if (this.#phase !== "starting") {
-      await this.#release();
-      return;
-    }
-    if (holder !== undefined) {
-      this.#print(
-        `[observe] not delivering here: the changes of this workspace are delivered by ${holder}; delivering here once it stops`
-      );
-      this.#phase = "waiting";
-      this.#tickEvery();
-      return;
-    }
-    try {
+      await this.#declare();
+      const holder = await this.#claim();
+      if (this.#phase !== "starting") {
+        await this.#release();
+        return;
+      }
+      if (holder !== undefined) {
+        this.#print(
+          `[observe] not delivering here: the changes of this workspace are delivered by ${holder}; delivering here once it stops`
+        );
+        this.#phase = "waiting";
+        this.#compactEvery();
+        this.#tickEvery();
+        return;
+      }
       await this.#takeOver();
+      if (this.#phase !== "starting") {
+        await this.#release();
+        return;
+      }
+      this.#phase = "running";
+      this.#compactEvery();
+      this.#tickEvery();
+      this.wake();
     } catch (error) {
+      if (this.#phase === "starting") {
+        this.#phase = "new";
+      }
       await this.#release();
       throw error;
     }
-    if (this.#phase !== "starting") {
-      await this.#release();
-      return;
-    }
-    this.#phase = "running";
-    this.#tickEvery();
-    this.wake();
   }
 
   wake(): void {
@@ -451,29 +453,52 @@ export class Delivery {
     }
   }
 
+  async #persistRetention(): Promise<void> {
+    if (this.#retentionState === "persisted") {
+      return;
+    }
+    try {
+      await this.#records.log.setRetention(this.#retention);
+      this.#retentionState = "persisted";
+      this.#retentionProblem = undefined;
+    } catch (error) {
+      const line = `[observe] retention: ${String(error)}`;
+      if (line !== this.#retentionProblem) {
+        this.#retentionProblem = line;
+        this.#print(line);
+      }
+    }
+  }
+
   #compactEvery(): void {
     const interval = Math.min(
       COMPACTION_EVERY_MS,
       Math.max(1, Math.floor(this.#retention / 2))
     );
     this.#compactTimer = this.#clock.every(interval, () => {
-      this.#compactSoon();
+      this.#compactSoon(true);
     });
-    this.#compactSoon();
+    this.#compactSoon(false);
   }
 
-  #compactSoon(): void {
+  #compactSoon(retryRetention: boolean): void {
     if (this.#compacting !== undefined || this.#phase === "stopped") {
       return;
     }
     this.#compacting = this.#built(() =>
-      current.exit(() => this.#compact())
+      current.exit(() => this.#compact(retryRetention))
     ).finally(() => {
       this.#compacting = undefined;
     });
   }
 
-  async #compact(): Promise<void> {
+  async #compact(retryRetention: boolean): Promise<void> {
+    if (retryRetention) {
+      await this.#persistRetention();
+      if (this.#phase === "stopped") {
+        return;
+      }
+    }
     try {
       for (;;) {
         const now = this.#clock.now();
