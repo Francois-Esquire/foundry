@@ -88,6 +88,17 @@ export type {
   ObserverState,
 } from "./events/log";
 export { MemoryChangeLog } from "./events/log";
+export type {
+  FactOrigin,
+  ObserveContext,
+  ObserveOrigin,
+  ObserveWorkspace,
+  Orbits,
+  PropagatedReceiver,
+  PropagateInput,
+  PropagateResult,
+} from "./events/orbit";
+export { MemoryOrbits } from "./events/orbit";
 export type { DeliveryLease, WorkspaceRecords } from "./events/records";
 export { MemoryWorkspaceRecords } from "./events/records";
 export type { RunQuery, RunView } from "./managers/runs";

@@ -20,6 +20,7 @@ import { WorkspaceRegistry } from "~/database/workspaces";
 import { environmentSnapshot } from "~/host/environment";
 import { stateDatabase } from "~/layout";
 import type { Engine } from "~/lib/engine";
+import type { Orbits } from "~/lib/events/orbit";
 import type { LogLevel, LogOrigin } from "~/lib/shared/log";
 import type { Workspace } from "~/state/workspace";
 import { insideState, workspaceAt, workspaceState } from "~/state/workspace";
@@ -334,6 +335,7 @@ interface WorkspaceEngineOptions {
   readonly askable?: boolean;
   readonly database?: MarblesDatabase;
   readonly log?: (level: LogLevel, message: string, origin: LogOrigin) => void;
+  readonly orbits?: Orbits;
   readonly print: (line: string) => void;
 }
 
@@ -360,6 +362,7 @@ function workspaceEngine(
     cwd,
     environment,
     ...(options.log ? { log: options.log } : {}),
+    ...(options.orbits === undefined ? {} : { orbits: options.orbits }),
     print: options.print,
     ...(database === undefined
       ? {}

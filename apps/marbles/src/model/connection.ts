@@ -2,6 +2,7 @@ import type { ChannelMessage } from "@foundry/workflows/channels";
 import type { InputValues } from "~/lib/definitions/inputs";
 import type { DefinitionEntry } from "~/lib/definitions/registry";
 import type { SessionRef } from "~/lib/definitions/types";
+import type { ObserveOrigin } from "~/lib/events/orbit";
 import type { FeedAnswer } from "~/lib/feed/entry";
 import type { TerminalStatus } from "~/lib/runs/output";
 import type { StepInput } from "~/lib/runs/step-work";
@@ -71,6 +72,7 @@ export interface WorkspaceConfig {
 }
 
 interface ObserverEntry {
+  readonly from?: ObserveOrigin;
   readonly name: string;
   readonly source: string;
   readonly types?: readonly string[];

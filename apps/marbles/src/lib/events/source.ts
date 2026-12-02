@@ -3,6 +3,7 @@ import type { ArtifactEvent } from "@foundry/artifacts";
 import type { SandboxEvent } from "@foundry/sandbox/store";
 import type { TaskEvent } from "@foundry/tasks";
 import type { WorkspaceEvent } from "@foundry/workspaces/schema";
+import type { ObserveContext } from "~/lib/events/orbit";
 import type { RunEvent } from "~/lib/runs/records";
 
 declare const payloadType: unique symbol;
@@ -17,7 +18,10 @@ export type Source<T extends Fact = Fact> = symbol & {
   readonly [payloadType]?: T;
 };
 
-export type Handler<T> = (fact: T) => void | Promise<void>;
+export type Handler<T> = (
+  fact: T,
+  context: ObserveContext
+) => void | Promise<void>;
 
 export const SOURCE: unique symbol = Symbol.for("marbles.source") as never;
 

@@ -6,6 +6,7 @@ import type { MarblesDatabase } from "~/database/open";
 import { openHostDatabase } from "~/database/open";
 import { inputFromFields, SchemaError } from "~/lib/definitions/schema";
 import type { Engine } from "~/lib/engine";
+import type { Orbits } from "~/lib/events/orbit";
 import type { FeedReader } from "~/lib/feed/read";
 import { runStoreEffect } from "~/lib/runs/records";
 import { rollSchedule } from "~/lib/schedule";
@@ -48,6 +49,7 @@ export interface HostWorkspaceOptions {
   readonly directory?: string;
   readonly onClose?: (closing: Promise<void>) => void;
   readonly onMissing?: (configPath: string) => Promise<boolean>;
+  readonly orbits?: Orbits;
   readonly prepare?: (engine: Engine) => void;
   readonly print?: (line: string) => void;
   readonly read?: (file: string) => void;
@@ -188,6 +190,7 @@ export async function stageWorkspace(
       askable: options.askable,
       ...((shared ?? own) === undefined ? {} : { database: shared ?? own }),
       log,
+      ...(options.orbits === undefined ? {} : { orbits: options.orbits }),
       print,
     });
   } catch (error) {

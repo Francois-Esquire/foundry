@@ -48,6 +48,7 @@ export const listCommand = defineCommand({
       }
     }
     const observers = ctx.opened.catalog.observerEntries().map((entry) => ({
+      ...(entry.from === undefined ? {} : { from: entry.from }),
       name: entry.name,
       source: entry.source,
       ...(entry.types === undefined ? {} : { types: entry.types }),
@@ -65,8 +66,8 @@ export const listCommand = defineCommand({
           return `[schedule] ${schedule.key} → ${schedule.workflow}${input} ${schedule.trigger}`;
         }),
         ...observers.map(
-          ({ name, source, types }) =>
-            `[observer] ${name} ← ${source}${types === undefined ? "" : ` ${types.join(", ")}`}`
+          ({ from, name, source, types }) =>
+            `[observer] ${name} ← ${source}${from === undefined || from === "local" ? "" : ` (${from})`}${types === undefined ? "" : ` ${types.join(", ")}`}`
         ),
       ].join("\n")
     );

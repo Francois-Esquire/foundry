@@ -21,6 +21,7 @@ import { ChangeRecorder } from "~/database/changes";
 import { DatabaseExecutionStore } from "~/database/executions";
 import type { HostDatabaseOptions, MarblesDatabase } from "~/database/open";
 import { openHostDatabase } from "~/database/open";
+import { DatabaseOrbits } from "~/database/orbits";
 import { DatabaseRecoveryLog } from "~/database/recoveries";
 import { DatabaseRunStore } from "~/database/runs";
 import { DatabaseSessionStore } from "~/database/sessions";
@@ -58,7 +59,7 @@ import type { ListedSessionStore, SessionStamp } from "~/lib/usage/evidence";
 import type { StoredUsage, UsageStore } from "~/lib/usage/store";
 import { storedUsageFact } from "~/lib/usage/store";
 import type { Workspace } from "~/state/workspace";
-import { workspaceState } from "~/state/workspace";
+import { insideState, workspaceState } from "~/state/workspace";
 
 export interface OpenWorkspaceRecordsOptions extends HostDatabaseOptions {
   readonly state: string;
@@ -146,7 +147,7 @@ export function openWorkspaceDatabase(
     }
   };
   return {
-    ...sideStores(database, options.workspaceId, side),
+    ...sideStores(database, options.workspaceId, side, options.state),
     automations,
     close() {
       closing ??= shutDown();
@@ -203,13 +204,17 @@ export function defaultWorkspaceTriggers(
 }
 
 type SideStores = Required<
-  Pick<EngineOptions, "activityStore" | "authorizationStore" | "recoveryLog">
+  Pick<
+    EngineOptions,
+    "activityStore" | "authorizationStore" | "orbits" | "recoveryLog"
+  >
 >;
 
 function sideStores(
   database: LazyDatabase,
   workspaceId: string,
-  gate: RecordsGate
+  gate: RecordsGate,
+  stateRoot: string
 ): SideStores {
   const over = <T>(make: (database: StoreDatabase) => T) => {
     const built = new OverDatabase(database, (opened) => make(opened.database));
@@ -223,6 +228,13 @@ function sideStores(
   const activities = over((opened) => new DatabaseActivityStore(kept(opened)));
   const authorization = over((opened) =>
     surfacingBusy(new SqliteAuthorizationStore(kept(opened)))
+  );
+  const orbits = over(
+    (opened) =>
+      new DatabaseOrbits({
+        acceptWorkspace: (id) => insideState(stateRoot, id),
+        database: opened,
+      })
   );
   const recoveries = over((opened) => new DatabaseRecoveryLog(kept(opened)));
   const authorizationStore: AuthorizationStore = {
@@ -243,6 +255,9 @@ function sideStores(
       put: (key, record) => activities((store) => store.put(key, record)),
     },
     authorizationStore,
+    orbits: {
+      propagate: (input) => orbits((store) => store.propagate(input)),
+    },
     recoveryLog: {
       record: (report) => recoveries((store) => store.record(report)),
     },
@@ -268,8 +283,9 @@ export function withWorkspaceDatabase(
   options: EngineOptions & { readonly state: string }
 ): WorkspaceDatabaseOptions {
   const { root, state, workspaceId } = options;
+  const stateRoot = defaultStateRoot(state, root, workspaceId);
   const database = new LazyDatabase({
-    state: defaultStateRoot(state, root, workspaceId),
+    state: stateRoot,
     workspaceId,
   });
   const changes = new ChangeRecorder(workspaceId, {
@@ -311,7 +327,7 @@ export function withWorkspaceDatabase(
       return released;
     };
   };
-  const sides = sideStores(database, workspaceId, side);
+  const sides = sideStores(database, workspaceId, side, stateRoot);
   return {
     options: {
       ...options,
@@ -319,6 +335,7 @@ export function withWorkspaceDatabase(
       activityStore: options.activityStore ?? sides.activityStore,
       authorizationStore:
         options.authorizationStore ?? sides.authorizationStore,
+      orbits: options.orbits ?? sides.orbits,
       recoveryLog: options.recoveryLog ?? sides.recoveryLog,
     },
     release: claim(),

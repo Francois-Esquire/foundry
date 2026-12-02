@@ -43,6 +43,8 @@ import {
 } from "~/lib/engine/setup";
 import type { ObserveOptions } from "~/lib/events";
 import { Delivery } from "~/lib/events";
+import type { Orbits } from "~/lib/events/orbit";
+import { workspaceOf } from "~/lib/events/orbit";
 import type { WorkspaceRecords } from "~/lib/events/records";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
 import type { Fact, Handler, Source } from "~/lib/events/source";
@@ -142,6 +144,7 @@ export interface EngineOptions {
   readonly liveness?: OwnerLiveness;
   readonly log?: (level: LogLevel, message: string, origin: LogOrigin) => void;
   readonly models: Models;
+  readonly orbits?: Orbits;
   readonly outputSink?: RunOutputSink;
   readonly pools?: Readonly<Record<string, PoolConfig>>;
   readonly priceFeed?: PriceFeed;
@@ -242,6 +245,7 @@ export class Engine {
   #retiring = false;
   #disposing: Promise<void> | undefined;
   readonly #unwatch: () => void;
+  readonly #unwatchOrbits: () => void;
   readonly #unwatchRecords: () => void;
   readonly #prices: PriceFeed | undefined;
 
@@ -380,14 +384,12 @@ export class Engine {
         poolOf: (name) => this.#definitions.poolOf(name),
       },
     });
-    this.#records = options.records ?? new MemoryWorkspaceRecords();
-    this.#delivery = new Delivery({
-      context: this.context,
-      handlerTimeout: options.handlerTimeout,
-      print,
-      records: this.#records,
-      retention: options.changeRetention,
-    });
+    this.#records =
+      options.records ?? new MemoryWorkspaceRecords({ workspaceId });
+    this.#delivery = this.#deliveryOf(options, print);
+    this.#unwatchOrbits = watchOrbits(options.orbits, workspaceId, () =>
+      this.#delivery.wake()
+    );
     this.#unwatchRecords = this.#records.watch(() => this.#delivery.wake());
     this.taskStore = this.#records.taskStore;
     const catalogue = options.workspaces;
@@ -562,6 +564,18 @@ export class Engine {
 
   task<I, O>(definition: TaskDefinition<I, O>): void {
     this.#definitions.task(definition);
+  }
+
+  #deliveryOf(options: EngineOptions, print: (line: string) => void): Delivery {
+    return new Delivery({
+      context: this.context,
+      handlerTimeout: options.handlerTimeout,
+      ...(options.orbits === undefined ? {} : { orbits: options.orbits }),
+      print,
+      records: this.#records,
+      retention: options.changeRetention,
+      workspace: workspaceOf(options.workspaceId, options.root),
+    });
   }
 
   #recoveryOf(
@@ -997,6 +1011,7 @@ export class Engine {
     for (const scope of this.#scopes) {
       await close(() => this.#scopes.settle(scope.id, "cancelled"));
     }
+    this.#unwatchOrbits();
     this.#unwatchRecords();
     await close(() => this.#records.close());
     await close(() => this.#runs.close());
@@ -1018,6 +1033,14 @@ export class Engine {
       throw new AggregateError(errors, "Failed to dispose the engine");
     }
   }
+}
+
+function watchOrbits(
+  orbits: Orbits | undefined,
+  workspaceId: string,
+  wake: () => void
+): () => void {
+  return orbits?.watch?.(workspaceId, wake) ?? (() => undefined);
 }
 
 const TRAILING_SEPARATORS = /[\\/]+$/;

@@ -14,6 +14,7 @@ import type {
   SandboxDefinition,
   WorkspaceDefinition,
 } from "~/lib/definitions/types";
+import type { ObserveOrigin } from "~/lib/events/orbit";
 import type { Handler, Source } from "~/lib/events/source";
 import type { ProviderPlugin } from "~/lib/providers/plugins";
 import type { Schedule } from "~/lib/schedule/triggers";
@@ -21,6 +22,7 @@ import type { MarblesConfig } from "./config";
 import type { Observer } from "./observe";
 
 export interface DeclaredObserver {
+  readonly from?: ObserveOrigin;
   readonly handler: Handler<unknown>;
   readonly name: string;
   readonly source: Source;

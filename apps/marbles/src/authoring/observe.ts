@@ -12,12 +12,22 @@ import type {
 import type { run } from "~/authoring/run";
 import { trackCreatedDeclaration } from "~/authoring/runtime";
 import { OBSERVER_META } from "~/lib/definitions/handles";
+import type { ObserveOrigin } from "~/lib/events/orbit";
+import { isObserveOrigin } from "~/lib/events/orbit";
 import type { Fact, Handler, Observable, Source } from "~/lib/events/source";
 import { SOURCE, sourceKey } from "~/lib/events/source";
 import type { RunEvent } from "~/lib/runs/records";
 
+export type {
+  ObserveContext,
+  ObserveOrigin,
+  ObserveWorkspace,
+  PropagateResult,
+} from "~/lib/events/orbit";
+
 export interface ObserverMeta {
   readonly explicitName: boolean;
+  readonly from?: ObserveOrigin;
   readonly handler: Handler<unknown>;
   readonly source: Source;
   readonly timeout?: number;
@@ -72,6 +82,9 @@ export function observe(
   if (options.name !== undefined && options.name.trim() === "") {
     throw new TypeError("observe: an observer's name cannot be blank");
   }
+  if (options.from !== undefined && !isObserveOrigin(options.from)) {
+    throw new TypeError('observe: `from` must be "local", "inner", or "all"');
+  }
   if (options.types?.length === 0) {
     throw new TypeError(
       "observe: `types` names no type; leave it out to observe every type"
@@ -89,6 +102,7 @@ export function observe(
   const name = explicitName ? options.name.trim() : handler.name;
   const types = options.types === undefined ? undefined : [...options.types];
   const observer: Observer = {
+    ...(options.from === undefined ? {} : { from: options.from }),
     handler: handler as Handler<unknown>,
     kind: "observer",
     name,
@@ -99,6 +113,7 @@ export function observe(
   Object.defineProperty(observer, OBSERVER_META, {
     value: {
       explicitName,
+      ...(options.from === undefined ? {} : { from: options.from }),
       handler: handler as Handler<unknown>,
       source: symbol,
       ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
@@ -111,12 +126,14 @@ export function observe(
 }
 
 export interface ObserveOptions<T extends Fact> {
+  readonly from?: ObserveOrigin;
   readonly name?: string;
   readonly timeout?: number;
   readonly types?: readonly T["type"][];
 }
 
 export interface Observer {
+  readonly from?: ObserveOrigin;
   readonly handler: Handler<unknown>;
   readonly kind: "observer";
   readonly name: string;

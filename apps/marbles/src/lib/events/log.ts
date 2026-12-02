@@ -1,3 +1,8 @@
+import type {
+  FactOrigin,
+  ObserveOrigin,
+  PropagateInput,
+} from "~/lib/events/orbit";
 import type { Fact } from "~/lib/events/source";
 
 export interface ChangeLog {
@@ -66,6 +71,7 @@ export interface CompactionBound {
 
 export interface ChangeQuery {
   readonly after: number;
+  readonly from?: ObserveOrigin;
   readonly limit?: number;
   readonly source: string;
   readonly types?: readonly string[];
@@ -75,6 +81,7 @@ export const CHANGE_BATCH = 100;
 
 export interface LoggedChange {
   readonly fact: Fact;
+  readonly origin?: FactOrigin;
   readonly position: number;
   readonly runId: string | null;
   readonly source: string;
@@ -82,6 +89,7 @@ export interface LoggedChange {
 
 export interface RecordedFact {
   readonly fact: Fact;
+  readonly origin?: FactOrigin;
   readonly recordedAt: number;
   readonly runId: string | null;
   readonly source: string;
@@ -99,23 +107,59 @@ interface MemoryObserver {
 
 const KEY = (key: ObserverKey) => `${key.source}\0${key.name}`;
 
+const ORIGIN_KEY = (origin: FactOrigin) =>
+  `${origin.workspace.id}\0${String(origin.position)}`;
+
 export class MemoryChangeLog implements ChangeLog {
   readonly #changes: (RecordedFact & { readonly position: number })[] = [];
   readonly #observers = new Map<
     string,
     MemoryObserver & { readonly key: ObserverKey }
   >();
+  readonly #propagated = new Map<string, number>();
+  readonly #scope: string | undefined;
   #position = 0;
   #compacted = 0;
+
+  constructor(scope?: string) {
+    this.#scope = scope;
+  }
 
   record(facts: readonly RecordedFact[]): void {
     for (const fact of facts) {
       this.#position += 1;
+      const cloned = structuredClone(fact);
       this.#changes.push({
-        ...structuredClone(fact),
+        ...cloned,
         position: this.#position,
       });
+      if (cloned.origin !== undefined) {
+        this.#propagated.set(ORIGIN_KEY(cloned.origin), this.#position);
+      }
     }
+  }
+
+  recordPropagated(input: PropagateInput): {
+    readonly deduplicated: boolean;
+    readonly position: number;
+  } {
+    const key = ORIGIN_KEY(input.origin);
+    const existing = this.#propagated.get(key);
+    if (existing !== undefined) {
+      return { deduplicated: true, position: existing };
+    }
+    this.#position += 1;
+    const position = this.#position;
+    this.#changes.push({
+      fact: structuredClone(input.fact),
+      origin: structuredClone(input.origin),
+      position,
+      recordedAt: input.recordedAt,
+      runId: input.runId,
+      source: input.source,
+    });
+    this.#propagated.set(key, position);
+    return { deduplicated: false, position };
   }
 
   compact(bound: CompactionBound): Promise<CompactionStep> {
@@ -151,6 +195,11 @@ export class MemoryChangeLog implements ChangeLog {
     const removed = first === -1 ? this.#changes.length : first;
     this.#changes.splice(0, removed);
     this.#compacted = through;
+    for (const [key, position] of this.#propagated) {
+      if (position <= through) {
+        this.#propagated.delete(key);
+      }
+    }
     return Promise.resolve({
       done: through < window || window === floor,
       removed,
@@ -226,6 +275,7 @@ export class MemoryChangeLog implements ChangeLog {
   }
 
   read(query: ChangeQuery): Promise<readonly LoggedChange[]> {
+    const from = query.from ?? "local";
     return Promise.resolve(
       this.#changes
         .filter(
@@ -233,16 +283,42 @@ export class MemoryChangeLog implements ChangeLog {
             change.position > query.after &&
             change.source === query.source &&
             (query.types === undefined ||
-              query.types.includes(change.fact.type))
+              query.types.includes(change.fact.type)) &&
+            matchesOrigin(change.origin, from, this.#scope)
         )
         .slice(0, query.limit ?? CHANGE_BATCH)
         .map((change) => ({
           fact: structuredClone(change.fact),
+          ...(change.origin === undefined
+            ? {}
+            : { origin: structuredClone(change.origin) }),
           position: change.position,
           runId: change.runId,
           source: change.source,
         }))
     );
+  }
+}
+
+function matchesOrigin(
+  origin: FactOrigin | undefined,
+  from: ObserveOrigin,
+  scope: string | undefined
+): boolean {
+  switch (from) {
+    case "inner":
+      return (
+        origin !== undefined &&
+        (scope === undefined || origin.workspace.id !== scope)
+      );
+    case "all":
+      return (
+        origin === undefined ||
+        scope === undefined ||
+        origin.workspace.id !== scope
+      );
+    default:
+      return origin === undefined;
   }
 }
 

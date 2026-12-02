@@ -1,6 +1,19 @@
 import { ownedEvents } from "@foundry/lib/plain-json";
 import type { SqliteDatabase } from "@foundry/lib/sqlite";
-import { and, asc, eq, gt, gte, lte, min, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  gt,
+  gte,
+  isNotNull,
+  isNull,
+  lte,
+  min,
+  ne,
+  or,
+  sql,
+} from "drizzle-orm";
 import { batches, inList } from "~/database/lists";
 import {
   marblesChangeLogs,
@@ -22,6 +35,8 @@ import type {
   ObserverState,
 } from "~/lib/events/log";
 import { CHANGE_BATCH, COMPACTION_STEP } from "~/lib/events/log";
+import type { ObserveOrigin } from "~/lib/events/orbit";
+import { workspaceOf } from "~/lib/events/orbit";
 import { EmitListeners } from "~/lib/events/records-gate";
 import type { Fact } from "~/lib/events/source";
 
@@ -348,6 +363,14 @@ export class DatabaseChangeLog implements ChangeLog {
     const rows = await changesAfter(this.#database, this.#scope, query);
     return rows.map((row) => ({
       fact: row.payload as Fact,
+      ...(row.originScope !== null && row.originPosition !== null
+        ? {
+            origin: {
+              position: row.originPosition,
+              workspace: workspaceOf(row.originScope, row.originRoot),
+            },
+          }
+        : {}),
       position: row.position,
       runId: row.runId,
       source: row.source,
@@ -379,6 +402,23 @@ export class DatabaseChangeLog implements ChangeLog {
   }
 }
 
+function originCondition(scope: string, from: ObserveOrigin = "local") {
+  switch (from) {
+    case "inner":
+      return and(
+        isNotNull(marblesChanges.originScope),
+        ne(marblesChanges.originScope, scope)
+      );
+    case "all":
+      return or(
+        isNull(marblesChanges.originScope),
+        ne(marblesChanges.originScope, scope)
+      );
+    default:
+      return isNull(marblesChanges.originScope);
+  }
+}
+
 export function changesAfter(
   database: Pick<StoreDatabase, "select">,
   scope: string,
@@ -386,6 +426,9 @@ export function changesAfter(
 ) {
   return database
     .select({
+      originPosition: marblesChanges.originPosition,
+      originRoot: marblesChanges.originRoot,
+      originScope: marblesChanges.originScope,
       payload: marblesChanges.payload,
       position: marblesChanges.position,
       runId: marblesChanges.runId,
@@ -397,6 +440,7 @@ export function changesAfter(
         eq(marblesChanges.scope, scope),
         eq(marblesChanges.source, query.source),
         gt(marblesChanges.position, query.after),
+        originCondition(scope, query.from),
         query.types === undefined
           ? undefined
           : inList(marblesChanges.type, query.types)

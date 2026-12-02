@@ -1,9 +1,11 @@
+import { sql } from "drizzle-orm";
 import {
   index,
   integer,
   primaryKey,
   sqliteTable,
   text,
+  uniqueIndex,
 } from "drizzle-orm/sqlite-core";
 
 export const marblesWorkspaces = sqliteTable("marbles_workspaces", {
@@ -20,6 +22,9 @@ export const marblesChanges = sqliteTable(
   "marbles_changes",
   {
     id: text().notNull(),
+    originPosition: integer("origin_position"),
+    originRoot: text("origin_root"),
+    originScope: text("origin_scope"),
     payload: text({ mode: "json" }).$type<unknown>().notNull(),
     position: integer().notNull(),
     recordedAt: integer("recorded_at").notNull(),
@@ -35,6 +40,9 @@ export const marblesChanges = sqliteTable(
       table.source,
       table.position
     ),
+    uniqueIndex("marbles_changes_scope_origin")
+      .on(table.scope, table.originScope, table.originPosition)
+      .where(sql`${table.originScope} IS NOT NULL`),
   ]
 );
 

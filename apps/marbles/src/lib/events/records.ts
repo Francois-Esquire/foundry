@@ -3,6 +3,7 @@ import type { TaskStore, TaskStoreWrite } from "@foundry/tasks";
 import { MemoryTaskStore } from "@foundry/tasks/store/memory";
 import type { ChangeLog, RecordedFact } from "~/lib/events/log";
 import { MemoryChangeLog } from "~/lib/events/log";
+import type { PropagatedReceiver, PropagateInput } from "~/lib/events/orbit";
 import { sourceKey, TASKS } from "~/lib/events/source";
 import { callingRun } from "~/lib/runs/calling";
 import { current } from "~/lib/runs/scope";
@@ -39,15 +40,19 @@ function owning(
 
 const TASKS_KEY = sourceKey(TASKS) ?? "tasks";
 
-export class MemoryWorkspaceRecords implements WorkspaceRecords {
+export class MemoryWorkspaceRecords
+  implements WorkspaceRecords, PropagatedReceiver
+{
   readonly taskStore: TaskStore;
   readonly log: ChangeLog;
   readonly #gate = new RecordsGate();
   readonly #listeners = new EmitListeners();
+  readonly #log: MemoryChangeLog;
 
-  constructor() {
+  constructor(options: { readonly workspaceId?: string } = {}) {
     const store = new MemoryTaskStore();
-    const log = new MemoryChangeLog();
+    const log = new MemoryChangeLog(options.workspaceId);
+    this.#log = log;
     this.log = gated(log, this.#gate);
     const recorded =
       (target: TaskStore, into: RecordedFact[]) =>
@@ -109,6 +114,18 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
 
   close(): Promise<void> {
     return this.#gate.close();
+  }
+
+  receivePropagated(
+    input: PropagateInput
+  ): Promise<{ readonly deduplicated: boolean; readonly position: number }> {
+    return this.#gate.run(() => {
+      const outcome = this.#log.recordPropagated(input);
+      if (!outcome.deduplicated) {
+        this.#listeners.emit();
+      }
+      return Promise.resolve(outcome);
+    });
   }
 
   releaseDelivery(): Promise<void> {

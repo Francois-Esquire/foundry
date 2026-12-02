@@ -65,3 +65,23 @@ changed-file diff before disposal.
 The live execution state of an agent session (`idle`, `running`, `waiting`, or
 `closed`), distinct from durable session lifecycle status (`active`,
 `archived`, `error`).
+
+## Observer orbits
+
+**Orbit**:
+A registered workspace positioned in a containment hierarchy defined by
+workspace root directories. A workspace's **outer orbit** is the nearest
+registered workspace whose root is a strict ancestor directory of its own root;
+a workspace with no registered ancestor has no outer orbit. Workspaces nested
+beneath a workspace's root are its **inner orbits**.
+
+**Origin workspace**:
+The workspace where a change fact was originally committed. For a local fact it
+is the workspace delivering the fact; for a propagated fact it remains the
+workspace where the fact first committed, even after multi-hop propagation.
+
+**Propagation**:
+The explicit forwarding of a change fact one orbit outward by an observer.
+Propagation appends the same domain fact to the outer orbit's change log with
+its origin envelope preserved, idempotently per origin fact, and delivers it
+only to outer observers that opt in.

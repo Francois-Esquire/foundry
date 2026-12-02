@@ -18,6 +18,7 @@ import type {
   ExecutionConfig,
   SandboxDefinition,
 } from "~/lib/definitions/types";
+import type { ObserveOrigin } from "~/lib/events/orbit";
 import { sourceKey } from "~/lib/events/source";
 import { CLI_HARNESS_IDS } from "~/lib/managers/cli-harnesses";
 import type { ProviderPlugin } from "~/lib/providers/plugins";
@@ -486,6 +487,7 @@ export class Catalog {
         );
       }
       this.observe({
+        ...(meta.from === undefined ? {} : { from: meta.from }),
         handler: meta.handler,
         name: name.trim(),
         source: meta.source,
@@ -658,11 +660,13 @@ export class Catalog {
   }
 
   observerEntries(): readonly {
+    readonly from?: ObserveOrigin;
     readonly name: string;
     readonly source: string;
     readonly types?: readonly string[];
   }[] {
-    return this.observers.map(({ name, source, types }) => ({
+    return this.observers.map(({ from, name, source, types }) => ({
+      ...(from === undefined ? {} : { from }),
       name,
       source: sourceKey(source) ?? String(source.description),
       ...(types === undefined ? {} : { types: [...types] }),

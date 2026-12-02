@@ -11,6 +11,7 @@ import { DatabaseAutomationStore } from "~/database/automations";
 import { surfacingBusy } from "~/database/busy";
 import { ChangeRecorder } from "~/database/changes";
 import { DatabaseExecutionStore } from "~/database/executions";
+import { DatabaseOrbits } from "~/database/orbits";
 import { DatabaseProviderStore } from "~/database/providers";
 import { DatabaseRecoveryLog } from "~/database/recoveries";
 import { DatabaseRunStore } from "~/database/runs";
@@ -88,6 +89,7 @@ const SANDBOXES_KEY = sourceKey(SANDBOXES) ?? "sandboxes";
 const WORKSPACES_KEY = sourceKey(WORKSPACES) ?? "workspaces";
 
 export interface SqliteWorkspaceStoresOptions {
+  readonly acceptWorkspace?: (id: string) => boolean;
   readonly blobs?: BlobFiles;
   readonly changes?: ChangeRecorder;
   readonly liveness?: OwnerLiveness;
@@ -103,6 +105,7 @@ export interface SqliteWorkspaceStores {
   readonly changes: ChangeRecorder;
   readonly containers: ContainerStore;
   readonly executions: DatabaseExecutionStore;
+  readonly orbits: DatabaseOrbits;
   readonly providers: DatabaseProviderStore;
   readonly records: DatabaseWorkspaceRecords;
   readonly recoveryLog: DatabaseRecoveryLog;
@@ -118,7 +121,7 @@ export function assembleSqliteWorkspaceStores(
   scope: string,
   options: SqliteWorkspaceStoresOptions = {}
 ): SqliteWorkspaceStores {
-  const { blobs, liveness, location } = options;
+  const { acceptWorkspace, blobs, liveness, location } = options;
   const records = new DatabaseWorkspaceRecords({
     database,
     scope,
@@ -144,6 +147,10 @@ export function assembleSqliteWorkspaceStores(
     changes,
     containers: stores.containers,
     executions: new DatabaseExecutionStore({ database, scope }),
+    orbits: new DatabaseOrbits({
+      ...(acceptWorkspace === undefined ? {} : { acceptWorkspace }),
+      database,
+    }),
     providers: new DatabaseProviderStore({ database }),
     records,
     recoveryLog: new DatabaseRecoveryLog({ database, scope }),

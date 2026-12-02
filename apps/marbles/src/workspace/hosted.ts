@@ -3,6 +3,7 @@ import { inspect } from "node:util";
 import { refuseUnnamedWork } from "~/authoring/runtime";
 import type { MarblesDatabase } from "~/database/open";
 import { openHostDatabase } from "~/database/open";
+import { DatabaseOrbits } from "~/database/orbits";
 import { WorkspaceRegistry } from "~/database/workspaces";
 import type { Engine } from "~/lib/engine";
 import type { RollResult } from "~/model/connection";
@@ -78,6 +79,7 @@ interface Found {
 
 export class HostedWorkspaces {
   readonly #database: MarblesDatabase;
+  readonly #orbits: DatabaseOrbits;
   readonly #hosts = new Map<string, GenerationHost>();
   readonly #pending = new Map<string, Promise<GenerationHost>>();
   readonly #unregistering = new Map<string, Promise<boolean>>();
@@ -92,6 +94,10 @@ export class HostedWorkspaces {
   ) {
     this.#options = options;
     this.#database = database;
+    this.#orbits = new DatabaseOrbits({
+      acceptWorkspace: (workspaceId) => insideState(options.state, workspaceId),
+      database: database.database,
+    });
   }
 
   static async open(
@@ -180,6 +186,7 @@ export class HostedWorkspaces {
           }
           this.#track(closing);
         },
+        orbits: this.#orbits,
         ...(this.#options.prepare === undefined
           ? {}
           : { prepare: this.#options.prepare }),

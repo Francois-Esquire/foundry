@@ -71,6 +71,7 @@ import type { AutomationStore } from "~/lib/automation/store";
 import { Registry } from "~/lib/definitions/registry";
 import type { EngineOptions } from "~/lib/engine";
 import { Engine } from "~/lib/engine";
+import type { Orbits } from "~/lib/events/orbit";
 import type { WorkspaceRecords } from "~/lib/events/records";
 import { causingRun } from "~/lib/events/records";
 import { sourceKey } from "~/lib/events/source";
@@ -94,6 +95,7 @@ import type { LogLevel, LogOrigin } from "~/lib/shared/log";
 import type { UsageStore } from "~/lib/usage/store";
 import { DEFAULT_PROVIDERS } from "~/providers/defaults";
 import { FileRunOutputSink } from "~/state/output";
+import { insideState } from "~/state/workspace";
 
 installNodeContextRuntime();
 
@@ -106,6 +108,7 @@ export interface WorkspaceStoreBundle {
   readonly automations?: AutomationStore;
   readonly containers?: ContainerStore;
   readonly executions?: ExecutionStore;
+  readonly orbits?: Orbits;
   readonly providers?: ProviderStore;
   readonly records?: WorkspaceRecords;
   readonly runs?: RunStore;
@@ -129,6 +132,7 @@ export interface CreateEngineOptions {
   readonly leaseTtlMs?: number;
   readonly liveness?: OwnerLiveness;
   readonly log?: (level: LogLevel, message: string, origin: LogOrigin) => void;
+  readonly orbits?: Orbits;
   readonly outputSink?: RunOutputSink;
   readonly plugins?: readonly ProviderPlugin[];
   readonly pools?: Readonly<Record<string, PoolConfig>>;
@@ -179,8 +183,16 @@ export function declareCatalog(
   if (target instanceof Registry) {
     return;
   }
-  for (const { handler, name, source, timeout, types } of catalog.observers) {
+  for (const {
+    from,
+    handler,
+    name,
+    source,
+    timeout,
+    types,
+  } of catalog.observers) {
     target.observe(source, handler, {
+      ...(from === undefined ? {} : { from }),
       name,
       ...(timeout === undefined ? {} : { timeout }),
       ...(types === undefined ? {} : { types }),
@@ -336,6 +348,7 @@ function injectedRecords(injected: WorkspaceStoreBundle) {
     ...(injected.executions === undefined
       ? {}
       : { executionStore: injected.executions }),
+    ...(injected.orbits === undefined ? {} : { orbits: injected.orbits }),
     ...(injected.records === undefined ? {} : { records: injected.records }),
     ...(injected.runs === undefined ? {} : { runs: injected.runs }),
     ...(injected.sessions === undefined ? {} : { sessions: injected.sessions }),
@@ -347,7 +360,7 @@ function injectedRecords(injected: WorkspaceStoreBundle) {
 function recordsFor(
   state: string | undefined,
   injected: WorkspaceStoreBundle | undefined,
-  { root, workspaceId }: CreateEngineOptions,
+  { orbits, root, workspaceId }: CreateEngineOptions,
   assembled: ReturnType<typeof assembleSqliteWorkspaceStores> | undefined
 ): Pick<
   EngineOptions,
@@ -355,6 +368,7 @@ function recordsFor(
   | "authorizationStore"
   | "automationStore"
   | "executionStore"
+  | "orbits"
   | "records"
   | "recoveryLog"
   | "runs"
@@ -364,13 +378,17 @@ function recordsFor(
 > & {
   readonly own?: WorkspaceDatabase;
 } {
-  const overrides = injected === undefined ? {} : injectedRecords(injected);
+  const overrides = {
+    ...(injected === undefined ? {} : injectedRecords(injected)),
+    ...(orbits === undefined ? {} : { orbits }),
+  };
   if (assembled !== undefined) {
     return {
       activityStore: assembled.activities,
       authorizationStore: assembled.authorization,
       automationStore: assembled.automations,
       executionStore: assembled.executions,
+      orbits: assembled.orbits,
       records: assembled.records,
       recoveryLog: assembled.recoveryLog,
       runs: assembled.runs,
@@ -384,7 +402,7 @@ function recordsFor(
     return { sessions: new MemorySessionStore(), ...overrides };
   }
   if (state === undefined) {
-    return { sessions: new MemorySessionStore() };
+    return { sessions: new MemorySessionStore(), ...overrides };
   }
   const own = defaultWorkspaceDatabase(state, root, workspaceId);
   return {
@@ -392,6 +410,7 @@ function recordsFor(
     authorizationStore: own.authorizationStore,
     automationStore: own.automations,
     executionStore: own.executions,
+    orbits: own.orbits,
     own,
     records: own.records,
     recoveryLog: own.recoveryLog,
@@ -722,9 +741,13 @@ function databaseStoresFor(
   options: CreateEngineOptions,
   database: StoreDatabase | undefined
 ) {
+  const { stateRoot } = options;
   return database === undefined
     ? undefined
     : assembleSqliteWorkspaceStores(database, options.workspaceId, {
+        ...(stateRoot === undefined
+          ? {}
+          : { acceptWorkspace: (id) => insideState(stateRoot, id) }),
         changes: new ChangeRecorder(options.workspaceId, {
           causingRun: () => causingRun() ?? undefined,
         }),

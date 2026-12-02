@@ -148,7 +148,14 @@ export type {
   WorkflowDefinition,
 } from "./lock";
 export { models } from "./models";
-export type { ObserveOptions, Observer } from "./observe";
+export type {
+  ObserveContext,
+  ObserveOptions,
+  ObserveOrigin,
+  Observer,
+  ObserveWorkspace,
+  PropagateResult,
+} from "./observe";
 export { observe } from "./observe";
 export { agent, artifact, sandbox, skills, workspace } from "./resources";
 export type { RunApi, RunReads } from "./run";

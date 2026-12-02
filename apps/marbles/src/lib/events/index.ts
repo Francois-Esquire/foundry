@@ -2,6 +2,14 @@ import { ambient } from "~/lib/async-context";
 import { withinDurableContext } from "~/lib/durable";
 import type { LoggedChange, MoveOutcome, ObserverKey } from "~/lib/events/log";
 import { CHANGE_BATCH } from "~/lib/events/log";
+import type {
+  FactOrigin,
+  ObserveContext,
+  ObserveOrigin,
+  ObserveWorkspace,
+  Orbits,
+} from "~/lib/events/orbit";
+import { isObserveOrigin, NO_ORBITS, workspaceOf } from "~/lib/events/orbit";
 import type { WorkspaceRecords } from "~/lib/events/records";
 import type { Fact, Handler, Source } from "~/lib/events/source";
 import { sourceKey } from "~/lib/events/source";
@@ -53,6 +61,7 @@ const WALL_CLOCK: DeliveryClock = {
 };
 
 export interface ObserveOptions {
+  readonly from?: ObserveOrigin | undefined;
   readonly name: string;
   readonly timeout?: number | undefined;
   readonly types?: readonly string[];
@@ -61,6 +70,7 @@ export interface ObserveOptions {
 interface Observer {
   call: { readonly since: number; readonly settled: Promise<void> } | undefined;
   failures: number;
+  readonly from: ObserveOrigin;
   readonly handler: Handler<unknown>;
   readonly key: ObserverKey;
   lane: Promise<void> | undefined;
@@ -75,10 +85,12 @@ export interface DeliveryOptions {
   readonly compactionStep?: number | undefined;
   readonly context?: ExecutionContext;
   readonly handlerTimeout?: number | undefined;
+  readonly orbits?: Orbits | undefined;
   readonly print: (line: string) => void;
   readonly records: WorkspaceRecords;
   readonly retention?: number | undefined;
   readonly stopGrace?: number | undefined;
+  readonly workspace?: ObserveWorkspace | undefined;
 }
 
 type Outcome =
@@ -91,6 +103,8 @@ export class Delivery {
   readonly #observers: Observer[] = [];
   readonly #context: ExecutionContext | undefined;
   readonly #records: WorkspaceRecords;
+  readonly #orbits: Orbits;
+  readonly #workspace: ObserveWorkspace;
   readonly #print: (line: string) => void;
   readonly #clock: DeliveryClock;
   readonly #retention: number;
@@ -119,6 +133,10 @@ export class Delivery {
 
   constructor(options: DeliveryOptions) {
     this.#records = options.records;
+    this.#orbits = options.orbits ?? NO_ORBITS;
+    this.#workspace =
+      options.workspace ??
+      workspaceOf(options.context?.workspaceId ?? "", null);
     this.#print = options.print;
     this.#context = options.context;
     this.#clock = options.clock ?? WALL_CLOCK;
@@ -141,6 +159,9 @@ export class Delivery {
     if (name === "") {
       throw new TypeError("observe: an observer's name cannot be blank");
     }
+    if (options.from !== undefined && !isObserveOrigin(options.from)) {
+      throw new TypeError('observe: `from` must be "local", "inner", or "all"');
+    }
     if (
       options.timeout !== undefined &&
       !(Number.isFinite(options.timeout) && options.timeout > 0)
@@ -161,6 +182,7 @@ export class Delivery {
     this.#observers.push({
       call: undefined,
       failures: 0,
+      from: options.from ?? "local",
       handler: handler as Handler<unknown>,
       key: { name, source: key },
       lane: undefined,
@@ -481,6 +503,7 @@ export class Delivery {
     for (;;) {
       const batch = await this.#records.log.read({
         after: observer.position,
+        from: observer.from,
         limit: CHANGE_BATCH,
         source: observer.key.source,
         ...(observer.types === undefined ? {} : { types: observer.types }),
@@ -533,11 +556,12 @@ export class Delivery {
 
   async #call(observer: Observer, change: LoggedChange): Promise<Outcome> {
     const fact = structuredClone(change.fact);
+    const context = this.#contextFor(change);
     const settled: Promise<Outcome> = Promise.resolve()
       .then(() =>
         withinDurableContext(
           ["observer", observer.key.source, observer.key.name],
-          () => observer.handler(fact)
+          () => observer.handler(fact, context)
         )
       )
       .then(
@@ -568,6 +592,35 @@ export class Delivery {
     }
     observer.call = undefined;
     return this.#stopped.gaveUp ? { kind: "abandoned" } : outcome;
+  }
+
+  #contextFor(change: LoggedChange): ObserveContext {
+    const propagated = change.origin !== undefined;
+    const origin: FactOrigin = change.origin ?? {
+      position: change.position,
+      workspace: this.#workspace,
+    };
+    const sourceFact = structuredClone(change.fact);
+    const fromWorkspace: ObserveWorkspace = { ...this.#workspace };
+    return {
+      position: change.position,
+      propagate: () =>
+        this.#orbits.propagate({
+          fact: structuredClone(sourceFact),
+          fromWorkspace,
+          origin: {
+            position: origin.position,
+            workspace: { ...origin.workspace },
+          },
+          recordedAt: this.#clock.now(),
+          runId: change.runId,
+          source: change.source,
+        }),
+      propagated,
+      runId: change.runId,
+      source: change.source,
+      workspace: { ...origin.workspace },
+    };
   }
 
   async #unstuck(observer: Observer): Promise<void> {
