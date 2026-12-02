@@ -210,9 +210,24 @@ async function composeOver(
     registeredArtifacts: persistence.registeredArtifacts,
   });
 
+  const artifactSubstrate =
+    options.artifacts ??
+    (await openWorksArtifacts({
+      blobDirectory: path.join(userData, "artifacts", "blobs"),
+      database: authority.database,
+    }));
+  const artifacts = new WorksArtifacts(artifactSubstrate);
+
   const workflows = new ModuleWorkflows({ execution, models: routes });
   teardown.add(0, workflows);
   const gateway = worksCapabilities({
+    artifacts: {
+      artifacts: artifactSubstrate,
+      execution,
+      limits: (moduleId) => moduleSettings.artifactLimits(moduleId),
+      moduleArtifacts: persistence.artifacts,
+      modules: persistence.modules,
+    },
     execution: { modules: persistence.modules, workflows },
     ...(options.theme === undefined ? {} : { theme: options.theme }),
   });
@@ -333,14 +348,6 @@ async function composeOver(
   } catch (error) {
     print(`Run retention failed: ${String(error)}`);
   }
-
-  const artifactSubstrate =
-    options.artifacts ??
-    (await openWorksArtifacts({
-      blobDirectory: path.join(userData, "artifacts", "blobs"),
-      database: authority.database,
-    }));
-  const artifacts = new WorksArtifacts(artifactSubstrate);
 
   const stages = teardown.ordered();
   const rpc = {

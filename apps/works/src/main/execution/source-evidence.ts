@@ -247,7 +247,7 @@ export class SourceEvidence implements SourceSaves {
 function savesOf(run: ExecutionRun): SourceSaveEvidence[] {
   return run.observations.flatMap((observation) => {
     const evidence = savedEvidence(observation);
-    return evidence ? [evidence] : [];
+    return evidence !== null && evidence.kind !== "file" ? [evidence] : [];
   });
 }
 

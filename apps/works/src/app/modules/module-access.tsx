@@ -397,6 +397,12 @@ export function ModuleAccessPanel({ moduleId }: { moduleId: string }) {
           </p>
           <h3 className="mt-4 font-medium text-xs">Access scope</h3>
           <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
+            <dt className="text-muted-foreground">Artifacts</dt>
+            <dd>
+              {data.scope.artifacts.length > 0
+                ? data.scope.artifacts.join(", ")
+                : "None"}
+            </dd>
             <dt className="text-muted-foreground">Workflows</dt>
             <dd>
               {data.scope.workflows.length > 0

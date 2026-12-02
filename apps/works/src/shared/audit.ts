@@ -117,6 +117,8 @@ const LABELS: Readonly<Record<string, string>> = {
   [WORKS_TASKS.authoringTurn]: "Chat turn",
   [WORKS_TASKS.build]: "Build",
   [WORKS_TASKS.create]: "Module create",
+  [WORKS_TASKS.fileCreate]: "File create",
+  [WORKS_TASKS.fileSave]: "File save",
   [WORKS_TASKS.import]: "Module import",
   [WORKS_TASKS.power]: "Module on/off",
   [WORKS_TASKS.program]: "App (Program lifetime)",
@@ -140,12 +142,14 @@ export function isWorkflowRun(run: AuditRun): boolean {
 }
 
 const SAVE_TASKS: ReadonlySet<string> = new Set([
+  WORKS_TASKS.fileCreate,
+  WORKS_TASKS.fileSave,
   WORKS_TASKS.publish,
   WORKS_TASKS.save,
   WORKS_TASKS.sourceSync,
 ]);
 
-type SavedKind = "release" | "source";
+type SavedKind = "file" | "release" | "source";
 
 export interface ArtifactSaveRow {
   readonly action: "created" | "saved";
@@ -167,6 +171,7 @@ function committedSaves(run: AuditRun): ArtifactSaveRow[] {
     if (!data) {
       return [];
     }
+    const tag = data.kind === "file" ? undefined : data.tag;
     return [
       {
         action:
@@ -177,13 +182,13 @@ function committedSaves(run: AuditRun): ArtifactSaveRow[] {
         contentId: data.contentId,
         id: `${run.id}/${observation.id}`,
         kind: data.kind,
-        moduleId: data.moduleId,
+        ...(data.moduleId === undefined ? {} : { moduleId: data.moduleId }),
         origin: data.actor,
         ...(data.recoveredFrom === undefined
           ? {}
           : { recoveredFrom: data.recoveredFrom }),
         runId: run.id,
-        ...(data.tag === undefined ? {} : { tag: data.tag }),
+        ...(tag === undefined ? {} : { tag }),
         updatedAt: data.updatedAt,
       },
     ];
