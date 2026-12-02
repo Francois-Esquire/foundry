@@ -1,15 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import {
-  SHOWN_ITEMS,
-  type ThreadContent,
-  type ThreadItem,
-} from "~/components/blocks/thread";
+import type { ThreadContent, ThreadItem } from "~/components/blocks/thread";
 import { type ThreadBlock, threadBlocks } from "~/lib/runs/thread";
 import type { RunActions } from "../state/run-actions";
 
 const NO_CONTENT: ThreadContent = new Map();
 const SETTLE_MS = 1000;
 const RETRY_MS = 2000;
+const KEPT_TOOLS = 30;
 
 interface Wanted {
   readonly call: string;
@@ -36,9 +33,7 @@ export function useThreadContent(
 ): ThreadContent {
   const [content, setContent] = useState(NO_CONTENT);
   const found = useRef(new Map<string, readonly ThreadBlock[]>());
-  const wanted = JSON.stringify(
-    settledTools((items ?? []).slice(-SHOWN_ITEMS))
-  );
+  const wanted = JSON.stringify(settledTools(items ?? []).slice(-KEPT_TOOLS));
   useEffect(() => {
     found.current = new Map();
     setContent(NO_CONTENT);

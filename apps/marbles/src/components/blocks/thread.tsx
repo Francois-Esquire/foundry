@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useCallback, useState } from "react";
 import { Action } from "~/components/ui/action";
 import { Text } from "~/components/ui/text";
 import { theme } from "~/components/ui/theme";
@@ -29,7 +29,8 @@ export interface ThreadView {
 
 type Blocks = Omit<ThreadView, "items">;
 
-export const SHOWN_ITEMS = 10;
+const SHOWN_ITEMS = 10;
+const SHOWN_TOOLS = 20;
 const TEXT_LINES = 12;
 const TEXT_CHARS = 2400;
 const BLOCK_LINES = 6;
@@ -190,8 +191,80 @@ function Item({ item, ...view }: Blocks & { readonly item: ThreadItem }) {
   );
 }
 
+type Entry =
+  | { readonly item: ThreadItem; readonly kind: "item" }
+  | {
+      readonly id: string;
+      readonly kind: "tools";
+      readonly tools: readonly ThreadTool[];
+    };
+
+function threadEntries(
+  items: readonly ThreadItem[],
+  content: ThreadContent | undefined
+): readonly Entry[] {
+  const entries: Entry[] = [];
+  let open: ThreadTool[] | undefined;
+  for (const item of items) {
+    const alone =
+      item.type !== "thread-tool" ||
+      content?.get(item.id)?.some((block) => block.kind === "media");
+    if (alone) {
+      open = undefined;
+      entries.push({ item, kind: "item" });
+    } else if (open) {
+      open.push(item);
+    } else {
+      open = [item];
+      entries.push({ id: item.id, kind: "tools", tools: open });
+    }
+  }
+  return entries;
+}
+
+function Tools({
+  expanded,
+  id,
+  onToggle,
+  tools,
+  ...view
+}: Blocks & {
+  readonly expanded: boolean;
+  readonly id: string;
+  readonly onToggle: (id: string) => void;
+  readonly tools: readonly ThreadTool[];
+}) {
+  const shown = expanded ? tools.slice(-SHOWN_TOOLS) : tools.slice(-1);
+  return (
+    <box flexDirection="column" flexShrink={0}>
+      {tools.length > 1 && (
+        <Action
+          id={`thread-tools:${id}`}
+          label={`${expanded ? "▾" : "▸"} ${String(tools.length)} tool calls`}
+          onAction={onToggle}
+          value={id}
+        />
+      )}
+      {shown.map((tool) => (
+        <ToolRow key={tool.id} tool={tool} {...view} />
+      ))}
+    </box>
+  );
+}
+
 export function Thread({ items, ...view }: ThreadView) {
-  const earlier = Math.max(0, items.length - SHOWN_ITEMS);
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const toggle = useCallback((id: string) => {
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (!next.delete(id)) {
+        next.add(id);
+      }
+      return next;
+    });
+  }, []);
+  const entries = threadEntries(items, view.content);
+  const earlier = Math.max(0, entries.length - SHOWN_ITEMS);
   return (
     <box flexDirection="column" flexShrink={0}>
       {earlier > 0 && (
@@ -199,9 +272,26 @@ export function Thread({ items, ...view }: ThreadView) {
           {String(earlier)} earlier items not shown
         </text>
       )}
-      {items.slice(-SHOWN_ITEMS).map((item) => (
-        <Item item={item} key={`${item.type}:${item.id}`} {...view} />
-      ))}
+      {entries
+        .slice(-SHOWN_ITEMS)
+        .map((entry) =>
+          entry.kind === "item" ? (
+            <Item
+              item={entry.item}
+              key={`${entry.item.type}:${entry.item.id}`}
+              {...view}
+            />
+          ) : (
+            <Tools
+              expanded={expanded.has(entry.id)}
+              id={entry.id}
+              key={`tools:${entry.id}`}
+              onToggle={toggle}
+              tools={entry.tools}
+              {...view}
+            />
+          )
+        )}
     </box>
   );
 }

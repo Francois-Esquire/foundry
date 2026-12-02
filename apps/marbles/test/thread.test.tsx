@@ -299,7 +299,7 @@ function Probe({
   );
 }
 
-it("reads the content of settled tools only, again until the session has it", async () => {
+it("folds a run of tools to its latest, and reads the content of settled tools only, again until the session has it", async () => {
   const source = vi
     .fn((_session: string, calls: readonly string[]) =>
       Promise.resolve<Record<string, unknown>>(
@@ -321,6 +321,11 @@ it("reads the content of settled tools only, again until the session has it", as
       source={source}
     />
   );
+  expect(ui.captureCharFrame(), "only the latest of a run of tools").toContain(
+    "▸ 2 tool calls"
+  );
+  expect(ui.captureCharFrame()).not.toContain("✓ 1");
+  await click(ui, "thread-tools:a:1");
   await vi.waitFor(
     async () => {
       await flush(ui);
@@ -328,6 +333,11 @@ it("reads the content of settled tools only, again until the session has it", as
     },
     { timeout: 8000 }
   );
+  expect(ui.captureCharFrame(), "open, it shows them all").toContain(
+    "▾ 2 tool calls"
+  );
+  await click(ui, "thread-tools:a:1");
+  expect(ui.captureCharFrame(), "and closes again").not.toContain("out 1");
   expect(source.mock.calls).toEqual([
     ["s1", ["1"]],
     ["s1", ["1"]],
