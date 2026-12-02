@@ -273,25 +273,27 @@ it("stops a process recorded while the stop runs, and keeps its record until it 
   const marker = uniqueMarker();
   const records = temporaryDirectory("rec-");
   const started = "Sun Nov 15 08:00:00 2026";
+  const first = process.pid + 1;
+  const second = process.pid;
   const record = (pid: number) =>
     writePrivateFile(
       join(records, `${String(pid)}.json`),
       JSON.stringify({ group: false, pid, started })
     );
-  record(5151);
-  const running = new Set([5151]);
+  record(first);
+  const running = new Set([first]);
   const { sent, system } = madeUpSystem(marker, running, started, (target) => {
-    if (target === 5151) {
-      running.add(5252);
-      record(5252);
+    if (target === first) {
+      running.add(second);
+      record(second);
     }
   });
   expect(
     await stopRecorded(records, marker, { graceMs: 0, killMs: 0 }, system)
   ).toEqual([]);
   expect(sent).toEqual([
-    [5151, "SIGTERM"],
-    [5252, "SIGTERM"],
+    [first, "SIGTERM"],
+    [second, "SIGTERM"],
   ]);
   expect(existsSync(records)).toBe(false);
 });
