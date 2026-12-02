@@ -69,5 +69,9 @@ The live execution state of an agent session (`idle`, `running`, `waiting`, or
 **Native activity**:
 Background work started by an agent harness itself inside a sandbox session
 (such as a subagent, background shell command, monitor, or native schedule),
-mirrored with stable cross-turn identity and explicit stop availability,
-distinct from workflow steps and from Marbles-managed triggers.
+mirrored with stable cross-turn identity, redacted details, and explicit stop
+availability, distinct from workflow steps and from Marbles-managed triggers.
+A resumed task reopens under the same identity when a newer execution starts,
+and absence ends an activity only when the provider reports an authoritative
+population snapshot; unconfirmed durable activities retain their last known
+active status with stop unavailable after a restart.

@@ -156,27 +156,46 @@ when stopping is unavailable), lifetime, redacted summary, and typed fields when
 the provider supplies them (`command`, `schedule`, `prompt`, `deadline`,
 `startedAt`, and `endedAt`).
 
-Missing contact for session-scoped activity displays `unknown`, never an
-inferred successful completion. Activity history is recorded in agent sessions
-and persisted in workspace state, and the dashboard displays live activities
-from retiring engine generations alongside read-only activities from other
-workspaces. On crash recovery, session-scoped activities whose owning run ended
-are marked failed, while durable `lifetime: "sandbox"` activities stay open and
-are reconciled against the provider on the session's next turn.
+All activity text fields are redacted before persistence and display, covering
+secret environment assignments (such as `*_KEY`, `*_TOKEN`, `*_SECRET`,
+`*_PASSWORD`, and `*_CREDENTIAL`), equals- and whitespace-separated secret
+flags, URL credentials, and authorization headers. `command` and `prompt` keep
+an explicit larger bound with a visible truncation marker (`… [truncated]`),
+while summaries keep their shorter cap.
+
+The session recorder is the single authority for activity lifecycle transitions
+and revisions. A task resumed by the provider under the same identity with a
+newer execution run reopens as active while stale frames from earlier runs are
+rejected. Missing contact for session-scoped activity displays `unknown`, never
+an inferred successful completion. Activity history is recorded in agent
+sessions and persisted in workspace state, and the dashboard displays live
+activities from retiring engine generations alongside read-only activities from
+other workspaces.
+
+On crash recovery, session-scoped activities whose owning run ended are closed
+out as failed through the session recorder. Durable `lifetime: "sandbox"`
+activities are never failed merely because a turn completed without reporting
+them: after a restart, an unconfirmed durable activity keeps its last known
+active status with stop unavailable until confirmed. Absence ends an activity
+only when the provider delivers an authoritative snapshot for a stated
+population (such as background tasks or session-scoped crons), and only
+activities known to belong to that population are reconciled.
 
 Codex keeps one app-server connection per session, derives subagent titles from
-provider prompts or thread metadata, and observes subscribed children between
-parent turns. A child with a known active native turn can be stopped without
+provider spawn prompts or thread metadata without letting follow-up `sendInput`
+or `wait` calls overwrite them, and observes subscribed children between parent
+turns. A child with a known active native turn can be stopped without
 interrupting its parent. Claude tracks `background_tasks_changed`, `TaskStop`,
-`ScheduleWakeup`, `Monitor`, `CronCreate`/`CronDelete`, background `Bash`, and
-subagents while filtering out `ambient` work. Claude exposes task and subagent
-stopping while its query is active; native Claude schedules cannot be stopped
-from Marbles and report that explicitly. Its current provider transport closes
-after the parent result, so detached session-scoped Claude activity is not
-continuously observed. Claude native `AskUserQuestion` carries child
-attribution. The provider's generic MCP bridge does not expose enough
-correlation to attribute an arbitrary native child's shared `ask_user` call
-reliably.
+`ScheduleWakeup` (correlated with `session_crons` into one activity), `Monitor`,
+`CronCreate`/`CronDelete` (trusting provider durability results and ignoring
+deletes for unseen crons), background `Bash`, and subagents while filtering out
+`ambient` work. Claude exposes task and subagent stopping while its query is
+active; native Claude schedules cannot be stopped from Marbles and report that
+explicitly. Its current provider transport closes after the parent result, so
+detached session-scoped Claude activity is not continuously observed. Claude
+native `AskUserQuestion` carries child attribution. The provider's generic MCP
+bridge does not expose enough correlation to attribute an arbitrary native
+child's shared `ask_user` call reliably.
 
 ### Create and manage triggers
 
