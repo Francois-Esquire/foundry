@@ -240,7 +240,11 @@ function Tools({
       {tools.length > 1 && (
         <Action
           id={`thread-tools:${id}`}
-          label={`${expanded ? "▾" : "▸"} ${String(tools.length)} tool calls`}
+          label={`${expanded ? "▾" : "▸"} ${String(tools.length)} tool calls${
+            expanded && tools.length > SHOWN_TOOLS
+              ? ` · latest ${String(SHOWN_TOOLS)} shown`
+              : ""
+          }`}
           onAction={onToggle}
           value={id}
         />
