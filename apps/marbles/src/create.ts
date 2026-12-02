@@ -657,7 +657,9 @@ function recordedSources(
     return "all";
   }
   return new Set(
-    state === undefined ? ["tasks"] : ["runs", "sessions", "tasks"]
+    state === undefined
+      ? ["monitors", "tasks"]
+      : ["monitors", "runs", "sessions", "tasks"]
   );
 }
 

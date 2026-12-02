@@ -26,22 +26,118 @@ const launchSchema = z.object({
   workflow: z.string(),
 });
 
+const MONITOR_FAILURE_STAGES = ["poll", "handler", "launch"] as const;
+
+export type MonitorFailureStage = (typeof MONITOR_FAILURE_STAGES)[number];
+
+export const monitorFailureSchema = z.object({
+  count: z.number().int().positive(),
+  error: z.string(),
+  since: z.string().min(1),
+  stage: z.enum(MONITOR_FAILURE_STAGES),
+});
+
+export interface MonitorFailure {
+  readonly count: number;
+  readonly error: string;
+  readonly since: string;
+  readonly stage: MonitorFailureStage;
+}
+
+interface MonitorEventFields {
+  readonly at: string;
+  readonly id: string;
+  readonly monitorKey: string;
+}
+
+export type MonitorEvent =
+  | (MonitorEventFields & {
+      readonly count: number;
+      readonly error: string;
+      readonly since: string;
+      readonly stage: MonitorFailureStage;
+      readonly type: "monitor.failed";
+    })
+  | (MonitorEventFields & {
+      readonly failures: number;
+      readonly since: string;
+      readonly type: "monitor.recovered";
+    });
+
 export const monitorStateSchema = z.object({
+  failure: monitorFailureSchema.optional(),
   observed: z.record(z.string(), z.unknown()),
   pending: launchSchema.optional(),
 });
 
 export interface MonitorState {
+  readonly failure?: MonitorFailure;
   readonly observed: Readonly<Record<string, unknown>>;
   readonly pending?: Launch;
 }
 
+function describeMonitorError(error: unknown): string {
+  return error instanceof Error && error.message.length > 0
+    ? error.message
+    : String(error);
+}
+
+export function nextMonitorFailure(
+  previous: MonitorFailure | undefined,
+  stage: MonitorFailureStage,
+  error: unknown,
+  at: string = new Date().toISOString()
+): MonitorFailure {
+  return {
+    count: (previous?.count ?? 0) + 1,
+    error: describeMonitorError(error),
+    since: previous?.since ?? at,
+    stage,
+  };
+}
+
+export function monitorTransitionEvents(
+  monitorKey: string,
+  previous: MonitorFailure | undefined,
+  next: MonitorFailure | undefined,
+  at: string = new Date().toISOString()
+): readonly MonitorEvent[] {
+  if (next !== undefined) {
+    return [
+      {
+        at,
+        count: next.count,
+        error: next.error,
+        id: crypto.randomUUID(),
+        monitorKey,
+        since: next.since,
+        stage: next.stage,
+        type: "monitor.failed",
+      },
+    ];
+  }
+  if (previous !== undefined) {
+    return [
+      {
+        at,
+        failures: previous.count,
+        id: crypto.randomUUID(),
+        monitorKey,
+        since: previous.since,
+        type: "monitor.recovered",
+      },
+    ];
+  }
+  return [];
+}
+
 export function storedMonitorState(
   key: string,
-  { observed, pending }: MonitorState
+  { failure, observed, pending }: MonitorState
 ): MonitorState {
   const at = `monitor ${JSON.stringify(key)}`;
   return monitorStateSchema.parse({
+    ...(failure === undefined ? {} : { failure }),
     observed: storableJson(`${at} observed`, observed),
     ...(pending === undefined
       ? {}
@@ -110,19 +206,31 @@ export function gatedScheduleStore(
   };
 }
 
+export interface MemoryTriggerStoreOptions {
+  readonly onEvents?: (events: readonly MonitorEvent[]) => void;
+}
+
 export class MemoryTriggerStore implements TriggerStore {
   readonly #gate = new RecordsGate("the trigger store is closed");
   readonly #monitors = new Map<string, MonitorState>();
+  readonly #onEvents: ((events: readonly MonitorEvent[]) => void) | undefined;
   readonly #schedules = gatedScheduleStore(
     Effect.runSync(makeMemoryScheduleStore),
     (call) => this.#gate.run(call)
   );
 
+  constructor(options: MemoryTriggerStoreOptions = {}) {
+    this.#onEvents = options.onEvents;
+  }
+
   clearPendingLaunch(key: string): Promise<void> {
     return this.#gate.run(async () => {
       const state = this.#monitors.get(key);
       if (state !== undefined) {
-        this.#monitors.set(key, { observed: state.observed });
+        this.#monitors.set(key, {
+          ...(state.failure === undefined ? {} : { failure: state.failure }),
+          observed: state.observed,
+        });
       }
     });
   }
@@ -145,7 +253,13 @@ export class MemoryTriggerStore implements TriggerStore {
 
   saveMonitorState(key: string, state: MonitorState): Promise<void> {
     return this.#gate.run(async () => {
-      this.#monitors.set(key, storedMonitorState(key, state));
+      const next = storedMonitorState(key, state);
+      const previous = this.#monitors.get(key)?.failure;
+      this.#monitors.set(key, next);
+      const events = monitorTransitionEvents(key, previous, next.failure);
+      if (events.length > 0) {
+        this.#onEvents?.(events);
+      }
     });
   }
 

@@ -149,7 +149,7 @@ export function assembleSqliteWorkspaceStores(
     recoveryLog: new DatabaseRecoveryLog({ database, scope }),
     runs: new DatabaseRunStore({ changes, database, scope }),
     sessions: new DatabaseSessionStore({ changes, database, scope }),
-    triggers: new DatabaseTriggerStore({ database, scope }),
+    triggers: new DatabaseTriggerStore({ changes, database, scope }),
     usage: new DatabaseUsageStore({ database, scope }),
     workspaces: stores.workspaces,
   };

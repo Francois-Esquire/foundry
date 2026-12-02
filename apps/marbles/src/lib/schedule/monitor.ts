@@ -10,8 +10,12 @@ import type { WorkspaceCatalogue } from "~/lib/managers/workspaces";
 import type { Launch } from "~/lib/runs/launch";
 import { launchTarget } from "~/lib/runs/launch";
 import { current } from "~/lib/runs/scope";
-import type { MonitorState, TriggerStore } from "~/lib/schedule/store";
-import { storedMonitorState } from "~/lib/schedule/store";
+import type {
+  MonitorFailureStage,
+  MonitorState,
+  TriggerStore,
+} from "~/lib/schedule/store";
+import { nextMonitorFailure, storedMonitorState } from "~/lib/schedule/store";
 import { sha256HexSync } from "~/lib/shared/hash";
 import { isRecord, jsonData, storableJson } from "~/lib/shared/json-data";
 import type { Log } from "~/lib/shared/log";
@@ -88,11 +92,13 @@ export interface DetectorOptions {
   readonly host?: () => MonitorHost;
   readonly log?: Log;
   readonly request?: MonitorRequest;
+  readonly runOnHttpError?: boolean;
   readonly signal?: AbortSignal;
 }
 
 interface Observation {
   readonly change: Change | undefined;
+  readonly httpError?: Error;
   readonly response?: Response;
   readonly state: Record<string, unknown>;
 }
@@ -155,6 +161,149 @@ function observer(
   }
 }
 
+export async function recordMonitorFailure(
+  triggers: TriggerStore,
+  key: string,
+  stage: MonitorFailureStage,
+  error: unknown,
+  at?: string
+): Promise<void> {
+  const kept = await triggers.monitorState(key);
+  await triggers.saveMonitorState(key, {
+    failure: nextMonitorFailure(kept?.failure, stage, error, at),
+    observed: kept?.observed ?? {},
+    ...(kept?.pending === undefined ? {} : { pending: kept.pending }),
+  });
+}
+
+async function keepFailure(
+  triggers: TriggerStore,
+  key: string,
+  kept: MonitorState | undefined,
+  stage: MonitorFailureStage,
+  error: unknown,
+  log?: Log
+): Promise<void> {
+  try {
+    await triggers.saveMonitorState(key, {
+      failure: nextMonitorFailure(kept?.failure, stage, error),
+      observed: kept?.observed ?? {},
+      ...(kept?.pending === undefined ? {} : { pending: kept.pending }),
+    });
+  } catch (saving) {
+    writeRunLog(
+      "warn",
+      `[monitor] ${key} failure was not kept: ${String(saving)}`,
+      log
+    );
+  }
+}
+
+function pollSignal(
+  explicit: AbortSignal | undefined
+): AbortSignal | undefined {
+  const runSignal = activeRunSignal();
+  if (explicit && runSignal) {
+    return AbortSignal.any([explicit, runSignal]);
+  }
+  return explicit ?? runSignal ?? undefined;
+}
+
+async function pollObservation(
+  key: string,
+  spec: MonitorSpec,
+  host: MonitorHost,
+  triggers: TriggerStore,
+  kept: MonitorState | undefined,
+  options: DetectorOptions,
+  signal: AbortSignal | undefined
+): Promise<Observation> {
+  try {
+    const observe = observer(key, spec, host, options);
+    return await observe(kept?.observed, signal);
+  } catch (error) {
+    signal?.throwIfAborted();
+    await keepFailure(triggers, key, kept, "poll", error, options.log);
+    throw error;
+  }
+}
+
+async function settleUnchanged(
+  triggers: TriggerStore,
+  key: string,
+  kept: MonitorState | undefined,
+  httpError: Error | undefined,
+  log: Log | undefined
+): Promise<Detection> {
+  if (httpError !== undefined) {
+    await keepFailure(triggers, key, kept, "poll", httpError, log);
+    throw httpError;
+  }
+  if (kept?.failure !== undefined) {
+    await triggers.saveMonitorState(key, { observed: kept.observed });
+  }
+  return { changed: false };
+}
+
+async function invokeHandler(
+  respond: MonitorResponse,
+  observed: Observation & { readonly change: Change },
+  triggers: TriggerStore,
+  key: string,
+  kept: MonitorState | undefined,
+  options: DetectorOptions,
+  signal: AbortSignal | undefined
+): Promise<Launch | undefined> {
+  try {
+    return await respond({
+      change: observed.change,
+      ...(observed.change.kind === "files" ? { files: observed.change } : {}),
+      ...(observed.response === undefined
+        ? {}
+        : { response: observed.response }),
+    });
+  } catch (error) {
+    signal?.throwIfAborted();
+    await keepFailure(triggers, key, kept, "handler", error, options.log);
+    throw error;
+  }
+}
+
+async function saveDetection(
+  triggers: TriggerStore,
+  key: string,
+  kept: MonitorState | undefined,
+  seen: MonitorState["observed"],
+  launch: Launch | undefined,
+  httpError: Error | undefined
+): Promise<Detection> {
+  const failure =
+    httpError === undefined
+      ? undefined
+      : nextMonitorFailure(kept?.failure, "poll", httpError);
+  let state: MonitorState;
+  try {
+    state = storedMonitorState(key, {
+      ...(failure === undefined ? {} : { failure }),
+      observed: seen,
+      ...(launch === undefined ? {} : { pending: launch }),
+    });
+  } catch (error) {
+    await triggers.saveMonitorState(key, {
+      failure: nextMonitorFailure(kept?.failure, "launch", error),
+      observed: seen,
+    });
+    throw error;
+  }
+  await triggers.saveMonitorState(key, state);
+  if (httpError !== undefined) {
+    throw httpError;
+  }
+  return state.pending === undefined
+    ? { changed: true }
+    : { changed: true, launch: state.pending };
+}
+
 export function detector(
   key: string,
   spec: MonitorSpec,
@@ -162,11 +311,7 @@ export function detector(
   options: DetectorOptions = {}
 ): StepFn<MonitorInput, Detection> {
   return async () => {
-    const runSignal = activeRunSignal();
-    const signal =
-      options.signal && runSignal
-        ? AbortSignal.any([options.signal, runSignal])
-        : (options.signal ?? runSignal ?? undefined);
+    const signal = pollSignal(options.signal);
     signal?.throwIfAborted();
     const host = hostOf(key, options);
     const triggers = triggersOf(key, host);
@@ -175,49 +320,50 @@ export function detector(
     if (kept?.pending) {
       return { changed: true, launch: kept.pending };
     }
-    const previous = kept?.observed;
-    const observe = observer(key, spec, host, options);
-    let observed: Observation;
-    try {
-      observed = await observe(previous, signal);
-    } catch (error) {
-      signal?.throwIfAborted();
-      writeRunLog(
-        "info",
-        `[monitor] ${key} poll failed: ${String(error)}`,
-        options.log
-      );
-      return { changed: false };
-    }
+    const observed = await pollObservation(
+      key,
+      spec,
+      host,
+      triggers,
+      kept,
+      options,
+      signal
+    );
     signal?.throwIfAborted();
     if (observed.change === undefined) {
-      return { changed: false };
+      return await settleUnchanged(
+        triggers,
+        key,
+        kept,
+        observed.httpError,
+        options.log
+      );
     }
-    const { observed: seen } = storedMonitorState(key, {
-      observed: observed.state,
-    });
-    const launch = await respond({
-      change: observed.change,
-      ...(observed.change.kind === "files" ? { files: observed.change } : {}),
-      ...(observed.response === undefined
-        ? {}
-        : { response: observed.response }),
-    });
-    signal?.throwIfAborted();
-    let state: MonitorState;
+    let seen: MonitorState["observed"];
     try {
-      state = storedMonitorState(key, {
-        observed: seen,
-        ...(launch === undefined ? {} : { pending: launch }),
-      });
+      seen = storedMonitorState(key, { observed: observed.state }).observed;
     } catch (error) {
-      await triggers.saveMonitorState(key, { observed: seen });
+      await keepFailure(triggers, key, kept, "poll", error, options.log);
       throw error;
     }
-    await triggers.saveMonitorState(key, state);
-    return state.pending === undefined
-      ? { changed: true }
-      : { changed: true, launch: state.pending };
+    const launch = await invokeHandler(
+      respond,
+      { ...observed, change: observed.change },
+      triggers,
+      key,
+      kept,
+      options,
+      signal
+    );
+    signal?.throwIfAborted();
+    return await saveDetection(
+      triggers,
+      key,
+      kept,
+      seen,
+      launch,
+      observed.httpError
+    );
   };
 }
 
@@ -288,6 +434,16 @@ function bodyOf(bytes: Uint8Array, contentType: string | null): unknown {
   }
 }
 
+function httpErrorOf(url: string, response: Response): Error {
+  if (response.status === 401 || response.status === 403) {
+    return new Error(
+      `HTTP ${String(response.status)} from ${url}; check the credentials its request sends`
+    );
+  }
+  const reason = response.statusText ? ` ${response.statusText}` : "";
+  return new Error(`HTTP ${String(response.status)}${reason} from ${url}`);
+}
+
 async function observeHttp(
   spec: { readonly url: string },
   previous: unknown,
@@ -300,10 +456,9 @@ async function observeHttp(
     ...init,
     signal,
   });
-  if (response.status === 401 || response.status === 403) {
-    throw new Error(
-      `HTTP ${String(response.status)} from ${spec.url}; check the credentials its request sends`
-    );
+  const httpError = response.ok ? undefined : httpErrorOf(spec.url, response);
+  if (httpError !== undefined && !options.runOnHttpError) {
+    throw httpError;
   }
   const bytes = new Uint8Array(await response.arrayBuffer());
   const contentType = response.headers.get("content-type");
@@ -328,6 +483,7 @@ async function observeHttp(
             previous: last?.current,
             status: response.status,
           },
+    ...(httpError === undefined ? {} : { httpError }),
     response: replay(response, bytes),
     state: { current: body, hash },
   };

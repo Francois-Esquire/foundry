@@ -13,6 +13,9 @@ import type { Exec } from "~/lib/commands";
 import type { Bindings, HostBindings } from "~/lib/definitions/bindings";
 import type { AgentLike } from "~/lib/definitions/types";
 import type { EngineOptions } from "~/lib/engine";
+import type { WorkspaceRecords } from "~/lib/events/records";
+import { MemoryWorkspaceRecords } from "~/lib/events/records";
+import { MONITORS, sourceKey } from "~/lib/events/source";
 import type { Executions } from "~/lib/executions";
 import type { ExecutionStore } from "~/lib/executions/store";
 import { MemoryExecutionStore } from "~/lib/executions/store";
@@ -32,7 +35,7 @@ import type { RunStore } from "~/lib/runs/store";
 import { MemoryRunStore } from "~/lib/runs/store";
 import type { HarnessActivities } from "~/lib/sandbox/activities";
 import { HarnessInteractions } from "~/lib/sandbox/interactions";
-import type { TriggerStore } from "~/lib/schedule/store";
+import type { MonitorEvent, TriggerStore } from "~/lib/schedule/store";
 import { MemoryTriggerStore } from "~/lib/schedule/store";
 import { createLog } from "~/lib/shared/log";
 import type { UsageLedger } from "~/lib/usage";
@@ -76,18 +79,32 @@ export function sessionListing(
   return outlives ? { stamps: "unavailable" } : {};
 }
 
-export function storesOf(options: EngineOptions): {
+const MONITORS_KEY = sourceKey(MONITORS) ?? "monitors";
+
+export function storesOf(
+  options: EngineOptions,
+  records?: WorkspaceRecords
+): {
   readonly automations: AutomationStore;
   readonly executions: ExecutionStore;
   readonly runs: RunStore;
   readonly triggers: TriggerStore;
   readonly usage: UsageStore;
 } {
+  const onMonitorEvents =
+    records instanceof MemoryWorkspaceRecords
+      ? (events: readonly MonitorEvent[]) =>
+          records.record(MONITORS_KEY, events)
+      : undefined;
   return {
     automations: options.automationStore ?? new MemoryAutomationStore(),
     executions: options.executionStore ?? new MemoryExecutionStore(),
     runs: options.runs ?? new MemoryRunStore(),
-    triggers: options.triggers ?? new MemoryTriggerStore(),
+    triggers:
+      options.triggers ??
+      new MemoryTriggerStore(
+        onMonitorEvents === undefined ? {} : { onEvents: onMonitorEvents }
+      ),
     usage: options.usageStore ?? new MemoryUsageStore(),
   };
 }

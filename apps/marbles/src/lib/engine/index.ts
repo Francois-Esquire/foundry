@@ -294,8 +294,11 @@ export class Engine {
       options.providers?.watch((problem) => print(`[providers] ${problem}`)) ??
       (() => undefined);
     this.root = root;
-    const { automations, executions, runs, triggers, usage } =
-      storesOf(options);
+    this.#records = options.records ?? new MemoryWorkspaceRecords();
+    const { automations, executions, runs, triggers, usage } = storesOf(
+      options,
+      this.#records
+    );
     this.#scopes = new RunScopes(storedScopes(runs));
     this.scopes = this.#scopes;
     this.#definitions = new EngineDefinitions({
@@ -380,7 +383,6 @@ export class Engine {
         poolOf: (name) => this.#definitions.poolOf(name),
       },
     });
-    this.#records = options.records ?? new MemoryWorkspaceRecords();
     this.#delivery = new Delivery({
       context: this.context,
       handlerTimeout: options.handlerTimeout,

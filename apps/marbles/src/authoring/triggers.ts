@@ -4,6 +4,7 @@ import type { AnyDefinition, LockedNode, StepFn } from "~/lib/definitions";
 import { isLockedNode } from "~/lib/definitions";
 import { MONITOR_META, SCHEDULE_META } from "~/lib/definitions/handles";
 import type { MonitorRecord } from "~/lib/definitions/registry";
+import { MONITORS, observable } from "~/lib/events/source";
 import { DEFAULT_EVERY, parseAt } from "~/lib/schedule/cadence";
 import type {
   MonitorHandler,
@@ -166,12 +167,14 @@ export interface MonitorBuilder {
   every(interval: string): MonitorBuilder;
   name(key: string): MonitorBuilder;
   request(init: MonitorRequest): MonitorBuilder;
+  runOnHttpError(enabled?: boolean): MonitorBuilder;
 }
 
 interface MonitorFields {
   readonly every: string;
   readonly key?: string;
   readonly request?: MonitorRequest;
+  readonly runOnHttpError?: boolean;
 }
 
 export function monitor(source: string): MonitorBuilder {
@@ -192,6 +195,7 @@ export function monitor(source: string): MonitorBuilder {
         key,
         label: source,
         ...(fields.request === undefined ? {} : { request: fields.request }),
+        ...(fields.runOnHttpError ? { runOnHttpError: true } : {}),
         source: spec,
         trigger,
       };
@@ -225,6 +229,16 @@ export function monitor(source: string): MonitorBuilder {
       }
       return build({ ...fields, request: init });
     },
+    runOnHttpError(enabled = true) {
+      if (spec.kind !== "http") {
+        throw new Error(
+          `monitor("${source}").runOnHttpError(): only an http or https source receives HTTP statuses`
+        );
+      }
+      return build({ ...fields, runOnHttpError: enabled });
+    },
   });
   return build({ every: DEFAULT_EVERY });
 }
+
+observable(monitor, MONITORS);

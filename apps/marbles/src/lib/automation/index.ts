@@ -10,9 +10,14 @@ import type { StepFn } from "~/lib/definitions";
 import type { Registry } from "~/lib/definitions/registry";
 import { AUTOMATION_MONITOR } from "~/lib/definitions/registry";
 import { validate } from "~/lib/definitions/schema";
+import { current } from "~/lib/runs/scope";
 import { parseAt } from "~/lib/schedule/cadence";
 import type { Detection, Fetch, MonitorInput } from "~/lib/schedule/monitor";
-import { detector, monitorSpecSchema } from "~/lib/schedule/monitor";
+import {
+  detector,
+  monitorSpecSchema,
+  recordMonitorFailure,
+} from "~/lib/schedule/monitor";
 import type { Schedule } from "~/lib/schedule/triggers";
 import { WEEKDAYS } from "~/lib/schedule/triggers";
 import { sha256HexSync } from "~/lib/shared/hash";
@@ -106,9 +111,19 @@ export class AutomationService {
         return { changed: false };
       }
       if (!this.#registry.definitions.has(record.workflow)) {
-        throw new Error(
+        const missing = new Error(
           `Automation target "${record.workflow}" is not registered`
         );
+        const triggers = current.getStore()?.scope.host.triggers;
+        if (triggers !== undefined) {
+          await recordMonitorFailure(
+            triggers,
+            record.id,
+            "launch",
+            missing
+          ).catch(() => undefined);
+        }
+        throw missing;
       }
       const body = detector(
         record.id,

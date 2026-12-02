@@ -11,10 +11,12 @@ import type {
 } from "~/authoring/resources";
 import type { run } from "~/authoring/run";
 import { trackCreatedDeclaration } from "~/authoring/runtime";
+import type { monitor } from "~/authoring/triggers";
 import { OBSERVER_META } from "~/lib/definitions/handles";
 import type { Fact, Handler, Observable, Source } from "~/lib/events/source";
 import { SOURCE, sourceKey } from "~/lib/events/source";
 import type { RunEvent } from "~/lib/runs/records";
+import type { MonitorEvent } from "~/lib/schedule/store";
 
 export interface ObserverMeta {
   readonly explicitName: boolean;
@@ -53,6 +55,11 @@ export function observe(
   source: typeof agent,
   handler: Handler<SessionChangeEvent>,
   options?: ObserveOptions<SessionChangeEvent>
+): Observer;
+export function observe(
+  source: typeof monitor,
+  handler: Handler<MonitorEvent>,
+  options?: ObserveOptions<MonitorEvent>
 ): Observer;
 export function observe(
   source: unknown,

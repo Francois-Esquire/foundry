@@ -101,7 +101,7 @@ export function openWorkspaceDatabase(
   );
   const sessions = new ManagedSessionStore(database, changes);
   const runs = new ManagedRunStore(database, changes, () => Promise.resolve());
-  const triggers = new ManagedTriggerStore(database, options.workspaceId, () =>
+  const triggers = new ManagedTriggerStore(database, changes, () =>
     Promise.resolve()
   );
   const usage = new ManagedUsageStore(database, options.workspaceId, () =>
@@ -199,7 +199,13 @@ export function defaultWorkspaceTriggers(
     state: defaultStateRoot(state, root, workspaceId),
     workspaceId,
   });
-  return new ManagedTriggerStore(database, workspaceId, () => database.close());
+  return new ManagedTriggerStore(
+    database,
+    new ChangeRecorder(workspaceId, {
+      causingRun: () => causingRun() ?? undefined,
+    }),
+    () => database.close()
+  );
 }
 
 type SideStores = Required<
@@ -286,7 +292,7 @@ export function withWorkspaceDatabase(
       new ManagedExecutionStore(database, workspaceId, done),
     records: (done) => new ManagedWorkspaceRecords(database, changes, done),
     runs: (done) => new ManagedRunStore(database, changes, done),
-    triggers: (done) => new ManagedTriggerStore(database, workspaceId, done),
+    triggers: (done) => new ManagedTriggerStore(database, changes, done),
     usageStore: (done) => new ManagedUsageStore(database, workspaceId, done),
   };
   const missing = (Object.keys(make) as (keyof DatabaseKept)[]).filter(
@@ -655,7 +661,7 @@ class ManagedTriggerStore implements TriggerStore {
 
   constructor(
     database: LazyDatabase,
-    workspaceId: string,
+    changes: ChangeRecorder,
     release: () => Promise<void>
   ) {
     this.#release = release;
@@ -663,8 +669,9 @@ class ManagedTriggerStore implements TriggerStore {
       database,
       (opened) =>
         new DatabaseTriggerStore({
+          changes,
           database: opened.database,
-          scope: workspaceId,
+          scope: changes.scope,
         })
     );
   }

@@ -13,6 +13,7 @@ import {
   startPending,
   startScheduled,
 } from "~/lib/schedule";
+import { recordMonitorFailure } from "~/lib/schedule/monitor";
 import type { Schedule } from "~/lib/schedule/triggers";
 
 const REFUSED = /^refused-(\d+)-/;
@@ -115,6 +116,14 @@ export class ScheduleDispatcher {
     try {
       started = await startScheduled(this.#engine, schedule, idempotencyKey);
     } catch (error) {
+      if (schedule.kind === "monitor") {
+        await recordMonitorFailure(
+          this.#engine.triggers,
+          schedule.key,
+          "launch",
+          error
+        ).catch(() => undefined);
+      }
       print(`[schedule] ${schedule.key} failed: ${String(error)}`);
       return this.#remember(idempotencyKey, refusedJob(idempotencyKey));
     }
@@ -169,11 +178,29 @@ export class ScheduleDispatcher {
         this.#options.print(
           `[schedule] ${schedule.key} failed: ${String(error)}`
         );
+        if (schedule.kind === "monitor" && !this.#stopping.signal.aborted) {
+          await this.#startPendingAfterFailure(schedule.key);
+        }
       } finally {
         followed.ended = true;
       }
     })();
     this.#track(started.id, done);
+  }
+
+  async #startPendingAfterFailure(key: string): Promise<void> {
+    const state = await this.#engine.triggers
+      .monitorState(key)
+      .catch(() => undefined);
+    if (state?.pending === undefined || state.failure?.stage !== "poll") {
+      return;
+    }
+    try {
+      const target = await startPending(this.#engine, key, state.pending);
+      this.#track(target.id, target.result);
+    } catch (error) {
+      this.#options.print(`[schedule] ${key} failed: ${String(error)}`);
+    }
   }
 
   #track(id: string, ending: Promise<unknown>): void {

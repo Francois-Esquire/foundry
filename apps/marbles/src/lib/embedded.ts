@@ -64,7 +64,13 @@ export type {
   TaskDefinition,
   TaskObservation,
 } from "~/lib/runs/tasks";
-export type { MonitorState, TriggerStore } from "~/lib/schedule/store";
+export type {
+  MonitorEvent,
+  MonitorFailure,
+  MonitorFailureStage,
+  MonitorState,
+  TriggerStore,
+} from "~/lib/schedule/store";
 export { MemoryTriggerStore } from "~/lib/schedule/store";
 export type { RecordedUsageFact } from "~/lib/usage";
 export type { StoredUsage, UsageOwner, UsageStore } from "~/lib/usage/store";

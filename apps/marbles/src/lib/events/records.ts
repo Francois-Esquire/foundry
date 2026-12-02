@@ -3,6 +3,7 @@ import type { TaskStore, TaskStoreWrite } from "@foundry/tasks";
 import { MemoryTaskStore } from "@foundry/tasks/store/memory";
 import type { ChangeLog, RecordedFact } from "~/lib/events/log";
 import { MemoryChangeLog } from "~/lib/events/log";
+import type { Fact } from "~/lib/events/source";
 import { sourceKey, TASKS } from "~/lib/events/source";
 import { callingRun } from "~/lib/runs/calling";
 import { current } from "~/lib/runs/scope";
@@ -44,10 +45,11 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
   readonly log: ChangeLog;
   readonly #gate = new RecordsGate();
   readonly #listeners = new EmitListeners();
+  readonly #log = new MemoryChangeLog();
 
   constructor() {
     const store = new MemoryTaskStore();
-    const log = new MemoryChangeLog();
+    const log = this.#log;
     this.log = gated(log, this.#gate);
     const recorded =
       (target: TaskStore, into: RecordedFact[]) =>
@@ -109,6 +111,23 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
 
   close(): Promise<void> {
     return this.#gate.close();
+  }
+
+  record(source: string, facts: readonly Fact[]): void {
+    if (facts.length === 0) {
+      return;
+    }
+    const recordedAt = Date.now();
+    const runId = causingRun();
+    this.#log.record(
+      facts.map((fact) => ({
+        fact,
+        recordedAt,
+        runId,
+        source,
+      }))
+    );
+    this.#listeners.emit();
   }
 
   releaseDelivery(): Promise<void> {

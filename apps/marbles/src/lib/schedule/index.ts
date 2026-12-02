@@ -13,6 +13,8 @@ import type { ExecutionStatus } from "~/lib/executions/statuses";
 import type { Launched } from "~/lib/runs";
 import type { Launch } from "~/lib/runs/launch";
 import { isLaunch } from "~/lib/runs/launch";
+import { recordMonitorFailure } from "~/lib/schedule/monitor";
+import type { TriggerStore } from "~/lib/schedule/store";
 import type {
   CalendarSlot,
   Schedule,
@@ -213,6 +215,18 @@ export function pendingOf(
     : undefined;
 }
 
+async function acknowledgePendingLaunch(
+  triggers: TriggerStore,
+  key: string
+): Promise<void> {
+  const state = await triggers.monitorState(key);
+  if (state?.failure?.stage === "launch") {
+    await triggers.saveMonitorState(key, { observed: state.observed });
+    return;
+  }
+  await triggers.clearPendingLaunch(key);
+}
+
 export async function startPending(
   engine: ScheduledEngine,
   key: string,
@@ -220,12 +234,24 @@ export async function startPending(
 ): Promise<Launched<unknown>> {
   if (!engine.has(launch.workflow)) {
     await engine.triggers.clearPendingLaunch(key);
-    throw new Error(
+    const error = new Error(
       `${key}: launch target "${launch.workflow}" is not registered`
     );
+    await recordMonitorFailure(engine.triggers, key, "launch", error).catch(
+      () => undefined
+    );
+    throw error;
   }
-  const started = await engine.launch(launch.workflow, launch.input, key);
-  await engine.triggers.clearPendingLaunch(key);
+  let started: Launched<unknown>;
+  try {
+    started = await engine.launch(launch.workflow, launch.input, key);
+  } catch (error) {
+    await recordMonitorFailure(engine.triggers, key, "launch", error).catch(
+      () => undefined
+    );
+    throw error;
+  }
+  await acknowledgePendingLaunch(engine.triggers, key);
   return started;
 }
 
@@ -235,11 +261,43 @@ export async function rollSchedule(
   { print }: { readonly print: (line: string) => void }
 ): Promise<{ readonly value: unknown }> {
   print(`[schedule] ${schedule.key} → ${schedule.workflow}`);
-  const detected = await (await startScheduled(engine, schedule)).result;
+  let started: Launched<unknown>;
+  try {
+    started = await startScheduled(engine, schedule);
+  } catch (error) {
+    if (schedule.kind === "monitor") {
+      await recordMonitorFailure(
+        engine.triggers,
+        schedule.key,
+        "launch",
+        error
+      ).catch(() => undefined);
+    }
+    throw error;
+  }
+  let detected: unknown;
+  try {
+    detected = await started.result;
+  } catch (error) {
+    if (schedule.kind === "monitor") {
+      const state = await engine.triggers
+        .monitorState(schedule.key)
+        .catch(() => undefined);
+      if (state?.pending !== undefined && state.failure?.stage === "poll") {
+        const launched = await startPending(
+          engine,
+          schedule.key,
+          state.pending
+        );
+        await launched.result;
+      }
+    }
+    throw error;
+  }
   const launch = pendingOf(schedule, detected);
   if (launch === undefined) {
     return { value: detected };
   }
-  const started = await startPending(engine, schedule.key, launch);
-  return { value: await started.result };
+  const launched = await startPending(engine, schedule.key, launch);
+  return { value: await launched.result };
 }

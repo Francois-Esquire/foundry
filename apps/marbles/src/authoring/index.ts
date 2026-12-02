@@ -124,6 +124,11 @@ export type {
   MonitorHandler,
 } from "~/lib/schedule/monitor";
 export type {
+  MonitorEvent,
+  MonitorFailure,
+  MonitorFailureStage,
+} from "~/lib/schedule/store";
+export type {
   CalendarSlot,
   Schedule,
   Trigger,

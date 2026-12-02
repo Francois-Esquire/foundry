@@ -4,6 +4,7 @@ import type { SandboxEvent } from "@foundry/sandbox/store";
 import type { TaskEvent } from "@foundry/tasks";
 import type { WorkspaceEvent } from "@foundry/workspaces/schema";
 import type { RunEvent } from "~/lib/runs/records";
+import type { MonitorEvent } from "~/lib/schedule/store";
 
 declare const payloadType: unique symbol;
 
@@ -52,6 +53,7 @@ export const ARTIFACTS: Source<ArtifactEvent> = defineSource("artifacts");
 export const SANDBOXES: Source<SandboxEvent> = defineSource("sandboxes");
 export const SESSIONS: Source<SessionChangeEvent> = defineSource("sessions");
 export const WORKSPACES: Source<WorkspaceEvent> = defineSource("workspaces");
+export const MONITORS: Source<MonitorEvent> = defineSource("monitors");
 
 export function observable<O extends object, T extends Fact>(
   target: O,
