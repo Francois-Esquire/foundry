@@ -389,7 +389,7 @@ describe("observing monitor failures", () => {
     expect(
       lines.some((line) =>
         line.includes(
-          "[monitor] health failure was not kept: Error: records sink temporarily unavailable"
+          "[monitors] 1 monitor event(s) were not recorded: records sink temporarily unavailable"
         )
       )
     ).toBe(true);

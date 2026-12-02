@@ -81,12 +81,19 @@ export function sessionListing(
 
 export function bindTriggerEvents(
   triggers: TriggerStore,
-  records: WorkspaceRecords
+  records: WorkspaceRecords,
+  print: (line: string) => void
 ): () => void {
   if (triggers.monitorEvents.kind === "external") {
-    return triggers.monitorEvents.observe((events) =>
-      records.record(MONITORS_KEY, events)
-    );
+    return triggers.monitorEvents.observe(async (events) => {
+      try {
+        await records.record(MONITORS_KEY, events);
+      } catch (error) {
+        print(
+          `[monitors] ${String(events.length)} monitor event(s) were not recorded: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    });
   }
   if (
     !sameChangeChannel(triggers.monitorEvents.channel, records.changeChannel)

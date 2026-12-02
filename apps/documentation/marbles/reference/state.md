@@ -541,7 +541,10 @@ cancelled is not started again. Failure transitions apply atomically with
 workspace database and scope (including a standalone trigger store opened on
 that database); when a state-backed engine uses custom workspace records, its
 SQLite trigger store still persists schedule and monitor state in SQLite and
-forwards monitor events externally after each commit. In both modes, monitors
+forwards monitor events to the records after each commit. That forwarding is
+not retried: if the records refuse an event, the engine prints a `[monitors]`
+line, the monitor's stored state is unaffected, and the event is not delivered
+later. In both modes, monitors
 emit `monitor.failed` once per newly recorded failure of any stage (`poll`,
 `handler`, or `launch`) and `monitor.recovered` only after a good poll clears a
 recorded failure (a standalone `launch` failure clears quietly once the retried

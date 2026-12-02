@@ -395,7 +395,11 @@ export class Engine {
       retention: options.changeRetention,
     });
     this.#unwatchRecords = this.#records.watch(() => this.#delivery.wake());
-    this.#unwatchTriggers = bindTriggerEvents(this.triggers, this.#records);
+    this.#unwatchTriggers = bindTriggerEvents(
+      this.triggers,
+      this.#records,
+      print
+    );
     this.taskStore = this.#records.taskStore;
     const catalogue = options.workspaces;
     this.#askable = askable;

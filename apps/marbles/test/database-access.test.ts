@@ -13,10 +13,11 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { eq } from "drizzle-orm";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import { IncompatibleDatabaseError, MIGRATIONS } from "~/database/migrate";
 import type { StoreDatabase } from "~/database/open";
 import {
+  canonicalDatabasePath,
   initializeDatabase,
   readDatabase,
   writeDatabase,
@@ -409,4 +410,30 @@ describe("the CLI on the Marbles database", () => {
     expect(detached.stdout).toContain("no Marbles process is running");
     expect((await readWorkspace(state, workspace.id))?.hosted).toBe(false);
   }, 60_000);
+});
+
+describe("the canonical location of a database file", () => {
+  it("is the same for a file, a link to it, and a link to its directory, and for a file not yet created", () => {
+    const real = mkdtempSync(join(tmpdir(), "marbles-canonical-"));
+    const links = mkdtempSync(join(tmpdir(), "marbles-canonical-links-"));
+    onTestFinished(() => {
+      rmSync(real, { force: true, recursive: true });
+      rmSync(links, { force: true, recursive: true });
+    });
+    const file = join(real, "marbles.db");
+    writeFileSync(file, "");
+    const fileLink = join(links, "linked.db");
+    const directoryLink = join(links, "linked-state");
+    symlinkSync(file, fileLink);
+    symlinkSync(real, directoryLink);
+
+    const canonical = canonicalDatabasePath(file);
+    expect(canonicalDatabasePath(fileLink)).toBe(canonical);
+    expect(canonicalDatabasePath(join(directoryLink, "marbles.db"))).toBe(
+      canonical
+    );
+    expect(canonicalDatabasePath(join(directoryLink, "absent.db"))).toBe(
+      join(canonicalDatabasePath(real), "absent.db")
+    );
+  });
 });

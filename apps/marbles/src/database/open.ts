@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   openSync,
+  readlinkSync,
   realpathSync,
   statSync,
 } from "node:fs";
@@ -217,9 +218,25 @@ async function readOnce<T>(
   return changed() ? { done: false } : { done: true, value };
 }
 
+const LINK_HOPS = 40;
+
 export function canonicalDatabasePath(file: string): string {
-  const absolute = resolve(file);
-  return join(canonicalDirectory(dirname(absolute)), basename(absolute));
+  const target = linkTarget(resolve(file));
+  return join(canonicalDirectory(dirname(target)), basename(target));
+}
+
+function linkTarget(file: string): string {
+  let current = file;
+  for (let hop = 0; hop < LINK_HOPS; hop += 1) {
+    let next: string;
+    try {
+      next = readlinkSync(current);
+    } catch {
+      return current;
+    }
+    current = resolve(dirname(current), next);
+  }
+  return current;
 }
 
 function canonicalDirectory(dir: string): string {

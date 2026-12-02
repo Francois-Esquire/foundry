@@ -61,8 +61,8 @@ async function externalDatabase() {
   const log = new DatabaseChangeLog(opened.database, "ws", "test");
   const recorded: MonitorEvent[] = [];
   return {
+    changeLogEvents: () => log.read({ after: 0, source: MONITORS_KEY }),
     async close() {
-      expect(await log.read({ after: 0, source: MONITORS_KEY })).toEqual([]);
       opened.close();
       rmSync(root, { force: true, recursive: true });
     },
@@ -88,6 +88,26 @@ describeTriggerStore("DatabaseTriggerStore (integrated)", integratedDatabase, {
 
 describeTriggerStore("DatabaseTriggerStore (external)", externalDatabase, {
   shared: true,
+});
+
+describe("DatabaseTriggerStore (external) change log", () => {
+  it("hands monitor events to its sinks and writes none of them to the change log", async () => {
+    const fixture = await externalDatabase();
+    onTestFinished(() => fixture.close());
+    const store = fixture.store();
+    onTestFinished(() => store.close().catch(() => undefined));
+
+    await store.transitionMonitor("m", {
+      error: new Error("unreachable"),
+      kind: "fail",
+      stage: "poll",
+    });
+
+    expect(await fixture.events()).toMatchObject([
+      { count: 1, monitorKey: "m", stage: "poll", type: "monitor.failed" },
+    ]);
+    expect(await fixture.changeLogEvents()).toEqual([]);
+  });
 });
 
 describe.each([
