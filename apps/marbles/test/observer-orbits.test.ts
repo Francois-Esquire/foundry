@@ -7,9 +7,10 @@ import { Catalog } from "~/authoring/catalog";
 import { observe } from "~/authoring/observe";
 import { tasks as authoringTasks } from "~/authoring/tasks";
 import type { Engine } from "~/lib/engine";
+import { Delivery } from "~/lib/events";
 import type { PropagateResult } from "~/lib/events/orbit";
 import { workspaceOf } from "~/lib/events/orbit";
-import { TASKS } from "~/lib/events/source";
+import { RUNS, TASKS } from "~/lib/events/source";
 import { HostedWorkspaces } from "~/workspace/hosted";
 import { testEngine } from "./helpers/engine";
 import type { OrbitWorld, ReceivedFact } from "./helpers/orbits";
@@ -419,6 +420,181 @@ describe.each([
     ).toHaveLength(1);
     expect(await outer.records.log.head(), "outer log advanced once").toBe(1);
   });
+
+  it("returns no-listener and appends nothing when the nearest outer workspace has no opted-in listener for that source, without skipping to a farther ancestor", async () => {
+    const base = world.scratchDir("marbles-no-listener-");
+    const orgRoot = makeDir(base, "org");
+    const teamRoot = makeDir(orgRoot, "team");
+    const appRoot = makeDir(teamRoot, "app");
+
+    const org = await world.createWorkspace(orgRoot);
+    const team = await world.createWorkspace(teamRoot);
+    const app = await world.createWorkspace(appRoot);
+
+    const appResults: PropagateResult[] = [];
+    const orgSeen: string[] = [];
+    const teamLocalSeen: string[] = [];
+
+    org.engine.observe(
+      TASKS,
+      (fact) => {
+        orgSeen.push(firstTitle(fact));
+      },
+      { from: "inner", name: "org-inner" }
+    );
+    app.engine.observe(
+      TASKS,
+      async (_fact, context) => {
+        appResults.push(await context.propagate());
+      },
+      { name: "app-up" }
+    );
+
+    await Promise.all([org.engine.start(), app.engine.start()]);
+
+    await app.tasks.create({ title: "While team never started" });
+    await vi.waitFor(() => expect(appResults).toHaveLength(1));
+
+    expect(appResults[0], "never-started outer returns no-listener").toEqual({
+      propagated: false,
+      reason: "no-listener",
+    });
+    expect(await team.records.log.head(), "team log untouched").toBe(0);
+    expect(await org.records.log.head(), "org not skipped to").toBe(0);
+    expect(orgSeen, "org receives nothing").toEqual([]);
+
+    team.engine.observe(
+      TASKS,
+      (fact) => {
+        teamLocalSeen.push(firstTitle(fact));
+      },
+      { name: "team-local-only" }
+    );
+    team.engine.observe(RUNS, () => undefined, {
+      from: "inner",
+      name: "team-runs-inner",
+    });
+    await team.engine.start();
+
+    await app.tasks.create({
+      title: "While team has only local task observer",
+    });
+    await vi.waitFor(() => expect(appResults).toHaveLength(2));
+
+    expect(
+      appResults[1],
+      "local-only observer and other-source inner observer still return no-listener"
+    ).toEqual({
+      propagated: false,
+      reason: "no-listener",
+    });
+    expect(await team.records.log.head(), "team log still empty").toBe(0);
+    expect(
+      await team.records.log.read({ after: 0, from: "inner", source: "tasks" }),
+      "nothing appended to team"
+    ).toEqual([]);
+    expect(teamLocalSeen, "local-only team observer received nothing").toEqual(
+      []
+    );
+    expect(orgSeen, "org still receives nothing").toEqual([]);
+
+    const optedRoot = makeDir(base, "opted");
+    const optedInnerRoot = makeDir(optedRoot, "repo");
+    const optedOuter = await world.createWorkspace(optedRoot);
+    const optedInner = await world.createWorkspace(optedInnerRoot);
+
+    const optedResults: PropagateResult[] = [];
+    const optedSeen: string[] = [];
+    const outerDelivery = new Delivery({
+      orbits: world.orbits,
+      print: () => undefined,
+      records: optedOuter.records,
+      workspace: workspaceOf(optedOuter.id, optedOuter.root),
+    });
+    const innerDelivery = new Delivery({
+      orbits: world.orbits,
+      print: () => undefined,
+      records: optedInner.records,
+      workspace: workspaceOf(optedInner.id, optedInner.root),
+    });
+    const unwatchOuter =
+      world.orbits.watch?.(optedOuter.id, () => outerDelivery.wake()) ??
+      (() => undefined);
+    const unwatchOuterRecords = optedOuter.records.watch(() =>
+      outerDelivery.wake()
+    );
+    const unwatchInnerRecords = optedInner.records.watch(() =>
+      innerDelivery.wake()
+    );
+
+    outerDelivery.observe(
+      TASKS,
+      (fact) => {
+        optedSeen.push(firstTitle(fact));
+      },
+      { from: "inner", name: "opted-inner" }
+    );
+    innerDelivery.observe(
+      TASKS,
+      async (_fact, context) => {
+        optedResults.push(await context.propagate());
+      },
+      { name: "opted-up" }
+    );
+
+    try {
+      await outerDelivery.start();
+      await innerDelivery.start();
+
+      expect(
+        optedSeen,
+        "first-time inner observer starts at head with no backlog"
+      ).toEqual([]);
+
+      await optedInner.tasks.create({ title: "Listener present" });
+      await vi.waitFor(() => expect(optedSeen).toEqual(["Listener present"]));
+      expect(optedResults[0], "listener present appends").toEqual({
+        deduplicated: false,
+        position: 1,
+        propagated: true,
+        target: workspaceOf(optedOuter.id, optedOuter.root),
+      });
+
+      await outerDelivery.stop();
+
+      const optedOutOuter = new Delivery({
+        orbits: world.orbits,
+        print: () => undefined,
+        records: optedOuter.records,
+        workspace: workspaceOf(optedOuter.id, optedOuter.root),
+      });
+      optedOutOuter.observe(TASKS, () => undefined, {
+        from: "local",
+        name: "opted-inner",
+      });
+      await optedOutOuter.start();
+      try {
+        await optedInner.tasks.create({ title: "After opt-out" });
+        await vi.waitFor(() => expect(optedResults).toHaveLength(2));
+        expect(
+          optedResults[1],
+          "switching observer back to local returns no-listener"
+        ).toEqual({
+          propagated: false,
+          reason: "no-listener",
+        });
+        expect(await optedOuter.records.log.head(), "head stayed at 1").toBe(1);
+      } finally {
+        await optedOutOuter.stop();
+      }
+    } finally {
+      unwatchOuter();
+      unwatchOuterRecords();
+      unwatchInnerRecords();
+      await innerDelivery.stop();
+      await outerDelivery.stop();
+    }
+  });
 });
 
 describe("hosted workspaces", () => {
@@ -593,6 +769,105 @@ export const relay = observe(
           },
         },
       ]);
+    });
+  }, 60_000);
+
+  it("returns no-listener for a hosted outer workspace with only local observers and starts a newly added inner observer from head", async () => {
+    const outerRoot = makeDir(base, "code-local");
+    const innerRoot = makeDir(outerRoot, "app");
+
+    const outerLogFile = join(outerRoot, "received.jsonl");
+    const innerLogFile = join(innerRoot, "propagated.jsonl");
+    const outerSource = join(outerRoot, "marbles.ts");
+    const innerSource = join(innerRoot, "marbles.ts");
+
+    writeOrbitModule(
+      outerSource,
+      `import { observe, tasks } from "@foundry.sh/marbles";
+
+export const localOnly = observe(tasks, () => undefined, { name: "local-only" });
+`
+    );
+    writeOrbitModule(
+      innerSource,
+      `import { appendFileSync } from "node:fs";
+import { observe, step, tasks } from "@foundry.sh/marbles";
+import { z } from "zod";
+
+export const createWork = step("create-work")
+  .input(z.object({ title: z.string() }))
+  .do(async ({ title }) => {
+    const created = await tasks.create({ title });
+    return created.id;
+  });
+
+export const relay = observe(
+  tasks,
+  async (_fact, ctx) => {
+    const result = await ctx.propagate();
+    appendFileSync(
+      ${JSON.stringify(innerLogFile)},
+      JSON.stringify(result) + "\\n"
+    );
+  },
+  { name: "relay-out" }
+);
+`
+    );
+
+    const outerHost = await hosted.register({
+      config: outerSource,
+      root: outerRoot,
+    });
+    const innerHost = await hosted.register({
+      config: innerSource,
+      root: innerRoot,
+    });
+
+    await innerHost.engine.run("create-work", { title: "Skipped local-only" });
+
+    await vi.waitFor(() => {
+      expect(readJsonLines(innerLogFile)).toEqual([
+        { propagated: false, reason: "no-listener" },
+      ]);
+    });
+
+    await hosted.unregister(outerHost.id);
+    writeOrbitModule(
+      outerSource,
+      `import { appendFileSync } from "node:fs";
+import { observe, tasks } from "@foundry.sh/marbles";
+
+export const fromInner = observe(
+  tasks,
+  (fact) => {
+    appendFileSync(
+      ${JSON.stringify(outerLogFile)},
+      JSON.stringify(fact.tasks[0]?.after?.title ?? null) + "\\n"
+    );
+  },
+  { from: "inner", name: "outer-inbox" }
+);
+`
+    );
+    await hosted.register({ config: outerSource, root: outerRoot });
+
+    await innerHost.engine.run("create-work", {
+      title: "Delivered after opt-in",
+    });
+
+    await vi.waitFor(() => {
+      expect(readJsonLines(outerLogFile)).toEqual(["Delivered after opt-in"]);
+    });
+    expect(readJsonLines(innerLogFile)[1]).toEqual({
+      deduplicated: false,
+      position: 1,
+      propagated: true,
+      target: {
+        id: outerHost.id,
+        name: "code-local",
+        root: outerHost.root,
+      },
     });
   }, 60_000);
 });

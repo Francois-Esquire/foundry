@@ -9,14 +9,17 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { Tasks } from "@foundry/tasks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initializeDatabase, openDatabase } from "~/database/open";
 import { DatabaseOrbits } from "~/database/orbits";
+import { marblesPropagations } from "~/database/tables";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
 import { WorkspaceRegistry } from "~/database/workspaces";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { stateDatabase } from "~/layout";
 import { Delivery } from "~/lib/events";
+import { CHANGE_RETENTION_MS } from "~/lib/events/log";
 import type { PropagateInput, PropagateResult } from "~/lib/events/orbit";
 import { MemoryOrbits, workspaceOf } from "~/lib/events/orbit";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
@@ -163,6 +166,16 @@ describe("observer orbit path containment guards", () => {
     );
 
     try {
+      await winOuter.log.declare(
+        { name: "win-listener", source: "tasks" },
+        1000,
+        "inner"
+      );
+      await posixTeam.log.declare(
+        { name: "posix-listener", source: "tasks" },
+        1000,
+        "inner"
+      );
       const winResult = await orbits.propagate({
         fact: {
           at: new Date(0).toISOString(),
@@ -430,6 +443,11 @@ describe("concurrent propagation conflict guards", () => {
       });
       await registry.touch(outerWs, null, { hosted: true });
       await registry.touch(innerWs, null, { hosted: true });
+      await outerRecords.log.declare(
+        { name: "outer-listener", source: "tasks" },
+        1000,
+        "inner"
+      );
 
       const orbitsA = new DatabaseOrbits({
         acceptWorkspace: (id) => insideState(stateRoot, id),
@@ -498,6 +516,11 @@ describe("concurrent propagation conflict guards", () => {
     const outerWs = workspaceState(stateRoot, outerRoot);
     const innerWs = workspaceState(stateRoot, innerRoot);
     const opened = await initializeDatabase(file);
+    const setupOuterRecords = new DatabaseWorkspaceRecords({
+      database: opened.database,
+      liveness: NODE_OWNER_LIVENESS,
+      scope: outerWs.id,
+    });
     try {
       const registry = new WorkspaceRegistry({
         acceptWorkspace: (id) => insideState(stateRoot, id),
@@ -505,7 +528,13 @@ describe("concurrent propagation conflict guards", () => {
       });
       await registry.touch(outerWs, null, { hosted: true });
       await registry.touch(innerWs, null, { hosted: true });
+      await setupOuterRecords.log.declare(
+        { name: "outer-listener", source: "tasks" },
+        1000,
+        "inner"
+      );
     } finally {
+      await setupOuterRecords.close();
       opened.close();
     }
 
@@ -586,6 +615,55 @@ describe("concurrent propagation conflict guards", () => {
     } finally {
       await outerRecords.close();
       verify.close();
+    }
+  });
+
+  it("deduplicates concurrent propagation in MemoryOrbits without consuming an extra outer position", async () => {
+    const orbits = new MemoryOrbits();
+    const outer = new MemoryWorkspaceRecords({ workspaceId: "mem-outer" });
+    const inner = new MemoryWorkspaceRecords({ workspaceId: "mem-inner" });
+    orbits.register({ id: "mem-outer", root: "/code" }, outer.log);
+    orbits.register({ id: "mem-inner", root: "/code/repo" }, inner.log);
+
+    try {
+      await outer.log.declare(
+        { name: "outer-listener", source: "tasks" },
+        1000,
+        "inner"
+      );
+      const from = workspaceOf("mem-inner", "/code/repo");
+      const input: PropagateInput = {
+        fact: {
+          at: new Date(1000).toISOString(),
+          id: "mem-conflict-1",
+          type: "tasks.changed",
+        },
+        fromWorkspace: from,
+        origin: { position: 1, workspace: from },
+        recordedAt: 1000,
+        runId: null,
+        source: "tasks",
+      };
+
+      const [first, second] = await Promise.all([
+        orbits.propagate(input),
+        orbits.propagate(input),
+      ]);
+
+      expect(first.propagated, "first write succeeded").toBe(true);
+      expect(second.propagated, "second write succeeded").toBe(true);
+      const outcomes = [first, second].filter((item) => item.propagated);
+      expect(
+        outcomes.map((item) => item.deduplicated).sort(),
+        "one appended and one deduplicated"
+      ).toEqual([false, true]);
+      expect(
+        outcomes.map((item) => item.position),
+        "both reference position 1"
+      ).toEqual([1, 1]);
+      expect(await outer.log.head(), "outer log advanced once").toBe(1);
+    } finally {
+      await Promise.all([outer.close(), inner.close()]);
     }
   });
 });
@@ -794,6 +872,417 @@ describe.each([
       unwatchOuterRecords();
       await innerDelivery.stop();
       await outerDelivery.stop();
+    }
+  });
+
+  it("blocks redelivery when an inner observer retries after the outer propagated row has been compacted", async () => {
+    const base = world.scratchDir("marbles-post-compact-dedupe-");
+    const outerRoot = makeDir(base, "code");
+    const innerRoot = makeDir(outerRoot, "repo");
+
+    const outer = await world.createWorkspace(outerRoot);
+    const inner = await world.createWorkspace(innerRoot);
+
+    const clock = new ManualClock(1_000_000);
+    const outerDelivery = new Delivery({
+      clock,
+      orbits: world.orbits,
+      print: () => undefined,
+      records: outer.records,
+      retention: 1000,
+      workspace: workspaceOf(outer.id, outer.root),
+    });
+    const innerDelivery = new Delivery({
+      clock,
+      orbits: world.orbits,
+      print: () => undefined,
+      records: inner.records,
+      retention: 60_000,
+      workspace: workspaceOf(inner.id, inner.root),
+    });
+
+    const unwatchOrbits =
+      world.orbits.watch?.(outer.id, () => outerDelivery.wake()) ??
+      (() => undefined);
+    const unwatchOuterRecords = outer.records.watch(() => outerDelivery.wake());
+
+    let innerAttempts = 0;
+    const propagateResults: PropagateResult[] = [];
+    const outerSeen: string[] = [];
+
+    innerDelivery.observe(
+      TASKS,
+      async (_fact, context) => {
+        innerAttempts += 1;
+        propagateResults.push(await context.propagate());
+        if (innerAttempts === 1) {
+          throw new Error("crash after propagate");
+        }
+      },
+      { name: "flaky-forwarder" }
+    );
+    outerDelivery.observe(
+      TASKS,
+      (fact) => {
+        outerSeen.push(firstTitle(fact));
+      },
+      { from: "inner", name: "outer-inner" }
+    );
+
+    try {
+      await outerDelivery.start();
+      await innerDelivery.start();
+
+      await inner.tasks.create({ title: "Compact before retry" });
+      innerDelivery.wake();
+      await innerDelivery.idle();
+      await outerDelivery.idle();
+
+      expect(innerAttempts, "first attempt threw after propagate").toBe(1);
+      expect(outerSeen, "outer received first propagation").toEqual([
+        "Compact before retry",
+      ]);
+
+      clock.advance(2000);
+      await outerDelivery.idle();
+
+      expect(
+        await outer.records.log.read({
+          after: 0,
+          from: "inner",
+          source: "tasks",
+        }),
+        "outer propagated row compacted"
+      ).toEqual([]);
+      expect(await outer.records.log.head(), "outer head is 1").toBe(1);
+
+      innerDelivery.wake();
+      await innerDelivery.idle();
+      await outerDelivery.idle();
+
+      expect(innerAttempts, "inner retried after outer compaction").toBe(2);
+      expect(
+        propagateResults.map((result) =>
+          result.propagated ? [result.deduplicated, result.position] : null
+        ),
+        "post-compaction retry deduplicated at original position 1"
+      ).toEqual([
+        [false, 1],
+        [true, 1],
+      ]);
+      expect(
+        await outer.records.log.head(),
+        "outer head did not advance on duplicate"
+      ).toBe(1);
+      expect(
+        await outer.records.log.read({
+          after: 0,
+          from: "inner",
+          source: "tasks",
+        }),
+        "no duplicate row appended to outer log"
+      ).toEqual([]);
+      expect(outerSeen, "outer observer was not called twice").toEqual([
+        "Compact before retry",
+      ]);
+    } finally {
+      unwatchOrbits();
+      unwatchOuterRecords();
+      await innerDelivery.stop();
+      await outerDelivery.stop();
+    }
+  });
+
+  it("prunes expired rows in an unhosted outer workspace when a new propagated fact is appended", async () => {
+    const base = world.scratchDir("marbles-prune-on-append-");
+    const outerRoot = makeDir(base, "code");
+    const innerRoot = makeDir(outerRoot, "repo");
+
+    const outer = await world.createWorkspace(outerRoot);
+    const inner = await world.createWorkspace(innerRoot);
+
+    const clock = new ManualClock(1_000_000);
+    const initialOuter = new Delivery({
+      clock,
+      orbits: world.orbits,
+      print: () => undefined,
+      records: outer.records,
+      workspace: workspaceOf(outer.id, outer.root),
+    });
+    initialOuter.observe(TASKS, () => undefined, {
+      from: "inner",
+      name: "outer-inbox",
+    });
+    await initialOuter.start();
+    await initialOuter.stop();
+
+    const innerDelivery = new Delivery({
+      clock,
+      orbits: world.orbits,
+      print: () => undefined,
+      records: inner.records,
+      workspace: workspaceOf(inner.id, inner.root),
+    });
+    const results: PropagateResult[] = [];
+    innerDelivery.observe(
+      TASKS,
+      async (_fact, context) => {
+        results.push(await context.propagate());
+      },
+      { name: "inner-up" }
+    );
+
+    try {
+      await innerDelivery.start();
+
+      await inner.tasks.create({ title: "Old fact" });
+      innerDelivery.wake();
+      await innerDelivery.idle();
+
+      clock.advance(24 * 60 * 60 * 1000);
+      await inner.tasks.create({ title: "Within retention" });
+      innerDelivery.wake();
+      await innerDelivery.idle();
+
+      expect(
+        (
+          await outer.records.log.read({
+            after: 0,
+            from: "inner",
+            source: "tasks",
+          })
+        ).map((change) => change.position),
+        "rows within retention stay retained"
+      ).toEqual([1, 2]);
+
+      clock.advance(CHANGE_RETENTION_MS + 1000);
+      await inner.tasks.create({ title: "Fresh fact" });
+      innerDelivery.wake();
+      await innerDelivery.idle();
+
+      const remaining = await outer.records.log.read({
+        after: 0,
+        from: "inner",
+        source: "tasks",
+      });
+      expect(
+        remaining.map((change) => change.position),
+        "expired rows pruned when fresh fact appended"
+      ).toEqual([3]);
+      expect(await outer.records.log.head(), "outer head is 3").toBe(3);
+
+      const resumedSeen: string[] = [];
+      const resumedOuter = new Delivery({
+        clock,
+        orbits: world.orbits,
+        print: () => undefined,
+        records: outer.records,
+        workspace: workspaceOf(outer.id, outer.root),
+      });
+      resumedOuter.observe(
+        TASKS,
+        (fact) => {
+          resumedSeen.push(firstTitle(fact));
+        },
+        { from: "inner", name: "outer-inbox" }
+      );
+      await resumedOuter.start();
+      try {
+        resumedOuter.wake();
+        await resumedOuter.idle();
+        expect(resumedSeen, "resumed outer receives fresh fact").toEqual([
+          "Fresh fact",
+        ]);
+        expect(
+          (await outer.records.log.observers())[0]?.missed,
+          "resumed outer records missed range for pruned rows"
+        ).toEqual({ from: 1, through: 2 });
+      } finally {
+        await resumedOuter.stop();
+      }
+    } finally {
+      await innerDelivery.stop();
+    }
+  });
+});
+
+describe("propagation dedupe key cleanup guard", () => {
+  const cleanupDirs: string[] = [];
+
+  function scratch(prefix: string): string {
+    const dir = mkdtempSync(join(tmpdir(), prefix));
+    cleanupDirs.push(dir);
+    return realpathSync(dir);
+  }
+
+  afterEach(() => {
+    for (const dir of cleanupDirs.splice(0)) {
+      rmSync(dir, { force: true, recursive: true });
+    }
+  });
+
+  it("retains dedupe keys while an origin or intermediate row survives and prunes them once all source copies compact", async () => {
+    const stateRoot = scratch("marbles-dedupe-prune-state-");
+    const base = scratch("marbles-dedupe-prune-code-");
+    const orgRoot = makeDir(base, "org");
+    const teamRoot = makeDir(orgRoot, "team");
+    const appRoot = makeDir(teamRoot, "app");
+
+    const opened = await initializeDatabase(stateDatabase(stateRoot));
+    const registry = new WorkspaceRegistry({
+      acceptWorkspace: (id) => insideState(stateRoot, id),
+      database: opened.database,
+    });
+    const orbits = new DatabaseOrbits({
+      acceptWorkspace: (id) => insideState(stateRoot, id),
+      database: opened.database,
+    });
+
+    const orgWs = workspaceState(stateRoot, orgRoot);
+    const teamWs = workspaceState(stateRoot, teamRoot);
+    const appWs = workspaceState(stateRoot, appRoot);
+    await registry.touch(orgWs, null, { hosted: true });
+    await registry.touch(teamWs, null, { hosted: true });
+    await registry.touch(appWs, null, { hosted: true });
+
+    const orgRecords = new DatabaseWorkspaceRecords({
+      database: opened.database,
+      liveness: NODE_OWNER_LIVENESS,
+      scope: orgWs.id,
+    });
+    const teamRecords = new DatabaseWorkspaceRecords({
+      database: opened.database,
+      liveness: NODE_OWNER_LIVENESS,
+      scope: teamWs.id,
+    });
+    const appRecords = new DatabaseWorkspaceRecords({
+      database: opened.database,
+      liveness: NODE_OWNER_LIVENESS,
+      scope: appWs.id,
+    });
+
+    const clock = new ManualClock(Date.now());
+    const orgDelivery = new Delivery({
+      clock,
+      orbits,
+      print: () => undefined,
+      records: orgRecords,
+      retention: 1000,
+      workspace: workspaceOf(orgWs.id, orgWs.root),
+    });
+    const teamDelivery = new Delivery({
+      clock,
+      orbits,
+      print: () => undefined,
+      records: teamRecords,
+      retention: 60_000,
+      workspace: workspaceOf(teamWs.id, teamWs.root),
+    });
+    const appDelivery = new Delivery({
+      clock,
+      orbits,
+      print: () => undefined,
+      records: appRecords,
+      retention: 10_000,
+      workspace: workspaceOf(appWs.id, appWs.root),
+    });
+
+    const unwatchTeam = orbits.watch(teamWs.id, () => teamDelivery.wake());
+    const unwatchOrg = orbits.watch(orgWs.id, () => orgDelivery.wake());
+    const appTasks = new Tasks({ store: appRecords.taskStore });
+
+    appDelivery.observe(
+      TASKS,
+      async (_fact, context) => {
+        await context.propagate();
+      },
+      { name: "app-up" }
+    );
+    teamDelivery.observe(
+      TASKS,
+      async (_fact, context) => {
+        await context.propagate();
+      },
+      { from: "inner", name: "team-relay" }
+    );
+    orgDelivery.observe(TASKS, () => undefined, {
+      from: "inner",
+      name: "org-sink",
+    });
+
+    try {
+      await orgDelivery.start();
+      await teamDelivery.start();
+      await appDelivery.start();
+
+      await appTasks.create({ title: "Chain fact" });
+      appDelivery.wake();
+      await appDelivery.idle();
+      await teamDelivery.idle();
+      await orgDelivery.idle();
+
+      expect(
+        (await opened.database.select().from(marblesPropagations)).map(
+          (row) => [row.scope, row.originScope, row.originPosition]
+        ),
+        "both team and org recorded dedupe keys"
+      ).toEqual(
+        expect.arrayContaining([
+          [teamWs.id, appWs.id, 1],
+          [orgWs.id, appWs.id, 1],
+        ])
+      );
+
+      clock.advance(2000);
+      await orgDelivery.idle();
+      expect(
+        await orgRecords.log.read({ after: 0, from: "inner", source: "tasks" }),
+        "org row compacted"
+      ).toEqual([]);
+      expect(
+        await opened.database.select().from(marblesPropagations),
+        "both keys retained while app and team still hold the fact"
+      ).toHaveLength(2);
+
+      clock.advance(10_000);
+      await appDelivery.idle();
+      expect(
+        await appRecords.log.read({ after: 0, source: "tasks" }),
+        "app origin row compacted"
+      ).toEqual([]);
+      expect(
+        (await opened.database.select().from(marblesPropagations)).map(
+          (row) => [row.scope, row.originScope, row.originPosition]
+        ),
+        "team key pruned while org key stays while team still retains its copy"
+      ).toEqual([[orgWs.id, appWs.id, 1]]);
+
+      clock.advance(60_000);
+      await teamDelivery.idle();
+      expect(
+        await teamRecords.log.read({
+          after: 0,
+          from: "inner",
+          source: "tasks",
+        }),
+        "team intermediate row compacted"
+      ).toEqual([]);
+      expect(
+        await opened.database.select().from(marblesPropagations),
+        "org key pruned once team copy compacted"
+      ).toEqual([]);
+    } finally {
+      unwatchOrg();
+      unwatchTeam();
+      await appDelivery.stop();
+      await teamDelivery.stop();
+      await orgDelivery.stop();
+      await Promise.all([
+        appRecords.close(),
+        teamRecords.close(),
+        orgRecords.close(),
+      ]);
+      opened.close();
     }
   });
 });

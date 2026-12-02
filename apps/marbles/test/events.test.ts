@@ -622,8 +622,14 @@ function logOf(records: WorkspaceRecords): WorkspaceRecords["log"] {
   const { log } = records;
   return {
     compact: (bound) => log.compact(bound),
-    declare: (key, now) => log.declare(key, now),
+    declare: (key, now, from) => log.declare(key, now, from),
     fail: (key, failure) => log.fail(key, failure),
+    ...(log.hasInnerListener === undefined
+      ? {}
+      : {
+          hasInnerListener: (source) =>
+            log.hasInnerListener?.(source) ?? Promise.resolve(false),
+        }),
     head: () => log.head(),
     move: (key, move) => log.move(key, move),
     observers: () => log.observers(),
