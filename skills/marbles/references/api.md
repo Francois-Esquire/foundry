@@ -295,7 +295,7 @@ export const deploy = workflow("deploy")
 
 ## Ambient Runtime (`run` & `feed`)
 
-Callbacks take only their own data (`step().do(input)`, `workflow().do(input)`, `schedule(...).do()`, `monitor().do({ change, files, response })`, `observe(src, event)`). Use `run` and `feed` anywhere inside steps, schedules, monitors, `durable()` blocks, or shared helper functions.
+Callbacks take only their own data (`step().do(input)`, `workflow().do(input)`, `schedule(...).do()`, `monitor().do({ change, files, response })`, `observe(src, (event, ctx) => ...)`). Use `run` and `feed` anywhere inside steps, schedules, monitors, `durable()` blocks, or shared helper functions.
 
 ### `run`
 
@@ -369,23 +369,33 @@ export const apiWatch = monitor("https://status.example.com/health")
 Subscribe to workspace events emitted by `workflow`, `run`, `agent`, `artifact`,
 `sandbox`, `workspace`, or `tasks`. Observers run lightweight by default
 (`run.active === false`, `run.id === null`); call `durable(...)`, `run.invoke(...)`,
-or `run.enqueue(...)` inside an observer to start a durable run:
+or `run.enqueue(...)` inside an observer to start a durable run. Handlers
+receive `(fact, ctx)` where `ctx` is an `ObserveContext`
+(`{ workspace: { id, root, name }, source, position, runId, propagated, propagate() }`):
 
 ```ts
 export const onRunChange = observe(
   run,
-  (event) => {
+  async (event, ctx) => {
     if (event.type === "run.completed") {
-      feed.log("completed", event.runId);
+      feed.log("completed", event.runId, "in", ctx.workspace.name);
+      await ctx.propagate(); // forward one orbit outward to nearest ancestor workspace
     }
   },
   {
     name: "audit-runs",        // optional if exported as a named const
     types: ["run.completed"],  // optional event-type filter
+    from: "local",             // "local" (default) | "inner" | "all"
     timeout: 5_000,            // optional ms timeout per invocation
   }
 );
 ```
+
+Outer workspaces receive propagated facts only when their observers opt in via
+`{ from: "inner" }` (propagated facts only) or `{ from: "all" }` (local and
+propagated). `await ctx.propagate()` is idempotent per origin fact and resolves
+to `{ propagated: true, target, position, deduplicated }` or
+`{ propagated: false, reason: "no-outer-orbit" | "origin-loop" }`.
 
 ---
 

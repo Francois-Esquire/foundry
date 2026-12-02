@@ -806,7 +806,7 @@ billing identity. It also exports these types:
 | Execution | `Context`, `Ask`, `Approval`, `Report`, `Stream`, `Run`, `Log`, `LogLevel` |
 | Commands | `CommandResult`, `Exec`, `ExecOptions` |
 | Queue | `QueueOptions` |
-| Triggers | `Schedule`, `ScheduleBuilder`, `MonitorBuilder`, `CalendarSlot`, `Weekday`, `Trigger`, `MonitorContext`, `MonitorHandler`, `Change`, `FileChange`, `HttpChange` |
+| Triggers | `Schedule`, `ScheduleBuilder`, `MonitorBuilder`, `CalendarSlot`, `Weekday`, `Trigger`, `MonitorContext`, `MonitorHandler`, `Change`, `FileChange`, `HttpChange`, `Observer`, `ObserveOptions`, `ObserveOrigin`, `ObserveContext`, `ObserveWorkspace`, `PropagateResult` |
 | Usage | `Account`, `Snapshot`, `Identity`, `Limit`, `ProviderDetails`, `Window`, `SpendCap`, `Budget`, `Balance`, `CreditBalance`, `Headroom`, `Money`, `Credits`, `Duration`, `Span`, `Consumption`, `SessionConsumption`, `Quantities`, `Charge`, `QueryOptions`, `QueryAllOptions`, `DurationText`, `Usage` |
 
 The main entry also exports `prompt`, `Prompt`, `RenderedPrompt`,
@@ -890,11 +890,15 @@ artifactId, workspace }`, with the other workspace's id in `workspace`),
 `agent`, for its sessions (`session.created`, `session.updated`,
 `session.messages.appended`). Every fact is `{ type, id, at, ... }` with
 the ids of what it is about; read the object by id for anything more.
-`options.types` hands the observer only facts of those types. It returns
-the observer's identity, `{ kind: "observer", name, source }`. `marbles list`, MCP `get` (`resource: "workspace"`), and the engine's `describe()` list each declared
-observer with its name, source, and `types`; `list` prints
-`[observer] <name> ← <source> <types>`, where the `workflow` source reads
-`runs`.
+`options.types` hands the observer only facts of those types, and `options.from`
+selects origin filtering: `"local"` (default, local facts only), `"inner"`
+(propagated facts from inner orbits only), or `"all"` (both local and inner
+facts). It returns the observer's identity, `{ kind: "observer", name, source }`
+(plus `from`, `types`, and `timeout` when provided). `marbles list`, MCP `get`
+(`resource: "workspace"`), and the engine's `describe()` list each declared
+observer with its name, source, `from` (when set), and `types`; `list` prints
+`[observer] <name> ← <source> (<from>) <types>`, omitting `(<from>)` for local
+observers, where the `workflow` source reads `runs`.
 
 ```ts
 import { observe, tasks, workflow } from "@foundry.sh/marbles";
@@ -948,7 +952,18 @@ flight ten seconds at most, then stops without them; an observer whose
 call did not finish keeps its place, and is handed the fact again later.
 One that completed but whose place was not saved is handed the fact again
 too: delivery is at least once, so handle a fact more than once safely. The
-handler takes the fact alone; nothing cancels a call past its limit. A
+handler takes `(fact, context)`—existing one-argument handlers keep working
+unchanged—and nothing cancels a call past its limit. `context` is an
+`ObserveContext`: `{ workspace: { id, root, name }, source, position, runId,
+propagated, propagate() }`, where `workspace` is the origin workspace that
+committed the fact. Calling `await context.propagate()` appends the fact one
+orbit outward (to the nearest registered workspace whose root is a strict
+ancestor of this workspace's root) with the origin workspace preserved,
+idempotently per origin fact; it resolves to `{ propagated: true, target,
+position, deduplicated }` or `{ propagated: false, reason: "no-outer-orbit" |
+"origin-loop" }`. Propagated facts are delivered only to outer observers that
+opt in via `{ from: "inner" }` or `{ from: "all" }`, and are never delivered
+back into their origin workspace. A
 handler runs outside any write and outside any run, even when a step's
 write woke delivery, so a definition it calls starts a run of its own. It
 may change things itself.

@@ -87,21 +87,75 @@ the source commits in the workspace, from the observer's first start on.
 
 Every fact is `{ type, id, at, ... }` with the ids of what it is about, such
 as `runId` on a run fact. Read the object by id for anything more.
-`options.types` narrows delivery to those types, and `options.timeout` sets
-the time limit for one call in ms.
+`options.types` narrows delivery to those types, `options.from` controls
+whether the observer receives local facts (`"local"`, the default), propagated
+facts from inner orbits (`"inner"`), or both (`"all"`), and `options.timeout`
+sets the time limit for one call in ms.
+
+A handler receives `(fact, context)`. Existing one-argument handlers keep
+working unchanged. `context` carries Marbles' envelope metadata for the
+delivered fact:
+
+| Field | Holds |
+| --- | --- |
+| `workspace` | The origin workspace where the fact was committed: `{ id, root, name }` (`root` and `name` are `null` when unknown). |
+| `source` | The source key (`"tasks"`, `"runs"`, `"artifacts"`, `"sandboxes"`, `"sessions"`, `"workspaces"`). |
+| `position` | The fact's monotonic position in this workspace's change log. |
+| `runId` | The id of the run that committed the fact, or `null`. |
+| `propagated` | `true` when the fact arrived via propagation from an inner orbit; `false` for a local fact. |
+| `propagate()` | Forwards the fact one orbit outward and resolves to `{ propagated: true, target, position, deduplicated }` or `{ propagated: false, reason }`. |
 
 ```ts
 import { observe, runs, workflow } from "@foundry.sh/marbles";
 
 observe(
   workflow,
-  async ({ runId }) => {
+  async ({ runId }, ctx) => {
     const run = await runs.get(runId);
-    console.error(`${run?.name} failed: ${run?.error}`);
+    console.error(`${ctx.workspace.name ?? ctx.workspace.id}: ${run?.name} failed: ${run?.error}`);
+    await ctx.propagate();
   },
   { name: "failures", types: ["run.failed"] }
 );
 ```
+
+### Observer orbits and propagation
+
+Workspaces on the same machine form **orbits** by directory containment: a
+workspace's **outer orbit** is the nearest registered workspace whose root is a
+strict ancestor directory of its own root (for example, `~/code` is the outer
+orbit of `~/code/my-repo`). A workspace with no registered ancestor has no outer
+orbit.
+
+Propagation is explicit. Calling `await ctx.propagate()` inside an observer
+appends the same domain fact to the outer orbit's change log with the origin
+workspace preserved on the envelope. It moves one orbit at a time: an outer
+workspace's observer can call `ctx.propagate()` again to forward it another step
+outward. With no outer orbit, `ctx.propagate()` is a safe no-op returning
+`{ propagated: false, reason: "no-outer-orbit" }`. Propagation is idempotent per
+origin fact, so redelivering an observer call never duplicates rows in the outer
+log, and a propagated fact is never delivered back into its origin workspace.
+
+Outer observers opt in with `from`:
+
+```ts
+import { observe, tasks } from "@foundry.sh/marbles";
+
+export const innerTasks = observe(
+  tasks,
+  (fact, ctx) => {
+    console.log(ctx.workspace.name, fact.type, ctx.position);
+  },
+  { from: "inner" }
+);
+```
+
+Without `from` (or with `{ from: "local" }`), an observer receives only its own
+workspace's facts—so an outer `observe(tasks, ...)` never receives task ids from
+an inner workspace. Use `{ from: "inner" }` for propagated facts only, or
+`{ from: "all" }` for both local and inner facts. An outer workspace that is not
+currently hosted still accumulates propagated facts in its change log and
+delivers them when it is next hosted.
 
 An observer is known by its name: `options.name`, else the `const` it is
 assigned to, else the handler's function name. Editing a handler keeps its

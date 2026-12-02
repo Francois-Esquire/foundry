@@ -154,6 +154,19 @@ change, at the next position of the workspace's counter in
 follow commit order and are never given twice. Each observer's place is a
 row of `marbles_observers`, by workspace, source and name.
 
+When an inner observer calls `context.propagate()`, Marbles resolves the
+nearest registered ancestor workspace in `marbles_workspaces` (whether hosted
+or unhosted, excluding symlinked workspace state directories) and appends the
+fact to that outer workspace's `marbles_changes` log with `origin_scope`,
+`origin_position`, and `origin_root` recorded on the row. A partial unique
+index on `(scope, origin_scope, origin_position)` where `origin_scope IS NOT
+NULL` keeps propagation idempotent per origin fact across redeliveries and
+multiple observers. Unhosted outer workspaces still accumulate propagated rows
+and deliver them when next hosted, and compaction and retention apply to
+propagated rows the same way they apply to local rows. Local-only observers
+skip propagated rows and advance their cursors past them so they never hold
+back outer log compaction.
+
 One engine delivers a workspace's changes to its observers at a time: the
 one whose claim the workspace's row of `marbles_delivery_claims` holds,
 from its start until it stops. A claim is a transaction that reads the row
