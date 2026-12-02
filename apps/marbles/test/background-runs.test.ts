@@ -294,22 +294,25 @@ it("runs multiple model/tool steps, keeping each step in the session as it ends,
     prompt: "Keep listing tasks",
     provider: "network",
   });
-  await secondStep.promise;
-  const kept = await sessions.listMessages(
-    sessionOf(await jobs.get(started.runId)).id
-  );
-  expect(
-    kept.map((message) => [
-      message.role,
-      message.status,
-      message.parts.map((part) => part.type),
-    ]),
-    "the first step is in the session while the turn still runs"
-  ).toEqual([
-    ["user", "complete", ["text"]],
-    ["assistant", "streaming", ["tool_call", "tool_result"]],
-  ]);
-  release.resolve();
+  try {
+    await secondStep.promise;
+    const kept = await sessions.listMessages(
+      sessionOf(await jobs.get(started.runId)).id
+    );
+    expect(
+      kept.map((message) => [
+        message.role,
+        message.status,
+        message.parts.map((part) => part.type),
+      ]),
+      "the first step is in the session while the turn still runs"
+    ).toEqual([
+      ["user", "complete", ["text"]],
+      ["assistant", "streaming", ["tool_call", "tool_result"]],
+    ]);
+  } finally {
+    release.resolve();
+  }
   await vi.waitFor(async () =>
     expect((await jobs.get(started.runId)).status).toBe("completed")
   );
