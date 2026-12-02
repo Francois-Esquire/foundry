@@ -1,9 +1,6 @@
-import { type ContentId, contentIdSchema } from "@foundry/artifacts";
-import { MODULE_MIME } from "@foundry/modules";
-import {
-  ModuleGatewayError,
-  type ModulePrincipal,
-} from "@foundry/modules/gateway";
+import { contentIdSchema } from "@foundry/artifacts";
+import { type InstallationId, MODULE_MIME } from "@foundry/modules";
+import { ModuleGatewayError } from "@foundry/modules/gateway";
 import { authorizeRuntimePermit } from "~/main/gateway/authority";
 import {
   defineStream,
@@ -30,38 +27,37 @@ import {
 } from "./contract";
 import {
   type ArtifactCapabilityHost,
+  combineAuthorization,
   limitsOf,
-  loadUserArtifact,
-  resolveBinding,
-  resolveScopedEntry,
+  resolveTarget,
 } from "./host";
 import { listScopedArtifacts } from "./list";
-import { ArtifactMutations, type SaveArtifactTarget } from "./mutations";
+import { ArtifactMutations } from "./mutations";
 import { watchArtifactEntry } from "./watch";
 
+const BASE64_PATTERN =
+  /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const WHITESPACE_PATTERN = /[ \t\r\n]+/gu;
+
 function invalidateBindings(host: ArtifactCapabilityHost) {
-  return ({
-    installationId,
-  }: {
-    readonly installationId: Parameters<
-      NonNullable<NonNullable<ArtifactCapabilityHost["bindings"]>["invalidate"]>
-    >[0];
-  }) => {
+  return ({ installationId }: { readonly installationId: InstallationId }) => {
     host.bindings?.invalidate?.(installationId);
   };
 }
 
 async function collectRangeBytes(
   body: AsyncIterable<Uint8Array>,
-  signal: AbortSignal
+  assertAuthorized: () => void
 ): Promise<Uint8Array> {
   const parts: Uint8Array[] = [];
   let total = 0;
+  assertAuthorized();
   for await (const chunk of body) {
-    signal.throwIfAborted();
+    assertAuthorized();
     parts.push(chunk);
     total += chunk.byteLength;
   }
+  assertAuthorized();
   const merged = new Uint8Array(total);
   let offset = 0;
   for (const part of parts) {
@@ -71,118 +67,67 @@ async function collectRangeBytes(
   return merged;
 }
 
-async function resolveReadTarget(
-  host: ArtifactCapabilityHost,
-  principal: ModulePrincipal,
-  invocationId: string,
-  request: {
-    readonly artifactId?: string;
-    readonly binding?: string;
-    readonly path?: string;
-  },
-  signal: AbortSignal
-): Promise<{
-  readonly contentId: ContentId;
-  readonly path: string;
-  release(): void;
-}> {
-  if (request.binding !== undefined) {
-    const binding = resolveBinding(host, principal, request.binding);
-    const artifact = await loadUserArtifact(host.artifacts, binding.artifactId);
-    if (artifact === null) {
-      throw denied("This file is no longer available");
+function decodeBase64WithinLimit(
+  content: string,
+  maxBytes: number
+): Uint8Array {
+  let chars = 0;
+  let tail1 = 0;
+  let tail2 = 0;
+  for (let index = 0; index < content.length; index += 1) {
+    const code = content.charCodeAt(index);
+    if (code === 32 || code === 9 || code === 10 || code === 13) {
+      continue;
     }
-    const content =
-      artifact.contentId === binding.contentId
-        ? artifact.content
-        : await host.artifacts.getContent(binding.contentId);
-    if (content === null || content.artifactId !== artifact.id) {
-      throw denied("This file is no longer available");
-    }
-    return {
-      contentId: content.id,
-      path: binding.entry,
-      release: () => undefined,
-    };
+    chars += 1;
+    tail2 = tail1;
+    tail1 = code;
   }
-  const scoped = await resolveScopedEntry(
-    host,
-    principal,
-    invocationId,
-    request.artifactId ?? "",
-    request.path,
-    signal
-  );
-  return {
-    contentId: scoped.contentId,
-    path: scoped.entry.path,
-    release: () => scoped.permit.release(),
-  };
-}
-
-async function resolveSaveTarget(
-  host: ArtifactCapabilityHost,
-  principal: ModulePrincipal,
-  invocationId: string,
-  request: {
-    readonly artifactId?: string;
-    readonly binding?: string;
-    readonly expectedContentId?: string;
-    readonly path?: string;
-  },
-  signal: AbortSignal
-): Promise<SaveArtifactTarget> {
-  const parsedExpectedContent =
-    request.expectedContentId === undefined
-      ? undefined
-      : contentIdSchema.safeParse(request.expectedContentId);
-  if (parsedExpectedContent !== undefined && !parsedExpectedContent.success) {
+  if (chars % 4 !== 0) {
     throw new ModuleGatewayError(
       "invalid-input",
-      "expectedContentId is invalid"
+      "Content is not valid base64"
     );
   }
-  if (request.binding !== undefined) {
-    const binding = resolveBinding(host, principal, request.binding);
-    if (binding.mode !== "write") {
-      throw denied("This file was opened read-only");
-    }
-    if (
-      parsedExpectedContent !== undefined &&
-      parsedExpectedContent.data !== binding.contentId
-    ) {
-      throw new ModuleGatewayError(
-        "invalid-input",
-        "expectedContentId does not match the binding's contentId"
-      );
-    }
-    return {
-      artifactId: binding.artifactId,
-      checkBinding: () => {
-        if (!binding.current()) {
-          throw denied("This editor binding was closed");
-        }
-      },
-      expectedContentId: binding.contentId,
-      path: binding.entry,
-    };
+  let padding = 0;
+  if (tail1 === 61) {
+    padding = tail2 === 61 ? 2 : 1;
   }
-  const scoped = await resolveScopedEntry(
-    host,
-    principal,
-    invocationId,
-    request.artifactId ?? "",
-    request.path,
-    signal
-  );
-  return {
-    artifactId: scoped.artifact.id,
-    ...(parsedExpectedContent === undefined
-      ? {}
-      : { expectedContentId: parsedExpectedContent.data }),
-    path: scoped.entry.path,
-    scopePermit: scoped.permit,
-  };
+  const decodedBytes = (chars / 4) * 3 - padding;
+  if (decodedBytes > maxBytes) {
+    throw new ModuleGatewayError(
+      "invalid-input",
+      "The file is larger than this Module may create"
+    );
+  }
+  const normalized =
+    chars === content.length
+      ? content
+      : content.replaceAll(WHITESPACE_PATTERN, "");
+  if (!BASE64_PATTERN.test(normalized)) {
+    throw new ModuleGatewayError(
+      "invalid-input",
+      "Content is not valid base64"
+    );
+  }
+  return Buffer.from(normalized, "base64");
+}
+
+function decodeCreateContent(
+  content: string,
+  encoding: "base64" | "utf8" | undefined,
+  maxBytes: number
+): Uint8Array {
+  if (encoding === "base64") {
+    return decodeBase64WithinLimit(content, maxBytes);
+  }
+  if (Buffer.byteLength(content, "utf8") > maxBytes) {
+    throw new ModuleGatewayError(
+      "invalid-input",
+      "The file is larger than this Module may create"
+    );
+  }
+  return Buffer.from(content, "utf8");
 }
 
 function readCapability(host: ArtifactCapabilityHost): WorksCapability {
@@ -202,25 +147,49 @@ function readCapability(host: ArtifactCapabilityHost): WorksCapability {
         signal
       );
       try {
-        const target = await resolveReadTarget(
+        const target = await resolveTarget(
           host,
           principal,
           invocationId,
           request,
-          permit.signal
+          { access: "read", signal: permit.signal }
         );
         try {
-          const { chunkBytes } = await limitsOf(host, principal.moduleId);
+          const { assertAuthorized } = combineAuthorization(
+            signal,
+            permit.signal,
+            target
+          );
+          assertAuthorized();
+          if (target.entry === null) {
+            throw denied("This file is no longer available");
+          }
           const offset = request.offset ?? 0;
+          if (offset > target.entry.bytes) {
+            throw new ModuleGatewayError(
+              "invalid-input",
+              "Read offset exceeds entry size"
+            );
+          }
+          const { chunkBytes } = await limitsOf(host, principal.moduleId);
+          assertAuthorized();
           const range = await host.artifacts.readFileRange(
             target.contentId,
             target.path,
             { end: offset + chunkBytes, start: offset }
           );
+          assertAuthorized();
           if (range === null) {
             throw denied("This file is no longer available");
           }
-          const bytes = await collectRangeBytes(range.body, permit.signal);
+          if (offset > range.bytes) {
+            throw new ModuleGatewayError(
+              "invalid-input",
+              "Read offset exceeds entry size"
+            );
+          }
+          const bytes = await collectRangeBytes(range.body, assertAuthorized);
+          assertAuthorized();
           return {
             bytes: range.bytes,
             data: Buffer.from(bytes).toString("base64"),
@@ -250,7 +219,7 @@ function saveCapability(
   return defineUnary({
     capability,
     documentation:
-      "Save an entry's full text in place, fenced by `expectedDigest` (and optional `expectedContentId`). `request` identifies this write idempotently; reusing it for other content is refused. A conflict writes nothing and returns the current saved entry.",
+      "Save a bound or in-scope entry's full text in place, fenced by `expectedDigest` (and optional `expectedContentId`). By-`artifactId` saves also require an active `works.artifacts.list` scope covering the Artifact's type. `request` identifies this write idempotently; reusing it for other content is refused. A conflict writes nothing and returns the current saved entry.",
     input: saveInput,
     async invoke(request, { invocationId, principal, signal }, { digest }) {
       signal.throwIfAborted();
@@ -262,16 +231,39 @@ function saveCapability(
           "The file is larger than this Module may save"
         );
       }
-      const target = await resolveSaveTarget(
+      const parsedExpectedContent =
+        request.expectedContentId === undefined
+          ? undefined
+          : contentIdSchema.safeParse(request.expectedContentId);
+      if (
+        parsedExpectedContent !== undefined &&
+        !parsedExpectedContent.success
+      ) {
+        throw new ModuleGatewayError(
+          "invalid-input",
+          "expectedContentId is invalid"
+        );
+      }
+      const expectedContentId = parsedExpectedContent?.data;
+      const target = await resolveTarget(
         host,
         principal,
         invocationId,
         request,
-        signal
+        {
+          access: "write",
+          ...(expectedContentId === undefined ? {} : { expectedContentId }),
+          signal,
+        }
       );
       try {
+        const fencedContentId =
+          target.kind === "binding" ? target.contentId : expectedContentId;
         return await mutations.save({
           digest,
+          ...(fencedContentId === undefined
+            ? {}
+            : { expectedContentId: fencedContentId }),
           expectedDigest: request.expectedDigest,
           invocationId,
           maxBytes,
@@ -282,34 +274,13 @@ function saveCapability(
           text: request.text,
         });
       } finally {
-        target.scopePermit?.release();
+        target.release();
       }
     },
     output: saveOutput,
     policy: bindingOnly(capability),
     revoked: invalidateBindings(host),
   });
-}
-
-const BASE64_PATTERN =
-  /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
-const WHITESPACE_PATTERN = /\s+/gu;
-
-function decodeCreateContent(
-  content: string,
-  encoding: "base64" | "utf8" | undefined
-): Uint8Array {
-  if (encoding !== "base64") {
-    return Buffer.from(content, "utf8");
-  }
-  const normalized = content.replaceAll(WHITESPACE_PATTERN, "");
-  if (!BASE64_PATTERN.test(normalized)) {
-    throw new ModuleGatewayError(
-      "invalid-input",
-      "Content is not valid base64"
-    );
-  }
-  return Buffer.from(normalized, "base64");
 }
 
 function createCapability(
@@ -335,19 +306,17 @@ function createCapability(
       if (!constraints.mimeTypes.includes(mime)) {
         throw denied(`Creating ${request.mime} files is not approved`);
       }
-      const bytes = decodeCreateContent(request.content, request.encoding);
       const { maxFileBytes } = await limitsOf(host, principal.moduleId);
       const limit = Math.min(
         constraints.maxBytes,
         maxFileBytes,
         FILE_MAX_BYTES
       );
-      if (bytes.byteLength > limit) {
-        throw new ModuleGatewayError(
-          "invalid-input",
-          "The file is larger than this Module may create"
-        );
-      }
+      const bytes = decodeCreateContent(
+        request.content,
+        request.encoding,
+        limit
+      );
       return await mutations.create({
         bytes,
         digest,

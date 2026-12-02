@@ -5,7 +5,7 @@ import {
   type RetentionGap,
   SETTLED_EXECUTION_STATUSES,
 } from "@foundry.sh/marbles/lib";
-import { savedEvidence } from "~/shared/observations";
+import { fileSaveEvidence, savedEvidence } from "~/shared/observations";
 
 const HOST_AUDIT_SCOPE = "host";
 
@@ -32,7 +32,8 @@ function auditScope(
 
 function checkpoints(run: ExecutionRun): string[] {
   return run.observations.flatMap((observation) => {
-    const evidence = savedEvidence(observation);
+    const evidence =
+      savedEvidence(observation) ?? fileSaveEvidence(observation);
     return evidence ? [`${evidence.artifactId}:${evidence.kind}`] : [];
   });
 }

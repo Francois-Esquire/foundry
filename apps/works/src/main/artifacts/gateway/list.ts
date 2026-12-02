@@ -34,6 +34,14 @@ export interface ListedArtifactsPage {
   readonly next: string | null;
 }
 
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
 function encodeCursor(artifact: ArtifactResolved): string {
   return Buffer.from(
     JSON.stringify({
@@ -45,12 +53,7 @@ function encodeCursor(artifact: ArtifactResolved): string {
 }
 
 function decodeCursor(cursor: string): ArtifactCursor {
-  let raw: unknown = null;
-  try {
-    raw = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
-  } catch {
-    // Malformed base64url or JSON; rejected below.
-  }
+  const raw = parseJson(Buffer.from(cursor, "base64url").toString("utf8"));
   const parsed = cursorSchema.safeParse(raw);
   const id = parsed.success ? artifactIdSchema.safeParse(parsed.data.id) : null;
   if (!(parsed.success && id?.success)) {

@@ -8,22 +8,75 @@ import {
 } from "@libsql/client";
 
 const DEFAULT_BUSY_TIMEOUT_MS = 5000;
+const MIN_LOCK_TIMEOUT_MS = 10_000;
 
-function serializeClient(raw: Client): Client {
-  let tail: Promise<void> = Promise.resolve();
+export interface SerializedSqliteOptions {
+  readonly busyTimeoutMs?: number;
+  readonly lockTimeoutMs?: number;
+}
 
-  function acquire(): Promise<() => void> {
-    const previous = tail;
-    const { promise: done, resolve } = Promise.withResolvers<void>();
-    tail = previous.then(() => done);
+interface LockWaiter {
+  readonly reject: (error: Error) => void;
+  readonly resolve: (release: () => void) => void;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+
+function serializeClient(raw: Client, lockTimeoutMs: number): Client {
+  let held = false;
+  let closed = false;
+  const waiters: LockWaiter[] = [];
+
+  function releaseLock(): void {
+    if (closed) {
+      held = false;
+      return;
+    }
+    const next = waiters.shift();
+    if (next === undefined) {
+      held = false;
+      return;
+    }
+    clearTimeout(next.timer);
+    next.resolve(createReleaser());
+  }
+
+  function createReleaser(): () => void {
     let released = false;
-    const release = () => {
+    return () => {
       if (!released) {
         released = true;
-        resolve();
+        releaseLock();
       }
     };
-    return previous.then(() => release);
+  }
+
+  function acquire(): Promise<() => void> {
+    if (closed || raw.closed) {
+      return Promise.reject(new Error("SQLite client is closed"));
+    }
+    if (!held) {
+      held = true;
+      return Promise.resolve(createReleaser());
+    }
+    return new Promise<() => void>((resolve, reject) => {
+      const waiter: LockWaiter = {
+        reject,
+        resolve,
+        timer: setTimeout(() => {
+          const index = waiters.indexOf(waiter);
+          if (index !== -1) {
+            waiters.splice(index, 1);
+          }
+          reject(
+            new Error(
+              `Timed out after ${String(lockTimeoutMs)}ms waiting for serialized SQLite client lock`
+            )
+          );
+        }, lockTimeoutMs),
+      };
+      waiter.timer.unref?.();
+      waiters.push(waiter);
+    });
   }
 
   async function run<T>(operation: () => Promise<T>): Promise<T> {
@@ -66,10 +119,18 @@ function serializeClient(raw: Client): Client {
     batch: (stmts: Array<InStatement | [string, InArgs?]>, mode) =>
       run(() => raw.batch(stmts, mode)),
     close() {
+      closed = true;
+      held = false;
+      const pending = waiters.splice(0);
+      const closedError = new Error("SQLite client is closed");
+      for (const waiter of pending) {
+        clearTimeout(waiter.timer);
+        waiter.reject(closedError);
+      }
       raw.close();
     },
     get closed() {
-      return raw.closed;
+      return closed || raw.closed;
     },
     execute: ((stmtOrSql: InStatement | string, args?: InArgs) =>
       run(() =>
@@ -83,6 +144,7 @@ function serializeClient(raw: Client): Client {
       return raw.protocol;
     },
     reconnect() {
+      closed = false;
       raw.reconnect();
     },
     sync: () => run(() => raw.sync()),
@@ -100,14 +162,23 @@ function serializeClient(raw: Client): Client {
 
 export async function openSerializedSqliteClient(
   url: string,
-  busyTimeoutMs = DEFAULT_BUSY_TIMEOUT_MS
+  options: number | SerializedSqliteOptions = DEFAULT_BUSY_TIMEOUT_MS
 ): Promise<Client> {
+  const busyTimeoutMs =
+    typeof options === "number"
+      ? options
+      : (options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS);
+  const lockTimeoutMs =
+    typeof options === "number"
+      ? Math.max(busyTimeoutMs * 2, MIN_LOCK_TIMEOUT_MS)
+      : (options.lockTimeoutMs ??
+        Math.max(busyTimeoutMs * 2, MIN_LOCK_TIMEOUT_MS));
   const raw = createClient({
     concurrency: 1,
     timeout: busyTimeoutMs,
     url,
   });
-  const client = serializeClient(raw);
+  const client = serializeClient(raw, lockTimeoutMs);
   try {
     await client.execute(`PRAGMA busy_timeout = ${String(busyTimeoutMs)}`);
     return client;

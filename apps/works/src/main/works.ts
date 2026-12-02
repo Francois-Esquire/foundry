@@ -4,6 +4,7 @@ import type { Authorization } from "@foundry/authorization";
 import type { Driver } from "@foundry/sandbox";
 import { Models } from "@foundry.sh/marbles/lib";
 import type { RouterContext } from "./api/context";
+import { openSqliteArtifactReceiptStore } from "./artifacts/gateway/receipts";
 import { WorksArtifacts } from "./artifacts/service";
 import { openWorksArtifacts } from "./artifacts/store";
 import {
@@ -216,6 +217,9 @@ async function composeOver(
       blobDirectory: path.join(userData, "artifacts", "blobs"),
       database: authority.database,
     }));
+  const artifactReceipts = await openSqliteArtifactReceiptStore({
+    database: authority.database,
+  });
   const artifacts = new WorksArtifacts(artifactSubstrate);
 
   const workflows = new ModuleWorkflows({ execution, models: routes });
@@ -227,6 +231,7 @@ async function composeOver(
       limits: (moduleId) => moduleSettings.artifactLimits(moduleId),
       moduleArtifacts: persistence.artifacts,
       modules: persistence.modules,
+      receipts: artifactReceipts,
     },
     execution: { modules: persistence.modules, workflows },
     ...(options.theme === undefined ? {} : { theme: options.theme }),

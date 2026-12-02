@@ -8,7 +8,9 @@ import {
 } from "@foundry.sh/marbles/lib";
 import { WORKS_TASKS } from "./execution";
 import {
+  fileSaveEvidence,
   gatewayCall,
+  OBSERVATION,
   type SaveActor,
   savedEvidence,
   unrecordedGatewayCalls,
@@ -166,30 +168,46 @@ export interface ArtifactSaveRow {
 }
 
 function committedSaves(run: AuditRun): ArtifactSaveRow[] {
-  return run.observations.flatMap((observation) => {
-    const data = savedEvidence(observation);
-    if (!data) {
+  return run.observations.flatMap<ArtifactSaveRow>((observation) => {
+    const source = savedEvidence(observation);
+    if (source) {
+      return [
+        {
+          action: "saved",
+          artifactId: source.artifactId,
+          contentId: source.contentId,
+          id: `${run.id}/${observation.id}`,
+          kind: source.kind,
+          moduleId: source.moduleId,
+          origin: source.actor,
+          ...(source.recoveredFrom === undefined
+            ? {}
+            : { recoveredFrom: source.recoveredFrom }),
+          runId: run.id,
+          ...(source.tag === undefined ? {} : { tag: source.tag }),
+          updatedAt: source.updatedAt,
+        },
+      ];
+    }
+    const file = fileSaveEvidence(observation);
+    if (!file) {
       return [];
     }
-    const tag = data.kind === "file" ? undefined : data.tag;
     return [
       {
         action:
-          observation.kind === "result" && observation.type === "create"
+          observation.kind === "result" &&
+          observation.type === OBSERVATION.create
             ? "created"
             : "saved",
-        artifactId: data.artifactId,
-        contentId: data.contentId,
+        artifactId: file.artifactId,
+        contentId: file.contentId,
         id: `${run.id}/${observation.id}`,
-        kind: data.kind,
-        ...(data.moduleId === undefined ? {} : { moduleId: data.moduleId }),
-        origin: data.actor,
-        ...(data.recoveredFrom === undefined
-          ? {}
-          : { recoveredFrom: data.recoveredFrom }),
+        kind: "file",
+        moduleId: file.moduleId,
+        origin: file.actor,
         runId: run.id,
-        ...(tag === undefined ? {} : { tag }),
-        updatedAt: data.updatedAt,
+        updatedAt: file.updatedAt,
       },
     ];
   });

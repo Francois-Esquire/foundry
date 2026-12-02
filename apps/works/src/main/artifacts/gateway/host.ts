@@ -16,12 +16,18 @@ import {
   type ModuleCommands,
   ModuleSettingsError,
 } from "@foundry/modules";
-import type { ModulePrincipal } from "@foundry/modules/gateway";
+import {
+  ModuleGatewayError,
+  type ModulePrincipal,
+} from "@foundry/modules/gateway";
 import type { WorksExecution } from "~/main/execution/contract";
 import { authorizeRuntimePermit } from "~/main/gateway/authority";
 import { denied } from "~/main/gateway/provider-kit";
 import type { ArtifactLimits } from "~/main/modules/settings";
 import { ARTIFACT_CAPABILITIES, listPolicy } from "./contract";
+import type { ArtifactReceiptStore } from "./receipts";
+
+export const ACCESS_REVOKED = "Access to this Artifact was revoked";
 
 export interface ArtifactEntrySummary {
   readonly bytes: number;
@@ -67,13 +73,33 @@ export interface ArtifactCapabilityHost {
     | "write"
   >;
   readonly bindings?: ArtifactBindingResolver;
-  readonly execution: Pick<WorksExecution, "dispatch" | "runs">;
+  readonly execution: Pick<WorksExecution, "dispatch">;
   readonly limits: (moduleId: string) => Promise<ArtifactLimits>;
   readonly moduleArtifacts?: Pick<ArtifactSubstrate, "readFile">;
   readonly modules: Pick<
     ModuleCommands,
     "authorization" | "getGatewayContext" | "getRetainedManifest"
   >;
+  readonly receipts?: ArtifactReceiptStore;
+}
+
+export interface ArtifactTargetSelector {
+  readonly artifactId?: string;
+  readonly binding?: string;
+  readonly path?: string;
+}
+
+export interface ResolvedArtifactTarget {
+  readonly artifactId: ArtifactId;
+  assertActive(): void;
+  readonly contentId: ContentId;
+  readonly entry: ArtifactEntrySummary | null;
+  entryPath(artifact: ArtifactResolved): string | null;
+  isActive(): boolean;
+  readonly kind: "binding" | "scoped";
+  readonly path: string;
+  release(): void;
+  readonly signal?: AbortSignal;
 }
 
 function isUserArtifact(artifact: Pick<ArtifactResolved, "type">): boolean {
@@ -128,28 +154,15 @@ export async function limitsOf(
   }
 }
 
-export function resolveBinding(
-  host: Pick<ArtifactCapabilityHost, "bindings">,
-  principal: ModulePrincipal,
-  id: string
-): ArtifactBinding {
-  const binding = host.bindings?.resolve(principal, id) ?? null;
-  if (binding === null || !binding.current()) {
-    throw denied("This editor binding is not available");
-  }
-  return binding;
-}
-
 export function inArtifactScope(
   scope: readonly string[],
   artifact: Pick<ArtifactResolved, "type">
 ): boolean {
-  return (
-    isUserArtifact(artifact) && scope.includes(artifact.type.toLowerCase())
-  );
+  const type = artifact.type.toLowerCase();
+  return type !== MODULE_MIME && scope.includes(type);
 }
 
-export function scopedEntryPath(
+function scopedEntryPath(
   scope: readonly string[],
   artifact: ArtifactResolved | null,
   path: string | undefined
@@ -162,6 +175,34 @@ export function scopedEntryPath(
     return null;
   }
   return path ?? rootPath(content);
+}
+
+export function combineAuthorization(
+  invocationSignal: AbortSignal,
+  permitSignal: AbortSignal,
+  target?: Pick<ResolvedArtifactTarget, "assertActive" | "signal">
+): {
+  assertAuthorized(): void;
+  readonly authSignal: AbortSignal;
+  readonly signal: AbortSignal;
+} {
+  const authSignals: AbortSignal[] = [permitSignal];
+  if (target?.signal !== undefined) {
+    authSignals.push(target.signal);
+  }
+  const authSignal = AbortSignal.any(authSignals);
+  const signal = AbortSignal.any([invocationSignal, authSignal]);
+  return {
+    assertAuthorized() {
+      if (authSignal.aborted) {
+        throw denied(ACCESS_REVOKED);
+      }
+      target?.assertActive();
+      invocationSignal.throwIfAborted();
+    },
+    authSignal,
+    signal,
+  };
 }
 
 interface AuthorizedArtifactScope {
@@ -206,15 +247,67 @@ async function authorizeBroaderScope(
   return { permit, types: policy.value.types };
 }
 
-export interface ResolvedScopedEntry {
-  readonly artifact: ArtifactResolved;
-  readonly contentId: ContentId;
-  readonly entry: ArtifactEntrySummary;
-  readonly permit: Permit;
-  readonly types: readonly string[];
+async function resolveBindingTarget(
+  host: Pick<ArtifactCapabilityHost, "artifacts" | "bindings">,
+  principal: ModulePrincipal,
+  bindingId: string,
+  options: {
+    readonly access: "read" | "write";
+    readonly expectedContentId?: ContentId;
+  }
+): Promise<ResolvedArtifactTarget> {
+  const binding = host.bindings?.resolve(principal, bindingId) ?? null;
+  if (binding === null || !binding.current() || binding.signal?.aborted) {
+    throw denied("This editor binding is not available");
+  }
+  if (options.access === "write") {
+    if (binding.mode !== "write") {
+      throw denied("This file was opened read-only");
+    }
+    if (
+      options.expectedContentId !== undefined &&
+      options.expectedContentId !== binding.contentId
+    ) {
+      throw new ModuleGatewayError(
+        "invalid-input",
+        "expectedContentId does not match the binding's contentId"
+      );
+    }
+  }
+  const artifact = await loadUserArtifact(host.artifacts, binding.artifactId);
+  if (artifact === null) {
+    throw denied("This file is no longer available");
+  }
+  const content =
+    artifact.contentId === binding.contentId
+      ? artifact.content
+      : await host.artifacts.getContent(binding.contentId);
+  if (content === null || content.artifactId !== artifact.id) {
+    throw denied("This file is no longer available");
+  }
+  const isActive = () => binding.current() && !binding.signal?.aborted;
+  if (!isActive()) {
+    throw denied("This editor binding was closed");
+  }
+  return {
+    artifactId: binding.artifactId,
+    assertActive() {
+      if (!isActive()) {
+        throw denied("This editor binding was closed");
+      }
+    },
+    contentId: content.id,
+    entry: entryOf(content, binding.entry),
+    entryPath: () => (isActive() ? binding.entry : null),
+    isActive,
+    kind: "binding",
+    path: binding.entry,
+    release: () => undefined,
+    ...(binding.signal === undefined ? {} : { signal: binding.signal }),
+  };
 }
 
-export async function resolveScopedEntry(
+async function resolveScopedTarget(
   host: Pick<
     ArtifactCapabilityHost,
     "artifacts" | "moduleArtifacts" | "modules"
@@ -224,7 +317,7 @@ export async function resolveScopedEntry(
   artifactId: string,
   path: string | undefined,
   signal?: AbortSignal
-): Promise<ResolvedScopedEntry> {
+): Promise<ResolvedArtifactTarget> {
   const scope = await authorizeBroaderScope(
     host,
     principal,
@@ -233,21 +326,62 @@ export async function resolveScopedEntry(
   );
   try {
     const artifact = await loadUserArtifact(host.artifacts, artifactId);
+    if (scope.permit.signal.aborted) {
+      throw denied(ACCESS_REVOKED);
+    }
     const entryPath = scopedEntryPath(scope.types, artifact, path);
     const entry =
       entryPath === null ? null : entryOf(artifact?.content, entryPath);
     if (!(artifact?.contentId && entry)) {
       throw denied("This Artifact is not available to this app");
     }
+    const isActive = () => !scope.permit.signal.aborted;
     return {
-      artifact,
+      artifactId: artifact.id,
+      assertActive() {
+        if (!isActive()) {
+          throw denied(ACCESS_REVOKED);
+        }
+      },
       contentId: artifact.contentId,
       entry,
-      permit: scope.permit,
-      types: scope.types,
+      entryPath: (current) =>
+        isActive() ? scopedEntryPath(scope.types, current, path) : null,
+      isActive,
+      kind: "scoped",
+      path: entry.path,
+      release: () => scope.permit.release(),
+      signal: scope.permit.signal,
     };
   } catch (error) {
     scope.permit.release();
     throw error;
   }
+}
+
+export function resolveTarget(
+  host: Pick<
+    ArtifactCapabilityHost,
+    "artifacts" | "bindings" | "moduleArtifacts" | "modules"
+  >,
+  principal: ModulePrincipal,
+  invocationId: string,
+  selector: ArtifactTargetSelector,
+  options: {
+    readonly access: "read" | "write";
+    readonly expectedContentId?: ContentId;
+    readonly signal?: AbortSignal;
+  }
+): Promise<ResolvedArtifactTarget> {
+  if (selector.binding !== undefined) {
+    return resolveBindingTarget(host, principal, selector.binding, options);
+  }
+  return resolveScopedTarget(
+    host,
+    principal,
+    invocationId,
+    selector.artifactId ?? "",
+    selector.path,
+    options.signal
+  );
 }

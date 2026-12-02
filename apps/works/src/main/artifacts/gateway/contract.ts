@@ -242,6 +242,12 @@ export const createOutput = object(
     bytes: integer("Size of the entry."),
     contentId: text("Its Content."),
     digest: text("Digest of the entry: the fence for the first save."),
+    evidence: portable({
+      description:
+        "recovery-required: created, but the host could not record it yet.",
+      enum: ["recorded", "recovery-required"],
+      type: "string",
+    }),
     mode: portable({ enum: ["write"], type: "string" }),
     path: text("The primary entry."),
     retried,
@@ -253,6 +259,7 @@ export const createOutput = object(
     "bytes",
     "contentId",
     "digest",
+    "evidence",
     "mode",
     "path",
     "retried",

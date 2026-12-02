@@ -1,5 +1,3 @@
-import type { ArtifactResolved } from "@foundry/artifacts";
-import type { Permit } from "@foundry/authorization";
 import { toIsoString } from "@foundry/lib/time";
 import type { ModulePrincipal } from "@foundry/modules/gateway";
 import { authorizeRuntimePermit } from "~/main/gateway/authority";
@@ -7,13 +5,14 @@ import { denied } from "~/main/gateway/provider-kit";
 import { latest } from "~/main/platform/latest";
 import { ARTIFACT_CAPABILITIES } from "./contract";
 import {
+  ACCESS_REVOKED,
   type ArtifactCapabilityHost,
   type ArtifactEntrySummary,
+  combineAuthorization,
   entryOf,
   loadUserArtifact,
-  resolveBinding,
-  resolveScopedEntry,
-  scopedEntryPath,
+  type ResolvedArtifactTarget,
+  resolveTarget,
 } from "./host";
 
 export interface WatchRequest {
@@ -34,52 +33,6 @@ export interface WatchedEntryEvent {
 
 type EntryState = Omit<WatchedEntryEvent, "gap" | "kind">;
 
-const ACCESS_REVOKED = "Access to this Artifact was revoked";
-
-interface PreparedWatch {
-  readonly artifactId: string;
-  readonly bindingSignal?: AbortSignal;
-  entryPath(artifact: ArtifactResolved): string | null;
-  readonly scopePermit?: Permit;
-}
-
-async function prepareWatch(
-  host: ArtifactCapabilityHost,
-  principal: ModulePrincipal,
-  invocationId: string,
-  request: WatchRequest,
-  signal: AbortSignal
-): Promise<PreparedWatch> {
-  if (request.binding !== undefined) {
-    const binding = resolveBinding(host, principal, request.binding);
-    const artifact = await loadUserArtifact(host.artifacts, binding.artifactId);
-    if (artifact === null) {
-      throw denied("This file is no longer available");
-    }
-    return {
-      artifactId: binding.artifactId,
-      ...(binding.signal === undefined
-        ? {}
-        : { bindingSignal: binding.signal }),
-      entryPath: () => (binding.current() ? binding.entry : null),
-    };
-  }
-  const scoped = await resolveScopedEntry(
-    host,
-    principal,
-    invocationId,
-    request.artifactId ?? "",
-    request.path,
-    signal
-  );
-  return {
-    artifactId: scoped.artifact.id,
-    entryPath: (current) =>
-      scopedEntryPath(scoped.types, current, request.path),
-    scopePermit: scoped.permit,
-  };
-}
-
 function sameState(
   left: Pick<WatchedEntryEvent, "contentId" | "entry">,
   right: Pick<WatchedEntryEvent, "contentId" | "entry">
@@ -94,7 +47,7 @@ function sameState(
 
 async function readState(
   host: Pick<ArtifactCapabilityHost, "artifacts">,
-  target: PreparedWatch
+  target: ResolvedArtifactTarget
 ): Promise<EntryState> {
   const artifact = await loadUserArtifact(host.artifacts, target.artifactId);
   const path = artifact ? target.entryPath(artifact) : null;
@@ -125,29 +78,19 @@ export async function* watchArtifactEntry(
     `${invocationId}:watch`,
     signal
   );
-  let target: PreparedWatch | undefined;
+  let target: ResolvedArtifactTarget | undefined;
   try {
-    target = await prepareWatch(
-      host,
-      principal,
-      invocationId,
-      request,
-      watchPermit.signal
-    );
+    target = await resolveTarget(host, principal, invocationId, request, {
+      access: "read",
+      signal: watchPermit.signal,
+    });
     const activeTarget = target;
-    const signals: AbortSignal[] = [signal, watchPermit.signal];
-    if (activeTarget.bindingSignal !== undefined) {
-      signals.push(activeTarget.bindingSignal);
-    }
-    if (activeTarget.scopePermit !== undefined) {
-      signals.push(activeTarget.scopePermit.signal);
-    }
-    const streamSignal = AbortSignal.any(signals);
+    const auth = combineAuthorization(signal, watchPermit.signal, activeTarget);
 
     const states = latest<EntryState>({
       read: () => readState(host, activeTarget),
       same: sameState,
-      signal: streamSignal,
+      signal: auth.signal,
       subscribe: (changed) =>
         host.artifacts.observe((changedId) => {
           if (changedId === activeTarget.artifactId) {
@@ -158,6 +101,12 @@ export async function* watchArtifactEntry(
 
     let first = true;
     for await (const state of states) {
+      if (
+        !signal.aborted &&
+        (auth.authSignal.aborted || !activeTarget.isActive())
+      ) {
+        throw denied(ACCESS_REVOKED);
+      }
       if (!state.entry) {
         yield { ...state, kind: "removed" };
         return;
@@ -176,14 +125,12 @@ export async function* watchArtifactEntry(
 
     if (
       !signal.aborted &&
-      (watchPermit.signal.aborted ||
-        activeTarget.scopePermit?.signal.aborted ||
-        activeTarget.bindingSignal?.aborted)
+      (auth.authSignal.aborted || !activeTarget.isActive())
     ) {
       throw denied(ACCESS_REVOKED);
     }
   } finally {
-    target?.scopePermit?.release();
+    target?.release();
     watchPermit.release();
   }
 }
