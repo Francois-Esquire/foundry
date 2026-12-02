@@ -190,7 +190,7 @@ export function processState(
   identity: ProcessIdentity,
   lookup: ProcessLookup = LOOKUP
 ): ProcessState {
-  if (identity.pid === process.pid) {
+  if (lookup === LOOKUP && identity.pid === process.pid) {
     return compareStarts(identity.started, thisProcess().started) ===
       "different"
       ? "gone"
