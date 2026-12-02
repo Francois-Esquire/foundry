@@ -6,40 +6,28 @@ import {
   FileTextIcon,
 } from "lucide-react";
 import type { ComponentType } from "react";
+import { findArtifactKind } from "~/shared/artifacts";
 
 export interface ArtifactKindInfo {
   readonly icon: ComponentType<{ className?: string }>;
   readonly label: string;
 }
 
-export const ARTIFACT_TYPE_PRESETS = [
-  { label: "Markdown", mime: "text/markdown" },
-  { label: "Plain text", mime: "text/plain" },
-  { label: "JSON", mime: "application/json" },
-  { label: "Workbook", mime: "application/vnd.foundry.workbook+json" },
-  { label: "CSV", mime: "text/csv" },
-] as const;
-
 export function artifactKind(mime: string): ArtifactKindInfo {
-  if (mime === "text/markdown") {
-    return { icon: FileTextIcon, label: "Markdown" };
+  const known = findArtifactKind(mime);
+  if (mime === "text/markdown" || mime === "text/plain") {
+    return { icon: FileTextIcon, label: known?.label ?? mime };
   }
   if (mime === "application/vnd.foundry.workbook+json" || mime === "text/csv") {
-    return {
-      icon: FileSpreadsheetIcon,
-      label: mime === "text/csv" ? "CSV" : "Workbook",
-    };
+    return { icon: FileSpreadsheetIcon, label: known?.label ?? mime };
   }
   if (mime === "application/json") {
-    return { icon: FileCode2Icon, label: "JSON" };
-  }
-  if (mime === "text/plain") {
-    return { icon: FileTextIcon, label: "Text" };
+    return { icon: FileCode2Icon, label: known?.label ?? mime };
   }
   if (mime.startsWith("image/")) {
     return { icon: FileImageIcon, label: "Image" };
   }
-  return { icon: FileIcon, label: mime };
+  return { icon: FileIcon, label: known?.label ?? mime };
 }
 
 export function formatBytes(bytes: number | null): string {

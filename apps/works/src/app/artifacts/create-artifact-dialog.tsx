@@ -10,7 +10,7 @@ import { worksApi } from "~/app/api/client";
 import { Button } from "~/app/components/button";
 import { Dialog } from "~/app/components/dialog";
 import { Input } from "~/app/components/input";
-import { ARTIFACT_TYPE_PRESETS } from "./artifact-type";
+import { ARTIFACT_KINDS } from "~/shared/artifacts";
 
 export function CreateArtifactDialog({
   onClose,
@@ -21,7 +21,9 @@ export function CreateArtifactDialog({
 }) {
   const queryClient = useQueryClient();
   const [name, setName] = useState("");
-  const [mime, setMime] = useState<string>(ARTIFACT_TYPE_PRESETS[0].mime);
+  const [mime, setMime] = useState<string>(
+    ARTIFACT_KINDS[0]?.mime ?? "text/markdown"
+  );
   const [description, setDescription] = useState("");
   const [text, setText] = useState("");
   const nameId = useId();
@@ -109,7 +111,7 @@ export function CreateArtifactDialog({
             onChange={handleMime}
             value={mime}
           >
-            {ARTIFACT_TYPE_PRESETS.map((preset) => (
+            {ARTIFACT_KINDS.map((preset) => (
               <option key={preset.mime} value={preset.mime}>
                 {preset.label} ({preset.mime})
               </option>

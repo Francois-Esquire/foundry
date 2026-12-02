@@ -25,6 +25,8 @@ vi.mock(
 const active = vi.hoisted(() => ({ api: undefined as WorksApi | undefined }));
 vi.mock("~/app/api/client", () => ({ worksApi: () => active.api }));
 
+const PREVIEW_LINE_PATTERN = /- Run validate/;
+
 let service: WorksArtifacts;
 
 beforeEach(async () => {
@@ -37,10 +39,8 @@ beforeEach(async () => {
 
 afterEach(cleanup);
 
-const PREVIEW_LINE_PATTERN = /- Run validate/;
-
 describe("Artifacts explorer and inspector", () => {
-  it("lists, searches, creates, inspects, edits, archives, restores, and deletes artifacts", async () => {
+  it("lists, searches, filters, creates, inspects, edits, archives, restores, and deletes artifacts", async () => {
     await service.create({
       description: "Architecture notes",
       mime: "text/markdown",
@@ -55,7 +55,6 @@ describe("Artifacts explorer and inspector", () => {
 
     renderApp("/artifacts");
 
-    // Explorer lists both active artifacts
     expect(
       await screen.findByRole("heading", { level: 1, name: "Artifacts" })
     ).toBeDefined();
@@ -63,7 +62,6 @@ describe("Artifacts explorer and inspector", () => {
     expect(screen.getByText("Architecture notes")).toBeDefined();
     expect(screen.getByText("Config Snapshot")).toBeDefined();
 
-    // Search filters list
     const search = screen.getByLabelText("Search artifacts");
     fireEvent.change(search, { target: { value: "Design" } });
     await waitFor(() => {
@@ -73,7 +71,6 @@ describe("Artifacts explorer and inspector", () => {
     fireEvent.change(search, { target: { value: "" } });
     expect(await screen.findByText("Config Snapshot")).toBeDefined();
 
-    // Create a new artifact via dialog
     fireEvent.click(screen.getByRole("button", { name: "New artifact" }));
     const dialog = await screen.findByRole("dialog", { name: "New artifact" });
     fireEvent.change(within(dialog).getByLabelText("Name"), {
@@ -92,7 +89,6 @@ describe("Artifacts explorer and inspector", () => {
       within(dialog).getByRole("button", { name: "Create artifact" })
     );
 
-    // Navigates to detail view for the created artifact
     expect(
       await screen.findByRole("heading", {
         level: 1,
@@ -101,12 +97,10 @@ describe("Artifacts explorer and inspector", () => {
     ).toBeDefined();
     expect(screen.getByText("release-checklist.md")).toBeDefined();
 
-    // Lazy on-demand file preview
     fireEvent.click(screen.getByRole("button", { name: "Preview" }));
     expect(await screen.findByText(PREVIEW_LINE_PATTERN)).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Hide preview" }));
 
-    // Rename & update description
     fireEvent.change(screen.getByLabelText("Name"), {
       target: { value: "Launch Checklist" },
     });
@@ -121,7 +115,6 @@ describe("Artifacts explorer and inspector", () => {
       })
     ).toBeDefined();
 
-    // Archive and restore
     fireEvent.click(screen.getByRole("button", { name: "Archive" }));
     expect(
       await screen.findByRole("button", { name: "Restore" })
@@ -131,7 +124,6 @@ describe("Artifacts explorer and inspector", () => {
       await screen.findByRole("button", { name: "Archive" })
     ).toBeDefined();
 
-    // Delete with confirmation dialog
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     const confirm = await screen.findByRole("dialog", {
       name: "Delete artifact",
@@ -140,12 +132,62 @@ describe("Artifacts explorer and inspector", () => {
       within(confirm).getByRole("button", { name: "Delete permanently" })
     );
 
-    // Redirects back to Explorer without the deleted item
     expect(
       await screen.findByRole("heading", { level: 1, name: "Artifacts" })
     ).toBeDefined();
     await waitFor(() => {
       expect(screen.queryByText("Launch Checklist")).toBeNull();
     });
+  });
+
+  it("paginates past 50 items and lists archived artifacts even behind 55 active items", async () => {
+    for (let index = 1; index <= 55; index += 1) {
+      await service.create({
+        mime: "text/plain",
+        name: `Active Note ${String(index).padStart(2, "0")}`,
+      });
+    }
+    const oldItem = await service.create({
+      mime: "text/plain",
+      name: "Archived Tail",
+    });
+    await service.archive(oldItem.id);
+
+    renderApp("/artifacts");
+    expect(await screen.findByText("Active Note 01")).toBeDefined();
+    expect(screen.queryByText("Active Note 55")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("Active Note 55")).toBeDefined();
+
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Archived" }), {
+      button: 0,
+    });
+    expect(await screen.findByText("Archived Tail")).toBeDefined();
+  });
+
+  it("preserves unsaved MetadataEditor typing across background updates", async () => {
+    const item = await service.create({
+      description: "Initial description",
+      mime: "text/markdown",
+      name: "Draft Doc",
+    });
+
+    renderApp(`/artifacts/${encodeURIComponent(item.id)}`);
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Draft Doc" })
+    ).toBeDefined();
+
+    const nameInput = screen.getByLabelText("Name") as HTMLInputElement;
+    fireEvent.change(nameInput, { target: { value: "Unsaved Title" } });
+
+    await service.update(item.id, { description: "External description" });
+
+    await waitFor(() => {
+      expect(
+        (screen.getByLabelText("Description") as HTMLInputElement).value
+      ).toBe("External description");
+    });
+    expect(nameInput.value).toBe("Unsaved Title");
   });
 });

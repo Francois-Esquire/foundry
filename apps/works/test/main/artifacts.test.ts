@@ -1,13 +1,23 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Artifacts } from "@foundry/artifacts";
 import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
-import { MODULE_MIME } from "@foundry/modules";
+import {
+  artifactBlobChunks,
+  artifactBlobs,
+  artifactContentBlobs,
+  artifactContents,
+  artifacts as artifactsTable,
+} from "@foundry/artifacts/store/tables";
 import { createRouterClient } from "@orpc/server";
+import { sql } from "drizzle-orm";
+import { getTableConfig } from "drizzle-orm/sqlite-core";
 import { afterEach, describe, expect, it } from "vitest";
 import { router } from "~/main/api";
 import { WorksArtifacts } from "~/main/artifacts/service";
+import { openWorksArtifacts } from "~/main/artifacts/store";
+import { openWorksAuthorization } from "~/main/authorization";
 import { fakeClient, openFakeVault } from "../helpers/fake-api";
 import { COMPOSED_WORKS_TIMEOUT_MS, composeTestWorks } from "../helpers/works";
 
@@ -41,14 +51,6 @@ describe("Works artifacts management", () => {
           context: { ...works.rpc, vault },
         });
 
-        // Seed a hidden Module package artifact directly into the substrate to
-        // ensure system types never leak into user Artifact listings or reads.
-        const hiddenModule = await works.testing.artifacts.create({
-          entries: { "manifest.json": { bytes: "{}" } },
-          name: "Hidden Module Package",
-          type: MODULE_MIME,
-        });
-
         const markdown = await client.artifacts.create({
           description: "Q4 roadmap notes",
           mime: "text/markdown",
@@ -74,9 +76,9 @@ describe("Works artifacts management", () => {
         const all = await client.artifacts.list();
         expect(
           all.items.map((item) => item.id),
-          "list returns user artifacts and excludes MODULE_MIME"
+          "list returns active artifacts"
         ).toEqual([markdown.id, workbook.id]);
-        expect(all.total, "exact total excludes system type").toBe(2);
+        expect(all.total, "exact total").toBe(2);
 
         const filtered = await client.artifacts.list({
           query: "road",
@@ -116,11 +118,11 @@ describe("Works artifacts management", () => {
           "archived hidden from active list"
         ).toEqual([markdown.id]);
         expect(
-          (await client.artifacts.list({ includeArchived: true })).items.map(
+          (await client.artifacts.list({ status: "archived" })).items.map(
             (item) => item.id
           ),
-          "archived visible when requested"
-        ).toEqual([markdown.id, workbook.id]);
+          "archived-only status filter"
+        ).toEqual([workbook.id]);
 
         const restored = await client.artifacts.unarchive({ id: workbook.id });
         expect(restored.status, "restored status").not.toBe("archived");
@@ -130,18 +132,6 @@ describe("Works artifacts management", () => {
           client.artifacts.get({ id: workbook.id }),
           "deleted artifact returns NOT_FOUND"
         ).rejects.toMatchObject({ code: "NOT_FOUND" });
-
-        await expect(
-          client.artifacts.get({ id: hiddenModule.id }),
-          "MODULE_MIME hidden from direct get"
-        ).rejects.toMatchObject({ code: "NOT_FOUND" });
-        await expect(
-          client.artifacts.create({
-            mime: MODULE_MIME,
-            name: "Disallowed",
-          }),
-          "cannot create MODULE_MIME through user artifacts API"
-        ).rejects.toMatchObject({ code: "BAD_REQUEST" });
       } finally {
         await works.close();
       }
@@ -149,13 +139,61 @@ describe("Works artifacts management", () => {
     COMPOSED_WORKS_TIMEOUT_MS
   );
 
-  it("streams live changes, validates safe thumbnails, and guards text previews over portable MemoryArtifactStore", async () => {
+  it("matches @foundry/artifacts SQLite schema and recovers orphaned blobs on open", async () => {
+    const dir = await tempDirectory();
+    const blobDirectory = path.join(dir, "blobs");
+    const authority = await openWorksAuthorization(
+      path.join(dir, "works.sqlite")
+    );
+    try {
+      await openWorksArtifacts({
+        blobDirectory,
+        database: authority.database,
+      });
+
+      const expectedTables = [
+        artifactsTable,
+        artifactContents,
+        artifactBlobs,
+        artifactContentBlobs,
+        artifactBlobChunks,
+      ];
+      for (const table of expectedTables) {
+        const config = getTableConfig(table);
+        const rows = await authority.database.all<{ name: string }>(
+          sql.raw(`PRAGMA table_info("${config.name}")`)
+        );
+        const actualColumns = rows.map((row) => row.name).sort();
+        const expectedColumns = config.columns
+          .map((column) => column.name)
+          .sort();
+        expect(actualColumns, `columns for ${config.name}`).toEqual(
+          expectedColumns
+        );
+      }
+
+      const orphanName = "00000000-0000-4000-8000-000000000001";
+      const orphan = path.join(blobDirectory, orphanName);
+      await writeFile(orphan, "stale");
+      await openWorksArtifacts({
+        blobDirectory,
+        database: authority.database,
+      });
+      const remaining = await readdir(blobDirectory);
+      expect(remaining, "orphan blob pruned by startup recover").not.toContain(
+        orphanName
+      );
+    } finally {
+      authority.close();
+    }
+  });
+
+  it("bounds streaming reads, coalesces watch events, and keeps transactional updates race-safe", async () => {
     const substrate = new Artifacts({ store: new MemoryArtifactStore() });
     const service = new WorksArtifacts(substrate);
     const vault = await openFakeVault();
     const client = fakeClient(vault, undefined, { artifacts: service });
 
-    // PNG thumbnail vs unsafe SVG thumbnail
     const pngBytes = new Uint8Array([
       0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
     ]);
@@ -167,6 +205,25 @@ describe("Works artifacts management", () => {
       metadata: { entry: "doc.md", thumbnail: "thumb.png" },
       name: "Illustrated",
       type: "text/markdown",
+    });
+    const withOversizedThumb = await substrate.create({
+      entries: {
+        "thumb.png": {
+          bytes: new Uint8Array(2 * 1024 * 1024 + 16),
+          mime: "image/png",
+        },
+      },
+      metadata: { thumbnail: "thumb.png" },
+      name: "Huge Thumb",
+      type: "text/markdown",
+    });
+    const withOversizedText = await substrate.create({
+      entries: {
+        "big.txt": { bytes: "x".repeat(512 * 1024 + 16), mime: "text/plain" },
+      },
+      metadata: { entry: "big.txt" },
+      name: "Big Text",
+      type: "text/plain",
     });
     const withSvg = await substrate.create({
       entries: {
@@ -188,45 +245,70 @@ describe("Works artifacts management", () => {
       await client.artifacts.thumbnail({ id: withSvg.id }),
       "SVG thumbnail blocked"
     ).toBeNull();
+    expect(
+      await client.artifacts.thumbnail({ id: withOversizedThumb.id }),
+      "oversized thumbnail rejected"
+    ).toBeNull();
+    await expect(
+      client.artifacts.readText({ id: withOversizedText.id }),
+      "oversized text preview rejected"
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
     await expect(
       client.artifacts.readText({ id: withSvg.id }),
       "binary file refused for text preview"
     ).rejects.toMatchObject({ code: "BAD_REQUEST" });
 
-    // Live watch stream
-    const controller = new AbortController();
-    const stream = await client.artifacts.watch(
-      { includeArchived: false },
-      { signal: controller.signal }
-    );
-    const first = await stream.next();
-    expect(first.done, "snapshot delivered").toBe(false);
-    expect(first.value?.type, "first event is snapshot").toBe("snapshot");
-
-    const added = await client.artifacts.create({
+    const renamed = await client.artifacts.create({
       mime: "text/plain",
-      name: "Live Note",
-      text: "hello live",
+      name: "Original",
     });
-    const next = await stream.next();
-    expect(next.value, "changed event delivered").toMatchObject({
-      id: added.id,
-      type: "changed",
+    await substrate.rename(renamed.id as never, "Concurrent");
+    const restoredName = await client.artifacts.update({
+      description: "updated",
+      id: renamed.id,
+      name: "Original",
     });
-    if (next.value?.type === "changed") {
-      expect(next.value.item?.name, "changed item payload").toBe("Live Note");
-    }
-
-    await client.artifacts.archive({ id: added.id });
-    const archivedEvent = await stream.next();
     expect(
-      archivedEvent.value,
-      "archived item hidden from active watch"
-    ).toEqual({
-      id: added.id,
-      item: null,
+      [restoredName.name, restoredName.description],
+      "explicit rename applies inside transaction even when matching initial name"
+    ).toEqual(["Original", "updated"]);
+
+    const controller = new AbortController();
+    const stream = await client.artifacts.watch(undefined, {
+      signal: controller.signal,
+    });
+    const ready = await stream.next();
+    expect(ready.value, "first watch event is ready").toEqual({
+      type: "ready",
+    });
+
+    const first = await client.artifacts.create({
+      mime: "text/plain",
+      name: "Coalesced One",
+    });
+    const second = await client.artifacts.create({
+      mime: "text/plain",
+      name: "Coalesced Two",
+    });
+    const coalesced = await stream.next();
+    expect(coalesced.value, "burst changes coalesced into one event").toEqual({
+      ids: [first.id, second.id],
       type: "changed",
     });
+
+    for (let index = 0; index < 205; index += 1) {
+      await substrate.create({
+        name: `Burst ${String(index)}`,
+        type: "text/plain",
+      });
+    }
+    const overflow = await stream.next();
+    expect(overflow.value, "large paused burst collapses to resync").toEqual({
+      type: "resync",
+    });
+
     controller.abort();
+    const closed = await stream.next();
+    expect(closed.done, "aborted stream terminates cleanly").toBe(true);
   });
 });

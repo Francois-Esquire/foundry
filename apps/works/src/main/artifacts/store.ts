@@ -100,11 +100,13 @@ export async function openWorksArtifacts(
     exactTotal: true,
     scope: options.scope ?? WORKS_ARTIFACTS_SCOPE,
   });
-  return new Artifacts({
+  const artifacts = new Artifacts({
     files: blobFiles(options.blobDirectory),
     ...(options.maxFileBytes === undefined
       ? {}
       : { maxFileBytes: options.maxFileBytes }),
     store,
   });
+  await artifacts.recover();
+  return artifacts;
 }

@@ -34,19 +34,7 @@ export interface RouterContext {
     ModuleAccess,
     "approve" | "get" | "liftRestriction" | "restrict" | "revoke"
   >;
-  artifacts?: Pick<
-    WorksArtifacts,
-    | "archive"
-    | "create"
-    | "delete"
-    | "get"
-    | "list"
-    | "readText"
-    | "thumbnail"
-    | "unarchive"
-    | "update"
-    | "watch"
-  >;
+  artifacts?: WorksArtifacts;
   audit?: Pick<ExecutionAudit, "watch">;
   authoring?: ModuleAuthoring;
   builds?: ModuleBuilds;

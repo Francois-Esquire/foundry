@@ -1,3 +1,4 @@
+import { ARTIFACT_STATUSES } from "@foundry/artifacts";
 import { ORPCError } from "@orpc/server";
 import { z } from "zod";
 import { base, refusals, requires } from "../context";
@@ -47,6 +48,7 @@ export const artifactsRouter = {
           includeArchived: z.boolean().optional(),
           limit: z.number().int().positive().max(200).optional(),
           query: z.string().max(200).optional(),
+          status: z.enum(ARTIFACT_STATUSES).optional(),
           type: z.string().trim().min(1).max(160).optional(),
         })
         .optional()
@@ -55,6 +57,7 @@ export const artifactsRouter = {
   readText: artifacts
     .input(
       z.object({
+        digest: z.string().min(1).optional(),
         id: z.string().min(1),
         path: z.string().min(1).optional(),
       })
@@ -69,7 +72,12 @@ export const artifactsRouter = {
       return preview;
     }),
   thumbnail: artifacts
-    .input(z.object({ id: z.string().min(1) }))
+    .input(
+      z.object({
+        contentId: z.string().min(1).optional(),
+        id: z.string().min(1),
+      })
+    )
     .handler(({ context, input }) => context.artifacts.thumbnail(input.id)),
   unarchive: artifacts
     .input(z.object({ id: z.string().min(1) }))
@@ -90,20 +98,7 @@ export const artifactsRouter = {
         ...(input.name === undefined ? {} : { name: input.name }),
       })
     ),
-  watch: artifacts
-    .input(
-      z
-        .object({
-          includeArchived: z.boolean().optional(),
-        })
-        .optional()
-    )
-    .handler(({ context, input, signal }) =>
-      context.artifacts.watch({
-        ...(input?.includeArchived === undefined
-          ? {}
-          : { includeArchived: input.includeArchived }),
-        ...(signal === undefined ? {} : { signal }),
-      })
-    ),
+  watch: artifacts.handler(({ context, signal }) =>
+    context.artifacts.watch(signal)
+  ),
 };

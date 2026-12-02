@@ -1,5 +1,50 @@
 import type { ArtifactLifecycleStatus, ContentState } from "@foundry/artifacts";
 
+export interface ArtifactKindDefinition {
+  readonly extension: string;
+  readonly initialText?: string;
+  readonly label: string;
+  readonly mime: string;
+}
+
+export const ARTIFACT_KINDS: readonly ArtifactKindDefinition[] = [
+  {
+    extension: "md",
+    initialText: "",
+    label: "Markdown",
+    mime: "text/markdown",
+  },
+  {
+    extension: "txt",
+    initialText: "",
+    label: "Plain text",
+    mime: "text/plain",
+  },
+  {
+    extension: "json",
+    initialText: "{}\n",
+    label: "JSON",
+    mime: "application/json",
+  },
+  {
+    extension: "workbook.json",
+    label: "Workbook",
+    mime: "application/vnd.foundry.workbook+json",
+  },
+  {
+    extension: "csv",
+    initialText: "",
+    label: "CSV",
+    mime: "text/csv",
+  },
+] as const;
+
+export function findArtifactKind(
+  mime: string
+): ArtifactKindDefinition | undefined {
+  return ARTIFACT_KINDS.find((kind) => kind.mime === mime);
+}
+
 export interface ArtifactCursor {
   readonly createdAt: number;
   readonly id: string;
@@ -64,9 +109,6 @@ export interface ArtifactTextPreview {
 }
 
 export type ArtifactWatchEvent =
-  | { readonly items: readonly ArtifactItem[]; readonly type: "snapshot" }
-  | {
-      readonly id: string;
-      readonly item: ArtifactItem | null;
-      readonly type: "changed";
-    };
+  | { readonly type: "ready" }
+  | { readonly ids: readonly string[]; readonly type: "changed" }
+  | { readonly type: "resync" };

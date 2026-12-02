@@ -90,7 +90,6 @@ export interface Works {
   readonly rpc: WorksServices;
   readonly stages: readonly (readonly QuitCleanup[])[];
   readonly testing: {
-    readonly artifacts: ArtifactSubstrate;
     readonly calls: ProgramCalls;
     readonly execution: WorksExecution;
     readonly persistence: ModulePersistence;
@@ -366,7 +365,6 @@ async function composeOver(
     rpc,
     stages,
     testing: {
-      artifacts: artifactSubstrate,
       calls,
       execution,
       persistence,

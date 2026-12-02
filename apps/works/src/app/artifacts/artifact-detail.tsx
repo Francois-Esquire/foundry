@@ -12,6 +12,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useRef,
   useState,
 } from "react";
 import { Link, useNavigate } from "react-router";
@@ -22,6 +23,7 @@ import { Dialog } from "~/app/components/dialog";
 import { Input } from "~/app/components/input";
 import type { ArtifactDetails, ArtifactFileEntry } from "~/shared/artifacts";
 import { artifactKind, formatBytes } from "./artifact-type";
+import { useArtifactsWatch } from "./use-artifacts-watch";
 
 const dateFormat = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",
@@ -30,16 +32,18 @@ const dateFormat = new Intl.DateTimeFormat(undefined, {
 
 function FilePreviewPanel({
   artifactId,
+  digest,
   filePath,
   onClose,
 }: {
   artifactId: string;
+  digest: string;
   filePath: string;
   onClose: () => void;
 }) {
   const preview = useQuery(
     worksApi().artifacts.readText.queryOptions({
-      input: { id: artifactId, path: filePath },
+      input: { digest, id: artifactId, path: filePath },
     })
   );
 
@@ -82,13 +86,10 @@ function FileRow({
   selected,
 }: {
   file: ArtifactFileEntry;
-  onPreview: (path: string) => void;
+  onPreview: (file: ArtifactFileEntry) => void;
   selected: boolean;
 }) {
-  const handlePreview = useCallback(
-    () => onPreview(file.path),
-    [file.path, onPreview]
-  );
+  const handlePreview = useCallback(() => onPreview(file), [file, onPreview]);
   return (
     <tr className="border-border/40 border-t">
       <td className="py-2.5 pr-4 font-mono text-xs">{file.path}</td>
@@ -124,17 +125,50 @@ function MetadataEditor({
 }) {
   const [name, setName] = useState(artifact.name);
   const [description, setDescription] = useState(artifact.description ?? "");
+  const baselineRef = useRef({
+    description: artifact.description ?? "",
+    id: artifact.id,
+    name: artifact.name,
+  });
   const nameId = useId();
   const descriptionId = useId();
 
   useEffect(() => {
-    setName(artifact.name);
-    setDescription(artifact.description ?? "");
-  }, [artifact.description, artifact.name]);
+    const previous = baselineRef.current;
+    const sameArtifact = previous.id === artifact.id;
+    const nextDescription = artifact.description ?? "";
+    if (!sameArtifact) {
+      setName(artifact.name);
+      setDescription(nextDescription);
+      baselineRef.current = {
+        description: nextDescription,
+        id: artifact.id,
+        name: artifact.name,
+      };
+      return;
+    }
+    setName((current) => (current === previous.name ? artifact.name : current));
+    setDescription((current) =>
+      current === previous.description ? nextDescription : current
+    );
+    baselineRef.current = {
+      description: nextDescription,
+      id: artifact.id,
+      name: artifact.name,
+    };
+  }, [artifact.description, artifact.id, artifact.name]);
 
   const update = useMutation({
     ...worksApi().artifacts.update.mutationOptions(),
-    onSuccess: async () => {
+    onSuccess: async (saved) => {
+      const savedDescription = saved.description ?? "";
+      setName(saved.name);
+      setDescription(savedDescription);
+      baselineRef.current = {
+        description: savedDescription,
+        id: saved.id,
+        name: saved.name,
+      };
       await onSaved();
     },
   });
@@ -227,6 +261,8 @@ export function ArtifactDetail({ artifactId }: { artifactId: string }) {
   const [previewPath, setPreviewPath] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
+  useArtifactsWatch(artifactId);
+
   const details = useQuery(
     worksApi().artifacts.get.queryOptions({ input: { id: artifactId } })
   );
@@ -280,6 +316,10 @@ export function ArtifactDetail({ artifactId }: { artifactId: string }) {
   const confirmRemove = useCallback(() => {
     remove.mutate({ id: artifactId });
   }, [artifactId, remove]);
+  const selectPreview = useCallback(
+    (file: ArtifactFileEntry) => setPreviewPath(file.path),
+    []
+  );
   const closePreview = useCallback(() => setPreviewPath(null), []);
 
   if (details.isLoading) {
@@ -305,6 +345,10 @@ export function ArtifactDetail({ artifactId }: { artifactId: string }) {
   const artifact = details.data;
   const { icon: Icon, label } = artifactKind(artifact.type);
   const busy = archive.isPending || unarchive.isPending || remove.isPending;
+  const previewFile =
+    previewPath === null
+      ? undefined
+      : artifact.files.find((entry) => entry.path === previewPath);
 
   return (
     <div className="space-y-6">
@@ -395,7 +439,7 @@ export function ArtifactDetail({ artifactId }: { artifactId: string }) {
                   <FileRow
                     file={file}
                     key={file.path}
-                    onPreview={setPreviewPath}
+                    onPreview={selectPreview}
                     selected={previewPath === file.path}
                   />
                 ))}
@@ -405,10 +449,11 @@ export function ArtifactDetail({ artifactId }: { artifactId: string }) {
         )}
       </Card>
 
-      {previewPath !== null && (
+      {previewFile !== undefined && (
         <FilePreviewPanel
           artifactId={artifact.id}
-          filePath={previewPath}
+          digest={previewFile.digest}
+          filePath={previewFile.path}
           onClose={closePreview}
         />
       )}

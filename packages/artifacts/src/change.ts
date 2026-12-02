@@ -10,7 +10,6 @@ import {
   isAfterCursor,
   matchesArtifactFilter,
   normalizeArtifactQuery,
-  normalizeExcludedTypes,
 } from "./listing";
 import type { ArtifactEvent, Blob } from "./schema";
 import { validateBlob } from "./schema";
@@ -222,12 +221,11 @@ export class ArtifactChange {
     this.#assertActive();
     const limit = pageLimit(input.limit);
     const text = normalizeArtifactQuery(input.query);
-    const excludeTypes = normalizeExcludedTypes(input.excludeTypes);
     const filter: ArtifactFilter = {
-      ...(excludeTypes === undefined ? {} : { excludeTypes }),
       ...(input.includeArchived === undefined
         ? {}
         : { includeArchived: input.includeArchived }),
+      ...(input.status === undefined ? {} : { status: input.status }),
       ...(text === undefined ? {} : { text }),
       ...(input.type === undefined ? {} : { type: input.type }),
     };

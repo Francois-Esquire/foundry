@@ -1,33 +1,35 @@
 import {
   type ArtifactId,
+  type ArtifactLifecycleStatus,
   ArtifactNotFoundError,
   type ArtifactResolved,
   type ArtifactSubstrate,
   artifactIdSchema,
   type Content,
+  type ContentId,
   type ContentSummary,
   InvalidArtifactInputError,
   rootPath,
 } from "@foundry/artifacts";
 import { toIsoString, toTimestamp } from "@foundry/lib/time";
-import { MODULE_MIME } from "@foundry/modules";
 import { AsyncIteratorClass } from "@orpc/server";
-import type {
-  ArtifactCursor,
-  ArtifactDetails,
-  ArtifactFileEntry,
-  ArtifactItem,
-  ArtifactListResult,
-  ArtifactTextPreview,
-  ArtifactThumbnail,
-  ArtifactVersionSummary,
-  ArtifactWatchEvent,
+import {
+  type ArtifactCursor,
+  type ArtifactDetails,
+  type ArtifactFileEntry,
+  type ArtifactItem,
+  type ArtifactListResult,
+  type ArtifactTextPreview,
+  type ArtifactThumbnail,
+  type ArtifactVersionSummary,
+  type ArtifactWatchEvent,
+  findArtifactKind,
 } from "~/shared/artifacts";
 
 const MAX_PREVIEW_BYTES = 512 * 1024;
 const MAX_THUMBNAIL_BYTES = 2 * 1024 * 1024;
-const DEFAULT_LIST_LIMIT = 100;
-const WATCH_SNAPSHOT_PAGE_SIZE = 200;
+const DEFAULT_LIST_LIMIT = 50;
+const MAX_COALESCED_WATCH_IDS = 200;
 
 const SAFE_THUMBNAIL_MIMES = new Set([
   "image/avif",
@@ -37,21 +39,12 @@ const SAFE_THUMBNAIL_MIMES = new Set([
   "image/webp",
 ]);
 
-const DEFAULT_EXTENSIONS: Readonly<Record<string, string>> = {
-  "application/json": "json",
-  "application/vnd.foundry.workbook+json": "workbook.json",
-  "text/csv": "csv",
-  "text/markdown": "md",
-  "text/plain": "txt",
-};
-
-const EXCLUDED_SYSTEM_TYPES = [MODULE_MIME] as const;
-
 export interface ListWorksArtifactsInput {
   readonly cursor?: ArtifactCursor;
   readonly includeArchived?: boolean;
   readonly limit?: number;
   readonly query?: string;
+  readonly status?: ArtifactLifecycleStatus;
   readonly type?: string;
 }
 
@@ -68,18 +61,9 @@ export interface UpdateWorksArtifactInput {
   readonly name?: string;
 }
 
-export interface WatchWorksArtifactsOptions {
-  readonly includeArchived?: boolean;
-  readonly signal?: AbortSignal;
-}
-
 function parseId(raw: string): ArtifactId | null {
   const parsed = artifactIdSchema.safeParse(raw);
   return parsed.success ? parsed.data : null;
-}
-
-function isUserArtifact(artifact: Pick<ArtifactResolved, "type">): boolean {
-  return artifact.type !== MODULE_MIME;
 }
 
 function fileEntriesOf(content: Content | null): ArtifactFileEntry[] {
@@ -157,25 +141,11 @@ function defaultFilename(name: string, mime: string): string {
       .toLowerCase()
       .replaceAll(/[^a-z0-9._-]+/gu, "-")
       .replaceAll(/^-+|-+$/gu, "") || "artifact";
-  const extension = DEFAULT_EXTENSIONS[mime];
+  const extension = findArtifactKind(mime)?.extension;
   if (extension === undefined || stem.endsWith(`.${extension}`)) {
     return stem;
   }
   return `${stem}.${extension}`;
-}
-
-function defaultInitialText(mime: string): string | undefined {
-  if (mime === "application/json") {
-    return "{}\n";
-  }
-  if (
-    mime === "text/markdown" ||
-    mime === "text/plain" ||
-    mime === "text/csv"
-  ) {
-    return "";
-  }
-  return undefined;
 }
 
 function normalizeDescription(value: string | null | undefined): string | null {
@@ -202,15 +172,88 @@ function toBase64(bytes: Uint8Array): string {
   );
 }
 
+async function readBoundedFile(
+  substrate: ArtifactSubstrate,
+  contentId: ContentId,
+  filePath: string,
+  maxBytes: number,
+  options: {
+    readonly allowedMimes?: ReadonlySet<string>;
+    readonly throwOnOversize: boolean;
+  }
+): Promise<{
+  readonly blob: Uint8Array;
+  readonly bytes: number;
+  readonly digest: string;
+  readonly mime: string | null;
+} | null> {
+  const range = await substrate.readFileRange(contentId, filePath, {
+    end: maxBytes,
+    start: 0,
+  });
+  if (range === null) {
+    return null;
+  }
+  const mime = range.mime?.toLowerCase() ?? null;
+  if (
+    options.allowedMimes !== undefined &&
+    (mime === null || !options.allowedMimes.has(mime))
+  ) {
+    await drainQuietly(range.body);
+    return null;
+  }
+  if (range.bytes > maxBytes) {
+    await drainQuietly(range.body);
+    if (options.throwOnOversize) {
+      throw new InvalidArtifactInputError(
+        "path",
+        `File exceeds the ${String(maxBytes)} byte limit`
+      );
+    }
+    return null;
+  }
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for await (const chunk of range.body) {
+    total += chunk.byteLength;
+    if (total > maxBytes) {
+      if (options.throwOnOversize) {
+        throw new InvalidArtifactInputError(
+          "path",
+          `File exceeds the ${String(maxBytes)} byte limit`
+        );
+      }
+      return null;
+    }
+    chunks.push(chunk);
+  }
+  const blob = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    blob.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return {
+    blob,
+    bytes: range.bytes,
+    digest: range.digest,
+    mime: range.mime,
+  };
+}
+
+async function drainQuietly(body: AsyncIterable<Uint8Array>): Promise<void> {
+  const iterator = body[Symbol.asyncIterator]();
+  const closing = iterator.return?.();
+  if (closing !== undefined) {
+    await closing.catch(() => undefined);
+  }
+}
+
 export class WorksArtifacts {
   readonly #substrate: ArtifactSubstrate;
 
   constructor(substrate: ArtifactSubstrate) {
     this.#substrate = substrate;
-  }
-
-  get substrate(): ArtifactSubstrate {
-    return this.#substrate;
   }
 
   async list(input: ListWorksArtifactsInput = {}): Promise<ArtifactListResult> {
@@ -223,12 +266,12 @@ export class WorksArtifacts {
               id: artifactIdSchema.parse(input.cursor.id),
             },
           }),
-      excludeTypes: EXCLUDED_SYSTEM_TYPES,
       ...(input.includeArchived === undefined
         ? {}
         : { includeArchived: input.includeArchived }),
       limit: input.limit ?? DEFAULT_LIST_LIMIT,
       ...(input.query === undefined ? {} : { query: input.query }),
+      ...(input.status === undefined ? {} : { status: input.status }),
       ...(input.type === undefined ? {} : { type: input.type }),
     });
     return {
@@ -246,7 +289,11 @@ export class WorksArtifacts {
   }
 
   async get(id: string): Promise<ArtifactDetails | null> {
-    const resolved = await this.#resolveUserArtifact(id);
+    const parsed = parseId(id);
+    if (parsed === null) {
+      return null;
+    }
+    const resolved = await this.#substrate.get(parsed);
     if (resolved === null) {
       return null;
     }
@@ -269,17 +316,17 @@ export class WorksArtifacts {
         "Artifact name must not be empty"
       );
     }
-    if (mime.length === 0 || mime === MODULE_MIME) {
+    if (mime.length === 0) {
       throw new InvalidArtifactInputError(
         "mime",
-        mime === MODULE_MIME
-          ? "Module packages must be created through Modules"
-          : "Artifact type must not be empty"
+        "Artifact type must not be empty"
       );
     }
     const description = normalizeDescription(input.description);
     const initialText =
-      input.text === undefined ? defaultInitialText(mime) : input.text;
+      input.text === undefined
+        ? findArtifactKind(mime)?.initialText
+        : input.text;
     const entryPath =
       initialText === undefined
         ? undefined
@@ -306,18 +353,14 @@ export class WorksArtifacts {
       }
       return artifact.id;
     });
-    const details = await this.get(created);
-    if (details === null) {
-      throw new ArtifactNotFoundError(created);
-    }
-    return details;
+    return await this.#requireDetails(created);
   }
 
   async update(
     id: string,
     input: UpdateWorksArtifactInput
   ): Promise<ArtifactDetails> {
-    const existing = await this.#requireUserArtifact(id);
+    const parsed = this.#requireId(id);
     const nextName = input.name === undefined ? undefined : input.name.trim();
     if (nextName !== undefined && nextName.length === 0) {
       throw new InvalidArtifactInputError(
@@ -326,69 +369,66 @@ export class WorksArtifacts {
       );
     }
     await this.#substrate.transaction(async (artifacts) => {
-      if (nextName !== undefined && nextName !== existing.name) {
-        await artifacts.rename(existing.id, nextName);
+      const current = await artifacts.get(parsed);
+      if (current === null) {
+        throw new ArtifactNotFoundError(parsed);
+      }
+      if (nextName !== undefined) {
+        await artifacts.rename(parsed, nextName);
       }
       if (input.description !== undefined) {
-        const nextDescription = normalizeDescription(input.description);
-        await artifacts.patchArtifactMetadata(existing.id, {
-          description: nextDescription,
+        await artifacts.patchArtifactMetadata(parsed, {
+          description: normalizeDescription(input.description),
         });
       }
     });
-    const details = await this.get(existing.id);
-    if (details === null) {
-      throw new ArtifactNotFoundError(existing.id);
-    }
-    return details;
+    return await this.#requireDetails(parsed);
   }
 
   async archive(id: string): Promise<ArtifactDetails> {
-    const existing = await this.#requireUserArtifact(id);
-    await this.#substrate.archive(existing.id);
-    const details = await this.get(existing.id);
-    if (details === null) {
-      throw new ArtifactNotFoundError(existing.id);
-    }
-    return details;
+    const parsed = this.#requireId(id);
+    await this.#substrate.archive(parsed);
+    return await this.#requireDetails(parsed);
   }
 
   async unarchive(id: string): Promise<ArtifactDetails> {
-    const existing = await this.#requireUserArtifact(id);
-    await this.#substrate.unarchive(existing.id);
-    const details = await this.get(existing.id);
-    if (details === null) {
-      throw new ArtifactNotFoundError(existing.id);
-    }
-    return details;
+    const parsed = this.#requireId(id);
+    await this.#substrate.unarchive(parsed);
+    return await this.#requireDetails(parsed);
   }
 
   async delete(id: string): Promise<void> {
-    const existing = await this.#requireUserArtifact(id);
-    await this.#substrate.delete(existing.id);
+    const parsed = this.#requireId(id);
+    await this.#substrate.delete(parsed);
   }
 
   async thumbnail(id: string): Promise<ArtifactThumbnail | null> {
-    const resolved = await this.#resolveUserArtifact(id);
-    if (resolved === null || resolved.contentId === null) {
+    const parsed = parseId(id);
+    if (parsed === null) {
       return null;
     }
-    const thumb = await this.#substrate
-      .readThumbnail(resolved.contentId)
-      .catch(() => null);
-    if (thumb === null) {
-      return null;
-    }
-    const mime = thumb.mime?.toLowerCase() ?? "";
+    const resolved = await this.#substrate.get(parsed);
+    const thumbnailPath = resolved?.content?.metadata.thumbnail;
     if (
-      !SAFE_THUMBNAIL_MIMES.has(mime) ||
-      thumb.blob.byteLength === 0 ||
-      thumb.blob.byteLength > MAX_THUMBNAIL_BYTES
+      resolved === null ||
+      resolved.content === null ||
+      typeof thumbnailPath !== "string"
     ) {
       return null;
     }
+    const file = await readBoundedFile(
+      this.#substrate,
+      resolved.content.id,
+      thumbnailPath,
+      MAX_THUMBNAIL_BYTES,
+      { allowedMimes: SAFE_THUMBNAIL_MIMES, throwOnOversize: false }
+    ).catch(() => null);
+    if (file === null || file.blob.byteLength === 0 || file.mime === null) {
+      return null;
+    }
+    const mime = file.mime.toLowerCase();
     return {
-      dataUrl: `data:${mime};base64,${toBase64(thumb.blob)}`,
+      dataUrl: `data:${mime};base64,${toBase64(file.blob)}`,
       mime,
     };
   }
@@ -397,7 +437,11 @@ export class WorksArtifacts {
     id: string,
     filePath?: string
   ): Promise<ArtifactTextPreview | null> {
-    const resolved = await this.#resolveUserArtifact(id);
+    const parsed = parseId(id);
+    if (parsed === null) {
+      return null;
+    }
+    const resolved = await this.#substrate.get(parsed);
     if (resolved === null || resolved.content === null) {
       return null;
     }
@@ -405,21 +449,12 @@ export class WorksArtifacts {
     if (targetPath === null || targetPath === undefined) {
       return null;
     }
-    const node = Object.hasOwn(resolved.content.tree, targetPath)
-      ? resolved.content.tree[targetPath]
-      : undefined;
-    if (node?.type !== "file") {
-      return null;
-    }
-    if (node.bytes > MAX_PREVIEW_BYTES) {
-      throw new InvalidArtifactInputError(
-        "path",
-        `File exceeds the ${String(MAX_PREVIEW_BYTES)} byte preview limit`
-      );
-    }
-    const file = await this.#substrate.readFile(
+    const file = await readBoundedFile(
+      this.#substrate,
       resolved.content.id,
-      targetPath
+      targetPath,
+      MAX_PREVIEW_BYTES,
+      { throwOnOversize: true }
     );
     if (file === null) {
       return null;
@@ -439,120 +474,100 @@ export class WorksArtifacts {
     };
   }
 
-  async watch(
-    options: WatchWorksArtifactsOptions = {}
-  ): Promise<AsyncIteratorClass<ArtifactWatchEvent, void>> {
-    const includeArchived = options.includeArchived ?? false;
-    const queue: ArtifactWatchEvent[] = [];
-    const pendingChanges: ArtifactId[] = [];
-    let initialized = false;
+  watch(signal?: AbortSignal): AsyncIteratorClass<ArtifactWatchEvent, void> {
+    let readyPending = true;
+    let resyncPending = false;
+    const pendingIds = new Set<string>();
     let wake: (() => void) | undefined;
     let ended = false;
-    const push = (event: ArtifactWatchEvent) => {
-      if (ended) {
-        return;
-      }
-      queue.push(event);
+
+    const notify = () => {
       wake?.();
+      wake = undefined;
     };
-    const emitChange = async (artifactId: ArtifactId) => {
-      if (ended) {
-        return;
-      }
-      const resolved = await this.#substrate.get(artifactId).catch(() => null);
-      if (resolved !== null && !isUserArtifact(resolved)) {
-        return;
-      }
-      const visible =
-        resolved !== null &&
-        (includeArchived || resolved.status !== "archived");
-      push({
-        id: artifactId,
-        item: visible ? summarize(resolved) : null,
-        type: "changed",
-      });
-    };
+
     const stopObserving = this.#substrate.observe((artifactId) => {
+      if (ended || resyncPending) {
+        return;
+      }
+      if (pendingIds.size >= MAX_COALESCED_WATCH_IDS) {
+        pendingIds.clear();
+        resyncPending = true;
+      } else {
+        pendingIds.add(artifactId);
+      }
+      notify();
+    });
+
+    const end = () => {
       if (ended) {
         return;
       }
-      if (!initialized) {
-        pendingChanges.push(artifactId);
-        return;
-      }
-      emitChange(artifactId).catch(() => undefined);
-    });
-    const end = () => {
       ended = true;
+      pendingIds.clear();
       stopObserving();
-      wake?.();
+      signal?.removeEventListener("abort", end);
+      notify();
     };
-    options.signal?.addEventListener("abort", end, { once: true });
-    if (options.signal?.aborted) {
+
+    signal?.addEventListener("abort", end, { once: true });
+    if (signal?.aborted) {
       end();
-    } else {
-      const items = await this.#collectAll(includeArchived);
-      initialized = true;
-      push({ items, type: "snapshot" });
-      for (const artifactId of pendingChanges.splice(0)) {
-        await emitChange(artifactId);
-      }
     }
+
+    const nextEvent = (): ArtifactWatchEvent | undefined => {
+      if (readyPending) {
+        readyPending = false;
+        return { type: "ready" };
+      }
+      if (resyncPending) {
+        resyncPending = false;
+        pendingIds.clear();
+        return { type: "resync" };
+      }
+      if (pendingIds.size > 0) {
+        const ids = [...pendingIds];
+        pendingIds.clear();
+        return { ids, type: "changed" };
+      }
+      return undefined;
+    };
+
     return new AsyncIteratorClass<ArtifactWatchEvent, void>(
       async () => {
-        while (queue.length === 0 && !ended) {
+        for (;;) {
+          if (ended) {
+            return { done: true, value: undefined };
+          }
+          const event = nextEvent();
+          if (event !== undefined) {
+            return { done: false, value: event };
+          }
           await new Promise<void>((resolve) => {
             wake = resolve;
           });
-          wake = undefined;
         }
-        const next = queue.shift();
-        return next === undefined
-          ? { done: true, value: undefined }
-          : { done: false, value: next };
       },
-      async () => {
+      () => {
         end();
-        options.signal?.removeEventListener("abort", end);
+        return Promise.resolve();
       }
     );
   }
 
-  async #collectAll(includeArchived: boolean): Promise<ArtifactItem[]> {
-    const items: ArtifactItem[] = [];
-    let cursor: ArtifactCursor | undefined;
-    for (;;) {
-      const page = await this.list({
-        ...(cursor === undefined ? {} : { cursor }),
-        includeArchived,
-        limit: WATCH_SNAPSHOT_PAGE_SIZE,
-      });
-      items.push(...page.items);
-      if (page.nextCursor === undefined) {
-        break;
-      }
-      cursor = page.nextCursor;
-    }
-    return items;
-  }
-
-  async #resolveUserArtifact(raw: string): Promise<ArtifactResolved | null> {
-    const id = parseId(raw);
-    if (id === null) {
-      return null;
-    }
-    const resolved = await this.#substrate.get(id);
-    if (resolved === null || !isUserArtifact(resolved)) {
-      return null;
-    }
-    return resolved;
-  }
-
-  async #requireUserArtifact(raw: string): Promise<ArtifactResolved> {
-    const resolved = await this.#resolveUserArtifact(raw);
-    if (resolved === null) {
+  #requireId(raw: string): ArtifactId {
+    const parsed = parseId(raw);
+    if (parsed === null) {
       throw new ArtifactNotFoundError(raw as ArtifactId);
     }
-    return resolved;
+    return parsed;
+  }
+
+  async #requireDetails(id: ArtifactId): Promise<ArtifactDetails> {
+    const details = await this.get(id);
+    if (details === null) {
+      throw new ArtifactNotFoundError(id);
+    }
+    return details;
   }
 }

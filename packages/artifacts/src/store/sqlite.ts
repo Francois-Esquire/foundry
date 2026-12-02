@@ -28,7 +28,6 @@ import {
   isNotNull,
   isNull,
   ne,
-  notInArray,
   or,
   sql,
 } from "drizzle-orm";
@@ -43,7 +42,6 @@ import type {
 } from "../listing";
 import {
   compareCreated,
-  normalizeExcludedTypes,
   ownedBlobPageQuery,
   ownedContentPageQuery,
   ownedListQuery,
@@ -395,32 +393,22 @@ export class SqliteArtifactStore implements ArtifactStore {
   #listArtifacts(query: ArtifactListQuery): Promise<ArtifactListing> {
     return this.#run(() => {
       const needle = query.text?.toLowerCase();
-      const excludeTypes = normalizeExcludedTypes(query.excludeTypes);
       if (
-        (query.type !== undefined &&
-          (!storableText(query.type) ||
-            (excludeTypes?.includes(query.type) ?? false))) ||
+        (query.type !== undefined && !storableText(query.type)) ||
         needle?.includes("\u0000")
       ) {
         return Promise.resolve({ artifacts: [], total: 0 });
       }
-      const storableExcluded = excludeTypes?.filter(storableText) ?? [];
-      const excludePredicates =
-        storableExcluded.length === 0
-          ? []
-          : [
-              ...batches(
-                storableExcluded,
-                Math.max(1, this.#maxParameters - 16)
-              ),
-            ].map((chunk) => notInArray(artifacts.type, chunk));
+      let statusPredicate: SQL | undefined;
+      if (query.status !== undefined) {
+        statusPredicate = eq(artifacts.status, query.status);
+      } else if (query.includeArchived !== true) {
+        statusPredicate = ne(artifacts.status, "archived");
+      }
       const matches = and(
         eq(artifacts.scope, this.#scope),
-        query.includeArchived === true
-          ? undefined
-          : ne(artifacts.status, "archived"),
+        statusPredicate,
         query.type === undefined ? undefined : eq(artifacts.type, query.type),
-        ...excludePredicates,
         needle === undefined ? undefined : textMatch(needle)
       );
       if (!this.#exactTotal) {
