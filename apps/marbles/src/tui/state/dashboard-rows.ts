@@ -45,6 +45,13 @@ function triggerRowId(trigger: TriggerSnapshot): string {
     : `trigger:${selectionKey(triggerSelection(trigger))}`;
 }
 
+function triggerDetail(trigger: TriggerSnapshot): string {
+  if (trigger.failure !== undefined) {
+    return `${trigger.failure.stage} failed since ${trigger.failure.since}: ${trigger.failure.error}`;
+  }
+  return trigger.next ? `Next: ${trigger.next}` : trigger.description;
+}
+
 export function triggerRows(
   triggers: readonly TriggerSnapshot[],
   selected?: DashboardSelection
@@ -52,7 +59,7 @@ export function triggerRows(
   return triggers.map((trigger) => {
     const selection = triggerSelection(trigger);
     return {
-      detail: trigger.next ? `Next: ${trigger.next}` : trigger.description,
+      detail: triggerDetail(trigger),
       id: triggerRowId(trigger),
       key: selectionKey(selection),
       kind: trigger.kind,

@@ -9,6 +9,8 @@ import type { Engine } from "~/lib/engine";
 import type { FeedReader } from "~/lib/feed/read";
 import { runStoreEffect } from "~/lib/runs/records";
 import { rollSchedule } from "~/lib/schedule";
+import type { MonitorFailure } from "~/lib/schedule/store";
+import type { Schedule } from "~/lib/schedule/triggers";
 import type { UsageRecords } from "~/lib/usage";
 import type {
   DispatchInfo,
@@ -339,6 +341,27 @@ async function nextDues(
   return due;
 }
 
+async function monitorFailures(
+  engine: Engine,
+  schedules: readonly Schedule[]
+): Promise<ReadonlyMap<string, MonitorFailure>> {
+  const failures = new Map<string, MonitorFailure>();
+  try {
+    for (const schedule of schedules) {
+      if (schedule.kind !== "monitor") {
+        continue;
+      }
+      const state = await engine.triggers.monitorState(schedule.key);
+      if (state?.failure !== undefined) {
+        failures.set(schedule.key, state.failure);
+      }
+    }
+  } catch {
+    return failures;
+  }
+  return failures;
+}
+
 function hosted(
   engine: Engine,
   opened: OpenedWorkspace,
@@ -444,8 +467,24 @@ function hosted(
     },
     config,
     configPath,
-    describe(): Promise<WorkspaceConfig> {
-      return Promise.resolve({
+    async describe(): Promise<WorkspaceConfig> {
+      const monitors = await Promise.all(
+        [...catalog.monitors.values()].map(
+          async ({ key, label, source, trigger }) => {
+            const state = await engine.triggers.monitorState(key);
+            return {
+              ...(state?.failure === undefined
+                ? {}
+                : { failure: state.failure }),
+              key,
+              ...(label === undefined ? {} : { label }),
+              source,
+              trigger,
+            };
+          }
+        )
+      );
+      return {
         agents: [...catalog.agents.entries()].map(
           ([id, { model, provider }]) => ({
             id,
@@ -454,19 +493,12 @@ function hosted(
           })
         ),
         definitions: dispatches.definitions(),
-        monitors: [...catalog.monitors.values()].map(
-          ({ key, label, source, trigger }) => ({
-            key,
-            ...(label === undefined ? {} : { label }),
-            source,
-            trigger,
-          })
-        ),
+        monitors,
         observers: catalog.observerEntries(),
         root: workspace.root,
         schedules: [...catalog.schedules.values()],
         source: config,
-      });
+      };
     },
     dispatchAgent: (options: DispatchOptions): Promise<DispatchInfo> =>
       dispatches.start(options),
@@ -519,6 +551,7 @@ function hosted(
         engine.scopes,
         elsewhere
       );
+      const schedules = await engine.schedules();
       return dashboardSnapshot(records, {
         activities: activities.list(),
         automationErrors: await automations.errors(),
@@ -527,6 +560,7 @@ function hosted(
         diagnostics: diagnostics.entries,
         feed: entries,
         live: work,
+        monitorFailures: await monitorFailures(engine, schedules),
         monitors: engine.monitors(),
         nextDue: await nextDues(engine),
         now,
@@ -534,7 +568,7 @@ function hosted(
         questionOwners: await questionOwners(engine.sessions, entries, work),
         queued: engine.executions.list(),
         root: workspace.root,
-        schedules: await engine.schedules(),
+        schedules,
         setupLogs: diagnostics.setupEntries,
         startedAt,
         status: status(),
