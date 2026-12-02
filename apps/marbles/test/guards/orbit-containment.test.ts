@@ -7,18 +7,31 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Tasks } from "@foundry/tasks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Catalog } from "~/authoring/catalog";
 import { createEngine } from "~/create";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseOrbits } from "~/database/orbits";
+import { marblesChanges } from "~/database/tables";
+import { DatabaseWorkspaceRecords } from "~/database/tasks";
+import { WorkspaceRegistry } from "~/database/workspaces";
+import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { stateDatabase } from "~/layout";
+import { Delivery } from "~/lib/events";
 import type { PropagateResult } from "~/lib/events/orbit";
-import { MemoryOrbits, workspaceOf } from "~/lib/events/orbit";
+import {
+  ancestorRootsOf,
+  MemoryOrbits,
+  outerOrbitOf,
+  workspaceOf,
+} from "~/lib/events/orbit";
+import type { WorkspaceRecords } from "~/lib/events/records";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
 import { TASKS } from "~/lib/events/source";
-import { insideState } from "~/state/workspace";
+import { insideState, workspaceState } from "~/state/workspace";
 import { HostedWorkspaces } from "~/workspace/hosted";
+import { ManualClock } from "../helpers/clock";
 import type { ReceivedFact } from "../helpers/orbits";
 import {
   createDatabaseOrbitWorld,
@@ -387,6 +400,267 @@ export const relay = observe(
     }
   });
 
+  it("normalizes Windows drive and UNC roots case-insensitively in ancestorRootsOf and outerOrbitOf while keeping POSIX case-sensitive", () => {
+    expect(
+      ancestorRootsOf("C:\\Users\\Me\\Code\\Repo"),
+      "Windows drive ancestors are lowercased"
+    ).toEqual({
+      kind: "windows",
+      roots: ["c:/users/me/code", "c:/users/me", "c:/users", "c:/", "c:"],
+    });
+    expect(
+      ancestorRootsOf("\\\\Server\\Share\\Code\\Repo"),
+      "UNC ancestors are lowercased"
+    ).toEqual({
+      kind: "windows",
+      roots: ["//server/share/code", "//server/share", "//server", "//"],
+    });
+    expect(
+      ancestorRootsOf("/Users/Me/Code/Repo"),
+      "POSIX ancestors stay case-sensitive"
+    ).toEqual({
+      kind: "posix",
+      roots: ["/Users/Me/Code", "/Users/Me", "/Users", "/"],
+    });
+
+    expect(
+      outerOrbitOf(workspaceOf("win-child", "C:\\Users\\Me\\Code\\Repo"), [
+        workspaceOf("win-parent", "C:\\Users\\Me\\Code"),
+      ]),
+      "mixed-case Windows drive parent preserves stored root"
+    ).toEqual(workspaceOf("win-parent", "C:\\Users\\Me\\Code"));
+
+    expect(
+      outerOrbitOf(workspaceOf("win-child", "c:/users/me/code/repo"), [
+        workspaceOf("win-parent", "C:\\USERS\\ME\\CODE"),
+      ]),
+      "different-case Windows drive parent matches and preserves stored root"
+    ).toEqual(workspaceOf("win-parent", "C:\\USERS\\ME\\CODE"));
+
+    expect(
+      outerOrbitOf(workspaceOf("unc-child", "\\\\server\\SHARE\\Org\\Repo"), [
+        workspaceOf("unc-parent", "\\\\Server\\Share\\Org\\"),
+      ]),
+      "different-case UNC parent with trailing separator matches and preserves stored root"
+    ).toEqual(workspaceOf("unc-parent", "\\\\Server\\Share\\Org\\"));
+
+    expect(
+      outerOrbitOf(workspaceOf("posix-child", "/users/me/code/repo"), [
+        workspaceOf("posix-parent", "/Users/Me/Code"),
+      ]),
+      "POSIX roots stay case-sensitive"
+    ).toBeUndefined();
+
+    expect(
+      outerOrbitOf(workspaceOf("posix-child", "/Users/Me/Code/Repo"), [
+        workspaceOf("posix-parent", "/Users/Me/Code/"),
+      ]),
+      "POSIX parent with trailing separator matches and preserves stored root"
+    ).toEqual(workspaceOf("posix-parent", "/Users/Me/Code/"));
+  });
+
+  it("matches mixed-case Windows drive, UNC, and trailing-separator roots in DatabaseOrbits while preserving original stored roots", async () => {
+    const stateRoot = scratch("marbles-win-orbits-state-");
+    const opened = await initializeDatabase(stateDatabase(stateRoot));
+    const registry = new WorkspaceRegistry({ database: opened.database });
+    const orbits = new DatabaseOrbits({ database: opened.database });
+    const clock = new ManualClock(1_000_000);
+    const deliveries: Delivery[] = [];
+    const recordSets: DatabaseWorkspaceRecords[] = [];
+
+    const makeRecords = (scope: string) => {
+      const records = new DatabaseWorkspaceRecords({
+        database: opened.database,
+        liveness: NODE_OWNER_LIVENESS,
+        scope,
+      });
+      recordSets.push(records);
+      return records;
+    };
+
+    const cases = [
+      {
+        childId: "win-mixed-child",
+        childRoot: "C:\\Users\\Me\\Code\\Repo",
+        label: "mixed-case drive root and child",
+        parentId: "win-mixed-parent",
+        parentRoot: "C:\\Users\\Me\\Code",
+      },
+      {
+        childId: "win-case-child",
+        childRoot: "d:\\users\\team\\app\\service",
+        label: "different casing between drive parent and child",
+        parentId: "win-case-parent",
+        parentRoot: "D:\\USERS\\TEAM\\APP",
+      },
+      {
+        childId: "unc-child",
+        childRoot: "\\\\server\\SHARE\\Org\\Repo",
+        label: "UNC parent and child",
+        parentId: "unc-parent",
+        parentRoot: "\\\\Server\\Share\\Org",
+      },
+      {
+        childId: "win-trailing-child",
+        childRoot: "E:\\Work\\Team\\Pkg",
+        label: "Windows stored root with trailing separator",
+        parentId: "win-trailing-parent",
+        parentRoot: "E:\\Work\\Team\\",
+      },
+      {
+        childId: "posix-trailing-child",
+        childRoot: "/srv/Team/App",
+        label: "POSIX stored root with trailing separator",
+        parentId: "posix-trailing-parent",
+        parentRoot: "/srv/Team/",
+      },
+    ];
+
+    try {
+      for (const entry of cases) {
+        await registry.touch(
+          {
+            dir: join(stateRoot, entry.parentId),
+            id: entry.parentId,
+            root: entry.parentRoot,
+          },
+          null,
+          { hosted: true }
+        );
+        await registry.touch(
+          {
+            dir: join(stateRoot, entry.childId),
+            id: entry.childId,
+            root: entry.childRoot,
+          },
+          null,
+          { hosted: true }
+        );
+
+        const outerRecords = makeRecords(entry.parentId);
+        const innerRecords = makeRecords(entry.childId);
+        const outerDelivery = new Delivery({
+          clock,
+          orbits,
+          print: () => undefined,
+          records: outerRecords,
+          workspace: workspaceOf(entry.parentId, entry.parentRoot),
+        });
+        const innerDelivery = new Delivery({
+          clock,
+          orbits,
+          print: () => undefined,
+          records: innerRecords,
+          workspace: workspaceOf(entry.childId, entry.childRoot),
+        });
+        deliveries.push(outerDelivery, innerDelivery);
+
+        const propagated: PropagateResult[] = [];
+        const outerReceived: ReceivedFact[] = [];
+        outerDelivery.observe(
+          TASKS,
+          (fact, context) => {
+            outerReceived.push({
+              context: snapshotContext(context),
+              title: firstTitle(fact),
+            });
+          },
+          { from: "inner", name: "outer-inbox" }
+        );
+        innerDelivery.observe(
+          TASKS,
+          async (_fact, context) => {
+            propagated.push(await context.propagate());
+          },
+          { name: "inner-up" }
+        );
+
+        await outerDelivery.start();
+        await innerDelivery.start();
+
+        const innerTasks = new Tasks({ store: innerRecords.taskStore });
+        await innerTasks.create({ title: entry.label });
+        innerDelivery.wake();
+        await innerDelivery.idle();
+        outerDelivery.wake();
+        await outerDelivery.idle();
+
+        expect(
+          propagated[0],
+          `${entry.label}: target preserves stored root`
+        ).toEqual({
+          deduplicated: false,
+          position: 1,
+          propagated: true,
+          target: workspaceOf(entry.parentId, entry.parentRoot),
+        });
+        expect(
+          outerReceived[0]?.context.workspace,
+          `${entry.label}: handler context preserves original child root`
+        ).toEqual(workspaceOf(entry.childId, entry.childRoot));
+      }
+
+      await registry.touch(
+        {
+          dir: join(stateRoot, "posix-case-parent"),
+          id: "posix-case-parent",
+          root: "/Posix/Code",
+        },
+        null,
+        { hosted: true }
+      );
+      await registry.touch(
+        {
+          dir: join(stateRoot, "posix-case-child"),
+          id: "posix-case-child",
+          root: "/posix/code/repo",
+        },
+        null,
+        { hosted: true }
+      );
+      const posixOuterRecords = makeRecords("posix-case-parent");
+      const posixInnerRecords = makeRecords("posix-case-child");
+      await posixOuterRecords.log.declare(
+        { name: "posix-outer", source: "tasks" },
+        clock.now(),
+        "inner"
+      );
+      const posixInnerDelivery = new Delivery({
+        clock,
+        orbits,
+        print: () => undefined,
+        records: posixInnerRecords,
+        workspace: workspaceOf("posix-case-child", "/posix/code/repo"),
+      });
+      deliveries.push(posixInnerDelivery);
+      const posixMismatch: PropagateResult[] = [];
+      posixInnerDelivery.observe(
+        TASKS,
+        async (_fact, context) => {
+          posixMismatch.push(await context.propagate());
+        },
+        { name: "posix-up" }
+      );
+      await posixInnerDelivery.start();
+      const posixTasks = new Tasks({ store: posixInnerRecords.taskStore });
+      await posixTasks.create({ title: "Case mismatch" });
+      posixInnerDelivery.wake();
+      await posixInnerDelivery.idle();
+
+      expect(
+        posixMismatch[0],
+        "POSIX different casing finds no outer orbit"
+      ).toEqual({
+        propagated: false,
+        reason: "no-outer-orbit",
+      });
+    } finally {
+      await Promise.all(deliveries.map((delivery) => delivery.stop()));
+      await Promise.all(recordSets.map((records) => records.close()));
+      opened.close();
+    }
+  });
+
   it("refuses DatabaseOrbits paired with in-memory records in createEngine", async () => {
     const stateRoot = scratch("marbles-mismatch-state-");
     const root = scratch("marbles-mismatch-root-");
@@ -415,6 +689,199 @@ export const relay = observe(
         })
       ).toThrow("DatabaseOrbits requires database-backed records");
     } finally {
+      opened.close();
+    }
+  });
+
+  it("omits assembled database orbits when custom records are supplied without orbits, and honours explicit records and orbits", async () => {
+    const stateRoot = scratch("marbles-custom-records-state-");
+    const base = scratch("marbles-custom-records-code-");
+    const outerRoot = makeDir(base, "code");
+    const innerRoot = makeDir(outerRoot, "repo");
+    const outerWs = workspaceState(stateRoot, outerRoot);
+    const innerWs = workspaceState(stateRoot, innerRoot);
+    const opened = await initializeDatabase(stateDatabase(stateRoot));
+    const registry = new WorkspaceRegistry({
+      acceptWorkspace: (id) => insideState(stateRoot, id),
+      database: opened.database,
+    });
+    const outerDbRecords = new DatabaseWorkspaceRecords({
+      database: opened.database,
+      liveness: NODE_OWNER_LIVENESS,
+      scope: outerWs.id,
+    });
+
+    const wrapRecords = (inner: MemoryWorkspaceRecords): WorkspaceRecords => ({
+      claimDelivery: () => inner.claimDelivery(),
+      close: () => inner.close(),
+      log: inner.log,
+      releaseDelivery: () => inner.releaseDelivery(),
+      taskStore: inner.taskStore,
+      watch: (listener) => inner.watch(listener),
+    });
+
+    try {
+      await registry.touch(outerWs, null, { hosted: true });
+      await registry.touch(innerWs, null, { hosted: true });
+      await outerDbRecords.log.declare(
+        { name: "outer-db-listener", source: "tasks" },
+        Date.now(),
+        "inner"
+      );
+
+      const dbCustomInner = new MemoryWorkspaceRecords({
+        workspaceId: innerWs.id,
+      });
+      const dbCustomRecords = wrapRecords(dbCustomInner);
+      expect(
+        dbCustomRecords instanceof MemoryWorkspaceRecords,
+        "custom records adapter is not MemoryWorkspaceRecords"
+      ).toBe(false);
+
+      const engineWithDatabase = createEngine({
+        catalog: new Catalog(),
+        database: opened.database,
+        print: () => undefined,
+        root: innerWs.root,
+        stateRoot,
+        stores: { records: dbCustomRecords },
+        workspaceId: innerWs.id,
+      });
+      try {
+        const dbResults: PropagateResult[] = [];
+        engineWithDatabase.observe(
+          TASKS,
+          async (_fact, context) => {
+            dbResults.push(await context.propagate());
+          },
+          { name: "custom-db-up" }
+        );
+        await engineWithDatabase.start();
+        const tasks = new Tasks({ store: engineWithDatabase.taskStore });
+        await tasks.create({ title: "Custom records with database" });
+        await vi.waitFor(() => expect(dbResults).toHaveLength(1));
+
+        expect(
+          dbResults[0],
+          "custom records with supplied database gets no assembled orbits"
+        ).toEqual({
+          propagated: false,
+          reason: "no-outer-orbit",
+        });
+        expect(
+          await opened.database.select().from(marblesChanges),
+          "nothing written to database change log"
+        ).toEqual([]);
+      } finally {
+        await engineWithDatabase.dispose();
+      }
+
+      const stateCustomInner = new MemoryWorkspaceRecords({
+        workspaceId: innerWs.id,
+      });
+      const stateCustomRecords = wrapRecords(stateCustomInner);
+      const engineWithStateDir = createEngine({
+        catalog: new Catalog(),
+        print: () => undefined,
+        root: innerWs.root,
+        stateDir: innerWs.dir,
+        stateRoot,
+        stores: { records: stateCustomRecords },
+        workspaceId: innerWs.id,
+      });
+      try {
+        const stateResults: PropagateResult[] = [];
+        engineWithStateDir.observe(
+          TASKS,
+          async (_fact, context) => {
+            stateResults.push(await context.propagate());
+          },
+          { name: "custom-state-up" }
+        );
+        await engineWithStateDir.start();
+        const tasks = new Tasks({ store: engineWithStateDir.taskStore });
+        await tasks.create({ title: "Custom records with stateDir" });
+        await vi.waitFor(() => expect(stateResults).toHaveLength(1));
+
+        expect(
+          stateResults[0],
+          "custom records with stateDir gets no assembled orbits"
+        ).toEqual({
+          propagated: false,
+          reason: "no-outer-orbit",
+        });
+        expect(
+          await opened.database.select().from(marblesChanges),
+          "nothing written to database change log for stateDir override"
+        ).toEqual([]);
+      } finally {
+        await engineWithStateDir.dispose();
+      }
+
+      const pairedOuter = new MemoryWorkspaceRecords({
+        workspaceId: outerWs.id,
+      });
+      const pairedInner = new MemoryWorkspaceRecords({
+        workspaceId: innerWs.id,
+      });
+      const customOrbits = new MemoryOrbits();
+      customOrbits.register(
+        { id: outerWs.id, root: outerWs.root },
+        pairedOuter.log
+      );
+      customOrbits.register(
+        { id: innerWs.id, root: innerWs.root },
+        pairedInner.log
+      );
+      await pairedOuter.log.declare(
+        { name: "paired-outer", source: "tasks" },
+        Date.now(),
+        "inner"
+      );
+      const pairedEngine = createEngine({
+        catalog: new Catalog(),
+        database: opened.database,
+        orbits: customOrbits,
+        print: () => undefined,
+        root: innerWs.root,
+        stateDir: innerWs.dir,
+        stateRoot,
+        stores: { records: wrapRecords(pairedInner) },
+        workspaceId: innerWs.id,
+      });
+      try {
+        const pairedResults: PropagateResult[] = [];
+        pairedEngine.observe(
+          TASKS,
+          async (_fact, context) => {
+            pairedResults.push(await context.propagate());
+          },
+          { name: "paired-up" }
+        );
+        await pairedEngine.start();
+        const tasks = new Tasks({ store: pairedEngine.taskStore });
+        await tasks.create({ title: "Paired custom records and orbits" });
+        await vi.waitFor(() => expect(pairedResults).toHaveLength(1));
+
+        expect(
+          pairedResults[0],
+          "explicit records and orbits pairing is honoured"
+        ).toEqual({
+          deduplicated: false,
+          position: 1,
+          propagated: true,
+          target: workspaceOf(outerWs.id, outerWs.root),
+        });
+        expect(
+          await opened.database.select().from(marblesChanges),
+          "paired custom orbits never writes to database change log"
+        ).toEqual([]);
+      } finally {
+        await pairedEngine.dispose();
+        await pairedOuter.close();
+      }
+    } finally {
+      await outerDbRecords.close();
       opened.close();
     }
   });

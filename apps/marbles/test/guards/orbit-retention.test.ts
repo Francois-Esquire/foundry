@@ -1,3 +1,4 @@
+import { Tasks } from "@foundry/tasks";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Delivery } from "~/lib/events";
 import {
@@ -7,6 +8,8 @@ import {
 } from "~/lib/events/log";
 import type { PropagateResult } from "~/lib/events/orbit";
 import { workspaceOf } from "~/lib/events/orbit";
+import type { WorkspaceRecords } from "~/lib/events/records";
+import { MemoryWorkspaceRecords } from "~/lib/events/records";
 import { TASKS } from "~/lib/events/source";
 import { ManualClock } from "../helpers/clock";
 import type { OrbitWorld } from "../helpers/orbits";
@@ -533,5 +536,213 @@ describe("memory stalled-observer compaction performance guard", () => {
       elapsedMs,
       "10,000 appends with a stalled observer avoid quadratic scanning"
     ).toBeLessThan(2000);
+  });
+});
+
+describe("retention persistence startup guards", () => {
+  function flakyRetentionRecords() {
+    const inner = new MemoryWorkspaceRecords({ workspaceId: "flaky-ws" });
+    let attempts = 0;
+    const persisted: number[] = [];
+    const log: WorkspaceRecords["log"] = {
+      compact: (bound) => inner.log.compact(bound),
+      declare: (key, now, from) => inner.log.declare(key, now, from),
+      fail: (key, failure) => inner.log.fail(key, failure),
+      head: () => inner.log.head(),
+      move: (key, move) => inner.log.move(key, move),
+      observers: () => inner.log.observers(),
+      propagate: (input) => inner.log.propagate(input),
+      read: (query) => inner.log.read(query),
+      setRetention: async (retention) => {
+        attempts += 1;
+        if (attempts === 1) {
+          throw new Error("SQLITE_BUSY");
+        }
+        await inner.log.setRetention(retention);
+        persisted.push(retention);
+      },
+      unstick: (key) => inner.log.unstick(key),
+    };
+    const records: WorkspaceRecords = {
+      claimDelivery: () => inner.claimDelivery(),
+      close: () => inner.close(),
+      log,
+      releaseDelivery: () => inner.releaseDelivery(),
+      taskStore: inner.taskStore,
+      watch: (listener) => inner.watch(listener),
+    };
+    return {
+      attempts: () => attempts,
+      persisted,
+      records,
+    };
+  }
+
+  it("starts and delivers when setRetention rejects once, prints the failure, persists retention on a later compaction tick, and allows zero-observer startup", async () => {
+    const withObserver = flakyRetentionRecords();
+    const clock = new ManualClock(1_000_000);
+    const lines: string[] = [];
+    const seen: string[] = [];
+    const delivery = new Delivery({
+      clock,
+      print: (line) => lines.push(line),
+      records: withObserver.records,
+      retention: 10_000,
+      workspace: workspaceOf("flaky-ws", "/code/flaky"),
+    });
+    delivery.observe(
+      TASKS,
+      (fact) => {
+        seen.push(firstTitle(fact));
+      },
+      { name: "listener" }
+    );
+
+    try {
+      await delivery.start();
+      await delivery.idle();
+
+      expect(lines, "initial retention failure printed").toEqual([
+        "[observe] retention: Error: SQLITE_BUSY",
+      ]);
+      expect(withObserver.attempts(), "tried once at startup").toBe(1);
+      expect(withObserver.persisted, "not yet persisted at startup").toEqual(
+        []
+      );
+
+      const tasks = new Tasks({ store: withObserver.records.taskStore });
+      await tasks.create({ title: "Delivered after retention error" });
+      delivery.wake();
+      await delivery.idle();
+
+      expect(
+        seen,
+        "observer delivered despite initial retention failure"
+      ).toEqual(["Delivered after retention error"]);
+
+      clock.advance(5000);
+      await delivery.idle();
+
+      expect(
+        withObserver.attempts(),
+        "retried setRetention on compaction tick"
+      ).toBe(2);
+      expect(
+        withObserver.persisted,
+        "retention persisted on compaction tick"
+      ).toEqual([10_000]);
+
+      clock.advance(5000);
+      await delivery.idle();
+      expect(
+        withObserver.attempts(),
+        "stops retrying once retention is persisted"
+      ).toBe(2);
+    } finally {
+      await delivery.stop();
+      await withObserver.records.close();
+    }
+
+    const zeroObserver = flakyRetentionRecords();
+    const zeroClock = new ManualClock(1_000_000);
+    const zeroLines: string[] = [];
+    const zeroDelivery = new Delivery({
+      clock: zeroClock,
+      print: (line) => zeroLines.push(line),
+      records: zeroObserver.records,
+      retention: 10_000,
+      workspace: workspaceOf("zero-ws", "/code/zero"),
+    });
+
+    try {
+      await zeroDelivery.start();
+      await zeroDelivery.idle();
+
+      expect(
+        zeroLines,
+        "zero-observer startup prints retention failure"
+      ).toEqual(["[observe] retention: Error: SQLITE_BUSY"]);
+      expect(zeroObserver.attempts(), "zero-observer tried once at start").toBe(
+        1
+      );
+      expect(zeroObserver.persisted, "not persisted before tick").toEqual([]);
+
+      zeroClock.advance(5000);
+      await zeroDelivery.idle();
+
+      expect(
+        zeroObserver.persisted,
+        "zero-observer persists retention on later compaction tick"
+      ).toEqual([10_000]);
+    } finally {
+      await zeroDelivery.stop();
+      await zeroObserver.records.close();
+    }
+  });
+
+  it("resets phase from starting if startup fails so a subsequent start can succeed", async () => {
+    const inner = new MemoryWorkspaceRecords({ workspaceId: "retry-start" });
+    let declares = 0;
+    const records: WorkspaceRecords = {
+      claimDelivery: () => inner.claimDelivery(),
+      close: () => inner.close(),
+      log: {
+        compact: (bound) => inner.log.compact(bound),
+        declare: (key, now, from) => {
+          declares += 1;
+          if (declares === 1) {
+            return Promise.reject(new Error("SQLITE_BUSY"));
+          }
+          return inner.log.declare(key, now, from);
+        },
+        fail: (key, failure) => inner.log.fail(key, failure),
+        head: () => inner.log.head(),
+        move: (key, move) => inner.log.move(key, move),
+        observers: () => inner.log.observers(),
+        propagate: (input) => inner.log.propagate(input),
+        read: (query) => inner.log.read(query),
+        setRetention: (retention) => inner.log.setRetention(retention),
+        unstick: (key) => inner.log.unstick(key),
+      },
+      releaseDelivery: () => inner.releaseDelivery(),
+      taskStore: inner.taskStore,
+      watch: (listener) => inner.watch(listener),
+    };
+    const clock = new ManualClock(1_000_000);
+    const seen: string[] = [];
+    const delivery = new Delivery({
+      clock,
+      print: () => undefined,
+      records,
+      workspace: workspaceOf("retry-start", "/code/retry-start"),
+    });
+    delivery.observe(
+      TASKS,
+      (fact) => {
+        seen.push(firstTitle(fact));
+      },
+      { name: "listener" }
+    );
+
+    try {
+      await expect(
+        delivery.start(),
+        "first start fails on declare"
+      ).rejects.toThrow("SQLITE_BUSY");
+
+      await delivery.start();
+      const tasks = new Tasks({ store: records.taskStore });
+      await tasks.create({ title: "Delivered after retry start" });
+      delivery.wake();
+      await delivery.idle();
+
+      expect(
+        seen,
+        "second start succeeds instead of staying wedged in starting"
+      ).toEqual(["Delivered after retry start"]);
+    } finally {
+      await delivery.stop();
+      await records.close();
+    }
   });
 });
