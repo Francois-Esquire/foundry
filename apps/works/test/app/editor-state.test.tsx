@@ -14,17 +14,14 @@ import {
   guardsEditorFrame,
   useEditorFrameState,
 } from "~/app/modules/editor-frame-state";
-import { ModuleBuilds } from "~/main/modules/builds/controller";
-import { ModuleSessions } from "~/main/modules/runtime/controller";
 import {
   createEditorStateConnect,
-  EDITOR_STATE_VERSION,
   type EditorStateConnect,
   isEditorStateReady,
-  isValidEditorOrigin,
-  matchesEditorOrigin,
   parseEditorStateReport,
-} from "~/shared/editor-state";
+} from "~/app/modules/editor-state";
+import { ModuleBuilds } from "~/main/modules/builds/controller";
+import { ModuleSessions } from "~/main/modules/runtime/controller";
 import { fakeApi, openFakeVault } from "../helpers/fake-api";
 import { inlineExecution } from "../helpers/inline-execution";
 import { publishStrict, successfulBuildRuntime } from "../helpers/module-build";
@@ -41,7 +38,10 @@ const ORIGIN = "module-app://view-token";
 const MOUNT = { binding: "binding-1", origin: ORIGIN, view: "editor" };
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const RUNTIME_CHANGED_PATTERN = /runtime stopped or restarted/i;
+const DIRTY_RUNTIME_CHANGED_PATTERN = /copy any unsaved work/i;
+const CLEAN_RUNTIME_RESTARTED_PATTERN =
+  /runtime restarted\. reload to reconnect/i;
+const RESTARTING_STATUS_PATTERN = /restarting your module/i;
 
 function postedConnections(postMessage: { mock: { calls: unknown[][] } }) {
   return postMessage.mock.calls.map(([message, origin, transfer]) => ({
@@ -65,24 +65,40 @@ function createFakeFrame() {
   };
 }
 
-function buildReport(
-  connect: EditorStateConnect,
-  fields: Record<string, unknown>
-) {
-  return {
-    binding: connect.binding,
-    nonce: connect.nonce,
-    type: "foundry.editor-state/report",
-    version: EDITOR_STATE_VERSION,
-    view: connect.view,
-    ...fields,
-  };
+function connectRenderedFrame(iframe: HTMLIFrameElement) {
+  const postMessage = vi.fn();
+  Object.defineProperty(iframe, "contentWindow", {
+    configurable: true,
+    value: { postMessage },
+  });
+  fireEvent.load(iframe);
+  const last = postedConnections(postMessage).at(-1);
+  if (!last) {
+    throw new Error("expected connect message from ModuleAppPage");
+  }
+  return last;
 }
 
-const flushMessages = () => new Promise((resolve) => setTimeout(resolve, 15));
+function isUnloadPrevented(): boolean {
+  const event = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+function flushMessagePorts(): Promise<void> {
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+      channel.port1.close();
+      channel.port2.close();
+      resolve();
+    };
+    channel.port2.postMessage(undefined);
+  });
+}
 
 describe("editor state protocol", () => {
-  it("accepts Sheets and Documents ready, connect, and report payloads alongside extended save statuses", () => {
+  it("accepts literal Sheets and Documents wire payloads and rejects malformed messages", () => {
     const nonce = crypto.randomUUID();
     const connect = createEditorStateConnect({
       binding: "binding-1",
@@ -102,97 +118,59 @@ describe("editor state protocol", () => {
       isEditorStateReady({ type: "foundry.editor-state/ready", version: 1 }),
       "ready message"
     ).toBe(true);
-
-    expect(
-      parseEditorStateReport(buildReport(connect, { dirty: false })),
-      "legacy clean report"
-    ).toEqual({
-      ...connect,
-      dirty: false,
-      status: "clean",
-      type: "foundry.editor-state/report",
-    });
-    expect(
-      parseEditorStateReport(buildReport(connect, { dirty: true })),
-      "legacy dirty report"
-    ).toEqual({
-      ...connect,
-      dirty: true,
-      status: "dirty",
-      type: "foundry.editor-state/report",
-    });
-    expect(
-      parseEditorStateReport(
-        buildReport(connect, { dirty: false, status: "saving" })
-      ),
-      "saving status report"
-    ).toMatchObject({ dirty: false, status: "saving" });
-    expect(
-      parseEditorStateReport(buildReport(connect, { status: "conflict" })),
-      "status-only conflict report"
-    ).toMatchObject({ dirty: true, status: "conflict" });
-    expect(
-      parseEditorStateReport(buildReport(connect, { status: "error" })),
-      "status-only error report"
-    ).toMatchObject({ dirty: true, status: "error" });
-  });
-
-  it("rejects malformed reports, contradictory status flags, and invalid origins", () => {
-    const connect = createEditorStateConnect({
-      binding: "binding-1",
-      nonce: crypto.randomUUID(),
-      view: "editor",
-    });
-
     expect(
       isEditorStateReady({ type: "foundry.editor-state/ready", version: 2 }),
       "wrong ready version"
     ).toBe(false);
     expect(
-      isEditorStateReady({
-        extra: true,
-        type: "foundry.editor-state/ready",
-        version: 1,
-      }),
-      "extra key in ready"
+      isEditorStateReady({ type: "other/ready", version: 1 }),
+      "wrong ready type"
     ).toBe(false);
+
+    expect(
+      parseEditorStateReport({
+        binding: "binding-1",
+        dirty: false,
+        nonce: "11111111-1111-4111-8111-111111111111",
+        type: "foundry.editor-state/report",
+        version: 1,
+        view: "editor",
+      }),
+      "literal Sheets/Documents clean report"
+    ).toEqual({ dirty: false });
+
+    expect(
+      parseEditorStateReport({
+        binding: "binding-1",
+        dirty: true,
+        nonce: "11111111-1111-4111-8111-111111111111",
+        type: "foundry.editor-state/report",
+        version: 1,
+        view: "editor",
+      }),
+      "literal Sheets/Documents dirty report"
+    ).toEqual({ dirty: true });
+
+    expect(
+      parseEditorStateReport({
+        binding: null,
+        dirty: true,
+        nonce: "22222222-2222-4222-8222-222222222222",
+        type: "foundry.editor-state/report",
+        version: 1,
+        view: "home",
+      }),
+      "literal unbound dirty report"
+    ).toEqual({ dirty: true });
 
     for (const invalid of [
-      buildReport(connect, {}),
-      buildReport(connect, { dirty: true, status: "clean" }),
-      buildReport(connect, { dirty: false, status: "dirty" }),
-      buildReport(connect, { dirty: false, extra: true }),
-      buildReport(connect, { dirty: false, status: "unknown" }),
-      buildReport(connect, { binding: "", dirty: false }),
-      buildReport(connect, { dirty: false, nonce: "" }),
-      buildReport(connect, { dirty: false, view: "" }),
-      buildReport(connect, { dirty: false, version: 2 }),
+      { type: "foundry.editor-state/report", version: 1 },
+      { dirty: "yes", type: "foundry.editor-state/report", version: 1 },
+      { dirty: false, type: "foundry.editor-state/report", version: 2 },
+      { dirty: false, type: "other/report", version: 1 },
+      null,
     ]) {
       expect(parseEditorStateReport(invalid)).toBeNull();
-    }
-
-    expect(isValidEditorOrigin("module-app://view-token")).toBe(true);
-    expect(isValidEditorOrigin("http://127.0.0.1:3000")).toBe(true);
-    expect(
-      matchesEditorOrigin("module-app://view-token", "module-app://view-token")
-    ).toBe(true);
-    expect(
-      matchesEditorOrigin("module-app://view-token", "module-app://other")
-    ).toBe(false);
-
-    for (const badOrigin of [
-      "",
-      "null",
-      "*",
-      "module-app://",
-      "module-app://view-token/",
-      "module-app://view-token/editor",
-      "module-app://user:pass@view-token",
-      "javascript:alert(1)",
-      "file:///tmp/index.html",
-    ]) {
-      expect(isValidEditorOrigin(badOrigin), badOrigin).toBe(false);
-      expect(matchesEditorOrigin(badOrigin, badOrigin), badOrigin).toBe(false);
     }
   });
 });
@@ -226,33 +204,50 @@ describe("editor frame state lifecycle", () => {
       view: "editor",
     });
 
-    first.port.postMessage(buildReport(first.message, { dirty: false }));
+    first.port.postMessage({
+      binding: "binding-1",
+      dirty: false,
+      nonce: first.message.nonce,
+      type: "foundry.editor-state/report",
+      version: 1,
+      view: "editor",
+    });
     await waitFor(() => expect(result.current, "reported clean").toBe("clean"));
     expect(guardsEditorFrame(result.current)).toBe(false);
 
-    first.port.postMessage(buildReport(first.message, { dirty: true }));
+    first.port.postMessage({
+      binding: "binding-1",
+      dirty: true,
+      nonce: first.message.nonce,
+      type: "foundry.editor-state/report",
+      version: 1,
+      view: "editor",
+    });
     await waitFor(() => expect(result.current, "reported dirty").toBe("dirty"));
     expect(guardsEditorFrame(result.current)).toBe(true);
 
-    first.port.postMessage(
-      buildReport(first.message, { dirty: true, status: "saving" })
-    );
-    await waitFor(() =>
-      expect(result.current, "reported saving").toBe("saving")
-    );
-    expect(guardsEditorFrame(result.current)).toBe(true);
+    // Malformed reports on the active port are ignored.
+    first.port.postMessage({
+      dirty: false,
+      type: "foundry.editor-state/report",
+      version: 2,
+    });
+    first.port.postMessage({
+      dirty: "false",
+      type: "foundry.editor-state/report",
+      version: 1,
+    });
+    await flushMessagePorts();
+    expect(result.current, "malformed reports ignored").toBe("dirty");
 
-    first.port.postMessage(buildReport(first.message, { status: "conflict" }));
-    await waitFor(() =>
-      expect(result.current, "reported conflict").toBe("conflict")
-    );
-    expect(guardsEditorFrame(result.current)).toBe(true);
-
-    first.port.postMessage(buildReport(first.message, { status: "error" }));
-    await waitFor(() => expect(result.current, "reported error").toBe("error"));
-    expect(guardsEditorFrame(result.current)).toBe(true);
-
-    first.port.postMessage(buildReport(first.message, { dirty: false }));
+    first.port.postMessage({
+      binding: "binding-1",
+      dirty: false,
+      nonce: first.message.nonce,
+      type: "foundry.editor-state/report",
+      version: 1,
+      view: "editor",
+    });
     await waitFor(() =>
       expect(result.current, "recovered to clean").toBe("clean")
     );
@@ -267,11 +262,25 @@ describe("editor frame state lifecycle", () => {
     }
     expect(second.message.nonce).not.toBe(first.message.nonce);
 
-    first.port.postMessage(buildReport(first.message, { dirty: false }));
-    await flushMessages();
-    expect(result.current, "stale port report ignored").toBe("unknown");
+    first.port.postMessage({
+      binding: "binding-1",
+      dirty: false,
+      nonce: first.message.nonce,
+      type: "foundry.editor-state/report",
+      version: 1,
+      view: "editor",
+    });
+    await flushMessagePorts();
+    expect(result.current, "stale closed port ignored").toBe("unknown");
 
-    second.port.postMessage(buildReport(second.message, { dirty: false }));
+    second.port.postMessage({
+      binding: "binding-1",
+      dirty: false,
+      nonce: second.message.nonce,
+      type: "foundry.editor-state/report",
+      version: 1,
+      view: "editor",
+    });
     await waitFor(() => expect(result.current).toBe("clean"));
 
     unmount();
@@ -329,14 +338,24 @@ describe("editor frame state lifecycle", () => {
     }
     expect(activeConnection.message.binding).toBeNull();
 
-    activeConnection.port.postMessage(
-      buildReport(activeConnection.message, { dirty: false })
-    );
+    activeConnection.port.postMessage({
+      binding: null,
+      dirty: false,
+      nonce: activeConnection.message.nonce,
+      type: "foundry.editor-state/report",
+      version: 1,
+      view: "editor",
+    });
     await waitFor(() => expect(result.current).toBe("clean"));
 
-    activeConnection.port.postMessage(
-      buildReport(activeConnection.message, { dirty: true })
-    );
+    activeConnection.port.postMessage({
+      binding: null,
+      dirty: true,
+      nonce: activeConnection.message.nonce,
+      type: "foundry.editor-state/report",
+      version: 1,
+      view: "editor",
+    });
     await waitFor(() => expect(result.current).toBe("dirty"));
 
     act(() => frame.load());
@@ -344,55 +363,39 @@ describe("editor frame state lifecycle", () => {
     if (!reconnected) {
       throw new Error("expected reconnect on reload");
     }
-    activeConnection.port.postMessage(
-      buildReport(activeConnection.message, { dirty: false })
-    );
-    reconnected.port.postMessage(
-      buildReport(reconnected.message, {
-        binding: "created-binding",
-        dirty: false,
-      })
-    );
-    await flushMessages();
+    activeConnection.port.postMessage({
+      binding: null,
+      dirty: false,
+      nonce: activeConnection.message.nonce,
+      type: "foundry.editor-state/report",
+      version: 1,
+      view: "editor",
+    });
+    await flushMessagePorts();
     expect(
       result.current,
-      "dirty unbound editor stays guarded across rejected reconnect"
+      "dirty unbound editor ignores closed port after reload"
     ).toBe("dirty");
-  });
 
-  it("ignores reports with mismatched nonce, binding, view, or malformed fields", async () => {
-    const frame = createFakeFrame();
-    const { result } = renderHook(() =>
-      useEditorFrameState(frame.element, MOUNT)
+    reconnected.port.postMessage({
+      binding: "created-binding",
+      dirty: false,
+      nonce: reconnected.message.nonce,
+      type: "foundry.editor-state/report",
+      version: 1,
+      view: "editor",
+    });
+    await waitFor(() =>
+      expect(
+        result.current,
+        "report over active port accepted even if editor acquired a binding"
+      ).toBe("clean")
     );
-
-    act(() => frame.load());
-    const [first] = frame.connections();
-    if (!first) {
-      throw new Error("expected connect");
-    }
-
-    first.port.postMessage(buildReport(first.message, { dirty: true }));
-    await waitFor(() => expect(result.current).toBe("dirty"));
-
-    for (const override of [
-      { nonce: crypto.randomUUID() },
-      { binding: "binding-2" },
-      { view: "home" },
-      { version: 2 },
-      { extra: true },
-      { dirty: true, status: "clean" },
-    ]) {
-      first.port.postMessage(
-        buildReport(first.message, { dirty: false, ...override })
-      );
-    }
-    await flushMessages();
-    expect(result.current).toBe("dirty");
   });
 
-  it("resets cleanly when origin, view, binding, or iframe changes", async () => {
-    const frame = createFakeFrame();
+  it("resets cleanly when the iframe element or mount changes", async () => {
+    const firstFrame = createFakeFrame();
+    const secondFrame = createFakeFrame();
     const { result, rerender } = renderHook(
       (props: {
         binding: string | null;
@@ -408,38 +411,52 @@ describe("editor frame state lifecycle", () => {
       {
         initialProps: {
           binding: "binding-1" as string | null,
-          element: frame.element as HTMLIFrameElement | null,
+          element: firstFrame.element as HTMLIFrameElement | null,
           origin: ORIGIN,
           view: "editor",
         },
       }
     );
 
-    act(() => frame.load());
-    const [first] = frame.connections();
+    act(() => firstFrame.load());
+    const [first] = firstFrame.connections();
     if (!first) {
       throw new Error("expected connect");
     }
-    first.port.postMessage(buildReport(first.message, { dirty: true }));
+    first.port.postMessage({
+      binding: "binding-1",
+      dirty: true,
+      nonce: first.message.nonce,
+      type: "foundry.editor-state/report",
+      version: 1,
+      view: "editor",
+    });
     await waitFor(() => expect(result.current).toBe("dirty"));
 
     rerender({
       binding: "binding-1",
-      element: frame.element,
+      element: secondFrame.element,
       origin: ORIGIN,
       view: "home",
     });
-    expect(result.current, "view switch resets dirty state").toBe("unknown");
+    expect(result.current, "fresh iframe resets dirty state").toBe("unknown");
 
-    first.port.postMessage(buildReport(first.message, { dirty: true }));
-    await flushMessages();
-    expect(result.current, "closed port ignored after view switch").toBe(
+    first.port.postMessage({
+      binding: "binding-1",
+      dirty: true,
+      nonce: first.message.nonce,
+      type: "foundry.editor-state/report",
+      version: 1,
+      view: "editor",
+    });
+    await flushMessagePorts();
+    expect(result.current, "closed port ignored after iframe swap").toBe(
       "unknown"
     );
 
     rerender({
       binding: null,
-      element: frame.element,
+      element: secondFrame.element,
       origin: "module-app://restarted",
       view: "home",
     });
@@ -447,7 +464,7 @@ describe("editor frame state lifecycle", () => {
 
     rerender({
       binding: "binding-2",
-      element: frame.element,
+      element: secondFrame.element,
       origin: "",
       view: "editor",
     });
@@ -456,17 +473,25 @@ describe("editor frame state lifecycle", () => {
 });
 
 describe("module editor navigation and unload guards", () => {
-  async function openEditorApp(pathSuffix = "?binding=binding-1&view=editor") {
+  async function openEditorApp(options?: {
+    pathSuffix?: string;
+    startRuntime?: (
+      startCount: number
+    ) => Promise<{ close(): Promise<void>; origin: string }>;
+    views?: Record<string, { path: string; title: string }>;
+  }) {
+    const pathSuffix = options?.pathSuffix ?? "?binding=binding-1&view=editor";
+    const views = options?.views ?? {
+      editor: { path: "/editor", title: "Docs editor" },
+      home: { path: "/", title: "Docs" },
+    };
     const library = createModuleLibrary(new MemoryArtifactStore(), {
       saves: unrecordedSaves,
     });
     const created = await library.create("Docs");
     const version = await publishStrict(library, created.id, "0.1.0", {
       capabilities: [],
-      views: {
-        editor: { path: "/editor", title: "Docs editor" },
-        home: { path: "/", title: "Docs" },
-      },
+      views,
     });
 
     let startCount = 0;
@@ -478,6 +503,9 @@ describe("module editor navigation and unload guards", () => {
         shutdown: () => Promise.resolve(),
         start: async () => {
           startCount += 1;
+          if (options?.startRuntime) {
+            return options.startRuntime(startCount);
+          }
           return {
             close: () => Promise.resolve(),
             origin: `http://127.0.0.1:${31_000 + startCount}`,
@@ -497,24 +525,13 @@ describe("module editor navigation and unload guards", () => {
       `/m/${encodeURIComponent(created.id)}${pathSuffix}${pathSuffix ? "&" : "?"}release=${encodeURIComponent(version.contentId)}`,
       { onLocation: (location) => locations.push(location) }
     );
+    const initialTitle =
+      Object.values(views).find((v) => v.title === "Docs editor")?.title ??
+      Object.values(views)[0]?.title ??
+      "Docs";
     const iframe = (await screen.findByTitle(
-      "Docs editor"
+      initialTitle
     )) as HTMLIFrameElement;
-
-    const postMessage = vi.fn();
-    Object.defineProperty(iframe, "contentWindow", {
-      configurable: true,
-      value: { postMessage },
-    });
-
-    const connect = () => {
-      fireEvent.load(iframe);
-      const last = postedConnections(postMessage).at(-1);
-      if (!last) {
-        throw new Error("expected connect message from ModuleAppPage");
-      }
-      return last;
-    };
 
     const clickHome = () =>
       fireEvent.click(
@@ -526,7 +543,6 @@ describe("module editor navigation and unload guards", () => {
 
     return {
       clickHome,
-      connect,
       iframe,
       locations,
       moduleId: created.id,
@@ -536,17 +552,12 @@ describe("module editor navigation and unload guards", () => {
     };
   }
 
-  it("guards a bound editor across navigation, view switching, and unload until clean", async () => {
+  it("guards a bound editor across navigation, view switching, and unload, and clears a blocked dialog once clean", async () => {
     const editor = await openEditorApp();
     expect(new URL(editor.iframe.src).searchParams.get("binding")).toBe(
       "binding-1"
     );
-
-    const initialUnload = new Event("beforeunload", { cancelable: true });
-    window.dispatchEvent(initialUnload);
-    expect(initialUnload.defaultPrevented, "guarded before first report").toBe(
-      true
-    );
+    expect(isUnloadPrevented(), "guarded before first report").toBe(true);
 
     editor.clickHome();
     const initialDialog = await screen.findByRole("dialog", {
@@ -559,12 +570,18 @@ describe("module editor navigation and unload guards", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByTitle("Docs editor")).toBe(editor.iframe);
 
-    const { message, port } = editor.connect();
+    const { message, port } = connectRenderedFrame(editor.iframe);
     expect(message.binding).toBe("binding-1");
     expect(message.view).toBe("editor");
 
-    port.postMessage(buildReport(message, { dirty: true }));
-    await flushMessages();
+    port.postMessage({
+      binding: "binding-1",
+      dirty: true,
+      nonce: message.nonce,
+      type: "foundry.editor-state/report",
+      version: 1,
+      view: "editor",
+    });
 
     const oldSrc = editor.iframe.src;
     fireEvent.change(screen.getByRole("combobox", { name: "View" }), {
@@ -573,25 +590,30 @@ describe("module editor navigation and unload guards", () => {
     const viewDialog = await screen.findByRole("dialog", {
       name: "Unsaved changes",
     });
+    await waitFor(() =>
+      expect(viewDialog.textContent).toContain("has unsaved changes")
+    );
     expect(viewDialog.textContent).toContain("Switching views");
     fireEvent.click(within(viewDialog).getByRole("button", { name: "Stay" }));
     expect(screen.getByTitle("Docs editor")).toBe(editor.iframe);
     expect(editor.iframe.src).toBe(oldSrc);
 
-    port.postMessage(buildReport(message, { dirty: true, status: "saving" }));
-    await flushMessages();
+    // Block navigation while dirty, then report clean in the background.
     editor.clickHome();
-    const savingDialog = await screen.findByRole("dialog", {
-      name: "Save in progress",
-    });
-    expect(savingDialog.textContent).toContain("still saving");
-    fireEvent.click(within(savingDialog).getByRole("button", { name: "Stay" }));
+    await screen.findByRole("dialog", { name: "Unsaved changes" });
 
-    port.postMessage(buildReport(message, { dirty: false }));
-    await flushMessages();
-    const cleanUnload = new Event("beforeunload", { cancelable: true });
-    window.dispatchEvent(cleanUnload);
-    expect(cleanUnload.defaultPrevented, "unguarded once clean").toBe(false);
+    port.postMessage({
+      binding: "binding-1",
+      dirty: false,
+      nonce: message.nonce,
+      type: "foundry.editor-state/report",
+      version: 1,
+      view: "editor",
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(isUnloadPrevented(), "unguarded once clean").toBe(false);
+    });
 
     editor.clickHome();
     await waitFor(() => expect(editor.locations.at(-1)).toBe("/"));
@@ -603,9 +625,15 @@ describe("module editor navigation and unload guards", () => {
     const editor = await openEditorApp();
     const oldSrc = editor.iframe.src;
     const oldToken = new URL(oldSrc).host;
-    const { message, port } = editor.connect();
-    port.postMessage(buildReport(message, { dirty: true }));
-    await flushMessages();
+    const { message, port } = connectRenderedFrame(editor.iframe);
+    port.postMessage({
+      binding: "binding-1",
+      dirty: true,
+      nonce: message.nonce,
+      type: "foundry.editor-state/report",
+      version: 1,
+      view: "editor",
+    });
 
     fireEvent.change(screen.getByRole("combobox", { name: "View" }), {
       target: { value: "home" },
@@ -613,11 +641,15 @@ describe("module editor navigation and unload guards", () => {
     const viewDialog = await screen.findByRole("dialog", {
       name: "Unsaved changes",
     });
+    await waitFor(() =>
+      expect(viewDialog.textContent).toContain("has unsaved changes")
+    );
     fireEvent.click(
       within(viewDialog).getByRole("button", { name: "Leave anyway" })
     );
-    await screen.findByTitle("Docs");
-    expect(editor.iframe.src).not.toBe(oldSrc);
+    const homeFrame = (await screen.findByTitle("Docs")) as HTMLIFrameElement;
+    expect(homeFrame).not.toBe(editor.iframe);
+    expect(homeFrame.src).not.toBe(oldSrc);
 
     const nextBindingRoute = `/m/${encodeURIComponent(editor.moduleId)}?binding=binding-2&view=editor&release=${encodeURIComponent(editor.releaseId)}`;
     await act(async () => {
@@ -643,7 +675,7 @@ describe("module editor navigation and unload guards", () => {
     const replacement = (await screen.findByTitle(
       "Docs editor"
     )) as HTMLIFrameElement;
-    expect(replacement).not.toBe(editor.iframe);
+    expect(replacement).not.toBe(homeFrame);
     await waitFor(() => {
       expect(new URL(replacement.src).host).not.toBe(oldToken);
       expect(new URL(replacement.src).searchParams.get("binding")).toBe(
@@ -654,11 +686,76 @@ describe("module editor navigation and unload guards", () => {
     await editor.sessions.shutdown();
   });
 
-  it("preserves a dirty or bound editor across runtime restart and reconnects on explicit reload", async () => {
+  it("remounts the iframe and re-establishes reporting when switching between views that share a path", async () => {
+    const editor = await openEditorApp({
+      views: {
+        editor: { path: "/app", title: "Docs editor" },
+        preview: { path: "/app", title: "Docs preview" },
+      },
+    });
+    const firstFrame = editor.iframe;
+    const firstSrc = firstFrame.src;
+    const firstConnection = connectRenderedFrame(firstFrame);
+    firstConnection.port.postMessage({
+      binding: "binding-1",
+      dirty: false,
+      nonce: firstConnection.message.nonce,
+      type: "foundry.editor-state/report",
+      version: 1,
+      view: "editor",
+    });
+    await waitFor(() => expect(isUnloadPrevented()).toBe(false));
+
+    fireEvent.change(screen.getByRole("combobox", { name: "View" }), {
+      target: { value: "preview" },
+    });
+
+    const previewFrame = (await screen.findByTitle(
+      "Docs preview"
+    )) as HTMLIFrameElement;
+    expect(
+      previewFrame,
+      "distinct iframe mounted for shared-path view"
+    ).not.toBe(firstFrame);
+    expect(previewFrame.src, "same URL path").toBe(firstSrc);
+
+    const previewConnection = connectRenderedFrame(previewFrame);
+    expect(previewConnection.message.view).toBe("preview");
+    previewConnection.port.postMessage({
+      binding: "binding-1",
+      dirty: false,
+      nonce: previewConnection.message.nonce,
+      type: "foundry.editor-state/report",
+      version: 1,
+      view: "preview",
+    });
+    await waitFor(() => expect(isUnloadPrevented()).toBe(false));
+
+    previewConnection.port.postMessage({
+      binding: "binding-1",
+      dirty: true,
+      nonce: previewConnection.message.nonce,
+      type: "foundry.editor-state/report",
+      version: 1,
+      view: "preview",
+    });
+    await waitFor(() => expect(isUnloadPrevented()).toBe(true));
+
+    await editor.sessions.shutdown();
+  });
+
+  it("preserves a dirty or bound editor across runtime restart and reconnects with accurate copy", async () => {
     const editor = await openEditorApp();
-    const { message, port } = editor.connect();
-    port.postMessage(buildReport(message, { dirty: true }));
-    await flushMessages();
+    const { message, port } = connectRenderedFrame(editor.iframe);
+    port.postMessage({
+      binding: "binding-1",
+      dirty: true,
+      nonce: message.nonce,
+      type: "foundry.editor-state/report",
+      version: 1,
+      view: "editor",
+    });
+    await waitFor(() => expect(isUnloadPrevented()).toBe(true));
 
     const firstSrc = editor.iframe.src;
     const firstToken = new URL(firstSrc).hostname;
@@ -667,7 +764,7 @@ describe("module editor navigation and unload guards", () => {
       await editor.sessions.restart(editor.moduleId);
     });
 
-    await screen.findByText(RUNTIME_CHANGED_PATTERN);
+    await screen.findByText(DIRTY_RUNTIME_CHANGED_PATTERN);
     expect(screen.getByTitle("Docs editor"), "iframe preserved").toBe(
       editor.iframe
     );
@@ -690,27 +787,41 @@ describe("module editor navigation and unload guards", () => {
       within(confirmReload).getByRole("button", { name: "Reload anyway" })
     );
 
+    let reloadedFrame: HTMLIFrameElement | undefined;
     await waitFor(() => {
-      expect(editor.iframe.src).not.toBe(firstSrc);
-      expect(screen.queryByText(RUNTIME_CHANGED_PATTERN)).toBeNull();
+      reloadedFrame = screen.getByTitle("Docs editor") as HTMLIFrameElement;
+      expect(reloadedFrame).not.toBe(editor.iframe);
+      expect(reloadedFrame.src).not.toBe(firstSrc);
+      expect(screen.queryByText(DIRTY_RUNTIME_CHANGED_PATTERN)).toBeNull();
     });
 
-    const secondSrc = editor.iframe.src;
-    const secondConnection = editor.connect();
-    secondConnection.port.postMessage(
-      buildReport(secondConnection.message, { dirty: false })
-    );
-    await flushMessages();
+    const secondFrame = reloadedFrame as HTMLIFrameElement;
+    const secondSrc = secondFrame.src;
+    const secondConnection = connectRenderedFrame(secondFrame);
+    secondConnection.port.postMessage({
+      binding: "binding-1",
+      dirty: false,
+      nonce: secondConnection.message.nonce,
+      type: "foundry.editor-state/report",
+      version: 1,
+      view: "editor",
+    });
+    await waitFor(() => expect(isUnloadPrevented()).toBe(false));
 
     await act(async () => {
       await editor.sessions.restart(editor.moduleId);
     });
 
-    await screen.findByText(RUNTIME_CHANGED_PATTERN);
+    await screen.findByText(CLEAN_RUNTIME_RESTARTED_PATTERN);
     expect(
-      editor.iframe.src,
+      screen.queryByText(DIRTY_RUNTIME_CHANGED_PATTERN),
+      "clean bound banner does not warn to copy unsaved work"
+    ).toBeNull();
+    expect(
+      screen.getByTitle("Docs editor"),
       "clean bound editor still awaits explicit reload"
-    ).toBe(secondSrc);
+    ).toBe(secondFrame);
+    expect(secondFrame.src).toBe(secondSrc);
 
     fireEvent.click(screen.getByRole("button", { name: "Reload editor" }));
     expect(
@@ -718,9 +829,61 @@ describe("module editor navigation and unload guards", () => {
       "clean reload needs no confirmation"
     ).toBeNull();
     await waitFor(() => {
-      expect(editor.iframe.src).not.toBe(secondSrc);
-      expect(screen.queryByText(RUNTIME_CHANGED_PATTERN)).toBeNull();
+      const thirdFrame = screen.getByTitle("Docs editor") as HTMLIFrameElement;
+      expect(thirdFrame).not.toBe(secondFrame);
+      expect(thirdFrame.src).not.toBe(secondSrc);
+      expect(screen.queryByText(CLEAN_RUNTIME_RESTARTED_PATTERN)).toBeNull();
     });
+
+    await editor.sessions.shutdown();
+  });
+
+  it("shows restarting and failed states directly for an unbound clean app instead of pinning a dead iframe", async () => {
+    const secondStart = Promise.withResolvers<{
+      close(): Promise<void>;
+      origin: string;
+    }>();
+    const editor = await openEditorApp({
+      pathSuffix: "",
+      startRuntime: async (startCount) => {
+        if (startCount === 2) {
+          return secondStart.promise;
+        }
+        return {
+          close: () => Promise.resolve(),
+          origin: `http://127.0.0.1:${32_000 + startCount}`,
+        };
+      },
+    });
+    const firstSrc = editor.iframe.src;
+
+    const restartPromise = editor.sessions.restart(editor.moduleId);
+
+    await screen.findByText(RESTARTING_STATUS_PATTERN);
+    expect(
+      screen.queryByTitle("Docs editor"),
+      "dead iframe unmounted during unbound restart"
+    ).toBeNull();
+
+    secondStart.reject(new Error("start exploded"));
+    await act(async () => {
+      await restartPromise;
+    });
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("start exploded");
+    expect(
+      screen.queryByTitle("Docs editor"),
+      "dead iframe not hiding restart failure"
+    ).toBeNull();
+
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+
+    await waitFor(() => {
+      const recovered = screen.getByTitle("Docs editor") as HTMLIFrameElement;
+      expect(recovered.src).not.toBe(firstSrc);
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
 
     await editor.sessions.shutdown();
   });
@@ -743,9 +906,7 @@ describe("module editor navigation and unload guards", () => {
     );
 
     await screen.findByText("Module runtime is unavailable");
-    const unload = new Event("beforeunload", { cancelable: true });
-    window.dispatchEvent(unload);
-    expect(unload.defaultPrevented).toBe(false);
+    expect(isUnloadPrevented()).toBe(false);
 
     fireEvent.click(
       within(screen.getByRole("navigation", { name: "Main" })).getByRole(

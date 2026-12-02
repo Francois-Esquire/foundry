@@ -161,14 +161,14 @@ describe("registerQuitCleanup", () => {
   it("stops closing windows as soon as one window is kept open, and holds repeat quit requests while confirming", async () => {
     const { host, requestQuit } = fakeHost();
     const backend = { shutdown: vi.fn(() => Promise.resolve()) };
-    const createWindow = (dirty: boolean) => {
+    const createWindow = (options: { deferred?: boolean; dirty: boolean }) => {
       const closedListeners = new Set<() => void>();
       const unloadListeners = new Set<
         (event: { preventDefault(): void }) => void
       >();
       let destroyed = false;
-      const close = vi.fn(() => {
-        if (!dirty) {
+      const runClose = () => {
+        if (!options.dirty) {
           destroyed = true;
           for (const listener of [...closedListeners]) {
             closedListeners.delete(listener);
@@ -191,6 +191,11 @@ describe("registerQuitCleanup", () => {
             listener();
           }
         }
+      };
+      const close = vi.fn(() => {
+        if (!options.deferred) {
+          runClose();
+        }
       });
       const window: QuitWindow = {
         close,
@@ -207,11 +212,11 @@ describe("registerQuitCleanup", () => {
           },
         },
       };
-      return { close, window };
+      return { close, finishClose: runClose, window };
     };
 
-    const first = createWindow(true);
-    const second = createWindow(false);
+    const first = createWindow({ deferred: true, dirty: true });
+    const second = createWindow({ dirty: false });
     let allowUnload = false;
     const quitWindows = new QuitWindows(() => allowUnload);
     quitWindows.track(first.window);
@@ -224,13 +229,32 @@ describe("registerQuitCleanup", () => {
       () => quitWindows.confirmQuit()
     );
 
-    expect(await requestQuit()).toBe(false);
+    const firstQuit = requestQuit();
     expect(first.close).toHaveBeenCalledOnce();
     expect(second.close).not.toHaveBeenCalled();
+
+    // Repeat quit while confirmation is still pending must not restart confirmation.
+    expect(await requestQuit()).toBe(false);
+    expect(first.close).toHaveBeenCalledOnce();
     expect(backend.shutdown).not.toHaveBeenCalled();
 
+    first.finishClose();
+    expect(await firstQuit).toBe(false);
+    expect(second.close).not.toHaveBeenCalled();
+    expect(backend.shutdown).not.toHaveBeenCalled();
+    expect(host.quit).not.toHaveBeenCalled();
+
     allowUnload = true;
+    const confirmedQuit = requestQuit();
+    expect(first.close).toHaveBeenCalledTimes(2);
+
+    // Repeat quit while the confirmed close is still settling starts cleanup only once.
     expect(await requestQuit()).toBe(false);
+    expect(first.close).toHaveBeenCalledTimes(2);
+    expect(backend.shutdown).not.toHaveBeenCalled();
+
+    first.finishClose();
+    expect(await confirmedQuit).toBe(false);
     expect(second.close).toHaveBeenCalledOnce();
     expect(backend.shutdown).toHaveBeenCalledOnce();
     expect(host.quit).toHaveBeenCalledOnce();

@@ -1,14 +1,11 @@
 import { useEffect, useState } from "react";
 import {
   createEditorStateConnect,
-  type EditorReportStatus,
   isEditorStateReady,
-  isValidEditorOrigin,
-  matchesEditorOrigin,
   parseEditorStateReport,
-} from "~/shared/editor-state";
+} from "./editor-state";
 
-export type EditorFrameState = EditorReportStatus | "none" | "unknown";
+export type EditorFrameState = "none" | "unknown" | "clean" | "dirty";
 
 export interface EditorFrameMount {
   readonly binding: string | null;
@@ -16,27 +13,21 @@ export interface EditorFrameMount {
   readonly view: string;
 }
 
-interface ActiveConnection {
-  readonly nonce: string;
-  readonly port: MessagePort;
-}
-
 interface ReportedState {
   readonly frame: HTMLIFrameElement;
-  readonly key: string;
   readonly value: EditorFrameState;
 }
 
-function closeConnection(connection: ActiveConnection | null): void {
-  if (!connection) {
+function closePort(port: MessagePort | null): void {
+  if (!port) {
     return;
   }
-  connection.port.onmessage = null;
-  connection.port.close();
+  port.onmessage = null;
+  port.close();
 }
 
 export function guardsEditorFrame(state: EditorFrameState): boolean {
-  return state !== "clean" && state !== "none";
+  return state === "dirty" || state === "unknown";
 }
 
 export function useEditorFrameState(
@@ -44,21 +35,19 @@ export function useEditorFrameState(
   mount: EditorFrameMount
 ): EditorFrameState {
   const { binding, origin, view } = mount;
-  const validMount =
-    frame !== null && isValidEditorOrigin(origin) && view.length > 0;
-  const mountKey = validMount ? `${origin}\0${binding ?? ""}\0${view}` : null;
+  const activeMount = frame !== null && origin.length > 0 && view.length > 0;
   const defaultState: EditorFrameState =
-    validMount && binding !== null ? "unknown" : "none";
+    activeMount && binding !== null ? "unknown" : "none";
 
   const [reported, setReported] = useState<ReportedState | null>(null);
 
   useEffect(() => {
-    if (!(frame && mountKey)) {
+    if (!(frame && activeMount)) {
       return;
     }
 
     let disposed = false;
-    let active: ActiveConnection | null = null;
+    let activePort: MessagePort | null = null;
 
     const updateState = (
       transform: (current: EditorFrameState) => EditorFrameState
@@ -68,64 +57,50 @@ export function useEditorFrameState(
       }
       setReported((previous) => {
         const current =
-          previous?.frame === frame && previous.key === mountKey
-            ? previous.value
-            : defaultState;
+          previous?.frame === frame ? previous.value : defaultState;
         const next = transform(current);
-        if (
-          previous?.frame === frame &&
-          previous.key === mountKey &&
-          next === current
-        ) {
+        if (previous?.frame === frame && next === current) {
           return previous;
         }
-        return { frame, key: mountKey, value: next };
+        return { frame, value: next };
       });
     };
 
     const connect = () => {
       const target = frame.contentWindow;
-      closeConnection(active);
-      active = null;
+      closePort(activePort);
+      activePort = null;
       updateState((current) => (current === "clean" ? "unknown" : current));
       if (!target) {
         return;
       }
 
       const channel = new MessageChannel();
-      const connection: ActiveConnection = {
-        nonce: crypto.randomUUID(),
-        port: channel.port1,
-      };
-      active = connection;
+      const port = channel.port1;
+      activePort = port;
 
-      connection.port.onmessage = (event: MessageEvent) => {
-        if (disposed || active !== connection) {
+      port.onmessage = (event: MessageEvent) => {
+        if (disposed || activePort !== port) {
           return;
         }
         const report = parseEditorStateReport(event.data);
-        if (
-          report &&
-          report.nonce === connection.nonce &&
-          report.binding === binding &&
-          report.view === view
-        ) {
-          updateState(() => report.status);
+        if (report) {
+          updateState(() => (report.dirty ? "dirty" : "clean"));
         }
       };
 
       const message = createEditorStateConnect({
         binding,
-        nonce: connection.nonce,
+        nonce: crypto.randomUUID(),
         view,
       });
 
       try {
         target.postMessage(message, origin, [channel.port2]);
       } catch {
-        closeConnection(connection);
+        closePort(port);
         channel.port2.close();
-        active = null;
+        activePort = null;
       }
     };
 
@@ -133,7 +108,7 @@ export function useEditorFrameState(
       if (
         frame.contentWindow !== null &&
         event.source === frame.contentWindow &&
-        matchesEditorOrigin(origin, event.origin) &&
+        event.origin === origin &&
         isEditorStateReady(event.data)
       ) {
         updateState((current) =>
@@ -150,17 +125,13 @@ export function useEditorFrameState(
       disposed = true;
       window.removeEventListener("message", handleReady);
       frame.removeEventListener("load", connect);
-      closeConnection(active);
-      active = null;
+      closePort(activePort);
+      activePort = null;
+      setReported((previous) => (previous?.frame === frame ? null : previous));
     };
-  }, [binding, defaultState, frame, mountKey, origin, view]);
+  }, [activeMount, binding, defaultState, frame, origin, view]);
 
-  if (
-    frame !== null &&
-    mountKey !== null &&
-    reported?.frame === frame &&
-    reported.key === mountKey
-  ) {
+  if (activeMount && reported?.frame === frame) {
     return reported.value;
   }
   return defaultState;
