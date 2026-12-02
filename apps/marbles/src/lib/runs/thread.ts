@@ -57,6 +57,7 @@ const threadPartSchema = z.discriminatedUnion("type", [
   z.object({
     id: z.string().max(MAX_NAME),
     name: z.string().max(MAX_NAME),
+    tool: z.string().max(MAX_NAME).optional(),
     type: z.literal("thread-approval"),
   }),
 ]);
@@ -165,13 +166,16 @@ function gather(value: unknown, depth: number, found: ThreadBlock[]): void {
     return;
   }
   const item = fields(value);
+  if (
+    typeof item.text === "string" &&
+    (item.type === "text" || firstString(item, SOURCE_KEYS) !== undefined)
+  ) {
+    found.push({ kind: "text", text: clip(item.text, MAX_TEXT) });
+    return;
+  }
   const media = mediaBlock(item);
   if (media) {
     found.push(media);
-    return;
-  }
-  if (item.type === "text" && typeof item.text === "string") {
-    found.push({ kind: "text", text: clip(item.text, MAX_TEXT) });
     return;
   }
   for (const nested of Object.values(item)) {
@@ -288,6 +292,9 @@ function translated(written: Record<string, unknown>): ThreadPart | undefined {
       return {
         id: label(request.approvalId, "unknown"),
         name: label(request.toolName, "tool"),
+        ...(typeof request.toolCallId === "string" && request.toolCallId
+          ? { tool: clip(request.toolCallId, MAX_NAME) }
+          : {}),
         type: "thread-approval",
       };
     }

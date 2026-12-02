@@ -2,10 +2,11 @@ import { useEffect, useState } from "react";
 import type { ThreadItem } from "~/components/blocks/thread";
 import { readImage } from "~/host/media";
 
+const MAX_IMAGES = 6;
 const NO_IMAGES: ReadonlyMap<string, Uint8Array> = new Map();
 
 function imageSources(items: readonly ThreadItem[]): readonly string[] {
-  return items.flatMap((item) =>
+  const sources = items.flatMap((item) =>
     item.type === "thread-tool"
       ? item.blocks.flatMap((block) =>
           block.kind === "media" &&
@@ -16,6 +17,7 @@ function imageSources(items: readonly ThreadItem[]): readonly string[] {
         )
       : []
   );
+  return [...new Set(sources)].slice(-MAX_IMAGES);
 }
 
 export function useThreadImages(
@@ -26,18 +28,16 @@ export function useThreadImages(
   useEffect(() => {
     let current = true;
     const load = async () => {
-      const read = await Promise.all(
-        wanted
-          .split("\n")
-          .filter(Boolean)
-          .map(async (source) => [source, await readImage(source)] as const)
-      );
-      if (current) {
-        setImages(
-          new Map(
-            read.flatMap(([source, bytes]) => (bytes ? [[source, bytes]] : []))
-          )
-        );
+      const sources = wanted.split("\n").filter(Boolean);
+      for (const source of sources) {
+        const bytes = await readImage(source);
+        if (!current) {
+          return;
+        }
+        setImages((loaded) => {
+          const kept = [...loaded].filter(([known]) => sources.includes(known));
+          return new Map(bytes ? [...kept, [source, bytes]] : kept);
+        });
       }
     };
     load().catch(() => undefined);

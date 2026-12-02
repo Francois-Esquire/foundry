@@ -1,5 +1,5 @@
 import { appendFileSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -63,6 +63,14 @@ function written(dir: string): readonly unknown[] {
       type: "harness-approval",
     },
     {
+      request: { approvalId: "ap-2", toolCallId: "bash-2", toolName: "Bash" },
+      type: "harness-approval",
+    },
+    {
+      event: { outcome: "ran", toolCallId: "bash-2", toolName: "Bash" },
+      type: "harness-tool",
+    },
+    {
       input: { prompt: "a fox" },
       name: "generate",
       toolCallId: "gen-1",
@@ -76,6 +84,14 @@ function written(dir: string): readonly unknown[] {
           { mimeType: "audio/mpeg", type: "resource_link", uri: SONG },
           { path: join(dir, "fox.png") },
           { points: [1, 2], type: "chart" },
+          {
+            resource: {
+              mimeType: "text/markdown",
+              text: "The report body",
+              uri: "file:///tmp/report.md",
+            },
+            type: "resource",
+          },
         ],
       },
       toolCallId: "gen-1",
@@ -138,26 +154,32 @@ it("carries what an agent turn writes from the run output to the stream view", a
     "thread-tool",
     "thread-tool",
     "thread-tool",
+    "thread-tool",
     "thread-text",
   ]);
+  expect(
+    state.items.filter((item) => item.type === "thread-approval"),
+    "an approval goes once its tool proceeds"
+  ).toMatchObject([{ name: "deploy" }]);
   expect(state.items[1], "a started tool is updated in place").toMatchObject({
     name: "Bash",
     status: "complete",
     summary: "Input fields: command",
   });
-  expect(state.items[4], "content becomes blocks").toMatchObject({
+  expect(state.items[5], "content becomes blocks").toMatchObject({
     blocks: [
       { kind: "text", text: "Made three things" },
       { kind: "media", media: "image", mediaType: "image/png" },
       { kind: "media", media: "audio", source: SONG },
       { kind: "media", media: "image", source: join(root, "fox.png") },
       { data: '{"points":[1,2],"type":"chart"}', kind: "data", name: "chart" },
+      { kind: "text", text: "The report body" },
     ],
     name: "generate",
     status: "complete",
     summary: '{"prompt":"a fox"}',
   });
-  expect(state.items[5], "media nested in plain output").toMatchObject({
+  expect(state.items[6], "media nested in plain output").toMatchObject({
     blocks: [
       { kind: "media", media: "video", source: CLIP },
       { kind: "data", name: "output" },
@@ -220,22 +242,73 @@ it("keeps the plain tail for output that is not a thread, and survives a part it
   expect(streamTail(state.text)).toEqual(["building", "[tool] later", ""]);
 });
 
-it("opens only web links and local media files", async () => {
-  expect(mediaTarget(SONG)).toBe(SONG);
-  expect(mediaTarget("/tmp/clip.mp4")).toBe("/tmp/clip.mp4");
+function chunk(path: readonly string[], payload: unknown) {
+  return {
+    _tag: "chunk" as const,
+    chunk: {
+      at: ORIGIN.at,
+      path,
+      payload:
+        typeof payload === "string"
+          ? { kind: "text" as const, text: payload }
+          : { data: payload, kind: "data" as const },
+      stepId: path.join("."),
+    },
+  };
+}
+
+it("keeps each step's tools apart, every item bounded and every key its own", () => {
+  const call = (name: string) => ({ name, toolCallId: "1", type: "tool-call" });
+  const result = { output: "from a", toolCallId: "1", type: "tool-result" };
+  let state = streamStep(EMPTY_STREAM, chunk(["a"], call("first")));
+  state = streamStep(state, chunk(["a"], result));
+  state = streamStep(state, chunk(["b"], call("second")));
+  expect(state.items, "same tool id in two steps").toMatchObject([
+    { blocks: [{ text: "from a" }], name: "first", status: "complete" },
+    { blocks: [], name: "second", status: "running" },
+  ]);
+
+  state = streamStep(EMPTY_STREAM, chunk(["a"], "x".repeat(1_000_000)));
+  expect(JSON.stringify(state).length, "a large first delta").toBeLessThan(
+    50_000
+  );
+  for (let index = 0; index < 300; index += 1) {
+    state = streamStep(state, chunk(["a"], `text ${String(index)}`));
+    state = streamStep(
+      state,
+      chunk(["a"], { name: "t", toolCallId: String(index), type: "tool-call" })
+    );
+  }
+  const keys = state.items.map((item) => `${item.type}:${item.id}`);
+  expect(state.items, "capped").toHaveLength(200);
+  expect(new Set(keys).size, "unique keys past the cap").toBe(200);
+});
+
+it("opens only web links and regular local media files", async () => {
+  await writeFile(join(root, "fox.png"), new Uint8Array([1, 2, 3]));
+  await writeFile(join(root, "run.command"), "#!/bin/sh\n");
+  await symlink(join(root, "run.command"), join(root, "trap.png"));
+  await symlink(join(root, "fox.png"), join(root, "alias.png"));
+  const real = await mediaTarget(join(root, "fox.png"));
+  expect(real?.endsWith("fox.png")).toBe(true);
+  await expect(mediaTarget(SONG)).resolves.toBe(SONG);
+  await expect(mediaTarget(join(root, "alias.png"))).resolves.toBe(real);
   for (const refused of [
     "file:///Applications/Calculator.app",
     "javascript:alert(1)",
     "/Applications/Calculator.app",
-    "/tmp/run.command",
+    join(root, "run.command"),
+    join(root, "trap.png"),
+    join(root, "missing.png"),
+    root,
     "--help",
     "clip.mp4",
   ]) {
-    expect(mediaTarget(refused), refused).toBeUndefined();
+    await expect(mediaTarget(refused), refused).resolves.toBeUndefined();
   }
-  await writeFile(join(root, "fox.png"), new Uint8Array([1, 2, 3]));
   const bytes = await readImage(join(root, "fox.png"));
   expect([...(bytes ?? [])]).toEqual([1, 2, 3]);
+  await expect(readImage(join(root, "trap.png"))).resolves.toBeUndefined();
   await expect(readImage(join(root, "missing.png"))).resolves.toBeUndefined();
   await expect(readImage(SONG)).resolves.toBeUndefined();
 });
