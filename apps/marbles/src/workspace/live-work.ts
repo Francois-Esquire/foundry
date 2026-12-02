@@ -1,4 +1,8 @@
 import type { SessionStore } from "@foundry/agents/store";
+import {
+  canStopHarnessActivity,
+  isActivityActiveStatus,
+} from "@foundry/core/agents";
 import type { FeedEntrySnapshot } from "~/lib/feed/read";
 import type { RunRecord } from "~/lib/runs/records";
 import type { ReadonlyRunScopes } from "~/lib/runs/scope";
@@ -53,14 +57,14 @@ function activityRecordKey({ event, source }: ActivityRecord): string {
 }
 
 function activityRank(record: ActivityRecord): number {
-  const { actions, status, stop } = record.event;
-  if (stop?.available === true || actions?.includes("stop")) {
+  const { event } = record;
+  if (canStopHarnessActivity(event)) {
     return 3;
   }
-  if (status === "running" || status === "waiting") {
+  if (isActivityActiveStatus(event.status)) {
     return 2;
   }
-  if (status !== "unknown") {
+  if (event.status !== "unknown") {
     return 1;
   }
   return 0;

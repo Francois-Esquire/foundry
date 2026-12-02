@@ -273,9 +273,8 @@ export const liveRunsSchema: z.ZodType<LiveRun[]> = z.array(
   z.object({ record: RunRecordSchema, work: z.array(liveWorkSchema) })
 );
 
-export const activityRecordsSchema: z.ZodType<ActivityRecord[]> = z.array(
-  activityRecordSchema as unknown as z.ZodType<ActivityRecord>
-);
+export const activityRecordsSchema: z.ZodType<ActivityRecord[]> =
+  z.array(activityRecordSchema);
 
 export const liveWorkSnapshotSchema = z.union([
   z.object({

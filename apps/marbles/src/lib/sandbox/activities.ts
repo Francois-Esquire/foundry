@@ -1,7 +1,18 @@
-import type {
-  HarnessActivityEvent,
-  HarnessSession,
+import {
+  createHarnessActivityRecorder,
+  type HarnessActivityEvent,
+  type HarnessSession,
+  harnessActivityEventSchema,
+  reduceHarnessActivities,
 } from "@foundry/agents/harness";
+import type { SessionStore } from "@foundry/agents/store";
+import {
+  ACTIVITY_ENDED_STOP_REASON,
+  canStopHarnessActivity,
+  deriveActivityActions,
+  isActivityActiveStatus,
+  stopUnavailable,
+} from "@foundry/core/agents";
 import { z } from "zod";
 import type { FeedPublisher } from "~/lib/feed";
 import { sha256HexSync } from "~/lib/shared/hash";
@@ -14,41 +25,8 @@ const sourceSchema = z.object({
 });
 export type ActivitySource = z.infer<typeof sourceSchema>;
 
-const stopSchema = z.discriminatedUnion("available", [
-  z.object({ available: z.literal(true) }),
-  z.object({ available: z.literal(false), reason: z.string() }),
-]);
-
 export const activityRecordSchema = z.object({
-  event: z.object({
-    actions: z.array(z.literal("stop")).optional(),
-    agentId: z.string(),
-    command: z.string().optional(),
-    deadline: z.number().int().nonnegative().optional(),
-    endedAt: z.number().int().nonnegative().optional(),
-    harness: z.string(),
-    id: z.string(),
-    kind: z.enum(["subagent", "task", "watch", "schedule"]),
-    lifetime: z.enum(["session", "sandbox"]),
-    nativeId: z.string().optional(),
-    parentId: z.string().optional(),
-    prompt: z.string().optional(),
-    revision: z.number().int().nonnegative(),
-    schedule: z.string().optional(),
-    sessionId: z.string(),
-    startedAt: z.number().int().nonnegative().optional(),
-    status: z.enum([
-      "running",
-      "waiting",
-      "complete",
-      "failed",
-      "cancelled",
-      "unknown",
-    ]),
-    stop: stopSchema.optional(),
-    summary: z.string().optional(),
-    title: z.string(),
-  }),
+  event: harnessActivityEventSchema,
   source: sourceSchema,
 });
 
@@ -57,32 +35,44 @@ export interface ActivityRecord {
   readonly source: ActivitySource;
 }
 
+export interface ActivityLoadQuery {
+  readonly includeActive?: boolean;
+  readonly runIds?: readonly string[];
+}
+
 export interface ActivityStore {
-  load(): Promise<readonly ActivityRecord[]>;
+  load(query?: ActivityLoadQuery): Promise<readonly ActivityRecord[]>;
   put(key: string, record: ActivityRecord): Promise<void>;
 }
 
-const OPEN_STATUSES: ReadonlySet<string> = new Set(["running", "waiting"]);
 const CLOSED_OUT = "its process exited while it was running";
-const UNREPORTED_AFTER_RESTART = "not reported by the harness on the next turn";
 const NO_LIVE_SESSION_STOP_REASON =
   "No live harness session is attached to stop this activity.";
-const ENDED_STOP_REASON = "Activity has already ended.";
+const UNCONFIRMED_AFTER_RESTART_STOP_REASON =
+  "Activity state has not been confirmed since restart.";
 
 export class HarnessActivities {
   readonly #records = new Map<string, ActivityRecord>();
   readonly #sessions = new Map<string, HarnessSession>();
   readonly #observed = new Map<string, Set<string>>();
   readonly #store: ActivityStore | undefined;
+  readonly #sessionStore: SessionStore | undefined;
   readonly #feed: FeedPublisher | undefined;
 
-  constructor(options: { store?: ActivityStore; feed?: FeedPublisher } = {}) {
+  constructor(
+    options: {
+      feed?: FeedPublisher;
+      sessions?: SessionStore;
+      store?: ActivityStore;
+    } = {}
+  ) {
     this.#store = options.store;
+    this.#sessionStore = options.sessions;
     this.#feed = options.feed;
   }
 
-  async load(): Promise<void> {
-    for (const record of (await this.#store?.load()) ?? []) {
+  async load(query?: ActivityLoadQuery): Promise<void> {
+    for (const record of (await this.#store?.load(query)) ?? []) {
       const key = this.#key(record);
       const kept = this.#records.get(key);
       if (kept === undefined || kept.event.revision < record.event.revision) {
@@ -123,32 +113,6 @@ export class HarnessActivities {
             },
           }
         : {}),
-      generate: async (input, options) => {
-        const message = await session.generate(input, options);
-        if (message.status === "complete") {
-          await this.reconcile(sessionId);
-        }
-        return message;
-      },
-      stream: (input, options) => {
-        const turn = session.stream(input, options);
-        const message = turn.message.then(async (settled) => {
-          if (settled.status === "complete") {
-            await this.reconcile(sessionId);
-          }
-          return settled;
-        });
-        return {
-          message,
-          outcome: turn.outcome,
-          output: turn.output,
-          partialOutputStream: turn.partialOutputStream,
-          result: turn.result,
-          [Symbol.asyncIterator]: () => turn[Symbol.asyncIterator](),
-          text: turn.text,
-          usage: turn.usage,
-        };
-      },
     });
     this.#sessions.set(sessionId, tracked);
     this.#observed.set(sessionId, new Set(delegated ? [sessionId] : []));
@@ -194,61 +158,23 @@ export class HarnessActivities {
     }
   }
 
-  async reconcile(sessionId: string): Promise<number> {
-    let closed = 0;
-    for (const [key, record] of this.#records) {
-      const { event, source } = record;
-      if (
-        event.sessionId !== sessionId ||
-        event.lifetime !== "sandbox" ||
-        !OPEN_STATUSES.has(event.status) ||
-        this.#observed.get(sessionId)?.has(event.id)
-      ) {
-        continue;
-      }
-      const next: ActivityRecord = {
-        event: {
-          ...event,
-          actions: [],
-          endedAt: Date.now(),
-          revision: event.revision + 1,
-          status: "failed",
-          stop: { available: false, reason: ENDED_STOP_REASON },
-          summary: UNREPORTED_AFTER_RESTART,
-        },
-        source,
-      };
-      await this.#store?.put(key, next);
-      this.#records.set(key, next);
-      closed += 1;
-    }
-    return closed;
-  }
-
   async closeOut(ended: (runId: string) => boolean): Promise<number> {
     let closed = 0;
     for (const [key, record] of this.#records) {
       const { event, source } = record;
       if (
         event.lifetime === "sandbox" ||
-        !OPEN_STATUSES.has(event.status) ||
+        !isActivityActiveStatus(event.status) ||
         this.#observed.get(event.sessionId)?.has(event.id) ||
         !ended(source.runId)
       ) {
         continue;
       }
-      const next: ActivityRecord = {
-        event: {
-          ...event,
-          actions: [],
-          endedAt: Date.now(),
-          revision: event.revision + 1,
-          status: "failed",
-          stop: { available: false, reason: ENDED_STOP_REASON },
-          summary: CLOSED_OUT,
-        },
-        source,
-      };
+      const nextEvent = await this.#closeOutEvent(event);
+      if (nextEvent === undefined) {
+        continue;
+      }
+      const next: ActivityRecord = { event: nextEvent, source };
       await this.#store?.put(key, next);
       this.#records.set(key, next);
       closed += 1;
@@ -260,25 +186,31 @@ export class HarnessActivities {
     return [...this.#records.values()].map((record) => {
       if (
         this.#observed.get(record.event.sessionId)?.has(record.event.id) ||
-        !OPEN_STATUSES.has(record.event.status)
+        !isActivityActiveStatus(record.event.status)
       ) {
         return record;
+      }
+      if (record.event.lifetime === "sandbox") {
+        const stop = stopUnavailable(UNCONFIRMED_AFTER_RESTART_STOP_REASON);
+        return {
+          ...record,
+          event: {
+            ...record.event,
+            actions: deriveActivityActions(record.event.status, stop),
+            stop,
+          },
+        };
       }
       const stop =
         record.event.stop?.available === false
           ? record.event.stop
-          : ({
-              available: false,
-              reason: NO_LIVE_SESSION_STOP_REASON,
-            } as const);
+          : stopUnavailable(NO_LIVE_SESSION_STOP_REASON);
       return {
         ...record,
         event: {
           ...record.event,
-          actions: [],
-          ...(record.event.lifetime === "sandbox"
-            ? {}
-            : { status: "unknown" as const }),
+          actions: deriveActivityActions("unknown", stop),
+          status: "unknown" as const,
           stop,
         },
       };
@@ -291,19 +223,58 @@ export class HarnessActivities {
       (record) =>
         record.event.sessionId === sessionId && record.event.id === activityId
     )?.event;
-    if (
-      !(
-        activity?.stop?.available !== false &&
-        activity?.actions?.includes("stop") &&
-        OPEN_STATUSES.has(activity.status) &&
-        session?.stopActivity
-      )
-    ) {
+    if (!(canStopHarnessActivity(activity) && session?.stopActivity)) {
       throw new Error(
         "This activity cannot be stopped through its current harness connection."
       );
     }
     await session.stopActivity(activityId);
+  }
+
+  async #closeOutEvent(
+    event: HarnessActivityEvent
+  ): Promise<HarnessActivityEvent | undefined> {
+    if (
+      this.#sessionStore !== undefined &&
+      (await this.#sessionStore.getSession(event.sessionId)) !== null
+    ) {
+      const recordActivity = createHarnessActivityRecorder({
+        agentId: event.agentId,
+        harness: event.harness,
+        sessionId: event.sessionId,
+        store: this.#sessionStore,
+      });
+      const recorded = await recordActivity(
+        {
+          ...event,
+          endedAt: Date.now(),
+          status: "failed",
+          summary: CLOSED_OUT,
+        },
+        { expectedRevision: event.revision }
+      );
+      if (recorded !== undefined) {
+        return recorded;
+      }
+      const messages = await this.#sessionStore.listMessages(event.sessionId);
+      const latest = reduceHarnessActivities(messages).find(
+        (candidate) =>
+          candidate.harness === event.harness && candidate.id === event.id
+      );
+      if (latest !== undefined) {
+        return latest.revision > event.revision ? latest : undefined;
+      }
+    }
+    const stop = stopUnavailable(ACTIVITY_ENDED_STOP_REASON);
+    return {
+      ...event,
+      actions: deriveActivityActions("failed", stop),
+      endedAt: Date.now(),
+      revision: event.revision + 1,
+      status: "failed",
+      stop,
+      summary: CLOSED_OUT,
+    };
   }
 
   #key({ event, source }: ActivityRecord): string {

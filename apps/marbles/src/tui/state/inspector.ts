@@ -1,3 +1,4 @@
+import { isActivityActiveStatus } from "@foundry/core/agents";
 import type { ActivityView, Fact } from "~/components/blocks/activity-details";
 import type {
   CatalogDetailsView,
@@ -9,7 +10,7 @@ import type {
   RunOverviewView,
   StepOverviewView,
 } from "~/components/blocks/run-overview";
-import { canRunSchedule } from "~/model/dashboard";
+import { canRunSchedule, OTHER_WORKSPACE_STOP_REASON } from "~/model/dashboard";
 import type { JsonValue } from "~/model/json";
 import type { LogEntry } from "~/model/log";
 import { statusDisplay } from "~/model/run-status";
@@ -107,14 +108,12 @@ function activityStopLabel(
   run: RunSnapshot,
   activity: HarnessActivitySnapshot
 ): string | undefined {
-  const active = activity.status === "running" || activity.status === "waiting";
+  const active = isActivityActiveStatus(activity.status);
   if (run.workspace !== undefined) {
     if (activity.stop?.available === false) {
       return `Unavailable — ${activity.stop.reason}`;
     }
-    return active
-      ? "Unavailable — Switch to this workspace to control its activities."
-      : undefined;
+    return active ? `Unavailable — ${OTHER_WORKSPACE_STOP_REASON}` : undefined;
   }
   if (canStopActivity(activity)) {
     return "Available (k)";

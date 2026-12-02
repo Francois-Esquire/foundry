@@ -189,7 +189,6 @@ export function delegationTool(
         };
         await record({
           ...activity,
-          actions: ["stop"],
           status: "running",
           stop: { available: true },
         });
@@ -239,10 +238,8 @@ export function delegationTool(
           await finished.close?.();
           await record({
             ...activity,
-            actions: [],
             endedAt: Date.now(),
             status: "complete",
-            stop: { available: false, reason: "Activity has already ended." },
             summary:
               "Child task completed. Full output is retained in its session.",
           });
@@ -250,10 +247,8 @@ export function delegationTool(
         } catch (error) {
           await record({
             ...activity,
-            actions: [],
             endedAt: Date.now(),
             status: signal.aborted ? "cancelled" : "failed",
-            stop: { available: false, reason: "Activity has already ended." },
             summary: signal.aborted
               ? "Parent turn cancelled."
               : "Child task failed.",

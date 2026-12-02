@@ -522,12 +522,15 @@ function hosted(
       const usage = await readUsage(engine, usageRead);
       const now = Date.now();
       const entries = await feed();
-      await activities.load();
       const { records, work } = liveView(
         await engine.runs(),
         engine.scopes,
         elsewhere
       );
+      await activities.load({
+        includeActive: true,
+        runIds: records.map((record) => record.id),
+      });
       return dashboardSnapshot(records, {
         activities: mergeActivities(
           activities.list(),

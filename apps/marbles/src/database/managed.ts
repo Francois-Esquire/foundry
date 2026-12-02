@@ -239,7 +239,7 @@ function sideStores(
   };
   return {
     activityStore: {
-      load: () => activities((store) => store.load()),
+      load: (query) => activities((store) => store.load(query)),
       put: (key, record) => activities((store) => store.put(key, record)),
     },
     authorizationStore,
