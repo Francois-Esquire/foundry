@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseChangeLog } from "~/database/changes";
+import { ChangeRecorder, DatabaseChangeLog } from "~/database/changes";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseTriggerStore } from "~/database/triggers";
 import { stateDatabase } from "~/layout";
@@ -17,8 +17,9 @@ describeTriggerStore(
     return Promise.resolve({
       close: () => Promise.resolve(),
       events: () => Promise.resolve([...recorded]),
-      store: () =>
+      store: (now) =>
         new MemoryTriggerStore({
+          ...(now === undefined ? {} : { now }),
           onEvents: (events) => {
             recorded.push(...events);
           },
@@ -31,6 +32,7 @@ describeTriggerStore(
 async function database() {
   const root = mkdtempSync(join(tmpdir(), "marbles-trigger-store-"));
   const opened = await initializeDatabase(stateDatabase(root));
+  const changes = new ChangeRecorder("ws");
   const log = new DatabaseChangeLog(opened.database, "ws", "test");
   return {
     close() {
@@ -42,8 +44,13 @@ async function database() {
       (await log.read({ after: 0, source: MONITORS_KEY })).map(
         (entry) => entry.fact as MonitorEvent
       ),
-    store: () =>
-      new DatabaseTriggerStore({ database: opened.database, scope: "ws" }),
+    store: (now?: () => number) =>
+      new DatabaseTriggerStore({
+        changes,
+        database: opened.database,
+        ...(now === undefined ? {} : { now }),
+        scope: "ws",
+      }),
   };
 }
 

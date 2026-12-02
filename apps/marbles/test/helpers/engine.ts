@@ -27,7 +27,6 @@ import { ensureWorktreeDir, nodeGitAt } from "~/host/workspaces";
 import { Registry } from "~/lib/definitions/registry";
 import type { EngineOptions } from "~/lib/engine";
 import { Engine } from "~/lib/engine";
-import { MemoryWorkspaceRecords } from "~/lib/events/records";
 import type { TurnExecutorRef } from "~/lib/managers/cli-harnesses";
 import { FileRunOutputSink } from "~/state/output";
 import type { MockOptions, Reply } from "./echo";
@@ -153,10 +152,7 @@ export function testEngine(options: TestEngineOptions = {}): Engine {
   const engine =
     state === undefined
       ? new Engine(engineOptions)
-      : new DatabaseEngine({
-          records: new MemoryWorkspaceRecords(),
-          ...engineOptions,
-        });
+      : new DatabaseEngine(engineOptions);
   if (effective !== undefined) {
     declareCatalog(engine, effective);
   }

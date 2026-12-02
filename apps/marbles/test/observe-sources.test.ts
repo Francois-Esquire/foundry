@@ -164,16 +164,15 @@ describe("observing every source", () => {
       },
     });
 
-    await triggerStore.saveMonitorState("health", {
-      failure: {
-        count: 1,
-        error: "HTTP 503 from https://example.test",
-        since: new Date(now).toISOString(),
-        stage: "poll",
-      },
+    await triggerStore.transitionMonitor("health", {
+      error: new Error("HTTP 503 from https://example.test"),
+      kind: "fail",
+      stage: "poll",
+    });
+    await triggerStore.transitionMonitor("health", {
+      kind: "poll-succeeded",
       observed: {},
     });
-    await triggerStore.saveMonitorState("health", { observed: {} });
 
     const expected = {
       artifacts: expect.arrayContaining(["artifact.created"]),
@@ -313,14 +312,10 @@ describe("the run a fact is recorded as made by", () => {
       committers.map(([source]) => [source, `${source}-1`, `run-${source}`])
     );
     await current.run({ scope: { id: "run-monitors" } } as never, () =>
-      triggerStore.saveMonitorState("health", {
-        failure: {
-          count: 1,
-          error: "HTTP 500 from https://example.test",
-          since: new Date(0).toISOString(),
-          stage: "poll",
-        },
-        observed: {},
+      triggerStore.transitionMonitor("health", {
+        error: new Error("HTTP 500 from https://example.test"),
+        kind: "fail",
+        stage: "poll",
       })
     );
     const [monitorChange] = await machine.changes(state, "monitors");

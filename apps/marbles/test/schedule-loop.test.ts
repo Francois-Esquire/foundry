@@ -66,6 +66,7 @@ function fakeEngine(
       return Promise.resolve({ id: "rn-fake", result: Promise.resolve() });
     },
     schedules,
+    takeMonitorLaunch: () => undefined,
     triggers: new MemoryTriggerStore(),
   } as unknown as ScheduledEngine;
 }

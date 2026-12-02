@@ -12,6 +12,7 @@ import { openDatabase } from "~/database/open";
 import { stateDatabase } from "~/layout";
 import { AutomationService } from "~/lib/automation";
 import { rollSchedule } from "~/lib/schedule";
+import { MemoryTriggerStore } from "~/lib/schedule/store";
 import { dashboardSnapshot } from "~/workspace/snapshot";
 import { declared } from "../helpers/engine";
 
@@ -258,6 +259,7 @@ for (const harness of ["builtin", "claude-code", "codex"] as const) {
       const restored = new AutomationService({
         registry: declared(collected),
         store: stored(),
+        triggers: new MemoryTriggerStore(),
       });
       const schedule = (await restored.schedules()).find(
         (item) => item.key === automation?.id
@@ -278,6 +280,7 @@ for (const harness of ["builtin", "claude-code", "codex"] as const) {
         await new AutomationService({
           registry: declared(collected),
           store: stored(),
+          triggers: new MemoryTriggerStore(),
         }).list()
       ).toHaveLength(0);
       opened.close();

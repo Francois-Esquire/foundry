@@ -1007,15 +1007,10 @@ describe("input", () => {
     expect(again.ref).toEqual(first.ref);
     expect(seen).toEqual([undefined, undefined]);
 
-    const restored = new RunScope(
-      a.scope.id,
-      a.scope.cwd,
-      {},
-      {
-        ledger: JSON.parse(JSON.stringify(a.scope.ledger)),
-        session: a.scope.session,
-      }
-    );
+    const restored = new RunScope(a.scope.id, a.scope.cwd, undefined, {
+      ledger: JSON.parse(JSON.stringify(a.scope.ledger)),
+      session: a.scope.session,
+    });
     await expect(
       new AgentsManager(deps)
         .scoped({
@@ -1036,15 +1031,10 @@ describe("input", () => {
     const first = await new AgentsManager(deps).scoped(a).session(ofCodex);
     expect(first.ref.input).toEqual({ implementer: "codex" });
 
-    const restored = new RunScope(
-      a.scope.id,
-      a.scope.cwd,
-      {},
-      {
-        ledger: JSON.parse(JSON.stringify(a.scope.ledger)),
-        session: a.scope.session,
-      }
-    );
+    const restored = new RunScope(a.scope.id, a.scope.cwd, undefined, {
+      ledger: JSON.parse(JSON.stringify(a.scope.ledger)),
+      session: a.scope.session,
+    });
     const again: ManagerArgs = {
       frame: restored.frame(["root", "review"]),
       scope: restored,
@@ -1071,15 +1061,10 @@ describe("input", () => {
     const first = await new AgentsManager(deps)
       .scoped(a)
       .session(reviewer.extend({ input: { implementer: "codex", round: 2 } }));
-    const restored = new RunScope(
-      a.scope.id,
-      a.scope.cwd,
-      {},
-      {
-        ledger: JSON.parse(JSON.stringify(a.scope.ledger)),
-        session: a.scope.session,
-      }
-    );
+    const restored = new RunScope(a.scope.id, a.scope.cwd, undefined, {
+      ledger: JSON.parse(JSON.stringify(a.scope.ledger)),
+      session: a.scope.session,
+    });
     const replayed = await new AgentsManager(deps)
       .scoped({
         frame: restored.frame(["root", "review"]),

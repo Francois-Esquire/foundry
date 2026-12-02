@@ -11,7 +11,7 @@ import { NotStorableError } from "~/state/json";
 export interface TriggerStoreFixture {
   close(): Promise<void>;
   events?(): Promise<readonly MonitorEvent[]>;
-  store(): TriggerStore;
+  store(now?: () => number): TriggerStore;
 }
 
 const SCHEDULE: Schedule = {
@@ -49,9 +49,9 @@ export function describeTriggerStore(
   describe(name, () => {
     let fixture: TriggerStoreFixture | undefined;
     const made: TriggerStore[] = [];
-    const store = async () => {
+    const store = async (now?: () => number) => {
       fixture ??= await open();
-      const triggers = fixture.store();
+      const triggers = fixture.store(now);
       made.push(triggers);
       return triggers;
     };
@@ -90,7 +90,7 @@ export function describeTriggerStore(
       }
     );
 
-    it("keeps a monitor's state whole, and its pending launch until it is cleared without losing failure", async () => {
+    it("keeps a monitor's state whole, clears pending launch without losing failure, and emits no events on plain saves", async () => {
       const triggers = await store();
       const failure = {
         count: 2,
@@ -103,6 +103,12 @@ export function describeTriggerStore(
         since: "2026-11-15T12:00:00.000Z",
       };
       expect(await triggers.monitorState("m")).toBeUndefined();
+      await triggers.saveMonitorState("m", {
+        failure,
+        observed: { files: { "a.md": "hash" } },
+        pending: { input: { task: "a" }, workflow: "ship" },
+        pollFailure,
+      });
       await triggers.saveMonitorState("m", {
         failure,
         observed: { files: { "a.md": "hash" } },
@@ -127,25 +133,46 @@ export function describeTriggerStore(
       expect(await triggers.monitorState("m")).toEqual({
         observed: { files: {} },
       });
+      if (fixture?.events !== undefined) {
+        expect(await fixture.events()).toEqual([]);
+      }
+    });
+
+    it("lists only failing monitors in one bulk read", async () => {
+      const triggers = await store();
+      await triggers.saveMonitorState("healthy", { observed: { v: 1 } });
+      await triggers.transitionMonitor("broken", {
+        error: new Error("HTTP 502"),
+        kind: "fail",
+        stage: "poll",
+      });
+      const failures = await triggers.monitorFailures();
+      expect([...failures.keys()]).toEqual(["broken"]);
+      expect(failures.get("broken")).toMatchObject({
+        count: 1,
+        error: "HTTP 502",
+        stage: "poll",
+      });
     });
 
     it("applies concurrent failure transitions atomically without losing counts or replacing since", async () => {
-      const triggers = await store();
+      let tick = Date.parse("2026-11-15T12:00:00.000Z");
+      const triggers = await store(() => {
+        tick += 1000;
+        return tick;
+      });
       await Promise.all([
         triggers.transitionMonitor("m-race", {
-          at: "2026-11-15T12:00:01.000Z",
           error: new Error("err-1"),
           kind: "fail",
           stage: "poll",
         }),
         triggers.transitionMonitor("m-race", {
-          at: "2026-11-15T12:00:02.000Z",
           error: new Error("err-2"),
           kind: "fail",
           stage: "poll",
         }),
         triggers.transitionMonitor("m-race", {
-          at: "2026-11-15T12:00:03.000Z",
           error: new Error("err-3"),
           kind: "fail",
           stage: "poll",
@@ -169,9 +196,9 @@ export function describeTriggerStore(
     });
 
     it("preserves an unresolved poll failure across launch failure and retry until a good poll", async () => {
-      const triggers = await store();
+      let now = Date.parse("2026-11-15T12:00:00.000Z");
+      const triggers = await store(() => now);
       await triggers.transitionMonitor("m-mix", {
-        at: "2026-11-15T12:00:00.000Z",
         error: new Error("HTTP 503"),
         expectedObserved: {},
         kind: "fail",
@@ -179,8 +206,8 @@ export function describeTriggerStore(
         pending: { input: null, workflow: "repair" },
         stage: "poll",
       });
+      now = Date.parse("2026-11-15T12:01:00.000Z");
       await triggers.transitionMonitor("m-mix", {
-        at: "2026-11-15T12:01:00.000Z",
         error: new Error("launch refused"),
         kind: "fail",
         stage: "launch",
@@ -199,8 +226,8 @@ export function describeTriggerStore(
           since: "2026-11-15T12:00:00.000Z",
         },
       });
+      now = Date.parse("2026-11-15T12:02:00.000Z");
       await triggers.transitionMonitor("m-mix", {
-        at: "2026-11-15T12:02:00.000Z",
         kind: "launch-succeeded",
       });
       expect(await triggers.monitorState("m-mix")).toEqual({
@@ -211,9 +238,13 @@ export function describeTriggerStore(
           stage: "poll",
         },
         observed: { hash: "h-503" },
+        pollFailure: {
+          error: "HTTP 503",
+          since: "2026-11-15T12:00:00.000Z",
+        },
       });
+      now = Date.parse("2026-11-15T12:03:00.000Z");
       await triggers.transitionMonitor("m-mix", {
-        at: "2026-11-15T12:03:00.000Z",
         expectedObserved: { hash: "h-503" },
         kind: "poll-succeeded",
         observed: { hash: "h-200" },
@@ -233,6 +264,26 @@ export function describeTriggerStore(
           since: "2026-11-15T12:00:00.000Z",
           type: "monitor.recovered",
         });
+      }
+    });
+
+    it("clears a standalone launch failure quietly without emitting recovery", async () => {
+      const triggers = await store();
+      await triggers.transitionMonitor("m-standalone", {
+        error: new Error("launch refused"),
+        kind: "fail",
+        pending: { input: null, workflow: "ship" },
+        stage: "launch",
+      });
+      await triggers.transitionMonitor("m-standalone", {
+        kind: "launch-succeeded",
+      });
+      expect(await triggers.monitorState("m-standalone")).toEqual({
+        observed: {},
+      });
+      if (fixture?.events !== undefined) {
+        const events = await fixture.events();
+        expect(events.map((event) => event.type)).toEqual(["monitor.failed"]);
       }
     });
 
@@ -307,6 +358,7 @@ export function describeTriggerStore(
       const triggers = await store();
       await triggers.close();
       await expect(triggers.monitorState("m")).rejects.toThrow();
+      await expect(triggers.monitorFailures()).rejects.toThrow();
       await expect(triggers.forgetMonitor("m")).rejects.toThrow();
       await expect(triggers.schedules()).rejects.toThrow();
       await expect(

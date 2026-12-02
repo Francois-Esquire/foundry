@@ -57,6 +57,7 @@ async function serviceAt(
   return new AutomationService({
     registry: declared(declarations),
     store: await storeAt(state),
+    triggers: new MemoryTriggerStore(),
   });
 }
 
@@ -74,6 +75,7 @@ function loopEngine(
       return { id: "rn-loop", result: Promise.resolve(undefined) };
     },
     schedules: async () => await schedules(),
+    takeMonitorLaunch: () => undefined,
     triggers: new MemoryTriggerStore(),
   } as unknown as ScheduledEngine;
 }

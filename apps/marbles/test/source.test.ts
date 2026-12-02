@@ -16,6 +16,7 @@ import { DatabaseAutomationStore } from "~/database/automations";
 import { initializeDatabase } from "~/database/open";
 import { stateDatabase } from "~/layout";
 import { AutomationService } from "~/lib/automation";
+import { MemoryTriggerStore } from "~/lib/schedule/store";
 import { workspaceState } from "~/state/workspace";
 import { sourceFiles, sourceRoot } from "~/workspace/source";
 import { declared } from "./helpers/engine";
@@ -165,6 +166,7 @@ it("lists what agents created from the same triggers, and leaves the state root 
         database: opened.database,
         scope: workspaceState(state, root).id,
       }),
+      triggers: new MemoryTriggerStore(),
     });
     const owner = {
       agentId: "worker",
