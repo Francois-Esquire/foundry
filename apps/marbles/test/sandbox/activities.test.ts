@@ -1,11 +1,17 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { LanguageModelV4 } from "@ai-sdk/provider";
 import type {
   HarnessActivityEvent,
   HarnessSession,
 } from "@foundry/agents/harness";
+import { createDriverSession } from "@foundry/agents/harness";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
+import { Authorization } from "@foundry/authorization";
+import { MemoryAuthorizationStore } from "@foundry/authorization/store/memory";
+import { createClaudeCodeDriver } from "@foundry/models/providers/claude-code";
+import type { ClaudeCodeSettings } from "ai-sdk-provider-claude-code";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { DatabaseActivityStore } from "~/database/activities";
 import { initializeDatabase } from "~/database/open";
@@ -186,4 +192,241 @@ it("keeps identically named native children from separate sessions and runs dist
   await host.record({ ...event, sessionId: "session-2" }, source);
   await host.record(event, { ...source, runId: "run-2" });
   expect(host.list()).toHaveLength(3);
+});
+
+it("persists typed fields, preserves durable sandbox activities across crash recovery, and reconciles them on the next turn", async () => {
+  const root = await mkdtemp(join(tmpdir(), "marbles-activities-e2e-"));
+  roots.push(root);
+  const opened = await initializeDatabase(join(root, "marbles.db"));
+  onTestFinished(() => opened.close());
+  const sessionStore = new MemorySessionStore();
+  const makeStore = () =>
+    new DatabaseActivityStore({ database: opened.database, scope: "ws" });
+
+  const makeDriver = (
+    script: (settings: ClaudeCodeSettings) => Promise<void>
+  ) =>
+    createClaudeCodeDriver({
+      agentId: "reviewer",
+      createModel: (modelId, settings) => {
+        const model: LanguageModelV4 = {
+          doGenerate: () => Promise.reject(new Error("unused")),
+          async doStream() {
+            await script(settings);
+            return {
+              stream: new ReadableStream({
+                start(controller) {
+                  controller.enqueue({
+                    delta: "ok",
+                    id: "t-1",
+                    type: "text-delta",
+                  });
+                  controller.close();
+                },
+              }),
+            };
+          },
+          modelId,
+          provider: "claude-code",
+          specificationVersion: "v4",
+          supportedUrls: {},
+        };
+        return model;
+      },
+      cwd: root,
+      modelId: "sonnet",
+      spawnClaudeCodeProcess: () => {
+        throw new Error("unused");
+      },
+    });
+
+  const invokeHook = (
+    settings: ClaudeCodeSettings,
+    name: "PostToolUse" | "Stop",
+    data: Record<string, unknown>
+  ) => {
+    const callback = settings.hooks?.[name]?.[0]?.hooks[0] as
+      | ((payload: Record<string, unknown>) => Promise<unknown>)
+      | undefined;
+    if (callback === undefined) {
+      throw new Error(`Hook ${name} was not registered.`);
+    }
+    return callback(data);
+  };
+
+  const firstHost = new HarnessActivities({ store: makeStore() });
+  await firstHost.load();
+  const firstDriver = makeDriver(async (settings) => {
+    await invokeHook(settings, "PostToolUse", {
+      tool_input: {
+        command: "bun run dev",
+        description: "Dev server",
+        run_in_background: true,
+        timeout: 30_000,
+      },
+      tool_name: "Bash",
+      tool_response: { backgroundTaskId: "bash-1" },
+    });
+    await invokeHook(settings, "PostToolUse", {
+      tool_input: {
+        cron: "*/5 * * * *",
+        durable: true,
+        prompt: "Keep checking health",
+      },
+      tool_name: "CronCreate",
+      tool_response: {
+        durable: true,
+        id: "c-live",
+        nextFireAt: 1_900_000_000_000,
+      },
+    });
+    await invokeHook(settings, "PostToolUse", {
+      tool_input: {
+        cron: "0 * * * *",
+        durable: true,
+        prompt: "Hourly check that disappeared",
+      },
+      tool_name: "CronCreate",
+      tool_response: {
+        durable: true,
+        id: "c-gone",
+      },
+    });
+  });
+  const authorization = new Authorization({
+    store: new MemoryAuthorizationStore(),
+  });
+  const model = {
+    harness: "claude-code" as const,
+    id: "sonnet",
+    provider: "claude-code",
+  };
+  const profile = {
+    allowedTools: [],
+    disallowedTools: [],
+    maxSteps: 4,
+    mode: "scheduled" as const,
+    unresolved: "deny" as const,
+  };
+  const firstSession = firstHost.attach(
+    "session-1",
+    createDriverSession(
+      {
+        agentId: "reviewer",
+        authorization,
+        model,
+        onActivity: async (activity) => {
+          await firstHost.record(activity, source);
+        },
+        profile,
+        sessionId: "session-1",
+        store: sessionStore,
+      },
+      firstDriver
+    )
+  );
+  await firstSession.generate("turn 1");
+
+  const stored = await makeStore().load();
+  const byNative = (nativeId: string) =>
+    stored.find((item) => item.event.nativeId === nativeId)?.event;
+  expect(byNative("bash-1")).toMatchObject({
+    command: "bun run dev",
+    deadline: expect.any(Number),
+    lifetime: "session",
+    startedAt: expect.any(Number),
+  });
+  expect(byNative("c-live")).toMatchObject({
+    deadline: 1_900_000_000_000,
+    kind: "schedule",
+    lifetime: "sandbox",
+    prompt: "Keep checking health",
+    schedule: "*/5 * * * *",
+    status: "waiting",
+    stop: { available: false, reason: expect.any(String) },
+  });
+  const liveIdBeforeCrash = byNative("c-live")?.id;
+
+  const recoveredHost = new HarnessActivities({ store: makeStore() });
+  await recoveredHost.load();
+  await recoveredHost.record(
+    {
+      ...event,
+      id: "crashed-session-task",
+      lifetime: "session",
+      nativeId: "crashed-session-task",
+      revision: 1,
+      status: "running",
+      title: "In-flight session task",
+    },
+    source
+  );
+  const afterCrash = new HarnessActivities({ store: makeStore() });
+  await afterCrash.load();
+  expect(await afterCrash.closeOut(() => true)).toBe(1);
+
+  const listedAfterCloseOut = afterCrash.list();
+  const afterCloseOut = (nativeId: string) =>
+    listedAfterCloseOut.find((item) => item.event.nativeId === nativeId)?.event;
+  expect(afterCloseOut("crashed-session-task")).toMatchObject({
+    actions: [],
+    endedAt: expect.any(Number),
+    status: "failed",
+    stop: { available: false, reason: expect.any(String) },
+  });
+  expect(afterCloseOut("c-live")).toMatchObject({
+    actions: [],
+    status: "waiting",
+    stop: { available: false, reason: expect.any(String) },
+  });
+  expect(afterCloseOut("c-gone")).toMatchObject({
+    actions: [],
+    status: "waiting",
+    stop: { available: false, reason: expect.any(String) },
+  });
+
+  const secondDriver = makeDriver(async (settings) => {
+    await invokeHook(settings, "Stop", {
+      session_crons: [
+        {
+          id: "c-live",
+          prompt: "Keep checking health",
+          recurring: true,
+          schedule: "*/5 * * * *",
+        },
+      ],
+    });
+  });
+  const secondSession = afterCrash.attach(
+    "session-1",
+    createDriverSession(
+      {
+        agentId: "reviewer",
+        authorization,
+        model,
+        onActivity: async (activity) => {
+          await afterCrash.record(activity, source);
+        },
+        profile,
+        sessionId: "session-1",
+        store: sessionStore,
+      },
+      secondDriver
+    )
+  );
+  await secondSession.generate("turn 2");
+
+  const afterNextTurn = (nativeId: string) =>
+    afterCrash.list().find((item) => item.event.nativeId === nativeId)?.event;
+  expect(afterNextTurn("c-live")).toMatchObject({
+    id: liveIdBeforeCrash,
+    status: "waiting",
+  });
+  expect(afterNextTurn("c-gone")).toMatchObject({
+    actions: [],
+    endedAt: expect.any(Number),
+    status: "failed",
+    stop: { available: false, reason: expect.any(String) },
+    summary: "not reported by the harness on the next turn",
+  });
 });

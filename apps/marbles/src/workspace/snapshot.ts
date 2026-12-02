@@ -57,8 +57,12 @@ function attentionOf(
   return values.includes("question") ? "question" : undefined;
 }
 
-export function storedRunSnapshot(record: RunRecord, now: number): RunSnapshot {
-  return runSnapshot(record, now, { activities: [], feed: [], work: [] });
+export function storedRunSnapshot(
+  record: RunRecord,
+  now: number,
+  activities: readonly ActivityRecord[] = []
+): RunSnapshot {
+  return runSnapshot(record, now, { activities, feed: [], work: [] });
 }
 
 interface RunSurroundings {

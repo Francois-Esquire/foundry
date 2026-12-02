@@ -966,6 +966,18 @@ const COMMANDS: readonly Command[] = [
       canStopActivity(context.resolved.activity),
   },
   {
+    key: "k on an activity",
+    label: "stop unavailable",
+    section: "Run controls",
+    when: (context) =>
+      onDashboard(context) &&
+      context.resolved.kind === "activity" &&
+      (context.resolved.activity.status === "running" ||
+        context.resolved.activity.status === "waiting") &&
+      (ownedElsewhere(context.resolved.run) ||
+        !canStopActivity(context.resolved.activity)),
+  },
+  {
     help: "Pause or resume a trigger an agent created",
     key: "p on a trigger",
     keys: ["p"],

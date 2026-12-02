@@ -178,13 +178,21 @@ export function delegationTool(
           sessionId: id,
           store: settings.store,
         });
+        const startedAt = Date.now();
         const activity = {
           id,
           kind: "subagent" as const,
           lifetime: "session" as const,
+          prompt: task,
+          startedAt,
           title,
         };
-        await record({ ...activity, actions: ["stop"], status: "running" });
+        await record({
+          ...activity,
+          actions: ["stop"],
+          status: "running",
+          stop: { available: true },
+        });
         try {
           const session = await open({
             ...settings,
@@ -231,7 +239,10 @@ export function delegationTool(
           await finished.close?.();
           await record({
             ...activity,
+            actions: [],
+            endedAt: Date.now(),
             status: "complete",
+            stop: { available: false, reason: "Activity has already ended." },
             summary:
               "Child task completed. Full output is retained in its session.",
           });
@@ -239,7 +250,10 @@ export function delegationTool(
         } catch (error) {
           await record({
             ...activity,
+            actions: [],
+            endedAt: Date.now(),
             status: signal.aborted ? "cancelled" : "failed",
+            stop: { available: false, reason: "Activity has already ended." },
             summary: signal.aborted
               ? "Parent turn cancelled."
               : "Child task failed.",

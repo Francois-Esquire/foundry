@@ -2169,6 +2169,22 @@ describe("engine generations", () => {
       const holding = workspace.roll("hold1");
       await whenLogged(fixture, `hold1 ${String(first)}`);
       await switchFrom(fixture, first, 1);
+      const retiringSnapshot = await workspace.snapshot();
+      const retiringRun = retiringSnapshot.runs.find(
+        (run) => run.name === "hold1" && run.status === "running"
+      );
+      expect(retiringRun?.activities).toContainEqual(
+        expect.objectContaining({
+          actions: ["stop"],
+          command: "tail -f build.log",
+          id: "activity",
+          sessionId: "session",
+          startedAt: 1_700_000_000_000,
+          status: "running",
+          stop: { available: true },
+          title: "test",
+        })
+      );
       await workspace.actions.runs.stopActivity("session", "activity");
       expect(readFileSync(`${marker}.log`, "utf8")).toBe(
         `stop ${String(first)}\n`

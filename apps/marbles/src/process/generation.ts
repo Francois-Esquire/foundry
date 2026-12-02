@@ -12,6 +12,7 @@ import type {
   WorkspaceMethod,
 } from "~/process/protocol";
 import {
+  activityRecordsSchema,
   DAEMON_METHODS,
   GENERATION_METHODS,
   GENERATION_NOTIFICATIONS,
@@ -148,7 +149,10 @@ function call(
         p.enabled === true
       );
     case "snapshot":
-      return host.snapshot(liveRunsSchema.parse(p.live ?? []));
+      return host.snapshot(
+        liveRunsSchema.parse(p.live ?? []),
+        activityRecordsSchema.parse(p.activities ?? [])
+      );
     case "steer":
       return runs.steer(
         text(p.runId, "runId"),
@@ -417,7 +421,10 @@ async function main(): Promise<void> {
   const liveWork = async (raw: unknown): Promise<unknown> => {
     const { id } = workspaceIdSchema.parse(raw);
     const { engine } = workspaces().get(id);
-    return liveRuns(await engine.runs(), engine.scopes);
+    return {
+      activities: engine.activities.list(),
+      runs: liveRuns(await engine.runs(), engine.scopes),
+    };
   };
 
   const stop = (): Promise<void> => {

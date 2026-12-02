@@ -1,3 +1,4 @@
+import type { HarnessActivityStop } from "@foundry/core/agents";
 import type { DefinitionOptions } from "~/lib/definitions/inputs";
 import type { FeedEntrySnapshot } from "~/lib/feed/read";
 import type { RunRecord } from "~/lib/runs/records";
@@ -81,14 +82,20 @@ export interface HarnessActivitySnapshot {
   readonly actions?: readonly "stop"[];
   readonly agentId: string;
   readonly attention?: InputAttention;
+  readonly command?: string;
+  readonly deadline?: number;
+  readonly endedAt?: number;
   readonly harness: string;
   readonly id: string;
   readonly kind: "subagent" | "task" | "watch" | "schedule";
   readonly lifetime: "session" | "sandbox";
   readonly nativeId?: string;
   readonly parentId?: string;
+  readonly prompt?: string;
   readonly revision: number;
+  readonly schedule?: string;
   readonly sessionId: string;
+  readonly startedAt?: number;
   readonly status:
     | "running"
     | "waiting"
@@ -97,6 +104,7 @@ export interface HarnessActivitySnapshot {
     | "cancelled"
     | "unknown";
   readonly stepId?: string;
+  readonly stop?: HarnessActivityStop;
   readonly summary?: string;
   readonly title: string;
 }

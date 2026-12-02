@@ -3,6 +3,7 @@ import type { FeedEntrySnapshot } from "~/lib/feed/read";
 import type { RunRecord } from "~/lib/runs/records";
 import type { ReadonlyRunScopes } from "~/lib/runs/scope";
 import type { LiveWork } from "~/lib/runs/step-work";
+import type { ActivityRecord } from "~/lib/sandbox/activities";
 import type { LiveRun } from "~/model/dashboard";
 
 const MAX_DELEGATION_DEPTH = 8;
@@ -45,6 +46,47 @@ export function liveView(
     ],
     work,
   };
+}
+
+function activityRecordKey({ event, source }: ActivityRecord): string {
+  return JSON.stringify([source.runId, source.path, event.sessionId, event.id]);
+}
+
+function activityRank(record: ActivityRecord): number {
+  const { actions, status, stop } = record.event;
+  if (stop?.available === true || actions?.includes("stop")) {
+    return 3;
+  }
+  if (status === "running" || status === "waiting") {
+    return 2;
+  }
+  if (status !== "unknown") {
+    return 1;
+  }
+  return 0;
+}
+
+export function mergeActivities(
+  own: readonly ActivityRecord[],
+  elsewhere: readonly ActivityRecord[]
+): readonly ActivityRecord[] {
+  const merged = new Map<string, ActivityRecord>();
+  for (const record of own) {
+    merged.set(activityRecordKey(record), record);
+  }
+  for (const record of elsewhere) {
+    const key = activityRecordKey(record);
+    const kept = merged.get(key);
+    if (
+      kept === undefined ||
+      record.event.revision > kept.event.revision ||
+      (record.event.revision === kept.event.revision &&
+        activityRank(record) > activityRank(kept))
+    ) {
+      merged.set(key, record);
+    }
+  }
+  return [...merged.values()];
 }
 
 async function delegatingTurn(

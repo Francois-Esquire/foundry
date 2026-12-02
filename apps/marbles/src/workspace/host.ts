@@ -8,6 +8,7 @@ import { inputFromFields, SchemaError } from "~/lib/definitions/schema";
 import type { Engine } from "~/lib/engine";
 import type { FeedReader } from "~/lib/feed/read";
 import { runStoreEffect } from "~/lib/runs/records";
+import type { ActivityRecord } from "~/lib/sandbox/activities";
 import { rollSchedule } from "~/lib/schedule";
 import type { UsageRecords } from "~/lib/usage";
 import type {
@@ -25,7 +26,11 @@ import type { Workspace } from "~/state/workspace";
 import { BackgroundRuns } from "~/workspace/background-runs";
 import { Diagnostics, hostOutput } from "~/workspace/diagnostics";
 import { workspaceFeed } from "~/workspace/feed";
-import { liveView, questionOwners } from "~/workspace/live-work";
+import {
+  liveView,
+  mergeActivities,
+  questionOwners,
+} from "~/workspace/live-work";
 import { runSchedulesUntilStopped } from "~/workspace/loop";
 import type { OpenedWorkspace } from "~/workspace/open";
 import {
@@ -68,7 +73,10 @@ export interface WorkspaceHost extends WorkspaceConnection {
 }
 
 export interface GenerationHost extends WorkspaceHost {
-  snapshot(elsewhere?: readonly LiveRun[]): Promise<DashboardSnapshot>;
+  snapshot(
+    elsewhere?: readonly LiveRun[],
+    elsewhereActivities?: readonly ActivityRecord[]
+  ): Promise<DashboardSnapshot>;
 }
 
 class LaunchInputError extends Error {
@@ -510,17 +518,21 @@ function hosted(
         signal,
       }),
     setStatus,
-    async snapshot(elsewhere): Promise<DashboardSnapshot> {
+    async snapshot(elsewhere, elsewhereActivities): Promise<DashboardSnapshot> {
       const usage = await readUsage(engine, usageRead);
       const now = Date.now();
       const entries = await feed();
+      await activities.load();
       const { records, work } = liveView(
         await engine.runs(),
         engine.scopes,
         elsewhere
       );
       return dashboardSnapshot(records, {
-        activities: activities.list(),
+        activities: mergeActivities(
+          activities.list(),
+          elsewhereActivities ?? []
+        ),
         automationErrors: await automations.errors(),
         automations: await automations.list(),
         definitions: dispatches.definitions(),

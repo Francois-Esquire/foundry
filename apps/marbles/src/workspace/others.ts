@@ -1,4 +1,5 @@
 import { basename } from "node:path";
+import { DatabaseActivityStore } from "~/database/activities";
 import { asBusy } from "~/database/busy";
 import type { StoreDatabase } from "~/database/open";
 import { ALL_WORKSPACES, ResourceView } from "~/database/resources";
@@ -6,6 +7,7 @@ import type { ScheduleSnapshot } from "~/database/triggers";
 import { storedSchedules } from "~/database/triggers";
 import { WorkspaceRegistry } from "~/database/workspaces";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
+import type { ActivityRecord } from "~/lib/sandbox/activities";
 import type {
   OwnerWorkspace,
   RunSnapshot,
@@ -48,10 +50,29 @@ export function otherWorkspaces(
     );
     const ownerOf = (id: string): OwnerWorkspace =>
       owners.get(id) ?? { id, name: id };
+    const ownerActivities = new Map<string, readonly ActivityRecord[]>();
+    for (const owner of owners.values()) {
+      if (owner.id !== workspace) {
+        ownerActivities.set(
+          owner.id,
+          await new DatabaseActivityStore({
+            database,
+            scope: owner.id,
+          }).load()
+        );
+      }
+    }
     const runs = (await view.runs(RUNS))
       .filter(({ ref }) => ref.owner !== workspace)
       .map(({ ref, value }) =>
-        ownedElsewhere(storedRunSnapshot(value.record, now), ownerOf(ref.owner))
+        ownedElsewhere(
+          storedRunSnapshot(
+            value.record,
+            now,
+            ownerActivities.get(ref.owner) ?? []
+          ),
+          ownerOf(ref.owner)
+        )
       );
     const triggers: TriggerSnapshot[] = [];
     for (const owner of owners.values()) {
@@ -80,9 +101,28 @@ export function otherWorkspaces(
   };
 }
 
+const OTHER_WORKSPACE_STOP_REASON =
+  "Switch to this workspace to control its activities.";
+
 function ownedElsewhere(run: RunSnapshot, owner: OwnerWorkspace): RunSnapshot {
+  const activities = run.activities?.map((activity) =>
+    activity.status === "running" || activity.status === "waiting"
+      ? {
+          ...activity,
+          actions: [] as const,
+          stop:
+            activity.stop?.available === false
+              ? activity.stop
+              : {
+                  available: false as const,
+                  reason: OTHER_WORKSPACE_STOP_REASON,
+                },
+        }
+      : activity
+  );
   return {
     ...run,
+    ...(activities === undefined ? {} : { activities }),
     ...(run.logs === undefined
       ? {}
       : {
