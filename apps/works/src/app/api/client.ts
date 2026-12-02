@@ -22,14 +22,20 @@ function remoteConfig(): RemoteWorksConfig | undefined {
     }
   ).worksRemote;
   if (
-    typeof candidate?.url === "string" &&
-    candidate.url.length > 0 &&
-    typeof candidate.token === "string" &&
-    candidate.token.length > 0
+    typeof candidate?.url !== "string" ||
+    typeof candidate.token !== "string" ||
+    candidate.token.length === 0
   ) {
-    return candidate;
+    return undefined;
   }
-  return undefined;
+  const parsed = URL.parse(candidate.url);
+  if (
+    parsed === null ||
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:")
+  ) {
+    return undefined;
+  }
+  return { token: candidate.token, url: parsed.href };
 }
 
 function connectWorksClient(): WorksClient {

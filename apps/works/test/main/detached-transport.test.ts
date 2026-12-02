@@ -113,6 +113,12 @@ describe("Detached Works Control-Plane Transport and Remote Desktop Relay", () =
             token: "",
           })
         ).toThrow();
+        expect(() =>
+          createDetachedWorksFetchHandler({
+            context: { ...works.rpc, vault },
+            token: "bad-token ",
+          })
+        ).toThrow();
 
         const token = "detached-test-token-0123456789";
         const handler = createDetachedWorksFetchHandler({
@@ -121,6 +127,17 @@ describe("Detached Works Control-Plane Transport and Remote Desktop Relay", () =
           desktopRelay,
           token,
         });
+
+        const preflight = await handler(
+          new Request(`http://works.local${DETACHED_RPC_PREFIX}/vault/watch`, {
+            headers: { origin: "https://works.local" },
+            method: "OPTIONS",
+          })
+        );
+        expect(preflight.status).toBe(204);
+        expect(preflight.headers.get("access-control-allow-headers")).toContain(
+          "last-event-id"
+        );
 
         // Health endpoint reports desktop attachment status and respects CORS allowlist
         const health = await handler(
@@ -321,11 +338,12 @@ describe("Detached Works Control-Plane Transport and Remote Desktop Relay", () =
     connected2.close();
     detachHost2();
 
-    // Unexpected theme provider errors surface through onError instead of vanishing
+    // Unexpected theme provider errors surface through onError and detach waiting watchers
     const pair3 = createMemoryDesktopRelayPair();
     const providerError = Promise.withResolvers<unknown>();
     const detachHost3 = host.attach(pair3.host);
     onTestFinished(() => detachHost3());
+    const waitingTheme = host.theme.watch()[Symbol.asyncIterator]().next();
     const connected3 = connectRemoteDesktopClient(pair3.client, {
       handlers: {},
       onError: (error) => {
@@ -342,6 +360,10 @@ describe("Detached Works Control-Plane Transport and Remote Desktop Relay", () =
     await expect(providerError.promise).resolves.toMatchObject({
       message: "theme provider boom",
     });
+    await expect(waitingTheme).rejects.toMatchObject({
+      code: "desktop-unavailable",
+    });
+    expect(host.available()).toBe(false);
     connected3.close();
     detachHost3();
   });
@@ -356,11 +378,20 @@ describe("Detached Works Control-Plane Transport and Remote Desktop Relay", () =
       // Leave a real stale Unix socket behind before starting to verify clean recovery
       const staleOrigin = path.join(directory, "stale.sock");
       const staleServer = createNetServer();
-      await new Promise<void>((resolve) =>
-        staleServer.listen(staleOrigin, resolve)
-      );
-      await link(staleOrigin, socketPath);
-      await new Promise<void>((resolve) => staleServer.close(() => resolve()));
+      await new Promise<void>((resolve, reject) => {
+        staleServer.once("error", reject);
+        staleServer.listen(staleOrigin, () => {
+          staleServer.off("error", reject);
+          resolve();
+        });
+      });
+      try {
+        await link(staleOrigin, socketPath);
+      } finally {
+        await new Promise<void>((resolve) =>
+          staleServer.close(() => resolve())
+        );
+      }
 
       const printed: string[] = [];
       const daemon = await startWorksDaemon({
@@ -393,6 +424,13 @@ describe("Detached Works Control-Plane Transport and Remote Desktop Relay", () =
       await expect(
         udsFetch("http://works.local/health", { signal: preAborted.signal })
       ).rejects.toThrow("already cancelled");
+
+      // OPTIONS 204 returns a null-body Fetch Response over UDS instead of throwing
+      const optionsRes = await udsFetch("http://works.local/health", {
+        method: "OPTIONS",
+      });
+      expect(optionsRes.status).toBe(204);
+      expect(optionsRes.body).toBeNull();
 
       // Health endpoint reflects desktop attachment
       const healthBefore = await udsFetch("http://works.local/health");

@@ -154,7 +154,11 @@ export async function startWorksDaemon(
       ...(token === undefined ? {} : { token }),
     });
   } catch (error) {
-    desktopRelay.detach("Daemon startup failed");
+    try {
+      desktopRelay.detach("Daemon startup failed");
+    } catch {
+      // Preserve startup error while ensuring Works still closes cleanly.
+    }
     await works.close();
     throw error;
   }
@@ -162,8 +166,12 @@ export async function startWorksDaemon(
   return {
     address: server.address,
     async close(): Promise<void> {
-      desktopRelay.detach("Works daemon shutting down");
       const errors: unknown[] = [];
+      try {
+        desktopRelay.detach("Works daemon shutting down");
+      } catch (error) {
+        errors.push(error);
+      }
       try {
         await server.close();
       } catch (error) {

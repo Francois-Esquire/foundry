@@ -103,6 +103,7 @@ export class RemoteDesktopHost {
   readonly #pending = new Map<string, PendingCall>();
   readonly #themeListeners = new Set<() => void>();
   readonly #timeoutMs: number;
+  #lastDesktopThemeRevision: number | undefined;
   #latestTheme: ThemeSnapshot | undefined;
   #themeRevision = 0;
   #transport: RemoteDesktopTransport | undefined;
@@ -123,7 +124,14 @@ export class RemoteDesktopHost {
     method: "theme.adopt" | "theme.set",
     params: unknown
   ): Promise<ThemeSnapshot> {
+    const owner = this.#transport;
     const result = await this.call<unknown>(method, params);
+    if (this.#transport !== owner) {
+      throw new RemoteDesktopError(
+        "desktop-unavailable",
+        "Remote desktop client changed before the theme response was recorded"
+      );
+    }
     if (!isThemeSnapshot(result)) {
       throw new RemoteDesktopError(
         "protocol-error",
@@ -135,6 +143,17 @@ export class RemoteDesktopHost {
 
   #recordTheme(snapshot: ThemeSnapshot): ThemeSnapshot {
     const current = this.#latestTheme;
+    if (
+      this.#lastDesktopThemeRevision !== undefined &&
+      snapshot.revision < this.#lastDesktopThemeRevision
+    ) {
+      return Object.freeze({
+        effective: snapshot.effective,
+        mode: snapshot.mode,
+        revision: current?.revision ?? this.#themeRevision,
+      });
+    }
+    this.#lastDesktopThemeRevision = snapshot.revision;
     if (
       current !== undefined &&
       current.mode === snapshot.mode &&
@@ -246,6 +265,7 @@ export class RemoteDesktopHost {
   detach(reason = "Remote desktop client detached"): void {
     const previous = this.#transport;
     this.#transport = undefined;
+    this.#lastDesktopThemeRevision = undefined;
     this.#latestTheme = undefined;
     this.#unsubFrame?.();
     this.#unsubFrame = undefined;
@@ -409,14 +429,50 @@ export function connectRemoteDesktopClient(
 ): { close(): void } {
   const controller = new AbortController();
   let closed = false;
+  let unsubFrame: () => void = () => undefined;
+  let unsubClose: () => void = () => undefined;
 
-  const unsubFrame = transport.onFrame((frame) => {
+  const close = (reason = "Desktop client closed") => {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    controller.abort();
+    unsubFrame();
+    unsubClose();
+    try {
+      transport.send({ kind: "detach", reason });
+    } catch {
+      // Transport may already be closed.
+    }
+    try {
+      transport.close(reason);
+    } catch {
+      // Best-effort close on broken transport.
+    }
+  };
+
+  const sendFrame = (frame: RemoteDesktopFrame): boolean => {
+    if (closed) {
+      return false;
+    }
+    try {
+      transport.send(frame);
+      return true;
+    } catch (error) {
+      client.onError?.(error);
+      close("Failed to send frame to remote desktop host");
+      return false;
+    }
+  };
+
+  unsubFrame = transport.onFrame((frame) => {
     if (frame.kind !== "request" || closed) {
       return;
     }
     const handler = resolveClientHandler(client, frame.method);
     if (!handler) {
-      transport.send({
+      sendFrame({
         code: "desktop-unavailable",
         id: frame.id,
         kind: "response",
@@ -426,88 +482,73 @@ export function connectRemoteDesktopClient(
       return;
     }
     Promise.resolve()
-      .then(() => handler(frame.params, controller.signal))
+      .then(() => {
+        if (closed) {
+          return;
+        }
+        return handler(frame.params, controller.signal);
+      })
       .then(
         (result) => {
-          if (!closed) {
-            transport.send({
-              id: frame.id,
-              kind: "response",
-              ok: true,
-              result,
-            });
-          }
+          sendFrame({
+            id: frame.id,
+            kind: "response",
+            ok: true,
+            result,
+          });
         },
         (error: unknown) => {
-          if (!closed) {
-            const code =
-              error instanceof RemoteDesktopError
-                ? error.code
-                : "provider-failure";
-            const message =
-              error instanceof Error ? error.message : String(error);
-            transport.send({
-              code,
-              id: frame.id,
-              kind: "response",
-              message,
-              ok: false,
-            });
-          }
+          const code =
+            error instanceof RemoteDesktopError
+              ? error.code
+              : "provider-failure";
+          const message =
+            error instanceof Error ? error.message : String(error);
+          sendFrame({
+            code,
+            id: frame.id,
+            kind: "response",
+            message,
+            ok: false,
+          });
         }
       );
   });
 
   const { theme } = client;
   if (theme) {
+    const failTheme = (error: unknown) => {
+      if (closed || controller.signal.aborted) {
+        return;
+      }
+      client.onError?.(error);
+      close("Remote desktop theme provider failed");
+    };
     const pumpTheme = async () => {
       try {
         for await (const snapshot of theme.watch(controller.signal)) {
-          if (closed) {
+          if (!sendFrame({ kind: "theme.snapshot", snapshot })) {
             break;
           }
-          transport.send({ kind: "theme.snapshot", snapshot });
         }
       } catch (error) {
-        if (closed || controller.signal.aborted) {
-          return;
-        }
-        client.onError?.(error);
+        failTheme(error);
       }
     };
-    pumpTheme().catch((error: unknown) => {
-      if (!(closed || controller.signal.aborted)) {
-        client.onError?.(error);
-      }
-    });
+    pumpTheme().catch(failTheme);
   }
 
-  const close = () => {
-    if (closed) {
-      return;
-    }
-    closed = true;
-    controller.abort();
-    unsubFrame();
-    try {
-      transport.send({ kind: "detach", reason: "Desktop client closed" });
-    } catch {
-      // Transport may already be closed.
-    }
-    transport.close("Desktop client closed");
-  };
-
-  const unsubClose = transport.onClose(() => {
+  unsubClose = transport.onClose(() => {
     if (!closed) {
       closed = true;
       controller.abort();
       unsubFrame();
+      unsubClose();
     }
   });
 
   return {
     close: () => {
-      unsubClose();
       close();
     },
   };

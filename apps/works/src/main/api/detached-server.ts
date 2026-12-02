@@ -65,9 +65,13 @@ function errorCode(error: unknown): string | undefined {
     : undefined;
 }
 
+const HEADER_SAFE_TOKEN = /^[!-~]+$/;
+
 function assertNonEmptyToken(token: string): void {
-  if (token.length === 0) {
-    throw new Error("Detached Works server token must not be empty");
+  if (!HEADER_SAFE_TOKEN.test(token)) {
+    throw new Error(
+      "Detached Works server token must be non-empty header-safe ASCII without whitespace"
+    );
   }
 }
 
@@ -100,7 +104,8 @@ function corsHeaders(
     return {};
   }
   return {
-    "access-control-allow-headers": "authorization, content-type",
+    "access-control-allow-headers":
+      "authorization, content-type, last-event-id",
     "access-control-allow-methods": "GET, POST, OPTIONS",
     "access-control-allow-origin": origin,
     vary: "origin",

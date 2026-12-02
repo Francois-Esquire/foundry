@@ -44,6 +44,12 @@ function abortReason(signal: AbortSignal): unknown {
   );
 }
 
+function isNullBodyResponse(method: string, status: number): boolean {
+  return (
+    method === "HEAD" || status === 204 || status === 205 || status === 304
+  );
+}
+
 export function createUnixSocketFetch(socketPath: string): typeof fetch {
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input, init);
@@ -76,12 +82,37 @@ export function createUnixSocketFetch(socketPath: string): typeof fetch {
         },
         (res) => {
           const responseHeaders = toFetchHeaders(res.headers);
+          const status = res.statusCode ?? 200;
+          const statusText = res.statusMessage ?? "";
+          if (isNullBodyResponse(request.method, status)) {
+            request.signal.removeEventListener("abort", onAbort);
+            res.resume();
+            try {
+              resolve(
+                new Response(null, {
+                  headers: responseHeaders,
+                  status,
+                  statusText,
+                })
+              );
+            } catch (error) {
+              res.destroy();
+              reject(error);
+            }
+            return;
+          }
+
           let settled = false;
           const stream = new ReadableStream<Uint8Array>({
             cancel() {
               settled = true;
               request.signal.removeEventListener("abort", onAbort);
               res.destroy();
+            },
+            pull() {
+              if (!settled) {
+                res.resume();
+              }
             },
             start(controller) {
               const finishClose = () => {
@@ -104,6 +135,9 @@ export function createUnixSocketFetch(socketPath: string): typeof fetch {
               res.on("data", (chunk: Buffer) => {
                 if (!settled) {
                   controller.enqueue(new Uint8Array(chunk));
+                  if ((controller.desiredSize ?? 0) <= 0) {
+                    res.pause();
+                  }
                 }
               });
               res.on("end", finishClose);
@@ -121,13 +155,20 @@ export function createUnixSocketFetch(socketPath: string): typeof fetch {
               });
             },
           });
-          resolve(
-            new Response(stream, {
-              headers: responseHeaders,
-              status: res.statusCode ?? 200,
-              statusText: res.statusMessage ?? "",
-            })
-          );
+          try {
+            resolve(
+              new Response(stream, {
+                headers: responseHeaders,
+                status,
+                statusText,
+              })
+            );
+          } catch (error) {
+            settled = true;
+            request.signal.removeEventListener("abort", onAbort);
+            res.destroy();
+            reject(error);
+          }
         }
       );
 
