@@ -88,17 +88,26 @@ export function describeTriggerStore(
     it("keeps a monitor's state whole, and its pending launch until it is cleared", async () => {
       const triggers = await store();
       expect(await triggers.monitorState("m")).toBeUndefined();
+      const failure = {
+        count: 2,
+        error: "HTTP 503 from https://example.test",
+        since: "2026-11-01T00:00:00.000Z",
+        stage: "poll" as const,
+      };
       await triggers.saveMonitorState("m", {
+        failure,
         observed: { files: { "a.md": "hash" } },
         pending: { input: { task: "a" }, workflow: "ship" },
       });
       expect(await triggers.monitorState("m")).toEqual({
+        failure,
         observed: { files: { "a.md": "hash" } },
         pending: { input: { task: "a" }, workflow: "ship" },
       });
       await triggers.clearPendingLaunch("m");
       await triggers.clearPendingLaunch("never-seen");
       expect(await triggers.monitorState("m")).toEqual({
+        failure,
         observed: { files: { "a.md": "hash" } },
       });
       expect(await triggers.monitorState("never-seen")).toBeUndefined();

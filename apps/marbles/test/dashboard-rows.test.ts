@@ -67,6 +67,31 @@ describe("triggerRows", () => {
       status: { label: "failed", tone: "error" },
     });
   });
+
+  it("shows a failing monitor's stage, since, and error in its detail", () => {
+    const [row] = triggerRows([
+      {
+        description: "http https://example.test",
+        failure: {
+          count: 2,
+          error: "HTTP 503 from https://example.test",
+          since: "2026-09-10T01:15:00.000Z",
+          stage: "poll",
+        },
+        id: "health",
+        kind: "monitor",
+        name: "https://example.test",
+        next: "Today at 17:00",
+        status: "failed",
+        targetId: "health",
+      },
+    ]);
+    expect(row).toMatchObject({
+      detail:
+        "poll failed since 2026-09-10T01:15:00.000Z: HTTP 503 from https://example.test",
+      status: { label: "failed", tone: "error" },
+    });
+  });
 });
 
 describe("definitionRows", () => {

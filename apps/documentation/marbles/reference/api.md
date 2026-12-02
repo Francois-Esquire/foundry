@@ -43,7 +43,7 @@ import {
 | `step` | `step(name?).describe(text).input(s).output(s).config(c).do(fn)` | One piece of work. |
 | `workflow` | `workflow(name?, tree)`, `workflow(name?, () => tree)`, `workflow(name?).input(s).do(fn)` | A named tree of steps and nested workflows. |
 | `schedule` | `schedule(target).at(slot)` or `.every(interval)` | Runs a step or workflow on a clock. |
-| `monitor` | `monitor(source).name?(key).request?(init).every?(interval).do(fn)` | Runs when files or an HTTP response change. |
+| `monitor` | `monitor(source).name?(key).request?(init).strict?().every?(interval).do(fn)` | Runs when files or an HTTP response change. |
 | `defineConfig` | `export default defineConfig({ pools, pool })` | Pool limits and routing for this source file. |
 
 Steps, workflows, and triggers register as modules load. Exports are optional
@@ -720,10 +720,14 @@ monitor("https://tracker.example.com/latest")
 - **`.request(init)`** is for an HTTP source only (a glob throws at load):
   a `RequestInit` without `signal`, or a function returning one, sync or
   async, called at every poll. It is never part of the key, the stored
-  state, `list`, or the feed. A `401` or `403` fails the
-  poll and logs the status and the URL, never what was sent; any other
-  status is a reading, so a move to `404` or `500` is a change. A network
-  error fails the poll and keeps the last state.
+  state, `list`, or the feed. A `304` means no change, not a failure. Any
+  other non-ok status fails the poll; `401` and `403` skip the handler and
+  log the status and URL, never what was sent, while other bad statuses still
+  run the handler with the response unless **`.strict()`** is set (HTTP
+  sources only), which skips the handler on any bad status. Poll, handler, and
+  launch failures are recorded on the monitor's stored state (`stage`,
+  `error`, `since`, `count`), shown in `marbles status`, the MCP workspace
+  view, and the dashboard trigger row, and cleared on the next good poll.
 - **A handler that returns a locked node starts it**, attributed to the
   monitor: `ship({}, { task })` or `nightly({})`. Return a childless lock of a
   named definition. A bare definition is ignored; `undefined` launches

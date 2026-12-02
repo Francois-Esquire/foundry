@@ -33,6 +33,8 @@ import type { TriggerStore } from "~/lib/schedule/store";
 import { MemoryTriggerStore } from "~/lib/schedule/store";
 import { createLog, type Log } from "~/lib/shared/log";
 import { isRecord, NotStorableError } from "~/state/json";
+import { triggerRows } from "~/tui/state/dashboard-rows";
+import { hostWorkspace } from "~/workspace/host";
 
 import { declared, startEngine, testEngine } from "./helpers/engine";
 import { bindLaunch, launch } from "./helpers/launch";
@@ -45,6 +47,7 @@ const CADENCE_PATTERN = /cadence/;
 const KEY_PATTERN = /^[a-z0-9-]+-[0-9a-f]{6}$/;
 const WRAP_PATTERN = /wrap it in a named workflow/;
 const REQUEST_PATTERN = /only an http or https source sends a request/;
+const STRICT_PATTERN = /only an http or https source can be strict/;
 
 const catalogues: LocalWorkspaces[] = [];
 
@@ -459,10 +462,17 @@ describe("files detector", () => {
     await expect(
       rollSchedule(engine, schedule, { print: () => undefined })
     ).rejects.toThrow();
-    expect((await hosted.triggers.monitorState(key))?.pending).toBeUndefined();
+    const afterFailure = await hosted.triggers.monitorState(key);
+    expect(afterFailure?.pending).toBeUndefined();
+    expect(afterFailure?.failure).toMatchObject({
+      count: 1,
+      stage: "launch",
+    });
+    expect(afterFailure?.failure?.error).toContain("gone");
     await expect(
       rollSchedule(engine, schedule, { print: () => undefined })
     ).resolves.toEqual({ value: { changed: true } });
+    expect((await hosted.triggers.monitorState(key))?.failure).toBeUndefined();
     await engine.stop();
   });
 
@@ -504,11 +514,13 @@ describe("files detector", () => {
       rollSchedule(engine, schedule, { print: () => undefined })
     ).rejects.toThrow("not yet");
     expect(await hosted.triggers.monitorState(key)).toMatchObject({
+      failure: { count: 1, error: "not yet", stage: "launch" },
       pending: { workflow: "flaky" },
     });
     await expect(
       rollSchedule(engine, schedule, { print: () => undefined })
     ).resolves.toEqual({ value: "shipped" });
+    expect((await hosted.triggers.monitorState(key))?.failure).toBeUndefined();
     expect(handled).toBe(1);
     expect(bodies).toEqual(["shipped"]);
     await engine.stop();
@@ -527,6 +539,41 @@ describe("files detector", () => {
     const [key] = [...collected.monitors.keys()] as [string];
     const detect = declared(collected).definitions.get(key) as AnyDefinition;
     await expect(launch(detect)).rejects.toThrow(WRAP_PATTERN);
+  });
+
+  it("records file poll and handler failures and clears them on the next good poll", async () => {
+    const root = temporaryDirectory("marbles-mon-");
+    writeFileSync(join(root, "a.md"), "one\n");
+    hostIn(root);
+    let attempts = 0;
+    const detect = detectorIn("m", spec, () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new Error("handler boom");
+      }
+    });
+
+    await expect(detect({})).rejects.toThrow("handler boom");
+    const first = (await hosted.triggers.monitorState("m"))?.failure;
+    expect(first).toMatchObject({
+      count: 1,
+      error: "handler boom",
+      stage: "handler",
+    });
+
+    rmSync(root, { force: true, recursive: true });
+    await expect(detect({})).rejects.toThrow();
+    const second = (await hosted.triggers.monitorState("m"))?.failure;
+    expect(second).toMatchObject({
+      count: 2,
+      since: first?.since,
+      stage: "poll",
+    });
+
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, "a.md"), "one\n");
+    await expect(detect({})).resolves.toEqual({ changed: true });
+    expect((await hosted.triggers.monitorState("m"))?.failure).toBeUndefined();
   });
 });
 
@@ -588,7 +635,7 @@ describe("http detector", () => {
     });
   });
 
-  it("logs a failed poll and keeps the last state", async () => {
+  it("records a failed poll, keeps the last state, and clears on the next good poll", async () => {
     const { fetch } = stub([
       json("a"),
       json("denied", 401),
@@ -603,13 +650,30 @@ describe("http detector", () => {
     const detect = detectorIn("r", spec, handler, { fetch });
 
     await detect({});
-    await expect(detect({})).resolves.toEqual({ changed: false });
-    await expect(detect({})).resolves.toEqual({ changed: false });
+    await expect(detect({})).rejects.toThrow(
+      "HTTP 401 from https://example.test; check the credentials its request sends"
+    );
+    const first = (await hosted.triggers.monitorState("r"))?.failure;
+    expect(first).toMatchObject({
+      count: 1,
+      error:
+        "HTTP 401 from https://example.test; check the credentials its request sends",
+      stage: "poll",
+    });
+    await expect(detect({})).rejects.toThrow("offline");
+    const second = (await hosted.triggers.monitorState("r"))?.failure;
+    expect(second).toMatchObject({
+      count: 2,
+      error: "offline",
+      since: first?.since,
+      stage: "poll",
+    });
     expect(lines).toEqual([
       "[monitor] r poll failed: Error: HTTP 401 from https://example.test; check the credentials its request sends",
       "[monitor] r poll failed: Error: offline",
     ]);
     await expect(detect({})).resolves.toEqual({ changed: false });
+    expect((await hosted.triggers.monitorState("r"))?.failure).toBeUndefined();
     expect(changes).toHaveLength(1);
   });
 
@@ -668,7 +732,7 @@ describe("http detector", () => {
     await hosted.triggers.close();
   });
 
-  it("sees a move to an error status as a change, with its real status", async () => {
+  it("records a bad status as a failure while still running the handler, and clears on recovery", async () => {
     const { fetch } = stub([
       json("a"),
       json("a", 500),
@@ -681,12 +745,57 @@ describe("http detector", () => {
     const detect = detectorIn("r", spec, handler, { fetch });
 
     await detect({});
-    await expect(detect({})).resolves.toEqual({ changed: true });
+    await expect(detect({})).rejects.toThrow(
+      "HTTP 500 from https://example.test"
+    );
     expect(changes[1]).toMatchObject({ current: "a", status: 500 });
     expect(contexts[1]?.response?.status).toBe(500);
-    await expect(detect({})).resolves.toEqual({ changed: false });
+    const first = (await hosted.triggers.monitorState("r"))?.failure;
+    expect(first).toMatchObject({
+      count: 1,
+      error: "HTTP 500 from https://example.test",
+      stage: "poll",
+    });
+    await expect(detect({})).rejects.toThrow(
+      "HTTP 500 from https://example.test"
+    );
+    expect(changes).toHaveLength(2);
+    expect((await hosted.triggers.monitorState("r"))?.failure).toMatchObject({
+      count: 2,
+      since: first?.since,
+      stage: "poll",
+    });
     await expect(detect({})).resolves.toEqual({ changed: true });
     expect(changes[2]).toMatchObject({ status: 200 });
+    expect((await hosted.triggers.monitorState("r"))?.failure).toBeUndefined();
+  });
+
+  it("skips the handler on a bad status when strict, and treats 304 as no change", async () => {
+    const { fetch } = stub([
+      json("a"),
+      json("down", 503),
+      () => new Response(null, { status: 304 }),
+      json("a"),
+    ]);
+    const spec: MonitorSpec = { kind: "http", url: "https://example.test" };
+    hostIn("/nowhere");
+    const { changes, handler } = recorder();
+    const detect = detectorIn("r", spec, handler, { fetch, strict: true });
+
+    await expect(detect({})).resolves.toEqual({ changed: true });
+    await expect(detect({})).rejects.toThrow(
+      "HTTP 503 from https://example.test"
+    );
+    expect(changes).toHaveLength(1);
+    expect((await hosted.triggers.monitorState("r"))?.failure).toMatchObject({
+      count: 1,
+      error: "HTTP 503 from https://example.test",
+      stage: "poll",
+    });
+    await expect(detect({})).resolves.toEqual({ changed: false });
+    expect((await hosted.triggers.monitorState("r"))?.failure).toBeUndefined();
+    await expect(detect({})).resolves.toEqual({ changed: false });
+    expect(changes).toHaveLength(1);
   });
 
   it("sends the monitor's request, calling a function at every poll", async () => {
@@ -894,5 +1003,54 @@ describe("monitor factory", () => {
       monitor("https://example.test/b").do(handler),
     ]);
     expect([...plain.monitors.keys()]).toEqual([sent?.key]);
+  });
+
+  it("takes strict only for an http source", () => {
+    expect(() => monitor("*.md").strict()).toThrow(STRICT_PATTERN);
+    const strictMonitor = monitor("https://example.test/health")
+      .strict()
+      .do(handler);
+    expect(strictMonitor.strict).toBe(true);
+  });
+
+  it("exposes a failing monitor on host describe and dashboard snapshot", async () => {
+    const root = temporaryDirectory("marbles-mon-host-");
+    const state = temporaryDirectory("marbles-mon-host-state-");
+    const artifacts = temporaryDirectory("marbles-mon-host-artifacts-");
+    writeFileSync(join(root, "a.md"), "one\n");
+    const source = join(root, "marbles.ts");
+    writeFileSync(
+      source,
+      `import { monitor } from "@foundry.sh/marbles";
+export const broken = monitor("*.md").name("broken").do(() => {
+  throw new Error("handler exploded");
+});
+`
+    );
+    const host = await hostWorkspace({ artifacts, source, state });
+    try {
+      await expect(host.roll("broken")).rejects.toThrow("handler exploded");
+      const described = await host.describe();
+      const [describedMonitor] = described.monitors;
+      expect(describedMonitor?.failure).toMatchObject({
+        count: 1,
+        error: "handler exploded",
+        stage: "handler",
+      });
+      const snapshot = await host.snapshot();
+      const trigger = snapshot.triggers.find((item) => item.id === "broken");
+      expect(trigger?.status).toBe("failed");
+      expect(trigger?.failure).toMatchObject({
+        count: 1,
+        error: "handler exploded",
+        stage: "handler",
+      });
+      const [row] = triggerRows(trigger ? [trigger] : []);
+      expect(row?.detail).toBe(
+        `handler failed since ${trigger?.failure?.since ?? ""}: handler exploded`
+      );
+    } finally {
+      await host.close();
+    }
   });
 });

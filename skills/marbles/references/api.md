@@ -352,10 +352,11 @@ export const docsWatch = monitor("docs/**/*.md")
     if (files?.modified.length) return release(); // returning a childless locked node launches it
   });
 
-// HTTP monitor (fires when response hash or non-2xx status changes)
+// HTTP monitor (non-ok statuses fail the poll; 304 is no change; add .strict() to skip the handler on bad status)
 export const apiWatch = monitor("https://status.example.com/health")
   .name("api-health")
   .request(async () => ({ headers: { Authorization: `Bearer ${process.env.TOKEN}` } }))
+  .strict()
   .every("5m")
   .do(({ change, response }) => {
     if (change.kind === "http" && response?.status !== 200) {

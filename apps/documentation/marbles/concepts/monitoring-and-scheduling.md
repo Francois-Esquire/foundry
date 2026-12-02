@@ -99,8 +99,12 @@ when nothing relevant changed; filter them in the handler, as the
 `.request(init)` supplies request options or a function evaluated on every
 poll. A function can read the current token from the environment. Request
 options are not included in the monitor key or stored observation. Network
-errors and `401`/`403` fail the poll; other error statuses are observations
-the handler can inspect. Dry execution still performs monitor I/O.
+errors and non-ok HTTP statuses fail the poll (`304` counts as no change, not
+a failure); by default the handler still runs with the response on non-auth
+error statuses, while `.strict()` skips the handler on any bad status. Failures
+in the poll, handler, or launch stage are recorded on the monitor's state
+(stage, error, since, and consecutive count) and cleared on the next good poll.
+Dry execution still performs monitor I/O.
 
 ## Launch work from a change
 

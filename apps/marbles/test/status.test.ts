@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { Sessions } from "@foundry/agents/session";
 import { Tasks } from "@foundry/tasks";
 import { describe, expect, it } from "vitest";
+import { workspaceLines } from "~/cli/format/status";
 import { GenerationRecords } from "~/database/generations";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseRecoveryLog } from "~/database/recoveries";
@@ -344,6 +345,47 @@ describe("readStatus", () => {
     });
     expect(workspaces[0]?.schedules.map((s) => [s.name, s.lastStatus])).toEqual(
       [["guides", "complete"]]
+    );
+  });
+
+  it("reads and formats a failing monitor's stage, error, count, and since", async () => {
+    const { state } = await layout();
+    const failure = {
+      count: 3,
+      error: "HTTP 503 from https://example.test",
+      since: "2026-09-10T01:15:00.000Z",
+      stage: "poll" as const,
+    };
+    await seedSchedules(state, "ws1", [
+      {
+        key: "health",
+        kind: "monitor",
+        last: { outcome: "failed", settledAt: "2026-09-10T01:20:00.000Z" },
+        nextDue: "2026-09-10T01:25:00.000Z",
+        owner: null,
+      },
+    ]);
+    const database = await initializeDatabase(stateDatabase(state));
+    try {
+      await database.database.insert(marblesMonitorStates).values({
+        failure,
+        key: "health",
+        observed: {},
+        scope: "ws1",
+      });
+    } finally {
+      database.close();
+    }
+
+    const [workspace] = (await readStatus(state)).workspaces;
+    const monitor = workspace?.schedules.find(
+      (entry) => entry.key === "health"
+    );
+    expect(monitor?.failure).toEqual(failure);
+    const lines = workspace ? workspaceLines(workspace) : [];
+    expect(lines).toContain("health monitor  [failing ×3]");
+    expect(lines).toContain(
+      "  poll failed since 2026-09-10T01:15:00.000Z: HTTP 503 from https://example.test"
     );
   });
 });
