@@ -85,5 +85,5 @@ input values or output.
 **Thread block**:
 One piece of a tool's content shown in a thread: text, media (image, video,
 audio or file) or named data a renderer can be registered for. Blocks are
-built in the dashboard from the tool result the session stores, once the
-turn has saved it; the run output holds none.
+built in the dashboard from the tool result the session stores, which a
+turn saves as each of its steps ends; the run output holds none.

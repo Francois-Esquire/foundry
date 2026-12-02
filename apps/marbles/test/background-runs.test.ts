@@ -3,6 +3,7 @@ import { realpathSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, resolve as resolvePath } from "node:path";
+import { MemorySessionStore } from "@foundry/agents/store/memory";
 import { Models } from "@foundry/models";
 import { run, step } from "@foundry.sh/marbles";
 import { simulateReadableStream } from "ai";
@@ -237,12 +238,18 @@ it("rejects missing agents and unsupported native turn limits before dispatch", 
   });
 });
 
-it("runs multiple model/tool steps and stops at maxTurns", async () => {
+it("runs multiple model/tool steps, keeping each step in the session as it ends, and stops at maxTurns", async () => {
   let calls = 0;
+  const secondStep = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
   const model = new MockLanguageModelV4({
-    doStream: () => {
+    doStream: async () => {
       calls += 1;
-      return Promise.resolve({
+      if (calls === 2) {
+        secondStep.resolve();
+        await release.promise;
+      }
+      return {
         stream: simulateReadableStream({
           chunks: [
             {
@@ -266,9 +273,10 @@ it("runs multiple model/tool steps and stops at maxTurns", async () => {
             },
           ],
         }),
-      });
+      };
     },
   });
+  const sessions = new MemorySessionStore();
   const models = new Models({
     providers: [
       {
@@ -279,13 +287,29 @@ it("runs multiple model/tool steps and stops at maxTurns", async () => {
       },
     ],
   });
-  const jobs = await dispatches({ models });
+  const jobs = await dispatches({ models, sessions });
   const started = await jobs.start({
     maxTurns: 3,
     model: "test",
     prompt: "Keep listing tasks",
     provider: "network",
   });
+  await secondStep.promise;
+  const kept = await sessions.listMessages(
+    sessionOf(await jobs.get(started.runId)).id
+  );
+  expect(
+    kept.map((message) => [
+      message.role,
+      message.status,
+      message.parts.map((part) => part.type),
+    ]),
+    "the first step is in the session while the turn still runs"
+  ).toEqual([
+    ["user", "complete", ["text"]],
+    ["assistant", "streaming", ["tool_call", "tool_result"]],
+  ]);
+  release.resolve();
   await vi.waitFor(async () =>
     expect((await jobs.get(started.runId)).status).toBe("completed")
   );
