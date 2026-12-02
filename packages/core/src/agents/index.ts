@@ -3,8 +3,19 @@
 export type {
   HarnessActivity,
   HarnessActivityEvent,
+  HarnessActivityObservationOptions,
+  HarnessActivityPopulationSnapshot,
   HarnessActivityStop,
   HarnessToolEvent,
+} from "./activity";
+export {
+  ACTIVITY_ENDED_STOP_REASON,
+  ACTIVITY_UNKNOWN_STOP_REASON,
+  canStopHarnessActivity,
+  deriveActivityActions,
+  isActivityActiveStatus,
+  isActivityTerminalStatus,
+  stopUnavailable,
 } from "./activity";
 export type { AgentPresetIdentity, AgentSource, AgentSpec } from "./agent";
 export type {

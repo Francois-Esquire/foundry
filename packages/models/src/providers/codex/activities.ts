@@ -1,15 +1,73 @@
-import type { HarnessActivity } from "@foundry/core/agents";
+import {
+  canStopHarnessActivity,
+  type HarnessActivity,
+  isActivityTerminalStatus,
+  stopUnavailable,
+} from "@foundry/core/agents";
 import {
   type ActivityStatus,
   activityStatus,
   createNativeActivities,
-  isTerminalStatus,
-  stopUnavailable,
+  type NativeActivityUpdate,
 } from "../harness/native-activity";
 import { record } from "../harness/payload";
 import type { DriverRun } from "../harness/tool-report";
 
-const CODEX_AGENT_STATUS: Record<string, ActivityStatus> = {
+type CodexCollabAgentTool =
+  | "spawnAgent"
+  | "sendInput"
+  | "resumeAgent"
+  | "wait"
+  | "closeAgent"
+  | "sendMessage"
+  | "followupTask"
+  | "interruptAgent"
+  | "listAgents";
+
+type CodexCollabAgentStatus =
+  | "pendingInit"
+  | "running"
+  | "interrupted"
+  | "completed"
+  | "errored"
+  | "shutdown"
+  | "notFound";
+
+interface CodexCollabAgentState {
+  readonly message?: string | null;
+  readonly status?: CodexCollabAgentStatus;
+}
+
+interface CodexCollabAgentToolCallItem {
+  readonly agentsStates?: Readonly<
+    Record<string, CodexCollabAgentState | undefined>
+  >;
+  readonly id?: string;
+  readonly prompt?: string | null;
+  readonly receiverThreadIds?: readonly unknown[];
+  readonly senderThreadId?: string;
+  readonly status?: "inProgress" | "completed" | "failed" | "interrupted";
+  readonly tool?: CodexCollabAgentTool;
+  readonly type: "collabAgentToolCall";
+}
+
+interface CodexThreadMetadata {
+  readonly agentNickname?: string | null;
+  readonly agentRole?: string | null;
+  readonly createdAt?: number;
+  readonly id?: string;
+  readonly name?: string | null;
+  readonly preview?: string;
+}
+
+interface CodexTurnPayload {
+  readonly completedAt?: number | null;
+  readonly id?: string;
+  readonly startedAt?: number | null;
+  readonly status?: "completed" | "interrupted" | "failed" | "inProgress";
+}
+
+const CODEX_AGENT_STATUS: Record<CodexCollabAgentStatus, ActivityStatus> = {
   completed: "complete",
   errored: "failed",
   interrupted: "waiting",
@@ -19,7 +77,10 @@ const CODEX_AGENT_STATUS: Record<string, ActivityStatus> = {
   shutdown: "cancelled",
 };
 
-const CODEX_TURN_STATUS: Record<string, ActivityStatus> = {
+const CODEX_TURN_STATUS: Record<
+  NonNullable<CodexTurnPayload["status"]>,
+  ActivityStatus
+> = {
   completed: "complete",
   failed: "failed",
   inProgress: "running",
@@ -45,7 +106,7 @@ export function createCodexActivities(
 
   const publishCollabChild = async (
     child: string,
-    state: Record<string, unknown>,
+    state: CodexCollabAgentState,
     context: {
       readonly derivedTitle: string | undefined;
       readonly parentId: string | undefined;
@@ -56,15 +117,13 @@ export function createCodexActivities(
     const title = pickTitle(existing?.title, context.derivedTitle);
     const status = activityStatus(state.status, CODEX_AGENT_STATUS);
     const keepStop =
-      state.status === "running" &&
-      existing?.actions?.includes("stop") === true;
+      state.status === "running" && canStopHarnessActivity(existing);
     await ledger.publish(child, {
-      ...(keepStop ? {} : { actions: [] }),
       kind: "subagent",
       ...(context.parentId ? { parentId: context.parentId } : {}),
       ...(context.prompt ? { prompt: context.prompt } : {}),
       status,
-      ...(keepStop || isTerminalStatus(status)
+      ...(keepStop || isActivityTerminalStatus(status)
         ? {}
         : { stop: stopUnavailable(CODEX_NO_ACTIVE_TURN_REASON) }),
       ...(typeof state.message === "string" ? { summary: state.message } : {}),
@@ -76,35 +135,43 @@ export function createCodexActivities(
   return {
     close: () => ledger.close(CODEX_CLOSED_REASON),
     id: ledger.id,
-    async item(item: Record<string, unknown>) {
-      if (item.type !== "collabAgentToolCall") {
+    async item(rawItem: Record<string, unknown>) {
+      if (rawItem.type !== "collabAgentToolCall") {
         return [];
       }
-      const states = record(item.agentsStates);
+      const item = rawItem as unknown as CodexCollabAgentToolCallItem;
+      const states = record(item.agentsStates) as Record<
+        string,
+        CodexCollabAgentState | undefined
+      >;
       const receivers = Array.isArray(item.receiverThreadIds)
         ? item.receiverThreadIds
         : [];
       const children = new Set([...receivers, ...Object.keys(states)]);
+      const isSpawn = item.tool === "spawnAgent";
       const parentId =
-        item.tool === "spawnAgent" &&
+        isSpawn &&
         typeof item.senderThreadId === "string" &&
         ledger.has(item.senderThreadId)
           ? ledger.id(item.senderThreadId)
           : undefined;
-      const prompt = nonEmpty(item.prompt);
-      const derivedTitle =
-        nonEmpty(item.description) ?? titleFromPrompt(prompt);
+      const prompt = isSpawn ? nonEmpty(item.prompt) : undefined;
+      const derivedTitle = titleFromPrompt(prompt);
       const ids: string[] = [];
       for (const child of children) {
         if (typeof child !== "string") {
           continue;
         }
         if (
-          await publishCollabChild(child, record(states[child]), {
-            derivedTitle,
-            parentId,
-            prompt,
-          })
+          await publishCollabChild(
+            child,
+            record(states[child]) as CodexCollabAgentState,
+            {
+              derivedTitle,
+              parentId,
+              prompt,
+            }
+          )
         ) {
           ids.push(child);
         }
@@ -113,7 +180,8 @@ export function createCodexActivities(
     },
     setRun: ledger.setRun,
     taskId: ledger.taskId,
-    async thread(threadId: string, thread: Record<string, unknown>) {
+    async thread(threadId: string, rawThread: Record<string, unknown>) {
+      const thread = rawThread as CodexThreadMetadata;
       const existing = ledger.get(threadId);
       const explicitName = nonEmpty(thread.name);
       const prompt = nonEmpty(thread.preview);
@@ -146,9 +214,10 @@ export function createCodexActivities(
     },
     async turn(
       threadId: string,
-      turn: Record<string, unknown>,
+      rawTurn: Record<string, unknown>,
       controllable = false
     ) {
+      const turn = rawTurn as CodexTurnPayload;
       const existing = ledger.get(threadId);
       const status = activityStatus(turn.status, CODEX_TURN_STATUS);
       const canStop = controllable && turn.status === "inProgress";
@@ -162,8 +231,7 @@ export function createCodexActivities(
       }
       const endedAt = epochMs(turn.completedAt);
       const stop = codexTurnStop(canStop, status);
-      const update: Partial<HarnessActivity> = {
-        actions: canStop ? ["stop"] : [],
+      const update: NativeActivityUpdate = {
         kind: "subagent",
         ...(startedAt === undefined ? {} : { startedAt }),
         ...(endedAt === undefined ? {} : { endedAt }),
@@ -183,7 +251,7 @@ function codexTurnStop(
   if (canStop) {
     return { available: true };
   }
-  if (isTerminalStatus(status)) {
+  if (isActivityTerminalStatus(status)) {
     return undefined;
   }
   return stopUnavailable(CODEX_NO_ACTIVE_TURN_REASON);

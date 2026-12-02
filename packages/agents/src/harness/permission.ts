@@ -23,11 +23,32 @@ import type { HarnessAuthoritySettings } from "./harness-session";
 import { applyHarnessProfile } from "./permission-profile";
 import { deriveInvocationId } from "./tool-compiler";
 
-const SECRET_ASSIGNMENT =
-  /\b(api[_-]?key|token|password|passwd|secret|authorization)(["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)/gi;
-const BEARER = /\bBearer\s+[^\s"']+/gi;
+const SECRET_VALUE =
+  "(?:\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|[^\\s,;'\"`]+)";
+const SECRET_FLAG_VALUE =
+  "(?:\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|(?!--)[^\\s,;'\"`]+)";
+const SECRET_TERM =
+  "(?:api[_-]?key|access[_-]?key|private[_-]?key|secret[_-]?key|signing[_-]?key|auth[_-]?key|token|password|passwd|passphrase|secret|credential|credentials|authorization)";
+const SECRET_IDENTIFIER = `(?:[A-Za-z0-9_-]*${SECRET_TERM}[A-Za-z0-9_-]*|(?:[A-Za-z0-9_-]+[_-])?key(?:[_-][A-Za-z0-9_-]+)?)`;
+const AUTH_HEADER_QUOTED =
+  /(["'])(\s*(?:proxy-)?authorization\s*:\s*)(?:\\.|(?!\1)[^\\])*\1/gi;
+const AUTH_HEADER_UNQUOTED =
+  /(\b(?:proxy-)?authorization\s*:\s*)(?:(?:bearer|basic|digest|token)\s+)?[^\s,;'"`]+/gi;
+const AUTH_SCHEME = /\b(Bearer|Basic|Digest)\s+[^\s,;'"`]+/gi;
 const URL_CREDENTIALS = /(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi;
+const USER_PASSWORD_FLAG =
+  /(^|[\s;|&(])(-u|--user)(\s+|=)[^\s:'"`]+:[^\s'"`]+/gi;
+const SECRET_FLAG = new RegExp(
+  `(^|[\\s;|&(])(--?${SECRET_IDENTIFIER})(\\s+)${SECRET_FLAG_VALUE}`,
+  "gi"
+);
+const SECRET_ASSIGNMENT = new RegExp(
+  `(^|[^A-Za-z0-9_])((?:--)?${SECRET_IDENTIFIER})(["']?\\s*[:=]\\s*)${SECRET_VALUE}`,
+  "gi"
+);
 const MAX_SUMMARY = 240;
+const MAX_DETAIL = 2000;
+const TRUNCATION_MARKER = "… [truncated]";
 
 export function summarizeHarnessInput(input: unknown): string {
   if (typeof input === "string") {
@@ -45,10 +66,18 @@ export function summarizeHarnessInput(input: unknown): string {
   return redactHarnessSummary(`fields: ${keys.join(", ")}`);
 }
 
-export function redactHarnessSummary(
-  summary: string,
-  maxLength = MAX_SUMMARY
-): string {
+function redactSecrets(text: string): string {
+  return text
+    .replace(AUTH_HEADER_QUOTED, "$1$2[redacted]$1")
+    .replace(AUTH_HEADER_UNQUOTED, "$1[redacted]")
+    .replace(AUTH_SCHEME, "$1 [redacted]")
+    .replace(URL_CREDENTIALS, "$1[redacted]@")
+    .replace(USER_PASSWORD_FLAG, "$1$2$3[redacted]")
+    .replace(SECRET_FLAG, "$1$2$3[redacted]")
+    .replace(SECRET_ASSIGNMENT, "$1$2$3[redacted]");
+}
+
+function assertMaxLength(maxLength: number): void {
   if (
     maxLength !== Number.POSITIVE_INFINITY &&
     (!Number.isSafeInteger(maxLength) || maxLength < 1)
@@ -57,11 +86,29 @@ export function redactHarnessSummary(
       "Harness summary length must be a positive safe integer or Infinity."
     );
   }
-  return summary
-    .replace(BEARER, "Bearer [redacted]")
-    .replace(SECRET_ASSIGNMENT, "$1$2[redacted]")
-    .replace(URL_CREDENTIALS, "$1[redacted]@")
-    .slice(0, maxLength);
+}
+
+export function redactHarnessSummary(
+  summary: string,
+  maxLength = MAX_SUMMARY
+): string {
+  assertMaxLength(maxLength);
+  return redactSecrets(summary).slice(0, maxLength);
+}
+
+export function redactHarnessDetail(
+  detail: string,
+  maxLength = MAX_DETAIL
+): string {
+  assertMaxLength(maxLength);
+  const redacted = redactSecrets(detail);
+  if (redacted.length <= maxLength) {
+    return redacted;
+  }
+  if (maxLength <= TRUNCATION_MARKER.length) {
+    return TRUNCATION_MARKER.slice(0, maxLength);
+  }
+  return `${redacted.slice(0, maxLength - TRUNCATION_MARKER.length)}${TRUNCATION_MARKER}`;
 }
 
 function capabilityFor(

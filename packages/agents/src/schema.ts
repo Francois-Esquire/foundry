@@ -29,12 +29,12 @@ const providerOptionsSchema = z.record(
 const toolEffectLocationSchema = z.enum(["runtime", "host", "executor"]);
 export type ToolEffectLocation = z.infer<typeof toolEffectLocationSchema>;
 
-const harnessActivityStopSchema = z.discriminatedUnion("available", [
+export const harnessActivityStopSchema = z.discriminatedUnion("available", [
   z.object({ available: z.literal(true) }),
   z.object({ available: z.literal(false), reason: z.string() }),
 ]);
 
-const harnessActivitySchema = z.object({
+export const harnessActivitySchema = z.object({
   actions: z.array(z.literal("stop")).readonly().optional(),
   command: z.string().optional(),
   deadline: epochMs.optional(),
@@ -61,7 +61,7 @@ const harnessActivitySchema = z.object({
 });
 type HarnessActivity = z.infer<typeof harnessActivitySchema>;
 
-const harnessActivityEventSchema = harnessActivitySchema.extend({
+export const harnessActivityEventSchema = harnessActivitySchema.extend({
   agentId: z.string(),
   harness: z.string(),
   revision: z.int().positive(),

@@ -4,6 +4,9 @@ export type {
   DeferredQuestionRequest,
   HarnessActivity,
   HarnessActivityEvent,
+  HarnessActivityObservationOptions,
+  HarnessActivityPopulationSnapshot,
+  HarnessActivityStop,
   HarnessCapabilities,
   HarnessPermissionCallback,
   HarnessPermissionProfile,
@@ -25,6 +28,15 @@ export {
   SessionExpiredError,
   validateHarnessProfile,
 } from "@foundry/core/agents";
+export {
+  harnessActivityEventSchema,
+  harnessActivitySchema,
+  harnessActivityStopSchema,
+} from "../schema";
+export type {
+  HarnessActivityRecorder,
+  RecordHarnessActivityOptions,
+} from "./activity";
 export {
   createHarnessActivityRecorder,
   reduceHarnessActivities,
@@ -61,6 +73,7 @@ export type {
 } from "./part-policy";
 export {
   createHarnessPermission,
+  redactHarnessDetail,
   redactHarnessSummary,
   resolveHarnessApproval,
   summarizeHarnessInput,

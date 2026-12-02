@@ -1,13 +1,70 @@
-import type { HarnessActivity } from "@foundry/core/agents";
+import type {
+  AgentInput,
+  AgentOutput,
+  BashInput,
+  BashOutput,
+  CronCreateInput,
+  CronCreateOutput,
+  CronDeleteInput,
+  CronDeleteOutput,
+  MonitorInput,
+  MonitorOutput,
+  ScheduleWakeupInput,
+  ScheduleWakeupOutput,
+  TaskStopInput,
+  TaskStopOutput,
+} from "@anthropic-ai/claude-agent-sdk/sdk-tools";
+import {
+  type HarnessActivity,
+  isActivityActiveStatus,
+  stopUnavailable,
+} from "@foundry/core/agents";
+import type {
+  SDKMessage,
+  SDKTaskNotificationMessage,
+  SDKTaskProgressMessage,
+  SDKTaskStartedMessage,
+  SDKTaskUpdatedMessage,
+  SessionCronSummary,
+  StopHookInput,
+  SubagentStartHookInput,
+  SubagentStopHookInput,
+} from "ai-sdk-provider-claude-code";
 import {
   type ActivityStatus,
   activityStatus,
   createNativeActivities,
-  isActiveStatus,
-  stopUnavailable,
 } from "../harness/native-activity";
 import { record } from "../harness/payload";
 import type { DriverRun } from "../harness/tool-report";
+
+type BackgroundTasksChangedMessage = Extract<
+  SDKMessage,
+  { type: "system"; subtype: "background_tasks_changed" }
+>;
+type BackgroundTasksChangedEntry =
+  BackgroundTasksChangedMessage["tasks"][number];
+type HookBackgroundTaskSummary = NonNullable<
+  StopHookInput["background_tasks"]
+>[number];
+type ClaudeTaskMessage =
+  | SDKTaskNotificationMessage
+  | SDKTaskProgressMessage
+  | SDKTaskStartedMessage
+  | SDKTaskUpdatedMessage;
+type ClaudeActivityHookInput =
+  | Partial<StopHookInput>
+  | Partial<SubagentStartHookInput>
+  | Partial<SubagentStopHookInput>;
+type ClaudeCompletedAgentOutput = Partial<
+  Extract<AgentOutput, { status: "completed" }>
+> & { status: "completed" };
+type ClaudeAsyncAgentOutput = Partial<
+  Extract<AgentOutput, { status: "async_launched" }>
+> & { status: "async_launched" };
+type ClaudeAgentLaunchOutput =
+  | ClaudeCompletedAgentOutput
+  | ClaudeAsyncAgentOutput;
 
 const CLAUDE_TASK_STATUS: Record<string, ActivityStatus> = {
   completed: "complete",
@@ -19,12 +76,15 @@ const CLAUDE_TASK_STATUS: Record<string, ActivityStatus> = {
   stopped: "cancelled",
 };
 
+const CLAUDE_BACKGROUND_POPULATION = "background-tasks";
+const CLAUDE_SESSION_CRON_POPULATION = "session-crons";
 const CLAUDE_SCHEDULE_STOP_REASON =
   "Claude Code does not expose a control to stop native schedules.";
 const CLAUDE_TURN_ENDED_REASON = "Claude Code turn is no longer active.";
 const CLAUDE_CLOSED_REASON = "Claude Code session is closed.";
 const CLAUDE_SUBAGENT_STOPPED_REASON = "Subagent is no longer running.";
 const SCHEDULE_WAKEUP_KEY = "schedule-wakeup";
+const SDK_CLIP_MARKER = "… [+";
 
 export type ClaudeActivities = ReturnType<typeof createClaudeActivities>;
 
@@ -38,150 +98,143 @@ export function createClaudeActivities(
     clock
   );
   const ambientTasks = new Set<string>();
-  const foregroundTasks = new Set<string>();
+  const wakeupCronIds = new Set<string>();
 
-  const reconcileBackground = async (liveIds: ReadonlySet<string>) => {
-    const entries = [...ledger.entries()];
-    for (const [nativeKey, activity] of entries) {
-      if (
-        !isActiveStatus(activity.status) ||
-        activity.kind === "schedule" ||
-        foregroundTasks.has(nativeKey) ||
-        liveIds.has(nativeKey)
-      ) {
-        continue;
-      }
-      await ledger.publish(nativeKey, {
-        actions: [],
-        endedAt: ledger.now(),
-        status: "complete",
-      });
-    }
-  };
-
-  const backgroundTasksChanged = async (data: Record<string, unknown>) => {
-    if (!Array.isArray(data.tasks)) {
+  const publishBackgroundEntry = async (
+    value: unknown,
+    liveKeys: Set<string>
+  ) => {
+    const entry = record(value) as Partial<BackgroundTasksChangedEntry>;
+    if (typeof entry.task_id !== "string") {
       return;
     }
-    const liveIds = new Set<string>();
-    for (const value of data.tasks) {
-      const entry = record(value);
-      if (typeof entry.task_id !== "string") {
-        continue;
-      }
-      if (entry.ambient === true || ambientTasks.has(entry.task_id)) {
-        ambientTasks.add(entry.task_id);
-        continue;
-      }
-      foregroundTasks.delete(entry.task_id);
-      liveIds.add(entry.task_id);
-      const existing = ledger.get(entry.task_id);
-      const kind = claudeTaskKind(
-        entry.task_type,
-        entry.subagent_type,
-        existing?.kind
-      );
-      await ledger.publish(entry.task_id, {
-        actions: ["stop"],
-        kind,
+    if (entry.ambient === true || ambientTasks.has(entry.task_id)) {
+      ambientTasks.add(entry.task_id);
+      return;
+    }
+    liveKeys.add(entry.task_id);
+    const existing = ledger.get(entry.task_id);
+    const title = nonEmpty(entry.description);
+    const executionOrder = nonEmpty(entry.run_id);
+    await ledger.publish(
+      entry.task_id,
+      {
+        kind: claudeTaskKind(
+          entry.task_type,
+          entry.subagent_type,
+          existing?.kind
+        ),
         ...(typeof entry.parent_task_id === "string"
           ? { parentId: ledger.id(entry.parent_task_id) }
           : {}),
         status: existing?.status === "waiting" ? "waiting" : "running",
         stop: { available: true },
-        ...(nonEmpty(entry.description)
-          ? { title: nonEmpty(entry.description) }
-          : {}),
-      });
+        ...(title ? { title } : {}),
+      },
+      {
+        ...(executionOrder === undefined ? {} : { executionOrder }),
+        population: CLAUDE_BACKGROUND_POPULATION,
+      }
+    );
+  };
+
+  const backgroundTasksChanged = async (
+    data: Partial<BackgroundTasksChangedMessage>
+  ) => {
+    if (!Array.isArray(data.tasks)) {
+      return;
     }
-    await reconcileBackground(liveIds);
+    const liveKeys = new Set<string>();
+    for (const value of data.tasks) {
+      await publishBackgroundEntry(value, liveKeys);
+    }
+    await ledger.snapshot(CLAUDE_BACKGROUND_POPULATION, liveKeys);
   };
 
   const publishHookBackgroundTask = async (
     value: unknown,
-    liveIds: Set<string>
+    liveKeys: Set<string>
   ) => {
-    const entry = record(value);
+    const entry = record(value) as Partial<HookBackgroundTaskSummary>;
     if (typeof entry.id !== "string" || ambientTasks.has(entry.id)) {
       return;
     }
-    foregroundTasks.delete(entry.id);
     const existing = ledger.get(entry.id);
     const status =
       typeof entry.status === "string"
         ? activityStatus(entry.status, CLAUDE_TASK_STATUS)
         : (existing?.status ?? "running");
-    const active = isActiveStatus(status);
+    const active = isActivityActiveStatus(status);
     if (active) {
-      liveIds.add(entry.id);
+      liveKeys.add(entry.id);
     }
     const command = nonEmpty(entry.command);
     const title = nonEmpty(entry.description);
-    await ledger.publish(entry.id, {
-      actions: active ? ["stop"] : [],
-      ...(command ? { command } : {}),
-      kind: claudeTaskKind(entry.type, entry.agent_type, existing?.kind),
-      status,
-      ...(active ? { stop: { available: true } } : {}),
-      ...(title ? { title } : {}),
-    });
+    await ledger.publish(
+      entry.id,
+      {
+        ...(command ? { command } : {}),
+        kind: claudeTaskKind(entry.type, entry.agent_type, existing?.kind),
+        status,
+        ...(active ? { stop: { available: true } } : {}),
+        ...(title ? { title } : {}),
+      },
+      active ? { population: CLAUDE_BACKGROUND_POPULATION } : undefined
+    );
   };
 
-  const hookBackgroundTasks = async (data: Record<string, unknown>) => {
-    if (!Array.isArray(data.background_tasks)) {
+  const hookBackgroundTasks = async (data: ClaudeActivityHookInput) => {
+    if (!("background_tasks" in data && Array.isArray(data.background_tasks))) {
       return;
     }
-    const liveIds = new Set<string>();
+    const liveKeys = new Set<string>();
     for (const value of data.background_tasks) {
-      await publishHookBackgroundTask(value, liveIds);
+      await publishHookBackgroundTask(value, liveKeys);
     }
-    await reconcileBackground(liveIds);
+    await ledger.snapshot(CLAUDE_BACKGROUND_POPULATION, liveKeys);
+  };
+
+  const resolveCronKey = (cron: Partial<SessionCronSummary>): string => {
+    const cronId = String(cron.id);
+    if (wakeupCronIds.has(cronId)) {
+      return SCHEDULE_WAKEUP_KEY;
+    }
+    const directKey = `cron:${cronId}`;
+    if (
+      !ledger.has(directKey) &&
+      matchesPendingWakeup(ledger.get(SCHEDULE_WAKEUP_KEY), cron)
+    ) {
+      wakeupCronIds.add(cronId);
+      return SCHEDULE_WAKEUP_KEY;
+    }
+    return directKey;
   };
 
   const publishSessionCron = async (value: unknown, liveKeys: Set<string>) => {
-    const cron = record(value);
-    const schedule = nonEmpty(cron.schedule) ?? nonEmpty(cron.cron);
+    const cron = record(value) as Partial<SessionCronSummary>;
+    const schedule = nonEmpty(cron.schedule);
     if (typeof cron.id !== "string" || schedule === undefined) {
       return;
     }
-    const key = `cron:${cron.id}`;
-    liveKeys.add(key);
+    const key = resolveCronKey(cron);
     const existing = ledger.get(key);
-    const prompt = nonEmpty(cron.prompt);
-    await ledger.publish(key, {
-      actions: [],
-      kind: "schedule",
-      lifetime:
-        cron.durable === true ? "sandbox" : (existing?.lifetime ?? "session"),
-      nativeId: cron.id,
-      ...(prompt ? { prompt } : {}),
-      schedule,
-      status: "waiting",
-      stop: stopUnavailable(CLAUDE_SCHEDULE_STOP_REASON),
-      summary:
-        cron.recurring === true
-          ? "Recurring native session schedule"
-          : "Native session wakeup",
-      title: existing?.title ?? schedule,
-    });
-  };
-
-  const reconcileSessionCrons = async (liveKeys: ReadonlySet<string>) => {
-    for (const [nativeKey, activity] of [...ledger.entries()]) {
-      if (
-        activity.kind === "schedule" &&
-        activity.lifetime === "session" &&
-        isActiveStatus(activity.status) &&
-        nativeKey.startsWith("cron:") &&
-        !liveKeys.has(nativeKey)
-      ) {
-        await ledger.publish(nativeKey, {
-          actions: [],
-          endedAt: ledger.now(),
-          status: "complete",
-        });
-      }
+    const durable = existing?.lifetime === "sandbox";
+    if (!durable) {
+      liveKeys.add(key);
     }
+    const update = buildSessionCronUpdate(
+      cron,
+      cron.id,
+      schedule,
+      key === SCHEDULE_WAKEUP_KEY,
+      durable,
+      existing
+    );
+    await ledger.publish(
+      key,
+      update,
+      durable ? undefined : { population: CLAUDE_SESSION_CRON_POPULATION }
+    );
   };
 
   const schedules = async (data: Record<string, unknown>) => {
@@ -192,42 +245,35 @@ export function createClaudeActivities(
     for (const value of data.session_crons) {
       await publishSessionCron(value, liveKeys);
     }
-    await reconcileSessionCrons(liveKeys);
+    await ledger.snapshot(CLAUDE_SESSION_CRON_POPULATION, liveKeys);
   };
 
   const agentTool = async (data: Record<string, unknown>) => {
-    const output = record(data.tool_response);
-    const input = record(data.tool_input);
-    if (
-      !["Agent", "Task"].includes(String(data.tool_name)) ||
-      typeof output.agentId !== "string"
-    ) {
+    const parsed = parseAgentToolEvent(data, ambientTasks);
+    if (parsed === undefined) {
       return;
     }
-    if (ambientTasks.has(output.agentId)) {
-      return;
-    }
-    if (!["completed", "async_launched"].includes(String(output.status))) {
-      return;
-    }
-    const completed = output.status === "completed";
-    const title = nonEmpty(output.agentType) ?? nonEmpty(input.description);
-    await ledger.publish(output.agentId, {
-      actions: completed ? [] : ["stop"],
-      kind: "subagent",
-      ...(typeof data.agent_id === "string"
-        ? { parentId: ledger.id(data.agent_id) }
-        : {}),
-      ...(nonEmpty(input.prompt) ? { prompt: nonEmpty(input.prompt) } : {}),
-      status: completed ? "complete" : "running",
-      ...(completed ? {} : { stop: { available: true } }),
-      ...(title ? { title } : {}),
-    });
+    await ledger.publish(
+      parsed.agentId,
+      {
+        kind: "subagent",
+        ...(typeof data.agent_id === "string"
+          ? { parentId: ledger.id(data.agent_id) }
+          : {}),
+        ...(parsed.prompt ? { prompt: parsed.prompt } : {}),
+        status: parsed.completed ? "complete" : "running",
+        ...(parsed.completed ? {} : { stop: { available: true } }),
+        ...(parsed.title ? { title: parsed.title } : {}),
+      },
+      parsed.completed
+        ? undefined
+        : { population: CLAUDE_BACKGROUND_POPULATION }
+    );
   };
 
   const bashTool = async (
-    input: Record<string, unknown>,
-    output: Record<string, unknown>
+    input: Partial<BashInput>,
+    output: Partial<BashOutput>
   ) => {
     if (typeof output.backgroundTaskId !== "string") {
       return;
@@ -239,20 +285,23 @@ export function createClaudeActivities(
     const title =
       nonEmpty(input.description) ?? command ?? "Background command";
     const timeout = positiveNumber(input.timeout);
-    await ledger.publish(output.backgroundTaskId, {
-      actions: ["stop"],
-      ...(command ? { command } : {}),
-      ...(timeout === undefined ? {} : { deadline: ledger.now() + timeout }),
-      kind: "task",
-      status: "running",
-      stop: { available: true },
-      title,
-    });
+    await ledger.publish(
+      output.backgroundTaskId,
+      {
+        ...(command ? { command } : {}),
+        ...(timeout === undefined ? {} : { deadline: ledger.now() + timeout }),
+        kind: "task",
+        status: "running",
+        stop: { available: true },
+        title,
+      },
+      { population: CLAUDE_BACKGROUND_POPULATION }
+    );
   };
 
   const monitorTool = async (
-    input: Record<string, unknown>,
-    output: Record<string, unknown>
+    input: Partial<MonitorInput>,
+    output: Partial<MonitorOutput>
   ) => {
     if (typeof output.taskId !== "string") {
       return;
@@ -264,72 +313,85 @@ export function createClaudeActivities(
     const timeoutMs =
       positiveNumber(output.timeoutMs) ?? positiveNumber(input.timeout_ms);
     const deadline =
-      output.persistent !== true &&
-      input.persistent !== true &&
-      timeoutMs !== undefined
+      output.persistent !== true && timeoutMs !== undefined
         ? ledger.now() + timeoutMs
         : undefined;
-    await ledger.publish(output.taskId, {
-      actions: ["stop"],
-      ...(command ? { command } : {}),
-      ...(deadline === undefined ? {} : { deadline }),
-      kind: "watch",
-      status: "running",
-      stop: { available: true },
-      title: nonEmpty(input.description) ?? "Native monitor",
-    });
+    await ledger.publish(
+      output.taskId,
+      {
+        ...(command ? { command } : {}),
+        ...(deadline === undefined ? {} : { deadline }),
+        kind: "watch",
+        status: "running",
+        stop: { available: true },
+        title: nonEmpty(input.description) ?? "Native monitor",
+      },
+      { population: CLAUDE_BACKGROUND_POPULATION }
+    );
   };
 
   const cronCreateTool = async (
-    input: Record<string, unknown>,
-    output: Record<string, unknown>
+    input: Partial<CronCreateInput>,
+    output: Partial<CronCreateOutput>
   ) => {
     if (typeof output.id !== "string") {
       return;
     }
+    const durable = output.durable === true;
     const schedule = nonEmpty(input.cron);
     const prompt = nonEmpty(input.prompt);
     const deadline = positiveNumber(output.nextFireAt);
-    await ledger.publish(`cron:${output.id}`, {
-      actions: [],
-      ...(deadline === undefined ? {} : { deadline }),
-      kind: "schedule",
-      lifetime:
-        output.durable === true || input.durable === true
-          ? "sandbox"
-          : "session",
-      nativeId: output.id,
-      ...(prompt ? { prompt } : {}),
-      ...(schedule ? { schedule } : {}),
-      status: "waiting",
-      stop: stopUnavailable(CLAUDE_SCHEDULE_STOP_REASON),
-      title: nonEmpty(output.humanSchedule) ?? schedule ?? "Native schedule",
-    });
+    await ledger.publish(
+      `cron:${output.id}`,
+      {
+        ...(deadline === undefined ? {} : { deadline }),
+        kind: "schedule",
+        lifetime: durable ? "sandbox" : "session",
+        nativeId: output.id,
+        ...(prompt ? { prompt } : {}),
+        ...(schedule ? { schedule } : {}),
+        status: "waiting",
+        stop: stopUnavailable(CLAUDE_SCHEDULE_STOP_REASON),
+        title: nonEmpty(output.humanSchedule) ?? schedule ?? "Native schedule",
+      },
+      durable ? undefined : { population: CLAUDE_SESSION_CRON_POPULATION }
+    );
   };
 
   const cronDeleteTool = async (
-    input: Record<string, unknown>,
-    output: Record<string, unknown>
+    input: Partial<CronDeleteInput>,
+    output: Partial<CronDeleteOutput>
   ) => {
     const cronId = nonEmpty(output.id) ?? nonEmpty(input.id);
     if (!cronId) {
       return;
     }
-    const key = `cron:${cronId}`;
+    const key = wakeupCronIds.has(cronId)
+      ? SCHEDULE_WAKEUP_KEY
+      : `cron:${cronId}`;
     const existing = ledger.get(key);
+    if (existing === undefined) {
+      if (output.endedLoopWakeup === true && ledger.has(SCHEDULE_WAKEUP_KEY)) {
+        wakeupCronIds.clear();
+        await ledger.publish(SCHEDULE_WAKEUP_KEY, {
+          endedAt: ledger.now(),
+          status: "cancelled",
+        });
+      }
+      return;
+    }
+    if (key === SCHEDULE_WAKEUP_KEY) {
+      wakeupCronIds.delete(cronId);
+    }
     await ledger.publish(key, {
-      actions: [],
       endedAt: ledger.now(),
-      kind: "schedule",
-      nativeId: cronId,
       status: "cancelled",
-      title: existing?.title ?? "Deleted native schedule",
     });
   };
 
   const taskStopTool = async (
-    input: Record<string, unknown>,
-    output: Record<string, unknown>
+    input: Partial<TaskStopInput>,
+    output: Partial<TaskStopOutput>
   ) => {
     const taskId =
       nonEmpty(output.task_id) ??
@@ -342,7 +404,6 @@ export function createClaudeActivities(
     const command = nonEmpty(output.command);
     const summary = nonEmpty(output.message);
     await ledger.publish(taskId, {
-      actions: [],
       ...(command ? { command } : {}),
       endedAt: ledger.now(),
       kind: claudeTaskKind(output.task_type, undefined, existing?.kind),
@@ -353,76 +414,67 @@ export function createClaudeActivities(
   };
 
   const scheduleWakeupTool = async (
-    input: Record<string, unknown>,
-    output: Record<string, unknown>
+    input: Partial<ScheduleWakeupInput>,
+    output: Partial<ScheduleWakeupOutput>
   ) => {
     const existing = ledger.get(SCHEDULE_WAKEUP_KEY);
     if (input.stop === true || output.stopped === true) {
+      wakeupCronIds.clear();
+      if (existing === undefined) {
+        return;
+      }
       await ledger.publish(SCHEDULE_WAKEUP_KEY, {
-        actions: [],
         endedAt: ledger.now(),
-        kind: "schedule",
-        lifetime: "session",
-        nativeId: SCHEDULE_WAKEUP_KEY,
         status: "cancelled",
         summary: nonEmpty(input.reason) ?? "Scheduled wakeup stopped",
-        title: existing?.title ?? "Scheduled wakeup",
       });
       return;
     }
-    const delaySeconds =
-      positiveNumber(output.clampedDelaySeconds) ??
-      positiveNumber(input.delaySeconds);
-    const deadline =
-      positiveNumber(output.scheduledFor) ??
-      (delaySeconds === undefined
-        ? undefined
-        : ledger.now() + delaySeconds * 1000);
-    const schedule =
-      delaySeconds === undefined ? undefined : `in ${String(delaySeconds)}s`;
-    const reason = nonEmpty(input.reason);
-    const prompt = nonEmpty(input.prompt);
-    await ledger.publish(SCHEDULE_WAKEUP_KEY, {
-      actions: [],
-      ...(deadline === undefined ? {} : { deadline }),
-      kind: "schedule",
-      lifetime: "session",
-      nativeId: SCHEDULE_WAKEUP_KEY,
-      ...(prompt ? { prompt } : {}),
-      ...(schedule ? { schedule } : {}),
-      status: "waiting",
-      stop: stopUnavailable(CLAUDE_SCHEDULE_STOP_REASON),
-      summary: "Native session wakeup",
-      title: reason ?? (schedule ? `Wakeup ${schedule}` : "Scheduled wakeup"),
-    });
+    await ledger.publish(
+      SCHEDULE_WAKEUP_KEY,
+      buildScheduleWakeupUpdate(input, output, ledger.now()),
+      { population: CLAUDE_SESSION_CRON_POPULATION }
+    );
   };
 
   const publishTaskMessage = async (
     taskId: string,
-    data: Record<string, unknown>
+    data: Partial<ClaudeTaskMessage> & Record<string, unknown>
   ) => {
-    const patch = record(data.patch);
-    updateForegroundTracking(taskId, data, patch, foregroundTasks);
+    const patch = record(data.patch) as Partial<SDKTaskUpdatedMessage["patch"]>;
     const existing = ledger.get(taskId);
     const status = resolveTaskMessageStatus(data, patch, existing?.status);
-    const active = isActiveStatus(status);
+    const active = isActivityActiveStatus(status);
     const endedAt = positiveNumber(patch.end_time);
     const prompt = nonEmpty(data.prompt);
     const summary = nonEmpty(data.summary ?? patch.error);
     const title = nonEmpty(data.description ?? patch.description);
-    await ledger.publish(taskId, {
-      actions: active ? ["stop"] : [],
-      ...(endedAt === undefined ? {} : { endedAt }),
-      kind: claudeTaskKind(data.task_type, data.subagent_type, existing?.kind),
-      ...(typeof data.parent_task_id === "string"
-        ? { parentId: ledger.id(data.parent_task_id) }
-        : {}),
-      ...(prompt ? { prompt } : {}),
-      status,
-      ...(active ? { stop: { available: true } } : {}),
-      ...(summary ? { summary } : {}),
-      ...(title ? { title } : {}),
-    });
+    const executionOrder = nonEmpty(data.run_id);
+    const isBackgrounded =
+      data.is_backgrounded === true || patch.is_backgrounded === true;
+    await ledger.publish(
+      taskId,
+      {
+        ...(endedAt === undefined ? {} : { endedAt }),
+        kind: claudeTaskKind(
+          data.task_type,
+          data.subagent_type,
+          existing?.kind
+        ),
+        ...(typeof data.parent_task_id === "string"
+          ? { parentId: ledger.id(data.parent_task_id) }
+          : {}),
+        ...(prompt ? { prompt } : {}),
+        status,
+        ...(active ? { stop: { available: true } } : {}),
+        ...(summary ? { summary } : {}),
+        ...(title ? { title } : {}),
+      },
+      {
+        ...(executionOrder === undefined ? {} : { executionOrder }),
+        ...(isBackgrounded ? { population: CLAUDE_BACKGROUND_POPULATION } : {}),
+      }
+    );
   };
 
   return {
@@ -430,25 +482,25 @@ export function createClaudeActivities(
     endTurn: () =>
       ledger.close(CLAUDE_TURN_ENDED_REASON, { preserveDurable: true }),
     async hook(data: Record<string, unknown>) {
+      const hookData = data as ClaudeActivityHookInput;
       await schedules(data);
-      await hookBackgroundTasks(data);
+      await hookBackgroundTasks(hookData);
       if (
-        typeof data.agent_id !== "string" ||
-        ambientTasks.has(data.agent_id)
+        typeof hookData.agent_id !== "string" ||
+        ambientTasks.has(hookData.agent_id)
       ) {
         return;
       }
-      const starting = data.hook_event_name === "SubagentStart";
-      const existing = ledger.get(data.agent_id);
-      await ledger.publish(data.agent_id, {
-        actions: starting ? ["stop"] : [],
+      const starting = hookData.hook_event_name === "SubagentStart";
+      const existing = ledger.get(hookData.agent_id);
+      await ledger.publish(hookData.agent_id, {
         kind: "subagent",
         status: starting ? "running" : "unknown",
         stop: starting
           ? { available: true }
           : stopUnavailable(CLAUDE_SUBAGENT_STOPPED_REASON),
         title:
-          nonEmpty(data.agent_type) ??
+          nonEmpty(hookData.agent_type) ??
           (starting ? "Subagent" : (existing?.title ?? "Subagent")),
       });
     },
@@ -458,7 +510,9 @@ export function createClaudeActivities(
         return;
       }
       if (data.subtype === "background_tasks_changed") {
-        await backgroundTasksChanged(data);
+        await backgroundTasksChanged(
+          data as Partial<BackgroundTasksChangedMessage>
+        );
         return;
       }
       if (typeof data.task_id !== "string") {
@@ -471,7 +525,10 @@ export function createClaudeActivities(
       if (!CLAUDE_TASK_MESSAGE_SUBTYPES.has(String(data.subtype))) {
         return;
       }
-      await publishTaskMessage(data.task_id, data);
+      await publishTaskMessage(
+        data.task_id,
+        data as Partial<ClaudeTaskMessage> & Record<string, unknown>
+      );
     },
     schedules,
     setRun: ledger.setRun,
@@ -481,22 +538,40 @@ export function createClaudeActivities(
       const output = record(data.tool_response);
       const input = record(data.tool_input);
       if (data.tool_name === "Bash") {
-        await bashTool(input, output);
+        await bashTool(
+          input as Partial<BashInput>,
+          output as Partial<BashOutput>
+        );
       }
       if (data.tool_name === "Monitor") {
-        await monitorTool(input, output);
+        await monitorTool(
+          input as Partial<MonitorInput>,
+          output as Partial<MonitorOutput>
+        );
       }
       if (data.tool_name === "CronCreate") {
-        await cronCreateTool(input, output);
+        await cronCreateTool(
+          input as Partial<CronCreateInput>,
+          output as Partial<CronCreateOutput>
+        );
       }
       if (data.tool_name === "CronDelete") {
-        await cronDeleteTool(input, output);
+        await cronDeleteTool(
+          input as Partial<CronDeleteInput>,
+          output as Partial<CronDeleteOutput>
+        );
       }
       if (data.tool_name === "TaskStop") {
-        await taskStopTool(input, output);
+        await taskStopTool(
+          input as Partial<TaskStopInput>,
+          output as Partial<TaskStopOutput>
+        );
       }
       if (data.tool_name === "ScheduleWakeup") {
-        await scheduleWakeupTool(input, output);
+        await scheduleWakeupTool(
+          input as Partial<ScheduleWakeupInput>,
+          output as Partial<ScheduleWakeupOutput>
+        );
       }
     },
   };
@@ -509,23 +584,132 @@ const CLAUDE_TASK_MESSAGE_SUBTYPES: ReadonlySet<string> = new Set([
   "task_notification",
 ]);
 
-function updateForegroundTracking(
-  taskId: string,
+function buildSessionCronUpdate(
+  cron: Partial<SessionCronSummary>,
+  cronId: string,
+  schedule: string,
+  correlatedWakeup: boolean,
+  durable: boolean,
+  existing: HarnessActivity | undefined
+) {
+  const prompt = nonEmpty(cron.prompt);
+  const keepExistingPrompt = correlatedWakeup && existing?.prompt !== undefined;
+  return {
+    kind: "schedule" as const,
+    lifetime: durable ? ("sandbox" as const) : ("session" as const),
+    nativeId: correlatedWakeup ? SCHEDULE_WAKEUP_KEY : cronId,
+    ...(prompt && !keepExistingPrompt ? { prompt } : {}),
+    schedule: correlatedWakeup ? (existing?.schedule ?? schedule) : schedule,
+    status: "waiting" as const,
+    stop: stopUnavailable(CLAUDE_SCHEDULE_STOP_REASON),
+    summary:
+      cron.recurring === true
+        ? "Recurring native session schedule"
+        : "Native session wakeup",
+    title: existing?.title ?? schedule,
+  };
+}
+
+function parseAgentToolEvent(
   data: Record<string, unknown>,
-  patch: Record<string, unknown>,
-  foregroundTasks: Set<string>
-): void {
-  if (data.subtype === "task_started" && data.is_backgrounded === false) {
-    foregroundTasks.add(taskId);
+  ambientTasks: ReadonlySet<string>
+):
+  | {
+      readonly agentId: string;
+      readonly completed: boolean;
+      readonly prompt: string | undefined;
+      readonly title: string | undefined;
+    }
+  | undefined {
+  const rawOutput = record(data.tool_response);
+  if (
+    !["Agent", "Task"].includes(String(data.tool_name)) ||
+    typeof rawOutput.agentId !== "string" ||
+    ambientTasks.has(rawOutput.agentId)
+  ) {
+    return undefined;
   }
-  if (data.is_backgrounded === true || patch.is_backgrounded === true) {
-    foregroundTasks.delete(taskId);
+  if (
+    rawOutput.status !== "completed" &&
+    rawOutput.status !== "async_launched"
+  ) {
+    return undefined;
   }
+  const output = rawOutput as ClaudeAgentLaunchOutput;
+  const input = record(data.tool_input) as Partial<AgentInput>;
+  const outputTitle =
+    output.status === "completed"
+      ? nonEmpty(output.agentType)
+      : nonEmpty(output.description);
+  return {
+    agentId: rawOutput.agentId,
+    completed: output.status === "completed",
+    prompt: nonEmpty(input.prompt) ?? nonEmpty(output.prompt),
+    title: outputTitle ?? nonEmpty(input.description),
+  };
+}
+
+function buildScheduleWakeupUpdate(
+  input: Partial<ScheduleWakeupInput>,
+  output: Partial<ScheduleWakeupOutput>,
+  now: number
+) {
+  const delaySeconds =
+    positiveNumber(output.clampedDelaySeconds) ??
+    positiveNumber(input.delaySeconds);
+  const deadline =
+    positiveNumber(output.scheduledFor) ??
+    (delaySeconds === undefined ? undefined : now + delaySeconds * 1000);
+  const schedule =
+    delaySeconds === undefined ? undefined : `in ${String(delaySeconds)}s`;
+  const reason = nonEmpty(input.reason);
+  const prompt = nonEmpty(input.prompt);
+  const fallbackTitle =
+    schedule === undefined ? "Scheduled wakeup" : `Wakeup ${schedule}`;
+  return {
+    ...(deadline === undefined ? {} : { deadline }),
+    kind: "schedule" as const,
+    lifetime: "session" as const,
+    nativeId: SCHEDULE_WAKEUP_KEY,
+    ...(prompt ? { prompt } : {}),
+    ...(schedule ? { schedule } : {}),
+    status: "waiting" as const,
+    stop: stopUnavailable(CLAUDE_SCHEDULE_STOP_REASON),
+    summary: "Native session wakeup",
+    title: reason ?? fallbackTitle,
+  };
+}
+
+function matchesPendingWakeup(
+  wakeup: HarnessActivity | undefined,
+  cron: Partial<SessionCronSummary>
+): boolean {
+  if (
+    wakeup === undefined ||
+    cron.recurring !== false ||
+    (wakeup.status !== "waiting" && wakeup.status !== "unknown")
+  ) {
+    return false;
+  }
+  if (wakeup.prompt === undefined) {
+    return true;
+  }
+  const cronPrompt = nonEmpty(cron.prompt);
+  if (cronPrompt === undefined) {
+    return false;
+  }
+  if (cronPrompt === wakeup.prompt) {
+    return true;
+  }
+  const clipIndex = cronPrompt.indexOf(SDK_CLIP_MARKER);
+  return (
+    clipIndex > 0 && wakeup.prompt.startsWith(cronPrompt.slice(0, clipIndex))
+  );
 }
 
 function resolveTaskMessageStatus(
   data: Record<string, unknown>,
-  patch: Record<string, unknown>,
+  patch: Partial<SDKTaskUpdatedMessage["patch"]>,
   existingStatus: ActivityStatus | undefined
 ): ActivityStatus {
   const nativeStatus =
