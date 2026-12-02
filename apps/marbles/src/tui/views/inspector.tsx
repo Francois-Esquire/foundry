@@ -6,7 +6,9 @@ import { RunInspector } from "~/components/blocks/run-inspector";
 import { RunStream } from "~/components/blocks/run-stream";
 import { Panel } from "~/components/ui/panel";
 import { Text } from "~/components/ui/text";
+import { openMedia } from "~/host/media";
 import { useRunStream } from "../hooks/use-run-stream";
+import { useThreadImages } from "../hooks/use-thread-images";
 import { selectionKey } from "../state/dashboard-model";
 import {
   catalogConfiguration,
@@ -31,7 +33,15 @@ function LiveRunStream({
     target.stepId,
     target.local ? source : undefined
   );
-  return <RunStream stream={stream} tail={STREAM_TAIL_LINES} />;
+  const images = useThreadImages(stream.thread);
+  return (
+    <RunStream
+      images={images}
+      onOpen={openMedia}
+      stream={stream}
+      tail={STREAM_TAIL_LINES}
+    />
+  );
 }
 
 function subjectContent(

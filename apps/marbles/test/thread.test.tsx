@@ -1,0 +1,241 @@
+import { appendFileSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { RunStream } from "~/components/blocks/run-stream";
+import { mediaTarget, readImage } from "~/host/media";
+import { threadLine, threadPart } from "~/lib/runs/thread";
+import { RunOutput, runOutputStream } from "~/state/output";
+import {
+  EMPTY_STREAM,
+  type StreamState,
+  streamStep,
+  streamTail,
+} from "~/tui/state/run-stream";
+import { click, mount, unmount } from "./helpers/render";
+
+let root: string;
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "marbles-thread-"));
+});
+
+afterEach(async () => {
+  await unmount();
+  await rm(root, { force: true, recursive: true });
+});
+
+const ORIGIN = {
+  at: "2026-12-01T00:00:00.000Z",
+  path: ["flow", "draft"],
+  stepId: "draft",
+};
+const SONG = "https://media.example/song.mp3";
+const CLIP = "https://media.example/clip.mp4?token=1";
+
+function written(dir: string): readonly unknown[] {
+  return [
+    {
+      event: {
+        inputSummary: "Input fields: command",
+        outcome: "started",
+        toolCallId: "bash-1",
+        toolName: "Bash",
+      },
+      type: "harness-tool",
+    },
+    {
+      event: { outcome: "ran", toolCallId: "bash-1", toolName: "Bash" },
+      type: "harness-tool",
+    },
+    {
+      event: {
+        id: "sub-1",
+        kind: "subagent",
+        status: "running",
+        title: "Research",
+      },
+      type: "harness-activity",
+    },
+    {
+      request: { approvalId: "ap-1", toolName: "deploy" },
+      type: "harness-approval",
+    },
+    {
+      input: { prompt: "a fox" },
+      name: "generate",
+      toolCallId: "gen-1",
+      type: "tool-call",
+    },
+    {
+      output: {
+        content: [
+          { text: "Made three things", type: "text" },
+          { data: "A".repeat(50_000), mimeType: "image/png", type: "image" },
+          { mimeType: "audio/mpeg", type: "resource_link", uri: SONG },
+          { path: join(dir, "fox.png") },
+          { points: [1, 2], type: "chart" },
+        ],
+      },
+      toolCallId: "gen-1",
+      type: "tool-result",
+    },
+    { name: "render", toolCallId: "vid-1", type: "tool-call" },
+    {
+      output: { seed: 7, video: { content_type: "video/mp4", url: CLIP } },
+      toolCallId: "vid-1",
+      type: "tool-result",
+    },
+    { name: "search", toolCallId: "web-1", type: "tool-call" },
+    {
+      isError: true,
+      output: "x".repeat(9000),
+      toolCallId: "web-1",
+      type: "tool-result",
+    },
+  ];
+}
+
+async function follow(runId: string, count: number): Promise<StreamState> {
+  const reader = runOutputStream(root, runId).getReader();
+  let state = EMPTY_STREAM;
+  for (let index = 0; index < count; index += 1) {
+    const { value } = await reader.read();
+    if (value) {
+      state = streamStep(state, value, "flow.draft");
+    }
+  }
+  await reader.cancel();
+  return state;
+}
+
+it("carries what an agent turn writes from the run output to the stream view", async () => {
+  const dir = join(root, "workspace");
+  const output = new RunOutput(dir, "rn-thread", "flow", () => undefined);
+  await writeFile(join(root, "fox.png"), new Uint8Array([1, 2, 3]));
+  output.text("Thinking it over\n", ORIGIN);
+  const values = written(root);
+  for (const value of values) {
+    const part = threadPart(value);
+    expect(part, "every written value is a thread part").toBeDefined();
+    if (part) {
+      output.text(`${threadLine(part)}\n`, ORIGIN, part);
+    }
+  }
+  output.text("Done.", ORIGIN);
+
+  const state = await follow("rn-thread", values.length + 2);
+  expect(state.threaded, "identified as a thread").toBe(true);
+  expect(
+    state.items.map((item) => item.type),
+    "one item per tool, in order"
+  ).toEqual([
+    "thread-text",
+    "thread-tool",
+    "thread-activity",
+    "thread-approval",
+    "thread-tool",
+    "thread-tool",
+    "thread-tool",
+    "thread-text",
+  ]);
+  expect(state.items[1], "a started tool is updated in place").toMatchObject({
+    name: "Bash",
+    status: "complete",
+    summary: "Input fields: command",
+  });
+  expect(state.items[4], "content becomes blocks").toMatchObject({
+    blocks: [
+      { kind: "text", text: "Made three things" },
+      { kind: "media", media: "image", mediaType: "image/png" },
+      { kind: "media", media: "audio", source: SONG },
+      { kind: "media", media: "image", source: join(root, "fox.png") },
+      { data: '{"points":[1,2],"type":"chart"}', kind: "data", name: "chart" },
+    ],
+    name: "generate",
+    status: "complete",
+    summary: '{"prompt":"a fox"}',
+  });
+  expect(state.items[5], "media nested in plain output").toMatchObject({
+    blocks: [
+      { kind: "media", media: "video", source: CLIP },
+      { kind: "data", name: "output" },
+    ],
+  });
+  expect(JSON.stringify(state).length, "no inline bytes kept").toBeLessThan(
+    12_000
+  );
+  expect(streamTail(state.text), "prose stays in the plain tail").toEqual([
+    "Thinking it over",
+    "Done.",
+  ]);
+
+  const onOpen = vi.fn();
+  const ui = await mount(
+    <RunStream
+      images={new Map()}
+      onOpen={onOpen}
+      renderers={{ chart: (data) => <text>chart of {data.length} chars</text> }}
+      stream={{ lines: [], live: true, received: true, thread: state.items }}
+      tail={12}
+    />,
+    { height: 40, width: 100 }
+  );
+  const frame = ui.captureCharFrame();
+  for (const shown of [
+    "✓ Bash complete · Input fields: command",
+    "▸ subagent Research · running",
+    "! deploy is waiting for approval",
+    "♪ https://media.example/song.mp3",
+    "image/png sent inline, not kept",
+    "chart of 31 chars",
+    "✗ search failed",
+    "Live · thread",
+  ]) {
+    expect(frame, "rendered").toContain(shown);
+  }
+  await click(ui, `thread-open:${SONG}`);
+  expect(onOpen, "opening is the host's").toHaveBeenCalledWith(SONG);
+});
+
+it("keeps the plain tail for output that is not a thread, and survives a part it cannot read", async () => {
+  const dir = join(root, "workspace");
+  const output = new RunOutput(dir, "rn-plain", "flow", () => undefined);
+  output.text("building\n", ORIGIN);
+  expect(threadPart({ total: 3 }), "plain data is no thread part").toBe(
+    undefined
+  );
+  appendFileSync(
+    join(dir, "output", "rn-plain.jsonl"),
+    `${JSON.stringify({
+      chunk: ORIGIN,
+      part: { type: "thread-tool" },
+      text: "[tool] later\n",
+      type: "text",
+    })}\n`
+  );
+  const state = await follow("rn-plain", 2);
+  expect(state.threaded).toBe(false);
+  expect(streamTail(state.text)).toEqual(["building", "[tool] later", ""]);
+});
+
+it("opens only web links and local media files", async () => {
+  expect(mediaTarget(SONG)).toBe(SONG);
+  expect(mediaTarget("/tmp/clip.mp4")).toBe("/tmp/clip.mp4");
+  for (const refused of [
+    "file:///Applications/Calculator.app",
+    "javascript:alert(1)",
+    "/Applications/Calculator.app",
+    "/tmp/run.command",
+    "--help",
+    "clip.mp4",
+  ]) {
+    expect(mediaTarget(refused), refused).toBeUndefined();
+  }
+  await writeFile(join(root, "fox.png"), new Uint8Array([1, 2, 3]));
+  const bytes = await readImage(join(root, "fox.png"));
+  expect([...(bytes ?? [])]).toEqual([1, 2, 3]);
+  await expect(readImage(join(root, "missing.png"))).resolves.toBeUndefined();
+  await expect(readImage(SONG)).resolves.toBeUndefined();
+});

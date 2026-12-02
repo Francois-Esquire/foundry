@@ -65,3 +65,22 @@ changed-file diff before disposal.
 The live execution state of an agent session (`idle`, `running`, `waiting`, or
 `closed`), distinct from durable session lifecycle status (`active`,
 `archived`, `error`).
+
+## Run stream
+
+**Thread**:
+The live view of an agent turn in a run's stream: its text, its tool calls
+with their content, its activities and its approval requests, in the order
+they happened. A stream becomes a thread only once it carries a thread part;
+any other output stays a plain text tail.
+
+**Thread part**:
+One bounded, harness-neutral record of a thread: a tool call and its
+outcome, an activity, or an approval request. It is written to the run
+output beside a one-line text form, so a reader that knows nothing of
+threads still shows it.
+
+**Thread block**:
+One piece of a tool's content inside a thread part: text, media (image,
+video, audio or file, by link or local path, never inline bytes), or named
+data a renderer can be registered for.

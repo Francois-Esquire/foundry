@@ -1,6 +1,7 @@
 import type { ChannelEvent } from "@foundry/workflows/channels";
 import type { ChunkOrigin } from "~/lib/runs/output";
 import type { AttachedWorkflow } from "~/lib/runs/queue";
+import { type ThreadPart, threadLine, threadPart } from "~/lib/runs/thread";
 import { formatLogValues } from "~/lib/shared/log";
 
 export async function observeSteps(
@@ -15,7 +16,11 @@ export async function observeSteps(
     readonly print: (line: string) => void;
     readonly onEvent?: (event: ChannelEvent) => void;
     readonly signal?: AbortSignal;
-    readonly write?: (text: string, chunk?: ChunkOrigin) => void;
+    readonly write?: (
+      text: string,
+      chunk?: ChunkOrigin,
+      part?: ThreadPart
+    ) => void;
   }
 ): Promise<void> {
   const rootDepth = workflow.root.path.length;
@@ -38,11 +43,15 @@ export async function observeSteps(
       }
       if (value._tag !== "event") {
         const { payload, ...chunk } = value.chunk;
+        if (payload.kind === "text") {
+          write?.(payload.text, chunk);
+          continue;
+        }
+        const part = threadPart(payload.data);
         write?.(
-          payload.kind === "text"
-            ? payload.text
-            : `${formatLogValues([payload.data])}\n`,
-          chunk
+          `${part ? threadLine(part) : formatLogValues([payload.data])}\n`,
+          chunk,
+          part
         );
         continue;
       }
