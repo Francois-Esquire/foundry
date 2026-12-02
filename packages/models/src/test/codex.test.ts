@@ -1044,22 +1044,29 @@ describe("the Codex native driver", () => {
     codex.children[0]?.resumeResponses.set("snap", {
       initialTurnsPage: {
         data: [
-          { id: "already", status: "inProgress" },
+          { id: "already", startedAt: 1_700_000_000, status: "inProgress" },
           { status: "completed" },
         ],
       },
-      thread: { id: "snap" },
+      thread: {
+        createdAt: 1_699_999_900,
+        id: "snap",
+        name: "Inspect snapshot diffs",
+        preview: "Inspect snapshot diffs in full",
+      },
     });
-    codex.children[0]?.resumeResponses.set("flat", { thread: { id: "flat" } });
+    codex.children[0]?.resumeResponses.set("flat", {
+      thread: { agentRole: "reviewer", id: "flat" },
+    });
     codex.notify("item/completed", {
       item: {
         agentsStates: {
           child: { message: "Exploring", status: "running" },
           done: { status: "completed" },
-          flat: {},
           snap: { status: "pendingInit" },
         },
         id: "spawn",
+        prompt: "Audit authentication flow\nCheck edge cases",
         receiverThreadIds: ["child", 7],
         senderThreadId: "thread-1",
         status: "completed",
@@ -1070,7 +1077,19 @@ describe("the Codex native driver", () => {
     });
     codex.notify("item/completed", {
       item: {
+        agentsStates: { flat: {} },
+        id: "wait-flat",
+        senderThreadId: "thread-1",
+        status: "completed",
+        tool: "wait",
+        type: "collabAgentToolCall",
+      },
+      threadId: "thread-1",
+    });
+    codex.notify("item/completed", {
+      item: {
         agentsStates: { grandchild: { status: "errored" } },
+        description: "Verify migration SQL",
         id: "spawn-2",
         senderThreadId: "child",
         tool: "spawnAgent",
@@ -1084,7 +1103,11 @@ describe("the Codex native driver", () => {
     });
     codex.notify("turn/started", {
       threadId: "child",
-      turn: { id: "child-turn", status: "inProgress" },
+      turn: {
+        id: "child-turn",
+        startedAt: 1_700_000_010,
+        status: "inProgress",
+      },
     });
     await vi.waitFor(() =>
       expect(latest("snap")?.actions, "snapshot turn").toEqual(["stop"])
@@ -1095,17 +1118,28 @@ describe("the Codex native driver", () => {
     expect(
       ["child", "done", "snap", "flat", "grandchild"].map((id) => [
         latest(id)?.status,
+        latest(id)?.title,
         latest(id)?.summary,
         latest(id)?.parentId === undefined,
       ]),
       "subagents"
     ).toEqual([
-      ["running", "Exploring", true],
-      ["complete", undefined, true],
-      ["running", undefined, true],
-      ["unknown", undefined, true],
-      ["failed", undefined, false],
+      ["running", "Audit authentication flow", "Exploring", true],
+      ["complete", "Audit authentication flow", undefined, true],
+      ["running", "Inspect snapshot diffs", undefined, true],
+      ["unknown", "reviewer", undefined, true],
+      ["failed", "Verify migration SQL", undefined, false],
     ]);
+    expect(latest("child"), "child typed fields").toMatchObject({
+      prompt: "Audit authentication flow\nCheck edge cases",
+      startedAt: 1_700_000_010_000,
+      stop: { available: true },
+    });
+    expect(latest("snap"), "snap thread metadata").toMatchObject({
+      prompt: "Inspect snapshot diffs in full",
+      startedAt: 1_699_999_900_000,
+      stop: { available: true },
+    });
     expect(
       codex
         .sent("thread/resume")
@@ -1143,12 +1177,21 @@ describe("the Codex native driver", () => {
     ).rejects.toThrow("Codex subagent has no controllable active turn.");
     codex.notify("turn/completed", {
       threadId: "child",
-      turn: { id: "child-turn", status: "interrupted" },
+      turn: {
+        completedAt: 1_700_000_050,
+        id: "child-turn",
+        status: "interrupted",
+      },
     });
     await vi.waitFor(() =>
       expect(latest("child"), "interrupted child").toMatchObject({
         actions: [],
         status: "waiting",
+        stop: {
+          available: false,
+          reason: "Codex subagent has no active turn to interrupt.",
+        },
+        title: "Audit authentication flow",
       })
     );
     codex.notify("item/agentMessage/delta", {
@@ -1212,6 +1255,31 @@ describe("the Codex native driver", () => {
     expect(codex.children, "one app-server").toHaveLength(1);
     await codex.driver.close?.();
     expect(latest("child")?.status, "unknown once closed").toBe("unknown");
+
+    const restarted = harness();
+    const restartedActivities: HarnessActivity[] = [];
+    const resumedTurn = await restarted.driver.run(
+      runOptions({
+        onActivity: async (activity) => {
+          restartedActivities.push(activity);
+        },
+        profile: PROFILE,
+      })
+    );
+    restarted.notify("turn/started", {
+      threadId: "child",
+      turn: { id: "after-restart", status: "inProgress" },
+    });
+    restarted.notify("turn/completed", {
+      threadId: "thread-1",
+      turn: { status: "completed" },
+    });
+    await collect(resumedTurn);
+    expect(
+      restartedActivities.find((activity) => activity.nativeId === "child")?.id,
+      "stable activity identity across driver restarts for the same session"
+    ).toBe(childId);
+    await restarted.driver.close?.();
   });
 
   it("decodes split UTF-8 frames and drains queued frames on early exit over portable Web streams", async () => {

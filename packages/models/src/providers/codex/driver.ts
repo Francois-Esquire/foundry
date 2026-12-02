@@ -200,6 +200,7 @@ export function createCodexDriver(
             threadId,
           })
         );
+        await events?.observeChildThread(threadId, record(resumed.thread));
         const turns = record(resumed.initialTurnsPage).data;
         if (!Array.isArray(turns)) {
           return;
