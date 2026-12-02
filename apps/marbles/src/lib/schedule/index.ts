@@ -13,6 +13,7 @@ import type { ExecutionStatus } from "~/lib/executions/statuses";
 import type { Launched } from "~/lib/runs";
 import type { Launch } from "~/lib/runs/launch";
 import { isLaunch } from "~/lib/runs/launch";
+import { recordMonitorFailure } from "~/lib/schedule/monitor";
 import type {
   CalendarSlot,
   Schedule,
@@ -220,12 +221,25 @@ export async function startPending(
 ): Promise<Launched<unknown>> {
   if (!engine.has(launch.workflow)) {
     await engine.triggers.clearPendingLaunch(key);
-    throw new Error(
+    const error = new Error(
       `${key}: launch target "${launch.workflow}" is not registered`
     );
+    await recordMonitorFailure(engine.triggers, key, "launch", error);
+    throw error;
   }
-  const started = await engine.launch(launch.workflow, launch.input, key);
-  await engine.triggers.clearPendingLaunch(key);
+  let started: Launched<unknown>;
+  try {
+    started = await engine.launch(launch.workflow, launch.input, key);
+  } catch (error) {
+    await recordMonitorFailure(engine.triggers, key, "launch", error);
+    throw error;
+  }
+  const kept = await engine.triggers.monitorState(key);
+  if (kept?.failure?.stage === "launch") {
+    await engine.triggers.saveMonitorState(key, { observed: kept.observed });
+  } else {
+    await engine.triggers.clearPendingLaunch(key);
+  }
   return started;
 }
 

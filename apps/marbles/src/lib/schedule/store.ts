@@ -26,22 +26,36 @@ const launchSchema = z.object({
   workflow: z.string(),
 });
 
+export const monitorFailureSchema = z.object({
+  count: z.int().min(1),
+  error: z.string(),
+  since: z.string(),
+  stage: z.enum(["poll", "handler", "launch"]),
+});
+
+export type MonitorFailureStage = z.infer<typeof monitorFailureSchema>["stage"];
+
+export type MonitorFailure = Readonly<z.infer<typeof monitorFailureSchema>>;
+
 export const monitorStateSchema = z.object({
+  failure: monitorFailureSchema.optional(),
   observed: z.record(z.string(), z.unknown()),
   pending: launchSchema.optional(),
 });
 
 export interface MonitorState {
+  readonly failure?: MonitorFailure;
   readonly observed: Readonly<Record<string, unknown>>;
   readonly pending?: Launch;
 }
 
 export function storedMonitorState(
   key: string,
-  { observed, pending }: MonitorState
+  { failure, observed, pending }: MonitorState
 ): MonitorState {
   const at = `monitor ${JSON.stringify(key)}`;
   return monitorStateSchema.parse({
+    ...(failure === undefined ? {} : { failure }),
     observed: storableJson(`${at} observed`, observed),
     ...(pending === undefined
       ? {}
@@ -122,7 +136,10 @@ export class MemoryTriggerStore implements TriggerStore {
     return this.#gate.run(async () => {
       const state = this.#monitors.get(key);
       if (state !== undefined) {
-        this.#monitors.set(key, { observed: state.observed });
+        this.#monitors.set(key, {
+          ...(state.failure === undefined ? {} : { failure: state.failure }),
+          observed: state.observed,
+        });
       }
     });
   }

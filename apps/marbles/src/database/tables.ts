@@ -89,6 +89,12 @@ export const marblesWorkflowRuns = sqliteTable(
 export const marblesMonitorStates = sqliteTable(
   "marbles_monitor_states",
   {
+    failure: text({ mode: "json" }).$type<{
+      readonly count: number;
+      readonly error: string;
+      readonly since: string;
+      readonly stage: "poll" | "handler" | "launch";
+    }>(),
     key: text().notNull(),
     observed: text({ mode: "json" }).$type<Record<string, unknown>>().notNull(),
     pending: text({ mode: "json" }).$type<{

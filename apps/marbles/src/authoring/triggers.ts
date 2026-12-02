@@ -166,12 +166,14 @@ export interface MonitorBuilder {
   every(interval: string): MonitorBuilder;
   name(key: string): MonitorBuilder;
   request(init: MonitorRequest): MonitorBuilder;
+  strict(): MonitorBuilder;
 }
 
 interface MonitorFields {
   readonly every: string;
   readonly key?: string;
   readonly request?: MonitorRequest;
+  readonly strict?: boolean;
 }
 
 export function monitor(source: string): MonitorBuilder {
@@ -193,6 +195,7 @@ export function monitor(source: string): MonitorBuilder {
         label: source,
         ...(fields.request === undefined ? {} : { request: fields.request }),
         source: spec,
+        ...(fields.strict === undefined ? {} : { strict: fields.strict }),
         trigger,
       };
       Object.defineProperty(record, MONITOR_META, {
@@ -224,6 +227,14 @@ export function monitor(source: string): MonitorBuilder {
         );
       }
       return build({ ...fields, request: init });
+    },
+    strict() {
+      if (spec.kind !== "http") {
+        throw new Error(
+          `monitor("${source}").strict(): only an http or https source can be strict`
+        );
+      }
+      return build({ ...fields, strict: true });
     },
   });
   return build({ every: DEFAULT_EVERY });
