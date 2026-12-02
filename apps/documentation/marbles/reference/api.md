@@ -43,7 +43,7 @@ import {
 | `step` | `step(name?).describe(text).input(s).output(s).config(c).do(fn)` | One piece of work. |
 | `workflow` | `workflow(name?, tree)`, `workflow(name?, () => tree)`, `workflow(name?).input(s).do(fn)` | A named tree of steps and nested workflows. |
 | `schedule` | `schedule(target).at(slot)` or `.every(interval)` | Runs a step or workflow on a clock. |
-| `monitor` | `monitor(source).name?(key).request?(init).runOnHttpError?(enabled?).every?(interval).do(fn)` | Runs when files or an HTTP response change. |
+| `monitor` | `monitor(source).name?(key).request?(init).strict?(enabled?).every?(interval).do(fn)` | Runs when files or an HTTP response change. |
 | `defineConfig` | `export default defineConfig({ pools, pool })` | Pool limits and routing for this source file. |
 
 Steps, workflows, and triggers register as modules load. Exports are optional
@@ -721,17 +721,21 @@ monitor("https://tracker.example.com/latest")
   a `RequestInit` without `signal`, or a function returning one, sync or
   async, called at every poll. It is never part of the key, the stored
   state, `list`, or the feed. `304 Not Modified` is treated as no change and
-  is not a failure. Any other non-2xx HTTP status or network error fails
-  the poll, keeps the last good state, and records the failure on the monitor
-  (`401` and `403` include a credentials hint and never log what was sent).
-- **`.runOnHttpError(enabled?)`** is for an HTTP source only (a glob throws at
-  load; defaults to `true`). When enabled, a non-2xx HTTP status (other than
-  `304 Not Modified`) still delivers the change with its real `status` and
-  `response` to `.do(fn)` (and launches any locked node it returns). When the
-  handler succeeds, the stored observation advances to that error response
-  before the poll fails, so an unchanged error response does not re-run the
-  handler and the next `2xx` response is a change; the `poll` failure stays
-  recorded on the monitor until a `2xx` (or `304`) poll succeeds.
+  is not a failure. Network errors fail the poll, keep the last state, and
+  record the failure without calling `.do(fn)`. Any other non-2xx HTTP status
+  also fails the poll and records the failure on the monitor (`401` and `403`
+  include a credentials hint and never log what was sent), and by default still
+  delivers the change with its real `status` and `response` to `.do(fn)` (and
+  launches any locked node it returns). When the handler succeeds, the stored
+  observation advances to that error response before the poll fails, so an
+  unchanged error response does not re-run the handler and the next `2xx`
+  response is a change; the `poll` failure stays recorded on the monitor until
+  a `2xx` (or `304`) poll succeeds.
+- **`.strict(enabled?)`** is for an HTTP source only (a glob throws at load;
+  defaults to `true` when called, and off when omitted or `false`). When
+  enabled, any non-2xx HTTP status (other than `304 Not Modified`) fails the
+  poll, keeps the last observation, and records the failure on the monitor
+  without calling `.do(fn)`.
 - **A handler that returns a locked node starts it**, attributed to the
   monitor: `ship({}, { task })` or `nightly({})`. Return a childless lock of a
   named definition. A bare definition is ignored; `undefined` launches

@@ -100,15 +100,16 @@ when nothing relevant changed; filter them in the handler, as the
 poll. A function can read the current token from the environment. Request
 options are not included in the monitor key or stored observation. A `304 Not
 Modified` response is treated as no change, preserves the stored observation,
-and is not a failure. Network errors and any other non-2xx HTTP status fail the
-poll, preserve the last good observation, and record the failure on the monitor
-without calling the handler. Add `.runOnHttpError()` to opt in to still running
-the handler on a non-2xx status (for example, to trigger a repair workflow);
-the handler receives the change with its `status` and `response`, and if the
+and is not a failure. Network errors fail the poll, preserve the last
+observation, and record the failure on the monitor without calling the handler.
+Any other non-2xx HTTP status also fails the poll and records the failure on the
+monitor, and by default still delivers the change with its `status` and
+`response` to the handler (for example, to trigger a repair workflow); if the
 handler succeeds, the stored observation advances to that error response before
 the poll fails—so an unchanged error response does not re-run the handler, and
-the next `2xx` response is delivered as a change. Dry execution still performs
-monitor I/O.
+the next `2xx` response is delivered as a change. Add `.strict()` to skip the
+handler and preserve the last observation on non-2xx statuses. Dry execution
+still performs monitor I/O.
 
 ## Monitor failures
 
@@ -116,15 +117,15 @@ Every monitor failure is recorded on the monitor itself rather than swallowed:
 the failed stage (`poll`, `handler`, or `launch`), the last error message, the
 consecutive failure count, and the timestamp since when it has been failing.
 A poll or handler failure leaves the stored observation intact with two
-exceptions: under `.runOnHttpError()`, a successful handler advances the
-observation to the error response before the poll fails (so an unchanged error
-response does not re-run the handler, and the next `2xx` response is a change);
-and when a completed handler returns a launch whose input cannot be stored as
-JSON, the observation still advances so the handler is not re-run for the same
-change, while the launch is recorded as a `launch` failure. An unresolved
-`poll` failure survives pending launch retries and clears only on the next good
-poll; a standalone `launch` failure clears once the retried pending launch
-starts.
+exceptions: by default (unless `.strict()` is set), a non-2xx HTTP response
+whose handler succeeds advances the observation to that error response before
+the poll fails (so an unchanged error response does not re-run the handler, and
+the next `2xx` response is a change); and when a completed handler returns a
+launch whose input cannot be stored as JSON, the observation still advances so
+the handler is not re-run for the same change, while the launch is recorded as a
+`launch` failure. An unresolved `poll` failure survives pending launch retries
+and clears only on the next good poll; a standalone `launch` failure clears once
+the retried pending launch starts.
 
 Failing monitors surface in `marbles status`, the dashboard's Triggers panel
 and inspector, and MCP `get` (`resource: "workspace"`). Monitors also emit
@@ -202,8 +203,10 @@ monitor of that name is already registered; give each its own name`.
 Sandbox agents can also create durable schedules and monitors through
 approved tools. They retain ownership by agent and session and appear in
 the dashboard. Their creation-time cadence differs from the completion-based
-intervals above. Agent-created HTTP monitors fail on non-2xx responses (other
-than `304 Not Modified`) and do not currently have a `.runOnHttpError()` opt-in.
+intervals above. Agent-created HTTP monitors follow the same non-2xx rules: by
+default, a non-2xx response (other than `304 Not Modified`) records a `poll`
+failure and still launches the target workflow when the response changes; set
+`strict: true` on the HTTP source to fail the poll without launching the target.
 See [managed automation](/marbles/reference/agent-sessions#child-agents-and-automation).
 
 The [trigger reference](/marbles/reference/api#triggers) covers exact forms

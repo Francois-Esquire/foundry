@@ -82,3 +82,10 @@ or fetching an HTTP source fails (including any non-2xx HTTP status other than
 locked node that cannot be launched (such as a tree with children or an unnamed
 definition), and `launch` when persisting the returned launch (such as non-JSON
 input) or starting the target (or the monitor's own poll run) fails.
+
+**Strict HTTP monitor**:
+An HTTP monitor opted into strict mode, where any non-2xx status (other than
+`304 Not Modified`) fails the poll and preserves the last observation without
+invoking the handler or launching a target. By default, non-strict HTTP monitors
+still record the `poll` failure and deliver the error response to the handler or
+target when it changes.

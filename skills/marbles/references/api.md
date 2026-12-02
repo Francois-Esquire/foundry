@@ -344,8 +344,9 @@ export const periodic = schedule(deploy({}, { env: "staging" })).every("30m");
 ### `monitor`
 
 HTTP monitors treat `304 Not Modified` as no change and fail the poll on any
-other non-2xx status by default; add `.runOnHttpError()` to still run `.do()`
-on error statuses while keeping the failure recorded until a good poll.
+other non-2xx status while still running `.do()` with the response by default
+(keeping the failure recorded until a good poll); add `.strict()` to skip
+`.do()` on non-2xx statuses.
 
 ```ts
 // File glob monitor (relative to workspace root)
@@ -359,7 +360,6 @@ export const docsWatch = monitor("docs/**/*.md")
 export const apiWatch = monitor("https://status.example.com/health")
   .name("api-health")
   .request(async () => ({ headers: { Authorization: `Bearer ${process.env.TOKEN}` } }))
-  .runOnHttpError()
   .every("5m")
   .do(({ change, response }) => {
     if (change.kind === "http" && response?.status !== 200) {

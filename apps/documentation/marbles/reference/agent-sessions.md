@@ -173,8 +173,11 @@ Every sandbox harness receives these authorized host tools:
 - `create_automation` accepts a session-local idempotency `key`, `workflow`,
   `input`, and `at`, such as `"1h"` or `{ "hour": 9, "minute": 30 }`.
 - Adding `source: { "kind": "files", "glob": "src/**/*.ts" }` or
-  `{ "kind": "http", "url": "https://example.com/status" }` creates a change
-  monitor at that cadence.
+  `{ "kind": "http", "url": "https://example.com/status", "strict": false }`
+  creates a change monitor at that cadence. By default (`strict` omitted or
+  `false`), non-2xx HTTP responses other than `304 Not Modified` record a poll
+  failure and still launch the target when the response changes; set
+  `"strict": true` to fail the poll without launching the target.
 - `list_automations`, `set_automation_enabled`, and `delete_automation` manage
   the calling agent session's records. Delegated children own their own records.
 
