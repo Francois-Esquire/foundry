@@ -214,11 +214,12 @@ describe("provider usage cache and report", () => {
       provider: "claude-code",
     });
 
-    // Cached read within TTL does not re-query
+    // Cached read within TTL does not re-query accounts, while returning fresh price list
     now += 30_000;
     const cached = await cache.read();
     expect(queries, "within TTL").toBe(1);
-    expect(cached).toBe(first);
+    expect(cached.accounts, "cached accounts reused").toBe(first.accounts);
+    expect(cached.fetchedAt, "cached timestamp reused").toBe(first.fetchedAt);
 
     // Forced read bypasses TTL
     const forced = await cache.read({ force: true });

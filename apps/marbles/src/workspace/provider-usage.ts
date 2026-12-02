@@ -275,7 +275,10 @@ export function createProviderUsageCache(
         cached !== undefined &&
         clock() - cached.fetchedAt < ttlMs
       ) {
-        return Promise.resolve(cached);
+        return Promise.resolve({
+          ...cached,
+          prices: collectModelListPrices(options.models, options.priceFeed),
+        });
       }
       if (inFlight !== undefined) {
         return inFlight;

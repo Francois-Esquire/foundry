@@ -280,6 +280,7 @@ export function ProviderAccountDetail({
   return (
     <Panel
       id="panel:provider-account-detail"
+      scrollable
       title={detail ? `Account · ${detail.name}` : "Account Details"}
     >
       {detail ? (
@@ -357,6 +358,9 @@ export function ModelPricesPanel({
   readonly rows: readonly ModelPriceRowView[];
   readonly wide: boolean;
 }) {
+  const gap = wide ? 2 : 1;
+  const providerCol = wide ? 14 : 11;
+  const modelMin = wide ? 18 : 10;
   return (
     <Panel
       active={active}
@@ -368,17 +372,25 @@ export function ModelPricesPanel({
         <Text>No models available from configured providers.</Text>
       ) : (
         <box flexDirection="column" gap={0}>
-          <box flexDirection="row" flexShrink={0} gap={2}>
-            <text fg={theme.colors.mutedForeground} flexShrink={0} width={14}>
+          <box flexDirection="row" flexShrink={0} gap={gap}>
+            <text
+              fg={theme.colors.mutedForeground}
+              flexShrink={0}
+              width={providerCol}
+            >
               Provider
             </text>
-            <text fg={theme.colors.mutedForeground} flexGrow={1} minWidth={18}>
+            <text
+              fg={theme.colors.mutedForeground}
+              flexGrow={1}
+              minWidth={modelMin}
+            >
               Model
             </text>
-            <text fg={theme.colors.mutedForeground} flexShrink={0} width={9}>
+            <text fg={theme.colors.mutedForeground} flexShrink={0} width={8}>
               Input
             </text>
-            <text fg={theme.colors.mutedForeground} flexShrink={0} width={9}>
+            <text fg={theme.colors.mutedForeground} flexShrink={0} width={8}>
               Output
             </text>
             {wide && (
@@ -397,30 +409,34 @@ export function ModelPricesPanel({
                 >
                   Cache Out
                 </text>
+                <text
+                  fg={theme.colors.mutedForeground}
+                  flexShrink={0}
+                  width={8}
+                >
+                  Context
+                </text>
               </>
             )}
-            <text fg={theme.colors.mutedForeground} flexShrink={0} width={8}>
-              Context
-            </text>
           </box>
           {rows.map((row) => (
-            <box flexDirection="row" flexShrink={0} gap={2} key={row.id}>
+            <box flexDirection="row" flexShrink={0} gap={gap} key={row.id}>
               <text
                 fg={theme.colors.mutedForeground}
                 flexShrink={0}
                 truncate
-                width={14}
+                width={providerCol}
                 wrapMode="none"
               >
                 {row.provider}
               </text>
-              <Text flexGrow={1} minWidth={18} truncate wrapMode="none">
+              <Text flexGrow={1} minWidth={modelMin} truncate wrapMode="none">
                 {row.modelId}
               </Text>
-              <Text flexShrink={0} width={9} wrapMode="none">
+              <Text flexShrink={0} width={8} wrapMode="none">
                 {row.input}
               </Text>
-              <Text flexShrink={0} width={9} wrapMode="none">
+              <Text flexShrink={0} width={8} wrapMode="none">
                 {row.output}
               </Text>
               {wide && (
@@ -441,16 +457,16 @@ export function ModelPricesPanel({
                   >
                     {row.cacheWrite}
                   </text>
+                  <text
+                    fg={theme.colors.mutedForeground}
+                    flexShrink={0}
+                    width={8}
+                    wrapMode="none"
+                  >
+                    {row.context}
+                  </text>
                 </>
               )}
-              <text
-                fg={theme.colors.mutedForeground}
-                flexShrink={0}
-                width={8}
-                wrapMode="none"
-              >
-                {row.context}
-              </text>
             </box>
           ))}
         </box>
