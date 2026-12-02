@@ -241,7 +241,7 @@ describe("monitor launch dispatch and failure lifecycle", () => {
     ).toBeUndefined();
   });
 
-  it("keeps an unresolved poll failure across a refused and retried repair launch under runOnHttpError until a good poll", async () => {
+  it("keeps an unresolved poll failure across a refused and retried repair launch until a good poll", async () => {
     const seen: MonitorEvent[] = [];
     let repairSetups = 0;
     const repaired: number[] = [];
@@ -262,7 +262,6 @@ describe("monitor launch dispatch and failure lifecycle", () => {
       });
     const watched = monitor("https://repair.example.test/health")
       .name("health")
-      .runOnHttpError()
       .do(({ change }) => {
         if (change.kind === "http" && change.status >= 500) {
           return repair({}, { status: change.status });
@@ -347,7 +346,6 @@ describe("monitor launch dispatch and failure lifecycle", () => {
       });
     const watched = monitor("https://poll-err.example.test/health")
       .name("health")
-      .runOnHttpError()
       .do(({ change }) => {
         if (change.kind === "http" && change.status >= 500) {
           return repair({}, { status: change.status });
@@ -450,7 +448,6 @@ describe("monitor launch dispatch and failure lifecycle", () => {
     });
     const watched = monitor("https://reload.example.test/health")
       .name("health")
-      .runOnHttpError()
       .do(({ change }) => {
         if (change.kind === "http" && change.status >= 500) {
           return repair({});
@@ -594,6 +591,197 @@ describe("monitor launch dispatch and failure lifecycle", () => {
       (await second.triggers.monitorState(created.id))?.pending
     ).toBeUndefined();
   });
+
+  it.each([
+    ["memory", false],
+    ["the database", true],
+  ])(
+    "runs agent-created HTTP monitors on bad statuses by default, skips target when strict is true, and persists strict in %s",
+    async (_where, persisted) => {
+      const state = persisted
+        ? temporaryDirectory("marbles-mon-auto-strict-")
+        : undefined;
+      const runs: string[] = [];
+      const target = step("handle-http")
+        .input(z.object({ label: z.string() }))
+        .do(({ label }) => {
+          runs.push(label);
+          return label;
+        });
+      let strictDeclaredHandled = 0;
+      const anchor = monitor("https://agent-strict.example.test/health")
+        .name("declared-strict")
+        .strict()
+        .do(() => {
+          strictDeclaredHandled += 1;
+        });
+      const collected = Catalog.collect([target, anchor]);
+      const firstEngine = await startEngine({
+        catalog: collected,
+        print: () => undefined,
+        root,
+        ...(state === undefined ? {} : { state }),
+      });
+      const tools = firstEngine.automations.tools(AUTOMATION_OWNER);
+      expect(tools.create_automation?.description).toContain("strict");
+      const defaultMonitor = await firstEngine.automations.create(
+        {
+          at: "5m",
+          input: { label: "default" },
+          key: "http-default",
+          source: {
+            kind: "http",
+            url: "https://agent-strict.example.test/default",
+          },
+          workflow: "handle-http",
+        },
+        AUTOMATION_OWNER
+      );
+      const strictMonitor = await firstEngine.automations.create(
+        {
+          at: "5m",
+          input: { label: "strict" },
+          key: "http-strict",
+          source: {
+            kind: "http",
+            strict: true,
+            url: "https://agent-strict.example.test/strict",
+          },
+          workflow: "handle-http",
+        },
+        AUTOMATION_OWNER
+      );
+      await expect(
+        firstEngine.automations.create(
+          {
+            at: "5m",
+            input: { label: "strict" },
+            key: "http-strict",
+            source: {
+              kind: "http",
+              url: "https://agent-strict.example.test/strict",
+            },
+            workflow: "handle-http",
+          },
+          AUTOMATION_OWNER
+        )
+      ).rejects.toThrow("different settings");
+
+      let activeEngine = firstEngine;
+      if (state === undefined) {
+        engines.push(firstEngine);
+      } else {
+        await firstEngine.dispose();
+        activeEngine = await boot({ catalog: collected, state });
+      }
+
+      const listed = await activeEngine.automations.list(AUTOMATION_OWNER);
+      expect(
+        listed.find((entry) => entry.id === strictMonitor.id)?.source
+      ).toEqual({
+        kind: "http",
+        strict: true,
+        url: "https://agent-strict.example.test/strict",
+      });
+      expect(
+        listed.find((entry) => entry.id === defaultMonitor.id)?.source
+      ).toEqual({
+        kind: "http",
+        url: "https://agent-strict.example.test/default",
+      });
+
+      const schedules = await activeEngine.schedules();
+      const declaredSchedule = schedules.find(
+        (entry) => entry.key === "declared-strict"
+      );
+      const defaultSchedule = schedules.find(
+        (entry) => entry.key === defaultMonitor.id
+      );
+      const strictSchedule = schedules.find(
+        (entry) => entry.key === strictMonitor.id
+      );
+      if (!(declaredSchedule && defaultSchedule && strictSchedule)) {
+        throw new Error("expected HTTP monitor schedules");
+      }
+
+      withGlobalFetch([
+        jsonResponse("down", 503),
+        jsonResponse("down", 503),
+        jsonResponse("down", 503),
+        jsonResponse("up", 200),
+        jsonResponse("down", 503),
+        jsonResponse("up", 200),
+      ]);
+
+      await expect(
+        rollSchedule(activeEngine, declaredSchedule, {
+          print: () => undefined,
+        })
+      ).rejects.toThrow(
+        "HTTP 503 from https://agent-strict.example.test/health"
+      );
+      expect(strictDeclaredHandled).toBe(0);
+      expect(
+        (await activeEngine.triggers.monitorState("declared-strict"))?.failure
+      ).toMatchObject({ count: 1, stage: "poll" });
+
+      await expect(
+        rollSchedule(activeEngine, defaultSchedule, {
+          print: () => undefined,
+        })
+      ).rejects.toThrow(
+        "HTTP 503 from https://agent-strict.example.test/default"
+      );
+      expect(runs).toEqual(["default"]);
+      expect(
+        (await activeEngine.triggers.monitorState(defaultMonitor.id))?.failure
+      ).toMatchObject({ count: 1, stage: "poll" });
+
+      await expect(
+        rollSchedule(activeEngine, defaultSchedule, {
+          print: () => undefined,
+        })
+      ).rejects.toThrow(
+        "HTTP 503 from https://agent-strict.example.test/default"
+      );
+      expect(runs).toEqual(["default"]);
+      expect(
+        (await activeEngine.triggers.monitorState(defaultMonitor.id))?.failure
+      ).toMatchObject({ count: 2, stage: "poll" });
+
+      await expect(
+        rollSchedule(activeEngine, defaultSchedule, {
+          print: () => undefined,
+        })
+      ).resolves.toEqual({ value: "default" });
+      expect(runs).toEqual(["default", "default"]);
+      expect(
+        (await activeEngine.triggers.monitorState(defaultMonitor.id))?.failure
+      ).toBeUndefined();
+
+      await expect(
+        rollSchedule(activeEngine, strictSchedule, {
+          print: () => undefined,
+        })
+      ).rejects.toThrow(
+        "HTTP 503 from https://agent-strict.example.test/strict"
+      );
+      expect(runs).toEqual(["default", "default"]);
+      expect(
+        (await activeEngine.triggers.monitorState(strictMonitor.id))?.failure
+      ).toMatchObject({ count: 1, stage: "poll" });
+
+      await expect(
+        rollSchedule(activeEngine, strictSchedule, {
+          print: () => undefined,
+        })
+      ).resolves.toEqual({ value: "strict" });
+      expect(runs).toEqual(["default", "default", "strict"]);
+      expect(
+        (await activeEngine.triggers.monitorState(strictMonitor.id))?.failure
+      ).toBeUndefined();
+    }
+  );
 });
 
 describe("observing monitor failures", () => {

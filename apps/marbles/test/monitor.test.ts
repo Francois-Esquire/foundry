@@ -43,7 +43,7 @@ const CADENCE_PATTERN = /cadence/;
 const KEY_PATTERN = /^[a-z0-9-]+-[0-9a-f]{6}$/;
 const WRAP_PATTERN = /wrap it in a named workflow/;
 const REQUEST_PATTERN = /only an http or https source sends a request/;
-const HTTP_ERROR_OPT_IN_PATTERN =
+const STRICT_SOURCE_PATTERN =
   /only an http or https source receives HTTP statuses/;
 
 const catalogues: LocalWorkspaces[] = [];
@@ -521,52 +521,65 @@ describe("http monitors", () => {
     });
   });
 
-  it("treats HTTP 304 Not Modified as no change, preserves previous state, and clears prior failures", async () => {
-    const { fetch } = stubFetch([
-      jsonResponse({ etag: "v1" }),
-      () => new Response(null, { status: 304 }),
-      jsonResponse("down", 503),
-      () => new Response(null, { status: 304 }),
-      jsonResponse({ etag: "v2" }),
-    ]);
-    const { changes, handler } = recorder();
-    const detect = env.detect("r-304", httpSpec(), handler, {
-      fetch,
-      request: { headers: { "If-None-Match": '"v1"' } },
-    });
+  it.each([
+    ["default", false],
+    ["strict", true],
+  ])(
+    "treats HTTP 304 Not Modified as no change, preserves previous state, and clears prior failures in %s mode",
+    async (_mode, strict) => {
+      const { fetch } = stubFetch([
+        jsonResponse({ etag: "v1" }),
+        () => new Response(null, { status: 304 }),
+        jsonResponse("down", 503),
+        () => new Response(null, { status: 304 }),
+        jsonResponse({ etag: "v2" }),
+      ]);
+      const { changes, handler } = recorder();
+      const detect = env.detect("r-304", httpSpec(), handler, {
+        fetch,
+        request: { headers: { "If-None-Match": '"v1"' } },
+        ...(strict ? { strict: true } : {}),
+      });
 
-    await expect(detect({})).resolves.toEqual({ changed: true });
-    await expect(detect({})).resolves.toEqual({ changed: false });
-    expect(
-      (await env.host.triggers.monitorState("r-304"))?.failure
-    ).toBeUndefined();
-    expect(changes).toHaveLength(1);
+      await expect(detect({})).resolves.toEqual({ changed: true });
+      await expect(detect({})).resolves.toEqual({ changed: false });
+      expect(
+        (await env.host.triggers.monitorState("r-304"))?.failure
+      ).toBeUndefined();
+      expect(changes).toHaveLength(1);
 
-    await expect(detect({})).rejects.toThrow(
-      "HTTP 503 from https://example.test"
-    );
-    expect(
-      (await env.host.triggers.monitorState("r-304"))?.failure
-    ).toMatchObject({ count: 1, stage: "poll" });
+      await expect(detect({})).rejects.toThrow(
+        "HTTP 503 from https://example.test"
+      );
+      expect(
+        (await env.host.triggers.monitorState("r-304"))?.failure
+      ).toMatchObject({ count: 1, stage: "poll" });
+      expect(changes).toHaveLength(strict ? 1 : 2);
 
-    await expect(detect({})).resolves.toEqual({ changed: false });
-    expect(
-      (await env.host.triggers.monitorState("r-304"))?.failure
-    ).toBeUndefined();
+      await expect(detect({})).resolves.toEqual({ changed: false });
+      expect(
+        (await env.host.triggers.monitorState("r-304"))?.failure
+      ).toBeUndefined();
 
-    await expect(detect({})).resolves.toEqual({ changed: true });
-    expect(changes[1]).toEqual({
-      current: { etag: "v2" },
-      kind: "http",
-      previous: { etag: "v1" },
-      status: 200,
-    });
-  });
+      await expect(detect({})).resolves.toEqual({ changed: true });
+      expect(changes.at(-1)).toEqual({
+        current: { etag: "v2" },
+        kind: "http",
+        previous: strict ? { etag: "v1" } : "down",
+        status: 200,
+      });
+    }
+  );
 
-  it("fails the poll on bad HTTP statuses and network errors, keeps the last state, and clears on recovery", async () => {
+  it("skips the handler on bad HTTP statuses and network errors in strict mode, keeps the last state, and clears on recovery", async () => {
     const { fetch } = stubFetch([
       jsonResponse("a"),
       jsonResponse("denied", 401),
+      () =>
+        new Response("moved", {
+          headers: { location: "https://example.test/next" },
+          status: 302,
+        }),
       jsonResponse("down", 503),
       () => {
         throw new Error("offline");
@@ -574,7 +587,11 @@ describe("http monitors", () => {
       jsonResponse("a"),
     ]);
     const { changes, handler } = recorder();
-    const detect = env.detect("r", httpSpec(), handler, { fetch });
+    const detect = env.detect("r", httpSpec(), handler, {
+      fetch,
+      request: { redirect: "manual" },
+      strict: true,
+    });
 
     await expect(detect({})).resolves.toEqual({ changed: true });
     await expect(detect({})).rejects.toThrow(
@@ -590,24 +607,34 @@ describe("http monitors", () => {
     });
 
     await expect(detect({})).rejects.toThrow(
-      "HTTP 503 from https://example.test"
+      "HTTP 302 from https://example.test"
     );
     expect((await env.host.triggers.monitorState("r"))?.failure).toEqual({
       count: 2,
+      error: "HTTP 302 from https://example.test",
+      since: firstFailure?.since,
+      stage: "poll",
+    });
+
+    await expect(detect({})).rejects.toThrow(
+      "HTTP 503 from https://example.test"
+    );
+    expect((await env.host.triggers.monitorState("r"))?.failure).toEqual({
+      count: 3,
       error: "HTTP 503 from https://example.test",
       since: firstFailure?.since,
       stage: "poll",
     });
 
     await expect(detect({})).rejects.toThrow("offline");
-    const thirdState = await env.host.triggers.monitorState("r");
-    expect(thirdState?.failure).toEqual({
-      count: 3,
+    const fourthState = await env.host.triggers.monitorState("r");
+    expect(fourthState?.failure).toEqual({
+      count: 4,
       error: "offline",
       since: firstFailure?.since,
       stage: "poll",
     });
-    expect(thirdState?.observed).toMatchObject({ current: "a" });
+    expect(fourthState?.observed).toMatchObject({ current: "a" });
 
     await expect(detect({})).resolves.toEqual({ changed: false });
     expect(
@@ -688,19 +715,27 @@ describe("http monitors", () => {
     ).toBeUndefined();
   });
 
-  it("hands bad HTTP statuses including 401 and 403 to the handler when runOnHttpError is opted in, while still failing the poll", async () => {
+  it("hands bad HTTP statuses including 3xx, 401, and 403 to the handler by default while still failing the poll, and skips the handler on network errors", async () => {
     const { fetch } = stubFetch([
       jsonResponse("a"),
       jsonResponse("a", 500),
       jsonResponse("a", 500),
+      () =>
+        new Response("moved", {
+          headers: { location: "https://example.test/next" },
+          status: 302,
+        }),
       jsonResponse("unauthorized", 401),
       jsonResponse("forbidden", 403),
+      () => {
+        throw new Error("offline");
+      },
       jsonResponse("a"),
     ]);
     const { changes, contexts, handler } = recorder();
     const detect = env.detect("r", httpSpec(), handler, {
       fetch,
-      runOnHttpError: true,
+      request: { redirect: "manual" },
     });
 
     await expect(detect({})).resolves.toEqual({ changed: true });
@@ -729,24 +764,34 @@ describe("http monitors", () => {
     });
 
     await expect(detect({})).rejects.toThrow(
+      "HTTP 302 from https://example.test"
+    );
+    expect(changes[2]).toMatchObject({ current: "moved", status: 302 });
+    expect(contexts[2]?.response?.status).toBe(302);
+
+    await expect(detect({})).rejects.toThrow(
       "HTTP 401 from https://example.test; check the credentials its request sends"
     );
-    expect(changes[2]).toMatchObject({ current: "unauthorized", status: 401 });
-    expect(contexts[2]?.response?.status).toBe(401);
+    expect(changes[3]).toMatchObject({ current: "unauthorized", status: 401 });
+    expect(contexts[3]?.response?.status).toBe(401);
 
     await expect(detect({})).rejects.toThrow(
       "HTTP 403 from https://example.test; check the credentials its request sends"
     );
-    expect(changes[3]).toMatchObject({ current: "forbidden", status: 403 });
-    expect(contexts[3]?.response?.status).toBe(403);
-    expect((await env.host.triggers.monitorState("r"))?.failure).toMatchObject({
-      count: 4,
+    expect(changes[4]).toMatchObject({ current: "forbidden", status: 403 });
+    expect(contexts[4]?.response?.status).toBe(403);
+
+    await expect(detect({})).rejects.toThrow("offline");
+    expect(changes).toHaveLength(5);
+    expect((await env.host.triggers.monitorState("r"))?.failure).toEqual({
+      count: 6,
+      error: "offline",
       since: firstFailure?.since,
       stage: "poll",
     });
 
     await expect(detect({})).resolves.toEqual({ changed: true });
-    expect(changes[4]).toMatchObject({ status: 200 });
+    expect(changes[5]).toMatchObject({ status: 200 });
     expect(
       (await env.host.triggers.monitorState("r"))?.failure
     ).toBeUndefined();
@@ -990,23 +1035,21 @@ describe("monitor declarations", () => {
     expect([...plain.monitors.keys()]).toEqual([sent?.key]);
   });
 
-  it("takes runOnHttpError only for an http source, outside the key", () => {
-    expect(() => monitor("*.md").runOnHttpError()).toThrow(
-      HTTP_ERROR_OPT_IN_PATTERN
-    );
-    const optedIn = monitor("https://example.test/status")
-      .runOnHttpError()
+  it("takes strict only for an http source, outside the key", () => {
+    expect(() => monitor("*.md").strict()).toThrow(STRICT_SOURCE_PATTERN);
+    const strictOn = monitor("https://example.test/status")
+      .strict()
       .do(handler);
-    const optedOut = monitor("https://example.test/status")
-      .runOnHttpError()
-      .runOnHttpError(false)
+    const strictOff = monitor("https://example.test/status")
+      .strict()
+      .strict(false)
       .do(handler);
-    const first = Catalog.collect([optedIn]);
-    const second = Catalog.collect([optedOut]);
+    const first = Catalog.collect([strictOn]);
+    const second = Catalog.collect([strictOff]);
     const [enabled] = [...first.monitors.values()];
     const [disabled] = [...second.monitors.values()];
-    expect(enabled?.runOnHttpError).toBe(true);
-    expect(disabled?.runOnHttpError).toBeUndefined();
+    expect(enabled?.strict).toBe(true);
+    expect(disabled?.strict).toBeUndefined();
     expect(enabled?.key).toBe(disabled?.key);
   });
 });
