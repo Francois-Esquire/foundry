@@ -7,6 +7,8 @@ const MAX_SOURCE = 2048;
 const MAX_BLOCKS = 16;
 const MAX_DEPTH = 5;
 const MAX_NAME = 120;
+const MAX_INLINE_CHARS = 11_000_000;
+const MAX_FIELDS = 12;
 const MEDIA_KINDS = ["image", "video", "audio", "file"] as const;
 const SOURCE_KEYS = ["url", "uri", "path", "file"] as const;
 const TYPE_KEYS = [
@@ -20,28 +22,22 @@ const QUERY = /[?#].*$/;
 
 type ThreadMediaKind = (typeof MEDIA_KINDS)[number];
 
-const threadBlockSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("text"), text: z.string().max(MAX_TEXT) }),
-  z.object({
-    kind: z.literal("media"),
-    media: z.enum(MEDIA_KINDS),
-    mediaType: z.string().max(MAX_NAME).optional(),
-    source: z.string().max(MAX_SOURCE).optional(),
-  }),
-  z.object({
-    data: z.string().max(MAX_TEXT),
-    kind: z.literal("data"),
-    name: z.string().max(MAX_NAME),
-  }),
-]);
-
-export type ThreadBlock = z.infer<typeof threadBlockSchema>;
+export type ThreadBlock =
+  | { readonly kind: "text"; readonly text: string }
+  | {
+      readonly bytes?: Uint8Array;
+      readonly kind: "media";
+      readonly media: ThreadMediaKind;
+      readonly mediaType?: string;
+      readonly source?: string;
+    }
+  | { readonly data: string; readonly kind: "data"; readonly name: string };
 
 const threadPartSchema = z.discriminatedUnion("type", [
   z.object({
-    blocks: z.array(threadBlockSchema).max(MAX_BLOCKS),
     id: z.string().max(MAX_NAME),
     name: z.string().max(MAX_NAME).optional(),
+    session: z.string().max(MAX_NAME).optional(),
     status: z.enum(["running", "complete", "failed", "denied"]),
     summary: z.string().max(MAX_SUMMARY).optional(),
     type: z.literal("thread-tool"),
@@ -98,14 +94,31 @@ function firstString(
   }
 }
 
-function compact(value: unknown, limit: number): string {
+function outline(value: unknown, depth: number): unknown {
   if (typeof value === "string") {
-    return clip(value, limit);
+    return clip(value, MAX_SUMMARY);
   }
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+  if (depth >= MAX_DEPTH) {
+    return "…";
+  }
+  if (Array.isArray(value)) {
+    return value.slice(0, MAX_FIELDS).map((item) => outline(item, depth + 1));
+  }
+  return Object.fromEntries(
+    Object.entries(value)
+      .slice(0, MAX_FIELDS)
+      .map(([key, item]) => [key, outline(item, depth + 1)])
+  );
+}
+
+function compact(value: unknown): string {
   try {
-    return clip(JSON.stringify(value) ?? String(value), limit);
+    return clip(JSON.stringify(outline(value, 0)) ?? String(value), MAX_TEXT);
   } catch {
-    return clip(String(value), limit);
+    return clip(String(value), MAX_TEXT);
   }
 }
 
@@ -132,12 +145,25 @@ function mediaKind(
     : undefined;
 }
 
+function decoded(inline: string | undefined): Uint8Array | undefined {
+  if (inline === undefined || inline.length > MAX_INLINE_CHARS) {
+    return;
+  }
+  let bytes: Uint8Array | undefined;
+  try {
+    bytes = Uint8Array.from(atob(inline), (char) => char.charCodeAt(0));
+  } catch {
+    bytes = undefined;
+  }
+  return bytes;
+}
+
 function mediaBlock(item: Record<string, unknown>): ThreadBlock | undefined {
   const located = firstString(item, SOURCE_KEYS);
   const source =
     located !== undefined && located.length <= MAX_SOURCE ? located : undefined;
-  const inline = firstString(item, INLINE_KEYS) !== undefined;
-  if (source === undefined && !inline) {
+  const inline = firstString(item, INLINE_KEYS);
+  if (source === undefined && inline === undefined) {
     return;
   }
   const mediaType = firstString(item, TYPE_KEYS);
@@ -145,9 +171,11 @@ function mediaBlock(item: Record<string, unknown>): ThreadBlock | undefined {
   if (media === undefined) {
     return;
   }
+  const bytes = media === "image" ? decoded(inline) : undefined;
   return {
     kind: "media",
     media,
+    ...(bytes === undefined ? {} : { bytes }),
     ...(mediaType === undefined
       ? {}
       : { mediaType: clip(mediaType, MAX_NAME) }),
@@ -198,53 +226,46 @@ function contentItems(value: unknown): readonly unknown[] | undefined {
   }
 }
 
-function contentBlock(value: unknown): readonly ThreadBlock[] {
-  const item = fields(value);
-  const found: ThreadBlock[] = [];
+function contentBlocks(value: unknown, found: ThreadBlock[]): void {
+  const before = found.length;
   gather(value, 0, found);
-  if (found.length > 0) {
-    return found;
+  if (found.length > before) {
+    return;
   }
-  if (typeof value === "string") {
-    return [{ kind: "text", text: clip(value, MAX_TEXT) }];
-  }
-  return [
-    {
-      data: compact(value, MAX_TEXT),
-      kind: "data",
-      name: label(item.type, "value"),
-    },
-  ];
+  found.push(
+    typeof value === "string"
+      ? { kind: "text", text: clip(value, MAX_TEXT) }
+      : {
+          data: compact(value),
+          kind: "data",
+          name: label(fields(value).type, "value"),
+        }
+  );
 }
 
-function threadBlocks(output: unknown): ThreadBlock[] {
-  if (output === undefined || output === null) {
+export function threadBlocks(output: unknown): readonly ThreadBlock[] {
+  if (output === undefined || output === null || output === "") {
     return [];
   }
-  if (typeof output === "string") {
-    return output ? [{ kind: "text", text: clip(output, MAX_TEXT) }] : [];
-  }
-  const items = contentItems(output);
-  if (items) {
-    return items.flatMap(contentBlock).slice(0, MAX_BLOCKS);
-  }
   const found: ThreadBlock[] = [];
-  gather(output, 0, found);
-  return [
-    ...found,
-    {
-      data: compact(output, MAX_TEXT),
-      kind: "data" as const,
-      name: "output",
-    },
-  ].slice(0, MAX_BLOCKS);
+  for (const item of contentItems(output) ?? [output]) {
+    if (found.length >= MAX_BLOCKS) {
+      break;
+    }
+    contentBlocks(item, found);
+  }
+  return found.slice(0, MAX_BLOCKS);
+}
+
+function inputFields(input: unknown): string {
+  const names = Object.keys(fields(input)).sort().slice(0, MAX_FIELDS);
+  return clip(`Input fields: ${names.join(", ") || "none"}`, MAX_SUMMARY);
 }
 
 function harnessTool(event: Record<string, unknown>): ThreadPart {
   const outcome = String(event.outcome) as keyof typeof HARNESS_STATUS;
   const summary = firstString(event, ["reason", "inputSummary"]);
   return {
-    blocks: [],
     id: label(event.toolCallId, "unknown"),
     name: label(event.toolName, "tool"),
     status: HARNESS_STATUS[outcome] ?? "running",
@@ -263,21 +284,6 @@ function harnessActivity(event: Record<string, unknown>): ThreadPart {
       : {}),
     title: clip(label(event.title, "Activity"), MAX_SUMMARY),
     type: "thread-activity",
-  };
-}
-
-function toolResult(written: Record<string, unknown>): ThreadPart {
-  let status: ThreadTool["status"] = "complete";
-  if (written.preliminary === true) {
-    status = "running";
-  } else if (written.isError === true) {
-    status = "failed";
-  }
-  return {
-    blocks: threadBlocks(written.output),
-    id: label(written.toolCallId, "unknown"),
-    status,
-    type: "thread-tool",
   };
 }
 
@@ -300,17 +306,18 @@ function translated(written: Record<string, unknown>): ThreadPart | undefined {
     }
     case "tool-call":
       return {
-        blocks: [],
         id: label(written.toolCallId, "unknown"),
         name: label(written.name, "tool"),
         status: "running",
-        ...(written.input === undefined
-          ? {}
-          : { summary: compact(written.input, MAX_SUMMARY) }),
+        summary: inputFields(written.input),
         type: "thread-tool",
       };
     case "tool-result":
-      return toolResult(written);
+      return {
+        id: label(written.toolCallId, "unknown"),
+        status: written.isError === true ? "failed" : "complete",
+        type: "thread-tool",
+      };
     default:
       return;
   }

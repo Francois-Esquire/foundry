@@ -44,7 +44,7 @@ export function streamDelta(
 function streamPart(
   message: ChannelMessage,
   stepId?: string
-): ThreadPart | undefined {
+): ThreadItem | undefined {
   if (
     message._tag === "chunk" &&
     message.chunk.payload.kind === "data" &&
@@ -85,22 +85,22 @@ function withText(
   ];
 }
 
-function merged(known: ThreadItem, part: ThreadPart): ThreadItem {
+function merged(known: ThreadItem, part: ThreadItem): ThreadItem {
   if (known.type !== "thread-tool" || part.type !== "thread-tool") {
     return part;
   }
   return {
     ...known,
     ...part,
-    blocks: part.blocks.length > 0 ? part.blocks : known.blocks,
     name: part.name ?? known.name,
+    session: part.session ?? known.session,
     summary: part.summary ?? known.summary,
   };
 }
 
 function withPart(
   items: readonly ThreadItem[],
-  part: ThreadPart
+  part: ThreadItem
 ): ThreadItem[] {
   const open =
     part.type === "thread-tool"
@@ -118,11 +118,15 @@ function withPart(
   return open.with(at, merged(known, part));
 }
 
-function within(part: ThreadPart, path: readonly string[]): ThreadPart {
+function within(part: ThreadPart, path: readonly string[]): ThreadItem {
   const scope = path.join(".");
+  const id = `${scope}:${part.id}`;
+  if (part.type === "thread-tool") {
+    return { ...part, call: part.id, id };
+  }
   return {
     ...part,
-    id: `${scope}:${part.id}`,
+    id,
     ...(part.type === "thread-approval" && part.tool !== undefined
       ? { tool: `${scope}:${part.tool}` }
       : {}),

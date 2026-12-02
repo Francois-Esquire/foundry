@@ -43,6 +43,10 @@ interface RunControls {
     runId: string,
     signal?: AbortSignal
   ): ReadableStream<ChannelMessage> | undefined;
+  toolOutputs?(
+    sessionId: string,
+    toolCallIds: readonly string[]
+  ): Promise<Readonly<Record<string, unknown>>>;
 }
 
 export interface WorkspaceActions {

@@ -1,43 +1,60 @@
-import { useEffect, useState } from "react";
-import type { ThreadItem } from "~/components/blocks/thread";
+import { useEffect, useRef, useState } from "react";
+import type { ThreadContent } from "~/components/blocks/thread";
 import { readImage } from "~/host/media";
 
 const MAX_IMAGES = 6;
 const NO_IMAGES: ReadonlyMap<string, Uint8Array> = new Map();
 
-function imageSources(items: readonly ThreadItem[]): readonly string[] {
-  const sources = items.flatMap((item) =>
-    item.type === "thread-tool"
-      ? item.blocks.flatMap((block) =>
-          block.kind === "media" &&
-          block.media === "image" &&
-          block.source !== undefined
-            ? [block.source]
-            : []
-        )
-      : []
+function imageSources(content: ThreadContent): readonly string[] {
+  const sources = [...content.values()].flatMap((blocks) =>
+    blocks.flatMap((block) =>
+      block.kind === "media" &&
+      block.media === "image" &&
+      block.bytes === undefined &&
+      block.source !== undefined
+        ? [block.source]
+        : []
+    )
   );
   return [...new Set(sources)].slice(-MAX_IMAGES);
 }
 
 export function useThreadImages(
-  items: readonly ThreadItem[] | undefined
+  content: ThreadContent
 ): ReadonlyMap<string, Uint8Array> {
   const [images, setImages] = useState(NO_IMAGES);
-  const wanted = imageSources(items ?? []).join("\n");
+  const read = useRef(new Map<string, Uint8Array | undefined>());
+  const wanted = JSON.stringify(imageSources(content));
   useEffect(() => {
+    const sources: readonly string[] = JSON.parse(wanted);
+    const known = read.current;
     let current = true;
+    const show = () => {
+      setImages(
+        new Map(
+          sources.flatMap((source) => {
+            const bytes = known.get(source);
+            return bytes ? [[source, bytes] as const] : [];
+          })
+        )
+      );
+    };
+    for (const source of [...known.keys()]) {
+      if (!sources.includes(source)) {
+        known.delete(source);
+      }
+    }
+    show();
     const load = async () => {
-      const sources = wanted.split("\n").filter(Boolean);
       for (const source of sources) {
-        const bytes = await readImage(source);
-        if (!current) {
-          return;
+        if (!known.has(source)) {
+          const bytes = await readImage(source);
+          if (!current) {
+            return;
+          }
+          known.set(source, bytes);
+          show();
         }
-        setImages((loaded) => {
-          const kept = [...loaded].filter(([known]) => sources.includes(known));
-          return new Map(bytes ? [...kept, [source, bytes]] : kept);
-        });
       }
     };
     load().catch(() => undefined);

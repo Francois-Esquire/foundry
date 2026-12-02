@@ -4,17 +4,23 @@ import { Text } from "~/components/ui/text";
 import { theme } from "~/components/ui/theme";
 import type { ThreadBlock, ThreadPart } from "~/lib/runs/thread";
 
+type ThreadTool = Extract<ThreadPart, { type: "thread-tool" }>;
+
 export type ThreadItem =
   | {
       readonly id: string;
       readonly text: string;
       readonly type: "thread-text";
     }
-  | ThreadPart;
+  | (ThreadTool & { readonly call?: string })
+  | Exclude<ThreadPart, ThreadTool>;
+
+export type ThreadContent = ReadonlyMap<string, readonly ThreadBlock[]>;
 
 type ThreadDataRenderer = (data: string) => ReactNode;
 
 export interface ThreadView {
+  readonly content?: ThreadContent;
   readonly images?: ReadonlyMap<string, Uint8Array>;
   readonly items: readonly ThreadItem[];
   readonly onOpen?: (source: string) => void;
@@ -23,6 +29,7 @@ export interface ThreadView {
 
 type Blocks = Omit<ThreadView, "items">;
 
+const SHOWN_ITEMS = 10;
 const TEXT_LINES = 12;
 const TEXT_CHARS = 2400;
 const BLOCK_LINES = 6;
@@ -63,7 +70,8 @@ function MediaBlock({
   readonly block: Extract<ThreadBlock, { kind: "media" }>;
 }) {
   const { media, mediaType, source } = block;
-  const bytes = source === undefined ? undefined : images?.get(source);
+  const bytes =
+    block.bytes ?? (source === undefined ? undefined : images?.get(source));
   return (
     <box flexDirection="column" flexShrink={0}>
       <box flexDirection="row" flexShrink={0} gap={1}>
@@ -121,8 +129,9 @@ function ToolRow({
   tool,
   ...view
 }: Blocks & {
-  readonly tool: Extract<ThreadPart, { type: "thread-tool" }>;
+  readonly tool: ThreadTool;
 }) {
+  const blocks = view.content?.get(tool.id) ?? [];
   return (
     <box flexDirection="column" flexShrink={0}>
       <box flexDirection="row" flexShrink={0} gap={1}>
@@ -142,9 +151,9 @@ function ToolRow({
           {[tool.status, tool.summary].filter(Boolean).join(" · ")}
         </text>
       </box>
-      {tool.blocks.length > 0 && (
+      {blocks.length > 0 && (
         <box flexDirection="column" flexShrink={0} paddingLeft={2}>
-          {tool.blocks.map((block, index) => (
+          {blocks.map((block, index) => (
             <Block
               block={block}
               key={`${tool.id}:${String(index)}`}
@@ -182,9 +191,15 @@ function Item({ item, ...view }: Blocks & { readonly item: ThreadItem }) {
 }
 
 export function Thread({ items, ...view }: ThreadView) {
+  const earlier = Math.max(0, items.length - SHOWN_ITEMS);
   return (
     <box flexDirection="column" flexShrink={0}>
-      {items.map((item) => (
+      {earlier > 0 && (
+        <text fg={theme.colors.mutedForeground}>
+          {String(earlier)} earlier items not shown
+        </text>
+      )}
+      {items.slice(-SHOWN_ITEMS).map((item) => (
         <Item item={item} key={`${item.type}:${item.id}`} {...view} />
       ))}
     </box>

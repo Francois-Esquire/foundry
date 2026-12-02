@@ -78,9 +78,12 @@ any other output stays a plain text tail.
 One bounded, harness-neutral record of a thread: a tool call and its
 outcome, an activity, or an approval request. It is written to the run
 output beside a one-line text form, so a reader that knows nothing of
-threads still shows it.
+threads still shows it. A tool's part names the tool, its status and its
+input's fields, and points at its session; it never carries the tool's
+input values or output.
 
 **Thread block**:
-One piece of a tool's content inside a thread part: text, media (image,
-video, audio or file, by link or local path, never inline bytes), or named
-data a renderer can be registered for.
+One piece of a tool's content shown in a thread: text, media (image, video,
+audio or file) or named data a renderer can be registered for. Blocks are
+built in the dashboard from the tool result the session stores, once the
+turn has saved it; the run output holds none.

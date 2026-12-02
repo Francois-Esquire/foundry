@@ -238,11 +238,12 @@ export function wrapAgentSession<DEFAULT extends Output.Output = never>(
       for await (const event of current) {
         tools?.event(event);
         const part =
-          event.type === "tool-call" || event.type === "tool-result"
+          event.type === "tool-call" ||
+          (event.type === "tool-result" && !event.preliminary)
             ? threadPart(event)
             : undefined;
         if (part) {
-          site.write(part);
+          site.write({ ...part, session: ref.id });
         }
         if (
           event.type !== "finish" &&

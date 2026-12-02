@@ -48,6 +48,7 @@ export interface InspectorModel {
   readonly snapshot: DashboardSnapshot;
   readonly stream?: RunActions["stream"];
   readonly tab: InspectorTab;
+  readonly toolOutputs?: RunActions["toolOutputs"];
 }
 
 export interface RunStreamTarget {
