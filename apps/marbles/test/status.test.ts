@@ -285,9 +285,16 @@ describe("readStatus", () => {
     const { state } = await layout();
     await seedSchedules(state, "ws1", [{ key: "first", kind: "monitor" }]);
     const database = await initializeDatabase(stateDatabase(state));
+    const failure = {
+      count: 2,
+      error: "HTTP 500 from https://example.test",
+      since: "2026-09-10T01:05:00.000Z",
+      stage: "poll" as const,
+    };
     try {
       for (const key of ["first", "guides"]) {
         await database.database.insert(marblesMonitorStates).values({
+          failure: key === "first" ? failure : null,
           key,
           observed: {},
           pending: { input: null, workflow: "refresh" },
@@ -300,12 +307,14 @@ describe("readStatus", () => {
     const schedules = (await readStatus(state)).workspaces[0]?.schedules;
     expect(schedules).toEqual([
       expect.objectContaining({
+        failure,
         kind: "monitor",
         lastStatus: null,
         name: "first",
       }),
       expect.objectContaining({ kind: null, name: "guides" }),
     ]);
+    expect(schedules?.[1]?.failure).toBeUndefined();
   });
 
   it("flags an unsettled run whose pid is dead as orphaned", async () => {

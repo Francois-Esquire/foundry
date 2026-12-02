@@ -205,6 +205,39 @@ describe("inspectorSubject across workspaces and activities", () => {
     );
     expect(subject).toMatchObject({ kind: "catalog", runNow: false });
   });
+
+  it("shows a failing monitor's stage, count, failing since, and error in trigger facts", () => {
+    const failingMonitor = {
+      description: "http https://api.test/health",
+      failure: {
+        count: 2,
+        error: "HTTP 500 from https://api.test/health",
+        since: "2026-11-15T11:45:00.000Z",
+        stage: "poll" as const,
+      },
+      id: "api-health",
+      kind: "monitor" as const,
+      name: "api-health",
+      status: "failed" as const,
+      targetId: "api-health",
+    };
+    const snapshot = { ...dashboardSnapshot, triggers: [failingMonitor] };
+    const subject = inspectorSubject(
+      snapshot,
+      resolveSelection(snapshot, { id: "api-health", kind: "trigger" })
+    );
+    if (subject.kind !== "catalog") {
+      throw new Error(`expected a catalog item, got ${subject.kind}`);
+    }
+    expect(subject.details.facts).toEqual(
+      expect.arrayContaining([
+        { key: "Failed stage", value: "poll" },
+        { key: "Failures", value: "2" },
+        { key: "Failing since", value: "2026-11-15T11:45:00.000Z" },
+        { key: "Last error", value: "HTTP 500 from https://api.test/health" },
+      ])
+    );
+  });
 });
 
 describe("runTab", () => {

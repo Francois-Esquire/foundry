@@ -25,10 +25,12 @@ import { createEngine } from "~/create";
 import { DatabaseRunStore } from "~/database/runs";
 import { DatabaseSessionStore } from "~/database/sessions";
 import { workspaceStores } from "~/database/stores";
+import { DatabaseTriggerStore } from "~/database/triggers";
 import { DELIVERY_POLL_MS, Delivery } from "~/lib/events";
 import type { Fact, Source } from "~/lib/events/source";
 import {
   ARTIFACTS,
+  MONITORS,
   RUNS,
   SANDBOXES,
   SESSIONS,
@@ -83,6 +85,7 @@ function promised(store: QueueStoreService) {
 
 const SOURCES: readonly (readonly [string, Source])[] = [
   ["artifacts", ARTIFACTS],
+  ["monitors", MONITORS],
   ["runs", RUNS],
   ["sandboxes", SANDBOXES],
   ["sessions", SESSIONS],
@@ -104,6 +107,7 @@ describe("observing every source", () => {
       scope,
     });
     const runStore = new DatabaseRunStore({ changes, database, scope });
+    const triggerStore = new DatabaseTriggerStore({ changes, database, scope });
 
     const seen = new Map<string, string[]>();
     const delivery = new Delivery({ print: () => undefined, records });
@@ -160,8 +164,20 @@ describe("observing every source", () => {
       },
     });
 
+    await triggerStore.saveMonitorState("health", {
+      failure: {
+        count: 1,
+        error: "HTTP 503 from https://example.test",
+        since: new Date(now).toISOString(),
+        stage: "poll",
+      },
+      observed: {},
+    });
+    await triggerStore.saveMonitorState("health", { observed: {} });
+
     const expected = {
       artifacts: expect.arrayContaining(["artifact.created"]),
+      monitors: ["monitor.failed", "monitor.recovered"],
       runs: ["run.queued", "run.started"],
       sandboxes: expect.arrayContaining(["sandbox.created"]),
       sessions: ["session.created"],
@@ -192,6 +208,7 @@ describe("observing every source", () => {
     }
     await records.close();
     await runStore.close();
+    await triggerStore.close();
   });
 });
 
@@ -230,6 +247,7 @@ describe("the run a fact is recorded as made by", () => {
     const { database } = machine.database;
     const stores = workspaceStores(database, scope, { changes });
     const runStore = new DatabaseRunStore({ changes, database, scope });
+    const triggerStore = new DatabaseTriggerStore({ changes, database, scope });
     const committers: readonly (readonly [
       string,
       (write: { readonly events: readonly Fact[] }) => Promise<void>,
@@ -294,8 +312,23 @@ describe("the run a fact is recorded as made by", () => {
     ).toEqual(
       committers.map(([source]) => [source, `${source}-1`, `run-${source}`])
     );
+    await current.run({ scope: { id: "run-monitors" } } as never, () =>
+      triggerStore.saveMonitorState("health", {
+        failure: {
+          count: 1,
+          error: "HTTP 500 from https://example.test",
+          since: new Date(0).toISOString(),
+          stage: "poll",
+        },
+        observed: {},
+      })
+    );
+    const [monitorChange] = await machine.changes(state, "monitors");
+    expect(monitorChange?.type).toBe("monitor.failed");
+    expect(monitorChange?.runId).toBe("run-monitors");
     await records.close();
     await runStore.close();
+    await triggerStore.close();
   });
 });
 

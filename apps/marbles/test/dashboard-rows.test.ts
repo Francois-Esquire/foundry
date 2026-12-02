@@ -67,6 +67,38 @@ describe("triggerRows", () => {
       status: { label: "failed", tone: "error" },
     });
   });
+
+  it("shows a failing monitor's stage, error, count, and failing since", () => {
+    const failingMonitor: TriggerSnapshot = {
+      description: "http https://api.test/health",
+      failure: {
+        count: 3,
+        error: "HTTP 503 from https://api.test/health",
+        since: "2026-11-15T11:45:00.000Z",
+        stage: "poll",
+      },
+      id: "api-health",
+      kind: "monitor",
+      name: "api-health",
+      next: "Today at 17:00",
+      status: "failed",
+      targetId: "api-health",
+    };
+    const [failedRow, runningRow] = triggerRows([
+      failingMonitor,
+      { ...failingMonitor, id: "api-health-running", status: "running" },
+    ]);
+    expect(failedRow).toMatchObject({
+      detail:
+        "poll: HTTP 503 from https://api.test/health · since 2026-11-15T11:45:00.000Z",
+      status: { label: "failing ×3", tone: "error" },
+    });
+    expect(runningRow).toMatchObject({
+      detail:
+        "poll: HTTP 503 from https://api.test/health · since 2026-11-15T11:45:00.000Z",
+      status: { label: "running", tone: "info" },
+    });
+  });
 });
 
 describe("definitionRows", () => {

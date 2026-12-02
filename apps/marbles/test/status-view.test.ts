@@ -104,6 +104,21 @@ function report(orphaned = false): StatusReport {
             nextDue: null,
             running: 123,
           },
+          {
+            failure: {
+              count: 3,
+              error: "HTTP 503 from https://status.example.test",
+              since: "2026-11-15T11:45:00.000Z",
+              stage: "poll",
+            },
+            key: "api-health",
+            kind: "monitor",
+            lastFinish: "2026-11-15T12:00:00.000Z",
+            lastStatus: "failed",
+            name: "https://status.example.test",
+            nextDue: "2026-11-15T12:05:00.000Z",
+            running: null,
+          },
         ],
         sessions: 2,
       },
@@ -173,6 +188,19 @@ describe("OpenTUI status", () => {
     const output = statusText(report(), "ws1");
     expect(output).toContain("artifacts: 3");
     expect(output).toContain("  steps: gather [complete] · write [complete]");
+  });
+
+  test("shows a failing monitor's stage, count, error, and failing since", async () => {
+    const text = statusText(report(), "ws1");
+    expect(text).toContain(
+      "https://status.example.test monitor  [failing ×3 (poll)]"
+    );
+    expect(text).toContain(
+      "  poll: HTTP 503 from https://status.example.test · failing since 2026-11-15T11:45:00.000Z"
+    );
+    const rendered = await frame(report(), "ws1", 120);
+    expect(rendered).toContain("failing ×3 (poll)");
+    expect(rendered).toContain("HTTP 503 from https://status.example.test");
   });
 });
 

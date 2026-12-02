@@ -165,4 +165,41 @@ describe("a stored schedule", () => {
     const stored = await readStoredSchedules(state, "ws2");
     expect(stored.find(({ key }) => key === "stale")?.running).toBeNull();
   });
+
+  it("carries a failing monitor's detail into stored status and other-workspace triggers", async () => {
+    const state = await machine();
+    const failure = {
+      count: 4,
+      error: "HTTP 502 from https://api.test",
+      since: SEEN,
+      stage: "poll" as const,
+    };
+    const opened = await initializeDatabase(stateDatabase(state));
+    try {
+      await opened.database.insert(marblesMonitorStates).values({
+        failure,
+        key: "monitor-none-dead",
+        observed: {},
+        pending: null,
+        scope: "ws2",
+      });
+      const stored = await readStoredSchedules(state, "ws2");
+      expect(
+        stored.find(({ key }) => key === "monitor-none-dead")
+      ).toMatchObject({ failure });
+      const { triggers } = await otherWorkspaces({
+        database: opened.database,
+        state,
+        workspace: "ws1",
+      })(Date.now());
+      expect(
+        triggers.find(({ id }) => id === "monitor-none-dead")
+      ).toMatchObject({
+        failure,
+        status: "failed",
+      });
+    } finally {
+      opened.close();
+    }
+  });
 });
