@@ -5,19 +5,11 @@ import type { ModulePrincipal } from "@foundry/modules/gateway";
 import type { ArtifactBinding, ArtifactBindingResolver } from "./gateway/host";
 
 const UNCLAIMED_BINDING_TTL_MS = 30 * 60 * 1000;
+const CLAIMED_BINDING_IDLE_TTL_MS = 24 * 60 * 60 * 1000;
 
 interface BindingRuntimeOwner {
   readonly generation: number;
   readonly runtimeInstanceId: RuntimeInstanceId;
-}
-
-export interface EditorBinding extends ArtifactBinding {
-  readonly installationId: InstallationId;
-  readonly moduleId: string;
-  readonly release: ContentId;
-  readonly runtime: BindingRuntimeOwner | null;
-  readonly signal: AbortSignal;
-  readonly view: string | null;
 }
 
 export interface OpenEditorBindingInput {
@@ -26,9 +18,7 @@ export interface OpenEditorBindingInput {
   readonly entry: string;
   readonly installationId: InstallationId;
   readonly mode: "read" | "write";
-  readonly moduleId: string;
   readonly release: ContentId;
-  readonly view: string;
 }
 
 export interface OpenRuntimeBindingInput {
@@ -39,6 +29,7 @@ export interface OpenRuntimeBindingInput {
 }
 
 export interface EditorBindingsOptions {
+  readonly claimedIdleTtlMs?: number;
   readonly now?: () => number;
   readonly unclaimedTtlMs?: number;
 }
@@ -50,12 +41,12 @@ interface StoredBinding {
   readonly entry: string;
   readonly id: string;
   readonly installationId: InstallationId;
+  lastUsedAt: number;
   readonly mode: "read" | "write";
-  readonly moduleId: string;
   readonly openedAt: number;
   readonly release: ContentId;
   runtime: BindingRuntimeOwner | null;
-  readonly view: string | null;
+  runtimeKey: string | null;
 }
 
 function runtimeOf(principal: ModulePrincipal): BindingRuntimeOwner {
@@ -65,62 +56,108 @@ function runtimeOf(principal: ModulePrincipal): BindingRuntimeOwner {
   };
 }
 
+function runtimeBindingKey(
+  principal: ModulePrincipal,
+  input: OpenRuntimeBindingInput
+): string {
+  return [
+    principal.installationId,
+    principal.contentId,
+    principal.runtimeInstanceId,
+    String(principal.generation),
+    input.artifactId,
+    input.contentId,
+    input.entry,
+    input.mode,
+  ].join("\u0000");
+}
+
 function mintToken(): string {
   return randomBytes(32).toString("base64url");
 }
 
 export class EditorBindings implements ArtifactBindingResolver {
-  readonly #bindings = new Map<string, StoredBinding>();
+  readonly #byRuntimeKey = new Map<string, string>();
+  readonly #claimed = new Map<string, StoredBinding>();
+  readonly #claimedIdleTtlMs: number;
   readonly #now: () => number;
-  readonly #ttlMs: number;
+  readonly #unclaimed = new Map<string, StoredBinding>();
+  readonly #unclaimedTtlMs: number;
 
   constructor(options: EditorBindingsOptions = {}) {
+    this.#claimedIdleTtlMs =
+      options.claimedIdleTtlMs ?? CLAIMED_BINDING_IDLE_TTL_MS;
     this.#now = options.now ?? (() => Date.now());
-    this.#ttlMs = options.unclaimedTtlMs ?? UNCLAIMED_BINDING_TTL_MS;
+    this.#unclaimedTtlMs = options.unclaimedTtlMs ?? UNCLAIMED_BINDING_TTL_MS;
   }
 
   open(
     input: OpenRuntimeBindingInput,
     principal: ModulePrincipal
-  ): EditorBinding {
+  ): ArtifactBinding {
     this.#expire();
-    return this.#insert({
+    const key = runtimeBindingKey(principal, input);
+    const existingId = this.#byRuntimeKey.get(key);
+    if (existingId !== undefined) {
+      const existing = this.#claimed.get(existingId);
+      if (
+        existing !== undefined &&
+        existing.contentId === input.contentId &&
+        !existing.controller.signal.aborted
+      ) {
+        this.#touchClaimed(existing);
+        return this.#snapshot(existing);
+      }
+      this.#byRuntimeKey.delete(key);
+    }
+    const now = this.#now();
+    const stored: StoredBinding = {
       artifactId: input.artifactId,
       contentId: input.contentId,
+      controller: new AbortController(),
       entry: input.entry,
+      id: mintToken(),
       installationId: principal.installationId,
+      lastUsedAt: now,
       mode: input.mode,
-      moduleId: principal.moduleId,
+      openedAt: now,
       release: principal.contentId,
       runtime: runtimeOf(principal),
-      view: null,
-    });
+      runtimeKey: key,
+    };
+    this.#claimed.set(stored.id, stored);
+    this.#byRuntimeKey.set(key, stored.id);
+    return this.#snapshot(stored);
   }
 
-  openEditor(input: OpenEditorBindingInput): EditorBinding {
+  openEditor(input: OpenEditorBindingInput): ArtifactBinding {
     this.#expire();
-    return this.#insert({
+    const now = this.#now();
+    const stored: StoredBinding = {
       artifactId: input.artifactId,
       contentId: input.contentId,
+      controller: new AbortController(),
       entry: input.entry,
+      id: mintToken(),
       installationId: input.installationId,
+      lastUsedAt: now,
       mode: input.mode,
-      moduleId: input.moduleId,
+      openedAt: now,
       release: input.release,
       runtime: null,
-      view: input.view,
-    });
+      runtimeKey: null,
+    };
+    this.#unclaimed.set(stored.id, stored);
+    return this.#snapshot(stored);
   }
 
-  resolve(principal: ModulePrincipal, id: string): EditorBinding | null {
+  resolve(principal: ModulePrincipal, id: string): ArtifactBinding | null {
     this.#expire();
     const stored = this.#match(principal, id);
     if (stored === null) {
       return null;
     }
-    if (stored.runtime === null) {
-      stored.runtime = runtimeOf(principal);
-    }
+    this.#claimOrTouch(stored, principal);
     return this.#snapshot(stored);
   }
 
@@ -128,70 +165,53 @@ export class EditorBindings implements ArtifactBindingResolver {
     principal: ModulePrincipal,
     id: string,
     contentId: ContentId
-  ): EditorBinding | null {
+  ): ArtifactBinding | null {
     this.#expire();
     const stored = this.#match(principal, id);
     if (stored === null) {
       return null;
     }
-    if (stored.runtime === null) {
-      stored.runtime = runtimeOf(principal);
+    this.#claimOrTouch(stored, principal);
+    if (stored.contentId !== contentId) {
+      this.#detachRuntimeKey(stored);
+      stored.contentId = contentId;
     }
-    stored.contentId = contentId;
     return this.#snapshot(stored);
   }
 
-  revoke(id: string): boolean {
-    const stored = this.#bindings.get(id);
-    if (stored === undefined) {
-      return false;
-    }
-    this.#bindings.delete(id);
-    stored.controller.abort();
-    return true;
-  }
-
   invalidate(installationId: InstallationId): void {
-    for (const [id, stored] of this.#bindings) {
+    for (const stored of this.#unclaimed.values()) {
       if (stored.installationId === installationId) {
-        this.#bindings.delete(id);
-        stored.controller.abort();
+        this.#deleteStored(stored);
+      }
+    }
+    for (const stored of this.#claimed.values()) {
+      if (stored.installationId === installationId) {
+        this.#deleteStored(stored);
       }
     }
   }
 
   stopped(installationId: InstallationId): void {
-    for (const [id, stored] of this.#bindings) {
-      if (stored.installationId === installationId && stored.runtime !== null) {
-        this.#bindings.delete(id);
-        stored.controller.abort();
+    for (const stored of this.#claimed.values()) {
+      if (stored.installationId === installationId) {
+        this.#deleteStored(stored);
       }
     }
   }
 
   close(): void {
-    for (const [id, stored] of this.#bindings) {
-      this.#bindings.delete(id);
-      stored.controller.abort();
+    for (const stored of this.#unclaimed.values()) {
+      this.#deleteStored(stored);
     }
-  }
-
-  #insert(
-    input: Omit<StoredBinding, "controller" | "id" | "openedAt">
-  ): EditorBinding {
-    const controller = new AbortController();
-    const stored: StoredBinding = {
-      ...input,
-      controller,
-      id: mintToken(),
-      openedAt: this.#now(),
-    };
-    this.#bindings.set(stored.id, stored);
-    return this.#snapshot(stored);
+    for (const stored of this.#claimed.values()) {
+      this.#deleteStored(stored);
+    }
+    this.#byRuntimeKey.clear();
   }
 
   #match(principal: ModulePrincipal, id: string): StoredBinding | null {
-    const stored = this.#bindings.get(id);
+    const stored = this.#claimed.get(id) ?? this.#unclaimed.get(id);
     if (
       stored === undefined ||
       stored.controller.signal.aborted ||
@@ -210,32 +230,68 @@ export class EditorBindings implements ArtifactBindingResolver {
     return stored;
   }
 
-  #snapshot(stored: StoredBinding): EditorBinding {
+  #claimOrTouch(stored: StoredBinding, principal: ModulePrincipal): void {
+    if (stored.runtime === null) {
+      stored.runtime = runtimeOf(principal);
+      this.#unclaimed.delete(stored.id);
+    }
+    this.#touchClaimed(stored);
+  }
+
+  #touchClaimed(stored: StoredBinding): void {
+    stored.lastUsedAt = this.#now();
+    this.#claimed.delete(stored.id);
+    this.#claimed.set(stored.id, stored);
+  }
+
+  #detachRuntimeKey(stored: StoredBinding): void {
+    if (
+      stored.runtimeKey !== null &&
+      this.#byRuntimeKey.get(stored.runtimeKey) === stored.id
+    ) {
+      this.#byRuntimeKey.delete(stored.runtimeKey);
+    }
+    stored.runtimeKey = null;
+  }
+
+  #deleteStored(stored: StoredBinding): void {
+    this.#unclaimed.delete(stored.id);
+    this.#claimed.delete(stored.id);
+    this.#detachRuntimeKey(stored);
+    stored.controller.abort();
+  }
+
+  #snapshot(stored: StoredBinding): ArtifactBinding {
     const { controller } = stored;
     return {
       artifactId: stored.artifactId,
       contentId: stored.contentId,
       current: () =>
-        this.#bindings.get(stored.id) === stored && !controller.signal.aborted,
+        !controller.signal.aborted &&
+        (this.#claimed.get(stored.id) === stored ||
+          this.#unclaimed.get(stored.id) === stored),
       entry: stored.entry,
       id: stored.id,
-      installationId: stored.installationId,
       mode: stored.mode,
-      moduleId: stored.moduleId,
-      release: stored.release,
-      runtime: stored.runtime ? { ...stored.runtime } : null,
       signal: controller.signal,
-      view: stored.view,
     };
   }
 
   #expire(): void {
-    const cutoff = this.#now() - this.#ttlMs;
-    for (const [id, stored] of this.#bindings) {
-      if (stored.runtime === null && stored.openedAt <= cutoff) {
-        this.#bindings.delete(id);
-        stored.controller.abort();
+    const now = this.#now();
+    const unclaimedCutoff = now - this.#unclaimedTtlMs;
+    for (const stored of this.#unclaimed.values()) {
+      if (stored.openedAt > unclaimedCutoff) {
+        break;
       }
+      this.#deleteStored(stored);
+    }
+    const claimedCutoff = now - this.#claimedIdleTtlMs;
+    for (const stored of this.#claimed.values()) {
+      if (stored.lastUsedAt > claimedCutoff) {
+        break;
+      }
+      this.#deleteStored(stored);
     }
   }
 }

@@ -713,9 +713,6 @@ export class ArtifactMutations {
     entry: string,
     principal: ModulePrincipal
   ): Promise<string | null> {
-    if (!this.#host.bindings?.open) {
-      return null;
-    }
     const decision = await this.#host.modules.authorization.check(
       moduleCapabilityAccessRequest({
         capability: ARTIFACT_CAPABILITIES.binding,

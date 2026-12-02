@@ -1,14 +1,7 @@
-import {
-  type ArtifactResolved,
-  contentIdSchema,
-  isUsableContent,
-} from "@foundry/artifacts";
+import { contentIdSchema } from "@foundry/artifacts";
 import { toIsoString } from "@foundry/lib/time";
 import { type InstallationId, MODULE_MIME } from "@foundry/modules";
-import {
-  ModuleGatewayError,
-  type ModulePrincipal,
-} from "@foundry/modules/gateway";
+import { ModuleGatewayError } from "@foundry/modules/gateway";
 import { authorizeRuntimePermit } from "~/main/gateway/authority";
 import {
   defineStream,
@@ -36,12 +29,10 @@ import {
   watchInput,
 } from "./contract";
 import {
-  type ArtifactBinding,
   type ArtifactCapabilityHost,
   combineAuthorization,
-  entryOf,
   limitsOf,
-  loadUserArtifact,
+  resolveBinding,
   resolveTarget,
 } from "./host";
 import { listScopedArtifacts } from "./list";
@@ -54,7 +45,7 @@ const WHITESPACE_PATTERN = /[ \t\r\n]+/gu;
 
 function invalidateBindings(host: ArtifactCapabilityHost) {
   return ({ installationId }: { readonly installationId: InstallationId }) => {
-    host.bindings?.invalidate?.(installationId);
+    host.bindings.invalidate(installationId);
   };
 }
 
@@ -143,36 +134,6 @@ function decodeCreateContent(
   return Buffer.from(content, "utf8");
 }
 
-async function resolveBindingState(
-  host: ArtifactCapabilityHost,
-  principal: ModulePrincipal,
-  resolved: ArtifactBinding,
-  artifact: ArtifactResolved,
-  refresh: boolean
-) {
-  if (refresh) {
-    if (
-      artifact.contentId === null ||
-      !isUsableContent(artifact.content) ||
-      entryOf(artifact.content, resolved.entry) === null
-    ) {
-      throw denied("This file is no longer available");
-    }
-    const refreshed =
-      host.bindings?.refresh?.(principal, resolved.id, artifact.contentId) ??
-      null;
-    if (refreshed === null) {
-      throw denied("This editor binding is not available");
-    }
-    return { activeBinding: refreshed, content: artifact.content };
-  }
-  const content =
-    artifact.contentId === resolved.contentId
-      ? artifact.content
-      : await host.artifacts.getContent(resolved.contentId);
-  return { activeBinding: resolved, content };
-}
-
 function bindingCapability(host: ArtifactCapabilityHost): WorksCapability {
   const capability = ARTIFACT_CAPABILITIES.binding;
   return defineUnary({
@@ -180,63 +141,37 @@ function bindingCapability(host: ArtifactCapabilityHost): WorksCapability {
     documentation:
       "Inspect the Artifact and entry bound to this editor session. Pass `refresh: true` to advance the binding to the Artifact's active Content.",
     input: bindingInput,
-    async invoke(request, { invocationId, principal, signal }, { digest }) {
+    async invoke(request, { invocationId, principal, signal }) {
       signal.throwIfAborted();
-      const { permit } = await authorizeRuntimePermit(
-        host.modules,
+      const resolved = await resolveBinding(
+        host,
         principal,
-        { capability, digest },
-        `${invocationId}:binding`,
-        signal
+        invocationId,
+        request.binding,
+        {
+          access: "read",
+          refresh: Boolean(request.refresh),
+          signal,
+        }
       );
       try {
-        const resolved = host.bindings?.resolve(principal, request.binding);
-        if (!resolved?.current() || resolved.signal?.aborted) {
-          throw denied("This editor binding is not available");
-        }
-        const auth = combineAuthorization(signal, permit.signal, {
-          assertActive() {
-            if (!resolved.current() || resolved.signal?.aborted) {
-              throw denied("This editor binding was closed");
-            }
-          },
-          ...(resolved.signal === undefined ? {} : { signal: resolved.signal }),
-        });
-        auth.assertAuthorized();
-        const artifact = await loadUserArtifact(
-          host.artifacts,
-          resolved.artifactId
-        );
-        auth.assertAuthorized();
-        if (artifact === null) {
-          throw denied("This file is no longer available");
-        }
-        const { activeBinding, content } = await resolveBindingState(
-          host,
-          principal,
-          resolved,
-          artifact,
-          Boolean(request.refresh)
-        );
-        auth.assertAuthorized();
-        const entry =
-          content?.artifactId === artifact.id
-            ? entryOf(content, activeBinding.entry)
-            : null;
-        if (!(content && entry)) {
+        signal.throwIfAborted();
+        resolved.target.assertActive();
+        const { entry } = resolved.target;
+        if (entry === null) {
           throw denied("This file is no longer available");
         }
         return {
-          artifactId: artifact.id,
-          binding: activeBinding.id,
-          contentId: activeBinding.contentId,
+          artifactId: resolved.artifact.id,
+          binding: resolved.binding.id,
+          contentId: resolved.binding.contentId,
           entry,
-          mode: activeBinding.mode,
-          name: artifact.name,
-          updatedAt: toIsoString(content.updatedAt),
+          mode: resolved.binding.mode,
+          name: resolved.artifact.name,
+          updatedAt: toIsoString(resolved.content.updatedAt),
         };
       } finally {
-        permit.release();
+        resolved.target.release();
       }
     },
     output: bindingOutput,

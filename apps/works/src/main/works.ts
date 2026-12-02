@@ -5,10 +5,7 @@ import type { Driver } from "@foundry/sandbox";
 import { Models } from "@foundry.sh/marbles/lib";
 import type { RouterContext } from "./api/context";
 import { EditorBindings } from "./artifacts/bindings";
-import {
-  EditorPreferences,
-  openSqliteEditorPreferenceStore,
-} from "./artifacts/editor-preferences";
+import { openSqliteEditorPreferenceStore } from "./artifacts/editor-preferences";
 import { discoverEditors } from "./artifacts/editors";
 import { openSqliteArtifactReceiptStore } from "./artifacts/gateway/receipts";
 import { EditorResolver } from "./artifacts/resolver";
@@ -236,10 +233,8 @@ async function composeOver(
       return Promise.resolve();
     },
   });
-  const editorPreferences = new EditorPreferences({
-    store: await openSqliteEditorPreferenceStore({
-      database: authority.database,
-    }),
+  const editorPreferences = await openSqliteEditorPreferenceStore({
+    database: authority.database,
   });
   const artifacts = new WorksArtifacts(artifactSubstrate);
 

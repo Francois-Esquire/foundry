@@ -1,12 +1,19 @@
 import path from "node:path";
+import { artifactIdSchema, contentIdSchema } from "@foundry/artifacts";
 import {
+  MODULE_MIME,
   type ModuleCapabilityRequest,
+  moduleIdSchema,
   runtimeInstanceIdSchema,
 } from "@foundry/modules";
-import type { ModuleRuntimeIdentity } from "@foundry/modules/gateway";
+import type {
+  ModulePrincipal,
+  ModuleRuntimeIdentity,
+} from "@foundry/modules/gateway";
 import { createRouterClient } from "@orpc/server";
 import { describe, expect, it } from "vitest";
 import { router } from "~/main/api";
+import { EditorBindings } from "~/main/artifacts/bindings";
 import { openWorksArtifacts } from "~/main/artifacts/store";
 import { openWorksAuthorization } from "~/main/authorization";
 import { moduleInstallationId } from "~/main/modules/runtime/installation";
@@ -311,6 +318,23 @@ describe("Editor discovery, preferences, bindings, and works.editors.binding", (
           if (!createdByEditor.binding) {
             throw new Error("Expected binding from create");
           }
+          const retriedCreate =
+            await documents.client.call<CreatedArtifactResponse>("create", {
+              content: "# Created in Documents\n",
+              mime: "text/markdown",
+              name: "Meeting Notes",
+              path: "meeting.md",
+              request: "docs-create-1",
+            });
+          expect(
+            retriedCreate,
+            "retried idempotent create reuses active runtime binding"
+          ).toMatchObject({
+            artifactId: createdByEditor.artifactId,
+            binding: createdByEditor.binding,
+            retried: true,
+          });
+
           const createdBound = await documents.client.call<BindingResponse>(
             "binding",
             { binding: createdByEditor.binding }
@@ -427,6 +451,53 @@ describe("Editor discovery, preferences, bindings, and works.editors.binding", (
             mime: "text/plain",
           });
 
+          const jsonArtifact = await api.artifacts.create({
+            filename: "config.json",
+            mime: "application/json",
+            name: "Generic Config",
+            text: '{"mode":"local"}',
+          });
+          const singleFamilyPrompt = await api.artifacts.open({
+            id: jsonArtifact.id,
+          });
+          expect(
+            singleFamilyPrompt,
+            "single-candidate family fallback prompts instead of auto-opening into write mode"
+          ).toMatchObject({
+            editors: [{ moduleId: sheets.mod.id, view: "editor" }],
+            kind: "choose",
+            match: "family",
+            mime: "application/json",
+          });
+
+          await expect(
+            works.rpc.editors.open({
+              id: markdownArtifactId,
+              moduleId: documents.mod.id,
+            }),
+            "half-specified moduleId without view is rejected by resolver"
+          ).rejects.toThrow("Provide both moduleId and view");
+
+          await api.artifacts.archive({ id: jsonArtifact.id });
+          await expect(
+            api.artifacts.open({ id: jsonArtifact.id }),
+            "archived artifact is refused by open"
+          ).rejects.toThrow(
+            "Archived artifacts must be restored before opening"
+          );
+
+          const moduleArtifact = await artifactSubstrate.create({
+            entries: {
+              "manifest.json": { bytes: "{}", mime: "application/json" },
+            },
+            name: "Internal Module",
+            type: MODULE_MIME,
+          });
+          await expect(
+            api.artifacts.open({ id: moduleArtifact.id }),
+            "MODULE_MIME artifact is hidden from open"
+          ).rejects.toThrow();
+
           const multiFile = await artifactSubstrate.create({
             entries: {
               "a.md": { bytes: "# A", mime: "text/markdown" },
@@ -510,6 +581,36 @@ describe("Editor discovery, preferences, bindings, and works.editors.binding", (
             moduleId: notesModuleId,
             view: "reader",
           });
+
+          await works.rpc.power.set(notesModuleId, false);
+          const staleEditors = await api.artifacts.editors({
+            id: markdownArtifactId,
+          });
+          expect(
+            staleEditors,
+            "disabled default editor surfaces hasSavedDefault so user can clear stale preference"
+          ).toMatchObject({
+            defaultEditor: null,
+            hasSavedDefault: true,
+          });
+          const staleChoose = await api.artifacts.open({
+            choose: true,
+            id: markdownArtifactId,
+          });
+          expect(
+            staleChoose,
+            "open with exposes stale saved default"
+          ).toMatchObject({
+            defaultEditor: null,
+            hasSavedDefault: true,
+            kind: "choose",
+          });
+          await api.artifacts.clearDefaultEditor({ mime: "text/markdown" });
+          expect(
+            (await api.artifacts.editors({ id: markdownArtifactId }))
+              .hasSavedDefault,
+            "clearing stale default removes preference"
+          ).toBe(false);
         } finally {
           await works.close();
           authority.close();
@@ -680,4 +781,107 @@ describe("Editor discovery, preferences, bindings, and works.editors.binding", (
     },
     COMPOSED_WORKS_TIMEOUT_MS
   );
+
+  it("expires unclaimed bindings after TTL, expires claimed bindings after idle TTL, and reuses active runtime bindings", () => {
+    let clock = 10_000;
+    const bindings = new EditorBindings({
+      claimedIdleTtlMs: 5000,
+      now: () => clock,
+      unclaimedTtlMs: 1000,
+    });
+    const artifactId = artifactIdSchema.parse("art-ttl-1");
+    const contentV1 = contentIdSchema.parse("cnt-v1");
+    const contentV2 = contentIdSchema.parse("cnt-v2");
+    const release = contentIdSchema.parse("cnt-rel-1");
+    const installationId = moduleInstallationId("mod-docs");
+    const principal: ModulePrincipal = {
+      contentId: release,
+      generation: 1,
+      installationId,
+      moduleId: moduleIdSchema.parse("mod-docs"),
+      runtimeInstanceId: runtimeInstanceIdSchema.parse("rt-ttl-1"),
+    };
+
+    const unclaimed = bindings.openEditor({
+      artifactId,
+      contentId: contentV1,
+      entry: "doc.md",
+      installationId,
+      mode: "write",
+      release,
+    });
+    clock += 999;
+    expect(unclaimed.current(), "unclaimed binding active before TTL").toBe(
+      true
+    );
+    clock += 1;
+    expect(
+      bindings.resolve(principal, unclaimed.id),
+      "unclaimed binding expires at unclaimedTtlMs"
+    ).toBeNull();
+    expect(unclaimed.signal.aborted, "expired unclaimed binding aborted").toBe(
+      true
+    );
+
+    const opened = bindings.openEditor({
+      artifactId,
+      contentId: contentV1,
+      entry: "doc.md",
+      installationId,
+      mode: "write",
+      release,
+    });
+    const claimed = bindings.resolve(principal, opened.id);
+    expect(claimed, "fresh binding claimed by runtime").not.toBeNull();
+
+    clock += 4000;
+    const refreshed = bindings.refresh(principal, opened.id, contentV2);
+    expect(
+      refreshed?.contentId,
+      "refresh updates contentId and idle clock"
+    ).toBe(contentV2);
+
+    clock += 4000;
+    expect(
+      bindings.resolve(principal, opened.id)?.contentId,
+      "claimed binding survives past initial window when recently used"
+    ).toBe(contentV2);
+
+    clock += 5000;
+    expect(
+      bindings.resolve(principal, opened.id),
+      "claimed binding expires after claimedIdleTtlMs of inactivity"
+    ).toBeNull();
+    expect(opened.signal.aborted, "idle-expired claimed binding aborted").toBe(
+      true
+    );
+
+    const firstRuntime = bindings.open(
+      { artifactId, contentId: contentV1, entry: "doc.md", mode: "write" },
+      principal
+    );
+    clock += 2000;
+    const retriedRuntime = bindings.open(
+      { artifactId, contentId: contentV1, entry: "doc.md", mode: "write" },
+      principal
+    );
+    expect(
+      retriedRuntime.id,
+      "retried open reuses active runtime binding instead of accumulating"
+    ).toBe(firstRuntime.id);
+
+    clock += 5000;
+    const reopenedAfterIdle = bindings.open(
+      { artifactId, contentId: contentV1, entry: "doc.md", mode: "write" },
+      principal
+    );
+    expect(
+      firstRuntime.signal.aborted,
+      "previous runtime binding expired after idle TTL"
+    ).toBe(true);
+    expect(
+      reopenedAfterIdle.id,
+      "open after idle expiry mints a fresh binding"
+    ).not.toBe(firstRuntime.id);
+  });
 });

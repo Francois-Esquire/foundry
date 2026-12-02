@@ -21,7 +21,7 @@ export interface EditorRegistration {
 
 export interface DiscoverEditorsOptions {
   readonly library: Pick<ModuleLibrary, "details" | "list" | "release">;
-  readonly power?: Pick<ModulePower, "get">;
+  readonly power: Pick<ModulePower, "get">;
   readonly store: Pick<ModuleCommands, "getGatewayContext">;
 }
 
@@ -72,11 +72,9 @@ export function discoverEditors(
   const { library, power, store } = options;
 
   async function moduleRelease(moduleId: string) {
-    if (power !== undefined) {
-      const state = await power.get(moduleId);
-      if (!state.on) {
-        return null;
-      }
+    const state = await power.get(moduleId);
+    if (!state.on) {
+      return null;
     }
     const context = await store.getGatewayContext(
       moduleInstallationId(moduleId)

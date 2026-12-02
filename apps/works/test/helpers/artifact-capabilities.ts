@@ -254,7 +254,7 @@ function createFakeBindingResolver(): FakeBindingResolver {
     {
       active: boolean;
       readonly artifactId: ArtifactId;
-      readonly contentId: ContentId;
+      contentId: ContentId;
       readonly controller: AbortController;
       readonly entry: string;
       readonly id: string;
@@ -329,12 +329,35 @@ function createFakeBindingResolver(): FakeBindingResolver {
     },
     invalidated,
     open(input, principal: ModulePrincipal) {
+      for (const record of entries.values()) {
+        if (
+          record.active &&
+          record.installationId === principal.installationId &&
+          record.artifactId === input.artifactId &&
+          record.contentId === input.contentId &&
+          record.entry === input.entry &&
+          record.mode === input.mode
+        ) {
+          return toBinding(record);
+        }
+      }
       return toBinding(
         openEntry({
           ...input,
           installationId: principal.installationId,
         })
       );
+    },
+    refresh(principal: ModulePrincipal, id: string, contentId: ContentId) {
+      const record = entries.get(id);
+      if (
+        !record?.active ||
+        record.installationId !== principal.installationId
+      ) {
+        return null;
+      }
+      record.contentId = contentId;
+      return toBinding(record);
     },
     resolve(principal: ModulePrincipal, id: string) {
       const record = entries.get(id);

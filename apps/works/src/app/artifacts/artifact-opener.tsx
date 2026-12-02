@@ -64,23 +64,40 @@ export function useArtifactOpener(): ArtifactOpener {
   const navigate = useNavigate();
   const [state, setState] = useState<OpenerState>({ step: "idle" });
   const attempt = useRef(0);
+  const controller = useRef<AbortController | null>(null);
 
-  const run = useCallback(async (work: (current: number) => Promise<void>) => {
+  const cancel = useCallback(() => {
     attempt.current += 1;
-    const { current } = attempt;
-    setState({ step: "working" });
-    try {
-      await work(current);
-    } catch (error) {
-      if (attempt.current === current) {
-        setState({ message: messageOf(error), step: "failed" });
-      }
-    }
+    controller.current?.abort();
+    controller.current = null;
   }, []);
 
+  useEffect(() => cancel, [cancel]);
+
+  const run = useCallback(
+    (work: (current: number, signal: AbortSignal) => Promise<void>): void => {
+      cancel();
+      const { current } = attempt;
+      const nextController = new AbortController();
+      controller.current = nextController;
+      setState({ step: "working" });
+      work(current, nextController.signal).catch((error) => {
+        if (attempt.current === current && !nextController.signal.aborted) {
+          setState({ message: messageOf(error), step: "failed" });
+        }
+      });
+    },
+    [cancel]
+  );
+
   const handleResult = useCallback(
-    async (current: number, result: OpenArtifactResult, choose: boolean) => {
-      if (attempt.current !== current) {
+    async (
+      current: number,
+      signal: AbortSignal,
+      result: OpenArtifactResult,
+      choose: boolean
+    ) => {
+      if (attempt.current !== current || signal.aborted) {
         return;
       }
       if (result.kind === "opened") {
@@ -97,15 +114,19 @@ export function useArtifactOpener(): ArtifactOpener {
     (
       input: { readonly entry?: string; readonly id: string },
       choose: boolean
-    ) =>
-      run(async (current) => {
-        const result = await worksApi().artifacts.open.call({
-          ...(choose ? { choose: true } : {}),
-          ...(input.entry === undefined ? {} : { entry: input.entry }),
-          id: input.id,
-        });
-        await handleResult(current, result, choose);
-      }),
+    ) => {
+      run(async (current, signal) => {
+        const result = await worksApi().artifacts.open.call(
+          {
+            ...(choose ? { choose: true } : {}),
+            ...(input.entry === undefined ? {} : { entry: input.entry }),
+            id: input.id,
+          },
+          { signal }
+        );
+        await handleResult(current, signal, result, choose);
+      });
+    },
     [handleResult, run]
   );
 
@@ -115,16 +136,19 @@ export function useArtifactOpener(): ArtifactOpener {
         return;
       }
       const { artifactId, entry } = state.result;
-      run(async (current) => {
-        const result = await worksApi().artifacts.open.call({
-          entry,
-          id: artifactId,
-          moduleId: editor.moduleId,
-          ...(rememberDefault ? { rememberDefault: true } : {}),
-          view: editor.view,
-        });
-        await handleResult(current, result, false);
-      }).catch(() => undefined);
+      run(async (current, signal) => {
+        const result = await worksApi().artifacts.open.call(
+          {
+            entry,
+            id: artifactId,
+            moduleId: editor.moduleId,
+            ...(rememberDefault ? { rememberDefault: true } : {}),
+            view: editor.view,
+          },
+          { signal }
+        );
+        await handleResult(current, signal, result, false);
+      });
     },
     [handleResult, run, state]
   );
@@ -137,7 +161,7 @@ export function useArtifactOpener(): ArtifactOpener {
       requestOpen(
         { entry: entry.path, id: state.result.artifactId },
         state.choose
-      ).catch(() => undefined);
+      );
     },
     [requestOpen, state]
   );
@@ -147,38 +171,35 @@ export function useArtifactOpener(): ArtifactOpener {
       return;
     }
     const { artifactId, entry, mime } = state.result;
-    run(async (current) => {
-      await worksApi().artifacts.clearDefaultEditor.call({ mime });
-      const result = await worksApi().artifacts.open.call({
-        choose: true,
-        entry,
-        id: artifactId,
-      });
-      await handleResult(current, result, true);
-    }).catch(() => undefined);
+    run(async (current, signal) => {
+      await worksApi().artifacts.clearDefaultEditor.call({ mime }, { signal });
+      const result = await worksApi().artifacts.open.call(
+        {
+          choose: true,
+          entry,
+          id: artifactId,
+        },
+        { signal }
+      );
+      await handleResult(current, signal, result, true);
+    });
   }, [handleResult, run, state]);
 
   return {
     clearDefault,
     close: useCallback(() => {
-      attempt.current += 1;
+      cancel();
       setState({ step: "idle" });
-    }, []),
+    }, [cancel]),
     open: useCallback(
       (id: string, entry?: string) => {
-        requestOpen(
-          { ...(entry === undefined ? {} : { entry }), id },
-          false
-        ).catch(() => undefined);
+        requestOpen({ ...(entry === undefined ? {} : { entry }), id }, false);
       },
       [requestOpen]
     ),
     openWith: useCallback(
       (id: string, entry?: string) => {
-        requestOpen(
-          { ...(entry === undefined ? {} : { entry }), id },
-          true
-        ).catch(() => undefined);
+        requestOpen({ ...(entry === undefined ? {} : { entry }), id }, true);
       },
       [requestOpen]
     ),
@@ -254,10 +275,6 @@ function ChooseEditorDialog({
   const checkboxId = useId();
   const typeLabel = artifactKind(result.mime).label;
 
-  useEffect(() => {
-    setRememberDefault(false);
-  }, [result.artifactId, result.entry, result.mime]);
-
   const handleToggle = useCallback((event: ChangeEvent<HTMLInputElement>) => {
     setRememberDefault(event.target.checked);
   }, []);
@@ -302,10 +319,17 @@ function ChooseEditorDialog({
           />
           <span>Always open {typeLabel} with this editor</span>
         </label>
-        {result.defaultEditor !== null && (
-          <Button onClick={onClearDefault} size="xs" variant="ghost">
-            Clear default
-          </Button>
+        {result.hasSavedDefault && (
+          <div className="flex items-center gap-2">
+            {result.defaultEditor === null && (
+              <span className="text-muted-foreground text-xs">
+                Saved default unavailable
+              </span>
+            )}
+            <Button onClick={onClearDefault} size="xs" variant="ghost">
+              Clear default
+            </Button>
+          </div>
         )}
       </div>
     </Dialog>
@@ -370,6 +394,7 @@ export function ArtifactOpenerDialog({ opener }: { opener: ArtifactOpener }) {
   }
   return (
     <ChooseEditorDialog
+      key={`${result.artifactId}:${result.entry}:${result.mime}`}
       onClearDefault={clearDefault}
       onClose={close}
       onPick={pickEditor}

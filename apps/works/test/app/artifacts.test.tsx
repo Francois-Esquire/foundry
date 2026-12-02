@@ -10,7 +10,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorksApi } from "~/app/api/client";
 import { EditorBindings } from "~/main/artifacts/bindings";
-import { EditorPreferences } from "~/main/artifacts/editor-preferences";
+import { MemoryEditorPreferenceStore } from "~/main/artifacts/editor-preferences";
 import type { EditorRegistration } from "~/main/artifacts/editors";
 import { EditorResolver } from "~/main/artifacts/resolver";
 import { WorksArtifacts } from "~/main/artifacts/service";
@@ -38,13 +38,13 @@ const OPENED_DOCS_ROUTE =
 
 let service: WorksArtifacts;
 let availableEditors: EditorRegistration[];
-let preferences: EditorPreferences;
+let preferences: MemoryEditorPreferenceStore;
 
 beforeEach(async () => {
   const substrate = new Artifacts({ store: new MemoryArtifactStore() });
   service = new WorksArtifacts(substrate);
   availableEditors = [];
-  preferences = new EditorPreferences();
+  preferences = new MemoryEditorPreferenceStore();
   const editors = new EditorResolver({
     artifacts: substrate,
     bindings: new EditorBindings(),
@@ -325,6 +325,36 @@ describe("Artifacts explorer and inspector", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
 
     cleanup();
+    availableEditors = availableEditors.filter(
+      (editor) => editor.moduleId !== "mod-docs"
+    );
+    renderApp(`/artifacts/${encodeURIComponent(doc.id)}`);
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Spec" })
+    ).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Open with…" }));
+    const staleChooser = await screen.findByRole("dialog", {
+      name: "Open Spec with",
+    });
+    expect(
+      within(staleChooser).getByText("Saved default unavailable")
+    ).toBeDefined();
+    fireEvent.click(
+      within(staleChooser).getByRole("button", { name: "Clear default" })
+    );
+    await waitFor(() => {
+      const refreshedChooser = screen.getByRole("dialog", {
+        name: "Open Spec with",
+      });
+      expect(
+        within(refreshedChooser).queryByRole("button", {
+          name: "Clear default",
+        })
+      ).toBeNull();
+    });
+    expect(await preferences.get("text/markdown")).toBeNull();
+
+    cleanup();
     renderApp(`/artifacts/${encodeURIComponent(raw.id)}`);
     expect(
       await screen.findByRole("heading", { level: 1, name: "Binary Blob" })
@@ -336,5 +366,98 @@ describe("Artifacts explorer and inspector", () => {
     expect(
       within(missing).getByRole("link", { name: "Browse Modules" })
     ).toBeDefined();
+  });
+
+  it("ignores deferred open responses and aborts in-flight requests after unmount", async () => {
+    const workbook = await service.create({
+      filename: "budget.workbook.json",
+      mime: "application/vnd.foundry.workbook+json",
+      name: "Deferred Budget",
+      text: '{"cells":{}}',
+    });
+    availableEditors = [
+      {
+        mimeTypes: ["application/vnd.foundry.workbook+json"],
+        mode: "write",
+        moduleId: "mod-sheets",
+        moduleName: "Sheets",
+        release: contentIdSchema.parse("cnt-sheets-1"),
+        view: "editor",
+        viewTitle: "Sheets",
+      },
+    ];
+
+    const deferred = Promise.withResolvers<unknown>();
+    let observedSignal: AbortSignal | undefined;
+    const baseApi = active.api;
+    if (!baseApi) {
+      throw new Error("Expected active api");
+    }
+    const realArtifacts = baseApi.artifacts;
+    const realOpen = realArtifacts.open;
+    const wrappedOpen = new Proxy(realOpen, {
+      get(target, prop, receiver) {
+        if (prop === "call") {
+          return (
+            input: Parameters<typeof realOpen.call>[0],
+            options?: Parameters<typeof realOpen.call>[1]
+          ) => {
+            observedSignal = options?.signal;
+            return deferred.promise.then(() => realOpen.call(input, options));
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const wrappedArtifacts = new Proxy(realArtifacts, {
+      get(target, prop, receiver) {
+        if (prop === "open") {
+          return wrappedOpen;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    active.api = new Proxy(baseApi, {
+      get(target, prop, receiver) {
+        if (prop === "artifacts") {
+          return wrappedArtifacts;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+    let currentPath = "";
+    const rendered = renderApp(
+      `/artifacts/${encodeURIComponent(workbook.id)}`,
+      {
+        onLocation: (location) => {
+          currentPath = location;
+        },
+      }
+    );
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Deferred Budget" })
+    ).toBeDefined();
+
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    await waitFor(() => {
+      expect(observedSignal).toBeDefined();
+    });
+    expect(observedSignal?.aborted).toBe(false);
+
+    fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+    await waitFor(() => {
+      expect(currentPath).toBe("/settings");
+    });
+    expect(observedSignal?.aborted).toBe(true);
+
+    deferred.resolve(undefined);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(
+      currentPath,
+      "deferred open after unmount does not navigate to editor"
+    ).toBe("/settings");
+
+    rendered.unmount();
   });
 });

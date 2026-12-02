@@ -133,6 +133,7 @@ export interface ArtifactEntryOption {
 export interface ArtifactEditorsResult {
   readonly defaultEditor: EditorCandidate | null;
   readonly editors: readonly EditorCandidate[];
+  readonly hasSavedDefault: boolean;
   readonly match: EditorMatch;
   readonly mime: string;
 }
@@ -158,6 +159,7 @@ export type OpenArtifactResult =
       readonly defaultEditor: EditorCandidate | null;
       readonly editors: readonly EditorCandidate[];
       readonly entry: string;
+      readonly hasSavedDefault: boolean;
       readonly kind: "choose";
       readonly match: EditorMatch;
       readonly mime: string;

@@ -3,14 +3,12 @@ import {
   ArtifactNotFoundError,
   type ArtifactResolved,
   type ArtifactSubstrate,
-  artifactIdSchema,
   type Content,
   InvalidArtifactInputError,
   isUsableContent,
   rootPath,
 } from "@foundry/artifacts";
 import { type ArtifactBase, createRegistry } from "@foundry/artifacts/registry";
-import { MODULE_MIME } from "@foundry/modules";
 import {
   type ArtifactEditorsResult,
   type ArtifactEntryOption,
@@ -25,16 +23,18 @@ import { moduleInstallationId } from "../modules/runtime/installation";
 import type { EditorBindings } from "./bindings";
 import {
   type EditorPreference,
-  type EditorPreferences,
+  type EditorPreferenceStore,
   normalizeEditorMime,
+  requireNormalizedMime,
 } from "./editor-preferences";
 import type { EditorDiscovery, EditorRegistration } from "./editors";
+import { loadUserArtifact } from "./gateway/host";
 
 const familyRegistry = createRegistry<null>({ fallback: null });
 
-export interface EditorResolution {
-  readonly defaultEditor: EditorCandidate | null;
-  readonly editors: readonly EditorCandidate[];
+interface EditorResolution {
+  readonly defaultRegistration: EditorRegistration | null;
+  readonly hasSavedDefault: boolean;
   readonly match: EditorMatch;
   readonly mime: string;
   readonly registrations: readonly EditorRegistration[];
@@ -44,10 +44,7 @@ export interface EditorResolverOptions {
   readonly artifacts: Pick<ArtifactSubstrate, "get">;
   readonly bindings: Pick<EditorBindings, "openEditor">;
   readonly discover: EditorDiscovery;
-  readonly preferences: Pick<
-    EditorPreferences,
-    "clear" | "get" | "list" | "set"
-  >;
+  readonly preferences: Pick<EditorPreferenceStore, "clear" | "list" | "set">;
 }
 
 export interface ListArtifactEditorsInput {
@@ -83,6 +80,32 @@ function toCandidate(editor: EditorRegistration): EditorCandidate {
     release: editor.release,
     view: editor.view,
     viewTitle: editor.viewTitle,
+  };
+}
+
+function toEditorsResult(resolution: EditorResolution): ArtifactEditorsResult {
+  return {
+    defaultEditor:
+      resolution.defaultRegistration === null
+        ? null
+        : toCandidate(resolution.defaultRegistration),
+    editors: resolution.registrations.map(toCandidate),
+    hasSavedDefault: resolution.hasSavedDefault,
+    match: resolution.match,
+    mime: resolution.mime,
+  };
+}
+
+function toChooseResult(
+  header: { readonly artifactId: ArtifactId; readonly artifactName: string },
+  entry: string,
+  resolution: EditorResolution
+): Extract<OpenArtifactResult, { readonly kind: "choose" }> {
+  return {
+    ...header,
+    ...toEditorsResult(resolution),
+    entry,
+    kind: "choose",
   };
 }
 
@@ -159,28 +182,30 @@ function resolveEditors(input: {
     if (tier.registrations.length === 0) {
       continue;
     }
-    const candidates = tier.registrations.map(toCandidate);
-    const saved = input.preferences?.[tier.mime];
-    const defaultEditor = saved
-      ? (candidates.find(
-          (candidate) =>
-            candidate.moduleId === saved.moduleId &&
-            candidate.view === saved.view
-        ) ?? null)
-      : null;
+    const saved = input.preferences?.[tier.mime] ?? null;
+    const defaultRegistration =
+      saved === null
+        ? null
+        : (tier.registrations.find(
+            (candidate) =>
+              candidate.moduleId === saved.moduleId &&
+              candidate.view === saved.view
+          ) ?? null);
     return {
-      defaultEditor,
-      editors: candidates,
+      defaultRegistration,
+      hasSavedDefault: saved !== null,
       match: tier.match,
       mime: tier.mime,
       registrations: tier.registrations,
     };
   }
+  const mime = entryMime ?? type;
+  const saved = input.preferences?.[mime] ?? null;
   return {
-    defaultEditor: null,
-    editors: [],
+    defaultRegistration: null,
+    hasSavedDefault: saved !== null,
     match: "none",
-    mime: entryMime ?? type,
+    mime,
     registrations: [],
   };
 }
@@ -248,53 +273,44 @@ export class EditorResolver {
   async editors(
     input: ListArtifactEditorsInput
   ): Promise<ArtifactEditorsResult> {
-    const [discovered, preferences] = await Promise.all([
-      this.#discover(),
-      this.#preferences.list(),
-    ]);
-    if (input.mime !== undefined) {
-      const normalized = normalizeEditorMime(input.mime);
-      if (normalized.length === 0) {
-        throw new InvalidArtifactInputError(
-          "mime",
-          "MIME type must not be empty"
-        );
-      }
-      const resolved = resolveEditors({
-        editors: discovered,
-        preferences,
-        type: normalized,
-      });
-      return {
-        defaultEditor: resolved.defaultEditor,
-        editors: resolved.editors,
-        match: resolved.match,
-        mime: resolved.mime,
-      };
-    }
-    if (input.id === undefined) {
+    if ((input.id === undefined) === (input.mime === undefined)) {
       throw new InvalidArtifactInputError(
         "id",
         "Provide either an artifact id or a MIME type"
       );
     }
-    const artifact = await this.#requireArtifact(input.id);
+    const [discovered, preferences] = await Promise.all([
+      this.#discover(),
+      this.#preferences.list(),
+    ]);
+    if (input.mime !== undefined) {
+      return toEditorsResult(
+        resolveEditors({
+          editors: discovered,
+          preferences,
+          type: requireNormalizedMime(input.mime),
+        })
+      );
+    }
+    const artifact = await this.#requireArtifact(input.id ?? "");
     const entryMime = this.#entryMimeFor(artifact, input.entry);
-    const resolved = resolveEditors({
-      editors: discovered,
-      entryMime,
-      preferences,
-      type: artifact.type,
-    });
-    return {
-      defaultEditor: resolved.defaultEditor,
-      editors: resolved.editors,
-      match: resolved.match,
-      mime: resolved.mime,
-    };
+    return toEditorsResult(
+      resolveEditors({
+        editors: discovered,
+        entryMime,
+        preferences,
+        type: artifact.type,
+      })
+    );
   }
 
   async open(input: OpenArtifactInput): Promise<OpenArtifactResult> {
+    if ((input.moduleId === undefined) !== (input.view === undefined)) {
+      throw new InvalidArtifactInputError(
+        "moduleId",
+        "Provide both moduleId and view when choosing a specific editor"
+      );
+    }
     const artifact = await this.#requireArtifact(input.id);
     if (artifact.archivedAt !== null) {
       throw new InvalidArtifactInputError(
@@ -302,32 +318,20 @@ export class EditorResolver {
         "Archived artifacts must be restored before opening"
       );
     }
+    const header = { artifactId: artifact.id, artifactName: artifact.name };
     const { content } = artifact;
     if (content === null || !isUsableContent(content)) {
-      return {
-        artifactId: artifact.id,
-        artifactName: artifact.name,
-        kind: "empty",
-      };
+      return { ...header, kind: "empty" };
     }
     const selection = chooseEntry(content, input.entry);
     if (selection === null) {
       throw new InvalidArtifactInputError("entry", "Artifact file not found");
     }
     if (selection.kind === "empty") {
-      return {
-        artifactId: artifact.id,
-        artifactName: artifact.name,
-        kind: "empty",
-      };
+      return { ...header, kind: "empty" };
     }
     if (selection.kind === "entries") {
-      return {
-        artifactId: artifact.id,
-        artifactName: artifact.name,
-        entries: selection.entries,
-        kind: "choose-entry",
-      };
+      return { ...header, entries: selection.entries, kind: "choose-entry" };
     }
 
     const { entry } = selection;
@@ -364,54 +368,27 @@ export class EditorResolver {
 
     if (resolution.registrations.length === 0) {
       return {
-        artifactId: artifact.id,
-        artifactName: artifact.name,
+        ...header,
         entry: entry.path,
         kind: "none",
         mime: resolution.mime,
       };
     }
 
-    if (input.choose) {
-      return {
-        artifactId: artifact.id,
-        artifactName: artifact.name,
-        defaultEditor: resolution.defaultEditor,
-        editors: resolution.editors,
-        entry: entry.path,
-        kind: "choose",
-        match: resolution.match,
-        mime: resolution.mime,
-      };
+    if (!input.choose) {
+      const direct = this.#directRegistration(resolution);
+      if (direct !== null) {
+        return this.#mintOpened(artifact, content, entry.path, direct);
+      }
     }
 
-    const direct = this.#directRegistration(resolution);
-    if (direct !== null) {
-      return this.#mintOpened(artifact, content, entry.path, direct);
-    }
-
-    return {
-      artifactId: artifact.id,
-      artifactName: artifact.name,
-      defaultEditor: resolution.defaultEditor,
-      editors: resolution.editors,
-      entry: entry.path,
-      kind: "choose",
-      match: resolution.match,
-      mime: resolution.mime,
-    };
+    return toChooseResult(header, entry.path, resolution);
   }
 
   async setDefaultEditor(
     input: SetDefaultEditorInput
   ): Promise<DefaultEditorResult> {
-    const normalized = normalizeEditorMime(input.mime);
-    if (normalized.length === 0) {
-      throw new InvalidArtifactInputError(
-        "mime",
-        "MIME type must not be empty"
-      );
-    }
+    const normalized = requireNormalizedMime(input.mime);
     const discovered = await this.#discover();
     const resolved = resolveEditors({
       editors: discovered,
@@ -439,31 +416,22 @@ export class EditorResolver {
   }
 
   async clearDefaultEditor(mime: string): Promise<ClearDefaultEditorResult> {
-    const normalized = normalizeEditorMime(mime);
-    if (normalized.length === 0) {
-      throw new InvalidArtifactInputError(
-        "mime",
-        "MIME type must not be empty"
-      );
-    }
+    const normalized = requireNormalizedMime(mime);
     await this.#preferences.clear(normalized);
     return { cleared: true, mime: normalized };
   }
 
   #directRegistration(resolution: EditorResolution): EditorRegistration | null {
-    if (resolution.registrations.length === 1) {
+    if (resolution.defaultRegistration !== null) {
+      return resolution.defaultRegistration;
+    }
+    if (
+      (resolution.match === "type" || resolution.match === "entry") &&
+      resolution.registrations.length === 1
+    ) {
       return resolution.registrations[0] ?? null;
     }
-    if (resolution.defaultEditor === null) {
-      return null;
-    }
-    const { moduleId, view } = resolution.defaultEditor;
-    return (
-      resolution.registrations.find(
-        (candidate) =>
-          candidate.moduleId === moduleId && candidate.view === view
-      ) ?? null
-    );
+    return null;
   }
 
   #mintOpened(
@@ -478,9 +446,7 @@ export class EditorResolver {
       entry: entryPath,
       installationId: moduleInstallationId(editor.moduleId),
       mode: editor.mode,
-      moduleId: editor.moduleId,
       release: editor.release,
-      view: editor.view,
     });
     return {
       artifactId: artifact.id,
@@ -504,13 +470,11 @@ export class EditorResolver {
   }
 
   async #requireArtifact(rawId: string): Promise<ArtifactResolved> {
-    const parsed = artifactIdSchema.safeParse(rawId);
-    if (!parsed.success) {
+    const artifact = await loadUserArtifact(this.#artifacts, rawId, {
+      includeArchived: true,
+    });
+    if (artifact === null) {
       throw new ArtifactNotFoundError(rawId as ArtifactId);
-    }
-    const artifact = await this.#artifacts.get(parsed.data);
-    if (artifact === null || artifact.type.toLowerCase() === MODULE_MIME) {
-      throw new ArtifactNotFoundError(parsed.data);
     }
     return artifact;
   }
