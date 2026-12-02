@@ -6,7 +6,10 @@ import type {
   HarnessActivityEvent,
   HarnessSession,
 } from "@foundry/agents/harness";
-import { createDriverSession } from "@foundry/agents/harness";
+import {
+  createDriverSession,
+  reduceHarnessActivities,
+} from "@foundry/agents/harness";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
 import { Authorization } from "@foundry/authorization";
 import { MemoryAuthorizationStore } from "@foundry/authorization/store/memory";
@@ -194,7 +197,7 @@ it("keeps identically named native children from separate sessions and runs dist
   expect(host.list()).toHaveLength(3);
 });
 
-it("persists typed fields, preserves durable sandbox activities across crash recovery, and reconciles them on the next turn", async () => {
+it("redacts secrets, preserves durable sandbox activities across crash recovery without fabricating failures, and keeps recorder and Marbles revisions aligned", async () => {
   const root = await mkdtemp(join(tmpdir(), "marbles-activities-e2e-"));
   roots.push(root);
   const opened = await initializeDatabase(join(root, "marbles.db"));
@@ -254,12 +257,16 @@ it("persists typed fields, preserves durable sandbox activities across crash rec
     return callback(data);
   };
 
-  const firstHost = new HarnessActivities({ store: makeStore() });
+  const firstHost = new HarnessActivities({
+    sessions: sessionStore,
+    store: makeStore(),
+  });
   await firstHost.load();
   const firstDriver = makeDriver(async (settings) => {
     await invokeHook(settings, "PostToolUse", {
       tool_input: {
-        command: "bun run dev",
+        command:
+          'OPENAI_API_KEY=sk-live-999 curl -H "Authorization: Bearer tok-999" --token flag-secret https://api.example.com',
         description: "Dev server",
         run_in_background: true,
         timeout: 30_000,
@@ -271,25 +278,29 @@ it("persists typed fields, preserves durable sandbox activities across crash rec
       tool_input: {
         cron: "*/5 * * * *",
         durable: true,
-        prompt: "Keep checking health",
+        prompt: "Keep checking health --password supersecret",
       },
       tool_name: "CronCreate",
       tool_response: {
         durable: true,
+        humanSchedule: "Every 5 minutes",
         id: "c-live",
         nextFireAt: 1_900_000_000_000,
+        recurring: true,
       },
     });
     await invokeHook(settings, "PostToolUse", {
       tool_input: {
         cron: "0 * * * *",
         durable: true,
-        prompt: "Hourly check that disappeared",
+        prompt: "Hourly check",
       },
       tool_name: "CronCreate",
       tool_response: {
         durable: true,
-        id: "c-gone",
+        humanSchedule: "Every hour",
+        id: "c-unconfirmed",
+        recurring: true,
       },
     });
   });
@@ -331,25 +342,30 @@ it("persists typed fields, preserves durable sandbox activities across crash rec
   const byNative = (nativeId: string) =>
     stored.find((item) => item.event.nativeId === nativeId)?.event;
   expect(byNative("bash-1")).toMatchObject({
-    command: "bun run dev",
     deadline: expect.any(Number),
     lifetime: "session",
     startedAt: expect.any(Number),
   });
+  expect(byNative("bash-1")?.command).not.toContain("sk-live-999");
+  expect(byNative("bash-1")?.command).not.toContain("tok-999");
+  expect(byNative("bash-1")?.command).not.toContain("flag-secret");
   expect(byNative("c-live")).toMatchObject({
     deadline: 1_900_000_000_000,
     kind: "schedule",
     lifetime: "sandbox",
-    prompt: "Keep checking health",
     schedule: "*/5 * * * *",
     status: "waiting",
     stop: { available: false, reason: expect.any(String) },
   });
+  expect(byNative("c-live")?.prompt).not.toContain("supersecret");
   const liveIdBeforeCrash = byNative("c-live")?.id;
 
-  const recoveredHost = new HarnessActivities({ store: makeStore() });
-  await recoveredHost.load();
-  await recoveredHost.record(
+  const crashedHost = new HarnessActivities({
+    sessions: sessionStore,
+    store: makeStore(),
+  });
+  await crashedHost.load();
+  await crashedHost.record(
     {
       ...event,
       id: "crashed-session-task",
@@ -361,7 +377,10 @@ it("persists typed fields, preserves durable sandbox activities across crash rec
     },
     source
   );
-  const afterCrash = new HarnessActivities({ store: makeStore() });
+  const afterCrash = new HarnessActivities({
+    sessions: sessionStore,
+    store: makeStore(),
+  });
   await afterCrash.load();
   expect(await afterCrash.closeOut(() => true)).toBe(1);
 
@@ -372,17 +391,23 @@ it("persists typed fields, preserves durable sandbox activities across crash rec
     actions: [],
     endedAt: expect.any(Number),
     status: "failed",
-    stop: { available: false, reason: expect.any(String) },
+    stop: { available: false, reason: "Activity has already ended." },
   });
   expect(afterCloseOut("c-live")).toMatchObject({
     actions: [],
     status: "waiting",
-    stop: { available: false, reason: expect.any(String) },
+    stop: {
+      available: false,
+      reason: "Activity state has not been confirmed since restart.",
+    },
   });
-  expect(afterCloseOut("c-gone")).toMatchObject({
+  expect(afterCloseOut("c-unconfirmed")).toMatchObject({
     actions: [],
     status: "waiting",
-    stop: { available: false, reason: expect.any(String) },
+    stop: {
+      available: false,
+      reason: "Activity state has not been confirmed since restart.",
+    },
   });
 
   const secondDriver = makeDriver(async (settings) => {
@@ -390,7 +415,7 @@ it("persists typed fields, preserves durable sandbox activities across crash rec
       session_crons: [
         {
           id: "c-live",
-          prompt: "Keep checking health",
+          prompt: "Keep checking health --password supersecret",
           recurring: true,
           schedule: "*/5 * * * *",
         },
@@ -422,11 +447,56 @@ it("persists typed fields, preserves durable sandbox activities across crash rec
     id: liveIdBeforeCrash,
     status: "waiting",
   });
-  expect(afterNextTurn("c-gone")).toMatchObject({
+  expect(afterNextTurn("c-unconfirmed")).toMatchObject({
     actions: [],
-    endedAt: expect.any(Number),
-    status: "failed",
-    stop: { available: false, reason: expect.any(String) },
-    summary: "not reported by the harness on the next turn",
+    status: "waiting",
+    stop: {
+      available: false,
+      reason: "Activity state has not been confirmed since restart.",
+    },
   });
+
+  const sessionActivities = reduceHarnessActivities(
+    await sessionStore.listMessages("session-1")
+  );
+  const storeActivities = await makeStore().load();
+  for (const nativeId of ["c-live", "c-unconfirmed"]) {
+    const inSession = sessionActivities.find(
+      (item) => item.nativeId === nativeId
+    );
+    const inMarbles = storeActivities.find(
+      (item) => item.event.nativeId === nativeId
+    )?.event;
+    expect(inMarbles?.revision, `${nativeId} revisions agree`).toBe(
+      inSession?.revision
+    );
+    expect(inMarbles?.status, `${nativeId} status agrees`).toBe(
+      inSession?.status
+    );
+  }
+
+  await makeStore().put("other-terminal", {
+    event: {
+      ...event,
+      actions: [],
+      endedAt: Date.now(),
+      id: "old-terminal",
+      revision: 1,
+      status: "complete",
+      stop: { available: false, reason: "Activity has already ended." },
+    },
+    source: { ...source, runId: "run-old" },
+  });
+  const scoped = await makeStore().load({
+    includeActive: true,
+    runIds: ["run-1"],
+  });
+  expect(
+    scoped.some((item) => item.event.id === "old-terminal"),
+    "scoped load skips terminal activities of undisplayed runs"
+  ).toBe(false);
+  expect(
+    scoped.some((item) => item.event.nativeId === "c-live"),
+    "scoped load keeps active and displayed-run activities"
+  ).toBe(true);
 });

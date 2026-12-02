@@ -1967,6 +1967,216 @@ describe("harness permission", () => {
     expect(json, "quoted key kept").toContain('token":');
     expect(json, "redacted").toContain("[redacted]");
     expect(json, "no secrets").not.toContain("private-");
+
+    const shellSecrets = redactHarnessSummary(
+      [
+        "OPENAI_API_KEY=sk-proj-secret123",
+        "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/secret",
+        "GITHUB_TOKEN=ghp_secret456",
+        "DB_PASSWORD=hunter2",
+        "GOOGLE_APPLICATION_CREDENTIALS=/tmp/secret-creds.json",
+        "PWD=/workspace",
+        "monkey=banana",
+        "deploy --token tok-space-secret --password 'pass space secret'",
+        '-H "Authorization: Bearer bearer-header-secret"',
+        "-H 'Authorization: Basic basic-header-secret'",
+      ].join(" "),
+      Number.POSITIVE_INFINITY
+    );
+    for (const leaked of [
+      "sk-proj-secret123",
+      "wJalrXUtnFEMI/secret",
+      "ghp_secret456",
+      "hunter2",
+      "/tmp/secret-creds.json",
+      "tok-space-secret",
+      "pass space secret",
+      "bearer-header-secret",
+      "basic-header-secret",
+    ]) {
+      expect(shellSecrets, `redacts ${leaked}`).not.toContain(leaked);
+    }
+    expect(shellSecrets, "keeps PWD").toContain("PWD=/workspace");
+    expect(shellSecrets, "keeps unrelated monkey assignment").toContain(
+      "monkey=banana"
+    );
+  });
+
+  it("caps activity command and prompt with a visible truncation marker, reopens newer executions, and reconciles scoped snapshots", async () => {
+    const store = new MemorySessionStore();
+    const longCommand = `echo ${"a".repeat(2500)} OPENAI_API_KEY=sk-tail-secret`;
+    const mediumPrompt = `Inspect ${"b".repeat(400)} --token prompt-secret`;
+    const longSummary = `summary ${"c".repeat(300)}`;
+    const events: HarnessActivityEvent[] = [];
+
+    const { driver } = nativeDriver([
+      async (options) => {
+        await options.onActivity(
+          {
+            command: longCommand,
+            id: "act-detail",
+            kind: "task",
+            lifetime: "session",
+            prompt: mediumPrompt,
+            status: "running",
+            stop: { available: true },
+            summary: longSummary,
+            title: "Long command",
+          },
+          { executionOrder: "run-001", population: "background-tasks" }
+        );
+        await options.onActivity(
+          {
+            id: "act-detail",
+            kind: "task",
+            lifetime: "session",
+            status: "complete",
+            title: "Long command",
+          },
+          { executionOrder: "run-001" }
+        );
+        await options.onActivity(
+          {
+            id: "act-detail",
+            kind: "task",
+            lifetime: "session",
+            status: "running",
+            stop: { available: true },
+            summary: "Late same-run frame",
+            title: "Long command",
+          },
+          { executionOrder: "run-001" }
+        );
+        await options.onActivity(
+          {
+            id: "act-detail",
+            kind: "task",
+            lifetime: "session",
+            status: "running",
+            stop: { available: true },
+            summary: "Resumed run 2",
+            title: "Long command",
+          },
+          { executionOrder: "run-002", population: "background-tasks" }
+        );
+        await options.onActivity(
+          {
+            id: "act-detail",
+            kind: "task",
+            lifetime: "session",
+            status: "failed",
+            summary: "Stale run 1 failure",
+            title: "Long command",
+          },
+          { executionOrder: "run-001" }
+        );
+        await options.onActivity({
+          id: "fg-unknown-pop",
+          kind: "subagent",
+          lifetime: "session",
+          status: "running",
+          stop: { available: true },
+          title: "Foreground subagent",
+        });
+        await options.onActivity(
+          {
+            id: "bg-ephemeral",
+            kind: "task",
+            lifetime: "session",
+            status: "running",
+            stop: { available: true },
+            title: "Background ephemeral",
+          },
+          { population: "background-tasks" }
+        );
+        await options.onActivity({
+          id: "durable-cron",
+          kind: "schedule",
+          lifetime: "sandbox",
+          status: "waiting",
+          stop: { available: false, reason: "Schedules cannot stop." },
+          title: "Durable cron",
+        });
+        await options.onActivitySnapshot?.({
+          liveIds: ["act-detail"],
+          population: "background-tasks",
+        });
+        return [textDelta("done")];
+      },
+    ]);
+
+    const session = createDriverSession(
+      settings({
+        onActivity: (event) => {
+          events.push(event);
+        },
+        sessionId: "sess-lifecycle",
+        store,
+      }),
+      driver
+    );
+    await session.generate("go");
+
+    const firstDetail = events.find(
+      (event) => event.id === "act-detail" && event.revision === 1
+    );
+    expect(firstDetail?.command?.endsWith("… [truncated]"), "marker").toBe(
+      true
+    );
+    expect(firstDetail?.command?.length, "detail cap").toBe(2000);
+    expect(firstDetail?.command, "tail secret redacted").not.toContain(
+      "sk-tail-secret"
+    );
+    expect(
+      firstDetail?.prompt?.length,
+      "400-char prompt not cut to 240"
+    ).toBeGreaterThan(350);
+    expect(firstDetail?.prompt, "prompt secret redacted").not.toContain(
+      "prompt-secret"
+    );
+    expect(firstDetail?.summary?.length, "summary keeps 240 cap").toBe(240);
+    expect(firstDetail?.actions, "actions derived from stop").toEqual(["stop"]);
+
+    const reduced = await activitiesOf(store, "sess-lifecycle");
+    const byId = (id: string) => reduced.find((event) => event.id === id);
+    expect(
+      byId("act-detail"),
+      "run 2 reopened and stale run 1 rejected"
+    ).toMatchObject({
+      actions: ["stop"],
+      revision: 3,
+      status: "running",
+      stop: { available: true },
+      summary: "Resumed run 2",
+    });
+    expect(
+      byId("act-detail")?.endedAt,
+      "endedAt cleared on reopen"
+    ).toBeUndefined();
+    expect(
+      byId("fg-unknown-pop"),
+      "unknown population left untouched by background snapshot"
+    ).toMatchObject({
+      status: "running",
+    });
+    expect(
+      byId("bg-ephemeral"),
+      "absent background task reconciled to complete by recorder"
+    ).toMatchObject({
+      actions: [],
+      endedAt: expect.any(Number),
+      revision: 2,
+      status: "complete",
+      stop: { available: false, reason: "Activity has already ended." },
+    });
+    expect(
+      byId("durable-cron"),
+      "durable schedule untouched by background snapshot"
+    ).toMatchObject({
+      actions: [],
+      lifetime: "sandbox",
+      status: "waiting",
+    });
   });
 });
 

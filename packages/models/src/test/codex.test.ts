@@ -1089,13 +1089,29 @@ describe("the Codex native driver", () => {
     codex.notify("item/completed", {
       item: {
         agentsStates: { grandchild: { status: "errored" } },
-        description: "Verify migration SQL",
         id: "spawn-2",
+        prompt: "Verify migration SQL",
         senderThreadId: "child",
+        status: "completed",
         tool: "spawnAgent",
         type: "collabAgentToolCall",
       },
       threadId: "child",
+    });
+    codex.notify("item/completed", {
+      item: {
+        agentsStates: {
+          child: { message: "Exploring", status: "running" },
+        },
+        id: "send-1",
+        prompt: "Follow-up instruction that must not replace spawn prompt",
+        receiverThreadIds: ["child"],
+        senderThreadId: "thread-1",
+        status: "completed",
+        tool: "sendInput",
+        type: "collabAgentToolCall",
+      },
+      threadId: "thread-1",
     });
     codex.notify("item/agentMessage/delta", {
       delta: "private child",
