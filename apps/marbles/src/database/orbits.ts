@@ -1,6 +1,5 @@
-import { and, eq, sql } from "drizzle-orm";
 import { asBusy } from "~/database/busy";
-import { marblesChangeLogs, marblesChanges } from "~/database/tables";
+import { recordPropagatedChange } from "~/database/changes";
 import type { StoreDatabase } from "~/database/types";
 import { WorkspaceRegistry } from "~/database/workspaces";
 import type {
@@ -40,13 +39,11 @@ export class DatabaseOrbits implements Orbits {
       if (target === undefined) {
         return { propagated: false, reason: "no-outer-orbit" };
       }
-      if (
-        target.id === input.fromWorkspace.id ||
-        target.id === input.origin.workspace.id
-      ) {
-        return { propagated: false, reason: "origin-loop" };
-      }
-      const outcome = await appendPropagated(this.#database, target.id, input);
+      const outcome = await recordPropagatedChange(
+        this.#database,
+        target.id,
+        input
+      );
       if (!outcome.deduplicated) {
         this.#listeners.get(target.id)?.emit();
       }
@@ -67,52 +64,4 @@ export class DatabaseOrbits implements Orbits {
     }
     return listeners.add(listener);
   }
-}
-
-async function appendPropagated(
-  database: StoreDatabase,
-  scope: string,
-  input: PropagateInput
-): Promise<{ readonly deduplicated: boolean; readonly position: number }> {
-  const fact = structuredClone(input.fact);
-  return await database.transaction(async (transaction) => {
-    const [existing] = await transaction
-      .select({ position: marblesChanges.position })
-      .from(marblesChanges)
-      .where(
-        and(
-          eq(marblesChanges.scope, scope),
-          eq(marblesChanges.originScope, input.origin.workspace.id),
-          eq(marblesChanges.originPosition, input.origin.position)
-        )
-      );
-    if (existing !== undefined) {
-      return { deduplicated: true, position: existing.position };
-    }
-    const [counter] = await transaction
-      .insert(marblesChangeLogs)
-      .values({ position: 1, scope })
-      .onConflictDoUpdate({
-        set: {
-          position: sql`${marblesChangeLogs.position} + 1`,
-        },
-        target: marblesChangeLogs.scope,
-      })
-      .returning({ position: marblesChangeLogs.position });
-    const position = counter?.position ?? 1;
-    await transaction.insert(marblesChanges).values({
-      id: fact.id,
-      originPosition: input.origin.position,
-      originRoot: input.origin.workspace.root,
-      originScope: input.origin.workspace.id,
-      payload: fact,
-      position,
-      recordedAt: input.recordedAt,
-      runId: input.runId,
-      scope,
-      source: input.source,
-      type: fact.type,
-    });
-    return { deduplicated: false, position };
-  });
 }

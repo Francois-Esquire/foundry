@@ -33,14 +33,81 @@ import type {
   ObserverKey,
   ObserverMove,
   ObserverState,
+  PropagatedRecord,
 } from "~/lib/events/log";
 import { CHANGE_BATCH, COMPACTION_STEP } from "~/lib/events/log";
-import type { ObserveOrigin } from "~/lib/events/orbit";
+import type { ObserveOrigin, PropagateInput } from "~/lib/events/orbit";
 import { workspaceOf } from "~/lib/events/orbit";
 import { EmitListeners } from "~/lib/events/records-gate";
 import type { Fact } from "~/lib/events/source";
 
 type CommitTransaction = Pick<SqliteDatabase, "insert">;
+
+async function advanceLogPosition(
+  transaction: CommitTransaction,
+  scope: string,
+  count: number
+): Promise<number> {
+  const [counter] = await transaction
+    .insert(marblesChangeLogs)
+    .values({ position: count, scope })
+    .onConflictDoUpdate({
+      set: {
+        position: sql`${marblesChangeLogs.position} + ${count}`,
+      },
+      target: marblesChangeLogs.scope,
+    })
+    .returning({ position: marblesChangeLogs.position });
+  return counter?.position ?? count;
+}
+
+export async function recordPropagatedChange(
+  database: StoreDatabase,
+  scope: string,
+  input: PropagateInput
+): Promise<PropagatedRecord> {
+  const fact = structuredClone(input.fact);
+  return await database.transaction(async (transaction) => {
+    const nextPosition = sql<number>`coalesce((select ${marblesChangeLogs.position} from ${marblesChangeLogs} where ${marblesChangeLogs.scope} = ${scope}), 0) + 1`;
+    const [inserted] = await transaction
+      .insert(marblesChanges)
+      .values({
+        id: fact.id,
+        originPosition: input.origin.position,
+        originRoot: input.origin.workspace.root,
+        originScope: input.origin.workspace.id,
+        payload: fact,
+        position: nextPosition,
+        recordedAt: input.recordedAt,
+        runId: input.runId,
+        scope,
+        source: input.source,
+        type: fact.type,
+      })
+      .onConflictDoNothing()
+      .returning({ position: marblesChanges.position });
+    if (inserted !== undefined) {
+      await advanceLogPosition(transaction, scope, 1);
+      return { deduplicated: false, position: inserted.position };
+    }
+    const [existing] = await transaction
+      .select({ position: marblesChanges.position })
+      .from(marblesChanges)
+      .where(
+        and(
+          eq(marblesChanges.scope, scope),
+          eq(marblesChanges.originScope, input.origin.workspace.id),
+          eq(marblesChanges.originPosition, input.origin.position)
+        )
+      );
+    if (existing === undefined) {
+      throw new Error(
+        `propagated fact ${input.origin.workspace.id}:${String(input.origin.position)} conflicted without a retained row`
+      );
+    }
+    return { deduplicated: true, position: existing.position };
+  });
+}
 
 export class ChangeRecorder {
   readonly scope: string;
@@ -74,17 +141,11 @@ export class ChangeRecorder {
     if (events === undefined || events.length === 0) {
       return;
     }
-    const [counter] = await transaction
-      .insert(marblesChangeLogs)
-      .values({ position: events.length, scope: this.scope })
-      .onConflictDoUpdate({
-        set: {
-          position: sql`${marblesChangeLogs.position} + ${events.length}`,
-        },
-        target: marblesChangeLogs.scope,
-      })
-      .returning({ position: marblesChangeLogs.position });
-    const last = counter?.position ?? events.length;
+    const last = await advanceLogPosition(
+      transaction,
+      this.scope,
+      events.length
+    );
     const recordedAt = Date.now();
     const rows = events.map((fact, index) => ({
       id: fact.id,
@@ -375,6 +436,10 @@ export class DatabaseChangeLog implements ChangeLog {
       runId: row.runId,
       source: row.source,
     }));
+  }
+
+  recordPropagated(input: PropagateInput): Promise<PropagatedRecord> {
+    return recordPropagatedChange(this.#database, this.#scope, input);
   }
 
   #holds() {

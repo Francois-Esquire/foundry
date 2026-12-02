@@ -3,7 +3,6 @@ import type { TaskStore, TaskStoreWrite } from "@foundry/tasks";
 import { MemoryTaskStore } from "@foundry/tasks/store/memory";
 import type { ChangeLog, RecordedFact } from "~/lib/events/log";
 import { MemoryChangeLog } from "~/lib/events/log";
-import type { PropagatedReceiver, PropagateInput } from "~/lib/events/orbit";
 import { sourceKey, TASKS } from "~/lib/events/source";
 import { callingRun } from "~/lib/runs/calling";
 import { current } from "~/lib/runs/scope";
@@ -40,20 +39,16 @@ function owning(
 
 const TASKS_KEY = sourceKey(TASKS) ?? "tasks";
 
-export class MemoryWorkspaceRecords
-  implements WorkspaceRecords, PropagatedReceiver
-{
+export class MemoryWorkspaceRecords implements WorkspaceRecords {
   readonly taskStore: TaskStore;
   readonly log: ChangeLog;
   readonly #gate = new RecordsGate();
   readonly #listeners = new EmitListeners();
-  readonly #log: MemoryChangeLog;
 
   constructor(options: { readonly workspaceId?: string } = {}) {
     const store = new MemoryTaskStore();
     const log = new MemoryChangeLog(options.workspaceId);
-    this.#log = log;
-    this.log = gated(log, this.#gate);
+    this.log = gated(log, this.#gate, () => this.#listeners.emit());
     const recorded =
       (target: TaskStore, into: RecordedFact[]) =>
       (owned: TaskStoreWrite): Promise<void> => {
@@ -116,18 +111,6 @@ export class MemoryWorkspaceRecords
     return this.#gate.close();
   }
 
-  receivePropagated(
-    input: PropagateInput
-  ): Promise<{ readonly deduplicated: boolean; readonly position: number }> {
-    return this.#gate.run(() => {
-      const outcome = this.#log.recordPropagated(input);
-      if (!outcome.deduplicated) {
-        this.#listeners.emit();
-      }
-      return Promise.resolve(outcome);
-    });
-  }
-
   releaseDelivery(): Promise<void> {
     return this.#gate.run(() => Promise.resolve());
   }
@@ -137,7 +120,11 @@ export class MemoryWorkspaceRecords
   }
 }
 
-function gated(log: ChangeLog, gate: RecordsGate): ChangeLog {
+function gated(
+  log: ChangeLog,
+  gate: RecordsGate,
+  onPropagated: () => void
+): ChangeLog {
   return {
     compact: (bound) => gate.run(() => log.compact(bound)),
     declare: (key, now) => gate.run(() => log.declare(key, now)),
@@ -146,6 +133,14 @@ function gated(log: ChangeLog, gate: RecordsGate): ChangeLog {
     move: (key, move) => gate.run(() => log.move(key, move)),
     observers: () => gate.run(() => log.observers()),
     read: (query) => gate.run(() => log.read(query)),
+    recordPropagated: (input) =>
+      gate.run(async () => {
+        const outcome = await log.recordPropagated(input);
+        if (!outcome.deduplicated) {
+          onPropagated();
+        }
+        return outcome;
+      }),
     unstick: (key) => gate.run(() => log.unstick(key)),
   };
 }

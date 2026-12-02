@@ -23,6 +23,7 @@ import type { Engine } from "~/lib/engine";
 import { DELIVERY_POLL_MS, Delivery, retryDelay } from "~/lib/events";
 import type { ChangeLog } from "~/lib/events/log";
 import { CHANGE_BATCH, MemoryChangeLog } from "~/lib/events/log";
+import { workspaceOf } from "~/lib/events/orbit";
 import type { WorkspaceRecords } from "~/lib/events/records";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
 import type { Fact, Handler } from "~/lib/events/source";
@@ -35,6 +36,7 @@ import { testMachine } from "./helpers/records";
 
 const CLOSED = /closed/;
 const REFUSED = /refused/;
+const TEST_WORKSPACE = workspaceOf("test");
 
 function causedBy(pattern: RegExp): (error: unknown) => boolean {
   return (error) => {
@@ -150,6 +152,7 @@ describe("observing tasks", () => {
       clock,
       print: (line) => lines.push(line),
       records,
+      workspace: workspaceOf(basename(state)),
     });
     delivery.observe(
       TASKS,
@@ -198,7 +201,12 @@ describe("observing tasks", () => {
   it("installs no timer when stopped while it declares its observers", async () => {
     const records = new MemoryWorkspaceRecords();
     const clock = new ManualClock();
-    const delivery = new Delivery({ clock, print: () => undefined, records });
+    const delivery = new Delivery({
+      clock,
+      print: () => undefined,
+      records,
+      workspace: TEST_WORKSPACE,
+    });
     delivery.observe(TASKS, () => undefined, { name: "steady" });
     const declare = records.log.declare.bind(records.log);
     const held = Promise.withResolvers<void>();
@@ -223,7 +231,12 @@ describe("observing tasks", () => {
     const clock = new ManualClock();
     const outage: { down: boolean } = { down: true };
     const calls: string[] = [];
-    const delivery = new Delivery({ clock, print: () => undefined, records });
+    const delivery = new Delivery({
+      clock,
+      print: () => undefined,
+      records,
+      workspace: TEST_WORKSPACE,
+    });
     delivery.observe(
       TASKS,
       (payload: TaskEvent) => {
@@ -297,7 +310,11 @@ describe("observing tasks", () => {
     const caller = new AsyncLocalStorage<string>();
     const seen: (string | undefined)[] = [];
     const records = machine.records(stateDir());
-    const delivery = new Delivery({ print: () => undefined, records });
+    const delivery = new Delivery({
+      print: () => undefined,
+      records,
+      workspace: TEST_WORKSPACE,
+    });
     delivery.observe(
       TASKS,
       () => {
@@ -398,7 +415,11 @@ describe("observing tasks", () => {
     const state = stateDir();
     const records = machine.records(state);
     const seen: string[] = [];
-    const delivery = new Delivery({ print: () => undefined, records });
+    const delivery = new Delivery({
+      print: () => undefined,
+      records,
+      workspace: TEST_WORKSPACE,
+    });
     delivery.observe(
       TASKS,
       (handed: Fact) => {
@@ -607,6 +628,7 @@ function logOf(records: WorkspaceRecords): WorkspaceRecords["log"] {
     move: (key, move) => log.move(key, move),
     observers: () => log.observers(),
     read: (query) => log.read(query),
+    recordPropagated: (input) => log.recordPropagated(input),
     unstick: (key) => log.unstick(key),
   };
 }
@@ -634,6 +656,7 @@ describe("a handler's time, and the observers beside it", () => {
       handlerTimeout: LIMIT,
       print: (line) => lines.push(line),
       records,
+      workspace: TEST_WORKSPACE,
       ...options,
     });
     const tasks = new Tasks({ store: records.taskStore });
@@ -789,6 +812,7 @@ describe("a handler's time, and the observers beside it", () => {
       clock: new ManualClock(),
       print: () => undefined,
       records: { ...delegate(records), log },
+      workspace: TEST_WORKSPACE,
     });
     const echoes: string[] = [];
     traced.observe(
@@ -1040,6 +1064,7 @@ describe("delivery lifecycle", () => {
       clock: new ManualClock(),
       print: (line) => lines.push(line),
       records: { ...delegate(records), log: refused },
+      workspace: TEST_WORKSPACE,
     });
     let calls = 0;
     delivery.observe(
@@ -1066,7 +1091,11 @@ describe("delivery across processes", () => {
     const state = stateDir();
     const seen: TaskEvent[] = [];
     const records = machine.records(state);
-    const owner = new Delivery({ print: () => undefined, records });
+    const owner = new Delivery({
+      print: () => undefined,
+      records,
+      workspace: workspaceOf(basename(state)),
+    });
     owner.observe(
       TASKS,
       (payload: TaskEvent) => {
@@ -1100,11 +1129,12 @@ describe("delivery across processes", () => {
 import { DatabaseWorkspaceRecords } from ${JSON.stringify(resolvePath("src/database/tasks.ts"))};
 import { NODE_OWNER_LIVENESS } from ${JSON.stringify(resolvePath("src/host/liveness.ts"))};
 import { Delivery } from ${JSON.stringify(resolvePath("src/lib/events/index.ts"))};
+import { workspaceOf } from ${JSON.stringify(resolvePath("src/lib/events/orbit.ts"))};
 import { TASKS } from ${JSON.stringify(resolvePath("src/lib/events/source.ts"))};
 const opened = await openDatabase(${JSON.stringify(machine.database.file)});
 if (opened === undefined) throw new Error("no database");
 const records = new DatabaseWorkspaceRecords({ liveness: NODE_OWNER_LIVENESS, database: opened.database, scope: ${JSON.stringify(basename(state))} });
-const delivery = new Delivery({ print: () => undefined, records });
+const delivery = new Delivery({ print: () => undefined, records, workspace: workspaceOf(${JSON.stringify(basename(state))}) });
 // Its handler never completes: the process dies holding the fact.
 delivery.observe(TASKS, () => { process.stdout.write("handling\\n"); return new Promise(() => undefined); }, { name: "notify" });
 records.watch(() => delivery.wake());
@@ -1232,6 +1262,7 @@ describe("an engine that observes nothing", () => {
       print: (line) => lines.push(`${label} ${line}`),
       records,
       retention: DAY,
+      workspace: TEST_WORKSPACE,
     });
   }
 
@@ -1383,7 +1414,12 @@ describe("a delivery stopped with no grace, as retire stops it", () => {
     const clock = new ManualClock();
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
     const { promise: entered, resolve: enter } = Promise.withResolvers<void>();
-    const delivery = new Delivery({ clock, print: () => undefined, records });
+    const delivery = new Delivery({
+      clock,
+      print: () => undefined,
+      records,
+      workspace: TEST_WORKSPACE,
+    });
     delivery.observe(
       TASKS,
       async () => {
@@ -1524,6 +1560,7 @@ describe("compaction", () => {
       print: (line) => lines.push(line),
       records,
       retention: DAY,
+      workspace: workspaceOf(basename(state)),
     });
     delivery.observe(
       TASKS,
@@ -1568,7 +1605,13 @@ describe("compaction", () => {
     const clock = new ManualClock(Date.now());
     const seen: string[] = [];
     const delivery = (print: (line: string) => void) => {
-      const built = new Delivery({ clock, print, records, retention: DAY });
+      const built = new Delivery({
+        clock,
+        print,
+        records,
+        retention: DAY,
+        workspace: workspaceOf(basename(state)),
+      });
       built.observe(
         TASKS,
         (handed: Fact) => {
@@ -1626,6 +1669,7 @@ describe("compaction", () => {
       print: () => undefined,
       records,
       retention: DAY,
+      workspace: workspaceOf(basename(state)),
     });
     await delivery.start();
     await delivery.idle();
@@ -1652,6 +1696,7 @@ describe("compaction", () => {
       print: () => undefined,
       records,
       retention: DAY,
+      workspace: workspaceOf(basename(state)),
     });
     await unwatched.start();
     await record(state, ["old 1", "old 2"], clock.now());
@@ -1666,6 +1711,7 @@ describe("compaction", () => {
       print: (line) => lines.push(line),
       records,
       retention: DAY,
+      workspace: workspaceOf(basename(state)),
     });
     watched.observe(
       TASKS,
@@ -1706,6 +1752,7 @@ describe("compaction", () => {
       print: (line) => lines.push(line),
       records: { ...delegate(records), log },
       retention: DAY,
+      workspace: workspaceOf(basename(state)),
     });
     await delivery.start();
     await delivery.idle();
@@ -1737,6 +1784,7 @@ describe("compaction", () => {
       clock,
       print: (line) => lines.push(line),
       records: { ...delegate(records), log },
+      workspace: TEST_WORKSPACE,
     });
     await delivery.start();
     await delivery.idle();
@@ -1763,6 +1811,7 @@ describe("compaction", () => {
         print: (line) => lines.push(line),
         records,
         retention: DAY,
+        workspace: workspaceOf(basename(state)),
       });
       built.observe(
         TASKS,
@@ -1808,6 +1857,7 @@ describe("compaction", () => {
         },
       },
       retention: DAY,
+      workspace: workspaceOf(basename(state)),
     });
     await compactor.start();
     await compactor.idle();
@@ -1867,6 +1917,7 @@ describe("compaction", () => {
       clock,
       print: (line) => lines.push(line),
       records: { ...delegate(records), log },
+      workspace: TEST_WORKSPACE,
     });
     delivery.observe(
       TASKS,
@@ -1905,9 +1956,10 @@ describe("the delivery timer", () => {
     writeFileSync(
       script,
       `import { Delivery } from ${JSON.stringify(resolvePath("src/lib/events/index.ts"))};
+import { workspaceOf } from ${JSON.stringify(resolvePath("src/lib/events/orbit.ts"))};
 import { MemoryWorkspaceRecords } from ${JSON.stringify(resolvePath("src/lib/events/records.ts"))};
 import { TASKS } from ${JSON.stringify(resolvePath("src/lib/events/source.ts"))};
-const delivery = new Delivery({ print: () => undefined, records: new MemoryWorkspaceRecords() });
+const delivery = new Delivery({ print: () => undefined, records: new MemoryWorkspaceRecords(), workspace: workspaceOf("timer") });
 ${observed ? 'delivery.observe(TASKS, () => undefined, { name: "idle" });' : ""}
 await delivery.start();
 process.stdout.write("started\\n");
@@ -1966,7 +2018,12 @@ process.stdout.write("started\\n");
       },
     };
     const clock = new ManualClock();
-    const delivery = new Delivery({ clock, print: () => undefined, records });
+    const delivery = new Delivery({
+      clock,
+      print: () => undefined,
+      records,
+      workspace: TEST_WORKSPACE,
+    });
     delivery.observe(TASKS, () => undefined, { name: "idle" });
     const starting = delivery.start();
     await delivery.stop();
@@ -2005,7 +2062,12 @@ process.stdout.write("started\\n");
       },
     };
     const clock = new ManualClock();
-    const delivery = new Delivery({ clock, print: () => undefined, records });
+    const delivery = new Delivery({
+      clock,
+      print: () => undefined,
+      records,
+      workspace: TEST_WORKSPACE,
+    });
     delivery.observe(TASKS, () => undefined, { name: "idle" });
     const starting = delivery.start();
     await entered;
@@ -2034,7 +2096,12 @@ process.stdout.write("started\\n");
       },
     };
     const clock = new ManualClock();
-    const delivery = new Delivery({ clock, print: () => undefined, records });
+    const delivery = new Delivery({
+      clock,
+      print: () => undefined,
+      records,
+      workspace: TEST_WORKSPACE,
+    });
     delivery.observe(TASKS, () => undefined, { name: "idle" });
     await delivery.start();
     await delivery.idle();

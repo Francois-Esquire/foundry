@@ -26,6 +26,7 @@ import { DatabaseRunStore } from "~/database/runs";
 import { DatabaseSessionStore } from "~/database/sessions";
 import { workspaceStores } from "~/database/stores";
 import { DELIVERY_POLL_MS, Delivery } from "~/lib/events";
+import { workspaceOf } from "~/lib/events/orbit";
 import type { Fact, Source } from "~/lib/events/source";
 import {
   ARTIFACTS,
@@ -106,7 +107,11 @@ describe("observing every source", () => {
     const runStore = new DatabaseRunStore({ changes, database, scope });
 
     const seen = new Map<string, string[]>();
-    const delivery = new Delivery({ print: () => undefined, records });
+    const delivery = new Delivery({
+      print: () => undefined,
+      records,
+      workspace: workspaceOf(scope),
+    });
     for (const [key, source] of SOURCES) {
       seen.set(key, []);
       delivery.observe(

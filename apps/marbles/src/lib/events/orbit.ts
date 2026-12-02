@@ -1,4 +1,4 @@
-import { EmitListeners } from "~/lib/events/records-gate";
+import type { ChangeLog } from "~/lib/events/log";
 import type { Fact } from "~/lib/events/source";
 
 const OBSERVE_ORIGINS = ["local", "inner", "all"] as const;
@@ -6,7 +6,10 @@ const OBSERVE_ORIGINS = ["local", "inner", "all"] as const;
 export type ObserveOrigin = (typeof OBSERVE_ORIGINS)[number];
 
 export function isObserveOrigin(value: unknown): value is ObserveOrigin {
-  return value === "local" || value === "inner" || value === "all";
+  return (
+    typeof value === "string" &&
+    (OBSERVE_ORIGINS as readonly string[]).includes(value)
+  );
 }
 
 export interface ObserveWorkspace {
@@ -29,7 +32,7 @@ export type PropagateResult =
     }
   | {
       readonly propagated: false;
-      readonly reason: "no-outer-orbit" | "origin-loop";
+      readonly reason: "no-outer-orbit";
     };
 
 export interface ObserveContext {
@@ -55,32 +58,32 @@ export interface Orbits {
   watch?(scope: string, listener: () => void): () => void;
 }
 
-export interface PropagatedReceiver {
-  receivePropagated(
-    input: PropagateInput
-  ): Promise<{ readonly deduplicated: boolean; readonly position: number }>;
-}
-
 export const NO_ORBITS: Orbits = {
   propagate: () =>
     Promise.resolve({ propagated: false, reason: "no-outer-orbit" }),
 };
 
-const TRAILING_SEPARATORS = /[\\/]+$/;
+const TRAILING_POSIX_SEPARATORS = /\/+$/;
 const BACKSLASH = /\\/g;
 const WINDOWS_DRIVE_ROOT = /^[a-zA-Z]:$/;
-const WINDOWS_DRIVE_PREFIX = /^[a-zA-Z]:(?:\/|$)/;
+const WINDOWS_DRIVE_PATH = /^[a-zA-Z]:(?:[\\/]|$)/;
+
+function isWindowsPath(root: string): boolean {
+  return WINDOWS_DRIVE_PATH.test(root) || root.startsWith("\\\\");
+}
 
 function workspaceName(root: string | null): string | null {
   if (root === null) {
     return null;
   }
-  const trimmed = root.replace(TRAILING_SEPARATORS, "");
-  if (trimmed === "" || WINDOWS_DRIVE_ROOT.test(trimmed)) {
+  const normalized = isWindowsPath(root)
+    ? root.replace(BACKSLASH, "/").replace(TRAILING_POSIX_SEPARATORS, "")
+    : root.replace(TRAILING_POSIX_SEPARATORS, "");
+  if (normalized === "" || WINDOWS_DRIVE_ROOT.test(normalized)) {
     return null;
   }
-  const slash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
-  const name = slash === -1 ? trimmed : trimmed.slice(slash + 1);
+  const slash = normalized.lastIndexOf("/");
+  const name = slash === -1 ? normalized : normalized.slice(slash + 1);
   return name === "" ? null : name;
 }
 
@@ -111,21 +114,27 @@ function collapseSegments(parts: readonly string[]): readonly string[] {
 }
 
 function orbitSegments(root: string): readonly string[] | undefined {
-  const normalized = root.replace(BACKSLASH, "/");
-  if (normalized === "") {
+  if (root === "") {
     return undefined;
   }
-  if (normalized.startsWith("/")) {
-    const trimmed = normalized.replace(TRAILING_SEPARATORS, "");
+  if (root.startsWith("/")) {
+    const trimmed = root.replace(TRAILING_POSIX_SEPARATORS, "");
     const parts =
       trimmed === "" ? [] : collapseSegments(trimmed.slice(1).split("/"));
     return ["/", ...parts];
   }
-  if (WINDOWS_DRIVE_PREFIX.test(normalized)) {
+  if (WINDOWS_DRIVE_PATH.test(root)) {
+    const normalized = root.replace(BACKSLASH, "/");
     const drive = normalized.slice(0, 2).toLowerCase();
-    const rest = normalized.slice(2).replace(TRAILING_SEPARATORS, "");
+    const rest = normalized.slice(2).replace(TRAILING_POSIX_SEPARATORS, "");
     const parts = rest === "" ? [] : collapseSegments(rest.slice(1).split("/"));
     return [drive, ...parts];
+  }
+  if (root.startsWith("\\\\")) {
+    const normalized = root.replace(BACKSLASH, "/");
+    const rest = normalized.slice(2).replace(TRAILING_POSIX_SEPARATORS, "");
+    const parts = rest === "" ? [] : collapseSegments(rest.split("/"));
+    return ["//", ...parts];
   }
   return undefined;
 }
@@ -182,18 +191,17 @@ export class MemoryOrbits implements Orbits {
   readonly #entries = new Map<
     string,
     {
-      readonly receiver: PropagatedReceiver;
+      readonly log: ChangeLog;
       readonly workspace: ObserveWorkspace;
     }
   >();
-  readonly #listeners = new Map<string, EmitListeners>();
 
   register(
     workspace: { readonly id: string; readonly root: string },
-    receiver: PropagatedReceiver
+    log: ChangeLog
   ): () => void {
     const identity = workspaceOf(workspace.id, workspace.root);
-    this.#entries.set(identity.id, { receiver, workspace: identity });
+    this.#entries.set(identity.id, { log, workspace: identity });
     return () => {
       this.unregister(identity.id);
     };
@@ -211,34 +219,16 @@ export class MemoryOrbits implements Orbits {
     if (target === undefined) {
       return { propagated: false, reason: "no-outer-orbit" };
     }
-    if (
-      target.id === input.fromWorkspace.id ||
-      target.id === input.origin.workspace.id
-    ) {
-      return { propagated: false, reason: "origin-loop" };
-    }
     const entry = this.#entries.get(target.id);
     if (entry === undefined) {
       return { propagated: false, reason: "no-outer-orbit" };
     }
-    const outcome = await entry.receiver.receivePropagated(input);
-    if (!outcome.deduplicated) {
-      this.#listeners.get(target.id)?.emit();
-    }
+    const outcome = await entry.log.recordPropagated(input);
     return {
       deduplicated: outcome.deduplicated,
       position: outcome.position,
       propagated: true,
       target: { ...target },
     };
-  }
-
-  watch(scope: string, listener: () => void): () => void {
-    let listeners = this.#listeners.get(scope);
-    if (listeners === undefined) {
-      listeners = new EmitListeners();
-      this.#listeners.set(scope, listeners);
-    }
-    return listeners.add(listener);
   }
 }

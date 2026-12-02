@@ -9,7 +9,7 @@ import type {
   ObserveWorkspace,
   Orbits,
 } from "~/lib/events/orbit";
-import { isObserveOrigin, NO_ORBITS, workspaceOf } from "~/lib/events/orbit";
+import { isObserveOrigin, NO_ORBITS } from "~/lib/events/orbit";
 import type { WorkspaceRecords } from "~/lib/events/records";
 import type { Fact, Handler, Source } from "~/lib/events/source";
 import { sourceKey } from "~/lib/events/source";
@@ -90,7 +90,7 @@ export interface DeliveryOptions {
   readonly records: WorkspaceRecords;
   readonly retention?: number | undefined;
   readonly stopGrace?: number | undefined;
-  readonly workspace?: ObserveWorkspace | undefined;
+  readonly workspace: ObserveWorkspace;
 }
 
 type Outcome =
@@ -134,9 +134,7 @@ export class Delivery {
   constructor(options: DeliveryOptions) {
     this.#records = options.records;
     this.#orbits = options.orbits ?? NO_ORBITS;
-    this.#workspace =
-      options.workspace ??
-      workspaceOf(options.context?.workspaceId ?? "", null);
+    this.#workspace = options.workspace;
     this.#print = options.print;
     this.#context = options.context;
     this.#clock = options.clock ?? WALL_CLOCK;

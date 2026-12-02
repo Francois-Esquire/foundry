@@ -5,6 +5,11 @@ import type {
 } from "~/lib/events/orbit";
 import type { Fact } from "~/lib/events/source";
 
+export interface PropagatedRecord {
+  readonly deduplicated: boolean;
+  readonly position: number;
+}
+
 export interface ChangeLog {
   compact(bound: CompactionBound): Promise<CompactionStep>;
   declare(key: ObserverKey, now: number): Promise<ObserverState>;
@@ -13,6 +18,7 @@ export interface ChangeLog {
   move(key: ObserverKey, move: ObserverMove): Promise<MoveOutcome>;
   observers(): Promise<readonly ObserverState[]>;
   read(query: ChangeQuery): Promise<readonly LoggedChange[]>;
+  recordPropagated(input: PropagateInput): Promise<PropagatedRecord>;
   unstick(key: ObserverKey): Promise<boolean>;
 }
 
@@ -89,10 +95,14 @@ export interface LoggedChange {
 
 export interface RecordedFact {
   readonly fact: Fact;
-  readonly origin?: FactOrigin;
   readonly recordedAt: number;
   readonly runId: string | null;
   readonly source: string;
+}
+
+interface MemoryChange extends RecordedFact {
+  readonly origin?: FactOrigin;
+  readonly position: number;
 }
 
 interface MemoryObserver {
@@ -111,7 +121,7 @@ const ORIGIN_KEY = (origin: FactOrigin) =>
   `${origin.workspace.id}\0${String(origin.position)}`;
 
 export class MemoryChangeLog implements ChangeLog {
-  readonly #changes: (RecordedFact & { readonly position: number })[] = [];
+  readonly #changes: MemoryChange[] = [];
   readonly #observers = new Map<
     string,
     MemoryObserver & { readonly key: ObserverKey }
@@ -133,20 +143,14 @@ export class MemoryChangeLog implements ChangeLog {
         ...cloned,
         position: this.#position,
       });
-      if (cloned.origin !== undefined) {
-        this.#propagated.set(ORIGIN_KEY(cloned.origin), this.#position);
-      }
     }
   }
 
-  recordPropagated(input: PropagateInput): {
-    readonly deduplicated: boolean;
-    readonly position: number;
-  } {
+  recordPropagated(input: PropagateInput): Promise<PropagatedRecord> {
     const key = ORIGIN_KEY(input.origin);
     const existing = this.#propagated.get(key);
     if (existing !== undefined) {
-      return { deduplicated: true, position: existing };
+      return Promise.resolve({ deduplicated: true, position: existing });
     }
     this.#position += 1;
     const position = this.#position;
@@ -159,7 +163,7 @@ export class MemoryChangeLog implements ChangeLog {
       source: input.source,
     });
     this.#propagated.set(key, position);
-    return { deduplicated: false, position };
+    return Promise.resolve({ deduplicated: false, position });
   }
 
   compact(bound: CompactionBound): Promise<CompactionStep> {
