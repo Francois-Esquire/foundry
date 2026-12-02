@@ -5,14 +5,63 @@ import { SelectableRow } from "~/components/ui/selectable-row";
 import { Text } from "~/components/ui/text";
 import { theme } from "~/components/ui/theme";
 import { Words } from "~/components/ui/words";
-import type {
-  ModelPriceRowView,
-  ProviderAccountDetailView,
-  ProviderAccountRowView,
-  ProviderUsageSubTab,
-  UsageTone,
-  WindowCellView,
-} from "~/tui/state/provider-usage";
+
+export type UsageTone = "ok" | "warn" | "danger" | "muted";
+export type ProviderUsageSubTab = "accounts" | "prices";
+
+export interface WindowCellView {
+  readonly bar: string;
+  readonly label: string;
+  readonly percent: number;
+  readonly reset?: string;
+  readonly tone: UsageTone;
+}
+
+export interface ProviderAccountRowView {
+  readonly billing?: string;
+  readonly hourly?: WindowCellView;
+  readonly id: string;
+  readonly name: string;
+  readonly plan?: string;
+  readonly provider?: string;
+  readonly spend: string;
+  readonly status: string;
+  readonly statusTone: UsageTone;
+  readonly weekly?: WindowCellView;
+}
+
+export interface DetailField {
+  readonly key: string;
+  readonly tone?: UsageTone;
+  readonly value: string;
+}
+
+export interface ProviderAccountDetailView {
+  readonly consumption: readonly DetailField[];
+  readonly identity: readonly DetailField[];
+  readonly limits: readonly DetailField[];
+  readonly modelWindows: readonly {
+    readonly label: string;
+    readonly window: WindowCellView;
+  }[];
+  readonly name: string;
+  readonly notes: readonly {
+    readonly text: string;
+    readonly tone: UsageTone;
+  }[];
+}
+
+export interface ModelPriceRowView {
+  readonly cacheRead: string;
+  readonly cacheWrite: string;
+  readonly context: string;
+  readonly id: string;
+  readonly input: string;
+  readonly label: string;
+  readonly modelId: string;
+  readonly output: string;
+  readonly provider: string;
+}
 
 function toneColor(tone: UsageTone | undefined): string {
   switch (tone) {

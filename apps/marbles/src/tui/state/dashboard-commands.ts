@@ -110,7 +110,6 @@ const SECTIONS = [
   "Run controls",
   "Logs",
   "Feed",
-  "Usage",
   "Settings",
   "Workspaces",
   "Typing",
@@ -1136,7 +1135,6 @@ const COMMANDS: readonly Command[] = [
   },
 
   {
-    help: "Move between provider accounts",
     key: "j / k / ↑ / ↓",
     keys: ["j", "k", "up", "down"],
     label: "↑/↓ account",
@@ -1144,7 +1142,7 @@ const COMMANDS: readonly Command[] = [
       dashboard.providerUsage?.move(
         key.name === "k" || key.name === "up" ? -1 : 1
       ),
-    section: "Usage",
+    section: "Dashboard",
     when: (context) =>
       context.state.view === "providers" &&
       context.state.drawer === undefined &&
@@ -1153,12 +1151,12 @@ const COMMANDS: readonly Command[] = [
       context.providerUsage?.subTab === "accounts",
   },
   {
-    help: "Switch between Accounts & Limits and Model Prices",
-    key: "Tab / [ / ]",
+    help: "Switch between Accounts & Limits and Model Prices in Usage",
+    key: "Tab / [ / ] in usage",
     keys: ["tab", "[", "]"],
     label: "Tab prices",
     run: (dashboard) => dashboard.providerUsage?.toggleSubTab(),
-    section: "Usage",
+    section: "Dashboard",
     when: (context) =>
       context.state.view === "providers" &&
       context.state.drawer === undefined &&
@@ -1166,12 +1164,12 @@ const COMMANDS: readonly Command[] = [
       !capturesKeys(context),
   },
   {
-    help: "Query fresh limits from configured providers",
-    key: "r",
+    help: "Query fresh limits from configured providers in Usage",
+    key: "r in usage",
     keys: ["r"],
     label: "r refresh",
     run: (dashboard) => dashboard.providerUsage?.refresh(true),
-    section: "Usage",
+    section: "Dashboard",
     when: (context) =>
       context.state.view === "providers" &&
       context.state.drawer === undefined &&

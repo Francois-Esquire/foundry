@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { ProviderUsageSubTab } from "~/components/blocks/provider-usage";
 import type { ProviderUsageReport } from "~/model/provider-usage";
-import type { ProviderUsageSubTab } from "../state/provider-usage";
 
 export type ProviderUsageLoader = (options?: {
   readonly force?: boolean;

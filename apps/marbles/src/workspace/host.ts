@@ -10,7 +10,6 @@ import type { FeedReader } from "~/lib/feed/read";
 import { runStoreEffect } from "~/lib/runs/records";
 import { rollSchedule } from "~/lib/schedule";
 import type { UsageRecords } from "~/lib/usage";
-import { createProviderUsageCache } from "~/lib/usage/provider-report";
 import type {
   DispatchInfo,
   DispatchOptions,
@@ -37,6 +36,7 @@ import {
   touchWorkspace,
 } from "~/workspace/open";
 import { otherWorkspaces } from "~/workspace/others";
+import { createProviderUsageCache } from "~/workspace/provider-usage";
 import type { OtherWorkspaces } from "~/workspace/snapshot";
 import { dashboardSnapshot } from "~/workspace/snapshot";
 import { runTaskCommand } from "~/workspace/tasks";

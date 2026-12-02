@@ -1,65 +1,16 @@
 import type {
+  DetailField,
+  ModelPriceRowView,
+  ProviderAccountDetailView,
+  ProviderAccountRowView,
+  UsageTone,
+  WindowCellView,
+} from "~/components/blocks/provider-usage";
+import type {
   AccountUsageSnapshot,
   AccountWindowSnapshot,
   ModelListPrice,
 } from "~/model/provider-usage";
-
-export type UsageTone = "ok" | "warn" | "danger" | "muted";
-export type ProviderUsageSubTab = "accounts" | "prices";
-
-export interface WindowCellView {
-  readonly bar: string;
-  readonly label: string;
-  readonly percent: number;
-  readonly reset?: string;
-  readonly tone: UsageTone;
-}
-
-export interface ProviderAccountRowView {
-  readonly billing?: string;
-  readonly hourly?: WindowCellView;
-  readonly id: string;
-  readonly name: string;
-  readonly plan?: string;
-  readonly provider?: string;
-  readonly spend: string;
-  readonly status: string;
-  readonly statusTone: UsageTone;
-  readonly weekly?: WindowCellView;
-}
-
-interface DetailField {
-  readonly key: string;
-  readonly tone?: UsageTone;
-  readonly value: string;
-}
-
-export interface ProviderAccountDetailView {
-  readonly consumption: readonly DetailField[];
-  readonly identity: readonly DetailField[];
-  readonly limits: readonly DetailField[];
-  readonly modelWindows: readonly {
-    readonly label: string;
-    readonly window: WindowCellView;
-  }[];
-  readonly name: string;
-  readonly notes: readonly {
-    readonly text: string;
-    readonly tone: UsageTone;
-  }[];
-}
-
-export interface ModelPriceRowView {
-  readonly cacheRead: string;
-  readonly cacheWrite: string;
-  readonly context: string;
-  readonly id: string;
-  readonly input: string;
-  readonly label: string;
-  readonly modelId: string;
-  readonly output: string;
-  readonly provider: string;
-}
 
 const WARN_PERCENT = 70;
 const DANGER_PERCENT = 90;

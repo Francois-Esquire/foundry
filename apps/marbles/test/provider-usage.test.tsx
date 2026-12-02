@@ -7,7 +7,6 @@ import {
 } from "@foundry/usage/provider";
 import { act } from "react";
 import { afterEach, describe, expect, it } from "vitest";
-import { createProviderUsageCache } from "../src/lib/usage/provider-report";
 import type { ProviderUsageReport } from "../src/model/provider-usage";
 import {
   formatAge,
@@ -19,6 +18,7 @@ import {
   providerAccountRow,
 } from "../src/tui/state/provider-usage";
 import { DashboardView } from "../src/tui/views/dashboard";
+import { createProviderUsageCache } from "../src/workspace/provider-usage";
 import { flush, frameWith, mount, press, unmount } from "./helpers/render";
 
 afterEach(unmount);
