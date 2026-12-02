@@ -30,7 +30,6 @@ export interface ThreadView {
 type Blocks = Omit<ThreadView, "items">;
 
 const SHOWN_ITEMS = 10;
-const SHOWN_TOOLS = 20;
 const TEXT_LINES = 12;
 const TEXT_CHARS = 2400;
 const BLOCK_LINES = 6;
@@ -234,17 +233,13 @@ function Tools({
   readonly onToggle: (id: string) => void;
   readonly tools: readonly ThreadTool[];
 }) {
-  const shown = expanded ? tools.slice(-SHOWN_TOOLS) : tools.slice(-1);
+  const shown = expanded ? tools : tools.slice(-1);
   return (
     <box flexDirection="column" flexShrink={0}>
       {tools.length > 1 && (
         <Action
           id={`thread-tools:${id}`}
-          label={`${expanded ? "▾" : "▸"} ${String(tools.length)} tool calls${
-            expanded && tools.length > SHOWN_TOOLS
-              ? ` · latest ${String(SHOWN_TOOLS)} shown`
-              : ""
-          }`}
+          label={`${expanded ? "▾" : "▸"} ${String(tools.length)} tool calls`}
           onAction={onToggle}
           value={id}
         />
