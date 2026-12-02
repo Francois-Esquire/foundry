@@ -82,6 +82,8 @@ workspace where the fact first committed, even after multi-hop propagation.
 
 **Propagation**:
 The explicit forwarding of a change fact one orbit outward by an observer.
-Propagation appends the same domain fact to the outer orbit's change log with
-its origin envelope preserved, idempotently per origin fact while the outer row
-is retained, and delivers it only to outer observers that opt in.
+Propagation appends the same domain fact to the nearest outer orbit's change log
+with its origin envelope preserved only when that outer orbit has an opted-in
+listener for the source (stopping at the nearest outer orbit rather than
+skipping levels), remains idempotent per origin fact even after the outer row is
+compacted, and delivers the fact only to outer observers that opt in.

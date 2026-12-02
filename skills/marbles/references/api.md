@@ -398,13 +398,20 @@ Outer workspaces receive propagated facts only when their observers opt in via
 `{ from: "inner" }` (propagated facts only) or `{ from: "all" }` (local and
 propagated). A workspace excluded by the state-directory acceptance check is
 skipped so propagation targets the next accepted registered ancestor.
-`await ctx.propagate()` is idempotent per origin fact while the outer row is
-retained (once compacted, propagating the same origin fact again appends a new
-row) and resolves to `{ propagated: true, target, position, deduplicated }` or
-`{ propagated: false, reason: "no-outer-orbit" }`. Compaction of propagated rows
-runs only while the outer workspace is hosted; a newly declared observer starts
-at the current head (skipping earlier propagated rows), and changing `from` on
-an existing observer keeps its stored position without replaying passed rows.
+`await ctx.propagate()` appends only when that nearest outer workspace has at
+least one registered observer opted in for that source (`"inner"` or `"all"`);
+otherwise it appends nothing and resolves to
+`{ propagated: false, reason: "no-listener" }` without skipping to a farther
+ancestor. With no outer orbit, it resolves to
+`{ propagated: false, reason: "no-outer-orbit" }`. Deduplication keys outlive
+outer log compaction (pruned only once the origin row and any intermediate
+copies are compacted), so redelivery after outer compaction resolves to
+`{ propagated: true, target, position, deduplicated: true }` without appending a
+duplicate row. Each appended propagation also prunes expired rows in the target
+log under the standard retention rule so an unhosted outer workspace cannot
+accumulate rows indefinitely. A newly declared observer starts at the current
+head (no backlog replay), and changing `from` on an existing observer keeps its
+stored position without replaying passed rows.
 
 ---
 

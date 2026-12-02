@@ -103,7 +103,7 @@ delivered fact:
 | `position` | The fact's monotonic position in the **receiving workspace's** change log (not the origin workspace's log position; the origin position is kept internally as the deduplication key and is not exposed on `context`). |
 | `runId` | The id of the run in the origin workspace that committed the fact, or `null`. |
 | `propagated` | `true` when the fact arrived in this workspace via propagation from an inner orbit; `false` for a local fact. |
-| `propagate()` | Forwards the fact one orbit outward and resolves to `{ propagated: true, target, position, deduplicated }` or `{ propagated: false, reason: "no-outer-orbit" }`. |
+| `propagate()` | Forwards the fact one orbit outward and resolves to `{ propagated: true, target, position, deduplicated }` or `{ propagated: false, reason: "no-outer-orbit" \| "no-listener" }`. |
 
 ```ts
 import { observe, runs, workflow } from "@foundry.sh/marbles";
@@ -130,15 +130,21 @@ outside the state root) is skipped, so propagation resolves to the next accepted
 ancestor. A workspace with no accepted registered ancestor has no outer orbit.
 
 Propagation is explicit. Calling `await ctx.propagate()` inside an observer
-appends the same domain fact to the outer orbit's change log with the origin
-workspace preserved on the envelope. It moves one orbit at a time: an outer
+appends the same domain fact to the nearest outer orbit's change log with the
+origin workspace preserved on the envelope, provided that outer workspace has at
+least one registered observer opted in to inner facts (`from: "inner"` or
+`from: "all"`) for that source. It moves one orbit at a time: an outer
 workspace's observer can call `ctx.propagate()` again to forward it another step
 outward. With no outer orbit, `ctx.propagate()` is a safe no-op returning
-`{ propagated: false, reason: "no-outer-orbit" }`. Propagation is idempotent per
-origin fact while the propagated row is retained in the outer log, so
-redelivering an observer call does not duplicate retained rows in the outer log;
-once that row is compacted, propagating the same origin fact again appends a new
-row.
+`{ propagated: false, reason: "no-outer-orbit" }`. When the nearest outer
+workspace has no opted-in listener for that source (including when it has never
+been hosted or declares only local observers), `ctx.propagate()` appends nothing
+and returns `{ propagated: false, reason: "no-listener" }`; it stops at the
+nearest outer workspace and does not skip to a farther ancestor even if one has
+a listener. Propagation is idempotent per origin fact even after the outer
+workspace compacts its propagated row, so redelivering an inner observer call
+never duplicates facts in the outer log while the origin fact (or an
+intermediate copy) can still be re-propagated.
 
 Outer observers opt in with `from`:
 
@@ -157,13 +163,14 @@ export const innerTasks = observe(
 Without `from` (or with `{ from: "local" }`), an observer receives only its own
 workspace's facts—so an outer `observe(tasks, ...)` never receives task ids from
 an inner workspace. Use `{ from: "inner" }` for propagated facts only, or
-`{ from: "all" }` for both local and inner facts. An outer workspace that is not
-currently hosted still accumulates propagated facts in its change log and
-delivers them to already-declared opted-in observers when it is next hosted;
-compaction of those rows runs only while the outer workspace is hosted. Because
-a newly declared observer starts at the current head of the log, declaring an
-`inner` or `all` observer for the first time does not deliver propagated facts
-recorded earlier, and changing `from` on an existing observer keeps its stored
+`{ from: "all" }` for both local and inner facts. An outer workspace that has
+already registered an opted-in observer for that source still accumulates
+propagated facts while unhosted and delivers them when it is next hosted; each
+propagated append also prunes expired rows in that outer log under the standard
+retention rule so an outer workspace that stays unhosted cannot grow without
+bound. Because a newly declared observer starts at the current head of the log,
+declaring an `inner` or `all` observer for the first time does not deliver
+earlier facts, and changing `from` on an existing observer keeps its stored
 position without replaying rows it has already passed.
 
 An observer is known by its name: `options.name`, else the `const` it is

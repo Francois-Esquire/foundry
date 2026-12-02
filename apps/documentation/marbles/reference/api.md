@@ -960,19 +960,27 @@ committed the fact (preserved across multi-hop propagation), `runId` is the run
 in the origin workspace that committed it (or `null`), and `position` is the
 fact's monotonic position in the receiving workspace's change log (not the
 origin log's position, which is kept internally for deduplication and not
-exposed on `context`). Calling `await context.propagate()` appends the fact one
-orbit outward—to the nearest registered workspace whose root is a strict
-ancestor of this workspace's root, skipping any workspace excluded by the
-state-directory acceptance check—with the origin workspace preserved.
-Propagation is idempotent per origin fact while the outer row is retained (once
-compacted, propagating the same origin fact again appends a new row) and
-resolves to `{ propagated: true, target, position, deduplicated }` or
-`{ propagated: false, reason: "no-outer-orbit" }`. Propagated facts are delivered
-only to outer observers that opt in via `{ from: "inner" }` or `{ from: "all" }`.
-An observer declared for the first time starts at the current head and does not
-receive propagated facts recorded earlier, changing `from` on an existing
-observer keeps its stored position without replaying passed rows, and compaction
-of propagated rows runs only while the outer workspace is hosted. A handler runs
+exposed on `context`). Calling `await context.propagate()` appends the fact one orbit outward—to the
+nearest registered workspace whose root is a strict ancestor of this workspace's
+root, skipping any workspace excluded by the state-directory acceptance
+check—with the origin workspace preserved, only when that nearest outer
+workspace has at least one registered observer opted in via `{ from: "inner" }`
+or `{ from: "all" }` for that source. If the nearest outer workspace has no
+opted-in listener for that source (including when it has never been hosted or
+declares only local observers), `propagate()` appends nothing and resolves to
+`{ propagated: false, reason: "no-listener" }` without skipping to a farther
+ancestor. With no outer orbit, it resolves to
+`{ propagated: false, reason: "no-outer-orbit" }`. Propagation is idempotent per
+origin fact even after the outer row is compacted (deduplication keys survive
+outer compaction until the origin row and any intermediate copies have been
+compacted) and resolves to `{ propagated: true, target, position, deduplicated }`.
+Propagated facts are delivered only to outer observers that opt in via
+`{ from: "inner" }` or `{ from: "all" }`. Each propagated append also prunes
+expired rows in the target log under the standard retention rule, so an unhosted
+outer workspace with a previously registered listener cannot accumulate rows
+indefinitely. An observer declared for the first time starts at the current head
+and does not receive earlier facts, and changing `from` on an existing observer
+keeps its stored position without replaying passed rows. A handler runs
 outside any write and outside any run, even when a step's write woke delivery,
 so a definition it calls starts a run of its own. It may change things itself.
 

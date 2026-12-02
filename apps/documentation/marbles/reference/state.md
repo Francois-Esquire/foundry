@@ -157,21 +157,29 @@ row of `marbles_observers`, by workspace, source and name.
 When an inner observer calls `context.propagate()`, Marbles resolves the
 nearest registered ancestor workspace in `marbles_workspaces` (whether hosted
 or unhosted, skipping any workspace excluded by the state-directory acceptance
-check so propagation continues to the next accepted ancestor) and appends the
-fact to that outer workspace's `marbles_changes` log with `origin_scope`,
-`origin_position`, and `origin_root` recorded on the row. A partial unique
-index on `(scope, origin_scope, origin_position)` where `origin_scope IS NOT
-NULL` keeps propagation idempotent per origin fact while that outer row is
-retained; once the row is compacted, the deduplication key is removed with it
-and a subsequent propagation of the same origin fact appends a new row. Unhosted
-outer workspaces still accumulate propagated rows and deliver them to
-already-declared opted-in observers when next hosted, while compaction runs only
-while the outer workspace is hosted (so an outer workspace that remains unhosted
-does not compact its propagated rows). A newly declared observer starts at the
-current head and does not receive propagated rows written earlier, and changing
-`from` on an existing observer keeps its stored position without replaying
-earlier rows. Local-only observers skip propagated rows and advance their
-cursors past them so they never hold back outer log compaction.
+check so propagation continues to the next accepted ancestor). It then checks
+`marbles_observers` for at least one registered observer on that nearest outer
+workspace and source whose `from` column is `"inner"` or `"all"`. If none
+exists, `propagate()` appends nothing and returns
+`{ propagated: false, reason: "no-listener" }`; it stops at the nearest outer
+workspace and does not skip to a farther ancestor. When a listener exists,
+Marbles checks and records the deduplication key `(scope, origin_scope,
+origin_position)` in `marbles_propagations` in the same transaction as the
+`marbles_changes` insert (which retains `origin_scope`, `origin_position`, and
+`origin_root` for delivery filtering, origin context, and multi-hop forwarding).
+Compacting the outer workspace's `marbles_changes` does not remove rows from
+`marbles_propagations`, so duplicate protection outlives outer compaction; a key
+is pruned from `marbles_propagations` only once the origin workspace has
+compacted past `origin_position` and no other workspace still retains a
+propagated copy in `marbles_changes`. Each new propagated append also prunes
+expired rows in the target workspace's `marbles_changes` under the existing
+retention rule, so an outer workspace that stays unhosted after previously
+declaring an opted-in observer cannot accumulate rows indefinitely. A newly
+declared observer starts at the current head and does not receive earlier rows,
+and changing `from` on an existing observer updates `marbles_observers.from`
+while keeping its stored position without replaying earlier rows. Local-only
+observers skip propagated rows and advance their cursors past them so they never
+hold back outer log compaction.
 
 One engine delivers a workspace's changes to its observers at a time: the
 one whose claim the workspace's row of `marbles_delivery_claims` holds,
