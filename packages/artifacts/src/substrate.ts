@@ -119,6 +119,7 @@ export interface ReviseInput {
 }
 
 export interface ListArtifactsInput extends PageInput<ArtifactCursor> {
+  readonly excludeTypes?: readonly string[];
   readonly includeArchived?: boolean;
   readonly query?: string;
   readonly type?: string;

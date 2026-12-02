@@ -1,4 +1,5 @@
 import {
+  FilesIcon,
   LayoutDashboardIcon,
   PanelsTopLeftIcon,
   SettingsIcon,
@@ -11,6 +12,7 @@ import { NavItem, type NavItemConfig } from "~/app/layout/nav-item";
 
 const topNavItems: NavItemConfig[] = [
   { end: true, icon: LayoutDashboardIcon, label: "Home", to: "/" },
+  { icon: FilesIcon, label: "Artifacts", to: "/artifacts" },
 ];
 
 const bottomNavItems: NavItemConfig[] = [

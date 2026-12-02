@@ -1874,3 +1874,112 @@ describe("a store that offers only what every store must", () => {
     ).toBe("one");
   });
 });
+
+describe.each([
+  {
+    name: "memory",
+    open: () => Promise.resolve(new MemoryArtifactStore()),
+  },
+  {
+    name: "sqlite",
+    open: async () =>
+      new SqliteArtifactStore({
+        database: await sqliteInMemory.open(),
+        exactTotal: true,
+        scope: "exclude-types-and-description",
+      }),
+  },
+])("type exclusion and description metadata on $name", ({ open }) => {
+  it("excludes system types across paged queries, transactions, and validates description metadata", async () => {
+    const store = await open();
+    const clock = steppingClock();
+    const artifacts = new Artifacts({ clock, store });
+
+    const note = await artifacts.create({
+      entries: { "note.md": { bytes: "# Hello" } },
+      name: "Note",
+      type: "text/markdown",
+    });
+    const mod = await artifacts.create({
+      entries: { "mod.json": { bytes: "{}" } },
+      name: "Internal Module",
+      type: "application/vnd.foundry.module+json",
+    });
+    const sheet = await artifacts.create({
+      entries: { "sheet.json": { bytes: "{}" } },
+      name: "Sheet",
+      type: "application/vnd.foundry.workbook+json",
+    });
+
+    await artifacts.patchArtifactMetadata(note.id, {
+      description: "Meeting notes",
+    });
+    expect(
+      (await artifacts.get(note.id))?.metadata.description,
+      "description stored"
+    ).toBe("Meeting notes");
+    await expect(
+      artifacts.patchArtifactMetadata(note.id, { description: 42 }),
+      "non-string description rejected"
+    ).rejects.toThrow("Metadata");
+    await artifacts.patchArtifactMetadata(note.id, { description: null });
+    expect(
+      (await artifacts.get(note.id))?.metadata.description,
+      "description cleared"
+    ).toBeUndefined();
+
+    const firstPage = await artifacts.list({
+      excludeTypes: [
+        "application/vnd.foundry.module+json",
+        "application/vnd.foundry.module+json",
+      ],
+      limit: 1,
+    });
+    expect(
+      [firstPage.items.map((item) => item.id), firstPage.total],
+      "first page excludes system type with exact total"
+    ).toEqual([[note.id], 2]);
+    expect(firstPage.nextCursor, "cursor returned").toBeDefined();
+
+    const secondPage = await artifacts.list({
+      cursor: firstPage.nextCursor,
+      excludeTypes: ["application/vnd.foundry.module+json"],
+      limit: 5,
+    });
+    expect(
+      [secondPage.items.map((item) => item.id), secondPage.total],
+      "second page returns remaining user artifact"
+    ).toEqual([[sheet.id], 2]);
+
+    const emptyIntersection = await artifacts.list({
+      excludeTypes: ["application/vnd.foundry.module+json"],
+      type: "application/vnd.foundry.module+json",
+    });
+    expect(
+      [emptyIntersection.items.length, emptyIntersection.total],
+      "same type included and excluded yields empty page"
+    ).toEqual([0, 0]);
+
+    await artifacts.transaction(async (scoped) => {
+      await scoped.create({
+        name: "Pending Module",
+        type: "application/vnd.foundry.module+json",
+      });
+      const pending = await scoped.create({
+        name: "Pending Text",
+        type: "text/plain",
+      });
+      const listed = await scoped.list({
+        excludeTypes: ["application/vnd.foundry.module+json"],
+      });
+      expect(
+        listed.items.map((item) => item.id),
+        "transaction listing excludes pending and stored system types"
+      ).toEqual([note.id, sheet.id, pending.id]);
+      expect(
+        listed.items.some((item) => item.id === mod.id),
+        "stored excluded artifact absent"
+      ).toBe(false);
+    });
+  });
+});

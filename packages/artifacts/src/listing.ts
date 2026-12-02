@@ -12,6 +12,7 @@ export interface ArtifactCursor {
 }
 
 export interface ArtifactFilter {
+  readonly excludeTypes?: readonly string[];
   readonly includeArchived?: boolean;
   readonly text?: string;
   readonly type?: string;
@@ -46,14 +47,25 @@ export function ownedListQuery<Q extends { readonly limit: number }>(
   return structuredClone(query);
 }
 
+export function normalizeExcludedTypes(
+  values: readonly string[] | undefined
+): readonly string[] | undefined {
+  if (values === undefined || values.length === 0) {
+    return undefined;
+  }
+  return [...new Set(values)];
+}
+
 export function matchesArtifactFilter(
   artifact: Artifact,
   filter: ArtifactFilter
 ): boolean {
   const text = filter.text?.toLowerCase();
+  const excluded = filter.excludeTypes;
   return (
     ((filter.includeArchived ?? false) || artifact.status !== "archived") &&
     (filter.type === undefined || artifact.type === filter.type) &&
+    (excluded === undefined || !excluded.includes(artifact.type)) &&
     (text === undefined ||
       [artifact.name, artifact.type, artifact.id].some((value) =>
         value.toLowerCase().includes(text)
