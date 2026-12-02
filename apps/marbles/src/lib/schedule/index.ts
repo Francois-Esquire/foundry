@@ -9,11 +9,11 @@ import type {
 import { nextDue as nextOccurrence } from "@foundry/scheduling";
 import { z } from "zod";
 import { ambient } from "~/lib/async-context";
+import { writeRunLog } from "~/lib/definitions/context";
 import type { Engine } from "~/lib/engine";
 import type { ExecutionStatus } from "~/lib/executions/statuses";
 import type { Launched } from "~/lib/runs";
 import type { Launch } from "~/lib/runs/launch";
-import { isLaunch } from "~/lib/runs/launch";
 import {
   completeMonitorLaunch,
   failMonitor,
@@ -24,7 +24,7 @@ import type {
   Trigger,
   Weekday,
 } from "~/lib/schedule/triggers";
-import { isRecord, jsonData } from "~/lib/shared/json-data";
+import { jsonData } from "~/lib/shared/json-data";
 
 const UNITS: Record<string, number> = {
   d: 86_400_000,
@@ -190,33 +190,43 @@ export type ScheduledEngine = Pick<
   | "has"
   | "launch"
   | "schedules"
+  | "takeMonitorLaunch"
   | "triggers"
-> &
-  Partial<Pick<Engine, "takeMonitorLaunch">>;
+>;
 
 export async function startScheduled(
   engine: ScheduledEngine,
   schedule: Schedule,
-  idempotencyKey?: string
-): Promise<Launched<unknown>> {
-  if (schedule.kind === "schedule") {
-    await engine.triggers.forgetMonitor(schedule.key);
+  idempotencyKey?: string,
+  options?: {
+    readonly print?: (line: string) => void;
+    readonly signal?: AbortSignal;
   }
-  return await engine.launch(schedule.workflow, schedule.input, {
-    ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
-    triggerId: schedule.key,
-  });
-}
-
-export function pendingOf(
-  schedule: Schedule,
-  detected: unknown
-): Launch | undefined {
-  return schedule.kind === "monitor" &&
-    isRecord(detected) &&
-    isLaunch(detected.launch)
-    ? detected.launch
-    : undefined;
+): Promise<Launched<unknown>> {
+  try {
+    if (schedule.kind === "schedule") {
+      await engine.triggers.forgetMonitor(schedule.key);
+    }
+    return await engine.launch(schedule.workflow, schedule.input, {
+      ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+      triggerId: schedule.key,
+    });
+  } catch (error) {
+    if (schedule.kind === "monitor") {
+      await failMonitor(engine.triggers, schedule.key, "launch", error, {
+        onStorageError: (saving) => {
+          const line = `[schedule] ${schedule.key} failure was not kept: ${String(saving)}`;
+          if (options?.print === undefined) {
+            writeRunLog("warn", line);
+          } else {
+            options.print(line);
+          }
+        },
+        ...(options?.signal === undefined ? {} : { signal: options.signal }),
+      });
+    }
+    throw error;
+  }
 }
 
 export async function startPending(
@@ -226,12 +236,19 @@ export async function startPending(
   signal?: AbortSignal
 ): Promise<Launched<unknown>> {
   signal?.throwIfAborted();
+  const onStorageError = (saving: unknown): void => {
+    writeRunLog(
+      "warn",
+      `[monitor] ${key} failure was not kept: ${String(saving)}`
+    );
+  };
   if (!engine.has(launch.workflow)) {
     const error = new Error(
       `${key}: launch target "${launch.workflow}" is not registered`
     );
     await failMonitor(engine.triggers, key, "launch", error, {
       clearPending: true,
+      onStorageError,
       signal,
     });
     throw error;
@@ -243,7 +260,10 @@ export async function startPending(
     );
   } catch (error) {
     signal?.throwIfAborted();
-    await failMonitor(engine.triggers, key, "launch", error, { signal });
+    await failMonitor(engine.triggers, key, "launch", error, {
+      onStorageError,
+      signal,
+    });
     throw error;
   }
   await completeMonitorLaunch(engine.triggers, key);
@@ -256,40 +276,22 @@ export async function rollSchedule(
   { print }: { readonly print: (line: string) => void }
 ): Promise<{ readonly value: unknown }> {
   print(`[schedule] ${schedule.key} → ${schedule.workflow}`);
-  let started: Launched<unknown>;
-  try {
-    started = await startScheduled(engine, schedule);
-  } catch (error) {
-    if (schedule.kind === "monitor") {
-      await failMonitor(engine.triggers, schedule.key, "launch", error, {
-        onStorageError: (saving) =>
-          print(
-            `[schedule] ${schedule.key} failure was not kept: ${String(saving)}`
-          ),
-      });
-    }
-    throw error;
-  }
+  const started = await startScheduled(engine, schedule, undefined, { print });
   let detected: unknown;
   try {
     detected = await started.result;
   } catch (error) {
     if (schedule.kind === "monitor") {
-      const launched = engine.takeMonitorLaunch?.(started.id);
+      const launched = engine.takeMonitorLaunch(started.id);
       if (launched !== undefined) {
         await launched.result.catch(() => undefined);
       }
     }
     throw error;
   }
-  if (schedule.kind === "monitor" && engine.takeMonitorLaunch !== undefined) {
+  if (schedule.kind === "monitor") {
     const launched = engine.takeMonitorLaunch(started.id);
     return { value: launched === undefined ? detected : await launched.result };
   }
-  const launch = pendingOf(schedule, detected);
-  if (launch === undefined) {
-    return { value: detected };
-  }
-  const launched = await startPending(engine, schedule.key, launch);
-  return { value: await launched.result };
+  return { value: detected };
 }

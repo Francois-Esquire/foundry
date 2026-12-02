@@ -2,6 +2,7 @@ import { canonicalizeJson } from "@foundry/lib/json";
 import { z } from "zod";
 
 import type { Launch } from "~/lib/runs/launch";
+import { EngineShutdownError } from "~/lib/runs/shutdown";
 import type { TriggerStore } from "~/lib/schedule/store";
 import { storableJson } from "~/lib/shared/json-data";
 
@@ -74,7 +75,6 @@ export interface MonitorState {
 
 export type MonitorTransition =
   | {
-      readonly at?: string;
       readonly clearPending?: boolean;
       readonly error: unknown;
       readonly expectedObserved?: MonitorState["observed"];
@@ -84,14 +84,18 @@ export type MonitorTransition =
       readonly stage: MonitorFailureStage;
     }
   | {
-      readonly at?: string;
+      readonly expectedObserved?: MonitorState["observed"];
+      readonly kind: "record-observation";
+      readonly observed: MonitorState["observed"];
+      readonly pending?: Launch;
+    }
+  | {
       readonly expectedObserved?: MonitorState["observed"];
       readonly kind: "poll-succeeded";
       readonly observed?: MonitorState["observed"];
       readonly pending?: Launch;
     }
   | {
-      readonly at?: string;
       readonly kind: "launch-succeeded";
     };
 
@@ -117,27 +121,14 @@ export function isCancellationError(
   error: unknown,
   signal?: AbortSignal
 ): boolean {
-  if (signal?.aborted) {
-    return true;
-  }
-  if (error instanceof DOMException && error.name === "AbortError") {
-    return true;
-  }
-  if (error instanceof Error) {
-    return (
-      error.name === "AbortError" ||
-      error.name === "EngineRetiringError" ||
-      error.message === "engine is stopping"
-    );
-  }
-  return false;
+  return signal?.aborted === true || error instanceof EngineShutdownError;
 }
 
 function nextMonitorFailure(
   previous: MonitorFailure | undefined,
   stage: MonitorFailureStage,
   error: unknown,
-  at: string = new Date().toISOString()
+  at: string
 ): MonitorFailure {
   return {
     count: (previous?.count ?? 0) + 1,
@@ -179,21 +170,6 @@ function recoveredEvent(
   };
 }
 
-export function monitorTransitionEvents(
-  monitorKey: string,
-  previous: MonitorFailure | undefined,
-  next: MonitorFailure | undefined,
-  at: string = new Date().toISOString()
-): readonly MonitorEvent[] {
-  if (next !== undefined) {
-    return [failedEvent(monitorKey, next, at)];
-  }
-  if (previous !== undefined) {
-    return [recoveredEvent(monitorKey, previous, at)];
-  }
-  return [];
-}
-
 export function storedMonitorState(
   key: string,
   { failure, observed, pending, pollFailure }: MonitorState
@@ -230,25 +206,6 @@ function isStaleSnapshot(
   );
 }
 
-function unresolvedPollOf(
-  previous: MonitorState | undefined,
-  stage: MonitorFailureStage
-): MonitorPollFailure | undefined {
-  if (stage === "poll") {
-    return undefined;
-  }
-  if (previous?.pollFailure !== undefined) {
-    return previous.pollFailure;
-  }
-  if (previous?.failure?.stage === "poll") {
-    return {
-      error: previous.failure.error,
-      since: previous.failure.since,
-    };
-  }
-  return undefined;
-}
-
 function nextPendingOf(
   previous: MonitorState | undefined,
   transition: Extract<MonitorTransition, { readonly kind: "fail" }>,
@@ -266,9 +223,9 @@ function nextPendingOf(
 function applyFailTransition(
   key: string,
   previous: MonitorState | undefined,
-  transition: Extract<MonitorTransition, { readonly kind: "fail" }>
+  transition: Extract<MonitorTransition, { readonly kind: "fail" }>,
+  at: string
 ): MonitorTransitionOutcome {
-  const at = transition.at ?? new Date().toISOString();
   const stale = isStaleSnapshot(previous, transition.expectedObserved);
   const failure = nextMonitorFailure(
     previous?.failure,
@@ -276,7 +233,10 @@ function applyFailTransition(
     transition.error,
     at
   );
-  const pollFailure = unresolvedPollOf(previous, transition.stage);
+  const pollFailure: MonitorPollFailure | undefined =
+    transition.stage === "poll"
+      ? { error: failure.error, since: previous?.pollFailure?.since ?? at }
+      : previous?.pollFailure;
   const observed =
     !stale && transition.observed !== undefined
       ? transition.observed
@@ -296,12 +256,45 @@ function applyFailTransition(
   };
 }
 
+function applyRecordObservationTransition(
+  key: string,
+  previous: MonitorState | undefined,
+  transition: Extract<
+    MonitorTransition,
+    { readonly kind: "record-observation" }
+  >
+): MonitorTransitionOutcome {
+  if (isStaleSnapshot(previous, transition.expectedObserved)) {
+    return {
+      applied: false,
+      changed: false,
+      events: [],
+      state: previous,
+    };
+  }
+  const pending = transition.pending ?? previous?.pending;
+  const state = storedMonitorState(key, {
+    ...(previous?.failure === undefined ? {} : { failure: previous.failure }),
+    observed: transition.observed,
+    ...(pending === undefined ? {} : { pending }),
+    ...(previous?.pollFailure === undefined
+      ? {}
+      : { pollFailure: previous.pollFailure }),
+  });
+  return {
+    applied: true,
+    changed: true,
+    events: [],
+    state,
+  };
+}
+
 function applyPollSucceededTransition(
   key: string,
   previous: MonitorState | undefined,
-  transition: Extract<MonitorTransition, { readonly kind: "poll-succeeded" }>
+  transition: Extract<MonitorTransition, { readonly kind: "poll-succeeded" }>,
+  at: string
 ): MonitorTransitionOutcome {
-  const at = transition.at ?? new Date().toISOString();
   if (isStaleSnapshot(previous, transition.expectedObserved)) {
     return {
       applied: false,
@@ -341,10 +334,26 @@ function applyPollSucceededTransition(
   };
 }
 
+function failureAfterLaunchSuccess(
+  previous: MonitorState
+): MonitorFailure | undefined {
+  if (previous.failure?.stage !== "launch") {
+    return previous.failure;
+  }
+  if (previous.pollFailure === undefined) {
+    return undefined;
+  }
+  return {
+    count: previous.failure.count,
+    error: previous.pollFailure.error,
+    since: previous.failure.since,
+    stage: "poll",
+  };
+}
+
 function applyLaunchSucceededTransition(
   key: string,
-  previous: MonitorState | undefined,
-  transition: Extract<MonitorTransition, { readonly kind: "launch-succeeded" }>
+  previous: MonitorState | undefined
 ): MonitorTransitionOutcome {
   if (previous === undefined) {
     return {
@@ -354,34 +363,26 @@ function applyLaunchSucceededTransition(
       state: undefined,
     };
   }
-  const at = transition.at ?? new Date().toISOString();
-  const previousFailure = previous.failure;
-  let nextFailure: MonitorFailure | undefined;
-  if (previous.pollFailure !== undefined && previousFailure !== undefined) {
-    nextFailure = {
-      count: previousFailure.count,
-      error: previous.pollFailure.error,
-      since: previousFailure.since,
-      stage: "poll",
+  if (previous.pending === undefined && previous.failure?.stage !== "launch") {
+    return {
+      applied: true,
+      changed: false,
+      events: [],
+      state: previous,
     };
-  } else if (
-    previousFailure !== undefined &&
-    previousFailure.stage !== "launch"
-  ) {
-    nextFailure = previousFailure;
   }
+  const nextFailure = failureAfterLaunchSuccess(previous);
   const state = storedMonitorState(key, {
     ...(nextFailure === undefined ? {} : { failure: nextFailure }),
     observed: previous.observed,
+    ...(previous.pollFailure === undefined
+      ? {}
+      : { pollFailure: previous.pollFailure }),
   });
-  const events =
-    previousFailure !== undefined && nextFailure === undefined
-      ? [recoveredEvent(key, previousFailure, at)]
-      : [];
   return {
     applied: true,
     changed: true,
-    events,
+    events: [],
     state,
   };
 }
@@ -389,15 +390,18 @@ function applyLaunchSucceededTransition(
 export function applyMonitorTransition(
   key: string,
   previous: MonitorState | undefined,
-  transition: MonitorTransition
+  transition: MonitorTransition,
+  at: string = new Date().toISOString()
 ): MonitorTransitionOutcome {
   switch (transition.kind) {
     case "fail":
-      return applyFailTransition(key, previous, transition);
+      return applyFailTransition(key, previous, transition, at);
+    case "record-observation":
+      return applyRecordObservationTransition(key, previous, transition);
     case "poll-succeeded":
-      return applyPollSucceededTransition(key, previous, transition);
+      return applyPollSucceededTransition(key, previous, transition, at);
     case "launch-succeeded":
-      return applyLaunchSucceededTransition(key, previous, transition);
+      return applyLaunchSucceededTransition(key, previous);
     default:
       throw new Error(
         `unknown monitor transition ${String(transition satisfies never)}`
@@ -406,11 +410,10 @@ export function applyMonitorTransition(
 }
 
 export interface FailMonitorOptions {
-  readonly at?: string;
   readonly clearPending?: boolean;
   readonly expectedObserved?: MonitorState["observed"];
   readonly observed?: MonitorState["observed"];
-  readonly onStorageError?: (error: unknown) => void;
+  readonly onStorageError: (error: unknown) => void;
   readonly pending?: Launch;
   readonly signal?: AbortSignal;
 }
@@ -420,13 +423,12 @@ export async function failMonitor(
   key: string,
   stage: MonitorFailureStage,
   error: unknown,
-  options: FailMonitorOptions = {}
+  options: FailMonitorOptions
 ): Promise<MonitorTransitionResult | undefined> {
   if (isCancellationError(error, options.signal)) {
     return undefined;
   }
   const transition: MonitorTransition = {
-    ...(options.at === undefined ? {} : { at: options.at }),
     ...(options.clearPending === undefined
       ? {}
       : { clearPending: options.clearPending }),
@@ -439,9 +441,6 @@ export async function failMonitor(
     ...(options.pending === undefined ? {} : { pending: options.pending }),
     stage,
   };
-  if (options.onStorageError === undefined) {
-    return await triggers.transitionMonitor(key, transition);
-  }
   try {
     return await triggers.transitionMonitor(key, transition);
   } catch (saving) {
@@ -450,18 +449,35 @@ export async function failMonitor(
   }
 }
 
+export function recordMonitorObservation(
+  triggers: TriggerStore,
+  key: string,
+  options: {
+    readonly expectedObserved?: MonitorState["observed"];
+    readonly observed: MonitorState["observed"];
+    readonly pending?: Launch;
+  }
+): Promise<MonitorTransitionResult> {
+  return triggers.transitionMonitor(key, {
+    ...(options.expectedObserved === undefined
+      ? {}
+      : { expectedObserved: options.expectedObserved }),
+    kind: "record-observation",
+    observed: options.observed,
+    ...(options.pending === undefined ? {} : { pending: options.pending }),
+  });
+}
+
 export function completeMonitorPoll(
   triggers: TriggerStore,
   key: string,
   options: {
-    readonly at?: string;
     readonly expectedObserved?: MonitorState["observed"];
     readonly observed?: MonitorState["observed"];
     readonly pending?: Launch;
   } = {}
 ): Promise<MonitorTransitionResult> {
   return triggers.transitionMonitor(key, {
-    ...(options.at === undefined ? {} : { at: options.at }),
     ...(options.expectedObserved === undefined
       ? {}
       : { expectedObserved: options.expectedObserved }),
@@ -473,11 +489,9 @@ export function completeMonitorPoll(
 
 export function completeMonitorLaunch(
   triggers: TriggerStore,
-  key: string,
-  at?: string
+  key: string
 ): Promise<MonitorTransitionResult> {
   return triggers.transitionMonitor(key, {
-    ...(at === undefined ? {} : { at }),
     kind: "launch-succeeded",
   });
 }

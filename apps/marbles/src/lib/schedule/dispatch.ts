@@ -7,13 +7,7 @@ import {
 import { Effect, Layer, Logger } from "effect";
 import type { Launched } from "~/lib/runs";
 import type { ScheduledEngine } from "~/lib/schedule";
-import {
-  outcomeOf,
-  pendingOf,
-  startPending,
-  startScheduled,
-} from "~/lib/schedule";
-import { failMonitor } from "~/lib/schedule/monitor-state";
+import { outcomeOf, startScheduled } from "~/lib/schedule";
 import type { Schedule } from "~/lib/schedule/triggers";
 
 const REFUSED = /^refused-(\d+)-/;
@@ -113,27 +107,11 @@ export class ScheduleDispatcher {
     print(`[schedule] ${schedule.key} → ${schedule.workflow}`);
     let started: Launched<unknown>;
     try {
-      started = await startScheduled(this.#engine, schedule, idempotencyKey);
+      started = await startScheduled(this.#engine, schedule, idempotencyKey, {
+        print,
+        signal: AbortSignal.any([this.#stopping.signal, this.#options.cancel]),
+      });
     } catch (error) {
-      if (schedule.kind === "monitor") {
-        const stopSignal = AbortSignal.any([
-          this.#stopping.signal,
-          this.#options.cancel,
-        ]);
-        await failMonitor(
-          this.#engine.triggers,
-          schedule.key,
-          "launch",
-          error,
-          {
-            onStorageError: (saving) =>
-              print(
-                `[schedule] ${schedule.key} failure was not kept: ${String(saving)}`
-              ),
-            signal: stopSignal,
-          }
-        );
-      }
       print(`[schedule] ${schedule.key} failed: ${String(error)}`);
       return this.#remember(idempotencyKey, refusedJob(idempotencyKey));
     }
@@ -178,50 +156,22 @@ export class ScheduleDispatcher {
     this.#followed.set(started.id, followed);
     const done = (async () => {
       try {
-        const detected = await started.result;
-        if (schedule.kind === "monitor") {
-          await this.#followMonitorLaunch(schedule, started.id, detected);
-        }
+        await started.result;
       } catch (error) {
         this.#options.print(
           `[schedule] ${schedule.key} failed: ${String(error)}`
         );
-        if (schedule.kind === "monitor") {
-          this.#trackAcceptedMonitorLaunch(started.id);
-        }
       } finally {
+        if (schedule.kind === "monitor") {
+          const accepted = this.#engine.takeMonitorLaunch(started.id);
+          if (accepted !== undefined) {
+            this.#track(accepted.id, accepted.result);
+          }
+        }
         followed.ended = true;
       }
     })();
     this.#track(started.id, done);
-  }
-
-  #trackAcceptedMonitorLaunch(runId: string): void {
-    const accepted = this.#engine.takeMonitorLaunch?.(runId);
-    if (accepted !== undefined) {
-      this.#track(accepted.id, accepted.result);
-    }
-  }
-
-  async #followMonitorLaunch(
-    schedule: Schedule,
-    runId: string,
-    detected: unknown
-  ): Promise<void> {
-    if (this.#engine.takeMonitorLaunch !== undefined) {
-      this.#trackAcceptedMonitorLaunch(runId);
-      return;
-    }
-    const launch = pendingOf(schedule, detected);
-    if (launch !== undefined && !this.#stopping.signal.aborted) {
-      const target = await startPending(
-        this.#engine,
-        schedule.key,
-        launch,
-        this.#options.cancel
-      );
-      this.#track(target.id, target.result);
-    }
   }
 
   #track(id: string, ending: Promise<unknown>): void {

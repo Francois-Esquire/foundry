@@ -34,13 +34,13 @@ import {
   agentsOf,
   authorizationOf,
   bindingsOf,
+  bindTriggerEvents,
   contextOf,
   interactionsOf,
   recordedIn,
   sessionListing,
   storedScopes,
   storesOf,
-  watchTriggerEvents,
 } from "~/lib/engine/setup";
 import type { ObserveOptions } from "~/lib/events";
 import { Delivery } from "~/lib/events";
@@ -91,6 +91,7 @@ import { QueuedWorkflows } from "~/lib/runs/queued";
 import type { RunRecord } from "~/lib/runs/records";
 import type { ReadonlyRunScopes } from "~/lib/runs/scope";
 import { current, RunScopes } from "~/lib/runs/scope";
+import { EngineStoppingError } from "~/lib/runs/shutdown";
 import type { StepInput } from "~/lib/runs/step-work";
 import type { RunStore } from "~/lib/runs/store";
 import { TERMINAL_RUN_STATUSES } from "~/lib/runs/store";
@@ -394,7 +395,7 @@ export class Engine {
       retention: options.changeRetention,
     });
     this.#unwatchRecords = this.#records.watch(() => this.#delivery.wake());
-    this.#unwatchTriggers = watchTriggerEvents(this.triggers, this.#records);
+    this.#unwatchTriggers = bindTriggerEvents(this.triggers, this.#records);
     this.taskStore = this.#records.taskStore;
     const catalogue = options.workspaces;
     this.#askable = askable;
@@ -495,9 +496,11 @@ export class Engine {
     key: string,
     launch: Launch,
     signal?: AbortSignal
-  ): Promise<Launched<unknown> | undefined> {
-    if (this.#phase === "new") {
-      return undefined;
+  ): Promise<Launched<unknown>> {
+    if (this.#phase !== "started") {
+      throw this.#phase === "stopping"
+        ? new EngineStoppingError()
+        : new Error("the engine has not started");
     }
     const launched = await startPending(this, key, launch, signal);
     const monitorRunId = current.getStore()?.scope.id;
@@ -505,6 +508,16 @@ export class Engine {
       this.#monitorLaunches.set(monitorRunId, launched);
     }
     return launched;
+  }
+
+  #evictMonitorLaunch(runId: string): void {
+    if (!this.#monitorLaunches.has(runId)) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      this.#monitorLaunches.delete(runId);
+    }, 0);
+    timer.unref?.();
   }
 
   takeMonitorLaunch(runId: string): Launched<unknown> | undefined {
@@ -742,17 +755,20 @@ export class Engine {
   ): Promise<Launched<O>> {
     this.#live();
     if (this.#phase !== "started") {
-      throw new Error(
-        this.#phase === "stopping"
-          ? "engine is stopping"
-          : "engine has not finished starting"
-      );
+      throw this.#phase === "stopping"
+        ? new EngineStoppingError()
+        : new Error("engine has not finished starting");
     }
-    return await this.#launcher.launch<O>(
+    const started = await this.#launcher.launch<O>(
       name,
       input,
       typeof options === "string" ? { triggerId: options } : (options ?? {})
     );
+    started.result.then(
+      () => this.#evictMonitorLaunch(started.id),
+      () => this.#evictMonitorLaunch(started.id)
+    );
+    return started;
   }
 
   pause(runId: string, stepId: string, reason?: string): boolean {
@@ -782,7 +798,7 @@ export class Engine {
       throw new TypeError("enqueue(): a key must be a non-blank string");
     }
     if (this.disposed) {
-      throw new Error("engine is stopping");
+      throw new EngineStoppingError();
     }
     if (this.#phase === "new") {
       await this.start();
@@ -933,7 +949,7 @@ export class Engine {
     this.#phase = "stopping";
     const cancel = options?.cancel ?? false;
     this.#launcher.close(
-      new Error("engine is stopping"),
+      new EngineStoppingError(),
       cancel ? undefined : { externalOnly: true }
     );
     const stopping = this.#stopping;
@@ -951,7 +967,7 @@ export class Engine {
     let cancelling = cancel;
     let ended = false;
     const cancelAll = async () => {
-      this.#launcher.close(new Error("engine is stopping"));
+      this.#launcher.close(new EngineStoppingError());
       await this.#launcher.cancelPending();
       await running.cancelFollowed();
     };
@@ -977,7 +993,7 @@ export class Engine {
       await running.settle();
     } finally {
       ended = true;
-      this.#launcher.close(new Error("engine is stopping"));
+      this.#launcher.close(new EngineStoppingError());
       this.#executions.detach();
       await running.stop();
       await this.#executions.flush();
@@ -1016,7 +1032,7 @@ export class Engine {
   }
 
   async #dispose(): Promise<void> {
-    this.#launcher.close(new Error("engine is stopping"));
+    this.#launcher.close(new EngineStoppingError());
     const errors: unknown[] = [];
     const close = async (action: () => Promise<void>) => {
       try {

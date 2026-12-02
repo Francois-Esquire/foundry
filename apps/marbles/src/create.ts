@@ -89,6 +89,7 @@ import type { RunStore } from "~/lib/runs/store";
 import type { ActivityStore } from "~/lib/sandbox/activities";
 import { containerHolder } from "~/lib/sandbox/holders";
 import type { TriggerStore } from "~/lib/schedule/store";
+import { MemoryTriggerStore } from "~/lib/schedule/store";
 import { inTurn } from "~/lib/shared/in-turn";
 import type { LogLevel, LogOrigin } from "~/lib/shared/log";
 import type { UsageStore } from "~/lib/usage/store";
@@ -206,6 +207,7 @@ export function readTriggers(
     allowHttp: configuredMonitorUrl(registry),
     registry,
     store: readAutomations(stateRoot ?? layout().state, workspaceId),
+    triggers: new MemoryTriggerStore(),
   });
   return { automations, registry };
 }

@@ -32,11 +32,11 @@ export interface ManagerArgs {
 }
 
 export interface HostBindings {
-  readonly acceptLaunch?: (
+  readonly acceptLaunch: (
     key: string,
     launch: Launch,
     signal?: AbortSignal
-  ) => Promise<Launched<unknown> | undefined>;
+  ) => Promise<Launched<unknown>>;
   readonly catalogue?: WorkspaceCatalogue;
   readonly triggers?: TriggerStore;
 }

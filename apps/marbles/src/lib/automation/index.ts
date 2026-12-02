@@ -7,6 +7,7 @@ import type {
   StoredAutomation,
 } from "~/lib/automation/store";
 import type { StepFn } from "~/lib/definitions";
+import { writeRunLog } from "~/lib/definitions/context";
 import type { Registry } from "~/lib/definitions/registry";
 import { AUTOMATION_MONITOR } from "~/lib/definitions/registry";
 import { validate } from "~/lib/definitions/schema";
@@ -85,14 +86,14 @@ export interface AutomationOptions {
   readonly allowHttp?: (url: URL) => boolean;
   readonly registry: Registry;
   readonly store: AutomationStore;
-  readonly triggers?: TriggerStore;
+  readonly triggers: TriggerStore;
 }
 
 export class AutomationService {
   readonly #options: AutomationOptions;
   readonly #registry: Registry;
   readonly #store: AutomationStore;
-  readonly #triggers: TriggerStore | undefined;
+  readonly #triggers: TriggerStore;
   #loaded = new Map<string, Loaded>();
   #read: string | undefined;
   #reading: Promise<void> = Promise.resolve();
@@ -114,11 +115,15 @@ export class AutomationService {
         const missing = new Error(
           `Automation target "${record.workflow}" is not registered`
         );
-        if (this.#triggers !== undefined) {
-          await failMonitor(this.#triggers, record.id, "launch", missing, {
-            clearPending: true,
-          });
-        }
+        await failMonitor(this.#triggers, record.id, "launch", missing, {
+          clearPending: true,
+          onStorageError: (saving) => {
+            writeRunLog(
+              "warn",
+              `[monitor] ${record.id} failure was not kept: ${String(saving)}`
+            );
+          },
+        });
         throw missing;
       }
       const body = detector(

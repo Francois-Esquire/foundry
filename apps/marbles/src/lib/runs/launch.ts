@@ -32,13 +32,3 @@ export function launchTarget(
     workflow: definition.name,
   };
 }
-
-export function isLaunch(value: unknown): value is Launch {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "workflow" in value &&
-    typeof value.workflow === "string" &&
-    "input" in value
-  );
-}

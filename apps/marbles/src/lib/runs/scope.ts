@@ -121,7 +121,7 @@ export class RunScope {
   readonly controller = new AbortController();
   readonly cwd: string;
   readonly frames = new Map<string, Frame>();
-  readonly host: HostBindings;
+  readonly host: HostBindings | undefined;
   readonly id: string;
   readonly ledger: Ledger;
   readonly literals = new Map<string, Literal>();
@@ -134,7 +134,7 @@ export class RunScope {
   constructor(
     id: string,
     cwd: string,
-    host: HostBindings = {},
+    host?: HostBindings,
     previous?: RecordedScope,
     resolutions: Resolutions = new Map()
   ) {

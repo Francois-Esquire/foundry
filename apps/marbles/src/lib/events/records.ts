@@ -10,6 +10,7 @@ import { current } from "~/lib/runs/scope";
 import { EmitListeners, RecordsGate } from "./records-gate";
 
 export interface WorkspaceRecords extends DeliveryLease {
+  readonly changeChannel?: object;
   close(): Promise<void>;
   readonly log: ChangeLog;
   record(source: string, facts: readonly Fact[]): Promise<void>;

@@ -37,6 +37,7 @@ export interface DatabaseWorkspaceRecordsOptions {
 }
 
 export class DatabaseWorkspaceRecords implements WorkspaceRecords {
+  readonly changeChannel: object;
   readonly taskStore: TaskStore;
   readonly log: ChangeLog;
   readonly changes: ChangeRecorder;
@@ -59,6 +60,7 @@ export class DatabaseWorkspaceRecords implements WorkspaceRecords {
       );
     }
     this.changes = changes;
+    this.changeChannel = changes;
     this.log = aroundCalls(
       new DatabaseChangeLog(database, scope, this.#owner),
       (call) => this.#call(call)

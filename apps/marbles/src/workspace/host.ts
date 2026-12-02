@@ -325,32 +325,44 @@ async function readUsage(
   }
 }
 
-async function monitorFailures(
+function monitorKeysOf(
   engine: Engine,
-  keys: readonly string[]
-): Promise<ReadonlyMap<string, MonitorFailure>> {
-  const failures = new Map<string, MonitorFailure>();
-  for (const key of keys) {
-    const state = await engine.triggers.monitorState(key);
-    if (state?.failure !== undefined) {
-      failures.set(key, state.failure);
-    }
-  }
-  return failures;
+  records: readonly AutomationRecord[]
+): ReadonlySet<string> {
+  return new Set([
+    ...engine.monitors().keys(),
+    ...records.filter(isMonitorAutomation).map((record) => record.id),
+  ]);
 }
 
 async function readMonitorFailures(
   engine: Engine,
-  keys: readonly string[],
+  keys: ReadonlySet<string>,
   read: (error?: unknown) => void
-): Promise<ReadonlyMap<string, MonitorFailure>> {
-  try {
-    const failures = await monitorFailures(engine, keys);
+): Promise<{
+  readonly diagnostic?: string;
+  readonly failures: ReadonlyMap<string, MonitorFailure>;
+}> {
+  if (keys.size === 0) {
     read();
-    return failures;
+    return { failures: new Map() };
+  }
+  try {
+    const all = await engine.triggers.monitorFailures();
+    const failures = new Map<string, MonitorFailure>();
+    for (const [key, failure] of all) {
+      if (keys.has(key)) {
+        failures.set(key, failure);
+      }
+    }
+    read();
+    return { failures };
   } catch (error) {
     read(error);
-    return new Map();
+    return {
+      diagnostic: `[monitors] could not be read: ${String(error)}`,
+      failures: new Map(),
+    };
   }
 }
 
@@ -369,20 +381,25 @@ function describedAutomationMonitors(
     if (!isMonitorAutomation(record)) {
       continue;
     }
-    let trigger: ReturnType<typeof parseAt>;
-    try {
-      trigger = parseAt(record.at);
-    } catch {
-      continue;
-    }
     const failure = failures.get(record.id);
-    described.push({
-      ...(failure === undefined ? {} : { failure }),
-      key: record.id,
-      label: record.key,
-      source: record.source,
-      trigger,
-    });
+    try {
+      const trigger = parseAt(record.at);
+      described.push({
+        ...(failure === undefined ? {} : { failure }),
+        key: record.id,
+        label: record.key,
+        source: record.source,
+        trigger,
+      });
+    } catch (error) {
+      described.push({
+        error: error instanceof Error ? error.message : String(error),
+        ...(failure === undefined ? {} : { failure }),
+        key: record.id,
+        label: record.key,
+        source: record.source,
+      });
+    }
   }
   return described;
 }
@@ -524,13 +541,11 @@ function hosted(
     configPath,
     async describe(): Promise<WorkspaceConfig> {
       const automationList = await automations.list();
-      const monitorKeys = [
-        ...catalog.monitors.keys(),
-        ...automationList
-          .filter(isMonitorAutomation)
-          .map((record) => record.id),
-      ];
-      const failures = await monitorFailures(engine, monitorKeys);
+      const { diagnostic, failures } = await readMonitorFailures(
+        engine,
+        monitorKeysOf(engine, automationList),
+        monitorFailuresRead
+      );
       return {
         agents: [...catalog.agents.entries()].map(
           ([id, { model, provider }]) => ({
@@ -540,6 +555,7 @@ function hosted(
           })
         ),
         definitions: dispatches.definitions(),
+        ...(diagnostic === undefined ? {} : { diagnostics: [diagnostic] }),
         monitors: [
           ...[...catalog.monitors.values()].map(
             ({ key, label, source, trigger }) => {
@@ -614,17 +630,9 @@ function hosted(
       );
       const schedules = await engine.schedules();
       const automationList = await automations.list();
-      const monitorKeys = [
-        ...schedules
-          .filter((schedule) => schedule.kind === "monitor")
-          .map((schedule) => schedule.key),
-        ...automationList
-          .filter((record) => !record.enabled && record.source !== undefined)
-          .map((record) => record.id),
-      ];
-      const failures = await readMonitorFailures(
+      const { failures } = await readMonitorFailures(
         engine,
-        monitorKeys,
+        monitorKeysOf(engine, automationList),
         monitorFailuresRead
       );
       return dashboardSnapshot(records, {

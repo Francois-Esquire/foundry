@@ -78,15 +78,21 @@ export function sessionListing(
   return outlives ? { stamps: "unavailable" } : {};
 }
 
-export function watchTriggerEvents(
+export function bindTriggerEvents(
   triggers: TriggerStore,
   records: WorkspaceRecords
 ): () => void {
-  return (
-    triggers.observeEvents?.((events) =>
+  if (triggers.monitorEvents.kind === "external") {
+    return triggers.monitorEvents.observe((events) =>
       records.record(MONITORS_KEY, events)
-    ) ?? (() => undefined)
-  );
+    );
+  }
+  if (triggers.monitorEvents.channel !== records.changeChannel) {
+    throw new Error(
+      "Engine received a trigger store whose monitor events write to a different change log than workspace records; pair stores from the same workspace database or use a trigger store with external event emission"
+    );
+  }
+  return () => undefined;
 }
 
 export function storesOf(options: EngineOptions): {
@@ -232,7 +238,7 @@ export function agentsOf(
 export function bindingsOf(
   options: EngineOptions,
   parts: {
-    readonly acceptLaunch?: HostBindings["acceptLaunch"];
+    readonly acceptLaunch: HostBindings["acceptLaunch"];
     readonly agents: AgentsManager;
     readonly artifacts: ArtifactsManager;
     readonly catalogue?: HostBindings["catalogue"];
@@ -285,9 +291,7 @@ export function bindingsOf(
       });
     },
     host: {
-      ...(parts.acceptLaunch === undefined
-        ? {}
-        : { acceptLaunch: parts.acceptLaunch }),
+      acceptLaunch: parts.acceptLaunch,
       ...(parts.catalogue === undefined ? {} : { catalogue: parts.catalogue }),
       triggers: parts.triggers,
     },

@@ -10,11 +10,17 @@ import type { WorkspaceCatalogue } from "~/lib/managers/workspaces";
 import type { Launch } from "~/lib/runs/launch";
 import { launchTarget } from "~/lib/runs/launch";
 import { current } from "~/lib/runs/scope";
-import type { MonitorState } from "~/lib/schedule/monitor-state";
+import type {
+  FailMonitorOptions,
+  MonitorFailureStage,
+  MonitorState,
+  MonitorTransitionResult,
+} from "~/lib/schedule/monitor-state";
 import {
   completeMonitorPoll,
   failMonitor,
   isCancellationError,
+  recordMonitorObservation,
   storedMonitorState,
 } from "~/lib/schedule/monitor-state";
 import type { TriggerStore } from "~/lib/schedule/store";
@@ -114,13 +120,74 @@ interface Observation {
   readonly state: Record<string, unknown>;
 }
 
+class MonitorTick {
+  readonly expectedObserved: MonitorState["observed"];
+  readonly host: MonitorHost;
+  readonly kept: MonitorState | undefined;
+  readonly key: string;
+  readonly log: Log | undefined;
+  readonly signal: AbortSignal | undefined;
+  readonly triggers: TriggerStore;
+
+  constructor(
+    key: string,
+    host: MonitorHost,
+    triggers: TriggerStore,
+    kept: MonitorState | undefined,
+    signal: AbortSignal | undefined,
+    log: Log | undefined
+  ) {
+    this.key = key;
+    this.host = host;
+    this.triggers = triggers;
+    this.kept = kept;
+    this.expectedObserved = kept?.observed ?? {};
+    this.signal = signal;
+    this.log = log;
+  }
+
+  checkAborted(): void {
+    this.signal?.throwIfAborted();
+  }
+
+  warnStorage(saving: unknown): void {
+    writeRunLog(
+      "warn",
+      `[monitor] ${this.key} failure was not kept: ${String(saving)}`,
+      this.log
+    );
+  }
+
+  fail(
+    stage: MonitorFailureStage,
+    error: unknown,
+    options: Omit<FailMonitorOptions, "onStorageError" | "signal"> = {}
+  ): Promise<MonitorTransitionResult | undefined> {
+    return failMonitor(this.triggers, this.key, stage, error, {
+      ...options,
+      onStorageError: (saving) => this.warnStorage(saving),
+      signal: this.signal,
+    });
+  }
+
+  async failAndThrow(
+    stage: MonitorFailureStage,
+    error: unknown,
+    options: Omit<FailMonitorOptions, "onStorageError" | "signal"> = {}
+  ): Promise<never> {
+    this.checkAborted();
+    await this.fail(stage, error, options);
+    throw error;
+  }
+}
+
 function hostOf(key: string, options: DetectorOptions): MonitorHost {
   const given = options.host?.();
   if (given) {
     return given;
   }
   const store = current.getStore();
-  if (!store) {
+  if (!store?.scope.host) {
     throw new Error(
       `monitor "${key}" needs a host; it is not running in a step`
     );
@@ -172,16 +239,6 @@ function observer(
   }
 }
 
-function storageWarning(key: string, log?: Log): (saving: unknown) => void {
-  return (saving) => {
-    writeRunLog(
-      "warn",
-      `[monitor] ${key} failure was not kept: ${String(saving)}`,
-      log
-    );
-  };
-}
-
 function pollSignal(
   explicit: AbortSignal | undefined
 ): AbortSignal | undefined {
@@ -193,55 +250,33 @@ function pollSignal(
 }
 
 async function pollObservation(
-  key: string,
+  tick: MonitorTick,
   spec: MonitorSpec,
-  host: MonitorHost,
-  triggers: TriggerStore,
-  kept: MonitorState | undefined,
-  options: DetectorOptions,
-  signal: AbortSignal | undefined
+  options: DetectorOptions
 ): Promise<Observation> {
   try {
-    const observe = observer(key, spec, host, options);
-    return await observe(kept?.observed, signal);
+    const observe = observer(tick.key, spec, tick.host, options);
+    return await observe(tick.kept?.observed, tick.signal);
   } catch (error) {
-    signal?.throwIfAborted();
-    await failMonitor(triggers, key, "poll", error, {
-      onStorageError: storageWarning(key, options.log),
-      signal,
-    });
-    throw error;
+    return await tick.failAndThrow("poll", error);
   }
 }
 
-async function settleUnchanged(
-  triggers: TriggerStore,
-  key: string,
-  kept: MonitorState | undefined,
-  httpError: Error | undefined,
-  log: Log | undefined,
-  signal: AbortSignal | undefined
-): Promise<Detection> {
-  if (httpError !== undefined) {
-    await failMonitor(triggers, key, "poll", httpError, {
-      onStorageError: storageWarning(key, log),
-      signal,
-    });
-    throw httpError;
+async function storableObserved(
+  tick: MonitorTick,
+  raw: Record<string, unknown>
+): Promise<MonitorState["observed"]> {
+  try {
+    return storedMonitorState(tick.key, { observed: raw }).observed;
+  } catch (error) {
+    return await tick.failAndThrow("poll", error);
   }
-  await completeMonitorPoll(triggers, key, {
-    expectedObserved: kept?.observed ?? {},
-  });
-  return { changed: false };
 }
 
 async function invokeHandler(
+  tick: MonitorTick,
   respond: MonitorResponse,
-  observed: Observation & { readonly change: Change },
-  triggers: TriggerStore,
-  key: string,
-  options: DetectorOptions,
-  signal: AbortSignal | undefined
+  observed: Observation & { readonly change: Change }
 ): Promise<Launch | undefined> {
   try {
     return await respond({
@@ -252,73 +287,71 @@ async function invokeHandler(
         : { response: observed.response }),
     });
   } catch (error) {
-    signal?.throwIfAborted();
-    await failMonitor(triggers, key, "handler", error, {
-      onStorageError: storageWarning(key, options.log),
-      signal,
-    });
-    throw error;
+    return await tick.failAndThrow("handler", error);
   }
 }
 
-async function acceptPendingIfHosted(
-  host: MonitorHost,
-  key: string,
-  launch: Launch,
-  signal: AbortSignal | undefined
-): Promise<void> {
-  if (host.acceptLaunch !== undefined) {
-    await host.acceptLaunch(key, launch, signal);
+async function storableLaunch(
+  tick: MonitorTick,
+  seen: MonitorState["observed"],
+  launch: Launch | undefined
+): Promise<Launch | undefined> {
+  if (launch === undefined) {
+    return undefined;
   }
+  try {
+    return storedMonitorState(tick.key, {
+      observed: seen,
+      pending: launch,
+    }).pending;
+  } catch (error) {
+    return await tick.failAndThrow("launch", error, {
+      expectedObserved: tick.expectedObserved,
+      observed: seen,
+    });
+  }
+}
+
+async function saveFailedHttpObservation(
+  tick: MonitorTick,
+  seen: MonitorState["observed"],
+  storedLaunch: Launch | undefined,
+  httpError: Error
+): Promise<never> {
+  let saved: MonitorTransitionResult | undefined;
+  try {
+    saved = await recordMonitorObservation(tick.triggers, tick.key, {
+      expectedObserved: tick.expectedObserved,
+      observed: seen,
+      ...(storedLaunch === undefined ? {} : { pending: storedLaunch }),
+    });
+  } catch (saving) {
+    tick.warnStorage(saving);
+  }
+  if (saved?.applied && storedLaunch !== undefined) {
+    try {
+      await tick.host.acceptLaunch(tick.key, storedLaunch, tick.signal);
+    } catch (launchError) {
+      if (isCancellationError(launchError, tick.signal)) {
+        throw launchError;
+      }
+    }
+  }
+  throw httpError;
 }
 
 async function saveDetection(
-  host: MonitorHost,
-  triggers: TriggerStore,
-  key: string,
-  kept: MonitorState | undefined,
+  tick: MonitorTick,
   seen: MonitorState["observed"],
   launch: Launch | undefined,
-  httpError: Error | undefined,
-  signal: AbortSignal | undefined
+  httpError: Error | undefined
 ): Promise<Detection> {
-  const expectedObserved = kept?.observed ?? {};
-  let storedLaunch: Launch | undefined;
-  if (launch !== undefined) {
-    try {
-      storedLaunch = storedMonitorState(key, {
-        observed: seen,
-        pending: launch,
-      }).pending;
-    } catch (error) {
-      await failMonitor(triggers, key, "launch", error, {
-        expectedObserved,
-        observed: seen,
-        signal,
-      });
-      throw error;
-    }
-  }
+  const storedLaunch = await storableLaunch(tick, seen, launch);
   if (httpError !== undefined) {
-    const saved = await failMonitor(triggers, key, "poll", httpError, {
-      expectedObserved,
-      observed: seen,
-      ...(storedLaunch === undefined ? {} : { pending: storedLaunch }),
-      signal,
-    });
-    if (saved?.applied && storedLaunch !== undefined) {
-      try {
-        await acceptPendingIfHosted(host, key, storedLaunch, signal);
-      } catch (launchError) {
-        if (isCancellationError(launchError, signal)) {
-          throw launchError;
-        }
-      }
-    }
-    throw httpError;
+    return await saveFailedHttpObservation(tick, seen, storedLaunch, httpError);
   }
-  const saved = await completeMonitorPoll(triggers, key, {
-    expectedObserved,
+  const saved = await completeMonitorPoll(tick.triggers, tick.key, {
+    expectedObserved: tick.expectedObserved,
     observed: seen,
     ...(storedLaunch === undefined ? {} : { pending: storedLaunch }),
   });
@@ -326,7 +359,7 @@ async function saveDetection(
     return { changed: false };
   }
   if (storedLaunch !== undefined) {
-    await acceptPendingIfHosted(host, key, storedLaunch, signal);
+    await tick.host.acceptLaunch(tick.key, storedLaunch, tick.signal);
     return { changed: true, launch: storedLaunch };
   }
   return { changed: true };
@@ -344,60 +377,40 @@ export function detector(
     const host = hostOf(key, options);
     const triggers = triggersOf(key, host);
     const kept = await triggers.monitorState(key);
-    signal?.throwIfAborted();
+    const tick = new MonitorTick(
+      key,
+      host,
+      triggers,
+      kept,
+      signal,
+      options.log
+    );
+    tick.checkAborted();
     if (kept?.pending) {
-      await acceptPendingIfHosted(host, key, kept.pending, signal);
+      await host.acceptLaunch(key, kept.pending, signal);
       return { changed: true, launch: kept.pending };
     }
-    const observed = await pollObservation(
-      key,
-      spec,
-      host,
-      triggers,
-      kept,
-      options,
-      signal
-    );
-    signal?.throwIfAborted();
+    const observed = await pollObservation(tick, spec, options);
+    tick.checkAborted();
+    if (observed.httpError !== undefined) {
+      await tick.fail("poll", observed.httpError);
+    }
     if (observed.change === undefined) {
-      return await settleUnchanged(
-        triggers,
-        key,
-        kept,
-        observed.httpError,
-        options.log,
-        signal
-      );
-    }
-    let seen: MonitorState["observed"];
-    try {
-      seen = storedMonitorState(key, { observed: observed.state }).observed;
-    } catch (error) {
-      await failMonitor(triggers, key, "poll", error, {
-        onStorageError: storageWarning(key, options.log),
-        signal,
+      if (observed.httpError !== undefined) {
+        throw observed.httpError;
+      }
+      await completeMonitorPoll(triggers, key, {
+        expectedObserved: tick.expectedObserved,
       });
-      throw error;
+      return { changed: false };
     }
-    const launch = await invokeHandler(
-      respond,
-      { ...observed, change: observed.change },
-      triggers,
-      key,
-      options,
-      signal
-    );
-    signal?.throwIfAborted();
-    return await saveDetection(
-      host,
-      triggers,
-      key,
-      kept,
-      seen,
-      launch,
-      observed.httpError,
-      signal
-    );
+    const seen = await storableObserved(tick, observed.state);
+    const launch = await invokeHandler(tick, respond, {
+      ...observed,
+      change: observed.change,
+    });
+    tick.checkAborted();
+    return await saveDetection(tick, seen, launch, observed.httpError);
   };
 }
 

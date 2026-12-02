@@ -16,6 +16,7 @@ import { asRun, callingRun } from "~/lib/runs/calling";
 import type { ExecutionContext } from "~/lib/runs/context";
 import { withinContext } from "~/lib/runs/context";
 import type { RunQueue, SubmitOptions } from "~/lib/runs/queue";
+import { EngineRetiringError } from "~/lib/runs/shutdown";
 import type { TaskContext, TaskDefinition } from "~/lib/runs/tasks";
 import { storableJson } from "~/lib/shared/json-data";
 
@@ -83,16 +84,6 @@ interface Owed extends PromiseWithResolvers<unknown> {
 type TaskEnding =
   | { readonly kind: "complete"; readonly value: unknown }
   | { readonly kind: "failed"; readonly error: unknown };
-
-class EngineRetiringError extends Error {
-  override readonly name = "EngineRetiringError";
-
-  constructor(name: string) {
-    super(
-      `${name} was not launched: this engine is retiring; launch it on the next engine generation`
-    );
-  }
-}
 
 export type QueuedAdoption =
   | { readonly taken: true }

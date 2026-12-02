@@ -59,12 +59,14 @@ export interface WorkspaceConfig {
     readonly provider?: string;
   }[];
   readonly definitions: readonly DefinitionEntry[];
+  readonly diagnostics?: readonly string[];
   readonly monitors: readonly {
+    readonly error?: string;
     readonly failure?: MonitorFailure;
     readonly key: string;
     readonly label?: string;
     readonly source: MonitorSpec;
-    readonly trigger: Trigger;
+    readonly trigger?: Trigger;
   }[];
   readonly observers: readonly ObserverEntry[];
   readonly root: string;

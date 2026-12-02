@@ -10,13 +10,13 @@ import { Cause, Effect, Exit } from "effect";
 import { RecordsGate } from "~/lib/events/records-gate";
 import type {
   MonitorEvent,
+  MonitorFailure,
   MonitorState,
   MonitorTransition,
   MonitorTransitionResult,
 } from "~/lib/schedule/monitor-state";
 import {
   applyMonitorTransition,
-  monitorTransitionEvents,
   storedMonitorState,
 } from "~/lib/schedule/monitor-state";
 
@@ -33,12 +33,23 @@ export type MonitorEventSink = (
   events: readonly MonitorEvent[]
 ) => Promise<void> | void;
 
+export type MonitorEvents =
+  | {
+      readonly kind: "external";
+      observe(sink: MonitorEventSink): () => void;
+    }
+  | {
+      readonly channel: object;
+      readonly kind: "integrated";
+    };
+
 export interface TriggerStore {
   clearPendingLaunch(key: string): Promise<void>;
   close(): Promise<void>;
   forgetMonitor(key: string): Promise<void>;
+  readonly monitorEvents: MonitorEvents;
+  monitorFailures(): Promise<ReadonlyMap<string, MonitorFailure>>;
   monitorState(key: string): Promise<MonitorState | undefined>;
-  observeEvents?(sink: MonitorEventSink): () => void;
   saveMonitorState(key: string, state: MonitorState): Promise<void>;
   schedules(): Promise<ScheduleStoreService>;
   transitionMonitor(
@@ -104,12 +115,14 @@ export function gatedScheduleStore(
 }
 
 export interface MemoryTriggerStoreOptions {
+  readonly now?: () => number;
   readonly onEvents?: MonitorEventSink;
 }
 
 export class MemoryTriggerStore implements TriggerStore {
   readonly #gate = new RecordsGate("the trigger store is closed");
   readonly #monitors = new Map<string, MonitorState>();
+  readonly #now: () => number;
   readonly #sinks = new Set<MonitorEventSink>();
   readonly #schedules = gatedScheduleStore(
     Effect.runSync(makeMemoryScheduleStore),
@@ -117,17 +130,21 @@ export class MemoryTriggerStore implements TriggerStore {
   );
   #writes: Promise<unknown> = Promise.resolve();
 
+  readonly monitorEvents: MonitorEvents = {
+    kind: "external",
+    observe: (sink) => {
+      this.#sinks.add(sink);
+      return () => {
+        this.#sinks.delete(sink);
+      };
+    },
+  };
+
   constructor(options: MemoryTriggerStoreOptions = {}) {
+    this.#now = options.now ?? Date.now;
     if (options.onEvents !== undefined) {
       this.#sinks.add(options.onEvents);
     }
-  }
-
-  observeEvents(sink: MonitorEventSink): () => void {
-    this.#sinks.add(sink);
-    return () => {
-      this.#sinks.delete(sink);
-    };
   }
 
   clearPendingLaunch(key: string): Promise<void> {
@@ -155,6 +172,18 @@ export class MemoryTriggerStore implements TriggerStore {
     });
   }
 
+  monitorFailures(): Promise<ReadonlyMap<string, MonitorFailure>> {
+    return this.#serialized(() => {
+      const failures = new Map<string, MonitorFailure>();
+      for (const [key, state] of this.#monitors) {
+        if (state.failure !== undefined) {
+          failures.set(key, structuredClone(state.failure));
+        }
+      }
+      return Promise.resolve(failures);
+    });
+  }
+
   monitorState(key: string): Promise<MonitorState | undefined> {
     return this.#serialized(() =>
       Promise.resolve(structuredClone(this.#monitors.get(key)))
@@ -163,13 +192,7 @@ export class MemoryTriggerStore implements TriggerStore {
 
   saveMonitorState(key: string, state: MonitorState): Promise<void> {
     return this.#serialized(async () => {
-      const next = storedMonitorState(key, state);
-      const previous = this.#monitors.get(key)?.failure;
-      this.#monitors.set(key, next);
-      const events = monitorTransitionEvents(key, previous, next.failure);
-      if (events.length > 0) {
-        await this.#emit(events);
-      }
+      this.#monitors.set(key, storedMonitorState(key, state));
     });
   }
 
@@ -179,7 +202,12 @@ export class MemoryTriggerStore implements TriggerStore {
   ): Promise<MonitorTransitionResult> {
     return this.#serialized(async () => {
       const previous = this.#monitors.get(key);
-      const outcome = applyMonitorTransition(key, previous, transition);
+      const outcome = applyMonitorTransition(
+        key,
+        previous,
+        transition,
+        new Date(this.#now()).toISOString()
+      );
       if (outcome.changed && outcome.state !== undefined) {
         this.#monitors.set(key, outcome.state);
       }

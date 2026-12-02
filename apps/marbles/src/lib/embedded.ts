@@ -67,6 +67,7 @@ export type {
 export type {
   MonitorEvent,
   MonitorEventSink,
+  MonitorEvents,
   MonitorFailure,
   MonitorFailureStage,
   MonitorState,

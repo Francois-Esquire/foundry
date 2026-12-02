@@ -52,6 +52,8 @@ import { storedObservation, storedProgress } from "~/lib/executions/store";
 import type { RecordedScope } from "~/lib/runs/scope";
 import type { RunStore, StoredScope } from "~/lib/runs/store";
 import type {
+  MonitorEvents,
+  MonitorFailure,
   MonitorState,
   MonitorTransition,
   MonitorTransitionResult,
@@ -302,7 +304,9 @@ export function withWorkspaceDatabase(
     usageStore: (done) => new ManagedUsageStore(database, workspaceId, done),
   };
   const missing = (Object.keys(make) as (keyof DatabaseKept)[]).filter(
-    (key) => options[key] === undefined
+    (key) =>
+      options[key] === undefined &&
+      !(key === "triggers" && options.records !== undefined)
   );
   const side = new RecordsGate("the workspace database is closed");
   let open = 0;
@@ -430,6 +434,7 @@ class OverDatabase<T> {
 }
 
 class ManagedWorkspaceRecords implements WorkspaceRecords {
+  readonly changeChannel: object;
   readonly taskStore: TaskStore;
   readonly log: ChangeLog;
   readonly #gate = new RecordsGate();
@@ -445,6 +450,7 @@ class ManagedWorkspaceRecords implements WorkspaceRecords {
   ) {
     this.#release = release;
     this.#changes = changes;
+    this.changeChannel = changes;
     this.#records = new OverDatabase(
       database,
       (opened) =>
@@ -666,6 +672,7 @@ class ManagedRunStore implements RunStore {
 }
 
 class ManagedTriggerStore implements TriggerStore {
+  readonly monitorEvents: MonitorEvents;
   readonly #gate = new RecordsGate("the trigger store is closed");
   readonly #release: () => Promise<void>;
   #closing: Promise<void> | undefined;
@@ -677,6 +684,7 @@ class ManagedTriggerStore implements TriggerStore {
     release: () => Promise<void>
   ) {
     this.#release = release;
+    this.monitorEvents = { channel: changes, kind: "integrated" };
     this.#store = new OverDatabase(
       database,
       (opened) =>
@@ -710,6 +718,10 @@ class ManagedTriggerStore implements TriggerStore {
 
   forgetMonitor(key: string): Promise<void> {
     return this.#run((store) => store.forgetMonitor(key));
+  }
+
+  monitorFailures(): Promise<ReadonlyMap<string, MonitorFailure>> {
+    return this.#run((store) => store.monitorFailures());
   }
 
   monitorState(key: string): Promise<MonitorState | undefined> {
