@@ -98,12 +98,12 @@ delivered fact:
 
 | Field | Holds |
 | --- | --- |
-| `workspace` | The origin workspace where the fact was committed: `{ id, root, name }` (`root` and `name` are `null` when unknown). |
+| `workspace` | The **origin workspace** where the fact was originally committed: `{ id, root, name }` (`root` and `name` are `null` when unknown). Stays the original inner workspace even after multi-hop propagation. |
 | `source` | The source key (`"tasks"`, `"runs"`, `"artifacts"`, `"sandboxes"`, `"sessions"`, `"workspaces"`). |
-| `position` | The fact's monotonic position in this workspace's change log. |
-| `runId` | The id of the run that committed the fact, or `null`. |
-| `propagated` | `true` when the fact arrived via propagation from an inner orbit; `false` for a local fact. |
-| `propagate()` | Forwards the fact one orbit outward and resolves to `{ propagated: true, target, position, deduplicated }` or `{ propagated: false, reason }`. |
+| `position` | The fact's monotonic position in the **receiving workspace's** change log (not the origin workspace's log position; the origin position is kept internally as the deduplication key and is not exposed on `context`). |
+| `runId` | The id of the run in the origin workspace that committed the fact, or `null`. |
+| `propagated` | `true` when the fact arrived in this workspace via propagation from an inner orbit; `false` for a local fact. |
+| `propagate()` | Forwards the fact one orbit outward and resolves to `{ propagated: true, target, position, deduplicated }` or `{ propagated: false, reason: "no-outer-orbit" }`. |
 
 ```ts
 import { observe, runs, workflow } from "@foundry.sh/marbles";
@@ -124,8 +124,10 @@ observe(
 Workspaces on the same machine form **orbits** by directory containment: a
 workspace's **outer orbit** is the nearest registered workspace whose root is a
 strict ancestor directory of its own root (for example, `~/code` is the outer
-orbit of `~/code/my-repo`). A workspace with no registered ancestor has no outer
-orbit.
+orbit of `~/code/my-repo`). A registered workspace excluded by the
+state-directory acceptance check (such as one whose state directory is a symlink
+outside the state root) is skipped, so propagation resolves to the next accepted
+ancestor. A workspace with no accepted registered ancestor has no outer orbit.
 
 Propagation is explicit. Calling `await ctx.propagate()` inside an observer
 appends the same domain fact to the outer orbit's change log with the origin
@@ -133,8 +135,10 @@ workspace preserved on the envelope. It moves one orbit at a time: an outer
 workspace's observer can call `ctx.propagate()` again to forward it another step
 outward. With no outer orbit, `ctx.propagate()` is a safe no-op returning
 `{ propagated: false, reason: "no-outer-orbit" }`. Propagation is idempotent per
-origin fact, so redelivering an observer call never duplicates rows in the outer
-log, and a propagated fact is never delivered back into its origin workspace.
+origin fact while the propagated row is retained in the outer log, so
+redelivering an observer call does not duplicate retained rows in the outer log;
+once that row is compacted, propagating the same origin fact again appends a new
+row.
 
 Outer observers opt in with `from`:
 
@@ -155,7 +159,12 @@ workspace's facts—so an outer `observe(tasks, ...)` never receives task ids fr
 an inner workspace. Use `{ from: "inner" }` for propagated facts only, or
 `{ from: "all" }` for both local and inner facts. An outer workspace that is not
 currently hosted still accumulates propagated facts in its change log and
-delivers them when it is next hosted.
+delivers them to already-declared opted-in observers when it is next hosted;
+compaction of those rows runs only while the outer workspace is hosted. Because
+a newly declared observer starts at the current head of the log, declaring an
+`inner` or `all` observer for the first time does not deliver propagated facts
+recorded earlier, and changing `from` on an existing observer keeps its stored
+position without replaying rows it has already passed.
 
 An observer is known by its name: `options.name`, else the `const` it is
 assigned to, else the handler's function name. Editing a handler keeps its

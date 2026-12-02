@@ -369,9 +369,12 @@ export const apiWatch = monitor("https://status.example.com/health")
 Subscribe to workspace events emitted by `workflow`, `run`, `agent`, `artifact`,
 `sandbox`, `workspace`, or `tasks`. Observers run lightweight by default
 (`run.active === false`, `run.id === null`); call `durable(...)`, `run.invoke(...)`,
-or `run.enqueue(...)` inside an observer to start a durable run. Handlers
-receive `(fact, ctx)` where `ctx` is an `ObserveContext`
-(`{ workspace: { id, root, name }, source, position, runId, propagated, propagate() }`):
+or `run.enqueue(...)` inside an observer to start a durable run. Handlers receive `(fact, ctx)` where `ctx` is an `ObserveContext`
+(`{ workspace: { id, root, name }, source, position, runId, propagated, propagate() }`).
+`ctx.workspace` is the origin workspace where the fact originally committed and
+`ctx.runId` is the committing run in that origin workspace (or `null`), while
+`ctx.position` is the fact's position in the receiving workspace's change log
+(not the origin position):
 
 ```ts
 export const onRunChange = observe(
@@ -393,9 +396,15 @@ export const onRunChange = observe(
 
 Outer workspaces receive propagated facts only when their observers opt in via
 `{ from: "inner" }` (propagated facts only) or `{ from: "all" }` (local and
-propagated). `await ctx.propagate()` is idempotent per origin fact and resolves
-to `{ propagated: true, target, position, deduplicated }` or
-`{ propagated: false, reason: "no-outer-orbit" | "origin-loop" }`.
+propagated). A workspace excluded by the state-directory acceptance check is
+skipped so propagation targets the next accepted registered ancestor.
+`await ctx.propagate()` is idempotent per origin fact while the outer row is
+retained (once compacted, propagating the same origin fact again appends a new
+row) and resolves to `{ propagated: true, target, position, deduplicated }` or
+`{ propagated: false, reason: "no-outer-orbit" }`. Compaction of propagated rows
+runs only while the outer workspace is hosted; a newly declared observer starts
+at the current head (skipping earlier propagated rows), and changing `from` on
+an existing observer keeps its stored position without replaying passed rows.
 
 ---
 

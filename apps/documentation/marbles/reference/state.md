@@ -156,16 +156,22 @@ row of `marbles_observers`, by workspace, source and name.
 
 When an inner observer calls `context.propagate()`, Marbles resolves the
 nearest registered ancestor workspace in `marbles_workspaces` (whether hosted
-or unhosted, excluding symlinked workspace state directories) and appends the
+or unhosted, skipping any workspace excluded by the state-directory acceptance
+check so propagation continues to the next accepted ancestor) and appends the
 fact to that outer workspace's `marbles_changes` log with `origin_scope`,
 `origin_position`, and `origin_root` recorded on the row. A partial unique
 index on `(scope, origin_scope, origin_position)` where `origin_scope IS NOT
-NULL` keeps propagation idempotent per origin fact across redeliveries and
-multiple observers. Unhosted outer workspaces still accumulate propagated rows
-and deliver them when next hosted, and compaction and retention apply to
-propagated rows the same way they apply to local rows. Local-only observers
-skip propagated rows and advance their cursors past them so they never hold
-back outer log compaction.
+NULL` keeps propagation idempotent per origin fact while that outer row is
+retained; once the row is compacted, the deduplication key is removed with it
+and a subsequent propagation of the same origin fact appends a new row. Unhosted
+outer workspaces still accumulate propagated rows and deliver them to
+already-declared opted-in observers when next hosted, while compaction runs only
+while the outer workspace is hosted (so an outer workspace that remains unhosted
+does not compact its propagated rows). A newly declared observer starts at the
+current head and does not receive propagated rows written earlier, and changing
+`from` on an existing observer keeps its stored position without replaying
+earlier rows. Local-only observers skip propagated rows and advance their
+cursors past them so they never hold back outer log compaction.
 
 One engine delivers a workspace's changes to its observers at a time: the
 one whose claim the workspace's row of `marbles_delivery_claims` holds,
