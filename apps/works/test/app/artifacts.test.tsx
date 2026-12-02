@@ -1,4 +1,4 @@
-import { Artifacts } from "@foundry/artifacts";
+import { Artifacts, contentIdSchema } from "@foundry/artifacts";
 import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import {
   cleanup,
@@ -9,6 +9,10 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorksApi } from "~/app/api/client";
+import { EditorBindings } from "~/main/artifacts/bindings";
+import { EditorPreferences } from "~/main/artifacts/editor-preferences";
+import type { EditorRegistration } from "~/main/artifacts/editors";
+import { EditorResolver } from "~/main/artifacts/resolver";
 import { WorksArtifacts } from "~/main/artifacts/service";
 import { fakeApi, openFakeVault } from "../helpers/fake-api";
 import { renderApp } from "../helpers/render-app";
@@ -26,14 +30,30 @@ const active = vi.hoisted(() => ({ api: undefined as WorksApi | undefined }));
 vi.mock("~/app/api/client", () => ({ worksApi: () => active.api }));
 
 const PREVIEW_LINE_PATTERN = /- Run validate/;
+const DOCUMENTS_EDITOR_OPTION = /Documents/i;
+const OPENED_SHEETS_ROUTE =
+  /^\/m\/mod-sheets\?binding=[^&]+&view=editor&release=cnt-sheets-1$/;
+const OPENED_DOCS_ROUTE =
+  /^\/m\/mod-docs\?binding=[^&]+&view=editor&release=cnt-docs-1$/;
 
 let service: WorksArtifacts;
+let availableEditors: EditorRegistration[];
+let preferences: EditorPreferences;
 
 beforeEach(async () => {
   const substrate = new Artifacts({ store: new MemoryArtifactStore() });
   service = new WorksArtifacts(substrate);
+  availableEditors = [];
+  preferences = new EditorPreferences();
+  const editors = new EditorResolver({
+    artifacts: substrate,
+    bindings: new EditorBindings(),
+    discover: () => Promise.resolve(availableEditors),
+    preferences,
+  });
   active.api = fakeApi(await openFakeVault(), undefined, {
     artifacts: service,
+    editors,
   });
 });
 
@@ -189,5 +209,132 @@ describe("Artifacts explorer and inspector", () => {
       ).toBe("External description");
     });
     expect(nameInput.value).toBe("Unsaved Title");
+  });
+
+  it("opens directly with a single editor, lets users pick and remember a default, and reports when no editor is installed", async () => {
+    await service.create({
+      filename: "budget.workbook.json",
+      mime: "application/vnd.foundry.workbook+json",
+      name: "Budget",
+      text: '{"cells":{}}',
+    });
+    const doc = await service.create({
+      mime: "text/markdown",
+      name: "Spec",
+      text: "# Spec\n",
+    });
+    const raw = await service.create({
+      filename: "blob.bin",
+      mime: "application/octet-stream",
+      name: "Binary Blob",
+      text: "raw",
+    });
+
+    availableEditors = [
+      {
+        mimeTypes: ["application/vnd.foundry.workbook+json"],
+        mode: "write",
+        moduleId: "mod-sheets",
+        moduleName: "Sheets",
+        release: contentIdSchema.parse("cnt-sheets-1"),
+        view: "editor",
+        viewTitle: "Sheets",
+      },
+      {
+        mimeTypes: ["text/markdown"],
+        mode: "write",
+        moduleId: "mod-docs",
+        moduleName: "Documents",
+        release: contentIdSchema.parse("cnt-docs-1"),
+        view: "editor",
+        viewTitle: "Documents",
+      },
+      {
+        mimeTypes: ["text/markdown"],
+        mode: "read",
+        moduleId: "mod-notes",
+        moduleName: "Notes",
+        release: contentIdSchema.parse("cnt-notes-1"),
+        view: "reader",
+        viewTitle: "Reader",
+      },
+    ];
+
+    let currentPath = "";
+    renderApp("/artifacts", {
+      onLocation: (location) => {
+        currentPath = location;
+      },
+    });
+
+    expect(await screen.findByText("Budget")).toBeDefined();
+    const budgetCard = screen.getByText("Budget").closest("li");
+    if (!budgetCard) {
+      throw new Error("Expected Budget card");
+    }
+    fireEvent.click(within(budgetCard).getByRole("button", { name: "Open" }));
+    await waitFor(() => {
+      expect(currentPath, "single editor navigates directly").toMatch(
+        OPENED_SHEETS_ROUTE
+      );
+    });
+
+    cleanup();
+    currentPath = "";
+    renderApp(`/artifacts/${encodeURIComponent(doc.id)}`, {
+      onLocation: (location) => {
+        currentPath = location;
+      },
+    });
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Spec" })
+    ).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    const chooser = await screen.findByRole("dialog", {
+      name: "Open Spec with",
+    });
+    fireEvent.click(
+      within(chooser).getByLabelText("Always open Markdown with this editor")
+    );
+    fireEvent.click(
+      within(chooser).getByRole("button", { name: DOCUMENTS_EDITOR_OPTION })
+    );
+    await waitFor(() => {
+      expect(currentPath, "chosen editor opens and remembers default").toMatch(
+        OPENED_DOCS_ROUTE
+      );
+    });
+
+    cleanup();
+    currentPath = "";
+    renderApp(`/artifacts/${encodeURIComponent(doc.id)}`, {
+      onLocation: (location) => {
+        currentPath = location;
+      },
+    });
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Spec" })
+    ).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    await waitFor(() => {
+      expect(
+        currentPath,
+        "remembered default opens directly without showing chooser"
+      ).toMatch(OPENED_DOCS_ROUTE);
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    cleanup();
+    renderApp(`/artifacts/${encodeURIComponent(raw.id)}`);
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Binary Blob" })
+    ).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    const missing = await screen.findByRole("dialog", {
+      name: "No editor available",
+    });
+    expect(
+      within(missing).getByRole("link", { name: "Browse Modules" })
+    ).toBeDefined();
   });
 });

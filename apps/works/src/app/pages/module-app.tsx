@@ -5,8 +5,12 @@ import { worksApi } from "~/app/api/client";
 import { Button } from "~/app/components/button";
 import type { ModuleAppEvent, ModuleSession } from "~/shared/modules";
 
-function viewUrl(origin: string, path: string): string {
-  return new URL(path, `${origin}/`).toString();
+function viewUrl(origin: string, path: string, binding: string | null): string {
+  const url = new URL(path, `${origin}/`);
+  if (binding) {
+    url.searchParams.set("binding", binding);
+  }
+  return url.toString();
 }
 
 function statusOf(state: ModuleAppEvent | undefined): string {
@@ -34,6 +38,7 @@ export function ModuleAppPage() {
 function ModuleAppSession() {
   const { moduleId = "" } = useParams<{ moduleId: string }>();
   const [search] = useSearchParams();
+  const binding = search.get("binding");
   const release = search.get("release");
   const details = useQuery(
     worksApi().modules.details.queryOptions({ input: { id: moduleId } })
@@ -100,7 +105,7 @@ function ModuleAppSession() {
         <iframe
           className="min-h-0 w-full flex-1 bg-white"
           sandbox="allow-scripts allow-same-origin allow-forms"
-          src={viewUrl(app.origin, view.path)}
+          src={viewUrl(app.origin, view.path, binding)}
           title={view.title ?? details.data?.name ?? "Module app"}
         />
       )}

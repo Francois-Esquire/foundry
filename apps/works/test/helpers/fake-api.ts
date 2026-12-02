@@ -26,6 +26,7 @@ type Services = Pick<
   | "audit"
   | "authoring"
   | "builds"
+  | "editors"
   | "moduleSettings"
   | "power"
   | "sessions"

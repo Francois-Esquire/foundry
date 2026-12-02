@@ -3,7 +3,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { PlusIcon, SearchIcon } from "lucide-react";
+import { ExternalLinkIcon, PlusIcon, SearchIcon } from "lucide-react";
 import {
   type ChangeEvent,
   useCallback,
@@ -19,6 +19,7 @@ import { Input } from "~/app/components/input";
 import { TabBar, TabPanel } from "~/app/components/tab-bar";
 import { cn } from "~/app/lib/cn";
 import type { ArtifactCursor, ArtifactItem } from "~/shared/artifacts";
+import { ArtifactOpenerDialog, useArtifactOpener } from "./artifact-opener";
 import { artifactKind, formatBytes } from "./artifact-type";
 import { CreateArtifactDialog } from "./create-artifact-dialog";
 import { useArtifactsWatch } from "./use-artifacts-watch";
@@ -77,12 +78,30 @@ function ArtifactPreview({ artifact }: { artifact: ArtifactItem }) {
   );
 }
 
-function ArtifactCard({ artifact }: { artifact: ArtifactItem }) {
+function ArtifactCard({
+  artifact,
+  busy,
+  onOpen,
+  onOpenWith,
+}: {
+  artifact: ArtifactItem;
+  busy: boolean;
+  onOpen: (id: string) => void;
+  onOpenWith: (id: string) => void;
+}) {
   const { label } = artifactKind(artifact.type);
+  const handleOpen = useCallback(
+    () => onOpen(artifact.id),
+    [artifact.id, onOpen]
+  );
+  const handleOpenWith = useCallback(
+    () => onOpenWith(artifact.id),
+    [artifact.id, onOpenWith]
+  );
   return (
-    <li>
+    <li className="flex h-full flex-col rounded-2xl border border-border/40 bg-card/90 text-card-foreground shadow-sm transition-colors hover:border-border hover:bg-card">
       <Link
-        className="group flex h-full flex-col gap-3 rounded-2xl border border-border/40 bg-card/90 p-3.5 text-card-foreground shadow-sm transition-colors hover:border-border hover:bg-card focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/30"
+        className="group flex flex-1 flex-col gap-3 rounded-t-2xl p-3.5 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/30"
         to={`/artifacts/${encodeURIComponent(artifact.id)}`}
       >
         <ArtifactPreview artifact={artifact} />
@@ -110,6 +129,27 @@ function ArtifactCard({ artifact }: { artifact: ArtifactItem }) {
           <span>{updatedFormat.format(new Date(artifact.updatedAt))}</span>
         </div>
       </Link>
+      {artifact.status !== "archived" && (
+        <div className="flex items-center gap-1.5 border-border/40 border-t px-3.5 py-2">
+          <Button
+            disabled={busy}
+            onClick={handleOpen}
+            size="xs"
+            variant="secondary"
+          >
+            <ExternalLinkIcon className="size-3" />
+            Open
+          </Button>
+          <Button
+            disabled={busy}
+            onClick={handleOpenWith}
+            size="xs"
+            variant="ghost"
+          >
+            Open with…
+          </Button>
+        </div>
+      )}
     </li>
   );
 }
@@ -150,6 +190,7 @@ export function ArtifactExplorer() {
   const [params, setParams] = useSearchParams();
   const [creating, setCreating] = useState(false);
   const [knownTypes, setKnownTypes] = useState<readonly string[]>([]);
+  const opener = useArtifactOpener();
 
   const tab: StatusTab =
     params.get("status") === "archived" ? "archived" : "active";
@@ -376,7 +417,13 @@ export function ArtifactExplorer() {
             <>
               <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 {items.map((artifact) => (
-                  <ArtifactCard artifact={artifact} key={artifact.id} />
+                  <ArtifactCard
+                    artifact={artifact}
+                    busy={opener.state.step === "working"}
+                    key={artifact.id}
+                    onOpen={opener.open}
+                    onOpenWith={opener.openWith}
+                  />
                 ))}
               </ul>
               {listed.hasNextPage && (
@@ -403,6 +450,7 @@ export function ArtifactExplorer() {
       {creating && (
         <CreateArtifactDialog onClose={closeCreate} onCreated={handleCreated} />
       )}
+      <ArtifactOpenerDialog opener={opener} />
     </div>
   );
 }

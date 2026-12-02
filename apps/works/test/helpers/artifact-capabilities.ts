@@ -35,12 +35,25 @@ import { installedProcess } from "./installed-programs";
 import { publishStrict } from "./module-build";
 import type { composeTestWorks } from "./works";
 
+export const EDITOR_BINDING_CAPABILITY: ModuleCapabilityRequest = {
+  alias: "binding",
+  capability: "works.editors.binding",
+  reason: "Open the file selected by the host",
+  required: false,
+  version: 1,
+};
+
 export const ARTIFACT_CAPABILITY_NAMES = [
   "works.artifacts.read",
   "works.artifacts.save",
   "works.artifacts.create",
   "works.artifacts.watch",
   "works.artifacts.list",
+] as const;
+
+export const EDITOR_ARTIFACT_CAPABILITY_NAMES = [
+  "works.editors.binding",
+  ...ARTIFACT_CAPABILITY_NAMES,
 ] as const;
 
 const FULL_ARTIFACT_CAPABILITIES: readonly ModuleCapabilityRequest[] = [
@@ -341,8 +354,17 @@ export async function startComposedArtifactModule(
   options: {
     readonly approve?: readonly string[];
     readonly capabilities?: readonly ModuleCapabilityRequest[];
+    readonly editors?: readonly {
+      readonly mimeTypes: readonly string[];
+      readonly mode: "read" | "write";
+      readonly view: string;
+    }[];
     readonly runtimeInstanceId?: string;
     readonly settings?: Record<string, { readonly default: number }>;
+    readonly views?: Record<
+      string,
+      { readonly path: string; readonly title?: string }
+    >;
   } = {}
 ) {
   const capabilities = options.capabilities ?? FULL_ARTIFACT_CAPABILITIES;
@@ -353,7 +375,9 @@ export async function startComposedArtifactModule(
     "0.1.0",
     {
       capabilities: [...capabilities],
+      ...(options.editors === undefined ? {} : { editors: options.editors }),
       ...(options.settings === undefined ? {} : { settings: options.settings }),
+      ...(options.views === undefined ? {} : { views: options.views }),
     }
   );
   for (const capability of options.approve ?? []) {
@@ -448,13 +472,17 @@ export async function createBoundArtifactHarness(
   activeModules = env.modules;
   activeModuleArtifacts = env.artifacts;
 
+  const boundCapabilities: readonly ModuleCapabilityRequest[] = [
+    EDITOR_BINDING_CAPABILITY,
+    ...FULL_ARTIFACT_CAPABILITIES,
+  ];
   const startApp = async (
     name: string,
-    approve: readonly string[] = ARTIFACT_CAPABILITY_NAMES
+    approve: readonly string[] = EDITOR_ARTIFACT_CAPABILITY_NAMES
   ) => {
     const mod = await env.library.create(name);
     const version = await env.release(mod.id, "0.1.0", {
-      capabilities: [...FULL_ARTIFACT_CAPABILITIES],
+      capabilities: [...boundCapabilities],
     });
     for (const capability of approve) {
       await env.access.approve(mod.id, capability);
@@ -472,7 +500,11 @@ export async function createBoundArtifactHarness(
       installationId,
       runtimeInstanceId: runtimeInstanceIdSchema.parse(`runtime-${mod.id}`),
     };
-    const client = createArtifactClient(env.invocations, runtime);
+    const client = createArtifactClient(
+      env.invocations,
+      runtime,
+      boundCapabilities
+    );
     return { client, installationId, mod, runtime, session, version };
   };
 

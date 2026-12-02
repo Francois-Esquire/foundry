@@ -4,7 +4,14 @@ import type { Authorization } from "@foundry/authorization";
 import type { Driver } from "@foundry/sandbox";
 import { Models } from "@foundry.sh/marbles/lib";
 import type { RouterContext } from "./api/context";
+import { EditorBindings } from "./artifacts/bindings";
+import {
+  EditorPreferences,
+  openSqliteEditorPreferenceStore,
+} from "./artifacts/editor-preferences";
+import { discoverEditors } from "./artifacts/editors";
 import { openSqliteArtifactReceiptStore } from "./artifacts/gateway/receipts";
+import { EditorResolver } from "./artifacts/resolver";
 import { WorksArtifacts } from "./artifacts/service";
 import { openWorksArtifacts } from "./artifacts/store";
 import {
@@ -47,6 +54,7 @@ import {
   type ModuleRuntime,
   ModuleSessions,
 } from "./modules/runtime/controller";
+import { moduleInstallationId } from "./modules/runtime/installation";
 import { ProgramCalls } from "./modules/runtime/program-calls";
 import {
   createModuleRuntime,
@@ -79,6 +87,7 @@ interface WorksServices {
   readonly audit: ExecutionAudit;
   readonly authoring: ModuleAuthoring;
   readonly builds: ModuleBuilds;
+  readonly editors: EditorResolver;
   readonly moduleSettings: ModuleSettings;
   readonly modules: ModuleLibrary;
   readonly power: ModulePower;
@@ -220,6 +229,18 @@ async function composeOver(
   const artifactReceipts = await openSqliteArtifactReceiptStore({
     database: authority.database,
   });
+  const editorBindings = new EditorBindings();
+  teardown.add(0, {
+    shutdown: () => {
+      editorBindings.close();
+      return Promise.resolve();
+    },
+  });
+  const editorPreferences = new EditorPreferences({
+    store: await openSqliteEditorPreferenceStore({
+      database: authority.database,
+    }),
+  });
   const artifacts = new WorksArtifacts(artifactSubstrate);
 
   const workflows = new ModuleWorkflows({ execution, models: routes });
@@ -227,6 +248,7 @@ async function composeOver(
   const gateway = worksCapabilities({
     artifacts: {
       artifacts: artifactSubstrate,
+      bindings: editorBindings,
       execution,
       limits: (moduleId) => moduleSettings.artifactLimits(moduleId),
       moduleArtifacts: persistence.artifacts,
@@ -297,6 +319,7 @@ async function composeOver(
     root: moduleRoot,
     settings: moduleSettings,
     stopped: async (installationId) => {
+      editorBindings.stopped(moduleInstallationId(installationId));
       await workflows.stoppedInstallation(installationId);
     },
   });
@@ -312,6 +335,23 @@ async function composeOver(
   power.govern({
     live: (moduleId) => sandboxes.live().includes(moduleId),
     stop: (moduleId) => sandboxes.stop(moduleId),
+  });
+  power.govern({
+    stop: (moduleId) => {
+      editorBindings.invalidate(moduleInstallationId(moduleId));
+      return Promise.resolve();
+    },
+  });
+
+  const editors = new EditorResolver({
+    artifacts: artifactSubstrate,
+    bindings: editorBindings,
+    discover: discoverEditors({
+      library: modules,
+      power,
+      store: persistence.modules,
+    }),
+    preferences: editorPreferences,
   });
 
   const capabilities: readonly WorksCapability[] = [
@@ -361,6 +401,7 @@ async function composeOver(
     audit: new ExecutionAudit({ retention, runs: execution.runs }),
     authoring,
     builds,
+    editors,
     moduleSettings,
     modules,
     power,

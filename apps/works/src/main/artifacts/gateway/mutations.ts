@@ -8,6 +8,7 @@ import {
   StaleContentError,
 } from "@foundry/artifacts";
 import { toIsoString } from "@foundry/lib/time";
+import { moduleCapabilityAccessRequest } from "@foundry/modules";
 import {
   DEFAULT_MAXIMUM_FRAME_BYTES,
   ModuleGatewayError,
@@ -24,7 +25,7 @@ import {
   OBSERVATION,
   type WorksResults,
 } from "~/shared/observations";
-import { ARTIFACT_CAPABILITIES } from "./contract";
+import { ARTIFACT_CAPABILITIES, bindingOnly } from "./contract";
 import {
   ACCESS_REVOKED,
   type ArtifactCapabilityHost,
@@ -666,12 +667,12 @@ export class ArtifactMutations {
     return { kind: "refused", reason };
   }
 
-  #toCreateResult(
+  async #toCreateResult(
     receipt: StoredCreateReceipt,
     principal: ModulePrincipal,
     retried: boolean
-  ): CreateArtifactResult {
-    const binding = this.#openBinding(
+  ): Promise<CreateArtifactResult> {
+    const binding = await this.#openBinding(
       receipt.artifactId,
       receipt.contentId,
       receipt.path,
@@ -706,16 +707,32 @@ export class ArtifactMutations {
     };
   }
 
-  #openBinding(
+  async #openBinding(
     artifactId: ArtifactId,
     contentId: ContentId,
     entry: string,
     principal: ModulePrincipal
-  ): string | null {
-    const opened = this.#host.bindings?.open?.(
+  ): Promise<string | null> {
+    if (!this.#host.bindings?.open) {
+      return null;
+    }
+    const decision = await this.#host.modules.authorization.check(
+      moduleCapabilityAccessRequest({
+        capability: ARTIFACT_CAPABILITIES.binding,
+        constraintsDigest: bindingOnly(ARTIFACT_CAPABILITIES.binding).resolve(
+          null
+        ).digest,
+        installationId: principal.installationId,
+        version: 1,
+      })
+    );
+    if (decision.kind !== "allow") {
+      return null;
+    }
+    const opened = this.#host.bindings.open(
       { artifactId, contentId, entry, mode: "write" },
       principal
     );
-    return opened?.id ?? null;
+    return opened.id;
   }
 }

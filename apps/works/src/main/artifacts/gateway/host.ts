@@ -24,7 +24,7 @@ import type { WorksExecution } from "~/main/execution/contract";
 import { authorizeRuntimePermit } from "~/main/gateway/authority";
 import { denied } from "~/main/gateway/provider-kit";
 import type { ArtifactLimits } from "~/main/modules/settings";
-import { ARTIFACT_CAPABILITIES, listPolicy } from "./contract";
+import { ARTIFACT_CAPABILITIES, bindingOnly, listPolicy } from "./contract";
 import type { ArtifactReceiptStore } from "./receipts";
 
 export const ACCESS_REVOKED = "Access to this Artifact was revoked";
@@ -57,6 +57,11 @@ export interface ArtifactBindingResolver {
     },
     principal: ModulePrincipal
   ): ArtifactBinding;
+  refresh?(
+    principal: ModulePrincipal,
+    id: string,
+    contentId: ContentId
+  ): ArtifactBinding | null;
   resolve(principal: ModulePrincipal, id: string): ArtifactBinding | null;
 }
 
@@ -248,63 +253,89 @@ async function authorizeBroaderScope(
 }
 
 async function resolveBindingTarget(
-  host: Pick<ArtifactCapabilityHost, "artifacts" | "bindings">,
+  host: Pick<ArtifactCapabilityHost, "artifacts" | "bindings" | "modules">,
   principal: ModulePrincipal,
+  invocationId: string,
   bindingId: string,
   options: {
     readonly access: "read" | "write";
     readonly expectedContentId?: ContentId;
+    readonly signal?: AbortSignal;
   }
 ): Promise<ResolvedArtifactTarget> {
-  const binding = host.bindings?.resolve(principal, bindingId) ?? null;
-  if (binding === null || !binding.current() || binding.signal?.aborted) {
-    throw denied("This editor binding is not available");
-  }
-  if (options.access === "write") {
-    if (binding.mode !== "write") {
-      throw denied("This file was opened read-only");
-    }
-    if (
-      options.expectedContentId !== undefined &&
-      options.expectedContentId !== binding.contentId
-    ) {
-      throw new ModuleGatewayError(
-        "invalid-input",
-        "expectedContentId does not match the binding's contentId"
-      );
-    }
-  }
-  const artifact = await loadUserArtifact(host.artifacts, binding.artifactId);
-  if (artifact === null) {
-    throw denied("This file is no longer available");
-  }
-  const content =
-    artifact.contentId === binding.contentId
-      ? artifact.content
-      : await host.artifacts.getContent(binding.contentId);
-  if (content === null || content.artifactId !== artifact.id) {
-    throw denied("This file is no longer available");
-  }
-  const isActive = () => binding.current() && !binding.signal?.aborted;
-  if (!isActive()) {
-    throw denied("This editor binding was closed");
-  }
-  return {
-    artifactId: binding.artifactId,
-    assertActive() {
-      if (!isActive()) {
-        throw denied("This editor binding was closed");
-      }
+  const { permit: bindingPermit } = await authorizeRuntimePermit(
+    host.modules,
+    principal,
+    {
+      capability: ARTIFACT_CAPABILITIES.binding,
+      digest: bindingOnly(ARTIFACT_CAPABILITIES.binding).resolve(null).digest,
     },
-    contentId: content.id,
-    entry: entryOf(content, binding.entry),
-    entryPath: () => (isActive() ? binding.entry : null),
-    isActive,
-    kind: "binding",
-    path: binding.entry,
-    release: () => undefined,
-    ...(binding.signal === undefined ? {} : { signal: binding.signal }),
-  };
+    `${invocationId}:binding`,
+    options.signal
+  );
+  try {
+    const binding = host.bindings?.resolve(principal, bindingId) ?? null;
+    if (
+      binding === null ||
+      !binding.current() ||
+      binding.signal?.aborted ||
+      bindingPermit.signal.aborted
+    ) {
+      throw denied("This editor binding is not available");
+    }
+    if (options.access === "write") {
+      if (binding.mode !== "write") {
+        throw denied("This file was opened read-only");
+      }
+      if (
+        options.expectedContentId !== undefined &&
+        options.expectedContentId !== binding.contentId
+      ) {
+        throw new ModuleGatewayError(
+          "invalid-input",
+          "expectedContentId does not match the binding's contentId"
+        );
+      }
+    }
+    const artifact = await loadUserArtifact(host.artifacts, binding.artifactId);
+    if (artifact === null) {
+      throw denied("This file is no longer available");
+    }
+    const content =
+      artifact.contentId === binding.contentId
+        ? artifact.content
+        : await host.artifacts.getContent(binding.contentId);
+    if (content === null || content.artifactId !== artifact.id) {
+      throw denied("This file is no longer available");
+    }
+    const signal =
+      binding.signal === undefined
+        ? bindingPermit.signal
+        : AbortSignal.any([binding.signal, bindingPermit.signal]);
+    const isActive = () => binding.current() && !signal.aborted;
+    if (!isActive()) {
+      throw denied("This editor binding was closed");
+    }
+    return {
+      artifactId: binding.artifactId,
+      assertActive() {
+        if (!isActive()) {
+          throw denied("This editor binding was closed");
+        }
+      },
+      contentId: content.id,
+      entry: entryOf(content, binding.entry),
+      entryPath: () => (isActive() ? binding.entry : null),
+      isActive,
+      kind: "binding",
+      path: binding.entry,
+      release: () => bindingPermit.release(),
+      signal,
+    };
+  } catch (error) {
+    bindingPermit.release();
+    throw error;
+  }
 }
 
 async function resolveScopedTarget(
@@ -374,7 +405,13 @@ export function resolveTarget(
   }
 ): Promise<ResolvedArtifactTarget> {
   if (selector.binding !== undefined) {
-    return resolveBindingTarget(host, principal, selector.binding, options);
+    return resolveBindingTarget(
+      host,
+      principal,
+      invocationId,
+      selector.binding,
+      options
+    );
   }
   return resolveScopedTarget(
     host,
