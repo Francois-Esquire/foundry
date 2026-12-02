@@ -234,7 +234,7 @@ function linkTarget(file: string): string {
     } catch {
       return current;
     }
-    current = resolve(dirname(current), next);
+    current = resolve(canonicalDirectory(dirname(current)), next);
   }
   return current;
 }

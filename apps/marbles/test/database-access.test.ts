@@ -2,6 +2,7 @@ import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -434,6 +435,15 @@ describe("the canonical location of a database file", () => {
     );
     expect(canonicalDatabasePath(join(directoryLink, "absent.db"))).toBe(
       join(canonicalDatabasePath(real), "absent.db")
+    );
+
+    const nested = join(real, "nested");
+    mkdirSync(nested);
+    const nestedLink = join(links, "linked-nested");
+    symlinkSync(nested, nestedLink);
+    symlinkSync(join("..", "marbles.db"), join(nested, "upward.db"));
+    expect(canonicalDatabasePath(join(nestedLink, "upward.db"))).toBe(
+      canonical
     );
   });
 });

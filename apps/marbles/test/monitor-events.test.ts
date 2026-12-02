@@ -283,7 +283,19 @@ describe("observing monitor failures", () => {
       events: { changes: new ChangeRecorder("test"), kind: "integrated" },
       scope: "test",
     });
-    const records = customWorkspaceRecords();
+    const inner = customWorkspaceRecords();
+    let watching = 0;
+    const records: WorkspaceRecords = {
+      ...inner,
+      watch: (listener) => {
+        watching += 1;
+        const unwatch = inner.watch(listener);
+        return () => {
+          watching -= 1;
+          unwatch();
+        };
+      },
+    };
     onTestFinished(async () => {
       await triggers.close().catch(() => undefined);
       await records.close().catch(() => undefined);
@@ -297,6 +309,7 @@ describe("observing monitor failures", () => {
         triggers,
       })
     ).toThrow("different change log than workspace records");
+    expect(watching).toBe(0);
   });
 
   it("rejects standalone SQLite triggers opened on a different workspace database or scope", () => {

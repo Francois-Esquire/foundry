@@ -286,6 +286,16 @@ export class Engine {
     );
   }
 
+  #bindTriggerEventsOrUnwatch(print: (line: string) => void): () => void {
+    try {
+      return bindTriggerEvents(this.triggers, this.#records, print);
+    } catch (error) {
+      this.#unwatchRecords();
+      this.#unwatch();
+      throw error;
+    }
+  }
+
   constructor(options: EngineOptions) {
     const { models, root, sessions, workspaceId } = options;
     const { spawned, state } = Engine.persistence(options);
@@ -395,11 +405,7 @@ export class Engine {
       retention: options.changeRetention,
     });
     this.#unwatchRecords = this.#records.watch(() => this.#delivery.wake());
-    this.#unwatchTriggers = bindTriggerEvents(
-      this.triggers,
-      this.#records,
-      print
-    );
+    this.#unwatchTriggers = this.#bindTriggerEventsOrUnwatch(print);
     this.taskStore = this.#records.taskStore;
     const catalogue = options.workspaces;
     this.#askable = askable;
