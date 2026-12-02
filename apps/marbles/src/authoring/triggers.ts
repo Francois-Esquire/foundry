@@ -167,14 +167,14 @@ export interface MonitorBuilder {
   every(interval: string): MonitorBuilder;
   name(key: string): MonitorBuilder;
   request(init: MonitorRequest): MonitorBuilder;
-  runOnHttpError(enabled?: boolean): MonitorBuilder;
+  strict(enabled?: boolean): MonitorBuilder;
 }
 
 interface MonitorFields {
   readonly every: string;
   readonly key?: string;
   readonly request?: MonitorRequest;
-  readonly runOnHttpError?: boolean;
+  readonly strict?: boolean;
 }
 
 export function monitor(source: string): MonitorBuilder {
@@ -195,8 +195,8 @@ export function monitor(source: string): MonitorBuilder {
         key,
         label: source,
         ...(fields.request === undefined ? {} : { request: fields.request }),
-        ...(fields.runOnHttpError ? { runOnHttpError: true } : {}),
         source: spec,
+        ...(fields.strict ? { strict: true } : {}),
         trigger,
       };
       Object.defineProperty(record, MONITOR_META, {
@@ -229,13 +229,13 @@ export function monitor(source: string): MonitorBuilder {
       }
       return build({ ...fields, request: init });
     },
-    runOnHttpError(enabled = true) {
+    strict(enabled = true) {
       if (spec.kind !== "http") {
         throw new Error(
-          `monitor("${source}").runOnHttpError(): only an http or https source receives HTTP statuses`
+          `monitor("${source}").strict(): only an http or https source receives HTTP statuses`
         );
       }
-      return build({ ...fields, runOnHttpError: enabled });
+      return build({ ...fields, strict: enabled });
     },
   });
   return build({ every: DEFAULT_EVERY });

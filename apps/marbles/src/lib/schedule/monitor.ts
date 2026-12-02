@@ -24,7 +24,16 @@ import type { Log } from "~/lib/shared/log";
 
 export const monitorSpecSchema = z.discriminatedUnion("kind", [
   z.object({ glob: z.string().min(1), kind: z.literal("files") }),
-  z.object({ kind: z.literal("http"), url: z.string().url() }),
+  z.object({
+    kind: z.literal("http"),
+    strict: z
+      .boolean()
+      .optional()
+      .describe(
+        "When true, non-2xx HTTP statuses (other than 304) fail the poll without launching the target workflow; defaults to false (records the failure and still launches on response change)."
+      ),
+    url: z.string().url(),
+  }),
 ]);
 
 export type MonitorSpec = Readonly<z.infer<typeof monitorSpecSchema>>;
@@ -94,8 +103,8 @@ export interface DetectorOptions {
   readonly host?: () => MonitorHost;
   readonly log?: Log;
   readonly request?: MonitorRequest;
-  readonly runOnHttpError?: boolean;
   readonly signal?: AbortSignal;
+  readonly strict?: boolean;
 }
 
 interface Observation {
@@ -470,7 +479,7 @@ function httpErrorOf(url: string, response: Response): Error {
 }
 
 async function observeHttp(
-  spec: { readonly url: string },
+  spec: { readonly strict?: boolean; readonly url: string },
   previous: unknown,
   options: DetectorOptions,
   signal?: AbortSignal
@@ -489,7 +498,9 @@ async function observeHttp(
     };
   }
   const httpError = response.ok ? undefined : httpErrorOf(spec.url, response);
-  if (httpError !== undefined && !options.runOnHttpError) {
+  const strict = options.strict ?? spec.strict ?? false;
+  if (httpError !== undefined && strict) {
+    await response.body?.cancel().catch(() => undefined);
     throw httpError;
   }
   const bytes = new Uint8Array(await response.arrayBuffer());

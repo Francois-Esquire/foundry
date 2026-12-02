@@ -355,7 +355,7 @@ export class AutomationService {
     return {
       create_automation: tool({
         description:
-          "Create an idempotent persistent schedule or change monitor targeting a registered workflow. Calendar times use the host machine local timezone. HTTP monitoring requires host permission; file globs stay within the workspace.",
+          "Create an idempotent persistent schedule or change monitor targeting a registered workflow. Calendar times use the host machine local timezone. HTTP monitoring requires host permission; file globs stay within the workspace. On a non-2xx HTTP status (other than 304), an HTTP monitor records the poll failure and still launches its target when the response changes unless source.strict is true.",
         execute: async (input) => await this.create(input, owner),
         inputSchema: specSchema,
       }),
