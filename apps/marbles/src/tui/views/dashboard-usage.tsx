@@ -96,8 +96,7 @@ export function DashboardProviderUsage({
   readonly usage: ProviderUsageState;
   readonly wide: boolean;
 }) {
-  const { error, loading, query, refresh, report, selectedAccount, subTab } =
-    usage;
+  const { error, loading, refresh, report, selectedAccount, subTab } = usage;
   const handleRefresh = useCallback(() => {
     refresh(true);
   }, [refresh]);
@@ -106,7 +105,7 @@ export function DashboardProviderUsage({
   const chosen =
     accounts.find((account) => account.name === selectedAccount) ?? accounts[0];
   const detail = chosen ? providerAccountDetail(chosen) : undefined;
-  const prices = modelPriceRows(report?.prices ?? [], query);
+  const prices = modelPriceRows(report?.prices ?? []);
   const age = report ? formatAge(report.fetchedAt) : undefined;
 
   return (

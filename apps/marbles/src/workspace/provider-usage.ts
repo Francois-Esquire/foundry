@@ -224,7 +224,13 @@ function untrackedProviderSnapshots(
   existing: readonly AccountUsageSnapshot[],
   atIso: string
 ): readonly AccountUsageSnapshot[] {
-  const tracked = new Set(existing.map((account) => account.name));
+  const tracked = new Set<string>();
+  for (const account of existing) {
+    tracked.add(account.name);
+    if (account.provider !== undefined) {
+      tracked.add(account.provider);
+    }
+  }
   return models.providers
     .filter((provider) => !tracked.has(provider.id))
     .map((provider) => ({

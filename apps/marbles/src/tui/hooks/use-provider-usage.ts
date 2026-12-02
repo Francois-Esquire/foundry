@@ -10,12 +10,10 @@ export interface ProviderUsageState {
   readonly error?: string;
   readonly loading: boolean;
   readonly move: (by: number) => void;
-  readonly query: string;
   readonly refresh: (force?: boolean) => void;
   readonly report?: ProviderUsageReport;
   readonly selectAccount: (name: string) => void;
   readonly selectedAccount?: string;
-  readonly setQuery: (value: string) => void;
   readonly setSubTab: (tab: ProviderUsageSubTab) => void;
   readonly subTab: ProviderUsageSubTab;
   readonly toggleSubTab: () => void;
@@ -30,8 +28,8 @@ export function useProviderUsage(
   const [error, setError] = useState<string | undefined>();
   const [subTab, setSubTab] = useState<ProviderUsageSubTab>("accounts");
   const [selected, setSelected] = useState<string | undefined>();
-  const [query, setQuery] = useState("");
   const requestId = useRef(0);
+  const attemptedWhileActive = useRef(false);
 
   const refresh = useCallback(
     (force = false) => {
@@ -67,10 +65,15 @@ export function useProviderUsage(
   );
 
   useEffect(() => {
-    if (active && loader && report === undefined && !loading) {
+    if (!active) {
+      attemptedWhileActive.current = false;
+      return;
+    }
+    if (loader && !attemptedWhileActive.current) {
+      attemptedWhileActive.current = true;
       refresh(false);
     }
-  }, [active, loader, loading, refresh, report]);
+  }, [active, loader, refresh]);
 
   const move = useCallback(
     (by: number) => {
@@ -96,12 +99,10 @@ export function useProviderUsage(
     error,
     loading,
     move,
-    query,
     refresh,
     report,
     selectAccount: setSelected,
     selectedAccount: selected ?? report?.accounts[0]?.name,
-    setQuery,
     setSubTab,
     subTab,
     toggleSubTab,

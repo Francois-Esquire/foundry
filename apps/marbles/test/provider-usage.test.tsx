@@ -148,6 +148,15 @@ describe("provider usage cache and report", () => {
           vendor: "anthropic",
         },
       ]),
+      fakeProvider("openai", [
+        {
+          id: "gpt-5-mini",
+          kind: "text",
+          label: "GPT-5 mini",
+          modelId: "gpt-5-mini",
+          vendor: "openai",
+        },
+      ]),
       fakeProvider("pi", [
         {
           id: "gemini-2.5-pro",
@@ -194,8 +203,8 @@ describe("provider usage cache and report", () => {
 
     expect(pi?.unsupported).toContain("does not report");
 
-    // Verify model list prices
-    expect(first.prices).toHaveLength(2);
+    // Verify model list prices (openai matched by codex's provider id, so no duplicate untracked account)
+    expect(first.prices).toHaveLength(3);
     expect(first.prices[0]).toMatchObject({
       cachedInputPer1M: 0.3,
       cacheWritePer1M: 3.75,
@@ -353,6 +362,87 @@ describe("provider usage TUI formatting and dashboard view", () => {
     expect(filtered).toHaveLength(1);
     expect(filtered[0]?.input).toBe("$3.00");
     expect(filtered[0]?.output).toBe("$15.00");
+
+    // Sub-cent token rates stay distinct from $0
+    const tinyPrice = modelPriceRows([
+      {
+        cachedInputPer1M: 0.001,
+        inputPer1M: 0.005,
+        label: "Tiny",
+        modelId: "tiny",
+        outputPer1M: 0,
+        provider: "gateway",
+      },
+    ]);
+    expect(tinyPrice[0]?.cacheRead).toBe("$0.001");
+    expect(tinyPrice[0]?.input).toBe("$0.005");
+    expect(tinyPrice[0]?.output).toBe("$0");
+
+    // Credit-denominated consumption renders in detail pane
+    const creditDetail = providerAccountDetail({
+      at: "2026-12-01T12:00:00.000Z",
+      consumption: {
+        cachedInputTokens: 0,
+        cacheWriteTokens: 0,
+        chargeBasis: "reported",
+        chargeCredits: 25,
+        inputTokens: 1000,
+        outputTokens: 500,
+        reasoningTokens: 0,
+        since: "2026-11-24T12:00:00.000Z",
+        totalTokens: 1500,
+      },
+      modelWindows: [],
+      name: "credits-acct",
+    });
+    expect(creditDetail.consumption).toContainEqual({
+      key: "Charge",
+      value: "25 credits (reported)",
+    });
+  });
+
+  it("does not retry a failing query in a loop and rechecks when reopening the Usage tab", async () => {
+    let attempts = 0;
+    const onClose = () => undefined;
+    const onProviderUsage = () => {
+      attempts += 1;
+      return Promise.reject(new Error("daemon unavailable"));
+    };
+    const ui = await mount(
+      <DashboardView
+        onClose={onClose}
+        onProviderUsage={onProviderUsage}
+        snapshot={{
+          definitions: [],
+          feed: [],
+          mode: "live",
+          runs: [],
+          status: "Ready",
+          triggers: [],
+          workspace: "demo",
+        }}
+      />,
+      { height: 24, width: 100 }
+    );
+
+    await act(async () => {
+      ui.mockInput.pressKey("U", { shift: true });
+    });
+    const errorFrame = await frameWith(ui, "daemon unavailable");
+    expect(errorFrame).toContain("Provider usage query failed");
+    await flush(ui);
+    expect(attempts, "no auto-retry loop after failure").toBe(1);
+
+    // Leaving and reopening the Usage tab triggers one fresh check
+    await act(async () => {
+      ui.mockInput.pressKey("D", { shift: true });
+    });
+    await flush(ui);
+    await act(async () => {
+      ui.mockInput.pressKey("U", { shift: true });
+    });
+    await frameWith(ui, "daemon unavailable");
+    expect(attempts, "rechecked once on tab reopen").toBe(2);
   });
 
   it("opens the Usage tab, shows provider limits & details, switches to Model Prices, and refreshes on r", async () => {

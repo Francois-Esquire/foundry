@@ -89,7 +89,10 @@ function formatPricePer1M(amount: number | undefined): string {
   if (amount === 0) {
     return "$0";
   }
-  return amount < 1 ? `$${amount.toFixed(2)}` : `$${amount.toFixed(2)}`;
+  if (amount < 0.01) {
+    return `$${Number(amount.toFixed(4))}`;
+  }
+  return `$${amount.toFixed(2)}`;
 }
 
 export function formatTokenCount(count: number): string {
@@ -319,6 +322,12 @@ function consumptionFields(
     fields.push({
       key: "Charge",
       value: `${formatUsd(c.chargeUsd)}${basis}`,
+    });
+  } else if (c.chargeCredits !== undefined) {
+    const basis = c.chargeBasis ? ` (${c.chargeBasis})` : "";
+    fields.push({
+      key: "Charge",
+      value: `${String(c.chargeCredits)} credits${basis}`,
     });
   }
   return fields;
