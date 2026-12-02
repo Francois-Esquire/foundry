@@ -119,13 +119,16 @@ const WRITTEN: readonly unknown[] = [
 async function follow(runId: string, count: number): Promise<StreamState> {
   const reader = runOutputStream(root, runId).getReader();
   let state = EMPTY_STREAM;
-  for (let index = 0; index < count; index += 1) {
-    const { value } = await reader.read();
-    if (value) {
-      state = streamStep(state, value, "flow.draft");
+  try {
+    for (let index = 0; index < count; index += 1) {
+      const { value } = await reader.read();
+      if (value) {
+        state = streamStep(state, value, "flow.draft");
+      }
     }
+  } finally {
+    await reader.cancel();
   }
-  await reader.cancel();
   return state;
 }
 
@@ -217,8 +220,7 @@ it("keeps tool content out of the run output and shows it from the session", asy
     "vid-1",
     "web-1",
     "bash-1",
-  ]);
-  machine.close();
+  ]).finally(() => machine.close());
   expect(Object.keys(outputs).sort(), "what the session holds").toEqual([
     "gen-1",
     "shot-1",
@@ -297,12 +299,15 @@ function Probe({
   );
 }
 
-it("reads the content of settled tools only", async () => {
-  const source = vi.fn((_session: string, calls: readonly string[]) =>
-    Promise.resolve(
-      Object.fromEntries(calls.map((call) => [call, `out ${call}`]))
+it("reads the content of settled tools only, again until the session has it", async () => {
+  const source = vi
+    .fn((_session: string, calls: readonly string[]) =>
+      Promise.resolve<Record<string, unknown>>(
+        Object.fromEntries(calls.map((call) => [call, `out ${call}`]))
+      )
     )
-  );
+    .mockResolvedValueOnce({})
+    .mockRejectedValueOnce(new Error("busy"));
   const tool = (call: string, status: "running" | "complete"): ThreadItem => ({
     call,
     id: `a:${call}`,
@@ -321,10 +326,14 @@ it("reads the content of settled tools only", async () => {
       await flush(ui);
       expect(ui.captureCharFrame()).toContain("out 1");
     },
-    { timeout: 3000 }
+    { timeout: 8000 }
   );
-  expect(source.mock.calls).toEqual([["s1", ["1"]]]);
-});
+  expect(source.mock.calls).toEqual([
+    ["s1", ["1"]],
+    ["s1", ["1"]],
+    ["s1", ["1"]],
+  ]);
+}, 10_000);
 
 it("keeps the plain tail for output that is not a thread, and survives a part it cannot read", async () => {
   const dir = join(root, "workspace");

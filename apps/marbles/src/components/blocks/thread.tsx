@@ -29,7 +29,7 @@ export interface ThreadView {
 
 type Blocks = Omit<ThreadView, "items">;
 
-const SHOWN_ITEMS = 10;
+export const SHOWN_ITEMS = 10;
 const TEXT_LINES = 12;
 const TEXT_CHARS = 2400;
 const BLOCK_LINES = 6;

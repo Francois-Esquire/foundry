@@ -1,10 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import type { ThreadContent, ThreadItem } from "~/components/blocks/thread";
+import {
+  SHOWN_ITEMS,
+  type ThreadContent,
+  type ThreadItem,
+} from "~/components/blocks/thread";
 import { type ThreadBlock, threadBlocks } from "~/lib/runs/thread";
 import type { RunActions } from "../state/run-actions";
 
 const NO_CONTENT: ThreadContent = new Map();
 const SETTLE_MS = 1000;
+const RETRY_MS = 2000;
 
 interface Wanted {
   readonly call: string;
@@ -31,7 +36,9 @@ export function useThreadContent(
 ): ThreadContent {
   const [content, setContent] = useState(NO_CONTENT);
   const found = useRef(new Map<string, readonly ThreadBlock[]>());
-  const wanted = JSON.stringify(settledTools(items ?? []));
+  const wanted = JSON.stringify(
+    settledTools((items ?? []).slice(-SHOWN_ITEMS))
+  );
   useEffect(() => {
     found.current = new Map();
     setContent(NO_CONTENT);
@@ -41,36 +48,48 @@ export function useThreadContent(
   }, [runId]);
   useEffect(() => {
     const known = found.current;
-    const missing = (JSON.parse(wanted) as readonly Wanted[]).filter(
-      (tool) => !known.has(tool.id)
-    );
-    if (!source || missing.length === 0) {
+    const tools = JSON.parse(wanted) as readonly Wanted[];
+    const shown = new Set(tools.map((tool) => tool.id));
+    const hidden = [...known.keys()].filter((id) => !shown.has(id));
+    for (const id of hidden) {
+      known.delete(id);
+    }
+    if (hidden.length > 0) {
+      setContent(new Map(known));
+    }
+    if (!source || tools.every((tool) => known.has(tool.id))) {
       return;
     }
     let current = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const load = async () => {
-      for (const [session, tools] of Map.groupBy(
-        missing,
+      for (const [session, missing] of Map.groupBy(
+        tools.filter((tool) => !known.has(tool.id)),
         (tool) => tool.session
       )) {
         const outputs = await source(
           session,
-          tools.map((tool) => tool.call)
+          missing.map((tool) => tool.call)
         );
         if (!current) {
-          return;
+          return true;
         }
-        for (const tool of tools) {
+        for (const tool of missing) {
           if (Object.hasOwn(outputs, tool.call)) {
             known.set(tool.id, threadBlocks(outputs[tool.call]));
           }
         }
       }
       setContent(new Map(known));
+      return tools.every((tool) => known.has(tool.id));
     };
-    const timer = setTimeout(() => {
-      load().catch(() => undefined);
-    }, SETTLE_MS);
+    const attempt = async () => {
+      const complete = await load().catch(() => false);
+      if (current && live && !complete) {
+        timer = setTimeout(attempt, RETRY_MS);
+      }
+    };
+    timer = setTimeout(attempt, SETTLE_MS);
     return () => {
       current = false;
       clearTimeout(timer);
