@@ -43,6 +43,7 @@ try {
       id: factId,
       type: "tasks.changed",
     },
+    fromPosition: 1,
     fromWorkspace: from,
     origin: {
       position: 1,

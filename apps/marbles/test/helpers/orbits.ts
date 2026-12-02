@@ -13,11 +13,13 @@ import { ChangeRecorder } from "~/database/changes";
 import type { MarblesDatabase } from "~/database/open";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseOrbits } from "~/database/orbits";
+import { marblesPropagations } from "~/database/tables";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
 import { WorkspaceRegistry } from "~/database/workspaces";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { stateDatabase } from "~/layout";
 import type { Engine } from "~/lib/engine";
+import { retainedPropagations } from "~/lib/events/log";
 import type { ObserveContext, Orbits } from "~/lib/events/orbit";
 import { MemoryOrbits } from "~/lib/events/orbit";
 import type { WorkspaceRecords } from "~/lib/events/records";
@@ -33,10 +35,17 @@ interface OrbitWorkspace {
   readonly tasks: Tasks;
 }
 
+interface PropagationKeyRow {
+  readonly originPosition: number;
+  readonly originScope: string;
+  readonly scope: string;
+}
+
 export interface OrbitWorld {
   close(): Promise<void>;
   createWorkspace(root: string): Promise<OrbitWorkspace>;
   readonly orbits: Orbits;
+  propagationKeys(): Promise<readonly PropagationKeyRow[]>;
   scratchDir(prefix: string): string;
   readonly stateRoot?: string;
 }
@@ -91,6 +100,15 @@ function createTempTracker(): {
   };
 }
 
+function sortKeys(keys: readonly PropagationKeyRow[]): PropagationKeyRow[] {
+  return [...keys].sort(
+    (left, right) =>
+      left.scope.localeCompare(right.scope) ||
+      left.originScope.localeCompare(right.originScope) ||
+      left.originPosition - right.originPosition
+  );
+}
+
 export async function createDatabaseOrbitWorld(): Promise<OrbitWorld> {
   const temps = createTempTracker();
   const stateRoot = temps.scratchDir("marbles-orbits-state-");
@@ -141,6 +159,16 @@ export async function createDatabaseOrbitWorld(): Promise<OrbitWorld> {
       };
     },
     orbits,
+    async propagationKeys() {
+      const rows = await opened.database.select().from(marblesPropagations);
+      return sortKeys(
+        rows.map((row) => ({
+          originPosition: row.originPosition,
+          originScope: row.originScope,
+          scope: row.scope,
+        }))
+      );
+    },
     scratchDir: temps.scratchDir,
     stateRoot,
   };
@@ -150,6 +178,10 @@ export function createMemoryOrbitWorld(): Promise<OrbitWorld> {
   const temps = createTempTracker();
   const orbits = new MemoryOrbits();
   const engines: Engine[] = [];
+  const workspaces: {
+    readonly id: string;
+    readonly records: WorkspaceRecords;
+  }[] = [];
   let counter = 0;
 
   return Promise.resolve({
@@ -162,6 +194,7 @@ export function createMemoryOrbitWorld(): Promise<OrbitWorld> {
       const id = `mem-ws-${String(counter)}`;
       const records = new MemoryWorkspaceRecords({ workspaceId: id });
       orbits.register({ id, root }, records.log);
+      workspaces.push({ id, records });
       const engine = testEngine({
         orbits,
         print: () => undefined,
@@ -179,6 +212,16 @@ export function createMemoryOrbitWorld(): Promise<OrbitWorld> {
       });
     },
     orbits,
+    propagationKeys() {
+      const keys = workspaces.flatMap(({ id, records }) =>
+        retainedPropagations(records.log).map((entry) => ({
+          originPosition: entry.originPosition,
+          originScope: entry.originScope,
+          scope: id,
+        }))
+      );
+      return Promise.resolve(sortKeys(keys));
+    },
     scratchDir: temps.scratchDir,
   });
 }

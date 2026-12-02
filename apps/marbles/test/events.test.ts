@@ -624,17 +624,12 @@ function logOf(records: WorkspaceRecords): WorkspaceRecords["log"] {
     compact: (bound) => log.compact(bound),
     declare: (key, now, from) => log.declare(key, now, from),
     fail: (key, failure) => log.fail(key, failure),
-    ...(log.hasInnerListener === undefined
-      ? {}
-      : {
-          hasInnerListener: (source) =>
-            log.hasInnerListener?.(source) ?? Promise.resolve(false),
-        }),
     head: () => log.head(),
     move: (key, move) => log.move(key, move),
     observers: () => log.observers(),
+    propagate: (input) => log.propagate(input),
     read: (query) => log.read(query),
-    recordPropagated: (input) => log.recordPropagated(input),
+    setRetention: (retention) => log.setRetention(retention),
     unstick: (key) => log.unstick(key),
   };
 }
