@@ -500,3 +500,81 @@ it("redacts secrets, preserves durable sandbox activities across crash recovery 
     "scoped load keeps active and displayed-run activities"
   ).toBe(true);
 });
+
+it("remembers loaded run ids and active scope instead of requerying on every refresh", async () => {
+  const queries: Array<{
+    readonly includeActive?: boolean;
+    readonly runIds?: readonly string[];
+  }> = [];
+  const storeRecords: ActivityRecord[] = [
+    { event, source: { ...source, runId: "run-1" } },
+    {
+      event: { ...event, id: "child-2", status: "complete" },
+      source: { ...source, runId: "run-2" },
+    },
+  ];
+  const host = new HarnessActivities({
+    store: {
+      load: async (query) => {
+        queries.push(query ?? {});
+        const runIds = new Set(query?.runIds ?? []);
+        return storeRecords.filter(
+          (item) =>
+            runIds.has(item.source.runId) ||
+            (query?.includeActive === true &&
+              (item.event.status === "running" ||
+                item.event.status === "waiting"))
+        );
+      },
+      put: () => Promise.resolve(),
+    },
+  });
+
+  await host.load({ includeActive: true, runIds: ["run-1"] });
+  await host.load({ includeActive: true, runIds: ["run-1"] });
+  await host.load({ includeActive: true, runIds: ["run-1", "run-2"] });
+  await host.load({ runIds: ["run-1", "run-2"] });
+
+  expect(queries, "queries only unseen runs and loads active once").toEqual([
+    { includeActive: true, runIds: ["run-1"] },
+    { runIds: ["run-2"] },
+  ]);
+  expect(host.list(), "both runs loaded").toHaveLength(2);
+});
+
+it("updates indexed status and runId columns when higher revisions settle an activity", async () => {
+  const root = await mkdtemp(join(tmpdir(), "marbles-activities-index-"));
+  roots.push(root);
+  const opened = await initializeDatabase(join(root, "marbles.db"));
+  onTestFinished(() => opened.close());
+  const store = new DatabaseActivityStore({
+    database: opened.database,
+    scope: "ws",
+  });
+
+  await store.put("k-1", { event, source });
+  expect(
+    await store.load({ includeActive: true }),
+    "active before finish"
+  ).toHaveLength(1);
+
+  await store.put("k-1", {
+    event: {
+      ...event,
+      actions: [],
+      endedAt: Date.now(),
+      revision: 2,
+      status: "complete",
+      stop: { available: false, reason: "Activity has already ended." },
+    },
+    source,
+  });
+  expect(
+    await store.load({ includeActive: true }),
+    "no longer active after finish"
+  ).toHaveLength(0);
+  expect(
+    await store.load({ runIds: [source.runId] }),
+    "still indexed by runId"
+  ).toHaveLength(1);
+});

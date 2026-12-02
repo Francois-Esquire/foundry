@@ -813,4 +813,219 @@ describe("Claude Code native activities", () => {
       },
     ]);
   });
+
+  it("keeps a background shell completed without run_id finished when a stale ordered frame arrives", async () => {
+    const observations: {
+      readonly activity: HarnessActivity;
+      readonly options?: HarnessActivityObservationOptions;
+    }[] = [];
+    const { driver } = scripted(async (settings) => {
+      await postToolUse<BashInput, BashOutput>(
+        settings,
+        "Bash",
+        {
+          command: "bun run build",
+          description: "Background build",
+          run_in_background: true,
+        },
+        {
+          backgroundTaskId: "shell-1",
+          interrupted: false,
+          stderr: "",
+          stdout: "",
+        }
+      );
+      await settings.onSdkMessage?.({
+        output_file: "/tmp/shell-1",
+        session_id: "sdk-shell",
+        status: "completed",
+        subtype: "task_notification",
+        summary: "Build finished",
+        task_id: "shell-1",
+        type: "system",
+        uuid: UUID,
+      });
+      await settings.onSdkMessage?.({
+        description: "Stale build progress",
+        run_id: "run-001",
+        session_id: "sdk-shell",
+        subtype: "task_progress",
+        task_id: "shell-1",
+        type: "system",
+        usage: { duration_ms: 10, tool_uses: 1, total_tokens: 10 },
+        uuid: UUID,
+      });
+      await settings.onSdkMessage?.({
+        session_id: "sdk-shell",
+        subtype: "background_tasks_changed",
+        tasks: [
+          {
+            description: "Stale build snapshot",
+            run_id: "run-001",
+            task_id: "shell-1",
+            task_type: "local_bash",
+          },
+        ],
+        type: "system",
+        uuid: UUID,
+      });
+      return [{ delta: "ok", id: "t-1", type: "text-delta" }];
+    });
+
+    const stream = await driver.run(
+      runOptions({
+        onActivity: async (activity, options) => {
+          observations.push({ activity, options });
+        },
+        sessionId: "session-shell",
+      })
+    );
+    await collect(stream);
+
+    expect(
+      observations.map(({ activity }) => ({
+        endedAt: activity.endedAt !== undefined,
+        status: activity.status,
+      })),
+      "shell starts, completes, and ignores later ordered progress and snapshot frames"
+    ).toEqual([
+      { endedAt: false, status: "running" },
+      { endedAt: true, status: "complete" },
+    ]);
+  });
+
+  it("ends an already published task when a later frame marks it ambient, with or without population membership", async () => {
+    const observations: {
+      readonly activity: HarnessActivity;
+      readonly options?: HarnessActivityObservationOptions;
+    }[] = [];
+    const { driver } = scripted(async (settings) => {
+      await settings.onSdkMessage?.({
+        description: "Background task turning ambient",
+        is_backgrounded: true,
+        run_id: "run-bg-1",
+        session_id: "sdk-amb",
+        subtype: "task_started",
+        task_id: "bg-turn-amb",
+        task_type: "local_bash",
+        type: "system",
+        uuid: UUID,
+      });
+      await settings.onSdkMessage?.({
+        session_id: "sdk-amb",
+        subtype: "background_tasks_changed",
+        tasks: [
+          {
+            ambient: true,
+            description: "Background task turning ambient",
+            run_id: "run-bg-1",
+            task_id: "bg-turn-amb",
+            task_type: "local_bash",
+          },
+        ],
+        type: "system",
+        uuid: UUID,
+      });
+      await settings.onSdkMessage?.({
+        description: "Suppressed background progress",
+        run_id: "run-bg-2",
+        session_id: "sdk-amb",
+        subtype: "task_progress",
+        task_id: "bg-turn-amb",
+        type: "system",
+        usage: { duration_ms: 5, tool_uses: 1, total_tokens: 5 },
+        uuid: UUID,
+      });
+
+      await settings.onSdkMessage?.({
+        description: "Foreground task turning ambient",
+        is_backgrounded: false,
+        run_id: "run-fg-1",
+        session_id: "sdk-amb",
+        subtype: "task_started",
+        task_id: "fg-turn-amb",
+        task_type: "local_agent",
+        type: "system",
+        uuid: UUID,
+      });
+      await settings.onSdkMessage?.({
+        ambient: true,
+        output_file: "/tmp/fg-turn-amb",
+        run_id: "run-fg-1",
+        session_id: "sdk-amb",
+        status: "completed",
+        subtype: "task_notification",
+        summary: "Now ambient",
+        task_id: "fg-turn-amb",
+        type: "system",
+        uuid: UUID,
+      });
+      await settings.onSdkMessage?.({
+        description: "Suppressed foreground progress",
+        run_id: "run-fg-2",
+        session_id: "sdk-amb",
+        subtype: "task_progress",
+        task_id: "fg-turn-amb",
+        type: "system",
+        usage: { duration_ms: 5, tool_uses: 1, total_tokens: 5 },
+        uuid: UUID,
+      });
+      return [{ delta: "ok", id: "t-1", type: "text-delta" }];
+    });
+
+    const stream = await driver.run(
+      runOptions({
+        onActivity: async (activity, options) => {
+          observations.push({ activity, options });
+        },
+        sessionId: "session-amb",
+      })
+    );
+    await collect(stream);
+
+    const statesFor = (nativeId: string) =>
+      observations
+        .filter((entry) => entry.activity.nativeId === nativeId)
+        .map(({ activity }) => ({
+          actions: activity.actions,
+          endedAt: activity.endedAt !== undefined,
+          status: activity.status,
+          stop: activity.stop,
+        }));
+
+    expect(
+      statesFor("bg-turn-amb"),
+      "background task ends terminally when marked ambient and suppresses later frames"
+    ).toEqual([
+      {
+        actions: ["stop"],
+        endedAt: false,
+        status: "running",
+        stop: { available: true },
+      },
+      {
+        actions: [],
+        endedAt: true,
+        status: "cancelled",
+        stop: { available: false, reason: "Activity has already ended." },
+      },
+    ]);
+    expect(
+      statesFor("fg-turn-amb"),
+      "foreground task without population ends terminally when marked ambient and suppresses later frames"
+    ).toEqual([
+      {
+        actions: ["stop"],
+        endedAt: false,
+        status: "running",
+        stop: { available: true },
+      },
+      {
+        actions: [],
+        endedAt: true,
+        status: "cancelled",
+        stop: { available: false, reason: "Activity has already ended." },
+      },
+    ]);
+  });
 });

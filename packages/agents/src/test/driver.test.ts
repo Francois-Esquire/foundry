@@ -30,6 +30,7 @@ import {
   createHarnessActivityRecorder,
   createHarnessPermission,
   createHarnessQuestionTool,
+  redactHarnessDetail,
   redactHarnessSummary,
   reduceHarnessActivities,
   resolveHarnessApproval,
@@ -2000,6 +2001,380 @@ describe("harness permission", () => {
     expect(shellSecrets, "keeps unrelated monkey assignment").toContain(
       "monkey=banana"
     );
+  });
+
+  it.each<readonly [string, string, string]>([
+    [
+      "quoted authorization header",
+      '-H "Authorization: Bearer bearer-header-secret"',
+      '-H "Authorization: [redacted]"',
+    ],
+    [
+      "quoted proxy authorization header",
+      "-H 'Proxy-Authorization: Basic cHJveHk6c2VjcmV0'",
+      "-H 'Proxy-Authorization: [redacted]'",
+    ],
+    [
+      "unquoted authorization header",
+      "Authorization: Bearer tok-unquoted-123",
+      "Authorization: [redacted]",
+    ],
+    [
+      "standalone bearer scheme",
+      "use Bearer standalone-bearer-token for api",
+      "use Bearer [redacted] for api",
+    ],
+    [
+      "quoted cookie header",
+      "-H 'Cookie: a=1; b=2'",
+      "-H 'Cookie: [redacted]'",
+    ],
+    [
+      "quoted set-cookie header",
+      '-H "Set-Cookie: sid=secret-val; Path=/; HttpOnly"',
+      '-H "Set-Cookie: [redacted]"',
+    ],
+    ["unquoted cookie header", "Cookie: sid=abc", "Cookie: [redacted]"],
+    [
+      "unquoted multi-pair cookie header",
+      "Cookie: a=1; b=secret-2\nHost: example.com",
+      "Cookie: [redacted]\nHost: example.com",
+    ],
+    [
+      "unquoted set-cookie header with attributes",
+      "Set-Cookie: sid=abc; Expires=Wed, 21 Oct 2015 07:28:00 GMT; Path=/; HttpOnly; Secure",
+      "Set-Cookie: [redacted]",
+    ],
+    [
+      "curl --cookie quoted string",
+      'curl --cookie "sid=abc" https://example.com',
+      "curl --cookie [redacted] https://example.com",
+    ],
+    [
+      "curl --cookie equals string",
+      "curl --cookie='a=1; b=2' https://example.com",
+      "curl --cookie=[redacted] https://example.com",
+    ],
+    [
+      "curl -b unquoted string",
+      "curl -b sid=abc https://example.com",
+      "curl -b [redacted] https://example.com",
+    ],
+    [
+      "curl -b quoted multi-cookie string",
+      'curl -b "a=1; b=2" https://example.com',
+      "curl -b [redacted] https://example.com",
+    ],
+    [
+      "curl -b cookie file path preserved",
+      "curl -b /tmp/cookies.txt https://example.com",
+      "curl -b /tmp/cookies.txt https://example.com",
+    ],
+    [
+      "curl --cookie file path preserved",
+      "curl --cookie ./cookies.jar https://example.com",
+      "curl --cookie ./cookies.jar https://example.com",
+    ],
+    [
+      "git checkout -b branch preserved",
+      "git checkout -b feat/new-branch",
+      "git checkout -b feat/new-branch",
+    ],
+    [
+      "postgres URL user and password",
+      "psql postgres://app:secret@db/prod",
+      "psql postgres://[redacted]@db/prod",
+    ],
+    [
+      "mysql URL user and password",
+      "mysql://root:s3cr3t@127.0.0.1:3306/app",
+      "mysql://[redacted]@127.0.0.1:3306/app",
+    ],
+    [
+      "redis URL password-only empty user",
+      "redis://:pw@host:6379/0",
+      "redis://[redacted]@host:6379/0",
+    ],
+    [
+      "amqp URL credentials",
+      "amqp://guest:rabbitpw@broker.internal/vhost",
+      "amqp://[redacted]@broker.internal/vhost",
+    ],
+    [
+      "https URL token-only userinfo",
+      "git clone https://ghp_xxx@github.com/org/repo",
+      "git clone https://[redacted]@github.com/org/repo",
+    ],
+    [
+      "URL password containing @",
+      "https://user:pa@ss@example.com/api",
+      "https://[redacted]@example.com/api",
+    ],
+    [
+      "URL password containing multiple @ before query",
+      "https://user:p@a@s@example.com?owner=dev@example.com",
+      "https://[redacted]@example.com?owner=dev@example.com",
+    ],
+    [
+      "plain URL with @ in path preserved",
+      "https://example.com/@scope/pkg",
+      "https://example.com/@scope/pkg",
+    ],
+    [
+      "plain URL with @ in query preserved",
+      "https://example.com/users?email=ops@example.com",
+      "https://example.com/users?email=ops@example.com",
+    ],
+    [
+      "scp-style git URL without scheme preserved",
+      "git clone git@github.com:org/repo.git",
+      "git clone git@github.com:org/repo.git",
+    ],
+    [
+      "user password flag",
+      "curl -u admin:supersecret https://example.com",
+      "curl -u [redacted] https://example.com",
+    ],
+    [
+      "secret flag",
+      "deploy --token tok-flag-secret --password 'pass space secret'",
+      "deploy --token [redacted] --password [redacted]",
+    ],
+    [
+      "secret environment assignment",
+      "OPENAI_API_KEY=sk-proj-secret123 GITHUB_TOKEN=ghp_secret456",
+      "OPENAI_API_KEY=[redacted] GITHUB_TOKEN=[redacted]",
+    ],
+    [
+      "non-secret PWD and monkey assignments preserved",
+      "PWD=/workspace monkey=banana https://example.com/plain",
+      "PWD=/workspace monkey=banana https://example.com/plain",
+    ],
+  ])("redacts %s", (_label, input, expected) => {
+    expect(redactHarnessDetail(input, Number.POSITIVE_INFINITY)).toBe(expected);
+  });
+
+  it("persists redacted command and prompt through the activity recorder without leaking secrets", async () => {
+    const store = new MemorySessionStore();
+    await new Sessions({ store }).createSession({ id: "sess-redact-act" });
+    const record = createHarnessActivityRecorder({
+      agentId: "agent-1",
+      harness: "native",
+      sessionId: "sess-redact-act",
+      store,
+    });
+    const command = [
+      "OPENAI_API_KEY=sk-live-secret",
+      "psql postgres://app:pg-secret@db/prod",
+      "redis-cli -u redis://:redis-pw@cache:6379",
+      "git clone https://ghp_token_secret@github.com/org/repo",
+      "curl https://user:pa@ss-secret@example.com/v1",
+      "-H 'Authorization: Bearer bearer-secret'",
+      "-H 'Cookie: sid=cookie-header-secret; b=pair-secret'",
+      '--cookie "sid=cookie-flag-secret"',
+      "-b sid=short-cookie-secret",
+      "--token cli-token-secret",
+    ].join(" && ");
+    const prompt = [
+      "Cookie: sid=prompt-cookie-secret",
+      "Set-Cookie: sid=set-cookie-secret; Path=/; HttpOnly",
+      "amqp://guest:amqp-secret@mq/vhost",
+    ].join("\n");
+
+    await record({
+      command,
+      id: "act-redact",
+      kind: "task",
+      lifetime: "session",
+      prompt,
+      status: "running",
+      title: "Secret check",
+    });
+
+    const [persisted] = await activitiesOf(store, "sess-redact-act");
+    const serialized = JSON.stringify(persisted);
+    for (const leaked of [
+      "sk-live-secret",
+      "pg-secret",
+      "redis-pw",
+      "ghp_token_secret",
+      "pa@ss-secret",
+      "bearer-secret",
+      "cookie-header-secret",
+      "pair-secret",
+      "cookie-flag-secret",
+      "short-cookie-secret",
+      "cli-token-secret",
+      "prompt-cookie-secret",
+      "set-cookie-secret",
+      "amqp-secret",
+    ]) {
+      expect(serialized, `persisted event redacts ${leaked}`).not.toContain(
+        leaked
+      );
+    }
+  });
+
+  it("keeps finished tasks without prior execution order closed on late ordered frames and restores persisted order across recreated recorders", async () => {
+    const db = await sqlite.open();
+    const store1 = new SqliteSessionStore({ database: db, scope: "ws" });
+    await new Sessions({ store: store1 }).createSession({
+      id: "sess-order-restart",
+    });
+    let now = 1000;
+    const clock = () => {
+      now += 100;
+      return now;
+    };
+    const recorder1 = createHarnessActivityRecorder({
+      agentId: "agent-1",
+      clock,
+      harness: "native",
+      sessionId: "sess-order-restart",
+      store: store1,
+    });
+
+    await recorder1({
+      command: "npm test",
+      id: "bg-shell",
+      kind: "task",
+      lifetime: "session",
+      status: "running",
+      stop: { available: true },
+      title: "Background shell",
+    });
+    await recorder1({
+      id: "bg-shell",
+      kind: "task",
+      lifetime: "session",
+      status: "complete",
+      title: "Background shell",
+    });
+    const lateShell = await recorder1(
+      {
+        id: "bg-shell",
+        kind: "task",
+        lifetime: "session",
+        status: "running",
+        stop: { available: true },
+        summary: "Stale progress with order",
+        title: "Background shell",
+      },
+      { executionOrder: "run-001", population: "background-tasks" }
+    );
+    expect(
+      lateShell,
+      "late ordered progress dropped on finished shell"
+    ).toBeUndefined();
+
+    await recorder1(
+      {
+        id: "resumable-task",
+        kind: "subagent",
+        lifetime: "session",
+        status: "running",
+        stop: { available: true },
+        title: "Resumable worker",
+      },
+      { executionOrder: "run-001", population: "background-tasks" }
+    );
+    await recorder1(
+      {
+        id: "resumable-task",
+        kind: "subagent",
+        lifetime: "session",
+        status: "complete",
+        title: "Resumable worker",
+      },
+      { executionOrder: "run-001" }
+    );
+
+    const store2 = new SqliteSessionStore({ database: db, scope: "ws" });
+    const recorder2 = createHarnessActivityRecorder({
+      agentId: "agent-1",
+      clock,
+      harness: "native",
+      sessionId: "sess-order-restart",
+      store: store2,
+    });
+
+    const staleSameRun = await recorder2(
+      {
+        id: "resumable-task",
+        kind: "subagent",
+        lifetime: "session",
+        status: "running",
+        stop: { available: true },
+        summary: "Stale run-001 after restart",
+        title: "Resumable worker",
+      },
+      { executionOrder: "run-001" }
+    );
+    expect(
+      staleSameRun,
+      "same-run frame after restart dropped"
+    ).toBeUndefined();
+
+    const staleEarlierRun = await recorder2(
+      {
+        id: "resumable-task",
+        kind: "subagent",
+        lifetime: "session",
+        status: "running",
+        stop: { available: true },
+        summary: "Stale run-000 after restart",
+        title: "Resumable worker",
+      },
+      { executionOrder: "run-000" }
+    );
+    expect(
+      staleEarlierRun,
+      "older-run frame after restart dropped"
+    ).toBeUndefined();
+
+    const reopened = await recorder2(
+      {
+        id: "resumable-task",
+        kind: "subagent",
+        lifetime: "session",
+        status: "running",
+        stop: { available: true },
+        summary: "Resumed run-002 after restart",
+        title: "Resumable worker",
+      },
+      { executionOrder: "run-002", population: "background-tasks" }
+    );
+    expect(
+      reopened,
+      "strictly newer order reopens after restart"
+    ).toMatchObject({
+      actions: ["stop"],
+      revision: 3,
+      status: "running",
+      stop: { available: true },
+      summary: "Resumed run-002 after restart",
+    });
+    expect(reopened?.endedAt, "endedAt cleared on reopen").toBeUndefined();
+    expect(
+      reopened !== undefined && "executionOrder" in reopened,
+      "HarnessActivityEvent omits executionOrder"
+    ).toBe(false);
+
+    const reduced = await activitiesOf(store2, "sess-order-restart");
+    expect(
+      reduced.find((item) => item.id === "bg-shell"),
+      "background shell remains complete"
+    ).toMatchObject({
+      revision: 2,
+      status: "complete",
+    });
+    expect(
+      reduced.find((item) => item.id === "resumable-task"),
+      "resumed task is active at rev 3"
+    ).toMatchObject({
+      revision: 3,
+      status: "running",
+    });
   });
 
   it("caps activity command and prompt with a visible truncation marker, reopens newer executions, and reconciles scoped snapshots", async () => {
