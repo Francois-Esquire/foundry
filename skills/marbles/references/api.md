@@ -343,6 +343,10 @@ export const periodic = schedule(deploy({}, { env: "staging" })).every("30m");
 
 ### `monitor`
 
+HTTP monitors treat `304 Not Modified` as no change and fail the poll on any
+other non-2xx status by default; add `.runOnHttpError()` to still run `.do()`
+on error statuses while keeping the failure recorded until a good poll.
+
 ```ts
 // File glob monitor (relative to workspace root)
 export const docsWatch = monitor("docs/**/*.md")
@@ -352,7 +356,6 @@ export const docsWatch = monitor("docs/**/*.md")
     if (files?.modified.length) return release(); // returning a childless locked node launches it
   });
 
-// HTTP monitor (non-2xx statuses fail the poll by default; add .runOnHttpError() to still run .do() on error statuses while keeping the failure visible)
 export const apiWatch = monitor("https://status.example.com/health")
   .name("api-health")
   .request(async () => ({ headers: { Authorization: `Bearer ${process.env.TOKEN}` } }))

@@ -720,14 +720,18 @@ monitor("https://tracker.example.com/latest")
 - **`.request(init)`** is for an HTTP source only (a glob throws at load):
   a `RequestInit` without `signal`, or a function returning one, sync or
   async, called at every poll. It is never part of the key, the stored
-  state, `list`, or the feed. Any non-2xx HTTP status or network error fails
+  state, `list`, or the feed. `304 Not Modified` is treated as no change and
+  is not a failure. Any other non-2xx HTTP status or network error fails
   the poll, keeps the last good state, and records the failure on the monitor
   (`401` and `403` include a credentials hint and never log what was sent).
 - **`.runOnHttpError(enabled?)`** is for an HTTP source only (a glob throws at
-  load; defaults to `true`). When enabled, a non-2xx HTTP status still delivers
-  the change with its real `status` and `response` to `.do(fn)` (and launches
-  any locked node it returns), while still failing the poll and recording the
-  `poll` failure on the monitor until a `2xx` response succeeds.
+  load; defaults to `true`). When enabled, a non-2xx HTTP status (other than
+  `304 Not Modified`) still delivers the change with its real `status` and
+  `response` to `.do(fn)` (and launches any locked node it returns). When the
+  handler succeeds, the stored observation advances to that error response
+  before the poll fails, so an unchanged error response does not re-run the
+  handler and the next `2xx` response is a change; the `poll` failure stays
+  recorded on the monitor until a `2xx` (or `304`) poll succeeds.
 - **A handler that returns a locked node starts it**, attributed to the
   monitor: `ship({}, { task })` or `nightly({})`. Return a childless lock of a
   named definition. A bare definition is ignored; `undefined` launches
