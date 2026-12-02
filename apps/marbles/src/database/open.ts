@@ -4,9 +4,10 @@ import {
   existsSync,
   mkdirSync,
   openSync,
+  realpathSync,
   statSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { holdsLock } from "@foundry/lib/node/file-lock";
 import { Tasks } from "@foundry/tasks";
@@ -17,7 +18,12 @@ import { desc, eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/libsql";
 import { DatabaseAutomationStore } from "~/database/automations";
 import { asBusy, busyError } from "~/database/busy";
-import { ChangeRecorder, counterOf, readObservers } from "~/database/changes";
+import {
+  ChangeRecorder,
+  counterOf,
+  markDatabaseLocation,
+  readObservers,
+} from "~/database/changes";
 import { serialClient } from "~/database/client";
 import type { GenerationRecord } from "~/database/generations";
 import { guardedClient } from "~/database/guard";
@@ -211,11 +217,36 @@ async function readOnce<T>(
   return changed() ? { done: false } : { done: true, value };
 }
 
+export function canonicalDatabasePath(file: string): string {
+  const absolute = resolve(file);
+  return join(canonicalDirectory(dirname(absolute)), basename(absolute));
+}
+
+function canonicalDirectory(dir: string): string {
+  const missing: string[] = [];
+  let current = dir;
+  for (;;) {
+    try {
+      const real = realpathSync(current);
+      return missing.length === 0 ? real : join(real, ...missing.reverse());
+    } catch {
+      const parent = dirname(current);
+      if (parent === current) {
+        return dir;
+      }
+      missing.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
 function writer(client: Client, path: string, folder: string): MarblesDatabase {
   const guarded = guardedClient(client, path, shippedMigrations(folder));
+  const database = drizzle({ client: guarded });
+  markDatabaseLocation(database, canonicalDatabasePath(path));
   return {
     close: () => guarded.close(),
-    database: drizzle({ client: guarded }),
+    database,
     file: path,
   };
 }

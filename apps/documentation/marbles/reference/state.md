@@ -537,10 +537,15 @@ failure is recorded). A launch the handler asked for is recorded as `pending`
 and handed out on every poll until a start succeeds. A target that is no longer
 registered fails one poll and is dropped; a started run that later fails or is
 cancelled is not started again. Failure transitions apply atomically with
-`marbles_changes`, emitting `monitor.failed` once per newly recorded failure of
-any stage (`poll`, `handler`, or `launch`) and `monitor.recovered` only after a
-good poll clears a recorded failure (a standalone `launch` failure clears
-quietly once the retried launch starts).
+`marbles_changes` when the trigger store and workspace records share the same
+workspace database and scope (including a standalone trigger store opened on
+that database); when a state-backed engine uses custom workspace records, its
+SQLite trigger store still persists schedule and monitor state in SQLite and
+forwards monitor events externally after each commit. In both modes, monitors
+emit `monitor.failed` once per newly recorded failure of any stage (`poll`,
+`handler`, or `launch`) and `monitor.recovered` only after a good poll clears a
+recorded failure (a standalone `launch` failure clears quietly once the retried
+launch starts).
 
 ## Dry runs
 

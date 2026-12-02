@@ -520,6 +520,10 @@ export class Engine {
     timer.unref?.();
   }
 
+  hasMonitorLaunch(runId: string): boolean {
+    return this.#monitorLaunches.has(runId);
+  }
+
   takeMonitorLaunch(runId: string): Launched<unknown> | undefined {
     const launched = this.#monitorLaunches.get(runId);
     if (launched !== undefined) {

@@ -9,6 +9,7 @@ import { makeSqliteScheduleStore } from "@foundry/scheduling/store/sqlite";
 import { and, eq, isNotNull } from "drizzle-orm";
 import { asBusy } from "~/database/busy";
 import type { ChangeRecorder } from "~/database/changes";
+import { changeChannelFor } from "~/database/changes";
 import { readExecution } from "~/database/executions";
 import { marblesMonitorStates } from "~/database/tables";
 import type { StoreDatabase } from "~/database/types";
@@ -20,9 +21,11 @@ import { runStoreEffect } from "~/lib/runs/records";
 import { outcomeOf, scheduledTarget } from "~/lib/schedule";
 import { refusedAt } from "~/lib/schedule/dispatch";
 import type {
+  MonitorEvent,
   MonitorFailure,
   MonitorState,
   MonitorTransition,
+  MonitorTransitionOutcome,
   MonitorTransitionResult,
 } from "~/lib/schedule/monitor-state";
 import {
@@ -31,36 +34,78 @@ import {
   monitorStateSchema,
   storedMonitorState,
 } from "~/lib/schedule/monitor-state";
-import type { MonitorEvents, TriggerStore } from "~/lib/schedule/store";
-import { gatedScheduleStore } from "~/lib/schedule/store";
+import type {
+  MonitorEventSink,
+  MonitorEvents,
+  MonitorEventTicket,
+  TriggerStore,
+} from "~/lib/schedule/store";
+import {
+  gatedScheduleStore,
+  MonitorEventDispatcher,
+} from "~/lib/schedule/store";
+
+type DatabaseTriggerEventMode =
+  | {
+      readonly changes: ChangeRecorder;
+      readonly kind: "integrated";
+      readonly location?: string;
+    }
+  | {
+      readonly kind: "external";
+      readonly onEvents?: MonitorEventSink;
+    };
 
 export interface DatabaseTriggerStoreOptions {
-  readonly changes: ChangeRecorder;
   readonly database: StoreDatabase;
+  readonly events: DatabaseTriggerEventMode;
   readonly now?: () => number;
   readonly scope: string;
 }
 
+type TriggerEventDelivery =
+  | { readonly changes: ChangeRecorder; readonly kind: "integrated" }
+  | { readonly dispatcher: MonitorEventDispatcher; readonly kind: "external" };
+
 export class DatabaseTriggerStore implements TriggerStore {
   readonly monitorEvents: MonitorEvents;
-  readonly #changes: ChangeRecorder;
   readonly #database: StoreDatabase;
+  readonly #delivery: TriggerEventDelivery;
   readonly #now: () => number;
   readonly #scope: string;
   readonly #gate = new RecordsGate("the trigger store is closed");
   readonly #schedules: ScheduleStoreService;
 
   constructor(options: DatabaseTriggerStoreOptions) {
-    if (options.changes.scope !== options.scope) {
-      throw new Error(
-        `the change recorder of workspace ${options.changes.scope} cannot record workspace ${options.scope}'s triggers`
-      );
-    }
     this.#database = options.database;
     this.#scope = options.scope;
-    this.#changes = options.changes;
     this.#now = options.now ?? Date.now;
-    this.monitorEvents = { channel: options.changes, kind: "integrated" };
+    if (options.events.kind === "integrated") {
+      if (options.events.changes.scope !== options.scope) {
+        throw new Error(
+          `the change recorder of workspace ${options.events.changes.scope} cannot record workspace ${options.scope}'s triggers`
+        );
+      }
+      this.#delivery = {
+        changes: options.events.changes,
+        kind: "integrated",
+      };
+      this.monitorEvents = {
+        channel: changeChannelFor(
+          options.database,
+          options.scope,
+          options.events.location
+        ),
+        kind: "integrated",
+      };
+    } else {
+      const dispatcher = new MonitorEventDispatcher(options.events.onEvents);
+      this.#delivery = { dispatcher, kind: "external" };
+      this.monitorEvents = {
+        kind: "external",
+        observe: (sink) => dispatcher.observe(sink),
+      };
+    }
     this.#schedules = gatedScheduleStore(
       makeSqliteScheduleStore({
         database: options.database,
@@ -142,45 +187,100 @@ export class DatabaseTriggerStore implements TriggerStore {
     key: string,
     transition: MonitorTransition
   ): Promise<MonitorTransitionResult> {
-    return this.#call(async () => {
-      const cause = this.#changes.cause();
-      const at = new Date(this.#now()).toISOString();
-      return await this.#database.transaction(async (transaction) => {
-        const [existing] = await transaction
-          .select({
-            failure: marblesMonitorStates.failure,
-            observed: marblesMonitorStates.observed,
-            pending: marblesMonitorStates.pending,
-            pollFailure: marblesMonitorStates.pollFailure,
-          })
-          .from(marblesMonitorStates)
-          .where(this.#monitorKey(key));
-        const previous =
-          existing === undefined ? undefined : monitorStateOf(existing);
-        const outcome = applyMonitorTransition(key, previous, transition, at);
-        if (outcome.changed && outcome.state !== undefined) {
-          const values = monitorRowValues(outcome.state);
-          await transaction
-            .insert(marblesMonitorStates)
-            .values({ ...values, key, scope: this.#scope })
-            .onConflictDoUpdate({
-              set: values,
-              target: [marblesMonitorStates.scope, marblesMonitorStates.key],
-            });
-        }
-        await this.#changes.record(
-          transaction,
-          MONITORS_KEY,
-          outcome.events,
-          cause
-        );
-        return { applied: outcome.applied, state: outcome.state };
+    if (this.#delivery.kind === "integrated") {
+      const { changes } = this.#delivery;
+      return this.#call(async () => {
+        const cause = changes.cause();
+        const at = new Date(this.#now()).toISOString();
+        return await this.#database.transaction(async (transaction) => {
+          const outcome = await this.#applyTransition(
+            transaction,
+            key,
+            transition,
+            at
+          );
+          await changes.record(
+            transaction,
+            MONITORS_KEY,
+            outcome.events,
+            cause
+          );
+          return { applied: outcome.applied, state: outcome.state };
+        });
       });
+    }
+    const { dispatcher } = this.#delivery;
+    return this.#gate.run(async () => {
+      const at = new Date(this.#now()).toISOString();
+      let ticket: MonitorEventTicket | undefined;
+      let committed: {
+        readonly applied: boolean;
+        readonly events: readonly MonitorEvent[];
+        readonly state: MonitorState | undefined;
+      };
+      try {
+        committed = await asBusy(() =>
+          this.#database.transaction(async (transaction) => {
+            const outcome = await this.#applyTransition(
+              transaction,
+              key,
+              transition,
+              at
+            );
+            if (outcome.events.length > 0) {
+              ticket = dispatcher.reserve();
+            }
+            return {
+              applied: outcome.applied,
+              events: outcome.events,
+              state: outcome.state,
+            };
+          })
+        );
+      } catch (error) {
+        ticket?.cancel();
+        throw error;
+      }
+      if (ticket !== undefined) {
+        await ticket.deliver(committed.events);
+      }
+      return { applied: committed.applied, state: committed.state };
     });
   }
 
   schedules(): Promise<ScheduleStoreService> {
     return this.#call(() => Promise.resolve(this.#schedules));
+  }
+
+  async #applyTransition(
+    transaction: Pick<StoreDatabase, "insert" | "select">,
+    key: string,
+    transition: MonitorTransition,
+    at: string
+  ): Promise<MonitorTransitionOutcome> {
+    const [existing] = await transaction
+      .select({
+        failure: marblesMonitorStates.failure,
+        observed: marblesMonitorStates.observed,
+        pending: marblesMonitorStates.pending,
+        pollFailure: marblesMonitorStates.pollFailure,
+      })
+      .from(marblesMonitorStates)
+      .where(this.#monitorKey(key));
+    const previous =
+      existing === undefined ? undefined : monitorStateOf(existing);
+    const outcome = applyMonitorTransition(key, previous, transition, at);
+    if (outcome.changed && outcome.state !== undefined) {
+      const values = monitorRowValues(outcome.state);
+      await transaction
+        .insert(marblesMonitorStates)
+        .values({ ...values, key, scope: this.#scope })
+        .onConflictDoUpdate({
+          set: values,
+          target: [marblesMonitorStates.scope, marblesMonitorStates.key],
+        });
+    }
+    return outcome;
   }
 
   #monitorKey(key: string) {

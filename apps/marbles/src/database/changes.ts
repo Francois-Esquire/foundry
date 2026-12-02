@@ -22,10 +22,45 @@ import type {
   ObserverState,
 } from "~/lib/events/log";
 import { CHANGE_BATCH, COMPACTION_STEP } from "~/lib/events/log";
+import type { ChangeChannel } from "~/lib/events/records";
 import { EmitListeners } from "~/lib/events/records-gate";
 import type { Fact } from "~/lib/events/source";
 
 type CommitTransaction = Pick<SqliteDatabase, "insert">;
+
+const databaseLocations = new WeakMap<StoreDatabase, string>();
+const anonymousDatabases = new WeakMap<StoreDatabase, string>();
+
+export function fileChangeChannel(
+  location: string,
+  scope: string
+): ChangeChannel {
+  return { database: `file:${location}`, scope };
+}
+
+export function markDatabaseLocation(
+  database: StoreDatabase,
+  location: string
+): void {
+  databaseLocations.set(database, location);
+}
+
+export function changeChannelFor(
+  database: StoreDatabase,
+  scope: string,
+  location?: string
+): ChangeChannel {
+  const resolved = location ?? databaseLocations.get(database);
+  if (resolved !== undefined) {
+    return fileChangeChannel(resolved, scope);
+  }
+  let anonymous = anonymousDatabases.get(database);
+  if (anonymous === undefined) {
+    anonymous = `instance:${crypto.randomUUID()}`;
+    anonymousDatabases.set(database, anonymous);
+  }
+  return { database: anonymous, scope };
+}
 
 export class ChangeRecorder {
   readonly scope: string;

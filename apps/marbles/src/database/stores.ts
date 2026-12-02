@@ -121,6 +121,7 @@ export function assembleSqliteWorkspaceStores(
   const { blobs, liveness, location } = options;
   const records = new DatabaseWorkspaceRecords({
     database,
+    ...(location === undefined ? {} : { location }),
     scope,
     ...(options.changes === undefined ? {} : { changes: options.changes }),
     ...(liveness === undefined ? {} : { liveness }),
@@ -149,7 +150,15 @@ export function assembleSqliteWorkspaceStores(
     recoveryLog: new DatabaseRecoveryLog({ database, scope }),
     runs: new DatabaseRunStore({ changes, database, scope }),
     sessions: new DatabaseSessionStore({ changes, database, scope }),
-    triggers: new DatabaseTriggerStore({ changes, database, scope }),
+    triggers: new DatabaseTriggerStore({
+      database,
+      events: {
+        changes,
+        kind: "integrated",
+        ...(location === undefined ? {} : { location }),
+      },
+      scope,
+    }),
     usage: new DatabaseUsageStore({ database, scope }),
     workspaces: stores.workspaces,
   };

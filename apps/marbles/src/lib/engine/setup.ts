@@ -14,6 +14,7 @@ import type { Bindings, HostBindings } from "~/lib/definitions/bindings";
 import type { AgentLike } from "~/lib/definitions/types";
 import type { EngineOptions } from "~/lib/engine";
 import type { WorkspaceRecords } from "~/lib/events/records";
+import { sameChangeChannel } from "~/lib/events/records";
 import { MONITORS_KEY } from "~/lib/events/source";
 import type { Executions } from "~/lib/executions";
 import type { ExecutionStore } from "~/lib/executions/store";
@@ -87,7 +88,9 @@ export function bindTriggerEvents(
       records.record(MONITORS_KEY, events)
     );
   }
-  if (triggers.monitorEvents.channel !== records.changeChannel) {
+  if (
+    !sameChangeChannel(triggers.monitorEvents.channel, records.changeChannel)
+  ) {
     throw new Error(
       "Engine received a trigger store whose monitor events write to a different change log than workspace records; pair stores from the same workspace database or use a trigger store with external event emission"
     );

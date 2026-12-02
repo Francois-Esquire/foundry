@@ -3,7 +3,11 @@ import type { TaskStore } from "@foundry/tasks";
 import { SqliteTaskStore } from "@foundry/tasks/store/sqlite";
 import { and, eq } from "drizzle-orm";
 import { aroundCalls, busyError } from "~/database/busy";
-import { ChangeRecorder, DatabaseChangeLog } from "~/database/changes";
+import {
+  ChangeRecorder,
+  changeChannelFor,
+  DatabaseChangeLog,
+} from "~/database/changes";
 import {
   CHANGED,
   claimJudged,
@@ -16,7 +20,7 @@ import { marblesDeliveryClaims } from "~/database/tables";
 import type { StoreDatabase } from "~/database/types";
 
 import type { ChangeLog } from "~/lib/events/log";
-import type { WorkspaceRecords } from "~/lib/events/records";
+import type { ChangeChannel, WorkspaceRecords } from "~/lib/events/records";
 import { RecordsGate } from "~/lib/events/records-gate";
 import type { Fact } from "~/lib/events/source";
 import { sourceKey, TASKS } from "~/lib/events/source";
@@ -33,11 +37,12 @@ export interface DatabaseWorkspaceRecordsOptions {
   readonly changes?: ChangeRecorder;
   readonly database: StoreDatabase;
   readonly liveness?: OwnerLiveness;
+  readonly location?: string;
   readonly scope: string;
 }
 
 export class DatabaseWorkspaceRecords implements WorkspaceRecords {
-  readonly changeChannel: object;
+  readonly changeChannel: ChangeChannel;
   readonly taskStore: TaskStore;
   readonly log: ChangeLog;
   readonly changes: ChangeRecorder;
@@ -60,7 +65,7 @@ export class DatabaseWorkspaceRecords implements WorkspaceRecords {
       );
     }
     this.changes = changes;
-    this.changeChannel = changes;
+    this.changeChannel = changeChannelFor(database, scope, options.location);
     this.log = aroundCalls(
       new DatabaseChangeLog(database, scope, this.#owner),
       (call) => this.#call(call)

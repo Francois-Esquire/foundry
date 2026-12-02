@@ -9,8 +9,25 @@ import { callingRun } from "~/lib/runs/calling";
 import { current } from "~/lib/runs/scope";
 import { EmitListeners, RecordsGate } from "./records-gate";
 
+export interface ChangeChannel {
+  readonly database: string;
+  readonly scope: string;
+}
+
+export function sameChangeChannel(
+  first: ChangeChannel | undefined,
+  second: ChangeChannel | undefined
+): boolean {
+  return (
+    first !== undefined &&
+    second !== undefined &&
+    first.database === second.database &&
+    first.scope === second.scope
+  );
+}
+
 export interface WorkspaceRecords extends DeliveryLease {
-  readonly changeChannel?: object;
+  readonly changeChannel?: ChangeChannel;
   close(): Promise<void>;
   readonly log: ChangeLog;
   record(source: string, facts: readonly Fact[]): Promise<void>;

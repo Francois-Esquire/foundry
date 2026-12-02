@@ -17,10 +17,10 @@ import type { TaskStore, TaskStoreWrite } from "@foundry/tasks";
 import { DatabaseActivityStore } from "~/database/activities";
 import { DatabaseAutomationStore } from "~/database/automations";
 import { surfacingBusy } from "~/database/busy";
-import { ChangeRecorder } from "~/database/changes";
+import { ChangeRecorder, fileChangeChannel } from "~/database/changes";
 import { DatabaseExecutionStore } from "~/database/executions";
 import type { HostDatabaseOptions, MarblesDatabase } from "~/database/open";
-import { openHostDatabase } from "~/database/open";
+import { canonicalDatabasePath, openHostDatabase } from "~/database/open";
 import { DatabaseRecoveryLog } from "~/database/recoveries";
 import { DatabaseRunStore } from "~/database/runs";
 import { DatabaseSessionStore } from "~/database/sessions";
@@ -29,6 +29,7 @@ import { DatabaseTriggerStore } from "~/database/triggers";
 import type { StoreDatabase } from "~/database/types";
 import { DatabaseUsageStore } from "~/database/usage";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
+import { stateDatabase } from "~/layout";
 import type { AutomationRecord } from "~/lib/automation";
 import type {
   AutomationStore,
@@ -38,8 +39,8 @@ import type {
 import { storedAutomation } from "~/lib/automation/store";
 import type { EngineOptions } from "~/lib/engine";
 import type { ChangeLog } from "~/lib/events/log";
-import type { WorkspaceRecords } from "~/lib/events/records";
-import { causingRun } from "~/lib/events/records";
+import type { ChangeChannel, WorkspaceRecords } from "~/lib/events/records";
+import { causingRun, sameChangeChannel } from "~/lib/events/records";
 import { RecordsGate } from "~/lib/events/records-gate";
 import type { Fact } from "~/lib/events/source";
 import type {
@@ -52,6 +53,7 @@ import { storedObservation, storedProgress } from "~/lib/executions/store";
 import type { RecordedScope } from "~/lib/runs/scope";
 import type { RunStore, StoredScope } from "~/lib/runs/store";
 import type {
+  MonitorEventSink,
   MonitorEvents,
   MonitorFailure,
   MonitorState,
@@ -59,7 +61,7 @@ import type {
   MonitorTransitionResult,
   TriggerStore,
 } from "~/lib/schedule/store";
-import { gatedScheduleStore } from "~/lib/schedule/store";
+import { deliverMonitorEvents, gatedScheduleStore } from "~/lib/schedule/store";
 import { inTurn } from "~/lib/shared/in-turn";
 import type { RecordedUsageFact } from "~/lib/usage";
 import type { ListedSessionStore, SessionStamp } from "~/lib/usage/evidence";
@@ -109,8 +111,10 @@ export function openWorkspaceDatabase(
   );
   const sessions = new ManagedSessionStore(database, changes);
   const runs = new ManagedRunStore(database, changes, () => Promise.resolve());
-  const triggers = new ManagedTriggerStore(database, changes, () =>
-    Promise.resolve()
+  const triggers = new ManagedTriggerStore(
+    database,
+    { changes, kind: "integrated" },
+    () => Promise.resolve()
   );
   const usage = new ManagedUsageStore(database, options.workspaceId, () =>
     Promise.resolve()
@@ -209,9 +213,12 @@ export function defaultWorkspaceTriggers(
   });
   return new ManagedTriggerStore(
     database,
-    new ChangeRecorder(workspaceId, {
-      causingRun: () => causingRun() ?? undefined,
-    }),
+    {
+      changes: new ChangeRecorder(workspaceId, {
+        causingRun: () => causingRun() ?? undefined,
+      }),
+      kind: "integrated",
+    },
     () => database.close()
   );
 }
@@ -289,6 +296,12 @@ export function withWorkspaceDatabase(
   const changes = new ChangeRecorder(workspaceId, {
     causingRun: () => causingRun() ?? undefined,
   });
+  const channel = database.channel(workspaceId);
+  const triggerEvents: ManagedTriggerEvents =
+    options.records === undefined ||
+    sameChangeChannel(options.records.changeChannel, channel)
+      ? { changes, kind: "integrated" }
+      : { kind: "external", scope: workspaceId };
   const make: {
     readonly [K in keyof DatabaseKept]-?: (
       done: () => Promise<void>
@@ -300,13 +313,11 @@ export function withWorkspaceDatabase(
       new ManagedExecutionStore(database, workspaceId, done),
     records: (done) => new ManagedWorkspaceRecords(database, changes, done),
     runs: (done) => new ManagedRunStore(database, changes, done),
-    triggers: (done) => new ManagedTriggerStore(database, changes, done),
+    triggers: (done) => new ManagedTriggerStore(database, triggerEvents, done),
     usageStore: (done) => new ManagedUsageStore(database, workspaceId, done),
   };
   const missing = (Object.keys(make) as (keyof DatabaseKept)[]).filter(
-    (key) =>
-      options[key] === undefined &&
-      !(key === "triggers" && options.records !== undefined)
+    (key) => options[key] === undefined
   );
   const side = new RecordsGate("the workspace database is closed");
   let open = 0;
@@ -365,12 +376,18 @@ function placedByMarbles(
 }
 
 class LazyDatabase {
+  readonly location: string;
   readonly #options: OpenWorkspaceRecordsOptions;
   #opening: Promise<MarblesDatabase> | undefined;
   #closed: Promise<void> = Promise.resolve();
 
   constructor(options: OpenWorkspaceRecordsOptions) {
     this.#options = options;
+    this.location = canonicalDatabasePath(stateDatabase(options.state));
+  }
+
+  channel(scope: string): ChangeChannel {
+    return fileChangeChannel(this.location, scope);
   }
 
   open(): Promise<MarblesDatabase> {
@@ -434,7 +451,7 @@ class OverDatabase<T> {
 }
 
 class ManagedWorkspaceRecords implements WorkspaceRecords {
-  readonly changeChannel: object;
+  readonly changeChannel: ChangeChannel;
   readonly taskStore: TaskStore;
   readonly log: ChangeLog;
   readonly #gate = new RecordsGate();
@@ -450,7 +467,7 @@ class ManagedWorkspaceRecords implements WorkspaceRecords {
   ) {
     this.#release = release;
     this.#changes = changes;
-    this.changeChannel = changes;
+    this.changeChannel = database.channel(changes.scope);
     this.#records = new OverDatabase(
       database,
       (opened) =>
@@ -458,6 +475,7 @@ class ManagedWorkspaceRecords implements WorkspaceRecords {
           changes,
           database: opened.database,
           liveness: NODE_OWNER_LIVENESS,
+          location: database.location,
           scope: changes.scope,
         })
     );
@@ -671,6 +689,10 @@ class ManagedRunStore implements RunStore {
   }
 }
 
+type ManagedTriggerEvents =
+  | { readonly changes: ChangeRecorder; readonly kind: "integrated" }
+  | { readonly kind: "external"; readonly scope: string };
+
 class ManagedTriggerStore implements TriggerStore {
   readonly monitorEvents: MonitorEvents;
   readonly #gate = new RecordsGate("the trigger store is closed");
@@ -680,20 +702,52 @@ class ManagedTriggerStore implements TriggerStore {
 
   constructor(
     database: LazyDatabase,
-    changes: ChangeRecorder,
+    events: ManagedTriggerEvents,
     release: () => Promise<void>
   ) {
     this.#release = release;
-    this.monitorEvents = { channel: changes, kind: "integrated" };
-    this.#store = new OverDatabase(
-      database,
-      (opened) =>
-        new DatabaseTriggerStore({
-          changes,
-          database: opened.database,
-          scope: changes.scope,
-        })
-    );
+    if (events.kind === "integrated") {
+      this.monitorEvents = {
+        channel: database.channel(events.changes.scope),
+        kind: "integrated",
+      };
+      this.#store = new OverDatabase(
+        database,
+        (opened) =>
+          new DatabaseTriggerStore({
+            database: opened.database,
+            events: {
+              changes: events.changes,
+              kind: "integrated",
+              location: database.location,
+            },
+            scope: events.changes.scope,
+          })
+      );
+    } else {
+      const sinks = new Set<MonitorEventSink>();
+      this.monitorEvents = {
+        kind: "external",
+        observe: (sink) => {
+          sinks.add(sink);
+          return () => {
+            sinks.delete(sink);
+          };
+        },
+      };
+      this.#store = new OverDatabase(
+        database,
+        (opened) =>
+          new DatabaseTriggerStore({
+            database: opened.database,
+            events: {
+              kind: "external",
+              onEvents: (batch) => deliverMonitorEvents(sinks, batch),
+            },
+            scope: events.scope,
+          })
+      );
+    }
   }
 
   clearPendingLaunch(key: string): Promise<void> {
