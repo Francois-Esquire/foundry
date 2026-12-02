@@ -3,10 +3,10 @@ interface RedactionRule {
   readonly name: string;
 }
 
-const SECRET_VALUE =
-  "(?:\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|[^\\s,;'\"`]+)";
-const SECRET_FLAG_VALUE =
-  "(?:\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|(?!--)[^\\s,;'\"`]+)";
+const SHELL_WORD =
+  "(?:\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|[^\\s,;'\"`])+";
+const SECRET_VALUE = SHELL_WORD;
+const SECRET_FLAG_VALUE = `(?!--)${SHELL_WORD}`;
 const SECRET_TERM =
   "(?:api[_-]?key|access[_-]?key|private[_-]?key|secret[_-]?key|signing[_-]?key|auth[_-]?key|token|password|passwd|passphrase|secret|credential|credentials|authorization)";
 const SECRET_IDENTIFIER = `(?:[A-Za-z0-9_-]*${SECRET_TERM}[A-Za-z0-9_-]*|(?:[A-Za-z0-9_-]+[_-])?key(?:[_-][A-Za-z0-9_-]+)?)`;

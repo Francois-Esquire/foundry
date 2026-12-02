@@ -2146,6 +2146,21 @@ describe("harness permission", () => {
       "OPENAI_API_KEY=[redacted] GITHUB_TOKEN=[redacted]",
     ],
     [
+      "secret flag value after an empty quoted fragment",
+      'deploy --password ""TOPSECRET --region us-east-1',
+      "deploy --password [redacted] --region us-east-1",
+    ],
+    [
+      "secret flag value built from adjacent quoted fragments",
+      "deploy --token 'tok'\"en\"tail next",
+      "deploy --token [redacted] next",
+    ],
+    [
+      "secret assignment value after an empty quoted fragment",
+      "API_TOKEN=''abc123 run; echo done",
+      "API_TOKEN=[redacted] run; echo done",
+    ],
+    [
       "non-secret PWD and monkey assignments preserved",
       "PWD=/workspace monkey=banana https://example.com/plain",
       "PWD=/workspace monkey=banana https://example.com/plain",
