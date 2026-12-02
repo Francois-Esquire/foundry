@@ -527,9 +527,16 @@ function hosted(
         engine.scopes,
         elsewhere
       );
+      const elsewhereIds = new Set(
+        (elsewhere ?? []).map((run) => run.record.id)
+      );
       await activities.load({
-        includeActive: true,
-        runIds: records.map((record) => record.id),
+        runIds: records
+          .filter(
+            (record) =>
+              !(engine.scopes.has(record.id) || elsewhereIds.has(record.id))
+          )
+          .map((record) => record.id),
       });
       return dashboardSnapshot(records, {
         activities: mergeActivities(

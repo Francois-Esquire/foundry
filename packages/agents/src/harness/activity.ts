@@ -32,24 +32,53 @@ export interface HarnessActivityRecorder {
   ): Promise<HarnessActivityEvent | undefined>;
 }
 
-export function reduceHarnessActivities(
+interface ReducedActivityEntry {
+  readonly event: HarnessActivityEvent;
+  readonly executionOrder: string | undefined;
+}
+
+function higherOrder(
+  current: string | undefined,
+  candidate: string | undefined
+): string | undefined {
+  if (candidate === undefined) {
+    return current;
+  }
+  if (current === undefined || candidate > current) {
+    return candidate;
+  }
+  return current;
+}
+
+function reduceActivityEntries(
   messages: readonly SessionMessage[]
-): HarnessActivityEvent[] {
-  const activities = new Map<string, HarnessActivityEvent>();
+): Map<string, ReducedActivityEntry> {
+  const activities = new Map<string, ReducedActivityEntry>();
   for (const message of messages) {
     for (const part of message.parts) {
       if (part.type !== "harness_activity") {
         continue;
       }
-      const { event } = part;
+      const { event, executionOrder } = part;
       const key = JSON.stringify([event.sessionId, event.harness, event.id]);
       const previous = activities.get(key);
-      if (!previous || event.revision > previous.revision) {
-        activities.set(key, event);
+      const nextOrder = higherOrder(previous?.executionOrder, executionOrder);
+      if (!previous || event.revision > previous.event.revision) {
+        activities.set(key, { event, executionOrder: nextOrder });
+      } else if (nextOrder !== previous.executionOrder) {
+        activities.set(key, { ...previous, executionOrder: nextOrder });
       }
     }
   }
-  return [...activities.values()];
+  return activities;
+}
+
+export function reduceHarnessActivities(
+  messages: readonly SessionMessage[]
+): HarnessActivityEvent[] {
+  return [...reduceActivityEntries(messages).values()].map(
+    (entry) => entry.event
+  );
 }
 
 export function isActivityActive(activity: HarnessActivityEvent): boolean {
@@ -278,7 +307,8 @@ export function createHarnessActivityRecorder(settings: {
 
   const appendEvent = async (
     safe: HarnessActivity,
-    previous: HarnessActivityEvent | undefined
+    previous: HarnessActivityEvent | undefined,
+    executionOrder: string | undefined
   ): Promise<HarnessActivityEvent> => {
     const event: HarnessActivityEvent = {
       ...safe,
@@ -288,7 +318,13 @@ export function createHarnessActivityRecorder(settings: {
       sessionId: settings.sessionId,
     };
     await new Sessions({ clock, store: settings.store }).appendMessage({
-      parts: [{ event, type: "harness_activity" }],
+      parts: [
+        {
+          event,
+          ...(executionOrder === undefined ? {} : { executionOrder }),
+          type: "harness_activity",
+        },
+      ],
       role: "system",
       sessionId: settings.sessionId,
     });
@@ -306,16 +342,18 @@ export function createHarnessActivityRecorder(settings: {
       settings.sessionId,
       "system"
     );
-    const previous = reduceHarnessActivities(history).find(
-      (candidate) =>
-        candidate.harness === settings.harness && candidate.id === activity.id
-    );
+    const key = entryKey(activity.id);
+    const stored = reduceActivityEntries(history).get(key);
+    const previous = stored?.event;
     if (skipExpectedRevision(previous, options?.expectedRevision)) {
       return;
     }
-    const key = entryKey(activity.id);
-    const previousOrder = state.executionOrders.get(key);
+    const previousOrder = higherOrder(
+      state.executionOrders.get(key),
+      stored?.executionOrder
+    );
     const order = evaluateExecutionOrder(
+      previous,
       previousOrder,
       options?.executionOrder
     );
@@ -332,7 +370,8 @@ export function createHarnessActivityRecorder(settings: {
       options?.expectedRevision,
       newerExecution
     );
-    updateStoreTracking(state, key, safe, options, previousOrder);
+    const nextOrder = higherOrder(previousOrder, options?.executionOrder);
+    updateStoreTracking(state, key, safe, options, nextOrder);
     if (previous && sameActivity(previous, safe)) {
       if (!observed.has(activity.id) && isActivityActive(previous)) {
         observed.add(activity.id);
@@ -341,7 +380,7 @@ export function createHarnessActivityRecorder(settings: {
       }
       return;
     }
-    return await appendEvent(safe, previous);
+    return await appendEvent(safe, previous, nextOrder);
   };
 
   const reconcile = async (
@@ -354,7 +393,8 @@ export function createHarnessActivityRecorder(settings: {
     );
     const liveIds = new Set(snapshot.liveIds);
     const closed: HarnessActivityEvent[] = [];
-    for (const previous of reduceHarnessActivities(history)) {
+    for (const [key, entry] of reduceActivityEntries(history)) {
+      const previous = entry.event;
       if (
         previous.harness !== settings.harness ||
         !isActivityActive(previous) ||
@@ -362,7 +402,6 @@ export function createHarnessActivityRecorder(settings: {
       ) {
         continue;
       }
-      const key = entryKey(previous.id);
       if (state.populations.get(key) !== snapshot.population) {
         continue;
       }
@@ -384,7 +423,11 @@ export function createHarnessActivityRecorder(settings: {
         false,
         clock
       );
-      closed.push(await appendEvent(safe, previous));
+      const nextOrder = higherOrder(
+        state.executionOrders.get(key),
+        entry.executionOrder
+      );
+      closed.push(await appendEvent(safe, previous, nextOrder));
     }
     return closed;
   };
@@ -401,6 +444,7 @@ export function createHarnessActivityRecorder(settings: {
 }
 
 function evaluateExecutionOrder(
+  previous: HarnessActivityEvent | undefined,
   previousOrder: string | undefined,
   incomingOrder: string | undefined
 ): "stale" | "newer" | "current" {
@@ -408,7 +452,9 @@ function evaluateExecutionOrder(
     return "current";
   }
   if (previousOrder === undefined) {
-    return "newer";
+    return previous === undefined || isActivityActiveStatus(previous.status)
+      ? "newer"
+      : "current";
   }
   if (incomingOrder < previousOrder) {
     return "stale";
@@ -421,14 +467,10 @@ function updateStoreTracking(
   key: string,
   safe: HarnessActivity,
   options: RecordHarnessActivityOptions | undefined,
-  previousOrder: string | undefined
+  nextOrder: string | undefined
 ): void {
-  const incomingOrder = options?.executionOrder;
-  if (
-    incomingOrder !== undefined &&
-    (previousOrder === undefined || incomingOrder >= previousOrder)
-  ) {
-    state.executionOrders.set(key, incomingOrder);
+  if (nextOrder !== undefined) {
+    state.executionOrders.set(key, nextOrder);
   }
   if (isActivityTerminalStatus(safe.status)) {
     state.populations.delete(key);

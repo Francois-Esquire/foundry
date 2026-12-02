@@ -17,6 +17,7 @@ import type {
 import {
   type HarnessActivity,
   isActivityActiveStatus,
+  isActivityTerminalStatus,
   stopUnavailable,
 } from "@foundry/core/agents";
 import type {
@@ -100,6 +101,22 @@ export function createClaudeActivities(
   const ambientTasks = new Set<string>();
   const wakeupCronIds = new Set<string>();
 
+  const suppressAmbientTask = async (taskId: string) => {
+    const firstAmbient = !ambientTasks.has(taskId);
+    ambientTasks.add(taskId);
+    if (!firstAmbient) {
+      return;
+    }
+    const existing = ledger.get(taskId);
+    if (existing === undefined || isActivityTerminalStatus(existing.status)) {
+      return;
+    }
+    await ledger.publish(taskId, {
+      endedAt: ledger.now(),
+      status: "cancelled",
+    });
+  };
+
   const publishBackgroundEntry = async (
     value: unknown,
     liveKeys: Set<string>
@@ -109,7 +126,7 @@ export function createClaudeActivities(
       return;
     }
     if (entry.ambient === true || ambientTasks.has(entry.task_id)) {
-      ambientTasks.add(entry.task_id);
+      await suppressAmbientTask(entry.task_id);
       return;
     }
     liveKeys.add(entry.task_id);
@@ -518,8 +535,12 @@ export function createClaudeActivities(
       if (typeof data.task_id !== "string") {
         return;
       }
-      if (data.ambient === true || ambientTasks.has(data.task_id)) {
-        ambientTasks.add(data.task_id);
+      if (
+        data.ambient === true ||
+        record(data.patch).ambient === true ||
+        ambientTasks.has(data.task_id)
+      ) {
+        await suppressAmbientTask(data.task_id);
         return;
       }
       if (!CLAUDE_TASK_MESSAGE_SUBTYPES.has(String(data.subtype))) {

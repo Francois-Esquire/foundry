@@ -102,6 +102,7 @@ export type ToolProvenance = z.infer<typeof toolProvenanceSchema>;
 const sessionPartSchema = z.discriminatedUnion("type", [
   z.object({
     event: harnessActivityEventSchema,
+    executionOrder: z.string().optional(),
     type: z.literal("harness_activity"),
   }),
   z.object({

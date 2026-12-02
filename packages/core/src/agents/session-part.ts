@@ -32,6 +32,7 @@ export interface AgentApprovalRequest {
 export type SessionPart =
   | {
       event: HarnessActivityEvent;
+      executionOrder?: string;
       type: "harness_activity";
     }
   | {

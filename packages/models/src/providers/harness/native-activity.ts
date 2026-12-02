@@ -98,6 +98,7 @@ function isLateAdapterUpdate(
 }
 
 function classifyExecutionOrder(
+  previous: HarnessActivity | undefined,
   previousOrder: string | undefined,
   incomingOrder: string | undefined
 ): "stale" | "newer" | "current" {
@@ -105,7 +106,9 @@ function classifyExecutionOrder(
     return "current";
   }
   if (previousOrder === undefined) {
-    return "newer";
+    return previous === undefined || isActivityActiveStatus(previous.status)
+      ? "newer"
+      : "current";
   }
   if (incomingOrder < previousOrder) {
     return "stale";
@@ -195,6 +198,7 @@ export function createNativeActivities(
     const previous = activities.get(nativeKey);
     const previousOrder = executionOrders.get(nativeKey);
     const order = classifyExecutionOrder(
+      previous,
       previousOrder,
       options?.executionOrder
     );

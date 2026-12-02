@@ -55,6 +55,9 @@ export class HarnessActivities {
   readonly #records = new Map<string, ActivityRecord>();
   readonly #sessions = new Map<string, HarnessSession>();
   readonly #observed = new Map<string, Set<string>>();
+  readonly #loadedRunIds = new Set<string>();
+  #loadedActive = false;
+  #loadedAll: boolean;
   readonly #store: ActivityStore | undefined;
   readonly #sessionStore: SessionStore | undefined;
   readonly #feed: FeedPublisher | undefined;
@@ -66,13 +69,48 @@ export class HarnessActivities {
       store?: ActivityStore;
     } = {}
   ) {
+    this.#loadedAll = false;
     this.#store = options.store;
     this.#sessionStore = options.sessions;
     this.#feed = options.feed;
   }
 
   async load(query?: ActivityLoadQuery): Promise<void> {
-    for (const record of (await this.#store?.load(query)) ?? []) {
+    if (this.#store === undefined) {
+      return;
+    }
+    if (query === undefined) {
+      const records = await this.#store.load();
+      this.#loadedAll = true;
+      this.#loadedActive = true;
+      this.#mergeLoaded(records);
+      return;
+    }
+    if (this.#loadedAll) {
+      return;
+    }
+    const includeActive = query.includeActive === true && !this.#loadedActive;
+    const runIds = [...new Set(query.runIds ?? [])].filter(
+      (runId) => !this.#loadedRunIds.has(runId)
+    );
+    if (!includeActive && runIds.length === 0) {
+      return;
+    }
+    const records = await this.#store.load({
+      ...(includeActive ? { includeActive: true } : {}),
+      ...(runIds.length > 0 ? { runIds } : {}),
+    });
+    if (includeActive) {
+      this.#loadedActive = true;
+    }
+    for (const runId of runIds) {
+      this.#loadedRunIds.add(runId);
+    }
+    this.#mergeLoaded(records);
+  }
+
+  #mergeLoaded(records: readonly ActivityRecord[]): void {
+    for (const record of records) {
       const key = this.#key(record);
       const kept = this.#records.get(key);
       if (kept === undefined || kept.event.revision < record.event.revision) {
