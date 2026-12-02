@@ -5,6 +5,7 @@ import {
   type SettingsSnapshot,
   THEME_NAMES,
 } from "~/model/settings";
+import type { ProviderUsageState } from "~/tui/hooks/use-provider-usage";
 import {
   actionTarget,
   canStopActivity,
@@ -72,6 +73,10 @@ export interface CommandContext {
     >;
   };
   readonly log?: OperatingLogEntry;
+  readonly providerUsage?: Pick<
+    ProviderUsageState,
+    "move" | "refresh" | "subTab" | "toggleSubTab"
+  >;
   readonly resolved: ResolvedSelection;
   readonly settings?: {
     readonly change?: (changes: SettingsChange) => Promise<void>;
@@ -105,6 +110,7 @@ const SECTIONS = [
   "Run controls",
   "Logs",
   "Feed",
+  "Usage",
   "Settings",
   "Workspaces",
   "Typing",
@@ -334,6 +340,7 @@ const VIEW_LETTERS: Readonly<Record<string, DashboardViewKey>> = {
   f: "feed",
   l: "logs",
   s: "settings",
+  u: "providers",
 };
 
 function viewShortcut(key: KeyPress): DashboardViewKey | undefined {
@@ -424,8 +431,8 @@ const COMMANDS: readonly Command[] = [
     when: (context) => context.state.help && !writing(context),
   },
   {
-    help: "Open Dashboard, Catalog, Feed, Diagnostics, or Settings",
-    key: "Shift+D / C / L / F / S",
+    help: "Open Dashboard, Catalog, Feed, Usage, Diagnostics, or Settings",
+    key: "Shift+D / C / F / U / L / S",
     keys: (key) => viewShortcut(key) !== undefined,
     run: (dashboard, key) =>
       dashboard.send({ type: "view", view: viewShortcut(key) ?? "overview" }),
@@ -1129,6 +1136,50 @@ const COMMANDS: readonly Command[] = [
   },
 
   {
+    help: "Move between provider accounts",
+    key: "j / k / ↑ / ↓",
+    keys: ["j", "k", "up", "down"],
+    label: "↑/↓ account",
+    run: (dashboard, key) =>
+      dashboard.providerUsage?.move(
+        key.name === "k" || key.name === "up" ? -1 : 1
+      ),
+    section: "Usage",
+    when: (context) =>
+      context.state.view === "providers" &&
+      context.state.drawer === undefined &&
+      context.state.picker === undefined &&
+      !capturesKeys(context) &&
+      context.providerUsage?.subTab === "accounts",
+  },
+  {
+    help: "Switch between Accounts & Limits and Model Prices",
+    key: "Tab / [ / ]",
+    keys: ["tab", "[", "]"],
+    label: "Tab prices",
+    run: (dashboard) => dashboard.providerUsage?.toggleSubTab(),
+    section: "Usage",
+    when: (context) =>
+      context.state.view === "providers" &&
+      context.state.drawer === undefined &&
+      context.state.picker === undefined &&
+      !capturesKeys(context),
+  },
+  {
+    help: "Query fresh limits from configured providers",
+    key: "r",
+    keys: ["r"],
+    label: "r refresh",
+    run: (dashboard) => dashboard.providerUsage?.refresh(true),
+    section: "Usage",
+    when: (context) =>
+      context.state.view === "providers" &&
+      context.state.drawer === undefined &&
+      context.state.picker === undefined &&
+      !capturesKeys(context),
+  },
+
+  {
     help: "Show this help",
     key: "?",
     keys: ["?"],
@@ -1232,6 +1283,9 @@ function focusName(context: CommandContext): string {
   }
   if (state.view === "feed") {
     return feed.focus === "reader" ? "reader" : "entries";
+  }
+  if (state.view === "providers") {
+    return context.providerUsage?.subTab === "prices" ? "prices" : "accounts";
   }
   if (state.breakdown) {
     return "usage";

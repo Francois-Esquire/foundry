@@ -1,0 +1,411 @@
+import { Action } from "~/components/ui/action";
+import { KeyValue } from "~/components/ui/key-value";
+import { Panel } from "~/components/ui/panel";
+import { SelectableRow } from "~/components/ui/selectable-row";
+import { Text } from "~/components/ui/text";
+import { theme } from "~/components/ui/theme";
+import { Words } from "~/components/ui/words";
+import type {
+  ModelPriceRowView,
+  ProviderAccountDetailView,
+  ProviderAccountRowView,
+  ProviderUsageSubTab,
+  UsageTone,
+  WindowCellView,
+} from "~/tui/state/provider-usage";
+
+function toneColor(tone: UsageTone | undefined): string {
+  switch (tone) {
+    case "danger":
+      return theme.colors.error;
+    case "warn":
+      return theme.colors.warning;
+    case "ok":
+      return theme.colors.success;
+    case "muted":
+      return theme.colors.mutedForeground;
+    default:
+      return theme.colors.foreground;
+  }
+}
+
+function WindowCell({
+  cell,
+  showReset = false,
+  width,
+}: {
+  readonly cell?: WindowCellView;
+  readonly showReset?: boolean;
+  readonly width: number;
+}) {
+  if (!cell) {
+    return (
+      <text fg={theme.colors.mutedForeground} flexShrink={0} width={width}>
+        —
+      </text>
+    );
+  }
+  const suffix = showReset && cell.reset ? ` (${cell.reset})` : "";
+  return (
+    <text
+      fg={toneColor(cell.tone)}
+      flexShrink={0}
+      truncate
+      width={width}
+      wrapMode="none"
+    >
+      {cell.bar} {cell.label}
+      <span fg={theme.colors.mutedForeground}>{suffix}</span>
+    </text>
+  );
+}
+
+export function ProviderUsageToolbar({
+  age,
+  loading,
+  onRefresh,
+  onSubTab,
+  subTab,
+}: {
+  readonly age?: string;
+  readonly loading: boolean;
+  readonly onRefresh: () => void;
+  readonly onSubTab: (tab: ProviderUsageSubTab) => void;
+  readonly subTab: ProviderUsageSubTab;
+}) {
+  let statusText = "";
+  if (loading) {
+    statusText = "Querying providers…";
+  } else if (age) {
+    statusText = `Updated ${age}`;
+  }
+  return (
+    <box
+      flexDirection="row"
+      flexShrink={0}
+      gap={2}
+      justifyContent="space-between"
+      paddingLeft={1}
+      paddingRight={1}
+    >
+      <box flexDirection="row" gap={2}>
+        <Action
+          active={subTab === "accounts"}
+          id="usage-tab:accounts"
+          label="Accounts & Limits"
+          onAction={onSubTab}
+          value="accounts"
+        />
+        <Action
+          active={subTab === "prices"}
+          id="usage-tab:prices"
+          label="Model Prices"
+          onAction={onSubTab}
+          value="prices"
+        />
+      </box>
+      <box flexDirection="row" gap={2}>
+        <text fg={theme.colors.mutedForeground} wrapMode="none">
+          {statusText}
+        </text>
+        <Action
+          id="usage:refresh"
+          label="r refresh"
+          onAction={onRefresh}
+          value="refresh"
+        />
+      </box>
+    </box>
+  );
+}
+
+export function ProviderAccountsPanel({
+  active,
+  onSelect,
+  rows,
+  selectedId,
+  wide,
+}: {
+  readonly active: boolean;
+  readonly onSelect: (id: string) => void;
+  readonly rows: readonly ProviderAccountRowView[];
+  readonly selectedId?: string;
+  readonly wide: boolean;
+}) {
+  const windowCol = 12;
+  return (
+    <Panel
+      active={active}
+      id="panel:provider-accounts"
+      scrollable={active}
+      title="Provider Accounts & Limits"
+    >
+      {rows.length === 0 ? (
+        <Text>No provider accounts configured.</Text>
+      ) : (
+        <box flexDirection="column" gap={0}>
+          <box flexDirection="row" flexShrink={0} gap={1} paddingLeft={2}>
+            <text fg={theme.colors.mutedForeground} flexShrink={0} width={13}>
+              Account
+            </text>
+            <text fg={theme.colors.mutedForeground} flexShrink={0} width={7}>
+              Plan
+            </text>
+            <text
+              fg={theme.colors.mutedForeground}
+              flexShrink={0}
+              width={windowCol}
+            >
+              Hourly
+            </text>
+            <text
+              fg={theme.colors.mutedForeground}
+              flexShrink={0}
+              width={windowCol}
+            >
+              Weekly
+            </text>
+            <text fg={theme.colors.mutedForeground} flexShrink={0} width={9}>
+              Status
+            </text>
+            {wide && (
+              <text
+                fg={theme.colors.mutedForeground}
+                flexGrow={1}
+                minWidth={0}
+                truncate
+              >
+                Spend
+              </text>
+            )}
+          </box>
+          {rows.map((row) => (
+            <SelectableRow
+              id={`provider-account:${row.id}`}
+              key={row.id}
+              onSelect={onSelect}
+              selected={row.id === selectedId}
+              value={row.id}
+            >
+              <Text flexShrink={0} truncate width={13} wrapMode="none">
+                {row.name}
+              </Text>
+              <text
+                fg={theme.colors.mutedForeground}
+                flexShrink={0}
+                truncate
+                width={7}
+                wrapMode="none"
+              >
+                {row.plan ?? row.billing ?? "—"}
+              </text>
+              <WindowCell cell={row.hourly} width={windowCol} />
+              <WindowCell cell={row.weekly} width={windowCol} />
+              <text
+                fg={toneColor(row.statusTone)}
+                flexShrink={0}
+                truncate
+                width={9}
+                wrapMode="none"
+              >
+                {row.status}
+              </text>
+              {wide && (
+                <Text flexGrow={1} minWidth={0} truncate wrapMode="none">
+                  {row.spend}
+                </Text>
+              )}
+            </SelectableRow>
+          ))}
+        </box>
+      )}
+    </Panel>
+  );
+}
+
+export function ProviderAccountDetail({
+  detail,
+}: {
+  readonly detail?: ProviderAccountDetailView;
+}) {
+  return (
+    <Panel
+      id="panel:provider-account-detail"
+      title={detail ? `Account · ${detail.name}` : "Account Details"}
+    >
+      {detail ? (
+        <box flexDirection="column" gap={1}>
+          {detail.identity.length > 0 && (
+            <KeyValue
+              items={detail.identity.map((item) => ({
+                ...(item.tone ? { color: toneColor(item.tone) } : {}),
+                key: item.key,
+                value: item.value,
+              }))}
+            />
+          )}
+          {detail.limits.length > 0 && (
+            <box flexDirection="column" flexShrink={0}>
+              <Text>
+                <strong>Limits</strong>
+              </Text>
+              <KeyValue
+                items={detail.limits.map((item) => ({
+                  ...(item.tone ? { color: toneColor(item.tone) } : {}),
+                  key: item.key,
+                  value: item.value,
+                }))}
+              />
+            </box>
+          )}
+          {detail.modelWindows.length > 0 && (
+            <box flexDirection="column" flexShrink={0}>
+              <Text>
+                <strong>Per-model windows</strong>
+              </Text>
+              {detail.modelWindows.map((entry) => (
+                <box flexDirection="row" gap={2} key={entry.label}>
+                  <Text flexShrink={0} width={16} wrapMode="none">
+                    {entry.label}
+                  </Text>
+                  <WindowCell cell={entry.window} showReset width={24} />
+                </box>
+              ))}
+            </box>
+          )}
+          {detail.consumption.length > 0 && (
+            <box flexDirection="column" flexShrink={0}>
+              <Text>
+                <strong>Consumption</strong>
+              </Text>
+              <KeyValue
+                items={detail.consumption.map((item) => ({
+                  key: item.key,
+                  value: item.value,
+                }))}
+              />
+            </box>
+          )}
+          {detail.notes.map((note) => (
+            <Words fg={toneColor(note.tone)} key={note.text}>
+              {note.text}
+            </Words>
+          ))}
+        </box>
+      ) : (
+        <Text>Select a provider account to inspect its limits.</Text>
+      )}
+    </Panel>
+  );
+}
+
+export function ModelPricesPanel({
+  active,
+  rows,
+  wide,
+}: {
+  readonly active: boolean;
+  readonly rows: readonly ModelPriceRowView[];
+  readonly wide: boolean;
+}) {
+  return (
+    <Panel
+      active={active}
+      id="panel:model-prices"
+      scrollable={active}
+      title="Model List Prices · USD per 1M tokens"
+    >
+      {rows.length === 0 ? (
+        <Text>No models available from configured providers.</Text>
+      ) : (
+        <box flexDirection="column" gap={0}>
+          <box flexDirection="row" flexShrink={0} gap={2}>
+            <text fg={theme.colors.mutedForeground} flexShrink={0} width={14}>
+              Provider
+            </text>
+            <text fg={theme.colors.mutedForeground} flexGrow={1} minWidth={18}>
+              Model
+            </text>
+            <text fg={theme.colors.mutedForeground} flexShrink={0} width={9}>
+              Input
+            </text>
+            <text fg={theme.colors.mutedForeground} flexShrink={0} width={9}>
+              Output
+            </text>
+            {wide && (
+              <>
+                <text
+                  fg={theme.colors.mutedForeground}
+                  flexShrink={0}
+                  width={10}
+                >
+                  Cache In
+                </text>
+                <text
+                  fg={theme.colors.mutedForeground}
+                  flexShrink={0}
+                  width={11}
+                >
+                  Cache Out
+                </text>
+              </>
+            )}
+            <text fg={theme.colors.mutedForeground} flexShrink={0} width={8}>
+              Context
+            </text>
+          </box>
+          {rows.map((row) => (
+            <box flexDirection="row" flexShrink={0} gap={2} key={row.id}>
+              <text
+                fg={theme.colors.mutedForeground}
+                flexShrink={0}
+                truncate
+                width={14}
+                wrapMode="none"
+              >
+                {row.provider}
+              </text>
+              <Text flexGrow={1} minWidth={18} truncate wrapMode="none">
+                {row.modelId}
+              </Text>
+              <Text flexShrink={0} width={9} wrapMode="none">
+                {row.input}
+              </Text>
+              <Text flexShrink={0} width={9} wrapMode="none">
+                {row.output}
+              </Text>
+              {wide && (
+                <>
+                  <text
+                    fg={theme.colors.mutedForeground}
+                    flexShrink={0}
+                    width={10}
+                    wrapMode="none"
+                  >
+                    {row.cacheRead}
+                  </text>
+                  <text
+                    fg={theme.colors.mutedForeground}
+                    flexShrink={0}
+                    width={11}
+                    wrapMode="none"
+                  >
+                    {row.cacheWrite}
+                  </text>
+                </>
+              )}
+              <text
+                fg={theme.colors.mutedForeground}
+                flexShrink={0}
+                width={8}
+                wrapMode="none"
+              >
+                {row.context}
+              </text>
+            </box>
+          ))}
+        </box>
+      )}
+    </Panel>
+  );
+}

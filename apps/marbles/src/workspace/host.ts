@@ -10,6 +10,7 @@ import type { FeedReader } from "~/lib/feed/read";
 import { runStoreEffect } from "~/lib/runs/records";
 import { rollSchedule } from "~/lib/schedule";
 import type { UsageRecords } from "~/lib/usage";
+import { createProviderUsageCache } from "~/lib/usage/provider-report";
 import type {
   DispatchInfo,
   DispatchOptions,
@@ -419,6 +420,12 @@ function hosted(
     return { lines, value };
   }
 
+  const providerUsageCache = createProviderUsageCache({
+    models: engine.models,
+    ...(engine.priceFeed === undefined ? {} : { priceFeed: engine.priceFeed }),
+    usage: engine.providerUsage,
+  });
+
   let closing: Promise<void> | undefined;
   const shutDown = async () => {
     try {
@@ -477,6 +484,7 @@ function hosted(
     getRun: (runId): Promise<RunInfo> => dispatches.get(runId),
     id: workspace.id,
     listRuns: (query): Promise<RunPage> => dispatches.list(query),
+    providerUsage: (options) => providerUsageCache.read(options),
     async roll(name, input): Promise<RollResult> {
       const schedule = (await engine.schedules()).find(
         (record) => record.key === name

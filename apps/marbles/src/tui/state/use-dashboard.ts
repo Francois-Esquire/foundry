@@ -3,6 +3,10 @@ import { useMemo, useState } from "react";
 import type { WorkspaceState, WorkspaceSummary } from "~/model/connection";
 import type { SettingsChange, ThemeName } from "~/model/settings";
 import { useAsyncAction } from "~/tui/hooks/use-async-action";
+import {
+  type ProviderUsageLoader,
+  useProviderUsage,
+} from "~/tui/hooks/use-provider-usage";
 import { useQuitGuard } from "~/tui/hooks/use-quit-guard";
 import { settingsView } from "../theme";
 import {
@@ -71,6 +75,7 @@ export interface DashboardOptions {
   readonly onAnswer?: AnswerHandler;
   readonly onClose: () => void;
   readonly onLaunch?: Launcher;
+  readonly onProviderUsage?: ProviderUsageLoader;
   readonly onRollSchedule?: (key: string) => Promise<void>;
   readonly onSettings?: (changes: SettingsChange) => Promise<void>;
   readonly onSwitchWorkspace?: (id: string) => void;
@@ -100,6 +105,7 @@ export function useDashboard({
   onAnswer,
   onClose,
   onLaunch,
+  onProviderUsage,
   onRollSchedule,
   onSettings,
   onSwitchWorkspace,
@@ -136,6 +142,12 @@ export function useDashboard({
     snapshot.workspaceId,
     onAnswer,
     hosted ? snapshot.workspaceId : undefined
+  );
+  const providerUsage = useProviderUsage(
+    state.view === "providers" &&
+      state.drawer === undefined &&
+      state.picker === undefined,
+    onProviderUsage
   );
   const quit = useQuitGuard(onClose);
   const control = useAsyncAction();
@@ -203,6 +215,7 @@ export function useDashboard({
     canSwitchWorkspace: workspaces.length > 0,
     feed,
     ...(log ? { log } : {}),
+    providerUsage,
     resolved,
     ...(snapshot.settings
       ? {
@@ -345,6 +358,12 @@ export function useDashboard({
     switch (mainContent(state, wide)) {
       case "feed":
         return { feed: feedModel(feed, covered), kind: "feed" };
+      case "providers":
+        return {
+          active: !covered,
+          kind: "providers",
+          providers: providerUsage,
+        };
       case "details":
         return {
           inspector: inspector(activePane === "details"),
