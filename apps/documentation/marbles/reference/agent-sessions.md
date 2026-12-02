@@ -148,22 +148,35 @@ when its adapter advertises the control.
 
 ### Native agent activity
 
-The run tree also shows native Claude and Codex subagents and background
-activity. Native activity is separate from workflow steps. Its details show
-its harness, owning session, state, lifetime, and a redacted summary. Missing
-contact displays `unknown`, never an inferred successful completion. Activity
-history is recorded in agent sessions; workspace projections retain dashboard
-visibility after restart. Reopened projections have no live controls until a
-host attaches the corresponding session.
+The run tree also shows native Claude and Codex subagents, background tasks,
+monitors, and schedules. Native activity is separate from workflow steps and
+keeps a stable identity across turns of the same session. Its details show its
+harness, owning session, state, explicit stop availability (including the reason
+when stopping is unavailable), lifetime, redacted summary, and typed fields when
+the provider supplies them (`command`, `schedule`, `prompt`, `deadline`,
+`startedAt`, and `endedAt`).
 
-Codex keeps one app-server connection per session and observes subscribed
-children between parent turns. A child with a known active native turn can be
-stopped without interrupting its parent. Claude exposes task stopping while its
-query is active, plus observed Monitor and Cron activity. Its current provider transport
-closes after the parent result, so detached Claude activity is not continuously
-observed. Claude native `AskUserQuestion` carries child attribution. The
-provider's generic MCP bridge does not expose enough correlation to attribute
-an arbitrary native child's shared `ask_user` call reliably.
+Missing contact for session-scoped activity displays `unknown`, never an
+inferred successful completion. Activity history is recorded in agent sessions
+and persisted in workspace state, and the dashboard displays live activities
+from retiring engine generations alongside read-only activities from other
+workspaces. On crash recovery, session-scoped activities whose owning run ended
+are marked failed, while durable `lifetime: "sandbox"` activities stay open and
+are reconciled against the provider on the session's next turn.
+
+Codex keeps one app-server connection per session, derives subagent titles from
+provider prompts or thread metadata, and observes subscribed children between
+parent turns. A child with a known active native turn can be stopped without
+interrupting its parent. Claude tracks `background_tasks_changed`, `TaskStop`,
+`ScheduleWakeup`, `Monitor`, `CronCreate`/`CronDelete`, background `Bash`, and
+subagents while filtering out `ambient` work. Claude exposes task and subagent
+stopping while its query is active; native Claude schedules cannot be stopped
+from Marbles and report that explicitly. Its current provider transport closes
+after the parent result, so detached session-scoped Claude activity is not
+continuously observed. Claude native `AskUserQuestion` carries child
+attribution. The provider's generic MCP bridge does not expose enough
+correlation to attribute an arbitrary native child's shared `ask_user` call
+reliably.
 
 ### Create and manage triggers
 

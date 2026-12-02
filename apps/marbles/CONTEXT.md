@@ -65,3 +65,9 @@ changed-file diff before disposal.
 The live execution state of an agent session (`idle`, `running`, `waiting`, or
 `closed`), distinct from durable session lifecycle status (`active`,
 `archived`, `error`).
+
+**Native activity**:
+Background work started by an agent harness itself inside a sandbox session
+(such as a subagent, background shell command, monitor, or native schedule),
+mirrored with stable cross-turn identity and explicit stop availability,
+distinct from workflow steps and from Marbles-managed triggers.
