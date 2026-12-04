@@ -1,5 +1,5 @@
 import { ownedWrite } from "@foundry/lib/plain-json";
-import type { TaskStore, TaskStoreWrite } from "@foundry/tasks";
+import type { TaskEvent, TaskStore, TaskStoreWrite } from "@foundry/tasks";
 import { MemoryTaskStore } from "@foundry/tasks/store/memory";
 import type { ChangeLog, RecordedFact } from "~/lib/events/log";
 import { MemoryChangeLog } from "~/lib/events/log";
@@ -18,6 +18,27 @@ export interface WorkspaceRecords extends DeliveryLease {
 export interface DeliveryLease {
   claimDelivery(): Promise<string | undefined>;
   releaseDelivery(): Promise<void>;
+}
+
+export interface MemoryWorkspaceRecordsOptions {
+  readonly scope?: string;
+}
+
+interface ScopedChannel {
+  readonly listeners: EmitListeners;
+  readonly log: MemoryChangeLog;
+}
+
+interface MemoryRecordsHub {
+  readonly channels: Map<string, ScopedChannel>;
+  readonly store: MemoryTaskStore;
+}
+
+const SHARED_HUB = Symbol("memory-workspace-records-hub");
+
+interface InternalMemoryWorkspaceRecordsOptions
+  extends MemoryWorkspaceRecordsOptions {
+  readonly [SHARED_HUB]?: MemoryRecordsHub;
 }
 
 export function causingRun(): string | null {
@@ -39,35 +60,99 @@ function owning(
 
 const TASKS_KEY = sourceKey(TASKS) ?? "tasks";
 
+function channelOf(hub: MemoryRecordsHub, scope: string): ScopedChannel {
+  let channel = hub.channels.get(scope);
+  if (channel === undefined) {
+    channel = {
+      listeners: new EmitListeners(),
+      log: new MemoryChangeLog(),
+    };
+    hub.channels.set(scope, channel);
+  }
+  return channel;
+}
+
+async function eventScope(
+  target: TaskStore,
+  event: TaskEvent,
+  fallback: string
+): Promise<string> {
+  const fromTask = Array.isArray(event.tasks)
+    ? event.tasks.find(
+        (delta) => (delta.after?.scope ?? delta.before?.scope) !== undefined
+      )
+    : undefined;
+  const taskScope = fromTask?.after?.scope ?? fromTask?.before?.scope;
+  if (taskScope !== undefined) {
+    return taskScope;
+  }
+  const edge =
+    event.dependencies?.added?.[0] ?? event.dependencies?.removed?.[0];
+  if (edge !== undefined) {
+    const task = await target.get(edge.taskId);
+    if (task !== null) {
+      return task.scope;
+    }
+  }
+  return fallback;
+}
+
 export class MemoryWorkspaceRecords implements WorkspaceRecords {
   readonly taskStore: TaskStore;
   readonly log: ChangeLog;
   readonly #gate = new RecordsGate();
-  readonly #listeners = new EmitListeners();
+  readonly #hub: MemoryRecordsHub;
+  readonly #channel: ScopedChannel;
 
-  constructor() {
-    const store = new MemoryTaskStore();
-    const log = new MemoryChangeLog();
-    this.log = gated(log, this.#gate);
+  constructor(options: MemoryWorkspaceRecordsOptions = {}) {
+    const internal = options as InternalMemoryWorkspaceRecordsOptions;
+    const shared = internal[SHARED_HUB];
+    const store =
+      shared === undefined
+        ? new MemoryTaskStore(
+            options.scope === undefined ? {} : { scope: options.scope }
+          )
+        : shared.store.forScope(options.scope ?? shared.store.scope);
+    const { scope } = store;
+    const hub: MemoryRecordsHub = shared ?? {
+      channels: new Map(),
+      store,
+    };
+    this.#hub = hub;
+    const channel = channelOf(hub, scope);
+    this.#channel = channel;
+    this.log = gated(channel.log, this.#gate);
     const recorded =
-      (target: TaskStore, into: RecordedFact[]) =>
-      (owned: TaskStoreWrite): Promise<void> => {
+      (target: TaskStore, into: Map<string, RecordedFact[]>) =>
+      async (owned: TaskStoreWrite): Promise<void> => {
         const runId = causingRun();
-        return target.commit(owned).then(() => {
-          for (const fact of owned.events ?? []) {
-            into.push({
-              fact,
-              recordedAt: Date.now(),
-              runId,
-              source: TASKS_KEY,
-            });
+        await target.commit(owned);
+        for (const fact of owned.events ?? []) {
+          const targetScope = await eventScope(target, fact, scope);
+          const entry: RecordedFact = {
+            fact,
+            recordedAt: Date.now(),
+            runId,
+            source: TASKS_KEY,
+          };
+          const list = into.get(targetScope);
+          if (list === undefined) {
+            into.set(targetScope, [entry]);
+          } else {
+            list.push(entry);
           }
-        });
+        }
       };
-    const settle = (facts: readonly RecordedFact[]): void => {
-      log.record(facts);
-      if (facts.length > 0) {
-        this.#listeners.emit();
+    const settle = (
+      byScope: ReadonlyMap<string, readonly RecordedFact[]>
+    ): void => {
+      for (const [targetScope, facts] of byScope) {
+        if (facts.length === 0) {
+          continue;
+        }
+        const targetChannel = channelOf(hub, targetScope);
+        targetChannel.log.record(facts);
+        targetChannel.listeners.emit();
       }
     };
     this.taskStore = {
@@ -75,7 +160,7 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
       commit: (write) =>
         owning(write, (owned) =>
           this.#gate.run(async () => {
-            const facts: RecordedFact[] = [];
+            const facts = new Map<string, RecordedFact[]>();
             await recorded(store, facts)(owned);
             settle(facts);
           })
@@ -83,10 +168,12 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
       dependenciesOf: (ids) => this.#gate.run(() => store.dependenciesOf(ids)),
       get: (id) => this.#gate.run(() => store.get(id)),
       list: (query) => this.#gate.run(() => store.list(query)),
-      listDependencies: () => this.#gate.run(() => store.listDependencies()),
+      listDependencies: (targetScope) =>
+        this.#gate.run(() => store.listDependencies(targetScope)),
+      scope,
       transaction: (work) =>
         this.#gate.run(async () => {
-          const facts: RecordedFact[] = [];
+          const facts = new Map<string, RecordedFact[]>();
           const result = await store.transaction((view) =>
             work({
               children: (parentId) => view.children(parentId),
@@ -94,13 +181,22 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
               dependenciesOf: (ids) => view.dependenciesOf(ids),
               get: (id) => view.get(id),
               list: (query) => view.list(query),
-              listDependencies: () => view.listDependencies(),
+              listDependencies: (targetScope) =>
+                view.listDependencies(targetScope),
+              scope,
             })
           );
           settle(facts);
           return result;
         }),
     };
+  }
+
+  forScope(scope: string): MemoryWorkspaceRecords {
+    return new MemoryWorkspaceRecords({
+      [SHARED_HUB]: this.#hub,
+      scope,
+    } as MemoryWorkspaceRecordsOptions);
   }
 
   claimDelivery(): Promise<string | undefined> {
@@ -116,7 +212,7 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
   }
 
   watch(listener: () => void): () => void {
-    return this.#listeners.add(listener);
+    return this.#channel.listeners.add(listener);
   }
 }
 

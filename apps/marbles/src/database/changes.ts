@@ -54,14 +54,15 @@ export class ChangeRecorder {
     transaction: CommitTransaction,
     source: string,
     events: readonly Fact[] | undefined,
-    cause: string | null = null
+    cause: string | null = null,
+    scope: string = this.scope
   ): Promise<void> {
     if (events === undefined || events.length === 0) {
       return;
     }
     const [counter] = await transaction
       .insert(marblesChangeLogs)
-      .values({ position: events.length, scope: this.scope })
+      .values({ position: events.length, scope })
       .onConflictDoUpdate({
         set: {
           position: sql`${marblesChangeLogs.position} + ${events.length}`,
@@ -77,14 +78,16 @@ export class ChangeRecorder {
       position: last - events.length + index + 1,
       recordedAt,
       runId: this.#causes.get(fact.id) ?? cause,
-      scope: this.scope,
+      scope,
       source,
       type: fact.type,
     }));
     for (const batch of batches(rows)) {
       await transaction.insert(marblesChanges).values(batch);
     }
-    this.#wake();
+    if (scope === this.scope) {
+      this.#wake();
+    }
   }
 
   watch(listener: () => void): () => void {

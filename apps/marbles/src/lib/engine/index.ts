@@ -380,7 +380,8 @@ export class Engine {
         poolOf: (name) => this.#definitions.poolOf(name),
       },
     });
-    this.#records = options.records ?? new MemoryWorkspaceRecords();
+    this.#records =
+      options.records ?? new MemoryWorkspaceRecords({ scope: workspaceId });
     this.#delivery = new Delivery({
       context: this.context,
       handlerTimeout: options.handlerTimeout,

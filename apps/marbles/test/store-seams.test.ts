@@ -147,6 +147,7 @@ describe("store seams", () => {
       parentId: null,
       path: "000001",
       revision: 1,
+      scope: "ws",
       settledAt: null,
       status: "open" as const,
       tags: [],

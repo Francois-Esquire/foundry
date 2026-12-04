@@ -475,8 +475,9 @@ class ManagedWorkspaceRecords implements WorkspaceRecords {
         this.#gate.run(async () => (await store()).dependenciesOf(ids)),
       get: (id) => this.#gate.run(async () => (await store()).get(id)),
       list: (query) => this.#gate.run(async () => (await store()).list(query)),
-      listDependencies: () =>
-        this.#gate.run(async () => (await store()).listDependencies()),
+      listDependencies: (scope) =>
+        this.#gate.run(async () => (await store()).listDependencies(scope)),
+      scope: changes.scope,
       transaction: (work) =>
         this.#gate.run(async () => {
           const inner = await store();
