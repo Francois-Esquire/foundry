@@ -4,6 +4,7 @@ import {
   SettingsIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
+import { ApprovalPrompt } from "~/app/approvals/approval-prompt";
 import { Emblem } from "~/app/components/emblem";
 import { MainLayout } from "~/app/layout/main-layout";
 import { ModuleNav } from "~/app/layout/module-nav";
@@ -68,6 +69,7 @@ export function Shell({ children }: { children: ReactNode }) {
       topNav={topNavItems.map((item) => <NavItem key={item.to} {...item} />)}
     >
       {children}
+      <ApprovalPrompt />
     </MainLayout>
   );
 }
