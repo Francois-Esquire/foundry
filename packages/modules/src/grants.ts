@@ -110,6 +110,7 @@ export function moduleCapabilityAccessRequest(input: {
   readonly constraintsDigest: string;
   readonly installationId: InstallationId;
   readonly invocationId?: string;
+  readonly sessionId?: string;
   readonly version: number;
 }): AccessRequest {
   return {
@@ -119,6 +120,7 @@ export function moduleCapabilityAccessRequest(input: {
       ? {}
       : { invocationId: input.invocationId }),
     principal: moduleInstallationPrincipal(input.installationId),
+    ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
     target: capabilityIdentity(input.capability, input.version),
   };
 }

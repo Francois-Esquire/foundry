@@ -157,4 +157,123 @@ describe("registerQuitCleanup", () => {
     expect(backend.shutdown).toHaveBeenCalledOnce();
     expect(host.quit).toHaveBeenCalledOnce();
   });
+
+  it("stops closing windows as soon as one window is kept open, and holds repeat quit requests while confirming", async () => {
+    const { host, requestQuit } = fakeHost();
+    const backend = { shutdown: vi.fn(() => Promise.resolve()) };
+    const createWindow = (options: { deferred?: boolean; dirty: boolean }) => {
+      const closedListeners = new Set<() => void>();
+      const unloadListeners = new Set<
+        (event: { preventDefault(): void }) => void
+      >();
+      let destroyed = false;
+      const runClose = () => {
+        if (!options.dirty) {
+          destroyed = true;
+          for (const listener of [...closedListeners]) {
+            closedListeners.delete(listener);
+            listener();
+          }
+          return;
+        }
+        let prevented = false;
+        for (const listener of unloadListeners) {
+          listener({
+            preventDefault() {
+              prevented = true;
+            },
+          });
+        }
+        if (prevented) {
+          destroyed = true;
+          for (const listener of [...closedListeners]) {
+            closedListeners.delete(listener);
+            listener();
+          }
+        }
+      };
+      const close = vi.fn(() => {
+        if (!options.deferred) {
+          runClose();
+        }
+      });
+      const window: QuitWindow = {
+        close,
+        isDestroyed: () => destroyed,
+        once: (_event, listener) => {
+          closedListeners.add(listener);
+        },
+        removeListener: (_event, listener) => {
+          closedListeners.delete(listener);
+        },
+        webContents: {
+          on: (_event, listener) => {
+            unloadListeners.add(listener);
+          },
+        },
+      };
+      return { close, finishClose: runClose, window };
+    };
+
+    const first = createWindow({ deferred: true, dirty: true });
+    const second = createWindow({ dirty: false });
+    let allowUnload = false;
+    const quitWindows = new QuitWindows(() => allowUnload);
+    quitWindows.track(first.window);
+    quitWindows.track(second.window);
+
+    registerQuitCleanup(
+      host,
+      [[backend]],
+      () => undefined,
+      () => quitWindows.confirmQuit()
+    );
+
+    const firstQuit = requestQuit();
+    expect(first.close).toHaveBeenCalledOnce();
+    expect(second.close).not.toHaveBeenCalled();
+
+    // Repeat quit while confirmation is still pending must not restart confirmation.
+    expect(await requestQuit()).toBe(false);
+    expect(first.close).toHaveBeenCalledOnce();
+    expect(backend.shutdown).not.toHaveBeenCalled();
+
+    first.finishClose();
+    expect(await firstQuit).toBe(false);
+    expect(second.close).not.toHaveBeenCalled();
+    expect(backend.shutdown).not.toHaveBeenCalled();
+    expect(host.quit).not.toHaveBeenCalled();
+
+    allowUnload = true;
+    const confirmedQuit = requestQuit();
+    expect(first.close).toHaveBeenCalledTimes(2);
+
+    // Repeat quit while the confirmed close is still settling starts cleanup only once.
+    expect(await requestQuit()).toBe(false);
+    expect(first.close).toHaveBeenCalledTimes(2);
+    expect(backend.shutdown).not.toHaveBeenCalled();
+
+    first.finishClose();
+    expect(await confirmedQuit).toBe(false);
+    expect(second.close).toHaveBeenCalledOnce();
+    expect(backend.shutdown).toHaveBeenCalledOnce();
+    expect(host.quit).toHaveBeenCalledOnce();
+  });
+
+  it("reports confirmation errors and keeps the app running", async () => {
+    const { host, requestQuit } = fakeHost();
+    const backend = { shutdown: vi.fn(() => Promise.resolve()) };
+    const report = vi.fn();
+    registerQuitCleanup(host, [[backend]], report, () =>
+      Promise.reject(new Error("dialog failed"))
+    );
+
+    expect(await requestQuit()).toBe(false);
+    expect(report).toHaveBeenCalledOnce();
+    expect(report.mock.calls[0]?.[0]).toMatchObject({
+      message: "dialog failed",
+    });
+    expect(backend.shutdown).not.toHaveBeenCalled();
+    expect(host.quit).not.toHaveBeenCalled();
+  });
 });

@@ -3,6 +3,10 @@ import {
   type ModuleCapabilityCatalog,
   type ModuleCapabilityProvider,
 } from "@foundry/modules/gateway";
+import {
+  createUnavailableDesktopBridge,
+  type DesktopBridge,
+} from "~/main/desktop/bridge";
 import type { ModuleMcpHub } from "~/main/ecosystem/mcp-hub";
 import type { ModuleBus } from "~/main/ecosystem/module-bus";
 import type { SecretProxy } from "~/main/ecosystem/secret-proxy";
@@ -11,13 +15,15 @@ import {
   executionCapabilities,
 } from "~/main/execution/capabilities";
 import type { WorkflowRegistry } from "~/main/execution/workflows";
+import { desktopCapabilities } from "~/main/gateway/desktop";
 import { mcpCapabilities } from "~/main/gateway/mcp";
 import { moduleBusCapabilities } from "~/main/gateway/module-bus";
 import type { WorksCapability } from "~/main/gateway/provider-kit";
 import { secretCapabilities } from "~/main/gateway/secrets";
-import { type ThemeFeed, themeCapability } from "./theme-capability";
+import type { ThemeFeed } from "./theme-capability";
 
 export interface WorksCapabilityServices {
+  readonly desktop?: DesktopBridge;
   readonly execution: ExecutionHost;
   readonly mcp?: ModuleMcpHub;
   readonly moduleBus?: ModuleBus;
@@ -29,8 +35,12 @@ export interface WorksCapabilityServices {
 export function worksCapabilities(
   services: WorksCapabilityServices
 ): readonly WorksCapability[] {
+  const bridge = services.desktop ?? createUnavailableDesktopBridge();
   return [
-    ...(services.theme === undefined ? [] : [themeCapability(services.theme)]),
+    ...desktopCapabilities(
+      bridge,
+      services.theme === undefined ? {} : { theme: services.theme }
+    ),
     ...(services.mcp === undefined ? [] : mcpCapabilities(services.mcp)),
     ...(services.secrets === undefined
       ? []

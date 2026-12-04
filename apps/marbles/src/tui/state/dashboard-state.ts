@@ -44,6 +44,7 @@ export type DashboardViewKey =
   | "catalog"
   | "logs"
   | "feed"
+  | "providers"
   | "settings";
 type UtilityView = Extract<DashboardViewKey, "logs" | "settings">;
 type PrimaryView = Exclude<DashboardViewKey, UtilityView>;

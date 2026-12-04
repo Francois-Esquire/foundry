@@ -5,7 +5,10 @@ import type { ContainerLifetime, Containers, Driver } from "@foundry/sandbox";
 import type { WaitUntil } from "../background-tasks";
 import type { InstallationId } from "../domain";
 import { createModuleGateway } from "../gateway/module-gateway";
-import { createModuleGatewayRuntimeDispatcher } from "../gateway/runtime-dispatcher";
+import {
+  createModuleGatewayRuntimeDispatcher,
+  type ModuleLiveApprovalsOptions,
+} from "../gateway/runtime-dispatcher";
 import type {
   ModuleCapabilityProvider,
   ModuleGatewayInvocationRecord,
@@ -34,6 +37,7 @@ export interface CreateModulePlatformOptions {
   readonly fetch?: CreateContainerModuleProgramRuntimeOptions["fetch"];
   readonly files: ModuleInstallationFiles;
   readonly lifetime?: ContainerLifetime;
+  readonly liveApprovals?: boolean | ModuleLiveApprovalsOptions;
   readonly now?: Clock;
   readonly observeInvocation?: (record: ModuleGatewayInvocationRecord) => void;
   readonly onSettledTransition?: (installationId: InstallationId) => void;
@@ -69,6 +73,9 @@ export function createModulePlatform(options: CreateModulePlatformOptions) {
     ...(options.authorization === undefined
       ? {}
       : { authorization: options.authorization }),
+    ...(options.liveApprovals === undefined
+      ? {}
+      : { liveApprovals: options.liveApprovals }),
     ...(options.observeInvocation === undefined
       ? {}
       : { observe: options.observeInvocation }),

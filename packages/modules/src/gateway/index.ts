@@ -30,6 +30,7 @@ export {
 export {
   type CreateModuleGatewayRuntimeDispatcherOptions,
   createModuleGatewayRuntimeDispatcher,
+  type ModuleLiveApprovalsOptions,
 } from "./runtime-dispatcher";
 export {
   type ModuleCapabilityCatalog,
