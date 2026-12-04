@@ -55,6 +55,13 @@ export function required<Schema extends z.ZodType>(
   return { description, required: true, schema };
 }
 
+export function optional<Schema extends z.ZodType>(
+  schema: Schema,
+  description: PortableSchema
+): Field<z.ZodOptional<Schema>> {
+  return { description, required: false, schema: schema.optional() };
+}
+
 type FieldShape<Table extends Record<string, Field>> = {
   [Key in keyof Table]: Table[Key]["schema"];
 };

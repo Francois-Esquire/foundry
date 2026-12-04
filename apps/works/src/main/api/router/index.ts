@@ -1,4 +1,6 @@
 import { accessRouter } from "./access";
+import { approvalsRouter } from "./approvals";
+import { artifactsRouter } from "./artifacts";
 import { auditRouter } from "./audit";
 import { authoringRouter } from "./authoring";
 import { moduleSettingsRouter } from "./module-settings";
@@ -10,6 +12,8 @@ import { vaultRouter } from "./vault";
 
 export const router = {
   access: accessRouter,
+  approvals: approvalsRouter,
+  artifacts: artifactsRouter,
   audit: auditRouter,
   authoring: authoringRouter,
   moduleSettings: moduleSettingsRouter,

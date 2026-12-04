@@ -9,6 +9,7 @@ import { Models } from "@foundry.sh/marbles/lib";
 import { app, BrowserWindow, dialog } from "electron";
 import { registerRpcTransport } from "./api/transport";
 import { openWorksAuthorization } from "./authorization";
+import { createElectronDesktopBridge } from "./desktop/electron-bridge";
 import { vaultAuthoringModels } from "./modules/authoring/models";
 import {
   registerModuleProtocol,
@@ -54,26 +55,32 @@ app
       ),
       path.sep
     );
+    const desktop = createElectronDesktopBridge({
+      parentWindow: () =>
+        BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0],
+      theme: systemTheme,
+    });
     const works = await composeWorks({
       authority: worksAuthorization,
+      desktop,
       models,
       moduleRoot,
       print,
       routes,
-      theme: systemTheme,
       userData,
     });
     const quitWindows = new QuitWindows<BrowserWindow>((window) => {
       const choice = dialog.showMessageBoxSync(window, {
-        buttons: ["Leave", "Stay"],
-        cancelId: 1,
-        defaultId: 1,
-        detail: "Leave anyway and close this window?",
-        message: "You have unsaved module source changes.",
+        buttons: ["Keep editing", "Close anyway"],
+        cancelId: 0,
+        defaultId: 0,
+        detail:
+          "Unsaved changes in an open editor are lost if you close now. Module source drafts stay on this device until you save them.",
+        message: "Works has unsaved changes.",
         title: "Unsaved changes",
-        type: "question",
+        type: "warning",
       });
-      return choice === 0;
+      return choice === 1;
     });
     const openMainWindow = () => quitWindows.track(createMainWindow());
     registerModuleProtocol(works.rpc.sessions);

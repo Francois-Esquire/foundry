@@ -46,7 +46,14 @@ import {
 import type { ArtifactId, BlobId, ContentId } from "./ids";
 import { artifactIdSchema, contentIdSchema } from "./ids";
 import type { ArtifactCursor } from "./listing";
-import type { Blob, ContentMetadata, ContentTree, StoredFile } from "./schema";
+import {
+  type ArtifactMetadata,
+  artifactMetadataSchema,
+  type Blob,
+  type ContentMetadata,
+  type ContentTree,
+  type StoredFile,
+} from "./schema";
 import type { ArtifactStore } from "./store";
 import type {
   Artifact,
@@ -430,7 +437,17 @@ export class ArtifactTransaction implements ArtifactOperations {
   ): Promise<Artifact> {
     return this.#updateArtifact(
       id,
-      (row) => ({ metadata: mergeMetadata(row.metadata, patch) }),
+      (row) => {
+        const merged = mergeMetadata(row.metadata, patch);
+        const parsed = artifactMetadataSchema.safeParse(merged);
+        if (!parsed.success) {
+          throw new InvalidArtifactInputError(
+            "metadata",
+            parsed.error.issues[0]?.message ?? "Artifact metadata is invalid"
+          );
+        }
+        return { metadata: parsed.data satisfies ArtifactMetadata };
+      },
       () => ({ artifactId: id, contentId: null, type: "artifact.updated" })
     );
   }

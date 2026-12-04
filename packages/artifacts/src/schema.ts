@@ -80,8 +80,13 @@ function jsonMetadataSchema<K extends z.ZodType>(
   );
 }
 
-const artifactMetadataSchema = jsonMetadataSchema(
-  z.looseObject({ sessionId: z.string().optional() }).readonly()
+export const artifactMetadataSchema = jsonMetadataSchema(
+  z
+    .looseObject({
+      description: z.string().optional(),
+      sessionId: z.string().optional(),
+    })
+    .readonly()
 );
 export type ArtifactMetadata = z.infer<typeof artifactMetadataSchema>;
 
