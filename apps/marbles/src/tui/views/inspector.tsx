@@ -6,7 +6,10 @@ import { RunInspector } from "~/components/blocks/run-inspector";
 import { RunStream } from "~/components/blocks/run-stream";
 import { Panel } from "~/components/ui/panel";
 import { Text } from "~/components/ui/text";
+import { openMedia } from "~/host/media";
 import { useRunStream } from "../hooks/use-run-stream";
+import { useThreadContent } from "../hooks/use-thread-content";
+import { useThreadImages } from "../hooks/use-thread-images";
 import { selectionKey } from "../state/dashboard-model";
 import {
   catalogConfiguration,
@@ -22,16 +25,33 @@ import { STREAM_TAIL_LINES } from "../state/run-stream";
 function LiveRunStream({
   target,
   source,
+  toolOutputs,
 }: {
   readonly target: RunStreamTarget;
   readonly source?: RunActions["stream"];
+  readonly toolOutputs?: RunActions["toolOutputs"];
 }) {
   const stream = useRunStream(
     target.runId,
     target.stepId,
     target.local ? source : undefined
   );
-  return <RunStream stream={stream} tail={STREAM_TAIL_LINES} />;
+  const content = useThreadContent(
+    target.runId,
+    stream.thread,
+    stream.live,
+    target.local ? toolOutputs : undefined
+  );
+  const images = useThreadImages(content);
+  return (
+    <RunStream
+      content={content}
+      images={images}
+      onOpen={openMedia}
+      stream={stream}
+      tail={STREAM_TAIL_LINES}
+    />
+  );
 }
 
 function subjectContent(
@@ -59,7 +79,11 @@ function subjectContent(
           onInspect={props.onInspect}
           onTab={props.onTab}
           stream={
-            <LiveRunStream source={props.stream} target={subject.stream} />
+            <LiveRunStream
+              source={props.stream}
+              target={subject.stream}
+              toolOutputs={props.toolOutputs}
+            />
           }
           work={<LiveWork work={subject.work} />}
         />

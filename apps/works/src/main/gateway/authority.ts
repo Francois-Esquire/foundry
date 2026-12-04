@@ -29,10 +29,15 @@ export async function authorizeRuntimePermit(
       capability: grant.capability,
       constraintsDigest: grant.digest,
       installationId: principal.installationId,
+      sessionId: principal.runtimeInstanceId,
       version: grant.version ?? 1,
     }),
     invocationId,
-    { openPending: false, ...(signal === undefined ? {} : { signal }) }
+    {
+      idempotent: true,
+      openPending: false,
+      ...(signal === undefined ? {} : { signal }),
+    }
   );
   if (outcome.kind !== "permitted") {
     throw denied(

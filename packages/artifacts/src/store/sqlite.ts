@@ -399,11 +399,15 @@ export class SqliteArtifactStore implements ArtifactStore {
       ) {
         return Promise.resolve({ artifacts: [], total: 0 });
       }
+      let statusPredicate: SQL | undefined;
+      if (query.status !== undefined) {
+        statusPredicate = eq(artifacts.status, query.status);
+      } else if (query.includeArchived !== true) {
+        statusPredicate = ne(artifacts.status, "archived");
+      }
       const matches = and(
         eq(artifacts.scope, this.#scope),
-        query.includeArchived === true
-          ? undefined
-          : ne(artifacts.status, "archived"),
+        statusPredicate,
         query.type === undefined ? undefined : eq(artifacts.type, query.type),
         needle === undefined ? undefined : textMatch(needle)
       );

@@ -182,6 +182,7 @@ export class Engine {
   readonly feed: FeedReader;
   readonly interactions: HarnessInteractions;
   readonly models: Models;
+  readonly priceFeed: PriceFeed | undefined;
   readonly providers: ProviderConfiguration | undefined;
   readonly providerUsage: Usage;
   readonly root: string;
@@ -287,6 +288,7 @@ export class Engine {
     const askable = options.askable ?? false;
     const { containers } = options;
     this.models = models;
+    this.priceFeed = options.priceFeed;
     this.#prices = options.priceFeed;
     this.providers = options.providers;
     this.providerUsage = Engine.resolveProviderUsage(options, this.#prices);

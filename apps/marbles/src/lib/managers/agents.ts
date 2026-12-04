@@ -1264,6 +1264,7 @@ async function openLocalSession(
     store: deps.sessions,
   }).createSession({
     authorization,
+    checkpointSteps: true,
     compaction: resolveCompaction(options.compaction, model),
     model,
     sessionId: id,
