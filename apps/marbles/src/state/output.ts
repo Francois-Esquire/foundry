@@ -293,7 +293,10 @@ async function nextChunk(
         _tag: "chunk",
         chunk: {
           ...record.chunk,
-          payload: { kind: "text", text: record.text },
+          payload:
+            record.part === undefined
+              ? { kind: "text", text: record.text }
+              : { data: record.part, kind: "data" },
         },
       };
     }

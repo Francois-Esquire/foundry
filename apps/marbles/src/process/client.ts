@@ -4,7 +4,7 @@ import { connect as connectSocket, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { TaskError } from "@foundry/tasks";
-
+import { readToolOutputs } from "~/database/tool-outputs";
 import type { Layout } from "~/layout";
 import type {
   DispatchInfo,
@@ -514,6 +514,8 @@ function remoteWorkspace(
         stopActivity: (sessionId, activityId) =>
           call(WORKSPACE_METHODS.stopActivity, { activityId, sessionId }),
         stream: (runId, signal) => runOutputStream(layout.state, runId, signal),
+        toolOutputs: (sessionId, toolCallIds) =>
+          readToolOutputs(layout.state, id, sessionId, toolCallIds),
       },
     },
     cancelRun: (runId) => call<RunInfo>(WORKSPACE_METHODS.cancelRun, { runId }),
