@@ -9,6 +9,7 @@ import {
   openWorksAuthorization,
   type WorksAuthorization,
 } from "./authorization";
+import type { DesktopBridge } from "./desktop/bridge";
 import { ExecutionAudit } from "./execution/audit";
 import type { WorksExecution } from "./execution/contract";
 import { startWorksEngine, type WorksEngineOptions } from "./execution/engine";
@@ -64,6 +65,7 @@ import { type QuitCleanup, shutdownInStages } from "./quit";
 export interface WorksOptions {
   readonly authority?: WorksAuthorization;
   readonly builds?: (sandboxes: ModuleSandboxes) => BuildRuntime;
+  readonly desktop?: DesktopBridge;
   readonly driver?: () => Promise<Driver>;
   readonly executionStore?: WorksEngineOptions["executionStore"];
   readonly liveApprovals?: boolean | ModuleLiveApprovalsOptions;
@@ -218,6 +220,7 @@ async function composeOver(
   const workflows = new ModuleWorkflows({ execution, models: routes });
   teardown.add(0, workflows);
   const gateway = worksCapabilities({
+    ...(options.desktop === undefined ? {} : { desktop: options.desktop }),
     execution: { modules: persistence.modules, workflows },
     ...(options.theme === undefined ? {} : { theme: options.theme }),
   });
