@@ -22,7 +22,7 @@ import {
   taskUpdatePatchSchema,
 } from "@foundry/tasks";
 import type { TaskStore } from "@foundry/tasks/store";
-import { MemoryTaskStore } from "@foundry/tasks/store/memory";
+import { MemoryTaskStore, scopedTaskStore } from "@foundry/tasks/store/memory";
 import { SqliteTaskStore } from "@foundry/tasks/store/sqlite";
 import { beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -920,8 +920,8 @@ const sharedStores: readonly (readonly [
   [
     "memory",
     () => {
-      const root = new MemoryTaskStore();
-      return Promise.resolve((scope: string) => root.forScope(scope));
+      const store = new MemoryTaskStore();
+      return Promise.resolve((scope: string) => scopedTaskStore(store, scope));
     },
   ],
   [
@@ -1031,6 +1031,24 @@ describe.each(sharedStores)(
         wsB.addDependency(rootB.id, rootC.id),
         "refuses cross-scope dependency"
       ).rejects.toMatchObject({ code: "invalid_operation" });
+      await expect(
+        wsB.update([
+          { id: rootB.id, title: "B in mixed batch" },
+          { id: rootC.id, title: "C in mixed batch" },
+        ]),
+        "refuses multi-scope update batch"
+      ).rejects.toMatchObject({ code: "invalid_operation" });
+      const batchC = await wsB.update([
+        { id: rootC.id, title: "Root C batched" },
+        { id: childC.id, title: "Child C batched" },
+      ]);
+      expect(
+        batchC.map((t) => [t.id, t.scope, t.title]),
+        "allows same-scope batch in foreign scope"
+      ).toEqual([
+        ["c-root", "ws-c", "Root C batched"],
+        ["c-child", "ws-c", "Child C batched"],
+      ]);
 
       const updatedC = await wsB.update(childC.id, {
         tags: ["triaged"],

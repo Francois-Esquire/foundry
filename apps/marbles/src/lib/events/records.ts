@@ -1,6 +1,6 @@
 import { ownedWrite } from "@foundry/lib/plain-json";
-import type { TaskEvent, TaskStore, TaskStoreWrite } from "@foundry/tasks";
-import { MemoryTaskStore } from "@foundry/tasks/store/memory";
+import type { TaskStore, TaskStoreWrite } from "@foundry/tasks";
+import { MemoryTaskStore, scopedTaskStore } from "@foundry/tasks/store/memory";
 import type { ChangeLog, RecordedFact } from "~/lib/events/log";
 import { MemoryChangeLog } from "~/lib/events/log";
 import { sourceKey, TASKS } from "~/lib/events/source";
@@ -22,23 +22,12 @@ export interface DeliveryLease {
 
 export interface MemoryWorkspaceRecordsOptions {
   readonly scope?: string;
+  readonly store?: MemoryTaskStore;
 }
 
 interface ScopedChannel {
   readonly listeners: EmitListeners;
   readonly log: MemoryChangeLog;
-}
-
-interface MemoryRecordsHub {
-  readonly channels: Map<string, ScopedChannel>;
-  readonly store: MemoryTaskStore;
-}
-
-const SHARED_HUB = Symbol("memory-workspace-records-hub");
-
-interface InternalMemoryWorkspaceRecordsOptions
-  extends MemoryWorkspaceRecordsOptions {
-  readonly [SHARED_HUB]?: MemoryRecordsHub;
 }
 
 export function causingRun(): string | null {
@@ -59,100 +48,78 @@ function owning(
 }
 
 const TASKS_KEY = sourceKey(TASKS) ?? "tasks";
+const channelsByStore = new WeakMap<
+  MemoryTaskStore,
+  Map<string, ScopedChannel>
+>();
 
-function channelOf(hub: MemoryRecordsHub, scope: string): ScopedChannel {
-  let channel = hub.channels.get(scope);
+function channelOf(backing: MemoryTaskStore, scope: string): ScopedChannel {
+  const channels =
+    channelsByStore.get(backing) ??
+    channelsByStore.set(backing, new Map()).get(backing);
+  let channel = channels?.get(scope);
   if (channel === undefined) {
-    channel = {
-      listeners: new EmitListeners(),
-      log: new MemoryChangeLog(),
-    };
-    hub.channels.set(scope, channel);
+    channel = { listeners: new EmitListeners(), log: new MemoryChangeLog() };
+    channels?.set(scope, channel);
   }
   return channel;
 }
 
-async function eventScope(
+async function scopeOfWrite(
   target: TaskStore,
-  event: TaskEvent,
+  write: TaskStoreWrite,
   fallback: string
 ): Promise<string> {
-  const fromTask = Array.isArray(event.tasks)
-    ? event.tasks.find(
-        (delta) => (delta.after?.scope ?? delta.before?.scope) !== undefined
-      )
-    : undefined;
-  const taskScope = fromTask?.after?.scope ?? fromTask?.before?.scope;
-  if (taskScope !== undefined) {
-    return taskScope;
+  if (write.putTasks?.[0] !== undefined) {
+    return write.putTasks[0].scope;
   }
-  const edge =
-    event.dependencies?.added?.[0] ?? event.dependencies?.removed?.[0];
-  if (edge !== undefined) {
-    const task = await target.get(edge.taskId);
-    if (task !== null) {
-      return task.scope;
-    }
-  }
-  return fallback;
+  const id =
+    write.deleteTasks?.[0] ??
+    write.putDependencies?.[0]?.taskId ??
+    write.deleteDependencies?.[0]?.taskId;
+  return (id === undefined ? null : await target.get(id))?.scope ?? fallback;
 }
 
 export class MemoryWorkspaceRecords implements WorkspaceRecords {
   readonly taskStore: TaskStore;
   readonly log: ChangeLog;
   readonly #gate = new RecordsGate();
-  readonly #hub: MemoryRecordsHub;
   readonly #channel: ScopedChannel;
 
   constructor(options: MemoryWorkspaceRecordsOptions = {}) {
-    const internal = options as InternalMemoryWorkspaceRecordsOptions;
-    const shared = internal[SHARED_HUB];
-    const store =
-      shared === undefined
-        ? new MemoryTaskStore(
-            options.scope === undefined ? {} : { scope: options.scope }
-          )
-        : shared.store.forScope(options.scope ?? shared.store.scope);
-    const { scope } = store;
-    const hub: MemoryRecordsHub = shared ?? {
-      channels: new Map(),
-      store,
-    };
-    this.#hub = hub;
-    const channel = channelOf(hub, scope);
-    this.#channel = channel;
-    this.log = gated(channel.log, this.#gate);
+    const backing = options.store ?? new MemoryTaskStore();
+    const scope = options.scope ?? backing.scope;
+    const store = scopedTaskStore(backing, scope);
+    this.#channel = channelOf(backing, scope);
+    this.log = gated(this.#channel.log, this.#gate);
     const recorded =
-      (target: TaskStore, into: Map<string, RecordedFact[]>) =>
+      (target: TaskStore, into: [string, RecordedFact[]][]) =>
       async (owned: TaskStoreWrite): Promise<void> => {
         const runId = causingRun();
+        const events = owned.events ?? [];
+        const targetScope =
+          events.length === 0
+            ? scope
+            : await scopeOfWrite(target, owned, scope);
         await target.commit(owned);
-        for (const fact of owned.events ?? []) {
-          const targetScope = await eventScope(target, fact, scope);
-          const entry: RecordedFact = {
-            fact,
-            recordedAt: Date.now(),
-            runId,
-            source: TASKS_KEY,
-          };
-          const list = into.get(targetScope);
-          if (list === undefined) {
-            into.set(targetScope, [entry]);
-          } else {
-            list.push(entry);
-          }
+        if (events.length > 0) {
+          const recordedAt = Date.now();
+          into.push([
+            targetScope,
+            events.map((fact) => ({
+              fact,
+              recordedAt,
+              runId,
+              source: TASKS_KEY,
+            })),
+          ]);
         }
       };
-    const settle = (
-      byScope: ReadonlyMap<string, readonly RecordedFact[]>
-    ): void => {
-      for (const [targetScope, facts] of byScope) {
-        if (facts.length === 0) {
-          continue;
-        }
-        const targetChannel = channelOf(hub, targetScope);
-        targetChannel.log.record(facts);
-        targetChannel.listeners.emit();
+    const settle = (entries: readonly [string, readonly RecordedFact[]][]) => {
+      for (const [targetScope, facts] of entries) {
+        const target = channelOf(backing, targetScope);
+        target.log.record(facts);
+        target.listeners.emit();
       }
     };
     this.taskStore = {
@@ -160,7 +127,7 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
       commit: (write) =>
         owning(write, (owned) =>
           this.#gate.run(async () => {
-            const facts = new Map<string, RecordedFact[]>();
+            const facts: [string, RecordedFact[]][] = [];
             await recorded(store, facts)(owned);
             settle(facts);
           })
@@ -173,7 +140,7 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
       scope,
       transaction: (work) =>
         this.#gate.run(async () => {
-          const facts = new Map<string, RecordedFact[]>();
+          const facts: [string, RecordedFact[]][] = [];
           const result = await store.transaction((view) =>
             work({
               children: (parentId) => view.children(parentId),
@@ -190,13 +157,6 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
           return result;
         }),
     };
-  }
-
-  forScope(scope: string): MemoryWorkspaceRecords {
-    return new MemoryWorkspaceRecords({
-      [SHARED_HUB]: this.#hub,
-      scope,
-    } as MemoryWorkspaceRecordsOptions);
   }
 
   claimDelivery(): Promise<string | undefined> {

@@ -10,6 +10,7 @@ import {
   Tasks,
   taskId,
 } from "@foundry/tasks";
+import { MemoryTaskStore } from "@foundry/tasks/store/memory";
 import { describeTaskStore } from "@foundry/tasks/testing";
 import { afterAll, describe, expect, it } from "vitest";
 import { openWorkspaceRecords } from "~/database/managed";
@@ -52,8 +53,10 @@ const KINDS: readonly {
   {
     name: "MemoryWorkspaceRecords",
     open: () => {
-      const root = new MemoryWorkspaceRecords();
-      return Promise.resolve(perScope((scope) => root.forScope(scope)));
+      const store = new MemoryTaskStore();
+      return Promise.resolve(
+        perScope((scope) => new MemoryWorkspaceRecords({ scope, store }))
+      );
     },
   },
   {
@@ -268,30 +271,21 @@ describe("cross-workspace task changes record events in the task's workspace", (
 
       const beforeMixedB = await recordsB.log.head();
       const beforeMixedC = await recordsC.log.head();
-      await tasksB.update([
-        { id: taskB.id, title: "B batch" },
-        { id: firstC.id, title: "C batch" },
-      ]);
-      const mixedB = await recordsB.log.read({
-        after: beforeMixedB,
-        source: "tasks",
-      });
-      const mixedC = await recordsC.log.read({
-        after: beforeMixedC,
-        source: "tasks",
-      });
+      await expect(
+        tasksB.update([
+          { id: taskB.id, title: "B batch" },
+          { id: firstC.id, title: "C batch" },
+        ]),
+        "multi-scope batch rejected"
+      ).rejects.toMatchObject({ code: "invalid_operation" });
       expect(
-        mixedB.map((change) =>
-          (change.fact as TaskEvent).tasks.map((d) => d.id)
-        ),
-        "mixed batch records only B delta in B"
-      ).toEqual([[taskB.id]]);
+        await recordsB.log.read({ after: beforeMixedB, source: "tasks" }),
+        "rejected batch records nothing in B"
+      ).toEqual([]);
       expect(
-        mixedC.map((change) =>
-          (change.fact as TaskEvent).tasks.map((d) => d.id)
-        ),
-        "mixed batch records only C delta in C"
-      ).toEqual([[firstC.id]]);
+        await recordsC.log.read({ after: beforeMixedC, source: "tasks" }),
+        "rejected batch records nothing in C"
+      ).toEqual([]);
     });
   }
 });

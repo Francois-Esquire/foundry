@@ -399,7 +399,11 @@ export function describeTaskStore(
       ).rejects.toBeInstanceOf(TaskConflictError);
 
       const updatedA = { ...a, title: "updated from b" };
-      await second.commit({ putTasks: [updatedA, b] });
+      await expect(
+        second.commit({ putTasks: [updatedA, b] })
+      ).rejects.toMatchObject({ code: "invalid_operation" });
+      await second.commit({ putTasks: [updatedA] });
+      await second.commit({ putTasks: [b] });
       expect(await first.get(a.id)).toEqual(updatedA);
       expect(await readAll(first)).toEqual({
         dependencies: [edgeA],
@@ -409,6 +413,9 @@ export function describeTaskStore(
         dependencies: [],
         tasks: [b],
       });
+      await expect(
+        second.commit({ deleteTasks: [a.id, b.id] })
+      ).rejects.toMatchObject({ code: "invalid_operation" });
 
       await second.commit({
         deleteDependencies: [edgeA],

@@ -33,7 +33,6 @@ import {
   type Task,
   type TaskDelta,
   type TaskDependency,
-  type TaskEvent,
   type TaskId,
   type TaskSnapshot,
   type TaskStatus,
@@ -667,9 +666,18 @@ export function applyUpdateBatch(
   }
   let graph = createTaskGraph(snapshot);
   const resultIds: TaskId[] = [];
+  let batchScope: string | undefined;
   for (const entry of updates) {
     const { id, ...patch } = entry;
     const targetId = taskId(id);
+    const target = requireTaskInGraph(graph, targetId);
+    if (batchScope !== undefined && target.scope !== batchScope) {
+      throw new TaskError(
+        "invalid_operation",
+        "a write cannot touch tasks in multiple scopes"
+      );
+    }
+    batchScope = target.scope;
     ({ graph } = applyTaskUpdate(graph, ctx, targetId, patch));
     resultIds.push(targetId);
   }
@@ -729,60 +737,21 @@ export function buildCommitWrite(
     ),
   ];
 
-  const byScope = new Map<
-    string,
-    {
-      readonly addedDependencies: TaskDependency[];
-      readonly removedDependencies: TaskDependency[];
-      readonly taskDeltas: TaskDelta[];
-    }
-  >();
-  const scopeBucket = (scope: string) => {
-    let bucket = byScope.get(scope);
-    if (bucket === undefined) {
-      bucket = {
-        addedDependencies: [],
-        removedDependencies: [],
-        taskDeltas: [],
-      };
-      byScope.set(scope, bucket);
-    }
-    return bucket;
-  };
-  const scopeOfEdge = (edge: TaskDependency): string =>
-    graph.tasks.get(edge.taskId)?.scope ??
-    graph.originalById.get(edge.taskId)?.scope ??
-    graph.tasks.get(edge.dependsOnId)?.scope ??
-    graph.originalById.get(edge.dependsOnId)?.scope ??
-    ctx.scope;
-  for (const delta of taskDeltas) {
-    const scope = delta.after?.scope ?? delta.before?.scope ?? ctx.scope;
-    scopeBucket(scope).taskDeltas.push(delta);
-  }
-  for (const edge of putDependencies) {
-    scopeBucket(scopeOfEdge(edge)).addedDependencies.push(edge);
-  }
-  for (const edge of deleteDependencies) {
-    scopeBucket(scopeOfEdge(edge)).removedDependencies.push(edge);
-  }
-
-  const events: TaskEvent[] = [];
-  if (byScope.size > 0) {
-    const at = toIsoString(graph.lastStamp ?? ctx.now());
-    const idGen = ctx.id ?? (() => crypto.randomUUID());
-    for (const bucket of byScope.values()) {
-      events.push({
-        at,
-        dependencies: {
-          added: bucket.addedDependencies,
-          removed: bucket.removedDependencies,
-        },
-        id: idGen(),
-        tasks: bucket.taskDeltas,
-        type: "tasks.changed",
-      });
-    }
-  }
+  const event =
+    taskDeltas.length === 0 &&
+    putDependencies.length === 0 &&
+    deleteDependencies.length === 0
+      ? undefined
+      : {
+          at: toIsoString(graph.lastStamp ?? ctx.now()),
+          dependencies: {
+            added: putDependencies,
+            removed: deleteDependencies,
+          },
+          id: (ctx.id ?? (() => crypto.randomUUID()))(),
+          tasks: taskDeltas,
+          type: "tasks.changed" as const,
+        };
 
   const expectedRevisions = Object.fromEntries(
     graph.checkedRevisions
@@ -794,7 +763,7 @@ export function buildCommitWrite(
     ...(graph.checkedRevisions.size > 0 ? { expectedRevisions } : {}),
     ...(putDependencies.length > 0 ? { putDependencies } : {}),
     ...(deleteDependencies.length > 0 ? { deleteDependencies } : {}),
-    ...(events.length === 0 ? {} : { events }),
+    ...(event === undefined ? {} : { events: [event] }),
   };
 }
 

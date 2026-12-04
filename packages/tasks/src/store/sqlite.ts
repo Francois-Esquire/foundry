@@ -30,6 +30,7 @@ import { TaskConflictError, TaskRevisionConflictError } from "../errors";
 import type { Task, TaskDependency, TaskId, TaskStoreWrite } from "../schema";
 import { depthOfPath, edgeKey } from "../schema";
 import type { TaskStore, TaskStoreListQuery } from "./index";
+import { referencedTaskIds, resolveWriteScope } from "./scope";
 import { taskDependencies, tasks } from "./tables";
 
 export type TaskDatabase = SqliteDatabase;
@@ -41,7 +42,8 @@ export interface SqliteTaskStoreOptions {
   readonly maxParameters?: number;
   readonly onCommit?: (
     transaction: TaskTransaction,
-    write: TaskStoreWrite
+    write: TaskStoreWrite,
+    scope: string
   ) => Promise<void>;
   readonly scope: string;
 }
@@ -96,6 +98,7 @@ export class SqliteTaskStore implements TaskStore {
           transaction,
           owned.expectedRevisions
         );
+        const writeScope = await this.#resolveWriteScope(transaction, owned);
         await this.#deleteTasks(
           transaction,
           (owned.deleteTasks ?? []).filter(storableText)
@@ -107,9 +110,13 @@ export class SqliteTaskStore implements TaskStore {
               storableText(edge.taskId) && storableText(edge.dependsOnId)
           )
         );
-        await this.#putTasks(transaction, owned.putTasks ?? []);
-        await this.#putDependencies(transaction, owned.putDependencies ?? []);
-        await this.#onCommit?.(transaction, owned);
+        await this.#putTasks(transaction, owned.putTasks ?? [], writeScope);
+        await this.#putDependencies(
+          transaction,
+          owned.putDependencies ?? [],
+          writeScope
+        );
+        await this.#onCommit?.(transaction, owned, writeScope);
       })
     );
   }
@@ -378,94 +385,70 @@ export class SqliteTaskStore implements TaskStore {
     }
   }
 
-  async #putTasks(
+  async #resolveWriteScope(
     transaction: TaskTransaction,
-    records: readonly Task[]
-  ): Promise<void> {
-    if (records.length === 0) {
-      return;
-    }
-    const incomingScopes = new Map<TaskId, string>();
-    for (const task of records) {
-      const taskScope = task.scope ?? this.scope;
-      assertScope(taskScope);
-      const prior = incomingScopes.get(task.id);
-      if (prior !== undefined && prior !== taskScope) {
-        throw new TaskConflictError(`Task ${task.id} already exists`);
-      }
-      incomingScopes.set(task.id, taskScope);
-    }
-    const ids = [...incomingScopes.keys()];
+    write: TaskStoreWrite
+  ): Promise<string> {
+    const ids = referencedTaskIds(write).filter(storableText);
+    const existingScopes = new Map<TaskId, string>();
     for (const batch of rowBatches(ids, 1, this.#maxParameters)) {
-      const existing = await transaction
-        .select({ id: tasks.id, scope: tasks.scope })
-        .from(tasks)
-        .where(inArray(tasks.id, batch));
-      for (const row of existing) {
-        if (row.scope !== incomingScopes.get(row.id)) {
-          throw new TaskConflictError(`Task ${row.id} already exists`);
-        }
-      }
-    }
-    const columns = Object.keys(getTableColumns(tasks)).length;
-    for (const [taskScope, scopedRecords] of groupByScope(
-      records,
-      (task) => task.scope ?? this.scope
-    )) {
-      const first = await this.#nextPosition(transaction, tasks, taskScope);
-      const rows = scopedRecords.map(({ depth: _depth, ...task }, index) => ({
-        ...task,
-        position: first + index,
-        scope: taskScope,
-      }));
-      for (const batch of rowBatches(rows, columns, this.#maxParameters)) {
-        await transaction.insert(tasks).values(batch).onConflictDoUpdate({
-          set: replaceTask,
-          target: tasks.id,
-        });
-      }
-    }
-  }
-
-  async #putDependencies(
-    transaction: TaskTransaction,
-    edges: readonly TaskDependency[]
-  ): Promise<void> {
-    if (edges.length === 0) {
-      return;
-    }
-    const taskIds = [...new Set(edges.map((edge) => edge.taskId))];
-    const scopeByTask = new Map<TaskId, string>();
-    for (const batch of rowBatches(taskIds, 1, this.#maxParameters)) {
       const rows = await transaction
         .select({ id: tasks.id, scope: tasks.scope })
         .from(tasks)
         .where(inArray(tasks.id, batch));
       for (const row of rows) {
-        scopeByTask.set(row.id, row.scope);
+        existingScopes.set(row.id, row.scope);
       }
     }
+    return resolveWriteScope(write, (id) => existingScopes.get(id), this.scope);
+  }
+
+  async #putTasks(
+    transaction: TaskTransaction,
+    records: readonly Task[],
+    scope: string
+  ): Promise<void> {
+    if (records.length === 0) {
+      return;
+    }
+    const columns = Object.keys(getTableColumns(tasks)).length;
+    const first = await this.#nextPosition(transaction, tasks, scope);
+    const rows = records.map(({ depth: _depth, ...task }, index) => ({
+      ...task,
+      position: first + index,
+    }));
+    for (const batch of rowBatches(rows, columns, this.#maxParameters)) {
+      await transaction.insert(tasks).values(batch).onConflictDoUpdate({
+        set: replaceTask,
+        target: tasks.id,
+      });
+    }
+  }
+
+  async #putDependencies(
+    transaction: TaskTransaction,
+    edges: readonly TaskDependency[],
+    scope: string
+  ): Promise<void> {
+    if (edges.length === 0) {
+      return;
+    }
     const columns = Object.keys(getTableColumns(taskDependencies)).length;
-    for (const [edgeScope, scopedEdges] of groupByScope(
-      edges,
-      (edge) => scopeByTask.get(edge.taskId) ?? this.scope
-    )) {
-      const first = await this.#nextPosition(
-        transaction,
-        taskDependencies,
-        edgeScope
-      );
-      const rows = scopedEdges.map((edge, index) => ({
-        ...edge,
-        position: first + index,
-        scope: edgeScope,
-      }));
-      for (const batch of rowBatches(rows, columns, this.#maxParameters)) {
-        await transaction
-          .insert(taskDependencies)
-          .values(batch)
-          .onConflictDoNothing();
-      }
+    const first = await this.#nextPosition(
+      transaction,
+      taskDependencies,
+      scope
+    );
+    const rows = edges.map((edge, index) => ({
+      ...edge,
+      position: first + index,
+      scope,
+    }));
+    for (const batch of rowBatches(rows, columns, this.#maxParameters)) {
+      await transaction
+        .insert(taskDependencies)
+        .values(batch)
+        .onConflictDoNothing();
     }
   }
 
@@ -572,20 +555,6 @@ function nextPathPrefix(prefix: string): string | undefined {
     return undefined;
   }
   return `${prefix.slice(0, -1)}${String.fromCharCode(last + 1)}`;
-}
-
-function groupByScope<T>(
-  items: readonly T[],
-  scopeOf: (item: T) => string
-): Map<string, T[]> {
-  const byScope = new Map<string, T[]>();
-  for (const item of items) {
-    const scope = scopeOf(item);
-    const group = byScope.get(scope) ?? [];
-    group.push(item);
-    byScope.set(scope, group);
-  }
-  return byScope;
 }
 
 const MAX_EXPRESSION_DEPTH = 1000;

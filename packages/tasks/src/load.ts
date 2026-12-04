@@ -1,7 +1,7 @@
 import type { CreateTaskInput, TaskUpdateEntry } from "./operations";
 import { ordered, type TaskRelations } from "./queries";
 import type { Task, TaskDependency, TaskId, TaskSnapshot } from "./schema";
-import { DEFAULT_TASK_SCOPE, depthOfPath, edgeKey, taskId } from "./schema";
+import { depthOfPath, edgeKey, taskId } from "./schema";
 import type { TaskStore } from "./store/index";
 
 interface MoveTarget {
@@ -15,30 +15,6 @@ interface UpdateLoadPlan {
   readonly readyCheckIds: ReadonlySet<TaskId>;
   readonly removeDepTaskIds: ReadonlySet<TaskId>;
   readonly targetedIds: ReadonlySet<TaskId>;
-}
-
-async function loadScopedSnapshots(
-  store: TaskStore,
-  scopes: ReadonlySet<string>
-): Promise<TaskSnapshot> {
-  const byId = new Map<TaskId, Task>();
-  const edgeByKey = new Map<string, TaskDependency>();
-  for (const scope of scopes) {
-    const [tasks, dependencies] = await Promise.all([
-      store.list({ scope }),
-      store.listDependencies(scope),
-    ]);
-    for (const task of tasks) {
-      byId.set(task.id, normalizeTask(task));
-    }
-    for (const edge of dependencies) {
-      edgeByKey.set(edgeKey(edge), edge);
-    }
-  }
-  return {
-    dependencies: [...edgeByKey.values()],
-    tasks: [...byId.values()],
-  };
 }
 
 export async function loadSubtree(
@@ -116,11 +92,19 @@ export async function loadSnapshotForUpdate(
 ): Promise<TaskSnapshot> {
   const plan = planUpdateLoad(updates);
   if (plan.needsAddDep) {
-    const targeted = await fetchTasksByIds(store, [...plan.targetedIds]);
-    const scopes = new Set(targeted.map((task) => normalizeTask(task).scope));
-    return scopes.size === 0
-      ? { dependencies: [], tasks: [] }
-      : loadScopedSnapshots(store, scopes);
+    const targeted = (await fetchTasksByIds(store, [...plan.targetedIds])).map(
+      normalizeTask
+    );
+    const scopes = new Set(targeted.map((task) => task.scope));
+    if (scopes.size !== 1) {
+      return { dependencies: [], tasks: targeted };
+    }
+    const [scope] = scopes;
+    const [tasks, dependencies] = await Promise.all([
+      store.list({ scope }),
+      store.listDependencies(scope),
+    ]);
+    return { dependencies, tasks: tasks.map(normalizeTask) };
   }
   const byId = new Map<TaskId, Task>();
   for (const task of await fetchTasksByIds(store, [...plan.targetedIds])) {
@@ -179,8 +163,7 @@ export async function loadRelationsFor(
 export function normalizeTask(task: Task): Task {
   const tagsPresent = Array.isArray(task.tags);
   const depthPresent = typeof task.depth === "number";
-  const scopePresent = typeof task.scope === "string" && task.scope.length > 0;
-  if (tagsPresent && depthPresent && scopePresent) {
+  if (tagsPresent && depthPresent) {
     return task;
   }
   return {
@@ -193,7 +176,6 @@ export function normalizeTask(task: Task): Task {
               ? depthOfPath(task.path)
               : 0,
         }),
-    ...(scopePresent ? {} : { scope: DEFAULT_TASK_SCOPE }),
     ...(tagsPresent ? {} : { tags: [] }),
   };
 }
@@ -261,17 +243,11 @@ function collectCreateTargets(inputs: readonly CreateTaskInput[]): {
   return { siblingParents, targetedIds };
 }
 
-function addTargetedIds(
-  targetedIds: Set<TaskId>,
-  ids: readonly string[] | undefined
-): boolean {
-  if (ids === undefined || ids.length === 0) {
-    return false;
+function addIds(target: Set<TaskId>, ids: readonly string[] | undefined) {
+  for (const id of ids ?? []) {
+    target.add(taskId(id));
   }
-  for (const id of ids) {
-    targetedIds.add(taskId(id));
-  }
-  return true;
+  return (ids?.length ?? 0) > 0;
 }
 
 function planUpdateLoad(updates: readonly TaskUpdateEntry[]): UpdateLoadPlan {
@@ -284,13 +260,13 @@ function planUpdateLoad(updates: readonly TaskUpdateEntry[]): UpdateLoadPlan {
   for (const entry of updates) {
     const id = taskId(entry.id);
     targetedIds.add(id);
-    if (addTargetedIds(targetedIds, entry.dependsOn?.add)) {
+    if (addIds(targetedIds, entry.dependsOn?.add)) {
       needsAddDep = true;
     }
     if (entry.requireReady === true) {
       readyCheckIds.add(id);
     }
-    if (addTargetedIds(targetedIds, entry.dependsOn?.remove)) {
+    if (addIds(targetedIds, entry.dependsOn?.remove)) {
       removeDepTaskIds.add(id);
     }
     if (entry.parentId !== undefined) {
@@ -320,38 +296,34 @@ async function loadMoveContext(
   if (moveTargets.length === 0) {
     return;
   }
-  const siblingParents = new Map<
-    string,
-    { readonly parentId: TaskId | null; readonly scope: string }
-  >();
-  const movedSubtreePaths = new Map<
-    string,
-    { readonly path: string; readonly scope: string }
-  >();
+  let scope: string | undefined;
+  const siblingParents = new Set<TaskId | null>();
+  const movedSubtreePaths = new Set<string>();
   for (const move of moveTargets) {
     const current = byId.get(move.id);
     if (current === undefined) {
       continue;
     }
+    if (scope !== undefined && current.scope !== scope) {
+      return;
+    }
+    scope ??= current.scope;
     if (moveTargets.length === 1 && current.parentId === move.parentId) {
       continue;
     }
-    siblingParents.set(JSON.stringify([current.scope, move.parentId]), {
-      parentId: move.parentId,
-      scope: current.scope,
-    });
-    movedSubtreePaths.set(JSON.stringify([current.scope, current.path]), {
-      path: current.path,
-      scope: current.scope,
-    });
+    siblingParents.add(move.parentId);
+    movedSubtreePaths.add(current.path);
   }
-  for (const { parentId, scope } of siblingParents.values()) {
+  if (scope === undefined) {
+    return;
+  }
+  for (const parentId of siblingParents) {
     for (const sibling of await store.list({ parentId, scope })) {
       byId.set(sibling.id, normalizeTask(sibling));
     }
   }
-  for (const { path, scope } of movedSubtreePaths.values()) {
-    for (const descendant of await store.list({ pathPrefix: path, scope })) {
+  for (const prefix of movedSubtreePaths) {
+    for (const descendant of await store.list({ pathPrefix: prefix, scope })) {
       byId.set(descendant.id, normalizeTask(descendant));
     }
   }
