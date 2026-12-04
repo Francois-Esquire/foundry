@@ -58,6 +58,7 @@ export function transcriptTurn(
   const { metadata } = message;
   if (
     message.role !== "assistant" ||
+    message.status === "streaming" ||
     metadata?.usage === undefined ||
     metadata.timing === undefined ||
     metadata.notification !== undefined

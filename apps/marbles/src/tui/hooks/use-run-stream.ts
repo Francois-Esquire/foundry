@@ -1,17 +1,22 @@
 import { useEffect, useState } from "react";
 import type { RunStreamView } from "~/components/blocks/run-stream";
 import type { RunActions } from "../state/run-actions";
-import { appendStream, streamDelta, streamTail } from "../state/run-stream";
+import {
+  EMPTY_STREAM,
+  type StreamState,
+  streamStep,
+  streamTail,
+} from "../state/run-stream";
 
 export function useRunStream(
   runId: string,
   stepId: string | undefined,
   source: RunActions["stream"] | undefined
 ): RunStreamView {
-  const [text, setText] = useState("");
+  const [state, setState] = useState<StreamState>(EMPTY_STREAM);
   const [live, setLive] = useState(false);
   useEffect(() => {
-    setText("");
+    setState(EMPTY_STREAM);
     const controller = new AbortController();
     const stream = source?.(runId, controller.signal);
     if (!stream) {
@@ -27,10 +32,7 @@ export function useRunStream(
           if (done) {
             return;
           }
-          const delta = streamDelta(value, stepId);
-          if (delta !== undefined) {
-            setText((previous) => appendStream(previous, delta));
-          }
+          setState((previous) => streamStep(previous, value, stepId));
         }
       } finally {
         if (!controller.signal.aborted) {
@@ -44,5 +46,10 @@ export function useRunStream(
       reader.cancel().catch(() => undefined);
     };
   }, [runId, stepId, source]);
-  return { lines: streamTail(text), live, received: text.length > 0 };
+  return {
+    lines: streamTail(state.text),
+    live,
+    received: state.items.length > 0,
+    ...(state.threaded ? { thread: state.items } : {}),
+  };
 }

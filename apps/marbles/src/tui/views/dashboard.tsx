@@ -28,6 +28,7 @@ const VIEW_TABS: readonly ViewTabItem<DashboardViewKey>[] = [
   { label: "Dashboard", view: "overview" },
   { label: "Catalog", view: "catalog" },
   { label: "Feed", view: "feed" },
+  { label: "Usage", view: "providers" },
 ];
 
 type DashboardProps = DashboardOptions & {
