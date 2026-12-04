@@ -97,7 +97,9 @@ export async function loadSnapshotForUpdate(
     );
     const scopes = new Set(targeted.map((task) => task.scope));
     if (scopes.size !== 1) {
-      return { dependencies: [], tasks: targeted };
+      const edgeByKey = new Map<string, TaskDependency>();
+      await loadRemovedDependencyEdges(store, edgeByKey, plan.removeDepTaskIds);
+      return { dependencies: [...edgeByKey.values()], tasks: targeted };
     }
     const [scope] = scopes;
     const [tasks, dependencies] = await Promise.all([

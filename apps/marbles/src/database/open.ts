@@ -17,8 +17,13 @@ import { desc, eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/libsql";
 import { DatabaseAutomationStore } from "~/database/automations";
 import { asBusy, busyError } from "~/database/busy";
-import { ChangeRecorder, counterOf, readObservers } from "~/database/changes";
-import { serialClient } from "~/database/client";
+import {
+  ChangeRecorder,
+  counterOf,
+  readObservers,
+  registerDatabaseWakeKey,
+} from "~/database/changes";
+import { fileIdentity, serialClient } from "~/database/client";
 import type { GenerationRecord } from "~/database/generations";
 import { guardedClient } from "~/database/guard";
 import {
@@ -213,9 +218,11 @@ async function readOnce<T>(
 
 function writer(client: Client, path: string, folder: string): MarblesDatabase {
   const guarded = guardedClient(client, path, shippedMigrations(folder));
+  const database = drizzle({ client: guarded });
+  registerDatabaseWakeKey(database, fileIdentity(path));
   return {
     close: () => guarded.close(),
-    database: drizzle({ client: guarded }),
+    database,
     file: path,
   };
 }

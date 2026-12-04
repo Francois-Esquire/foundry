@@ -27,22 +27,61 @@ import type { Fact } from "~/lib/events/source";
 
 type CommitTransaction = Pick<SqliteDatabase, "insert">;
 
-const scopeListeners = new WeakMap<StoreDatabase, Map<string, EmitListeners>>();
+const databaseKeys = new WeakMap<StoreDatabase, string>();
+const keyedScopeListeners = new Map<string, Map<string, EmitListeners>>();
+const instanceScopeListeners = new WeakMap<
+  StoreDatabase,
+  Map<string, EmitListeners>
+>();
+
+export function registerDatabaseWakeKey(db: StoreDatabase, key: string): void {
+  databaseKeys.set(db, key);
+}
 
 export function watchScope(
   db: StoreDatabase,
   scope: string,
   listener: () => void
 ): () => void {
-  const map = scopeListeners.get(db) ?? new Map<string, EmitListeners>();
-  scopeListeners.set(db, map);
+  const key = databaseKeys.get(db);
+  if (key !== undefined) {
+    const map =
+      keyedScopeListeners.get(key) ?? new Map<string, EmitListeners>();
+    keyedScopeListeners.set(key, map);
+    const set = map.get(scope) ?? new EmitListeners();
+    map.set(scope, set);
+    const remove = set.add(listener);
+    return () => {
+      remove();
+      if (set.size === 0) {
+        map.delete(scope);
+        if (map.size === 0) {
+          keyedScopeListeners.delete(key);
+        }
+      }
+    };
+  }
+  const map =
+    instanceScopeListeners.get(db) ?? new Map<string, EmitListeners>();
+  instanceScopeListeners.set(db, map);
   const set = map.get(scope) ?? new EmitListeners();
   map.set(scope, set);
-  return set.add(listener);
+  const remove = set.add(listener);
+  return () => {
+    remove();
+    if (set.size === 0) {
+      map.delete(scope);
+    }
+  };
 }
 
 function wakeScope(db: StoreDatabase, scope: string): void {
-  scopeListeners.get(db)?.get(scope)?.emit();
+  const key = databaseKeys.get(db);
+  if (key !== undefined) {
+    keyedScopeListeners.get(key)?.get(scope)?.emit();
+    return;
+  }
+  instanceScopeListeners.get(db)?.get(scope)?.emit();
 }
 
 export function scheduleWakeScope(db: StoreDatabase, scope: string): void {

@@ -23,6 +23,21 @@ export function referencedTaskIds(write: TaskStoreWrite): TaskId[] {
   ];
 }
 
+export function edgeBelongsToScope(
+  edgeScope: string,
+  taskScope: string | undefined,
+  depScope: string | undefined,
+  defaultScope: string
+): boolean {
+  if (taskScope === undefined && depScope === undefined) {
+    return edgeScope === defaultScope;
+  }
+  return (
+    (taskScope === undefined || taskScope === edgeScope) &&
+    (depScope === undefined || depScope === edgeScope)
+  );
+}
+
 export function resolveWriteScope(
   write: TaskStoreWrite,
   existingScope: (id: TaskId) => string | undefined,

@@ -53,6 +53,8 @@ export const taskDependencies = sqliteTable(
       table.scope,
       table.dependsOnId
     ),
+    index("task_dependencies_task").on(table.taskId),
+    index("task_dependencies_depends_on").on(table.dependsOnId),
   ]
 );
 

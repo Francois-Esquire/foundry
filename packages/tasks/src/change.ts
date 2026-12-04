@@ -668,9 +668,7 @@ export function applyUpdateBatch(
   const resultIds: TaskId[] = [];
   let batchScope: string | undefined;
   for (const entry of updates) {
-    const { id, ...patch } = entry;
-    const targetId = taskId(id);
-    const target = requireTaskInGraph(graph, targetId);
+    const target = requireTaskInGraph(graph, taskId(entry.id));
     if (batchScope !== undefined && target.scope !== batchScope) {
       throw new TaskError(
         "invalid_operation",
@@ -678,6 +676,10 @@ export function applyUpdateBatch(
       );
     }
     batchScope = target.scope;
+  }
+  for (const entry of updates) {
+    const { id, ...patch } = entry;
+    const targetId = taskId(id);
     ({ graph } = applyTaskUpdate(graph, ctx, targetId, patch));
     resultIds.push(targetId);
   }

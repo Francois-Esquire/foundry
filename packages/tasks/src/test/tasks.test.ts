@@ -1116,5 +1116,65 @@ describe.each(sharedStores)(
         "b-root",
       ]);
     });
+
+    it("ignores foreign orphan dependency edges and rejects mixed-scope updates before mutating", async () => {
+      const clock = steppingClock();
+      const forScope = await open();
+      const storeA = forScope("ws-a");
+      const storeB = forScope("ws-b");
+      const wsA = new Tasks({ clock, store: storeA });
+      const wsB = new Tasks({ clock, store: storeB });
+
+      await storeA.commit({
+        putDependencies: [{ dependsOnId: taskId("y"), taskId: taskId("x") }],
+      });
+      await wsB.create([
+        { id: "x", title: "X in B" },
+        { id: "y", title: "Y in B" },
+      ]);
+      expect(
+        await wsB.availability("x"),
+        "foreign orphan edge does not block B"
+      ).toEqual({ kind: "ready" });
+      expect(
+        (await wsB.dependencies("x")).dependsOn,
+        "foreign orphan edge not listed for B"
+      ).toEqual([]);
+      await wsB.addDependency("x", "y");
+      expect(
+        await wsB.availability("x"),
+        "B's own dependency blocks x"
+      ).toEqual({ blockedBy: ["y"], kind: "blocked", waitingOn: [] });
+      await wsB.removeDependency("x", "y");
+      expect(
+        await wsB.availability("x"),
+        "removing B's dependency leaves x unblocked despite A's orphan edge"
+      ).toEqual({ kind: "ready" });
+
+      const a1 = await wsA.create({ id: "a-1", title: "A1" });
+      const a2 = await wsA.create({
+        dependsOn: [a1.id],
+        id: "a-2",
+        title: "A2",
+      });
+      const b1 = await wsB.create({ id: "b-1", title: "B1" });
+      await expect(
+        wsA.update([
+          { dependsOn: { add: [b1.id], remove: [a1.id] }, id: a2.id },
+          { id: b1.id, title: "B1 touched" },
+        ]),
+        "mixed-scope batch with dependency remove+add fails with invalid_operation"
+      ).rejects.toMatchObject({
+        code: "invalid_operation",
+        message: expect.stringContaining("multiple scopes"),
+      });
+      await expect(
+        wsA.update(a2.id, { dependsOn: { add: [b1.id], remove: [a1.id] } }),
+        "single-scope remove + cross-scope add reports cross-scope add refusal"
+      ).rejects.toMatchObject({
+        code: "invalid_operation",
+        message: expect.stringContaining("another scope"),
+      });
+    });
   }
 );

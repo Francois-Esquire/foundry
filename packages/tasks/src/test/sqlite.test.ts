@@ -697,4 +697,24 @@ describe("large plans", () => {
       "lone surrogate parent"
     ).toEqual([]);
   });
+
+  test("indexes global endpoint lookups on task_dependencies without full table scans", async () => {
+    const database = await memory.open();
+    const plan = await database.all<{ detail: string }>(
+      sql`EXPLAIN QUERY PLAN SELECT depends_on_id, position, scope, task_id FROM task_dependencies WHERE task_id IN ('a', 'b') OR depends_on_id IN ('a', 'b') ORDER BY position`
+    );
+    const details = plan.map((row) => row.detail);
+    expect(
+      details.some((line) => line.includes("SCAN task_dependencies")),
+      details.join("\n")
+    ).toBe(false);
+    expect(
+      details.some((line) => line.includes("task_dependencies_task")),
+      details.join("\n")
+    ).toBe(true);
+    expect(
+      details.some((line) => line.includes("task_dependencies_depends_on")),
+      details.join("\n")
+    ).toBe(true);
+  });
 });

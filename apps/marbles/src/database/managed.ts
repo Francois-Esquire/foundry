@@ -17,7 +17,7 @@ import type { TaskStore, TaskStoreWrite } from "@foundry/tasks";
 import { DatabaseActivityStore } from "~/database/activities";
 import { DatabaseAutomationStore } from "~/database/automations";
 import { surfacingBusy } from "~/database/busy";
-import { ChangeRecorder } from "~/database/changes";
+import { ChangeRecorder, watchScope } from "~/database/changes";
 import { DatabaseExecutionStore } from "~/database/executions";
 import type { HostDatabaseOptions, MarblesDatabase } from "~/database/open";
 import { openHostDatabase } from "~/database/open";
@@ -424,6 +424,8 @@ class ManagedWorkspaceRecords implements WorkspaceRecords {
   readonly #changes: ChangeRecorder;
   readonly #records: OverDatabase<DatabaseWorkspaceRecords>;
   readonly #release: () => Promise<void>;
+  readonly #watchers = new Set<() => void>();
+  #scopeUnsubscribe: (() => void) | undefined;
   #closing: Promise<void> | undefined;
 
   constructor(
@@ -433,16 +435,25 @@ class ManagedWorkspaceRecords implements WorkspaceRecords {
   ) {
     this.#release = release;
     this.#changes = changes;
-    this.#records = new OverDatabase(
-      database,
-      (opened) =>
-        new DatabaseWorkspaceRecords({
-          changes,
-          database: opened.database,
-          liveness: NODE_OWNER_LIVENESS,
-          scope: changes.scope,
-        })
-    );
+    this.#records = new OverDatabase(database, (opened) => {
+      const built = new DatabaseWorkspaceRecords({
+        changes,
+        database: opened.database,
+        liveness: NODE_OWNER_LIVENESS,
+        scope: changes.scope,
+      });
+      this.#scopeUnsubscribe?.();
+      this.#scopeUnsubscribe = watchScope(
+        opened.database,
+        changes.scope,
+        () => {
+          for (const listener of this.#watchers) {
+            listener();
+          }
+        }
+      );
+      return built;
+    });
     const log = async () => (await this.#records.get()).log;
     this.log = {
       compact: (bound) =>
@@ -498,6 +509,8 @@ class ManagedWorkspaceRecords implements WorkspaceRecords {
     await inTurn(
       async () => {
         await (await this.#records.built())?.close();
+        this.#scopeUnsubscribe?.();
+        this.#scopeUnsubscribe = undefined;
       },
       () => this.#release(),
       "Failed to close a store and give up its database"
@@ -517,7 +530,12 @@ class ManagedWorkspaceRecords implements WorkspaceRecords {
   }
 
   watch(listener: () => void): () => void {
-    return this.#changes.watch(listener);
+    const offChanges = this.#changes.watch(listener);
+    this.#watchers.add(listener);
+    return () => {
+      offChanges();
+      this.#watchers.delete(listener);
+    };
   }
 }
 

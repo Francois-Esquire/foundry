@@ -5,12 +5,17 @@ import { TaskConflictError, TaskRevisionConflictError } from "../errors";
 import type { Task, TaskDependency, TaskId, TaskStoreWrite } from "../schema";
 import { DEFAULT_TASK_SCOPE, edgeKey } from "../schema";
 import type { TaskStore, TaskStoreListQuery } from "./index";
-import { resolveWriteScope } from "./scope";
+import { edgeBelongsToScope, resolveWriteScope } from "./scope";
 
 const REENTRY =
   "MemoryTaskStore was called from inside its own transaction; use the view passed to the transaction's work instead";
 
 const COMMIT_SCOPED = Symbol("commitScoped");
+const DEPENDENCIES_OF_SCOPED = Symbol("dependenciesOfScoped");
+
+export interface ScopedTaskStoreOptions {
+  readonly onCommit?: (write: TaskStoreWrite, scope: string) => void;
+}
 
 function scopedEdgeKey(scope: string, edge: TaskDependency): string {
   return `${scope.length}:${scope}:${edgeKey(edge)}`;
@@ -23,15 +28,16 @@ interface StoredEdge {
 
 export function scopedTaskStore(
   store: MemoryTaskStore,
-  scope: string
+  scope: string,
+  options: ScopedTaskStoreOptions = {}
 ): TaskStore & Required<Pick<TaskStore, "transaction">> {
   if (scope.length === 0) {
     throw new RangeError("scope must not be empty");
   }
   return {
     children: (parentId) => store.children(parentId),
-    commit: (write) => store[COMMIT_SCOPED](write, scope),
-    dependenciesOf: (ids) => store.dependenciesOf(ids),
+    commit: (write) => store[COMMIT_SCOPED](write, scope, options.onCommit),
+    dependenciesOf: (ids) => store[DEPENDENCIES_OF_SCOPED](ids, scope),
     get: (id) => store.get(id),
     list: (query = {}) =>
       store.list(
@@ -43,7 +49,7 @@ export function scopedTaskStore(
       store.listDependencies(targetScope),
     scope,
     transaction: (work) =>
-      store.transaction((view) => work(scopedTaskStore(view, scope))),
+      store.transaction((view) => work(scopedTaskStore(view, scope, options))),
   };
 }
 
@@ -57,7 +63,11 @@ export class MemoryTaskStore implements TaskStore {
     return this[COMMIT_SCOPED](write, this.scope);
   }
 
-  [COMMIT_SCOPED](write: TaskStoreWrite, defaultScope: string): Promise<void> {
+  [COMMIT_SCOPED](
+    write: TaskStoreWrite,
+    defaultScope: string,
+    onCommit?: (write: TaskStoreWrite, scope: string) => void
+  ): Promise<void> {
     let owned: TaskStoreWrite;
     try {
       owned = ownedWrite(write);
@@ -65,7 +75,7 @@ export class MemoryTaskStore implements TaskStore {
       return Promise.reject(error);
     }
     return this.turns.run(() => {
-      this.apply(owned, defaultScope);
+      this.apply(owned, defaultScope, onCommit);
       return Promise.resolve();
     });
   }
@@ -118,6 +128,13 @@ export class MemoryTaskStore implements TaskStore {
   }
 
   dependenciesOf(ids: readonly TaskId[]): Promise<readonly TaskDependency[]> {
+    return this[DEPENDENCIES_OF_SCOPED](ids, this.scope);
+  }
+
+  [DEPENDENCIES_OF_SCOPED](
+    ids: readonly TaskId[],
+    defaultScope: string
+  ): Promise<readonly TaskDependency[]> {
     return this.turns.run(() => {
       if (ids.length === 0) {
         return Promise.resolve([]);
@@ -125,8 +142,18 @@ export class MemoryTaskStore implements TaskStore {
       const wanted = new Set(ids);
       const seen = new Set<string>();
       const edges: TaskDependency[] = [];
-      for (const { edge } of this.dependencies.values()) {
-        if (!(wanted.has(edge.taskId) || wanted.has(edge.dependsOnId))) {
+      for (const { edge, scope } of this.dependencies.values()) {
+        if (
+          !(
+            (wanted.has(edge.taskId) || wanted.has(edge.dependsOnId)) &&
+            edgeBelongsToScope(
+              scope,
+              this.tasks.get(edge.taskId)?.scope,
+              this.tasks.get(edge.dependsOnId)?.scope,
+              defaultScope
+            )
+          )
+        ) {
           continue;
         }
         const key = edgeKey(edge);
@@ -163,7 +190,11 @@ export class MemoryTaskStore implements TaskStore {
     replaceEntries(this.dependencies, draft.dependencies);
   }
 
-  private apply(write: TaskStoreWrite, defaultScope: string): void {
+  private apply(
+    write: TaskStoreWrite,
+    defaultScope: string,
+    onCommit?: (write: TaskStoreWrite, scope: string) => void
+  ): void {
     checkExpectedRevisions(
       write.expectedRevisions,
       (id) => this.tasks.get(id)?.revision,
@@ -177,6 +208,7 @@ export class MemoryTaskStore implements TaskStore {
       (id) => this.tasks.get(id)?.scope,
       defaultScope
     );
+    onCommit?.(write, writeScope);
     for (const id of write.deleteTasks ?? []) {
       this.tasks.delete(id);
     }

@@ -30,7 +30,11 @@ import { TaskConflictError, TaskRevisionConflictError } from "../errors";
 import type { Task, TaskDependency, TaskId, TaskStoreWrite } from "../schema";
 import { depthOfPath, edgeKey } from "../schema";
 import type { TaskStore, TaskStoreListQuery } from "./index";
-import { referencedTaskIds, resolveWriteScope } from "./scope";
+import {
+  edgeBelongsToScope,
+  referencedTaskIds,
+  resolveWriteScope,
+} from "./scope";
 import { taskDependencies, tasks } from "./tables";
 
 export type TaskDatabase = SqliteDatabase;
@@ -252,34 +256,41 @@ export class SqliteTaskStore implements TaskStore {
         if (valid.length === 0) {
           return [];
         }
+        const candidates = await this.#loadDependencyCandidates(
+          transaction,
+          valid
+        );
+        if (candidates.length === 0) {
+          return [];
+        }
+        const endpointIds = [
+          ...new Set(
+            candidates.flatMap((row) => [row.taskId, row.dependsOnId])
+          ),
+        ];
+        const scopeById = await this.#loadTaskScopes(transaction, endpointIds);
         const seen = new Map<
           string,
           { readonly edge: TaskDependency; readonly position: number }
         >();
-        for (const batch of rowBatches(valid, 2, this.#maxParameters)) {
-          const rows = await transaction
-            .select({
-              dependsOnId: taskDependencies.dependsOnId,
-              position: taskDependencies.position,
-              taskId: taskDependencies.taskId,
-            })
-            .from(taskDependencies)
-            .where(
-              or(
-                inArray(taskDependencies.taskId, batch),
-                inArray(taskDependencies.dependsOnId, batch)
-              )
+        for (const row of candidates) {
+          if (
+            !edgeBelongsToScope(
+              row.scope,
+              scopeById.get(row.taskId),
+              scopeById.get(row.dependsOnId),
+              this.scope
             )
-            .orderBy(taskDependencies.position);
-          for (const row of rows) {
-            const edge: TaskDependency = {
-              dependsOnId: row.dependsOnId,
-              taskId: row.taskId,
-            };
-            const key = edgeKey(edge);
-            if (!seen.has(key)) {
-              seen.set(key, { edge, position: row.position });
-            }
+          ) {
+            continue;
+          }
+          const edge: TaskDependency = {
+            dependsOnId: row.dependsOnId,
+            taskId: row.taskId,
+          };
+          const key = edgeKey(edge);
+          if (!seen.has(key)) {
+            seen.set(key, { edge, position: row.position });
           }
         }
         return [...seen.values()]
@@ -287,6 +298,63 @@ export class SqliteTaskStore implements TaskStore {
           .map((entry) => entry.edge);
       })
     );
+  }
+
+  async #loadDependencyCandidates(
+    transaction: TaskTransaction,
+    valid: readonly TaskId[]
+  ): Promise<
+    readonly {
+      readonly dependsOnId: TaskId;
+      readonly position: number;
+      readonly scope: string;
+      readonly taskId: TaskId;
+    }[]
+  > {
+    const candidates: {
+      readonly dependsOnId: TaskId;
+      readonly position: number;
+      readonly scope: string;
+      readonly taskId: TaskId;
+    }[] = [];
+    for (const batch of rowBatches(valid, 2, this.#maxParameters)) {
+      const rows = await transaction
+        .select({
+          dependsOnId: taskDependencies.dependsOnId,
+          position: taskDependencies.position,
+          scope: taskDependencies.scope,
+          taskId: taskDependencies.taskId,
+        })
+        .from(taskDependencies)
+        .where(
+          or(
+            inArray(taskDependencies.taskId, batch),
+            inArray(taskDependencies.dependsOnId, batch)
+          )
+        )
+        .orderBy(taskDependencies.position);
+      for (const row of rows) {
+        candidates.push(row);
+      }
+    }
+    return candidates;
+  }
+
+  async #loadTaskScopes(
+    transaction: TaskTransaction,
+    ids: readonly TaskId[]
+  ): Promise<Map<TaskId, string>> {
+    const scopeById = new Map<TaskId, string>();
+    for (const batch of rowBatches(ids, 1, this.#maxParameters)) {
+      const rows = await transaction
+        .select({ id: tasks.id, scope: tasks.scope })
+        .from(tasks)
+        .where(inArray(tasks.id, batch));
+      for (const row of rows) {
+        scopeById.set(row.id, row.scope);
+      }
+    }
+    return scopeById;
   }
 
   listDependencies(

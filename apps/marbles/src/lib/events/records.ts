@@ -26,6 +26,7 @@ export interface MemoryWorkspaceRecordsOptions {
 }
 
 interface ScopedChannel {
+  deliveryOwner: string | undefined;
   readonly listeners: EmitListeners;
   readonly log: MemoryChangeLog;
 }
@@ -59,33 +60,14 @@ function channelOf(backing: MemoryTaskStore, scope: string): ScopedChannel {
     channelsByStore.set(backing, new Map()).get(backing);
   let channel = channels?.get(scope);
   if (channel === undefined) {
-    channel = { listeners: new EmitListeners(), log: new MemoryChangeLog() };
+    channel = {
+      deliveryOwner: undefined,
+      listeners: new EmitListeners(),
+      log: new MemoryChangeLog(),
+    };
     channels?.set(scope, channel);
   }
   return channel;
-}
-
-async function scopeOfWrite(
-  target: TaskStore,
-  write: TaskStoreWrite,
-  fallback: string
-): Promise<string> {
-  if (write.putTasks?.[0] !== undefined) {
-    return write.putTasks[0].scope;
-  }
-  const ids = [
-    ...(write.deleteTasks ?? []),
-    ...(write.putDependencies ?? []).flatMap((e) => [e.taskId, e.dependsOnId]),
-    ...(write.deleteDependencies ?? []).flatMap((e) => [
-      e.taskId,
-      e.dependsOnId,
-    ]),
-  ];
-  if (ids.length === 0) {
-    return fallback;
-  }
-  const found = await target.list({ ids });
-  return found[0]?.scope ?? fallback;
 }
 
 export class MemoryWorkspaceRecords implements WorkspaceRecords {
@@ -93,6 +75,7 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
   readonly log: ChangeLog;
   readonly #gate = new RecordsGate();
   readonly #channel: ScopedChannel;
+  readonly #owner = crypto.randomUUID();
 
   constructor(options: MemoryWorkspaceRecordsOptions = {}) {
     const backing = options.store ?? new MemoryTaskStore();
@@ -100,28 +83,23 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
     const store = scopedTaskStore(backing, scope);
     this.#channel = channelOf(backing, scope);
     this.log = gated(this.#channel.log, this.#gate);
-    const recorded =
-      (target: TaskStore, into: [string, RecordedFact[]][]) =>
-      async (owned: TaskStoreWrite): Promise<void> => {
-        const runId = causingRun();
-        const events = owned.events ?? [];
-        const targetScope =
-          events.length === 0
-            ? scope
-            : await scopeOfWrite(target, owned, scope);
-        await target.commit(owned);
-        if (events.length > 0) {
-          const recordedAt = Date.now();
-          into.push([
-            targetScope,
-            events.map((fact) => ({
-              fact,
-              recordedAt,
-              runId,
-              source: TASKS_KEY,
-            })),
-          ]);
+    const collect =
+      (runId: string | null, into: [string, RecordedFact[]][]) =>
+      (committed: TaskStoreWrite, targetScope: string): void => {
+        const events = committed.events ?? [];
+        if (events.length === 0) {
+          return;
         }
+        const recordedAt = Date.now();
+        into.push([
+          targetScope,
+          events.map((fact) => ({
+            fact,
+            recordedAt,
+            runId,
+            source: TASKS_KEY,
+          })),
+        ]);
       };
     const settle = (entries: readonly [string, readonly RecordedFact[]][]) => {
       for (const [targetScope, facts] of entries) {
@@ -135,8 +113,11 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
       commit: (write) =>
         owning(write, (owned) =>
           this.#gate.run(async () => {
+            const runId = causingRun();
             const facts: [string, RecordedFact[]][] = [];
-            await recorded(store, facts)(owned);
+            await scopedTaskStore(backing, scope, {
+              onCommit: collect(runId, facts),
+            }).commit(owned);
             settle(facts);
           })
         ),
@@ -149,18 +130,25 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
       transaction: (work) =>
         this.#gate.run(async () => {
           const facts: [string, RecordedFact[]][] = [];
-          const result = await store.transaction((view) =>
-            work({
-              children: (parentId) => view.children(parentId),
-              commit: (write) => owning(write, recorded(view, facts)),
-              dependenciesOf: (ids) => view.dependenciesOf(ids),
-              get: (id) => view.get(id),
-              list: (query) => view.list(query),
+          const result = await backing.transaction((view) => {
+            const scopedView = scopedTaskStore(view, scope);
+            return work({
+              children: (parentId) => scopedView.children(parentId),
+              commit: (write) =>
+                owning(write, (owned) => {
+                  const runId = causingRun();
+                  return scopedTaskStore(view, scope, {
+                    onCommit: collect(runId, facts),
+                  }).commit(owned);
+                }),
+              dependenciesOf: (ids) => scopedView.dependenciesOf(ids),
+              get: (id) => scopedView.get(id),
+              list: (query) => scopedView.list(query),
               listDependencies: (targetScope) =>
-                view.listDependencies(targetScope),
+                scopedView.listDependencies(targetScope),
               scope,
-            })
-          );
+            });
+          });
           settle(facts);
           return result;
         }),
@@ -168,15 +156,34 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
   }
 
   claimDelivery(): Promise<string | undefined> {
-    return this.#gate.run(() => Promise.resolve(undefined));
+    return this.#gate.run(() => {
+      if (
+        this.#channel.deliveryOwner !== undefined &&
+        this.#channel.deliveryOwner !== this.#owner
+      ) {
+        return Promise.resolve("another engine in this process");
+      }
+      this.#channel.deliveryOwner = this.#owner;
+      return Promise.resolve(undefined);
+    });
   }
 
-  close(): Promise<void> {
-    return this.#gate.close();
+  async close(): Promise<void> {
+    await this.#gate.close();
+    this.#release();
   }
 
   releaseDelivery(): Promise<void> {
-    return this.#gate.run(() => Promise.resolve());
+    return this.#gate.run(() => {
+      this.#release();
+      return Promise.resolve();
+    });
+  }
+
+  #release(): void {
+    if (this.#channel.deliveryOwner === this.#owner) {
+      this.#channel.deliveryOwner = undefined;
+    }
   }
 
   watch(listener: () => void): () => void {
