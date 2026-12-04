@@ -10,6 +10,12 @@ import { resolveWriteScope } from "./scope";
 const REENTRY =
   "MemoryTaskStore was called from inside its own transaction; use the view passed to the transaction's work instead";
 
+const COMMIT_SCOPED = Symbol("commitScoped");
+
+function scopedEdgeKey(scope: string, edge: TaskDependency): string {
+  return `${scope.length}:${scope}:${edgeKey(edge)}`;
+}
+
 interface StoredEdge {
   readonly edge: TaskDependency;
   readonly scope: string;
@@ -24,7 +30,7 @@ export function scopedTaskStore(
   }
   return {
     children: (parentId) => store.children(parentId),
-    commit: (write) => store.commit(write),
+    commit: (write) => store[COMMIT_SCOPED](write, scope),
     dependenciesOf: (ids) => store.dependenciesOf(ids),
     get: (id) => store.get(id),
     list: (query = {}) =>
@@ -48,6 +54,10 @@ export class MemoryTaskStore implements TaskStore {
   private readonly turns = new Turns(REENTRY);
 
   commit(write: TaskStoreWrite): Promise<void> {
+    return this[COMMIT_SCOPED](write, this.scope);
+  }
+
+  [COMMIT_SCOPED](write: TaskStoreWrite, defaultScope: string): Promise<void> {
     let owned: TaskStoreWrite;
     try {
       owned = ownedWrite(write);
@@ -55,7 +65,7 @@ export class MemoryTaskStore implements TaskStore {
       return Promise.reject(error);
     }
     return this.turns.run(() => {
-      this.apply(owned);
+      this.apply(owned, defaultScope);
       return Promise.resolve();
     });
   }
@@ -113,14 +123,19 @@ export class MemoryTaskStore implements TaskStore {
         return Promise.resolve([]);
       }
       const wanted = new Set(ids);
-      return Promise.resolve(
-        [...this.dependencies.values()]
-          .filter(
-            ({ edge }) =>
-              wanted.has(edge.taskId) || wanted.has(edge.dependsOnId)
-          )
-          .map(({ edge }) => ({ ...edge }))
-      );
+      const seen = new Set<string>();
+      const edges: TaskDependency[] = [];
+      for (const { edge } of this.dependencies.values()) {
+        if (!(wanted.has(edge.taskId) || wanted.has(edge.dependsOnId))) {
+          continue;
+        }
+        const key = edgeKey(edge);
+        if (!seen.has(key)) {
+          seen.add(key);
+          edges.push({ ...edge });
+        }
+      }
+      return Promise.resolve(edges);
     });
   }
 
@@ -148,7 +163,7 @@ export class MemoryTaskStore implements TaskStore {
     replaceEntries(this.dependencies, draft.dependencies);
   }
 
-  private apply(write: TaskStoreWrite): void {
+  private apply(write: TaskStoreWrite, defaultScope: string): void {
     checkExpectedRevisions(
       write.expectedRevisions,
       (id) => this.tasks.get(id)?.revision,
@@ -160,19 +175,22 @@ export class MemoryTaskStore implements TaskStore {
     const writeScope = resolveWriteScope(
       write,
       (id) => this.tasks.get(id)?.scope,
-      this.scope
+      defaultScope
     );
     for (const id of write.deleteTasks ?? []) {
       this.tasks.delete(id);
     }
     for (const edge of write.deleteDependencies ?? []) {
-      this.dependencies.delete(edgeKey(edge));
+      this.dependencies.delete(scopedEdgeKey(writeScope, edge));
     }
     for (const task of write.putTasks ?? []) {
       this.tasks.set(task.id, task);
     }
     for (const edge of write.putDependencies ?? []) {
-      this.dependencies.set(edgeKey(edge), { edge, scope: writeScope });
+      this.dependencies.set(scopedEdgeKey(writeScope, edge), {
+        edge,
+        scope: writeScope,
+      });
     }
   }
 }

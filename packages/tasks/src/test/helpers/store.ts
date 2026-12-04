@@ -605,6 +605,32 @@ export function describeTaskStore(
       ]);
       expect(await target.dependenciesOf([])).toEqual([]);
     });
+
+    test("deleting an orphan dependency edge only removes the current scope's copy", async () => {
+      const scoped = await open();
+      const scopeA = scoped("scope-a");
+      const scopeB = scoped("scope-b");
+      const orphan: TaskDependency = {
+        dependsOnId: id("orphan-dep"),
+        taskId: id("orphan-task"),
+      };
+      await scopeA.commit({ putDependencies: [orphan] });
+      await scopeB.commit({ putDependencies: [orphan] });
+
+      expect(
+        await scopeA.dependenciesOf([orphan.taskId]),
+        "deduplicated across scopes"
+      ).toEqual([orphan]);
+
+      await scopeA.commit({ deleteDependencies: [orphan] });
+
+      expect(await scopeA.listDependencies(), "deleted from scope-a").toEqual(
+        []
+      );
+      expect(await scopeB.listDependencies(), "preserved in scope-b").toEqual([
+        orphan,
+      ]);
+    });
   });
 }
 

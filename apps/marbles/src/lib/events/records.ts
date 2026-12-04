@@ -73,11 +73,19 @@ async function scopeOfWrite(
   if (write.putTasks?.[0] !== undefined) {
     return write.putTasks[0].scope;
   }
-  const id =
-    write.deleteTasks?.[0] ??
-    write.putDependencies?.[0]?.taskId ??
-    write.deleteDependencies?.[0]?.taskId;
-  return (id === undefined ? null : await target.get(id))?.scope ?? fallback;
+  const ids = [
+    ...(write.deleteTasks ?? []),
+    ...(write.putDependencies ?? []).flatMap((e) => [e.taskId, e.dependsOnId]),
+    ...(write.deleteDependencies ?? []).flatMap((e) => [
+      e.taskId,
+      e.dependsOnId,
+    ]),
+  ];
+  if (ids.length === 0) {
+    return fallback;
+  }
+  const found = await target.list({ ids });
+  return found[0]?.scope ?? fallback;
 }
 
 export class MemoryWorkspaceRecords implements WorkspaceRecords {

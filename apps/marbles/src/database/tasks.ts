@@ -3,7 +3,12 @@ import type { TaskStore } from "@foundry/tasks";
 import { SqliteTaskStore } from "@foundry/tasks/store/sqlite";
 import { and, eq } from "drizzle-orm";
 import { aroundCalls, busyError } from "~/database/busy";
-import { ChangeRecorder, DatabaseChangeLog } from "~/database/changes";
+import {
+  ChangeRecorder,
+  DatabaseChangeLog,
+  scheduleWakeScope,
+  watchScope,
+} from "~/database/changes";
 import {
   CHANGED,
   claimJudged,
@@ -65,14 +70,22 @@ export class DatabaseWorkspaceRecords implements WorkspaceRecords {
     const store = changes.causing(
       new SqliteTaskStore({
         database,
-        onCommit: (transaction, write, targetScope) =>
-          changes.record(
+        onCommit: async (transaction, write, targetScope) => {
+          await changes.record(
             transaction,
             TASKS_KEY,
             write.events,
             null,
             targetScope
-          ),
+          );
+          if (
+            targetScope !== scope &&
+            write.events !== undefined &&
+            write.events.length > 0
+          ) {
+            scheduleWakeScope(database, targetScope);
+          }
+        },
         scope,
       })
     );
@@ -189,7 +202,12 @@ export class DatabaseWorkspaceRecords implements WorkspaceRecords {
   }
 
   watch(listener: () => void): () => void {
-    return this.changes.watch(listener);
+    const offChanges = this.changes.watch(listener);
+    const offScope = watchScope(this.#database, this.#scope, listener);
+    return () => {
+      offChanges();
+      offScope();
+    };
   }
 
   #call<T>(call: () => Promise<T>): Promise<T> {

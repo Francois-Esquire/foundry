@@ -5,6 +5,7 @@ import { basename, join, resolve as resolvePath } from "node:path";
 import { thisProcess } from "@foundry/lib/node/process-identity";
 import type { TaskEvent } from "@foundry/tasks";
 import { Tasks } from "@foundry/tasks";
+import { MemoryTaskStore } from "@foundry/tasks/store/memory";
 import { sql } from "drizzle-orm";
 import {
   afterAll,
@@ -2125,5 +2126,101 @@ it("resolves injected change causes after await in concurrent callers", async ()
     ).toEqual(["first", "second"]);
   } finally {
     await records.close();
+  }
+});
+
+it("wakes the owning workspace immediately on cross-workspace task writes", async () => {
+  const ownerState = machine.workspace();
+  const writerState = machine.workspace();
+  const owner = new DatabaseWorkspaceRecords({
+    database: machine.database.database,
+    liveness: NODE_OWNER_LIVENESS,
+    scope: basename(ownerState),
+  });
+  const writer = new DatabaseWorkspaceRecords({
+    database: machine.database.database,
+    liveness: NODE_OWNER_LIVENESS,
+    scope: basename(writerState),
+  });
+  let wakes = 0;
+  const unwatch = owner.watch(() => {
+    wakes += 1;
+  });
+  try {
+    const ownerTasks = new Tasks({ store: owner.taskStore });
+    const writerTasks = new Tasks({ store: writer.taskStore });
+    const created = await ownerTasks.create({ title: "Owned" });
+    await vi.waitFor(() => expect(wakes, "after own create").toBe(1), {
+      timeout: 300,
+    });
+
+    await writerTasks.update(created.id, { title: "Updated from writer" });
+    await vi.waitFor(
+      () => expect(wakes, "after cross-workspace update").toBe(2),
+      { timeout: 300 }
+    );
+  } finally {
+    unwatch();
+    await writer.close();
+    await owner.close();
+  }
+});
+
+it("routes MemoryWorkspaceRecords events using any existing referenced task ID", async () => {
+  const backing = new MemoryTaskStore();
+  const owner = new MemoryWorkspaceRecords({
+    scope: "ws-owner",
+    store: backing,
+  });
+  const writer = new MemoryWorkspaceRecords({
+    scope: "ws-writer",
+    store: backing,
+  });
+  try {
+    const ownerTasks = new Tasks({ store: owner.taskStore });
+    const created = await ownerTasks.create({ title: "Owned" });
+    const before = await owner.log.head();
+
+    await writer.taskStore.commit({
+      events: [
+        {
+          at: new Date(0).toISOString(),
+          dependencies: { added: [], removed: [] },
+          id: "ev-dep",
+          tasks: [],
+          type: "tasks.changed",
+        },
+      ],
+      putDependencies: [
+        {
+          dependsOnId: created.id,
+          taskId: "missing-task" as typeof created.id,
+        },
+      ],
+    });
+    expect(
+      await owner.log.head(),
+      "dependency event routed via dependsOnId"
+    ).toBe(before + 1);
+
+    await writer.taskStore.commit({
+      deleteTasks: ["missing-task" as typeof created.id, created.id],
+      events: [
+        {
+          at: new Date(0).toISOString(),
+          dependencies: { added: [], removed: [] },
+          id: "ev-del",
+          tasks: [],
+          type: "tasks.changed",
+        },
+      ],
+    });
+    expect(
+      await owner.log.head(),
+      "delete event routed via second deleteTasks ID"
+    ).toBe(before + 2);
+  } finally {
+    await writer.close();
+    await owner.close();
   }
 });

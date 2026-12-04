@@ -27,6 +27,30 @@ import type { Fact } from "~/lib/events/source";
 
 type CommitTransaction = Pick<SqliteDatabase, "insert">;
 
+const scopeListeners = new WeakMap<StoreDatabase, Map<string, EmitListeners>>();
+
+export function watchScope(
+  db: StoreDatabase,
+  scope: string,
+  listener: () => void
+): () => void {
+  const map = scopeListeners.get(db) ?? new Map<string, EmitListeners>();
+  scopeListeners.set(db, map);
+  const set = map.get(scope) ?? new EmitListeners();
+  map.set(scope, set);
+  return set.add(listener);
+}
+
+export function wakeScope(db: StoreDatabase, scope: string): void {
+  scopeListeners.get(db)?.get(scope)?.emit();
+}
+
+export function scheduleWakeScope(db: StoreDatabase, scope: string): void {
+  setTimeout(() => {
+    wakeScope(db, scope);
+  }, 0);
+}
+
 export class ChangeRecorder {
   readonly scope: string;
   readonly #causingRun: (() => string | undefined) | undefined;

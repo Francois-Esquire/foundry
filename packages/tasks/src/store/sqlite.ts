@@ -108,7 +108,8 @@ export class SqliteTaskStore implements TaskStore {
           (owned.deleteDependencies ?? []).filter(
             (edge) =>
               storableText(edge.taskId) && storableText(edge.dependsOnId)
-          )
+          ),
+          writeScope
         );
         await this.#putTasks(transaction, owned.putTasks ?? [], writeScope);
         await this.#putDependencies(
@@ -363,21 +364,25 @@ export class SqliteTaskStore implements TaskStore {
 
   async #deleteDependencies(
     transaction: TaskTransaction,
-    edges: readonly TaskDependency[]
+    edges: readonly TaskDependency[],
+    scope: string
   ): Promise<void> {
     const batchSize = Math.min(
       MAX_EXPRESSION_DEPTH / 2,
-      maxBatchRows(2, this.#maxParameters)
+      maxBatchRows(2, this.#maxParameters, 1)
     );
     for (const batch of batches(edges, batchSize)) {
       await transaction
         .delete(taskDependencies)
         .where(
-          or(
-            ...batch.map((edge) =>
-              and(
-                eq(taskDependencies.taskId, edge.taskId),
-                eq(taskDependencies.dependsOnId, edge.dependsOnId)
+          and(
+            eq(taskDependencies.scope, scope),
+            or(
+              ...batch.map((edge) =>
+                and(
+                  eq(taskDependencies.taskId, edge.taskId),
+                  eq(taskDependencies.dependsOnId, edge.dependsOnId)
+                )
               )
             )
           )
