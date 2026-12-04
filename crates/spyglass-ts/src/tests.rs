@@ -74,8 +74,20 @@ fn multi_program_lifetime_and_cleanup() {
 
     assert_eq!(ls_program::registered_programs(), registered_before + 2);
 
-    let facts_a = extract_package_local_facts(&prog_a.program, &prog_a.root, &boundary_a, &policy);
-    let facts_b = extract_package_local_facts(&prog_b.program, &prog_b.root, &boundary_b, &policy);
+    let facts_a = extract_package_local_facts(
+        &prog_a.program,
+        &prog_a.root,
+        Some(&prog_a.root_files_rel),
+        &boundary_a,
+        &policy,
+    );
+    let facts_b = extract_package_local_facts(
+        &prog_b.program,
+        &prog_b.root,
+        Some(&prog_b.root_files_rel),
+        &boundary_b,
+        &policy,
+    );
     assert_eq!(facts_a.symbols.len(), 2);
     assert_eq!(facts_b.symbols.len(), 2);
 
@@ -980,4 +992,114 @@ fn complexity_walker_handles_deep_nesting_without_stack_overflow() {
     assert_eq!(facts.functions.len(), 1);
     assert_eq!(facts.functions[0].metrics.nesting.max, depth);
     assert_eq!(facts.functions[0].metrics.decisions.ifs, depth);
+}
+
+#[test]
+fn extract_package_local_excludes_non_root_declaration_files() {
+    let mut engine = SemanticEngine::new();
+    let policy = ExtractionPolicy::default();
+    let files = bmap(&[
+        (
+            "packages/a/src/index.ts",
+            "import type { SecretType } from './ambient';\nexport function useSecret(s: SecretType): string { return s.token; }\n",
+        ),
+        (
+            "packages/a/src/ambient.d.ts",
+            "import type { DeepDep } from './deep';\nexport interface SecretType { token: string; dep: DeepDep; }\n",
+        ),
+        (
+            "packages/a/src/deep.d.ts",
+            "export interface DeepDep { id: string; }\n",
+        ),
+    ]);
+    let boundary = BoundaryInput {
+        path: "packages/a".to_string(),
+        name: Some("@test/a".to_string()),
+        boundary_type: "package".to_string(),
+        export_subpaths: None,
+        entrypoints: vec![BoundaryEntrypointInput {
+            entrypoint: ".".to_string(),
+            file: "packages/a/src/index.ts".to_string(),
+        }],
+    };
+    let root_files = vec!["packages/a/src/index.ts".to_string()];
+
+    let local_explicit = engine
+        .extract_package_local(
+            PackageSource {
+                root: "/repo".to_string(),
+                boundary: boundary.clone(),
+                files: files.clone(),
+                root_files: root_files.clone(),
+                compiler_paths: BTreeMap::new(),
+                compiler_options: None,
+                tsconfig: None,
+            },
+            policy.clone(),
+        )
+        .expect("extract_package_local explicit root_files");
+
+    let local_default = engine
+        .extract_package_local(
+            PackageSource {
+                root: "/repo".to_string(),
+                boundary: boundary.clone(),
+                files: files.clone(),
+                root_files: vec![],
+                compiler_paths: BTreeMap::new(),
+                compiler_options: None,
+                tsconfig: None,
+            },
+            policy.clone(),
+        )
+        .expect("extract_package_local default root_files");
+
+    let reply = engine
+        .open_workspace(
+            WorkspaceInput {
+                root: "/repo".to_string(),
+                files,
+                declarations: BTreeMap::new(),
+                root_files,
+                boundaries: vec![boundary.clone()],
+                compiler_paths: BTreeMap::new(),
+                compiler_options: None,
+                tsconfig: None,
+                mode: Some("in-memory".to_string()),
+                types_policy: Some("explicit-declarations-and-bundled-libs".to_string()),
+                include_module_edges: false,
+            },
+            policy.clone(),
+        )
+        .expect("open_workspace");
+    let from_session = engine
+        .extract_package_local_from_session(reply.session_id, &boundary, &policy)
+        .expect("extract_package_local_from_session");
+    assert!(engine.dispose_session(reply.session_id));
+
+    let expected_roles: Vec<String> = vec!["packages/a/src/index.ts".to_string()];
+    for facts in [&local_explicit, &local_default, &from_session] {
+        let role_keys: Vec<String> = facts.module_roles.keys().cloned().collect();
+        assert_eq!(role_keys, expected_roles);
+        let index_role = &facts.module_roles["packages/a/src/index.ts"];
+        assert!(index_role.entrypoint);
+        assert_eq!(index_role.own_declarations, 1);
+        assert_eq!(index_role.re_exports, 0);
+
+        assert_eq!(facts.imports.len(), 1);
+        assert_eq!(facts.imports[0].source_module, "packages/a/src/index.ts");
+        assert_eq!(facts.imports[0].specifier, "./ambient");
+        assert_eq!(facts.imports[0].scope, "external");
+        assert_eq!(facts.imports[0].target_module, None);
+        assert_eq!(facts.imports[0].kind, "type");
+        assert_eq!(
+            facts.imports[0].imported_name.as_deref(),
+            Some("SecretType")
+        );
+        assert_eq!(facts.imports[0].local_name.as_deref(), Some("SecretType"));
+        assert!(facts.imports[0].type_only);
+
+        let symbol_names: Vec<&str> = facts.symbols.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(symbol_names, vec!["useSecret"]);
+    }
 }

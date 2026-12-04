@@ -112,8 +112,13 @@ impl SemanticEngine {
             types_policy: Some("explicit-declarations-and-bundled-libs".to_string()),
             normalize_ts7_base_url: policy.normalize_ts7_base_url,
         })?;
-        let facts =
-            extract_package_local_facts(&built.program, &built.root, &source.boundary, &policy);
+        let facts = extract_package_local_facts(
+            &built.program,
+            &built.root,
+            Some(&built.root_files_rel),
+            &source.boundary,
+            &policy,
+        );
         drop(built);
         Ok(facts)
     }

@@ -167,6 +167,7 @@ fn filter_boundary_file_contexts(
 pub fn extract_package_local_facts(
     program: &NewProgram,
     root: &str,
+    root_files_rel: Option<&[String]>,
     boundary: &BoundaryInput,
     policy: &ExtractionPolicy,
 ) -> PackageLocalFacts {
@@ -178,7 +179,7 @@ pub fn extract_package_local_facts(
         program,
         &mut checker,
         root,
-        None,
+        root_files_rel,
         None,
         boundary,
         policy,
