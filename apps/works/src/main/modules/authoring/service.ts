@@ -48,7 +48,7 @@ const SAVED_SOURCE_CHANGED =
   "Saved source changed since this request was sent, so the proposal was not applied. Compare it or resolve it file by file.";
 
 export interface AuthoringModels {
-  route(): AuthoringRoute;
+  route(selection?: string): AuthoringRoute;
 }
 
 export interface ModuleAuthoringOptions {
