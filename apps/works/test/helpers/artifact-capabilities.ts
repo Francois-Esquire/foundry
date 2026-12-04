@@ -388,7 +388,10 @@ export async function createBoundArtifactHarness(
   options: {
     readonly artifacts?: ArtifactSubstrate;
     readonly execution?: WorksExecution;
-    readonly limits?: ArtifactLimits;
+    readonly limits?:
+      | ArtifactLimits
+      | ((moduleId: string) => Promise<ArtifactLimits>);
+    readonly onError?: (message: string, cause?: unknown) => void;
     readonly receipts?: ArtifactReceiptStore;
   } = {}
 ) {
@@ -396,11 +399,16 @@ export async function createBoundArtifactHarness(
   const userArtifacts =
     options.artifacts ?? new Artifacts({ store: new MemoryArtifactStore() });
   const bindings = createFakeBindingResolver();
-  const limits: ArtifactLimits = options.limits ?? {
+  const defaultLimits: ArtifactLimits = {
     chunkBytes: 256 * 1024,
     maxFileBytes: 1024 * 1024,
     pageSize: 50,
   };
+  const limitsOption = options.limits;
+  const resolveLimits: (moduleId: string) => Promise<ArtifactLimits> =
+    typeof limitsOption === "function"
+      ? limitsOption
+      : () => Promise.resolve(limitsOption ?? defaultLimits);
 
   let activeModules: ReturnType<typeof installedProcess>["modules"] | null =
     null;
@@ -424,7 +432,7 @@ export async function createBoundArtifactHarness(
     artifacts: userArtifacts,
     bindings,
     execution,
-    limits: () => Promise.resolve(limits),
+    limits: resolveLimits,
     moduleArtifacts: {
       readFile: (...args) => requireModuleArtifacts().readFile(...args),
     },
@@ -437,6 +445,7 @@ export async function createBoundArtifactHarness(
       getRetainedManifest: (...args) =>
         requireModules().getRetainedManifest(...args),
     },
+    ...(options.onError === undefined ? {} : { onError: options.onError }),
     ...(options.receipts === undefined ? {} : { receipts: options.receipts }),
   });
   const env = installedProcess(
@@ -450,11 +459,12 @@ export async function createBoundArtifactHarness(
 
   const startApp = async (
     name: string,
-    approve: readonly string[] = ARTIFACT_CAPABILITY_NAMES
+    approve: readonly string[] = ARTIFACT_CAPABILITY_NAMES,
+    requestedCapabilities: readonly ModuleCapabilityRequest[] = FULL_ARTIFACT_CAPABILITIES
   ) => {
     const mod = await env.library.create(name);
     const version = await env.release(mod.id, "0.1.0", {
-      capabilities: [...FULL_ARTIFACT_CAPABILITIES],
+      capabilities: [...requestedCapabilities],
     });
     for (const capability of approve) {
       await env.access.approve(mod.id, capability);
@@ -472,7 +482,11 @@ export async function createBoundArtifactHarness(
       installationId,
       runtimeInstanceId: runtimeInstanceIdSchema.parse(`runtime-${mod.id}`),
     };
-    const client = createArtifactClient(env.invocations, runtime);
+    const client = createArtifactClient(
+      env.invocations,
+      runtime,
+      requestedCapabilities
+    );
     return { client, installationId, mod, runtime, session, version };
   };
 

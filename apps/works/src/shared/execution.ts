@@ -4,6 +4,7 @@ export const WORKS_TASKS = {
   build: "works.module.build",
   create: "works.module.create",
   fileCreate: "works.file.create",
+  fileRecover: "works.file.recover",
   fileSave: "works.file.save",
   import: "works.module.import",
   power: "works.module.power",

@@ -6,6 +6,7 @@ import type { ModuleLiveApprovalsOptions } from "@foundry/modules/gateway";
 import type { Driver } from "@foundry/sandbox";
 import { Models } from "@foundry.sh/marbles/lib";
 import type { RouterContext } from "./api/context";
+import { recoverArtifactEvidence } from "./artifacts/gateway/mutations";
 import { openSqliteArtifactReceiptStore } from "./artifacts/gateway/receipts";
 import { WorksArtifacts } from "./artifacts/service";
 import { openWorksArtifacts } from "./artifacts/store";
@@ -236,15 +237,19 @@ async function composeOver(
 
   const workflows = new ModuleWorkflows({ execution, models: routes });
   teardown.add(0, workflows);
-  const gateway = worksCapabilities({
-    artifacts: {
-      artifacts: artifactSubstrate,
-      execution,
-      limits: (moduleId) => moduleSettings.artifactLimits(moduleId),
-      moduleArtifacts: persistence.artifacts,
-      modules: persistence.modules,
-      receipts: artifactReceipts,
+  const artifactHost = {
+    artifacts: artifactSubstrate,
+    execution,
+    limits: (moduleId: string) => moduleSettings.artifactLimits(moduleId),
+    moduleArtifacts: persistence.artifacts,
+    modules: persistence.modules,
+    onError: (message: string, cause?: unknown) => {
+      print(cause === undefined ? message : `${message}: ${String(cause)}`);
     },
+    receipts: artifactReceipts,
+  };
+  const gateway = worksCapabilities({
+    artifacts: artifactHost,
     ...(options.desktop === undefined ? {} : { desktop: options.desktop }),
     execution: { modules: persistence.modules, workflows },
     ...(options.theme === undefined ? {} : { theme: options.theme }),
@@ -267,6 +272,16 @@ async function composeOver(
 
   for (const { error, moduleId } of await sourceEvidence.recoverAll()) {
     print(`Module ${moduleId} save recovery failed: ${String(error)}`);
+  }
+  for (const {
+    error,
+    installationId,
+    operation,
+    request,
+  } of await recoverArtifactEvidence(artifactHost)) {
+    print(
+      `Artifact ${operation} evidence recovery failed (${installationId}/${request}): ${String(error)}`
+    );
   }
 
   const capacity = new SandboxCapacity();

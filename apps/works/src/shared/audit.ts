@@ -120,6 +120,7 @@ const LABELS: Readonly<Record<string, string>> = {
   [WORKS_TASKS.build]: "Build",
   [WORKS_TASKS.create]: "Module create",
   [WORKS_TASKS.fileCreate]: "File create",
+  [WORKS_TASKS.fileRecover]: "File save recovery",
   [WORKS_TASKS.fileSave]: "File save",
   [WORKS_TASKS.import]: "Module import",
   [WORKS_TASKS.power]: "Module on/off",

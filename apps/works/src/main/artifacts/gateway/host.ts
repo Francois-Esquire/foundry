@@ -80,6 +80,7 @@ export interface ArtifactCapabilityHost {
     ModuleCommands,
     "authorization" | "getGatewayContext" | "getRetainedManifest"
   >;
+  readonly onError?: (message: string, cause?: unknown) => void;
   readonly receipts?: ArtifactReceiptStore;
 }
 
@@ -147,7 +148,8 @@ export async function limitsOf(
   } catch (error) {
     if (error instanceof ModuleSettingsError) {
       throw denied(
-        "This Module's settings have unmet requirements; review them in its settings"
+        "This Module's settings have unmet requirements; review them in its settings",
+        { cause: error }
       );
     }
     throw error;

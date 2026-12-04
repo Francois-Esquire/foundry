@@ -12,6 +12,8 @@ import { z } from "zod";
 import { type ArtifactEntrySummary, entryOf, inArtifactScope } from "./host";
 
 const MAX_BATCH_LIMIT = 200;
+const MAX_SCAN_BATCHES = 5;
+const MAX_SCAN_ITEMS = 1000;
 
 const cursorSchema = z
   .object({
@@ -42,11 +44,13 @@ function parseJson(text: string): unknown {
   }
 }
 
-function encodeCursor(artifact: ArtifactResolved): string {
+function encodeCursor(
+  cursor: Pick<ArtifactCursor, "createdAt" | "id">
+): string {
   return Buffer.from(
     JSON.stringify({
-      at: Number(artifact.createdAt),
-      id: artifact.id,
+      at: Number(cursor.createdAt),
+      id: cursor.id,
     }),
     "utf8"
   ).toString("base64url");
@@ -81,12 +85,11 @@ function summarizeListed(artifact: ArtifactResolved): ListedArtifactItem {
 
 function formatPage(
   items: readonly ArtifactResolved[],
-  hasMore: boolean
+  next: Pick<ArtifactCursor, "createdAt" | "id"> | null
 ): ListedArtifactsPage {
-  const last = hasMore ? items.at(-1) : undefined;
   return {
     items: items.map(summarizeListed),
-    next: last ? encodeCursor(last) : null,
+    next: next === null ? null : encodeCursor(next),
   };
 }
 
@@ -97,29 +100,36 @@ export async function listScopedArtifacts(
   cursor: string | undefined,
   signal?: AbortSignal
 ): Promise<ListedArtifactsPage> {
+  const normalizedScope = scope.map((type) => type.toLowerCase());
   const matched: ArtifactResolved[] = [];
   let position = cursor === undefined ? undefined : decodeCursor(cursor);
   const batchLimit = Math.min(pageSize + 1, MAX_BATCH_LIMIT);
-  const exactType = scope.length === 1 ? scope[0] : undefined;
+  let batches = 0;
+  let scanned = 0;
   for (;;) {
     signal?.throwIfAborted();
     const page = await artifacts.list({
       ...(position === undefined ? {} : { cursor: position }),
       includeArchived: false,
       limit: batchLimit,
-      ...(exactType === undefined ? {} : { type: exactType }),
     });
+    batches += 1;
+    scanned += page.items.length;
     for (const artifact of page.items) {
-      if (!inArtifactScope(scope, artifact)) {
+      if (!inArtifactScope(normalizedScope, artifact)) {
         continue;
       }
       matched.push(artifact);
       if (matched.length > pageSize) {
-        return formatPage(matched.slice(0, pageSize), true);
+        const items = matched.slice(0, pageSize);
+        return formatPage(items, items.at(-1) ?? null);
       }
     }
     if (page.nextCursor === undefined) {
-      return formatPage(matched, false);
+      return formatPage(matched, null);
+    }
+    if (batches >= MAX_SCAN_BATCHES || scanned >= MAX_SCAN_ITEMS) {
+      return formatPage(matched, page.items.at(-1) ?? page.nextCursor);
     }
     position = page.nextCursor;
   }
