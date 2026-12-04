@@ -49,6 +49,7 @@ export interface AgentPresetContext {
 }
 
 export interface AgentSessionContext extends AgentPresetContext {
+  checkpointSteps?: boolean;
   compaction?: false | CompactionSettings;
   sessionStore?: SessionStore;
 }
@@ -227,6 +228,9 @@ function configureSession(
   return {
     ...agent,
     ...session,
+    ...(context.checkpointSteps === undefined
+      ? {}
+      : { checkpointSteps: context.checkpointSteps }),
     compaction: resolveCompaction(spec, agent, session, context),
     store: context.sessionStore ?? session.store,
   };

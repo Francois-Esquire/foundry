@@ -158,7 +158,7 @@ export class FollowedRuns {
       },
       print,
       signal,
-      write: (text, chunk) => output.text(text, chunk),
+      write: (text, chunk, part) => output.text(text, chunk, part),
     });
   }
 

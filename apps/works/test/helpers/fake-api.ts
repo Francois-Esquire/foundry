@@ -22,6 +22,7 @@ export async function openFakeVault(
 type Services = Pick<
   RouterContext,
   | "access"
+  | "approvals"
   | "audit"
   | "authoring"
   | "builds"

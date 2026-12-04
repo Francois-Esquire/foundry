@@ -19,6 +19,10 @@ export interface RunActions {
     runId: string,
     signal?: AbortSignal
   ): ReadableStream<ChannelMessage> | undefined;
+  toolOutputs?(
+    sessionId: string,
+    toolCallIds: readonly string[]
+  ): Promise<Readonly<Record<string, unknown>>>;
 }
 
 export type RunPrompt =
