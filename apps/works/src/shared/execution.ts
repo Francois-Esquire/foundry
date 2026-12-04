@@ -1,5 +1,8 @@
 export const WORKS_TASKS = {
   access: "works.module.access",
+  agentRun: "works.agents.run",
+  aiGenerate: "works.ai.generate",
+  aiStream: "works.ai.stream",
   authoringTurn: "works.authoring.turn",
   build: "works.module.build",
   create: "works.module.create",
