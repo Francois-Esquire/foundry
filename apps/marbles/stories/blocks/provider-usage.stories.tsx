@@ -154,7 +154,9 @@ const sampleReport: ProviderUsageReport = {
   ],
 };
 
-const accountRows = sampleReport.accounts.map(providerAccountRow);
+const accountRows = sampleReport.accounts.map((account) =>
+  providerAccountRow(account)
+);
 const claudeDetail = sampleReport.accounts[0]
   ? providerAccountDetail(sampleReport.accounts[0])
   : undefined;

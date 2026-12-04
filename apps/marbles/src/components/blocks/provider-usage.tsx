@@ -187,6 +187,7 @@ export function ProviderAccountsPanel({
       active={active}
       id="panel:provider-accounts"
       scrollable={active}
+      selectedId={selectedId ? `provider-account:${selectedId}` : undefined}
       title="Provider Accounts & Limits"
     >
       {rows.length === 0 ? (

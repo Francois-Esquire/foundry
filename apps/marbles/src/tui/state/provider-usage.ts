@@ -118,15 +118,39 @@ export function formatContextWindow(tokens: number | undefined): string {
   return `${String(Math.round(tokens / THOUSAND))}k`;
 }
 
+function remainingResetMs(
+  limit: {
+    readonly resetsAt?: string;
+    readonly resetsInMs?: number;
+  },
+  capturedAtIso: string,
+  now: number
+): number | undefined {
+  if (limit.resetsAt !== undefined) {
+    const deadline = Date.parse(limit.resetsAt);
+    if (Number.isFinite(deadline)) {
+      return Math.max(0, deadline - now);
+    }
+  }
+  if (limit.resetsInMs !== undefined) {
+    const capturedAt = Date.parse(capturedAtIso);
+    if (Number.isFinite(capturedAt)) {
+      return Math.max(0, capturedAt + limit.resetsInMs - now);
+    }
+    return Math.max(0, limit.resetsInMs);
+  }
+  return undefined;
+}
+
 function windowCell(
   window: AccountWindowSnapshot,
+  capturedAtIso: string,
+  now: number,
   barWidth = 6
 ): WindowCellView {
   const tone = utilizationTone(window.usedPercent, window.exhausted);
-  const reset =
-    window.resetsInMs === undefined
-      ? undefined
-      : formatDurationMs(window.resetsInMs);
+  const resetMs = remainingResetMs(window, capturedAtIso, now);
+  const reset = resetMs === undefined ? undefined : formatDurationMs(resetMs);
   return {
     bar: progressBar(window.usedPercent, barWidth),
     label: formatPercent(window.usedPercent),
@@ -172,6 +196,7 @@ function accountStatus(account: AccountUsageSnapshot): {
     account.hourly,
     account.weekly,
     account.monthly,
+    ...(account.customWindows ?? []),
     ...account.modelWindows,
   ];
   if (
@@ -193,14 +218,15 @@ function accountStatus(account: AccountUsageSnapshot): {
 }
 
 export function providerAccountRow(
-  account: AccountUsageSnapshot
+  account: AccountUsageSnapshot,
+  now = Date.now()
 ): ProviderAccountRowView {
   const { status, tone } = accountStatus(account);
   return {
     ...(account.billing === undefined ? {} : { billing: account.billing }),
     ...(account.hourly === undefined
       ? {}
-      : { hourly: windowCell(account.hourly) }),
+      : { hourly: windowCell(account.hourly, account.at, now) }),
     id: account.name,
     name: account.name,
     ...(account.identity?.plan === undefined
@@ -212,15 +238,18 @@ export function providerAccountRow(
     statusTone: tone,
     ...(account.weekly === undefined
       ? {}
-      : { weekly: windowCell(account.weekly) }),
+      : { weekly: windowCell(account.weekly, account.at, now) }),
   };
 }
 
-function windowDetailValue(window: AccountWindowSnapshot): string {
+function windowDetailValue(
+  window: AccountWindowSnapshot,
+  capturedAtIso: string,
+  now: number
+): string {
+  const resetMs = remainingResetMs(window, capturedAtIso, now);
   const reset =
-    window.resetsInMs === undefined
-      ? ""
-      : ` · resets in ${formatDurationMs(window.resetsInMs)}`;
+    resetMs === undefined ? "" : ` · resets in ${formatDurationMs(resetMs)}`;
   return `${progressBar(window.usedPercent)} ${formatPercent(window.usedPercent)} used (${formatPercent(window.remainingPercent)} left)${reset}`;
 }
 
@@ -243,7 +272,9 @@ function identityFields(account: AccountUsageSnapshot): readonly DetailField[] {
 
 function windowLimitField(
   key: string,
-  window: AccountWindowSnapshot | undefined
+  window: AccountWindowSnapshot | undefined,
+  capturedAtIso: string,
+  now: number
 ): DetailField | undefined {
   if (!window) {
     return undefined;
@@ -251,24 +282,33 @@ function windowLimitField(
   return {
     key,
     tone: utilizationTone(window.usedPercent, window.exhausted),
-    value: windowDetailValue(window),
+    value: windowDetailValue(window, capturedAtIso, now),
   };
 }
 
-function limitFields(account: AccountUsageSnapshot): readonly DetailField[] {
+function limitFields(
+  account: AccountUsageSnapshot,
+  now: number
+): readonly DetailField[] {
+  const customFields = (account.customWindows ?? []).map((window, index) => {
+    const label =
+      (account.customWindows?.length ?? 0) > 1
+        ? `Custom ${String(index + 1)}`
+        : "Custom";
+    return windowLimitField(label, window, account.at, now);
+  });
   const fields: DetailField[] = [
-    windowLimitField("Hourly", account.hourly),
-    windowLimitField("Weekly", account.weekly),
-    windowLimitField("Monthly", account.monthly),
+    windowLimitField("Hourly", account.hourly, account.at, now),
+    windowLimitField("Weekly", account.weekly, account.at, now),
+    windowLimitField("Monthly", account.monthly, account.at, now),
+    ...customFields,
   ].filter((item): item is DetailField => item !== undefined);
 
   if (account.spendCap) {
-    const { capUsd, exhausted, remainingUsd, resetsInMs, usedUsd } =
-      account.spendCap;
+    const { capUsd, exhausted, remainingUsd, usedUsd } = account.spendCap;
+    const resetMs = remainingResetMs(account.spendCap, account.at, now);
     const reset =
-      resetsInMs === undefined
-        ? ""
-        : ` · resets in ${formatDurationMs(resetsInMs)}`;
+      resetMs === undefined ? "" : ` · resets in ${formatDurationMs(resetMs)}`;
     fields.push({
       key: "Spend cap",
       tone: exhausted ? "danger" : "ok",
@@ -356,15 +396,16 @@ function noteFields(
 }
 
 export function providerAccountDetail(
-  account: AccountUsageSnapshot
+  account: AccountUsageSnapshot,
+  now = Date.now()
 ): ProviderAccountDetailView {
   return {
     consumption: consumptionFields(account),
     identity: identityFields(account),
-    limits: limitFields(account),
+    limits: limitFields(account, now),
     modelWindows: account.modelWindows.map((window) => ({
       label: window.model ?? window.span,
-      window: windowCell(window),
+      window: windowCell(window, account.at, now),
     })),
     name: account.name,
     notes: noteFields(account),

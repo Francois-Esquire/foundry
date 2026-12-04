@@ -101,6 +101,11 @@ describe("provider usage cache and report", () => {
             resetsAt: new Date(now + 5 * 86_400_000),
             usedPercent: 100,
           }),
+          limitWindow.custom({
+            duration: 12 * 3_600_000,
+            resetsAt: new Date(now + 6 * 3_600_000),
+            usedPercent: 100,
+          }),
           credits({ remaining: 120 }),
         ],
       }),
@@ -191,21 +196,33 @@ describe("provider usage cache and report", () => {
     expect(claude?.hourly?.usedPercent, "claude hourly %").toBe(42);
     expect(claude?.weekly?.usedPercent, "claude weekly %").toBe(74);
     expect(claude?.modelWindows, "per-model weekly window").toHaveLength(1);
-    expect(claude?.modelWindows[0]?.model).toBe("Opus");
-    expect(claude?.spendCap?.usedUsd).toBe(18.4);
-    expect(claude?.consumption?.totalTokens).toBe(1_850_000);
-    expect(claude?.consumption?.chargeUsd).toBe(38.2);
+    expect(claude?.modelWindows[0]?.model, "per-model name").toBe("Opus");
+    expect(claude?.spendCap?.usedUsd, "claude spend cap used").toBe(18.4);
+    expect(claude?.consumption?.totalTokens, "claude consumption total").toBe(
+      1_850_000
+    );
+    expect(claude?.consumption?.chargeUsd, "claude notional charge").toBe(38.2);
 
-    expect(codex?.weekly?.exhausted, "codex exhausted").toBe(true);
-    expect(codex?.credits?.remaining).toBe(120);
+    expect(codex?.weekly?.exhausted, "codex weekly exhausted").toBe(true);
+    expect(
+      codex?.customWindows,
+      "codex account-wide custom window preserved"
+    ).toHaveLength(1);
+    expect(
+      codex?.customWindows?.[0]?.exhausted,
+      "codex custom window exhausted"
+    ).toBe(true);
+    expect(codex?.credits?.remaining, "codex credit balance").toBe(120);
 
-    expect(broken?.failed).toBe("CLI timed out");
+    expect(broken?.failed, "broken account error").toBe("CLI timed out");
 
-    expect(pi?.unsupported).toContain("does not report");
+    expect(pi?.unsupported, "untracked provider note").toContain(
+      "does not report"
+    );
 
     // Verify model list prices (openai matched by codex's provider id, so no duplicate untracked account)
-    expect(first.prices).toHaveLength(3);
-    expect(first.prices[0]).toMatchObject({
+    expect(first.prices, "model price count").toHaveLength(3);
+    expect(first.prices[0], "first model list price").toMatchObject({
       cachedInputPer1M: 0.3,
       cacheWritePer1M: 3.75,
       inputPer1M: 3,
@@ -224,7 +241,7 @@ describe("provider usage cache and report", () => {
     // Forced read bypasses TTL
     const forced = await cache.read({ force: true });
     expect(queries, "after force refresh").toBe(2);
-    expect(forced.fetchedAt).toBe(now);
+    expect(forced.fetchedAt, "forced timestamp updated").toBe(now);
 
     // Expired TTL triggers fresh query
     now += 61_000;
@@ -338,18 +355,63 @@ describe("provider usage TUI formatting and dashboard view", () => {
     if (!(claudeAccount && codexAccount)) {
       throw new Error("expected sample accounts");
     }
-    const claudeRow = providerAccountRow(claudeAccount);
+    const capturedNow = Date.parse(claudeAccount.at);
+    const claudeRow = providerAccountRow(claudeAccount, capturedNow);
     expect(claudeRow.hourly?.label).toBe("42%");
     expect(claudeRow.hourly?.reset).toBe("2h 14m");
     expect(claudeRow.weekly?.label).toBe("74%");
     expect(claudeRow.status).toBe("high");
     expect(claudeRow.spend).toContain("$18.40 / $50.00");
 
-    const codexRow = providerAccountRow(codexAccount);
+    // Reset interval counts down as time advances and clamps at "now"
+    const oneHourLater = providerAccountRow(
+      claudeAccount,
+      capturedNow + 3_600_000
+    );
+    expect(oneHourLater.hourly?.reset).toBe("1h 14m");
+    const pastReset = providerAccountRow(
+      claudeAccount,
+      capturedNow + 10_000_000
+    );
+    expect(pastReset.hourly?.reset).toBe("now");
+
+    // Account-wide custom window exhaustion is never reported as "ok"
+    const customExhausted = providerAccountRow({
+      at: claudeAccount.at,
+      customWindows: [
+        {
+          durationMs: 43_200_000,
+          exhausted: true,
+          remainingPercent: 0,
+          span: "custom",
+          usedPercent: 100,
+        },
+      ],
+      modelWindows: [],
+      name: "custom-only",
+    });
+    expect(customExhausted.status).toBe("exhausted");
+    const customDetail = providerAccountDetail({
+      at: claudeAccount.at,
+      customWindows: [
+        {
+          durationMs: 43_200_000,
+          exhausted: true,
+          remainingPercent: 0,
+          span: "custom",
+          usedPercent: 100,
+        },
+      ],
+      modelWindows: [],
+      name: "custom-only",
+    });
+    expect(customDetail.limits.some((f) => f.key === "Custom")).toBe(true);
+
+    const codexRow = providerAccountRow(codexAccount, capturedNow);
     expect(codexRow.status).toBe("exhausted");
     expect(codexRow.spend).toContain("120 cr");
 
-    const detail = providerAccountDetail(claudeAccount);
+    const detail = providerAccountDetail(claudeAccount, capturedNow);
     expect(detail.modelWindows[0]?.label).toBe("Opus");
     expect(detail.consumption.some((f) => f.key === "Tokens")).toBe(true);
 

@@ -101,7 +101,7 @@ export function DashboardProviderUsage({
     refresh(true);
   }, [refresh]);
   const accounts = report?.accounts ?? [];
-  const rows = accounts.map(providerAccountRow);
+  const rows = accounts.map((account) => providerAccountRow(account));
   const chosen =
     accounts.find((account) => account.name === selectedAccount) ?? accounts[0];
   const detail = chosen ? providerAccountDetail(chosen) : undefined;

@@ -128,7 +128,19 @@ function modelWindowsOf(snapshot: Snapshot): readonly AccountWindowSnapshot[] {
     .map(serializeWindow);
 }
 
+function customWindowsOf(snapshot: Snapshot): readonly AccountWindowSnapshot[] {
+  return snapshot.limits
+    .filter(
+      (limit): limit is Window =>
+        limit.kind === "window" &&
+        limit.span === "custom" &&
+        limit.model === undefined
+    )
+    .map(serializeWindow);
+}
+
 function serializeAccountSnapshot(snapshot: Snapshot): AccountUsageSnapshot {
+  const customWindows = customWindowsOf(snapshot);
   return {
     at: snapshot.at.toISOString(),
     ...(snapshot.balance === undefined
@@ -144,6 +156,7 @@ function serializeAccountSnapshot(snapshot: Snapshot): AccountUsageSnapshot {
     ...(snapshot.credits === undefined
       ? {}
       : { credits: serializeCredits(snapshot.credits) }),
+    ...(customWindows.length === 0 ? {} : { customWindows }),
     ...(snapshot.failed === undefined ? {} : { failed: snapshot.failed }),
     ...(snapshot.hourly === undefined
       ? {}

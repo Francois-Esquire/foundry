@@ -60,6 +60,7 @@ export interface AccountUsageSnapshot {
   readonly consumption?: AccountConsumptionSnapshot;
   readonly consumptionFailed?: string;
   readonly credits?: AccountCreditBalanceSnapshot;
+  readonly customWindows?: readonly AccountWindowSnapshot[];
   readonly failed?: string;
   readonly hourly?: AccountWindowSnapshot;
   readonly identity?: AccountIdentitySnapshot;
