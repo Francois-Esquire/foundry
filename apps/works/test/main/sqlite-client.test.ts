@@ -16,36 +16,50 @@ describe("openSerializedSqliteClient", () => {
     );
 
     const order: string[] = [];
-    await Promise.all([
-      (async () => {
-        const tx = await client.transaction("write");
-        order.push("tx1:start");
-        await tx.execute({
-          args: ["one"],
-          sql: "INSERT INTO items (value) VALUES (?)",
-        });
-        await new Promise((resolve) => setTimeout(resolve, 25));
-        order.push("tx1:commit");
-        await tx.commit();
-      })(),
-      (async () => {
-        const tx = await client.transaction("write");
-        order.push("tx2:start");
-        await tx.execute({
-          args: ["two"],
-          sql: "INSERT INTO items (value) VALUES (?)",
-        });
-        order.push("tx2:rollback");
-        await tx.rollback();
-      })(),
-      (async () => {
-        await client.execute({
-          args: ["three"],
-          sql: "INSERT INTO items (value) VALUES (?)",
-        });
-        order.push("exec:done");
-      })(),
-    ]);
+    const tx1Ready = Promise.withResolvers<void>();
+    const releaseTx1 = Promise.withResolvers<void>();
+    const tx2Issued = Promise.withResolvers<void>();
+
+    const tx1Promise = (async () => {
+      const tx = await client.transaction("write");
+      order.push("tx1:start");
+      await tx.execute({
+        args: ["one"],
+        sql: "INSERT INTO items (value) VALUES (?)",
+      });
+      tx1Ready.resolve();
+      await releaseTx1.promise;
+      order.push("tx1:commit");
+      await tx.commit();
+    })();
+
+    await tx1Ready.promise;
+
+    const tx2Promise = (async () => {
+      const pendingTx = client.transaction("write");
+      tx2Issued.resolve();
+      const tx = await pendingTx;
+      order.push("tx2:start");
+      await tx.execute({
+        args: ["two"],
+        sql: "INSERT INTO items (value) VALUES (?)",
+      });
+      order.push("tx2:rollback");
+      await tx.rollback();
+    })();
+
+    await tx2Issued.promise;
+
+    const execPromise = (async () => {
+      await client.execute({
+        args: ["three"],
+        sql: "INSERT INTO items (value) VALUES (?)",
+      });
+      order.push("exec:done");
+    })();
+
+    releaseTx1.resolve();
+    await Promise.all([tx1Promise, tx2Promise, execPromise]);
 
     expect(order, "transactions ran strictly serialized").toEqual([
       "tx1:start",

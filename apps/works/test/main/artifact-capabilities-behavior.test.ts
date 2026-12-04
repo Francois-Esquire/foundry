@@ -1,8 +1,17 @@
-import type { ArtifactId, ContentId } from "@foundry/artifacts";
-import { runtimeInstanceIdSchema } from "@foundry/modules";
+import path from "node:path";
+import { type ArtifactId, Artifacts, type ContentId } from "@foundry/artifacts";
+import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
+import { toTimestamp } from "@foundry/lib/time";
+import { ModuleSettingsError, runtimeInstanceIdSchema } from "@foundry/modules";
 import type { ModuleRuntimeIdentity } from "@foundry/modules/gateway";
 import { describe, expect, it, vi } from "vitest";
+import { MemoryArtifactReceiptStore } from "~/main/artifacts/gateway/receipts";
+import { WorksArtifacts } from "~/main/artifacts/service";
+import { openWorksArtifacts } from "~/main/artifacts/store";
+import { openWorksAuthorization } from "~/main/authorization";
+import { ExecutionRetention } from "~/main/execution/retention";
 import { moduleInstallationId } from "~/main/modules/runtime/installation";
+import { artifactSaves } from "~/shared/audit";
 import { WORKS_TASKS } from "~/shared/execution";
 import { OBSERVATION } from "~/shared/observations";
 import {
@@ -11,11 +20,12 @@ import {
   createBoundArtifactHarness,
   startComposedArtifactModule,
   tempDir,
+  toAuditRuns,
 } from "../helpers/artifact-capabilities";
 import { COMPOSED_WORKS_TIMEOUT_MS, composeTestWorks } from "../helpers/works";
 
 describe("Gateway works.artifacts.* durability and revocation races", () => {
-  it("blocks mid-flight save, read, and watch operations when a binding or grant is revoked", async () => {
+  it("blocks mid-flight save, read, create binding open, and watch operations when a binding or grant is revoked", async () => {
     const dir = await tempDir("works-artifact-midflight-revoke-");
     const { bindings, env, startApp, userArtifacts } =
       await createBoundArtifactHarness(dir);
@@ -161,6 +171,95 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
       await midflightReadCheck;
       rangeSpy.mockRestore();
 
+      // Regression (#6): revoking works.artifacts.create mid-flight must not open a write binding
+      // on either a fresh create or a receipt replay.
+      const openBindingSpy = vi.spyOn(bindings, "open");
+      const originalCreate = userArtifacts.create.bind(userArtifacts);
+      const createEntered = Promise.withResolvers<void>();
+      const createGate = Promise.withResolvers<void>();
+      const createSpy = vi
+        .spyOn(userArtifacts, "create")
+        .mockImplementationOnce(async (input) => {
+          const result = await originalCreate(input);
+          createEntered.resolve();
+          await createGate.promise;
+          return result;
+        });
+
+      const revokedFreshCreate = client
+        .call("create", {
+          content: "revoked-before-binding",
+          mime: "text/markdown",
+          name: "Revoked Create",
+          path: "revoked.md",
+          request: "midflight-create-revoke",
+        })
+        .then(
+          () => ({ ok: true as const }),
+          (error: unknown) => ({ error, ok: false as const })
+        );
+      await createEntered.promise;
+      await env.access.revoke(mod.id, "works.artifacts.create");
+      createGate.resolve();
+      const freshOutcome = await revokedFreshCreate;
+      expect(
+        freshOutcome.ok,
+        "fresh create rejects when create grant revoked before opening binding"
+      ).toBe(false);
+      expect(
+        freshOutcome.ok ? null : freshOutcome.error,
+        "fresh create rejection code on grant revocation"
+      ).toMatchObject({ code: "unauthorized" });
+      await Promise.resolve();
+      expect(
+        openBindingSpy,
+        "fresh create never opens write binding after grant revocation"
+      ).not.toHaveBeenCalled();
+      createSpy.mockRestore();
+
+      await env.access.approve(mod.id, "works.artifacts.create");
+      const replayEntered = Promise.withResolvers<void>();
+      const replayGate = Promise.withResolvers<void>();
+      const replayGetSpy = vi
+        .spyOn(userArtifacts, "get")
+        .mockImplementationOnce(async (id) => {
+          replayEntered.resolve();
+          await replayGate.promise;
+          return await originalGet(id);
+        });
+
+      const revokedReplayCreate = client
+        .call("create", {
+          content: "original-body",
+          mime: "text/markdown",
+          name: "Race Target",
+          path: "race.md",
+          request: "midflight-create",
+        })
+        .then(
+          () => ({ ok: true as const }),
+          (error: unknown) => ({ error, ok: false as const })
+        );
+      await replayEntered.promise;
+      await env.access.revoke(mod.id, "works.artifacts.create");
+      replayGate.resolve();
+      const replayOutcome = await revokedReplayCreate;
+      expect(
+        replayOutcome.ok,
+        "receipt replay rejects when create grant revoked before opening binding"
+      ).toBe(false);
+      expect(
+        replayOutcome.ok ? null : replayOutcome.error,
+        "receipt replay rejection code on grant revocation"
+      ).toMatchObject({ code: "unauthorized" });
+      await Promise.resolve();
+      expect(
+        openBindingSpy,
+        "receipt replay never opens write binding after grant revocation"
+      ).not.toHaveBeenCalled();
+      replayGetSpy.mockRestore();
+      openBindingSpy.mockRestore();
+
       await session.return();
     } finally {
       await env.sessions.shutdown();
@@ -168,11 +267,21 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
   });
 
   it(
-    "preserves idempotency across concurrency, audit compaction, restart, and observeResult failures",
+    "preserves idempotency across deterministic concurrency, audit outages, retry reconciliation, compaction, and startup recovery",
     async () => {
       const dir = await tempDir("works-artifact-retries-");
+      const authority1 = await openWorksAuthorization(
+        path.join(dir, "authorization.sqlite")
+      );
+      const artifactSubstrate1 = await openWorksArtifacts({
+        blobDirectory: path.join(dir, "artifacts", "blobs"),
+        database: authority1.database,
+      });
+      const logs: string[] = [];
       let failFileObservations = false;
       const composed1 = await composeTestWorks(dir, {
+        artifacts: artifactSubstrate1,
+        authority: authority1,
         executionStore: (inner) => ({
           close: () => inner.close(),
           gaps: () => inner.gaps(),
@@ -194,6 +303,9 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
           remove: (ids, removals, updatedAt) =>
             inner.remove(ids, removals, updatedAt),
         }),
+        print: (line) => {
+          logs.push(line);
+        },
       });
 
       let modId = "";
@@ -202,6 +314,8 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
       let createdContentId: ContentId;
       let createdDigest = "";
       let savedDigest = "";
+      let startupRecoveryArtifactId: ArtifactId;
+      let startupRecoveryDigest = "";
       try {
         const { client, mod, session, version } =
           await startComposedArtifactModule(composed1, "Retry App", {
@@ -216,6 +330,25 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
         modId = mod.id;
         versionContentId = version.contentId;
 
+        // Deterministic concurrency barrier for 5 identical creates (#2)
+        const originalLimits =
+          composed1.works.rpc.moduleSettings.artifactLimits.bind(
+            composed1.works.rpc.moduleSettings
+          );
+        const createBarrier = Promise.withResolvers<void>();
+        let createArrivals = 0;
+        const limitsSpy = vi
+          .spyOn(composed1.works.rpc.moduleSettings, "artifactLimits")
+          .mockImplementation(async (id) => {
+            const limits = await originalLimits(id);
+            createArrivals += 1;
+            if (createArrivals === 5) {
+              createBarrier.resolve();
+            }
+            await createBarrier.promise;
+            return limits;
+          });
+        const substrateCreateSpy = vi.spyOn(artifactSubstrate1, "create");
         const createResults = await Promise.all(
           Array.from({ length: 5 }, () =>
             client.call<CreatedArtifactResponse>("create", {
@@ -227,6 +360,12 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
             })
           )
         );
+        limitsSpy.mockRestore();
+        expect(
+          substrateCreateSpy,
+          "overlapping identical creates invoke substrate.create exactly once"
+        ).toHaveBeenCalledTimes(1);
+        substrateCreateSpy.mockRestore();
         expect(
           new Set(createResults.map((r) => r.artifactId)).size,
           "only one artifact created"
@@ -259,6 +398,24 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
           "reused create request with different content rejected"
         ).rejects.toMatchObject({ code: "invalid-input" });
 
+        // Deterministic barrier for 5 concurrent identical saves (#2)
+        const originalGet = artifactSubstrate1.get.bind(artifactSubstrate1);
+        const saveBarrier = Promise.withResolvers<void>();
+        let saveArrivals = 0;
+        const saveGetSpy = vi
+          .spyOn(artifactSubstrate1, "get")
+          .mockImplementation(async (id) => {
+            const resolved = await originalGet(id);
+            if (saveArrivals < 5) {
+              saveArrivals += 1;
+              if (saveArrivals === 5) {
+                saveBarrier.resolve();
+              }
+              await saveBarrier.promise;
+            }
+            return resolved;
+          });
+        const identicalWriteSpy = vi.spyOn(artifactSubstrate1, "write");
         const saveResults = await Promise.all(
           Array.from({ length: 5 }, () =>
             client.call<{
@@ -275,6 +432,12 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
             })
           )
         );
+        saveGetSpy.mockRestore();
+        expect(
+          identicalWriteSpy,
+          "overlapping identical saves invoke substrate.write exactly once"
+        ).toHaveBeenCalledTimes(1);
+        identicalWriteSpy.mockRestore();
         expect(
           saveResults.every((r) => r.kind === "saved"),
           "all concurrent identical saves report saved"
@@ -300,6 +463,23 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
           "reused save request with different text refused"
         ).toMatchObject({ kind: "refused" });
 
+        // Deterministic barrier for two racing saves targeting the same artifact (#2)
+        const raceBarrier = Promise.withResolvers<void>();
+        let raceArrivals = 0;
+        const raceGetSpy = vi
+          .spyOn(artifactSubstrate1, "get")
+          .mockImplementation(async (id) => {
+            const resolved = await originalGet(id);
+            if (raceArrivals < 2) {
+              raceArrivals += 1;
+              if (raceArrivals === 2) {
+                raceBarrier.resolve();
+              }
+              await raceBarrier.promise;
+            }
+            return resolved;
+          });
+        const raceWriteSpy = vi.spyOn(artifactSubstrate1, "write");
         const racingSaves = await Promise.all([
           client.call<{ kind: string }>("save", {
             artifactId: created.artifactId,
@@ -314,6 +494,12 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
             text: "Writer B",
           }),
         ]);
+        raceGetSpy.mockRestore();
+        expect(
+          raceWriteSpy,
+          "racing saves only commit one substrate.write"
+        ).toHaveBeenCalledTimes(1);
+        raceWriteSpy.mockRestore();
         expect(
           racingSaves.filter((r) => r.kind === "saved"),
           "exactly one racing writer wins"
@@ -323,42 +509,47 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
           "exactly one racing writer gets conflict"
         ).toHaveLength(1);
 
+        // Audit outage (#1, #4): errors are logged via print, receipts stay recovery-required during outage
         failFileObservations = true;
-        const unrecordedCreate = await client.call<CreatedArtifactResponse>(
+        const retryReconcileCreate = await client.call<CreatedArtifactResponse>(
           "create",
           {
-            content: "Created during outage",
+            content: "Created for retry recovery",
             mime: "text/markdown",
-            name: "Outage Note",
-            path: "outage.md",
-            request: "outage-create-req",
+            name: "Retry Reconcile Note",
+            path: "retry-reconcile.md",
+            request: "retry-reconcile-create",
           }
         );
         expect(
-          unrecordedCreate.evidence,
+          retryReconcileCreate.evidence,
           "create surfaces recovery-required when observeResult fails"
         ).toBe("recovery-required");
         expect(
+          logs.some((line) => line.includes("Simulated audit store outage")),
+          "audit outage error is reported via print callback"
+        ).toBe(true);
+        expect(
           await client.call<CreatedArtifactResponse>("create", {
-            content: "Created during outage",
+            content: "Created for retry recovery",
             mime: "text/markdown",
-            name: "Outage Note",
-            path: "outage.md",
-            request: "outage-create-req",
+            name: "Retry Reconcile Note",
+            path: "retry-reconcile.md",
+            request: "retry-reconcile-create",
           }),
-          "retried outage create preserves recovery-required without duplicating artifact"
+          "retried outage create preserves recovery-required while outage persists"
         ).toMatchObject({
-          artifactId: unrecordedCreate.artifactId,
+          artifactId: retryReconcileCreate.artifactId,
           evidence: "recovery-required",
           retried: true,
         });
 
         expect(
           await client.call("save", {
-            artifactId: unrecordedCreate.artifactId,
-            expectedDigest: unrecordedCreate.digest,
-            request: "outage-save-req",
-            text: "Saved during outage",
+            artifactId: retryReconcileCreate.artifactId,
+            expectedDigest: retryReconcileCreate.digest,
+            request: "retry-reconcile-save",
+            text: "Saved for retry recovery",
           }),
           "save surfaces recovery-required when observeResult fails"
         ).toMatchObject({
@@ -368,49 +559,120 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
         });
         expect(
           await client.call("save", {
-            artifactId: unrecordedCreate.artifactId,
-            expectedDigest: unrecordedCreate.digest,
-            request: "outage-save-req",
-            text: "Saved during outage",
+            artifactId: retryReconcileCreate.artifactId,
+            expectedDigest: retryReconcileCreate.digest,
+            request: "retry-reconcile-save",
+            text: "Saved for retry recovery",
           }),
-          "retried outage save preserves recovery-required without conflict"
+          "retried outage save preserves recovery-required while outage persists"
         ).toMatchObject({
           evidence: "recovery-required",
           kind: "saved",
           retried: true,
         });
-        failFileObservations = false;
 
-        const settledFileRunIds = composed1.works.testing.execution.runs
+        // Also create + save a pair left unrecorded until restart for startup recovery (#1)
+        const startupCreate = await client.call<CreatedArtifactResponse>(
+          "create",
+          {
+            content: "Created for startup recovery",
+            mime: "text/markdown",
+            name: "Startup Recovery Note",
+            path: "startup-recovery.md",
+            request: "outage-create-req",
+          }
+        );
+        startupRecoveryArtifactId = startupCreate.artifactId;
+        startupRecoveryDigest = startupCreate.digest;
+        expect(
+          await client.call("save", {
+            artifactId: startupCreate.artifactId,
+            expectedDigest: startupCreate.digest,
+            request: "outage-save-req",
+            text: "Saved for startup recovery",
+          }),
+          "startup-recovery save starts as recovery-required"
+        ).toMatchObject({
+          evidence: "recovery-required",
+          kind: "saved",
+          retried: false,
+        });
+
+        // Audit store recovers: retrying reconciles pending evidence to recorded (#1)
+        failFileObservations = false;
+        expect(
+          await client.call<CreatedArtifactResponse>("create", {
+            content: "Created for retry recovery",
+            mime: "text/markdown",
+            name: "Retry Reconcile Note",
+            path: "retry-reconcile.md",
+            request: "retry-reconcile-create",
+          }),
+          "retry reconciles unrecorded create evidence to recorded"
+        ).toMatchObject({
+          artifactId: retryReconcileCreate.artifactId,
+          evidence: "recorded",
+          retried: true,
+        });
+        expect(
+          await client.call("save", {
+            artifactId: retryReconcileCreate.artifactId,
+            expectedDigest: retryReconcileCreate.digest,
+            request: "retry-reconcile-save",
+            text: "Saved for retry recovery",
+          }),
+          "retry reconciles unrecorded save evidence to recorded"
+        ).toMatchObject({
+          evidence: "recorded",
+          kind: "saved",
+          retried: true,
+        });
+
+        const reconciledSaves = artifactSaves(
+          toAuditRuns(composed1.works.testing.execution.runs.list())
+        ).filter((row) => row.artifactId === retryReconcileCreate.artifactId);
+        expect(
+          reconciledSaves.map((row) => row.action).sort(),
+          "both create and save observations recorded on retry reconciliation"
+        ).toEqual(["created", "saved"]);
+
+        // ExecutionRetention compacts file mutation runs instead of pinning them permanently (#7)
+        const retention = new ExecutionRetention({
+          policy: () =>
+            Promise.resolve({ maxTerminalEntries: 0, retentionDays: 365 }),
+          runs: composed1.works.testing.execution.runs,
+        });
+        await retention.compact();
+        const remainingFileRuns = composed1.works.testing.execution.runs
           .list()
           .filter(
             (run) =>
               run.name === WORKS_TASKS.fileCreate ||
-              run.name === WORKS_TASKS.fileSave
-          )
-          .map((run) => run.id);
-        await composed1.works.testing.execution.runs.prune(
-          settledFileRunIds,
-          () => `module:${mod.id}`
-        );
+              run.name === WORKS_TASKS.fileSave ||
+              run.name === WORKS_TASKS.fileRecover
+          );
         expect(
-          composed1.works.testing.execution.runs
-            .list()
-            .filter(
-              (run) =>
-                run.name === WORKS_TASKS.fileCreate ||
-                run.name === WORKS_TASKS.fileSave
-            ),
-          "all file mutation audit runs compacted"
+          remainingFileRuns,
+          "ExecutionRetention compacts file mutation runs without pinning them as checkpoints"
         ).toHaveLength(0);
 
         await session.return();
       } finally {
         await composed1.works.close();
+        authority1.close();
       }
 
+      // Restart: composeWorks startup recovery reconciles remaining recovery-required receipts (#1)
       const composed2 = await composeTestWorks(dir);
       try {
+        const recoveredOnStartup = artifactSaves(
+          toAuditRuns(composed2.works.testing.execution.runs.list())
+        ).filter((row) => row.artifactId === startupRecoveryArtifactId);
+        expect(
+          recoveredOnStartup.map((row) => row.action).sort(),
+          "startup recovery recorded both pending create and save audit observations"
+        ).toEqual(["created", "saved"]);
+
         const session = composed2.works.rpc.sessions.watch(
           modId,
           versionContentId
@@ -432,6 +694,34 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
           composed2.programs.invocations,
           runtime
         );
+
+        expect(
+          await client.call("create", {
+            content: "Created for startup recovery",
+            mime: "text/markdown",
+            name: "Startup Recovery Note",
+            path: "startup-recovery.md",
+            request: "outage-create-req",
+          }),
+          "startup-recovered create receipt now reports recorded on retry"
+        ).toMatchObject({
+          artifactId: startupRecoveryArtifactId,
+          evidence: "recorded",
+          retried: true,
+        });
+        expect(
+          await client.call("save", {
+            artifactId: startupRecoveryArtifactId,
+            expectedDigest: startupRecoveryDigest,
+            request: "outage-save-req",
+            text: "Saved for startup recovery",
+          }),
+          "startup-recovered save receipt now reports recorded on retry"
+        ).toMatchObject({
+          evidence: "recorded",
+          kind: "saved",
+          retried: true,
+        });
 
         expect(
           await client.call("create", {
@@ -467,8 +757,8 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
 
         expect(
           (await composed2.works.rpc.artifacts.list()).items,
-          "still only the 2 original artifacts after post-restart retries"
-        ).toHaveLength(2);
+          "still only the 3 original artifacts after post-restart retries"
+        ).toHaveLength(3);
 
         await session.return();
       } finally {
@@ -477,4 +767,355 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
     },
     COMPOSED_WORKS_TIMEOUT_MS
   );
+
+  it("defers success audit until receipt persistence and reconciles pending receipts after receipt-write failures", async () => {
+    const dir = await tempDir("works-artifact-receipt-failure-");
+    const innerReceipts = new MemoryArtifactReceiptStore();
+    let failCommittedPut = false;
+    const errors: { readonly cause?: unknown; readonly message: string }[] = [];
+    const flakyReceipts: typeof innerReceipts = Object.assign(
+      Object.create(Object.getPrototypeOf(innerReceipts)),
+      {
+        delete: innerReceipts.delete.bind(innerReceipts),
+        get: innerReceipts.get.bind(innerReceipts),
+        listUnreconciled: innerReceipts.listUnreconciled.bind(innerReceipts),
+        async put(
+          installationId: Parameters<typeof innerReceipts.put>[0],
+          operation: Parameters<typeof innerReceipts.put>[1],
+          request: Parameters<typeof innerReceipts.put>[2],
+          receipt: Parameters<typeof innerReceipts.put>[3]
+        ) {
+          if (failCommittedPut && receipt.status !== "pending") {
+            throw new Error("Simulated receipt store write failure");
+          }
+          await innerReceipts.put(installationId, operation, request, receipt);
+        },
+      }
+    );
+
+    const { env, execution, startApp, userArtifacts } =
+      await createBoundArtifactHarness(dir, {
+        onError: (message, cause) => {
+          errors.push({ cause, message });
+        },
+        receipts: flakyReceipts,
+      });
+
+    try {
+      const { client, session } = await startApp("Receipt Failure App");
+
+      // Fail committed receipt persistence on create (#5, #8)
+      failCommittedPut = true;
+      const created = await client.call<CreatedArtifactResponse>("create", {
+        content: "Receipt write failure create",
+        mime: "text/markdown",
+        name: "Receipt Failure Doc",
+        path: "receipt-failure.md",
+        request: "receipt-fail-create",
+      });
+      expect(
+        created,
+        "committed create is not misreported as failed when committed receipt write fails"
+      ).toMatchObject({
+        evidence: "recovery-required",
+        retried: false,
+      });
+      expect(
+        artifactSaves(toAuditRuns(execution.runs.list())).filter(
+          (row) => row.artifactId === created.artifactId
+        ),
+        "success create audit does not fire before committed receipt is persisted"
+      ).toHaveLength(0);
+      expect(
+        errors.some((entry) =>
+          String(entry.cause).includes("Simulated receipt store write failure")
+        ),
+        "receipt write error is reported via onError"
+      ).toBe(true);
+
+      // Receipt store recovers: retrying create reconciles pending receipt without duplicating artifact
+      failCommittedPut = false;
+      const retriedCreate = await client.call<CreatedArtifactResponse>(
+        "create",
+        {
+          content: "Receipt write failure create",
+          mime: "text/markdown",
+          name: "Receipt Failure Doc",
+          path: "receipt-failure.md",
+          request: "receipt-fail-create",
+        }
+      );
+      expect(
+        retriedCreate,
+        "retried create reconciles from durable pending receipt and records audit"
+      ).toMatchObject({
+        artifactId: created.artifactId,
+        contentId: created.contentId,
+        digest: created.digest,
+        evidence: "recorded",
+        retried: true,
+      });
+      expect(
+        (await userArtifacts.list()).items,
+        "no duplicate artifact created on retry after receipt write failure"
+      ).toHaveLength(1);
+      expect(
+        artifactSaves(toAuditRuns(execution.runs.list())).filter(
+          (row) =>
+            row.artifactId === created.artifactId && row.action === "created"
+        ),
+        "create audit observation recorded after reconciliation"
+      ).toHaveLength(1);
+
+      // Fail committed receipt persistence on save (#5, #8)
+      failCommittedPut = true;
+      const saved = await client.call<{
+        digest: string;
+        evidence: string;
+        kind: string;
+        retried: boolean;
+      }>("save", {
+        artifactId: created.artifactId,
+        expectedDigest: created.digest,
+        request: "receipt-fail-save",
+        text: "Receipt write failure save body",
+      });
+      expect(
+        saved,
+        "committed save is not misreported as failed when committed receipt write fails"
+      ).toMatchObject({
+        evidence: "recovery-required",
+        kind: "saved",
+        retried: false,
+      });
+      expect(
+        artifactSaves(toAuditRuns(execution.runs.list())).filter(
+          (row) =>
+            row.artifactId === created.artifactId && row.action === "saved"
+        ),
+        "success save audit does not fire before committed receipt is persisted"
+      ).toHaveLength(0);
+
+      // Receipt store recovers: retrying save reconciles from durable pending receipt without conflict
+      failCommittedPut = false;
+      const retriedSave = await client.call<{
+        digest: string;
+        evidence: string;
+        kind: string;
+        retried: boolean;
+      }>("save", {
+        artifactId: created.artifactId,
+        expectedDigest: created.digest,
+        request: "receipt-fail-save",
+        text: "Receipt write failure save body",
+      });
+      expect(
+        retriedSave,
+        "retried save reconciles from durable pending receipt without conflict and records audit"
+      ).toMatchObject({
+        digest: saved.digest,
+        evidence: "recorded",
+        kind: "saved",
+        retried: true,
+      });
+      expect(
+        artifactSaves(toAuditRuns(execution.runs.list())).filter(
+          (row) =>
+            row.artifactId === created.artifactId && row.action === "saved"
+        ),
+        "save audit observation recorded after reconciliation"
+      ).toHaveLength(1);
+
+      await session.return();
+    } finally {
+      await env.sessions.shutdown();
+    }
+  });
+
+  it("handles mixed-case MIME listing consistently, bounds multi-batch scans with cursor resumption, and preserves settings error cause", async () => {
+    const dir = await tempDir("works-artifact-list-and-limits-");
+    let tick = 1_700_000_000_000;
+    const clockedArtifacts = new Artifacts({
+      clock: () => {
+        tick += 1000;
+        return toTimestamp(tick);
+      },
+      store: new MemoryArtifactStore(),
+    });
+    let failSettings: ModuleSettingsError | null = null;
+    const { env, startApp, userArtifacts } = await createBoundArtifactHarness(
+      dir,
+      {
+        artifacts: clockedArtifacts,
+        limits: () => {
+          if (failSettings !== null) {
+            return Promise.reject(failSettings);
+          }
+          return Promise.resolve({
+            chunkBytes: 256 * 1024,
+            maxFileBytes: 1024 * 1024,
+            pageSize: 2,
+          });
+        },
+      }
+    );
+    const service = new WorksArtifacts(userArtifacts);
+
+    try {
+      const singleTypeCaps = [
+        {
+          alias: "list",
+          capability: "works.artifacts.list",
+          constraints: { types: ["text/markdown"] },
+          reason: "List Markdown files",
+          required: false,
+          version: 1,
+        },
+      ] as const;
+      const multiTypeCaps = [
+        {
+          alias: "list",
+          capability: "works.artifacts.list",
+          constraints: { types: ["text/markdown", "text/plain"] },
+          reason: "List Markdown and text files",
+          required: false,
+          version: 1,
+        },
+      ] as const;
+
+      const singleApp = await startApp(
+        "Single Type App",
+        ["works.artifacts.list"],
+        singleTypeCaps
+      );
+      const multiApp = await startApp(
+        "Multi Type App",
+        ["works.artifacts.list"],
+        multiTypeCaps
+      );
+
+      // Create mixed-case artifacts directly in substrate AND via WorksArtifacts.create (#9)
+      const mixedSubstrate = await userArtifacts.create({
+        entries: { "upper.md": { bytes: "# Upper", mime: "Text/Markdown" } },
+        metadata: { entry: "upper.md" },
+        name: "Mixed Substrate",
+        type: "Text/Markdown",
+      });
+      const mixedViaService = await service.create({
+        mime: "Text/Markdown",
+        name: "Mixed Service",
+        text: "# Normalized",
+      });
+      expect(
+        mixedViaService.type,
+        "WorksArtifacts.create normalizes MIME type to lowercase"
+      ).toBe("text/markdown");
+
+      const singlePage = await singleApp.client.call<{
+        items: { artifactId: string }[];
+        next: string | null;
+      }>("list", {});
+      const multiPage = await multiApp.client.call<{
+        items: { artifactId: string }[];
+        next: string | null;
+      }>("list", {});
+      expect(
+        singlePage.items.map((item) => item.artifactId),
+        "single-type scope includes mixed-case stored MIME types"
+      ).toEqual([mixedSubstrate.id, mixedViaService.id]);
+      expect(
+        multiPage.items.map((item) => item.artifactId),
+        "multi-type scope matches single-type scope identically"
+      ).toEqual([mixedSubstrate.id, mixedViaService.id]);
+
+      // Populate many out-of-scope artifacts followed by a matching artifact to test bounded scan (#10)
+      for (let index = 0; index < 30; index += 1) {
+        await userArtifacts.create({
+          entries: { "data.json": { bytes: "{}", mime: "application/json" } },
+          metadata: { entry: "data.json" },
+          name: `Noise ${String(index)}`,
+          type: "application/json",
+        });
+      }
+      const trailingMatch = await userArtifacts.create({
+        entries: { "tail.txt": { bytes: "hello", mime: "text/plain" } },
+        metadata: { entry: "tail.txt" },
+        name: "Trailing Text",
+        type: "TEXT/PLAIN",
+      });
+
+      const listSpy = vi.spyOn(userArtifacts, "list");
+      const page1 = await multiApp.client.call<{
+        items: { artifactId: string }[];
+        next: string | null;
+      }>("list", {});
+      expect(
+        page1.items.map((item) => item.artifactId),
+        "first page returns the first 2 matching artifacts"
+      ).toEqual([mixedSubstrate.id, mixedViaService.id]);
+      expect(page1.next, "first page returns cursor").not.toBeNull();
+
+      listSpy.mockClear();
+      const page2 = await multiApp.client.call<{
+        items: { artifactId: string }[];
+        next: string | null;
+      }>("list", { cursor: page1.next });
+      expect(
+        listSpy.mock.calls.length,
+        "single list call caps substrate scan batches instead of walking unboundedly"
+      ).toBeLessThanOrEqual(5);
+      expect(
+        page2.items,
+        "partial bounded scan returns empty page while scanning out-of-scope rows"
+      ).toEqual([]);
+      expect(
+        page2.next,
+        "bounded scan returns continuation cursor from last scanned row"
+      ).not.toBeNull();
+      listSpy.mockRestore();
+
+      const collected: string[] = page1.items.map((item) => item.artifactId);
+      let cursor = page2.next;
+      while (cursor !== null) {
+        const nextPage = await multiApp.client.call<{
+          items: { artifactId: string }[];
+          next: string | null;
+        }>("list", { cursor });
+        collected.push(...nextPage.items.map((item) => item.artifactId));
+        cursor = nextPage.next;
+      }
+      expect(
+        collected,
+        "resuming bounded scan cursors yields every matching artifact without duplicates or skips"
+      ).toEqual([mixedSubstrate.id, mixedViaService.id, trailingMatch.id]);
+
+      // Settings error cause preserved (#3)
+      const rootCause = new ModuleSettingsError([
+        { key: "explorer.pageSize", message: "Missing required setting" },
+      ]);
+      failSettings = rootCause;
+      let caught: unknown;
+      try {
+        await singleApp.client.call("list", {});
+      } catch (error) {
+        caught = error;
+      }
+      expect(
+        caught,
+        "ModuleSettingsError translated to unauthorized"
+      ).toMatchObject({
+        code: "unauthorized",
+      });
+      expect(
+        (caught as Error).cause,
+        "ModuleSettingsError cause preserved on denied error"
+      ).toBe(rootCause);
+      failSettings = null;
+
+      await singleApp.session.return();
+      await multiApp.session.return();
+    } finally {
+      await env.sessions.shutdown();
+    }
+  });
 });
