@@ -4,6 +4,7 @@ import path from "node:path";
 import type {
   ModuleCapabilityProvider,
   ModuleGatewayInvocationRecord,
+  ModuleLiveApprovalsOptions,
 } from "@foundry/modules/gateway";
 import { createModuleSelectedCheckouts } from "@foundry/modules/node";
 import { createModulePlatform } from "@foundry/modules/platform";
@@ -27,6 +28,7 @@ export interface ModuleRuntimeOptions {
   readonly capacity: SandboxCapacity;
   readonly driver?: () => Promise<Driver>;
   readonly execution: Pick<WorksExecution, "dispatch">;
+  readonly liveApprovals?: boolean | ModuleLiveApprovalsOptions;
   readonly observeInvocation?: (record: ModuleGatewayInvocationRecord) => void;
   readonly persistence: ModulePersistence;
   readonly providers: readonly ModuleCapabilityProvider[];
@@ -76,6 +78,9 @@ export async function createModuleRuntime(
     checkouts: releases,
     containers,
     files,
+    ...(options.liveApprovals === undefined
+      ? {}
+      : { liveApprovals: options.liveApprovals }),
     ...(options.observeInvocation === undefined
       ? {}
       : { observeInvocation: options.observeInvocation }),

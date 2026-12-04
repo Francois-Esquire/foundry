@@ -339,6 +339,7 @@ function remoteSession(
   const connectActions = (): void => {
     terminal.connect({
       ...connection.actions,
+      providerUsage: (options) => connection.providerUsage(options),
       rollSchedule: (key) => rollSchedule(connection, key),
       settings,
       switchWorkspace,

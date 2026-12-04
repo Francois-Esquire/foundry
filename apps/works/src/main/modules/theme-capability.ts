@@ -75,18 +75,21 @@ const event: ModuleCapabilitySchema<ThemeSnapshot> = {
   },
 };
 
-export function themeCapability(theme: ThemeFeed): WorksCapability {
+export function themeCapability(
+  theme: ThemeFeed,
+  capability = THEME_CAPABILITY
+): WorksCapability {
   return defineStream({
-    capability: THEME_CAPABILITY,
+    capability,
     documentation:
       "The host theme: the chosen mode (auto, light or dark) and the appearance in effect, as a snapshot and then each change. Read-only.",
     event,
     input,
     invoke: (_input, context) => theme.watch(context.signal),
     policy: noConstraints(
-      THEME_CAPABILITY,
+      capability,
       "read",
-      "works.system.theme takes no constraints"
+      `${capability} takes no constraints`
     ),
   });
 }

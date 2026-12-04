@@ -9,6 +9,7 @@ import {
 import {
   AuthorizationDeniedError,
   AuthorizationNotFoundError,
+  AuthorizationStateError,
   AuthorizationValidationError,
 } from "@foundry/authorization";
 import {
@@ -19,6 +20,7 @@ import {
 import { ORPCError, os } from "@orpc/server";
 import type { WorksArtifacts } from "~/main/artifacts/service";
 import type { ExecutionAudit } from "~/main/execution/audit";
+import type { ModuleApprovals } from "~/main/gateway/approvals";
 import type { ModuleAccess } from "~/main/modules/access";
 import type { ModuleAuthoring } from "~/main/modules/authoring/service";
 import type { ModuleBuilds } from "~/main/modules/builds/controller";
@@ -34,6 +36,7 @@ export interface RouterContext {
     ModuleAccess,
     "approve" | "get" | "liftRestriction" | "restrict" | "revoke"
   >;
+  approvals?: Pick<ModuleApprovals, "list" | "resolve" | "watch">;
   artifacts?: WorksArtifacts;
   audit?: Pick<ExecutionAudit, "watch">;
   authoring?: ModuleAuthoring;
@@ -52,6 +55,7 @@ type Service = Exclude<keyof RouterContext, "modules" | "vault">;
 
 const UNAVAILABLE: Readonly<Record<Service, string>> = {
   access: "Module access is unavailable",
+  approvals: "Module approvals are unavailable",
   artifacts: "Artifacts are unavailable",
   audit: "Activity is unavailable",
   authoring: "Module chat is unavailable",
@@ -102,6 +106,7 @@ function refusal(error: unknown): ORPCError<string, unknown> | null {
     error instanceof ModuleAccessError ||
     error instanceof ModuleStoreConflictError ||
     error instanceof AuthorizationDeniedError ||
+    error instanceof AuthorizationStateError ||
     error instanceof ArtifactExistsError ||
     error instanceof ArtifactInUseError ||
     error instanceof StaleContentError
