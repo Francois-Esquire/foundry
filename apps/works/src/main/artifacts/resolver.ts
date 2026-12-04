@@ -426,6 +426,7 @@ export class EditorResolver {
       return resolution.defaultRegistration;
     }
     if (
+      !resolution.hasSavedDefault &&
       (resolution.match === "type" || resolution.match === "entry") &&
       resolution.registrations.length === 1
     ) {

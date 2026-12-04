@@ -1,6 +1,7 @@
 import { Artifacts, contentIdSchema } from "@foundry/artifacts";
 import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import {
+  act,
   cleanup,
   fireEvent,
   screen,
@@ -388,6 +389,7 @@ describe("Artifacts explorer and inspector", () => {
     ];
 
     const deferred = Promise.withResolvers<unknown>();
+    const settled = Promise.withResolvers<void>();
     let observedSignal: AbortSignal | undefined;
     const baseApi = active.api;
     if (!baseApi) {
@@ -403,7 +405,11 @@ describe("Artifacts explorer and inspector", () => {
             options?: Parameters<typeof realOpen.call>[1]
           ) => {
             observedSignal = options?.signal;
-            return deferred.promise.then(() => realOpen.call(input, options));
+            return deferred.promise
+              .then(() => realOpen.call(input, options))
+              .finally(() => {
+                settled.resolve();
+              });
           };
         }
         return Reflect.get(target, prop, receiver);
@@ -452,7 +458,10 @@ describe("Artifacts explorer and inspector", () => {
     expect(observedSignal?.aborted).toBe(true);
 
     deferred.resolve(undefined);
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await settled.promise;
+    await act(async () => {
+      await Promise.resolve();
+    });
     expect(
       currentPath,
       "deferred open after unmount does not navigate to editor"

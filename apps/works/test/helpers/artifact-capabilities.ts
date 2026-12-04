@@ -20,10 +20,11 @@ import type {
 } from "@foundry/modules/gateway";
 import type { ExecutionRun } from "@foundry.sh/marbles/lib";
 import { onTestFinished } from "vitest";
-import type {
-  ArtifactBinding,
-  ArtifactBindingResolver,
-} from "~/main/artifacts/gateway/host";
+import {
+  EditorBindings,
+  type OpenEditorBindingInput,
+} from "~/main/artifacts/bindings";
+import type { ArtifactBindingResolver } from "~/main/artifacts/gateway/host";
 import { artifactCapabilities } from "~/main/artifacts/gateway/providers";
 import type { ArtifactReceiptStore } from "~/main/artifacts/gateway/receipts";
 import type { WorksExecution } from "~/main/execution/contract";
@@ -232,140 +233,30 @@ export function createArtifactClient(
   };
 }
 
-interface FakeBindingHandle {
+interface TrackedBindings extends ArtifactBindingResolver {
   close(): void;
-  readonly id: string;
-}
-
-export interface FakeBindingResolver extends ArtifactBindingResolver {
-  add(
-    binding: Omit<ArtifactBinding, "current" | "id" | "signal"> & {
-      readonly id?: string;
-      readonly installationId: InstallationId;
-    }
-  ): FakeBindingHandle;
-  close(id: string): void;
   readonly invalidated: InstallationId[];
+  openEditor(
+    input: OpenEditorBindingInput
+  ): ReturnType<EditorBindings["openEditor"]>;
 }
 
-function createFakeBindingResolver(): FakeBindingResolver {
-  const entries = new Map<
-    string,
-    {
-      active: boolean;
-      readonly artifactId: ArtifactId;
-      contentId: ContentId;
-      readonly controller: AbortController;
-      readonly entry: string;
-      readonly id: string;
-      readonly installationId: InstallationId;
-      readonly mode: "read" | "write";
-    }
-  >();
-  let sequence = 0;
+function createTrackedBindings(): TrackedBindings {
+  const real = new EditorBindings();
   const invalidated: InstallationId[] = [];
-  const openEntry = (input: {
-    readonly artifactId: ArtifactId;
-    readonly contentId: ContentId;
-    readonly entry: string;
-    readonly id?: string;
-    readonly installationId: InstallationId;
-    readonly mode: "read" | "write";
-  }) => {
-    sequence += 1;
-    const id = input.id ?? `bind-${String(sequence)}`;
-    const controller = new AbortController();
-    const record = {
-      active: true,
-      artifactId: input.artifactId,
-      contentId: input.contentId,
-      controller,
-      entry: input.entry,
-      id,
-      installationId: input.installationId,
-      mode: input.mode,
-    };
-    entries.set(id, record);
-    return record;
-  };
-  const closeRecord = (record: ReturnType<typeof openEntry>) => {
-    record.active = false;
-    record.controller.abort();
-  };
-  const toBinding = (
-    record: ReturnType<typeof openEntry>
-  ): ArtifactBinding => ({
-    artifactId: record.artifactId,
-    contentId: record.contentId,
-    current: () => record.active,
-    entry: record.entry,
-    id: record.id,
-    mode: record.mode,
-    signal: record.controller.signal,
-  });
   return {
-    add(binding) {
-      const record = openEntry(binding);
-      return {
-        close() {
-          closeRecord(record);
-        },
-        id: record.id,
-      };
-    },
-    close(id) {
-      const record = entries.get(id);
-      if (record) {
-        closeRecord(record);
-      }
-    },
+    close: () => real.close(),
     invalidate(installationId) {
       invalidated.push(installationId);
-      for (const record of entries.values()) {
-        if (record.installationId === installationId) {
-          closeRecord(record);
-        }
-      }
+      real.invalidate(installationId);
     },
     invalidated,
-    open(input, principal: ModulePrincipal) {
-      for (const record of entries.values()) {
-        if (
-          record.active &&
-          record.installationId === principal.installationId &&
-          record.artifactId === input.artifactId &&
-          record.contentId === input.contentId &&
-          record.entry === input.entry &&
-          record.mode === input.mode
-        ) {
-          return toBinding(record);
-        }
-      }
-      return toBinding(
-        openEntry({
-          ...input,
-          installationId: principal.installationId,
-        })
-      );
-    },
-    refresh(principal: ModulePrincipal, id: string, contentId: ContentId) {
-      const record = entries.get(id);
-      if (
-        !record?.active ||
-        record.installationId !== principal.installationId
-      ) {
-        return null;
-      }
-      record.contentId = contentId;
-      return toBinding(record);
-    },
-    resolve(principal: ModulePrincipal, id: string) {
-      const record = entries.get(id);
-      if (!record || record.installationId !== principal.installationId) {
-        return null;
-      }
-      return toBinding(record);
-    },
+    open: (input, principal: ModulePrincipal) => real.open(input, principal),
+    openEditor: (input) => real.openEditor(input),
+    refresh: (principal: ModulePrincipal, id: string, contentId: ContentId) =>
+      real.refresh(principal, id, contentId),
+    resolve: (principal: ModulePrincipal, id: string) =>
+      real.resolve(principal, id),
   };
 }
 
@@ -442,7 +333,7 @@ export async function createBoundArtifactHarness(
   const execution = options.execution ?? (await startTestExecution());
   const userArtifacts =
     options.artifacts ?? new Artifacts({ store: new MemoryArtifactStore() });
-  const bindings = createFakeBindingResolver();
+  const bindings = createTrackedBindings();
   const limits: ArtifactLimits = options.limits ?? {
     chunkBytes: 256 * 1024,
     maxFileBytes: 1024 * 1024,

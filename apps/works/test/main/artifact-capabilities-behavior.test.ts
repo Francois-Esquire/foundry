@@ -21,7 +21,8 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
       await createBoundArtifactHarness(dir);
 
     try {
-      const { client, mod, session } = await startApp("Midflight App");
+      const { client, installationId, mod, session } =
+        await startApp("Midflight App");
       const created = await client.call<CreatedArtifactResponse>("create", {
         content: "original-body",
         mime: "text/markdown",
@@ -71,7 +72,7 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
         "save aborted when binding closed mid-flight"
       ).rejects.toMatchObject({ code: "unauthorized" });
       await saveEntered.promise;
-      bindings.close(created.binding);
+      bindings.invalidate(installationId);
       saveGate.resolve();
       await midflightSaveCheck;
       await pendingBoundWatch;

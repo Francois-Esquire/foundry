@@ -56,6 +56,7 @@ export interface ModuleLibrary {
   create(name: string): Promise<ModuleSummary>;
   details(id: string): Promise<ModuleDetails | null>;
   importPackage(encoded: string): Promise<ModuleSummary>;
+  latestRelease(id: string): Promise<ModuleVersion | null>;
   list(): Promise<ModuleSummary[]>;
   manifest(id: string): Promise<ModuleManifest | null>;
   publish(
@@ -251,6 +252,27 @@ export function createModuleRecords(
         modules,
       });
       return requireSummary(version.moduleId);
+    },
+    async latestRelease(id) {
+      const module = await modules.getModule(moduleIdSchema.parse(id));
+      if (!module) {
+        return null;
+      }
+      const contents = await artifacts.listContents(module.artifactId, {
+        state: "frozen",
+        tagged: true,
+      });
+      const sorted = contents.toSorted((a, b) => b.updatedAt - a.updatedAt);
+      for (const content of sorted) {
+        const version = await versions.get({
+          contentId: content.id,
+          moduleId: module.id,
+        });
+        if (version !== null) {
+          return version;
+        }
+      }
+      return null;
     },
     async list() {
       return (await registeredArtifacts()).map(summary);

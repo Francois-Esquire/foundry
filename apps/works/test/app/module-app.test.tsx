@@ -55,7 +55,7 @@ describe("ModuleAppPage", () => {
 
     let currentPath = "";
     renderApp(
-      `/m/${encodeURIComponent(created.id)}?binding=tok-123&release=${encodeURIComponent(version.contentId)}`,
+      `/m/${encodeURIComponent(created.id)}?release=${encodeURIComponent(version.contentId)}`,
       {
         onLocation: (location) => {
           currentPath = location;
@@ -67,7 +67,6 @@ describe("ModuleAppPage", () => {
     await waitFor(() => {
       const frame = screen.getByTitle("Silent guest app") as HTMLIFrameElement;
       expect(frame.src).toMatch(MODULE_APP_ORIGIN);
-      expect(new URL(frame.src).searchParams.get("binding")).toBe("tok-123");
       firstSrc = frame.src;
     });
 

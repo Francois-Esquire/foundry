@@ -323,12 +323,13 @@ async function composeOver(
   });
   const delegation = createModuleDelegation(authority.authorization);
 
+  const liveApprovals = options.liveApprovals ?? true;
   const calls = new ProgramCalls();
   const runtime = await (options.programs ?? createModuleRuntime)({
     capacity,
     ...(options.driver === undefined ? {} : { driver: options.driver }),
     execution,
-    liveApprovals: options.liveApprovals ?? true,
+    liveApprovals,
     observeInvocation: calls.record,
     persistence,
     providers,
@@ -378,6 +379,10 @@ async function composeOver(
     bindings: editorBindings,
     discover: discoverEditors({
       library: modules,
+      liveApprovals: liveApprovals !== false,
+      onError: (moduleId, error) => {
+        print(`Module ${moduleId} editor discovery failed: ${String(error)}`);
+      },
       power,
       store: persistence.modules,
     }),

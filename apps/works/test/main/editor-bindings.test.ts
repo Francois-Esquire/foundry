@@ -11,7 +11,7 @@ import type {
   ModuleRuntimeIdentity,
 } from "@foundry/modules/gateway";
 import { createRouterClient } from "@orpc/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { router } from "~/main/api";
 import { EditorBindings } from "~/main/artifacts/bindings";
 import { openWorksArtifacts } from "~/main/artifacts/store";
@@ -90,6 +90,7 @@ describe("Editor discovery, preferences, bindings, and works.editors.binding", (
       const dbPath = path.join(dir, "authorization.sqlite");
       const blobDirectory = path.join(dir, "artifacts", "blobs");
 
+      let documentsModuleId = "";
       let markdownArtifactId = "";
       let notesModuleId = "";
 
@@ -145,6 +146,7 @@ describe("Editor discovery, preferences, bindings, and works.editors.binding", (
               views: { editor: { path: "/", title: "Documents" } },
             }
           );
+          documentsModuleId = documents.mod.id;
 
           const notes = await startComposedArtifactModule(composed, "Notes", {
             approve: EDITOR_ARTIFACT_CAPABILITY_NAMES.filter(
@@ -176,6 +178,43 @@ describe("Editor discovery, preferences, bindings, and works.editors.binding", (
             views: { editor: { path: "/", title: "Disabled" } },
           });
           await works.rpc.power.set(offMod.id, false);
+
+          const withoutBinding = await works.rpc.modules.create(
+            "No Binding Capability Editor"
+          );
+          await publishStrict(works.rpc.modules, withoutBinding.id, "0.1.0", {
+            capabilities: EDITOR_CAPABILITIES.filter(
+              (cap) => cap.capability !== "works.editors.binding"
+            ),
+            editors: [
+              {
+                mimeTypes: ["application/vnd.foundry.workbook+json"],
+                mode: "write",
+                view: "editor",
+              },
+            ],
+            views: { editor: { path: "/", title: "No Binding" } },
+          });
+
+          const deniedBinding = await works.rpc.modules.create(
+            "Denied Binding Editor"
+          );
+          await publishStrict(works.rpc.modules, deniedBinding.id, "0.1.0", {
+            capabilities: [...EDITOR_CAPABILITIES],
+            editors: [
+              {
+                mimeTypes: ["application/vnd.foundry.workbook+json"],
+                mode: "write",
+                view: "editor",
+              },
+            ],
+            views: { editor: { path: "/", title: "Denied Binding" } },
+          });
+          await works.rpc.access.restrict(deniedBinding.id, {
+            capability: "works.editors.binding",
+            kind: "deny",
+            reason: "Editor binding access is blocked",
+          });
 
           const nonEditor = await startComposedArtifactModule(
             composed,
@@ -564,9 +603,15 @@ describe("Editor discovery, preferences, bindings, and works.editors.binding", (
             notesDetails?.releases.length,
             "notes releases persisted across restart"
           ).toBeGreaterThan(0);
+          const detailsSpy = vi.spyOn(works.rpc.modules, "details");
           const restartedEditors = await api.artifacts.editors({
             id: markdownArtifactId,
           });
+          expect(
+            detailsSpy,
+            "discovering idle editors uses latestRelease without calling library.details"
+          ).not.toHaveBeenCalled();
+          detailsSpy.mockRestore();
           expect(
             restartedEditors.defaultEditor,
             "default editor persisted across restart"
@@ -592,6 +637,18 @@ describe("Editor discovery, preferences, bindings, and works.editors.binding", (
           ).toMatchObject({
             defaultEditor: null,
             hasSavedDefault: true,
+          });
+          const staleDirectOpen = await api.artifacts.open({
+            id: markdownArtifactId,
+          });
+          expect(
+            staleDirectOpen,
+            "missing saved default returns chooser instead of silently opening sole remaining editor"
+          ).toMatchObject({
+            defaultEditor: null,
+            editors: [{ moduleId: documentsModuleId, view: "editor" }],
+            hasSavedDefault: true,
+            kind: "choose",
           });
           const staleChoose = await api.artifacts.open({
             choose: true,
@@ -624,7 +681,17 @@ describe("Editor discovery, preferences, bindings, and works.editors.binding", (
     "enforces cross-installation isolation, runtime pinning, installation-stop invalidation, and live revocation on active streams",
     async () => {
       const dir = await tempDir("works-editor-bindings-isolation-");
-      const composed = await composeTestWorks(dir);
+      const authority = await openWorksAuthorization(
+        path.join(dir, "authorization.sqlite")
+      );
+      const artifactSubstrate = await openWorksArtifacts({
+        blobDirectory: path.join(dir, "artifacts", "blobs"),
+        database: authority.database,
+      });
+      const composed = await composeTestWorks(dir, {
+        artifacts: artifactSubstrate,
+        authority,
+      });
       const { works } = composed;
       const vault = await openFakeVault();
       const api = createRouterClient(router, {
@@ -777,6 +844,109 @@ describe("Editor discovery, preferences, bindings, and works.editors.binding", (
         await intruder.session.return();
       } finally {
         await works.close();
+        authority.close();
+      }
+    },
+    COMPOSED_WORKS_TIMEOUT_MS
+  );
+
+  it(
+    "isolates broken module discovery failures and excludes unapproved editors when live approvals are disabled",
+    async () => {
+      const dir = await tempDir("works-editor-discovery-resilience-");
+      const authority = await openWorksAuthorization(
+        path.join(dir, "authorization.sqlite")
+      );
+      const artifactSubstrate = await openWorksArtifacts({
+        blobDirectory: path.join(dir, "artifacts", "blobs"),
+        database: authority.database,
+      });
+      const logs: string[] = [];
+      const composed = await composeTestWorks(dir, {
+        artifacts: artifactSubstrate,
+        authority,
+        liveApprovals: false,
+        print: (line) => {
+          logs.push(line);
+        },
+      });
+      const { works } = composed;
+      const vault = await openFakeVault();
+      const api = createRouterClient(router, {
+        context: { ...works.rpc, vault },
+      });
+
+      try {
+        const sheets = await works.rpc.modules.create("Sheets");
+        await publishStrict(works.rpc.modules, sheets.id, "0.1.0", {
+          capabilities: [...EDITOR_CAPABILITIES],
+          editors: [
+            {
+              mimeTypes: ["application/vnd.foundry.workbook+json"],
+              mode: "write",
+              view: "editor",
+            },
+          ],
+          views: { editor: { path: "/", title: "Sheets" } },
+        });
+        const broken = await works.rpc.modules.create("Broken Module");
+        await publishStrict(works.rpc.modules, broken.id, "0.1.0", {
+          capabilities: [...EDITOR_CAPABILITIES],
+          editors: [
+            {
+              mimeTypes: ["application/vnd.foundry.workbook+json"],
+              mode: "write",
+              view: "editor",
+            },
+          ],
+          views: { editor: { path: "/", title: "Broken" } },
+        });
+
+        const workbook = await api.artifacts.create({
+          filename: "budget.workbook.json",
+          mime: "application/vnd.foundry.workbook+json",
+          name: "Budget",
+          text: '{"cells":{}}',
+        });
+
+        expect(
+          (await api.artifacts.editors({ id: workbook.id })).editors,
+          "unapproved editor excluded when liveApprovals is disabled"
+        ).toEqual([]);
+
+        await works.rpc.access.approve(sheets.id, "works.editors.binding");
+
+        const originalPowerGet = works.rpc.power.get.bind(works.rpc.power);
+        const powerSpy = vi
+          .spyOn(works.rpc.power, "get")
+          .mockImplementation((moduleId) => {
+            if (moduleId === broken.id) {
+              return Promise.reject(new Error("corrupted power state"));
+            }
+            return originalPowerGet(moduleId);
+          });
+
+        const opened = await api.artifacts.open({ id: workbook.id });
+        powerSpy.mockRestore();
+
+        expect(
+          opened,
+          "healthy editor opens despite another broken module"
+        ).toMatchObject({
+          kind: "opened",
+          moduleId: sheets.id,
+          view: "editor",
+        });
+        expect(
+          logs.some(
+            (line) =>
+              line.includes(broken.id) && line.includes("corrupted power state")
+          ),
+          "broken module failure logged with module id"
+        ).toBe(true);
+      } finally {
+        await works.close();
+        authority.close();
       }
     },
     COMPOSED_WORKS_TIMEOUT_MS
