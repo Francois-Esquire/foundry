@@ -5,6 +5,9 @@ import type { InstallationId } from "@foundry/modules";
 import type { ModuleLiveApprovalsOptions } from "@foundry/modules/gateway";
 import type { Driver } from "@foundry/sandbox";
 import { Models } from "@foundry.sh/marbles/lib";
+import { ModuleAgents } from "./ai/agents";
+import { ModuleTokenBudget } from "./ai/budget";
+import { ModuleAi } from "./ai/service";
 import type { RouterContext } from "./api/context";
 import { WorksArtifacts } from "./artifacts/service";
 import { openWorksArtifacts } from "./artifacts/store";
@@ -234,6 +237,16 @@ async function composeOver(
 
   const workflows = new ModuleWorkflows({ execution, models: routes });
   teardown.add(0, workflows);
+  const tokenBudget = new ModuleTokenBudget();
+  const ai = new ModuleAi({ budget: tokenBudget, execution, models: routes });
+  teardown.add(0, ai);
+  const agents = new ModuleAgents({
+    authorization: authority.authorization,
+    budget: tokenBudget,
+    execution,
+    models: routes,
+  });
+  teardown.add(0, agents);
   const mcp = new ModuleMcpHub({
     execution,
     ...(options.mcpServers === undefined
@@ -247,6 +260,8 @@ async function composeOver(
       ? undefined
       : new SecretProxy({ execution, vault: options.vault });
   const gateway = worksCapabilities({
+    agents: { agents, modules: persistence.modules },
+    ai,
     ...(options.desktop === undefined ? {} : { desktop: options.desktop }),
     execution: { modules: persistence.modules, workflows },
     mcp,
@@ -324,7 +339,9 @@ async function composeOver(
     settings: moduleSettings,
     stopped: async (installationId) => {
       const results = await Promise.allSettled([
+        ai.stoppedInstallation(installationId),
         workflows.stoppedInstallation(installationId),
+        agents.stoppedInstallation(installationId),
         approvals.stoppedInstallation(installationId as InstallationId),
       ]);
       const failures = results.flatMap((result) =>

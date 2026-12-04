@@ -114,6 +114,9 @@ export function scopedGaps(
 
 const LABELS: Readonly<Record<string, string>> = {
   [WORKS_TASKS.access]: "Access change",
+  [WORKS_TASKS.agentRun]: "Agent run",
+  [WORKS_TASKS.aiGenerate]: "AI generate",
+  [WORKS_TASKS.aiStream]: "AI stream",
   [WORKS_TASKS.authoringTurn]: "Chat turn",
   [WORKS_TASKS.build]: "Build",
   [WORKS_TASKS.create]: "Module create",

@@ -3,6 +3,7 @@ import {
   type ModuleCapabilityCatalog,
   type ModuleCapabilityProvider,
 } from "@foundry/modules/gateway";
+import type { ModuleAi } from "~/main/ai/service";
 import {
   createUnavailableDesktopBridge,
   type DesktopBridge,
@@ -15,6 +16,8 @@ import {
   executionCapabilities,
 } from "~/main/execution/capabilities";
 import type { WorkflowRegistry } from "~/main/execution/workflows";
+import { type AgentsHost, agentCapabilities } from "~/main/gateway/agents";
+import { aiCapabilities } from "~/main/gateway/ai";
 import { desktopCapabilities } from "~/main/gateway/desktop";
 import { mcpCapabilities } from "~/main/gateway/mcp";
 import { moduleBusCapabilities } from "~/main/gateway/module-bus";
@@ -23,6 +26,8 @@ import { secretCapabilities } from "~/main/gateway/secrets";
 import type { ThemeFeed } from "./theme-capability";
 
 export interface WorksCapabilityServices {
+  readonly agents?: AgentsHost;
+  readonly ai?: ModuleAi;
   readonly desktop?: DesktopBridge;
   readonly execution: ExecutionHost;
   readonly mcp?: ModuleMcpHub;
@@ -41,6 +46,10 @@ export function worksCapabilities(
       bridge,
       services.theme === undefined ? {} : { theme: services.theme }
     ),
+    ...(services.ai === undefined ? [] : aiCapabilities(services.ai)),
+    ...(services.agents === undefined
+      ? []
+      : agentCapabilities(services.agents)),
     ...(services.mcp === undefined ? [] : mcpCapabilities(services.mcp)),
     ...(services.secrets === undefined
       ? []

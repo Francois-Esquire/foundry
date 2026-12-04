@@ -1,5 +1,6 @@
 export const OBSERVATION = {
   access: "access",
+  agentResult: "agent-result",
   create: "create",
   gateway: "gateway-call",
   gatewayUnrecorded: "gateway-calls-unrecorded",
@@ -9,6 +10,17 @@ export const OBSERVATION = {
   select: "select",
   settings: "settings",
 } as const;
+
+// biome-ignore lint/style/useConsistentTypeDefinitions: A type alias is assignable to the JSON observation data an interface is not.
+export type AgentResultObservation = {
+  readonly steps: number;
+  readonly text: string;
+  readonly usage: {
+    readonly inputTokens: number;
+    readonly outputTokens: number;
+    readonly totalTokens: number;
+  };
+};
 
 export type SaveActor = "build" | "disk" | "user";
 
@@ -103,4 +115,37 @@ export function gatewayCall(observation: Recorded): GatewayCall | null {
 export function unrecordedGatewayCalls(observation: Recorded): number {
   const data = dataOf(observation, "effect", [OBSERVATION.gatewayUnrecorded]);
   return typeof data?.count === "number" ? data.count : 0;
+}
+
+export function agentResult(
+  observation: Recorded
+): AgentResultObservation | null {
+  const data = dataOf(observation, "result", [OBSERVATION.agentResult]);
+  if (
+    !data ||
+    typeof data.steps !== "number" ||
+    typeof data.text !== "string" ||
+    typeof data.usage !== "object" ||
+    data.usage === null ||
+    Array.isArray(data.usage)
+  ) {
+    return null;
+  }
+  const usage = data.usage as Readonly<Record<string, unknown>>;
+  if (
+    typeof usage.inputTokens !== "number" ||
+    typeof usage.outputTokens !== "number" ||
+    typeof usage.totalTokens !== "number"
+  ) {
+    return null;
+  }
+  return {
+    steps: data.steps,
+    text: data.text,
+    usage: {
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      totalTokens: usage.totalTokens,
+    },
+  };
 }
