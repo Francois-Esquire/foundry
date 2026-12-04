@@ -8,6 +8,9 @@ import {
   createUnavailableDesktopBridge,
   type DesktopBridge,
 } from "~/main/desktop/bridge";
+import type { ModuleMcpHub } from "~/main/ecosystem/mcp-hub";
+import type { ModuleBus } from "~/main/ecosystem/module-bus";
+import type { SecretProxy } from "~/main/ecosystem/secret-proxy";
 import {
   type ExecutionHost,
   executionCapabilities,
@@ -16,7 +19,10 @@ import type { WorkflowRegistry } from "~/main/execution/workflows";
 import { type AgentsHost, agentCapabilities } from "~/main/gateway/agents";
 import { aiCapabilities } from "~/main/gateway/ai";
 import { desktopCapabilities } from "~/main/gateway/desktop";
+import { mcpCapabilities } from "~/main/gateway/mcp";
+import { moduleBusCapabilities } from "~/main/gateway/module-bus";
 import type { WorksCapability } from "~/main/gateway/provider-kit";
+import { secretCapabilities } from "~/main/gateway/secrets";
 import type { ThemeFeed } from "./theme-capability";
 
 export interface WorksCapabilityServices {
@@ -24,6 +30,9 @@ export interface WorksCapabilityServices {
   readonly ai?: ModuleAi;
   readonly desktop?: DesktopBridge;
   readonly execution: ExecutionHost;
+  readonly mcp?: ModuleMcpHub;
+  readonly moduleBus?: ModuleBus;
+  readonly secrets?: SecretProxy;
   readonly theme?: ThemeFeed;
   readonly workflows?: WorkflowRegistry;
 }
@@ -41,6 +50,13 @@ export function worksCapabilities(
     ...(services.agents === undefined
       ? []
       : agentCapabilities(services.agents)),
+    ...(services.mcp === undefined ? [] : mcpCapabilities(services.mcp)),
+    ...(services.secrets === undefined
+      ? []
+      : secretCapabilities(services.secrets)),
+    ...(services.moduleBus === undefined
+      ? []
+      : moduleBusCapabilities(services.moduleBus)),
     ...executionCapabilities(services.execution, services.workflows),
   ];
 }
