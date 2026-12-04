@@ -3,15 +3,18 @@ interface RedactionRule {
   readonly name: string;
 }
 
-const SHELL_WORD =
-  "(?:\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|[^\\s,;'\"`])+";
+const BALANCED_SHELL_PART =
+  "(?:\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|`(?:\\\\.|[^`\\\\])*`)";
+const UNTERMINATED_QUOTED =
+  "(?:\"(?:\\\\.|[^\"\\\\\\r\\n])+(?=\\r|\\n|$)|'(?:\\\\.|[^'\\\\\\r\\n])+(?=\\r|\\n|$)|`(?:\\\\.|[^`\\\\\\r\\n])+(?=\\r|\\n|$))";
+const SHELL_WORD = `(?:${UNTERMINATED_QUOTED}|(?:${BALANCED_SHELL_PART}|['"\`](?=[^\\s,;})\\]])|[^\\s,;'"\`])+)`;
+const FLAG_SHELL_WORD = `(?:${UNTERMINATED_QUOTED}|(?:${BALANCED_SHELL_PART}|['"\`](?=[^\\s;})\\]])|[^\\s;'"\`])+)`;
 const SECRET_VALUE = SHELL_WORD;
 const SECRET_FLAG_VALUE = `(?!--)${SHELL_WORD}`;
 const SECRET_TERM =
   "(?:api[_-]?key|access[_-]?key|private[_-]?key|secret[_-]?key|signing[_-]?key|auth[_-]?key|token|password|passwd|passphrase|secret|credential|credentials|authorization)";
 const SECRET_IDENTIFIER = `(?:[A-Za-z0-9_-]*${SECRET_TERM}[A-Za-z0-9_-]*|(?:[A-Za-z0-9_-]+[_-])?key(?:[_-][A-Za-z0-9_-]+)?)`;
-const COOKIE_TOKEN =
-  "(?:[^\\s;'\"`\\r\\n]+|\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*')+";
+const COOKIE_TOKEN = `(?:${UNTERMINATED_QUOTED}|(?:${BALANCED_SHELL_PART}|['"\`](?=[^\\s;})\\]\\r\\n])|[^\\s;'"\`\\r\\n])+)`;
 const COOKIE_PAIR = `[^\\s;=,'"\`\\r\\n]+=(?:${COOKIE_TOKEN})?`;
 
 const AUTH_HEADER_QUOTED =
@@ -29,11 +32,15 @@ const SET_COOKIE_HEADER_UNQUOTED = new RegExp(
   `(^|[^A-Za-z0-9_-])(set-cookie["']?\\s*:\\s*)${COOKIE_TOKEN}(?:\\s*;\\s*(?:expires=[^;\\r\\n'"\`]+|(?:httponly|secure|partitioned)\\b|${COOKIE_PAIR}))*`,
   "gi"
 );
-const COOKIE_FLAG =
-  /(^|[\s;|&(])(-b|--cookie)(\s+|=)(?:"(?:\\.|[^"\\=])*=(?:\\.|[^"\\])*"|'(?:\\.|[^'\\=])*=(?:\\.|[^'\\])*'|(?!--)[^\s;'"`=]+=[^\s;'"`]*)/g;
+const COOKIE_FLAG = new RegExp(
+  `(^|[\\s;|&(])(-b|--cookie)(\\s+|=)(${FLAG_SHELL_WORD})`,
+  "g"
+);
 const URL_WITH_AUTHORITY = /([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^\s/?#'"`]+)/g;
-const USER_PASSWORD_FLAG =
-  /(^|[\s;|&(])(-u|--user)(\s+|=)(?:"(?:\\.|[^"\\:])*:(?:\\.|[^"\\])*"|'(?:\\.|[^'\\:])*:(?:\\.|[^'\\])*'|[^\s:'"`]*:[^\s'"`]+)/gi;
+const USER_PASSWORD_FLAG = new RegExp(
+  `(^|[\\s;|&(])(-u|--user)(\\s+|=)(${FLAG_SHELL_WORD})`,
+  "gi"
+);
 const SECRET_FLAG = new RegExp(
   `(^|[\\s;|&(])(--?${SECRET_IDENTIFIER})(\\s+)${SECRET_FLAG_VALUE}`,
   "gi"
@@ -67,6 +74,22 @@ function redactUrlCredentials(text: string): string {
   );
 }
 
+function redactFlagWithDelimiter(
+  text: string,
+  pattern: RegExp,
+  delimiter: string
+): string {
+  return text.replace(
+    pattern,
+    (match, prefix: string, flag: string, sep: string, word: string) => {
+      if ((sep !== "=" && word.startsWith("--")) || !word.includes(delimiter)) {
+        return match;
+      }
+      return `${prefix}${flag}${sep}[redacted]`;
+    }
+  );
+}
+
 const REDACTION_RULES: readonly RedactionRule[] = [
   regexRule(
     "quoted-authorization-header",
@@ -86,9 +109,15 @@ const REDACTION_RULES: readonly RedactionRule[] = [
     SET_COOKIE_HEADER_UNQUOTED,
     "$1$2[redacted]"
   ),
-  regexRule("cookie-flag", COOKIE_FLAG, "$1$2$3[redacted]"),
+  {
+    apply: (text) => redactFlagWithDelimiter(text, COOKIE_FLAG, "="),
+    name: "cookie-flag",
+  },
   { apply: redactUrlCredentials, name: "url-credentials" },
-  regexRule("user-password-flag", USER_PASSWORD_FLAG, "$1$2$3[redacted]"),
+  {
+    apply: (text) => redactFlagWithDelimiter(text, USER_PASSWORD_FLAG, ":"),
+    name: "user-password-flag",
+  },
   regexRule("secret-flag", SECRET_FLAG, "$1$2$3[redacted]"),
   regexRule("secret-assignment", SECRET_ASSIGNMENT, "$1$2$3[redacted]"),
 ];

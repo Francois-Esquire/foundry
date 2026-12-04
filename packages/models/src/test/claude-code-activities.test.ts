@@ -1028,4 +1028,117 @@ describe("Claude Code native activities", () => {
       },
     ]);
   });
+
+  it("forwards an ordered resumed task after a post-restart unordered terminal frame and reconciles unknown background tasks on empty snapshot", async () => {
+    const observations: {
+      readonly activity: HarnessActivity;
+      readonly options?: HarnessActivityObservationOptions;
+    }[] = [];
+    const snapshots: HarnessActivityPopulationSnapshot[] = [];
+    let turnNumber = 0;
+    const { driver } = scripted(async (settings) => {
+      turnNumber += 1;
+      const emit = (message: SDKMessage) => settings.onSdkMessage?.(message);
+      if (turnNumber === 1) {
+        await emit({
+          output_file: "/tmp/restarted-1",
+          session_id: "sdk-restart",
+          status: "completed",
+          subtype: "task_notification",
+          summary: "Prior run finished",
+          task_id: "resumed-after-restart",
+          type: "system",
+          uuid: UUID,
+        });
+        await emit({
+          description: "Resumed run 2",
+          is_backgrounded: true,
+          run_id: "run-002",
+          session_id: "sdk-restart",
+          subtype: "task_started",
+          task_id: "resumed-after-restart",
+          task_type: "local_agent",
+          type: "system",
+          uuid: UUID,
+        });
+        await postToolUse<BashInput, BashOutput>(
+          settings,
+          "Bash",
+          {
+            command: "sleep 1",
+            description: "Short bg shell",
+            run_in_background: true,
+          },
+          {
+            backgroundTaskId: "shell-unknown",
+            interrupted: false,
+            stderr: "",
+            stdout: "",
+          }
+        );
+        return [{ delta: "turn 1", id: "t-1", type: "text-delta" }];
+      }
+      await emit({
+        session_id: "sdk-restart",
+        subtype: "background_tasks_changed",
+        tasks: [],
+        type: "system",
+        uuid: UUID,
+      });
+      return [{ delta: "turn 2", id: "t-2", type: "text-delta" }];
+    });
+
+    const turn1 = await driver.run(
+      runOptions({
+        onActivity: async (activity, options) => {
+          observations.push({ activity, options });
+        },
+        onActivitySnapshot: async (snapshot) => {
+          snapshots.push(snapshot);
+        },
+        sessionId: "session-restart-reopen",
+      })
+    );
+    await collect(turn1);
+
+    expect(
+      observations
+        .filter((item) => item.activity.nativeId === "resumed-after-restart")
+        .map(({ activity, options }) => ({
+          executionOrder: options?.executionOrder,
+          status: activity.status,
+          title: activity.title,
+        })),
+      "unordered terminal frame after restart does not drop ordered task_started"
+    ).toEqual([
+      { executionOrder: undefined, status: "complete", title: "Native task" },
+      { executionOrder: "run-002", status: "running", title: "Resumed run 2" },
+      { executionOrder: undefined, status: "unknown", title: "Resumed run 2" },
+    ]);
+
+    const turn2 = await driver.run(
+      runOptions({
+        onActivity: async (activity, options) => {
+          observations.push({ activity, options });
+        },
+        onActivitySnapshot: async (snapshot) => {
+          snapshots.push(snapshot);
+        },
+        sessionId: "session-restart-reopen",
+      })
+    );
+    await collect(turn2);
+
+    expect(snapshots, "empty authoritative snapshot emitted on turn 2").toEqual(
+      [{ liveIds: [], population: "background-tasks" }]
+    );
+    expect(
+      observations.filter(
+        (item) =>
+          item.activity.nativeId === "shell-unknown" &&
+          item.activity.status === "unknown"
+      ),
+      "shell-unknown was marked unknown after turn 1 and not republished as unknown after turn 2 snapshot closed it"
+    ).toHaveLength(1);
+  });
 });

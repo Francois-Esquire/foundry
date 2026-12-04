@@ -132,6 +132,7 @@ export function createNativeActivities(
   let preserveDurableOnClose = false;
   const activities = new Map<string, HarnessActivity>();
   const executionOrders = new Map<string, string>();
+  const locallyStarted = new Set<string>();
   const populations = new Map<string, string>();
   const id = (nativeKey: string) => JSON.stringify([scope, nativeKey]);
 
@@ -148,11 +149,14 @@ export function createNativeActivities(
     ) {
       executionOrders.set(nativeKey, incomingOrder);
     }
-    if (isActivityTerminalStatus(activity.status)) {
+    if (
+      isActivityTerminalStatus(activity.status) ||
+      activity.lifetime === "sandbox"
+    ) {
       populations.delete(nativeKey);
       return;
     }
-    if (options?.population !== undefined && activity.lifetime !== "sandbox") {
+    if (options?.population !== undefined) {
       populations.set(nativeKey, options.population);
     }
   };
@@ -160,11 +164,12 @@ export function createNativeActivities(
   const publish = async (
     nativeKey: string,
     update: NativeActivityUpdate,
-    options?: HarnessActivityObservationOptions
+    options?: HarnessActivityObservationOptions,
+    internal?: { readonly allowUnknownOrderReopen?: boolean }
   ) => {
     const previous = activities.get(nativeKey);
     const previousOrder = executionOrders.get(nativeKey);
-    const order = classifyActivityExecutionOrder(
+    let order = classifyActivityExecutionOrder(
       previous,
       previousOrder,
       options?.executionOrder
@@ -172,9 +177,21 @@ export function createNativeActivities(
     if (order === "stale") {
       return;
     }
-    const newerExecution = order === "newer";
     const nextStatus = update.status ?? previous?.status ?? "unknown";
     const nextKind = update.kind ?? previous?.kind ?? "task";
+    if (
+      order === "current" &&
+      previous !== undefined &&
+      isActivityTerminalStatus(previous.status) &&
+      previousOrder === undefined &&
+      options?.executionOrder !== undefined &&
+      isActivityActiveStatus(nextStatus) &&
+      (!locallyStarted.has(nativeKey) ||
+        internal?.allowUnknownOrderReopen === true)
+    ) {
+      order = "newer";
+    }
+    const newerExecution = order === "newer";
     if (
       previous !== undefined &&
       !newerExecution &&
@@ -191,6 +208,9 @@ export function createNativeActivities(
       clock,
       { closed, closeReason, preserveDurableOnClose }
     );
+    if (isActivityActiveStatus(activity.status)) {
+      locallyStarted.add(nativeKey);
+    }
     updateTracking(nativeKey, activity, options, previousOrder);
     activities.set(nativeKey, activity);
     await run.onActivity(activity, options);
@@ -235,12 +255,17 @@ export function createNativeActivities(
       population: string,
       liveNativeKeys: ReadonlySet<string>
     ): Promise<void> {
+      await run.onActivitySnapshot?.({
+        liveIds: [...liveNativeKeys].map(id),
+        population,
+      });
       const now = clock();
       const stop = stopUnavailable(ACTIVITY_ENDED_STOP_REASON);
       for (const [nativeKey, activity] of activities) {
         if (
           populations.get(nativeKey) !== population ||
-          !isActivityActiveStatus(activity.status) ||
+          activity.lifetime === "sandbox" ||
+          isActivityTerminalStatus(activity.status) ||
           liveNativeKeys.has(nativeKey)
         ) {
           continue;
@@ -254,10 +279,6 @@ export function createNativeActivities(
           stop,
         });
       }
-      await run.onActivitySnapshot?.({
-        liveIds: [...liveNativeKeys].map(id),
-        population,
-      });
     },
     taskId(activityId: string) {
       if (closed) {

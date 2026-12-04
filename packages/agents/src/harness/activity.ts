@@ -227,7 +227,8 @@ export function createHarnessActivityRecorder(settings: {
   const appendEvent = async (
     safe: HarnessActivity,
     previous: HarnessActivityEvent | undefined,
-    executionOrder: string | undefined
+    executionOrder: string | undefined,
+    onPersisted?: () => void
   ): Promise<HarnessActivityEvent> => {
     const event: HarnessActivityEvent = {
       ...safe,
@@ -247,6 +248,7 @@ export function createHarnessActivityRecorder(settings: {
       role: "system",
       sessionId: settings.sessionId,
     });
+    onPersisted?.();
     observed.add(event.id);
     await settings.onActivity?.(event);
     return event;
@@ -294,8 +296,9 @@ export function createHarnessActivityRecorder(settings: {
       newerExecution
     );
     const nextOrder = higherOrder(previousOrder, options?.executionOrder);
-    updateStoreTracking(state, key, safe, options, nextOrder);
-    if (previous && sameActivity(previous, safe)) {
+    const orderAdvanced = nextOrder !== stored?.executionOrder;
+    if (previous && !orderAdvanced && sameActivity(previous, safe)) {
+      updateStoreTracking(state, key, safe, options, nextOrder);
       if (!observed.has(activity.id) && isActivityActive(previous)) {
         observed.add(activity.id);
         await settings.onActivity?.(previous);
@@ -303,7 +306,9 @@ export function createHarnessActivityRecorder(settings: {
       }
       return;
     }
-    return await appendEvent(safe, previous, nextOrder);
+    return await appendEvent(safe, previous, nextOrder, () => {
+      updateStoreTracking(state, key, safe, options, nextOrder);
+    });
   };
 
   const reconcile = async (
@@ -320,7 +325,8 @@ export function createHarnessActivityRecorder(settings: {
       const previous = entry.event;
       if (
         previous.harness !== settings.harness ||
-        !isActivityActive(previous) ||
+        previous.lifetime === "sandbox" ||
+        isActivityTerminalStatus(previous.status) ||
         liveIds.has(previous.id)
       ) {
         continue;
@@ -328,7 +334,6 @@ export function createHarnessActivityRecorder(settings: {
       if (state.populations.get(key) !== snapshot.population) {
         continue;
       }
-      state.populations.delete(key);
       const {
         agentId: _agentId,
         harness: _harness,
@@ -350,7 +355,11 @@ export function createHarnessActivityRecorder(settings: {
         state.executionOrders.get(key),
         entry.executionOrder
       );
-      closed.push(await appendEvent(safe, previous, nextOrder));
+      closed.push(
+        await appendEvent(safe, previous, nextOrder, () => {
+          state.populations.delete(key);
+        })
+      );
     }
     return closed;
   };
@@ -376,11 +385,11 @@ function updateStoreTracking(
   if (nextOrder !== undefined) {
     state.executionOrders.set(key, nextOrder);
   }
-  if (isActivityTerminalStatus(safe.status)) {
+  if (isActivityTerminalStatus(safe.status) || safe.lifetime === "sandbox") {
     state.populations.delete(key);
     return;
   }
-  if (options?.population !== undefined && safe.lifetime !== "sandbox") {
+  if (options?.population !== undefined) {
     state.populations.set(key, options.population);
   }
 }

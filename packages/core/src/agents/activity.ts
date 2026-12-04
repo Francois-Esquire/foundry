@@ -202,7 +202,10 @@ export function resolveActivityTimestamps(
       (active && options?.defaultStartedAt === true ? clock() : undefined));
   if (isActivityTerminalStatus(activity.status)) {
     return {
-      endedAt: activity.endedAt ?? previous?.endedAt ?? clock(),
+      endedAt:
+        activity.endedAt ??
+        (newerExecution ? undefined : previous?.endedAt) ??
+        clock(),
       startedAt,
     };
   }

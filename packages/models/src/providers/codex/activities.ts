@@ -1,6 +1,7 @@
 import {
   canStopHarnessActivity,
   type HarnessActivity,
+  isActivityActiveStatus,
   isActivityTerminalStatus,
   stopUnavailable,
 } from "@foundry/core/agents";
@@ -88,10 +89,11 @@ const CODEX_TURN_STATUS: Record<
 };
 
 const DEFAULT_CODEX_TITLE = "Codex subagent";
-const MAX_TITLE_LENGTH = 120;
 const CODEX_NO_ACTIVE_TURN_REASON =
   "Codex subagent has no active turn to interrupt.";
 const CODEX_CLOSED_REASON = "Codex app-server connection is closed.";
+
+let codexOrderSequence = 0;
 
 export function createCodexActivities(
   initialRun: DriverRun,
@@ -103,6 +105,56 @@ export function createCodexActivities(
     clock
   );
   const authoritativeStart = new Set<string>();
+  const threadOrders = new Map<string, string>();
+  const turnOrders = new Map<string, Map<string, string>>();
+
+  const allocateOrder = (): string => {
+    codexOrderSequence += 1;
+    const timestamp = String(Math.max(0, Math.round(clock()))).padStart(
+      16,
+      "0"
+    );
+    return `${timestamp}:${String(codexOrderSequence).padStart(8, "0")}`;
+  };
+
+  const currentOrder = (threadId: string): string => {
+    let order = threadOrders.get(threadId);
+    if (order === undefined) {
+      order = allocateOrder();
+      threadOrders.set(threadId, order);
+    }
+    return order;
+  };
+
+  const resolveTurnOrder = (
+    threadId: string,
+    turnId: string | undefined,
+    existing: HarnessActivity | undefined,
+    status: ActivityStatus
+  ): { readonly executionOrder: string; readonly reopening: boolean } => {
+    let childTurns = turnOrders.get(threadId);
+    const knownOrder =
+      turnId === undefined ? undefined : childTurns?.get(turnId);
+    if (knownOrder !== undefined) {
+      return { executionOrder: knownOrder, reopening: false };
+    }
+    const reopening =
+      existing !== undefined &&
+      isActivityTerminalStatus(existing.status) &&
+      isActivityActiveStatus(status);
+    const executionOrder = reopening ? allocateOrder() : currentOrder(threadId);
+    if (reopening) {
+      threadOrders.set(threadId, executionOrder);
+    }
+    if (turnId !== undefined) {
+      if (childTurns === undefined) {
+        childTurns = new Map();
+        turnOrders.set(threadId, childTurns);
+      }
+      childTurns.set(turnId, executionOrder);
+    }
+    return { executionOrder, reopening };
+  };
 
   const publishCollabChild = async (
     child: string,
@@ -118,17 +170,23 @@ export function createCodexActivities(
     const status = activityStatus(state.status, CODEX_AGENT_STATUS);
     const keepStop =
       state.status === "running" && canStopHarnessActivity(existing);
-    await ledger.publish(child, {
-      kind: "subagent",
-      ...(context.parentId ? { parentId: context.parentId } : {}),
-      ...(context.prompt ? { prompt: context.prompt } : {}),
-      status,
-      ...(keepStop || isActivityTerminalStatus(status)
-        ? {}
-        : { stop: stopUnavailable(CODEX_NO_ACTIVE_TURN_REASON) }),
-      ...(typeof state.message === "string" ? { summary: state.message } : {}),
-      title,
-    });
+    await ledger.publish(
+      child,
+      {
+        kind: "subagent",
+        ...(context.parentId ? { parentId: context.parentId } : {}),
+        ...(context.prompt ? { prompt: context.prompt } : {}),
+        status,
+        ...(keepStop || isActivityTerminalStatus(status)
+          ? {}
+          : { stop: stopUnavailable(CODEX_NO_ACTIVE_TURN_REASON) }),
+        ...(typeof state.message === "string"
+          ? { summary: state.message }
+          : {}),
+        title,
+      },
+      { executionOrder: currentOrder(child) }
+    );
     return canObserveCodexChild(state.status);
   };
 
@@ -205,12 +263,16 @@ export function createCodexActivities(
       if (startedAt !== undefined) {
         authoritativeStart.add(threadId);
       }
-      await ledger.publish(threadId, {
-        kind: "subagent",
-        ...(promptChanged ? { prompt } : {}),
-        ...(startedChanged ? { startedAt } : {}),
-        title,
-      });
+      await ledger.publish(
+        threadId,
+        {
+          kind: "subagent",
+          ...(promptChanged ? { prompt } : {}),
+          ...(startedChanged ? { startedAt } : {}),
+          title,
+        },
+        { executionOrder: currentOrder(threadId) }
+      );
     },
     async turn(
       threadId: string,
@@ -220,10 +282,17 @@ export function createCodexActivities(
       const turn = rawTurn as CodexTurnPayload;
       const existing = ledger.get(threadId);
       const status = activityStatus(turn.status, CODEX_TURN_STATUS);
+      const { executionOrder, reopening } = resolveTurnOrder(
+        threadId,
+        nonEmpty(turn.id),
+        existing,
+        status
+      );
       const canStop = controllable && turn.status === "inProgress";
       const turnStartedAt = epochMs(turn.startedAt);
       const startedAt =
-        !authoritativeStart.has(threadId) && turnStartedAt !== undefined
+        (reopening || !authoritativeStart.has(threadId)) &&
+        turnStartedAt !== undefined
           ? turnStartedAt
           : undefined;
       if (startedAt !== undefined) {
@@ -239,7 +308,7 @@ export function createCodexActivities(
         ...(stop === undefined ? {} : { stop }),
         title: existing?.title ?? DEFAULT_CODEX_TITLE,
       };
-      await ledger.publish(threadId, update);
+      await ledger.publish(threadId, update, { executionOrder });
     },
   };
 }
@@ -267,16 +336,10 @@ function titleFromPrompt(prompt: string | undefined): string | undefined {
   if (prompt === undefined) {
     return undefined;
   }
-  const firstLine = prompt
+  return prompt
     .split("\n")
     .map((line) => line.trim())
     .find((line) => line !== "");
-  if (firstLine === undefined) {
-    return undefined;
-  }
-  return firstLine.length > MAX_TITLE_LENGTH
-    ? `${firstLine.slice(0, MAX_TITLE_LENGTH - 1)}…`
-    : firstLine;
 }
 
 function pickTitle(

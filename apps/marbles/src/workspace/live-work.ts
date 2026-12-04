@@ -22,6 +22,17 @@ export function liveRuns(
   });
 }
 
+export function liveActivities(
+  activities: readonly ActivityRecord[],
+  runs: readonly LiveRun[]
+): readonly ActivityRecord[] {
+  if (runs.length === 0) {
+    return [];
+  }
+  const liveRunIds = new Set(runs.map((run) => run.record.id));
+  return activities.filter((activity) => liveRunIds.has(activity.source.runId));
+}
+
 export interface LiveView {
   readonly records: readonly RunRecord[];
   readonly work: ReadonlyMap<string, readonly LiveWork[]>;

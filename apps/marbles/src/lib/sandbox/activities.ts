@@ -75,7 +75,10 @@ export class HarnessActivities {
     this.#feed = options.feed;
   }
 
-  async load(query?: ActivityLoadQuery): Promise<void> {
+  async load(
+    query?: ActivityLoadQuery,
+    options: { readonly cache?: boolean; readonly refresh?: boolean } = {}
+  ): Promise<void> {
     if (this.#store === undefined) {
       return;
     }
@@ -86,12 +89,15 @@ export class HarnessActivities {
       this.#mergeLoaded(records);
       return;
     }
-    if (this.#loadedAll) {
+    const refresh = options.refresh === true;
+    const cache = options.cache !== false;
+    if (this.#loadedAll && !refresh) {
       return;
     }
-    const includeActive = query.includeActive === true && !this.#loadedActive;
+    const includeActive =
+      query.includeActive === true && (refresh || !this.#loadedActive);
     const runIds = [...new Set(query.runIds ?? [])].filter(
-      (runId) => !this.#loadedRunIds.has(runId)
+      (runId) => refresh || !this.#loadedRunIds.has(runId)
     );
     if (!includeActive && runIds.length === 0) {
       return;
@@ -100,11 +106,13 @@ export class HarnessActivities {
       ...(includeActive ? { includeActive: true } : {}),
       ...(runIds.length > 0 ? { runIds } : {}),
     });
-    if (includeActive) {
+    if (includeActive && cache) {
       this.#loadedActive = true;
     }
-    for (const runId of runIds) {
-      this.#loadedRunIds.add(runId);
+    if (cache) {
+      for (const runId of runIds) {
+        this.#loadedRunIds.add(runId);
+      }
     }
     this.#mergeLoaded(records);
   }

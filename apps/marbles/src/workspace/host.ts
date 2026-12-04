@@ -7,7 +7,7 @@ import { openHostDatabase } from "~/database/open";
 import { inputFromFields, SchemaError } from "~/lib/definitions/schema";
 import type { Engine } from "~/lib/engine";
 import type { FeedReader } from "~/lib/feed/read";
-import { runStoreEffect } from "~/lib/runs/records";
+import { type RunRecord, runStoreEffect } from "~/lib/runs/records";
 import type { ActivityRecord } from "~/lib/sandbox/activities";
 import { rollSchedule } from "~/lib/schedule";
 import type { UsageRecords } from "~/lib/usage";
@@ -367,6 +367,68 @@ function hosted(
 ): GenerationHost {
   const { catalog, config, configPath, workspace } = opened;
   const { activities, automations } = engine;
+  const seenElsewhereRuns = new Set<string>();
+  const isUnsettledRun = (runStatus: string | undefined): boolean =>
+    runStatus === "running" || runStatus === "queued";
+  const collectExitedElsewhere = (
+    elsewhereIds: ReadonlySet<string>,
+    elsewhereActivities: readonly ActivityRecord[] | undefined
+  ): readonly string[] => {
+    for (const runId of elsewhereIds) {
+      seenElsewhereRuns.add(runId);
+    }
+    for (const activity of elsewhereActivities ?? []) {
+      seenElsewhereRuns.add(activity.source.runId);
+    }
+    const exited: string[] = [];
+    for (const runId of seenElsewhereRuns) {
+      if (!(elsewhereIds.has(runId) || engine.scopes.has(runId))) {
+        seenElsewhereRuns.delete(runId);
+        exited.push(runId);
+      }
+    }
+    return exited;
+  };
+  const syncSnapshotActivities = async (
+    records: readonly RunRecord[],
+    elsewhere: readonly LiveRun[] | undefined,
+    elsewhereActivities: readonly ActivityRecord[] | undefined
+  ): Promise<void> => {
+    const elsewhereIds = new Set((elsewhere ?? []).map((run) => run.record.id));
+    const exited = collectExitedElsewhere(elsewhereIds, elsewhereActivities);
+    const statusByRunId = new Map(
+      records.map((record) => [record.id, record.status] as const)
+    );
+    const exitedSettled = exited.filter(
+      (runId) => !isUnsettledRun(statusByRunId.get(runId))
+    );
+    if (exitedSettled.length > 0) {
+      await activities.load({ runIds: exitedSettled }, { refresh: true });
+    }
+    const visibleExternal = records.filter(
+      (record) => !(engine.scopes.has(record.id) || elsewhereIds.has(record.id))
+    );
+    const settledRunIds = visibleExternal
+      .filter((record) => !isUnsettledRun(record.status))
+      .map((record) => record.id);
+    if (settledRunIds.length > 0) {
+      await activities.load({ runIds: settledRunIds });
+    }
+    const refreshUnsettled = [
+      ...new Set([
+        ...exited.filter((runId) => isUnsettledRun(statusByRunId.get(runId))),
+        ...visibleExternal
+          .filter((record) => isUnsettledRun(record.status))
+          .map((record) => record.id),
+      ]),
+    ];
+    if (refreshUnsettled.length > 0) {
+      await activities.load(
+        { runIds: refreshUnsettled },
+        { cache: false, refresh: true }
+      );
+    }
+  };
   const tasks = hostTasks(engine);
   const startedAt = Date.now();
   let usageFailure: string | undefined;
@@ -535,17 +597,7 @@ function hosted(
         engine.scopes,
         elsewhere
       );
-      const elsewhereIds = new Set(
-        (elsewhere ?? []).map((run) => run.record.id)
-      );
-      await activities.load({
-        runIds: records
-          .filter(
-            (record) =>
-              !(engine.scopes.has(record.id) || elsewhereIds.has(record.id))
-          )
-          .map((record) => record.id),
-      });
+      await syncSnapshotActivities(records, elsewhere, elsewhereActivities);
       return dashboardSnapshot(records, {
         activities: mergeActivities(
           activities.list(),

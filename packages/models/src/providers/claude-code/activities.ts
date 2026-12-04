@@ -461,14 +461,11 @@ export function createClaudeActivities(
     const patch = record(data.patch) as Partial<SDKTaskUpdatedMessage["patch"]>;
     const existing = ledger.get(taskId);
     const status = resolveTaskMessageStatus(data, patch, existing?.status);
-    const active = isActivityActiveStatus(status);
     const endedAt = positiveNumber(patch.end_time);
     const prompt = nonEmpty(data.prompt);
     const summary = nonEmpty(data.summary ?? patch.error);
     const title = nonEmpty(data.description ?? patch.description);
-    const executionOrder = nonEmpty(data.run_id);
-    const isBackgrounded =
-      data.is_backgrounded === true || patch.is_backgrounded === true;
+    const options = taskMessageObservationOptions(data, patch);
     await ledger.publish(
       taskId,
       {
@@ -483,14 +480,16 @@ export function createClaudeActivities(
           : {}),
         ...(prompt ? { prompt } : {}),
         status,
-        ...(active ? { stop: { available: true } } : {}),
+        ...(isActivityActiveStatus(status)
+          ? { stop: { available: true } }
+          : {}),
         ...(summary ? { summary } : {}),
         ...(title ? { title } : {}),
       },
-      {
-        ...(executionOrder === undefined ? {} : { executionOrder }),
-        ...(isBackgrounded ? { population: CLAUDE_BACKGROUND_POPULATION } : {}),
-      }
+      options,
+      data.subtype === "task_started"
+        ? { allowUnknownOrderReopen: true }
+        : undefined
     );
   };
 
@@ -761,6 +760,19 @@ function claudeTaskKind(
     return "watch";
   }
   return existing ?? "task";
+}
+
+function taskMessageObservationOptions(
+  data: Partial<ClaudeTaskMessage> & Record<string, unknown>,
+  patch: Partial<SDKTaskUpdatedMessage["patch"]>
+) {
+  const executionOrder = nonEmpty(data.run_id);
+  const isBackgrounded =
+    data.is_backgrounded === true || patch.is_backgrounded === true;
+  return {
+    ...(executionOrder === undefined ? {} : { executionOrder }),
+    ...(isBackgrounded ? { population: CLAUDE_BACKGROUND_POPULATION } : {}),
+  };
 }
 
 function positiveNumber(value: unknown): number | undefined {

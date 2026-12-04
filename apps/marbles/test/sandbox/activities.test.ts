@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LanguageModelV4 } from "@ai-sdk/provider";
@@ -13,13 +13,20 @@ import {
 import { MemorySessionStore } from "@foundry/agents/store/memory";
 import { Authorization } from "@foundry/authorization";
 import { MemoryAuthorizationStore } from "@foundry/authorization/store/memory";
+import { nodeStartedAt } from "@foundry/lib/node/process-identity";
 import { createClaudeCodeDriver } from "@foundry/models/providers/claude-code";
+import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
 import type { ClaudeCodeSettings } from "ai-sdk-provider-claude-code";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { DatabaseActivityStore } from "~/database/activities";
 import { initializeDatabase } from "~/database/open";
+import { stateDatabase } from "~/layout";
+import { readRun } from "~/lib/runs/records";
 import type { ActivityRecord } from "~/lib/sandbox/activities";
 import { HarnessActivities } from "~/lib/sandbox/activities";
+import { hostWorkspace, stageWorkspace } from "~/workspace/host";
+import { liveActivities } from "~/workspace/live-work";
+import { putRun } from "../helpers/queue-runs";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -577,4 +584,278 @@ it("updates indexed status and runId columns when higher revisions settle an act
     await store.load({ runIds: [source.runId] }),
     "still indexed by runId"
   ).toHaveLength(1);
+});
+
+it("reopens a Claude task after restart when an unordered terminal notification precedes a newer ordered task_started", async () => {
+  const root = await mkdtemp(join(tmpdir(), "marbles-claude-restart-"));
+  roots.push(root);
+  const sessionStore = new MemorySessionStore();
+  const authorization = new Authorization({
+    store: new MemoryAuthorizationStore(),
+  });
+  const model = {
+    harness: "claude-code" as const,
+    id: "sonnet",
+    provider: "claude-code",
+  };
+  const profile = {
+    allowedTools: [],
+    disallowedTools: [],
+    maxSteps: 4,
+    mode: "scheduled" as const,
+    unresolved: "deny" as const,
+  };
+  const makeDriver = (
+    script: (settings: ClaudeCodeSettings) => Promise<void>
+  ) =>
+    createClaudeCodeDriver({
+      agentId: "reviewer",
+      createModel: (modelId, settings) => {
+        const fakeModel: LanguageModelV4 = {
+          doGenerate: () => Promise.reject(new Error("unused")),
+          async doStream() {
+            await script(settings);
+            return {
+              stream: new ReadableStream({
+                start(controller) {
+                  controller.enqueue({
+                    delta: "ok",
+                    id: "t-1",
+                    type: "text-delta",
+                  });
+                  controller.close();
+                },
+              }),
+            };
+          },
+          modelId,
+          provider: "claude-code",
+          specificationVersion: "v4",
+          supportedUrls: {},
+        };
+        return fakeModel;
+      },
+      cwd: root,
+      modelId: "sonnet",
+      spawnClaudeCodeProcess: () => {
+        throw new Error("unused");
+      },
+    });
+  const uuid = "00000000-0000-4000-8000-000000000001" as const;
+
+  const firstSession = createDriverSession(
+    {
+      agentId: "reviewer",
+      authorization,
+      model,
+      profile,
+      sessionId: "session-restart",
+      store: sessionStore,
+    },
+    makeDriver(async (settings) => {
+      await settings.onSdkMessage?.({
+        description: "Initial run",
+        is_backgrounded: true,
+        run_id: "run-001",
+        session_id: "sdk-1",
+        subtype: "task_started",
+        task_id: "task-restart",
+        task_type: "local_agent",
+        type: "system",
+        uuid,
+      });
+    })
+  );
+  await firstSession.generate("turn 1");
+
+  const observedAfterRestart: HarnessActivityEvent[] = [];
+  const secondSession = createDriverSession(
+    {
+      agentId: "reviewer",
+      authorization,
+      model,
+      onActivity: (activity) => {
+        observedAfterRestart.push(activity);
+      },
+      profile,
+      sessionId: "session-restart",
+      store: sessionStore,
+    },
+    makeDriver(async (settings) => {
+      await settings.onSdkMessage?.({
+        output_file: "/tmp/task-restart",
+        session_id: "sdk-1",
+        status: "completed",
+        subtype: "task_notification",
+        summary: "Run 1 done",
+        task_id: "task-restart",
+        type: "system",
+        uuid,
+      });
+      await settings.onSdkMessage?.({
+        description: "Resumed run 2",
+        is_backgrounded: true,
+        run_id: "run-002",
+        session_id: "sdk-1",
+        subtype: "task_started",
+        task_id: "task-restart",
+        task_type: "local_agent",
+        type: "system",
+        uuid,
+      });
+    })
+  );
+  await secondSession.generate("turn 2");
+
+  expect(
+    observedAfterRestart.map((item) => ({
+      endedAt: item.endedAt !== undefined,
+      status: item.status,
+      title: item.title,
+    })),
+    "restarted driver forwards run-002 and recorder reopens using persisted run-001"
+  ).toEqual([
+    { endedAt: true, status: "complete", title: "Native task" },
+    { endedAt: false, status: "running", title: "Resumed run 2" },
+    { endedAt: false, status: "unknown", title: "Resumed run 2" },
+  ]);
+});
+
+it("filters liveWork activities to live runs and keeps retiring-generation completions after the retiring generation exits", async () => {
+  const root = await mkdtemp(join(tmpdir(), "marbles-retiring-activities-"));
+  roots.push(root);
+  const state = join(root, "state");
+  const workspaceDir = join(root, "workspace");
+  await mkdir(workspaceDir, { recursive: true });
+  const sourceFile = join(workspaceDir, "marbles.ts");
+  await writeFile(
+    sourceFile,
+    `import { step } from "@foundry.sh/marbles";
+export const plain = step("plain").do(() => 1);
+`
+  );
+
+  // 1. liveActivities excludes completed/non-live runs from liveWork IPC payloads.
+  const liveRunActivity: ActivityRecord = {
+    event: { ...event, id: "live-act" },
+    source: { ...source, runId: "run-live" },
+  };
+  const historicalActivity: ActivityRecord = {
+    event: { ...event, id: "old-act", status: "complete" },
+    source: { ...source, runId: "run-old" },
+  };
+  expect(
+    liveActivities(
+      [liveRunActivity, historicalActivity],
+      [{ record: { id: "run-live" } as never, work: [] }]
+    ),
+    "liveWork only includes activities of live runs"
+  ).toEqual([liveRunActivity]);
+  expect(
+    liveActivities([liveRunActivity, historicalActivity], []),
+    "no live runs produces no liveWork activities"
+  ).toEqual([]);
+
+  // 2. Retiring generation rev 2 completion must not revert to rev 1 unknown after retiring gen exits.
+  const host = await hostWorkspace({
+    artifacts: join(root, "artifacts"),
+    source: sourceFile,
+    state,
+  });
+  onTestFinished(() => host.close());
+
+  const opened = await initializeDatabase(stateDatabase(state));
+  onTestFinished(() => opened.close());
+  const queueStore = makeSqliteQueueStore({
+    database: opened.database,
+    scope: host.id,
+  });
+  const activityStore = new DatabaseActivityStore({
+    database: opened.database,
+    scope: host.id,
+  });
+  const retiringRunId = "rn-retiring-1";
+  const retiringSource = {
+    definition: "plain",
+    path: ["plain"],
+    runId: retiringRunId,
+  };
+  const rev1Running: ActivityRecord = {
+    event: {
+      ...event,
+      id: "retiring-act",
+      revision: 1,
+      status: "running",
+      title: "Retiring task",
+    },
+    source: retiringSource,
+  };
+  const rev2Complete: ActivityRecord = {
+    event: {
+      ...rev1Running.event,
+      actions: [],
+      endedAt: 1_700_000_050_000,
+      revision: 2,
+      status: "complete",
+      stop: { available: false, reason: "Activity has already ended." },
+    },
+    source: retiringSource,
+  };
+
+  await putRun(queueStore, retiringRunId, "running", {
+    at: 1_700_000_000_000,
+    owner: {
+      pid: process.ppid,
+      started: nodeStartedAt(process.ppid) ?? null,
+    },
+    step: "plain",
+  });
+  await activityStore.put("retiring-key", rev1Running);
+
+  // Start a fresh host while the retiring run is still live (loads rev 1 active at startup).
+  await host.close();
+  const nextHost = await (
+    await stageWorkspace({
+      artifacts: join(root, "artifacts"),
+      source: sourceFile,
+      state,
+    })
+  ).start();
+  onTestFinished(() => nextHost.close());
+  expect(
+    nextHost.engine.activities
+      .list()
+      .find((item) => item.event.id === "retiring-act")?.event,
+    "startup caches rev 1 as unknown locally while owned by retiring generation"
+  ).toMatchObject({ revision: 1, status: "unknown" });
+
+  // Retiring generation finishes the activity (persists rev 2) while still reporting liveWork.
+  await activityStore.put("retiring-key", rev2Complete);
+  const runRecord = await readRun(queueStore, retiringRunId);
+  if (runRecord === null) {
+    throw new Error("Expected seeded retiring run record.");
+  }
+  const whileRetiring = await nextHost.snapshot(
+    [{ record: runRecord, work: [] }],
+    [rev2Complete]
+  );
+  expect(
+    whileRetiring.runs
+      .find((item) => item.id === retiringRunId)
+      ?.activities?.find((item) => item.id === "retiring-act"),
+    "while retiring gen is alive, dashboard shows rev 2 complete"
+  ).toMatchObject({ revision: 2, status: "complete" });
+
+  // Retiring generation settles the run and exits (no longer passed in elsewhere).
+  await putRun(queueStore, retiringRunId, "complete", {
+    at: 1_700_000_050_000,
+    step: "plain",
+  });
+  const afterRetiringExits = await nextHost.snapshot([], []);
+  expect(
+    afterRetiringExits.runs
+      .find((item) => item.id === retiringRunId)
+      ?.activities?.find((item) => item.id === "retiring-act"),
+    "after retiring gen exits, dashboard keeps rev 2 complete instead of reverting to rev 1 unknown"
+  ).toMatchObject({ revision: 2, status: "complete" });
 });

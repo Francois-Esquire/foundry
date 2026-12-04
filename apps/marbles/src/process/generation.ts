@@ -31,7 +31,7 @@ import { dispatchSchema } from "~/workspace/dispatch";
 import type { GenerationHost, WorkspaceHost } from "~/workspace/host";
 import type { StagedWorkspaces, WorkspaceLoad } from "~/workspace/hosted";
 import { HostedWorkspaces } from "~/workspace/hosted";
-import { liveRuns } from "~/workspace/live-work";
+import { liveActivities, liveRuns } from "~/workspace/live-work";
 import {
   registerSetupStep,
   SETUP_STEP,
@@ -423,9 +423,10 @@ async function main(): Promise<void> {
   const liveWork = async (raw: unknown): Promise<unknown> => {
     const { id } = workspaceIdSchema.parse(raw);
     const { engine } = workspaces().get(id);
+    const runs = liveRuns(await engine.runs(), engine.scopes);
     return {
-      activities: engine.activities.list(),
-      runs: liveRuns(await engine.runs(), engine.scopes),
+      activities: liveActivities(engine.activities.list(), runs),
+      runs,
     };
   };
 

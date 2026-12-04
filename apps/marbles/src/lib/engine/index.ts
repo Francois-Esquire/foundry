@@ -640,10 +640,11 @@ export class Engine {
       await running.queue.pause();
       this.#executions.attach(running.queue);
       await this.#executions.load();
-      await this.activities.load({
-        includeActive: true,
-        runIds: this.#executions.list().map((run) => run.id),
-      });
+      await this.activities.load({ includeActive: true });
+      const pendingRunIds = this.#executions.list().map((run) => run.id);
+      if (pendingRunIds.length > 0) {
+        await this.activities.load({ runIds: pendingRunIds }, { cache: false });
+      }
       this.#running = running;
       await this.#launcher.attach(running.queue);
       this.#definitions.registerAll(running);
