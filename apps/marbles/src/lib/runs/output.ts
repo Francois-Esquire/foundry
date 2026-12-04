@@ -5,6 +5,7 @@ import {
   type OwnerLiveness,
   PORTABLE_OWNER_LIVENESS,
 } from "~/lib/recovery/liveness";
+import { keptThreadPart, type ThreadPart } from "~/lib/runs/thread";
 import { formatLogValues } from "~/lib/shared/log";
 
 const terminalStatusSchema = z.enum(["completed", "failed", "cancelled"]);
@@ -26,6 +27,7 @@ export const outputRecordSchema = z.discriminatedUnion("type", [
         stepId: z.string(),
       })
       .optional(),
+    part: keptThreadPart,
     text: z.string(),
     type: z.literal("text"),
   }),
@@ -101,8 +103,9 @@ export class RunOutput {
     }
   }
 
-  text(text: string, chunk?: ChunkOrigin): void {
+  text(text: string, chunk?: ChunkOrigin, part?: ThreadPart): void {
     this.#append({
+      ...(part === undefined ? {} : { part }),
       ...(chunk === undefined
         ? {}
         : {

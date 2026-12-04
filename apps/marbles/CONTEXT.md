@@ -78,3 +78,25 @@ ambient ends its published activity and is suppressed thereafter, and absence
 ends an activity only when the provider reports an authoritative population
 snapshot; unconfirmed durable activities retain their last known active status
 with stop unavailable after a restart.
+
+## Run stream
+
+**Thread**:
+The live view of an agent turn in a run's stream: its text, its tool calls
+with their content, its activities and its approval requests, in the order
+they happened. A stream becomes a thread only once it carries a thread part;
+any other output stays a plain text tail.
+
+**Thread part**:
+One bounded, harness-neutral record of a thread: a tool call and its
+outcome, an activity, or an approval request. It is written to the run
+output beside a one-line text form, so a reader that knows nothing of
+threads still shows it. A tool's part names the tool, its status and its
+input's fields, and points at its session; it never carries the tool's
+input values or output.
+
+**Thread block**:
+One piece of a tool's content shown in a thread: text, media (image, video,
+audio or file) or named data a renderer can be registered for. Blocks are
+built in the dashboard from the tool result the session stores, which a
+turn saves as each of its steps ends; the run output holds none.

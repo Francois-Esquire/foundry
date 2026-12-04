@@ -4,6 +4,7 @@ import path from "node:path";
 import { createRouterClient } from "@orpc/server";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { router } from "~/main/api";
+import type { DesktopBridge } from "~/main/desktop/bridge";
 import { moduleFolder } from "~/main/modules/local-library";
 import type { ThemeFeed } from "~/main/modules/theme-capability";
 import { composeWorks } from "~/main/works";
@@ -76,7 +77,11 @@ describe("Headless control plane (composeWorks)", () => {
           yield { effective: "dark", mode: "dark", revision: 1 };
         },
       };
-      const { works } = await composeTestWorks(directory, { theme });
+      const desktop: DesktopBridge = {
+        available: () => true,
+        theme,
+      };
+      const { works } = await composeTestWorks(directory, { desktop });
       try {
         const client = createRouterClient(router, {
           context: { ...works.rpc, vault },

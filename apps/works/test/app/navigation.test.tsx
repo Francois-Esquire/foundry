@@ -52,7 +52,7 @@ describe("rail navigation", () => {
       within(rail())
         .getAllByRole("link")
         .map((link) => link.getAttribute("aria-label"))
-    ).toEqual(["Home", module.name, "Modules", "Settings"]);
+    ).toEqual(["Home", "Artifacts", module.name, "Modules", "Settings"]);
     const shortcuts = within(rail()).getByRole("list", {
       name: "Module shortcuts",
     });
@@ -60,12 +60,10 @@ describe("rail navigation", () => {
       railLink(module.name),
     ]);
     expect(railLink("Home").getAttribute("href")).toBe("/");
+    expect(railLink("Artifacts").getAttribute("href")).toBe("/artifacts");
     expect(railLink("Modules").getAttribute("href")).toBe("/modules");
     expect(railLink("Settings").getAttribute("href")).toBe("/settings");
     expect(within(rail()).queryByRole("link", { name: "Manage modules" })).toBe(
-      null
-    );
-    expect(within(rail()).queryByRole("link", { name: "Artifacts" })).toBe(
       null
     );
   });
@@ -85,6 +83,8 @@ describe("rail navigation", () => {
 
     railLink("Home").focus();
     fireEvent.keyDown(railLink("Home"), { key: "ArrowDown" });
+    expect(document.activeElement).toBe(railLink("Artifacts"));
+    fireEvent.keyDown(railLink("Artifacts"), { key: "ArrowDown" });
     expect(document.activeElement).toBe(railLink(module.name));
     fireEvent.keyDown(railLink(module.name), { key: "ArrowDown" });
     expect(document.activeElement).toBe(railLink("Modules"));

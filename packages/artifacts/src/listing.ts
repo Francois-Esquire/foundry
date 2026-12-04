@@ -3,7 +3,7 @@ import { pageLimit } from "@foundry/lib/pagination";
 import type { Timestamp } from "@foundry/lib/time";
 
 import type { ArtifactId, BlobId, ContentId } from "./ids";
-import type { Artifact, ContentState } from "./schema";
+import type { Artifact, ArtifactLifecycleStatus, ContentState } from "./schema";
 import type { BlobPageQuery, ContentPageQuery } from "./store";
 
 export interface ArtifactCursor {
@@ -13,6 +13,7 @@ export interface ArtifactCursor {
 
 export interface ArtifactFilter {
   readonly includeArchived?: boolean;
+  readonly status?: ArtifactLifecycleStatus;
   readonly text?: string;
   readonly type?: string;
 }
@@ -51,8 +52,12 @@ export function matchesArtifactFilter(
   filter: ArtifactFilter
 ): boolean {
   const text = filter.text?.toLowerCase();
+  const statusMatches =
+    filter.status === undefined
+      ? (filter.includeArchived ?? false) || artifact.status !== "archived"
+      : artifact.status === filter.status;
   return (
-    ((filter.includeArchived ?? false) || artifact.status !== "archived") &&
+    statusMatches &&
     (filter.type === undefined || artifact.type === filter.type) &&
     (text === undefined ||
       [artifact.name, artifact.type, artifact.id].some((value) =>

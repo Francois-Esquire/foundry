@@ -130,6 +130,8 @@ function call(
       return host.listRuns(runListQuerySchema.parse(p.query ?? {}));
     case "pause":
       return runs.pause(text(p.runId, "runId"), text(p.stepId, "stepId"));
+    case "providerUsage":
+      return host.providerUsage({ force: p.force === true });
     case "resume":
       return runs.resume(
         text(p.runId, "runId"),

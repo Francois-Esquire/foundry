@@ -43,7 +43,7 @@ export function vaultAuthoringModels(
   let gateway: { key: string; provider: Provider } | undefined;
   let vercel: { key: string; provider: Provider } | undefined;
   return {
-    route() {
+    route(selection?: string) {
       const apiKey = vault.resolve("gateway", "apiKey") ?? undefined;
       const baseURL = vault.resolve("gateway", "baseURL");
       const vercelKey = vault.resolve("vercel", "apiKey") ?? undefined;
@@ -86,7 +86,7 @@ export function vaultAuthoringModels(
           "Add a Gateway or Vercel API key in Settings to use the chat."
         );
       }
-      return models.resolve("text").route;
+      return models.resolve("text", selection).route;
     },
   };
 }

@@ -1,4 +1,5 @@
 import { Navigate, Route, Routes } from "react-router";
+import { ArtifactsPage } from "~/app/pages/artifacts";
 import { HomePage } from "~/app/pages/home";
 import { ModuleAppPage } from "~/app/pages/module-app";
 import { ModuleManagementPage } from "~/app/pages/module-management";
@@ -9,6 +10,8 @@ export function WorksRoutes() {
   return (
     <Routes>
       <Route element={<HomePage />} index />
+      <Route element={<ArtifactsPage />} path="artifacts" />
+      <Route element={<ArtifactsPage />} path="artifacts/:artifactId" />
       <Route element={<ModulesPage />} path="modules" />
       <Route element={<ModuleManagementPage />} path="modules/:moduleId" />
       <Route element={<ModuleAppPage />} path="m/:moduleId" />

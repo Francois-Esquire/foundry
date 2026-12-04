@@ -212,6 +212,7 @@ export const WORKSPACE_METHODS = {
   launch: "launch",
   listRuns: "listRuns",
   pause: "pause",
+  providerUsage: "providerUsage",
   resume: "resume",
   roll: "roll",
   send: "send",
