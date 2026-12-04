@@ -890,7 +890,7 @@ pub fn parse_iso_timestamp_ms(raw: &str) -> Option<i64> {
     let year: i64 = s.get(0..4)?.parse().ok()?;
     let month: u32 = s.get(5..7)?.parse().ok()?;
     let day: u32 = s.get(8..10)?.parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    if !(1..=12).contains(&month) || !(1..=days_in_month(year, month)).contains(&day) {
         return None;
     }
     let days = days_from_civil(year, month, day);
@@ -968,6 +968,21 @@ pub fn format_iso_utc(epoch_ms: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hours:02}:{minutes:02}:{seconds:02}.{millis:03}Z")
 }
 
+const fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
 fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let y = year - i64::from(month <= 2);
     let era = y.div_euclid(400);
@@ -1021,6 +1036,23 @@ mod tests {
         assert_eq!(utc, plus2);
         assert_eq!(utc, minus5);
         assert_eq!(format_iso_utc(utc), "2026-11-01T12:00:00.250Z");
+    }
+
+    #[test]
+    fn validates_gregorian_calendar_dates_and_leap_years() {
+        let leap_2024 = parse_iso_timestamp_ms("2024-02-29T00:00:00Z").unwrap();
+        assert_eq!(format_iso_utc(leap_2024), "2024-02-29T00:00:00.000Z");
+
+        let leap_2000 = parse_iso_timestamp_ms("2000-02-29T00:00:00Z").unwrap();
+        assert_eq!(format_iso_utc(leap_2000), "2000-02-29T00:00:00.000Z");
+        assert!(parse_iso_timestamp_ms("2000-02-29").is_some());
+
+        assert_eq!(parse_iso_timestamp_ms("2023-02-29T00:00:00Z"), None);
+        assert_eq!(parse_iso_timestamp_ms("1900-02-29T00:00:00Z"), None);
+        assert_eq!(parse_iso_timestamp_ms("1900-02-29"), None);
+        assert_eq!(parse_iso_timestamp_ms("2024-02-31T00:00:00Z"), None);
+        assert_eq!(parse_iso_timestamp_ms("2024-04-31T00:00:00Z"), None);
+        assert_eq!(parse_iso_timestamp_ms("2024-02-00T00:00:00Z"), None);
     }
 
     #[test]

@@ -8,7 +8,7 @@ use crate::ordering::sorted_unique;
 pub const MAX_DOMAIN_NESTING: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DomainDeclaration {
     pub name: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -208,5 +208,24 @@ mod tests {
             validate_domains(&make(Some(f64::INFINITY))),
             Err(DomainError::InvalidWeight("billing".into()))
         );
+    }
+
+    #[test]
+    fn rejects_unknown_fields_during_deserialization() {
+        let valid: DomainDeclaration = serde_json::from_str(
+            r#"{"name":"billing","facets":["packages/billing"],"reason":"Owns money","weight":0.5}"#,
+        )
+        .unwrap();
+        assert_eq!(valid.name, "billing");
+
+        let top_level_unknown = serde_json::from_str::<DomainDeclaration>(
+            r#"{"name":"billing","facets":["packages/billing"],"extra":true}"#,
+        );
+        assert!(top_level_unknown.is_err());
+
+        let nested_unknown = serde_json::from_str::<DomainDeclaration>(
+            r#"{"name":"billing","domains":[{"name":"invoicing","facets":["packages/inv"],"unexpected":1}]}"#,
+        );
+        assert!(nested_unknown.is_err());
     }
 }

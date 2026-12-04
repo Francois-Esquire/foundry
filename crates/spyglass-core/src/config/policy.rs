@@ -9,7 +9,7 @@ const HIGH_CONCENTRATION_SHARE: f64 = 0.8;
 const BRANCH_HEAVY_CONTROL_FLOW: usize = 6;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct AnalysisPolicy {
     pub extraction: ExtractionPolicy,
     pub dependency: DependencyPolicy,
@@ -31,7 +31,7 @@ pub struct AnalysisPolicy {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct ExtractionPolicy {
     pub count_logical_operators: bool,
     pub count_nullish_coalescing: bool,
@@ -66,7 +66,7 @@ impl Default for ExtractionPolicy {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct DependencyPolicy {
     pub high_share: f64,
     pub distributed_max_share: f64,
@@ -88,7 +88,7 @@ impl Default for DependencyPolicy {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct ArchitecturalProfilesPolicy {
     pub foundation_min_fan_in: usize,
     pub foundation_max_fan_out: usize,
@@ -130,7 +130,7 @@ impl Default for ArchitecturalProfilesPolicy {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct StructuralPressurePolicy {
     pub surface_min_public_symbols: usize,
     pub surface_max_export_utilization: f64,
@@ -178,7 +178,7 @@ impl Default for StructuralPressurePolicy {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct OpportunitiesPolicy {
     pub fold_required_consumers: usize,
     pub fold_narrow_distribution_ceiling: f64,
@@ -216,7 +216,7 @@ impl Default for OpportunitiesPolicy {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct HistoryPolicy {
     pub eligible_kinds: Vec<FileKind>,
     pub config_dominant_min_share: f64,
@@ -243,7 +243,7 @@ impl Default for HistoryPolicy {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct ChurnPolicy {
     pub window_days: Option<u64>,
     pub top_files: usize,
@@ -259,7 +259,7 @@ impl Default for ChurnPolicy {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct HotspotsPolicy {
     pub eligible_kinds: Vec<FileKind>,
     pub min_commit_percentile: f64,
@@ -289,7 +289,7 @@ impl Default for HotspotsPolicy {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct ChangeCouplingPolicy {
     pub min_co_change_commits: usize,
     pub min_conditional: f64,
@@ -311,7 +311,7 @@ impl Default for ChangeCouplingPolicy {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct ChangeRadiusPolicy {
     pub top_commits: usize,
     pub top_combinations: usize,
@@ -327,7 +327,7 @@ impl Default for ChangeRadiusPolicy {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct EvolutionaryPressurePolicy {
     pub min_commits: usize,
     pub min_boundary_crossing_rate: f64,
@@ -359,7 +359,7 @@ impl Default for EvolutionaryPressurePolicy {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct InternalTopologyPolicy {
     pub technical_roots: Vec<String>,
     pub high_fan_percentile: f64,
@@ -377,7 +377,7 @@ impl Default for InternalTopologyPolicy {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct InternalLocalityPolicy {
     pub dominant_share_threshold: f64,
     pub significant_share_threshold: f64,
@@ -395,7 +395,7 @@ impl Default for InternalLocalityPolicy {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct PrimitiveConventionsPolicy {
     pub schema_libraries: Vec<String>,
     pub package_wide_min_responsibilities: usize,
@@ -447,7 +447,7 @@ impl Default for PrimitiveConventionsPolicy {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct CompositionRootPolicy {
     pub minimum_responsibilities: usize,
     pub maximum_exported_symbols: usize,
@@ -469,7 +469,7 @@ impl Default for CompositionRootPolicy {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct WorkspaceGraphPolicy {
     pub seam_min_severed_pairs: usize,
     pub seam_min_region_size: usize,
@@ -497,7 +497,7 @@ impl Default for WorkspaceGraphPolicy {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct LensesPolicy {
     pub placement_dominant_share: f64,
     pub responsibility_modularity_epsilon: f64,
@@ -511,5 +511,25 @@ impl Default for LensesPolicy {
             responsibility_modularity_epsilon: 1e-12,
             proximity_min_close_groups: 2,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deserializes_empty_and_partial_policy_with_defaults() {
+        let empty: AnalysisPolicy = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty, AnalysisPolicy::default());
+
+        let partial: AnalysisPolicy = serde_json::from_str(
+            r#"{"extraction":{"maxAliasHops":8},"churn":{"windowDays":null}}"#,
+        )
+        .unwrap();
+        let mut expected = AnalysisPolicy::default();
+        expected.extraction.max_alias_hops = 8;
+        expected.churn.window_days = None;
+        assert_eq!(partial, expected);
     }
 }
