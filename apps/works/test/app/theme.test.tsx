@@ -79,11 +79,13 @@ describe("theme", () => {
       </ThemeProvider>
     );
 
-    await waitFor(() => expect(theme.snapshot()?.mode).toBe("dark"));
-    expect(JSON.parse(await readFile(file, "utf8"))).toEqual({
-      format: "works.theme/1",
-      mode: "dark",
-    });
+    await waitFor(async () =>
+      expect(JSON.parse(await readFile(file, "utf8"))).toEqual({
+        format: "works.theme/1",
+        mode: "dark",
+      })
+    );
+    expect(theme.snapshot()?.mode).toBe("dark");
     expect(captured?.themeMode).toBe("dark");
   });
 

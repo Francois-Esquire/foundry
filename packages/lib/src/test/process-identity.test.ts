@@ -165,6 +165,13 @@ it("says a process is gone only on proof, running only on its start, and cannot 
     "states"
   ).toEqual(cases.map(([what, , state]) => [what, state]));
   expect(
+    cases.map(([what, table]) => [
+      what,
+      processState({ ...at, pid: process.pid }, table),
+    ]),
+    "injected lookup when the pid matches this process"
+  ).toEqual(cases.map(([what, , state]) => [what, state]));
+  expect(
     cases.map(([what, table]) => [what, startedAt(at.pid, table)]),
     "starts"
   ).toEqual(cases.map(([what, , , start]) => [what, start]));

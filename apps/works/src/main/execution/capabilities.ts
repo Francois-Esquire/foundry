@@ -110,7 +110,7 @@ function startCapability(
           host.modules,
           principal,
           { capability, digest },
-          `${invocationId}:workflow`
+          invocationId
         );
         return permit;
       });
