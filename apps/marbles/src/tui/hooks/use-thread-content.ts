@@ -74,8 +74,8 @@ export function useThreadContent(
             known.set(tool.id, threadBlocks(outputs[tool.call]));
           }
         }
+        setContent(new Map(known));
       }
-      setContent(new Map(known));
       return tools.every((tool) => known.has(tool.id));
     };
     const attempt = async () => {

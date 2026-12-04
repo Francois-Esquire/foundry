@@ -115,7 +115,10 @@ function Block({ block, ...view }: Blocks & { readonly block: ThreadBlock }) {
       </text>
     );
   }
-  const custom = view.renderers?.[block.name]?.(block.data);
+  const custom =
+    view.renderers && Object.hasOwn(view.renderers, block.name)
+      ? view.renderers[block.name]?.(block.data)
+      : undefined;
   return (
     custom ?? (
       <text fg={theme.colors.mutedForeground} wrapMode="word">
