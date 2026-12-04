@@ -10,7 +10,7 @@ import {
   createNativeActivities,
   type NativeActivityUpdate,
 } from "../harness/native-activity";
-import { record } from "../harness/payload";
+import { nonEmpty, record } from "../harness/payload";
 import type { DriverRun } from "../harness/tool-report";
 
 type CodexCollabAgentTool =
@@ -261,10 +261,6 @@ function canObserveCodexChild(status: unknown): boolean {
   return (
     status === undefined || status === "running" || status === "pendingInit"
   );
-}
-
-function nonEmpty(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() !== "" ? value : undefined;
 }
 
 function titleFromPrompt(prompt: string | undefined): string | undefined {

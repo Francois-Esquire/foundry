@@ -1,3 +1,4 @@
+import { isActivityActiveStatus } from "@foundry/core/agents";
 import { canRunSchedule } from "~/model/dashboard";
 import { isPaused, isTerminal } from "~/model/run-status";
 import {
@@ -978,8 +979,7 @@ const COMMANDS: readonly Command[] = [
     when: (context) =>
       onDashboard(context) &&
       context.resolved.kind === "activity" &&
-      (context.resolved.activity.status === "running" ||
-        context.resolved.activity.status === "waiting") &&
+      isActivityActiveStatus(context.resolved.activity.status) &&
       (ownedElsewhere(context.resolved.run) ||
         !canStopActivity(context.resolved.activity)),
   },

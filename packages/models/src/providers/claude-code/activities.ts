@@ -36,7 +36,7 @@ import {
   activityStatus,
   createNativeActivities,
 } from "../harness/native-activity";
-import { record } from "../harness/payload";
+import { nonEmpty, record } from "../harness/payload";
 import type { DriverRun } from "../harness/tool-report";
 
 type BackgroundTasksChangedMessage = Extract<
@@ -761,10 +761,6 @@ function claudeTaskKind(
     return "watch";
   }
   return existing ?? "task";
-}
-
-function nonEmpty(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() !== "" ? value : undefined;
 }
 
 function positiveNumber(value: unknown): number | undefined {

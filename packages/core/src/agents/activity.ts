@@ -94,3 +94,120 @@ export function canStopHarnessActivity(
 export function stopUnavailable(reason: string): HarnessActivityStop {
   return { available: false, reason };
 }
+
+export type HarnessActivityExecutionOrder = "stale" | "newer" | "current";
+
+export function classifyActivityExecutionOrder(
+  previous: Pick<HarnessActivity, "status"> | undefined,
+  previousOrder: string | undefined,
+  incomingOrder: string | undefined
+): HarnessActivityExecutionOrder {
+  if (incomingOrder === undefined) {
+    return "current";
+  }
+  if (previousOrder === undefined) {
+    return previous === undefined || isActivityActiveStatus(previous.status)
+      ? "newer"
+      : "current";
+  }
+  if (incomingOrder < previousOrder) {
+    return "stale";
+  }
+  return incomingOrder > previousOrder ? "newer" : "current";
+}
+
+export function isLateActivityUpdate(
+  previous: Pick<HarnessActivity, "status">,
+  status: HarnessActivity["status"],
+  kind: HarnessActivity["kind"]
+): boolean {
+  return (
+    isActivityTerminalStatus(previous.status) &&
+    (isActivityActiveStatus(status) || status === "unknown") &&
+    kind !== "watch" &&
+    kind !== "schedule"
+  );
+}
+
+export function resolveActivityControls(
+  activity: Pick<HarnessActivity, "actions" | "status" | "stop">,
+  previous: Pick<HarnessActivity, "status" | "stop"> | undefined,
+  newerExecution: boolean,
+  formatStopReason: (reason: string) => string = (reason) => reason
+): {
+  readonly actions: HarnessActivity["actions"];
+  readonly stop: HarnessActivityStop | undefined;
+} {
+  if (isActivityTerminalStatus(activity.status)) {
+    const stop = stopUnavailable(ACTIVITY_ENDED_STOP_REASON);
+    return {
+      actions: deriveActivityActions(activity.status, stop),
+      stop,
+    };
+  }
+  if (isActivityActiveStatus(activity.status)) {
+    if (activity.stop !== undefined) {
+      const stop: HarnessActivityStop = activity.stop.available
+        ? { available: true }
+        : stopUnavailable(formatStopReason(activity.stop.reason));
+      return {
+        actions: deriveActivityActions(activity.status, stop),
+        stop,
+      };
+    }
+    if (activity.actions !== undefined) {
+      return {
+        actions: activity.actions,
+        stop: undefined,
+      };
+    }
+    if (
+      !newerExecution &&
+      previous !== undefined &&
+      isActivityActiveStatus(previous.status) &&
+      previous.stop !== undefined
+    ) {
+      return {
+        actions: deriveActivityActions(activity.status, previous.stop),
+        stop: previous.stop,
+      };
+    }
+    return { actions: undefined, stop: undefined };
+  }
+  const stop =
+    activity.stop === undefined || activity.stop.available
+      ? stopUnavailable(ACTIVITY_UNKNOWN_STOP_REASON)
+      : stopUnavailable(formatStopReason(activity.stop.reason));
+  return {
+    actions: deriveActivityActions(activity.status, stop),
+    stop,
+  };
+}
+
+export function resolveActivityTimestamps(
+  activity: Pick<HarnessActivity, "endedAt" | "startedAt" | "status">,
+  previous: Pick<HarnessActivity, "endedAt" | "startedAt"> | undefined,
+  newerExecution: boolean,
+  clock: () => number,
+  options?: { readonly defaultStartedAt?: boolean }
+): {
+  readonly endedAt: number | undefined;
+  readonly startedAt: number | undefined;
+} {
+  const active = isActivityActiveStatus(activity.status);
+  const startedAt = newerExecution
+    ? (activity.startedAt ?? (active ? clock() : undefined))
+    : (activity.startedAt ??
+      previous?.startedAt ??
+      (active && options?.defaultStartedAt === true ? clock() : undefined));
+  if (isActivityTerminalStatus(activity.status)) {
+    return {
+      endedAt: activity.endedAt ?? previous?.endedAt ?? clock(),
+      startedAt,
+    };
+  }
+  return {
+    endedAt: undefined,
+    startedAt,
+  };
+}

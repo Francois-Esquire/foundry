@@ -1,15 +1,14 @@
 import {
-  ACTIVITY_ENDED_STOP_REASON,
-  ACTIVITY_UNKNOWN_STOP_REASON,
-  deriveActivityActions,
+  classifyActivityExecutionOrder,
   type HarnessActivity,
   type HarnessActivityEvent,
   type HarnessActivityObservationOptions,
   type HarnessActivityPopulationSnapshot,
-  type HarnessActivityStop,
   isActivityActiveStatus,
   isActivityTerminalStatus,
-  stopUnavailable,
+  isLateActivityUpdate,
+  resolveActivityControls,
+  resolveActivityTimestamps,
 } from "@foundry/core/agents";
 import type { SessionMessage } from "../schema";
 import { listActiveRoleMessages } from "../session/queries";
@@ -148,99 +147,19 @@ function skipExpectedRevision(
   );
 }
 
-function resolveUnknownStop(
-  stop: HarnessActivityStop | undefined
-): HarnessActivityStop {
-  if (stop === undefined || stop.available) {
-    return stopUnavailable(ACTIVITY_UNKNOWN_STOP_REASON);
-  }
-  return stopUnavailable(redactHarnessSummary(stop.reason));
-}
-
-function resolveControls(
-  activity: HarnessActivity,
-  previous: HarnessActivityEvent | undefined,
-  newerExecution: boolean
-): {
-  readonly actions: HarnessActivity["actions"];
-  readonly stop: HarnessActivityStop | undefined;
-} {
-  if (isActivityTerminalStatus(activity.status)) {
-    const stop = stopUnavailable(ACTIVITY_ENDED_STOP_REASON);
-    return {
-      actions: deriveActivityActions(activity.status, stop),
-      stop,
-    };
-  }
-  if (isActivityActiveStatus(activity.status)) {
-    if (activity.stop !== undefined) {
-      const stop: HarnessActivityStop = activity.stop.available
-        ? { available: true }
-        : stopUnavailable(redactHarnessSummary(activity.stop.reason));
-      return {
-        actions: deriveActivityActions(activity.status, stop),
-        stop,
-      };
-    }
-    if (activity.actions !== undefined) {
-      return {
-        actions: activity.actions,
-        stop: undefined,
-      };
-    }
-    if (
-      !newerExecution &&
-      previous !== undefined &&
-      isActivityActive(previous) &&
-      previous.stop !== undefined
-    ) {
-      return {
-        actions: deriveActivityActions(activity.status, previous.stop),
-        stop: previous.stop,
-      };
-    }
-    return { actions: undefined, stop: undefined };
-  }
-  const stop = resolveUnknownStop(activity.stop);
-  return {
-    actions: deriveActivityActions(activity.status, stop),
-    stop,
-  };
-}
-
-function resolveTimestamps(
-  activity: HarnessActivity,
-  previous: HarnessActivityEvent | undefined,
-  newerExecution: boolean,
-  clock: () => number
-): {
-  readonly endedAt: number | undefined;
-  readonly startedAt: number | undefined;
-} {
-  const startedAt = newerExecution
-    ? (activity.startedAt ??
-      (isActivityActiveStatus(activity.status) ? clock() : undefined))
-    : (activity.startedAt ?? previous?.startedAt);
-  if (isActivityTerminalStatus(activity.status)) {
-    return {
-      endedAt: activity.endedAt ?? previous?.endedAt ?? clock(),
-      startedAt,
-    };
-  }
-  return {
-    endedAt: undefined,
-    startedAt,
-  };
-}
-
 function sanitizeActivity(
   activity: HarnessActivity,
   previous: HarnessActivityEvent | undefined,
   newerExecution: boolean,
   clock: () => number
 ): HarnessActivity {
-  const { actions, stop } = resolveControls(activity, previous, newerExecution);
-  const { endedAt, startedAt } = resolveTimestamps(
+  const { actions, stop } = resolveActivityControls(
+    activity,
+    previous,
+    newerExecution,
+    redactHarnessSummary
+  );
+  const { endedAt, startedAt } = resolveActivityTimestamps(
     activity,
     previous,
     newerExecution,
@@ -352,7 +271,7 @@ export function createHarnessActivityRecorder(settings: {
       state.executionOrders.get(key),
       stored?.executionOrder
     );
-    const order = evaluateExecutionOrder(
+    const order = classifyActivityExecutionOrder(
       previous,
       previousOrder,
       options?.executionOrder
@@ -361,7 +280,11 @@ export function createHarnessActivityRecorder(settings: {
       return;
     }
     const newerExecution = order === "newer";
-    if (previous && !newerExecution && isLateProgress(previous, activity)) {
+    if (
+      previous &&
+      !newerExecution &&
+      isLateActivityUpdate(previous, activity.status, activity.kind)
+    ) {
       return;
     }
     const safe = preserveDurableActivity(
@@ -443,25 +366,6 @@ export function createHarnessActivityRecorder(settings: {
   return recorder;
 }
 
-function evaluateExecutionOrder(
-  previous: HarnessActivityEvent | undefined,
-  previousOrder: string | undefined,
-  incomingOrder: string | undefined
-): "stale" | "newer" | "current" {
-  if (incomingOrder === undefined) {
-    return "current";
-  }
-  if (previousOrder === undefined) {
-    return previous === undefined || isActivityActiveStatus(previous.status)
-      ? "newer"
-      : "current";
-  }
-  if (incomingOrder < previousOrder) {
-    return "stale";
-  }
-  return incomingOrder > previousOrder ? "newer" : "current";
-}
-
 function updateStoreTracking(
   state: StoreActivityState,
   key: string,
@@ -479,21 +383,6 @@ function updateStoreTracking(
   if (options?.population !== undefined && safe.lifetime !== "sandbox") {
     state.populations.set(key, options.population);
   }
-}
-
-function isLateProgress(
-  previous: HarnessActivityEvent,
-  activity: HarnessActivity
-): boolean {
-  return (
-    !isActivityActive(previous) &&
-    previous.status !== "unknown" &&
-    (activity.status === "running" ||
-      activity.status === "waiting" ||
-      activity.status === "unknown") &&
-    activity.kind !== "watch" &&
-    activity.kind !== "schedule"
-  );
 }
 
 function sameActivity(

@@ -60,9 +60,14 @@ export class DatabaseActivityStore implements ActivityStore {
     return parseRows(rows);
   }
 
-  async #loadActive(): Promise<readonly ActivityRecord[]> {
-    const rows = await this.#database
-      .select({ record: marblesHarnessActivities.record })
+  async #selectActiveRows(): Promise<
+    readonly { readonly key: string; readonly record: unknown }[]
+  > {
+    return await this.#database
+      .select({
+        key: marblesHarnessActivities.key,
+        record: marblesHarnessActivities.record,
+      })
       .from(marblesHarnessActivities)
       .where(
         and(
@@ -70,7 +75,10 @@ export class DatabaseActivityStore implements ActivityStore {
           inArray(marblesHarnessActivities.status, ACTIVE_STATUSES)
         )
       );
-    return parseRows(rows);
+  }
+
+  async #loadActive(): Promise<readonly ActivityRecord[]> {
+    return parseRows(await this.#selectActiveRows());
   }
 
   async #loadForRuns(
@@ -89,20 +97,7 @@ export class DatabaseActivityStore implements ActivityStore {
       }
     };
     if (includeActive) {
-      collect(
-        await this.#database
-          .select({
-            key: marblesHarnessActivities.key,
-            record: marblesHarnessActivities.record,
-          })
-          .from(marblesHarnessActivities)
-          .where(
-            and(
-              eq(marblesHarnessActivities.scope, this.#scope),
-              inArray(marblesHarnessActivities.status, ACTIVE_STATUSES)
-            )
-          )
-      );
+      collect(await this.#selectActiveRows());
     }
     for (let index = 0; index < runIds.length; index += RUN_ID_BATCH) {
       const batch = runIds.slice(index, index + RUN_ID_BATCH);

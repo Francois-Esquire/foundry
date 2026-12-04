@@ -1,13 +1,16 @@
 import {
   ACTIVITY_ENDED_STOP_REASON,
-  ACTIVITY_UNKNOWN_STOP_REASON,
   canStopHarnessActivity,
+  classifyActivityExecutionOrder,
   deriveActivityActions,
   type HarnessActivity,
   type HarnessActivityObservationOptions,
   type HarnessActivityStop,
   isActivityActiveStatus,
   isActivityTerminalStatus,
+  isLateActivityUpdate,
+  resolveActivityControls,
+  resolveActivityTimestamps,
   stopUnavailable,
 } from "@foundry/core/agents";
 import type { DriverRun } from "./tool-report";
@@ -16,14 +19,6 @@ export type ActivityStatus = HarnessActivity["status"];
 export type NativeActivityUpdate = Omit<Partial<HarnessActivity>, "actions">;
 
 const DEFAULT_CLOSED_REASON = "Harness connection is closed.";
-
-interface NormalizedControls {
-  readonly actions: HarnessActivity["actions"];
-  readonly endedAt: number | undefined;
-  readonly startedAt: number | undefined;
-  readonly status: ActivityStatus;
-  readonly stop: HarnessActivityStop | undefined;
-}
 
 interface CloseState {
   readonly closed: boolean;
@@ -38,38 +33,42 @@ function normalizeActivityState(
   newerExecution: boolean,
   clock: () => number,
   closeState: CloseState
-): NormalizedControls {
-  let { endedAt, startedAt, status, stop } = merged;
-  if (newerExecution && isActivityActiveStatus(status)) {
-    startedAt = update.startedAt ?? clock();
-  } else if (isActivityActiveStatus(status) && startedAt === undefined) {
-    startedAt = clock();
-  }
-  if (isActivityTerminalStatus(status)) {
-    endedAt = update.endedAt ?? previous?.endedAt ?? clock();
-    stop = stopUnavailable(ACTIVITY_ENDED_STOP_REASON);
-  } else if (isActivityActiveStatus(status)) {
-    endedAt = undefined;
-    stop = update.stop ?? (newerExecution ? undefined : merged.stop);
-  } else {
-    stop = update.stop ?? stopUnavailable(ACTIVITY_UNKNOWN_STOP_REASON);
-  }
+): {
+  readonly actions: HarnessActivity["actions"];
+  readonly endedAt: number | undefined;
+  readonly startedAt: number | undefined;
+  readonly status: ActivityStatus;
+  readonly stop: HarnessActivityStop | undefined;
+} {
+  const status: ActivityStatus =
+    closeState.closed &&
+    isActivityActiveStatus(merged.status) &&
+    !(closeState.preserveDurableOnClose && merged.lifetime === "sandbox")
+      ? "unknown"
+      : merged.status;
+  const { endedAt, startedAt } = resolveActivityTimestamps(
+    { endedAt: update.endedAt, startedAt: update.startedAt, status },
+    previous,
+    newerExecution,
+    clock,
+    { defaultStartedAt: true }
+  );
   if (closeState.closed) {
-    stop = stopUnavailable(closeState.closeReason);
-    if (
-      isActivityActiveStatus(status) &&
-      !(closeState.preserveDurableOnClose && merged.lifetime === "sandbox")
-    ) {
-      status = "unknown";
-    }
+    const stop = stopUnavailable(closeState.closeReason);
+    return {
+      actions: deriveActivityActions(status, stop),
+      endedAt,
+      startedAt,
+      status,
+      stop,
+    };
   }
-  return {
-    actions: deriveActivityActions(status, stop),
-    endedAt,
-    startedAt,
-    status,
-    stop,
-  };
+  const { actions, stop } = resolveActivityControls(
+    { actions: undefined, status, stop: update.stop },
+    previous,
+    newerExecution
+  );
+  return { actions, endedAt, startedAt, status, stop };
 }
 
 function shouldPublishOnClose(
@@ -82,38 +81,6 @@ function shouldPublishOnClose(
     return stoppable || (active && activity.stop === undefined);
   }
   return active || stoppable;
-}
-
-function isLateAdapterUpdate(
-  previous: HarnessActivity,
-  status: ActivityStatus,
-  kind: HarnessActivity["kind"]
-): boolean {
-  return (
-    isActivityTerminalStatus(previous.status) &&
-    (isActivityActiveStatus(status) || status === "unknown") &&
-    kind !== "watch" &&
-    kind !== "schedule"
-  );
-}
-
-function classifyExecutionOrder(
-  previous: HarnessActivity | undefined,
-  previousOrder: string | undefined,
-  incomingOrder: string | undefined
-): "stale" | "newer" | "current" {
-  if (incomingOrder === undefined) {
-    return "current";
-  }
-  if (previousOrder === undefined) {
-    return previous === undefined || isActivityActiveStatus(previous.status)
-      ? "newer"
-      : "current";
-  }
-  if (incomingOrder < previousOrder) {
-    return "stale";
-  }
-  return incomingOrder > previousOrder ? "newer" : "current";
 }
 
 function buildActivity(
@@ -197,7 +164,7 @@ export function createNativeActivities(
   ) => {
     const previous = activities.get(nativeKey);
     const previousOrder = executionOrders.get(nativeKey);
-    const order = classifyExecutionOrder(
+    const order = classifyActivityExecutionOrder(
       previous,
       previousOrder,
       options?.executionOrder
@@ -211,7 +178,7 @@ export function createNativeActivities(
     if (
       previous !== undefined &&
       !newerExecution &&
-      isLateAdapterUpdate(previous, nextStatus, nextKind)
+      isLateActivityUpdate(previous, nextStatus, nextKind)
     ) {
       return;
     }
