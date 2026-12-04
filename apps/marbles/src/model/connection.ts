@@ -8,6 +8,7 @@ import type { StepInput } from "~/lib/runs/step-work";
 import type { MonitorSpec } from "~/lib/schedule/monitor";
 import type { Schedule, Trigger } from "~/lib/schedule/triggers";
 import type { DashboardSnapshot } from "~/model/dashboard";
+import type { ProviderUsageReport } from "~/model/provider-usage";
 import type {
   TaskCommand,
   TaskCommandKind,
@@ -164,6 +165,9 @@ export interface WorkspaceConnection {
   getRun(runId: string): Promise<RunInfo>;
   readonly id: string;
   listRuns(query?: RunListQuery): Promise<RunPage>;
+  providerUsage(options?: {
+    readonly force?: boolean;
+  }): Promise<ProviderUsageReport>;
   roll(name: string, input?: unknown): Promise<RollResult>;
   readonly root: string;
   snapshot(): Promise<DashboardSnapshot>;

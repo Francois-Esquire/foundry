@@ -8,6 +8,7 @@ import {
 } from "react";
 import { theme } from "~/components/ui/theme";
 import type { SettingsChange } from "~/model/settings";
+import type { ProviderUsageLoader } from "~/tui/hooks/use-provider-usage";
 import type { DashboardSnapshot } from "~/tui/state/dashboard-model";
 import type { Launcher, RunActions } from "~/tui/state/run-actions";
 import { summarizeConfig } from "~/tui/state/splash-model";
@@ -32,6 +33,7 @@ const ROUTINE_STATUS = new Set([
 interface HostActions {
   readonly answer: AnswerHandler;
   readonly launch: Launcher;
+  readonly providerUsage?: ProviderUsageLoader;
   readonly rollSchedule?: (key: string) => Promise<void>;
   readonly runs: RunActions;
   readonly settings?: (changes: SettingsChange) => Promise<void>;
@@ -81,6 +83,7 @@ function DashboardApp({
         onAnswer={host?.answer}
         onClose={onClose}
         onLaunch={host?.launch}
+        onProviderUsage={host?.providerUsage}
         onRollSchedule={host?.rollSchedule}
         onSettings={host?.settings}
         onSwitchWorkspace={host?.switchWorkspace}

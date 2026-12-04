@@ -17,6 +17,7 @@ import type {
   WorkspaceSummary,
 } from "~/model/connection";
 import type { DashboardSnapshot } from "~/model/dashboard";
+import type { ProviderUsageReport } from "~/model/provider-usage";
 import type { TaskOutcome } from "~/model/tasks";
 import { Channel, socketTransport } from "~/process/channel";
 import { readProcess, STATE_MODE } from "~/process/instance";
@@ -533,6 +534,8 @@ function remoteWorkspace(
     id,
     listRuns: (query = {}) =>
       call<RunPage>(WORKSPACE_METHODS.listRuns, { query }),
+    providerUsage: (options) =>
+      call<ProviderUsageReport>(WORKSPACE_METHODS.providerUsage, options ?? {}),
     roll: (name, input) =>
       call<RollResult>(WORKSPACE_METHODS.roll, { input, name }),
     root,
