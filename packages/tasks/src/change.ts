@@ -33,6 +33,7 @@ import {
   type Task,
   type TaskDelta,
   type TaskDependency,
+  type TaskEvent,
   type TaskId,
   type TaskSnapshot,
   type TaskStatus,
@@ -51,6 +52,7 @@ export interface TransitionContext {
   readonly availability?: AvailabilityOptions;
   readonly id?: () => string;
   readonly now: () => Timestamp;
+  readonly scope: string;
 }
 
 export interface TaskGraph {
@@ -96,7 +98,8 @@ export function createTaskGraph(snapshot: TaskSnapshot): TaskGraph {
 
 function allocatePath(
   tasks: ReadonlyMap<TaskId, Task>,
-  parentId: TaskId | null
+  parentId: TaskId | null,
+  scope: string
 ): string {
   let prefix = "";
   if (parentId !== null) {
@@ -109,7 +112,7 @@ function allocatePath(
   const expectedLength = prefix.length + TASK_PATH_SEGMENT_WIDTH;
   let maxSegment = 0;
   for (const candidate of tasks.values()) {
-    if (candidate.parentId !== parentId) {
+    if (candidate.scope !== scope || candidate.parentId !== parentId) {
       continue;
     }
     if (
@@ -192,9 +195,15 @@ function createTask(
     throw new TaskConflictError(`Task ${id} already exists`);
   }
   if (parentId !== null) {
-    requireTaskInGraph(graph, parentId);
+    const parent = requireTaskInGraph(graph, parentId);
+    if (parent.scope !== ctx.scope) {
+      throw new TaskError(
+        "invalid_placement",
+        `Task ${id} cannot be placed under parent ${parent.id} in another scope`
+      );
+    }
   }
-  const path = allocatePath(graph.tasks, parentId);
+  const path = allocatePath(graph.tasks, parentId, ctx.scope);
   const status = input.status ?? "open";
   const title = requireTitle(input.title);
   const metadata = checkedMetadata(input.metadata ?? {});
@@ -209,6 +218,7 @@ function createTask(
     parentId,
     path,
     revision: INITIAL_REVISION,
+    scope: ctx.scope,
     settledAt: isSettled(status) ? now : null,
     status,
     tags,
@@ -307,6 +317,12 @@ function moveTask(
   const current = requireTaskInGraph(graph, id);
   if (parentId !== null) {
     const parent = requireTaskInGraph(graph, parentId);
+    if (parent.scope !== current.scope) {
+      throw new TaskError(
+        "invalid_placement",
+        `Task ${current.id} cannot be placed under parent ${parent.id} in another scope`
+      );
+    }
     if (parent.id === current.id || parent.path.startsWith(current.path)) {
       throw new TaskError(
         "invalid_placement",
@@ -318,7 +334,7 @@ function moveTask(
     const checked = parentId === null ? [current.id] : [current.id, parentId];
     return { graph: withCheckedBaseline(graph, checked), value: current };
   }
-  const newPath = allocatePath(graph.tasks, parentId);
+  const newPath = allocatePath(graph.tasks, parentId, current.scope);
   const oldPath = current.path;
   const now = ctx.now();
   const moved: Task = {
@@ -331,7 +347,7 @@ function moveTask(
   };
   const updatedTasks: Task[] = [moved];
   for (const candidate of graph.tasks.values()) {
-    if (candidate.id === current.id) {
+    if (candidate.id === current.id || candidate.scope !== current.scope) {
       continue;
     }
     if (candidate.path.startsWith(oldPath)) {
@@ -359,6 +375,12 @@ function addDependency(
 ): TransitionResult<TaskDependency> {
   const task = requireTaskInGraph(graph, id);
   const dependsOn = requireTaskInGraph(graph, dependsOnId);
+  if (task.scope !== dependsOn.scope) {
+    throw new TaskError(
+      "invalid_operation",
+      `Task ${task.id} cannot depend on ${dependsOn.id} in another scope`
+    );
+  }
   if (task.id === dependsOn.id) {
     throw new TaskError("cycle", `Task ${task.id} cannot depend on itself`);
   }
@@ -707,21 +729,60 @@ export function buildCommitWrite(
     ),
   ];
 
-  const event =
-    taskDeltas.length === 0 &&
-    putDependencies.length === 0 &&
-    deleteDependencies.length === 0
-      ? undefined
-      : {
-          at: toIsoString(graph.lastStamp ?? ctx.now()),
-          dependencies: {
-            added: putDependencies,
-            removed: deleteDependencies,
-          },
-          id: (ctx.id ?? (() => crypto.randomUUID()))(),
-          tasks: taskDeltas,
-          type: "tasks.changed" as const,
-        };
+  const byScope = new Map<
+    string,
+    {
+      readonly addedDependencies: TaskDependency[];
+      readonly removedDependencies: TaskDependency[];
+      readonly taskDeltas: TaskDelta[];
+    }
+  >();
+  const scopeBucket = (scope: string) => {
+    let bucket = byScope.get(scope);
+    if (bucket === undefined) {
+      bucket = {
+        addedDependencies: [],
+        removedDependencies: [],
+        taskDeltas: [],
+      };
+      byScope.set(scope, bucket);
+    }
+    return bucket;
+  };
+  const scopeOfEdge = (edge: TaskDependency): string =>
+    graph.tasks.get(edge.taskId)?.scope ??
+    graph.originalById.get(edge.taskId)?.scope ??
+    graph.tasks.get(edge.dependsOnId)?.scope ??
+    graph.originalById.get(edge.dependsOnId)?.scope ??
+    ctx.scope;
+  for (const delta of taskDeltas) {
+    const scope = delta.after?.scope ?? delta.before?.scope ?? ctx.scope;
+    scopeBucket(scope).taskDeltas.push(delta);
+  }
+  for (const edge of putDependencies) {
+    scopeBucket(scopeOfEdge(edge)).addedDependencies.push(edge);
+  }
+  for (const edge of deleteDependencies) {
+    scopeBucket(scopeOfEdge(edge)).removedDependencies.push(edge);
+  }
+
+  const events: TaskEvent[] = [];
+  if (byScope.size > 0) {
+    const at = toIsoString(graph.lastStamp ?? ctx.now());
+    const idGen = ctx.id ?? (() => crypto.randomUUID());
+    for (const bucket of byScope.values()) {
+      events.push({
+        at,
+        dependencies: {
+          added: bucket.addedDependencies,
+          removed: bucket.removedDependencies,
+        },
+        id: idGen(),
+        tasks: bucket.taskDeltas,
+        type: "tasks.changed",
+      });
+    }
+  }
 
   const expectedRevisions = Object.fromEntries(
     graph.checkedRevisions
@@ -733,7 +794,7 @@ export function buildCommitWrite(
     ...(graph.checkedRevisions.size > 0 ? { expectedRevisions } : {}),
     ...(putDependencies.length > 0 ? { putDependencies } : {}),
     ...(deleteDependencies.length > 0 ? { deleteDependencies } : {}),
-    ...(event === undefined ? {} : { events: [event] }),
+    ...(events.length === 0 ? {} : { events }),
   };
 }
 
@@ -755,6 +816,7 @@ function sameTaskDomain(before: Task, after: Task): boolean {
     return true;
   }
   return (
+    before.scope === after.scope &&
     before.title === after.title &&
     before.description === after.description &&
     before.status === after.status &&

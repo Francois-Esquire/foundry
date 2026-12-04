@@ -29,11 +29,12 @@ export const tasks = sqliteTable(
     updatedAt: integer("updated_at").$type<Timestamp>().notNull(),
   },
   (table) => [
-    primaryKey({ columns: [table.scope, table.id] }),
+    primaryKey({ columns: [table.id] }),
     index("tasks_scope_position").on(table.scope, table.position),
     index("tasks_scope_parent").on(table.scope, table.parentId),
     index("tasks_scope_path").on(table.scope, table.path),
     index("tasks_scope_status").on(table.scope, table.status),
+    index("tasks_parent").on(table.parentId),
   ]
 );
 

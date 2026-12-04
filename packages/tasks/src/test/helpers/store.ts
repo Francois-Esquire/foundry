@@ -1,11 +1,12 @@
 import { INITIAL_REVISION } from "@foundry/lib/revision";
 import { toIsoString } from "@foundry/lib/time";
-import type {
-  Task,
-  TaskDependency,
-  TaskEvent,
-  TaskId,
-  TaskSnapshot,
+import {
+  type Task,
+  TaskConflictError,
+  type TaskDependency,
+  type TaskEvent,
+  type TaskId,
+  type TaskSnapshot,
 } from "@foundry/tasks";
 import type { TaskStore } from "@foundry/tasks/store";
 import { describe, expect, test } from "vitest";
@@ -372,31 +373,50 @@ export function describeTaskStore(
       }
     );
 
-    test("two scopes on one storage never see each other", async () => {
+    test("two scopes on one storage share global ids while keeping lists scoped", async () => {
       const stores = await open();
       const [first, second] = [stores("scope-a"), stores("scope-b")];
-      const a = task("shared-id", { title: "in a" });
-      const b = task("shared-id", { title: "in b" });
+      const a = task("a", { scope: "scope-a", title: "in a" });
+      const b = task("b", { scope: "scope-b", title: "in b" });
+      const edgeA = dependency(a, a);
       await first.commit({
-        putDependencies: [dependency(a, a)],
+        putDependencies: [edgeA],
         putTasks: [a],
       });
 
-      expect(await second.get(a.id)).toBeNull();
+      expect(await second.get(a.id)).toEqual(a);
       expect(await readAll(second)).toEqual({ dependencies: [], tasks: [] });
+      await expect(
+        second.commit({
+          putTasks: [task("a", { scope: "scope-b", title: "collision" })],
+        })
+      ).rejects.toBeInstanceOf(TaskConflictError);
+      await expect(
+        second.commit({
+          expectedRevisions: { [a.id]: null },
+          putTasks: [task("a", { scope: "scope-b", title: "collision" })],
+        })
+      ).rejects.toBeInstanceOf(TaskConflictError);
 
-      await second.commit({ putTasks: [b] });
-      await second.commit({
-        deleteDependencies: [dependency(a, a)],
-        deleteTasks: [b.id],
-      });
-
-      expect(await first.get(a.id)).toEqual(a);
+      const updatedA = { ...a, title: "updated from b" };
+      await second.commit({ putTasks: [updatedA, b] });
+      expect(await first.get(a.id)).toEqual(updatedA);
       expect(await readAll(first)).toEqual({
-        dependencies: [dependency(a, a)],
-        tasks: [a],
+        dependencies: [edgeA],
+        tasks: [updatedA],
       });
-      expect(await stores("scope-a").get(a.id)).toEqual(a);
+      expect(await readAll(second)).toEqual({
+        dependencies: [],
+        tasks: [b],
+      });
+
+      await second.commit({
+        deleteDependencies: [edgeA],
+        deleteTasks: [a.id],
+      });
+      expect(await first.get(a.id)).toBeNull();
+      expect(await readAll(first)).toEqual({ dependencies: [], tasks: [] });
+      expect(await stores("scope-b").get(b.id)).toEqual(b);
     });
 
     test.runIf(transactions)(
@@ -638,6 +658,7 @@ function task(name: string, overrides: Partial<Task> = {}): Task {
     parentId: null,
     path,
     revision: INITIAL_REVISION,
+    scope: "scope-a",
     settledAt: null,
     status: "open",
     tags: [],

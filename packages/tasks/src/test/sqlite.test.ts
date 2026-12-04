@@ -56,6 +56,7 @@ function taskRecord(name: string, overrides: Partial<Task> = {}): Task {
     parentId: null,
     path,
     revision: INITIAL_REVISION,
+    scope: "s",
     settledAt: null,
     status: "open",
     tags: [],
@@ -229,7 +230,10 @@ describe("SqliteTaskStore", () => {
         scope: "host",
       });
       const writeOf = (name: string) => {
-        const record = taskRecord(name, { metadata: { list: ["x"] } });
+        const record = taskRecord(name, {
+          metadata: { list: ["x"] },
+          scope: "host",
+        });
         return {
           events: [
             {
@@ -395,6 +399,7 @@ describe("SqliteTaskStore", () => {
       parentId: null,
       path: String(index + 1).padStart(6, "0"),
       revision: INITIAL_REVISION,
+      scope: "s",
       settledAt: null,
       status: "open" as const,
       tags: [],
@@ -426,7 +431,7 @@ describe("SqliteTaskStore", () => {
       scope: "d1",
     });
     const records = Array.from({ length: 120 }, (_, index) =>
-      taskRecord(`d1-${index}`)
+      taskRecord(`d1-${index}`, { scope: "d1" })
     );
     const edges = records.slice(1).map((task) => ({
       dependsOnId: records[0]?.id as TaskId,
@@ -475,6 +480,7 @@ function storedTask(name: string, title = name): Task {
     parentId: null,
     path: "000001",
     revision: INITIAL_REVISION,
+    scope: "s",
     settledAt: null,
     status: "open",
     tags: [],
