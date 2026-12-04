@@ -5,9 +5,9 @@ import {
   type AuthorizationDatabase,
   SqliteAuthorizationStore,
 } from "@foundry/authorization/store/sqlite";
-import { createClient } from "@libsql/client";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/libsql";
+import { openSerializedSqliteClient } from "./platform/sqlite-client";
 
 const AUTHORIZATION_DDL = [
   `CREATE TABLE IF NOT EXISTS "authorization_grants" (
@@ -87,7 +87,7 @@ export async function openWorksAuthorization(
       recursive: true,
     });
   }
-  const client = createClient({ url });
+  const client = await openSerializedSqliteClient(url);
   const database = drizzle(client);
   try {
     await ensureAuthorizationTables(database);

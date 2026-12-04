@@ -8,12 +8,14 @@ import { AuditRow, AuditTable, Time } from "./audit-table";
 import { ModuleLink, type Names, RunLink } from "./scope";
 
 const SAVE_KINDS = {
+  file: "File",
   release: "Release",
   source: "Source",
 } as const;
 const ORIGINS = {
   build: "Build",
   disk: "Disk edit",
+  module: "Module",
   user: "You",
 } as const;
 

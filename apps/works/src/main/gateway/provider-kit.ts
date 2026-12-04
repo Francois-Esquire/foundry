@@ -40,6 +40,8 @@ export function object(
 
 export const text = (description: string) =>
   portable({ description, type: "string" });
+export const integer = (description: string) =>
+  portable({ description, type: "integer" });
 export const described = (description: string) => portable({ description });
 
 interface Field<Schema extends z.ZodType = z.ZodType> {
@@ -60,6 +62,13 @@ export function optional<Schema extends z.ZodType>(
   description: PortableSchema
 ): Field<z.ZodOptional<Schema>> {
   return { description, required: false, schema: schema.optional() };
+}
+
+export function input<Value>(
+  schema: z.ZodType<Value>,
+  description: PortableSchema
+): ModuleCapabilitySchema<Value> {
+  return { description, parse: (value) => schema.parse(value) };
 }
 
 type FieldShape<Table extends Record<string, Field>> = {
@@ -263,6 +272,9 @@ export function defineStream<Input, Value>(
   return record(spec, registration);
 }
 
-export function denied(message: string): ModuleGatewayError {
-  return new ModuleGatewayError("unauthorized", message);
+export function denied(
+  message: string,
+  options?: ErrorOptions
+): ModuleGatewayError {
+  return new ModuleGatewayError("unauthorized", message, options);
 }

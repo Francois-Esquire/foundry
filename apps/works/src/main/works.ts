@@ -9,6 +9,8 @@ import { ModuleAgents } from "./ai/agents";
 import { ModuleTokenBudget } from "./ai/budget";
 import { ModuleAi } from "./ai/service";
 import type { RouterContext } from "./api/context";
+import { recoverArtifactEvidence } from "./artifacts/gateway/mutations";
+import { openSqliteArtifactReceiptStore } from "./artifacts/gateway/receipts";
 import { WorksArtifacts } from "./artifacts/service";
 import { openWorksArtifacts } from "./artifacts/store";
 import {
@@ -235,8 +237,30 @@ async function composeOver(
     registeredArtifacts: persistence.registeredArtifacts,
   });
 
+  const artifactSubstrate =
+    options.artifacts ??
+    (await openWorksArtifacts({
+      blobDirectory: path.join(userData, "artifacts", "blobs"),
+      database: authority.database,
+    }));
+  const artifactReceipts = await openSqliteArtifactReceiptStore({
+    database: authority.database,
+  });
+  const artifacts = new WorksArtifacts(artifactSubstrate);
+
   const workflows = new ModuleWorkflows({ execution, models: routes });
   teardown.add(0, workflows);
+  const artifactHost = {
+    artifacts: artifactSubstrate,
+    execution,
+    limits: (moduleId: string) => moduleSettings.artifactLimits(moduleId),
+    moduleArtifacts: persistence.artifacts,
+    modules: persistence.modules,
+    onError: (message: string, cause?: unknown) => {
+      print(cause === undefined ? message : `${message}: ${String(cause)}`);
+    },
+    receipts: artifactReceipts,
+  };
   const tokenBudget = new ModuleTokenBudget();
   const ai = new ModuleAi({ budget: tokenBudget, execution, models: routes });
   teardown.add(0, ai);
@@ -262,6 +286,7 @@ async function composeOver(
   const gateway = worksCapabilities({
     agents: { agents, modules: persistence.modules },
     ai,
+    artifacts: artifactHost,
     ...(options.desktop === undefined ? {} : { desktop: options.desktop }),
     execution: { modules: persistence.modules, workflows },
     mcp,
@@ -287,6 +312,16 @@ async function composeOver(
 
   for (const { error, moduleId } of await sourceEvidence.recoverAll()) {
     print(`Module ${moduleId} save recovery failed: ${String(error)}`);
+  }
+  for (const {
+    error,
+    installationId,
+    operation,
+    request,
+  } of await recoverArtifactEvidence(artifactHost)) {
+    print(
+      `Artifact ${operation} evidence recovery failed (${installationId}/${request}): ${String(error)}`
+    );
   }
 
   const capacity = new SandboxCapacity();
@@ -415,14 +450,6 @@ async function composeOver(
     bus: moduleBus,
     modules,
   });
-  const artifactSubstrate =
-    options.artifacts ??
-    (await openWorksArtifacts({
-      blobDirectory: path.join(userData, "artifacts", "blobs"),
-      database: authority.database,
-    }));
-  const artifacts = new WorksArtifacts(artifactSubstrate);
-
   const stages = teardown.ordered();
   const rpc = {
     access,

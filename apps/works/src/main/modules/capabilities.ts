@@ -4,6 +4,8 @@ import {
   type ModuleCapabilityProvider,
 } from "@foundry/modules/gateway";
 import type { ModuleAi } from "~/main/ai/service";
+import type { ArtifactCapabilityHost } from "~/main/artifacts/gateway/host";
+import { artifactCapabilities } from "~/main/artifacts/gateway/providers";
 import {
   createUnavailableDesktopBridge,
   type DesktopBridge,
@@ -28,6 +30,7 @@ import type { ThemeFeed } from "./theme-capability";
 export interface WorksCapabilityServices {
   readonly agents?: AgentsHost;
   readonly ai?: ModuleAi;
+  readonly artifacts?: ArtifactCapabilityHost;
   readonly desktop?: DesktopBridge;
   readonly execution: ExecutionHost;
   readonly mcp?: ModuleMcpHub;
@@ -58,6 +61,9 @@ export function worksCapabilities(
       ? []
       : moduleBusCapabilities(services.moduleBus)),
     ...executionCapabilities(services.execution, services.workflows),
+    ...(services.artifacts === undefined
+      ? []
+      : artifactCapabilities(services.artifacts)),
   ];
 }
 
