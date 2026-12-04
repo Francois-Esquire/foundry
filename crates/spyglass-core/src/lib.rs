@@ -1,5 +1,6 @@
 #[macro_use]
 pub mod macros;
+pub mod concepts;
 pub mod config;
 pub mod discovery;
 pub mod evolution;
