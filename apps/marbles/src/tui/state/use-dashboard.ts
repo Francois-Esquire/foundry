@@ -348,6 +348,7 @@ export function useDashboard({
       snapshot,
       stream: actions?.stream,
       tab: state.tab,
+      toolOutputs: actions?.toolOutputs,
     };
   }
 
