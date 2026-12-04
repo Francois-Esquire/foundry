@@ -6,9 +6,11 @@ import {
 } from "@foundry/scheduling";
 import { Effect, Layer, Logger } from "effect";
 import type { Launched } from "~/lib/runs";
+import type { Launch } from "~/lib/runs/launch";
 import type { ScheduledEngine } from "~/lib/schedule";
 import {
   outcomeOf,
+  pendingMonitorLaunch,
   pendingOf,
   startPending,
   startScheduled,
@@ -159,7 +161,18 @@ export class ScheduleDispatcher {
     this.#followed.set(started.id, followed);
     const done = (async () => {
       try {
-        const launch = pendingOf(schedule, await started.result);
+        let launch: Launch | undefined;
+        try {
+          launch = pendingOf(schedule, await started.result);
+        } catch (error) {
+          followed.failed = true;
+          this.#options.print(
+            `[schedule] ${schedule.key} failed: ${String(error)}`
+          );
+          if (schedule.kind === "monitor" && !this.#stopping.signal.aborted) {
+            launch = await pendingMonitorLaunch(this.#engine, schedule.key);
+          }
+        }
         if (launch !== undefined && !this.#stopping.signal.aborted) {
           const target = await startPending(this.#engine, schedule.key, launch);
           this.#track(target.id, target.result);
@@ -169,25 +182,6 @@ export class ScheduleDispatcher {
         this.#options.print(
           `[schedule] ${schedule.key} failed: ${String(error)}`
         );
-        if (schedule.kind === "monitor" && !this.#stopping.signal.aborted) {
-          try {
-            const pending = (
-              await this.#engine.triggers.monitorState(schedule.key)
-            )?.pending;
-            if (pending !== undefined && !this.#stopping.signal.aborted) {
-              const target = await startPending(
-                this.#engine,
-                schedule.key,
-                pending
-              );
-              this.#track(target.id, target.result);
-            }
-          } catch (launchError) {
-            this.#options.print(
-              `[schedule] ${schedule.key} failed: ${String(launchError)}`
-            );
-          }
-        }
       } finally {
         followed.ended = true;
       }

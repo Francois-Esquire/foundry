@@ -357,11 +357,11 @@ export const docsWatch = monitor("docs/**/*.md")
 export const apiWatch = monitor("https://status.example.com/health")
   .name("api-health")
   .request(async () => ({ headers: { Authorization: `Bearer ${process.env.TOKEN}` } }))
-  .strict()
+  .strict() // omit .strict() if .do() should still inspect 4xx/5xx responses
   .retries(3)
   .every("5m")
   .do(({ change, response }) => {
-    if (change.kind === "http" && response?.status !== 200) {
+    if (change.kind === "http" && response?.ok) {
       return deploy({}, { env: "staging" });
     }
   });

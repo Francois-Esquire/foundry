@@ -52,6 +52,7 @@ import type { RecordedScope } from "~/lib/runs/scope";
 import type { RunStore, StoredScope } from "~/lib/runs/store";
 import type {
   MonitorFailure,
+  MonitorFailureStage,
   MonitorState,
   TriggerStore,
 } from "~/lib/schedule/store";
@@ -671,6 +672,10 @@ class ManagedTriggerStore implements TriggerStore {
           scope: workspaceId,
         })
     );
+  }
+
+  clearMonitorFailure(key: string, stage?: MonitorFailureStage): Promise<void> {
+    return this.#run((store) => store.clearMonitorFailure(key, stage));
   }
 
   clearPendingLaunch(key: string): Promise<void> {

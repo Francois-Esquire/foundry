@@ -342,11 +342,15 @@ async function nextDues(
 }
 
 async function monitorFailures(
-  engine: Engine
+  engine: Engine,
+  read: (error?: unknown) => void
 ): Promise<ReadonlyMap<string, MonitorFailure>> {
   try {
-    return await engine.triggers.monitorFailures();
-  } catch {
+    const failures = await engine.triggers.monitorFailures();
+    read();
+    return failures;
+  } catch (error) {
+    read(error);
     return new Map();
   }
 }
@@ -381,6 +385,18 @@ function hosted(
     const line = `[usage] could not be read: ${String(error)}`;
     if (line !== usageFailure) {
       usageFailure = line;
+      diagnostics.add(line, "error");
+    }
+  };
+  let monitorReadFailure: string | undefined;
+  const monitorFailuresRead = (error?: unknown): void => {
+    if (error === undefined) {
+      monitorReadFailure = undefined;
+      return;
+    }
+    const line = `[monitors] failures could not be read: ${String(error)}`;
+    if (line !== monitorReadFailure) {
+      monitorReadFailure = line;
       diagnostics.add(line, "error");
     }
   };
@@ -463,7 +479,7 @@ function hosted(
     config,
     configPath,
     async describe(): Promise<WorkspaceConfig> {
-      const failures = await monitorFailures(engine);
+      const failures = await monitorFailures(engine, monitorFailuresRead);
       const monitors = [...catalog.monitors.values()].map(
         ({ key, label, source, trigger }) => {
           const failure = failures.get(key);
@@ -553,7 +569,7 @@ function hosted(
         diagnostics: diagnostics.entries,
         feed: entries,
         live: work,
-        monitorFailures: await monitorFailures(engine),
+        monitorFailures: await monitorFailures(engine, monitorFailuresRead),
         monitors: engine.monitors(),
         nextDue: await nextDues(engine),
         now,

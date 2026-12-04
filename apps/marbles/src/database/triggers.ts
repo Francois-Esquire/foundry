@@ -7,7 +7,7 @@ import type {
 } from "@foundry/scheduling";
 import type { ScheduleStoreService } from "@foundry/scheduling/store";
 import { makeSqliteScheduleStore } from "@foundry/scheduling/store/sqlite";
-import { and, eq, isNotNull } from "drizzle-orm";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { asBusy } from "~/database/busy";
 import { readExecution } from "~/database/executions";
 import { marblesMonitorStates } from "~/database/tables";
@@ -20,6 +20,7 @@ import { outcomeOf, scheduledTarget } from "~/lib/schedule";
 import { refusedAt } from "~/lib/schedule/dispatch";
 import type {
   MonitorFailure,
+  MonitorFailureStage,
   MonitorState,
   TriggerStore,
 } from "~/lib/schedule/store";
@@ -51,6 +52,22 @@ export class DatabaseTriggerStore implements TriggerStore {
       }),
       (call) => this.#call(call)
     );
+  }
+
+  clearMonitorFailure(key: string, stage?: MonitorFailureStage): Promise<void> {
+    return this.#call(async () => {
+      const match =
+        stage === undefined
+          ? this.#monitorKey(key)
+          : and(
+              this.#monitorKey(key),
+              sql`json_valid(${marblesMonitorStates.failure}) and json_extract(${marblesMonitorStates.failure}, '$.stage') = ${stage}`
+            );
+      await this.#database
+        .update(marblesMonitorStates)
+        .set({ failure: null })
+        .where(match);
+    });
   }
 
   clearPendingLaunch(key: string): Promise<void> {
@@ -90,9 +107,9 @@ export class DatabaseTriggerStore implements TriggerStore {
         );
       const failures = new Map<string, MonitorFailure>();
       for (const row of rows) {
-        const parsed = monitorFailureSchema.safeParse(row.failure);
-        if (parsed.success) {
-          failures.set(row.key, parsed.data);
+        const parsed = parsedMonitorFailure(row.failure);
+        if (parsed !== undefined) {
+          failures.set(row.key, parsed);
         }
       }
       return failures;
@@ -174,9 +191,17 @@ type MonitorRow = Pick<
   "failure" | "observed" | "pending"
 >;
 
+function parsedMonitorFailure(raw: unknown): MonitorFailure | undefined {
+  if (raw === null || raw === undefined) {
+    return undefined;
+  }
+  const parsed = monitorFailureSchema.safeParse(raw);
+  return parsed.success ? parsed.data : undefined;
+}
+
 function monitorStateOf(row: MonitorRow): MonitorState {
-  const { failure, observed, pending } = monitorStateSchema.parse({
-    ...(row.failure === null ? {} : { failure: row.failure }),
+  const failure = parsedMonitorFailure(row.failure);
+  const { observed, pending } = monitorStateSchema.parse({
     observed: row.observed,
     ...(row.pending === null ? {} : { pending: row.pending }),
   });
@@ -284,11 +309,8 @@ async function monitorStatesForScope(
   );
   const failures = new Map(
     monitors.flatMap((row) => {
-      if (row.failure === null) {
-        return [];
-      }
-      const parsed = monitorFailureSchema.safeParse(row.failure);
-      return parsed.success ? [[row.key, parsed.data] as const] : [];
+      const parsed = parsedMonitorFailure(row.failure);
+      return parsed === undefined ? [] : [[row.key, parsed] as const];
     })
   );
   return { failures, pending };

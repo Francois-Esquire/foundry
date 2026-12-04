@@ -13,6 +13,7 @@ import type { Launch } from "~/lib/runs/launch";
 import { storableJson } from "~/lib/shared/json-data";
 
 export interface TriggerStore {
+  clearMonitorFailure(key: string, stage?: MonitorFailureStage): Promise<void>;
   clearPendingLaunch(key: string): Promise<void>;
   close(): Promise<void>;
   forgetMonitor(key: string): Promise<void>;
@@ -133,6 +134,22 @@ export class MemoryTriggerStore implements TriggerStore {
     Effect.runSync(makeMemoryScheduleStore),
     (call) => this.#gate.run(call)
   );
+
+  clearMonitorFailure(key: string, stage?: MonitorFailureStage): Promise<void> {
+    return this.#gate.run(async () => {
+      const state = this.#monitors.get(key);
+      if (
+        state?.failure === undefined ||
+        (stage !== undefined && state.failure.stage !== stage)
+      ) {
+        return;
+      }
+      this.#monitors.set(key, {
+        observed: state.observed,
+        ...(state.pending === undefined ? {} : { pending: state.pending }),
+      });
+    });
+  }
 
   clearPendingLaunch(key: string): Promise<void> {
     return this.#gate.run(async () => {

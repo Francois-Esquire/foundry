@@ -214,6 +214,13 @@ export function pendingOf(
     : undefined;
 }
 
+export async function pendingMonitorLaunch(
+  engine: ScheduledEngine,
+  key: string
+): Promise<Launch | undefined> {
+  return (await engine.triggers.monitorState(key))?.pending;
+}
+
 export async function startPending(
   engine: ScheduledEngine,
   key: string,
@@ -234,11 +241,12 @@ export async function startPending(
     await recordMonitorFailure(engine.triggers, key, "launch", error);
     throw error;
   }
-  const kept = await engine.triggers.monitorState(key);
-  if (kept?.failure?.stage === "launch") {
-    await engine.triggers.saveMonitorState(key, { observed: kept.observed });
-  } else {
+  try {
     await engine.triggers.clearPendingLaunch(key);
+    await engine.triggers.clearMonitorFailure(key, "launch");
+  } catch (error) {
+    started.result.catch(() => undefined);
+    throw error;
   }
   return started;
 }
@@ -250,24 +258,34 @@ export async function rollSchedule(
 ): Promise<{ readonly value: unknown }> {
   print(`[schedule] ${schedule.key} → ${schedule.workflow}`);
   let detected: unknown;
+  let detectorError: unknown;
+  let failed = false;
+  let launch: Launch | undefined;
   try {
     detected = await (await startScheduled(engine, schedule)).result;
+    launch = pendingOf(schedule, detected);
   } catch (error) {
+    failed = true;
+    detectorError = error;
     if (schedule.kind === "monitor") {
-      const pending = (await engine.triggers.monitorState(schedule.key))
-        ?.pending;
-      if (pending !== undefined) {
-        try {
-          const started = await startPending(engine, schedule.key, pending);
-          await started.result.catch(() => undefined);
-        } catch (launchError) {
-          print(`[schedule] ${schedule.key} failed: ${String(launchError)}`);
-        }
+      try {
+        launch = await pendingMonitorLaunch(engine, schedule.key);
+      } catch (readError) {
+        print(`[schedule] ${schedule.key} failed: ${String(readError)}`);
       }
     }
-    throw error;
   }
-  const launch = pendingOf(schedule, detected);
+  if (failed) {
+    if (launch !== undefined) {
+      try {
+        const started = await startPending(engine, schedule.key, launch);
+        await started.result.catch(() => undefined);
+      } catch (launchError) {
+        print(`[schedule] ${schedule.key} failed: ${String(launchError)}`);
+      }
+    }
+    throw detectorError;
+  }
   if (launch === undefined) {
     return { value: detected };
   }

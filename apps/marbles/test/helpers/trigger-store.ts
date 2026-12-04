@@ -160,6 +160,25 @@ export function describeTriggerStore(
           ["with-pending", second],
         ])
       );
+
+      await triggers.clearMonitorFailure("with-pending", "handler");
+      expect(await triggers.monitorState("with-pending")).toEqual({
+        failure: second,
+        observed: { files: { "a.md": "hash" } },
+        pending: { input: { task: "a" }, workflow: "ship" },
+      });
+
+      await triggers.clearMonitorFailure("with-pending", "poll");
+      expect(await triggers.monitorState("with-pending")).toEqual({
+        observed: { files: { "a.md": "hash" } },
+        pending: { input: { task: "a" }, workflow: "ship" },
+      });
+
+      await triggers.clearMonitorFailure("fresh");
+      await triggers.clearMonitorFailure("never-seen", "poll");
+      expect(await triggers.monitorState("fresh")).toEqual({ observed: {} });
+      expect(await triggers.monitorState("never-seen")).toBeUndefined();
+      expect(await triggers.monitorFailures()).toEqual(new Map());
     });
 
     it("forgets what a monitor kept under a key", async () => {
@@ -216,6 +235,7 @@ export function describeTriggerStore(
       await triggers.close();
       await expect(triggers.monitorState("m")).rejects.toThrow();
       await expect(triggers.monitorFailures()).rejects.toThrow();
+      await expect(triggers.clearMonitorFailure("m")).rejects.toThrow();
       await expect(
         triggers.saveMonitorFailure("m", {
           count: 1,
