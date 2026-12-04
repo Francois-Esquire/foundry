@@ -310,6 +310,7 @@ export async function resolveBinding(
     readonly access: "read" | "write";
     readonly expectedContentId?: ContentId;
     readonly refresh?: boolean;
+    readonly reuseInvocationClaim?: boolean;
     readonly signal?: AbortSignal;
   }
 ): Promise<ResolvedBinding> {
@@ -320,7 +321,7 @@ export async function resolveBinding(
       capability: ARTIFACT_CAPABILITIES.binding,
       digest: bindingOnly(ARTIFACT_CAPABILITIES.binding).resolve(null).digest,
     },
-    `${invocationId}:binding`,
+    options.reuseInvocationClaim ? invocationId : `${invocationId}:binding`,
     options.signal
   );
   try {

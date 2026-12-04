@@ -1,7 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ChangeEvent, useCallback, useEffect, useState } from "react";
+import {
+  type ChangeEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { worksApi } from "~/app/api/client";
+import { ApprovalDock } from "~/app/approvals/approval-dock";
+import { useOptionalApprovals } from "~/app/approvals/approvals";
 import { Button } from "~/app/components/button";
 import {
   guardsEditorFrame,
@@ -122,10 +130,21 @@ function ModuleAppSession() {
   const view =
     app?.views.find((candidate) => candidate.id === viewId) ?? app?.views[0];
   const [frame, setFrame] = useState<HTMLIFrameElement | null>(null);
+  const approvals = useOptionalApprovals();
+  const pendingApprovals = useMemo(
+    () => (approvals && moduleId ? approvals.pendingFor(moduleId) : []),
+    [approvals, moduleId]
+  );
+  const waitingCapabilities = useMemo(
+    () => pendingApprovals.map((request) => request.capability),
+    [pendingApprovals]
+  );
+  const hasPendingApproval = pendingApprovals.length > 0;
   const editorState = useEditorFrameState(frame, {
     binding,
     origin: app?.origin ?? "",
     view: view?.id ?? "",
+    waitingCapabilities,
   });
   const guarded = guardsEditorFrame(editorState);
   const pinsRuntime = guarded || binding !== null;
@@ -193,20 +212,31 @@ function ModuleAppSession() {
         </div>
       ) : null}
       {app && view && (
-        <iframe
-          className="min-h-0 w-full flex-1 bg-white"
-          key={`${app.origin}:${view.id}`}
-          ref={setFrame}
-          sandbox="allow-scripts allow-same-origin allow-forms"
-          src={viewUrl(app.origin, view.path, binding)}
-          title={view.title ?? details.data?.name ?? "Module app"}
-        />
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <iframe
+            className="min-h-0 w-full flex-1 bg-white"
+            inert={hasPendingApproval}
+            key={`${app.origin}:${view.id}`}
+            ref={setFrame}
+            sandbox="allow-scripts allow-same-origin allow-forms"
+            src={viewUrl(app.origin, view.path, binding)}
+            title={view.title ?? details.data?.name ?? "Module app"}
+          />
+          {hasPendingApproval && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-auto absolute inset-0 z-10 bg-background/40 backdrop-blur-[1px]"
+              data-testid="approval-iframe-shield"
+            />
+          )}
+        </div>
       )}
       {!(error || app) && (
         <p className="m-auto p-6 text-muted-foreground text-sm" role="status">
           {statusOf(state)}
         </p>
       )}
+      <ApprovalDock moduleId={moduleId} />
     </div>
   );
 }

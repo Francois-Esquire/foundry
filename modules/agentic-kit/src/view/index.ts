@@ -1,0 +1,36 @@
+// biome-ignore lint/performance/noBarrelFile: Declared package subpath entry point (./view).
+export {
+  type EditorStateHandle,
+  type EditorStateOptions,
+  editorState,
+  type UseEditorStateOptions,
+  useEditorState,
+} from "./editor-state";
+export { serverSentEvents } from "./events";
+export {
+  type AgentCancelInput,
+  type AgentCancelResult,
+  type AgentRunInput,
+  type AgentRunResult,
+  type AgentRunStatus,
+  type AgentStreamEvent,
+  type AiStreamEvent,
+  type AiStreamInput,
+  type AiUsage,
+  callArtifact,
+  cancelAgent,
+  createModuleGatewayClient,
+  defaultGatewayClient,
+  type FetchLike,
+  GatewayRelayError,
+  type ModuleGatewayClient,
+  type ModuleGatewayClientOptions,
+  runAgent,
+  streamAgent,
+  streamAi,
+  type ThemeAppearance,
+  type ThemeMode,
+  type ThemeSnapshot,
+  watchArtifact,
+  watchTheme,
+} from "./gateway";

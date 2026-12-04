@@ -2,9 +2,20 @@ import path from "node:path";
 import { type ArtifactId, Artifacts, type ContentId } from "@foundry/artifacts";
 import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import { toTimestamp } from "@foundry/lib/time";
-import { ModuleSettingsError, runtimeInstanceIdSchema } from "@foundry/modules";
+import {
+  MODULE_HOST_PRINCIPAL,
+  ModuleSettingsError,
+  moduleCapabilityScope,
+  moduleInstallationPrincipal,
+  runtimeInstanceIdSchema,
+} from "@foundry/modules";
 import type { ModuleRuntimeIdentity } from "@foundry/modules/gateway";
 import { describe, expect, it, vi } from "vitest";
+import {
+  ARTIFACT_CAPABILITIES,
+  bindingOnly,
+  createPolicy,
+} from "~/main/artifacts/gateway/contract";
 import { MemoryArtifactReceiptStore } from "~/main/artifacts/gateway/receipts";
 import { WorksArtifacts } from "~/main/artifacts/service";
 import { openWorksArtifacts } from "~/main/artifacts/store";
@@ -1114,6 +1125,119 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
 
       await singleApp.session.return();
       await multiApp.session.return();
+    } finally {
+      await env.sessions.shutdown();
+    }
+  });
+
+  it("admits works.artifacts.create and works.artifacts.save through ModuleGatewayRuntimeDispatcher with a single Allow-once grant and denies a second invocation", async () => {
+    const dir = await tempDir("works-artifact-once-");
+    const { env, startApp, userArtifacts } =
+      await createBoundArtifactHarness(dir);
+
+    try {
+      const { client, installationId, session } = await startApp(
+        "One-Use Artifact App",
+        ["works.editors.binding", "works.artifacts.read"]
+      );
+      const principal = moduleInstallationPrincipal(installationId);
+
+      // Issue a one-use grant for works.artifacts.create
+      const createPending = await env.modules.authorization.request({
+        holder: { kind: "exact", principal },
+        reason: "Create one companion document",
+        requestedBy: principal,
+        scope: moduleCapabilityScope({
+          capability: ARTIFACT_CAPABILITIES.create,
+          constraintsDigest: createPolicy.resolve({
+            maxBytes: 1024,
+            mimeTypes: [
+              "text/markdown",
+              "application/vnd.foundry.workbook+json",
+            ],
+          }).digest,
+          version: 1,
+        }),
+      });
+      await env.modules.authorization.approve(createPending.id, {
+        approver: MODULE_HOST_PRINCIPAL,
+        rootAuthority: true,
+        usesRemaining: 1,
+      });
+
+      const created = await client.call<CreatedArtifactResponse>("create", {
+        content: "# Created once",
+        mime: "text/markdown",
+        name: "Once Note",
+        path: "once.md",
+        request: "once-create-1",
+      });
+      expect(created.retried, "first once-approved create succeeds").toBe(
+        false
+      );
+      expect(created.binding, "write binding opened on create").toBeTruthy();
+
+      await expect(
+        client.call("create", {
+          content: "# Second create",
+          mime: "text/markdown",
+          name: "Twice Note",
+          path: "twice.md",
+          request: "once-create-2",
+        }),
+        "second independent create is denied after Allow-once grant is exhausted"
+      ).rejects.toMatchObject({ code: "unauthorized" });
+
+      // Issue a one-use grant for works.artifacts.save
+      const savePending = await env.modules.authorization.request({
+        holder: { kind: "exact", principal },
+        reason: "Save one edit",
+        requestedBy: principal,
+        scope: moduleCapabilityScope({
+          capability: ARTIFACT_CAPABILITIES.save,
+          constraintsDigest: bindingOnly(ARTIFACT_CAPABILITIES.save).resolve(
+            null
+          ).digest,
+          version: 1,
+        }),
+      });
+      await env.modules.authorization.approve(savePending.id, {
+        approver: MODULE_HOST_PRINCIPAL,
+        rootAuthority: true,
+        usesRemaining: 1,
+      });
+
+      const saved = await client.call<{
+        readonly digest: string;
+        readonly kind: string;
+      }>("save", {
+        binding: created.binding,
+        expectedDigest: created.digest,
+        request: "once-save-1",
+        text: "# Updated once",
+      });
+      expect(saved.kind, "first once-approved save succeeds").toBe("saved");
+
+      const persisted = await userArtifacts.readFile(
+        created.contentId,
+        "once.md"
+      );
+      expect(
+        new TextDecoder().decode(persisted?.blob),
+        "saved text written to artifact"
+      ).toBe("# Updated once");
+
+      await expect(
+        client.call("save", {
+          binding: created.binding,
+          expectedDigest: saved.digest,
+          request: "once-save-2",
+          text: "# Updated twice",
+        }),
+        "second independent save is denied after Allow-once grant is exhausted"
+      ).rejects.toMatchObject({ code: "unauthorized" });
+
+      await session.return();
     } finally {
       await env.sessions.shutdown();
     }

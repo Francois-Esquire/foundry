@@ -151,6 +151,7 @@ function bindingCapability(host: ArtifactCapabilityHost): WorksCapability {
         {
           access: "read",
           refresh: Boolean(request.refresh),
+          reuseInvocationClaim: true,
           signal,
         }
       );
@@ -193,7 +194,7 @@ function readCapability(host: ArtifactCapabilityHost): WorksCapability {
         host.modules,
         principal,
         { capability, digest },
-        `${invocationId}:read`,
+        invocationId,
         signal
       );
       try {
@@ -424,7 +425,7 @@ function listCapability(host: ArtifactCapabilityHost): WorksCapability {
         host.modules,
         principal,
         { capability, digest },
-        `${invocationId}:list`,
+        invocationId,
         signal
       );
       try {

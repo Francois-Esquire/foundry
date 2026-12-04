@@ -90,7 +90,7 @@ describe("ApprovalPrompt", () => {
       }),
     });
 
-    await screen.findByRole("region", {
+    const region = await screen.findByRole("region", {
       name: "Capability approval request",
     });
     expect(
@@ -102,12 +102,22 @@ describe("ApprovalPrompt", () => {
       expect(screen.getByText("1 of 2")).toBeDefined();
     });
 
+    // Clickjacking guard: blind click before pointer movement or keyboard navigation lands harmlessly
+    expect(region.getAttribute("data-armed")).toBe("false");
+    fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
+    expect((await host.modules.authorization.getGrant(first.id))?.state).toBe(
+      "pending"
+    );
+
+    fireEvent.pointerMove(region);
+    expect(region.getAttribute("data-armed")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
 
     await waitFor(() => {
       expect(screen.getByText("works.desktop.clipboard.read@1")).toBeDefined();
     });
     expect(screen.queryByText("1 of 2")).toBeNull();
+    expect(region.getAttribute("data-armed")).toBe("false");
     expect(await host.modules.authorization.getGrant(first.id)).toMatchObject({
       state: "active",
       usesRemaining: 1,
@@ -138,6 +148,7 @@ describe("ApprovalPrompt", () => {
       return originalResolve(input);
     });
 
+    fireEvent.pointerMove(region);
     fireEvent.click(screen.getByRole("button", { name: "Deny" }));
     await waitFor(() => {
       expect(screen.getByRole("alert").textContent).toBe("Temporary conflict");
@@ -149,11 +160,16 @@ describe("ApprovalPrompt", () => {
       expect(screen.getByText("works.desktop.clipboard.write@1")).toBeDefined();
     });
     expect(screen.queryByRole("alert")).toBeNull();
+    expect(region.getAttribute("data-armed")).toBe("false");
     expect((await host.modules.authorization.getGrant(second.id))?.state).toBe(
       "denied"
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+    // Keyboard navigation arms the next request immediately
+    const denyButton = screen.getByRole("button", { name: "Deny" });
+    fireEvent.focus(denyButton);
+    expect(region.getAttribute("data-armed")).toBe("true");
+    fireEvent.click(denyButton);
 
     await waitFor(() => {
       expect(
