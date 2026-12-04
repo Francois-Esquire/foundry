@@ -117,6 +117,51 @@ export function describeTriggerStore(
       });
     });
 
+    it("records a monitor failure without disturbing observed state or a pending launch, and lists failures in bulk", async () => {
+      const triggers = await store();
+      expect(await triggers.monitorFailures()).toEqual(new Map());
+
+      const first = {
+        count: 1,
+        error: "HTTP 503 from https://example.test",
+        since: "2026-11-01T00:00:00.000Z",
+        stage: "poll" as const,
+      };
+      await triggers.saveMonitorFailure("fresh", first);
+      expect(await triggers.monitorState("fresh")).toEqual({
+        failure: first,
+        observed: {},
+      });
+
+      await triggers.saveMonitorState("with-pending", {
+        observed: { files: { "a.md": "hash" } },
+        pending: { input: { task: "a" }, workflow: "ship" },
+      });
+      await triggers.saveMonitorState("healthy", {
+        observed: { files: { "b.md": "hash" } },
+      });
+
+      const second = {
+        count: 2,
+        error: "timeout",
+        since: "2026-11-01T00:05:00.000Z",
+        stage: "poll" as const,
+      };
+      await triggers.saveMonitorFailure("with-pending", second);
+      expect(await triggers.monitorState("with-pending")).toEqual({
+        failure: second,
+        observed: { files: { "a.md": "hash" } },
+        pending: { input: { task: "a" }, workflow: "ship" },
+      });
+
+      expect(await triggers.monitorFailures()).toEqual(
+        new Map([
+          ["fresh", first],
+          ["with-pending", second],
+        ])
+      );
+    });
+
     it("forgets what a monitor kept under a key", async () => {
       const triggers = await store();
       await triggers.saveMonitorState("m", {
@@ -170,6 +215,15 @@ export function describeTriggerStore(
       const triggers = await store();
       await triggers.close();
       await expect(triggers.monitorState("m")).rejects.toThrow();
+      await expect(triggers.monitorFailures()).rejects.toThrow();
+      await expect(
+        triggers.saveMonitorFailure("m", {
+          count: 1,
+          error: "boom",
+          since: "2026-11-01T00:00:00.000Z",
+          stage: "poll",
+        })
+      ).rejects.toThrow();
       await expect(triggers.forgetMonitor("m")).rejects.toThrow();
       await expect(triggers.schedules()).rejects.toThrow();
     });

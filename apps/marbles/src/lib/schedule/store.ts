@@ -16,7 +16,9 @@ export interface TriggerStore {
   clearPendingLaunch(key: string): Promise<void>;
   close(): Promise<void>;
   forgetMonitor(key: string): Promise<void>;
+  monitorFailures(): Promise<ReadonlyMap<string, MonitorFailure>>;
   monitorState(key: string): Promise<MonitorState | undefined>;
+  saveMonitorFailure(key: string, failure: MonitorFailure): Promise<void>;
   saveMonitorState(key: string, state: MonitorState): Promise<void>;
   schedules(): Promise<ScheduleStoreService>;
 }
@@ -154,10 +156,36 @@ export class MemoryTriggerStore implements TriggerStore {
     });
   }
 
+  monitorFailures(): Promise<ReadonlyMap<string, MonitorFailure>> {
+    return this.#gate.run(() => {
+      const failures = new Map<string, MonitorFailure>();
+      for (const [key, state] of this.#monitors) {
+        if (state.failure !== undefined) {
+          failures.set(key, structuredClone(state.failure));
+        }
+      }
+      return Promise.resolve(failures);
+    });
+  }
+
   monitorState(key: string): Promise<MonitorState | undefined> {
     return this.#gate.run(() =>
       Promise.resolve(structuredClone(this.#monitors.get(key)))
     );
+  }
+
+  saveMonitorFailure(key: string, failure: MonitorFailure): Promise<void> {
+    return this.#gate.run(async () => {
+      const parsed = monitorFailureSchema.parse(failure);
+      const existing = this.#monitors.get(key);
+      this.#monitors.set(key, {
+        failure: parsed,
+        observed: existing?.observed ?? {},
+        ...(existing?.pending === undefined
+          ? {}
+          : { pending: existing.pending }),
+      });
+    });
   }
 
   saveMonitorState(key: string, state: MonitorState): Promise<void> {

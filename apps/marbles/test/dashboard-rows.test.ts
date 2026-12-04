@@ -91,6 +91,26 @@ describe("triggerRows", () => {
         "poll failed since 2026-09-10T01:15:00.000Z: HTTP 503 from https://example.test",
       status: { label: "failed", tone: "error" },
     });
+
+    const [sanitized] = triggerRows([
+      {
+        description: "http https://example.test",
+        failure: {
+          count: 1,
+          error: "HTTP 503 \u001b[31mDown\u001b[0m\r\nnow",
+          since: "2026-09-10T01:15:00.000Z",
+          stage: "poll",
+        },
+        id: "health",
+        kind: "monitor",
+        name: "https://example.test",
+        status: "failed",
+        targetId: "health",
+      },
+    ]);
+    expect(sanitized?.detail).toBe(
+      "poll failed since 2026-09-10T01:15:00.000Z: HTTP 503 Down now"
+    );
   });
 });
 

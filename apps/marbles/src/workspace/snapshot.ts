@@ -362,6 +362,13 @@ export interface SnapshotOptions {
   readonly workspaceId?: string;
 }
 
+function monitorFailureOf(
+  schedule: Schedule,
+  failures: ReadonlyMap<string, MonitorFailure> | undefined
+): MonitorFailure | undefined {
+  return schedule.kind === "monitor" ? failures?.get(schedule.key) : undefined;
+}
+
 export function dashboardSnapshot(
   records: readonly RunRecord[],
   options: SnapshotOptions
@@ -438,7 +445,7 @@ export function dashboardSnapshot(
     const active = sorted.some(
       (run) => run.extensions.triggerId === schedule.key && isActive(run.status)
     );
-    const failure = options.monitorFailures?.get(schedule.key);
+    const failure = monitorFailureOf(schedule, options.monitorFailures);
     let status: TriggerSnapshot["status"] =
       schedule.kind === "monitor" ? "watching" : "waiting";
     if (latest?.status === "failed" || failure !== undefined) {

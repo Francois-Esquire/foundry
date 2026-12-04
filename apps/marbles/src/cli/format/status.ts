@@ -1,3 +1,4 @@
+import { sanitizeTerminalText } from "~/lib/shared/terminal-text";
 import type { StatusReport, WorkspaceStatus } from "~/process/status";
 
 export function workspaceLines(workspace: WorkspaceStatus): string[] {
@@ -16,7 +17,7 @@ export function workspaceLines(workspace: WorkspaceStatus): string[] {
       ...(schedule.failure === undefined
         ? []
         : [
-            `  ${schedule.failure.stage} failed since ${schedule.failure.since}: ${schedule.failure.error}`,
+            `  ${schedule.failure.stage} failed since ${schedule.failure.since}: ${sanitizeTerminalText(schedule.failure.error)}`,
           ]),
     ]),
     ...(workspace.schedules.length === 0 ? ["none recorded"] : []),

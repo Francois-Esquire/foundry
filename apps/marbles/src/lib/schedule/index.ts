@@ -249,7 +249,24 @@ export async function rollSchedule(
   { print }: { readonly print: (line: string) => void }
 ): Promise<{ readonly value: unknown }> {
   print(`[schedule] ${schedule.key} → ${schedule.workflow}`);
-  const detected = await (await startScheduled(engine, schedule)).result;
+  let detected: unknown;
+  try {
+    detected = await (await startScheduled(engine, schedule)).result;
+  } catch (error) {
+    if (schedule.kind === "monitor") {
+      const pending = (await engine.triggers.monitorState(schedule.key))
+        ?.pending;
+      if (pending !== undefined) {
+        try {
+          const started = await startPending(engine, schedule.key, pending);
+          await started.result.catch(() => undefined);
+        } catch (launchError) {
+          print(`[schedule] ${schedule.key} failed: ${String(launchError)}`);
+        }
+      }
+    }
+    throw error;
+  }
   const launch = pendingOf(schedule, detected);
   if (launch === undefined) {
     return { value: detected };

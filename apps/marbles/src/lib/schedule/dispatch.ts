@@ -169,6 +169,25 @@ export class ScheduleDispatcher {
         this.#options.print(
           `[schedule] ${schedule.key} failed: ${String(error)}`
         );
+        if (schedule.kind === "monitor" && !this.#stopping.signal.aborted) {
+          try {
+            const pending = (
+              await this.#engine.triggers.monitorState(schedule.key)
+            )?.pending;
+            if (pending !== undefined && !this.#stopping.signal.aborted) {
+              const target = await startPending(
+                this.#engine,
+                schedule.key,
+                pending
+              );
+              this.#track(target.id, target.result);
+            }
+          } catch (launchError) {
+            this.#options.print(
+              `[schedule] ${schedule.key} failed: ${String(launchError)}`
+            );
+          }
+        }
       } finally {
         followed.ended = true;
       }

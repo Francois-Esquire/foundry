@@ -10,7 +10,6 @@ import type { FeedReader } from "~/lib/feed/read";
 import { runStoreEffect } from "~/lib/runs/records";
 import { rollSchedule } from "~/lib/schedule";
 import type { MonitorFailure } from "~/lib/schedule/store";
-import type { Schedule } from "~/lib/schedule/triggers";
 import type { UsageRecords } from "~/lib/usage";
 import type {
   DispatchInfo,
@@ -343,24 +342,13 @@ async function nextDues(
 }
 
 async function monitorFailures(
-  engine: Engine,
-  schedules: readonly Schedule[]
+  engine: Engine
 ): Promise<ReadonlyMap<string, MonitorFailure>> {
-  const failures = new Map<string, MonitorFailure>();
   try {
-    for (const schedule of schedules) {
-      if (schedule.kind !== "monitor") {
-        continue;
-      }
-      const state = await engine.triggers.monitorState(schedule.key);
-      if (state?.failure !== undefined) {
-        failures.set(schedule.key, state.failure);
-      }
-    }
+    return await engine.triggers.monitorFailures();
   } catch {
-    return failures;
+    return new Map();
   }
-  return failures;
 }
 
 function hosted(
@@ -475,21 +463,18 @@ function hosted(
     config,
     configPath,
     async describe(): Promise<WorkspaceConfig> {
-      const monitors = await Promise.all(
-        [...catalog.monitors.values()].map(
-          async ({ key, label, source, trigger }) => {
-            const state = await engine.triggers.monitorState(key);
-            return {
-              ...(state?.failure === undefined
-                ? {}
-                : { failure: state.failure }),
-              key,
-              ...(label === undefined ? {} : { label }),
-              source,
-              trigger,
-            };
-          }
-        )
+      const failures = await monitorFailures(engine);
+      const monitors = [...catalog.monitors.values()].map(
+        ({ key, label, source, trigger }) => {
+          const failure = failures.get(key);
+          return {
+            ...(failure === undefined ? {} : { failure }),
+            key,
+            ...(label === undefined ? {} : { label }),
+            source,
+            trigger,
+          };
+        }
       );
       return {
         agents: [...catalog.agents.entries()].map(
@@ -568,7 +553,7 @@ function hosted(
         diagnostics: diagnostics.entries,
         feed: entries,
         live: work,
-        monitorFailures: await monitorFailures(engine, schedules),
+        monitorFailures: await monitorFailures(engine),
         monitors: engine.monitors(),
         nextDue: await nextDues(engine),
         now,

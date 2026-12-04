@@ -50,7 +50,11 @@ import type { ExecutionStore, Removal } from "~/lib/executions/store";
 import { storedObservation, storedProgress } from "~/lib/executions/store";
 import type { RecordedScope } from "~/lib/runs/scope";
 import type { RunStore, StoredScope } from "~/lib/runs/store";
-import type { MonitorState, TriggerStore } from "~/lib/schedule/store";
+import type {
+  MonitorFailure,
+  MonitorState,
+  TriggerStore,
+} from "~/lib/schedule/store";
 import { gatedScheduleStore } from "~/lib/schedule/store";
 import { inTurn } from "~/lib/shared/in-turn";
 import type { RecordedUsageFact } from "~/lib/usage";
@@ -693,8 +697,16 @@ class ManagedTriggerStore implements TriggerStore {
     return this.#run((store) => store.forgetMonitor(key));
   }
 
+  monitorFailures(): Promise<ReadonlyMap<string, MonitorFailure>> {
+    return this.#run((store) => store.monitorFailures());
+  }
+
   monitorState(key: string): Promise<MonitorState | undefined> {
     return this.#run((store) => store.monitorState(key));
+  }
+
+  saveMonitorFailure(key: string, failure: MonitorFailure): Promise<void> {
+    return this.#run((store) => store.saveMonitorFailure(key, failure));
   }
 
   saveMonitorState(key: string, state: MonitorState): Promise<void> {

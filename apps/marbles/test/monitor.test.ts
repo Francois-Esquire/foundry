@@ -544,7 +544,7 @@ describe("files detector", () => {
     await expect(launch(detect)).rejects.toThrow(WRAP_PATTERN);
   });
 
-  it("records file poll and handler failures and clears poll failures on the next good poll", async () => {
+  it("preserves an unrecovered handler failure across transient poll failures and clears poll failures on the next good poll", async () => {
     const root = temporaryDirectory("marbles-mon-");
     writeFileSync(join(root, "a.md"), "one\n");
     hostIn(root);
@@ -571,15 +571,26 @@ describe("files detector", () => {
 
     rmSync(root, { force: true, recursive: true });
     await expect(detect({})).rejects.toThrow();
-    const second = (await hosted.triggers.monitorState("m"))?.failure;
-    expect(second).toMatchObject({
-      count: 2,
-      since: first?.since,
+    expect((await hosted.triggers.monitorState("m"))?.failure).toEqual(first);
+
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, "a.md"), "one\n");
+    await expect(detect({})).resolves.toEqual({ changed: false });
+    expect((await hosted.triggers.monitorState("m"))?.failure).toEqual(first);
+
+    writeFileSync(join(root, "a.md"), "two\n");
+    await expect(detect({})).resolves.toEqual({ changed: true });
+    expect((await hosted.triggers.monitorState("m"))?.failure).toBeUndefined();
+
+    rmSync(root, { force: true, recursive: true });
+    await expect(detect({})).rejects.toThrow();
+    expect((await hosted.triggers.monitorState("m"))?.failure).toMatchObject({
+      count: 1,
       stage: "poll",
     });
 
     mkdirSync(root, { recursive: true });
-    writeFileSync(join(root, "a.md"), "one\n");
+    writeFileSync(join(root, "a.md"), "two\n");
     await expect(detect({})).resolves.toEqual({ changed: false });
     expect((await hosted.triggers.monitorState("m"))?.failure).toBeUndefined();
   });
@@ -958,11 +969,24 @@ describe("http detector", () => {
     expect((await hosted.triggers.monitorState("r"))?.failure).toBeUndefined();
   });
 
-  it("skips the handler on a bad status when strict, and treats 304 as no change", async () => {
+  it("skips the handler and cancels the response body on a bad status when strict, and treats 304 as no change", async () => {
+    let cancelled = 0;
+    const streaming = (status: number) => () =>
+      new Response(
+        new ReadableStream({
+          cancel() {
+            cancelled += 1;
+          },
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("error body"));
+          },
+        }),
+        { status }
+      );
     const { fetch } = stub([
       json("a"),
-      json("denied", 401),
-      json("down", 503),
+      streaming(401),
+      streaming(503),
       () => new Response(null, { status: 304 }),
       json("a"),
     ]);
@@ -975,6 +999,7 @@ describe("http detector", () => {
     await expect(detect({})).rejects.toThrow(
       "HTTP 401 from https://example.test"
     );
+    expect(cancelled).toBe(1);
     expect(changes).toHaveLength(1);
     const first = (await hosted.triggers.monitorState("r"))?.failure;
     expect(first).toMatchObject({
@@ -985,6 +1010,7 @@ describe("http detector", () => {
     await expect(detect({})).rejects.toThrow(
       "HTTP 503 from https://example.test"
     );
+    expect(cancelled).toBe(2);
     expect(changes).toHaveLength(1);
     expect((await hosted.triggers.monitorState("r"))?.failure).toMatchObject({
       count: 2,
@@ -996,6 +1022,96 @@ describe("http detector", () => {
     expect((await hosted.triggers.monitorState("r"))?.failure).toBeUndefined();
     await expect(detect({})).resolves.toEqual({ changed: false });
     expect(changes).toHaveLength(1);
+  });
+
+  it("preserves a concurrent pending launch when a poll fails", async () => {
+    hostIn("/nowhere");
+    await hosted.triggers.saveMonitorState("r-race", {
+      observed: { hash: "h1" },
+    });
+    const fetchImpl: Fetch = async () => {
+      await hosted.triggers.saveMonitorState("r-race", {
+        observed: { hash: "h2" },
+        pending: { input: { task: "concurrent" }, workflow: "ship" },
+      });
+      throw new Error("network blip");
+    };
+    const detect = detectorIn("r-race", httpSpec(), () => undefined, {
+      fetch: fetchImpl,
+    });
+
+    await expect(detect({})).rejects.toThrow("network blip");
+    expect(await hosted.triggers.monitorState("r-race")).toMatchObject({
+      failure: { count: 1, error: "network blip", stage: "poll" },
+      observed: { hash: "h2" },
+      pending: { input: { task: "concurrent" }, workflow: "ship" },
+    });
+  });
+
+  it("dispatches a launch returned from a non-strict bad-status poll on the same tick", async () => {
+    const root = temporaryDirectory("marbles-mon-");
+    const state = temporaryDirectory("marbles-mon-state-");
+    let status = 503;
+    const server = createServer((_req, res) => {
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify({ status }));
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve)
+    );
+    try {
+      const { port } = server.address() as AddressInfo;
+      const url = `http://127.0.0.1:${String(port)}/health`;
+      const alerts: number[] = [];
+      const alert = step("alert")
+        .input(z.object({ status: z.number() }))
+        .do((input) => {
+          alerts.push(input.status);
+          return input.status;
+        });
+      const watched = monitor(url).do(({ change }) =>
+        change.kind === "http" && change.status >= 400
+          ? alert({}, { status: change.status })
+          : undefined
+      );
+      const collected = Catalog.collect([alert, watched]);
+      hostIn(root, state);
+      const [key] = [...collected.monitors.keys()] as [string];
+      const schedule = declared(collected).schedules.get(key);
+      if (!schedule) {
+        throw new Error("expected the monitor's schedule");
+      }
+      const engine = await startEngine({
+        ...hosted,
+        catalog: collected,
+        print: () => undefined,
+      });
+      try {
+        await expect(
+          rollSchedule(engine, schedule, { print: () => undefined })
+        ).rejects.toThrow("HTTP 503");
+        expect(alerts).toEqual([503]);
+        const afterBad = await hosted.triggers.monitorState(key);
+        expect(afterBad?.pending).toBeUndefined();
+        expect(afterBad?.failure).toMatchObject({
+          count: 1,
+          stage: "poll",
+        });
+
+        status = 200;
+        await expect(
+          rollSchedule(engine, schedule, { print: () => undefined })
+        ).resolves.toEqual({ value: { changed: true } });
+        expect(alerts).toEqual([503]);
+        expect(
+          (await hosted.triggers.monitorState(key))?.failure
+        ).toBeUndefined();
+      } finally {
+        await engine.stop();
+      }
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it("sends the monitor's request, calling a function at every poll", async () => {
@@ -1105,11 +1221,14 @@ describe("http detector", () => {
       clearPendingLaunch: (key) => baseTriggers.clearPendingLaunch(key),
       close: () => baseTriggers.close(),
       forgetMonitor: (key) => baseTriggers.forgetMonitor(key),
+      monitorFailures: () => baseTriggers.monitorFailures(),
       monitorState: async (key) => {
         const kept = await baseTriggers.monitorState(key);
         controller.abort(new Error("poll cancelled during state read"));
         return kept;
       },
+      saveMonitorFailure: (key, failure) =>
+        baseTriggers.saveMonitorFailure(key, failure),
       saveMonitorState: (key, state) =>
         baseTriggers.saveMonitorState(key, state),
       schedules: () => baseTriggers.schedules(),
@@ -1264,6 +1383,12 @@ export const broken = monitor("*.md").name("broken").retries(1).do(() => {
       expect(row?.detail).toBe(
         `handler failed since ${trigger?.failure?.since ?? ""}: handler exploded`
       );
+
+      host.engine.triggers.monitorFailures = () =>
+        Promise.reject(new Error("trigger store unavailable"));
+      const degraded = await host.describe();
+      expect(degraded.monitors).toHaveLength(1);
+      expect(degraded.monitors[0]?.failure).toBeUndefined();
     } finally {
       await host.close();
     }

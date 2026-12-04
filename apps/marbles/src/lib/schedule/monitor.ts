@@ -129,10 +129,11 @@ function nextMonitorFailure(
   stage: MonitorFailureStage,
   error: unknown
 ): MonitorFailure {
+  const continuing = previous?.stage === stage ? previous : undefined;
   return {
-    count: (previous?.count ?? 0) + 1,
+    count: (continuing?.count ?? 0) + 1,
     error: errorMessage(error),
-    since: previous?.since ?? new Date().toISOString(),
+    since: continuing?.since ?? new Date().toISOString(),
     stage,
   };
 }
@@ -144,11 +145,10 @@ export async function recordMonitorFailure(
   error: unknown
 ): Promise<void> {
   const kept = await triggers.monitorState(key);
-  await triggers.saveMonitorState(key, {
-    failure: nextMonitorFailure(kept?.failure, stage, error),
-    observed: kept?.observed ?? {},
-    ...(kept?.pending === undefined ? {} : { pending: kept.pending }),
-  });
+  await triggers.saveMonitorFailure(
+    key,
+    nextMonitorFailure(kept?.failure, stage, error)
+  );
 }
 
 function hostOf(key: string, options: DetectorOptions): MonitorHost {
@@ -225,10 +225,12 @@ async function failPoll(
   log?: Log
 ): Promise<never> {
   writeRunLog("info", `[monitor] ${key} poll failed: ${String(error)}`, log);
-  await triggers.saveMonitorState(key, {
-    failure: nextMonitorFailure(kept?.failure, "poll", error),
-    observed: kept?.observed ?? {},
-  });
+  if (kept?.failure?.stage !== "handler") {
+    await triggers.saveMonitorFailure(
+      key,
+      nextMonitorFailure(kept?.failure, "poll", error)
+    );
+  }
   throw error;
 }
 
@@ -468,6 +470,7 @@ async function observeHttp(
       ? undefined
       : httpStatusError(response, spec.url);
   if (failure !== undefined && options.strict) {
+    await response.body?.cancel().catch(() => undefined);
     throw failure;
   }
   const bytes = new Uint8Array(await response.arrayBuffer());

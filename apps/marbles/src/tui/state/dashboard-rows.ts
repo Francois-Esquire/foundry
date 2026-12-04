@@ -7,6 +7,7 @@ import type {
   WorkspaceDetails,
   WorkspaceRow,
 } from "~/components/blocks/workspaces-panel";
+import { sanitizeTerminalText } from "~/lib/shared/terminal-text";
 import type { WorkspaceSummary } from "~/model/connection";
 import { statusDisplay } from "~/model/run-status";
 import {
@@ -47,7 +48,7 @@ function triggerRowId(trigger: TriggerSnapshot): string {
 
 function triggerDetail(trigger: TriggerSnapshot): string {
   if (trigger.failure !== undefined) {
-    return `${trigger.failure.stage} failed since ${trigger.failure.since}: ${trigger.failure.error}`;
+    return `${trigger.failure.stage} failed since ${trigger.failure.since}: ${sanitizeTerminalText(trigger.failure.error)}`;
   }
   return trigger.next ? `Next: ${trigger.next}` : trigger.description;
 }

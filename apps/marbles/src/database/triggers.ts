@@ -7,7 +7,7 @@ import type {
 } from "@foundry/scheduling";
 import type { ScheduleStoreService } from "@foundry/scheduling/store";
 import { makeSqliteScheduleStore } from "@foundry/scheduling/store/sqlite";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNotNull } from "drizzle-orm";
 import { asBusy } from "~/database/busy";
 import { readExecution } from "~/database/executions";
 import { marblesMonitorStates } from "~/database/tables";
@@ -74,6 +74,31 @@ export class DatabaseTriggerStore implements TriggerStore {
     });
   }
 
+  monitorFailures(): Promise<ReadonlyMap<string, MonitorFailure>> {
+    return this.#call(async () => {
+      const rows = await this.#database
+        .select({
+          failure: marblesMonitorStates.failure,
+          key: marblesMonitorStates.key,
+        })
+        .from(marblesMonitorStates)
+        .where(
+          and(
+            eq(marblesMonitorStates.scope, this.#scope),
+            isNotNull(marblesMonitorStates.failure)
+          )
+        );
+      const failures = new Map<string, MonitorFailure>();
+      for (const row of rows) {
+        const parsed = monitorFailureSchema.safeParse(row.failure);
+        if (parsed.success) {
+          failures.set(row.key, parsed.data);
+        }
+      }
+      return failures;
+    });
+  }
+
   monitorState(key: string): Promise<MonitorState | undefined> {
     return this.#call(async () => {
       const [row] = await this.#database
@@ -85,6 +110,25 @@ export class DatabaseTriggerStore implements TriggerStore {
         .from(marblesMonitorStates)
         .where(this.#monitorKey(key));
       return row === undefined ? undefined : monitorStateOf(row);
+    });
+  }
+
+  saveMonitorFailure(key: string, failure: MonitorFailure): Promise<void> {
+    return this.#call(async () => {
+      const parsed = monitorFailureSchema.parse(failure);
+      await this.#database
+        .insert(marblesMonitorStates)
+        .values({
+          failure: parsed,
+          key,
+          observed: {},
+          pending: null,
+          scope: this.#scope,
+        })
+        .onConflictDoUpdate({
+          set: { failure: parsed },
+          target: [marblesMonitorStates.scope, marblesMonitorStates.key],
+        });
     });
   }
 

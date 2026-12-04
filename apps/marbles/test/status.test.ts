@@ -387,6 +387,27 @@ describe("readStatus", () => {
     expect(lines).toContain(
       "  poll failed since 2026-09-10T01:15:00.000Z: HTTP 503 from https://example.test"
     );
+
+    const dirtyLines = workspace
+      ? workspaceLines({
+          ...workspace,
+          schedules: workspace.schedules.map((entry) =>
+            entry.key === "health"
+              ? {
+                  ...entry,
+                  failure: {
+                    ...failure,
+                    error:
+                      "HTTP 503 \u001b[31mBad\u001b[0m\r\n\u001b]0;pwned\u0007Gateway",
+                  },
+                }
+              : entry
+          ),
+        })
+      : [];
+    expect(dirtyLines).toContain(
+      "  poll failed since 2026-09-10T01:15:00.000Z: HTTP 503 Bad Gateway"
+    );
   });
 });
 
