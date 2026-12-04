@@ -4,6 +4,7 @@ pub mod config;
 pub mod discovery;
 pub mod evolution;
 pub mod hash;
+pub mod internals;
 pub mod lenses;
 pub mod ordering;
 pub mod surface;
