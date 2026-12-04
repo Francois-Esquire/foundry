@@ -1,0 +1,18 @@
+[package]
+name = "spyglass-ts"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+goport_core.workspace = true
+indexmap.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+spyglass-core = { path = "../spyglass-core" }
+
+[lints]
+workspace = true
