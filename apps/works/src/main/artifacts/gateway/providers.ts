@@ -1,4 +1,5 @@
 import { contentIdSchema } from "@foundry/artifacts";
+import { toIsoString } from "@foundry/lib/time";
 import { type InstallationId, MODULE_MIME } from "@foundry/modules";
 import { ModuleGatewayError } from "@foundry/modules/gateway";
 import { authorizeRuntimePermit } from "~/main/gateway/authority";
@@ -10,7 +11,9 @@ import {
 } from "~/main/gateway/provider-kit";
 import {
   ARTIFACT_CAPABILITIES,
+  bindingInput,
   bindingOnly,
+  bindingOutput,
   createInput,
   createOutput,
   createPolicy,
@@ -29,6 +32,7 @@ import {
   type ArtifactCapabilityHost,
   combineAuthorization,
   limitsOf,
+  resolveBinding,
   resolveTarget,
 } from "./host";
 import { listScopedArtifacts } from "./list";
@@ -41,7 +45,7 @@ const WHITESPACE_PATTERN = /[ \t\r\n]+/gu;
 
 function invalidateBindings(host: ArtifactCapabilityHost) {
   return ({ installationId }: { readonly installationId: InstallationId }) => {
-    host.bindings?.invalidate?.(installationId);
+    host.bindings.invalidate(installationId);
   };
 }
 
@@ -128,6 +132,52 @@ function decodeCreateContent(
     );
   }
   return Buffer.from(content, "utf8");
+}
+
+function bindingCapability(host: ArtifactCapabilityHost): WorksCapability {
+  const capability = ARTIFACT_CAPABILITIES.binding;
+  return defineUnary({
+    capability,
+    documentation:
+      "Inspect the Artifact and entry bound to this editor session. Pass `refresh: true` to advance the binding to the Artifact's active Content.",
+    input: bindingInput,
+    async invoke(request, { invocationId, principal, signal }) {
+      signal.throwIfAborted();
+      const resolved = await resolveBinding(
+        host,
+        principal,
+        invocationId,
+        request.binding,
+        {
+          access: "read",
+          refresh: Boolean(request.refresh),
+          signal,
+        }
+      );
+      try {
+        signal.throwIfAborted();
+        resolved.target.assertActive();
+        const { entry } = resolved.target;
+        if (entry === null) {
+          throw denied("This file is no longer available");
+        }
+        return {
+          artifactId: resolved.artifact.id,
+          binding: resolved.binding.id,
+          contentId: resolved.binding.contentId,
+          entry,
+          mode: resolved.binding.mode,
+          name: resolved.artifact.name,
+          updatedAt: toIsoString(resolved.content.updatedAt),
+        };
+      } finally {
+        resolved.target.release();
+      }
+    },
+    output: bindingOutput,
+    policy: bindingOnly(capability),
+    revoked: invalidateBindings(host),
+  });
 }
 
 function readCapability(host: ArtifactCapabilityHost): WorksCapability {
@@ -401,6 +451,7 @@ export function artifactCapabilities(
 ): WorksCapability[] {
   const mutations = new ArtifactMutations(host);
   return [
+    bindingCapability(host),
     readCapability(host),
     saveCapability(host, mutations),
     createCapability(host, mutations),

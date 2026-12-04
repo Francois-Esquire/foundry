@@ -11,7 +11,10 @@ import {
   StaleContentError,
 } from "@foundry/artifacts";
 import { toIsoString } from "@foundry/lib/time";
-import type { InstallationId } from "@foundry/modules";
+import {
+  type InstallationId,
+  moduleCapabilityAccessRequest,
+} from "@foundry/modules";
 import {
   DEFAULT_MAXIMUM_FRAME_BYTES,
   ModuleGatewayError,
@@ -28,7 +31,7 @@ import {
   OBSERVATION,
   type WorksResults,
 } from "~/shared/observations";
-import { ARTIFACT_CAPABILITIES } from "./contract";
+import { ARTIFACT_CAPABILITIES, bindingOnly } from "./contract";
 import {
   ACCESS_REVOKED,
   type ArtifactCapabilityHost,
@@ -762,7 +765,13 @@ export class ArtifactMutations {
         : built.receipt;
       assertAuthorized();
       signal.throwIfAborted();
-      return this.#toCreateResult(reconciled, input.principal, true);
+      return this.#toCreateResult(
+        reconciled,
+        input.principal,
+        true,
+        assertAuthorized,
+        signal
+      );
     }
     if (current === null) {
       throw denied("This file is no longer available");
@@ -778,7 +787,13 @@ export class ArtifactMutations {
         : existing;
     assertAuthorized();
     signal.throwIfAborted();
-    return this.#toCreateResult(reconciled, input.principal, true);
+    return this.#toCreateResult(
+      reconciled,
+      input.principal,
+      true,
+      assertAuthorized,
+      signal
+    );
   }
 
   async #replaySave(
@@ -978,7 +993,13 @@ export class ArtifactMutations {
 
     assertAuthorized();
     signal.throwIfAborted();
-    return this.#toCreateResult(receipt, input.principal, false);
+    return this.#toCreateResult(
+      receipt,
+      input.principal,
+      false,
+      assertAuthorized,
+      signal
+    );
   }
 
   async #reconcileCreateReceipt(
@@ -1392,16 +1413,20 @@ export class ArtifactMutations {
     return { kind: "refused", reason };
   }
 
-  #toCreateResult(
+  async #toCreateResult(
     receipt: StoredCreateReceipt,
     principal: ModulePrincipal,
-    retried: boolean
-  ): CreateArtifactResult {
-    const binding = this.#openBinding(
+    retried: boolean,
+    assertAuthorized: () => void,
+    signal: AbortSignal
+  ): Promise<CreateArtifactResult> {
+    const binding = await this.#openBinding(
       receipt.artifactId,
       receipt.contentId,
       receipt.path,
-      principal
+      principal,
+      assertAuthorized,
+      signal
     );
     return {
       artifactId: receipt.artifactId,
@@ -1432,16 +1457,33 @@ export class ArtifactMutations {
     };
   }
 
-  #openBinding(
+  async #openBinding(
     artifactId: ArtifactId,
     contentId: ContentId,
     entry: string,
-    principal: ModulePrincipal
-  ): string | null {
-    const opened = this.#host.bindings?.open?.(
+    principal: ModulePrincipal,
+    assertAuthorized: () => void,
+    signal: AbortSignal
+  ): Promise<string | null> {
+    const decision = await this.#host.modules.authorization.check(
+      moduleCapabilityAccessRequest({
+        capability: ARTIFACT_CAPABILITIES.binding,
+        constraintsDigest: bindingOnly(ARTIFACT_CAPABILITIES.binding).resolve(
+          null
+        ).digest,
+        installationId: principal.installationId,
+        version: 1,
+      })
+    );
+    assertAuthorized();
+    signal.throwIfAborted();
+    if (decision.kind !== "allow") {
+      return null;
+    }
+    const opened = this.#host.bindings.open(
       { artifactId, contentId, entry, mode: "write" },
       principal
     );
-    return opened?.id ?? null;
+    return opened.id;
   }
 }

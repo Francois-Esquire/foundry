@@ -112,3 +112,100 @@ export type ArtifactWatchEvent =
   | { readonly type: "ready" }
   | { readonly ids: readonly string[]; readonly type: "changed" }
   | { readonly type: "resync" };
+
+export type EditorMatch = "entry" | "family" | "none" | "type";
+
+export interface EditorCandidate {
+  readonly mode: "read" | "write";
+  readonly moduleId: string;
+  readonly moduleName: string;
+  readonly release: string;
+  readonly view: string;
+  readonly viewTitle: string | null;
+}
+
+export interface ArtifactEntryOption {
+  readonly bytes: number;
+  readonly mime: string | null;
+  readonly path: string;
+}
+
+export interface ArtifactEditorsResult {
+  readonly defaultEditor: EditorCandidate | null;
+  readonly editors: readonly EditorCandidate[];
+  readonly hasSavedDefault: boolean;
+  readonly match: EditorMatch;
+  readonly mime: string;
+}
+
+export type OpenArtifactResult =
+  | {
+      readonly artifactId: string;
+      readonly binding: string;
+      readonly contentId: string;
+      readonly entry: string;
+      readonly kind: "opened";
+      readonly mode: "read" | "write";
+      readonly moduleId: string;
+      readonly moduleName: string;
+      readonly release: string;
+      readonly route: string;
+      readonly view: string;
+      readonly viewTitle: string | null;
+    }
+  | {
+      readonly artifactId: string;
+      readonly artifactName: string;
+      readonly defaultEditor: EditorCandidate | null;
+      readonly editors: readonly EditorCandidate[];
+      readonly entry: string;
+      readonly hasSavedDefault: boolean;
+      readonly kind: "choose";
+      readonly match: EditorMatch;
+      readonly mime: string;
+    }
+  | {
+      readonly artifactId: string;
+      readonly artifactName: string;
+      readonly entries: readonly ArtifactEntryOption[];
+      readonly kind: "choose-entry";
+    }
+  | {
+      readonly artifactId: string;
+      readonly artifactName: string;
+      readonly kind: "empty";
+    }
+  | {
+      readonly artifactId: string;
+      readonly artifactName: string;
+      readonly entry: string;
+      readonly kind: "none";
+      readonly mime: string;
+    };
+
+export interface DefaultEditorResult {
+  readonly mime: string;
+  readonly moduleId: string;
+  readonly view: string;
+}
+
+export interface ClearDefaultEditorResult {
+  readonly cleared: true;
+  readonly mime: string;
+}
+
+export function editorRoute(input: {
+  readonly binding: string;
+  readonly moduleId: string;
+  readonly release?: string;
+  readonly view: string;
+}): string {
+  const search = new URLSearchParams({
+    binding: input.binding,
+    view: input.view,
+  });
+  if (input.release !== undefined) {
+    search.set("release", input.release);
+  }
+  return `/m/${encodeURIComponent(input.moduleId)}?${search.toString()}`;
+}

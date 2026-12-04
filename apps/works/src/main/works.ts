@@ -9,8 +9,12 @@ import { ModuleAgents } from "./ai/agents";
 import { ModuleTokenBudget } from "./ai/budget";
 import { ModuleAi } from "./ai/service";
 import type { RouterContext } from "./api/context";
+import { EditorBindings } from "./artifacts/bindings";
+import { openSqliteEditorPreferenceStore } from "./artifacts/editor-preferences";
+import { discoverEditors } from "./artifacts/editors";
 import { recoverArtifactEvidence } from "./artifacts/gateway/mutations";
 import { openSqliteArtifactReceiptStore } from "./artifacts/gateway/receipts";
+import { EditorResolver } from "./artifacts/resolver";
 import { WorksArtifacts } from "./artifacts/service";
 import { openWorksArtifacts } from "./artifacts/store";
 import {
@@ -63,6 +67,7 @@ import {
   type ModuleRuntime,
   ModuleSessions,
 } from "./modules/runtime/controller";
+import { moduleInstallationId } from "./modules/runtime/installation";
 import { ProgramCalls } from "./modules/runtime/program-calls";
 import {
   createModuleRuntime,
@@ -101,6 +106,7 @@ interface WorksServices {
   readonly audit: ExecutionAudit;
   readonly authoring: ModuleAuthoring;
   readonly builds: ModuleBuilds;
+  readonly editors: EditorResolver;
   readonly moduleSettings: ModuleSettings;
   readonly modules: ModuleLibrary;
   readonly power: ModulePower;
@@ -246,12 +252,23 @@ async function composeOver(
   const artifactReceipts = await openSqliteArtifactReceiptStore({
     database: authority.database,
   });
+  const editorBindings = new EditorBindings();
+  teardown.add(0, {
+    shutdown: () => {
+      editorBindings.close();
+      return Promise.resolve();
+    },
+  });
+  const editorPreferences = await openSqliteEditorPreferenceStore({
+    database: authority.database,
+  });
   const artifacts = new WorksArtifacts(artifactSubstrate);
 
   const workflows = new ModuleWorkflows({ execution, models: routes });
   teardown.add(0, workflows);
   const artifactHost = {
     artifacts: artifactSubstrate,
+    bindings: editorBindings,
     execution,
     limits: (moduleId: string) => moduleSettings.artifactLimits(moduleId),
     moduleArtifacts: persistence.artifacts,
@@ -361,12 +378,13 @@ async function composeOver(
   });
   const delegation = createModuleDelegation(authority.authorization);
 
+  const liveApprovals = options.liveApprovals ?? true;
   const calls = new ProgramCalls();
   const runtime = await (options.programs ?? createModuleRuntime)({
     capacity,
     ...(options.driver === undefined ? {} : { driver: options.driver }),
     execution,
-    liveApprovals: options.liveApprovals ?? true,
+    liveApprovals,
     observeInvocation: calls.record,
     persistence,
     providers,
@@ -374,6 +392,9 @@ async function composeOver(
     settings: moduleSettings,
     stopped: async (installationId) => {
       const results = await Promise.allSettled([
+        Promise.resolve().then(() =>
+          editorBindings.stopped(moduleInstallationId(installationId))
+        ),
         ai.stoppedInstallation(installationId),
         workflows.stoppedInstallation(installationId),
         agents.stoppedInstallation(installationId),
@@ -402,6 +423,27 @@ async function composeOver(
   power.govern({
     live: (moduleId) => sandboxes.live().includes(moduleId),
     stop: (moduleId) => sandboxes.stop(moduleId),
+  });
+  power.govern({
+    stop: (moduleId) => {
+      editorBindings.invalidate(moduleInstallationId(moduleId));
+      return Promise.resolve();
+    },
+  });
+
+  const editors = new EditorResolver({
+    artifacts: artifactSubstrate,
+    bindings: editorBindings,
+    discover: discoverEditors({
+      library: modules,
+      liveApprovals: liveApprovals !== false,
+      onError: (moduleId, error) => {
+        print(`Module ${moduleId} editor discovery failed: ${String(error)}`);
+      },
+      power,
+      store: persistence.modules,
+    }),
+    preferences: editorPreferences,
   });
 
   const capabilities: readonly WorksCapability[] = [
@@ -458,6 +500,7 @@ async function composeOver(
     audit: new ExecutionAudit({ retention, runs: execution.runs }),
     authoring,
     builds,
+    editors,
     moduleSettings,
     modules,
     power,

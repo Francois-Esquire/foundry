@@ -18,6 +18,7 @@ import {
   ModuleStoreConflictError,
 } from "@foundry/modules";
 import { ORPCError, os } from "@orpc/server";
+import type { EditorResolver } from "~/main/artifacts/resolver";
 import type { WorksArtifacts } from "~/main/artifacts/service";
 import type { ExecutionAudit } from "~/main/execution/audit";
 import type { ModuleApprovals } from "~/main/gateway/approvals";
@@ -41,6 +42,7 @@ export interface RouterContext {
   audit?: Pick<ExecutionAudit, "watch">;
   authoring?: ModuleAuthoring;
   builds?: ModuleBuilds;
+  editors?: EditorResolver;
   moduleSettings?: Pick<ModuleSettings, "get" | "set">;
   modules: ModuleLibrary;
   power?: Pick<ModulePower, "get" | "set">;
@@ -60,6 +62,7 @@ const UNAVAILABLE: Readonly<Record<Service, string>> = {
   audit: "Activity is unavailable",
   authoring: "Module chat is unavailable",
   builds: "Module builds are unavailable",
+  editors: "Artifact editors are unavailable",
   moduleSettings: "Module settings are unavailable",
   power: "Module on/off is unavailable",
   sessions: "Module sessions are unavailable",

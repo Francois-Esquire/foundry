@@ -20,10 +20,11 @@ import type {
 } from "@foundry/modules/gateway";
 import type { ExecutionRun } from "@foundry.sh/marbles/lib";
 import { onTestFinished } from "vitest";
-import type {
-  ArtifactBinding,
-  ArtifactBindingResolver,
-} from "~/main/artifacts/gateway/host";
+import {
+  EditorBindings,
+  type OpenEditorBindingInput,
+} from "~/main/artifacts/bindings";
+import type { ArtifactBindingResolver } from "~/main/artifacts/gateway/host";
 import { artifactCapabilities } from "~/main/artifacts/gateway/providers";
 import type { ArtifactReceiptStore } from "~/main/artifacts/gateway/receipts";
 import type { WorksExecution } from "~/main/execution/contract";
@@ -35,12 +36,25 @@ import { installedProcess } from "./installed-programs";
 import { publishStrict } from "./module-build";
 import type { composeTestWorks } from "./works";
 
+export const EDITOR_BINDING_CAPABILITY: ModuleCapabilityRequest = {
+  alias: "binding",
+  capability: "works.editors.binding",
+  reason: "Open the file selected by the host",
+  required: false,
+  version: 1,
+};
+
 export const ARTIFACT_CAPABILITY_NAMES = [
   "works.artifacts.read",
   "works.artifacts.save",
   "works.artifacts.create",
   "works.artifacts.watch",
   "works.artifacts.list",
+] as const;
+
+export const EDITOR_ARTIFACT_CAPABILITY_NAMES = [
+  "works.editors.binding",
+  ...ARTIFACT_CAPABILITY_NAMES,
 ] as const;
 
 const FULL_ARTIFACT_CAPABILITIES: readonly ModuleCapabilityRequest[] = [
@@ -219,117 +233,30 @@ export function createArtifactClient(
   };
 }
 
-interface FakeBindingHandle {
+interface TrackedBindings extends ArtifactBindingResolver {
   close(): void;
-  readonly id: string;
-}
-
-export interface FakeBindingResolver extends ArtifactBindingResolver {
-  add(
-    binding: Omit<ArtifactBinding, "current" | "id" | "signal"> & {
-      readonly id?: string;
-      readonly installationId: InstallationId;
-    }
-  ): FakeBindingHandle;
-  close(id: string): void;
   readonly invalidated: InstallationId[];
+  openEditor(
+    input: OpenEditorBindingInput
+  ): ReturnType<EditorBindings["openEditor"]>;
 }
 
-function createFakeBindingResolver(): FakeBindingResolver {
-  const entries = new Map<
-    string,
-    {
-      active: boolean;
-      readonly artifactId: ArtifactId;
-      readonly contentId: ContentId;
-      readonly controller: AbortController;
-      readonly entry: string;
-      readonly id: string;
-      readonly installationId: InstallationId;
-      readonly mode: "read" | "write";
-    }
-  >();
-  let sequence = 0;
+function createTrackedBindings(): TrackedBindings {
+  const real = new EditorBindings();
   const invalidated: InstallationId[] = [];
-  const openEntry = (input: {
-    readonly artifactId: ArtifactId;
-    readonly contentId: ContentId;
-    readonly entry: string;
-    readonly id?: string;
-    readonly installationId: InstallationId;
-    readonly mode: "read" | "write";
-  }) => {
-    sequence += 1;
-    const id = input.id ?? `bind-${String(sequence)}`;
-    const controller = new AbortController();
-    const record = {
-      active: true,
-      artifactId: input.artifactId,
-      contentId: input.contentId,
-      controller,
-      entry: input.entry,
-      id,
-      installationId: input.installationId,
-      mode: input.mode,
-    };
-    entries.set(id, record);
-    return record;
-  };
-  const closeRecord = (record: ReturnType<typeof openEntry>) => {
-    record.active = false;
-    record.controller.abort();
-  };
-  const toBinding = (
-    record: ReturnType<typeof openEntry>
-  ): ArtifactBinding => ({
-    artifactId: record.artifactId,
-    contentId: record.contentId,
-    current: () => record.active,
-    entry: record.entry,
-    id: record.id,
-    mode: record.mode,
-    signal: record.controller.signal,
-  });
   return {
-    add(binding) {
-      const record = openEntry(binding);
-      return {
-        close() {
-          closeRecord(record);
-        },
-        id: record.id,
-      };
-    },
-    close(id) {
-      const record = entries.get(id);
-      if (record) {
-        closeRecord(record);
-      }
-    },
+    close: () => real.close(),
     invalidate(installationId) {
       invalidated.push(installationId);
-      for (const record of entries.values()) {
-        if (record.installationId === installationId) {
-          closeRecord(record);
-        }
-      }
+      real.invalidate(installationId);
     },
     invalidated,
-    open(input, principal: ModulePrincipal) {
-      return toBinding(
-        openEntry({
-          ...input,
-          installationId: principal.installationId,
-        })
-      );
-    },
-    resolve(principal: ModulePrincipal, id: string) {
-      const record = entries.get(id);
-      if (!record || record.installationId !== principal.installationId) {
-        return null;
-      }
-      return toBinding(record);
-    },
+    open: (input, principal: ModulePrincipal) => real.open(input, principal),
+    openEditor: (input) => real.openEditor(input),
+    refresh: (principal: ModulePrincipal, id: string, contentId: ContentId) =>
+      real.refresh(principal, id, contentId),
+    resolve: (principal: ModulePrincipal, id: string) =>
+      real.resolve(principal, id),
   };
 }
 
@@ -341,8 +268,17 @@ export async function startComposedArtifactModule(
   options: {
     readonly approve?: readonly string[];
     readonly capabilities?: readonly ModuleCapabilityRequest[];
+    readonly editors?: readonly {
+      readonly mimeTypes: readonly string[];
+      readonly mode: "read" | "write";
+      readonly view: string;
+    }[];
     readonly runtimeInstanceId?: string;
     readonly settings?: Record<string, { readonly default: number }>;
+    readonly views?: Record<
+      string,
+      { readonly path: string; readonly title?: string }
+    >;
   } = {}
 ) {
   const capabilities = options.capabilities ?? FULL_ARTIFACT_CAPABILITIES;
@@ -353,7 +289,9 @@ export async function startComposedArtifactModule(
     "0.1.0",
     {
       capabilities: [...capabilities],
+      ...(options.editors === undefined ? {} : { editors: options.editors }),
       ...(options.settings === undefined ? {} : { settings: options.settings }),
+      ...(options.views === undefined ? {} : { views: options.views }),
     }
   );
   for (const capability of options.approve ?? []) {
@@ -398,7 +336,7 @@ export async function createBoundArtifactHarness(
   const execution = options.execution ?? (await startTestExecution());
   const userArtifacts =
     options.artifacts ?? new Artifacts({ store: new MemoryArtifactStore() });
-  const bindings = createFakeBindingResolver();
+  const bindings = createTrackedBindings();
   const defaultLimits: ArtifactLimits = {
     chunkBytes: 256 * 1024,
     maxFileBytes: 1024 * 1024,
@@ -457,10 +395,14 @@ export async function createBoundArtifactHarness(
   activeModules = env.modules;
   activeModuleArtifacts = env.artifacts;
 
+  const boundCapabilities: readonly ModuleCapabilityRequest[] = [
+    EDITOR_BINDING_CAPABILITY,
+    ...FULL_ARTIFACT_CAPABILITIES,
+  ];
   const startApp = async (
     name: string,
-    approve: readonly string[] = ARTIFACT_CAPABILITY_NAMES,
-    requestedCapabilities: readonly ModuleCapabilityRequest[] = FULL_ARTIFACT_CAPABILITIES
+    approve: readonly string[] = EDITOR_ARTIFACT_CAPABILITY_NAMES,
+    requestedCapabilities: readonly ModuleCapabilityRequest[] = boundCapabilities
   ) => {
     const mod = await env.library.create(name);
     const version = await env.release(mod.id, "0.1.0", {

@@ -20,6 +20,7 @@ import {
 } from "~/main/gateway/provider-kit";
 
 export const ARTIFACT_CAPABILITIES = {
+  binding: "works.editors.binding",
   create: "works.artifacts.create",
   list: "works.artifacts.list",
   read: "works.artifacts.read",
@@ -80,6 +81,39 @@ const bindingDescription = text(
   "The editor binding the host opened this app with."
 );
 const bindingId = z.string().min(1);
+const entrySummary = object(
+  {
+    bytes: integer("Size in bytes."),
+    digest: text("SHA-256 of the saved bytes; the save fence."),
+    mime: described("MIME type, or null."),
+    path: text("Path within the Artifact."),
+  },
+  ["bytes", "digest", "mime", "path"]
+);
+export const bindingInput = fields({
+  binding: required(bindingId, bindingDescription),
+  refresh: optional(
+    z.boolean(),
+    portable({
+      description: "Move the binding to the Artifact's active Content.",
+      type: "boolean",
+    })
+  ),
+});
+
+export const bindingOutput = object(
+  {
+    artifactId: text("The Artifact."),
+    binding: bindingDescription,
+    contentId: text("The Content the binding reads and saves."),
+    entry: entrySummary,
+    mode: portable({ enum: ["read", "write"], type: "string" }),
+    name: text("The Artifact's name."),
+    updatedAt: text("When the Content last changed (ISO 8601)."),
+  },
+  ["artifactId", "binding", "contentId", "entry", "mode", "name", "updatedAt"]
+);
+
 const artifactIdField = optional(
   z.string().min(1).max(200),
   text("An Artifact your approved broader scope covers (instead of a binding).")

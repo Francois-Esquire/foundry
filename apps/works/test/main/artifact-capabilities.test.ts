@@ -347,7 +347,7 @@ describe("Gateway works.artifacts.* capabilities", () => {
       await createBoundArtifactHarness(dir);
 
     try {
-      const { client, installationId, mod, session } =
+      const { client, installationId, mod, session, version } =
         await startApp("Sheets Editor");
 
       const created = await client.call<CreatedArtifactResponse>("create", {
@@ -500,12 +500,13 @@ describe("Gateway works.artifacts.* capabilities", () => {
         "oversized serialized conflict falls back to stale"
       ).toMatchObject({ kind: "stale" });
 
-      const readOnly = bindings.add({
+      const readOnly = bindings.openEditor({
         artifactId: created.artifactId,
         contentId: revised.id,
         entry: "budget.workbook.json",
         installationId,
         mode: "read",
+        release: version.contentId,
       });
       await expect(
         client.call("save", {
