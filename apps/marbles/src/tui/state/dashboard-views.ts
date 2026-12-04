@@ -16,6 +16,7 @@ import type {
 } from "~/components/blocks/workspaces-panel";
 import type { DrawerDock } from "~/components/layouts/dashboard";
 import type { ThemeName } from "~/model/settings";
+import type { ProviderUsageState } from "~/tui/hooks/use-provider-usage";
 import { dashboardMetrics, workflowRankingsView } from "./dashboard-metrics";
 import {
   type DashboardSelection,
@@ -100,6 +101,11 @@ export interface CatalogModel extends SelectionHandlers {
 
 export type MainModel =
   | { readonly feed: FeedModel; readonly kind: "feed" }
+  | {
+      readonly active: boolean;
+      readonly kind: "providers";
+      readonly providers: ProviderUsageState;
+    }
   | { readonly inspector: InspectorModel; readonly kind: "details" }
   | {
       readonly active: boolean;
@@ -175,6 +181,9 @@ export function browsing(state: DashboardState): boolean {
 export function mainContent(state: DashboardState, wide: boolean): MainContent {
   if (state.view === "feed") {
     return "feed";
+  }
+  if (state.view === "providers") {
+    return "providers";
   }
   if (paneOf(state) === "details" && !(wide && state.view === "catalog")) {
     return "details";

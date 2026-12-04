@@ -9,6 +9,7 @@ import type { MonitorSpec } from "~/lib/schedule/monitor";
 import type { MonitorFailure } from "~/lib/schedule/store";
 import type { Schedule, Trigger } from "~/lib/schedule/triggers";
 import type { DashboardSnapshot } from "~/model/dashboard";
+import type { ProviderUsageReport } from "~/model/provider-usage";
 import type {
   TaskCommand,
   TaskCommandKind,
@@ -44,6 +45,10 @@ interface RunControls {
     runId: string,
     signal?: AbortSignal
   ): ReadableStream<ChannelMessage> | undefined;
+  toolOutputs?(
+    sessionId: string,
+    toolCallIds: readonly string[]
+  ): Promise<Readonly<Record<string, unknown>>>;
 }
 
 export interface WorkspaceActions {
@@ -162,6 +167,9 @@ export interface WorkspaceConnection {
   getRun(runId: string): Promise<RunInfo>;
   readonly id: string;
   listRuns(query?: RunListQuery): Promise<RunPage>;
+  providerUsage(options?: {
+    readonly force?: boolean;
+  }): Promise<ProviderUsageReport>;
   roll(name: string, input?: unknown): Promise<RollResult>;
   readonly root: string;
   snapshot(): Promise<DashboardSnapshot>;

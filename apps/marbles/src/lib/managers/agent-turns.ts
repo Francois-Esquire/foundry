@@ -30,6 +30,7 @@ import {
   turnDeltaOf,
 } from "~/lib/runs/session-tracker";
 import type { StepWork } from "~/lib/runs/step-work";
+import { threadPart } from "~/lib/runs/thread";
 import type { RecordedUsageFact } from "~/lib/usage";
 
 export interface LiveSession {
@@ -236,6 +237,14 @@ export function wrapAgentSession<DEFAULT extends Output.Output = never>(
       publishPartials.catch(() => undefined);
       for await (const event of current) {
         tools?.event(event);
+        const part =
+          event.type === "tool-call" ||
+          (event.type === "tool-result" && !event.preliminary)
+            ? threadPart(event)
+            : undefined;
+        if (part) {
+          site.write({ ...part, session: ref.id });
+        }
         if (
           event.type !== "finish" &&
           !(event.type === "error" && live.steer !== undefined)

@@ -11,6 +11,7 @@ import type { ArtifactId, BlobId, ContentId } from "./ids";
 import type { ArtifactCursor } from "./listing";
 import type {
   Artifact,
+  ArtifactLifecycleStatus,
   Content,
   ContentMetadata,
   ContentState,
@@ -121,6 +122,7 @@ export interface ReviseInput {
 export interface ListArtifactsInput extends PageInput<ArtifactCursor> {
   readonly includeArchived?: boolean;
   readonly query?: string;
+  readonly status?: ArtifactLifecycleStatus;
   readonly type?: string;
 }
 
