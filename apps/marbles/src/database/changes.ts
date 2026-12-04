@@ -41,7 +41,7 @@ export function watchScope(
   return set.add(listener);
 }
 
-export function wakeScope(db: StoreDatabase, scope: string): void {
+function wakeScope(db: StoreDatabase, scope: string): void {
   scopeListeners.get(db)?.get(scope)?.emit();
 }
 
