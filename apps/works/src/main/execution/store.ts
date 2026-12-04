@@ -15,7 +15,6 @@ import type {
   RunStore,
   StoredScope,
 } from "@foundry.sh/marbles/lib";
-import { createClient } from "@libsql/client";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/libsql";
 import {
@@ -25,6 +24,7 @@ import {
   sqliteTable,
   text,
 } from "drizzle-orm/sqlite-core";
+import { openSerializedSqliteClient } from "~/main/platform/sqlite-client";
 
 const ENGINE_SCOPE = "foundry-works";
 
@@ -443,9 +443,9 @@ export interface OpenedEngineStores {
 export async function openEngineStores(
   directory: string
 ): Promise<OpenedEngineStores> {
-  const client = createClient({
-    url: `file:${path.join(directory, "engine.sqlite")}`,
-  });
+  const client = await openSerializedSqliteClient(
+    `file:${path.join(directory, "engine.sqlite")}`
+  );
   const database: SqliteDatabase = drizzle(client);
   try {
     for (const statement of ENGINE_DDL) {

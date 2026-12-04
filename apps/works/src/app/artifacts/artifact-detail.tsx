@@ -3,6 +3,7 @@ import {
   ArchiveIcon,
   ArchiveRestoreIcon,
   ArrowLeftIcon,
+  ExternalLinkIcon,
   EyeIcon,
   Trash2Icon,
 } from "lucide-react";
@@ -22,6 +23,7 @@ import { Card } from "~/app/components/card";
 import { Dialog } from "~/app/components/dialog";
 import { Input } from "~/app/components/input";
 import type { ArtifactDetails, ArtifactFileEntry } from "~/shared/artifacts";
+import { ArtifactOpenerDialog, useArtifactOpener } from "./artifact-opener";
 import { artifactKind, formatBytes } from "./artifact-type";
 import { useArtifactsWatch } from "./use-artifacts-watch";
 
@@ -260,6 +262,7 @@ export function ArtifactDetail({ artifactId }: { artifactId: string }) {
   const queryClient = useQueryClient();
   const [previewPath, setPreviewPath] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const opener = useArtifactOpener();
 
   useArtifactsWatch(artifactId);
 
@@ -316,6 +319,14 @@ export function ArtifactDetail({ artifactId }: { artifactId: string }) {
   const confirmRemove = useCallback(() => {
     remove.mutate({ id: artifactId });
   }, [artifactId, remove]);
+  const handleOpen = useCallback(
+    () => opener.open(artifactId),
+    [artifactId, opener]
+  );
+  const handleOpenWith = useCallback(
+    () => opener.openWith(artifactId),
+    [artifactId, opener]
+  );
   const selectPreview = useCallback(
     (file: ArtifactFileEntry) => setPreviewPath(file.path),
     []
@@ -376,7 +387,27 @@ export function ArtifactDetail({ artifactId }: { artifactId: string }) {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {artifact.status !== "archived" && (
+            <>
+              <Button
+                disabled={busy || opener.state.step === "working"}
+                onClick={handleOpen}
+                size="sm"
+              >
+                <ExternalLinkIcon className="size-4" />
+                Open
+              </Button>
+              <Button
+                disabled={busy || opener.state.step === "working"}
+                onClick={handleOpenWith}
+                size="sm"
+                variant="outline"
+              >
+                Open with…
+              </Button>
+            </>
+          )}
           <Button
             disabled={busy}
             onClick={handleArchiveToggle}
@@ -525,6 +556,7 @@ export function ArtifactDetail({ artifactId }: { artifactId: string }) {
           </div>
         </Dialog>
       )}
+      <ArtifactOpenerDialog opener={opener} />
     </div>
   );
 }

@@ -309,7 +309,7 @@ export class WorksArtifacts {
 
   async create(input: CreateWorksArtifactInput): Promise<ArtifactDetails> {
     const name = input.name.trim();
-    const mime = input.mime.trim();
+    const mime = input.mime.trim().toLowerCase();
     if (name.length === 0) {
       throw new InvalidArtifactInputError(
         "name",

@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  createApprovalsWaitingNotice,
   createEditorStateConnect,
   isEditorStateReady,
   parseEditorStateReport,
@@ -11,7 +12,10 @@ export interface EditorFrameMount {
   readonly binding: string | null;
   readonly origin: string;
   readonly view: string;
+  readonly waitingCapabilities?: readonly string[];
 }
+
+const EMPTY_CAPABILITIES: readonly string[] = [];
 
 interface ReportedState {
   readonly frame: HTMLIFrameElement;
@@ -34,12 +38,31 @@ export function useEditorFrameState(
   frame: HTMLIFrameElement | null,
   mount: EditorFrameMount
 ): EditorFrameState {
-  const { binding, origin, view } = mount;
+  const {
+    binding,
+    origin,
+    view,
+    waitingCapabilities = EMPTY_CAPABILITIES,
+  } = mount;
   const activeMount = frame !== null && origin.length > 0 && view.length > 0;
   const defaultState: EditorFrameState =
     activeMount && binding !== null ? "unknown" : "none";
 
   const [reported, setReported] = useState<ReportedState | null>(null);
+  const activePortRef = useRef<MessagePort | null>(null);
+  const waitingCapabilitiesRef = useRef<readonly string[]>(waitingCapabilities);
+  const lastPostedWaitingKeyRef = useRef<string>("");
+  const waitingKey = waitingCapabilities.join("\0");
+
+  useEffect(() => {
+    waitingCapabilitiesRef.current = waitingCapabilities;
+    const port = activePortRef.current;
+    if (port === null || waitingKey === lastPostedWaitingKeyRef.current) {
+      return;
+    }
+    lastPostedWaitingKeyRef.current = waitingKey;
+    port.postMessage(createApprovalsWaitingNotice(waitingCapabilities));
+  }, [waitingCapabilities, waitingKey]);
 
   useEffect(() => {
     if (!(frame && activeMount)) {
@@ -70,6 +93,7 @@ export function useEditorFrameState(
       const target = frame.contentWindow;
       closePort(activePort);
       activePort = null;
+      activePortRef.current = null;
       updateState((current) => (current === "clean" ? "unknown" : current));
       if (!target) {
         return;
@@ -78,6 +102,7 @@ export function useEditorFrameState(
       const channel = new MessageChannel();
       const port = channel.port1;
       activePort = port;
+      activePortRef.current = port;
 
       port.onmessage = (event: MessageEvent) => {
         if (disposed || activePort !== port) {
@@ -101,6 +126,15 @@ export function useEditorFrameState(
         closePort(port);
         channel.port2.close();
         activePort = null;
+        activePortRef.current = null;
+        return;
+      }
+
+      const pendingWaiting = waitingCapabilitiesRef.current;
+      const pendingKey = pendingWaiting.join("\0");
+      lastPostedWaitingKeyRef.current = pendingKey;
+      if (pendingWaiting.length > 0) {
+        port.postMessage(createApprovalsWaitingNotice(pendingWaiting));
       }
     };
 
@@ -127,6 +161,8 @@ export function useEditorFrameState(
       frame.removeEventListener("load", connect);
       closePort(activePort);
       activePort = null;
+      activePortRef.current = null;
+      lastPostedWaitingKeyRef.current = "";
       setReported((previous) => (previous?.frame === frame ? null : previous));
     };
   }, [activeMount, binding, defaultState, frame, origin, view]);
