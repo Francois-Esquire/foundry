@@ -1,9 +1,11 @@
 import {
+  FilesIcon,
   LayoutDashboardIcon,
   PanelsTopLeftIcon,
   SettingsIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
+import { ApprovalPrompt } from "~/app/approvals/approval-prompt";
 import { Emblem } from "~/app/components/emblem";
 import { MainLayout } from "~/app/layout/main-layout";
 import { ModuleNav } from "~/app/layout/module-nav";
@@ -11,6 +13,7 @@ import { NavItem, type NavItemConfig } from "~/app/layout/nav-item";
 
 const topNavItems: NavItemConfig[] = [
   { end: true, icon: LayoutDashboardIcon, label: "Home", to: "/" },
+  { icon: FilesIcon, label: "Artifacts", to: "/artifacts" },
 ];
 
 const bottomNavItems: NavItemConfig[] = [
@@ -68,6 +71,7 @@ export function Shell({ children }: { children: ReactNode }) {
       topNav={topNavItems.map((item) => <NavItem key={item.to} {...item} />)}
     >
       {children}
+      <ApprovalPrompt />
     </MainLayout>
   );
 }

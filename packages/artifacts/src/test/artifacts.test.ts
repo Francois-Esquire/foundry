@@ -1874,3 +1874,98 @@ describe("a store that offers only what every store must", () => {
     ).toBe("one");
   });
 });
+
+describe.each([
+  {
+    name: "memory",
+    open: () => Promise.resolve(new MemoryArtifactStore()),
+  },
+  {
+    name: "sqlite",
+    open: async () =>
+      new SqliteArtifactStore({
+        database: await sqliteInMemory.open(),
+        exactTotal: true,
+        scope: "status-and-description",
+      }),
+  },
+])("lifecycle status filter and description metadata on $name", ({ open }) => {
+  it("filters by status with exact totals across pages and transactions, and validates description metadata", async () => {
+    const store = await open();
+    const clock = steppingClock();
+    const artifacts = new Artifacts({ clock, store });
+
+    const firstActive = await artifacts.create({
+      entries: { "note.md": { bytes: "# Hello" } },
+      name: "First Active",
+      type: "text/markdown",
+    });
+    const archivedOne = await artifacts.create({
+      entries: { "old-1.md": { bytes: "old 1" } },
+      name: "Archived One",
+      type: "text/markdown",
+    });
+    await artifacts.archive(archivedOne.id);
+    const archivedTwo = await artifacts.create({
+      entries: { "old-2.md": { bytes: "old 2" } },
+      name: "Archived Two",
+      type: "text/markdown",
+    });
+    await artifacts.archive(archivedTwo.id);
+
+    await artifacts.patchArtifactMetadata(firstActive.id, {
+      description: "Meeting notes",
+    });
+    expect(
+      (await artifacts.get(firstActive.id))?.metadata.description,
+      "description stored"
+    ).toBe("Meeting notes");
+    await expect(
+      artifacts.patchArtifactMetadata(firstActive.id, { description: 42 }),
+      "non-string description rejected"
+    ).rejects.toThrow("Metadata");
+    await artifacts.patchArtifactMetadata(firstActive.id, {
+      description: null,
+    });
+    expect(
+      (await artifacts.get(firstActive.id))?.metadata.description,
+      "description cleared"
+    ).toBeUndefined();
+
+    const firstArchivedPage = await artifacts.list({
+      limit: 1,
+      status: "archived",
+    });
+    expect(
+      [firstArchivedPage.items.map((item) => item.id), firstArchivedPage.total],
+      "first archived page excludes active items with exact total"
+    ).toEqual([[archivedOne.id], 2]);
+    expect(firstArchivedPage.nextCursor, "cursor returned").toBeDefined();
+
+    const secondArchivedPage = await artifacts.list({
+      cursor: firstArchivedPage.nextCursor,
+      limit: 5,
+      status: "archived",
+    });
+    expect(
+      [
+        secondArchivedPage.items.map((item) => item.id),
+        secondArchivedPage.total,
+      ],
+      "second archived page returns remaining archived item"
+    ).toEqual([[archivedTwo.id], 2]);
+
+    await artifacts.transaction(async (scoped) => {
+      const pendingArchived = await scoped.create({
+        name: "Pending Archived",
+        type: "text/plain",
+      });
+      await scoped.archive(pendingArchived.id);
+      const listed = await scoped.list({ status: "archived" });
+      expect(
+        listed.items.map((item) => item.id),
+        "transaction status filter includes stored and pending archived items"
+      ).toEqual([archivedOne.id, archivedTwo.id, pendingArchived.id]);
+    });
+  });
+});

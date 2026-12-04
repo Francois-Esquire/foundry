@@ -1,15 +1,21 @@
 import path from "node:path";
+import type { ArtifactSubstrate } from "@foundry/artifacts";
 import type { Authorization } from "@foundry/authorization";
+import type { InstallationId } from "@foundry/modules";
+import type { ModuleLiveApprovalsOptions } from "@foundry/modules/gateway";
 import type { Driver } from "@foundry/sandbox";
 import { Models } from "@foundry.sh/marbles/lib";
 import { ModuleAgents } from "./ai/agents";
 import { ModuleTokenBudget } from "./ai/budget";
 import { ModuleAi } from "./ai/service";
 import type { RouterContext } from "./api/context";
+import { WorksArtifacts } from "./artifacts/service";
+import { openWorksArtifacts } from "./artifacts/store";
 import {
   openWorksAuthorization,
   type WorksAuthorization,
 } from "./authorization";
+import type { DesktopBridge } from "./desktop/bridge";
 import { ExecutionAudit } from "./execution/audit";
 import type { WorksExecution } from "./execution/contract";
 import { startWorksEngine, type WorksEngineOptions } from "./execution/engine";
@@ -18,6 +24,11 @@ import { ModuleWorkflows } from "./execution/module-workflows";
 import { ExecutionRetention } from "./execution/retention";
 import { SourceEvidence } from "./execution/source-evidence";
 import { WORKS_WORKFLOWS } from "./execution/workflows";
+import { ModuleApprovals } from "./gateway/approvals";
+import {
+  createModuleDelegation,
+  type ModuleDelegation,
+} from "./gateway/delegation";
 import type { WorksCapability } from "./gateway/provider-kit";
 import { ModuleAccess, networkAccess } from "./modules/access";
 import type { ModulePersistence } from "./modules/artifact-store";
@@ -58,10 +69,13 @@ import type { ThemeFeed } from "./modules/theme-capability";
 import { type QuitCleanup, shutdownInStages } from "./quit";
 
 export interface WorksOptions {
+  readonly artifacts?: ArtifactSubstrate;
   readonly authority?: WorksAuthorization;
   readonly builds?: (sandboxes: ModuleSandboxes) => BuildRuntime;
+  readonly desktop?: DesktopBridge;
   readonly driver?: () => Promise<Driver>;
   readonly executionStore?: WorksEngineOptions["executionStore"];
+  readonly liveApprovals?: boolean | ModuleLiveApprovalsOptions;
   readonly models?: Models;
   readonly moduleRoot: string;
   readonly print?: (line: string) => void;
@@ -73,6 +87,8 @@ export interface WorksOptions {
 
 interface WorksServices {
   readonly access: ModuleAccess;
+  readonly approvals: ModuleApprovals;
+  readonly artifacts: WorksArtifacts;
   readonly audit: ExecutionAudit;
   readonly authoring: ModuleAuthoring;
   readonly builds: ModuleBuilds;
@@ -85,6 +101,7 @@ interface WorksServices {
 export interface Works {
   readonly authorization: Authorization;
   close(): Promise<void>;
+  readonly delegation: ModuleDelegation;
   readonly rpc: WorksServices;
   readonly stages: readonly (readonly QuitCleanup[])[];
   readonly testing: {
@@ -223,6 +240,7 @@ async function composeOver(
   const gateway = worksCapabilities({
     agents: { agents, modules: persistence.modules },
     ai,
+    ...(options.desktop === undefined ? {} : { desktop: options.desktop }),
     execution: { modules: persistence.modules, workflows },
     ...(options.theme === undefined ? {} : { theme: options.theme }),
   });
@@ -276,11 +294,19 @@ async function composeOver(
   });
   teardown.add(0, builds);
 
+  const approvals = new ModuleApprovals({
+    execution,
+    library: modules,
+    store: persistence.modules,
+  });
+  const delegation = createModuleDelegation(authority.authorization);
+
   const calls = new ProgramCalls();
   const runtime = await (options.programs ?? createModuleRuntime)({
     capacity,
     ...(options.driver === undefined ? {} : { driver: options.driver }),
     execution,
+    liveApprovals: options.liveApprovals ?? true,
     observeInvocation: calls.record,
     persistence,
     providers,
@@ -291,13 +317,16 @@ async function composeOver(
         ai.stoppedInstallation(installationId),
         workflows.stoppedInstallation(installationId),
         agents.stoppedInstallation(installationId),
+        approvals.stoppedInstallation(installationId as InstallationId),
       ]);
-      for (const result of results) {
-        if (result.status === "rejected") {
-          print(
-            `Module ${installationId} stop cleanup failed: ${String(result.reason)}`
-          );
-        }
+      const failures = results.flatMap((result) =>
+        result.status === "rejected" ? [result.reason] : []
+      );
+      if (failures.length > 0) {
+        throw new AggregateError(
+          failures,
+          `Module ${installationId} stop cleanup failed`
+        );
       }
     },
   });
@@ -355,9 +384,19 @@ async function composeOver(
     print(`Run retention failed: ${String(error)}`);
   }
 
+  const artifactSubstrate =
+    options.artifacts ??
+    (await openWorksArtifacts({
+      blobDirectory: path.join(userData, "artifacts", "blobs"),
+      database: authority.database,
+    }));
+  const artifacts = new WorksArtifacts(artifactSubstrate);
+
   const stages = teardown.ordered();
   const rpc = {
     access,
+    approvals,
+    artifacts,
     audit: new ExecutionAudit({ retention, runs: execution.runs }),
     authoring,
     builds,
@@ -374,6 +413,7 @@ async function composeOver(
         throw new AggregateError(failures, "Works cleanup failed");
       }
     },
+    delegation,
     rpc,
     stages,
     testing: {

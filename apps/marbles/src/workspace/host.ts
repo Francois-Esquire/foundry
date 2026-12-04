@@ -36,6 +36,7 @@ import {
   touchWorkspace,
 } from "~/workspace/open";
 import { otherWorkspaces } from "~/workspace/others";
+import { createProviderUsageCache } from "~/workspace/provider-usage";
 import type { OtherWorkspaces } from "~/workspace/snapshot";
 import { dashboardSnapshot } from "~/workspace/snapshot";
 import { runTaskCommand } from "~/workspace/tasks";
@@ -419,6 +420,12 @@ function hosted(
     return { lines, value };
   }
 
+  const providerUsageCache = createProviderUsageCache({
+    models: engine.models,
+    ...(engine.priceFeed === undefined ? {} : { priceFeed: engine.priceFeed }),
+    usage: engine.providerUsage,
+  });
+
   let closing: Promise<void> | undefined;
   const shutDown = async () => {
     try {
@@ -477,6 +484,7 @@ function hosted(
     getRun: (runId): Promise<RunInfo> => dispatches.get(runId),
     id: workspace.id,
     listRuns: (query): Promise<RunPage> => dispatches.list(query),
+    providerUsage: (options) => providerUsageCache.read(options),
     async roll(name, input): Promise<RollResult> {
       const schedule = (await engine.schedules()).find(
         (record) => record.key === name

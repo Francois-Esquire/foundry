@@ -4,7 +4,7 @@ import { connect as connectSocket, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { TaskError } from "@foundry/tasks";
-
+import { readToolOutputs } from "~/database/tool-outputs";
 import type { Layout } from "~/layout";
 import type {
   DispatchInfo,
@@ -17,6 +17,7 @@ import type {
   WorkspaceSummary,
 } from "~/model/connection";
 import type { DashboardSnapshot } from "~/model/dashboard";
+import type { ProviderUsageReport } from "~/model/provider-usage";
 import type { TaskOutcome } from "~/model/tasks";
 import { Channel, socketTransport } from "~/process/channel";
 import { readProcess, STATE_MODE } from "~/process/instance";
@@ -514,6 +515,8 @@ function remoteWorkspace(
         stopActivity: (sessionId, activityId) =>
           call(WORKSPACE_METHODS.stopActivity, { activityId, sessionId }),
         stream: (runId, signal) => runOutputStream(layout.state, runId, signal),
+        toolOutputs: (sessionId, toolCallIds) =>
+          readToolOutputs(layout.state, id, sessionId, toolCallIds),
       },
     },
     cancelRun: (runId) => call<RunInfo>(WORKSPACE_METHODS.cancelRun, { runId }),
@@ -531,6 +534,8 @@ function remoteWorkspace(
     id,
     listRuns: (query = {}) =>
       call<RunPage>(WORKSPACE_METHODS.listRuns, { query }),
+    providerUsage: (options) =>
+      call<ProviderUsageReport>(WORKSPACE_METHODS.providerUsage, options ?? {}),
     roll: (name, input) =>
       call<RollResult>(WORKSPACE_METHODS.roll, { input, name }),
     root,

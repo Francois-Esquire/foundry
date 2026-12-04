@@ -174,3 +174,11 @@ Public Sans supplies interface text and headings, and IBM Plex Mono supplies
 source and monospace text. Font files are
 self-hosted; immutable upstream provenance and exact Open Font License notices
 live beside the assets in `src/app/fonts/` and are included in packaged apps.
+
+## Documentation
+
+- [Works context](docs/CONTEXT.md): domain glossary and links to canonical Foundry context glossaries
+- [Phase one](docs/PHASE-ONE.md): micro-app harness scope, landed `main` status, and deferred phase-one surfaces
+- [Phase-one technical specification](docs/PHASE-ONE-TECHNICAL-SPEC.md): control-plane architecture, persistence layout, execution pools, authorization, and target seams
+- [Phase two](docs/PHASE-TWO.md): local-first collaborative workspaces, organization catalogs, RBAC, and bounded autoscaling
+- [Phase three](docs/PHASE-THREE.md): Module library direction starting with Docs/Markdown
