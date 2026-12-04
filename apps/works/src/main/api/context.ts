@@ -1,4 +1,12 @@
 import {
+  ArtifactExistsError,
+  ArtifactInUseError,
+  ArtifactNotFoundError,
+  FileTooLargeError,
+  InvalidArtifactInputError,
+  StaleContentError,
+} from "@foundry/artifacts";
+import {
   AuthorizationDeniedError,
   AuthorizationNotFoundError,
   AuthorizationStateError,
@@ -10,6 +18,7 @@ import {
   ModuleStoreConflictError,
 } from "@foundry/modules";
 import { ORPCError, os } from "@orpc/server";
+import type { WorksArtifacts } from "~/main/artifacts/service";
 import type { ExecutionAudit } from "~/main/execution/audit";
 import type { ModuleApprovals } from "~/main/gateway/approvals";
 import type { ModuleAccess } from "~/main/modules/access";
@@ -28,6 +37,7 @@ export interface RouterContext {
     "approve" | "get" | "liftRestriction" | "restrict" | "revoke"
   >;
   approvals?: Pick<ModuleApprovals, "list" | "resolve" | "watch">;
+  artifacts?: WorksArtifacts;
   audit?: Pick<ExecutionAudit, "watch">;
   authoring?: ModuleAuthoring;
   builds?: ModuleBuilds;
@@ -46,6 +56,7 @@ type Service = Exclude<keyof RouterContext, "modules" | "vault">;
 const UNAVAILABLE: Readonly<Record<Service, string>> = {
   access: "Module access is unavailable",
   approvals: "Module approvals are unavailable",
+  artifacts: "Artifacts are unavailable",
   audit: "Activity is unavailable",
   authoring: "Module chat is unavailable",
   builds: "Module builds are unavailable",
@@ -95,14 +106,24 @@ function refusal(error: unknown): ORPCError<string, unknown> | null {
     error instanceof ModuleAccessError ||
     error instanceof ModuleStoreConflictError ||
     error instanceof AuthorizationDeniedError ||
-    error instanceof AuthorizationStateError
+    error instanceof AuthorizationStateError ||
+    error instanceof ArtifactExistsError ||
+    error instanceof ArtifactInUseError ||
+    error instanceof StaleContentError
   ) {
     return new ORPCError("CONFLICT", { cause: error, message: error.message });
   }
-  if (error instanceof AuthorizationNotFoundError) {
+  if (
+    error instanceof AuthorizationNotFoundError ||
+    error instanceof ArtifactNotFoundError
+  ) {
     return new ORPCError("NOT_FOUND", { cause: error, message: error.message });
   }
-  if (error instanceof AuthorizationValidationError) {
+  if (
+    error instanceof AuthorizationValidationError ||
+    error instanceof InvalidArtifactInputError ||
+    error instanceof FileTooLargeError
+  ) {
     return new ORPCError("BAD_REQUEST", {
       cause: error,
       message: error.message,

@@ -225,6 +225,7 @@ export class ArtifactChange {
       ...(input.includeArchived === undefined
         ? {}
         : { includeArchived: input.includeArchived }),
+      ...(input.status === undefined ? {} : { status: input.status }),
       ...(text === undefined ? {} : { text }),
       ...(input.type === undefined ? {} : { type: input.type }),
     };

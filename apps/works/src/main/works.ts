@@ -1,10 +1,13 @@
 import path from "node:path";
+import type { ArtifactSubstrate } from "@foundry/artifacts";
 import type { Authorization } from "@foundry/authorization";
 import type { InstallationId } from "@foundry/modules";
 import type { ModuleLiveApprovalsOptions } from "@foundry/modules/gateway";
 import type { Driver } from "@foundry/sandbox";
 import { Models } from "@foundry.sh/marbles/lib";
 import type { RouterContext } from "./api/context";
+import { WorksArtifacts } from "./artifacts/service";
+import { openWorksArtifacts } from "./artifacts/store";
 import {
   openWorksAuthorization,
   type WorksAuthorization,
@@ -63,6 +66,7 @@ import type { ThemeFeed } from "./modules/theme-capability";
 import { type QuitCleanup, shutdownInStages } from "./quit";
 
 export interface WorksOptions {
+  readonly artifacts?: ArtifactSubstrate;
   readonly authority?: WorksAuthorization;
   readonly builds?: (sandboxes: ModuleSandboxes) => BuildRuntime;
   readonly desktop?: DesktopBridge;
@@ -81,6 +85,7 @@ export interface WorksOptions {
 interface WorksServices {
   readonly access: ModuleAccess;
   readonly approvals: ModuleApprovals;
+  readonly artifacts: WorksArtifacts;
   readonly audit: ExecutionAudit;
   readonly authoring: ModuleAuthoring;
   readonly builds: ModuleBuilds;
@@ -362,10 +367,19 @@ async function composeOver(
     print(`Run retention failed: ${String(error)}`);
   }
 
+  const artifactSubstrate =
+    options.artifacts ??
+    (await openWorksArtifacts({
+      blobDirectory: path.join(userData, "artifacts", "blobs"),
+      database: authority.database,
+    }));
+  const artifacts = new WorksArtifacts(artifactSubstrate);
+
   const stages = teardown.ordered();
   const rpc = {
     access,
     approvals,
+    artifacts,
     audit: new ExecutionAudit({ retention, runs: execution.runs }),
     authoring,
     builds,
