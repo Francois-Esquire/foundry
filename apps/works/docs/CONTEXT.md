@@ -18,7 +18,7 @@ The UI label **Releases** refers to `Version`s; it introduces no separate entity
 ### Authoring and editing
 
 **Draft**:
-Unsaved source edits for one Module held against a known `Development source binding`.
+Unsaved edits to working `Content` (a `Module`'s source or one `File Artifact` entry) held against the saved base they started from.
 _Avoid_: working copy, buffer, unsaved source
 
 **Authoring conversation**:
@@ -30,8 +30,24 @@ The durable conversation and message transcript owned by the agent harness for a
 _Avoid_: Gateway session, Development session, Runtime session
 
 **Edit proposal**:
-A set of suggested source changes captured relative to a base `Draft` snapshot, awaiting explicit acceptance into the `Draft` before a fenced save commits them.
-_Avoid_: patch, pending save, auto-commit
+A set of suggested changes captured relative to a base `Draft` snapshot, awaiting explicit acceptance into the `Draft` before a fenced save commits them.
+_Avoid_: patch, pending save, auto-commit, approval
+
+**Agentic command**:
+A natural-language instruction a person gives an editor View, which a governed model run turns into an `Edit proposal` or read-only answer without mutating saved `Content`.
+_Avoid_: AI action, auto-edit, magic edit
+
+**Command scope**:
+The region of a `Draft` an `Agentic command` may edit: the active selection or range, or the whole `File Artifact`.
+_Avoid_: prompt context, target range
+
+**Agentic plane**:
+The editor View surface displaying an `Agentic command`'s live run, its `Edit proposal`, and controls to accept or discard it.
+_Avoid_: AI sidebar, chat drawer, approval panel
+
+**Companion Artifact**:
+A new `File Artifact` an `Agentic command` proposes creating alongside the edited `File Artifact`.
+_Avoid_: sidecar file, generated attachment
 
 **File Artifact**:
 A user-facing `Artifact` whose primary `Content` is one or more addressable files (such as a Markdown document), distinct from a `Module Artifact`.
@@ -62,6 +78,10 @@ _Avoid_: shared state, host context, environment variable
 **Module power**:
 The user-controlled on/off state for one `Module`. Turning a `Module` off stops its running `Program` and releases its authoring/build `Container`; while it is on, its authoring/build `Container` remains available even when idle.
 _Avoid_: runtime toggle, idle timeout
+
+**Approval dock**:
+The host-owned bottom region of a `Module`'s page where that `Module`'s pending `Access Request`s are decided.
+_Avoid_: permission banner, module prompt, proposal bar
 
 ### Execution and evidence
 

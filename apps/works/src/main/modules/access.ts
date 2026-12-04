@@ -493,6 +493,7 @@ function view(
     return scope && reaches ? { area: scope.area, reaches } : undefined;
   };
   const scope: Record<ScopeArea, readonly string[]> = {
+    artifacts: [],
     workflows: [],
   };
   for (const request of requests) {
