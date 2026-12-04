@@ -1,4 +1,6 @@
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { globToRegExp } from "@foundry/lib/glob";
 import { Workspaces } from "@foundry/workspaces";
@@ -47,6 +49,7 @@ const CADENCE_PATTERN = /cadence/;
 const KEY_PATTERN = /^[a-z0-9-]+-[0-9a-f]{6}$/;
 const WRAP_PATTERN = /wrap it in a named workflow/;
 const REQUEST_PATTERN = /only an http or https source sends a request/;
+const RETRIES_PATTERN = /non-negative integer/;
 const STRICT_PATTERN = /only an http or https source can be strict/;
 
 const catalogues: LocalWorkspaces[] = [];
@@ -541,17 +544,22 @@ describe("files detector", () => {
     await expect(launch(detect)).rejects.toThrow(WRAP_PATTERN);
   });
 
-  it("records file poll and handler failures and clears them on the next good poll", async () => {
+  it("records file poll and handler failures and clears poll failures on the next good poll", async () => {
     const root = temporaryDirectory("marbles-mon-");
     writeFileSync(join(root, "a.md"), "one\n");
     hostIn(root);
     let attempts = 0;
-    const detect = detectorIn("m", spec, () => {
-      attempts += 1;
-      if (attempts === 1) {
-        throw new Error("handler boom");
-      }
-    });
+    const detect = detectorIn(
+      "m",
+      spec,
+      () => {
+        attempts += 1;
+        if (attempts === 1) {
+          throw new Error("handler boom");
+        }
+      },
+      { retries: 0 }
+    );
 
     await expect(detect({})).rejects.toThrow("handler boom");
     const first = (await hosted.triggers.monitorState("m"))?.failure;
@@ -572,8 +580,95 @@ describe("files detector", () => {
 
     mkdirSync(root, { recursive: true });
     writeFileSync(join(root, "a.md"), "one\n");
-    await expect(detect({})).resolves.toEqual({ changed: true });
+    await expect(detect({})).resolves.toEqual({ changed: false });
     expect((await hosted.triggers.monitorState("m"))?.failure).toBeUndefined();
+  });
+
+  it("retries a throwing handler three times by default, keeps failure visible until the next change succeeds, and gives a fresh retry budget", async () => {
+    const root = temporaryDirectory("marbles-mon-");
+    writeFileSync(join(root, "a.md"), "v1\n");
+    hostIn(root);
+    let calls = 0;
+    let failRemaining = 3;
+    const detect = detectorIn("m", spec, () => {
+      calls += 1;
+      if (failRemaining > 0) {
+        failRemaining -= 1;
+        throw new Error(`fluke ${String(calls)}`);
+      }
+    });
+
+    await expect(detect({})).resolves.toEqual({ changed: true });
+    expect(calls).toBe(4);
+    expect((await hosted.triggers.monitorState("m"))?.failure).toBeUndefined();
+
+    writeFileSync(join(root, "a.md"), "v2\n");
+    calls = 0;
+    failRemaining = 4;
+    await expect(detect({})).rejects.toThrow("fluke 4");
+    expect(calls).toBe(4);
+    const exhausted = (await hosted.triggers.monitorState("m"))?.failure;
+    expect(exhausted).toMatchObject({
+      count: 1,
+      error: "fluke 4",
+      stage: "handler",
+    });
+
+    await expect(detect({})).resolves.toEqual({ changed: false });
+    expect(calls).toBe(4);
+    expect((await hosted.triggers.monitorState("m"))?.failure).toEqual(
+      exhausted
+    );
+
+    writeFileSync(join(root, "a.md"), "v3\n");
+    calls = 0;
+    failRemaining = 3;
+    await expect(detect({})).resolves.toEqual({ changed: true });
+    expect(calls).toBe(4);
+    expect((await hosted.triggers.monitorState("m"))?.failure).toBeUndefined();
+  });
+
+  it("honors a custom retries count and stops retrying when aborted", async () => {
+    const root = temporaryDirectory("marbles-mon-");
+    writeFileSync(join(root, "a.md"), "v1\n");
+    hostIn(root);
+    let calls = 0;
+    const detect = detectorIn(
+      "m-custom",
+      spec,
+      () => {
+        calls += 1;
+        throw new Error(`fail ${String(calls)}`);
+      },
+      { retries: 1 }
+    );
+
+    await expect(detect({})).rejects.toThrow("fail 2");
+    expect(calls).toBe(2);
+    expect(
+      (await hosted.triggers.monitorState("m-custom"))?.failure
+    ).toMatchObject({
+      count: 1,
+      error: "fail 2",
+      stage: "handler",
+    });
+
+    const controller = new AbortController();
+    let abortedCalls = 0;
+    const aborting = detectorIn(
+      "m-abort",
+      spec,
+      () => {
+        abortedCalls += 1;
+        controller.abort(new Error("stop retrying"));
+        throw new Error("handler error");
+      },
+      { retries: 3, signal: controller.signal }
+    );
+
+    await expect(aborting({})).rejects.toThrow("stop retrying");
+    expect(abortedCalls).toBe(1);
+    expect(await hosted.triggers.monitorState("m-abort")).toBeUndefined();
   });
 });
 
@@ -635,10 +730,11 @@ describe("http detector", () => {
     });
   });
 
-  it("records a failed poll, keeps the last state, and clears on the next good poll", async () => {
+  it("records a failed poll, treats 401 and 403 like other bad statuses, and clears on the next good poll", async () => {
     const { fetch } = stub([
       json("a"),
       json("denied", 401),
+      json("forbidden", 403),
       () => {
         throw new Error("offline");
       },
@@ -646,35 +742,127 @@ describe("http detector", () => {
     ]);
     const spec: MonitorSpec = { kind: "http", url: "https://example.test" };
     const { lines } = hostIn("/nowhere");
-    const { changes, handler } = recorder();
+    const { changes, contexts, handler } = recorder();
     const detect = detectorIn("r", spec, handler, { fetch });
 
     await detect({});
     await expect(detect({})).rejects.toThrow(
-      "HTTP 401 from https://example.test; check the credentials its request sends"
+      "HTTP 401 from https://example.test"
     );
+    expect(changes[1]).toMatchObject({ current: "denied", status: 401 });
+    expect(contexts[1]?.response?.status).toBe(401);
     const first = (await hosted.triggers.monitorState("r"))?.failure;
     expect(first).toMatchObject({
       count: 1,
-      error:
-        "HTTP 401 from https://example.test; check the credentials its request sends",
+      error: "HTTP 401 from https://example.test",
       stage: "poll",
     });
-    await expect(detect({})).rejects.toThrow("offline");
+    await expect(detect({})).rejects.toThrow(
+      "HTTP 403 from https://example.test"
+    );
+    expect(changes[2]).toMatchObject({ current: "forbidden", status: 403 });
+    expect(contexts[2]?.response?.status).toBe(403);
     const second = (await hosted.triggers.monitorState("r"))?.failure;
     expect(second).toMatchObject({
       count: 2,
+      error: "HTTP 403 from https://example.test",
+      since: first?.since,
+      stage: "poll",
+    });
+    await expect(detect({})).rejects.toThrow("offline");
+    const third = (await hosted.triggers.monitorState("r"))?.failure;
+    expect(third).toMatchObject({
+      count: 3,
       error: "offline",
       since: first?.since,
       stage: "poll",
     });
     expect(lines).toEqual([
-      "[monitor] r poll failed: Error: HTTP 401 from https://example.test; check the credentials its request sends",
+      "[monitor] r poll failed: Error: HTTP 401 from https://example.test",
+      "[monitor] r poll failed: Error: HTTP 403 from https://example.test",
       "[monitor] r poll failed: Error: offline",
     ]);
-    await expect(detect({})).resolves.toEqual({ changed: false });
+    await expect(detect({})).resolves.toEqual({ changed: true });
     expect((await hosted.triggers.monitorState("r"))?.failure).toBeUndefined();
-    expect(changes).toHaveLength(1);
+    expect(changes).toHaveLength(4);
+  });
+
+  it("treats 3xx as non-failure, follows redirects to the final response, and gives each handler retry a fresh response body", async () => {
+    const { fetch, calls } = stub([
+      json({ choices: ["a", "b"] }, 300),
+      json({ version: 2 }, 200),
+    ]);
+    hostIn("/nowhere");
+    const bodies: unknown[] = [];
+    let failFirst = true;
+    const detect = detectorIn(
+      "r-3xx",
+      httpSpec(),
+      async ({ response }) => {
+        const body = await response?.json();
+        bodies.push(body);
+        if (failFirst) {
+          failFirst = false;
+          throw new Error("transient parse issue");
+        }
+      },
+      { fetch }
+    );
+
+    await expect(detect({})).resolves.toEqual({ changed: true });
+    expect(calls[0]?.redirect).toBe("follow");
+    expect(bodies).toEqual([{ choices: ["a", "b"] }, { choices: ["a", "b"] }]);
+    expect(
+      (await hosted.triggers.monitorState("r-3xx"))?.failure
+    ).toBeUndefined();
+
+    await expect(detect({})).resolves.toEqual({ changed: true });
+    expect(bodies).toHaveLength(3);
+
+    let targetStatus = 200;
+    const server = createServer((req, res) => {
+      if (req.url === "/start") {
+        res.writeHead(302, { location: "/final" });
+        res.end();
+        return;
+      }
+      res.writeHead(targetStatus, { "content-type": "application/json" });
+      res.end(JSON.stringify({ status: targetStatus }));
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve)
+    );
+    try {
+      const { port } = server.address() as AddressInfo;
+      const url = `http://127.0.0.1:${String(port)}/start`;
+      const redirectedSpec: MonitorSpec = { kind: "http", url };
+      const { changes, contexts, handler } = recorder();
+      const liveDetect = detectorIn("r-redirect", redirectedSpec, handler);
+
+      await expect(liveDetect({})).resolves.toEqual({ changed: true });
+      expect(changes[0]).toMatchObject({
+        current: { status: 200 },
+        status: 200,
+      });
+      expect(contexts[0]?.response?.redirected).toBe(true);
+      expect(contexts[0]?.response?.url).toBe(
+        `http://127.0.0.1:${String(port)}/final`
+      );
+      expect(
+        (await hosted.triggers.monitorState("r-redirect"))?.failure
+      ).toBeUndefined();
+
+      targetStatus = 404;
+      await expect(liveDetect({})).rejects.toThrow("HTTP 404");
+      expect(
+        (await hosted.triggers.monitorState("r-redirect"))?.failure
+      ).toMatchObject({
+        count: 1,
+        stage: "poll",
+      });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it.each([
@@ -773,6 +961,7 @@ describe("http detector", () => {
   it("skips the handler on a bad status when strict, and treats 304 as no change", async () => {
     const { fetch } = stub([
       json("a"),
+      json("denied", 401),
       json("down", 503),
       () => new Response(null, { status: 304 }),
       json("a"),
@@ -784,12 +973,23 @@ describe("http detector", () => {
 
     await expect(detect({})).resolves.toEqual({ changed: true });
     await expect(detect({})).rejects.toThrow(
+      "HTTP 401 from https://example.test"
+    );
+    expect(changes).toHaveLength(1);
+    const first = (await hosted.triggers.monitorState("r"))?.failure;
+    expect(first).toMatchObject({
+      count: 1,
+      error: "HTTP 401 from https://example.test",
+      stage: "poll",
+    });
+    await expect(detect({})).rejects.toThrow(
       "HTTP 503 from https://example.test"
     );
     expect(changes).toHaveLength(1);
     expect((await hosted.triggers.monitorState("r"))?.failure).toMatchObject({
-      count: 1,
+      count: 2,
       error: "HTTP 503 from https://example.test",
+      since: first?.since,
       stage: "poll",
     });
     await expect(detect({})).resolves.toEqual({ changed: false });
@@ -1013,7 +1213,19 @@ describe("monitor factory", () => {
     expect(strictMonitor.strict).toBe(true);
   });
 
-  it("exposes a failing monitor on host describe and dashboard snapshot", async () => {
+  it("takes retries for any monitor and rejects negative or non-integer counts", () => {
+    expect(() => monitor("*.md").retries(-1)).toThrow(RETRIES_PATTERN);
+    expect(() => monitor("*.md").retries(1.5)).toThrow(RETRIES_PATTERN);
+    expect(() => monitor("*.md").retries(Number.NaN)).toThrow(RETRIES_PATTERN);
+    const fileMonitor = monitor("*.md").retries(0).do(handler);
+    const httpMonitor = monitor("https://example.test/health")
+      .retries(5)
+      .do(handler);
+    expect(fileMonitor.retries).toBe(0);
+    expect(httpMonitor.retries).toBe(5);
+  });
+
+  it("exposes a failing monitor on host describe and dashboard snapshot and keeps it visible across unchanged polls", async () => {
     const root = temporaryDirectory("marbles-mon-host-");
     const state = temporaryDirectory("marbles-mon-host-state-");
     const artifacts = temporaryDirectory("marbles-mon-host-artifacts-");
@@ -1022,7 +1234,7 @@ describe("monitor factory", () => {
     writeFileSync(
       source,
       `import { monitor } from "@foundry.sh/marbles";
-export const broken = monitor("*.md").name("broken").do(() => {
+export const broken = monitor("*.md").name("broken").retries(1).do(() => {
   throw new Error("handler exploded");
 });
 `
@@ -1036,6 +1248,9 @@ export const broken = monitor("*.md").name("broken").do(() => {
         count: 1,
         error: "handler exploded",
         stage: "handler",
+      });
+      await expect(host.roll("broken")).resolves.toMatchObject({
+        value: { changed: false },
       });
       const snapshot = await host.snapshot();
       const trigger = snapshot.triggers.find((item) => item.id === "broken");

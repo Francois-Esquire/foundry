@@ -166,6 +166,7 @@ export interface MonitorBuilder {
   every(interval: string): MonitorBuilder;
   name(key: string): MonitorBuilder;
   request(init: MonitorRequest): MonitorBuilder;
+  retries(count: number): MonitorBuilder;
   strict(): MonitorBuilder;
 }
 
@@ -173,6 +174,7 @@ interface MonitorFields {
   readonly every: string;
   readonly key?: string;
   readonly request?: MonitorRequest;
+  readonly retries?: number;
   readonly strict?: boolean;
 }
 
@@ -194,6 +196,7 @@ export function monitor(source: string): MonitorBuilder {
         key,
         label: source,
         ...(fields.request === undefined ? {} : { request: fields.request }),
+        ...(fields.retries === undefined ? {} : { retries: fields.retries }),
         source: spec,
         ...(fields.strict === undefined ? {} : { strict: fields.strict }),
         trigger,
@@ -227,6 +230,14 @@ export function monitor(source: string): MonitorBuilder {
         );
       }
       return build({ ...fields, request: init });
+    },
+    retries(count) {
+      if (!Number.isInteger(count) || count < 0) {
+        throw new RangeError(
+          `monitor("${source}").retries(): retries must be a non-negative integer`
+        );
+      }
+      return build({ ...fields, retries: count });
     },
     strict() {
       if (spec.kind !== "http") {

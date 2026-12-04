@@ -88,11 +88,14 @@ export type MonitorRequest =
   | MonitorRequestInit
   | (() => MonitorRequestInit | Promise<MonitorRequestInit>);
 
+const DEFAULT_HANDLER_RETRIES = 3;
+
 export interface DetectorOptions {
   readonly fetch?: Fetch;
   readonly host?: () => MonitorHost;
   readonly log?: Log;
   readonly request?: MonitorRequest;
+  readonly retries?: number;
   readonly signal?: AbortSignal;
   readonly strict?: boolean;
 }
@@ -100,8 +103,18 @@ export interface DetectorOptions {
 interface Observation {
   readonly change: Change | undefined;
   readonly failure?: Error;
-  readonly response?: Response;
+  readonly response?: () => Response;
   readonly state: Record<string, unknown>;
+}
+
+function handlerRetries(retries: number | undefined): number {
+  if (retries === undefined) {
+    return DEFAULT_HANDLER_RETRIES;
+  }
+  if (!Number.isInteger(retries) || retries < 0) {
+    throw new RangeError("monitor retries must be a non-negative integer");
+  }
+  return retries;
 }
 
 function errorMessage(error: unknown): string {
@@ -223,22 +236,27 @@ async function runHandler(
   respond: MonitorResponse,
   observed: Observation,
   signal: AbortSignal | undefined,
+  retries: number,
   onError: (error: unknown) => Promise<void>
 ): Promise<Launch | undefined> {
   const { change, response } = observed;
   if (change === undefined) {
     return undefined;
   }
-  try {
-    return await respond({
-      change,
-      ...(change.kind === "files" ? { files: change } : {}),
-      ...(response === undefined ? {} : { response }),
-    });
-  } catch (error) {
-    signal?.throwIfAborted();
-    await onError(error);
-    throw error;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await respond({
+        change,
+        ...(change.kind === "files" ? { files: change } : {}),
+        ...(response === undefined ? {} : { response: response() }),
+      });
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (attempt >= retries) {
+        await onError(error);
+        throw error;
+      }
+    }
   }
 }
 
@@ -289,6 +307,7 @@ export function detector(
   respond: MonitorResponse,
   options: DetectorOptions = {}
 ): StepFn<MonitorInput, Detection> {
+  const retries = handlerRetries(options.retries);
   return async () => {
     const signal = pollSignal(options);
     signal?.throwIfAborted();
@@ -319,7 +338,7 @@ export function detector(
           options.log
         );
       }
-      if (kept?.failure !== undefined) {
+      if (kept?.failure !== undefined && kept.failure.stage !== "handler") {
         await triggers.saveMonitorState(key, { observed: previous ?? {} });
       }
       return { changed: false };
@@ -327,11 +346,16 @@ export function detector(
     const { observed: seen } = storedMonitorState(key, {
       observed: observed.state,
     });
-    const launch = await runHandler(respond, observed, signal, (error) =>
-      triggers.saveMonitorState(key, {
-        failure: nextMonitorFailure(kept?.failure, "handler", error),
-        observed: previous ?? {},
-      })
+    const launch = await runHandler(
+      respond,
+      observed,
+      signal,
+      retries,
+      (error) =>
+        triggers.saveMonitorState(key, {
+          failure: nextMonitorFailure(kept?.failure, "handler", error),
+          observed: seen,
+        })
     );
     signal?.throwIfAborted();
     return await persistDetection(
@@ -429,6 +453,7 @@ async function observeHttp(
   const { request } = options;
   const init = typeof request === "function" ? await request() : request;
   const response = await (options.fetch ?? fetch)(spec.url, {
+    redirect: "follow",
     ...init,
     signal,
   });
@@ -438,12 +463,10 @@ async function observeHttp(
       state: isRecord(previous) ? previous : {},
     };
   }
-  if (response.status === 401 || response.status === 403) {
-    throw new Error(
-      `HTTP ${String(response.status)} from ${spec.url}; check the credentials its request sends`
-    );
-  }
-  const failure = response.ok ? undefined : httpStatusError(response, spec.url);
+  const failure =
+    response.status >= 200 && response.status < 400
+      ? undefined
+      : httpStatusError(response, spec.url);
   if (failure !== undefined && options.strict) {
     throw failure;
   }
@@ -471,7 +494,7 @@ async function observeHttp(
             status: response.status,
           },
     ...(failure === undefined ? {} : { failure }),
-    response: replay(response, bytes),
+    response: () => replay(response, bytes),
     state: { current: body, hash },
   };
 }
