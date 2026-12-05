@@ -233,9 +233,11 @@ describe("ApprovalDock and host waiting notice", () => {
     expect(iframe.inert, "iframe is inert while approval is pending").toBe(
       true
     );
-    expect(document.activeElement, "focus moves into dock container").toBe(
-      dockRegion
-    );
+    await waitFor(() => {
+      expect(document.activeElement, "focus moves into dock container").toBe(
+        dockRegion
+      );
+    });
 
     await waitFor(() => {
       expect(
@@ -330,10 +332,12 @@ describe("ApprovalDock and host waiting notice", () => {
     expect(iframe.inert, "iframe interactive again after dock clears").toBe(
       false
     );
-    expect(
-      document.activeElement,
-      "focus restores cleanly to prior host element"
-    ).toBe(manageLink);
+    await waitFor(() => {
+      expect(
+        document.activeElement,
+        "focus restores cleanly to prior host element"
+      ).toBe(manageLink);
+    });
 
     await waitFor(() => {
       expect(
