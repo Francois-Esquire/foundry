@@ -1,5 +1,6 @@
 import {
   type CommandState,
+  type CommandSubmitRequest,
   type CompanionCreationState,
   createCommandStore,
   type ProposalBaseSnapshot,
@@ -34,10 +35,13 @@ export interface DocumentCommands {
   cancel(): Promise<void>;
   createCompanion(index: number): Promise<CompanionCreationState | null>;
   discard(): void;
+  dispose(): void;
   getSnapshot(): DocumentCommandSnapshot;
   isBusyOrUndecided(): boolean;
+  markStale(reason?: string): void;
   markStaleIfChanged(current: ProposalBaseSnapshot): void;
   rerun(): Promise<void>;
+  retry(): Promise<void>;
   setPlaneOpen(open: boolean): void;
   submit(
     prompt: string,
@@ -47,6 +51,8 @@ export interface DocumentCommands {
   toggleChange(id: string): void;
   updateCompanionName(index: number, name: string): void;
 }
+
+const ACTIVE_STATUSES = new Set(["starting", "running", "cancelling"]);
 
 export function createDocumentCommands(options: {
   readonly gateway: ModuleGatewayClient;
@@ -59,40 +65,23 @@ export function createDocumentCommands(options: {
   });
 
   const listeners = new Set<() => void>();
-  let disabledIds = new Set<string>();
   let acceptError: string | null = null;
-  let accepting = false;
-  let activeMode: "inline" | "sweeping" | null = null;
+  let activeRunMode: "inline" | "sweeping" | null = null;
   let lastSubmission: {
     readonly prompt: string;
     readonly scope?: DocumentCommandScope;
   } | null = null;
-  let lastProposalRef: DocumentProposal | null = null;
 
   function computeSnapshot(): DocumentCommandSnapshot {
     const raw = store.getSnapshot();
-    if (raw.proposal !== lastProposalRef) {
-      lastProposalRef = raw.proposal;
-      disabledIds = new Set<string>();
-      acceptError = null;
-    }
-    const proposal = raw.proposal
-      ? {
-          ...raw.proposal,
-          changes: raw.proposal.changes.map((change) => ({
-            ...change,
-            selected: !disabledIds.has(change.id),
-          })),
-        }
-      : null;
-    const selectedChangeCount = proposal
-      ? proposal.changes.filter((change) => change.selected).length
+    const selectedChangeCount = raw.proposal
+      ? raw.proposal.changes.filter((change) => change.selected).length
       : 0;
     return {
       ...raw,
       acceptError,
-      activeMode: raw.status === "idle" ? null : activeMode,
-      proposal,
+      activeMode:
+        raw.status === "idle" ? null : (raw.proposal?.mode ?? activeRunMode),
       selectedChangeCount,
     };
   }
@@ -106,55 +95,45 @@ export function createDocumentCommands(options: {
     }
   }
 
-  store.subscribe(notify);
+  store.subscribe(() => {
+    acceptError = null;
+    notify();
+  });
 
-  async function submit(
+  function buildSubmitRequest(
     prompt: string,
-    submitOptions?: { readonly scope?: DocumentCommandScope }
-  ): Promise<void> {
+    scopeOption?: DocumentCommandScope
+  ): CommandSubmitRequest<DocumentProposal> | null {
     const doc = session.getSnapshot();
     if (!doc.draft) {
-      return;
+      return null;
     }
     const hasSelection = doc.selection.end > doc.selection.start;
     const scope: DocumentCommandScope =
-      submitOptions?.scope ?? (hasSelection ? "selection" : "document");
+      scopeOption ?? (hasSelection ? "selection" : "document");
     const readOnly = !doc.writable;
     const baseText = doc.draft.text;
 
-    lastSubmission = { prompt, scope: submitOptions?.scope };
-    acceptError = null;
-
-    let builtPrompt:
-      | ReturnType<typeof buildInlinePrompt>
-      | ReturnType<typeof buildSweepingPrompt>;
-    try {
-      const promptInput = {
-        instruction: prompt,
-        readOnly,
-        references: doc.references,
-        selection: doc.selection,
-        text: baseText,
-      };
-      builtPrompt =
-        scope === "selection" && hasSelection
-          ? buildInlinePrompt(promptInput)
-          : buildSweepingPrompt(promptInput);
-    } catch (error) {
-      acceptError =
-        error instanceof Error ? error.message : "Could not prepare prompt";
-      notify();
-      return;
-    }
+    const promptInput = {
+      instruction: prompt,
+      readOnly,
+      references: doc.references,
+      selection: doc.selection,
+      text: baseText,
+    };
+    const builtPrompt =
+      scope === "selection" && hasSelection
+        ? buildInlinePrompt(promptInput)
+        : buildSweepingPrompt(promptInput);
 
     const base = session.currentBase(builtPrompt.scopeLabel);
     if (!base) {
-      return;
+      return null;
     }
-    activeMode = builtPrompt.kind;
+    activeRunMode = builtPrompt.kind;
 
     if (builtPrompt.kind === "inline") {
-      await store.submit({
+      return {
         base,
         buildProposal: (rawText) =>
           buildInlineProposalResult({
@@ -172,11 +151,10 @@ export function createDocumentCommands(options: {
           input: { prompt: builtPrompt.prompt, system: builtPrompt.system },
           kind: "inline",
         },
-      });
-      return;
+      };
     }
 
-    await store.submit({
+    return {
       base,
       buildProposal: (rawText, context) =>
         buildSweepingProposalResult({
@@ -195,56 +173,103 @@ export function createDocumentCommands(options: {
         },
         kind: "sweeping",
       },
-    });
+    };
+  }
+
+  async function submit(
+    prompt: string,
+    submitOptions?: { readonly scope?: DocumentCommandScope }
+  ): Promise<void> {
+    if (ACTIVE_STATUSES.has(store.getSnapshot().status)) {
+      return;
+    }
+    if (!session.getSnapshot().draft) {
+      return;
+    }
+    lastSubmission = { prompt, scope: submitOptions?.scope };
+    acceptError = null;
+
+    let request: CommandSubmitRequest<DocumentProposal> | null;
+    try {
+      request = buildSubmitRequest(prompt, submitOptions?.scope);
+    } catch (error) {
+      store.fail(
+        "invalid-input",
+        error instanceof Error ? error.message : "Could not prepare prompt",
+        { prompt }
+      );
+      return;
+    }
+    if (!request) {
+      return;
+    }
+    await store.submit(request);
   }
 
   return {
     async acceptSelected() {
-      const current = computeSnapshot();
+      const current = store.getSnapshot();
       if (current.status !== "proposed" || !current.proposal) {
-        return { ok: false, reason: "No proposal is ready to accept" };
-      }
-      accepting = true;
-      let result: AcceptChangesResult;
-      try {
-        result = session.acceptChanges(
-          current.proposal.base,
-          current.proposal.changes
-        );
-      } finally {
-        accepting = false;
-      }
-      if (!result.ok) {
-        acceptError = result.reason;
+        const reason =
+          current.status === "stale"
+            ? (current.error?.message ??
+              "Draft changed since this proposal was generated")
+            : "No proposal is ready to accept";
+        acceptError = reason;
         notify();
-        return result;
+        return { ok: false, reason };
       }
-      acceptError = null;
-      await store.accept();
+      if (!current.proposal.changes.some((change) => change.selected)) {
+        const reason = "Select at least one change to accept";
+        acceptError = reason;
+        notify();
+        return { ok: false, reason };
+      }
+
+      let failureReason: string | null = null;
+      const accepted = await store.accept((proposal, base) => {
+        const result = session.acceptChanges(base, proposal.changes);
+        if (!result.ok) {
+          failureReason = result.reason;
+        }
+        return result;
+      });
+      if (!accepted) {
+        const reason =
+          failureReason ??
+          store.getSnapshot().error?.message ??
+          "Could not accept proposed edits";
+        acceptError = reason;
+        notify();
+        return { ok: false, reason };
+      }
+      if (acceptError !== null) {
+        acceptError = null;
+        notify();
+      }
       return { ok: true };
     },
     cancel: () => store.cancel(),
     createCompanion: (index) => store.createCompanion(index),
     discard() {
       acceptError = null;
-      disabledIds = new Set<string>();
+      lastSubmission = null;
       store.discard();
     },
+    dispose: () => store.dispose(),
     getSnapshot: () => snapshot,
     isBusyOrUndecided: () => store.isBusyOrUndecided(),
-    markStaleIfChanged(current) {
-      if (!accepting) {
-        store.markStaleIfChanged(current);
-      }
-    },
+    markStale: (reason) => store.markStale(reason),
+    markStaleIfChanged: (current) => store.markStaleIfChanged(current),
     async rerun() {
       if (!lastSubmission) {
         return;
       }
       const { prompt, scope } = lastSubmission;
-      store.discard();
-      await submit(prompt, scope ? { scope } : undefined);
+      acceptError = null;
+      await store.rerun(() => buildSubmitRequest(prompt, scope));
     },
+    retry: () => store.retry(),
     setPlaneOpen: (open) => store.setPlaneOpen(open),
     submit,
     subscribe(listener) {
@@ -254,15 +279,19 @@ export function createDocumentCommands(options: {
       };
     },
     toggleChange(id) {
-      const next = new Set(disabledIds);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
-      }
-      disabledIds = next;
-      acceptError = null;
-      notify();
+      store.updateProposal((proposal) => {
+        if (!proposal.changes.some((change) => change.id === id)) {
+          return proposal;
+        }
+        return {
+          ...proposal,
+          changes: proposal.changes.map((change) =>
+            change.id === id
+              ? { ...change, selected: !change.selected }
+              : change
+          ),
+        };
+      });
     },
     updateCompanionName(index, name) {
       store.updateCompanion(index, { name });

@@ -53,6 +53,7 @@ export interface DocumentEditorSessionOptions {
   readonly maxReferenceBytes?: number;
   readonly onBaseChanged?: (snapshot: ProposalBaseSnapshot) => void;
   readonly onBindingChanged?: (binding: string) => void;
+  readonly onExternalChange?: (reason: string) => void;
   readonly reconnectDelay?: (signal: AbortSignal) => Promise<void>;
 }
 

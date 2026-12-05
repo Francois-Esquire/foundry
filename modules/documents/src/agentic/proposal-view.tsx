@@ -111,12 +111,12 @@ export function DocumentProposalView({
 
       {state.status === "stale" ? (
         <p className="doc-proposal-notice doc-proposal-warn">
-          The document changed after this proposal was created. Re-run against
-          the current draft to refresh it.
+          {state.error?.message ??
+            "The document changed after this proposal was created. Re-run against the current draft to refresh it."}
         </p>
       ) : null}
 
-      {state.acceptError ? (
+      {state.acceptError && state.acceptError !== state.error?.message ? (
         <p className="doc-proposal-notice doc-proposal-error" role="alert">
           {state.acceptError}
         </p>

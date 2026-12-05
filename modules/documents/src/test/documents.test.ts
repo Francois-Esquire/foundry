@@ -68,11 +68,11 @@ describe("Documents domain sweep", () => {
       initialBinding: doc.binding,
       isCommandActiveOrProposed: () => commands.isBusyOrUndecided(),
       onBaseChanged: (snap) => commands.markStaleIfChanged(snap),
+      onExternalChange: (reason) => commands.markStale(reason),
       reconnectDelay: () => Promise.resolve(),
     });
     commands = createDocumentCommands({ gateway: fake.client, session });
 
-    // 1. Open binding & verify fence-aware blocks
     await session.open();
     expect(session.getSnapshot(), "after open").toMatchObject({
       binding: doc.binding,
@@ -96,7 +96,6 @@ describe("Documents domain sweep", () => {
       "const x = 1;\n\nconst y = 2;"
     );
 
-    // 2. Attach reference artifact via paginated list + readReference
     const listed = await session.listReferences();
     expect(
       listed.map((item) => item.artifactId),
@@ -107,7 +106,6 @@ describe("Documents domain sweep", () => {
       "Prefer crisp active voice."
     );
 
-    // 3. Inline selection command via works.ai.stream -> live preview -> discard -> rerun -> accept
     const text0 = session.getSnapshot().draft?.text ?? "";
     const selStart = text0.indexOf("Initial overview paragraph.");
     const selEnd = selStart + "Initial overview paragraph.".length;
@@ -137,14 +135,12 @@ describe("Documents domain sweep", () => {
       status: "proposed",
     });
 
-    // Discard first proposal and confirm Draft untouched
     commands.discard();
     expect(
       session.getSnapshot().draft?.text,
       "discard leaves draft unchanged"
     ).toBe(text0);
 
-    // Run inline edit again and accept into Draft (never auto-saves)
     const aiStream2 = fake.queueAiStream();
     const inlineRun2 = commands.submit("Make overview crisp");
     aiStream2.push({ text: "Crisp project overview.", type: "finish" });
@@ -163,7 +159,6 @@ describe("Documents domain sweep", () => {
     ).toBe(true);
     expect(saves.length, "no auto-save occurred").toBe(0);
 
-    // 4. Fenced save with expectedContentId + expectedDigest
     const saveAnswer = await session.save();
     expect(saveAnswer?.kind, "save succeeded").toBe("saved");
     expect(saves[0], "fenced save payload").toMatchObject({
@@ -172,7 +167,6 @@ describe("Documents domain sweep", () => {
     });
     expect(session.getSnapshot().dirty, "clean after save").toBe(false);
 
-    // 5. Sweeping command via works.agents.run + works.agents.stream with replace, insert, delete, create
     session.setSelection({ end: 0, start: 0 });
     fake.queueAgentRun(() => ({
       execution: "exec-sweep-1",
@@ -230,7 +224,6 @@ describe("Documents domain sweep", () => {
       "launch-checklist.md"
     );
 
-    // Toggle off the delete change (4th change) so only 3 apply
     const deleteChangeId = sweepState.proposal?.changes[3]?.id ?? "";
     commands.toggleChange(deleteChangeId);
     const updatedStats = diffStats(
@@ -238,37 +231,12 @@ describe("Documents domain sweep", () => {
     );
     expect(updatedStats.selectedCount, "3 of 4 selected").toBe(3);
 
-    // Watch guard: external watch update while proposal is open MUST NOT overwrite Draft
-    const watchMarkedNewer = waitForSession(
-      session,
-      () => session.getSnapshot().draft?.newer?.contentId === "cnt-external"
-    );
-    watchStream.push({
-      contentId: "cnt-external",
-      entry: { digest: "sha256:external" },
-      kind: "change",
-    });
-    await watchMarkedNewer;
-    expect(
-      session.getSnapshot().draft?.newer,
-      "watch marked newer without reloading during open proposal"
-    ).toEqual({
-      contentId: "cnt-external",
-      digest: "sha256:external",
-    });
-    expect(
-      session.getSnapshot().draft?.text,
-      "draft text untouched under active proposal"
-    ).toContain("Crisp project overview.");
-
-    // Create Companion Markdown Artifact
     const createdCompanion = await commands.createCompanion(0);
     expect(createdCompanion?.status, "companion created").toBe("created");
     expect(createdCompanion?.path, "companion path").toBe(
       "launch-checklist.md"
     );
 
-    // Accept selected 3 sweeping changes into Draft
     const sweepAccept = await commands.acceptSelected();
     expect(sweepAccept, "sweeping accept ok").toEqual({ ok: true });
     const afterSweep = session.getSnapshot().draft?.text ?? "";
@@ -282,7 +250,6 @@ describe("Documents domain sweep", () => {
       "Ship v1."
     );
 
-    // 6. Save copy without losing current Draft work
     const copy = await session.saveAsCopy("Project Plan Backup");
     expect(copy?.path, "saveAsCopy created artifact").toBe(
       "project-plan-backup.md"
@@ -291,7 +258,6 @@ describe("Documents domain sweep", () => {
       afterSweep
     );
 
-    // 7. Watch auto-reloads when idle & clean
     await session.save();
     doc.text = "# External Reload\n\nUpdated elsewhere.";
     doc.contentId = "cnt-v99";

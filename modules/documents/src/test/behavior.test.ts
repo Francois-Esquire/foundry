@@ -1,5 +1,13 @@
+import type {
+  BoundArtifact,
+  CreatedArtifact,
+  SaveAnswer,
+} from "@foundry/agentic-kit/draft";
 import { createDeferred } from "@foundry/agentic-kit/testing";
-import { GatewayRelayError } from "@foundry/agentic-kit/view";
+import {
+  type AgentRunResult,
+  GatewayRelayError,
+} from "@foundry/agentic-kit/view";
 import { describe, expect, it } from "vitest";
 import { createDocumentCommands } from "../agentic/document-commands";
 import {
@@ -20,10 +28,28 @@ function createWiredSession(
     initialBinding: ctx.doc.binding,
     isCommandActiveOrProposed: () => commands.isBusyOrUndecided(),
     onBaseChanged: (snap) => commands.markStaleIfChanged(snap),
+    onExternalChange: (reason) => commands.markStale(reason),
     reconnectDelay: () => Promise.resolve(),
   });
   commands = createDocumentCommands({ gateway: ctx.fake.client, session });
   return { ...ctx, commands, session };
+}
+
+function waitForSession(
+  session: ReturnType<typeof createDocumentEditorSession>,
+  predicate: () => boolean
+): Promise<void> {
+  if (predicate()) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const unsubscribe = session.subscribe(() => {
+      if (predicate()) {
+        unsubscribe();
+        resolve();
+      }
+    });
+  });
 }
 
 describe("Documents regression behaviors", () => {
@@ -39,7 +65,6 @@ describe("Documents regression behaviors", () => {
     const run1 = commands.submit("Rewrite line");
     aiStream1.push({ text: "Updated ", type: "delta" });
 
-    // User types while command is still streaming
     session.edit("# Title\n\nUser typed something new.");
 
     aiStream1.push({ text: "Updated line.", type: "finish" });
@@ -52,7 +77,6 @@ describe("Documents regression behaviors", () => {
     const blocked = await commands.acceptSelected();
     expect(blocked.ok, "stale proposal cannot be accepted").toBe(false);
 
-    // Re-run targets the latest draft revision
     const aiStream2 = fake.queueAiStream();
     session.setSelection({ end: 35, start: 9 });
     const run2 = commands.rerun();
@@ -80,7 +104,6 @@ describe("Documents regression behaviors", () => {
     fake.queueWatchStream();
     await session.open();
 
-    // 1. Read-only Q&A + Companion Artifact succeeds
     fake.queueAgentRun(() => ({
       execution: "exec-ro-1",
       retried: false,
@@ -114,7 +137,6 @@ describe("Documents regression behaviors", () => {
     const created = await commands.createCompanion(0);
     expect(created?.status, "companion created independently").toBe("created");
 
-    // 2. If model emits a Draft edit op on read-only, domain rejects it
     fake.queueAgentRun(() => ({
       execution: "exec-ro-2",
       retried: false,
@@ -187,11 +209,7 @@ describe("Documents regression behaviors", () => {
     fake.queueWatchStream();
     await session.open();
 
-    const runGate = createDeferred<{
-      readonly execution: string;
-      readonly retried: boolean;
-      readonly status: string;
-    }>();
+    const runGate = createDeferred<AgentRunResult>();
     fake.queueAgentRun(() => runGate.promise);
 
     const run = commands.submit("Long sweeping rewrite");
@@ -248,7 +266,6 @@ describe("Documents regression behaviors", () => {
     fake.queueWatchStream();
     await session.open();
 
-    // Transient failure retains request ID on retry
     const originalSave = fake.handlers.save;
     let failOnce = true;
     fake.handlers.save = (input) => {
@@ -269,7 +286,6 @@ describe("Documents regression behaviors", () => {
     );
     expect(saves[1]?.retry, "marked retry: true").toBe(true);
 
-    // Save conflict -> takeTheirs and keepMine
     doc.contentId = "cnt-remote";
     doc.digest = "sha256:remote";
     doc.text = "# Doc\n\nRemote version";
@@ -293,7 +309,6 @@ describe("Documents regression behaviors", () => {
       "saved"
     );
 
-    // Trigger conflict again and test takeTheirs
     doc.contentId = "cnt-remote-2";
     doc.digest = "sha256:remote-2";
     doc.text = "# Doc\n\nTheir winning version";
@@ -304,6 +319,501 @@ describe("Documents regression behaviors", () => {
       "# Doc\n\nTheir winning version"
     );
     expect(session.getSnapshot().dirty, "clean after takeTheirs").toBe(false);
+    session.dispose();
+  });
+
+  it("discards late save/createNew/saveAsCopy responses after switching documents and retains create request IDs on retry", async () => {
+    const { fake, session } = createWiredSession({
+      binding: "bind-a",
+      contentId: "cnt-a1",
+      digest: "sha256:a1",
+      name: "DocA.md",
+      path: "doc-a.md",
+      text: "# Doc A\n\nOriginal A.",
+    });
+
+    const docs = new Map<
+      string,
+      {
+        readonly artifactId: string;
+        readonly binding: string;
+        readonly contentId: string;
+        readonly digest: string;
+        readonly name: string;
+        readonly path: string;
+        readonly text: string;
+      }
+    >([
+      [
+        "bind-a",
+        {
+          artifactId: "art-a",
+          binding: "bind-a",
+          contentId: "cnt-a1",
+          digest: "sha256:a1",
+          name: "DocA.md",
+          path: "doc-a.md",
+          text: "# Doc A\n\nOriginal A.",
+        },
+      ],
+      [
+        "bind-b",
+        {
+          artifactId: "art-b",
+          binding: "bind-b",
+          contentId: "cnt-b1",
+          digest: "sha256:b1",
+          name: "DocB.md",
+          path: "doc-b.md",
+          text: "# Doc B\n\nOriginal B.",
+        },
+      ],
+      [
+        "bind-c",
+        {
+          artifactId: "art-c",
+          binding: "bind-c",
+          contentId: "cnt-c1",
+          digest: "sha256:c1",
+          name: "DocC.md",
+          path: "doc-c.md",
+          text: "# Doc C\n\nOriginal C.",
+        },
+      ],
+    ]);
+
+    fake.handlers.binding = (raw): BoundArtifact => {
+      const { binding } = raw as { binding: string };
+      const entry = docs.get(binding);
+      if (!entry) {
+        throw new Error(`Unknown binding ${binding}`);
+      }
+      return {
+        artifactId: entry.artifactId,
+        binding: entry.binding,
+        contentId: entry.contentId,
+        entry: {
+          bytes: entry.text.length,
+          digest: entry.digest,
+          mime: "text/markdown",
+          path: entry.path,
+        },
+        mode: "write",
+        name: entry.name,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      };
+    };
+    fake.handlers.read = (raw) => {
+      const { binding } = raw as { binding: string };
+      const entry = docs.get(binding);
+      if (!entry) {
+        throw new Error(`Unknown binding ${binding}`);
+      }
+      return {
+        bytes: entry.text.length,
+        data: btoa(entry.text),
+        digest: entry.digest,
+        mime: "text/markdown",
+        next: null,
+        offset: 0,
+      };
+    };
+
+    fake.queueWatchStream();
+    await session.open("bind-a");
+    session.edit("# Doc A\n\nEdited A.");
+
+    const lateSaveGate = createDeferred<SaveAnswer>();
+    fake.handlers.save = () => lateSaveGate.promise;
+    const lateSave = session.save();
+    expect(session.getSnapshot().saving, "save A in flight").toBe(true);
+
+    fake.queueWatchStream();
+    await session.open("bind-b");
+    expect(session.getSnapshot(), "switched cleanly to Doc B").toMatchObject({
+      binding: "bind-b",
+      dirty: false,
+      saving: false,
+      statusMessage: "Saved",
+    });
+
+    lateSaveGate.resolve({
+      bytes: 19,
+      contentId: "cnt-a2",
+      digest: "sha256:a2",
+      evidence: "recorded",
+      kind: "saved",
+      retried: false,
+      updatedAt: "2026-01-01T00:02:00.000Z",
+    });
+    expect(await lateSave, "late save settlement discarded").toBeNull();
+    expect(
+      session.getSnapshot(),
+      "Doc B untouched after late Doc A save"
+    ).toMatchObject({
+      binding: "bind-b",
+      dirty: false,
+      draft: {
+        base: { contentId: "cnt-b1", digest: "sha256:b1" },
+        text: "# Doc B\n\nOriginal B.",
+      },
+      saving: false,
+      statusMessage: "Saved",
+    });
+
+    const lateSaveOnNewGate = createDeferred<SaveAnswer>();
+    fake.handlers.save = () => lateSaveOnNewGate.promise;
+    session.edit("# Doc B\n\nEdited B.");
+    const lateSaveBeforeNew = session.save();
+
+    const createInputs: Record<string, unknown>[] = [];
+    let failCreateOnce = true;
+    fake.handlers.create = (raw): CreatedArtifact => {
+      const input = raw as Record<string, unknown>;
+      createInputs.push(input);
+      if (failCreateOnce) {
+        failCreateOnce = false;
+        throw new GatewayRelayError("transport-closed", "Disconnected");
+      }
+      docs.set("bind-new", {
+        artifactId: "art-new",
+        binding: "bind-new",
+        contentId: "cnt-new-1",
+        digest: "sha256:new-1",
+        name: String(input.name),
+        path: String(input.path),
+        text: String(input.content),
+      });
+      return {
+        artifactId: "art-new",
+        binding: "bind-new",
+        bytes: String(input.content).length,
+        contentId: "cnt-new-1",
+        digest: "sha256:new-1",
+        evidence: "recorded",
+        mode: "write",
+        path: String(input.path),
+        retried: false,
+        updatedAt: "2026-01-01T00:03:00.000Z",
+      };
+    };
+
+    expect(
+      await session.createNew("Fresh Note"),
+      "transient createNew fails"
+    ).toBeNull();
+    fake.queueWatchStream();
+    const created = await session.createNew("Fresh Note");
+    expect(created?.binding, "createNew retry succeeded").toBe("bind-new");
+    expect(createInputs[1]?.request, "createNew retained request ID").toBe(
+      createInputs[0]?.request
+    );
+
+    lateSaveOnNewGate.reject(new Error("late failure from Doc B"));
+    expect(
+      await lateSaveBeforeNew,
+      "late save rejection discarded after createNew"
+    ).toBeNull();
+    expect(
+      session.getSnapshot(),
+      "new document untouched after late save failure"
+    ).toMatchObject({
+      binding: "bind-new",
+      draft: {
+        base: { contentId: "cnt-new-1", digest: "sha256:new-1" },
+        text: "# Fresh Note\n",
+      },
+      saving: false,
+      statusMessage: "Saved",
+    });
+
+    const copyInputs: Record<string, unknown>[] = [];
+    let failCopyOnce = true;
+    fake.handlers.create = (raw): CreatedArtifact => {
+      const input = raw as Record<string, unknown>;
+      copyInputs.push(input);
+      if (failCopyOnce) {
+        failCopyOnce = false;
+        throw new GatewayRelayError("transport-closed", "Disconnected");
+      }
+      return {
+        artifactId: "art-copy",
+        binding: null,
+        bytes: String(input.content).length,
+        contentId: "cnt-copy-1",
+        digest: "sha256:copy-1",
+        evidence: "recorded",
+        mode: "write",
+        path: String(input.path),
+        retried: false,
+        updatedAt: "2026-01-01T00:04:00.000Z",
+      };
+    };
+
+    expect(
+      await session.saveAsCopy("Fresh Backup"),
+      "transient saveAsCopy fails"
+    ).toBeNull();
+    const copied = await session.saveAsCopy("Fresh Backup");
+    expect(copied?.path, "saveAsCopy retry succeeded").toBe("fresh-backup.md");
+    expect(copyInputs[1]?.request, "saveAsCopy retained request ID").toBe(
+      copyInputs[0]?.request
+    );
+
+    const lateCopyGate = createDeferred<CreatedArtifact>();
+    fake.handlers.create = () => lateCopyGate.promise;
+    const lateCopy = session.saveAsCopy("Late Copy");
+    fake.queueWatchStream();
+    await session.open("bind-c");
+    lateCopyGate.resolve({
+      artifactId: "art-late-copy",
+      binding: null,
+      bytes: 12,
+      contentId: "cnt-lc",
+      digest: "sha256:lc",
+      evidence: "recorded",
+      mode: "write",
+      path: "late-copy.md",
+      retried: false,
+      updatedAt: "2026-01-01T00:05:00.000Z",
+    });
+    expect(await lateCopy, "late saveAsCopy discarded after switch").toBeNull();
+    expect(session.getSnapshot().statusMessage, "Doc C status intact").toBe(
+      "Saved"
+    );
+    session.dispose();
+  });
+
+  it("invalidates pending proposals on external watch, blocks accept while newer is unresolved, and rechecks command protection before auto-reload", async () => {
+    const { commands, doc, fake, session } = createWiredSession({
+      text: "# Spec\n\nOriginal paragraph.",
+    });
+    const watchStream = fake.queueWatchStream();
+    await session.open();
+
+    const aiStream = fake.queueAiStream();
+    session.setSelection({ end: 27, start: 8 });
+    const run = commands.submit("Tighten paragraph");
+    aiStream.push({ text: "Tighter paragraph.", type: "finish" });
+    aiStream.complete();
+    await run;
+
+    expect(commands.getSnapshot().status, "proposal ready").toBe("proposed");
+    const proposalBase = commands.getSnapshot().proposal?.base;
+    const proposalChanges = commands.getSnapshot().proposal?.changes ?? [];
+
+    doc.contentId = "cnt-v2";
+    doc.digest = "sha256:v2";
+    doc.text = "# Spec\n\nExternally updated paragraph.";
+    const newerObserved = waitForSession(
+      session,
+      () => session.getSnapshot().draft?.newer?.contentId === "cnt-v2"
+    );
+    watchStream.push({
+      contentId: "cnt-v2",
+      entry: { digest: "sha256:v2" },
+      kind: "change",
+    });
+    await newerObserved;
+
+    expect(
+      commands.getSnapshot().status,
+      "watch immediately marked pending proposal stale"
+    ).toBe("stale");
+    expect(
+      session.getSnapshot().draft?.text,
+      "draft preserved during active/stale proposal"
+    ).toBe("# Spec\n\nOriginal paragraph.");
+    expect(
+      (await commands.acceptSelected()).ok,
+      "acceptSelected blocked while proposal stale / newer unresolved"
+    ).toBe(false);
+    expect(
+      proposalBase
+        ? session.acceptChanges(proposalBase, proposalChanges).ok
+        : false,
+      "session.acceptChanges directly rejects unresolved draft.newer"
+    ).toBe(false);
+
+    await session.reload();
+    expect(
+      session.getSnapshot().draft?.text,
+      "explicit reload loads v2 even while proposal was stale"
+    ).toBe("# Spec\n\nExternally updated paragraph.");
+    expect(
+      session.getSnapshot().draft?.newer,
+      "newer cleared after reload"
+    ).toBeNull();
+    commands.discard();
+
+    const reloadGate = createDeferred<BoundArtifact>();
+    const originalBinding = fake.handlers.binding;
+    let interceptNextBinding = true;
+    fake.handlers.binding = (raw) => {
+      if (interceptNextBinding) {
+        interceptNextBinding = false;
+        return reloadGate.promise;
+      }
+      return originalBinding
+        ? originalBinding(raw)
+        : Promise.reject(new Error("no binding"));
+    };
+
+    doc.contentId = "cnt-v3";
+    doc.digest = "sha256:v3";
+    doc.text = "# Spec\n\nThird external version.";
+    const watchStartedReload = waitForSession(
+      session,
+      () => session.getSnapshot().draft?.newer?.contentId === "cnt-v3"
+    );
+    watchStream.push({
+      contentId: "cnt-v3",
+      entry: { digest: "sha256:v3" },
+      kind: "change",
+    });
+    await watchStartedReload;
+
+    fake.queueAgentRun(() => ({
+      execution: "exec-mid-reload",
+      retried: false,
+      status: "running",
+    }));
+    const midStream = fake.queueAgentStream("exec-mid-reload");
+    const midRun = commands.submit("Summarize spec", { scope: "document" });
+    await Promise.resolve();
+
+    reloadGate.resolve({
+      artifactId: doc.artifactId,
+      binding: doc.binding,
+      contentId: doc.contentId,
+      entry: {
+        bytes: doc.text.length,
+        digest: doc.digest,
+        mime: "text/markdown",
+        path: doc.path,
+      },
+      mode: "write",
+      name: doc.name,
+      updatedAt: "2026-01-01T00:05:00.000Z",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(
+      session.getSnapshot().draft?.text,
+      "auto-reload rechecked command protection and did not clobber draft"
+    ).toBe("# Spec\n\nExternally updated paragraph.");
+    expect(
+      session.getSnapshot().draft?.newer?.contentId,
+      "newer retained for manual reload"
+    ).toBe("cnt-v3");
+
+    midStream.push({
+      execution: "exec-mid-reload",
+      kind: "status",
+      status: "complete",
+      text: JSON.stringify({ block: "b2", op: "replace", text: "Clobbered?" }),
+    });
+    midStream.complete();
+    await midRun;
+    expect(
+      commands.getSnapshot().status,
+      "mid-reload command marked stale on completion"
+    ).toBe("stale");
+    session.dispose();
+  });
+
+  it("distinguishes Retry (same request ID) from Re-run (fresh request ID + latest draft) and ensures pre-run failure never replays prior run", async () => {
+    const { commands, fake, session } = createWiredSession({
+      text: "# Plan\n\nAlpha version.",
+    });
+    fake.queueWatchStream();
+    await session.open();
+
+    fake.queueAgentRun(() => {
+      throw new GatewayRelayError("transport-closed", "Temporary glitch");
+    });
+    await commands.submit("Polish plan", { scope: "document" });
+    expect(commands.getSnapshot().status, "transient failure").toBe("failed");
+    const failedRequestId = fake.agentRuns[0]?.request;
+    expect(failedRequestId, "request id recorded").toBeTruthy();
+
+    fake.queueAgentRun(() => ({
+      execution: "exec-retry-ok",
+      retried: true,
+      status: "running",
+    }));
+    const retryStream = fake.queueAgentStream("exec-retry-ok");
+    const retryRun = commands.retry();
+    retryStream.push({
+      execution: "exec-retry-ok",
+      kind: "status",
+      status: "complete",
+      text: JSON.stringify({ block: "b2", op: "replace", text: "Beta." }),
+    });
+    retryStream.complete();
+    await retryRun;
+
+    expect(fake.agentRuns[1]?.request, "Retry reused same request ID").toBe(
+      failedRequestId
+    );
+    expect(commands.getSnapshot().status, "proposal ready after retry").toBe(
+      "proposed"
+    );
+
+    session.edit("# Plan\n\nGamma latest manual edit.");
+    expect(commands.getSnapshot().status, "edit made proposal stale").toBe(
+      "stale"
+    );
+
+    fake.queueAgentRun(() => ({
+      execution: "exec-rerun-fresh",
+      retried: false,
+      status: "running",
+    }));
+    const rerunStream = fake.queueAgentStream("exec-rerun-fresh");
+    const rerunPromise = commands.rerun();
+    rerunStream.push({
+      execution: "exec-rerun-fresh",
+      kind: "status",
+      status: "complete",
+      text: JSON.stringify({
+        block: "b2",
+        op: "replace",
+        text: "Gamma polished.",
+      }),
+    });
+    rerunStream.complete();
+    await rerunPromise;
+
+    const [, , rerunInput] = fake.agentRuns;
+    expect(rerunInput?.request, "Re-run allocated fresh request ID").not.toBe(
+      failedRequestId
+    );
+    expect(
+      rerunInput?.prompt,
+      "Re-run rebuilt prompt against latest document text"
+    ).toContain("Gamma latest manual edit.");
+
+    const runCountBeforeInvalid = fake.agentRuns.length;
+    await commands.submit("x".repeat(MAX_HOST_PROMPT_CHARS + 100), {
+      scope: "document",
+    });
+    expect(commands.getSnapshot().status, "pre-run error fails command").toBe(
+      "failed"
+    );
+    expect(commands.getSnapshot().error?.code, "invalid-input error code").toBe(
+      "invalid-input"
+    );
+    expect(
+      commands.getSnapshot().request,
+      "pre-run failure has no request"
+    ).toBeNull();
+
+    await commands.retry();
+    expect(
+      fake.agentRuns.length,
+      "retry after pre-run failure never replays an older run"
+    ).toBe(runCountBeforeInvalid);
     session.dispose();
   });
 
@@ -331,7 +841,6 @@ describe("Documents regression behaviors", () => {
       MAX_HOST_PROMPT_CHARS
     );
 
-    // Exceeding ceiling in instruction itself throws explicitly instead of silently truncating
     expect(() =>
       buildSweepingPrompt({
         instruction: "x".repeat(MAX_HOST_PROMPT_CHARS + 100),

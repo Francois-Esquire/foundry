@@ -5,11 +5,13 @@ import {
   answered,
   type CreatedArtifact,
   edit as editDraft,
+  newerThan,
   reloaded,
   type SaveAnswer,
   type SavedBase,
   sameBase,
 } from "@foundry/agentic-kit/draft";
+import { GatewayRelayError } from "@foundry/agentic-kit/view";
 import { applyDocumentChanges, type DocumentChange } from "../document/change";
 import { allFiles } from "../files";
 import {
@@ -22,14 +24,23 @@ import {
 
 export interface RetainedSave {
   readonly base: SavedBase;
+  readonly binding: string;
   readonly request: string;
   readonly text: string;
+}
+
+export interface RetainedCreate {
+  readonly content: string;
+  readonly name: string;
+  readonly request: string;
 }
 
 export interface SessionOpsContext {
   readonly artifacts: ArtifactEntryClient;
   readonly emit: (patch: Partial<DocumentSessionState>) => void;
+  readonly getGeneration: () => number;
   readonly getState: () => DocumentSessionState;
+  readonly isCurrent: (generation: number) => boolean;
 }
 
 const CLEAR_RETAINED_KINDS = new Set([
@@ -39,11 +50,26 @@ const CLEAR_RETAINED_KINDS = new Set([
   "stale",
 ]);
 
+const DEFINITIVE_CREATE_REJECTION_CODES = new Set([
+  "denied",
+  "invalid-input",
+  "not-found",
+  "refused",
+  "unauthorized",
+]);
+
 function shouldClearRetainedSave(answer: SaveAnswer): boolean {
   if (answer.kind === "saved" && "digest" in answer) {
     return answer.evidence !== "recovery-required";
   }
   return CLEAR_RETAINED_KINDS.has(answer.kind);
+}
+
+function shouldClearRetainedCreateOnError(error: unknown): boolean {
+  return (
+    error instanceof GatewayRelayError &&
+    DEFINITIVE_CREATE_REJECTION_CODES.has(error.code)
+  );
 }
 
 export function validateAndApplyChanges(
@@ -69,6 +95,13 @@ export function validateAndApplyChanges(
     return {
       ok: false,
       reason: "Resolve the save conflict before accepting edits",
+    };
+  }
+  if (state.draft.newer) {
+    return {
+      ok: false,
+      reason:
+        "A newer version was saved elsewhere. Reload before accepting edits",
     };
   }
   const current = {
@@ -116,11 +149,14 @@ export async function performFencedSave(
   const {
     artifacts,
     emit,
+    getGeneration,
     getRetained,
     getState,
+    isCurrent,
     notifyBaseChanged,
     setRetained,
   } = ctx;
+  const generation = getGeneration();
   const { binding, draft, saving, writable } = getState();
   if (!(binding && draft && writable) || saving) {
     return null;
@@ -129,9 +165,12 @@ export async function performFencedSave(
   const { base } = draft;
   const prior = getRetained();
   const isRetry =
-    prior !== null && prior.text === sent && sameBase(prior.base, base);
+    prior !== null &&
+    prior.binding === binding &&
+    prior.text === sent &&
+    sameBase(prior.base, base);
   const request = isRetry ? prior.request : crypto.randomUUID();
-  setRetained({ base, request, text: sent });
+  setRetained({ base, binding, request, text: sent });
 
   emit({ saving: true, statusMessage: "Saving…" });
   try {
@@ -143,16 +182,18 @@ export async function performFencedSave(
       target: { binding },
       text: sent,
     });
-    const latest = getState().draft;
-    if (!latest) {
-      emit({ saving: false });
-      return answer;
+    if (!isCurrent(generation)) {
+      return null;
+    }
+    const latestState = getState();
+    if (latestState.binding !== binding || !latestState.draft) {
+      return null;
     }
     if (shouldClearRetainedSave(answer)) {
       setRetained(null);
     }
     emit({
-      draft: answered(latest, sent, answer),
+      draft: answered(latestState.draft, sent, answer),
       saving: false,
       statusMessage: saveStatusMessage(answer),
     });
@@ -161,6 +202,9 @@ export async function performFencedSave(
     }
     return answer;
   } catch (error) {
+    if (!isCurrent(generation) || getState().binding !== binding) {
+      return null;
+    }
     emit({
       saving: false,
       statusMessage: `Not saved: ${errorMessage(error, "save failed")}`,
@@ -172,12 +216,19 @@ export async function performFencedSave(
 export async function listMarkdownReferences(
   ctx: SessionOpsContext
 ): Promise<readonly ArtifactListItem[]> {
+  const generation = ctx.getGeneration();
   ctx.emit({ referencesError: null, referencesLoading: true });
   try {
     const items = await allFiles((input) => ctx.artifacts.list(input.cursor));
+    if (!ctx.isCurrent(generation)) {
+      return [];
+    }
     ctx.emit({ availableReferences: items, referencesLoading: false });
     return items;
   } catch (error) {
+    if (!ctx.isCurrent(generation)) {
+      return [];
+    }
     ctx.emit({
       referencesError: errorMessage(error, "Could not list Markdown files"),
       referencesLoading: false,
@@ -192,6 +243,7 @@ export async function loadMarkdownReference(
   maxReferenceBytes: number,
   name?: string
 ): Promise<LoadedReference | null> {
+  const generation = ctx.getGeneration();
   const state = ctx.getState();
   const existing = state.references.find((ref) => ref.id === artifactId);
   if (existing) {
@@ -207,6 +259,9 @@ export async function loadMarkdownReference(
       { artifactId },
       { maxBytes: maxReferenceBytes }
     );
+    if (!ctx.isCurrent(generation)) {
+      return null;
+    }
     const loaded: LoadedReference = {
       bytes: read.bytes.byteLength,
       id: artifactId,
@@ -219,6 +274,9 @@ export async function loadMarkdownReference(
     });
     return loaded;
   } catch (error) {
+    if (!ctx.isCurrent(generation)) {
+      return null;
+    }
     ctx.emit({
       referencesError: `Could not read ${label}: ${errorMessage(error, "read failed")}`,
       referencesLoading: false,
@@ -228,23 +286,52 @@ export async function loadMarkdownReference(
 }
 
 export async function saveDraftAsCopy(
-  ctx: SessionOpsContext,
+  ctx: SessionOpsContext & {
+    readonly getRetainedCopy: () => RetainedCreate | null;
+    readonly setRetainedCopy: (next: RetainedCreate | null) => void;
+  },
   name: string
 ): Promise<CreatedArtifact | null> {
-  const { draft } = ctx.getState();
+  const generation = ctx.getGeneration();
+  const { binding, draft } = ctx.getState();
   const trimmed = name.trim();
   if (!draft || trimmed.length === 0) {
     return null;
   }
+  const content = draft.text;
+  const prior = ctx.getRetainedCopy();
+  const isRetry =
+    prior !== null && prior.name === trimmed && prior.content === content;
+  const request = isRetry ? prior.request : crypto.randomUUID();
+  ctx.setRetainedCopy({ content, name: trimmed, request });
+
   try {
     const created = await ctx.artifacts.create({
-      content: draft.text,
+      content,
       mime: "text/markdown",
       name: trimmed,
+      request,
     });
-    ctx.emit({ statusMessage: `Saved copy as ${created.path}` });
+    if (!ctx.isCurrent(generation) || ctx.getState().binding !== binding) {
+      return null;
+    }
+    if (created.evidence !== "recovery-required") {
+      ctx.setRetainedCopy(null);
+    }
+    ctx.emit({
+      statusMessage:
+        created.evidence === "recovery-required"
+          ? `Saved copy as ${created.path} (recovery check pending in Works)`
+          : `Saved copy as ${created.path}`,
+    });
     return created;
   } catch (error) {
+    if (!ctx.isCurrent(generation) || ctx.getState().binding !== binding) {
+      return null;
+    }
+    if (shouldClearRetainedCreateOnError(error)) {
+      ctx.setRetainedCopy(null);
+    }
     ctx.emit({
       statusMessage: `Could not save copy: ${errorMessage(error, "create failed")}`,
     });
@@ -255,30 +342,51 @@ export async function saveDraftAsCopy(
 export async function reloadBoundDocument(
   ctx: SessionOpsContext & {
     readonly clearRetained: () => void;
+    readonly isCommandProtected?: () => boolean;
     readonly notifyBaseChanged: () => void;
+    readonly onExternalChange?: (reason: string) => void;
   },
-  targetBase: SavedBase
+  targetBase: SavedBase,
+  options: {
+    readonly fromWatch: boolean;
+    readonly generation: number;
+    readonly signal?: AbortSignal;
+  }
 ): Promise<void> {
-  const { binding, bound, draft: started } = ctx.getState();
-  if (!(binding && started)) {
+  const { binding, draft: started } = ctx.getState();
+  if (!(binding && started && ctx.isCurrent(options.generation))) {
     return;
   }
-  const nextBound =
-    targetBase.contentId === bound?.contentId
-      ? bound
-      : await ctx.artifacts.resolveBinding(binding, { refresh: true });
-  const read = await ctx.artifacts.readAll({ binding });
+  const snapshot = await ctx.artifacts.reloadBoundEntry(
+    binding,
+    targetBase.contentId,
+    { signal: options.signal }
+  );
+  if (!ctx.isCurrent(options.generation)) {
+    return;
+  }
   const latest = ctx.getState();
-  if (!latest.draft) {
+  if (latest.binding !== binding || !latest.draft) {
     return;
   }
+  if (options.fromWatch && ctx.isCommandProtected?.()) {
+    ctx.onExternalChange?.("A newer version was saved elsewhere");
+    ctx.emit({
+      draft: {
+        ...latest.draft,
+        newer: newerThan(snapshot.base, latest.draft.base),
+      },
+      statusMessage:
+        "A newer version was saved elsewhere. Keeping your draft during the active command.",
+      watchWarning: null,
+    });
+    return;
+  }
+  const appliedReload = latest.draft === started;
   const nextDraft = reloaded(
     latest.draft,
-    {
-      contentId: nextBound?.contentId ?? targetBase.contentId,
-      digest: read.digest,
-    },
-    read.text,
+    snapshot.base,
+    snapshot.text,
     started
   );
   const contentChanged = nextDraft.text !== latest.draft.text;
@@ -286,32 +394,53 @@ export async function reloadBoundDocument(
     ctx.clearRetained();
   }
   ctx.emit({
-    bound: nextBound,
+    bound: appliedReload ? snapshot.bound : latest.bound,
     draft: nextDraft,
     draftRevision: contentChanged
       ? latest.draftRevision + 1
       : latest.draftRevision,
     removed: false,
     selection: clampSelection(latest.selection, nextDraft.text.length),
-    statusMessage: "Updated from a newer save",
+    statusMessage: appliedReload
+      ? "Updated from a newer save"
+      : "A newer version was saved elsewhere. Your edits are kept.",
   });
-  ctx.notifyBaseChanged();
+  if (appliedReload) {
+    ctx.notifyBaseChanged();
+  }
 }
 
 export async function createNewMarkdown(
   ctx: SessionOpsContext & {
+    readonly getRetainedCreate: () => RetainedCreate | null;
     readonly onBindingChanged?: (binding: string) => void;
     readonly openBinding: (binding: string) => Promise<void>;
+    readonly setRetainedCreate: (next: RetainedCreate | null) => void;
   },
   name?: string
 ): Promise<CreatedArtifact | null> {
+  const generation = ctx.getGeneration();
   const title = name?.trim() || "Untitled";
+  const content = `# ${title}\n`;
+  const prior = ctx.getRetainedCreate();
+  const isRetry =
+    prior !== null && prior.name === title && prior.content === content;
+  const request = isRetry ? prior.request : crypto.randomUUID();
+  ctx.setRetainedCreate({ content, name: title, request });
+
   try {
     const created = await ctx.artifacts.create({
-      content: `# ${title}\n`,
+      content,
       mime: "text/markdown",
       name: title,
+      request,
     });
+    if (!ctx.isCurrent(generation)) {
+      return null;
+    }
+    if (created.evidence !== "recovery-required") {
+      ctx.setRetainedCreate(null);
+    }
     if (created.binding) {
       ctx.onBindingChanged?.(created.binding);
       await ctx.openBinding(created.binding);
@@ -320,6 +449,12 @@ export async function createNewMarkdown(
     }
     return created;
   } catch (error) {
+    if (!ctx.isCurrent(generation)) {
+      return null;
+    }
+    if (shouldClearRetainedCreateOnError(error)) {
+      ctx.setRetainedCreate(null);
+    }
     ctx.emit({
       statusMessage: `Could not create: ${errorMessage(error, "create failed")}`,
     });

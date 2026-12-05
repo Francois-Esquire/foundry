@@ -75,6 +75,7 @@ export function DocumentHeader({
         ) : null}
         <button
           className="ak-btn ak-btn-ghost ak-btn-sm"
+          disabled={doc.saving}
           onClick={onNew}
           type="button"
         >

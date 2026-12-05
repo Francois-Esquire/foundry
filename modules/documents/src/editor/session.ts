@@ -16,6 +16,7 @@ import {
   listMarkdownReferences,
   loadMarkdownReference,
   performFencedSave,
+  type RetainedCreate,
   type RetainedSave,
   reloadBoundDocument,
   saveDraftAsCopy,
@@ -54,9 +55,16 @@ export function createDocumentEditorSession(
   const listeners = new Set<() => void>();
 
   let watchController: AbortController | null = null;
+  let openController: AbortController | null = null;
   let retainedSave: RetainedSave | null = null;
-  let openSeq = 0;
+  let retainedCopy: RetainedCreate | null = null;
+  let retainedCreate: RetainedCreate | null = null;
+  let creatingNewGeneration: number | null = null;
+  let sessionGeneration = 0;
   let state = initialSessionState(options.initialBinding ?? null);
+
+  const isCurrent = (generation: number): boolean =>
+    generation === sessionGeneration;
 
   function emit(partial: Partial<DocumentSessionState>): void {
     const nextDraft = partial.draft === undefined ? state.draft : partial.draft;
@@ -75,8 +83,15 @@ export function createDocumentEditorSession(
   const opsContext = {
     artifacts,
     emit,
+    getGeneration: () => sessionGeneration,
     getState: () => state,
+    isCurrent,
   };
+
+  function clearRetainedDraftRequests(): void {
+    retainedSave = null;
+    retainedCopy = null;
+  }
 
   function notifyBaseChanged(): void {
     if (!state.draft) {
@@ -96,19 +111,30 @@ export function createDocumentEditorSession(
     watchController = null;
   }
 
-  const reloadFromBase = (targetBase: SavedBase) =>
+  const reloadFromBase = (
+    targetBase: SavedBase,
+    reloadOptions: { readonly fromWatch: boolean; readonly generation: number }
+  ) =>
     reloadBoundDocument(
       {
         ...opsContext,
-        clearRetained: () => {
-          retainedSave = null;
-        },
+        clearRetained: clearRetainedDraftRequests,
+        isCommandProtected: options.isCommandActiveOrProposed,
         notifyBaseChanged,
+        onExternalChange: options.onExternalChange,
       },
-      targetBase
+      targetBase,
+      { ...reloadOptions, signal: openController?.signal }
     );
 
-  function handleWatchUpdate(event: ArtifactWatchUpdate): void {
+  function handleWatchUpdate(
+    binding: string,
+    generation: number,
+    event: ArtifactWatchUpdate
+  ): void {
+    if (!isCurrent(generation) || state.binding !== binding) {
+      return;
+    }
     if (event.kind === "unavailable") {
       emit({ watchWarning: event.message });
       return;
@@ -118,6 +144,7 @@ export function createDocumentEditorSession(
     }
     const next = observed(state.draft, event);
     if (next.removed) {
+      options.onExternalChange?.("This file was removed");
       emit({
         draft: next.draft,
         removed: true,
@@ -125,6 +152,9 @@ export function createDocumentEditorSession(
         watchWarning: null,
       });
       return;
+    }
+    if (next.draft.newer) {
+      options.onExternalChange?.("A newer version was saved elsewhere");
     }
     if (next.reload && options.isCommandActiveOrProposed?.()) {
       emit({
@@ -137,21 +167,32 @@ export function createDocumentEditorSession(
     }
     emit({ draft: next.draft, watchWarning: null });
     if (next.reload) {
-      reloadFromBase(next.reload).catch(() => {
-        emit({ statusMessage: "Could not load the newer version" });
+      reloadFromBase(next.reload, { fromWatch: true, generation }).catch(() => {
+        if (isCurrent(generation)) {
+          emit({ statusMessage: "Could not load the newer version" });
+        }
       });
     }
   }
 
-  function startWatch(binding: string, base: SavedBase): void {
+  function startWatch(
+    binding: string,
+    base: SavedBase,
+    generation: number
+  ): void {
     stopWatch();
     const controller = new AbortController();
     watchController = controller;
     artifacts
-      .watch({ binding }, base, handleWatchUpdate, {
-        reconnectDelay: options.reconnectDelay,
-        signal: controller.signal,
-      })
+      .watch(
+        { binding },
+        base,
+        (event) => handleWatchUpdate(binding, generation, event),
+        {
+          reconnectDelay: options.reconnectDelay,
+          signal: controller.signal,
+        }
+      )
       .catch(() => undefined);
   }
 
@@ -161,21 +202,36 @@ export function createDocumentEditorSession(
       if (!result.ok) {
         return result;
       }
-      retainedSave = null;
+      clearRetainedDraftRequests();
       emit(result.patch);
       notifyBaseChanged();
       return { ok: true };
     },
 
-    createNew(name) {
-      return createNewMarkdown(
-        {
-          ...opsContext,
-          onBindingChanged: options.onBindingChanged,
-          openBinding: (binding) => this.open(binding),
-        },
-        name
-      );
+    async createNew(name) {
+      const generation = sessionGeneration;
+      if (creatingNewGeneration === generation) {
+        return null;
+      }
+      creatingNewGeneration = generation;
+      try {
+        return await createNewMarkdown(
+          {
+            ...opsContext,
+            getRetainedCreate: () => retainedCreate,
+            onBindingChanged: options.onBindingChanged,
+            openBinding: (binding) => this.open(binding),
+            setRetainedCreate: (next) => {
+              retainedCreate = next;
+            },
+          },
+          name
+        );
+      } finally {
+        if (creatingNewGeneration === generation) {
+          creatingNewGeneration = null;
+        }
+      }
     },
 
     currentBase(scopeLabel) {
@@ -194,15 +250,17 @@ export function createDocumentEditorSession(
     },
 
     dispose() {
+      sessionGeneration += 1;
       stopWatch();
-      listeners.clear();
+      openController?.abort();
+      openController = null;
     },
 
     edit(text) {
       if (!(state.draft && state.writable) || state.draft.text === text) {
         return;
       }
-      retainedSave = null;
+      clearRetainedDraftRequests();
       emit({
         draft: editDraft(state.draft, text),
         draftRevision: state.draftRevision + 1,
@@ -217,7 +275,7 @@ export function createDocumentEditorSession(
       if (!state.draft?.conflict) {
         return;
       }
-      retainedSave = null;
+      clearRetainedDraftRequests();
       emit({
         draft: keepMineDraft(state.draft),
         statusMessage: "Keeping your version: save to replace the other one",
@@ -230,10 +288,19 @@ export function createDocumentEditorSession(
     async open(bindingArg) {
       const targetBinding =
         bindingArg === undefined ? state.binding : bindingArg;
-      const seq = openSeq + 1;
-      openSeq = seq;
+      const hadDraft = state.draft !== null;
+      sessionGeneration += 1;
+      const generation = sessionGeneration;
       stopWatch();
+      openController?.abort();
+      openController = null;
       retainedSave = null;
+      retainedCopy = null;
+      retainedCreate = null;
+      creatingNewGeneration = null;
+      if (hadDraft) {
+        options.onExternalChange?.("Active document changed");
+      }
       if (!targetBinding) {
         emit({
           ...initialSessionState(null),
@@ -242,37 +309,42 @@ export function createDocumentEditorSession(
         });
         return;
       }
+      const controller = new AbortController();
+      openController = controller;
       emit({
         binding: targetBinding,
+        bound: null,
+        draft: null,
         loading: true,
         removed: false,
+        saving: false,
+        selection: EMPTY_SELECTION,
         statusMessage: "Opening…",
         watchWarning: null,
       });
       try {
-        const bound = await artifacts.resolveBinding(targetBinding);
-        const read = await artifacts.readAll({ binding: targetBinding });
-        if (seq !== openSeq) {
+        const snapshot = await artifacts.openBoundEntry(targetBinding, {
+          signal: controller.signal,
+        });
+        if (!isCurrent(generation)) {
           return;
         }
-        const base: SavedBase = {
-          contentId: bound.contentId,
-          digest: read.digest,
-        };
         emit({
           binding: targetBinding,
-          bound,
-          draft: opened(base, read.text),
+          bound: snapshot.bound,
+          draft: opened(snapshot.base, snapshot.text),
           draftRevision: state.draftRevision + 1,
           loading: false,
           ready: true,
+          saving: false,
           selection: EMPTY_SELECTION,
-          statusMessage: bound.mode === "write" ? "Saved" : "Read only",
+          statusMessage:
+            snapshot.bound.mode === "write" ? "Saved" : "Read only",
         });
         notifyBaseChanged();
-        startWatch(targetBinding, base);
+        startWatch(targetBinding, snapshot.base, generation);
       } catch (error) {
-        if (seq === openSeq) {
+        if (isCurrent(generation)) {
           emit({
             loading: false,
             ready: true,
@@ -286,16 +358,19 @@ export function createDocumentEditorSession(
       loadMarkdownReference(opsContext, artifactId, maxReferenceBytes, name),
 
     async reload() {
+      const generation = sessionGeneration;
       const target = state.draft?.newer;
       if (!(target && state.draft)) {
         return;
       }
       try {
-        await reloadFromBase(target);
+        await reloadFromBase(target, { fromWatch: false, generation });
       } catch (error) {
-        emit({
-          statusMessage: `Could not load the newer version (${errorMessage(error, "reload failed")})`,
-        });
+        if (isCurrent(generation)) {
+          emit({
+            statusMessage: `Could not load the newer version (${errorMessage(error, "reload failed")})`,
+          });
+        }
       }
     },
 
@@ -315,7 +390,17 @@ export function createDocumentEditorSession(
         },
       }),
 
-    saveAsCopy: (name) => saveDraftAsCopy(opsContext, name),
+    saveAsCopy: (name) =>
+      saveDraftAsCopy(
+        {
+          ...opsContext,
+          getRetainedCopy: () => retainedCopy,
+          setRetainedCopy: (next) => {
+            retainedCopy = next;
+          },
+        },
+        name
+      ),
 
     setSelection(selection) {
       const clamped = clampSelection(selection, state.draft?.text.length ?? 0);
@@ -338,7 +423,7 @@ export function createDocumentEditorSession(
       if (!state.draft?.conflict) {
         return;
       }
-      retainedSave = null;
+      clearRetainedDraftRequests();
       const nextDraft = takeTheirsDraft(state.draft);
       emit({
         draft: nextDraft,

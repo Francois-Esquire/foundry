@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { createDeferred } from "@foundry/agentic-kit/testing";
+import type { AgentRunResult } from "@foundry/agentic-kit/view";
 import {
   cleanup,
   fireEvent,
@@ -6,6 +8,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { DocumentsApp } from "../editor/app";
 import { setupMarkdownGateway } from "./helpers";
@@ -44,7 +47,6 @@ describe("Documents React UI sweep", () => {
       expect(document.body.dataset.ready, "body dataset ready").toBe("true");
     });
 
-    // Theme updates from Works
     themeStream.push({ effective: "dark", mode: "dark", revision: 1 });
     await waitFor(() => {
       expect(document.documentElement.dataset.theme, "dark theme applied").toBe(
@@ -52,7 +54,6 @@ describe("Documents React UI sweep", () => {
       );
     });
 
-    // Host approval waiting notice over editor-state MessageChannel
     const channel = new MessageChannel();
     const hostMessages: unknown[] = [];
     channel.port1.addEventListener(
@@ -99,7 +100,6 @@ describe("Documents React UI sweep", () => {
       ).toBeNull();
     });
 
-    // Submit sweeping command via CommandBar
     fake.queueAgentRun(() => ({
       execution: "exec-ui-1",
       retried: false,
@@ -158,7 +158,6 @@ describe("Documents React UI sweep", () => {
       ).toBeTruthy();
     });
 
-    // Click RunToast to open Agentic Plane & hide toast
     fireEvent.click(screen.getByText("Open Agentic Plane"));
     await waitFor(() => {
       expect(
@@ -171,7 +170,6 @@ describe("Documents React UI sweep", () => {
       ).toBeNull();
     });
 
-    // Inspect diffs & toggle off second change (b4)
     expect(screen.getByText("Polished intro paragraph.")).toBeTruthy();
     const checkboxes = screen.getAllByRole("checkbox");
     expect(checkboxes.length, "2 selectable change cards").toBe(2);
@@ -181,7 +179,6 @@ describe("Documents React UI sweep", () => {
       "summary updated to 1 of 2"
     ).toBeTruthy();
 
-    // Accept selected into Draft
     fireEvent.click(screen.getByText("Accept selected (1)"));
     await waitFor(() => {
       expect(screen.queryByLabelText("Agentic Plane")).toBeNull();
@@ -195,7 +192,6 @@ describe("Documents React UI sweep", () => {
       expect(document.body.dataset.dirty, "dirty before save").toBe("true");
     });
 
-    // Save artifact via Save button
     const saveButton = screen.getByRole("button", { name: "Save" });
     fireEvent.click(saveButton);
     await waitFor(() => {
@@ -214,5 +210,69 @@ describe("Documents React UI sweep", () => {
     ).toBe(true);
 
     channel.port1.close();
+  });
+
+  it("survives StrictMode double-invoke with live listeners and cancels active host command runs on unmount", async () => {
+    const { doc, fake } = setupMarkdownGateway({
+      name: "Strict.md",
+      text: "# Strict\n\nBody text.",
+    });
+    fake.queueWatchStream();
+    fake.queueWatchStream();
+    fake.queueThemeStream();
+    fake.queueThemeStream();
+
+    const { unmount } = render(
+      <StrictMode>
+        <DocumentsApp
+          gateway={fake.client}
+          initialBinding={doc.binding}
+          reconnectDelay={NO_RECONNECT_DELAY}
+        />
+      </StrictMode>
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("Strict.md"),
+        "rendered under StrictMode after dispose/remount"
+      ).toBeTruthy();
+      expect(
+        (screen.getByLabelText("Markdown") as HTMLTextAreaElement).value,
+        "draft loaded with active subscriber"
+      ).toBe("# Strict\n\nBody text.");
+    });
+
+    const editor = screen.getByLabelText("Markdown") as HTMLTextAreaElement;
+    fireEvent.change(editor, { target: { value: "# Strict\n\nEdited text." } });
+    expect(editor.value, "session listeners stayed subscribed").toBe(
+      "# Strict\n\nEdited text."
+    );
+
+    const runGate = createDeferred<AgentRunResult>();
+    fake.queueAgentRun(() => runGate.promise);
+    const promptInput = screen.getByLabelText("Agentic command");
+    fireEvent.change(promptInput, { target: { value: "Rewrite body" } });
+    fireEvent.keyDown(promptInput, { key: "Enter", shiftKey: false });
+
+    await waitFor(() => {
+      expect(fake.agentRuns.length, "host run started").toBe(1);
+    });
+
+    unmount();
+
+    await waitFor(() => {
+      expect(
+        fake.agentCancels.length,
+        "unmount cancelled active host command run"
+      ).toBeGreaterThanOrEqual(1);
+    });
+
+    runGate.resolve({
+      execution: "exec-unmounted",
+      retried: false,
+      status: "cancelled",
+    });
+    await Promise.resolve();
   });
 });

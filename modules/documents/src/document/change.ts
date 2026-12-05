@@ -1,5 +1,4 @@
 import type { CompanionArtifactDraft } from "@foundry/agentic-kit/command";
-import { safeRelativePath } from "@foundry/agentic-kit/draft";
 import { z } from "zod";
 import { type MarkdownBlock, parseBlocks } from "./blocks";
 
@@ -161,8 +160,6 @@ export function resolveDocumentChanges(
 
   for (const op of ops) {
     if (op.op === "create") {
-      // Ensure safe relative path generation works for the proposed Markdown name.
-      safeRelativePath(op.name, "text/markdown");
       companions.push({
         content: op.text,
         mime: "text/markdown",

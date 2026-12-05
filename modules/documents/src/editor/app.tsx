@@ -79,6 +79,7 @@ export function DocumentsApp({
       isCommandActiveOrProposed: () => commandApi?.isBusyOrUndecided() ?? false,
       onBaseChanged: (snap) => commandApi?.markStaleIfChanged(snap),
       onBindingChanged,
+      onExternalChange: (reason) => commandApi?.markStale(reason),
       reconnectDelay,
     });
     commandApi = createDocumentCommands({ gateway, session: editorSession });
@@ -102,8 +103,11 @@ export function DocumentsApp({
 
   useEffect(() => {
     session.open(initialBinding);
-    return () => session.dispose();
-  }, [initialBinding, session]);
+    return () => {
+      commands.dispose();
+      session.dispose();
+    };
+  }, [commands, initialBinding, session]);
 
   useBodyDatasetSync(doc, isDirty);
 
@@ -154,6 +158,9 @@ export function DocumentsApp({
       removeRef: (id: string) => session.removeReference(id),
       rerun: () => {
         commands.rerun();
+      },
+      retry: () => {
+        commands.retry();
       },
       save: () => {
         session.save();
@@ -308,7 +315,8 @@ export function DocumentsApp({
                 onDiscard={handlers.discard}
                 onInspect={handlers.openPlane}
                 onRemoveReference={handlers.removeRef}
-                onRetry={handlers.rerun}
+                onRerun={handlers.rerun}
+                onRetry={handlers.retry}
                 onSubmit={handleSubmitCommand}
                 placeholder={
                   doc.writable
@@ -337,6 +345,7 @@ export function DocumentsApp({
         onCreateCompanion={handlers.createCompanion}
         onDiscard={handlers.discard}
         onRerun={handlers.rerun}
+        onRetry={handlers.retry}
         onUpdateCompanionName={handlers.updateCompanionName}
         state={cmd}
       >
