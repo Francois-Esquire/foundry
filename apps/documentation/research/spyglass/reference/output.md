@@ -11,7 +11,9 @@ description: Reference for the Spyglass state directory layout, atomic dataset p
 ```
 
 `<id>` is the workspace id: the first 12 hex digits of the SHA-256 of the
-workspace's resolved path.
+workspace's resolved path. By default `<state>` is `~/.foundry/spyglass`;
+existing workspaces migrated from Atlas continue to read `~/.foundry/atlas/<id>`
+when no `~/.foundry/spyglass/<id>` directory exists, and `--state` always wins.
 
 `workspace.json` here is the workspace record, not the dataset's workspace
 report. A scan writes `id`, `root`, and `schemaVersion` (`1`) when it starts,

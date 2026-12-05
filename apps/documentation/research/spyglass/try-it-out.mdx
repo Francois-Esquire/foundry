@@ -1,0 +1,41 @@
+---
+title: Try it out
+description: Explore the interactive Spyglass codebase map generated from the Foundry repository and inspect its live dataset manifest directly in your browser.
+seo:
+  title: Try Spyglass
+---
+
+import { withBase } from "blume/components/islands/base-path.ts";
+
+## Explore Foundry's own map
+
+This is Spyglass reading its own repository. Each documentation build scans the
+current Foundry checkout and publishes the saved dataset beside the same viewer
+shipped in `@foundry.sh/spyglass`.
+
+<div style={{ display: "flex", flexWrap: "wrap", gap: "1rem" }}>
+  <a href={withBase("/spyglass/examples/foundry/?view=map")} target="_blank" rel="noopener noreferrer">
+    Open the full-screen map
+  </a>
+  <a href={withBase("/spyglass/examples/foundry/data/manifest.json")}>
+    Read the dataset manifest
+  </a>
+</div>
+
+<iframe
+  src={withBase("/spyglass/examples/foundry/?view=map")}
+  title="Spyglass map of the Foundry repository"
+  loading="lazy"
+  allowFullScreen
+  style={{ width: "100%", height: "720px", border: "1px solid var(--border)", borderRadius: "12px" }}
+/>
+
+Drag to pan, scroll to zoom into an island's districts and files, or click any
+package to inspect what it imports and what depends on it. See
+[Explore the map](/research/spyglass/guides/explore-the-map) for controls and
+chart settings.
+
+This viewer loads static files exported by Spyglass — it does not scan your
+machine or require a running server. To publish a static map like this for your
+own repository, see
+[Export and share a map](/research/spyglass/guides/export-and-share).

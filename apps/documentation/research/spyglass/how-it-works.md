@@ -1,13 +1,30 @@
 ---
-title: How Spyglass reads a codebase
-description: Understand the read-only analysis layers Spyglass computes per package, across the workspace, and inside packages to build its dataset.
+title: How it works
+description: Understand Spyglass's universal WebAssembly engine, Bun and Node runtime boundaries, and the read-only analysis layers that build each dataset.
+seo:
+  title: How Spyglass Works
 ---
 
-A scan understands a workspace in layers. Each layer is computed from the
-one below it and written to the [dataset](/research/spyglass/reference/output); the
-viewer draws from all of them. Nothing in a scan modifies the code. Where an
-analysis produces plans or scenarios, they are read-only descriptions of
-what the graph would support, never applied.
+A Spyglass scan understands a workspace in layers. Each layer is computed from
+the one below it and written to the [dataset](/research/spyglass/reference/output);
+the viewer draws from all of them. Nothing in a scan modifies the code. Where an
+analysis produces plans or scenarios, they are read-only descriptions of what
+the graph would support, never applied.
+
+## One engine, three runtimes
+
+Every Spyglass surface runs the same Rust analysis stack compiled to a single
+`wasm32-wasip1` binary (`spyglass_wasm.wasm`):
+
+- **CLI and library scans (`scan`, `export`, `report`, `lens`, `check`)** run
+  in-process via WebAssembly on both **Node.js** and **Bun**.
+- **The local map server (`serve` and default `spyglass [path]`)** runs on
+  **Bun** (`>=1.3.14`) and serves the saved dataset over `127.0.0.1`.
+- **Browser scanning** runs the exact same `spyglass_wasm.wasm` binary inside a
+  Web Worker.
+
+Configuration at `.foundry/spyglass/config.json` is static JSON only — Spyglass
+never executes workspace code when scanning.
 
 ## Package by package
 

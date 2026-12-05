@@ -70,7 +70,8 @@ interrupted.
 ## Export
 
 `spyglass export <dir> [path]` writes a self-contained static viewer bundle
-plus the saved dataset for `path` into `<dir>`.
+plus the saved dataset for `path` into `<dir>`. See
+[Export and share a map](/research/spyglass/guides/export-and-share).
 
 ## Report
 
@@ -90,7 +91,8 @@ and `rules`.
 
 `spyglass check [path]` evaluates the saved `rules` lens against the dataset.
 Exits `0` when clean or when no rules are declared, `3` when one or more
-`require` rules are violated, and `1` when a required check could not run.
+`require` rules are violated, and `1` when a required check could not run. See
+[Domains and CI checks](/research/spyglass/guides/rules-and-ci).
 
 ## Exit codes
 

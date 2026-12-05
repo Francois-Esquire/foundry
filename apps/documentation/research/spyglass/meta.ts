@@ -5,8 +5,8 @@ export default defineMeta({
   pages: [
     "index",
     "start-here",
-    "examples",
-    "concepts",
+    "try-it-out",
+    "how-it-works",
     "guides",
     "reference",
     "contributing",

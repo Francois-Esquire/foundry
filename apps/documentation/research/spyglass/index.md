@@ -36,16 +36,9 @@ on both Bun and Node; `serve` and the local viewer run on Bun. Git evolution
 (churn, hotspots, and change coupling) is read automatically when `git` is
 available.
 
-- [Start here](/research/spyglass/start-here): install, scan, and open the viewer.
-- [Examples](/research/spyglass/examples): explore Spyglass's map of Foundry in your browser.
-- [How Spyglass reads a codebase](/research/spyglass/concepts/how-spyglass-reads-a-codebase):
-  what the scan computes.
-- [Scan a workspace](/research/spyglass/guides/scan-a-workspace): what a scan
-  reads, how the WASM pipeline runs, and how datasets are published atomically.
-- [Explore the map](/research/spyglass/guides/explore-the-map): what you are looking at
-  and how to move around.
-- [CLI](/research/spyglass/reference/cli), [library](/research/spyglass/reference/library),
-  [configuration](/research/spyglass/reference/configuration), and
-  [output](/research/spyglass/reference/output): the reference.
-- [Contributing](/research/spyglass/contributing): build, test, and maintain
-  Spyglass and its documentation.
+- [Quickstart](/research/spyglass/start-here): install, scan, and open the local viewer in a minute.
+- [Try it out](/research/spyglass/try-it-out): explore Spyglass's interactive map of Foundry right in your browser.
+- [How it works](/research/spyglass/how-it-works): the universal WASM engine, runtimes, and read-only analysis layers.
+- [Guides](/research/spyglass/guides/scan-a-workspace): scan workspaces, explore the map, enforce domains and rules in CI, and export static maps.
+- [Reference](/research/spyglass/reference/cli): complete specs for the [CLI](/research/spyglass/reference/cli), [configuration](/research/spyglass/reference/configuration), [library API](/research/spyglass/reference/library), and [dataset output](/research/spyglass/reference/output).
+- [Contributing](/research/spyglass/contributing): run from source, build the WASM engine, and run the test suites.

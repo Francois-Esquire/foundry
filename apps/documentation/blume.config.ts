@@ -104,7 +104,11 @@ export default defineConfig({
     },
     {
       from: "/spyglass/examples",
-      to: "/research/spyglass/examples",
+      to: "/research/spyglass/try-it-out",
+    },
+    {
+      from: "/research/spyglass/examples",
+      to: "/research/spyglass/try-it-out",
     },
     {
       from: "/spyglass/contributing",
@@ -112,7 +116,11 @@ export default defineConfig({
     },
     {
       from: "/spyglass/concepts/how-spyglass-reads-a-codebase",
-      to: "/research/spyglass/concepts/how-spyglass-reads-a-codebase",
+      to: "/research/spyglass/how-it-works",
+    },
+    {
+      from: "/research/spyglass/concepts/how-spyglass-reads-a-codebase",
+      to: "/research/spyglass/how-it-works",
     },
     {
       from: "/spyglass/guides/explore-the-map",
