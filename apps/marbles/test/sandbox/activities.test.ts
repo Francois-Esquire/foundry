@@ -827,6 +827,58 @@ export const plain = step("plain").do(() => 1);
     "oldest completed activities trimmed when exceeding budget"
   ).toBe(false);
 
+  // 1c. Combined activities from multiple retiring generations also stay within one snapshot IPC budget.
+  const secondGenHistory: ActivityRecord[] = [
+    ...Array.from({ length: 200 }, (_, index) => ({
+      event: {
+        ...event,
+        actions: [] as const,
+        command: heavyCommand,
+        endedAt: 1_700_000_000_000 + index,
+        id: `gen2-completed-${String(index)}`,
+        prompt: heavyPrompt,
+        revision: 2,
+        status: "complete" as const,
+        stop: {
+          available: false as const,
+          reason: "Activity has already ended.",
+        },
+      },
+      source: { ...source, runId: "run-live-2" },
+    })),
+    {
+      event: {
+        ...event,
+        actions: ["stop"] as const,
+        command: heavyCommand,
+        id: "gen2-running",
+        prompt: heavyPrompt,
+        revision: 1,
+        startedAt: 1_699_999_000_000,
+        status: "running" as const,
+        stop: { available: true as const },
+      },
+      source: { ...source, runId: "run-live-2" },
+    },
+  ];
+  const combinedBounded = liveActivities(
+    [...bigLiveHistory, ...secondGenHistory],
+    [
+      { record: { id: "run-live" } as never, work: [] },
+      { record: { id: "run-live-2" } as never, work: [] },
+    ],
+    128 * 1024
+  );
+  expect(
+    Buffer.byteLength(JSON.stringify(combinedBounded)),
+    "combined multi-generation payload stays within IPC budget"
+  ).toBeLessThanOrEqual(128 * 1024);
+  expect(
+    combinedBounded.some((item) => item.event.id === "still-running") &&
+      combinedBounded.some((item) => item.event.id === "gen2-running"),
+    "active activities from both retiring generations are preserved"
+  ).toBe(true);
+
   // 2. Retiring generation rev 2 completion must not revert to rev 1 unknown after retiring gen exits.
   const host = await hostWorkspace({
     artifacts: join(root, "artifacts"),

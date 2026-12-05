@@ -81,6 +81,7 @@ import {
   type Workspace,
   type WorkspaceRecord,
 } from "~/state/workspace";
+import { liveActivities } from "~/workspace/live-work";
 import {
   DEFAULT_SOURCE,
   resolveSource,
@@ -1988,7 +1989,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
 
   async function liveElsewhere(
     id: string,
-    target: Generation
+    target: Generation,
+    method: string,
+    params: Record<string, unknown>
   ): Promise<{
     readonly activities: readonly ActivityRecord[];
     readonly live: readonly LiveRun[];
@@ -1998,9 +2001,22 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         .filter((generation) => generation !== target)
         .map((generation) => liveOf(id, generation))
     );
+    const live = parts.flatMap((part) => part.runs);
+    const envelopeBytes = Buffer.byteLength(
+      JSON.stringify({
+        id: Number.MAX_SAFE_INTEGER,
+        method,
+        params: { ...params, activities: [], live },
+      })
+    );
+    const activityBudget = Math.max(0, MAX_LINE_BYTES - envelopeBytes - 4096);
     return {
-      activities: parts.flatMap((part) => part.activities),
-      live: parts.flatMap((part) => part.runs),
+      activities: liveActivities(
+        parts.flatMap((part) => part.activities),
+        live,
+        activityBudget
+      ),
+      live,
     };
   }
 
@@ -2031,7 +2047,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (GATHERING_METHODS.has(name)) {
       return await askCurrent(workspace, method, params, async (target) => ({
         ...params,
-        ...(await liveElsewhere(id, target)),
+        ...(await liveElsewhere(id, target, method, params)),
       }));
     }
     return await askCurrent(workspace, method, params);
