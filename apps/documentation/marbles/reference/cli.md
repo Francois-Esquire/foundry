@@ -1,6 +1,6 @@
 ---
 title: CLI reference
-description: Commands, flags, and dashboard controls for running and inspecting Marbles.
+description: Reference for Marbles CLI flags, core and resource commands, background daemon state under $FOUNDRY_ROOT, and dashboard keybindings.
 ---
 
 One background Marbles process per machine hosts every attached workspace in a

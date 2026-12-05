@@ -1,6 +1,6 @@
 ---
 title: Schedules
-description: Run steps, workflows, or inline callbacks on calendar slots and recurring intervals.
+description: Schedule Marbles steps, workflows, or inline callbacks on recurring intervals and local calendar slots with overlap guarantees.
 ---
 
 `schedule` triggers work on a clock, either on an interval (`.every(...)`) or

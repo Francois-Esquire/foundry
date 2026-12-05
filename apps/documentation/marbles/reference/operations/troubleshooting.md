@@ -1,6 +1,6 @@
 ---
 title: Troubleshooting
-description: Diagnose installation, discovery, input, scheduling, agent, and state problems.
+description: Diagnose common Marbles CLI installation, module discovery, schema input, schedule, monitor, agent, sandbox, replay, and lock issues.
 ---
 
 Start with `marbles --help`, then `marbles list` from the project root. `list`

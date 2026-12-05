@@ -1,6 +1,8 @@
 ---
 title: Configuration
 description: The configuration directory, .foundry/spyglass/, its settings, domains, and rules, and what else Spyglass reads from a workspace.
+seo:
+  title: Spyglass Configuration
 ---
 
 Spyglass takes its runtime options from the command line. What a workspace
@@ -36,7 +38,7 @@ export default {
   removed before the file runs, so `import type { SpyglassConfig } from
   "@foundry.sh/spyglass"` and `satisfies SpyglassConfig` check a file in an editor
   where Spyglass is installed, and cost nothing where it is not; see the
-  [library](/spyglass/reference/library#configuration-files).
+  [library](/research/spyglass/reference/library#configuration-files).
 
 ## Settings
 
@@ -63,7 +65,7 @@ inside it. Spyglass uses domains to tell an intended placement from an
 accidental one, without hiding either: the `domains` lens saves, in
 `lenses/domains.json`, the places each domain's facets name, the facets
 that name none, and a domain label for every place the `placement` lens
-lists inside a domain. See [the dataset](/spyglass/reference/output).
+lists inside a domain. See [the dataset](/research/spyglass/reference/output).
 
 ```ts
 // .foundry/spyglass/domains.ts
@@ -159,7 +161,7 @@ rules.
 Rules are not an analysis input: a scan with new rules reuses every
 package's results, and writes the `rules` lens again. That lens,
 `lenses/rules.json`, holds the rules as declared and every place that
-breaks a `require`; [`spyglass check`](/spyglass/reference/cli#check) prints it
+breaks a `require`; [`spyglass check`](/research/spyglass/reference/cli#check) prints it
 and exits `3` when a rule is broken.
 
 ## Errors

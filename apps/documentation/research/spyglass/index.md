@@ -1,6 +1,6 @@
 ---
 title: Spyglass
-description: A map of a codebase, generated from the code and served locally.
+description: Spyglass analyzes TypeScript workspaces locally, maps packages and imports into an interactive browser viewer, and provides CLI and library APIs.
 sidebar:
   label: Introduction
 ---
@@ -31,12 +31,16 @@ your machine.
 Spyglass is a package, `@foundry.sh/spyglass`, with one binary and a library. It
 runs on Bun and needs Git only when you ask for history.
 
-- [Start here](/spyglass/start-here): install, scan, and open the viewer.
-- [Examples](/spyglass/examples): explore Spyglass's map of Foundry in your browser.
-- [How Spyglass reads a codebase](/spyglass/concepts/how-spyglass-reads-a-codebase):
+- [Start here](/research/spyglass/start-here): install, scan, and open the viewer.
+- [Examples](/research/spyglass/examples): explore Spyglass's map of Foundry in your browser.
+- [How Spyglass reads a codebase](/research/spyglass/concepts/how-spyglass-reads-a-codebase):
   what the scan computes.
-- [Explore the map](/spyglass/guides/explore-the-map): what you are looking at
+- [Scan a workspace](/research/spyglass/guides/scan-a-workspace): what a scan
+  reads, where datasets are stored, and how incremental scans work.
+- [Explore the map](/research/spyglass/guides/explore-the-map): what you are looking at
   and how to move around.
-- [CLI](/spyglass/reference/cli), [library](/spyglass/reference/library),
-  [configuration](/spyglass/reference/configuration), and
-  [output](/spyglass/reference/output): the reference.
+- [CLI](/research/spyglass/reference/cli), [library](/research/spyglass/reference/library),
+  [configuration](/research/spyglass/reference/configuration), and
+  [output](/research/spyglass/reference/output): the reference.
+- [Contributing](/research/spyglass/contributing): build, test, and maintain
+  Spyglass and its documentation.

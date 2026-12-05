@@ -1,6 +1,6 @@
 ---
 title: Approve and deliver
-description: Park the verified commit on an approval, then push it and open or update its pull request.
+description: Gate software factory delivery on run.ask.approval in the Feed, then push the verified commit and open or update its pull request.
 ---
 
 Nothing leaves your machine until a person approves. Delivery is a

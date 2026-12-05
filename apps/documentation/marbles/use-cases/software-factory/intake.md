@@ -1,6 +1,6 @@
 ---
 title: Take work in
-description: Turn a GitHub issue into a task, and dispatch every ready task to the build stage.
+description: Import GitHub issues into the Marbles task backlog with shared inputs and acceptance criteria, then dispatch ready tasks to the build stage.
 ---
 
 Work enters the factory as a task tagged `factory`. You can create one by

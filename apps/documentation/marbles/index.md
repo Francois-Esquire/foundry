@@ -1,6 +1,6 @@
 ---
 title: Marbles
-description: The parts of an agent harness, as TypeScript scripts you compose into an outer loop.
+description: Marbles turns coding-agent rituals into inspectable TypeScript scripts, durable workflows, approvals, and continuous outer loops.
 sidebar:
   label: Introduction
 ---
@@ -116,5 +116,7 @@ working loop in 60 lines.
 
 The [Reference](/marbles/reference/api) section covers the full API, CLI
 commands, MCP, [Testing](/marbles/reference/testing),
-[Embedding](/marbles/reference/embedding), operational guides, and the
-[Roadmap](/marbles/reference/roadmap).
+[Embedding](/marbles/reference/embedding), operational guides (including
+[Troubleshooting](/marbles/reference/operations/troubleshooting)), and the
+[Roadmap](/marbles/reference/roadmap). To build, test, or maintain Marbles from
+source, see [Contributing](/marbles/contributing).

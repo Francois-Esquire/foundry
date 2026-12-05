@@ -1,8 +1,8 @@
 ---
 title: Contributing
-description: Build, test, and maintain Spyglass and its documentation.
-sidebar:
-  hidden: true
+description: Build, test, pack, and release @foundry.sh/spyglass from the Foundry repository, and verify Spyglass documentation against packed binaries.
+seo:
+  title: Contributing to Spyglass
 ---
 
 From the Foundry repository root:

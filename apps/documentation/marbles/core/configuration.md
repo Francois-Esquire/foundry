@@ -1,6 +1,8 @@
 ---
 title: Configuration
 description: Configure pools, providers, permission profiles, default environments, and module discovery with defineConfig.
+seo:
+  title: Marbles Configuration
 ---
 
 `defineConfig` configures your Marbles workspace from

@@ -1,8 +1,8 @@
 ---
 title: Contributing
-description: Build, test, and maintain Marbles and its documentation.
-sidebar:
-  hidden: true
+description: Build, test, and package Marbles from the Foundry repository, understand source ownership, and maintain skills and documentation.
+seo:
+  title: Contributing to Marbles
 ---
 
 From the Foundry repository root:

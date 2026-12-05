@@ -1,6 +1,8 @@
 ---
 title: Introducing Marbles
-description: A standalone CLI for local TypeScript automations.
+description: Overview of Marbles 0.0.1 alpha, a standalone CLI for local TypeScript automations with steps, workflows, agents, monitors, and schedules.
+seo:
+  noindex: true
 sidebar:
   hidden: true
 ---

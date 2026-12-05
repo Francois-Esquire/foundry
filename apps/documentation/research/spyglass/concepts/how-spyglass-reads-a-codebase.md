@@ -1,10 +1,10 @@
 ---
 title: How Spyglass reads a codebase
-description: The ways a scan understands a workspace, and where each result lands.
+description: Understand the read-only analysis layers Spyglass computes per package, across the workspace, and inside packages to build its dataset.
 ---
 
 A scan understands a workspace in layers. Each layer is computed from the
-one below it and written to the [dataset](/spyglass/reference/output); the
+one below it and written to the [dataset](/research/spyglass/reference/output); the
 viewer draws from all of them. Nothing in a scan modifies the code. Where an
 analysis produces plans or scenarios, they are read-only descriptions of
 what the graph would support, never applied.

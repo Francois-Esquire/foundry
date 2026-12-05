@@ -1,6 +1,6 @@
 ---
 title: Release patrol
-description: Turn upstream releases into upgrade tasks, with the assessment routed by quota.
+description: Poll upstream releases with an HTTP monitor, route changelog assessment across agents by remaining usage quota, and file upgrade tasks.
 ---
 
 Someone on the team reads the Bun changelog every few weeks, usually after

@@ -1,6 +1,6 @@
 ---
 title: First automation
-description: Write one step, compose parallel checks into a workflow, and add an agent review.
+description: Build a pre-push Marbles automation step by step, starting with one step, composing parallel checks, and adding a coding agent review.
 sidebar:
   label: First automation
 ---

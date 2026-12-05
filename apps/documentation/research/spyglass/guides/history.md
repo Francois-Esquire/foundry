@@ -1,6 +1,6 @@
 ---
 title: History
-description: Add Git checkpoints to a scan and see how the workspace changed.
+description: Analyze earlier Git commits with spyglass scan --history to record historical workspace checkpoints and explore changes in the viewer.
 ---
 
 ```sh
@@ -52,7 +52,7 @@ history/
 ```
 
 Range, count, and strategy come from `history` in the workspace's
-[configuration](/spyglass/reference/configuration). The CLI has no flags for
+[configuration](/research/spyglass/reference/configuration). The CLI has no flags for
 them.
 
 ## In the viewer

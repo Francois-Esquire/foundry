@@ -1,10 +1,10 @@
 ---
 title: CLI
-description: Commands, flags, output, and exit codes of the spyglass binary.
+description: Reference for spyglass CLI commands, flags, JSON output, exit codes, reports, lenses, rule checks, plan authorization, apply, and static export.
 ---
 
 The same scans and server are available from code: see the
-[library](/spyglass/reference/library).
+[library](/research/spyglass/reference/library).
 
 ## Usage
 
@@ -61,7 +61,7 @@ collection (`serve.collection`).
   What ties them is the collection manifest, derived from the saved
   datasets: each workspace, its packages qualified by its workspace id, and
   the crossings, a package's declared dependency on a package of another
-  workspace. See [output](/spyglass/reference/output#a-collection).
+  workspace. See [output](/research/spyglass/reference/output#a-collection).
 - The workspaces are ordered by resolved root, whatever the order given. A
   workspace inside another exits `2`: `Workspace <outer> holds workspace
   <inner>; the workspaces of a collection cannot overlap.`
@@ -79,8 +79,8 @@ collection (`serve.collection`).
 
 | Flag | Commands | Default | Effect |
 | --- | --- | --- | --- |
-| `--state <path>` | all | `~/.foundry/spyglass` | The state root. Each workspace's state directory, `<state>/<id>/`, holds its workspace record, output, and cache; see [output](/spyglass/reference/output). |
-| `--history` | `spyglass`, `scan` | off | Analyze Git checkpoints as well; see [history](/spyglass/guides/history). |
+| `--state <path>` | all | `~/.foundry/spyglass` | The state root. Each workspace's state directory, `<state>/<id>/`, holds its workspace record, output, and cache; see [output](/research/spyglass/reference/output). |
+| `--history` | `spyglass`, `scan` | off | Analyze Git checkpoints as well; see [history](/research/spyglass/guides/history). |
 | `--port <number>` | `spyglass`, `serve` | `4173` | The port to serve on, `0` to `65535`. `0` picks a free port. |
 | `--no-open` | `spyglass`, `serve` | open | Do not open the browser after serving. |
 | `--write` | `apply` | off | Write the change, verify it, then scan again; see [apply](#apply). |
@@ -128,13 +128,13 @@ error too: `spyglass serve does not take --history.`
   runs until `SIGINT` or `SIGTERM`, such as Ctrl-C, which stop it and exit
   `0`. The default command prints the scan's line, then the server's.
 - A failure prints `Spyglass: <message>` on stderr and nothing more on
-  stdout; the default command may already have printed `Dataset saved to
-  <dir>` when serving then fails. A usage error adds `Run spyglass --help for
-  usage.`
+  stdout; the default command may already have printed
+  `Dataset saved to <dir>` when serving then fails. A usage error adds
+  `Run spyglass --help for usage.`
 
 ### `--json`
 
-With `--json`, stdout is one line: the [library](/spyglass/reference/library)'s result as JSON.
+With `--json`, stdout is one line: the [library](/research/spyglass/reference/library)'s result as JSON.
 
 | Command | The line |
 | --- | --- |
@@ -187,7 +187,7 @@ output is 80 columns wide. Every format draws with Unicode glyphs.
 
 `spyglass lens <id> [path...]` prints one lens from the saved dataset; it scans
 nothing, and renders as `report` does. Every scan saves every lens; see
-[output](/spyglass/reference/output) for each one's fields.
+[output](/research/spyglass/reference/output) for each one's fields.
 
 | Lens | What it shows |
 | --- | --- |
@@ -207,7 +207,7 @@ lens existed, or with another version of it, fails and asks for a new scan.
 
 ## Check
 
-`spyglass check [path...]` checks the workspace's [rules](/spyglass/reference/configuration#rules)
+`spyglass check [path...]` checks the workspace's [rules](/research/spyglass/reference/configuration#rules)
 against the saved dataset; it scans nothing and runs no configuration. It
 prints the `rules` lens that the last scan saved, rendered as `lens`
 renders, so a rule edited since then takes a scan to show: a warm scan
@@ -264,7 +264,7 @@ write, such as coverage or build info.
 
 An authorized plan's record, ids and fingerprints only, is saved to
 `plans/<digest>.json` in the workspace's state directory; see
-[output](/spyglass/reference/output). Any other verdict deletes the
+[output](/research/spyglass/reference/output). Any other verdict deletes the
 opportunity's earlier record, so a record exists only while the last plan
 authorized it. A later apply authorizes again before it writes, so a record
 is never a promise that the sources still match.

@@ -1,6 +1,6 @@
 ---
 title: Workflows
-description: Structure work with step and workflow, and choose between locking, invoking, and enqueuing.
+description: Structure durable Marbles work with step and workflow, wire typed step trees, and choose between locking, invoking, and keyed enqueuing.
 sidebar:
   label: Overview
 ---

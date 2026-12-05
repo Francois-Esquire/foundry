@@ -1,6 +1,6 @@
 ---
 title: Connect your sources
-description: Prepare Google Docs, Slack, and GitHub access in the CLI that will collect your briefing.
+description: Configure and verify Google Docs MCP, Slack MCP, and GitHub access in the local CLI environment that runs your scheduled morning briefing.
 ---
 
 Configure the connectors in the same local directory and CLI account that

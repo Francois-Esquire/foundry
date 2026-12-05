@@ -1,6 +1,6 @@
 ---
 title: Scan a workspace
-description: What a scan reads, what it writes, how it stays incremental, and what to do when it fails.
+description: Learn what workspace declarations spyglass scan reads, each scan phase, where datasets are stored, how caching works, and failure recovery.
 ---
 
 ```sh
@@ -10,7 +10,7 @@ spyglass scan /path/to/workspace
 A scan turns a directory of packages into a dataset the viewer can read. It
 never writes inside the workspace. When the workspace has a configuration
 directory, `.foundry/spyglass/`, the scan runs its files first; see
-[Configuration](/spyglass/reference/configuration).
+[Configuration](/research/spyglass/reference/configuration).
 
 ## What counts as a workspace
 
@@ -46,14 +46,14 @@ reason that lands in the manifest:
 | --- | --- |
 | `generated output` | A build directory such as `dist`, `build`, `out`, or `coverage` |
 | `gitignored` | Matched by a `.gitignore` between the root and the directory |
-| `excluded` | Listed under `exclude` in the workspace's [configuration](/spyglass/reference/configuration) |
+| `excluded` | Listed under `exclude` in the workspace's [configuration](/research/spyglass/reference/configuration) |
 | `no package manifest` | No `package.json` |
 | `analysis unsupported` | No TypeScript source |
 
 Dot-directories, `node_modules`, and `.foundry` are never entered. Within a
 unit, files under `test/fixtures/` and build configuration files such as
 `*.config.ts` are left out of analysis. To leave a unit out, list it under
-`exclude` in the workspace's [configuration](/spyglass/reference/configuration);
+`exclude` in the workspace's [configuration](/research/spyglass/reference/configuration);
 an exclusion that matches no unit is recorded as `excludeUnmatched`.
 
 ## What a scan does
@@ -97,7 +97,7 @@ progress.
 `<id>` is derived from the resolved path, so a symlinked path and its target
 share one state directory and two checkouts never do. `--state <path>`
 replaces `~/.foundry/spyglass`. The files are described in the
-[output reference](/spyglass/reference/output).
+[output reference](/research/spyglass/reference/output).
 
 ## Incremental scans
 

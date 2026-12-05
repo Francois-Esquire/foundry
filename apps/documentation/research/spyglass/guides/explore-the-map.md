@@ -1,6 +1,6 @@
 ---
 title: Explore the map
-description: What the map shows, how to move around it, and what selecting a place reveals.
+description: Navigate the Spyglass browser map, read package islands, districts, and sea trade routes, inspect selections, and toggle chart settings.
 ---
 
 ```sh
@@ -114,7 +114,7 @@ regions appear without fading in.
 
 After a scan with `--history`, packages that existed at an earlier
 checkpoint but are gone now appear as wrecks. See
-[history](/spyglass/guides/history).
+[history](/research/spyglass/guides/history).
 
 ## When the map will not open
 

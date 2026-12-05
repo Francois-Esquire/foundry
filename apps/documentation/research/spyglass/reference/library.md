@@ -1,6 +1,6 @@
 ---
 title: Library
-description: scan and serve from code, what they return, their errors, and the types @foundry.sh/spyglass exports.
+description: Use @foundry.sh/spyglass programmatically with scan and serve, including return types, progress hooks, multi-workspace collections, and errors.
 ---
 
 The CLI's scans and server, called from code. A program scans a workspace,
@@ -67,7 +67,7 @@ from disk, not kept in memory.
 | Field | Type | Holds |
 | --- | --- | --- |
 | `output` | `string` | The directory the dataset is saved in |
-| `manifest` | `DatasetManifest` | The dataset's [manifest](/spyglass/reference/output) |
+| `manifest` | `DatasetManifest` | The dataset's [manifest](/research/spyglass/reference/output) |
 | `history` | `{ manifest: HistoryManifest }` or absent | History's manifest, when the scan asked for `history` |
 | `workspaceReport()` | `Promise<WorkspaceReport>` | The workspace report, read from the saved dataset |
 | `packageReport(name)` | `Promise<PackageReport>` | One package's report, read from the saved dataset |
@@ -92,7 +92,7 @@ from disk, not kept in memory.
 | Option | Default | Effect |
 | --- | --- | --- |
 | `state` | `~/.foundry/spyglass` | The state root, as `--state`. Each workspace's dataset and cache go in a directory under it |
-| `history` | `false` | Also analyze Git checkpoints into the dataset's `history/`; see [history](/spyglass/guides/history) |
+| `history` | `false` | Also analyze Git checkpoints into the dataset's `history/`; see [history](/research/spyglass/guides/history) |
 | `onProgress` | none | Called with each `ScanProgressEvent` |
 
 `ServeOptions`, for `serve`:
@@ -140,7 +140,7 @@ collection itself. What ties them is the collection manifest, derived from
 the workspaces' saved manifests whenever it is asked for: each workspace
 with its id, label, and qualified package ids (`<workspace id>:<package>`),
 and the crossings, the declared dependencies of a package in one workspace
-on a package in another. See [output](/spyglass/reference/output#a-collection).
+on a package in another. See [output](/research/spyglass/reference/output#a-collection).
 
 The paths are resolved through symbolic links, and a workspace given twice
 counts once. They are put in one order, by resolved root, whatever the
@@ -198,7 +198,7 @@ CLI prints the same message after `Spyglass: `.
 | A history checkpoint fails analysis; the dataset is saved, and the scan still rejects | `Some history checkpoints failed analysis.` |
 | `scan.package` names no package of the workspace | `Workspace <root> has no package named <name>.` |
 | The path is missing or not a directory | `Workspace path does not exist: <path>`, `Workspace is not a directory: <root>` |
-| The configuration is invalid | The message names the file and the setting; see [configuration](/spyglass/reference/configuration) |
+| The configuration is invalid | The message names the file and the setting; see [configuration](/research/spyglass/reference/configuration) |
 | `serve` without Bun, or with a bad port | `Spyglass serve needs Bun (>=1.3.14).`, `Port must be an integer between 0 and 65535.` |
 | A collection has no paths, or a workspace inside another | `A collection needs at least one workspace.`, `Workspace <outer> holds workspace <inner>; the workspaces of a collection cannot overlap.` |
 | A workspace of `scan.collection` fails | `Spyglass could not scan <root>: <message>`, with the workspace's own error as `cause` and the scans before it as `scanned`; those workspaces stay saved |
@@ -231,7 +231,7 @@ names, many starting with `Semantics`, and show `PackageReport` as
 `SurfaceReport`; the exported names are the ones to write.
 
 `DATASET_SCHEMA_VERSION` is the dataset's promise: a dataset whose manifest
-has this version holds the files [output](/spyglass/reference/output)
+has this version holds the files [output](/research/spyglass/reference/output)
 describes, in that shape. A program that reads `output/` itself, rather
 than through a scan's accessors, checks the manifest's `schemaVersion`
 against it. History
@@ -255,7 +255,7 @@ The import is type-only, so it is removed before the file runs; the
 workspace needs `@foundry.sh/spyglass` installed only for its editor to check
 the types. A domain is `NonNullable<SpyglassConfig["domains"]>[number]`, and a
 rule `NonNullable<SpyglassConfig["rules"]>[number]`. See
-[configuration](/spyglass/reference/configuration).
+[configuration](/research/spyglass/reference/configuration).
 
 ## One scan at a time
 
@@ -272,4 +272,4 @@ lock.
 The analyses themselves, the dataset reader, the report printer (`spyglass
 report` is CLI only), `spyglass export`, and the codemods are not part of the
 library. `spyglass scan` and `spyglass serve` are `scan` and `serve` plus
-formatting; see the [CLI](/spyglass/reference/cli).
+formatting; see the [CLI](/research/spyglass/reference/cli).

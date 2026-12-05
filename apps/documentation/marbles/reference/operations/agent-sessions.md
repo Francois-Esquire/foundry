@@ -1,6 +1,6 @@
 ---
 title: Agent sessions
-description: Host and sandbox options, permissions, questions, child agents, and managed triggers.
+description: Configure advanced Marbles agent.session options for host and MicroSandbox runs, tool permissions, questions, child agents, and triggers.
 ---
 
 For the authoring model, start with [Agents](/marbles/core/agents) and [Sessions](/marbles/core/agents/sessions).

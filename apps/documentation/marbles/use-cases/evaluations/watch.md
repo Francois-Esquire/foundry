@@ -1,6 +1,6 @@
 ---
 title: Run checks when files change
-description: Launch an evaluation from a skill edit and keep the feedback loop bounded.
+description: Trigger a Marbles skill evaluation automatically with a file monitor when SKILL.md changes while keeping observations and results distinct.
 ---
 
 After the [manual skill check](/marbles/use-cases/evaluations/skills) works,

@@ -1,6 +1,6 @@
 ---
 title: Deployment targets
-description: Where Marbles should run, what each target needs, and the seams that get it there.
+description: Explore planned Marbles deployment targets across containers, serverless backends, and network protocols, plus the engine seams required.
 sidebar:
   label: Deployment targets
 ---

@@ -1,6 +1,6 @@
 ---
 title: Dashboard and approvals
-description: Watch live runs in the Marbles TUI, steer active steps, and pause workflows for human approvals in the Feed.
+description: Monitor live runs in the Marbles terminal dashboard, inspect logs and agent turns, track usage, and answer approvals in the Feed.
 sidebar:
   label: Dashboard and approvals
 ---

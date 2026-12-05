@@ -1,6 +1,6 @@
 ---
 title: Start Here
-description: Install Spyglass, scan a workspace, and open the viewer.
+description: Install @foundry.sh/spyglass or build it from source, scan a TypeScript workspace, open the local map viewer, and migrate from Atlas.
 ---
 
 Spyglass runs on Bun 1.3.14 or newer. It is one package with one binary,
@@ -44,7 +44,7 @@ patterns, in `pnpm-workspace.yaml` or `package.json#workspaces`. Spyglass looks
 in every directory they match. A package counts when it has a
 `package.json` with a name and at least one `.ts` or `.tsx` file. Exclusions
 and history settings go in the workspace's
-[configuration](/spyglass/reference/configuration), `.foundry/spyglass/`.
+[configuration](/research/spyglass/reference/configuration), `.foundry/spyglass/`.
 
 ## What you get
 
@@ -56,7 +56,7 @@ move when the scan finishes.
 
 The viewer binds to `127.0.0.1` and serves the saved dataset as static files.
 Open it, and the map shows one island per package. Continue with
-[explore the map](/spyglass/guides/explore-the-map).
+[explore the map](/research/spyglass/guides/explore-the-map).
 
 ## Flags
 
@@ -71,7 +71,7 @@ Each command takes only the flags that apply to it.
 | `--json` | Print the result as one line of JSON |
 | `--quiet` | Print no progress |
 
-Everything else is in the [CLI reference](/spyglass/reference/cli).
+Everything else is in the [CLI reference](/research/spyglass/reference/cli).
 
 
 ## Moving from Atlas

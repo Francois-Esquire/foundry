@@ -1,6 +1,6 @@
 ---
 title: Prompts
-description: Write prompts for Claude Code, Codex, and Pi, and know what they reference.
+description: Parse, inspect, validate, and format skill, agent, and file references in prompts for Claude Code, Codex, and Pi using @foundry.sh/marbles.
 sidebar:
   label: Introduction
 ---

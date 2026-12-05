@@ -1,6 +1,6 @@
 ---
 title: Steps
-description: Declare typed units of work with step().do() and one-command step().exec().
+description: Declare typed, durable units of work in Marbles with step().do() and one-command step().exec(), including schemas, retries, and timeouts.
 ---
 
 A `step` is the smallest unit of durable work in Marbles. Every exported step
