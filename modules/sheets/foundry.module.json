@@ -77,14 +77,14 @@
       "alias": "agent-stream",
       "capability": "works.agents.stream",
       "reason": "Follows live progress for agent commands you start",
-      "required": true,
+      "required": false,
       "version": 1
     },
     {
       "alias": "agent-cancel",
       "capability": "works.agents.cancel",
       "reason": "Stops agent commands when you press Stop",
-      "required": true,
+      "required": false,
       "version": 1
     },
     {

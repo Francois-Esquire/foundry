@@ -189,6 +189,8 @@ function formatReferences(references: readonly SheetPromptReference[]): string {
   return `\n\n## Reference Artifacts\n${sections.join("\n\n")}`;
 }
 
+const MAX_HOST_PROMPT_CHARS = 65_536;
+
 export function buildSheetPrompt(
   input: BuildSheetPromptInput
 ): SheetPromptBuildResult {
@@ -200,18 +202,29 @@ export function buildSheetPrompt(
 
   if (scope.kind === "range") {
     const context = serializeRangeContext(view, scope);
+    const prompt = [
+      `Instruction: ${instruction}`,
+      "",
+      context,
+      "",
+      `Formula audit:\n${auditSummary}`,
+      refsSection,
+    ]
+      .join("\n")
+      .trim();
+    const totalChars = system.length + prompt.length;
+    if (totalChars > MAX_HOST_PROMPT_CHARS) {
+      return {
+        code: "workbook-too-large",
+        limitChars: MAX_HOST_PROMPT_CHARS,
+        message: `Cannot run range command without truncating data (${String(totalChars)} chars exceeds ${String(MAX_HOST_PROMPT_CHARS)} char limit). Select a smaller range or remove attached references.`,
+        ok: false,
+        sizeChars: totalChars,
+      };
+    }
     return {
       ok: true,
-      prompt: [
-        `Instruction: ${instruction}`,
-        "",
-        context,
-        "",
-        `Formula audit:\n${auditSummary}`,
-        refsSection,
-      ]
-        .join("\n")
-        .trim(),
+      prompt,
       scopeLabel,
       system,
       transportKind: "inline",
@@ -236,22 +249,36 @@ export function buildSheetPrompt(
     };
   }
 
+  const prompt = [
+    `Instruction: ${instruction}`,
+    `Scope: ${scopeLabel}`,
+    `Sheets (${String(view.sheets.length)}): ${view.sheets.join(", ")}`,
+    "",
+    "## Workbook Contents",
+    serialized,
+    "",
+    "## Local Formula Error Audit",
+    auditSummary,
+    refsSection,
+  ]
+    .join("\n")
+    .trim();
+  const totalChars = system.length + prompt.length;
+  if (totalChars > MAX_HOST_PROMPT_CHARS) {
+    const scopeWord =
+      scope.kind === "workbook" ? "whole-workbook" : `sheet "${scope.sheet}"`;
+    return {
+      code: "workbook-too-large",
+      limitChars: MAX_HOST_PROMPT_CHARS,
+      message: `Cannot run ${scopeWord} command without truncating data (${String(totalChars)} chars exceeds ${String(MAX_HOST_PROMPT_CHARS)} char limit). Select a smaller range or remove attached references.`,
+      ok: false,
+      sizeChars: totalChars,
+    };
+  }
+
   return {
     ok: true,
-    prompt: [
-      `Instruction: ${instruction}`,
-      `Scope: ${scopeLabel}`,
-      `Sheets (${String(view.sheets.length)}): ${view.sheets.join(", ")}`,
-      "",
-      "## Workbook Contents",
-      serialized,
-      "",
-      "## Local Formula Error Audit",
-      auditSummary,
-      refsSection,
-    ]
-      .join("\n")
-      .trim(),
+    prompt,
     scopeLabel,
     system,
     transportKind: "sweeping",

@@ -49,8 +49,8 @@ it("imports as a strict release registering a workbook write editor and agentic 
     },
     required: false,
   });
-  expect(byAlias.get("agent-stream")?.required).toBe(true);
-  expect(byAlias.get("agent-cancel")?.required).toBe(true);
+  expect(byAlias.get("agent-stream")?.required).toBe(false);
+  expect(byAlias.get("agent-cancel")?.required).toBe(false);
   expect(byAlias.get("theme")?.required).toBe(true);
 
   const content = await artifacts.getContent(version.contentId);

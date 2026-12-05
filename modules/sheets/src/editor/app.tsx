@@ -14,6 +14,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -296,17 +297,26 @@ export function SheetsApp({ gateway, session }: SheetsAppProps) {
   const cycleScope = useCallback(() => {
     setScopeMode((current) => (current === "range" ? "workbook" : "range"));
   }, []);
-  const closePicker = useCallback(
-    () => setPicker((prev) => ({ ...prev, open: false })),
-    []
-  );
+  const pickerGenerationRef = useRef(0);
+  const closePicker = useCallback(() => {
+    pickerGenerationRef.current += 1;
+    setPicker((prev) => ({ ...prev, loading: false, open: false }));
+  }, []);
 
   const openReferencePicker = useCallback(async () => {
+    pickerGenerationRef.current += 1;
+    const generation = pickerGenerationRef.current;
     setPicker((prev) => ({ ...prev, error: null, loading: true, open: true }));
     try {
       const items = await session.listReferences();
+      if (pickerGenerationRef.current !== generation) {
+        return;
+      }
       setPicker({ error: null, items, loading: false, open: true });
     } catch (error) {
+      if (pickerGenerationRef.current !== generation) {
+        return;
+      }
       setPicker((prev) => ({
         ...prev,
         error:
