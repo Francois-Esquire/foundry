@@ -4,7 +4,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve as resolvePath } from "node:path";
 import { thisProcess } from "@foundry/lib/node/process-identity";
 import type { TaskEvent } from "@foundry/tasks";
-import { Tasks } from "@foundry/tasks";
+import { Tasks, taskId } from "@foundry/tasks";
+import { MemoryTaskStore } from "@foundry/tasks/store/memory";
 import { sql } from "drizzle-orm";
 import {
   afterAll,
@@ -16,6 +17,7 @@ import {
   vi,
 } from "vitest";
 import { ChangeRecorder, DatabaseChangeLog } from "~/database/changes";
+import { openWorkspaceRecords } from "~/database/managed";
 import { openDatabase } from "~/database/open";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
@@ -2125,5 +2127,256 @@ it("resolves injected change causes after await in concurrent callers", async ()
     ).toEqual(["first", "second"]);
   } finally {
     await records.close();
+  }
+});
+
+it("wakes the owning workspace immediately on cross-workspace task writes", async () => {
+  const ownerState = machine.workspace();
+  const writerState = machine.workspace();
+  const owner = new DatabaseWorkspaceRecords({
+    database: machine.database.database,
+    liveness: NODE_OWNER_LIVENESS,
+    scope: basename(ownerState),
+  });
+  const writer = new DatabaseWorkspaceRecords({
+    database: machine.database.database,
+    liveness: NODE_OWNER_LIVENESS,
+    scope: basename(writerState),
+  });
+  let wakes = 0;
+  const unwatch = owner.watch(() => {
+    wakes += 1;
+  });
+  try {
+    const ownerTasks = new Tasks({ store: owner.taskStore });
+    const writerTasks = new Tasks({ store: writer.taskStore });
+    const created = await ownerTasks.create({ title: "Owned" });
+    await vi.waitFor(() => expect(wakes, "after own create").toBe(1), {
+      timeout: 300,
+    });
+
+    await writerTasks.update(created.id, { title: "Updated from writer" });
+    await vi.waitFor(
+      () => expect(wakes, "after cross-workspace update").toBe(2),
+      { timeout: 300 }
+    );
+  } finally {
+    unwatch();
+    await writer.close();
+    await owner.close();
+  }
+});
+
+it("routes MemoryWorkspaceRecords events using any existing referenced task ID", async () => {
+  const backing = new MemoryTaskStore();
+  const owner = new MemoryWorkspaceRecords({
+    scope: "ws-owner",
+    store: backing,
+  });
+  const writer = new MemoryWorkspaceRecords({
+    scope: "ws-writer",
+    store: backing,
+  });
+  try {
+    const ownerTasks = new Tasks({ store: owner.taskStore });
+    const created = await ownerTasks.create({ title: "Owned" });
+    const before = await owner.log.head();
+
+    await writer.taskStore.commit({
+      events: [
+        {
+          at: new Date(0).toISOString(),
+          dependencies: { added: [], removed: [] },
+          id: "ev-dep",
+          tasks: [],
+          type: "tasks.changed",
+        },
+      ],
+      putDependencies: [
+        {
+          dependsOnId: created.id,
+          taskId: "missing-task" as typeof created.id,
+        },
+      ],
+    });
+    expect(
+      await owner.log.head(),
+      "dependency event routed via dependsOnId"
+    ).toBe(before + 1);
+
+    await writer.taskStore.commit({
+      deleteTasks: ["missing-task" as typeof created.id, created.id],
+      events: [
+        {
+          at: new Date(0).toISOString(),
+          dependencies: { added: [], removed: [] },
+          id: "ev-del",
+          tasks: [],
+          type: "tasks.changed",
+        },
+      ],
+    });
+    expect(
+      await owner.log.head(),
+      "delete event routed via second deleteTasks ID"
+    ).toBe(before + 2);
+  } finally {
+    await writer.close();
+    await owner.close();
+  }
+});
+
+it("enforces exclusive delivery claims across MemoryWorkspaceRecords sharing a store and scope", async () => {
+  const backing = new MemoryTaskStore();
+  const first = new MemoryWorkspaceRecords({
+    scope: "ws-shared",
+    store: backing,
+  });
+  const second = new MemoryWorkspaceRecords({
+    scope: "ws-shared",
+    store: backing,
+  });
+  const clock = new ManualClock();
+  const seenFirst: string[] = [];
+  const seenSecond: string[] = [];
+  const d1 = new Delivery({ clock, print: () => undefined, records: first });
+  const d2 = new Delivery({ clock, print: () => undefined, records: second });
+  d1.observe(
+    TASKS,
+    (event) => {
+      seenFirst.push(event.id);
+    },
+    { name: "obs" }
+  );
+  d2.observe(
+    TASKS,
+    (event) => {
+      seenSecond.push(event.id);
+    },
+    { name: "obs" }
+  );
+  const offFirst = first.watch(() => d1.wake());
+  const offSecond = second.watch(() => d2.wake());
+  try {
+    await d1.start();
+    await d2.start();
+    const tasks = new Tasks({ store: first.taskStore });
+    await tasks.create({ title: "Once" });
+    await d1.idle();
+    await d2.idle();
+    expect(seenFirst).toHaveLength(1);
+    expect(seenSecond).toHaveLength(0);
+
+    await d1.stop();
+    clock.advance(DELIVERY_POLL_MS);
+    await d2.idle();
+    await tasks.create({ title: "After handoff" });
+    await d2.idle();
+    expect(seenFirst).toHaveLength(1);
+    expect(seenSecond).toHaveLength(1);
+  } finally {
+    offFirst();
+    offSecond();
+    await d1.stop();
+    await d2.stop();
+    await first.close();
+    await second.close();
+  }
+});
+
+it("wakes standalone ManagedWorkspaceRecords across separate handles on the same database", async () => {
+  const { root } = machine;
+  const owner = openWorkspaceRecords({
+    state: root,
+    workspaceId: "ws-m-owner",
+  });
+  const writer = openWorkspaceRecords({
+    state: root,
+    workspaceId: "ws-m-writer",
+  });
+  let wakes = 0;
+  const unwatch = owner.watch(() => {
+    wakes += 1;
+  });
+  try {
+    const ownerTasks = new Tasks({ store: owner.taskStore });
+    const writerTasks = new Tasks({ store: writer.taskStore });
+    const created = await ownerTasks.create({ title: "Managed owned" });
+    await vi.waitFor(() => expect(wakes, "after own create").toBe(1), {
+      timeout: 300,
+    });
+
+    await writerTasks.update(created.id, { title: "Updated by standalone" });
+    await vi.waitFor(() => expect(wakes, "after cross-handle update").toBe(2), {
+      timeout: 300,
+    });
+  } finally {
+    unwatch();
+    await writer.close();
+    await owner.close();
+  }
+});
+
+it("resolves MemoryWorkspaceRecords write scope atomically behind an in-flight transaction", async () => {
+  const backing = new MemoryTaskStore();
+  const owner = new MemoryWorkspaceRecords({
+    scope: "ws-atomic-owner",
+    store: backing,
+  });
+  const writer = new MemoryWorkspaceRecords({
+    scope: "ws-atomic-writer",
+    store: backing,
+  });
+  try {
+    const { promise: entered, resolve: enter } = Promise.withResolvers<void>();
+    const { promise: release, resolve: unblock } =
+      Promise.withResolvers<void>();
+    const id = taskId("t-atomic");
+
+    const tx = owner.taskStore.transaction?.(async (view) => {
+      enter();
+      await release;
+      await view.commit({
+        putTasks: [
+          {
+            createdAt: 0,
+            depth: 0,
+            description: null,
+            id,
+            metadata: {},
+            parentId: null,
+            path: "000001",
+            revision: 1,
+            scope: "ws-atomic-owner",
+            settledAt: null,
+            status: "open",
+            tags: [],
+            title: "Created in tx",
+            updatedAt: 0,
+          },
+        ],
+      });
+    });
+    await entered;
+
+    const queued = writer.taskStore.commit({
+      deleteTasks: [id],
+      events: [
+        {
+          at: new Date(0).toISOString(),
+          dependencies: { added: [], removed: [] },
+          id: "ev-atomic-del",
+          tasks: [],
+          type: "tasks.changed",
+        },
+      ],
+    });
+    unblock();
+    await Promise.all([tx, queued]);
+    expect(await owner.log.head()).toBe(1);
+    expect(await writer.log.head()).toBe(0);
+  } finally {
+    await writer.close();
+    await owner.close();
   }
 });

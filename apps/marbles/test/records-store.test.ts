@@ -1,13 +1,16 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type {
-  Task,
-  TaskEvent,
-  TaskStore,
-  TaskStoreWrite,
+import {
+  type Task,
+  TaskConflictError,
+  type TaskEvent,
+  type TaskStore,
+  type TaskStoreWrite,
+  Tasks,
+  taskId,
 } from "@foundry/tasks";
-import { taskId } from "@foundry/tasks";
+import { MemoryTaskStore } from "@foundry/tasks/store/memory";
 import { describeTaskStore } from "@foundry/tasks/testing";
 import { afterAll, describe, expect, it } from "vitest";
 import { openWorkspaceRecords } from "~/database/managed";
@@ -49,7 +52,12 @@ const KINDS: readonly {
 }[] = [
   {
     name: "MemoryWorkspaceRecords",
-    open: () => Promise.resolve(perScope(() => new MemoryWorkspaceRecords())),
+    open: () => {
+      const store = new MemoryTaskStore();
+      return Promise.resolve(
+        perScope((scope) => new MemoryWorkspaceRecords({ scope, store }))
+      );
+    },
   },
   {
     name: "DatabaseWorkspaceRecords",
@@ -95,6 +103,7 @@ function creating(title: string): TaskStoreWrite & { events: TaskEvent[] } {
     parentId: null,
     path: "000001",
     revision: 1,
+    scope: "ws",
     settledAt: null,
     status: "open",
     tags: [],
@@ -193,6 +202,90 @@ describe("records own a write from the call", () => {
         });
         expect(await kept(records)).toEqual(AS_CALLED);
       });
+    });
+  }
+});
+
+describe("cross-workspace task changes record events in the task's workspace", () => {
+  for (const kind of KINDS) {
+    it(`routes cross-workspace updates, dependency changes, deletes, and mixed batches on ${kind.name}`, async () => {
+      const open = await kind.open();
+      const recordsB = open("ws-b");
+      const recordsC = open("ws-c");
+      const tasksB = new Tasks({ store: recordsB.taskStore });
+      const tasksC = new Tasks({ store: recordsC.taskStore });
+
+      const firstC = await tasksC.create({ id: "c-1", title: "C one" });
+      const secondC = await tasksC.create({ id: "c-2", title: "C two" });
+      const taskB = await tasksB.create({ id: "b-1", title: "B one" });
+
+      expect(await tasksB.get(firstC.id), "get from B sees C task").toEqual(
+        firstC
+      );
+      expect(
+        (await tasksB.list()).items.map((t) => t.id),
+        "list in B stays scoped to B"
+      ).toEqual(["b-1"]);
+      await expect(
+        tasksB.create({ id: firstC.id, title: "Dup" }),
+        "duplicate id across workspaces rejected"
+      ).rejects.toBeInstanceOf(TaskConflictError);
+
+      const logHeadB = await recordsB.log.head();
+      const logHeadC = await recordsC.log.head();
+
+      const updated = await tasksB.update(firstC.id, {
+        status: "active",
+        title: "C one from B",
+      });
+      expect(updated.scope, "updated task keeps C scope").toBe("ws-c");
+      await tasksB.addDependency(secondC.id, firstC.id);
+      await tasksB.removeDependency(secondC.id, firstC.id);
+      await tasksB.delete(secondC.id);
+
+      expect(
+        await recordsB.log.read({ after: logHeadB, source: "tasks" }),
+        "B log received no events for C changes"
+      ).toEqual([]);
+      const cChanges = await recordsC.log.read({
+        after: logHeadC,
+        source: "tasks",
+      });
+      expect(
+        cChanges,
+        "C log received all four cross-workspace changes"
+      ).toHaveLength(4);
+      const cEvents = cChanges.map((change) => change.fact as TaskEvent);
+      expect(cEvents[0]?.tasks[0]?.after?.title, "update recorded in C").toBe(
+        "C one from B"
+      );
+      expect(
+        cEvents[1]?.dependencies.added,
+        "dependency add recorded in C"
+      ).toEqual([{ dependsOnId: firstC.id, taskId: secondC.id }]);
+      expect(
+        cEvents[2]?.dependencies.removed,
+        "dependency remove recorded in C"
+      ).toEqual([{ dependsOnId: firstC.id, taskId: secondC.id }]);
+      expect(cEvents[3]?.tasks[0]?.after, "delete recorded in C").toBeNull();
+
+      const beforeMixedB = await recordsB.log.head();
+      const beforeMixedC = await recordsC.log.head();
+      await expect(
+        tasksB.update([
+          { id: taskB.id, title: "B batch" },
+          { id: firstC.id, title: "C batch" },
+        ]),
+        "multi-scope batch rejected"
+      ).rejects.toMatchObject({ code: "invalid_operation" });
+      expect(
+        await recordsB.log.read({ after: beforeMixedB, source: "tasks" }),
+        "rejected batch records nothing in B"
+      ).toEqual([]);
+      expect(
+        await recordsC.log.read({ after: beforeMixedC, source: "tasks" }),
+        "rejected batch records nothing in C"
+      ).toEqual([]);
     });
   }
 });

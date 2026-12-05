@@ -3,7 +3,12 @@ import type { TaskStore } from "@foundry/tasks";
 import { SqliteTaskStore } from "@foundry/tasks/store/sqlite";
 import { and, eq } from "drizzle-orm";
 import { aroundCalls, busyError } from "~/database/busy";
-import { ChangeRecorder, DatabaseChangeLog } from "~/database/changes";
+import {
+  ChangeRecorder,
+  DatabaseChangeLog,
+  scheduleWakeScope,
+  watchScope,
+} from "~/database/changes";
 import {
   CHANGED,
   claimJudged,
@@ -65,8 +70,22 @@ export class DatabaseWorkspaceRecords implements WorkspaceRecords {
     const store = changes.causing(
       new SqliteTaskStore({
         database,
-        onCommit: (transaction, write) =>
-          changes.record(transaction, TASKS_KEY, write.events),
+        onCommit: async (transaction, write, targetScope) => {
+          await changes.record(
+            transaction,
+            TASKS_KEY,
+            write.events,
+            null,
+            targetScope
+          );
+          if (
+            targetScope !== scope &&
+            write.events !== undefined &&
+            write.events.length > 0
+          ) {
+            scheduleWakeScope(database, targetScope);
+          }
+        },
         scope,
       })
     );
@@ -78,7 +97,9 @@ export class DatabaseWorkspaceRecords implements WorkspaceRecords {
       dependenciesOf: (ids) => this.#call(() => store.dependenciesOf(ids)),
       get: (id) => this.#call(() => store.get(id)),
       list: (query) => this.#call(() => store.list(query)),
-      listDependencies: () => this.#call(() => store.listDependencies()),
+      listDependencies: (targetScope) =>
+        this.#call(() => store.listDependencies(targetScope)),
+      scope,
       transaction: (work) =>
         committing(() =>
           store.transaction((view) =>
@@ -88,7 +109,9 @@ export class DatabaseWorkspaceRecords implements WorkspaceRecords {
               dependenciesOf: (ids) => view.dependenciesOf(ids),
               get: (id) => view.get(id),
               list: (query) => view.list(query),
-              listDependencies: () => view.listDependencies(),
+              listDependencies: (targetScope) =>
+                view.listDependencies(targetScope),
+              scope,
             })
           )
         ),
@@ -179,7 +202,12 @@ export class DatabaseWorkspaceRecords implements WorkspaceRecords {
   }
 
   watch(listener: () => void): () => void {
-    return this.changes.watch(listener);
+    const offChanges = this.changes.watch(listener);
+    const offScope = watchScope(this.#database, this.#scope, listener);
+    return () => {
+      offChanges();
+      offScope();
+    };
   }
 
   #call<T>(call: () => Promise<T>): Promise<T> {

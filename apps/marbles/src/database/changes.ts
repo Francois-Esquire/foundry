@@ -27,6 +27,69 @@ import type { Fact } from "~/lib/events/source";
 
 type CommitTransaction = Pick<SqliteDatabase, "insert">;
 
+const databaseKeys = new WeakMap<StoreDatabase, string>();
+const keyedScopeListeners = new Map<string, Map<string, EmitListeners>>();
+const instanceScopeListeners = new WeakMap<
+  StoreDatabase,
+  Map<string, EmitListeners>
+>();
+
+export function registerDatabaseWakeKey(db: StoreDatabase, key: string): void {
+  databaseKeys.set(db, key);
+}
+
+export function watchScope(
+  db: StoreDatabase,
+  scope: string,
+  listener: () => void
+): () => void {
+  const key = databaseKeys.get(db);
+  if (key !== undefined) {
+    const map =
+      keyedScopeListeners.get(key) ?? new Map<string, EmitListeners>();
+    keyedScopeListeners.set(key, map);
+    const set = map.get(scope) ?? new EmitListeners();
+    map.set(scope, set);
+    const remove = set.add(listener);
+    return () => {
+      remove();
+      if (set.size === 0) {
+        map.delete(scope);
+        if (map.size === 0) {
+          keyedScopeListeners.delete(key);
+        }
+      }
+    };
+  }
+  const map =
+    instanceScopeListeners.get(db) ?? new Map<string, EmitListeners>();
+  instanceScopeListeners.set(db, map);
+  const set = map.get(scope) ?? new EmitListeners();
+  map.set(scope, set);
+  const remove = set.add(listener);
+  return () => {
+    remove();
+    if (set.size === 0) {
+      map.delete(scope);
+    }
+  };
+}
+
+function wakeScope(db: StoreDatabase, scope: string): void {
+  const key = databaseKeys.get(db);
+  if (key !== undefined) {
+    keyedScopeListeners.get(key)?.get(scope)?.emit();
+    return;
+  }
+  instanceScopeListeners.get(db)?.get(scope)?.emit();
+}
+
+export function scheduleWakeScope(db: StoreDatabase, scope: string): void {
+  setTimeout(() => {
+    wakeScope(db, scope);
+  }, 0);
+}
+
 export class ChangeRecorder {
   readonly scope: string;
   readonly #causingRun: (() => string | undefined) | undefined;
@@ -54,14 +117,15 @@ export class ChangeRecorder {
     transaction: CommitTransaction,
     source: string,
     events: readonly Fact[] | undefined,
-    cause: string | null = null
+    cause: string | null = null,
+    scope: string = this.scope
   ): Promise<void> {
     if (events === undefined || events.length === 0) {
       return;
     }
     const [counter] = await transaction
       .insert(marblesChangeLogs)
-      .values({ position: events.length, scope: this.scope })
+      .values({ position: events.length, scope })
       .onConflictDoUpdate({
         set: {
           position: sql`${marblesChangeLogs.position} + ${events.length}`,
@@ -77,14 +141,16 @@ export class ChangeRecorder {
       position: last - events.length + index + 1,
       recordedAt,
       runId: this.#causes.get(fact.id) ?? cause,
-      scope: this.scope,
+      scope,
       source,
       type: fact.type,
     }));
     for (const batch of batches(rows)) {
       await transaction.insert(marblesChanges).values(batch);
     }
-    this.#wake();
+    if (scope === this.scope) {
+      this.#wake();
+    }
   }
 
   watch(listener: () => void): () => void {

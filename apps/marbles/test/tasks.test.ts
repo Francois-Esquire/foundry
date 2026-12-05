@@ -1,4 +1,5 @@
-import { Tasks } from "@foundry/tasks";
+import { basename } from "node:path";
+import { TaskConflictError, Tasks } from "@foundry/tasks";
 import type { TaskEvent } from "@foundry.sh/marbles";
 import {
   agent,
@@ -113,6 +114,42 @@ describe("tasks", () => {
       moved.id,
     ]);
     expect(await stored(state)).toEqual([task.id]);
+
+    expect(await tasks.get(task.id), "get across workspaces").toEqual(task);
+    expect(task.scope, "task carries its workspace scope").toBe(
+      basename(state)
+    );
+    await expect(
+      tasks.create({ id: task.id, title: "Duplicate id" }),
+      "duplicate id across workspaces rejected"
+    ).rejects.toBeInstanceOf(TaskConflictError);
+    const changesInNextBefore = (await machine.changes(nextState, "tasks"))
+      .length;
+    const updated = await tasks.update(task.id, {
+      status: "completed",
+      title: "Hosted updated from next",
+    });
+    expect(
+      updated,
+      "cross-workspace update keeps original scope"
+    ).toMatchObject({
+      id: task.id,
+      scope: basename(state),
+      status: "completed",
+      title: "Hosted updated from next",
+    });
+    expect(
+      (await machine.changes(nextState, "tasks")).length,
+      "caller workspace records no event for foreign task update"
+    ).toBe(changesInNextBefore);
+    const stateChanges = await machine.changes(state, "tasks");
+    expect(
+      stateChanges.at(-1)?.payload,
+      "task's own workspace records the cross-workspace change"
+    ).toMatchObject({
+      tasks: [{ after: { id: task.id, title: "Hosted updated from next" } }],
+      type: "tasks.changed",
+    });
   });
 
   it("a handler's call starts its own run, even when a step's write woke delivery; a call in a step body still joins that step's run", async () => {

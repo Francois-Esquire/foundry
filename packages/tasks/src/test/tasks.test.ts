@@ -22,7 +22,7 @@ import {
   taskUpdatePatchSchema,
 } from "@foundry/tasks";
 import type { TaskStore } from "@foundry/tasks/store";
-import { MemoryTaskStore } from "@foundry/tasks/store/memory";
+import { MemoryTaskStore, scopedTaskStore } from "@foundry/tasks/store/memory";
 import { SqliteTaskStore } from "@foundry/tasks/store/sqlite";
 import { beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -749,6 +749,7 @@ describe("availability over a snapshot", () => {
       parentId,
       path,
       revision: INITIAL_REVISION,
+      scope: "default",
       settledAt: null,
       status,
       tags: [],
@@ -911,3 +912,269 @@ describe("input schemas", () => {
     expect(MAX_BATCH_SIZE).toBe(100);
   });
 });
+
+const sharedStores: readonly (readonly [
+  string,
+  () => Promise<(scope: string) => TaskStore>,
+])[] = [
+  [
+    "memory",
+    () => {
+      const store = new MemoryTaskStore();
+      return Promise.resolve((scope: string) => scopedTaskStore(store, scope));
+    },
+  ],
+  [
+    "sqlite",
+    async () => {
+      const database = await sqlite.open();
+      return (scope: string) => new SqliteTaskStore({ database, scope });
+    },
+  ],
+];
+
+describe.each(sharedStores)(
+  "cross-scope tasks on one shared %s store",
+  (_, open) => {
+    it("reads and mutates tasks across scopes while enforcing global ids and scoped lists and relations", async () => {
+      const clock = steppingClock();
+      const forScope = await open();
+      const wsB = new Tasks({ clock, store: forScope("ws-b") });
+      const wsC = new Tasks({ clock, store: forScope("ws-c") });
+
+      const rootC = await wsC.create({ id: "c-root", title: "Root C" });
+      const childC = await wsC.create({
+        id: "c-child",
+        parentId: rootC.id,
+        title: "Child C",
+      });
+      const leafC = await wsC.create({
+        dependsOn: [childC.id],
+        id: "c-leaf",
+        parentId: childC.id,
+        title: "Leaf C",
+      });
+      const rootB = await wsB.create({ id: "b-root", title: "Root B" });
+
+      expect(rootC.scope, "created in C carries scope").toBe("ws-c");
+      expect(rootB.scope, "created in B carries scope").toBe("ws-b");
+
+      expect(await wsB.get(rootC.id), "get across scopes").toEqual(rootC);
+      const treeFromB = await wsB.get(rootC.id, { depth: 2 });
+      expect(
+        treeFromB?.subtasks?.map((t) => [t.id, t.subtasks?.map((c) => c.id)]),
+        "deep get across scopes isolates subtree to target scope"
+      ).toEqual([["c-child", ["c-leaf"]]]);
+      expect(
+        (await wsB.children(rootC.id)).map((t) => t.id),
+        "children across scopes"
+      ).toEqual(["c-child"]);
+      expect(
+        await wsB.availability(leafC.id),
+        "availability across scopes"
+      ).toEqual({
+        blockedBy: ["c-child"],
+        kind: "blocked",
+        waitingOn: [],
+      });
+      expect(
+        (await wsB.getWithRelations(leafC.id))?.dependsOn.map((t) => t.id),
+        "getWithRelations across scopes"
+      ).toEqual(["c-child"]);
+
+      expect(
+        ids((await wsB.list()).items),
+        "list in B stays filtered to B"
+      ).toEqual(["b-root"]);
+      expect(
+        ids((await wsB.ready()).items),
+        "ready in B stays filtered to B"
+      ).toEqual(["b-root"]);
+      expect(
+        ids((await wsC.list()).items),
+        "list in C stays filtered to C"
+      ).toEqual(["c-child", "c-leaf", "c-root"]);
+
+      await expect(
+        wsB.create({ id: rootC.id, title: "Duplicate across scopes" }),
+        "rejects duplicate id across scopes"
+      ).rejects.toBeInstanceOf(TaskConflictError);
+      const generatedInC = await new Tasks({
+        clock,
+        id: () => "tk-gen-collide",
+        store: forScope("ws-c"),
+      }).create({ title: "Generated in C" });
+      const collidingGen = new Tasks({
+        clock,
+        id: () => generatedInC.id,
+        store: forScope("ws-b"),
+      });
+      await expect(
+        collidingGen.create({ title: "Generated collision" }),
+        "rejects generated id collision across scopes"
+      ).rejects.toBeInstanceOf(TaskConflictError);
+      await wsC.delete(generatedInC.id);
+
+      await expect(
+        wsB.create({ parentId: rootC.id, title: "Cross-scope child" }),
+        "refuses create with parent in another scope"
+      ).rejects.toMatchObject({ code: "invalid_placement" });
+      await expect(
+        wsB.create({ dependsOn: [rootC.id], title: "Cross-scope dep" }),
+        "refuses create with dependency in another scope"
+      ).rejects.toMatchObject({ code: "invalid_operation" });
+      await expect(
+        wsB.move(childC.id, rootB.id),
+        "refuses move under parent in another scope"
+      ).rejects.toMatchObject({ code: "invalid_placement" });
+      await expect(
+        wsB.addDependency(rootB.id, rootC.id),
+        "refuses cross-scope dependency"
+      ).rejects.toMatchObject({ code: "invalid_operation" });
+      await expect(
+        wsB.update([
+          { id: rootB.id, title: "B in mixed batch" },
+          { id: rootC.id, title: "C in mixed batch" },
+        ]),
+        "refuses multi-scope update batch"
+      ).rejects.toMatchObject({ code: "invalid_operation" });
+      const batchC = await wsB.update([
+        { id: rootC.id, title: "Root C batched" },
+        { id: childC.id, title: "Child C batched" },
+      ]);
+      expect(
+        batchC.map((t) => [t.id, t.scope, t.title]),
+        "allows same-scope batch in foreign scope"
+      ).toEqual([
+        ["c-root", "ws-c", "Root C batched"],
+        ["c-child", "ws-c", "Child C batched"],
+      ]);
+
+      const updatedC = await wsB.update(childC.id, {
+        tags: ["triaged"],
+        title: "Child C updated by B",
+      });
+      expect(updatedC, "update across scopes preserves scope").toMatchObject({
+        id: childC.id,
+        scope: "ws-c",
+        tags: ["triaged"],
+        title: "Child C updated by B",
+      });
+      const startedC = await wsB.start(childC.id, { requireReady: true });
+      expect(startedC, "start across scopes").toMatchObject({
+        scope: "ws-c",
+        status: "active",
+      });
+      const completedC = await wsB.complete(childC.id);
+      expect(completedC, "complete across scopes").toMatchObject({
+        scope: "ws-c",
+        status: "completed",
+      });
+      expect(
+        await wsB.availability(leafC.id),
+        "leaf C unblocked after B completes child C"
+      ).toEqual({ kind: "ready" });
+
+      const movedChildC = await wsB.move(childC.id, null);
+      expect(movedChildC, "move to root within target scope").toMatchObject({
+        depth: 0,
+        parentId: null,
+        scope: "ws-c",
+      });
+      expect(
+        (await wsB.get(leafC.id))?.path,
+        "descendant path rewritten in target scope"
+      ).toBe(`${movedChildC.path}000001`);
+      expect(
+        (await wsB.get(rootB.id))?.path,
+        "caller scope task with same original path untouched"
+      ).toBe(rootB.path);
+
+      await wsB.addDependency(rootC.id, childC.id);
+      expect(
+        (await wsC.dependencies(rootC.id)).dependsOn.map((t) => t.id),
+        "dependency added across scopes lives in target scope"
+      ).toEqual(["c-child"]);
+      await wsB.removeDependency(rootC.id, childC.id);
+      expect(
+        (await wsC.dependencies(rootC.id)).dependsOn,
+        "dependency removed across scopes"
+      ).toEqual([]);
+
+      await expect(
+        wsB.delete(childC.id),
+        "delete across scopes still checks target scope children"
+      ).rejects.toMatchObject({ code: "invalid_operation" });
+      await wsB.delete(leafC.id);
+      await wsB.delete(childC.id);
+      expect(await wsC.get(leafC.id), "deleted leaf gone").toBeNull();
+      expect(await wsC.get(childC.id), "deleted child gone").toBeNull();
+      expect(ids((await wsC.list()).items), "remaining in C").toEqual([
+        "c-root",
+      ]);
+      expect(ids((await wsB.list()).items), "B list still untouched").toEqual([
+        "b-root",
+      ]);
+    });
+
+    it("ignores foreign orphan dependency edges and rejects mixed-scope updates before mutating", async () => {
+      const clock = steppingClock();
+      const forScope = await open();
+      const storeA = forScope("ws-a");
+      const storeB = forScope("ws-b");
+      const wsA = new Tasks({ clock, store: storeA });
+      const wsB = new Tasks({ clock, store: storeB });
+
+      await storeA.commit({
+        putDependencies: [{ dependsOnId: taskId("y"), taskId: taskId("x") }],
+      });
+      await wsB.create([
+        { id: "x", title: "X in B" },
+        { id: "y", title: "Y in B" },
+      ]);
+      expect(
+        await wsB.availability("x"),
+        "foreign orphan edge does not block B"
+      ).toEqual({ kind: "ready" });
+      expect(
+        (await wsB.dependencies("x")).dependsOn,
+        "foreign orphan edge not listed for B"
+      ).toEqual([]);
+      await wsB.addDependency("x", "y");
+      expect(
+        await wsB.availability("x"),
+        "B's own dependency blocks x"
+      ).toEqual({ blockedBy: ["y"], kind: "blocked", waitingOn: [] });
+      await wsB.removeDependency("x", "y");
+      expect(
+        await wsB.availability("x"),
+        "removing B's dependency leaves x unblocked despite A's orphan edge"
+      ).toEqual({ kind: "ready" });
+
+      const a1 = await wsA.create({ id: "a-1", title: "A1" });
+      const a2 = await wsA.create({
+        dependsOn: [a1.id],
+        id: "a-2",
+        title: "A2",
+      });
+      const b1 = await wsB.create({ id: "b-1", title: "B1" });
+      await expect(
+        wsA.update([
+          { dependsOn: { add: [b1.id], remove: [a1.id] }, id: a2.id },
+          { id: b1.id, title: "B1 touched" },
+        ]),
+        "mixed-scope batch with dependency remove+add fails with invalid_operation"
+      ).rejects.toMatchObject({
+        code: "invalid_operation",
+        message: expect.stringContaining("multiple scopes"),
+      });
+      await expect(
+        wsA.update(a2.id, { dependsOn: { add: [b1.id], remove: [a1.id] } }),
+        "single-scope remove + cross-scope add reports cross-scope add refusal"
+      ).rejects.toMatchObject({
+        code: "invalid_operation",
+        message: expect.stringContaining("another scope"),
+      });
+    });
+  }
+);

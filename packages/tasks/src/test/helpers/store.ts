@@ -1,11 +1,12 @@
 import { INITIAL_REVISION } from "@foundry/lib/revision";
 import { toIsoString } from "@foundry/lib/time";
-import type {
-  Task,
-  TaskDependency,
-  TaskEvent,
-  TaskId,
-  TaskSnapshot,
+import {
+  type Task,
+  TaskConflictError,
+  type TaskDependency,
+  type TaskEvent,
+  type TaskId,
+  type TaskSnapshot,
 } from "@foundry/tasks";
 import type { TaskStore } from "@foundry/tasks/store";
 import { describe, expect, test } from "vitest";
@@ -372,31 +373,57 @@ export function describeTaskStore(
       }
     );
 
-    test("two scopes on one storage never see each other", async () => {
+    test("two scopes on one storage share global ids while keeping lists scoped", async () => {
       const stores = await open();
       const [first, second] = [stores("scope-a"), stores("scope-b")];
-      const a = task("shared-id", { title: "in a" });
-      const b = task("shared-id", { title: "in b" });
+      const a = task("a", { scope: "scope-a", title: "in a" });
+      const b = task("b", { scope: "scope-b", title: "in b" });
+      const edgeA = dependency(a, a);
       await first.commit({
-        putDependencies: [dependency(a, a)],
+        putDependencies: [edgeA],
         putTasks: [a],
       });
 
-      expect(await second.get(a.id)).toBeNull();
+      expect(await second.get(a.id)).toEqual(a);
       expect(await readAll(second)).toEqual({ dependencies: [], tasks: [] });
+      await expect(
+        second.commit({
+          putTasks: [task("a", { scope: "scope-b", title: "collision" })],
+        })
+      ).rejects.toBeInstanceOf(TaskConflictError);
+      await expect(
+        second.commit({
+          expectedRevisions: { [a.id]: null },
+          putTasks: [task("a", { scope: "scope-b", title: "collision" })],
+        })
+      ).rejects.toBeInstanceOf(TaskConflictError);
 
+      const updatedA = { ...a, title: "updated from b" };
+      await expect(
+        second.commit({ putTasks: [updatedA, b] })
+      ).rejects.toMatchObject({ code: "invalid_operation" });
+      await second.commit({ putTasks: [updatedA] });
       await second.commit({ putTasks: [b] });
-      await second.commit({
-        deleteDependencies: [dependency(a, a)],
-        deleteTasks: [b.id],
-      });
-
-      expect(await first.get(a.id)).toEqual(a);
+      expect(await first.get(a.id)).toEqual(updatedA);
       expect(await readAll(first)).toEqual({
-        dependencies: [dependency(a, a)],
-        tasks: [a],
+        dependencies: [edgeA],
+        tasks: [updatedA],
       });
-      expect(await stores("scope-a").get(a.id)).toEqual(a);
+      expect(await readAll(second)).toEqual({
+        dependencies: [],
+        tasks: [b],
+      });
+      await expect(
+        second.commit({ deleteTasks: [a.id, b.id] })
+      ).rejects.toMatchObject({ code: "invalid_operation" });
+
+      await second.commit({
+        deleteDependencies: [edgeA],
+        deleteTasks: [a.id],
+      });
+      expect(await first.get(a.id)).toBeNull();
+      expect(await readAll(first)).toEqual({ dependencies: [], tasks: [] });
+      expect(await stores("scope-b").get(b.id)).toEqual(b);
     });
 
     test.runIf(transactions)(
@@ -578,6 +605,32 @@ export function describeTaskStore(
       ]);
       expect(await target.dependenciesOf([])).toEqual([]);
     });
+
+    test("deleting an orphan dependency edge only removes the current scope's copy", async () => {
+      const scoped = await open();
+      const scopeA = scoped("scope-a");
+      const scopeB = scoped("scope-b");
+      const orphan: TaskDependency = {
+        dependsOnId: id("orphan-dep"),
+        taskId: id("orphan-task"),
+      };
+      await scopeA.commit({ putDependencies: [orphan] });
+      await scopeB.commit({ putDependencies: [orphan] });
+
+      expect(
+        await scopeA.dependenciesOf([orphan.taskId]),
+        "deduplicated across scopes"
+      ).toEqual([orphan]);
+
+      await scopeA.commit({ deleteDependencies: [orphan] });
+
+      expect(await scopeA.listDependencies(), "deleted from scope-a").toEqual(
+        []
+      );
+      expect(await scopeB.listDependencies(), "preserved in scope-b").toEqual([
+        orphan,
+      ]);
+    });
   });
 }
 
@@ -638,6 +691,7 @@ function task(name: string, overrides: Partial<Task> = {}): Task {
     parentId: null,
     path,
     revision: INITIAL_REVISION,
+    scope: "scope-a",
     settledAt: null,
     status: "open",
     tags: [],
