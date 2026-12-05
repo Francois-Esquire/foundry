@@ -7,6 +7,7 @@ export {
 } from "./command-bar";
 export {
   type CommandActionDescriptor,
+  type CommandRetryAction,
   commandActions,
   PHASE_LABELS,
 } from "./labels";

@@ -1,5 +1,8 @@
 // biome-ignore lint/performance/noBarrelFile: Declared package subpath entry point (./draft).
-export { createArtifactEntryClient } from "./artifact-entry";
+export {
+  createArtifactEntryClient,
+  isUncertainOutcome,
+} from "./artifact-entry";
 export {
   answered,
   type Draft,
@@ -32,6 +35,7 @@ export {
   type CreateArtifactInput,
   type CreatedArtifact,
   type ReadEntryResult,
+  type ReceiptEvidence,
   type SaveEntryInput,
   safeRelativePath,
 } from "./types";

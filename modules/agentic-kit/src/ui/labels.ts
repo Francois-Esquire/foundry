@@ -13,29 +13,31 @@ export const PHASE_LABELS: Readonly<Record<CommandPhase, string>> = {
   validating: "Validating preview…",
 };
 
+export interface CommandRetryAction {
+  readonly action: "rerun" | "retry";
+  readonly label: "Re-run" | "Retry";
+}
+
 export interface CommandActionDescriptor {
   readonly canAccept: boolean;
   readonly canDismissToast: boolean;
   readonly canInspect: boolean;
-  readonly canRerun: boolean;
-  readonly canRetry: boolean;
   readonly dismissLabel: "Discard" | "Dismiss" | null;
-  readonly retryLabel: "Re-run" | "Retry" | null;
+  readonly retry: CommandRetryAction | null;
   readonly summary: string | null;
 }
 
-export function selectRetryHandler(
-  actions: CommandActionDescriptor,
-  onRetry?: () => void,
-  onRerun?: () => void
+export function resolveRetryHandler(
+  retry: CommandRetryAction | null,
+  handlers: {
+    readonly onRerun?: () => void;
+    readonly onRetry?: () => void;
+  }
 ): (() => void) | undefined {
-  if (actions.canRerun) {
-    return onRerun ?? onRetry;
+  if (!retry) {
+    return undefined;
   }
-  if (actions.canRetry) {
-    return onRetry ?? onRerun;
-  }
-  return undefined;
+  return retry.action === "rerun" ? handlers.onRerun : handlers.onRetry;
 }
 
 const DEFAULT_STALE_SUMMARY =
@@ -50,10 +52,8 @@ export function commandActions(
         canAccept: true,
         canDismissToast: false,
         canInspect: true,
-        canRerun: false,
-        canRetry: false,
         dismissLabel: "Discard",
-        retryLabel: null,
+        retry: null,
         summary: "Edit proposal ready",
       };
     case "stale":
@@ -61,34 +61,27 @@ export function commandActions(
         canAccept: false,
         canDismissToast: false,
         canInspect: false,
-        canRerun: true,
-        canRetry: false,
         dismissLabel: "Discard",
-        retryLabel: "Re-run",
+        retry: { action: "rerun", label: "Re-run" },
         summary: state.error?.message ?? DEFAULT_STALE_SUMMARY,
       };
-    case "failed": {
-      const retryable = state.request !== null;
+    case "failed":
       return {
         canAccept: false,
         canDismissToast: true,
         canInspect: false,
-        canRerun: false,
-        canRetry: retryable,
         dismissLabel: "Dismiss",
-        retryLabel: retryable ? "Retry" : null,
+        retry:
+          state.request === null ? null : { action: "retry", label: "Retry" },
         summary: state.error?.message ?? "Command failed",
       };
-    }
     case "answer":
       return {
         canAccept: false,
         canDismissToast: true,
         canInspect: false,
-        canRerun: false,
-        canRetry: false,
         dismissLabel: "Dismiss",
-        retryLabel: null,
+        retry: null,
         summary: null,
       };
     default:
@@ -96,10 +89,8 @@ export function commandActions(
         canAccept: false,
         canDismissToast: false,
         canInspect: false,
-        canRerun: false,
-        canRetry: false,
         dismissLabel: null,
-        retryLabel: null,
+        retry: null,
         summary: null,
       };
   }

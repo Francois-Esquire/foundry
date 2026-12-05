@@ -29,7 +29,6 @@ describe("Gateway works.artifacts.* Allow-once grants", () => {
       );
       const principal = moduleInstallationPrincipal(installationId);
 
-      // Issue a one-use grant for works.artifacts.create
       const createPending = await env.modules.authorization.request({
         holder: { kind: "exact", principal },
         reason: "Create one companion document",
@@ -75,7 +74,6 @@ describe("Gateway works.artifacts.* Allow-once grants", () => {
         "second independent create is denied after Allow-once grant is exhausted"
       ).rejects.toMatchObject({ code: "unauthorized" });
 
-      // Issue a one-use grant for works.artifacts.save
       const savePending = await env.modules.authorization.request({
         holder: { kind: "exact", principal },
         reason: "Save one edit",
@@ -124,7 +122,6 @@ describe("Gateway works.artifacts.* Allow-once grants", () => {
         "second independent save is denied after Allow-once grant is exhausted"
       ).rejects.toMatchObject({ code: "unauthorized" });
 
-      // Verify explicit claimId replay on works.editors.binding Allow-once grant
       const bindingApp = await startApp("One-Use Binding App", []);
       const bindingPrincipal = moduleInstallationPrincipal(
         bindingApp.installationId

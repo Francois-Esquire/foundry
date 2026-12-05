@@ -306,7 +306,6 @@ describe("SQLite snapshot/check and proxy hardening", () => {
         setTimeout(resolve, ms);
       });
 
-    // 1. Static GET still enforces the finite requestTimeoutMs
     const staticEndpoint = {
       origin: "http://127.0.0.1:3000",
       signal: new AbortController().signal,
@@ -335,7 +334,6 @@ describe("SQLite snapshot/check and proxy hardening", () => {
       "static GET aborts with TimeoutError"
     ).toBe("TimeoutError");
 
-    // 2. POST /_module/ai/stream with accept: text/event-stream survives past requestTimeoutMs and aborts on runtime stop / client disconnect
     const streamEndpointController = new AbortController();
     const streamEndpoint = {
       origin: "http://127.0.0.1:3000",
@@ -396,12 +394,10 @@ describe("SQLite snapshot/check and proxy hardening", () => {
     ).toBe("data: second\n\n");
     expect(streamUpstreamSignal?.aborted).toBe(false);
 
-    // Runtime stop aborts the active SSE stream cleanly
     streamEndpointController.abort(new Error("runtime stopped"));
     await expect(reader.read()).rejects.toThrow("Module app stopped serving");
     expect(streamUpstreamSignal?.aborted).toBe(true);
 
-    // Client disconnect aborts a new POST SSE request cleanly
     const disconnectEndpoint = {
       origin: "http://127.0.0.1:3000",
       signal: new AbortController().signal,
@@ -438,7 +434,6 @@ describe("SQLite snapshot/check and proxy hardening", () => {
     expect((await pendingSse).status).toBe(502);
     expect(disconnectUpstreamSignal?.aborted).toBe(true);
 
-    // 3. Unary POST /_module/agents/run survives past requestTimeoutMs (e.g. approval wait) and aborts on disconnect/stop
     const unaryEndpointController = new AbortController();
     const unaryEndpoint = {
       origin: "http://127.0.0.1:3000",

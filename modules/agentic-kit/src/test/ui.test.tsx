@@ -14,7 +14,13 @@ import {
   useCommandStore,
 } from "../command/index";
 import { createArtifactEntryClient } from "../draft/index";
-import { AgenticPlane, CommandBar, RunToast, useTheme } from "../ui/index";
+import {
+  AgenticPlane,
+  CommandBar,
+  commandActions,
+  RunToast,
+  useTheme,
+} from "../ui/index";
 import { useEditorState } from "../view/editor-state";
 import { createFakeGateway } from "./helpers/gateway";
 
@@ -417,5 +423,118 @@ describe("Agentic UI surfaces, useEditorState waiting notice, and useTheme", () 
         "pre-run fail still offers Dismiss"
       ).toBe(2);
     });
+  });
+
+  it("dispatches onRerun and onRetry strictly without silent fallback", async () => {
+    const fake = createFakeGateway();
+    const store = createCommandStore<string>({ gateway: fake.client });
+    const calls: string[] = [];
+
+    const stream = fake.queueAiStream();
+    const done = store.submit({
+      base,
+      buildProposal: (text) => ({ kind: "proposal", proposal: text }),
+      prompt: "Check strict retry handlers",
+      transport: { input: { prompt: "Check" }, kind: "inline" },
+    });
+    stream.push({ text: "ok", type: "finish" });
+    stream.complete();
+    await done;
+
+    store.markStale("Edited locally");
+    store.setPlaneOpen(true);
+
+    const staleState = store.getSnapshot();
+    expect(commandActions(staleState).retry).toEqual({
+      action: "rerun",
+      label: "Re-run",
+    });
+
+    const noop = () => undefined;
+    const handleRetry = () => {
+      calls.push("retry");
+    };
+    const handleRerun = () => {
+      calls.push("rerun");
+    };
+
+    const { rerender } = render(
+      <div>
+        <CommandBar
+          onCancel={noop}
+          onRetry={handleRetry}
+          onSubmit={noop}
+          scopeLabel={base.scopeLabel}
+          state={staleState}
+        />
+        <AgenticPlane onClose={noop} onRetry={handleRetry} state={staleState} />
+      </div>
+    );
+    expect(
+      screen.queryByText("Re-run"),
+      "stale state never falls back to onRetry when onRerun is missing"
+    ).toBeNull();
+
+    rerender(
+      <div>
+        <CommandBar
+          onCancel={noop}
+          onRerun={handleRerun}
+          onRetry={handleRetry}
+          onSubmit={noop}
+          scopeLabel={base.scopeLabel}
+          state={staleState}
+        />
+        <AgenticPlane
+          onClose={noop}
+          onRerun={handleRerun}
+          onRetry={handleRetry}
+          state={staleState}
+        />
+      </div>
+    );
+    const rerunButtons = screen.getAllByText("Re-run");
+    expect(rerunButtons.length).toBe(2);
+    const [firstRerunButton] = rerunButtons;
+    if (firstRerunButton) {
+      fireEvent.click(firstRerunButton);
+    }
+    expect(calls).toEqual(["rerun"]);
+
+    const failStream = fake.queueAiStream();
+    const failRun = store.submit({
+      base,
+      buildProposal: (text) => ({ kind: "proposal", proposal: text }),
+      prompt: "Will fail",
+      transport: { input: { prompt: "Will fail" }, kind: "inline" },
+    });
+    failStream.error("transport-closed", "Offline");
+    await failRun;
+    const failedState = store.getSnapshot();
+    expect(commandActions(failedState).retry).toEqual({
+      action: "retry",
+      label: "Retry",
+    });
+
+    rerender(
+      <div>
+        <CommandBar
+          onCancel={noop}
+          onRerun={handleRerun}
+          onSubmit={noop}
+          scopeLabel={base.scopeLabel}
+          state={failedState}
+        />
+        <AgenticPlane
+          onClose={noop}
+          onRerun={handleRerun}
+          state={failedState}
+        />
+      </div>
+    );
+    expect(
+      screen.queryByText("Retry"),
+      "failed state never falls back to onRerun when onRetry is missing"
+    ).toBeNull();
   });
 });
