@@ -33,6 +33,7 @@ export interface HarnessActivity {
 export interface HarnessActivityObservationOptions {
   readonly executionOrder?: string;
   readonly population?: string;
+  readonly reopen?: boolean;
 }
 
 export interface HarnessActivityPopulationSnapshot {
@@ -100,13 +101,16 @@ export type HarnessActivityExecutionOrder = "stale" | "newer" | "current";
 export function classifyActivityExecutionOrder(
   previous: Pick<HarnessActivity, "status"> | undefined,
   previousOrder: string | undefined,
-  incomingOrder: string | undefined
+  incomingOrder: string | undefined,
+  options?: { readonly reopen?: boolean }
 ): HarnessActivityExecutionOrder {
   if (incomingOrder === undefined) {
     return "current";
   }
   if (previousOrder === undefined) {
-    return previous === undefined || isActivityActiveStatus(previous.status)
+    return previous === undefined ||
+      isActivityActiveStatus(previous.status) ||
+      options?.reopen === true
       ? "newer"
       : "current";
   }

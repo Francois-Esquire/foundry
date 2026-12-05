@@ -103,6 +103,7 @@ const sessionPartSchema = z.discriminatedUnion("type", [
   z.object({
     event: harnessActivityEventSchema,
     executionOrder: z.string().optional(),
+    population: z.string().optional(),
     type: z.literal("harness_activity"),
   }),
   z.object({

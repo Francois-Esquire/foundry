@@ -486,10 +486,7 @@ export function createClaudeActivities(
         ...(summary ? { summary } : {}),
         ...(title ? { title } : {}),
       },
-      options,
-      data.subtype === "task_started"
-        ? { allowUnknownOrderReopen: true }
-        : undefined
+      options
     );
   };
 
@@ -502,6 +499,8 @@ export function createClaudeActivities(
       await schedules(data);
       await hookBackgroundTasks(hookData);
       if (
+        (hookData.hook_event_name !== "SubagentStart" &&
+          hookData.hook_event_name !== "SubagentStop") ||
         typeof hookData.agent_id !== "string" ||
         ambientTasks.has(hookData.agent_id)
       ) {
@@ -769,9 +768,12 @@ function taskMessageObservationOptions(
   const executionOrder = nonEmpty(data.run_id);
   const isBackgrounded =
     data.is_backgrounded === true || patch.is_backgrounded === true;
+  const reopen =
+    data.subtype === "task_started" && executionOrder !== undefined;
   return {
     ...(executionOrder === undefined ? {} : { executionOrder }),
     ...(isBackgrounded ? { population: CLAUDE_BACKGROUND_POPULATION } : {}),
+    ...(reopen ? { reopen: true } : {}),
   };
 }
 

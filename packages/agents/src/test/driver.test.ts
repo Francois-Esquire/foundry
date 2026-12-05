@@ -2206,6 +2206,36 @@ describe("harness permission", () => {
       "curl --cookie [redacted] https://example.com",
     ],
     [
+      "cli password flag with backslash-escaped space",
+      "tool --password first\\ second next",
+      "tool --password [redacted] next",
+    ],
+    [
+      "secret assignment with backslash-escaped space",
+      "API_KEY=first\\ second next",
+      "API_KEY=[redacted] next",
+    ],
+    [
+      "secret assignment containing unspaced comma",
+      "API_KEY=abc,def next",
+      "API_KEY=[redacted] next",
+    ],
+    [
+      "prose key-value secret stops at comma-space delimiter",
+      "api_key: abc, other: 1",
+      "api_key: [redacted], other: 1",
+    ],
+    [
+      "curl -u with backslash-escaped space",
+      "curl -u admin:first\\ second https://example.com",
+      "curl -u [redacted] https://example.com",
+    ],
+    [
+      "curl -b with backslash-escaped space",
+      "curl -b sid=first\\ second https://example.com",
+      "curl -b [redacted] https://example.com",
+    ],
+    [
       "git push -u upstream preserved",
       "git push -u origin main",
       "git push -u origin main",
@@ -2486,6 +2516,25 @@ describe("harness permission", () => {
       { executionOrder: "03" }
     );
 
+    await recorder1(
+      {
+        id: "restart-bg",
+        kind: "task",
+        lifetime: "session",
+        status: "running",
+        stop: { available: true },
+        title: "Background across restart",
+      },
+      { population: "background-tasks" }
+    );
+    await recorder1({
+      id: "unordered-reopen",
+      kind: "subagent",
+      lifetime: "session",
+      status: "complete",
+      title: "Unordered finished task",
+    });
+
     const store2 = new SqliteSessionStore({ database: db, scope: "ws" });
     const recorder2 = createHarnessActivityRecorder({
       agentId: "agent-1",
@@ -2507,6 +2556,76 @@ describe("harness permission", () => {
       ),
       "stale order 02 rejected after order 03 persisted with identical visible fields"
     ).toBeUndefined();
+
+    const reconciledRestart = await recorder2.reconcileSnapshot({
+      liveIds: [],
+      population: "background-tasks",
+    });
+    expect(
+      reconciledRestart.find((item) => item.id === "restart-bg"),
+      "empty snapshot after restart reconciles persisted population member"
+    ).toMatchObject({
+      actions: [],
+      endedAt: expect.any(Number),
+      status: "complete",
+      stop: { available: false, reason: "Activity has already ended." },
+    });
+
+    const reopenedWithoutPriorOrder = await recorder2(
+      {
+        id: "unordered-reopen",
+        kind: "subagent",
+        lifetime: "session",
+        status: "running",
+        stop: { available: true },
+        title: "Unordered finished task",
+      },
+      { executionOrder: "run-002", reopen: true }
+    );
+    expect(
+      reopenedWithoutPriorOrder,
+      "explicit reopen with executionOrder reopens finished task without prior order"
+    ).toMatchObject({
+      actions: ["stop"],
+      status: "running",
+      stop: { available: true },
+    });
+
+    await recorder2(
+      {
+        id: "bg-to-fg",
+        kind: "subagent",
+        lifetime: "session",
+        status: "running",
+        stop: { available: true },
+        title: "Mode switch worker",
+      },
+      { executionOrder: "r1", population: "background-tasks" }
+    );
+    await recorder2(
+      {
+        id: "bg-to-fg",
+        kind: "subagent",
+        lifetime: "session",
+        status: "running",
+        stop: { available: true },
+        title: "Mode switch worker",
+      },
+      { executionOrder: "r2" }
+    );
+    expect(
+      await recorder2.reconcileSnapshot({
+        liveIds: [],
+        population: "background-tasks",
+      }),
+      "newer execution without population clears previous population membership"
+    ).toEqual([]);
+    expect(
+      (await activitiesOf(store2, "sess-recorder-hardening")).find(
+        (item) => item.id === "bg-to-fg"
+      ),
+      "reopened foreground execution remains running after empty background snapshot"
+    ).toMatchObject({ status: "running" });
 
     await recorder2(
       {
@@ -2703,7 +2822,7 @@ describe("harness permission", () => {
 
   it("caps activity command and prompt with a visible truncation marker, reopens newer executions, and reconciles scoped snapshots", async () => {
     const store = new MemorySessionStore();
-    const longCommand = `echo ${"a".repeat(2500)} OPENAI_API_KEY=sk-tail-secret`;
+    const longCommand = `echo ${"a".repeat(1955)} OPENAI_API_KEY=sk-boundary-secret-value ${"z".repeat(400)}`;
     const mediumPrompt = `Inspect ${"b".repeat(400)} --token prompt-secret`;
     const longSummary = `summary ${"c".repeat(300)}`;
     const events: HarnessActivityEvent[] = [];
@@ -2823,9 +2942,14 @@ describe("harness permission", () => {
       true
     );
     expect(firstDetail?.command?.length, "detail cap").toBe(2000);
-    expect(firstDetail?.command, "tail secret redacted").not.toContain(
-      "sk-tail-secret"
-    );
+    expect(
+      firstDetail?.command,
+      "secret straddling truncation boundary is redacted before slicing"
+    ).toContain("OPENAI_API_KEY=[redacted]");
+    expect(
+      firstDetail?.command,
+      "straddling secret prefix does not leak"
+    ).not.toContain("sk-boundary");
     expect(
       firstDetail?.prompt?.length,
       "400-char prompt not cut to 240"

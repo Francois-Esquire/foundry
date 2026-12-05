@@ -451,8 +451,13 @@ it("redacts secrets, preserves durable sandbox activities across crash recovery 
   const afterNextTurn = (nativeId: string) =>
     afterCrash.list().find((item) => item.event.nativeId === nativeId)?.event;
   expect(afterNextTurn("c-live")).toMatchObject({
+    actions: [],
     id: liveIdBeforeCrash,
     status: "waiting",
+    stop: {
+      available: false,
+      reason: "Claude Code does not expose a control to stop native schedules.",
+    },
   });
   expect(afterNextTurn("c-unconfirmed")).toMatchObject({
     actions: [],
@@ -802,6 +807,34 @@ export const plain = step("plain").do(() => 1);
     source: retiringSource,
   };
 
+  const handoffRunId = "rn-handoff-1";
+  const handoffSource = {
+    definition: "plain",
+    path: ["plain"],
+    runId: handoffRunId,
+  };
+  const handoffRev1: ActivityRecord = {
+    event: {
+      ...event,
+      id: "handoff-act",
+      revision: 1,
+      status: "running",
+      title: "Handoff task",
+    },
+    source: handoffSource,
+  };
+  const handoffRev2: ActivityRecord = {
+    event: {
+      ...handoffRev1.event,
+      actions: [],
+      endedAt: 1_700_000_060_000,
+      revision: 2,
+      status: "complete",
+      stop: { available: false, reason: "Activity has already ended." },
+    },
+    source: handoffSource,
+  };
+
   await putRun(queueStore, retiringRunId, "running", {
     at: 1_700_000_000_000,
     owner: {
@@ -811,8 +844,17 @@ export const plain = step("plain").do(() => 1);
     step: "plain",
   });
   await activityStore.put("retiring-key", rev1Running);
+  await putRun(queueStore, handoffRunId, "running", {
+    at: 1_700_000_000_000,
+    owner: {
+      pid: process.ppid,
+      started: nodeStartedAt(process.ppid) ?? null,
+    },
+    step: "plain",
+  });
+  await activityStore.put("handoff-key", handoffRev1);
 
-  // Start a fresh host while the retiring run is still live (loads rev 1 active at startup).
+  // Start a fresh host while the retiring runs are still live (loads rev 1 active at startup).
   await host.close();
   const nextHost = await (
     await stageWorkspace({
@@ -829,15 +871,20 @@ export const plain = step("plain").do(() => 1);
     "startup caches rev 1 as unknown locally while owned by retiring generation"
   ).toMatchObject({ revision: 1, status: "unknown" });
 
-  // Retiring generation finishes the activity (persists rev 2) while still reporting liveWork.
+  // Retiring generation finishes both activities (persists rev 2) while still reporting liveWork.
   await activityStore.put("retiring-key", rev2Complete);
+  await activityStore.put("handoff-key", handoffRev2);
   const runRecord = await readRun(queueStore, retiringRunId);
-  if (runRecord === null) {
-    throw new Error("Expected seeded retiring run record.");
+  const handoffRecord = await readRun(queueStore, handoffRunId);
+  if (runRecord === null || handoffRecord === null) {
+    throw new Error("Expected seeded retiring run records.");
   }
   const whileRetiring = await nextHost.snapshot(
-    [{ record: runRecord, work: [] }],
-    [rev2Complete]
+    [
+      { record: runRecord, work: [] },
+      { record: handoffRecord, work: [] },
+    ],
+    [rev2Complete, handoffRev2]
   );
   expect(
     whileRetiring.runs
@@ -846,16 +893,30 @@ export const plain = step("plain").do(() => 1);
     "while retiring gen is alive, dashboard shows rev 2 complete"
   ).toMatchObject({ revision: 2, status: "complete" });
 
-  // Retiring generation settles the run and exits (no longer passed in elsewhere).
+  // Retiring generation settles retiringRunId and suspends/hands off handoffRunId into local scopes before exiting.
   await putRun(queueStore, retiringRunId, "complete", {
     at: 1_700_000_050_000,
     step: "plain",
   });
+  await putRun(queueStore, handoffRunId, "suspended", {
+    at: 1_700_000_060_000,
+    step: "plain",
+  });
+  const hasScope = vi
+    .spyOn(nextHost.engine.scopes, "has")
+    .mockImplementation((id) => id === handoffRunId);
   const afterRetiringExits = await nextHost.snapshot([], []);
+  hasScope.mockRestore();
   expect(
     afterRetiringExits.runs
       .find((item) => item.id === retiringRunId)
       ?.activities?.find((item) => item.id === "retiring-act"),
     "after retiring gen exits, dashboard keeps rev 2 complete instead of reverting to rev 1 unknown"
+  ).toMatchObject({ revision: 2, status: "complete" });
+  expect(
+    afterRetiringExits.runs
+      .find((item) => item.id === handoffRunId)
+      ?.activities?.find((item) => item.id === "handoff-act"),
+    "exiting elsewhere refreshes persisted rev 2 even when the run already has a local scope"
   ).toMatchObject({ revision: 2, status: "complete" });
 });

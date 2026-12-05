@@ -1331,6 +1331,20 @@ describe("the Codex native driver", () => {
       },
       threadId: "thread-1",
     });
+    codex.notify("item/started", {
+      item: {
+        agentsStates: {
+          worker: { status: "running" },
+        },
+        id: "wait-t1",
+        receiverThreadIds: ["worker"],
+        senderThreadId: "thread-1",
+        status: "inProgress",
+        tool: "wait",
+        type: "collabAgentToolCall",
+      },
+      threadId: "thread-1",
+    });
     codex.notify("turn/started", {
       threadId: "worker",
       turn: { id: "t1", startedAt: 1_700_000_010, status: "inProgress" },
@@ -1384,6 +1398,20 @@ describe("the Codex native driver", () => {
       threadId: "worker",
       turn: { completedAt: 1_700_000_025, id: "t1", status: "failed" },
     });
+    codex.notify("item/completed", {
+      item: {
+        agentsStates: {
+          worker: { message: "Delayed turn 1 completion", status: "completed" },
+        },
+        id: "wait-t1",
+        receiverThreadIds: ["worker"],
+        senderThreadId: "thread-1",
+        status: "completed",
+        tool: "wait",
+        type: "collabAgentToolCall",
+      },
+      threadId: "thread-1",
+    });
     await codex.driver.stopActivity?.(t2Observation?.activity.id ?? "");
     expect(
       codex.sent("turn/interrupt").map((message) => message.params),
@@ -1391,7 +1419,7 @@ describe("the Codex native driver", () => {
     ).toContainEqual({ threadId: "worker", turnId: "t2" });
     expect(
       observations.length,
-      "stale t1 completion dropped after t2 started"
+      "stale t1 turn completion and delayed t1 collab item completion dropped after t2 started"
     ).toBe(countBeforeStale);
 
     codex.notify("turn/completed", {

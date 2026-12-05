@@ -34,6 +34,7 @@ export interface HarnessActivityRecorder {
 interface ReducedActivityEntry {
   readonly event: HarnessActivityEvent;
   readonly executionOrder: string | undefined;
+  readonly population: string | undefined;
 }
 
 function higherOrder(
@@ -58,12 +59,12 @@ function reduceActivityEntries(
       if (part.type !== "harness_activity") {
         continue;
       }
-      const { event, executionOrder } = part;
+      const { event, executionOrder, population } = part;
       const key = JSON.stringify([event.sessionId, event.harness, event.id]);
       const previous = activities.get(key);
       const nextOrder = higherOrder(previous?.executionOrder, executionOrder);
       if (!previous || event.revision > previous.event.revision) {
-        activities.set(key, { event, executionOrder: nextOrder });
+        activities.set(key, { event, executionOrder: nextOrder, population });
       } else if (nextOrder !== previous.executionOrder) {
         activities.set(key, { ...previous, executionOrder: nextOrder });
       }
@@ -118,12 +119,20 @@ function preserveDurableActivity(
   ) {
     return sanitized;
   }
-  const status =
-    isActivityActive(previous) && sanitized.status === "unknown"
-      ? previous.status
-      : sanitized.status;
+  const keepActive =
+    isActivityActive(previous) && sanitized.status === "unknown";
+  const status = keepActive ? previous.status : sanitized.status;
+  const keepStop = keepActive && previous.stop?.available === false;
   return {
     ...sanitized,
+    ...(keepStop
+      ? {
+          ...(previous.actions === undefined
+            ? {}
+            : { actions: previous.actions }),
+          stop: previous.stop,
+        }
+      : {}),
     ...(sanitized.deadline === undefined && previous.deadline !== undefined
       ? { deadline: previous.deadline }
       : {}),
@@ -228,6 +237,7 @@ export function createHarnessActivityRecorder(settings: {
     safe: HarnessActivity,
     previous: HarnessActivityEvent | undefined,
     executionOrder: string | undefined,
+    population: string | undefined,
     onPersisted?: () => void
   ): Promise<HarnessActivityEvent> => {
     const event: HarnessActivityEvent = {
@@ -242,6 +252,7 @@ export function createHarnessActivityRecorder(settings: {
         {
           event,
           ...(executionOrder === undefined ? {} : { executionOrder }),
+          ...(population === undefined ? {} : { population }),
           type: "harness_activity",
         },
       ],
@@ -276,7 +287,8 @@ export function createHarnessActivityRecorder(settings: {
     const order = classifyActivityExecutionOrder(
       previous,
       previousOrder,
-      options?.executionOrder
+      options?.executionOrder,
+      { reopen: options?.reopen }
     );
     if (order === "stale") {
       return;
@@ -296,9 +308,22 @@ export function createHarnessActivityRecorder(settings: {
       newerExecution
     );
     const nextOrder = higherOrder(previousOrder, options?.executionOrder);
+    const currentPopulation = state.populations.get(key) ?? stored?.population;
+    const nextPopulation = resolveNextPopulation(
+      safe,
+      options,
+      newerExecution,
+      currentPopulation
+    );
     const orderAdvanced = nextOrder !== stored?.executionOrder;
-    if (previous && !orderAdvanced && sameActivity(previous, safe)) {
-      updateStoreTracking(state, key, safe, options, nextOrder);
+    const populationChanged = nextPopulation !== stored?.population;
+    if (
+      previous &&
+      !orderAdvanced &&
+      !populationChanged &&
+      sameActivity(previous, safe)
+    ) {
+      updateStoreTracking(state, key, nextOrder, nextPopulation);
       if (!observed.has(activity.id) && isActivityActive(previous)) {
         observed.add(activity.id);
         await settings.onActivity?.(previous);
@@ -306,8 +331,8 @@ export function createHarnessActivityRecorder(settings: {
       }
       return;
     }
-    return await appendEvent(safe, previous, nextOrder, () => {
-      updateStoreTracking(state, key, safe, options, nextOrder);
+    return await appendEvent(safe, previous, nextOrder, nextPopulation, () => {
+      updateStoreTracking(state, key, nextOrder, nextPopulation);
     });
   };
 
@@ -331,7 +356,8 @@ export function createHarnessActivityRecorder(settings: {
       ) {
         continue;
       }
-      if (state.populations.get(key) !== snapshot.population) {
+      const population = state.populations.get(key) ?? entry.population;
+      if (population !== snapshot.population) {
         continue;
       }
       const {
@@ -356,7 +382,7 @@ export function createHarnessActivityRecorder(settings: {
         entry.executionOrder
       );
       closed.push(
-        await appendEvent(safe, previous, nextOrder, () => {
+        await appendEvent(safe, previous, nextOrder, undefined, () => {
           state.populations.delete(key);
         })
       );
@@ -375,22 +401,37 @@ export function createHarnessActivityRecorder(settings: {
   return recorder;
 }
 
+function resolveNextPopulation(
+  safe: HarnessActivity,
+  options: RecordHarnessActivityOptions | undefined,
+  newerExecution: boolean,
+  currentPopulation: string | undefined
+): string | undefined {
+  if (isActivityTerminalStatus(safe.status) || safe.lifetime === "sandbox") {
+    return undefined;
+  }
+  if (options?.population !== undefined) {
+    return options.population;
+  }
+  if (newerExecution) {
+    return undefined;
+  }
+  return currentPopulation;
+}
+
 function updateStoreTracking(
   state: StoreActivityState,
   key: string,
-  safe: HarnessActivity,
-  options: RecordHarnessActivityOptions | undefined,
-  nextOrder: string | undefined
+  nextOrder: string | undefined,
+  nextPopulation: string | undefined
 ): void {
   if (nextOrder !== undefined) {
     state.executionOrders.set(key, nextOrder);
   }
-  if (isActivityTerminalStatus(safe.status) || safe.lifetime === "sandbox") {
+  if (nextPopulation === undefined) {
     state.populations.delete(key);
-    return;
-  }
-  if (options?.population !== undefined) {
-    state.populations.set(key, options.population);
+  } else {
+    state.populations.set(key, nextPopulation);
   }
 }
 

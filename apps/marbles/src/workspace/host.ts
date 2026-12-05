@@ -382,7 +382,7 @@ function hosted(
     }
     const exited: string[] = [];
     for (const runId of seenElsewhereRuns) {
-      if (!(elsewhereIds.has(runId) || engine.scopes.has(runId))) {
+      if (!elsewhereIds.has(runId)) {
         seenElsewhereRuns.delete(runId);
         exited.push(runId);
       }

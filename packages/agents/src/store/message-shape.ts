@@ -303,7 +303,7 @@ const provenance = object({
 const PART_FIELDS: Readonly<Record<string, Fields>> = {
   error: { required: { message: string } },
   harness_activity: {
-    optional: { executionOrder: string },
+    optional: { executionOrder: string, population: string },
     required: { event: harnessActivityEvent },
   },
   harness_question: {

@@ -105,6 +105,7 @@ export function createCodexActivities(
     clock
   );
   const authoritativeStart = new Set<string>();
+  const collabItemOrders = new Map<string, Map<string, string>>();
   const threadOrders = new Map<string, string>();
   const turnOrders = new Map<string, Map<string, string>>();
 
@@ -156,18 +157,59 @@ export function createCodexActivities(
     return { executionOrder, reopening };
   };
 
+  const resolveCollabOrder = (
+    itemId: string | undefined,
+    tool: CodexCollabAgentTool | undefined,
+    child: string,
+    existing: HarnessActivity | undefined,
+    status: ActivityStatus
+  ): string => {
+    let itemChildren =
+      itemId === undefined ? undefined : collabItemOrders.get(itemId);
+    const knownOrder = itemChildren?.get(child);
+    if (knownOrder !== undefined) {
+      return knownOrder;
+    }
+    const reopening =
+      isCodexCollabResumeTool(tool) &&
+      existing !== undefined &&
+      isActivityTerminalStatus(existing.status) &&
+      isActivityActiveStatus(status);
+    const executionOrder = reopening ? allocateOrder() : currentOrder(child);
+    if (reopening) {
+      threadOrders.set(child, executionOrder);
+    }
+    if (itemId !== undefined) {
+      if (itemChildren === undefined) {
+        itemChildren = new Map();
+        collabItemOrders.set(itemId, itemChildren);
+      }
+      itemChildren.set(child, executionOrder);
+    }
+    return executionOrder;
+  };
+
   const publishCollabChild = async (
     child: string,
     state: CodexCollabAgentState,
     context: {
       readonly derivedTitle: string | undefined;
+      readonly itemId: string | undefined;
       readonly parentId: string | undefined;
       readonly prompt: string | undefined;
+      readonly tool: CodexCollabAgentTool | undefined;
     }
   ): Promise<boolean> => {
     const existing = ledger.get(child);
     const title = pickTitle(existing?.title, context.derivedTitle);
     const status = activityStatus(state.status, CODEX_AGENT_STATUS);
+    const executionOrder = resolveCollabOrder(
+      context.itemId,
+      context.tool,
+      child,
+      existing,
+      status
+    );
     const keepStop =
       state.status === "running" && canStopHarnessActivity(existing);
     await ledger.publish(
@@ -185,7 +227,7 @@ export function createCodexActivities(
           : {}),
         title,
       },
-      { executionOrder: currentOrder(child) }
+      { executionOrder }
     );
     return canObserveCodexChild(state.status);
   };
@@ -198,6 +240,7 @@ export function createCodexActivities(
         return [];
       }
       const item = rawItem as unknown as CodexCollabAgentToolCallItem;
+      const itemId = nonEmpty(item.id);
       const states = record(item.agentsStates) as Record<
         string,
         CodexCollabAgentState | undefined
@@ -226,8 +269,10 @@ export function createCodexActivities(
             record(states[child]) as CodexCollabAgentState,
             {
               derivedTitle,
+              itemId,
               parentId,
               prompt,
+              tool: item.tool,
             }
           )
         ) {
@@ -324,6 +369,17 @@ function codexTurnStop(
     return undefined;
   }
   return stopUnavailable(CODEX_NO_ACTIVE_TURN_REASON);
+}
+
+function isCodexCollabResumeTool(
+  tool: CodexCollabAgentTool | undefined
+): boolean {
+  return (
+    tool === "resumeAgent" ||
+    tool === "sendInput" ||
+    tool === "followupTask" ||
+    tool === "sendMessage"
+  );
 }
 
 function canObserveCodexChild(status: unknown): boolean {

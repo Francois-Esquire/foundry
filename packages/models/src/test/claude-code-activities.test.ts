@@ -408,14 +408,15 @@ describe("Claude Code native activities", () => {
     expect(stoppedTasks, "subagent stopped via stopTask").toEqual(["sub-stop"]);
     expect(
       firstOf("fg-1")?.options,
-      "foreground task carries executionOrder and no background population"
-    ).toEqual({ executionOrder: "run-001" });
+      "foreground task carries executionOrder, reopen, and no background population"
+    ).toEqual({ executionOrder: "run-001", reopen: true });
     expect(
       firstOf("bg-1")?.options,
-      "background task carries executionOrder and background population"
+      "background task carries executionOrder, reopen, and background population"
     ).toEqual({
       executionOrder: "run-001",
       population: "background-tasks",
+      reopen: true,
     });
     expect(
       snapshots.filter((entry) => entry.population === "background-tasks"),
@@ -775,6 +776,15 @@ describe("Claude Code native activities", () => {
         type: "system",
         uuid: UUID,
       });
+      await invokeHook(settings, "Stop", {
+        agent_id: "fg-sub",
+        agent_type: "Explore",
+        cwd: "/workspace",
+        hook_event_name: "Stop",
+        session_id: "sdk-fg",
+        stop_hook_active: false,
+        transcript_path: "/tmp/transcript.jsonl",
+      } satisfies StopHookInput);
       return [{ delta: "ok", id: "t-1", type: "text-delta" }];
     });
 
