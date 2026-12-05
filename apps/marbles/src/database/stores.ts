@@ -19,7 +19,7 @@ import { DatabaseWorkspaceRecords } from "~/database/tasks";
 import { DatabaseTriggerStore } from "~/database/triggers";
 import type { StoreDatabase } from "~/database/types";
 import { DatabaseUsageStore } from "~/database/usage";
-import type { Fact } from "~/lib/events/source";
+import type { RawEvent } from "~/lib/events/source";
 import {
   ARTIFACTS,
   SANDBOXES,
@@ -48,7 +48,7 @@ export function workspaceStores(
     (source: string) =>
     (
       transaction: Parameters<ChangeRecorder["record"]>[0],
-      write: { readonly events?: readonly Fact[] }
+      write: { readonly events?: readonly RawEvent[] }
     ) =>
       changes.record(transaction, source, write.events);
   return {

@@ -63,7 +63,7 @@ describe("lists past what one statement binds", () => {
     await runs.close();
   }, 120_000);
 
-  it("an observer's read names that many types and finds the facts of one of them", async () => {
+  it("an observer's read names that many types and finds the events of one of them", async () => {
     const state = machine.workspace();
     const records = machine.records(state);
     await new Tasks({ store: records.taskStore }).create({ title: "Typed" });
@@ -74,7 +74,7 @@ describe("lists past what one statement binds", () => {
 
     const read = await records.log.read({ after: 0, source: "tasks", types });
 
-    expect(read.map((change) => change.fact.type)).toEqual(["tasks.changed"]);
+    expect(read.map((change) => change.event.type)).toEqual(["tasks.changed"]);
     await records.close();
   });
 });

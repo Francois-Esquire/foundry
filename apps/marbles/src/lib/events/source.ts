@@ -7,28 +7,70 @@ import type { RunEvent } from "~/lib/runs/records";
 
 declare const payloadType: unique symbol;
 
-export interface Fact {
+export type MarblesEventData = Readonly<Record<string, unknown>>;
+
+export interface MarblesEvent<
+  TData extends MarblesEventData = MarblesEventData,
+  TType extends string = string,
+> {
+  readonly data: TData;
+  readonly id: string;
+  readonly scope: string;
+  readonly timestamp: string;
+  readonly type: TType;
+}
+
+export interface RawEvent {
   readonly at: string;
   readonly id: string;
   readonly type: string;
 }
 
-export type Source<T extends Fact = Fact> = symbol & {
+export type DomainEvent<TEvent extends RawEvent> = TEvent extends {
+  readonly type: infer TType extends string;
+}
+  ? MarblesEvent<Omit<TEvent, "at" | "id" | "type">, TType>
+  : never;
+
+export function assertEventScope(scope: string): void {
+  if (scope.length === 0 || !scope.isWellFormed() || scope.includes("\u0000")) {
+    throw new RangeError(
+      "scope must be a nonempty string with no U+0000 and no lone surrogate"
+    );
+  }
+}
+
+export function toMarblesEvent<TEvent extends RawEvent>(
+  raw: TEvent,
+  scope: string
+): DomainEvent<TEvent> {
+  assertEventScope(scope);
+  const { at, id, type, ...data } = raw;
+  return {
+    data,
+    id,
+    scope,
+    timestamp: at,
+    type,
+  } as DomainEvent<TEvent>;
+}
+
+export type Source<T extends MarblesEvent = MarblesEvent> = symbol & {
   readonly [payloadType]?: T;
 };
 
-export type Handler<T> = (fact: T) => void | Promise<void>;
+export type Handler<T> = (event: T) => void | Promise<void>;
 
 export const SOURCE: unique symbol = Symbol.for("marbles.source") as never;
 
-export interface Observable<T extends Fact> {
+export interface Observable<T extends MarblesEvent> {
   readonly [SOURCE]: Source<T>;
 }
 
 const SOURCE_PREFIX = "marbles.source.";
 const keys = new Map<symbol, string>();
 
-function defineSource<T extends Fact>(key: string): Source<T> {
+function defineSource<T extends MarblesEvent>(key: string): Source<T> {
   const source = Symbol.for(`${SOURCE_PREFIX}${key}`);
   keys.set(source, key);
   return source as Source<T>;
@@ -46,14 +88,18 @@ export function sourceKey(source: symbol): string | undefined {
   return undefined;
 }
 
-export const TASKS: Source<TaskEvent> = defineSource("tasks");
-export const RUNS: Source<RunEvent> = defineSource("runs");
-export const ARTIFACTS: Source<ArtifactEvent> = defineSource("artifacts");
-export const SANDBOXES: Source<SandboxEvent> = defineSource("sandboxes");
-export const SESSIONS: Source<SessionChangeEvent> = defineSource("sessions");
-export const WORKSPACES: Source<WorkspaceEvent> = defineSource("workspaces");
+export const TASKS: Source<DomainEvent<TaskEvent>> = defineSource("tasks");
+export const RUNS: Source<DomainEvent<RunEvent>> = defineSource("runs");
+export const ARTIFACTS: Source<DomainEvent<ArtifactEvent>> =
+  defineSource("artifacts");
+export const SANDBOXES: Source<DomainEvent<SandboxEvent>> =
+  defineSource("sandboxes");
+export const SESSIONS: Source<DomainEvent<SessionChangeEvent>> =
+  defineSource("sessions");
+export const WORKSPACES: Source<DomainEvent<WorkspaceEvent>> =
+  defineSource("workspaces");
 
-export function observable<O extends object, T extends Fact>(
+export function observable<O extends object, T extends MarblesEvent>(
   target: O,
   source: Source<T>
 ): O & Observable<T> {

@@ -3,7 +3,7 @@ import { withinDurableContext } from "~/lib/durable";
 import type { LoggedChange, MoveOutcome, ObserverKey } from "~/lib/events/log";
 import { CHANGE_BATCH } from "~/lib/events/log";
 import type { WorkspaceRecords } from "~/lib/events/records";
-import type { Fact, Handler, Source } from "~/lib/events/source";
+import type { Handler, MarblesEvent, Source } from "~/lib/events/source";
 import { sourceKey } from "~/lib/events/source";
 import type { ExecutionContext } from "~/lib/runs/context";
 import { inContext } from "~/lib/runs/context";
@@ -128,7 +128,7 @@ export class Delivery {
     this.#stopGrace = options.stopGrace ?? STOP_GRACE_MS;
   }
 
-  observe<T extends Fact>(
+  observe<T extends MarblesEvent>(
     source: Source<T>,
     handler: Handler<T>,
     options: ObserveOptions
@@ -532,12 +532,12 @@ export class Delivery {
   }
 
   async #call(observer: Observer, change: LoggedChange): Promise<Outcome> {
-    const fact = structuredClone(change.fact);
+    const event = structuredClone(change.event);
     const settled: Promise<Outcome> = Promise.resolve()
       .then(() =>
         withinDurableContext(
           ["observer", observer.key.source, observer.key.name],
-          () => observer.handler(fact)
+          () => observer.handler(event)
         )
       )
       .then(
@@ -605,7 +605,7 @@ export class Delivery {
     } catch (error) {
       if (completed !== undefined) {
         this.#print(
-          `[observe] ${describe(observer.key)} completed ${completed.fact.type} ${String(completed.position)}, but that was not saved and it may run again: ${String(error)}`
+          `[observe] ${describe(observer.key)} completed ${completed.event.type} ${String(completed.position)}, but that was not saved and it may run again: ${String(error)}`
         );
       }
       return false;
@@ -644,7 +644,7 @@ export class Delivery {
     observer.failures = failures;
     observer.retryAt = now + delay;
     this.#print(
-      `[observe] ${describe(observer.key)} failed on ${change.fact.type} ${String(change.position)} (failure ${String(failures)}; trying again in ${seconds(delay)}${stuckSince === null ? "" : ", once this call settles"}): ${message}`
+      `[observe] ${describe(observer.key)} failed on ${change.event.type} ${String(change.position)} (failure ${String(failures)}; trying again in ${seconds(delay)}${stuckSince === null ? "" : ", once this call settles"}): ${message}`
     );
     try {
       const written = await this.#records.log.fail(observer.key, {

@@ -35,7 +35,7 @@ as in `unknown command "stop"; stop is now marbles daemon stop`.
 | --- | --- |
 | `marbles` | Attach this workspace to the Marbles process, which starts its triggers, and open the splash and live dashboard; Enter enters it. Piped (`marbles </dev/null`), attach and follow the workspace's status lines until interrupted. |
 | `init [developer \| design \| product]` | Create a starter module in `.foundry/marbles`, without running it or overwriting it. Defaults to Product. |
-| `list` | Load modules and list named steps and workflows, schedules and monitors with their keys and cadence, and declared observers with their source and fact types. Runs no step body. |
+| `list` | Load modules and list named steps and workflows, schedules and monitors with their keys and cadence, and declared observers with their source and event types. Runs no step body. |
 | `run <name-or-key> [--input <json>]` | Attach this workspace and run one step, workflow, schedule, or monitor in the current engine generation now; wait for it, print the lines it logged and its result as JSON, and exit. The workspace stays hosted. `run` takes exactly one name; with none it is a usage error that points to `marbles` for the dashboard. |
 | `enqueue <name> [--input <json>] [--key <key>]` | Attach this workspace, put one step or workflow on its queue in the Marbles process, and exit at once without waiting for the run. The run ID is the only line on stdout; stderr gets `[enqueue] <name> <status> <runId>; marbles watch <runId> follows it`. `--key` enqueues the definition once per key. A schedule or monitor key is not enqueued; `run` takes those. |
 | `watch <runId>` | Replay saved output, follow new output, and exit when an agent or workflow run finishes. A run still waiting in its queue is waited for. |
@@ -155,7 +155,7 @@ input; monitor keys derive from the source unless `.name(key)` sets one.
 [observer] flagFailures ← runs run.failed
 ```
 
-An observer line is `[observer] <name> ← <source>`, followed by the fact
+An observer line is `[observer] <name> ← <source>`, followed by the event
 types it asked for, if any. The `workflow` source reads `runs`. Observers
 are listed, not run: `run` takes a definition name or a trigger key. The
 first monitor poll treats existing files or the first HTTP response as a

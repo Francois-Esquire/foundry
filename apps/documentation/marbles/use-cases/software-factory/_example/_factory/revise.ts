@@ -23,7 +23,8 @@ export async function sendBack(id: string, findings: string): Promise<void> {
 
 observe(
   workflow,
-  async function factoryFailures({ runId }) {
+  async function factoryFailures(event) {
+    const { runId } = event.data;
     const run = await runs.get(runId);
     const input = run?.input as { task?: string } | undefined;
     const task = input?.task ? await tasks.get(input.task) : null;

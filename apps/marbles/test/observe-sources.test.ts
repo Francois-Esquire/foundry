@@ -26,7 +26,7 @@ import { DatabaseRunStore } from "~/database/runs";
 import { DatabaseSessionStore } from "~/database/sessions";
 import { workspaceStores } from "~/database/stores";
 import { DELIVERY_POLL_MS, Delivery } from "~/lib/events";
-import type { Fact, Source } from "~/lib/events/source";
+import type { MarblesEvent, RawEvent, Source } from "~/lib/events/source";
 import {
   ARTIFACTS,
   RUNS,
@@ -61,12 +61,14 @@ const PROBED: Run = {
   state: { availableAt: 0, kind: "queued", queuedAt: 0 },
 };
 
-function probedRuns(write: { readonly events: readonly Fact[] }): QueueWrite {
+function probedRuns(write: {
+  readonly events: readonly RawEvent[];
+}): QueueWrite {
   return {
     events: write.events.map(
-      (fact): QueueEvent => ({
-        at: Date.parse(fact.at),
-        id: fact.id,
+      (event): QueueEvent => ({
+        at: Date.parse(event.at),
+        id: event.id,
         run: PROBED,
         type: "run.queued",
       })
@@ -91,7 +93,7 @@ const SOURCES: readonly (readonly [string, Source])[] = [
 ];
 
 describe("observing every source", () => {
-  it("hands each observer the facts its source's domain class built, in commit order, and nothing of another source", async () => {
+  it("hands each observer the events its source's domain class built, in commit order, and nothing of another source", async () => {
     const state = machine.workspace();
     const scope = basename(state);
     const records = machine.records(state);
@@ -106,13 +108,16 @@ describe("observing every source", () => {
     const runStore = new DatabaseRunStore({ changes, database, scope });
 
     const seen = new Map<string, string[]>();
+    const delivered = new Map<string, MarblesEvent[]>();
     const delivery = new Delivery({ print: () => undefined, records });
     for (const [key, source] of SOURCES) {
       seen.set(key, []);
+      delivered.set(key, []);
       delivery.observe(
         source,
-        (fact: Fact) => {
-          seen.get(key)?.push(fact.type);
+        (event: MarblesEvent) => {
+          seen.get(key)?.push(event.type);
+          delivered.get(key)?.push(event);
         },
         { name: `every-${key}` }
       );
@@ -186,6 +191,19 @@ describe("observing every source", () => {
       expect(change.id).toBe(change.payload.id);
       expect(change.runId).toBeNull();
     }
+    for (const [key] of SOURCES) {
+      const events = delivered.get(key) ?? [];
+      expect(events.length, key).toBeGreaterThan(0);
+      for (const event of events) {
+        expect(event.id.length, key).toBeGreaterThan(0);
+        expect(Number.isNaN(Date.parse(event.timestamp)), key).toBe(false);
+        expect(event.scope, key).toBe(scope);
+        expect("workspace" in event, key).toBe(false);
+        expect("id" in event.data, key).toBe(false);
+        expect("at" in event.data, key).toBe(false);
+        expect("type" in event.data, key).toBe(false);
+      }
+    }
     const head = logged.at(-1)?.position;
     for (const observer of await records.log.observers()) {
       expect(observer.position, observer.name).toBe(head);
@@ -221,7 +239,7 @@ describe("an engine that does not record a source", () => {
   }, 30_000);
 });
 
-describe("the run a fact is recorded as made by", () => {
+describe("the run an event is recorded as made by", () => {
   it("is the run the write was handed in, through every store's hook, from its events read once", async () => {
     const state = machine.workspace();
     const scope = basename(state);
@@ -232,7 +250,7 @@ describe("the run a fact is recorded as made by", () => {
     const runStore = new DatabaseRunStore({ changes, database, scope });
     const committers: readonly (readonly [
       string,
-      (write: { readonly events: readonly Fact[] }) => Promise<void>,
+      (write: { readonly events: readonly RawEvent[] }) => Promise<void>,
     ])[] = [
       ["tasks", (write) => records.taskStore.commit(write as never)],
       ["artifacts", (write) => stores.artifacts.commit(write as never)],
@@ -265,7 +283,7 @@ describe("the run a fact is recorded as made by", () => {
     for (const [source, commit] of committers) {
       reads.set(source, 0);
       const write = {
-        get events(): readonly Fact[] {
+        get events(): readonly RawEvent[] {
           const read = (reads.get(source) ?? 0) + 1;
           reads.set(source, read);
           return [
@@ -471,7 +489,7 @@ describe("a write the recorder hands a store", () => {
 });
 
 describe("a Run commit its recording refuses", () => {
-  it("records no fact: the refusal rolls the facts back with the change", async () => {
+  it("records no event: the refusal rolls the events back with the change", async () => {
     const state = machine.workspace();
     const scope = basename(state);
     const { database } = machine.database;
@@ -496,7 +514,7 @@ describe("a Run commit its recording refuses", () => {
   });
 });
 
-describe("a commit carrying more facts than one statement can bind", () => {
+describe("a commit carrying more events than one statement can bind", () => {
   it("records every one, each at the position the commit gave it, in the commit's own transaction", async () => {
     const state = machine.workspace();
     const scope = basename(state);
@@ -531,7 +549,7 @@ describe("a commit carrying more facts than one statement can bind", () => {
   }, 60_000);
 });
 
-describe("the run a host task's fact is recorded as made by", () => {
+describe("the run a host task's event is recorded as made by", () => {
   it("is the task's own run, though no step frame is around its body", async () => {
     const state = machine.workspace();
     const engine = testEngine({
@@ -547,8 +565,8 @@ describe("the run a host task's fact is recorded as made by", () => {
     await engine.start();
     const launched = await engine.launch("writer", {});
     await launched.result;
-    const [fact] = await machine.changes(state, "tasks");
-    expect(fact?.runId).toBe(launched.id);
+    const [event] = await machine.changes(state, "tasks");
+    expect(event?.runId).toBe(launched.id);
     await engine.dispose();
   });
 });

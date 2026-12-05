@@ -23,7 +23,8 @@ import type {
 } from "~/lib/events/log";
 import { CHANGE_BATCH, COMPACTION_STEP } from "~/lib/events/log";
 import { EmitListeners } from "~/lib/events/records-gate";
-import type { Fact } from "~/lib/events/source";
+import type { MarblesEvent, RawEvent } from "~/lib/events/source";
+import { assertEventScope, toMarblesEvent } from "~/lib/events/source";
 
 type CommitTransaction = Pick<SqliteDatabase, "insert">;
 
@@ -101,6 +102,7 @@ export class ChangeRecorder {
     scope: string,
     options: { causingRun?: () => string | undefined } = {}
   ) {
+    assertEventScope(scope);
     this.#causingRun = options.causingRun;
     this.scope = scope;
   }
@@ -116,7 +118,7 @@ export class ChangeRecorder {
   async record(
     transaction: CommitTransaction,
     source: string,
-    events: readonly Fact[] | undefined,
+    events: readonly RawEvent[] | undefined,
     cause: string | null = null,
     scope: string = this.scope
   ): Promise<void> {
@@ -135,16 +137,19 @@ export class ChangeRecorder {
       .returning({ position: marblesChangeLogs.position });
     const last = counter?.position ?? events.length;
     const recordedAt = Date.now();
-    const rows = events.map((fact, index) => ({
-      id: fact.id,
-      payload: fact,
-      position: last - events.length + index + 1,
-      recordedAt,
-      runId: this.#causes.get(fact.id) ?? cause,
-      scope,
-      source,
-      type: fact.type,
-    }));
+    const rows = events.map((raw, index) => {
+      const event = toMarblesEvent(raw, scope);
+      return {
+        id: event.id,
+        payload: event,
+        position: last - events.length + index + 1,
+        recordedAt,
+        runId: this.#causes.get(event.id) ?? cause,
+        scope,
+        source,
+        type: event.type,
+      };
+    });
     for (const batch of batches(rows)) {
       await transaction.insert(marblesChanges).values(batch);
     }
@@ -188,7 +193,7 @@ export class ChangeRecorder {
     runId: string | null,
     commit: (taken: object) => unknown
   ): Promise<void> {
-    const events = ownedEvents<Fact>(Reflect.get(write, "events"));
+    const events = ownedEvents<RawEvent>(Reflect.get(write, "events"));
     const noted: string[] = [];
     if (runId !== null) {
       for (const { id } of events ?? []) {
@@ -222,7 +227,7 @@ export class ChangeRecorder {
 
 function withEvents(
   write: object,
-  events: readonly Fact[] | undefined
+  events: readonly RawEvent[] | undefined
 ): object {
   const own = Reflect.getOwnPropertyDescriptor(write, "events");
   if (own !== undefined && !own.configurable && own.writable === false) {
@@ -413,7 +418,7 @@ export class DatabaseChangeLog implements ChangeLog {
   async read(query: ChangeQuery): Promise<readonly LoggedChange[]> {
     const rows = await changesAfter(this.#database, this.#scope, query);
     return rows.map((row) => ({
-      fact: row.payload as Fact,
+      event: row.payload as MarblesEvent,
       position: row.position,
       runId: row.runId,
       source: row.source,

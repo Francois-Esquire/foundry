@@ -35,7 +35,7 @@ The module has four parts:
   `.enqueue()` resolves as soon as the run is admitted, with `{ id, result }`,
   so the observer returns without waiting for the tests.
 - **`flagFailures`** observes runs and receives only `run.failed` and
-  `run.cancelled` facts. It reads the run with `runs.get(runId)`, takes the
+  `run.cancelled` events. It reads the run with `runs.get(event.data.runId)`, takes the
   task id from the run's input, counts the attempt, and retags the task
   `needs-owner` with the error.
 
@@ -70,7 +70,7 @@ Stop the process with `marbles daemon stop` when you are done.
 
 Observers receive each change at least once, in commit order, starting
 from their first start. A handler that throws keeps its place and gets the
-same fact again after a backoff, so write handlers that are safe to repeat.
+same event again after a backoff, so write handlers that are safe to repeat.
 
 The key makes the enqueue safe to repeat. `check-task:<task id>:attempt-0`
 names one run of `check-task`. If the handler throws after enqueuing, the
@@ -96,7 +96,7 @@ marbles tasks reopen <id>
 The reopened task is ready, the dispatcher enqueues
 `check-task:<task id>:attempt-1`, and the check runs again.
 
-A run can also end without either fact, such as one marked `interrupted`
+A run can also end without either event, such as one marked `interrupted`
 after the Marbles process stopped mid-body. Before you reopen its task,
 set `attempt` one higher yourself, adding `--metadata '{"attempt":1}'` to
 the update for a task still on its first attempt.

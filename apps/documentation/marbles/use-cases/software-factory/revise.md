@@ -64,13 +64,13 @@ marbles tasks update <task id> --metadata '{"reviewer":null}'
 ## Flag failed runs
 
 `factoryFailures` observes runs and receives only `run.failed` and
-`run.cancelled` facts. It reads the run with `runs.get(runId)`. Every
+`run.cancelled` events. It reads the run with `runs.get(event.data.runId)`. Every
 factory run carries the task id in its input, so the observer finds the
 task without a lookup table, even when the run failed before writing
 anything. It records the stage and error on the task, counts the failure
 as an attempt, and retags it `needs-owner`. It does not reopen the task: a
 failed build may have left commits on the branch, so a person looks before
-the factory builds on them. A fact delivered twice is skipped the second
+the factory builds on them. An event delivered twice is skipped the second
 time, since the task already names that run in `failedRun`. Resume the
 task the same way once the cause is fixed, and the next enqueue has a new
 key.

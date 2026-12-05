@@ -40,7 +40,7 @@ describeRunStore(
   { shared: true }
 );
 
-it("records RUNS facts for a workflow's runs and none for a host task's", async () => {
+it("records RUNS events for a workflow's runs and none for a host task's", async () => {
   const machine = await testMachine();
   try {
     const state = machine.workspace();
@@ -88,7 +88,11 @@ it("records RUNS facts for a workflow's runs and none for a host task's", async 
     expect(
       logged
         .filter((change) => change.source === "runs")
-        .map((change) => (change.payload as { runId?: string }).runId)
+        .map(
+          (change) =>
+            (change.payload as { readonly data?: { readonly runId?: string } })
+              .data?.runId
+        )
     ).toEqual(["rn-flow"]);
   } finally {
     machine.close();

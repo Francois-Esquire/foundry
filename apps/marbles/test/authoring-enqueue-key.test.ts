@@ -137,7 +137,7 @@ describe(".enqueue(input, { key })", () => {
     const dispatcher = observe(
       tasks,
       async (event) => {
-        for (const delta of event.tasks) {
+        for (const delta of event.data.tasks) {
           if (delta.before !== null || delta.after === null) {
             continue;
           }

@@ -146,7 +146,7 @@ with no Marbles process running makes and migrates the database under
 `locks/process`, as a program hosting a workspace does. Under `--dry-run`
 the tasks are in memory and nothing is written.
 
-Every change fact a workspace's stores commit (its tasks, workflow Runs,
+Every change event a workspace's stores commit (its tasks, workflow Runs,
 artifacts, sandbox containers, agent sessions and workspace catalogue) is
 written to its change log, `marbles_changes`, in the same transaction as the
 change, at the next position of the workspace's counter in
@@ -176,7 +176,7 @@ notices one made in another within a second. When it stops, or its
 process exits, a host that was refused delivery takes it over within a
 second and delivers what was written meanwhile.
 
-Facts committed more than a week ago that every observer holding them
+Events committed more than a week ago that every observer holding them
 back has completed are removed by every running host, every ten minutes,
 whether it delivers or not and whether or not it declares any observer: a
 workspace that observes nothing keeps a week of history, not all of it. A
@@ -185,7 +185,7 @@ pass holds the write lock long however old the log is; it needs no claim,
 and two hosts compacting at once only leave each other less. Every
 observer a running host declares holds them back, whatever it is doing,
 waiting behind another host included, and so does one any host declared
-in the last week. An observer's place never moves past removed facts in
+in the last week. An observer's place never moves past removed events in
 silence: the write that moves it records the range in `missed_from` and
 `missed_through`. Every write to an observer's place, failure or stuck
 mark holds only while its writer still holds the workspace's delivery
@@ -203,7 +203,7 @@ or checkout is deleted, and after it is detached. A host that keeps the
 database open while another Marbles migrates it further refuses every
 write from then on with an error saying so; restart it with the newer
 Marbles. Until then, if it is the one delivering, it keeps the delivery
-claim: each new fact runs its observers again, and their places cannot be
+claim: each new event runs its observers again, and their places cannot be
 recorded.
 
 Text the database cannot give back intact is refused before anything is

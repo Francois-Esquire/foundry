@@ -210,8 +210,9 @@ task call fails otherwise. Without `state` the
 tasks are in memory. A `tasks.json` an earlier Marbles left in `state` is
 ignored.
 
-To choose yourself, pass `records`. `new MemoryWorkspaceRecords()` (from
-either engine entry) keeps them in memory on purpose, even with `state`.
+To choose yourself, pass `records`. `new MemoryWorkspaceRecords({ scope })`
+(from either engine entry, where `scope` is the nonempty workspace id) keeps
+them in memory on purpose, even with `state`.
 `openWorkspaceRecords` from `@foundry.sh/marbles/workspace` opens a
 workspace's tasks in the database of any state root, under the same rule,
 and is closed by the engine that is handed it:

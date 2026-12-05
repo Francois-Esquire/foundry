@@ -18,6 +18,7 @@ import { DatabaseWorkspaceRecords } from "~/database/tasks";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import type { WorkspaceRecords } from "~/lib/events/records";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
+import type { DomainEvent } from "~/lib/events/source";
 import type { TestMachine } from "./helpers/records";
 import { testMachine } from "./helpers/records";
 
@@ -140,7 +141,8 @@ async function kept(records: WorkspaceRecords) {
   const changes = await records.log.read({ after: 0, source: "tasks" });
   return {
     changes: changes.map(
-      (change) => (change.fact as TaskEvent).tasks[0]?.after?.title
+      (change) =>
+        (change.event as DomainEvent<TaskEvent>).data.tasks[0]?.after?.title
     ),
     tasks: tasks.map((task) => task.title),
   };
@@ -206,6 +208,15 @@ describe("records own a write from the call", () => {
   }
 });
 
+describe("MemoryWorkspaceRecords scope validation", () => {
+  it.each(["", "\u0000", "\uD800"])(
+    "rejects invalid scope %j with RangeError",
+    (scope) => {
+      expect(() => new MemoryWorkspaceRecords({ scope })).toThrow(RangeError);
+    }
+  );
+});
+
 describe("cross-workspace task changes record events in the task's workspace", () => {
   for (const kind of KINDS) {
     it(`routes cross-workspace updates, dependency changes, deletes, and mixed batches on ${kind.name}`, async () => {
@@ -255,7 +266,9 @@ describe("cross-workspace task changes record events in the task's workspace", (
         cChanges,
         "C log received all four cross-workspace changes"
       ).toHaveLength(4);
-      const cEvents = cChanges.map((change) => change.fact as TaskEvent);
+      const cEvents = cChanges.map(
+        (change) => change.event.data as Omit<TaskEvent, "at" | "id" | "type">
+      );
       expect(cEvents[0]?.tasks[0]?.after?.title, "update recorded in C").toBe(
         "C one from B"
       );

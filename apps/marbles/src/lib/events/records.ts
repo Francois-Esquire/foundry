@@ -1,9 +1,14 @@
 import { ownedWrite } from "@foundry/lib/plain-json";
 import type { TaskStore, TaskStoreWrite } from "@foundry/tasks";
 import { MemoryTaskStore, scopedTaskStore } from "@foundry/tasks/store/memory";
-import type { ChangeLog, RecordedFact } from "~/lib/events/log";
+import type { ChangeLog, RecordedEvent } from "~/lib/events/log";
 import { MemoryChangeLog } from "~/lib/events/log";
-import { sourceKey, TASKS } from "~/lib/events/source";
+import {
+  assertEventScope,
+  sourceKey,
+  TASKS,
+  toMarblesEvent,
+} from "~/lib/events/source";
 import { callingRun } from "~/lib/runs/calling";
 import { current } from "~/lib/runs/scope";
 import { EmitListeners, RecordsGate } from "./records-gate";
@@ -18,11 +23,6 @@ export interface WorkspaceRecords extends DeliveryLease {
 export interface DeliveryLease {
   claimDelivery(): Promise<string | undefined>;
   releaseDelivery(): Promise<void>;
-}
-
-export interface MemoryWorkspaceRecordsOptions {
-  readonly scope?: string;
-  readonly store?: MemoryTaskStore;
 }
 
 interface ScopedChannel {
@@ -70,6 +70,11 @@ function channelOf(backing: MemoryTaskStore, scope: string): ScopedChannel {
   return channel;
 }
 
+export interface MemoryWorkspaceRecordsOptions {
+  readonly scope: string;
+  readonly store?: MemoryTaskStore;
+}
+
 export class MemoryWorkspaceRecords implements WorkspaceRecords {
   readonly taskStore: TaskStore;
   readonly log: ChangeLog;
@@ -77,34 +82,36 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
   readonly #channel: ScopedChannel;
   readonly #owner = crypto.randomUUID();
 
-  constructor(options: MemoryWorkspaceRecordsOptions = {}) {
+  constructor(options: MemoryWorkspaceRecordsOptions) {
+    const { scope } = options;
+    assertEventScope(scope);
     const backing = options.store ?? new MemoryTaskStore();
-    const scope = options.scope ?? backing.scope;
     const store = scopedTaskStore(backing, scope);
     this.#channel = channelOf(backing, scope);
     this.log = gated(this.#channel.log, this.#gate);
     const collect =
-      (runId: string | null, into: [string, RecordedFact[]][]) =>
+      (runId: string | null, into: [string, RecordedEvent[]][]) =>
       (committed: TaskStoreWrite, targetScope: string): void => {
         const events = committed.events ?? [];
         if (events.length === 0) {
           return;
         }
+        const prepared = events.map((raw) => toMarblesEvent(raw, targetScope));
         const recordedAt = Date.now();
         into.push([
           targetScope,
-          events.map((fact) => ({
-            fact,
+          prepared.map((event) => ({
+            event,
             recordedAt,
             runId,
             source: TASKS_KEY,
           })),
         ]);
       };
-    const settle = (entries: readonly [string, readonly RecordedFact[]][]) => {
-      for (const [targetScope, facts] of entries) {
+    const settle = (entries: readonly [string, readonly RecordedEvent[]][]) => {
+      for (const [targetScope, events] of entries) {
         const target = channelOf(backing, targetScope);
-        target.log.record(facts);
+        target.log.record(events);
         target.listeners.emit();
       }
     };
@@ -114,11 +121,11 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
         owning(write, (owned) =>
           this.#gate.run(async () => {
             const runId = causingRun();
-            const facts: [string, RecordedFact[]][] = [];
+            const events: [string, RecordedEvent[]][] = [];
             await scopedTaskStore(backing, scope, {
-              onCommit: collect(runId, facts),
+              onCommit: collect(runId, events),
             }).commit(owned);
-            settle(facts);
+            settle(events);
           })
         ),
       dependenciesOf: (ids) => this.#gate.run(() => store.dependenciesOf(ids)),
@@ -129,7 +136,7 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
       scope,
       transaction: (work) =>
         this.#gate.run(async () => {
-          const facts: [string, RecordedFact[]][] = [];
+          const events: [string, RecordedEvent[]][] = [];
           const result = await backing.transaction((view) => {
             const scopedView = scopedTaskStore(view, scope);
             return work({
@@ -138,7 +145,7 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
                 owning(write, (owned) => {
                   const runId = causingRun();
                   return scopedTaskStore(view, scope, {
-                    onCommit: collect(runId, facts),
+                    onCommit: collect(runId, events),
                   }).commit(owned);
                 }),
               dependenciesOf: (ids) => scopedView.dependenciesOf(ids),
@@ -149,7 +156,7 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
               scope,
             });
           });
-          settle(facts);
+          settle(events);
           return result;
         }),
     };

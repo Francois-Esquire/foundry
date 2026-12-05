@@ -1,4 +1,4 @@
-import type { Fact } from "~/lib/events/source";
+import type { MarblesEvent } from "~/lib/events/source";
 
 export interface ChangeLog {
   compact(bound: CompactionBound): Promise<CompactionStep>;
@@ -74,14 +74,14 @@ export interface ChangeQuery {
 export const CHANGE_BATCH = 100;
 
 export interface LoggedChange {
-  readonly fact: Fact;
+  readonly event: MarblesEvent;
   readonly position: number;
   readonly runId: string | null;
   readonly source: string;
 }
 
-export interface RecordedFact {
-  readonly fact: Fact;
+export interface RecordedEvent {
+  readonly event: MarblesEvent;
   readonly recordedAt: number;
   readonly runId: string | null;
   readonly source: string;
@@ -100,7 +100,7 @@ interface MemoryObserver {
 const KEY = (key: ObserverKey) => `${key.source}\0${key.name}`;
 
 export class MemoryChangeLog implements ChangeLog {
-  readonly #changes: (RecordedFact & { readonly position: number })[] = [];
+  readonly #changes: (RecordedEvent & { readonly position: number })[] = [];
   readonly #observers = new Map<
     string,
     MemoryObserver & { readonly key: ObserverKey }
@@ -108,11 +108,11 @@ export class MemoryChangeLog implements ChangeLog {
   #position = 0;
   #compacted = 0;
 
-  record(facts: readonly RecordedFact[]): void {
-    for (const fact of facts) {
+  record(events: readonly RecordedEvent[]): void {
+    for (const event of events) {
       this.#position += 1;
       this.#changes.push({
-        ...structuredClone(fact),
+        ...structuredClone(event),
         position: this.#position,
       });
     }
@@ -233,11 +233,11 @@ export class MemoryChangeLog implements ChangeLog {
             change.position > query.after &&
             change.source === query.source &&
             (query.types === undefined ||
-              query.types.includes(change.fact.type))
+              query.types.includes(change.event.type))
         )
         .slice(0, query.limit ?? CHANGE_BATCH)
         .map((change) => ({
-          fact: structuredClone(change.fact),
+          event: structuredClone(change.event),
           position: change.position,
           runId: change.runId,
           source: change.source,

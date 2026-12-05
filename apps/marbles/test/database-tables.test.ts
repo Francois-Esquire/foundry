@@ -101,7 +101,7 @@ describe("the package tables in the Marbles database", () => {
 });
 
 describe("the read of what is left to deliver", () => {
-  it("walks one workspace's facts of one source by position, scanning nothing", async () => {
+  it("walks one workspace's events of one source by position, scanning nothing", async () => {
     const machine = await testMachine();
     try {
       const { sql: text, params } = changesAfter(

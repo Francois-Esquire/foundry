@@ -45,7 +45,7 @@ import type { ObserveOptions } from "~/lib/events";
 import { Delivery } from "~/lib/events";
 import type { WorkspaceRecords } from "~/lib/events/records";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
-import type { Fact, Handler, Source } from "~/lib/events/source";
+import type { Handler, MarblesEvent, Source } from "~/lib/events/source";
 import type { ExecutionRun, ExecutionRuns, PoolConfig } from "~/lib/executions";
 import { Executions } from "~/lib/executions";
 import type { ExecutionStore } from "~/lib/executions/store";
@@ -535,7 +535,7 @@ export class Engine {
     this.#definitions.monitor(record);
   }
 
-  observe<T extends Fact>(
+  observe<T extends MarblesEvent>(
     source: Source<T>,
     handler: Handler<T>,
     options: Partial<ObserveOptions> = {}

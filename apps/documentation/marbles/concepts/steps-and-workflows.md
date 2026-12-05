@@ -351,7 +351,7 @@ yourself does not gain Marbles' bindings.
 
 A monitor handler receives the step context plus `change` and file or HTTP
 data; see [Monitoring and scheduling](/marbles/concepts/monitoring-and-scheduling).
-An observer handler receives one fact and no context; it runs outside any
+An observer handler receives one `MarblesEvent` and no context; it runs outside any
 run, so a definition it enqueues starts a run of its own. See [Tasks and
 observability](/marbles/concepts/tasks-and-observability#observe-what-changed).
 
