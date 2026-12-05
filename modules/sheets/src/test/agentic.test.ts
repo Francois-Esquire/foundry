@@ -36,7 +36,6 @@ async function setup(options?: {
   references?: readonly (ReferenceArtifactSummary & { text: string })[];
   writable?: boolean;
 }) {
-  const wb = workbooks.create();
   const initialCells = options?.cells ?? {
     A1: "Item",
     A2: "Rent",
@@ -46,14 +45,7 @@ async function setup(options?: {
     B3: "500",
     C1: "=1/0",
   };
-  for (const [cell, contents] of Object.entries(initialCells)) {
-    wb.enter({ cell, sheet: "Sheet1" }, contents);
-  }
-  for (const sheetName of options?.extraSheets ?? []) {
-    wb.addSheet(sheetName);
-  }
-  const initialText = wb.toFile();
-  wb.close();
+  const initialText = workbookFile(initialCells, options?.extraSheets);
 
   const host: FakeHost & Partial<WorkbookHost> = new FakeHost(initialText);
   host.writable = options?.writable ?? true;

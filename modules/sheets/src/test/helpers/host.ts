@@ -4,16 +4,19 @@ import type {
   WorkbookHost,
   WorkbookWatchUpdate,
 } from "../../editor/host";
-import { workbooks } from "./workbooks";
+import { formatWorkbookFile } from "../../workbook/file";
 
-export function workbookFile(cells: Record<string, string>): string {
-  const workbook = workbooks.create();
-  for (const [cell, contents] of Object.entries(cells)) {
-    workbook.enter({ cell, sheet: "Sheet1" }, contents);
-  }
-  const file = workbook.toFile();
-  workbook.close();
-  return file;
+export function workbookFile(
+  cells: Record<string, string>,
+  extraSheets: readonly string[] = []
+): string {
+  const nonEmptyCells = Object.fromEntries(
+    Object.entries(cells).filter(([, contents]) => contents !== "")
+  );
+  return formatWorkbookFile([
+    { cells: nonEmptyCells, name: "Sheet1" },
+    ...extraSheets.map((name) => ({ cells: {}, name })),
+  ]);
 }
 
 function deferred() {
