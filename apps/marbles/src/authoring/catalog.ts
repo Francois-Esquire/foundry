@@ -489,6 +489,10 @@ export class Catalog {
         handler: meta.handler,
         name: name.trim(),
         source: meta.source,
+        ...(meta.concurrency === undefined
+          ? {}
+          : { concurrency: meta.concurrency }),
+        ...(meta.retries === undefined ? {} : { retries: meta.retries }),
         ...(meta.timeout === undefined ? {} : { timeout: meta.timeout }),
         ...(meta.types === undefined ? {} : { types: meta.types }),
       });

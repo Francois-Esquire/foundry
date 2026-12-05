@@ -1,4 +1,19 @@
 // @vitest-environment happy-dom
+
+import {
+  createCommandStore,
+  type ProposalBase,
+  useCommandStore,
+} from "@foundry/agentic-kit/command";
+import { createArtifactEntryClient } from "@foundry/agentic-kit/draft";
+import {
+  AgenticPlane,
+  CommandBar,
+  commandActions,
+  RunToast,
+  useTheme,
+} from "@foundry/agentic-kit/ui";
+import { useEditorState } from "@foundry/agentic-kit/view";
 import {
   cleanup,
   fireEvent,
@@ -8,20 +23,6 @@ import {
 } from "@testing-library/react";
 import { useCallback } from "react";
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  createCommandStore,
-  type ProposalBase,
-  useCommandStore,
-} from "../command/index";
-import { createArtifactEntryClient } from "../draft/index";
-import {
-  AgenticPlane,
-  CommandBar,
-  commandActions,
-  RunToast,
-  useTheme,
-} from "../ui/index";
-import { useEditorState } from "../view/editor-state";
 import { createFakeGateway } from "./helpers/gateway";
 
 afterEach(() => {

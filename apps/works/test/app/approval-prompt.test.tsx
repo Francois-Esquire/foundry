@@ -151,16 +151,21 @@ describe("ApprovalPrompt", () => {
         true
       );
     });
-    resolveGate.resolve();
-    await waitFor(() => {
-      expect(
-        allowOnceButton.disabled,
-        "resolvingGrantId clears in finally after resolve settles"
-      ).toBe(false);
+    await act(async () => {
+      resolveGate.resolve();
+      await resolveGate.promise;
     });
-    noopResolveOnce.mockRestore();
-
+    expect(
+      allowOnceButton.disabled,
+      "successful RPC stays busy until snapshot removes grant"
+    ).toBe(true);
     fireEvent.click(allowOnceButton);
+    expect(
+      noopResolveOnce,
+      "stale snapshot cannot submit duplicate decision"
+    ).toHaveBeenCalledTimes(1);
+    noopResolveOnce.mockRestore();
+    await originalResolve({ decision: "once", grantId: first.id });
 
     await waitFor(() => {
       expect(screen.getByText("works.desktop.clipboard.read@1")).toBeDefined();
@@ -223,13 +228,15 @@ describe("ApprovalPrompt", () => {
       "denied"
     );
 
-    fireEvent.keyDown(thirdRegion, { key: "Tab" });
-    expect(thirdRegion.getAttribute("data-armed")).toBe("false");
-    act(() => {
-      vi.advanceTimersByTime(APPROVAL_ARM_DELAY_MS);
-    });
     const denyButton = screen.getByRole("button", { name: "Deny" });
-    fireEvent.focus(denyButton);
+    await act(async () => {
+      denyButton.focus();
+    });
+    expect(document.activeElement).toBe(denyButton);
+    expect(thirdRegion.getAttribute("data-armed")).toBe("false");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(APPROVAL_ARM_DELAY_MS);
+    });
     expect(thirdRegion.getAttribute("data-armed")).toBe("true");
     fireEvent.click(denyButton);
 

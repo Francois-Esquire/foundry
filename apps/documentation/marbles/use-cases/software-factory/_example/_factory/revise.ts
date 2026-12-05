@@ -1,4 +1,4 @@
-import { observe, runs, tasks, workflow } from "@foundry.sh/marbles";
+import { observe, run, tasks } from "@foundry.sh/marbles";
 
 const maxAttempts = 3;
 
@@ -21,13 +21,14 @@ export async function sendBack(id: string, findings: string): Promise<void> {
   });
 }
 
-observe(
-  workflow,
-  async function factoryFailures({ runId }) {
-    const run = await runs.get(runId);
-    const input = run?.input as { task?: string } | undefined;
+export const factoryFailures = observe(
+  run,
+  async (event) => {
+    const { runId } = event.data;
+    const view = await run.get(runId);
+    const input = view?.input as { task?: string } | undefined;
     const task = input?.task ? await tasks.get(input.task) : null;
-    if (!(run?.name.startsWith("factory-") && task)) {
+    if (!(view?.name.startsWith("factory-") && task)) {
       return;
     }
     if (task.metadata.failedRun === runId) {
@@ -37,7 +38,7 @@ observe(
       metadata: {
         attempts: Number(task.metadata.attempts ?? 0) + 1,
         failedRun: runId,
-        failure: `${run.name}: ${run.error ?? "failed"}`,
+        failure: `${view.name}: ${view.error ?? "failed"}`,
       },
       tags: ["needs-owner"],
     });

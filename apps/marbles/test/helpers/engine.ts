@@ -154,7 +154,9 @@ export function testEngine(options: TestEngineOptions = {}): Engine {
     state === undefined
       ? new Engine(engineOptions)
       : new DatabaseEngine({
-          records: new MemoryWorkspaceRecords(),
+          records: new MemoryWorkspaceRecords({
+            scope: engineOptions.workspaceId,
+          }),
           ...engineOptions,
         });
   if (effective !== undefined) {

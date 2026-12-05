@@ -36,7 +36,7 @@ import {
 import { ChangeRecorder } from "~/database/changes";
 import { artifactBlobs } from "~/database/local-artifacts";
 import type { WorkspaceDatabase } from "~/database/managed";
-import { defaultWorkspaceDatabase } from "~/database/managed";
+import { defaultWorkspaceDatabase, localParentScope } from "~/database/managed";
 import type { StoreDatabase } from "~/database/open";
 import { providerStoreForState, readAutomations } from "~/database/open";
 import { DatabaseProviderStore } from "~/database/providers";
@@ -72,7 +72,6 @@ import { Registry } from "~/lib/definitions/registry";
 import type { EngineOptions } from "~/lib/engine";
 import { Engine } from "~/lib/engine";
 import type { WorkspaceRecords } from "~/lib/events/records";
-import { causingRun } from "~/lib/events/records";
 import { sourceKey } from "~/lib/events/source";
 import type { PoolConfig } from "~/lib/executions/record";
 import type { ExecutionStore } from "~/lib/executions/store";
@@ -130,6 +129,7 @@ export interface CreateEngineOptions {
   readonly liveness?: OwnerLiveness;
   readonly log?: (level: LogLevel, message: string, origin: LogOrigin) => void;
   readonly outputSink?: RunOutputSink;
+  readonly parentScope?: EngineOptions["parentScope"];
   readonly plugins?: readonly ProviderPlugin[];
   readonly pools?: Readonly<Record<string, PoolConfig>>;
   readonly print: (line: string) => void;
@@ -179,9 +179,19 @@ export function declareCatalog(
   if (target instanceof Registry) {
     return;
   }
-  for (const { handler, name, source, timeout, types } of catalog.observers) {
+  for (const {
+    concurrency,
+    handler,
+    name,
+    retries,
+    source,
+    timeout,
+    types,
+  } of catalog.observers) {
     target.observe(source, handler, {
       name,
+      ...(concurrency === undefined ? {} : { concurrency }),
+      ...(retries === undefined ? {} : { retries }),
       ...(timeout === undefined ? {} : { timeout }),
       ...(types === undefined ? {} : { types }),
     });
@@ -547,6 +557,7 @@ export function createEngine(options: CreateEngineOptions): Engine {
   const outputSink =
     options.outputSink ??
     (state === undefined ? undefined : new FileRunOutputSink(state));
+  const parentScope = parentScopeFor(options, database);
   const engineOptions: EngineOptions = {
     pools: {
       [DEFAULT_POOL]: DEFAULT_HOSTED_POOL_LIMIT,
@@ -570,6 +581,7 @@ export function createEngine(options: CreateEngineOptions): Engine {
     home,
     ...hostRuntimeOptions(options),
     ...(outputSink === undefined ? {} : { outputSink }),
+    ...(parentScope === undefined ? {} : { parentScope }),
     ...(options.log ? { log: options.log } : {}),
     ...modelsFor(options, assembled?.providers),
     print,
@@ -718,6 +730,21 @@ function installDefaultRuntime(): void {
 
 installDefaultRuntime();
 
+function parentScopeFor(
+  options: CreateEngineOptions,
+  database: StoreDatabase | undefined
+): EngineOptions["parentScope"] {
+  if (options.parentScope !== undefined || database === undefined) {
+    return options.parentScope;
+  }
+  return localParentScope(
+    database,
+    options.root,
+    options.workspaceId,
+    options.stateRoot
+  );
+}
+
 function databaseStoresFor(
   options: CreateEngineOptions,
   database: StoreDatabase | undefined
@@ -725,9 +752,7 @@ function databaseStoresFor(
   return database === undefined
     ? undefined
     : assembleSqliteWorkspaceStores(database, options.workspaceId, {
-        changes: new ChangeRecorder(options.workspaceId, {
-          causingRun: () => causingRun() ?? undefined,
-        }),
+        changes: new ChangeRecorder(options.workspaceId),
         liveness: options.liveness ?? NODE_OWNER_LIVENESS,
         ...(options.artifacts === undefined
           ? {}

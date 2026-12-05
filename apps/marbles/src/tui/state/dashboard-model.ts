@@ -1,3 +1,4 @@
+import { canStopHarnessActivity } from "@foundry/core/agents";
 import type {
   DashboardSnapshot,
   DefinitionSnapshot,
@@ -206,8 +207,5 @@ export function underSelection(
 }
 
 export function canStopActivity(activity: HarnessActivitySnapshot): boolean {
-  return (
-    activity.actions?.includes("stop") === true &&
-    (activity.status === "running" || activity.status === "waiting")
-  );
+  return canStopHarnessActivity(activity);
 }

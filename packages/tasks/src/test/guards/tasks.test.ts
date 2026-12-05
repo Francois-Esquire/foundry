@@ -47,6 +47,7 @@ function row(
     parentId: parentId === null ? null : taskId(parentId),
     path: "000001",
     revision: INITIAL_REVISION,
+    scope: "default",
     settledAt: null,
     status,
     tags: [],

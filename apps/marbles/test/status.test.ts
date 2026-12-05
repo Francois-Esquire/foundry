@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { Sessions } from "@foundry/agents/session";
 import { Tasks } from "@foundry/tasks";
 import { describe, expect, it } from "vitest";
+import { workspaceLines } from "~/cli/format/status";
 import { GenerationRecords } from "~/database/generations";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseRecoveryLog } from "~/database/recoveries";
@@ -114,9 +115,10 @@ describe("readStatus", () => {
     ]);
   });
 
-  it("reads each observer's place, how far it is behind, and a failing one's error", async () => {
+  it("reads persisted observers, pending counts, and permanently failed deliveries", async () => {
     const { state } = await layout();
     const database = await initializeDatabase(stateDatabase(state));
+    const failedAt = Date.parse("2026-09-10T02:00:00.000Z");
     try {
       const records = new DatabaseWorkspaceRecords({
         database: database.database,
@@ -125,20 +127,53 @@ describe("readStatus", () => {
       });
       expect(await records.claimDelivery()).toBeUndefined();
       const now = Date.now();
-      const steady = { name: "steady", source: "tasks" };
-      const flaky = { name: "flaky", source: "tasks" };
-      expect((await records.log.declare(steady, now)).position).toBe(2);
-      await records.log.declare(flaky, now);
+      await records.deliveries.syncObservers(
+        [
+          { name: "steady", source: "tasks", types: null },
+          { name: "flaky", source: "tasks", types: null },
+        ],
+        now
+      );
       const tasks = new Tasks({ store: records.taskStore });
       await tasks.create({ title: "A" });
       await tasks.create({ title: "B" });
-      await records.log.move(steady, { from: 2, handed: false, now, to: 4 });
-      await records.log.fail(flaky, {
-        error: "down",
-        now,
-        retryAt: now + 1000,
-        stuckSince: null,
-      });
+      const firstSteady = await records.deliveries.claimNext(
+        { name: "steady", source: "tasks" },
+        now
+      );
+      expect(firstSteady.kind).toBe("claimed");
+      if (firstSteady.kind === "claimed") {
+        await records.deliveries.recordOutcome(
+          { name: "steady", source: "tasks" },
+          { id: firstSteady.id, scope: firstSteady.scope },
+          { kind: "succeeded" },
+          now
+        );
+      }
+      const secondSteady = await records.deliveries.claimNext(
+        { name: "steady", source: "tasks" },
+        now
+      );
+      if (secondSteady.kind === "claimed") {
+        await records.deliveries.recordOutcome(
+          { name: "steady", source: "tasks" },
+          { id: secondSteady.id, scope: secondSteady.scope },
+          { kind: "succeeded" },
+          now
+        );
+      }
+      const firstFlaky = await records.deliveries.claimNext(
+        { name: "flaky", source: "tasks" },
+        now
+      );
+      if (firstFlaky.kind === "claimed") {
+        await records.deliveries.recordOutcome(
+          { name: "flaky", source: "tasks" },
+          { id: firstFlaky.id, scope: firstFlaky.scope },
+          { error: "down", failedAt, kind: "failed" },
+          failedAt
+        );
+      }
       await records.close();
     } finally {
       database.close();
@@ -146,27 +181,19 @@ describe("readStatus", () => {
 
     const [workspace] = (await readStatus(state)).workspaces;
     expect(workspace?.observers).toEqual([
+      { failed: 1, name: "flaky", pending: 1, source: "tasks", types: null },
+      { failed: 0, name: "steady", pending: 0, source: "tasks", types: null },
+    ]);
+    expect(workspace?.failedDeliveries).toEqual([
       {
-        behind: 2,
-        failures: 1,
+        attempts: 1,
+        eventId: expect.any(String),
+        eventType: "tasks.changed",
+        failedAt,
         lastError: "down",
-        missed: null,
-        name: "flaky",
-        position: 2,
-        retryAt: expect.any(Number),
+        observer: "flaky",
+        scope: "ws1",
         source: "tasks",
-        stuckSince: null,
-      },
-      {
-        behind: 0,
-        failures: 0,
-        lastError: null,
-        missed: null,
-        name: "steady",
-        position: 4,
-        retryAt: null,
-        source: "tasks",
-        stuckSince: null,
       },
     ]);
   });
@@ -344,6 +371,81 @@ describe("readStatus", () => {
     });
     expect(workspaces[0]?.schedules.map((s) => [s.name, s.lastStatus])).toEqual(
       [["guides", "complete"]]
+    );
+  });
+
+  it("reads and formats a failing monitor's stage, error, count, and since", async () => {
+    const { state } = await layout();
+    const failure = {
+      count: 3,
+      error: "HTTP 503 from https://example.test",
+      since: "2026-09-10T01:15:00.000Z",
+      stage: "poll" as const,
+    };
+    await seedSchedules(state, "ws1", [
+      {
+        key: "health",
+        kind: "monitor",
+        last: { outcome: "failed", settledAt: "2026-09-10T01:20:00.000Z" },
+        nextDue: "2026-09-10T01:25:00.000Z",
+        owner: null,
+      },
+    ]);
+    const database = await initializeDatabase(stateDatabase(state));
+    try {
+      await database.database.insert(marblesMonitorStates).values({
+        failure,
+        key: "health",
+        observed: {},
+        scope: "ws1",
+      });
+    } finally {
+      database.close();
+    }
+
+    const [workspace] = (await readStatus(state)).workspaces;
+    const monitor = workspace?.schedules.find(
+      (entry) => entry.key === "health"
+    );
+    expect(monitor?.failure).toEqual(failure);
+    const lines = workspace ? workspaceLines(workspace) : [];
+    expect(lines).toContain("health monitor  [failing ×3]");
+    expect(lines).toContain(
+      "  poll failed ×3 since 2026-09-10T01:15:00.000Z: HTTP 503 from https://example.test"
+    );
+
+    const runningLines = workspace
+      ? workspaceLines({
+          ...workspace,
+          schedules: workspace.schedules.map((entry) =>
+            entry.key === "health" ? { ...entry, running: 4242 } : entry
+          ),
+        })
+      : [];
+    expect(runningLines).toContain("health monitor  [pid 4242]");
+    expect(runningLines).toContain(
+      "  poll failed ×3 since 2026-09-10T01:15:00.000Z: HTTP 503 from https://example.test"
+    );
+
+    const dirtyLines = workspace
+      ? workspaceLines({
+          ...workspace,
+          schedules: workspace.schedules.map((entry) =>
+            entry.key === "health"
+              ? {
+                  ...entry,
+                  failure: {
+                    ...failure,
+                    error:
+                      "HTTP 503 \u001b[31mBad\u001b[0m\r\n\u001b]0;pwned\u0007Gateway",
+                  },
+                }
+              : entry
+          ),
+        })
+      : [];
+    expect(dirtyLines).toContain(
+      "  poll failed ×3 since 2026-09-10T01:15:00.000Z: HTTP 503 Bad Gateway"
     );
   });
 });

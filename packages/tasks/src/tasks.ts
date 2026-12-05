@@ -46,7 +46,7 @@ import {
   requireDepth,
 } from "./queries";
 import type { Task, TaskId, TaskSnapshot, TaskStatus } from "./schema";
-import { taskId } from "./schema";
+import { DEFAULT_TASK_SCOPE, taskId } from "./schema";
 import type { TaskStore } from "./store/index";
 import { MemoryTaskStore } from "./store/memory";
 
@@ -365,6 +365,7 @@ export class Tasks {
       availability: { parentGate: this.#parentGate },
       id: this.#id,
       now: this.#clock,
+      scope: this.#store.scope ?? DEFAULT_TASK_SCOPE,
     };
   }
 

@@ -4,10 +4,13 @@ import { join } from "node:path";
 import {
   agent,
   artifact,
+  feed,
+  run,
   type SessionRef,
   type SessionReply,
   skills,
   step,
+  workspace,
 } from "@foundry.sh/marbles";
 import { Output } from "ai";
 import { z } from "zod";
@@ -53,11 +56,11 @@ export const evaluateSkill = step("skill-eval")
     })
   )
   .config({ timeout: "5m" })
-  .do(async ({ input, agents, workspaces, report, run, signal }) => {
+  .do(async (input) => {
     const manifest =
       input.variant === "candidate"
         ? await readFile(
-            join(workspaces.current.root, "skills/review/SKILL.md"),
+            join(workspace.current.root, "skills/review/SKILL.md"),
             "utf8"
           )
         : "";
@@ -79,7 +82,7 @@ export const evaluateSkill = step("skill-eval")
     for (const fixture of cases) {
       const started = Date.now();
       try {
-        const session = await agents.session(reviewer);
+        const session = await reviewer.session();
         const reply = await session.generate(fixture.code, {
           output: Output.object({ schema: findings }),
         });
@@ -98,7 +101,7 @@ export const evaluateSkill = step("skill-eval")
           usage: reply.usage,
         });
       } catch (error) {
-        if (signal.aborted) {
+        if (run.signal?.aborted) {
           throw error;
         }
         results.push({
@@ -110,7 +113,7 @@ export const evaluateSkill = step("skill-eval")
       }
     }
     const passed = results.every((result) => result.passed);
-    const version = await report.artifact(
+    const version = await feed.artifact(
       trials,
       {
         "cases.json": JSON.stringify(cases, null, 2),

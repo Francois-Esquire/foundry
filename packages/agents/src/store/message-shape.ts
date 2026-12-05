@@ -220,11 +220,33 @@ const capability = variant(
   "a capability"
 );
 
+const harnessActivityStop: Check = (value, at) => {
+  if (!isObject(value)) {
+    return fault(at, value, "a stop control");
+  }
+  if (value.available === true) {
+    return;
+  }
+  if (value.available === false) {
+    return fieldsFault(value, at, { required: { reason: string } }, [
+      "available",
+    ]);
+  }
+  return fault(`${at}.available`, value.available, "a boolean");
+};
+
 const harnessActivityEvent = object({
   optional: {
     actions: list(oneOf(["stop"])),
+    command: string,
+    deadline: count,
+    endedAt: count,
     nativeId: string,
     parentId: string,
+    prompt: string,
+    schedule: string,
+    startedAt: count,
+    stop: harnessActivityStop,
     summary: string,
   },
   required: {
@@ -280,7 +302,10 @@ const provenance = object({
 
 const PART_FIELDS: Readonly<Record<string, Fields>> = {
   error: { required: { message: string } },
-  harness_activity: { required: { event: harnessActivityEvent } },
+  harness_activity: {
+    optional: { executionOrder: string, population: string },
+    required: { event: harnessActivityEvent },
+  },
   harness_question: {
     optional: { activityId: string, answerCount: count },
     required: {

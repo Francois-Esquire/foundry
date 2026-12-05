@@ -16,10 +16,11 @@ import type { RunResource, Shown } from "~/database/resources";
 import { ResourceView } from "~/database/resources";
 import type { ScheduleSnapshot } from "~/database/triggers";
 import { stateDatabase } from "~/layout";
-import type { ObserverState } from "~/lib/events/log";
+import type { FailedDelivery, ObserverSummary } from "~/lib/events/store";
 import type { RecoveryReport } from "~/lib/recovery";
 import { TERMINAL_RUN_STATUSES } from "~/lib/runs/store";
 import { runSteps } from "~/lib/runs/trace";
+import type { MonitorFailure } from "~/lib/schedule/store";
 import type { ProcessStatus } from "~/process/instance";
 import { readProcess } from "~/process/instance";
 import type { WorkspaceRecord } from "~/state/workspace";
@@ -43,11 +44,12 @@ export interface WorkspaceStatus {
   readonly alive: boolean;
   readonly artifacts: number;
   readonly config: string | null;
+  readonly failedDeliveries: readonly FailedDelivery[];
   readonly host: "generation" | null;
   readonly hosted: boolean;
   readonly id: string;
   readonly lastSeen: string | null;
-  readonly observers: readonly ObserverStatus[];
+  readonly observers: readonly ObserverSummary[];
   readonly pid: number | null;
   readonly recovery: RecoveryReport | null;
   readonly root: string;
@@ -57,6 +59,7 @@ export interface WorkspaceStatus {
 }
 
 interface ScheduleStatus {
+  readonly failure?: MonitorFailure;
   readonly key: string;
   readonly kind: "monitor" | null;
   readonly lastFinish: string | null;
@@ -64,10 +67,6 @@ interface ScheduleStatus {
   readonly name: string;
   readonly nextDue: string | null;
   readonly running: number | null;
-}
-
-interface ObserverStatus extends ObserverState {
-  readonly behind: number;
 }
 
 interface RunsStatus {
@@ -178,7 +177,7 @@ function readWorkspaceStatus(
   shows: Shows,
   schedules: readonly ScheduleSnapshot[],
   recovery: RecoveryReport | null,
-  log: Awaited<ReturnType<typeof readStoredObservers>>
+  delivery: Awaited<ReturnType<typeof readStoredObservers>>
 ): WorkspaceStatus {
   const host =
     record.hosted && current?.workspaces.includes(record.id) === true
@@ -188,14 +187,12 @@ function readWorkspaceStatus(
     alive: host !== undefined,
     artifacts: shows.artifacts,
     config: record.config,
+    failedDeliveries: delivery.failedDeliveries,
     host: host === undefined ? null : "generation",
     hosted: record.hosted,
     id: record.id,
     lastSeen: record.lastSeen,
-    observers: log.observers.map((observer) => ({
-      ...observer,
-      behind: Math.max(0, log.head - observer.position),
-    })),
+    observers: delivery.observers,
     pid: host?.pid ?? null,
     recovery,
     root: record.root,
@@ -207,6 +204,7 @@ function readWorkspaceStatus(
 
 function scheduleStatus(stored: ScheduleSnapshot): ScheduleStatus {
   return {
+    ...(stored.failure === undefined ? {} : { failure: stored.failure }),
     key: stored.key,
     kind: stored.kind === "monitor" ? "monitor" : null,
     lastFinish: stored.lastSettledAt ?? null,

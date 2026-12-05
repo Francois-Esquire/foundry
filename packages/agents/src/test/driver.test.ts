@@ -30,6 +30,7 @@ import {
   createHarnessActivityRecorder,
   createHarnessPermission,
   createHarnessQuestionTool,
+  redactHarnessDetail,
   redactHarnessSummary,
   reduceHarnessActivities,
   resolveHarnessApproval,
@@ -201,11 +202,17 @@ describe.each(stores)("a native driver session on the %s store", (_, open) => {
     });
     const tests: HarnessActivity = {
       actions: ["stop"],
+      command: "bun test --token=private-cmd",
+      deadline: 1_700_000_900_000,
       id: "tests",
       kind: "task",
       lifetime: "session",
       nativeId: "native-tests",
+      prompt: "run suite secret=private-prompt",
+      schedule: "*/5 * * * *",
+      startedAt: 1_700_000_000_000,
       status: "running",
+      stop: { available: true },
       summary: "api_key=private-key",
       title: "Run tests token=private-token",
     };
@@ -214,6 +221,7 @@ describe.each(stores)("a native driver session on the %s store", (_, open) => {
       kind: "subagent",
       lifetime: "sandbox",
       status: "waiting",
+      stop: { available: false, reason: "password=private-stop cannot stop" },
       title: "Review",
     };
     const watcher: HarnessActivity = {
@@ -389,13 +397,19 @@ describe.each(stores)("a native driver session on the %s store", (_, open) => {
       {
         ...tests,
         agentId: "coder",
+        command: "bun test --token=[redacted]",
         harness: "native",
+        prompt: "run suite secret=[redacted]",
         revision: 1,
         sessionId: "host",
         summary: "api_key=[redacted]",
         title: "Run tests token=[redacted]",
       },
-      expect.objectContaining({ id: "review", revision: 1 }),
+      expect.objectContaining({
+        id: "review",
+        revision: 1,
+        stop: { available: false, reason: "password=[redacted] cannot stop" },
+      }),
       expect.objectContaining({ id: "watcher", revision: 1 }),
     ]);
     expect(afterFirst, "question outcomes").toEqual(
@@ -506,8 +520,13 @@ describe.each(stores)("a native driver session on the %s store", (_, open) => {
               toolName: "Write",
             })
           );
-          await options.onActivity({ ...tests, status: "complete" });
+          await options.onActivity({
+            ...tests,
+            endedAt: 1_700_000_123_000,
+            status: "complete",
+          });
           await options.onActivity(tests);
+          await options.onActivity(review);
           await options.onActivity({ ...watcher, status: "complete" });
           await options.onActivity(watcher);
           return [textDelta('{"age":3,"name":"Ada"}')];
@@ -584,6 +603,21 @@ describe.each(stores)("a native driver session on the %s store", (_, open) => {
       ["review", "waiting", 1],
       ["watcher", "running", 3],
     ]);
+    expect(
+      (await activitiesOf(store, "host")).find((event) => event.id === "tests")
+        ?.endedAt,
+      "endedAt persisted"
+    ).toBe(1_700_000_123_000);
+    expect(
+      activityEvents.filter((event) => event.id === "review"),
+      "reopened session re-emits unchanged active activity to host listener without duplicating store revision"
+    ).toHaveLength(2);
+    expect(
+      (await partsOf(store, "host")).filter(
+        (part) => part.type === "harness_activity" && part.event.id === "review"
+      ),
+      "unchanged active activity not duplicated in store"
+    ).toHaveLength(1);
 
     await expect(
       reopened.stopActivity?.("tests"),
@@ -1934,6 +1968,1068 @@ describe("harness permission", () => {
     expect(json, "quoted key kept").toContain('token":');
     expect(json, "redacted").toContain("[redacted]");
     expect(json, "no secrets").not.toContain("private-");
+
+    const shellSecrets = redactHarnessSummary(
+      [
+        "OPENAI_API_KEY=sk-proj-secret123",
+        "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/secret",
+        "GITHUB_TOKEN=ghp_secret456",
+        "DB_PASSWORD=hunter2",
+        "GOOGLE_APPLICATION_CREDENTIALS=/tmp/secret-creds.json",
+        "PWD=/workspace",
+        "monkey=banana",
+        "deploy --token tok-space-secret --password 'pass space secret'",
+        '-H "Authorization: Bearer bearer-header-secret"',
+        "-H 'Authorization: Basic basic-header-secret'",
+      ].join(" "),
+      Number.POSITIVE_INFINITY
+    );
+    for (const leaked of [
+      "sk-proj-secret123",
+      "wJalrXUtnFEMI/secret",
+      "ghp_secret456",
+      "hunter2",
+      "/tmp/secret-creds.json",
+      "tok-space-secret",
+      "pass space secret",
+      "bearer-header-secret",
+      "basic-header-secret",
+    ]) {
+      expect(shellSecrets, `redacts ${leaked}`).not.toContain(leaked);
+    }
+    expect(shellSecrets, "keeps PWD").toContain("PWD=/workspace");
+    expect(shellSecrets, "keeps unrelated monkey assignment").toContain(
+      "monkey=banana"
+    );
+  });
+
+  it.each<readonly [string, string, string]>([
+    [
+      "quoted authorization header",
+      '-H "Authorization: Bearer bearer-header-secret"',
+      '-H "Authorization: [redacted]"',
+    ],
+    [
+      "quoted proxy authorization header",
+      "-H 'Proxy-Authorization: Basic cHJveHk6c2VjcmV0'",
+      "-H 'Proxy-Authorization: [redacted]'",
+    ],
+    [
+      "unquoted authorization header",
+      "Authorization: Bearer tok-unquoted-123",
+      "Authorization: [redacted]",
+    ],
+    [
+      "standalone bearer scheme",
+      "use Bearer standalone-bearer-token for api",
+      "use Bearer [redacted] for api",
+    ],
+    [
+      "quoted cookie header",
+      "-H 'Cookie: a=1; b=2'",
+      "-H 'Cookie: [redacted]'",
+    ],
+    [
+      "quoted set-cookie header",
+      '-H "Set-Cookie: sid=secret-val; Path=/; HttpOnly"',
+      '-H "Set-Cookie: [redacted]"',
+    ],
+    ["unquoted cookie header", "Cookie: sid=abc", "Cookie: [redacted]"],
+    [
+      "unquoted multi-pair cookie header",
+      "Cookie: a=1; b=secret-2\nHost: example.com",
+      "Cookie: [redacted]\nHost: example.com",
+    ],
+    [
+      "unquoted set-cookie header with attributes",
+      "Set-Cookie: sid=abc; Expires=Wed, 21 Oct 2015 07:28:00 GMT; Path=/; HttpOnly; Secure",
+      "Set-Cookie: [redacted]",
+    ],
+    [
+      "curl --cookie quoted string",
+      'curl --cookie "sid=abc" https://example.com',
+      "curl --cookie [redacted] https://example.com",
+    ],
+    [
+      "curl --cookie equals string",
+      "curl --cookie='a=1; b=2' https://example.com",
+      "curl --cookie=[redacted] https://example.com",
+    ],
+    [
+      "curl -b unquoted string",
+      "curl -b sid=abc https://example.com",
+      "curl -b [redacted] https://example.com",
+    ],
+    [
+      "curl -b quoted multi-cookie string",
+      'curl -b "a=1; b=2" https://example.com',
+      "curl -b [redacted] https://example.com",
+    ],
+    [
+      "curl -b cookie file path preserved",
+      "curl -b /tmp/cookies.txt https://example.com",
+      "curl -b /tmp/cookies.txt https://example.com",
+    ],
+    [
+      "curl --cookie file path preserved",
+      "curl --cookie ./cookies.jar https://example.com",
+      "curl --cookie ./cookies.jar https://example.com",
+    ],
+    [
+      "git checkout -b branch preserved",
+      "git checkout -b feat/new-branch",
+      "git checkout -b feat/new-branch",
+    ],
+    [
+      "postgres URL user and password",
+      "psql postgres://app:secret@db/prod",
+      "psql postgres://[redacted]@db/prod",
+    ],
+    [
+      "mysql URL user and password",
+      "mysql://root:s3cr3t@127.0.0.1:3306/app",
+      "mysql://[redacted]@127.0.0.1:3306/app",
+    ],
+    [
+      "redis URL password-only empty user",
+      "redis://:pw@host:6379/0",
+      "redis://[redacted]@host:6379/0",
+    ],
+    [
+      "amqp URL credentials",
+      "amqp://guest:rabbitpw@broker.internal/vhost",
+      "amqp://[redacted]@broker.internal/vhost",
+    ],
+    [
+      "https URL token-only userinfo",
+      "git clone https://ghp_xxx@github.com/org/repo",
+      "git clone https://[redacted]@github.com/org/repo",
+    ],
+    [
+      "URL password containing @",
+      "https://user:pa@ss@example.com/api",
+      "https://[redacted]@example.com/api",
+    ],
+    [
+      "URL password containing multiple @ before query",
+      "https://user:p@a@s@example.com?owner=dev@example.com",
+      "https://[redacted]@example.com?owner=dev@example.com",
+    ],
+    [
+      "plain URL with @ in path preserved",
+      "https://example.com/@scope/pkg",
+      "https://example.com/@scope/pkg",
+    ],
+    [
+      "plain URL with @ in query preserved",
+      "https://example.com/users?email=ops@example.com",
+      "https://example.com/users?email=ops@example.com",
+    ],
+    [
+      "scp-style git URL without scheme preserved",
+      "git clone git@github.com:org/repo.git",
+      "git clone git@github.com:org/repo.git",
+    ],
+    [
+      "user password flag",
+      "curl -u admin:supersecret https://example.com",
+      "curl -u [redacted] https://example.com",
+    ],
+    [
+      "secret flag",
+      "deploy --token tok-flag-secret --password 'pass space secret'",
+      "deploy --token [redacted] --password [redacted]",
+    ],
+    [
+      "secret environment assignment",
+      "OPENAI_API_KEY=sk-proj-secret123 GITHUB_TOKEN=ghp_secret456",
+      "OPENAI_API_KEY=[redacted] GITHUB_TOKEN=[redacted]",
+    ],
+    [
+      "secret flag value after an empty quoted fragment",
+      'deploy --password ""TOPSECRET --region us-east-1',
+      "deploy --password [redacted] --region us-east-1",
+    ],
+    [
+      "secret flag value built from adjacent quoted fragments",
+      "deploy --token 'tok'\"en\"tail next",
+      "deploy --token [redacted] next",
+    ],
+    [
+      "secret assignment value after an empty quoted fragment",
+      "API_TOKEN=''abc123 run; echo done",
+      "API_TOKEN=[redacted] run; echo done",
+    ],
+    [
+      "unterminated double-quoted secret assignment",
+      'export API_KEY="sk-live-123',
+      "export API_KEY=[redacted]",
+    ],
+    [
+      "unterminated double-quoted secret with spaces",
+      'export API_KEY="sk-live with spaces',
+      "export API_KEY=[redacted]",
+    ],
+    [
+      "unterminated single-quoted secret assignment",
+      "api_key='sk-unterminated",
+      "api_key=[redacted]",
+    ],
+    [
+      "backtick secret assignment with trailing fragment",
+      "token=`cat f`x next",
+      "token=[redacted] next",
+    ],
+    [
+      "mid-word unterminated quote in secret assignment",
+      'TOKEN=abc"def',
+      "TOKEN=[redacted]",
+    ],
+    [
+      "curl -u with adjacent quoted and unquoted fragments",
+      'curl -u "admin:"password123 https://example.com',
+      "curl -u [redacted] https://example.com",
+    ],
+    [
+      "curl -u with colon outside quotes",
+      'curl -u "admin":password123 https://example.com',
+      "curl -u [redacted] https://example.com",
+    ],
+    [
+      "curl --cookie with adjacent quoted and unquoted fragments",
+      'curl --cookie "sid="sessionToken123 https://example.com',
+      "curl --cookie [redacted] https://example.com",
+    ],
+    [
+      "curl --cookie with equals outside quotes",
+      'curl --cookie "sid"=sessionToken123 https://example.com',
+      "curl --cookie [redacted] https://example.com",
+    ],
+    [
+      "cli password flag with backslash-escaped space",
+      "tool --password first\\ second next",
+      "tool --password [redacted] next",
+    ],
+    [
+      "secret assignment with backslash-escaped space",
+      "API_KEY=first\\ second next",
+      "API_KEY=[redacted] next",
+    ],
+    [
+      "secret assignment containing unspaced comma",
+      "API_KEY=abc,def next",
+      "API_KEY=[redacted] next",
+    ],
+    [
+      "prose key-value secret stops at comma-space delimiter",
+      "api_key: abc, other: 1",
+      "api_key: [redacted], other: 1",
+    ],
+    [
+      "curl -u with backslash-escaped space",
+      "curl -u admin:first\\ second https://example.com",
+      "curl -u [redacted] https://example.com",
+    ],
+    [
+      "curl -b with backslash-escaped space",
+      "curl -b sid=first\\ second https://example.com",
+      "curl -b [redacted] https://example.com",
+    ],
+    [
+      "multiline secret assignment with backslash-newline continuation",
+      "API_KEY=prefix\\\nremainingPart next",
+      "API_KEY=[redacted] next",
+    ],
+    [
+      "multiline secret assignment with CRLF continuation",
+      "API_KEY=prefix\\\r\nremainingPart next",
+      "API_KEY=[redacted] next",
+    ],
+    [
+      "multiline cli password flag with backslash-newline continuation",
+      "tool --password first\\\nsecond next",
+      "tool --password [redacted] next",
+    ],
+    [
+      "multiline curl -u with backslash-newline continuation",
+      "curl -u admin:first\\\nsecond https://example.com",
+      "curl -u [redacted] https://example.com",
+    ],
+    [
+      "multiline double-quoted secret with line continuation",
+      'API_KEY="first\\\nsecond" next',
+      "API_KEY=[redacted] next",
+    ],
+    [
+      "plain newline still terminates secret assignment",
+      "API_KEY=secret\nNEXT=plain",
+      "API_KEY=[redacted]\nNEXT=plain",
+    ],
+    [
+      "git push -u upstream preserved",
+      "git push -u origin main",
+      "git push -u origin main",
+    ],
+    [
+      "non-secret PWD and monkey assignments preserved",
+      "PWD=/workspace monkey=banana https://example.com/plain",
+      "PWD=/workspace monkey=banana https://example.com/plain",
+    ],
+  ])("redacts %s", (_label, input, expected) => {
+    expect(redactHarnessDetail(input, Number.POSITIVE_INFINITY)).toBe(expected);
+  });
+
+  it("persists redacted command and prompt through the activity recorder without leaking secrets", async () => {
+    const store = new MemorySessionStore();
+    await new Sessions({ store }).createSession({ id: "sess-redact-act" });
+    const record = createHarnessActivityRecorder({
+      agentId: "agent-1",
+      harness: "native",
+      sessionId: "sess-redact-act",
+      store,
+    });
+    const command = [
+      "OPENAI_API_KEY=sk-live-secret",
+      "psql postgres://app:pg-secret@db/prod",
+      "redis-cli -u redis://:redis-pw@cache:6379",
+      "git clone https://ghp_token_secret@github.com/org/repo",
+      "curl https://user:pa@ss-secret@example.com/v1",
+      "-H 'Authorization: Bearer bearer-secret'",
+      "-H 'Cookie: sid=cookie-header-secret; b=pair-secret'",
+      '--cookie "sid=cookie-flag-secret"',
+      "-b sid=short-cookie-secret",
+      "--token cli-token-secret",
+    ].join(" && ");
+    const prompt = [
+      "Cookie: sid=prompt-cookie-secret",
+      "Set-Cookie: sid=set-cookie-secret; Path=/; HttpOnly",
+      "amqp://guest:amqp-secret@mq/vhost",
+    ].join("\n");
+
+    await record({
+      command,
+      id: "act-redact",
+      kind: "task",
+      lifetime: "session",
+      prompt,
+      status: "running",
+      title: "Secret check",
+    });
+
+    const [persisted] = await activitiesOf(store, "sess-redact-act");
+    const serialized = JSON.stringify(persisted);
+    for (const leaked of [
+      "sk-live-secret",
+      "pg-secret",
+      "redis-pw",
+      "ghp_token_secret",
+      "pa@ss-secret",
+      "bearer-secret",
+      "cookie-header-secret",
+      "pair-secret",
+      "cookie-flag-secret",
+      "short-cookie-secret",
+      "cli-token-secret",
+      "prompt-cookie-secret",
+      "set-cookie-secret",
+      "amqp-secret",
+    ]) {
+      expect(serialized, `persisted event redacts ${leaked}`).not.toContain(
+        leaked
+      );
+    }
+  });
+
+  it("keeps finished tasks without prior execution order closed on late ordered frames and restores persisted order across recreated recorders", async () => {
+    const db = await sqlite.open();
+    const store1 = new SqliteSessionStore({ database: db, scope: "ws" });
+    await new Sessions({ store: store1 }).createSession({
+      id: "sess-order-restart",
+    });
+    let now = 1000;
+    const clock = () => {
+      now += 100;
+      return now;
+    };
+    const recorder1 = createHarnessActivityRecorder({
+      agentId: "agent-1",
+      clock,
+      harness: "native",
+      sessionId: "sess-order-restart",
+      store: store1,
+    });
+
+    await recorder1({
+      command: "npm test",
+      id: "bg-shell",
+      kind: "task",
+      lifetime: "session",
+      status: "running",
+      stop: { available: true },
+      title: "Background shell",
+    });
+    await recorder1({
+      id: "bg-shell",
+      kind: "task",
+      lifetime: "session",
+      status: "complete",
+      title: "Background shell",
+    });
+    const lateShell = await recorder1(
+      {
+        id: "bg-shell",
+        kind: "task",
+        lifetime: "session",
+        status: "running",
+        stop: { available: true },
+        summary: "Stale progress with order",
+        title: "Background shell",
+      },
+      { executionOrder: "run-001", population: "background-tasks" }
+    );
+    expect(
+      lateShell,
+      "late ordered progress dropped on finished shell"
+    ).toBeUndefined();
+
+    await recorder1(
+      {
+        id: "resumable-task",
+        kind: "subagent",
+        lifetime: "session",
+        status: "running",
+        stop: { available: true },
+        title: "Resumable worker",
+      },
+      { executionOrder: "run-001", population: "background-tasks" }
+    );
+    await recorder1(
+      {
+        id: "resumable-task",
+        kind: "subagent",
+        lifetime: "session",
+        status: "complete",
+        title: "Resumable worker",
+      },
+      { executionOrder: "run-001" }
+    );
+
+    const store2 = new SqliteSessionStore({ database: db, scope: "ws" });
+    const recorder2 = createHarnessActivityRecorder({
+      agentId: "agent-1",
+      clock,
+      harness: "native",
+      sessionId: "sess-order-restart",
+      store: store2,
+    });
+
+    const staleSameRun = await recorder2(
+      {
+        id: "resumable-task",
+        kind: "subagent",
+        lifetime: "session",
+        status: "running",
+        stop: { available: true },
+        summary: "Stale run-001 after restart",
+        title: "Resumable worker",
+      },
+      { executionOrder: "run-001" }
+    );
+    expect(
+      staleSameRun,
+      "same-run frame after restart dropped"
+    ).toBeUndefined();
+
+    const staleEarlierRun = await recorder2(
+      {
+        id: "resumable-task",
+        kind: "subagent",
+        lifetime: "session",
+        status: "running",
+        stop: { available: true },
+        summary: "Stale run-000 after restart",
+        title: "Resumable worker",
+      },
+      { executionOrder: "run-000" }
+    );
+    expect(
+      staleEarlierRun,
+      "older-run frame after restart dropped"
+    ).toBeUndefined();
+
+    const reopened = await recorder2(
+      {
+        id: "resumable-task",
+        kind: "subagent",
+        lifetime: "session",
+        status: "running",
+        stop: { available: true },
+        summary: "Resumed run-002 after restart",
+        title: "Resumable worker",
+      },
+      { executionOrder: "run-002", population: "background-tasks" }
+    );
+    expect(
+      reopened,
+      "strictly newer order reopens after restart"
+    ).toMatchObject({
+      actions: ["stop"],
+      revision: 3,
+      status: "running",
+      stop: { available: true },
+      summary: "Resumed run-002 after restart",
+    });
+    expect(reopened?.endedAt, "endedAt cleared on reopen").toBeUndefined();
+    expect(
+      reopened !== undefined && "executionOrder" in reopened,
+      "HarnessActivityEvent omits executionOrder"
+    ).toBe(false);
+
+    const reduced = await activitiesOf(store2, "sess-order-restart");
+    expect(
+      reduced.find((item) => item.id === "bg-shell"),
+      "background shell remains complete"
+    ).toMatchObject({
+      revision: 2,
+      status: "complete",
+    });
+    expect(
+      reduced.find((item) => item.id === "resumable-task"),
+      "resumed task is active at rev 3"
+    ).toMatchObject({
+      revision: 3,
+      status: "running",
+    });
+  });
+
+  it("persists order advances on identical fields, reconciles unknown activities, protects promoted sandbox activities, survives write failures, refreshes terminal endedAt, and validates message shapes", async () => {
+    const db = await sqlite.open();
+    const store1 = new SqliteSessionStore({ database: db, scope: "ws" });
+    await new Sessions({ store: store1 }).createSession({
+      id: "sess-recorder-hardening",
+    });
+    let now = 1000;
+    const clock = () => {
+      now += 100;
+      return now;
+    };
+    const recorder1 = createHarnessActivityRecorder({
+      agentId: "agent-1",
+      clock,
+      harness: "native",
+      sessionId: "sess-recorder-hardening",
+      store: store1,
+    });
+
+    await recorder1(
+      {
+        id: "same-fields",
+        kind: "subagent",
+        lifetime: "session",
+        startedAt: 1000,
+        status: "running",
+        stop: { available: true },
+        title: "Worker",
+      },
+      { executionOrder: "01" }
+    );
+    await recorder1(
+      {
+        id: "same-fields",
+        kind: "subagent",
+        lifetime: "session",
+        startedAt: 1000,
+        status: "running",
+        stop: { available: true },
+        title: "Worker",
+      },
+      { executionOrder: "03" }
+    );
+
+    await recorder1(
+      {
+        id: "restart-bg",
+        kind: "task",
+        lifetime: "session",
+        status: "running",
+        stop: { available: true },
+        title: "Background across restart",
+      },
+      { population: "background-tasks" }
+    );
+    await recorder1({
+      id: "unordered-reopen",
+      kind: "subagent",
+      lifetime: "session",
+      status: "complete",
+      title: "Unordered finished task",
+    });
+
+    const store2 = new SqliteSessionStore({ database: db, scope: "ws" });
+    const recorder2 = createHarnessActivityRecorder({
+      agentId: "agent-1",
+      clock,
+      harness: "native",
+      sessionId: "sess-recorder-hardening",
+      store: store2,
+    });
+    expect(
+      await recorder2(
+        {
+          id: "same-fields",
+          kind: "subagent",
+          lifetime: "session",
+          status: "failed",
+          title: "Worker",
+        },
+        { executionOrder: "02" }
+      ),
+      "stale order 02 rejected after order 03 persisted with identical visible fields"
+    ).toBeUndefined();
+
+    const reconciledRestart = await recorder2.reconcileSnapshot({
+      liveIds: [],
+      population: "background-tasks",
+    });
+    expect(
+      reconciledRestart.find((item) => item.id === "restart-bg"),
+      "empty snapshot after restart reconciles persisted population member"
+    ).toMatchObject({
+      actions: [],
+      endedAt: expect.any(Number),
+      status: "complete",
+      stop: { available: false, reason: "Activity has already ended." },
+    });
+
+    const reopenedWithoutPriorOrder = await recorder2(
+      {
+        id: "unordered-reopen",
+        kind: "subagent",
+        lifetime: "session",
+        status: "running",
+        stop: { available: true },
+        title: "Unordered finished task",
+      },
+      { executionOrder: "run-002", reopen: true }
+    );
+    expect(
+      reopenedWithoutPriorOrder,
+      "explicit reopen with executionOrder reopens finished task without prior order"
+    ).toMatchObject({
+      actions: ["stop"],
+      status: "running",
+      stop: { available: true },
+    });
+
+    await recorder2(
+      {
+        id: "bg-to-fg",
+        kind: "subagent",
+        lifetime: "session",
+        status: "running",
+        stop: { available: true },
+        title: "Mode switch worker",
+      },
+      { executionOrder: "r1", population: "background-tasks" }
+    );
+    await recorder2(
+      {
+        id: "bg-to-fg",
+        kind: "subagent",
+        lifetime: "session",
+        status: "running",
+        stop: { available: true },
+        title: "Mode switch worker",
+      },
+      { executionOrder: "r2" }
+    );
+    expect(
+      await recorder2.reconcileSnapshot({
+        liveIds: [],
+        population: "background-tasks",
+      }),
+      "newer execution without population clears previous population membership"
+    ).toEqual([]);
+    expect(
+      (await activitiesOf(store2, "sess-recorder-hardening")).find(
+        (item) => item.id === "bg-to-fg"
+      ),
+      "reopened foreground execution remains running after empty background snapshot"
+    ).toMatchObject({ status: "running" });
+
+    await recorder2(
+      {
+        id: "bg-unknown",
+        kind: "task",
+        lifetime: "session",
+        status: "running",
+        stop: { available: true },
+        title: "Background build",
+      },
+      { population: "background-tasks" }
+    );
+    await recorder2({
+      id: "bg-unknown",
+      kind: "task",
+      lifetime: "session",
+      status: "unknown",
+      title: "Background build",
+    });
+    const reconciledUnknown = await recorder2.reconcileSnapshot({
+      liveIds: [],
+      population: "background-tasks",
+    });
+    expect(
+      reconciledUnknown.find((item) => item.id === "bg-unknown"),
+      "authoritative empty snapshot completes unknown population member"
+    ).toMatchObject({
+      actions: [],
+      endedAt: expect.any(Number),
+      status: "complete",
+      stop: { available: false, reason: "Activity has already ended." },
+    });
+
+    await recorder2(
+      {
+        id: "promoted-cron",
+        kind: "schedule",
+        lifetime: "session",
+        status: "waiting",
+        title: "Cron job",
+      },
+      { population: "session-crons" }
+    );
+    await recorder2({
+      id: "promoted-cron",
+      kind: "schedule",
+      lifetime: "sandbox",
+      status: "waiting",
+      title: "Cron job",
+    });
+    expect(
+      await recorder2.reconcileSnapshot({
+        liveIds: [],
+        population: "session-crons",
+      }),
+      "promoted sandbox activity is excluded from session population snapshot"
+    ).toEqual([]);
+    expect(
+      (await activitiesOf(store2, "sess-recorder-hardening")).find(
+        (item) => item.id === "promoted-cron"
+      ),
+      "promoted sandbox activity remains waiting"
+    ).toMatchObject({ lifetime: "sandbox", status: "waiting" });
+
+    await recorder2(
+      {
+        endedAt: 1500,
+        id: "direct-terminal",
+        kind: "task",
+        lifetime: "session",
+        status: "complete",
+        title: "One-shot",
+      },
+      { executionOrder: "r1" }
+    );
+    const secondRunFailed = await recorder2(
+      {
+        id: "direct-terminal",
+        kind: "task",
+        lifetime: "session",
+        status: "failed",
+        title: "One-shot",
+      },
+      { executionOrder: "r2" }
+    );
+    expect(
+      secondRunFailed?.endedAt,
+      "newer terminal run does not reuse previous run endedAt"
+    ).toBeGreaterThan(1500);
+
+    const inner = new MemorySessionStore();
+    await new Sessions({ store: inner }).createSession({ id: "sess-retry" });
+    const commitFailures: Error[] = [];
+    const flakyStore: SessionStore = {
+      commit: async (write) => {
+        const failure = commitFailures.shift();
+        if (failure !== undefined) {
+          throw failure;
+        }
+        return inner.commit(write);
+      },
+      getMessage: (id) => inner.getMessage(id),
+      getMessages: (ids) => inner.getMessages(ids),
+      getSession: (id) => inner.getSession(id),
+      listActiveMessages: (sessionId) => inner.listActiveMessages(sessionId),
+      listMessages: (sessionId) => inner.listMessages(sessionId),
+      listMessagesPage: (sessionId, query) =>
+        inner.listMessagesPage(sessionId, query),
+    };
+    const retryRecorder = createHarnessActivityRecorder({
+      agentId: "agent-1",
+      clock,
+      harness: "native",
+      sessionId: "sess-retry",
+      store: flakyStore,
+    });
+    await retryRecorder(
+      {
+        id: "retry-bg",
+        kind: "task",
+        lifetime: "session",
+        status: "running",
+        stop: { available: true },
+        title: "Retryable task",
+      },
+      { population: "background-tasks" }
+    );
+    commitFailures.push(new Error("transient write failure"));
+    await expect(
+      retryRecorder.reconcileSnapshot({
+        liveIds: [],
+        population: "background-tasks",
+      }),
+      "transient write failure surfaces"
+    ).rejects.toThrow("transient write failure");
+    const retried = await retryRecorder.reconcileSnapshot({
+      liveIds: [],
+      population: "background-tasks",
+    });
+    expect(
+      retried.find((item) => item.id === "retry-bg"),
+      "retrying snapshot after write failure still reconciles the activity"
+    ).toMatchObject({ status: "complete" });
+
+    await expect(
+      new Sessions({ store: inner }).appendMessage({
+        parts: [
+          {
+            event: {
+              agentId: "agent-1",
+              harness: "native",
+              id: "bad-stop",
+              kind: "task",
+              lifetime: "session",
+              revision: 1,
+              sessionId: "sess-retry",
+              status: "running",
+              stop: { available: "yes" as never },
+              title: "Malformed stop",
+            },
+            type: "harness_activity",
+          },
+        ],
+        role: "system",
+        sessionId: "sess-retry",
+      }),
+      "store rejects malformed stop control"
+    ).rejects.toThrow();
+    await expect(
+      new Sessions({ store: inner }).appendMessage({
+        parts: [
+          {
+            event: {
+              agentId: "agent-1",
+              harness: "native",
+              id: "bad-time",
+              kind: "task",
+              lifetime: "session",
+              revision: 1,
+              sessionId: "sess-retry",
+              startedAt: -5,
+              status: "running",
+              title: "Malformed timestamp",
+            },
+            type: "harness_activity",
+          },
+        ],
+        role: "system",
+        sessionId: "sess-retry",
+      }),
+      "store rejects negative startedAt"
+    ).rejects.toThrow();
+  });
+
+  it("caps activity command and prompt with a visible truncation marker, reopens newer executions, and reconciles scoped snapshots", async () => {
+    const store = new MemorySessionStore();
+    const longCommand = `echo ${"a".repeat(1955)} OPENAI_API_KEY=sk-boundary-secret-value ${"z".repeat(400)}`;
+    const mediumPrompt = `Inspect ${"b".repeat(400)} --token prompt-secret`;
+    const longSummary = `summary ${"c".repeat(300)}`;
+    const events: HarnessActivityEvent[] = [];
+
+    const { driver } = nativeDriver([
+      async (options) => {
+        await options.onActivity(
+          {
+            command: longCommand,
+            id: "act-detail",
+            kind: "task",
+            lifetime: "session",
+            prompt: mediumPrompt,
+            status: "running",
+            stop: { available: true },
+            summary: longSummary,
+            title: "Long command",
+          },
+          { executionOrder: "run-001", population: "background-tasks" }
+        );
+        await options.onActivity(
+          {
+            id: "act-detail",
+            kind: "task",
+            lifetime: "session",
+            status: "complete",
+            title: "Long command",
+          },
+          { executionOrder: "run-001" }
+        );
+        await options.onActivity(
+          {
+            id: "act-detail",
+            kind: "task",
+            lifetime: "session",
+            status: "running",
+            stop: { available: true },
+            summary: "Late same-run frame",
+            title: "Long command",
+          },
+          { executionOrder: "run-001" }
+        );
+        await options.onActivity(
+          {
+            id: "act-detail",
+            kind: "task",
+            lifetime: "session",
+            status: "running",
+            stop: { available: true },
+            summary: "Resumed run 2",
+            title: "Long command",
+          },
+          { executionOrder: "run-002", population: "background-tasks" }
+        );
+        await options.onActivity(
+          {
+            id: "act-detail",
+            kind: "task",
+            lifetime: "session",
+            status: "failed",
+            summary: "Stale run 1 failure",
+            title: "Long command",
+          },
+          { executionOrder: "run-001" }
+        );
+        await options.onActivity({
+          id: "fg-unknown-pop",
+          kind: "subagent",
+          lifetime: "session",
+          status: "running",
+          stop: { available: true },
+          title: "Foreground subagent",
+        });
+        await options.onActivity(
+          {
+            id: "bg-ephemeral",
+            kind: "task",
+            lifetime: "session",
+            status: "running",
+            stop: { available: true },
+            title: "Background ephemeral",
+          },
+          { population: "background-tasks" }
+        );
+        await options.onActivity({
+          id: "durable-cron",
+          kind: "schedule",
+          lifetime: "sandbox",
+          status: "waiting",
+          stop: { available: false, reason: "Schedules cannot stop." },
+          title: "Durable cron",
+        });
+        await options.onActivitySnapshot?.({
+          liveIds: ["act-detail"],
+          population: "background-tasks",
+        });
+        return [textDelta("done")];
+      },
+    ]);
+
+    const session = createDriverSession(
+      settings({
+        onActivity: (event) => {
+          events.push(event);
+        },
+        sessionId: "sess-lifecycle",
+        store,
+      }),
+      driver
+    );
+    await session.generate("go");
+
+    const firstDetail = events.find(
+      (event) => event.id === "act-detail" && event.revision === 1
+    );
+    expect(firstDetail?.command?.endsWith("… [truncated]"), "marker").toBe(
+      true
+    );
+    expect(firstDetail?.command?.length, "detail cap").toBe(2000);
+    expect(
+      firstDetail?.command,
+      "secret straddling truncation boundary is redacted before slicing"
+    ).toContain("OPENAI_API_KEY=[redacted]");
+    expect(
+      firstDetail?.command,
+      "straddling secret prefix does not leak"
+    ).not.toContain("sk-boundary");
+    expect(
+      firstDetail?.prompt?.length,
+      "400-char prompt not cut to 240"
+    ).toBeGreaterThan(350);
+    expect(firstDetail?.prompt, "prompt secret redacted").not.toContain(
+      "prompt-secret"
+    );
+    expect(firstDetail?.summary?.length, "summary keeps 240 cap").toBe(240);
+    expect(firstDetail?.actions, "actions derived from stop").toEqual(["stop"]);
+
+    const reduced = await activitiesOf(store, "sess-lifecycle");
+    const byId = (id: string) => reduced.find((event) => event.id === id);
+    expect(
+      byId("act-detail"),
+      "run 2 reopened and stale run 1 rejected"
+    ).toMatchObject({
+      actions: ["stop"],
+      revision: 3,
+      status: "running",
+      stop: { available: true },
+      summary: "Resumed run 2",
+    });
+    expect(
+      byId("act-detail")?.endedAt,
+      "endedAt cleared on reopen"
+    ).toBeUndefined();
+    expect(
+      byId("fg-unknown-pop"),
+      "unknown population left untouched by background snapshot"
+    ).toMatchObject({
+      status: "running",
+    });
+    expect(
+      byId("bg-ephemeral"),
+      "absent background task reconciled to complete by recorder"
+    ).toMatchObject({
+      actions: [],
+      endedAt: expect.any(Number),
+      revision: 2,
+      status: "complete",
+      stop: { available: false, reason: "Activity has already ended." },
+    });
+    expect(
+      byId("durable-cron"),
+      "durable schedule untouched by background snapshot"
+    ).toMatchObject({
+      actions: [],
+      lifetime: "sandbox",
+      status: "waiting",
+    });
   });
 });
 

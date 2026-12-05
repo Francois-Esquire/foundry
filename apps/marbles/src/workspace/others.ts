@@ -1,4 +1,10 @@
 import { basename } from "node:path";
+import {
+  deriveActivityActions,
+  isActivityActiveStatus,
+  stopUnavailable,
+} from "@foundry/core/agents";
+import { DatabaseActivityStore } from "~/database/activities";
 import { asBusy } from "~/database/busy";
 import type { StoreDatabase } from "~/database/open";
 import { ALL_WORKSPACES, ResourceView } from "~/database/resources";
@@ -6,10 +12,11 @@ import type { ScheduleSnapshot } from "~/database/triggers";
 import { storedSchedules } from "~/database/triggers";
 import { WorkspaceRegistry } from "~/database/workspaces";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
-import type {
-  OwnerWorkspace,
-  RunSnapshot,
-  TriggerSnapshot,
+import {
+  OTHER_WORKSPACE_STOP_REASON,
+  type OwnerWorkspace,
+  type RunSnapshot,
+  type TriggerSnapshot,
 } from "~/model/dashboard";
 import { insideState } from "~/state/workspace";
 import type { OtherWorkspaces } from "./snapshot";
@@ -48,23 +55,54 @@ export function otherWorkspaces(
     );
     const ownerOf = (id: string): OwnerWorkspace =>
       owners.get(id) ?? { id, name: id };
-    const runs = (await view.runs(RUNS))
-      .filter(({ ref }) => ref.owner !== workspace)
-      .map(({ ref, value }) =>
-        ownedElsewhere(storedRunSnapshot(value.record, now), ownerOf(ref.owner))
-      );
-    const triggers: TriggerSnapshot[] = [];
-    for (const owner of owners.values()) {
-      if (owner.id !== workspace) {
-        for (const stored of await storedSchedules(
-          database,
-          owner.id,
-          NODE_OWNER_LIVENESS
-        )) {
-          triggers.push(triggerSnapshot(stored, owner));
-        }
+    const otherOwners = [...owners.values()].filter(
+      (owner) => owner.id !== workspace
+    );
+    const otherRuns = (await view.runs(RUNS)).filter(
+      ({ ref }) => ref.owner !== workspace
+    );
+    const runIdsByOwner = new Map<string, string[]>();
+    for (const { ref, value } of otherRuns) {
+      const list = runIdsByOwner.get(ref.owner);
+      if (list === undefined) {
+        runIdsByOwner.set(ref.owner, [value.record.id]);
+      } else {
+        list.push(value.record.id);
       }
     }
+    const [ownerActivityEntries, triggerGroups] = await Promise.all([
+      Promise.all(
+        [...runIdsByOwner.entries()].map(
+          async ([ownerId, runIds]) =>
+            [
+              ownerId,
+              await new DatabaseActivityStore({
+                database,
+                scope: ownerId,
+              }).load({ runIds }),
+            ] as const
+        )
+      ),
+      Promise.all(
+        otherOwners.map(async (owner) =>
+          (await storedSchedules(database, owner.id, NODE_OWNER_LIVENESS)).map(
+            (stored) => triggerSnapshot(stored, owner)
+          )
+        )
+      ),
+    ]);
+    const ownerActivities = new Map(ownerActivityEntries);
+    const runs = otherRuns.map(({ ref, value }) =>
+      ownedElsewhere(
+        storedRunSnapshot(
+          value.record,
+          now,
+          ownerActivities.get(ref.owner) ?? []
+        ),
+        ownerOf(ref.owner)
+      )
+    );
+    const triggers: TriggerSnapshot[] = triggerGroups.flat();
     return { runs, triggers };
   }
 
@@ -81,8 +119,23 @@ export function otherWorkspaces(
 }
 
 function ownedElsewhere(run: RunSnapshot, owner: OwnerWorkspace): RunSnapshot {
+  const activities = run.activities?.map((activity) => {
+    if (!isActivityActiveStatus(activity.status)) {
+      return activity;
+    }
+    const stop =
+      activity.stop?.available === false
+        ? activity.stop
+        : stopUnavailable(OTHER_WORKSPACE_STOP_REASON);
+    return {
+      ...activity,
+      actions: deriveActivityActions(activity.status, stop),
+      stop,
+    };
+  });
   return {
     ...run,
+    ...(activities === undefined ? {} : { activities }),
     ...(run.logs === undefined
       ? {}
       : {
@@ -100,10 +153,11 @@ function triggerSnapshot(
   stored: ScheduleSnapshot,
   owner: OwnerWorkspace
 ): TriggerSnapshot {
-  const { key, kind, label, lastStatus, nextDue, pending, running } = stored;
+  const { failure, key, kind, label, lastStatus, nextDue, pending, running } =
+    stored;
   let status: TriggerSnapshot["status"] =
     kind === "monitor" ? "watching" : "waiting";
-  if (lastStatus === "failed") {
+  if (lastStatus === "failed" || failure !== undefined) {
     status = "failed";
   }
   if (running !== null) {
@@ -111,6 +165,7 @@ function triggerSnapshot(
   }
   return {
     description: `${kind} in ${owner.name}${pending === undefined ? "" : ` · a launch of ${pending} waits`}`,
+    ...(failure === undefined ? {} : { failure }),
     id: key,
     kind,
     name: `${label} · ${owner.name}`,

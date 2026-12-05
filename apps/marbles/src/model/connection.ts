@@ -6,6 +6,7 @@ import type { FeedAnswer } from "~/lib/feed/entry";
 import type { TerminalStatus } from "~/lib/runs/output";
 import type { StepInput } from "~/lib/runs/step-work";
 import type { MonitorSpec } from "~/lib/schedule/monitor";
+import type { MonitorFailure } from "~/lib/schedule/store";
 import type { Schedule, Trigger } from "~/lib/schedule/triggers";
 import type { DashboardSnapshot } from "~/model/dashboard";
 import type { ProviderUsageReport } from "~/model/provider-usage";
@@ -64,6 +65,7 @@ export interface WorkspaceConfig {
   }[];
   readonly definitions: readonly DefinitionEntry[];
   readonly monitors: readonly {
+    readonly failure?: MonitorFailure;
     readonly key: string;
     readonly label?: string;
     readonly source: MonitorSpec;

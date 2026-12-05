@@ -145,8 +145,21 @@ describe("inspectorSubject", () => {
 });
 
 describe("inspectorSubject across workspaces and activities", () => {
-  it("shows an activity, its breadcrumb naming only the run id", () => {
-    const run = { ...firstRun(), activities: [activity], workspace: OTHER };
+  it("shows an activity, its typed fields, stop state, and breadcrumb naming only the run id", () => {
+    const detailed: HarnessActivitySnapshot = {
+      ...activity,
+      command: "bun run check",
+      deadline: 1_700_000_900_000,
+      endedAt: 1_700_000_500_000,
+      prompt: "Audit the API docs",
+      schedule: "*/10 * * * *",
+      startedAt: 1_700_000_000_000,
+      stop: {
+        available: false,
+        reason: "Switch to this workspace to control its activities.",
+      },
+    };
+    const run = { ...firstRun(), activities: [detailed], workspace: OTHER };
     const snapshot = { ...dashboardSnapshot, runs: [run] };
     const subject = inspectorSubject(
       snapshot,
@@ -170,12 +183,31 @@ describe("inspectorSubject across workspaces and activities", () => {
     expect(subject.activity.facts.map(({ key }) => key)).toEqual([
       "Kind",
       "Status",
+      "Stop",
       "Harness",
       "Agent",
       "Lifetime",
       "Session",
       "Activity",
+      "Command",
+      "Schedule",
+      "Prompt",
+      "Deadline",
+      "Started",
+      "Ended",
     ]);
+    expect(
+      subject.activity.facts.find(({ key }) => key === "Stop")?.value
+    ).toBe("Unavailable — Switch to this workspace to control its activities.");
+    expect(
+      subject.activity.facts.find(({ key }) => key === "Command")?.value
+    ).toBe("bun run check");
+    expect(
+      subject.activity.facts.find(({ key }) => key === "Schedule")?.value
+    ).toBe("*/10 * * * *");
+    expect(
+      subject.activity.facts.find(({ key }) => key === "Prompt")?.value
+    ).toBe("Audit the API docs");
   });
 
   it("does not stream a run another workspace owns", () => {

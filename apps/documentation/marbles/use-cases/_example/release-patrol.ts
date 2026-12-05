@@ -2,7 +2,7 @@ import { agent, monitor, tasks, usage } from "@foundry.sh/marbles";
 
 type Release = { tag_name?: string } | null;
 
-const patrol = agent("release-patrol", async ({ provider }) => {
+export const patrol = agent("release-patrol", async ({ provider }) => {
   const left = await usage.share("claude-code");
   return {
     prompt:
@@ -12,7 +12,9 @@ const patrol = agent("release-patrol", async ({ provider }) => {
   };
 });
 
-monitor("https://api.github.com/repos/oven-sh/bun/releases/latest")
+export const bunRelease = monitor(
+  "https://api.github.com/repos/oven-sh/bun/releases/latest"
+)
   .name("bun-release")
   .every("6h")
   .do(async ({ change }) => {

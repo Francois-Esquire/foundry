@@ -30,6 +30,7 @@ import { initializeDatabase } from "~/database/open";
 import { WorkspaceRegistry } from "~/database/workspaces";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import type { Layout } from "~/layout";
+import type { ActivityRecord } from "~/lib/sandbox/activities";
 import type { WorkspaceSummary } from "~/model/connection";
 import type { LiveRun } from "~/model/dashboard";
 import { Channel, socketTransport } from "~/process/channel";
@@ -59,7 +60,7 @@ import {
   isWorkspaceMethod,
   type LoadResult,
   lineParamsSchema,
-  liveRunsSchema,
+  liveWorkSnapshotSchema,
   loadResultSchema,
   MAX_LINE_BYTES,
   PROTOCOL,
@@ -80,6 +81,7 @@ import {
   type Workspace,
   type WorkspaceRecord,
 } from "~/state/workspace";
+import { liveActivities } from "~/workspace/live-work";
 import {
   DEFAULT_SOURCE,
   resolveSource,
@@ -1959,10 +1961,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   async function liveOf(
     id: string,
     generation: Generation
-  ): Promise<readonly LiveRun[]> {
+  ): Promise<{
+    readonly activities: readonly ActivityRecord[];
+    readonly runs: readonly LiveRun[];
+  }> {
     const key = `${id}:${String(generation.number)}`;
     try {
-      const runs = liveRunsSchema.parse(
+      const snapshot = liveWorkSnapshotSchema.parse(
         await timeout(
           ask(generation, GENERATION_METHODS.liveWork, { id }),
           LIVE_WORK_WAIT_MS,
@@ -1970,7 +1975,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         )
       );
       liveUnread.delete(key);
-      return runs;
+      return snapshot;
     } catch (error) {
       if (!liveUnread.has(key)) {
         liveUnread.add(key);
@@ -1978,20 +1983,41 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           `[${id}] the runs of engine generation ${String(generation.number)} are left out of the dashboard: ${message(error)}`
         );
       }
-      return [];
+      return { activities: [], runs: [] };
     }
   }
 
   async function liveElsewhere(
     id: string,
-    target: Generation
-  ): Promise<readonly LiveRun[]> {
+    target: Generation,
+    method: string,
+    params: Record<string, unknown>
+  ): Promise<{
+    readonly activities: readonly ActivityRecord[];
+    readonly live: readonly LiveRun[];
+  }> {
     const parts = await Promise.all(
       hostsOf(id)
         .filter((generation) => generation !== target)
         .map((generation) => liveOf(id, generation))
     );
-    return parts.flat();
+    const live = parts.flatMap((part) => part.runs);
+    const envelopeBytes = Buffer.byteLength(
+      JSON.stringify({
+        id: Number.MAX_SAFE_INTEGER,
+        method,
+        params: { ...params, activities: [], live },
+      })
+    );
+    const activityBudget = Math.max(0, MAX_LINE_BYTES - envelopeBytes - 4096);
+    return {
+      activities: liveActivities(
+        parts.flatMap((part) => part.activities),
+        live,
+        activityBudget
+      ),
+      live,
+    };
   }
 
   async function workspaceCall(
@@ -2021,7 +2047,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (GATHERING_METHODS.has(name)) {
       return await askCurrent(workspace, method, params, async (target) => ({
         ...params,
-        live: await liveElsewhere(id, target),
+        ...(await liveElsewhere(id, target, method, params)),
       }));
     }
     return await askCurrent(workspace, method, params);

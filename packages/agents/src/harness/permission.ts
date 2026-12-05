@@ -21,13 +21,12 @@ import { listActiveRoleMessages } from "../session/queries";
 import { Sessions } from "../session/sessions";
 import type { HarnessAuthoritySettings } from "./harness-session";
 import { applyHarnessProfile } from "./permission-profile";
+import { redactSecrets } from "./redact";
 import { deriveInvocationId } from "./tool-compiler";
 
-const SECRET_ASSIGNMENT =
-  /\b(api[_-]?key|token|password|passwd|secret|authorization)(["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)/gi;
-const BEARER = /\bBearer\s+[^\s"']+/gi;
-const URL_CREDENTIALS = /(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi;
 const MAX_SUMMARY = 240;
+const MAX_DETAIL = 2000;
+const TRUNCATION_MARKER = "… [truncated]";
 
 export function summarizeHarnessInput(input: unknown): string {
   if (typeof input === "string") {
@@ -45,10 +44,7 @@ export function summarizeHarnessInput(input: unknown): string {
   return redactHarnessSummary(`fields: ${keys.join(", ")}`);
 }
 
-export function redactHarnessSummary(
-  summary: string,
-  maxLength = MAX_SUMMARY
-): string {
+function assertMaxLength(maxLength: number): void {
   if (
     maxLength !== Number.POSITIVE_INFINITY &&
     (!Number.isSafeInteger(maxLength) || maxLength < 1)
@@ -57,11 +53,29 @@ export function redactHarnessSummary(
       "Harness summary length must be a positive safe integer or Infinity."
     );
   }
-  return summary
-    .replace(BEARER, "Bearer [redacted]")
-    .replace(SECRET_ASSIGNMENT, "$1$2[redacted]")
-    .replace(URL_CREDENTIALS, "$1[redacted]@")
-    .slice(0, maxLength);
+}
+
+export function redactHarnessSummary(
+  summary: string,
+  maxLength = MAX_SUMMARY
+): string {
+  assertMaxLength(maxLength);
+  return redactSecrets(summary).slice(0, maxLength);
+}
+
+export function redactHarnessDetail(
+  detail: string,
+  maxLength = MAX_DETAIL
+): string {
+  assertMaxLength(maxLength);
+  const redacted = redactSecrets(detail);
+  if (redacted.length <= maxLength) {
+    return redacted;
+  }
+  if (maxLength <= TRUNCATION_MARKER.length) {
+    return TRUNCATION_MARKER.slice(0, maxLength);
+  }
+  return `${redacted.slice(0, maxLength - TRUNCATION_MARKER.length)}${TRUNCATION_MARKER}`;
 }
 
 function capabilityFor(

@@ -3,6 +3,7 @@ import {
   type ReactNode,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useState,
 } from "react";
@@ -108,7 +109,6 @@ function useApprovalsController(): ApprovalsContextValue {
               ? caught.message
               : "Could not resolve approval request",
         });
-      } finally {
         setResolvingGrantId((current) =>
           current === grantId ? null : current
         );
@@ -116,6 +116,12 @@ function useApprovalsController(): ApprovalsContextValue {
     },
     []
   );
+
+  useEffect(() => {
+    setResolvingGrantId((current) =>
+      pending.some((item) => item.grantId === current) ? current : null
+    );
+  }, [pending]);
 
   const errorFor = useCallback(
     (grantId: string) =>

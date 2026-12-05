@@ -188,13 +188,17 @@ export function createCommandStore<TProposal>(
       }
       activeRun = null;
       lastRun = null;
-      emit(
-        failedCommandState(
-          state.planeOpen,
-          "invalid-input",
-          error instanceof Error ? error.message : "Failed to prepare command"
-        )
-      );
+      emit({
+        ...failedCommandState<TProposal>(state.planeOpen, "preparation-failed"),
+        error: {
+          cause: error,
+          code: "preparation-failed",
+          message:
+            error instanceof Error
+              ? error.message
+              : "Failed to prepare command",
+        },
+      });
       return;
     }
     if (!isRunLive(run)) {

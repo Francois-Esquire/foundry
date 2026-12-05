@@ -1,449 +1,519 @@
-import { ownedEvents } from "@foundry/lib/plain-json";
 import type { SqliteDatabase } from "@foundry/lib/sqlite";
-import { and, asc, eq, gt, gte, lte, min, sql } from "drizzle-orm";
+import { and, asc, eq, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import { batches, inList } from "~/database/lists";
 import {
-  marblesChangeLogs,
-  marblesChanges,
+  marblesDeliveries,
   marblesDeliveryClaims,
+  marblesObserverScopes,
   marblesObservers,
 } from "~/database/tables";
 import type { StoreDatabase } from "~/database/types";
-import type {
-  ChangeLog,
-  ChangeQuery,
-  CompactionBound,
-  CompactionStep,
-  LoggedChange,
-  MoveOutcome,
-  ObserverFailure,
-  ObserverKey,
-  ObserverMove,
-  ObserverState,
-} from "~/lib/events/log";
-import { CHANGE_BATCH, COMPACTION_STEP } from "~/lib/events/log";
 import { EmitListeners } from "~/lib/events/records-gate";
-import type { Fact } from "~/lib/events/source";
+import type { RawEvent } from "~/lib/events/source";
+import { assertEventScope, toMarblesEvent } from "~/lib/events/source";
+import type {
+  ClaimResult,
+  DeliveryRecord,
+  DeliveryStore,
+  DeliveryTarget,
+  FailedDelivery,
+  ObserverDeclaration,
+  ObserverKey,
+  ObserverSummary,
+  OutcomeInput,
+  PersistedObserver,
+} from "~/lib/events/store";
+import {
+  applyAddReceiver,
+  applyClaim,
+  applyOutcome,
+  applyReleaseClaim,
+  buildDeliveryRecord,
+  pruneExpiredReceivers,
+  reconcileDelivery,
+  removedObservers,
+  summarizeDeliveryStatus,
+} from "~/lib/events/store";
 
-type CommitTransaction = Pick<SqliteDatabase, "insert">;
+type CommitTransaction = Pick<SqliteDatabase, "insert" | "select">;
+type Tx = Parameters<Parameters<StoreDatabase["transaction"]>[0]>[0];
+
+const receiverIs = (scope: string) =>
+  sql`exists (select 1 from json_each(${marblesDeliveries.record}, '$.receivers') where value = ${scope})`;
+const notAcceptedBy = (scope: string) =>
+  sql`not exists (select 1 from json_each(${marblesDeliveries.record}, '$.accepted') where value = ${scope})`;
+const entryFrom = (scope: string, name: string) =>
+  sql`from json_each(${marblesDeliveries.record}, '$.deliveries') as s, json_each(s.value) as o where s.key = ${scope} and o.key = ${name}`;
+const deliveryWhere = (t: DeliveryTarget) =>
+  and(eq(marblesDeliveries.scope, t.scope), eq(marblesDeliveries.id, t.id));
+
+const databaseKeys = new WeakMap<StoreDatabase, string>();
+const keyedScopeListeners = new Map<string, Map<string, EmitListeners>>();
+const instanceScopeListeners = new WeakMap<
+  StoreDatabase,
+  Map<string, EmitListeners>
+>();
+
+export function registerDatabaseWakeKey(db: StoreDatabase, key: string): void {
+  databaseKeys.set(db, key);
+}
+
+export function watchScope(
+  db: StoreDatabase,
+  scope: string,
+  listener: () => void
+): () => void {
+  const key = databaseKeys.get(db);
+  if (key !== undefined) {
+    const map =
+      keyedScopeListeners.get(key) ?? new Map<string, EmitListeners>();
+    keyedScopeListeners.set(key, map);
+    const set = map.get(scope) ?? new EmitListeners();
+    map.set(scope, set);
+    const remove = set.add(listener);
+    return () => {
+      remove();
+      if (set.size === 0) {
+        map.delete(scope);
+        if (map.size === 0) {
+          keyedScopeListeners.delete(key);
+        }
+      }
+    };
+  }
+  const map =
+    instanceScopeListeners.get(db) ?? new Map<string, EmitListeners>();
+  instanceScopeListeners.set(db, map);
+  const set = map.get(scope) ?? new EmitListeners();
+  map.set(scope, set);
+  const remove = set.add(listener);
+  return () => {
+    remove();
+    if (set.size === 0) {
+      map.delete(scope);
+    }
+  };
+}
+
+function wakeScope(db: StoreDatabase, scope: string): void {
+  const key = databaseKeys.get(db);
+  if (key !== undefined) {
+    keyedScopeListeners.get(key)?.get(scope)?.emit();
+    return;
+  }
+  instanceScopeListeners.get(db)?.get(scope)?.emit();
+}
+
+export function scheduleWakeScope(db: StoreDatabase, scope: string): void {
+  setTimeout(() => {
+    wakeScope(db, scope);
+  }, 0);
+}
 
 export class ChangeRecorder {
   readonly scope: string;
-  readonly #causingRun: (() => string | undefined) | undefined;
-  readonly #causes = new Map<string, string>();
   readonly #listeners = new EmitListeners();
-  #waking = false;
+  #waking = false as boolean;
 
-  constructor(
-    scope: string,
-    options: { causingRun?: () => string | undefined } = {}
-  ) {
-    this.#causingRun = options.causingRun;
+  constructor(scope: string) {
+    assertEventScope(scope);
     this.scope = scope;
   }
 
-  cause(): string | null {
-    return this.#causingRun?.() ?? null;
-  }
-
-  causing<S extends object>(store: S): S {
-    return this.#noting(store, () => this.#causingRun?.() ?? null);
-  }
-
   async record(
-    transaction: CommitTransaction,
+    tx: CommitTransaction,
     source: string,
-    events: readonly Fact[] | undefined,
-    cause: string | null = null
+    events: readonly RawEvent[] | undefined,
+    scope: string = this.scope,
+    receivers: readonly string[] = [scope]
   ): Promise<void> {
     if (events === undefined || events.length === 0) {
       return;
     }
-    const [counter] = await transaction
-      .insert(marblesChangeLogs)
-      .values({ position: events.length, scope: this.scope })
-      .onConflictDoUpdate({
-        set: {
-          position: sql`${marblesChangeLogs.position} + ${events.length}`,
-        },
-        target: marblesChangeLogs.scope,
-      })
-      .returning({ position: marblesChangeLogs.position });
-    const last = counter?.position ?? events.length;
-    const recordedAt = Date.now();
-    const rows = events.map((fact, index) => ({
-      id: fact.id,
-      payload: fact,
-      position: last - events.length + index + 1,
-      recordedAt,
-      runId: this.#causes.get(fact.id) ?? cause,
-      scope: this.scope,
-      source,
-      type: fact.type,
-    }));
-    for (const batch of batches(rows)) {
-      await transaction.insert(marblesChanges).values(batch);
+    const unique = [...new Set(receivers)];
+    const persisted = await tx
+      .select()
+      .from(marblesObservers)
+      .where(
+        and(
+          eq(marblesObservers.source, source),
+          inList(marblesObservers.scope, unique)
+        )
+      );
+    if (persisted.length === 0) {
+      return;
     }
-    this.#wake();
+    const recordedAt = Date.now();
+    const rows: (typeof marblesDeliveries.$inferInsert)[] = [];
+    let wakeLocal = false;
+    for (const raw of events) {
+      const record = buildDeliveryRecord(
+        source,
+        toMarblesEvent(raw, scope),
+        recordedAt,
+        unique,
+        persisted
+      );
+      if (record === null) {
+        continue;
+      }
+      rows.push({
+        failedAt: null,
+        id: record.id,
+        record,
+        recordedAt,
+        scope: record.event.scope,
+        source,
+      });
+      wakeLocal ||= Object.hasOwn(record.deliveries, this.scope);
+    }
+    for (const batch of batches(rows)) {
+      await tx.insert(marblesDeliveries).values(batch);
+    }
+    if (wakeLocal && !this.#waking) {
+      this.#waking = true;
+      setTimeout(() => {
+        this.#waking = false;
+        this.#listeners.emit();
+      }, 0);
+    }
   }
 
   watch(listener: () => void): () => void {
     return this.#listeners.add(listener);
   }
-
-  #noting<S extends object>(store: S, runOf: () => string | null): S {
-    return new Proxy(store, {
-      get: (target, property) => {
-        const value: unknown = Reflect.get(target, property, target);
-        if (typeof value !== "function") {
-          return value;
-        }
-        if (property === "commit") {
-          return (write: object) =>
-            this.#caused(write, runOf(), (taken) =>
-              Reflect.apply(value, target, [taken])
-            );
-        }
-        if (property === "transaction") {
-          return (work: (view: object) => Promise<unknown>) => {
-            const runId = runOf();
-            return Reflect.apply(value, target, [
-              (view: object) => work(this.#noting(view, () => runId)),
-            ]);
-          };
-        }
-        return value.bind(target);
-      },
-    });
-  }
-
-  async #caused(
-    write: object,
-    runId: string | null,
-    commit: (taken: object) => unknown
-  ): Promise<void> {
-    const events = ownedEvents<Fact>(Reflect.get(write, "events"));
-    const noted: string[] = [];
-    if (runId !== null) {
-      for (const { id } of events ?? []) {
-        if (!this.#causes.has(id)) {
-          this.#causes.set(id, runId);
-          noted.push(id);
-        }
-      }
-    }
-    try {
-      await commit(withEvents(write, events));
-    } finally {
-      for (const id of noted) {
-        this.#causes.delete(id);
-      }
-    }
-  }
-
-  #wake(): void {
-    // biome-ignore lint/suspicious/noUnnecessaryConditions: Biome narrows the field to its initial value; a wake under way sets it.
-    if (this.#waking) {
-      return;
-    }
-    this.#waking = true;
-    setTimeout(() => {
-      this.#waking = false;
-      this.#listeners.emit();
-    }, 0);
-  }
 }
 
-function withEvents(
-  write: object,
-  events: readonly Fact[] | undefined
-): object {
-  const own = Reflect.getOwnPropertyDescriptor(write, "events");
-  if (own !== undefined && !own.configurable && own.writable === false) {
-    return write;
-  }
-  return new Proxy(write, {
-    get: (target, property, receiver) =>
-      property === "events" ? events : Reflect.get(target, property, receiver),
-  });
-}
-
-export class DatabaseChangeLog implements ChangeLog {
-  readonly #database: StoreDatabase;
+export class DatabaseDeliveryStore implements DeliveryStore {
+  readonly #db: StoreDatabase;
   readonly #scope: string;
   readonly #owner: string;
 
-  constructor(database: StoreDatabase, scope: string, owner: string) {
-    this.#database = database;
+  constructor(db: StoreDatabase, scope: string, owner: string) {
+    this.#db = db;
     this.#scope = scope;
     this.#owner = owner;
   }
 
-  compact(bound: CompactionBound): Promise<CompactionStep> {
-    return this.#database.transaction(async (transaction) => {
-      for (const key of bound.registered) {
-        await transaction
-          .update(marblesObservers)
-          .set({ seenAt: bound.now })
-          .where(this.#where(key));
-      }
-      const head = await counterOf(transaction, this.#scope);
-      const [lowest] = await transaction
-        .select({ position: min(marblesObservers.position) })
-        .from(marblesObservers)
-        .where(
-          and(
-            eq(marblesObservers.scope, this.#scope),
-            gte(marblesObservers.seenAt, bound.seenSince)
-          )
-        );
-      const floor = Math.min(head.position, lowest?.position ?? head.position);
-      const window = Math.min(
-        floor,
-        head.compacted + (bound.limit ?? COMPACTION_STEP)
-      );
-      const [young] = await transaction
-        .select({ position: min(marblesChanges.position) })
-        .from(marblesChanges)
-        .where(
-          and(
-            eq(marblesChanges.scope, this.#scope),
-            gt(marblesChanges.position, head.compacted),
-            lte(marblesChanges.position, window),
-            gte(marblesChanges.recordedAt, bound.before)
-          )
-        );
-      const youngest = young?.position ?? null;
-      const through = youngest === null ? window : youngest - 1;
-      if (through <= head.compacted) {
-        return { done: true, removed: 0 };
-      }
-      const removed = await transaction
-        .delete(marblesChanges)
-        .where(
-          and(
-            eq(marblesChanges.scope, this.#scope),
-            gt(marblesChanges.position, head.compacted),
-            lte(marblesChanges.position, through)
-          )
-        );
-      await transaction
-        .insert(marblesChangeLogs)
-        .values({
-          compacted: through,
-          position: head.position,
-          scope: this.#scope,
-        })
-        .onConflictDoUpdate({
-          set: { compacted: through },
-          target: marblesChangeLogs.scope,
-        });
-      return {
-        done: through < window || window === floor,
-        removed: (removed as { readonly rowsAffected: number }).rowsAffected,
-      };
-    });
-  }
-
-  declare(key: ObserverKey, now: number): Promise<ObserverState> {
-    return this.#database.transaction(async (transaction) => {
-      const head = await counterOf(transaction, this.#scope);
-      await transaction
-        .insert(marblesObservers)
-        .values({ ...this.#key(key), position: head.position, seenAt: now })
-        .onConflictDoUpdate({
-          set: { seenAt: now },
-          target: [
-            marblesObservers.scope,
-            marblesObservers.source,
-            marblesObservers.name,
-          ],
-        });
-      const [row] = await transaction
-        .select()
-        .from(marblesObservers)
-        .where(this.#where(key));
+  addReceiver(
+    target: DeliveryTarget,
+    receiver: string,
+    now: number
+  ): Promise<boolean> {
+    let wake = false;
+    return this.#asHolder(false, async (tx) => {
+      const row = (
+        await tx.select().from(marblesDeliveries).where(deliveryWhere(target))
+      ).at(0);
       if (row === undefined) {
-        throw new Error(`observer ${key.name} was not filed`);
+        return true;
       }
-      return stateOf(row);
+      const [synced] = await tx
+        .select({ scope: marblesObserverScopes.scope })
+        .from(marblesObserverScopes)
+        .where(eq(marblesObserverScopes.scope, receiver));
+      const persisted = await readObservers(tx, receiver);
+      const observers =
+        persisted.length > 0 || synced !== undefined ? persisted : undefined;
+      const {
+        changed,
+        next,
+        wake: shouldWake,
+      } = applyAddReceiver(
+        row.record as DeliveryRecord,
+        receiver,
+        observers,
+        now
+      );
+      if (changed) {
+        await writeRow(tx, row, next);
+        wake = shouldWake;
+      }
+      return true;
+    }).then((claimed) => {
+      if (claimed && wake) {
+        wakeScope(this.#db, receiver);
+      }
+      return claimed;
     });
   }
 
-  async fail(key: ObserverKey, failure: ObserverFailure): Promise<boolean> {
-    const written = await this.#database
-      .update(marblesObservers)
-      .set({
-        failures: sql`${marblesObservers.failures} + 1`,
-        lastError: failure.error,
-        retryAt: failure.retryAt,
-        seenAt: failure.now,
-        stuckSince: failure.stuckSince,
-      })
-      .where(and(this.#where(key), this.#holds()))
-      .returning({ name: marblesObservers.name });
-    return written.length > 0;
+  claimNext(key: ObserverKey, now: number): Promise<ClaimResult> {
+    return this.#asHolder<ClaimResult>({ kind: "unclaimed" }, async (tx) => {
+      const entry = entryFrom(this.#scope, key.name);
+      const ready = (
+        await tx
+          .select()
+          .from(marblesDeliveries)
+          .where(
+            and(
+              eq(marblesDeliveries.source, key.source),
+              isNull(marblesDeliveries.failedAt),
+              sql`exists (select 1 ${entry} and (json_extract(o.value, '$.status') = 'pending' or (json_extract(o.value, '$.status') = 'retry' and json_extract(o.value, '$.retryAt') <= ${now})))`
+            )
+          )
+          .orderBy(asc(marblesDeliveries.recordedAt), asc(sql`rowid`))
+          .limit(1)
+      ).at(0);
+      if (ready !== undefined) {
+        const record = ready.record as DeliveryRecord;
+        const claimed = applyClaim(record, this.#scope, key.name);
+        if (claimed !== undefined) {
+          await tx
+            .update(marblesDeliveries)
+            .set({ record: claimed.next })
+            .where(deliveryWhere(ready));
+          return {
+            attempts: claimed.attempts,
+            event: structuredClone(record.event),
+            id: record.id,
+            kind: "claimed",
+            scope: record.event.scope,
+          };
+        }
+      }
+      const [retry] = await tx
+        .select({
+          nextRetryAt: sql<
+            number | null
+          >`min((select json_extract(o.value, '$.retryAt') ${entry} and json_extract(o.value, '$.status') = 'retry'))`,
+        })
+        .from(marblesDeliveries)
+        .where(
+          and(
+            eq(marblesDeliveries.source, key.source),
+            isNull(marblesDeliveries.failedAt)
+          )
+        );
+      return { kind: "idle", nextRetryAt: retry?.nextRetryAt ?? null };
+    });
   }
 
-  async unstick(key: ObserverKey): Promise<boolean> {
-    const written = await this.#database
-      .update(marblesObservers)
-      .set({ stuckSince: null })
-      .where(and(this.#where(key), this.#holds()))
-      .returning({ name: marblesObservers.name });
-    return written.length > 0;
+  async failed(): Promise<readonly FailedDelivery[]> {
+    return summarizeDeliveryStatus(
+      [],
+      await readScopeDeliveries(this.#db, this.#scope),
+      this.#scope
+    ).failedDeliveries;
   }
 
-  async head(): Promise<number> {
-    return (await counterOf(this.#database, this.#scope)).position;
+  observers(): Promise<readonly PersistedObserver[]> {
+    return readObservers(this.#db, this.#scope);
   }
 
-  async move(key: ObserverKey, move: ObserverMove): Promise<MoveOutcome> {
-    const compacted = sql<number>`coalesce((select ${marblesChangeLogs.compacted} from ${marblesChangeLogs} where ${marblesChangeLogs.scope} = ${this.#scope}), 0)`;
-    const last = move.handed ? move.to - 1 : move.to;
-    const through = sql<number>`min(${compacted}, ${last})`;
-    const passesGap = sql`${through} > ${move.from}`;
-    const [moved] = await this.#database
-      .update(marblesObservers)
-      .set({
-        failures: 0,
-        lastError: null,
-        missedFrom: sql`case when ${passesGap} then ${move.from + 1} else ${marblesObservers.missedFrom} end`,
-        missedThrough: sql`case when ${passesGap} then ${through} else ${marblesObservers.missedThrough} end`,
-        position: move.to,
-        retryAt: null,
-        seenAt: move.now,
-      })
+  pruneFailed(before: number, now?: number): Promise<number> {
+    return this.#db.transaction(async (tx) => {
+      const res = await tx
+        .delete(marblesDeliveries)
+        .where(
+          and(
+            eq(marblesDeliveries.scope, this.#scope),
+            isNotNull(marblesDeliveries.failedAt),
+            lte(marblesDeliveries.failedAt, before)
+          )
+        );
+      let removed = (res as { readonly rowsAffected: number }).rowsAffected;
+      const pending = await tx
+        .select()
+        .from(marblesDeliveries)
+        .where(
+          and(
+            isNull(marblesDeliveries.failedAt),
+            or(
+              eq(marblesDeliveries.scope, this.#scope),
+              receiverIs(this.#scope)
+            ),
+            sql`exists (select 1 from json_each(${marblesDeliveries.record}, '$.receivedAt') where value <= ${before})`
+          )
+        );
+      for (const row of pending) {
+        const pruned = pruneExpiredReceivers(
+          row.record as DeliveryRecord,
+          before,
+          now,
+          row.scope === this.#scope ? undefined : this.#scope
+        );
+        if (pruned.changed) {
+          await writeRow(tx, row, pruned.next);
+          removed += 1;
+        }
+      }
+      return removed;
+    });
+  }
+
+  recordOutcome(
+    key: ObserverKey,
+    target: DeliveryTarget,
+    outcome: OutcomeInput,
+    now: number
+  ): Promise<boolean> {
+    return this.#asHolder(false, async (tx) => {
+      const row = (
+        await tx.select().from(marblesDeliveries).where(deliveryWhere(target))
+      ).at(0);
+      if (row !== undefined) {
+        const res = applyOutcome(
+          row.record as DeliveryRecord,
+          this.#scope,
+          key.name,
+          outcome,
+          now
+        );
+        if (res.changed) {
+          await writeRow(tx, row, res.next);
+        }
+      }
+      return true;
+    });
+  }
+
+  releaseClaim(
+    key: ObserverKey,
+    target: DeliveryTarget,
+    attempts: number,
+    now: number
+  ): Promise<boolean> {
+    return this.#asHolder(false, async (tx) => {
+      const row = (
+        await tx.select().from(marblesDeliveries).where(deliveryWhere(target))
+      ).at(0);
+      if (row !== undefined) {
+        const res = applyReleaseClaim(
+          row.record as DeliveryRecord,
+          this.#scope,
+          key.name,
+          attempts,
+          now
+        );
+        if (res.changed) {
+          await tx
+            .update(marblesDeliveries)
+            .set({ record: res.next })
+            .where(deliveryWhere(row));
+        }
+      }
+      return true;
+    });
+  }
+
+  syncObservers(
+    declared: readonly ObserverDeclaration[],
+    now: number
+  ): Promise<boolean> {
+    return this.#asHolder(false, async (tx) => {
+      const removedBySource = removedObservers(
+        await readObservers(tx, this.#scope),
+        declared
+      );
+      await tx
+        .delete(marblesObservers)
+        .where(eq(marblesObservers.scope, this.#scope));
+      const rows = declared.map((o) => ({
+        name: o.name,
+        scope: this.#scope,
+        source: o.source,
+        types: o.types === null ? null : [...o.types],
+      }));
+      for (const batch of batches(rows)) {
+        await tx.insert(marblesObservers).values(batch);
+      }
+      await tx
+        .insert(marblesObserverScopes)
+        .values({ scope: this.#scope, syncedAt: now })
+        .onConflictDoUpdate({
+          set: { syncedAt: now },
+          target: marblesObserverScopes.scope,
+        });
+      await this.#reconcileActive(tx, removedBySource, declared, now);
+      return true;
+    });
+  }
+
+  async #reconcileActive(
+    tx: Tx,
+    removedBySource: ReadonlyMap<string, ReadonlySet<string>>,
+    declared: readonly ObserverDeclaration[],
+    now: number
+  ): Promise<void> {
+    const active = await tx
+      .select()
+      .from(marblesDeliveries)
       .where(
         and(
-          this.#where(key),
-          eq(marblesObservers.position, move.from),
-          this.#holds()
+          isNull(marblesDeliveries.failedAt),
+          receiverIs(this.#scope),
+          notAcceptedBy(this.#scope)
         )
-      )
-      .returning({
-        gap: sql<number>`${passesGap}`,
-        missedFrom: marblesObservers.missedFrom,
-        missedThrough: marblesObservers.missedThrough,
-      });
-    if (moved === undefined) {
-      return (await this.#holding(this.#database))
-        ? { kind: "elsewhere" }
-        : { kind: "unclaimed" };
+      );
+    for (const row of active) {
+      const { changed, next } = reconcileDelivery(
+        row.record as DeliveryRecord,
+        this.#scope,
+        removedBySource.get(row.source),
+        now,
+        declared
+      );
+      if (changed) {
+        await writeRow(tx, row, next);
+      }
     }
-    return {
-      kind: "moved",
-      missed:
-        moved.gap && moved.missedFrom !== null && moved.missedThrough !== null
-          ? { from: moved.missedFrom, through: moved.missedThrough }
-          : null,
-    };
   }
 
-  observers(): Promise<readonly ObserverState[]> {
-    return readObservers(this.#database, this.#scope);
-  }
-
-  async read(query: ChangeQuery): Promise<readonly LoggedChange[]> {
-    const rows = await changesAfter(this.#database, this.#scope, query);
-    return rows.map((row) => ({
-      fact: row.payload as Fact,
-      position: row.position,
-      runId: row.runId,
-      source: row.source,
-    }));
-  }
-
-  #holds() {
-    return sql`exists (select 1 from ${marblesDeliveryClaims} where ${marblesDeliveryClaims.scope} = ${this.#scope} and ${marblesDeliveryClaims.ownerId} = ${this.#owner})`;
-  }
-
-  async #holding(database: Pick<StoreDatabase, "select">): Promise<boolean> {
-    const [row] = await database
-      .select({ ownerId: marblesDeliveryClaims.ownerId })
-      .from(marblesDeliveryClaims)
-      .where(eq(marblesDeliveryClaims.scope, this.#scope));
-    return row?.ownerId === this.#owner;
-  }
-
-  #key(key: ObserverKey) {
-    return { name: key.name, scope: this.#scope, source: key.source };
-  }
-
-  #where(key: ObserverKey) {
-    return and(
-      eq(marblesObservers.scope, this.#scope),
-      eq(marblesObservers.source, key.source),
-      eq(marblesObservers.name, key.name)
-    );
+  #asHolder<T>(unclaimed: T, work: (tx: Tx) => Promise<T>): Promise<T> {
+    return this.#db.transaction(async (tx) => {
+      const [row] = await tx
+        .select({ ownerId: marblesDeliveryClaims.ownerId })
+        .from(marblesDeliveryClaims)
+        .where(eq(marblesDeliveryClaims.scope, this.#scope));
+      return row?.ownerId === this.#owner ? work(tx) : unclaimed;
+    });
   }
 }
 
-export function changesAfter(
-  database: Pick<StoreDatabase, "select">,
-  scope: string,
-  query: ChangeQuery
-) {
-  return database
-    .select({
-      payload: marblesChanges.payload,
-      position: marblesChanges.position,
-      runId: marblesChanges.runId,
-      source: marblesChanges.source,
-    })
-    .from(marblesChanges)
-    .where(
-      and(
-        eq(marblesChanges.scope, scope),
-        eq(marblesChanges.source, query.source),
-        gt(marblesChanges.position, query.after),
-        query.types === undefined
-          ? undefined
-          : inList(marblesChanges.type, query.types)
-      )
-    )
-    .orderBy(asc(marblesChanges.position))
-    .limit(query.limit ?? CHANGE_BATCH);
-}
+const writeRow = (
+  tx: Pick<StoreDatabase, "delete" | "update">,
+  target: DeliveryTarget,
+  next: DeliveryRecord | null
+) =>
+  next === null
+    ? tx.delete(marblesDeliveries).where(deliveryWhere(target))
+    : tx
+        .update(marblesDeliveries)
+        .set({ failedAt: next.failedAt, record: next })
+        .where(deliveryWhere(target));
 
-export async function counterOf(
-  database: Pick<StoreDatabase, "select">,
+const readObservers = (
+  db: Pick<StoreDatabase, "select">,
   scope: string
-): Promise<{ readonly compacted: number; readonly position: number }> {
-  const [row] = await database
-    .select({
-      compacted: marblesChangeLogs.compacted,
-      position: marblesChangeLogs.position,
-    })
-    .from(marblesChangeLogs)
-    .where(eq(marblesChangeLogs.scope, scope));
-  return row ?? { compacted: 0, position: 0 };
-}
-
-export async function readObservers(
-  database: Pick<StoreDatabase, "select">,
-  scope: string
-): Promise<readonly ObserverState[]> {
-  const rows = await database
+): Promise<readonly PersistedObserver[]> =>
+  db
     .select()
     .from(marblesObservers)
     .where(eq(marblesObservers.scope, scope))
     .orderBy(asc(marblesObservers.source), asc(marblesObservers.name));
-  return rows.map(stateOf);
-}
 
-function stateOf(row: typeof marblesObservers.$inferSelect): ObserverState {
-  return {
-    failures: row.failures,
-    lastError: row.lastError,
-    missed:
-      row.missedFrom === null || row.missedThrough === null
-        ? null
-        : { from: row.missedFrom, through: row.missedThrough },
-    name: row.name,
-    position: row.position,
-    retryAt: row.retryAt,
-    source: row.source,
-    stuckSince: row.stuckSince,
-  };
+const readScopeDeliveries = async (
+  db: Pick<StoreDatabase, "select">,
+  scope: string
+): Promise<readonly DeliveryRecord[]> =>
+  (
+    await db
+      .select({ record: marblesDeliveries.record })
+      .from(marblesDeliveries)
+      .where(receiverIs(scope))
+  ).map((r) => r.record as DeliveryRecord);
+
+export async function readObserverStatus(
+  database: Pick<StoreDatabase, "select">,
+  scope: string
+): Promise<{
+  readonly failedDeliveries: readonly FailedDelivery[];
+  readonly observers: readonly ObserverSummary[];
+}> {
+  const [observers, records] = await Promise.all([
+    readObservers(database, scope),
+    readScopeDeliveries(database, scope),
+  ]);
+  return summarizeDeliveryStatus(observers, records, scope);
 }

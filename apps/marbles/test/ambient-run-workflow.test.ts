@@ -162,10 +162,10 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
 
     const onTask = observe(
       tasks,
-      async (fact) => {
+      async (event) => {
         const activeInObserver = run.active;
         const idInObserver = run.id;
-        const inner = await durable(`obs-${fact.id}`, () => ({
+        const inner = await durable(`obs-${event.id}`, () => ({
           active: run.active,
           id: run.id,
         }));
@@ -174,7 +174,7 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
           activeInObserver,
           durableRunId: inner.id,
           idInObserver,
-          type: fact.type,
+          type: event.type,
         });
       },
       { name: "onTask" }
@@ -182,8 +182,8 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
 
     const onRun = observe(
       run,
-      (fact) => {
-        observedRuns.push(`${fact.type}:${fact.runId}`);
+      (event) => {
+        observedRuns.push(`${event.type}:${event.data.runId}`);
       },
       { name: "onRun", types: ["run.completed"] }
     );

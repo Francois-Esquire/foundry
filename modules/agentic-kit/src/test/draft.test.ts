@@ -1,4 +1,3 @@
-import { describe, expect, it } from "vitest";
 import {
   answered,
   createArtifactEntryClient,
@@ -11,8 +10,9 @@ import {
   reloaded,
   safeRelativePath,
   takeTheirs,
-} from "../draft/index";
-import { GatewayRelayError } from "../view/gateway";
+} from "@foundry/agentic-kit/draft";
+import { GatewayRelayError } from "@foundry/agentic-kit/view";
+import { describe, expect, it } from "vitest";
 import { createFakeGateway } from "./helpers/gateway";
 
 const toBase64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
@@ -403,5 +403,53 @@ describe("Draft state, ArtifactEntryClient, request retention, and outcome class
     expect(artifacts.getRetainedRequest("clear-me")).toBeTruthy();
     artifacts.clearRetainedRequest("clear-me");
     expect(artifacts.getRetainedRequest("clear-me")).toBeUndefined();
+  });
+  it("rejects stalled and incorrectly offset chunks and propagates consumer watch errors", async () => {
+    const fake = createFakeGateway();
+    const artifacts = createArtifactEntryClient(fake.client);
+    for (const chunk of [
+      { data: "", next: 0, offset: 0 },
+      { data: btoa("x"), next: null, offset: 1 },
+    ]) {
+      let calls = 0;
+      fake.handlers.read = () => {
+        calls += 1;
+        if (calls > 2) {
+          throw new Error("Read did not terminate");
+        }
+        return { bytes: 1, digest: "d1", mime: "text/plain", ...chunk };
+      };
+      await expect(artifacts.readAll({ binding: "b1" })).rejects.toMatchObject({
+        code: "provider-failure",
+      });
+      expect(calls).toBe(1);
+    }
+    const stream = fake.queueWatchStream();
+    const failure = new Error("Editor update failed");
+    const seen: unknown[] = [];
+    const done = artifacts.watch(
+      { binding: "b1" },
+      null,
+      (event) => {
+        seen.push(event);
+        if (event.kind === "change") {
+          throw failure;
+        }
+      },
+      {
+        reconnectDelay: () => {
+          throw new Error("Consumer error triggered reconnect");
+        },
+        signal: new AbortController().signal,
+      }
+    );
+    const update = {
+      contentId: "c2",
+      entry: { digest: "d2" },
+      kind: "change",
+    } as const;
+    stream.push(update);
+    await expect(done).rejects.toBe(failure);
+    expect(seen).toEqual([update]);
   });
 });

@@ -40,11 +40,12 @@ blocked or stale work is refused atomically.
 
 ```ts
 interface Task {
-  id: TaskId; // "tk-" + 8 hex chars unless the caller supplies one
+  id: TaskId; // globally unique across scopes ("tk-" + 8 hex chars unless the caller supplies one)
+  scope: string; // owning scope (defaults to DEFAULT_TASK_SCOPE, "default")
   title: string;
   description: string | null;
   status: "open" | "active" | "completed" | "cancelled";
-  parentId: TaskId | null; // hierarchy is a plain parent reference
+  parentId: TaskId | null; // hierarchy is a plain parent reference within the same scope
   path: string; // auto-assigned 6-char zero-padded base-36 segments per level ("000001", "000001000001", ...)
   depth: number; // 0-based tree depth derived from path (path.length / 6 - 1)
   metadata: JsonObject; // host-owned, JSON-safe
@@ -55,6 +56,8 @@ interface Task {
   settledAt: Timestamp | null; // epoch milliseconds; set on complete/cancel, cleared on reopen
 }
 ```
+
+Task IDs are globally unique across all scopes sharing a backing store. Point reads (`get`, `children`, `availability`, `dependencies`, `getWithRelations`) and single-scope writes (`update`, `move`, `delete`, etc.) address tasks by global `id` regardless of which scope owns them, while `list()` and `ready()` stay filtered to the store's own scope. Each `create()` assigns the store's scope, parent/dependency links across scopes are refused, and a single write batch cannot touch tasks in multiple scopes.
 
 A dependency is a separate directed edge: `{ taskId, dependsOnId }`. Self
 links, duplicates, and cycles are refused at write time.
@@ -242,9 +245,9 @@ bug, not a refusal, and throws a plain `RangeError`.
 ## Persistence
 
 `TaskStore` on `@foundry/tasks/store` is the seam: `get(id)`, `list(query?)`,
-`children(parentId)`, `dependenciesOf(ids)`, `listDependencies()`,
+`children(parentId)`, `dependenciesOf(ids)`, `listDependencies(scope?)`,
 `commit(write)`, and optional `transaction(work)`. `list` supports `ids`,
-`parentId`, `status`, and `pathPrefix` (backed by `(scope, path)` in SQLite).
+`scope`, `parentId`, `status`, and `pathPrefix` (backed by `(scope, path)` in SQLite).
 Stores that omit `transaction` are supported for single-writer use;
 multi-writer isolation across separate `Tasks` instances requires a store with
 `transaction` (both `MemoryTaskStore` and `SqliteTaskStore` implement it).
@@ -252,7 +255,7 @@ multi-writer isolation across separate `Tasks` instances requires a store with
 | Path                           | Holds                                                     |
 | ------------------------------ | --------------------------------------------------------- |
 | `@foundry/tasks/store`         | `TaskStore` and the write and snapshot types.             |
-| `@foundry/tasks/store/memory`  | `MemoryTaskStore`, the default `Tasks` uses.              |
+| `@foundry/tasks/store/memory`  | `MemoryTaskStore` (the default `Tasks` uses) and `scopedTaskStore(store, scope, options?)`. |
 | `@foundry/tasks/store/sqlite`  | `SqliteTaskStore`, over a host's Drizzle database.        |
 | `@foundry/tasks/store/tables`  | The Drizzle tables it uses: `tasks`, `taskDependencies`, `taskTables`. |
 | `@foundry/tasks/testing`       | Test helpers, including `describeTaskStore`, the suite every store passes. |

@@ -7,7 +7,7 @@ import { observeCliTurn, toolObserver } from "~/lib/executions/observations";
 type SessionOverrides = Partial<
   Pick<
     HarnessSession,
-    "close" | "detach" | "interrupt" | "stopActivity" | "stream"
+    "close" | "detach" | "generate" | "interrupt" | "stopActivity" | "stream"
   >
 >;
 
@@ -19,7 +19,7 @@ export function wrapSession(
   const detach = overrides.detach ?? session.detach?.bind(session);
   const stopActivity =
     overrides.stopActivity ?? session.stopActivity?.bind(session);
-  const { stream } = overrides;
+  const { generate, stream } = overrides;
   return {
     get activity() {
       return session.activity;
@@ -29,9 +29,11 @@ export function wrapSession(
     },
     ...(close ? { close } : {}),
     ...(detach ? { detach } : {}),
-    generate: stream
-      ? (input, options) => stream(input, options).message
-      : (input, options) => session.generate(input, options),
+    generate:
+      generate ??
+      (stream
+        ? (input, options) => stream(input, options).message
+        : (input, options) => session.generate(input, options)),
     interrupt: overrides.interrupt ?? (() => session.interrupt()),
     get route() {
       return session.route;

@@ -1,6 +1,7 @@
 import { and, asc, eq } from "drizzle-orm";
 import { marblesWorkspaces } from "~/database/tables";
 import type { StoreDatabase } from "~/database/types";
+import { nearestEnclosingWorkspace } from "~/lib/events/paths";
 import type { Workspace, WorkspaceRecord } from "~/state/workspace";
 
 export interface TouchOptions {
@@ -97,4 +98,23 @@ function registered(
   row: typeof marblesWorkspaces.$inferSelect
 ): WorkspaceRecord {
   return { ...row, cwd: row.cwd ?? row.root };
+}
+
+export function parentScopeInDatabase(
+  database: StoreDatabase,
+  root: string,
+  workspaceId: string,
+  options: {
+    readonly acceptWorkspace?: (id: string) => boolean;
+    readonly canonicalize?: (path: string) => string;
+  } = {}
+): () => Promise<string | undefined> {
+  const registry = new WorkspaceRegistry({ ...options, database });
+  const canon = options.canonicalize ?? ((path: string) => path);
+  return async () =>
+    nearestEnclosingWorkspace(
+      canon(root),
+      (await registry.list()).map((w) => ({ id: w.id, root: canon(w.root) })),
+      workspaceId
+    );
 }

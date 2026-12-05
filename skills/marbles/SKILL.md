@@ -277,7 +277,7 @@ export const auditRuns = observe(
   run,
   (event) => {
     if (event.type === "run.completed") {
-      feed.log("completed", event.runId);
+      feed.log("completed", event.data.runId);
     }
   },
   { types: ["run.completed"] }

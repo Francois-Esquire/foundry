@@ -3,6 +3,7 @@ import nodeModule from "node:module";
 import { dirname, extname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { withBunEvaluatingLoad } from "~/authoring/runtime";
+import { realPathOf } from "~/state/workspace";
 
 const MARBLES_ROOT = realpathSync(
   fileURLToPath(
@@ -170,14 +171,6 @@ interface BunRuntimeGlobal {
 let sessionCounter = 0;
 const activeSessions = new Map<number, SessionState>();
 let linkedAdapter: Promise<"node" | "bun"> | undefined;
-
-export function realPathOf(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return path;
-  }
-}
 
 function isInsideMarblesOrNodeModules(file: string): boolean {
   return (

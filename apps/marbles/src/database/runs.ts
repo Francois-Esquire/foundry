@@ -54,7 +54,6 @@ export class DatabaseRunStore implements RunStore {
   open(
     recorded: (runId: string) => RecordedScope | undefined
   ): Promise<QueueStoreService> {
-    const causes = new WeakMap<QueueWrite, string | null>();
     const store = makeSqliteQueueStore({
       database: this.#database,
       onCommit: async (transaction, write) => {
@@ -63,8 +62,7 @@ export class DatabaseRunStore implements RunStore {
         await this.#changes.record(
           transaction,
           RUNS_KEY,
-          runEventsOf(await this.#workflowEvents(transaction, write)),
-          causes.get(write) ?? null
+          runEventsOf(await this.#workflowEvents(transaction, write))
         );
         await removeAnnexes(transaction, this.#scope, deleted);
       },
@@ -74,14 +72,8 @@ export class DatabaseRunStore implements RunStore {
       const gated = gatedQueueStore(store, (call) => this.#call(call));
       return Promise.resolve({
         ...gated,
-        commit: (write: QueueWrite) => {
-          const cause = this.#changes.cause();
-          return Effect.suspend(() => {
-            const owned = ownedQueueWrite(write);
-            causes.set(owned, cause);
-            return gated.commit(owned);
-          });
-        },
+        commit: (write: QueueWrite) =>
+          Effect.suspend(() => gated.commit(ownedQueueWrite(write))),
       });
     });
   }

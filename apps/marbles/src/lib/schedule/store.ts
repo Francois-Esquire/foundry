@@ -13,10 +13,13 @@ import type { Launch } from "~/lib/runs/launch";
 import { storableJson } from "~/lib/shared/json-data";
 
 export interface TriggerStore {
+  clearMonitorFailure(key: string, stage?: MonitorFailureStage): Promise<void>;
   clearPendingLaunch(key: string): Promise<void>;
   close(): Promise<void>;
   forgetMonitor(key: string): Promise<void>;
+  monitorFailures(): Promise<ReadonlyMap<string, MonitorFailure>>;
   monitorState(key: string): Promise<MonitorState | undefined>;
+  saveMonitorFailure(key: string, failure: MonitorFailure): Promise<void>;
   saveMonitorState(key: string, state: MonitorState): Promise<void>;
   schedules(): Promise<ScheduleStoreService>;
 }
@@ -26,22 +29,36 @@ const launchSchema = z.object({
   workflow: z.string(),
 });
 
+export const monitorFailureSchema = z.object({
+  count: z.int().min(1),
+  error: z.string(),
+  since: z.string(),
+  stage: z.enum(["poll", "handler", "launch"]),
+});
+
+export type MonitorFailureStage = z.infer<typeof monitorFailureSchema>["stage"];
+
+export type MonitorFailure = Readonly<z.infer<typeof monitorFailureSchema>>;
+
 export const monitorStateSchema = z.object({
+  failure: monitorFailureSchema.optional(),
   observed: z.record(z.string(), z.unknown()),
   pending: launchSchema.optional(),
 });
 
 export interface MonitorState {
+  readonly failure?: MonitorFailure;
   readonly observed: Readonly<Record<string, unknown>>;
   readonly pending?: Launch;
 }
 
 export function storedMonitorState(
   key: string,
-  { observed, pending }: MonitorState
+  { failure, observed, pending }: MonitorState
 ): MonitorState {
   const at = `monitor ${JSON.stringify(key)}`;
   return monitorStateSchema.parse({
+    ...(failure === undefined ? {} : { failure }),
     observed: storableJson(`${at} observed`, observed),
     ...(pending === undefined
       ? {}
@@ -118,11 +135,30 @@ export class MemoryTriggerStore implements TriggerStore {
     (call) => this.#gate.run(call)
   );
 
+  clearMonitorFailure(key: string, stage?: MonitorFailureStage): Promise<void> {
+    return this.#gate.run(async () => {
+      const state = this.#monitors.get(key);
+      if (
+        state?.failure === undefined ||
+        (stage !== undefined && state.failure.stage !== stage)
+      ) {
+        return;
+      }
+      this.#monitors.set(key, {
+        observed: state.observed,
+        ...(state.pending === undefined ? {} : { pending: state.pending }),
+      });
+    });
+  }
+
   clearPendingLaunch(key: string): Promise<void> {
     return this.#gate.run(async () => {
       const state = this.#monitors.get(key);
       if (state !== undefined) {
-        this.#monitors.set(key, { observed: state.observed });
+        this.#monitors.set(key, {
+          ...(state.failure === undefined ? {} : { failure: state.failure }),
+          observed: state.observed,
+        });
       }
     });
   }
@@ -137,10 +173,36 @@ export class MemoryTriggerStore implements TriggerStore {
     });
   }
 
+  monitorFailures(): Promise<ReadonlyMap<string, MonitorFailure>> {
+    return this.#gate.run(() => {
+      const failures = new Map<string, MonitorFailure>();
+      for (const [key, state] of this.#monitors) {
+        if (state.failure !== undefined) {
+          failures.set(key, structuredClone(state.failure));
+        }
+      }
+      return Promise.resolve(failures);
+    });
+  }
+
   monitorState(key: string): Promise<MonitorState | undefined> {
     return this.#gate.run(() =>
       Promise.resolve(structuredClone(this.#monitors.get(key)))
     );
+  }
+
+  saveMonitorFailure(key: string, failure: MonitorFailure): Promise<void> {
+    return this.#gate.run(async () => {
+      const parsed = monitorFailureSchema.parse(failure);
+      const existing = this.#monitors.get(key);
+      this.#monitors.set(key, {
+        failure: parsed,
+        observed: existing?.observed ?? {},
+        ...(existing?.pending === undefined
+          ? {}
+          : { pending: existing.pending }),
+      });
+    });
   }
 
   saveMonitorState(key: string, state: MonitorState): Promise<void> {

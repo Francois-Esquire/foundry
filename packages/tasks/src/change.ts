@@ -51,6 +51,7 @@ export interface TransitionContext {
   readonly availability?: AvailabilityOptions;
   readonly id?: () => string;
   readonly now: () => Timestamp;
+  readonly scope: string;
 }
 
 export interface TaskGraph {
@@ -96,7 +97,8 @@ export function createTaskGraph(snapshot: TaskSnapshot): TaskGraph {
 
 function allocatePath(
   tasks: ReadonlyMap<TaskId, Task>,
-  parentId: TaskId | null
+  parentId: TaskId | null,
+  scope: string
 ): string {
   let prefix = "";
   if (parentId !== null) {
@@ -109,7 +111,7 @@ function allocatePath(
   const expectedLength = prefix.length + TASK_PATH_SEGMENT_WIDTH;
   let maxSegment = 0;
   for (const candidate of tasks.values()) {
-    if (candidate.parentId !== parentId) {
+    if (candidate.scope !== scope || candidate.parentId !== parentId) {
       continue;
     }
     if (
@@ -192,9 +194,15 @@ function createTask(
     throw new TaskConflictError(`Task ${id} already exists`);
   }
   if (parentId !== null) {
-    requireTaskInGraph(graph, parentId);
+    const parent = requireTaskInGraph(graph, parentId);
+    if (parent.scope !== ctx.scope) {
+      throw new TaskError(
+        "invalid_placement",
+        `Task ${id} cannot be placed under parent ${parent.id} in another scope`
+      );
+    }
   }
-  const path = allocatePath(graph.tasks, parentId);
+  const path = allocatePath(graph.tasks, parentId, ctx.scope);
   const status = input.status ?? "open";
   const title = requireTitle(input.title);
   const metadata = checkedMetadata(input.metadata ?? {});
@@ -209,6 +217,7 @@ function createTask(
     parentId,
     path,
     revision: INITIAL_REVISION,
+    scope: ctx.scope,
     settledAt: isSettled(status) ? now : null,
     status,
     tags,
@@ -307,6 +316,12 @@ function moveTask(
   const current = requireTaskInGraph(graph, id);
   if (parentId !== null) {
     const parent = requireTaskInGraph(graph, parentId);
+    if (parent.scope !== current.scope) {
+      throw new TaskError(
+        "invalid_placement",
+        `Task ${current.id} cannot be placed under parent ${parent.id} in another scope`
+      );
+    }
     if (parent.id === current.id || parent.path.startsWith(current.path)) {
       throw new TaskError(
         "invalid_placement",
@@ -318,7 +333,7 @@ function moveTask(
     const checked = parentId === null ? [current.id] : [current.id, parentId];
     return { graph: withCheckedBaseline(graph, checked), value: current };
   }
-  const newPath = allocatePath(graph.tasks, parentId);
+  const newPath = allocatePath(graph.tasks, parentId, current.scope);
   const oldPath = current.path;
   const now = ctx.now();
   const moved: Task = {
@@ -331,7 +346,7 @@ function moveTask(
   };
   const updatedTasks: Task[] = [moved];
   for (const candidate of graph.tasks.values()) {
-    if (candidate.id === current.id) {
+    if (candidate.id === current.id || candidate.scope !== current.scope) {
       continue;
     }
     if (candidate.path.startsWith(oldPath)) {
@@ -359,6 +374,12 @@ function addDependency(
 ): TransitionResult<TaskDependency> {
   const task = requireTaskInGraph(graph, id);
   const dependsOn = requireTaskInGraph(graph, dependsOnId);
+  if (task.scope !== dependsOn.scope) {
+    throw new TaskError(
+      "invalid_operation",
+      `Task ${task.id} cannot depend on ${dependsOn.id} in another scope`
+    );
+  }
   if (task.id === dependsOn.id) {
     throw new TaskError("cycle", `Task ${task.id} cannot depend on itself`);
   }
@@ -645,6 +666,17 @@ export function applyUpdateBatch(
   }
   let graph = createTaskGraph(snapshot);
   const resultIds: TaskId[] = [];
+  let batchScope: string | undefined;
+  for (const entry of updates) {
+    const target = requireTaskInGraph(graph, taskId(entry.id));
+    if (batchScope !== undefined && target.scope !== batchScope) {
+      throw new TaskError(
+        "invalid_operation",
+        "a write cannot touch tasks in multiple scopes"
+      );
+    }
+    batchScope = target.scope;
+  }
   for (const entry of updates) {
     const { id, ...patch } = entry;
     const targetId = taskId(id);
@@ -755,6 +787,7 @@ function sameTaskDomain(before: Task, after: Task): boolean {
     return true;
   }
   return (
+    before.scope === after.scope &&
     before.title === after.title &&
     before.description === after.description &&
     before.status === after.status &&

@@ -29,13 +29,24 @@ const providerOptionsSchema = z.record(
 const toolEffectLocationSchema = z.enum(["runtime", "host", "executor"]);
 export type ToolEffectLocation = z.infer<typeof toolEffectLocationSchema>;
 
-const harnessActivitySchema = z.object({
+export const harnessActivityStopSchema = z.discriminatedUnion("available", [
+  z.object({ available: z.literal(true) }),
+  z.object({ available: z.literal(false), reason: z.string() }),
+]);
+
+export const harnessActivitySchema = z.object({
   actions: z.array(z.literal("stop")).readonly().optional(),
+  command: z.string().optional(),
+  deadline: epochMs.optional(),
+  endedAt: epochMs.optional(),
   id: recordId,
   kind: z.enum(["subagent", "task", "watch", "schedule"]),
   lifetime: z.enum(["session", "sandbox"]),
   nativeId: z.string().optional(),
   parentId: z.string().optional(),
+  prompt: z.string().optional(),
+  schedule: z.string().optional(),
+  startedAt: epochMs.optional(),
   status: z.enum([
     "running",
     "waiting",
@@ -44,12 +55,13 @@ const harnessActivitySchema = z.object({
     "cancelled",
     "unknown",
   ]),
+  stop: harnessActivityStopSchema.optional(),
   summary: z.string().optional(),
   title: z.string(),
 });
 type HarnessActivity = z.infer<typeof harnessActivitySchema>;
 
-const harnessActivityEventSchema = harnessActivitySchema.extend({
+export const harnessActivityEventSchema = harnessActivitySchema.extend({
   agentId: z.string(),
   harness: z.string(),
   revision: z.int().positive(),
@@ -90,6 +102,8 @@ export type ToolProvenance = z.infer<typeof toolProvenanceSchema>;
 const sessionPartSchema = z.discriminatedUnion("type", [
   z.object({
     event: harnessActivityEventSchema,
+    executionOrder: z.string().optional(),
+    population: z.string().optional(),
     type: z.literal("harness_activity"),
   }),
   z.object({

@@ -115,6 +115,12 @@ export type {
   WorktreePolicy,
 } from "~/lib/definitions/types";
 export { durable } from "~/lib/durable";
+export type {
+  DeliveredEvent,
+  DomainEvent,
+  MarblesEvent,
+  MarblesEventData,
+} from "~/lib/events/source";
 export type { RunQuery, RunView } from "~/lib/managers/runs";
 export type {
   Change,

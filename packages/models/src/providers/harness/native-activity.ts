@@ -1,265 +1,280 @@
-import type { HarnessActivity } from "@foundry/core/agents";
-import { record } from "./payload";
+import {
+  ACTIVITY_ENDED_STOP_REASON,
+  canStopHarnessActivity,
+  classifyActivityExecutionOrder,
+  deriveActivityActions,
+  type HarnessActivity,
+  type HarnessActivityObservationOptions,
+  type HarnessActivityStop,
+  isActivityActiveStatus,
+  isActivityTerminalStatus,
+  isLateActivityUpdate,
+  resolveActivityControls,
+  resolveActivityTimestamps,
+  stopUnavailable,
+} from "@foundry/core/agents";
 import type { DriverRun } from "./tool-report";
 
-type ActivityStatus = HarnessActivity["status"];
+export type ActivityStatus = HarnessActivity["status"];
+export type NativeActivityUpdate = Omit<Partial<HarnessActivity>, "actions">;
 
-const CLAUDE_TASK_STATUS: Record<string, ActivityStatus> = {
-  completed: "complete",
-  failed: "failed",
-  killed: "cancelled",
-  paused: "waiting",
-  pending: "waiting",
-  running: "running",
-  stopped: "cancelled",
-};
+const DEFAULT_CLOSED_REASON = "Harness connection is closed.";
 
-const CODEX_AGENT_STATUS: Record<string, ActivityStatus> = {
-  completed: "complete",
-  errored: "failed",
-  interrupted: "waiting",
-  notFound: "unknown",
-  pendingInit: "waiting",
-  running: "running",
-  shutdown: "cancelled",
-};
+interface CloseState {
+  readonly closed: boolean;
+  readonly closeReason: string;
+  readonly preserveDurableOnClose: boolean;
+}
 
-const CODEX_TURN_STATUS: Record<string, ActivityStatus> = {
-  completed: "complete",
-  failed: "failed",
-  inProgress: "running",
-  interrupted: "waiting",
-};
+function normalizeActivityState(
+  merged: HarnessActivity,
+  update: NativeActivityUpdate,
+  previous: HarnessActivity | undefined,
+  newerExecution: boolean,
+  clock: () => number,
+  closeState: CloseState
+): {
+  readonly actions: HarnessActivity["actions"];
+  readonly endedAt: number | undefined;
+  readonly startedAt: number | undefined;
+  readonly status: ActivityStatus;
+  readonly stop: HarnessActivityStop | undefined;
+} {
+  const status: ActivityStatus =
+    closeState.closed &&
+    isActivityActiveStatus(merged.status) &&
+    !(closeState.preserveDurableOnClose && merged.lifetime === "sandbox")
+      ? "unknown"
+      : merged.status;
+  const { endedAt, startedAt } = resolveActivityTimestamps(
+    { endedAt: update.endedAt, startedAt: update.startedAt, status },
+    previous,
+    newerExecution,
+    clock,
+    { defaultStartedAt: true }
+  );
+  if (closeState.closed) {
+    const stop = stopUnavailable(closeState.closeReason);
+    return {
+      actions: deriveActivityActions(status, stop),
+      endedAt,
+      startedAt,
+      status,
+      stop,
+    };
+  }
+  const { actions, stop } = resolveActivityControls(
+    { actions: undefined, status, stop: update.stop },
+    previous,
+    newerExecution
+  );
+  return { actions, endedAt, startedAt, status, stop };
+}
 
-export type NativeActivities = ReturnType<typeof createNativeActivities>;
+function shouldPublishOnClose(
+  activity: HarnessActivity,
+  keepDurable: boolean
+): boolean {
+  const active = isActivityActiveStatus(activity.status);
+  const stoppable = canStopHarnessActivity(activity);
+  if (keepDurable) {
+    return stoppable || (active && activity.stop === undefined);
+  }
+  return active || stoppable;
+}
+
+function buildActivity(
+  id: string,
+  nativeKey: string,
+  previous: HarnessActivity | undefined,
+  update: NativeActivityUpdate,
+  newerExecution: boolean,
+  clock: () => number,
+  closeState: CloseState
+): HarnessActivity {
+  const merged: HarnessActivity = {
+    id,
+    kind: "task",
+    lifetime: "session",
+    nativeId: nativeKey,
+    status: "unknown",
+    title: "Native task",
+    ...previous,
+    ...update,
+  };
+  const { actions, endedAt, startedAt, status, stop } = normalizeActivityState(
+    merged,
+    update,
+    previous,
+    newerExecution,
+    clock,
+    closeState
+  );
+  const { endedAt: _droppedEndedAt, ...rest } = merged;
+  return {
+    ...rest,
+    ...(actions === undefined ? {} : { actions }),
+    ...(endedAt === undefined ? {} : { endedAt }),
+    ...(startedAt === undefined ? {} : { startedAt }),
+    status,
+    ...(stop === undefined ? {} : { stop }),
+  };
+}
 
 export function createNativeActivities(
   initialRun: DriverRun,
-  generation: string
+  scope: string,
+  clock: () => number = Date.now
 ) {
   let run = initialRun;
   let closed = false;
+  let closeReason = DEFAULT_CLOSED_REASON;
+  let preserveDurableOnClose = false;
   const activities = new Map<string, HarnessActivity>();
-  const id = (nativeId: string) => JSON.stringify([generation, nativeId]);
-  const publish = async (
-    nativeId: string,
-    update: Partial<HarnessActivity>
-  ) => {
-    const activity: HarnessActivity = {
-      id: id(nativeId),
-      kind: "task",
-      lifetime: "session",
-      nativeId,
-      status: "unknown",
-      title: "Native task",
-      ...activities.get(nativeId),
-      ...update,
-    };
-    if (closed) {
-      activity.actions = [];
-      if (activity.status === "running" || activity.status === "waiting") {
-        activity.status = "unknown";
-      }
-    }
-    activities.set(nativeId, activity);
-    await run.onActivity(activity);
-  };
-  const claudeAgentResult = async (data: Record<string, unknown>) => {
-    const output = record(data.tool_response);
+  const executionOrders = new Map<string, string>();
+  const populations = new Map<string, string>();
+  const id = (nativeKey: string) => JSON.stringify([scope, nativeKey]);
+
+  const updateTracking = (
+    nativeKey: string,
+    activity: HarnessActivity,
+    options: HarnessActivityObservationOptions | undefined,
+    previousOrder: string | undefined,
+    newerExecution: boolean
+  ): void => {
+    const incomingOrder = options?.executionOrder;
     if (
-      !["Agent", "Task"].includes(String(data.tool_name)) ||
-      typeof output.agentId !== "string"
+      incomingOrder !== undefined &&
+      (previousOrder === undefined || incomingOrder >= previousOrder)
+    ) {
+      executionOrders.set(nativeKey, incomingOrder);
+    }
+    if (
+      isActivityTerminalStatus(activity.status) ||
+      activity.lifetime === "sandbox"
+    ) {
+      populations.delete(nativeKey);
+      return;
+    }
+    if (options?.population !== undefined) {
+      populations.set(nativeKey, options.population);
+      return;
+    }
+    if (newerExecution) {
+      populations.delete(nativeKey);
+    }
+  };
+
+  const publish = async (
+    nativeKey: string,
+    update: NativeActivityUpdate,
+    options?: HarnessActivityObservationOptions
+  ) => {
+    const previous = activities.get(nativeKey);
+    const previousOrder = executionOrders.get(nativeKey);
+    const order = classifyActivityExecutionOrder(
+      previous,
+      previousOrder,
+      options?.executionOrder,
+      { reopen: options?.reopen }
+    );
+    if (order === "stale") {
+      return;
+    }
+    const nextStatus = update.status ?? previous?.status ?? "unknown";
+    const nextKind = update.kind ?? previous?.kind ?? "task";
+    const newerExecution = order === "newer";
+    if (
+      previous !== undefined &&
+      !newerExecution &&
+      isLateActivityUpdate(previous, nextStatus, nextKind)
     ) {
       return;
     }
-    if (!["completed", "async_launched"].includes(String(output.status))) {
-      return;
-    }
-    await publish(output.agentId, {
-      kind: "subagent",
-      status: output.status === "completed" ? "complete" : "running",
-      ...(output.status === "completed" ? { actions: [] } : {}),
-      ...(typeof output.agentType === "string"
-        ? { title: output.agentType }
-        : {}),
-      ...(typeof data.agent_id === "string"
-        ? { parentId: id(data.agent_id) }
-        : {}),
-    });
+    const activity = buildActivity(
+      id(nativeKey),
+      nativeKey,
+      previous,
+      update,
+      newerExecution,
+      clock,
+      { closed, closeReason, preserveDurableOnClose }
+    );
+    updateTracking(nativeKey, activity, options, previousOrder, newerExecution);
+    activities.set(nativeKey, activity);
+    await run.onActivity(activity, options);
   };
+
   return {
-    async claudeHook(data: Record<string, unknown>) {
-      await this.claudeSchedules(data);
-      if (typeof data.agent_id !== "string") {
-        return;
-      }
-      await publish(data.agent_id, {
-        kind: "subagent",
-        status:
-          data.hook_event_name === "SubagentStart" ? "running" : "unknown",
-        title:
-          typeof data.agent_type === "string" ? data.agent_type : "Subagent",
-      });
-    },
-    async claudeMessage(data: Record<string, unknown>) {
-      if (data.type !== "system" || typeof data.task_id !== "string") {
-        return;
-      }
-      const patch = record(data.patch);
-      if (
-        ![
-          "task_started",
-          "task_progress",
-          "task_notification",
-          "task_updated",
-        ].includes(String(data.subtype))
-      ) {
-        return;
-      }
-      const nativeStatus =
-        data.subtype === "task_updated" ? patch.status : data.status;
-      const description = data.description ?? patch.description;
-      let status = activities.get(data.task_id)?.status ?? "unknown";
-      if (typeof nativeStatus === "string") {
-        status = activityStatus(nativeStatus, CLAUDE_TASK_STATUS);
-      } else if (
-        data.subtype === "task_started" ||
-        data.subtype === "task_progress"
-      ) {
-        status = "running";
-      }
-      await publish(data.task_id, {
-        actions: status === "running" || status === "waiting" ? ["stop"] : [],
-        ...claudeDescription(data.subagent_type, description, data.summary),
-        status,
-      });
-    },
-    async claudeSchedules(data: Record<string, unknown>) {
-      if (!Array.isArray(data.session_crons)) {
-        return;
-      }
-      for (const value of data.session_crons) {
-        const cron = record(value);
-        if (typeof cron.id !== "string" || typeof cron.schedule !== "string") {
-          continue;
-        }
-        await publish(`cron:${cron.id}`, {
-          kind: "schedule",
-          nativeId: cron.id,
-          status: "waiting",
-          summary:
-            cron.recurring === true
-              ? "Recurring native session schedule"
-              : "Native session wakeup",
-          title: cron.schedule,
-        });
-      }
-    },
-    async claudeTool(data: Record<string, unknown>) {
-      await claudeAgentResult(data);
-      const output = record(data.tool_response);
-      const input = record(data.tool_input);
-      if (data.tool_name === "Monitor" && typeof output.taskId === "string") {
-        await publish(output.taskId, {
-          actions: ["stop"],
-          kind: "watch",
-          status: "running",
-          title:
-            typeof input.description === "string"
-              ? input.description
-              : "Native monitor",
-        });
-      }
-      if (data.tool_name === "CronCreate" && typeof output.id === "string") {
-        await publish(`cron:${output.id}`, {
-          kind: "schedule",
-          lifetime: output.durable === true ? "sandbox" : "session",
-          nativeId: output.id,
-          status: "waiting",
-          title:
-            typeof output.humanSchedule === "string"
-              ? output.humanSchedule
-              : "Native schedule",
-        });
-      }
-      if (data.tool_name === "CronDelete" && typeof output.id === "string") {
-        await publish(`cron:${output.id}`, {
-          kind: "schedule",
-          nativeId: output.id,
-          status: "cancelled",
-          title: "Deleted native schedule",
-        });
-      }
-    },
-    async close() {
+    async close(
+      reason = DEFAULT_CLOSED_REASON,
+      options: { readonly preserveDurable?: boolean } = {}
+    ) {
       closed = true;
+      closeReason = reason;
+      preserveDurableOnClose = options.preserveDurable ?? false;
       for (const [nativeKey, activity] of activities) {
-        if (
-          activity.status === "running" ||
-          activity.status === "waiting" ||
-          activity.actions?.length
-        ) {
-          await publish(nativeKey, {
-            actions: [],
-            status:
-              activity.status === "running" || activity.status === "waiting"
-                ? "unknown"
-                : activity.status,
-          });
-        }
-      }
-    },
-    async codexItem(item: Record<string, unknown>) {
-      if (item.type !== "collabAgentToolCall") {
-        return [];
-      }
-      const states = record(item.agentsStates);
-      const receivers = Array.isArray(item.receiverThreadIds)
-        ? item.receiverThreadIds
-        : [];
-      const children = new Set([...receivers, ...Object.keys(states)]);
-      const parentId =
-        item.tool === "spawnAgent" &&
-        typeof item.senderThreadId === "string" &&
-        activities.has(item.senderThreadId)
-          ? id(item.senderThreadId)
-          : undefined;
-      const ids: string[] = [];
-      for (const child of children) {
-        if (typeof child !== "string") {
+        const keepDurable =
+          preserveDurableOnClose && activity.lifetime === "sandbox";
+        if (!shouldPublishOnClose(activity, keepDurable)) {
           continue;
         }
-        const state = record(states[child]);
-        await publish(child, {
-          kind: "subagent",
-          ...(parentId ? { parentId } : {}),
-          ...codexState(state),
-          title: "Codex subagent",
+        const status =
+          keepDurable || !isActivityActiveStatus(activity.status)
+            ? activity.status
+            : "unknown";
+        await publish(nativeKey, {
+          status,
+          stop: stopUnavailable(reason),
         });
-        if (canObserveCodexChild(state.status)) {
-          ids.push(child);
-        }
       }
-      return ids;
     },
-    async codexTurn(threadId: string, status: unknown, controllable = false) {
-      await publish(threadId, {
-        actions: controllable && status === "inProgress" ? ["stop"] : [],
-        kind: "subagent",
-        status: activityStatus(status, CODEX_TURN_STATUS),
-        title: "Codex subagent",
-      });
-    },
+    entries: () => activities.entries(),
+    get: (nativeKey: string) => activities.get(nativeKey),
+    has: (nativeKey: string) => activities.has(nativeKey),
     id,
+    now: clock,
+    publish,
     setRun(value: DriverRun) {
       run = value;
+      closed = false;
+      preserveDurableOnClose = false;
+    },
+    async snapshot(
+      population: string,
+      liveNativeKeys: ReadonlySet<string>
+    ): Promise<void> {
+      await run.onActivitySnapshot?.({
+        liveIds: [...liveNativeKeys].map(id),
+        population,
+      });
+      const now = clock();
+      const stop = stopUnavailable(ACTIVITY_ENDED_STOP_REASON);
+      for (const [nativeKey, activity] of activities) {
+        if (
+          populations.get(nativeKey) !== population ||
+          activity.lifetime === "sandbox" ||
+          isActivityTerminalStatus(activity.status) ||
+          liveNativeKeys.has(nativeKey)
+        ) {
+          continue;
+        }
+        populations.delete(nativeKey);
+        activities.set(nativeKey, {
+          ...activity,
+          actions: deriveActivityActions("complete", stop),
+          endedAt: now,
+          status: "complete",
+          stop,
+        });
+      }
     },
     taskId(activityId: string) {
       if (closed) {
         return;
       }
       for (const activity of activities.values()) {
-        if (activity.id === activityId && activity.actions?.includes("stop")) {
+        if (activity.id === activityId && canStopHarnessActivity(activity)) {
           return activity.nativeId;
         }
       }
@@ -267,43 +282,11 @@ export function createNativeActivities(
   };
 }
 
-function claudeDescription(
-  subagentType: unknown,
-  title: unknown,
-  summary: unknown
-): Partial<HarnessActivity> {
-  const update: Partial<HarnessActivity> = {};
-  if (typeof subagentType === "string") {
-    update.kind = "subagent";
-  }
-  if (typeof title === "string") {
-    update.title = title;
-  }
-  if (typeof summary === "string") {
-    update.summary = summary;
-  }
-  return update;
-}
-
-function canObserveCodexChild(status: unknown): boolean {
-  return (
-    status === undefined || status === "running" || status === "pendingInit"
-  );
-}
-
-function activityStatus(
+export function activityStatus(
   value: unknown,
   statuses: Record<string, ActivityStatus>
 ): ActivityStatus {
   return typeof value === "string" && Object.hasOwn(statuses, value)
     ? (statuses[value] ?? "unknown")
     : "unknown";
-}
-
-function codexState(state: Record<string, unknown>): Partial<HarnessActivity> {
-  return {
-    status: activityStatus(state.status, CODEX_AGENT_STATUS),
-    ...(state.status === "running" ? {} : { actions: [] }),
-    ...(typeof state.message === "string" ? { summary: state.message } : {}),
-  };
 }

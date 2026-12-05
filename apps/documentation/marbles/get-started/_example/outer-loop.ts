@@ -1,13 +1,13 @@
-import { observe, runs, step, tasks, workflow } from "@foundry.sh/marbles";
+import { observe, run, step, tasks } from "@foundry.sh/marbles";
 import { TaskError } from "@foundry.sh/marbles/lib";
 import { z } from "zod";
 
-const checkTask = step("check-task")
+export const checkTask = step("check-task")
   .input(z.object({ task: z.string() }))
-  .do(async ({ input, exec }) => {
-    const tests = await exec(["bun", "test"], { check: false });
-    await tasks.update(input.task, { metadata: { exitCode: tests.exitCode } });
-    await tasks.complete(input.task);
+  .do(async ({ task }) => {
+    const tests = await run.exec(["bun", "test"], { check: false });
+    await tasks.update(task, { metadata: { exitCode: tests.exitCode } });
+    await tasks.complete(task);
     return { exitCode: tests.exitCode };
   });
 
@@ -28,11 +28,12 @@ async function claim(id: string, revision: number): Promise<void> {
   }
 }
 
-observe(tasks, async function dispatchChecks() {
+export const dispatchChecks = observe(tasks, async () => {
   const ready = await tasks.ready({ tags: { all: ["checks"] } });
   for (const task of ready.items) {
     const attempt = Number(task.metadata.attempt ?? 0);
-    await checkTask.enqueue(
+    await run.enqueue(
+      checkTask,
       { task: task.id },
       { key: `check-task:${task.id}:attempt-${attempt}` }
     );
@@ -40,19 +41,19 @@ observe(tasks, async function dispatchChecks() {
   }
 });
 
-observe(
-  workflow,
-  async function flagFailures({ runId }) {
-    const run = await runs.get(runId);
-    const input = run?.input as { task?: string } | undefined;
+export const flagFailures = observe(
+  run,
+  async (event) => {
+    const view = await run.get(event.data.runId);
+    const input = view?.input as { task?: string } | undefined;
     const task = input?.task ? await tasks.get(input.task) : null;
-    if (run?.name !== "check-task" || !task) {
+    if (view?.name !== "check-task" || !task) {
       return;
     }
     await tasks.update(task.id, {
       metadata: {
         attempt: Number(task.metadata.attempt ?? 0) + 1,
-        failure: run.error ?? "failed",
+        failure: view.error ?? "failed",
       },
       tags: ["needs-owner"],
     });

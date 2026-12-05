@@ -7,8 +7,10 @@ import { openHostDatabase } from "~/database/open";
 import { inputFromFields, SchemaError } from "~/lib/definitions/schema";
 import type { Engine } from "~/lib/engine";
 import type { FeedReader } from "~/lib/feed/read";
-import { runStoreEffect } from "~/lib/runs/records";
+import { type RunRecord, runStoreEffect } from "~/lib/runs/records";
+import type { ActivityRecord } from "~/lib/sandbox/activities";
 import { rollSchedule } from "~/lib/schedule";
+import type { MonitorFailure } from "~/lib/schedule/store";
 import type { UsageRecords } from "~/lib/usage";
 import type {
   DispatchInfo,
@@ -25,7 +27,11 @@ import type { Workspace } from "~/state/workspace";
 import { BackgroundRuns } from "~/workspace/background-runs";
 import { Diagnostics, hostOutput } from "~/workspace/diagnostics";
 import { workspaceFeed } from "~/workspace/feed";
-import { liveView, questionOwners } from "~/workspace/live-work";
+import {
+  liveView,
+  mergeActivities,
+  questionOwners,
+} from "~/workspace/live-work";
 import { runSchedulesUntilStopped } from "~/workspace/loop";
 import type { OpenedWorkspace } from "~/workspace/open";
 import {
@@ -69,7 +75,10 @@ export interface WorkspaceHost extends WorkspaceConnection {
 }
 
 export interface GenerationHost extends WorkspaceHost {
-  snapshot(elsewhere?: readonly LiveRun[]): Promise<DashboardSnapshot>;
+  snapshot(
+    elsewhere?: readonly LiveRun[],
+    elsewhereActivities?: readonly ActivityRecord[]
+  ): Promise<DashboardSnapshot>;
 }
 
 class LaunchInputError extends Error {
@@ -340,6 +349,20 @@ async function nextDues(
   return due;
 }
 
+async function monitorFailures(
+  engine: Engine,
+  read: (error?: unknown) => void
+): Promise<ReadonlyMap<string, MonitorFailure>> {
+  try {
+    const failures = await engine.triggers.monitorFailures();
+    read();
+    return failures;
+  } catch (error) {
+    read(error);
+    return new Map();
+  }
+}
+
 function hosted(
   engine: Engine,
   opened: OpenedWorkspace,
@@ -359,6 +382,68 @@ function hosted(
 ): GenerationHost {
   const { catalog, config, configPath, workspace } = opened;
   const { activities, automations } = engine;
+  const seenElsewhereRuns = new Set<string>();
+  const isUnsettledRun = (runStatus: string | undefined): boolean =>
+    runStatus === "running" || runStatus === "queued";
+  const collectExitedElsewhere = (
+    elsewhereIds: ReadonlySet<string>,
+    elsewhereActivities: readonly ActivityRecord[] | undefined
+  ): readonly string[] => {
+    for (const runId of elsewhereIds) {
+      seenElsewhereRuns.add(runId);
+    }
+    for (const activity of elsewhereActivities ?? []) {
+      seenElsewhereRuns.add(activity.source.runId);
+    }
+    const exited: string[] = [];
+    for (const runId of seenElsewhereRuns) {
+      if (!elsewhereIds.has(runId)) {
+        seenElsewhereRuns.delete(runId);
+        exited.push(runId);
+      }
+    }
+    return exited;
+  };
+  const syncSnapshotActivities = async (
+    records: readonly RunRecord[],
+    elsewhere: readonly LiveRun[] | undefined,
+    elsewhereActivities: readonly ActivityRecord[] | undefined
+  ): Promise<void> => {
+    const elsewhereIds = new Set((elsewhere ?? []).map((run) => run.record.id));
+    const exited = collectExitedElsewhere(elsewhereIds, elsewhereActivities);
+    const statusByRunId = new Map(
+      records.map((record) => [record.id, record.status] as const)
+    );
+    const exitedSettled = exited.filter(
+      (runId) => !isUnsettledRun(statusByRunId.get(runId))
+    );
+    if (exitedSettled.length > 0) {
+      await activities.load({ runIds: exitedSettled }, { refresh: true });
+    }
+    const visibleExternal = records.filter(
+      (record) => !(engine.scopes.has(record.id) || elsewhereIds.has(record.id))
+    );
+    const settledRunIds = visibleExternal
+      .filter((record) => !isUnsettledRun(record.status))
+      .map((record) => record.id);
+    if (settledRunIds.length > 0) {
+      await activities.load({ runIds: settledRunIds });
+    }
+    const refreshUnsettled = [
+      ...new Set([
+        ...exited.filter((runId) => isUnsettledRun(statusByRunId.get(runId))),
+        ...visibleExternal
+          .filter((record) => isUnsettledRun(record.status))
+          .map((record) => record.id),
+      ]),
+    ];
+    if (refreshUnsettled.length > 0) {
+      await activities.load(
+        { runIds: refreshUnsettled },
+        { cache: false, refresh: true }
+      );
+    }
+  };
   const tasks = hostTasks(engine);
   const startedAt = Date.now();
   let usageFailure: string | undefined;
@@ -370,6 +455,18 @@ function hosted(
     const line = `[usage] could not be read: ${String(error)}`;
     if (line !== usageFailure) {
       usageFailure = line;
+      diagnostics.add(line, "error");
+    }
+  };
+  let monitorReadFailure: string | undefined;
+  const monitorFailuresRead = (error?: unknown): void => {
+    if (error === undefined) {
+      monitorReadFailure = undefined;
+      return;
+    }
+    const line = `[monitors] failures could not be read: ${String(error)}`;
+    if (line !== monitorReadFailure) {
+      monitorReadFailure = line;
       diagnostics.add(line, "error");
     }
   };
@@ -451,8 +548,21 @@ function hosted(
     },
     config,
     configPath,
-    describe(): Promise<WorkspaceConfig> {
-      return Promise.resolve({
+    async describe(): Promise<WorkspaceConfig> {
+      const failures = await monitorFailures(engine, monitorFailuresRead);
+      const monitors = [...catalog.monitors.values()].map(
+        ({ key, label, source, trigger }) => {
+          const failure = failures.get(key);
+          return {
+            ...(failure === undefined ? {} : { failure }),
+            key,
+            ...(label === undefined ? {} : { label }),
+            source,
+            trigger,
+          };
+        }
+      );
+      return {
         agents: [...catalog.agents.entries()].map(
           ([id, { model, provider }]) => ({
             id,
@@ -461,19 +571,12 @@ function hosted(
           })
         ),
         definitions: dispatches.definitions(),
-        monitors: [...catalog.monitors.values()].map(
-          ({ key, label, source, trigger }) => ({
-            key,
-            ...(label === undefined ? {} : { label }),
-            source,
-            trigger,
-          })
-        ),
+        monitors,
         observers: catalog.observerEntries(),
         root: workspace.root,
         schedules: [...catalog.schedules.values()],
         source: config,
-      });
+      };
     },
     dispatchAgent: (options: DispatchOptions): Promise<DispatchInfo> =>
       dispatches.start(options),
@@ -518,7 +621,7 @@ function hosted(
         signal,
       }),
     setStatus,
-    async snapshot(elsewhere): Promise<DashboardSnapshot> {
+    async snapshot(elsewhere, elsewhereActivities): Promise<DashboardSnapshot> {
       const usage = await readUsage(engine, usageRead);
       const now = Date.now();
       const entries = await feed();
@@ -527,14 +630,21 @@ function hosted(
         engine.scopes,
         elsewhere
       );
+      await syncSnapshotActivities(records, elsewhere, elsewhereActivities);
+      const schedules = await engine.schedules();
+      const failures = await monitorFailures(engine, monitorFailuresRead);
       return dashboardSnapshot(records, {
-        activities: activities.list(),
+        activities: mergeActivities(
+          activities.list(),
+          elsewhereActivities ?? []
+        ),
         automationErrors: await automations.errors(),
         automations: await automations.list(),
         definitions: dispatches.definitions(),
         diagnostics: diagnostics.entries,
         feed: entries,
         live: work,
+        monitorFailures: failures,
         monitors: engine.monitors(),
         nextDue: await nextDues(engine),
         now,
@@ -542,7 +652,7 @@ function hosted(
         questionOwners: await questionOwners(engine.sessions, entries, work),
         queued: engine.executions.list(),
         root: workspace.root,
-        schedules: await engine.schedules(),
+        schedules,
         setupLogs: diagnostics.setupEntries,
         startedAt,
         status: status(),
