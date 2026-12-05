@@ -52,7 +52,15 @@ supply the data:
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { agent, schedule, step, workflow } from "@foundry.sh/marbles";
+import {
+  agent,
+  feed,
+  run,
+  schedule,
+  step,
+  workflow,
+  workspace,
+} from "@foundry.sh/marbles";
 import { z } from "zod";
 
 // What the Figma REST API returns, trimmed to the fields this module reads.
@@ -73,13 +81,13 @@ type FileNodes = {
   >;
 };
 
-async function figma<T>(path: string, signal: AbortSignal): Promise<T> {
+async function figma<T>(path: string): Promise<T> {
   const token = process.env.FIGMA_TOKEN;
   if (!token)
     throw new Error("Set FIGMA_TOKEN to a Figma personal access token");
   const response = await fetch(`https://api.figma.com/v1${path}`, {
     headers: { "X-Figma-Token": token },
-    signal,
+    signal: run.signal,
   });
   if (!response.ok)
     throw new Error(`Figma ${path}: ${response.status} ${response.statusText}`);
@@ -118,35 +126,35 @@ const readSnapshot = (root: string) =>
 const check = step("check")
   .input(z.object({ file: z.string() }))
   .output(checked)
-  .do(async ({ input: { file }, workspaces, signal, log }) => {
-    const { file: meta } = await figma<FileMeta>(`/files/${file}/meta`, signal);
+  .do(async ({ file }) => {
+    const { file: meta } = await figma<FileMeta>(`/files/${file}/meta`);
     const version = meta.version ?? meta.last_touched_at;
-    const snapshot = await readSnapshot(workspaces.current.root);
-    log(meta.name, "version", version, "snapshot", snapshot?.version ?? "none");
+    const snapshot = await readSnapshot(workspace.current.root);
+    feed.log(meta.name, "version", version, "snapshot", snapshot?.version ?? "none");
     return { file, version, changed: version !== snapshot?.version };
   });
 
 const extract = step("extract")
   .input(z.object({ check: checked }))
   .output(extracted)
-  .do(async ({ input: { check }, workspaces, signal, log }) => {
+  .do(async ({ check }) => {
     const { file, version } = check;
     if (!check.changed)
       return { file, version, colors: [], changed: false, digest: "" };
 
-    const { meta } = await figma<FileStyles>(`/files/${file}/styles`, signal);
+    const { meta } = await figma<FileStyles>(`/files/${file}/styles`);
     const fills = meta.styles.filter((style) => style.style_type === "FILL");
     const ids = encodeURIComponent(
       fills.map((style) => style.node_id).join(",")
     );
     const { nodes } = fills.length
-      ? await figma<FileNodes>(`/files/${file}/nodes?ids=${ids}`, signal)
+      ? await figma<FileNodes>(`/files/${file}/nodes?ids=${ids}`)
       : { nodes: {} as FileNodes["nodes"] };
 
     const colors = fills.flatMap((style) => {
       const paint = nodes[style.node_id]?.document.fills?.[0];
       if (paint?.type !== "SOLID" || !paint.color) {
-        log.warn(
+        feed.log.warn(
           "skipping",
           style.name,
           "with a",
@@ -163,12 +171,12 @@ const extract = step("extract")
       .update(JSON.stringify(colors))
       .digest("hex")
       .slice(0, 8);
-    const snapshot = await readSnapshot(workspaces.current.root);
+    const snapshot = await readSnapshot(workspace.current.root);
     const changed = JSON.stringify(colors) !== JSON.stringify(snapshot?.colors);
     return { file, version, colors, changed, digest };
   });
 
-const designer = agent({
+export const designer = agent({
   prompt:
     "You keep this repository's design tokens in step with Figma. Change only color tokens. " +
     "Do not rename tokens the palette does not mention.",
@@ -177,11 +185,11 @@ const designer = agent({
 const propose = step("propose")
   .input(z.object({ palette: extracted }))
   .output(z.string())
-  .do(async ({ input: { palette }, agents, workspaces, report }) => {
+  .do(async ({ palette }) => {
     if (!palette.changed) return "unchanged";
 
     const branch = `design/palette-${palette.digest}`;
-    const { git } = workspaces.current;
+    const { git } = workspace.current;
     if (await git.hasBranch(branch)) return `already proposed on ${branch}`;
 
     const { file, version, colors } = palette;
@@ -195,7 +203,7 @@ const propose = step("propose")
           `${JSON.stringify({ file, version, colors }, null, 2)}\n`
         );
 
-        const session = await agents.session(designer);
+        const session = await designer.session();
         return session.generate(
           `${SNAPSHOT} now holds the color styles published in Figma. ` +
             "Update this repository's color tokens to match, wherever they live. " +
@@ -205,18 +213,20 @@ const propose = step("propose")
       }
     );
 
-    report.result({ title: `Palette ${palette.digest}`, body: reply.text });
+    feed.result({ title: `Palette ${palette.digest}`, body: reply.text });
     return branch;
   });
 
-const designSync = workflow("design-sync")
+export const designSync = workflow("design-sync")
   .input(z.object({ file: z.string() }))
-  .do(({ input: { file } }) =>
+  .do(({ file }) =>
     propose({ palette: extract({ check: check({}, { file }) }) })
   );
 
 // The key from the library file's URL.
-schedule(designSync({}, { file: "your-file-key" })).every("1h");
+export const hourlySync = schedule(
+  designSync({}, { file: "your-file-key" })
+).every("1h");
 ```
 
 </details>
@@ -225,32 +235,30 @@ schedule(designSync({}, { file: "your-file-key" })).every("1h");
 
 Set the file key in the schedule before starting the dashboard. Replace
 `YOUR_FILE_KEY` in the one-shot command as well. For persistent setup, set
-the token in the environment the Marbles process starts with; see
-[environment](/marbles/reference/project#environment).
+the token in the environment the Marbles daemon starts with; see
+[environment](/marbles/reference/operations/project#environment).
 
-If a Marbles process is already running, run `marbles daemon stop` after exporting
+If a Marbles daemon is already running, run `marbles stop` after exporting
 the token below, before running `marbles list` or opening the dashboard.
-The next process starts with the updated environment; attaching to an
-existing process does not update its variables.
+The next daemon starts with the updated environment; attaching to an
+existing daemon does not update its variables.
 
 ```sh
 export FIGMA_TOKEN=figd_…
 marbles list
-marbles run design-sync --input '{"file":"YOUR_FILE_KEY"}' --dry-run
+marbles trigger design-sync --input '{"file":"YOUR_FILE_KEY"}'
 marbles
 ```
 
-Under `--dry-run` the Figma requests are real; the worktree's Git commands
-and the agent turn are echoed, so you can see the palette and the prompt
-without a branch or a pull request. The raw snapshot file write still happens
-in a temporary directory. Drop `--dry-run` to propose for real, then inspect
-the returned branch and its pull request. Verify the actual token changes
-and the palette snapshot before merging.
+Run it first on a test repository or with a `run.ask.approval` step before
+pushing so you can inspect the generated palette diff and commit before opening
+a pull request. Verify the actual token changes and the palette snapshot before
+merging.
 
-`report.result(...)` posts the agent's explanation to the Feed. This sample
+`feed.result(...)` posts the agent's explanation to the Feed. This sample
 keeps the palette snapshot in Git rather than declaring an output artifact.
 To retain additional screenshots or review evidence, use
-[`report.artifact(...)`](/marbles/concepts/workspaces-and-artifacts#choose-an-output)
+[`feed.artifact(...)`](/marbles/core/runtime/feed)
 with saved files and a readable Feed body.
 
 ## How the pieces fit
@@ -318,4 +326,4 @@ according to its [rate-limit guidance](https://developers.figma.com/docs/rest-ap
 an hourly cadence is not a quota guarantee. This example throws on a failed
 request and tries again on a later scheduled tick while Marbles is running. Set `FIGMA_TOKEN`
 in the environment the Marbles process starts with; see
-[environment](/marbles/reference/project#environment).
+[environment](/marbles/reference/operations/project#environment).

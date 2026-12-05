@@ -1,0 +1,246 @@
+---
+title: Embedding the engine
+description: Host Marbles in a Bun application with explicit dependencies and lifecycle ownership.
+---
+
+Embed `Engine` from `@foundry.sh/marbles/lib` when a Bun application needs to
+launch and inspect Marbles work. The host supplies configured package
+instances, registers definitions, and owns startup and shutdown.
+
+Marbles connects those instances to step contexts, the Feed, approvals,
+and run execution. The [package map](/marbles/reference/embedding/libraries) explains
+what each library provides.
+
+## Create and run an engine
+
+This example counts files with in-memory stores and no agent provider or
+sandbox runtime:
+
+```ts
+import { step, workspace } from "@foundry.sh/marbles";
+import {
+  Artifacts,
+  Engine,
+  MemoryArtifactStore,
+  MemorySessionStore,
+  Models,
+} from "@foundry.sh/marbles/lib";
+
+const engine = new Engine({
+  models: new Models(),
+  sessions: new MemorySessionStore(),
+  // Called at the first sandbox; `createContainers` over your runtime.
+  containers: () => Promise.reject(new Error("no sandbox runtime here")),
+  artifacts: new Artifacts({ store: new MemoryArtifactStore() }),
+  root: process.cwd(),
+  workspaceId: "my-app",
+  // Add a state directory to persist run records and tasks. Configure
+  // persistent session and artifact stores separately; these two are in memory.
+  askable: false, // true when something in this process can answer `ask`
+});
+
+engine.define(
+  step("inventory").do(
+    async () => (await workspace.current.files()).length
+  )
+);
+
+try {
+  await engine.start();
+  const count = await engine.run<number>("inventory", {});
+  console.log({ count });
+} finally {
+  await engine.stop();
+  await engine.dispose();
+}
+```
+
+`models`, `sessions`, `containers`, and `artifacts` are required. `workspaces`
+is optional: without it the engine builds a workspace system over the local
+filesystem, watched, whose `git()` layer runs git as the `git` option says. A
+host that brings its own `Workspaces` builds its `git()` layer with the
+same options it passes as `git`. The engine hands the instances back
+(`engine.models`, `engine.sessions`, `engine.workspaces.system`,
+`engine.sandboxes.containers()`) and closes them in `dispose()`.
+`engine.triggers` is the store it keeps trigger state in,
+`engine.executions` its Execution Runs (`subscribe` is async: its snapshot
+is read from the store), and `engine.scopes` is a read-only view of the
+runs in flight: each run's `RunScope` by run id.
+
+## Launch without waiting
+
+For background work in a long-lived host, `launch` returns the run ID and a
+result promise after dispatch, rather than waiting for execution to finish:
+
+```ts
+const launched = await engine.launch<number>("inventory", {});
+console.log({ runId: launched.id });
+const count = await launched.result;
+```
+
+`run(name, input)` and `execute(definition, input)` wait for the result
+instead. Register a definition with `define` to launch it by name.
+`launch(name, input, { idempotencyKey })` (or `{ source }`) starts at most one run per key.
+An authored `enqueue(input, { key })`, `step.enqueue(name, input, { key })`,
+and `marbles trigger <name> --async --key <k>` derive a shared `idempotencyKey` from the definition
+name and key (without setting `source`). This entry's `LaunchOptions` is not
+`@foundry.sh/marbles`' `EnqueueOptions`, which holds only `key`. The
+[MCP tools](/marbles/reference/mcp#tools) use `launch` for workflows and one
+registered agent-dispatch step, exposing the handle's `id` as `id` for both.
+
+The host must keep the engine alive while work executes, handle a rejected
+result promise, and stop/dispose the engine on shutdown. A persisted engine
+writes the [run output journal](/marbles/reference/operations/state#run-output) while
+work runs; that output is separate from the run's recovery snapshot.
+
+## Use resources directly
+
+This excerpt assumes the `engine` above and configured model and
+container providers. The managers a step body gets as `agents`, `workspaces`, `sandboxes`, and
+`artifacts` are on the engine too, with the same methods, and work without a
+run and before `start()`:
+
+```ts
+import { agent, artifact } from "@foundry.sh/marbles";
+
+const reviewer = agent({ prompt: "Review the diff." });
+const report = artifact({ name: "review", type: "text/markdown" });
+
+const repo = await engine.workspaces.load({ path: "/path/to/repo" });
+const session = await engine.agents.session(reviewer, { cwd: repo.root });
+const reply = await session.generate("Review this.");
+const box = await engine.sandboxes.start({ image: "oven/bun:1-slim" });
+const version = await engine.artifacts.write(report, {
+  "report.md": reply.text,
+});
+```
+
+Inside a step these calls are tied to the step: they replay to the same
+session, sandbox, or version, stop when the step is cancelled, and close when
+the run settles. On the engine there is no step, so each call is new, a
+sandbox is yours to close, and whatever is still open closes on `dispose()`.
+`engine.sandboxes.containerOf(box)` returns the container behind a sandbox
+the engine opened.
+
+## Register work
+
+The engine owns its registry:
+
+- `engine.define(definition)` adds a named step or workflow. The authoring
+  words return exactly that, so `engine.define(step("x").do(...))` works.
+- `engine.schedule(record)` registers a schedule; it does not start a clock.
+- `engine.monitor({ key, source, trigger, handler })` registers a monitor
+  for a host to drive.
+- `engine.definition(name)` returns the named step or workflow the engine
+  registered, or `undefined`. It leaves out monitors, whose handlers are
+  registered as definitions too. `step.enqueue(name)` and
+  `workflow.enqueue(name)` look names up through it.
+- `engine.definitions()` and `engine.monitors()` read it back;
+  `await engine.schedules()` reads the schedules with the triggers agents
+  created, read afresh, so one another process created or removed is in or
+  out.
+
+Importing a `.foundry/marbles/inspect.ts` does not fill an engine you built. The module's
+own collection is private to the CLI, which copies it into the engine it
+builds. A host that wants a module's definitions exports them from the module
+and defines them.
+
+## Host settings
+
+| Option | Responsibility |
+| --- | --- |
+| `print` | Receives engine status and body log lines. |
+| `home` | Selects the directory for shared skills. |
+| `git` | Chooses the Git runner, such as one that echoes commands. |
+| `worktrees` | Sets the default checkout directory, otherwise `Engine.worktreesFor(state)`. |
+| `dry` | Runs sandbox agent requests in the host process. |
+| `pools` | Pool limits as `{ [DEFAULT_POOL]: 4, review: { limit: 2 } }`. `DEFAULT_POOL` is `"default"`. Limits are positive integers or `Infinity`. Raw engines default to limit 1; hosted engines default to 4. |
+| `runs` | Keeps workflow Runs and what each run's scope recorded. |
+| `executionStore` | Keeps every run's Execution Run, its observations, and what pruning removed. |
+| `triggers` | Keeps each schedule's cursor and occurrences and each monitor's state. |
+| `automationStore` | Keeps the triggers agents create. |
+| `usageStore` | Keeps each agent turn's usage fact. |
+
+Each store is in memory when it is omitted (`MemoryRunStore`,
+`MemoryExecutionStore`, `MemoryTriggerStore`, `MemoryAutomationStore`,
+`MemoryUsageStore`, all exported). The `Engine` the package publishes keeps
+each one it is not handed in the [Marbles database](/marbles/reference/operations/state)
+when `state` is set, over one handle it closes on `dispose`. `records`, the
+workspace's tasks, is described [below](#tasks).
+
+## Persistence and durability
+
+[Workflows](https://github.com/Francois-Esquire/foundry/blob/main/packages/workflows/README.md)
+provides the orchestrator and step execution. Marbles adds run-owned
+sessions, resources, and the saved ledger used when a suspended run replays.
+The [durability contract](/marbles/concepts/durability) still applies when
+you embed the engine; the library's broader recovery APIs do not change
+Marbles' recovery rules.
+
+The example above deliberately keeps everything in memory. Supplying
+`state` enables run persistence, the default persistent trigger store, and
+[persistent tasks](#tasks);
+provide a persistent session store and artifact store with durable bytes
+separately. Persisting run records alone cannot retain agent transcripts
+or report files. Set `askable: true` only when the host can present and
+answer questions. Define the same named work before `start()` so suspended
+runs can resume.
+
+## Tasks
+
+The engine's `taskStore` holds the workspace's tasks, which `observe`
+handlers receive the changes of. With `state` set and no `records`, the
+`Engine` from `@foundry.sh/marbles/lib`
+keeps them in a Marbles database, opened at the first task call and
+closed by `dispose()`:
+
+- When `state` is the directory Marbles itself keeps the workspace at
+  `root` in (`<state root>/<workspace id>`, the id Marbles derives from
+  `root`, and `workspaceId` that id), it is the database of that state
+  root, `<state root>/marbles.db`: the tasks the CLI and the MCP server see
+  for that workspace.
+- Otherwise it is a database of the engine's own, `<state>/marbles.db`.
+
+The database is made and migrated only by a process holding
+`locks/process` beside it: the engine takes it for that moment alone, or
+uses it when this process already holds it (a host that claimed its own
+`state` with `claimProcess`). When another process holds it, the engine
+waits up to five seconds for the database to be current, and its first
+task call fails otherwise. Without `state` the
+tasks are in memory. A `tasks.json` an earlier Marbles left in `state` is
+ignored.
+
+To keep tasks in memory even when `state` is set, pass
+`records: new MemoryWorkspaceRecords({ scope })` (where `scope` is the nonempty
+workspace ID).
+
+Delivery to observers is claimed through the records. Database-backed records
+claim delivery in a transaction on the workspace's row of
+`marbles_delivery_claims`, so only one engine delivers at a time; others wait
+and take over if the holder releases or exits. In-memory records grant every
+claim.
+
+`WorkspaceRecords` is the interface a host implements to keep tasks elsewhere:
+`taskStore`, `deliveries` (including `addReceiver` for `event.propagate()`),
+`watch`, `close`, `claimDelivery`, and `releaseDelivery`. Pass `parentScope` on
+`EngineOptions` to tell delivery how to resolve the nearest enclosing workspace
+ID for `event.propagate()` (the Node host wires this from `marbles_workspaces`
+automatically).
+
+## Package instances
+
+Marbles bundles its Foundry dependencies, so import their classes from
+`@foundry.sh/marbles/lib` so instances match the engine's types:
+
+| Instance | Exports | Underlying library |
+| --- | --- | --- |
+| `models` | `Models` | [Models](https://github.com/Francois-Esquire/foundry/blob/main/packages/models/README.md) |
+| `sessions` | `MemorySessionStore` | [Agents](https://github.com/Francois-Esquire/foundry/blob/main/packages/agents/README.md) |
+| `workspaces` | `Workspaces`, `directory`, `git`, `nodeObserver` | [Workspaces](https://github.com/Francois-Esquire/foundry/blob/main/packages/workspaces/README.md) |
+| `containers` | `createContainers`, `MemoryContainerStore` | [Sandbox](https://github.com/Francois-Esquire/foundry/blob/main/packages/sandbox/README.md) |
+| `artifacts` | `Artifacts`, `MemoryArtifactStore`, `JsonArtifactStore`, `blobFiles` | [Artifacts](https://github.com/Francois-Esquire/foundry/blob/main/packages/artifacts/README.md) |
+| `runs`, `executionStore`, `triggers`, `automationStore`, `usageStore` | `MemoryRunStore`, `MemoryExecutionStore`, `MemoryTriggerStore`, `MemoryAutomationStore`, `MemoryUsageStore` | Marbles' own stores; database-backed when `state` is set. |
+
+Also exported from `@foundry.sh/marbles/lib`: `Catalog`, `collectCatalog`,
+`defineWorkspace`, `moduleSource`, `Tasks`, `MemoryTaskStore`, `TaskError`,
+`CommandError`, and `PromptError`.

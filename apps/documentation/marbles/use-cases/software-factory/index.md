@@ -37,15 +37,15 @@ intake ─▶ task ─▶ factory-change: build ─▶ factory-verify (tests ∥
 | --- | --- | --- |
 | Intake | `tasks.create`, `observe(tasks)`, `.enqueue()` with a key | [Take work in](/marbles/use-cases/software-factory/intake) |
 | Plan and build | `withWorktree`, an agent session | [Plan and build](/marbles/use-cases/software-factory/build) |
-| Parallel verify | A nested `workflow`, `.parallel`, structured output, `report.artifact` | [Verify in parallel](/marbles/use-cases/software-factory/verify) |
-| Human gate and deliver | `ask.approval`, a later step that pushes | [Approve and deliver](/marbles/use-cases/software-factory/deliver) |
-| Revision loop | Task status, metadata, `observe(workflow)`, `runs.get` | [Close the loop](/marbles/use-cases/software-factory/revise) |
+| Parallel verify | A nested `workflow`, `.parallel`, structured output, `feed.artifact` | [Verify in parallel](/marbles/use-cases/software-factory/verify) |
+| Human gate and deliver | `run.ask.approval`, a later step that pushes | [Approve and deliver](/marbles/use-cases/software-factory/deliver) |
+| Revision loop | Task status, metadata, `observe(run)`, `run.get` | [Close the loop](/marbles/use-cases/software-factory/revise) |
 
 The task is the work record. Its description holds the request and
 acceptance criteria. Its metadata holds what the stages learned: attempts,
 the last findings, the reviewer's session reference, and the pull request.
 Each run carries the task id as input, so any run can be traced back to its
-task with `runs.get(id)`.
+task with `run.get(id)`.
 
 ## The files
 
@@ -62,13 +62,14 @@ all:
   _factory/revise.ts  send work back, and flag failed runs
 ```
 
-Names starting with `_` are left out of discovery, so the helpers load only
-through `factory.ts`. Each stage is still a named step or workflow you can
-launch with `marbles run` while you debug it.
+Names starting with `_` are excluded from discovery, so the helpers load only
+through `factory.ts`. Because `factory.ts` re-exports each stage, you can
+trigger `factory-build`, `factory-verify`, or `factory-deliver` directly with
+`marbles trigger` while debugging.
 
 ## Before you start
 
-Complete [the outer loop](/marbles/get-started/outer-loop). The factory
+Complete [Make it automatic](/marbles/get-started/outer-loop). The factory
 needs:
 
 - A Git repository with at least one commit and an `origin` remote.
@@ -77,25 +78,24 @@ needs:
   [provider adapter](/marbles/get-started/installation#install-a-provider-adapter) installed alongside Marbles.
 - Bun and a `bun test` suite. Change the commands in `verify.ts` for
   another toolchain.
-- `zod@4.4.3` in the project, and the current source checkout of Marbles
-  for `.enqueue()` with a key, nested workflows, and `runs`.
+- `zod` and `ai` installed in the project (`ai` supplies `Output.object`).
 
 Work in a repository you can afford to experiment in. The factory pushes
 branches and opens pull requests only after you approve in the dashboard.
 
 A hosted workspace runs up to four runs at once, so four tasks can be on
 the floor together, each with its own agent session. Each build holds an
-agent for up to 30 minutes. To keep fewer going, set the workspace's queue
-once, in any one module:
+agent for up to 30 minutes. To keep fewer going, set the pool limit in
+`.foundry/marbles/index.ts`:
 
 ```ts
-import { queue } from "@foundry.sh/marbles";
+import { defineConfig } from "@foundry.sh/marbles";
 
 export default defineConfig({ pools: { default: 2 } });
 ```
 
-A delivery suspended on its approval does not hold a place in the queue. See
-[how many runs at once](/marbles/concepts/durability#how-many-runs-at-once).
+A delivery suspended on its approval releases its pool slot until resumed. See
+[Concurrency pools](/marbles/core/configuration#concurrency-pools).
 
 ## Where to grow it
 

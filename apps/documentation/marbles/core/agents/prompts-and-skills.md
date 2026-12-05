@@ -1,0 +1,89 @@
+---
+title: Prompts & skills
+description: Compose portable prompts across harnesses with prompt`` and package reusable instructions with skills.
+---
+
+`prompt` and `skills` let you author instructions once and run them cleanly
+across Claude Code, Codex, Pi, and direct API providers.
+
+## Portable prompts (`prompt`)
+
+Use the `prompt` tagged template for an agent's system prompt or any turn
+passed to `.generate(...)` or `.stream(...)`. Interpolate `agent` instances,
+inline skills from `skills.define(...)`, or nested `Prompt` values directly:
+
+```ts
+import { agent, prompt, skills } from "@foundry.sh/marbles";
+
+const reviewChecklist = skills.define({
+  manifest: `---
+name: review-checklist
+description: Check diffs for regressions and missing tests
+---
+List high-severity issues first with file paths.`,
+});
+
+export const security = agent({
+  name: "security-auditor",
+  prompt: "Audit authentication and permission boundaries.",
+});
+
+export const reviewer = agent({
+  name: "reviewer",
+  skills: skills.load().add(reviewChecklist).pick("review-checklist"),
+  prompt: prompt`Follow ${reviewChecklist} and consult ${security} on auth changes.`,
+});
+```
+
+When a session opens and resolves its provider, Marbles renders the prompt in
+that provider's dialect (or semantic prose for direct API providers). Prompts
+compose by nesting (`` prompt`${header}\n\n${body}` ``) and work identically
+inside deferred `agent(() => ...)` definitions.
+
+## Skills (`skills`)
+
+Skills package reusable markdown instructions and companion files that an agent
+can load on demand.
+
+```ts
+import { skills } from "@foundry.sh/marbles";
+
+const inline = skills.define({
+  manifest: `---
+name: review
+description: Review diffs concisely
+---
+Focus on correctness and test gaps.`,
+  files: { "checklist.md": "- Check error handling\n- Check edge cases" },
+});
+
+const reviewing = skills
+  .load()
+  .add("./skills/review/*")
+  .add(inline)
+  .pick("review");
+
+const isolated = skills.none().add(inline);
+```
+
+### Discovery and precedence
+
+- `skills.load()` scans six directories: three in your home folder
+  (`~/.agents/skills`, `~/.claude/skills`, `~/.foundry/skills`) and three in
+  the workspace (`.agents/skills`, `.claude/skills`, `skills/`).
+- Each skill is a direct subdirectory (or symlinked directory) containing a
+  `SKILL.md`.
+- **Precedence.** Workspace copies win over home copies; within each scope,
+  `skills/` (or `.foundry/skills`) wins over `.claude/skills`, which wins over
+  `.agents/skills`.
+- `skills.none()` starts with an empty set so only explicitly added skills are
+  visible.
+- `.add(glob)` adds matching skill folders; `.add(skill)` adds an inline skill
+  from `skills.define(...)` or a `{ manifest, files? }` object.
+- `.pick(...names)` narrows the set to specific skill names. Every method
+  returns a new immutable `SkillSet`.
+
+Skill files are read as bytes: text remains text, and binary companion files
+report their byte size to the agent rather than mangled bytes.
+
+Next: [Models & usage](/marbles/core/agents/models-and-usage).

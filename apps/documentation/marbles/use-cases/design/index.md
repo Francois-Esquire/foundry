@@ -40,12 +40,12 @@ should explain what changed and why.
 
 These chapters describe workflows to author with current Marbles tools.
 The token sync chapter includes a complete integration example. Browser
-resources are on the [roadmap](/marbles/roadmap); the CLI does not yet supply
+resources are on the [roadmap](/marbles/reference/roadmap); the CLI does not yet supply
 a built-in browser primitive or a product design evaluator.
 
 ## Connect design to engineering
 
-Use an [artifact](/marbles/concepts/workspaces-and-artifacts#artifacts-and-the-feed) for the brief,
+Use an [artifact](/marbles/core/artifacts) for the brief,
 prototypes, and review evidence. Use agent sessions for drafting and critique,
 and keep a human approval between the accepted design and implementation.
 Put the approved artifact version in a
