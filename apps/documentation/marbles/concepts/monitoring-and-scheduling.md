@@ -69,8 +69,11 @@ poll again to see a modification. The handler receives added, modified,
 and removed paths with their checksums, relative to the workspace root.
 
 File monitors poll; they do not subscribe to filesystem events. Their
-default cadence is one minute. The stored observation advances only after
-the handler resolves. A throwing handler sees the same change next time.
+default cadence is one minute. When a monitor's handler throws, it is
+retried three times by default (configurable with `.retries(count)`). Only
+once retries are used up is a handler failure recorded; the monitor keeps
+polling with the failure visible in status, and the handler gets a fresh
+set of retries on the next change.
 
 The scan uses [Workspaces](https://github.com/Francois-Esquire/foundry/blob/main/packages/workspaces/README.md)
 for the project's file inventory. Digests identify changes; preserving
@@ -98,9 +101,15 @@ when nothing relevant changed; filter them in the handler, as the
 
 `.request(init)` supplies request options or a function evaluated on every
 poll. A function can read the current token from the environment. Request
-options are not included in the monitor key or stored observation. Network
-errors and `401`/`403` fail the poll; other error statuses are observations
-the handler can inspect. Dry execution still performs monitor I/O.
+options are not included in the monitor key or stored observation. Redirects
+are followed to the final response, `304` counts as no change (not a
+failure), and network errors or any HTTP status outside 2xx and 3xx fail the
+poll, all treated the same way. By default the handler still runs with the
+response on a bad status, while `.strict()` skips the handler on any bad
+status. Failures in the poll, handler, or launch stage are recorded on the
+monitor's state (stage, error, since, and consecutive count): poll failures
+clear on the next good poll, while a handler failure stays visible until a
+later change's handler succeeds. Dry execution still performs monitor I/O.
 
 ## Launch work from a change
 

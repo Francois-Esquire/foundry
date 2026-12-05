@@ -4,7 +4,12 @@ import {
   ScheduleDispatch,
   type Schedule as StoredSchedule,
 } from "@foundry/scheduling";
-import { monitor, run, step } from "@foundry.sh/marbles";
+import {
+  workflow as defineWorkflow,
+  monitor,
+  run,
+  step,
+} from "@foundry.sh/marbles";
 import { Catalog } from "@foundry.sh/marbles/lib";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -357,6 +362,108 @@ describe("the schedule loop", { timeout: 20_000 }, () => {
     expect(shipped).toHaveLength(1);
     expect((await engine.triggers.monitorState(key))?.pending).toBeUndefined();
   }, 30_000);
+
+  it("records a failing monitor launch once per tick and does not re-launch after a post-launch store error", async () => {
+    const submitAndWait = async (
+      target: ScheduleDispatcher,
+      scheduleId: string,
+      idempotencyKey: string
+    ) => {
+      const { jobId } = await Effect.runPromise(
+        Effect.flatMap(ScheduleDispatch, (dispatch) =>
+          dispatch.submit({
+            idempotencyKey,
+            scheduledFor: 1,
+            scheduleId,
+            target: { handler: { name: scheduleId }, input: null },
+          })
+        ).pipe(Effect.provide(target.layer))
+      );
+      const statusOf = Effect.flatMap(ScheduleDispatch, (dispatch) =>
+        dispatch.status(jobId)
+      ).pipe(Effect.provide(target.layer));
+      return await vi.waitFor(
+        async () => {
+          const current = await Effect.runPromise(statusOf);
+          expect(current.kind).toBe("settled");
+          return current;
+        },
+        { interval: 25, timeout: 10_000 }
+      );
+    };
+
+    const root = temporaryDirectory("marbles-disp-monitor-");
+    writeFileSync(join(root, "guide.md"), "one\n");
+    let flakySetups = 0;
+    let shipRuns = 0;
+    const ship = step("ship").do(() => {
+      shipRuns += 1;
+      return "shipped";
+    });
+    const flaky = defineWorkflow("flaky").do(() => {
+      flakySetups += 1;
+      throw new Error("launch boom");
+    });
+    const watchFlaky = monitor("**/*.md")
+      .name("watch-flaky")
+      .do(() => flaky({}));
+    const watchBusy = monitor("**/*.md")
+      .name("watch-busy")
+      .do(() => ship({}));
+    const engine = await startEngine({
+      catalog: Catalog.collect([ship, flaky, watchFlaky, watchBusy]),
+      print: () => undefined,
+      root,
+    });
+    engines.push(engine);
+
+    const originalClear = engine.triggers.clearPendingLaunch.bind(
+      engine.triggers
+    );
+    let failBusyOnce = true;
+    engine.triggers.clearPendingLaunch = async (key) => {
+      if (key === "watch-busy" && failBusyOnce) {
+        failBusyOnce = false;
+        throw new Error("database busy");
+      }
+      await originalClear(key);
+    };
+
+    const lines: string[] = [];
+    const dispatcher = new ScheduleDispatcher(engine, {
+      cancel: new AbortController().signal,
+      print: (line) => lines.push(line),
+    });
+
+    const flakyOutcome = await submitAndWait(
+      dispatcher,
+      "watch-flaky",
+      "watch-flaky:1"
+    );
+    expect(flakyOutcome).toMatchObject({ kind: "settled", outcome: "failed" });
+    expect(flakySetups, "flaky workflow setup called once per tick").toBe(1);
+    expect(
+      await engine.triggers.monitorState("watch-flaky"),
+      "launch failure counted once, pending kept for next tick"
+    ).toMatchObject({
+      failure: { count: 1, error: "launch boom", stage: "launch" },
+      pending: { workflow: "flaky" },
+    });
+
+    const busyOutcome = await submitAndWait(
+      dispatcher,
+      "watch-busy",
+      "watch-busy:1"
+    );
+    expect(busyOutcome).toMatchObject({ kind: "settled", outcome: "failed" });
+    await vi.waitFor(() => expect(shipRuns).toBe(1));
+    await dispatcher.drain();
+    expect(shipRuns, "target workflow launched strictly once").toBe(1);
+    expect(
+      lines.some((line) => line.includes("database busy")),
+      "transient store error logged"
+    ).toBe(true);
+  });
 });
 
 describe("a schedule's registration", () => {

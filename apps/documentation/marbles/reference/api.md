@@ -43,7 +43,7 @@ import {
 | `step` | `step(name?).describe(text).input(s).output(s).config(c).do(fn)` | One piece of work. |
 | `workflow` | `workflow(name?, tree)`, `workflow(name?, () => tree)`, `workflow(name?).input(s).do(fn)` | A named tree of steps and nested workflows. |
 | `schedule` | `schedule(target).at(slot)` or `.every(interval)` | Runs a step or workflow on a clock. |
-| `monitor` | `monitor(source).name?(key).request?(init).every?(interval).do(fn)` | Runs when files or an HTTP response change. |
+| `monitor` | `monitor(source).name?(key).request?(init).strict?().retries?(count).every?(interval).do(fn)` | Runs when files or an HTTP response change. |
 | `defineConfig` | `export default defineConfig({ pools, pool })` | Pool limits and routing for this source file. |
 
 Steps, workflows, and triggers register as modules load. Exports are optional
@@ -720,10 +720,20 @@ monitor("https://tracker.example.com/latest")
 - **`.request(init)`** is for an HTTP source only (a glob throws at load):
   a `RequestInit` without `signal`, or a function returning one, sync or
   async, called at every poll. It is never part of the key, the stored
-  state, `list`, or the feed. A `401` or `403` fails the
-  poll and logs the status and the URL, never what was sent; any other
-  status is a reading, so a move to `404` or `500` is a change. A network
-  error fails the poll and keeps the last state.
+  state, `list`, or the feed. Redirects are followed to the final response,
+  and a `304` means no change, not a failure. Any status outside 2xx and 3xx
+  fails the poll, all treated the same way; by default the handler still
+  runs with the response unless **`.strict()`** is set (HTTP sources only),
+  which skips the handler on any bad status.
+- **`.retries(count)`** sets how many times a throwing monitor handler is
+  retried before recording a failure (default `3`; must be a non-negative
+  integer). Once retries are used up, the handler failure is recorded on the
+  monitor's stored state (`stage`, `error`, `since`, `count`), shown in
+  `marbles status`, the MCP workspace view, and the dashboard trigger row.
+  The monitor keeps polling with the failure visible in status, and the
+  handler gets a fresh set of retries on the next change, clearing the
+  failure when it succeeds. Poll and launch failures are recorded on the
+  same state and cleared on the next good poll or launch.
 - **A handler that returns a locked node starts it**, attributed to the
   monitor: `ship({}, { task })` or `nightly({})`. Return a childless lock of a
   named definition. A bare definition is ignored; `undefined` launches

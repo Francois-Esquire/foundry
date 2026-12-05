@@ -1,3 +1,4 @@
+import { sanitizeTerminalText } from "~/lib/shared/terminal-text";
 import type { StatusReport, WorkspaceStatus } from "~/process/status";
 
 export function workspaceLines(workspace: WorkspaceStatus): string[] {
@@ -11,8 +12,13 @@ export function workspaceLines(workspace: WorkspaceStatus): string[] {
     `artifacts: ${workspace.artifacts}`,
     "schedules",
     ...workspace.schedules.flatMap((schedule) => [
-      `${schedule.name}${schedule.kind === "monitor" ? " monitor" : ""}  [${schedule.running === null ? (schedule.lastStatus ?? "never") : `pid ${schedule.running}`}]`,
+      `${schedule.name}${schedule.kind === "monitor" ? " monitor" : ""}  [${scheduleState(schedule)}]`,
       `  last ${schedule.lastFinish ?? "never"} · next ${schedule.nextDue ?? "unknown"}`,
+      ...(schedule.failure === undefined
+        ? []
+        : [
+            `  ${schedule.failure.stage} failed ×${String(schedule.failure.count)} since ${schedule.failure.since}: ${sanitizeTerminalText(schedule.failure.error)}`,
+          ]),
     ]),
     ...(workspace.schedules.length === 0 ? ["none recorded"] : []),
     `runs (${workspace.runs.total})`,
@@ -30,6 +36,16 @@ export function workspaceLines(workspace: WorkspaceStatus): string[] {
     ...failedDeliveryLines(workspace.failedDeliveries),
     ...recoveryLines(workspace.recovery),
   ];
+}
+
+function scheduleState(schedule: WorkspaceStatus["schedules"][number]): string {
+  if (schedule.running !== null) {
+    return `pid ${schedule.running}`;
+  }
+  if (schedule.failure !== undefined) {
+    return `failing ×${String(schedule.failure.count)}`;
+  }
+  return schedule.lastStatus ?? "never";
 }
 
 function observerLines(observers: WorkspaceStatus["observers"]): string[] {

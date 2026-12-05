@@ -12,6 +12,7 @@ import type { ActivityRecord } from "~/lib/sandbox/activities";
 import { describeTrigger, nextDue } from "~/lib/schedule";
 import type { MonitorSpec } from "~/lib/schedule/monitor";
 import { describeMonitor } from "~/lib/schedule/monitor";
+import type { MonitorFailure } from "~/lib/schedule/store";
 import type { Schedule } from "~/lib/schedule/triggers";
 import type { RunUsageFact, UsageRecords } from "~/lib/usage";
 import type {
@@ -345,6 +346,7 @@ export interface SnapshotOptions {
   readonly diagnostics?: readonly LogEntry[];
   readonly feed?: readonly FeedEntrySnapshot[];
   readonly live?: ReadonlyMap<string, readonly LiveWork[]>;
+  readonly monitorFailures?: ReadonlyMap<string, MonitorFailure>;
   readonly monitors: ReadonlyMap<string, { readonly source: MonitorSpec }>;
   readonly nextDue?: ReadonlyMap<string, number | null>;
   readonly now?: number;
@@ -358,6 +360,13 @@ export interface SnapshotOptions {
   readonly status: string;
   readonly usage?: UsageRecords;
   readonly workspaceId?: string;
+}
+
+function monitorFailureOf(
+  schedule: Schedule,
+  failures: ReadonlyMap<string, MonitorFailure> | undefined
+): MonitorFailure | undefined {
+  return schedule.kind === "monitor" ? failures?.get(schedule.key) : undefined;
 }
 
 export function dashboardSnapshot(
@@ -436,9 +445,10 @@ export function dashboardSnapshot(
     const active = sorted.some(
       (run) => run.extensions.triggerId === schedule.key && isActive(run.status)
     );
+    const failure = monitorFailureOf(schedule, options.monitorFailures);
     let status: TriggerSnapshot["status"] =
       schedule.kind === "monitor" ? "watching" : "waiting";
-    if (latest?.status === "failed") {
+    if (latest?.status === "failed" || failure !== undefined) {
       status = "failed";
     }
     if (active) {
@@ -463,6 +473,7 @@ export function dashboardSnapshot(
       description: automation
         ? `${automation.workflow} · ${automation.source ? "change monitor" : "schedule"} · persists across sessions`
         : description(schedule, options.monitors.get(schedule.key)?.source),
+      ...(failure === undefined ? {} : { failure }),
       id: schedule.key,
       kind: schedule.kind,
       name: schedule.label,

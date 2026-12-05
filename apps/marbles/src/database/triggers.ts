@@ -1,8 +1,13 @@
 import type { ProcessIdentity } from "@foundry/lib/process-identity";
-import type { JobOutcome, Occurrence } from "@foundry/scheduling";
+import type {
+  JobOutcome,
+  Occurrence,
+  ScheduleCursor,
+  Schedule as StoredSchedule,
+} from "@foundry/scheduling";
 import type { ScheduleStoreService } from "@foundry/scheduling/store";
 import { makeSqliteScheduleStore } from "@foundry/scheduling/store/sqlite";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { asBusy } from "~/database/busy";
 import { readExecution } from "~/database/executions";
 import { marblesMonitorStates } from "~/database/tables";
@@ -13,9 +18,15 @@ import { PORTABLE_OWNER_LIVENESS } from "~/lib/recovery/liveness";
 import { runStoreEffect } from "~/lib/runs/records";
 import { outcomeOf, scheduledTarget } from "~/lib/schedule";
 import { refusedAt } from "~/lib/schedule/dispatch";
-import type { MonitorState, TriggerStore } from "~/lib/schedule/store";
+import type {
+  MonitorFailure,
+  MonitorFailureStage,
+  MonitorState,
+  TriggerStore,
+} from "~/lib/schedule/store";
 import {
   gatedScheduleStore,
+  monitorFailureSchema,
   monitorStateSchema,
   storedMonitorState,
 } from "~/lib/schedule/store";
@@ -43,6 +54,22 @@ export class DatabaseTriggerStore implements TriggerStore {
     );
   }
 
+  clearMonitorFailure(key: string, stage?: MonitorFailureStage): Promise<void> {
+    return this.#call(async () => {
+      const match =
+        stage === undefined
+          ? this.#monitorKey(key)
+          : and(
+              this.#monitorKey(key),
+              sql`json_valid(${marblesMonitorStates.failure}) and json_extract(${marblesMonitorStates.failure}, '$.stage') = ${stage}`
+            );
+      await this.#database
+        .update(marblesMonitorStates)
+        .set({ failure: null })
+        .where(match);
+    });
+  }
+
   clearPendingLaunch(key: string): Promise<void> {
     return this.#call(async () => {
       await this.#database
@@ -64,10 +91,36 @@ export class DatabaseTriggerStore implements TriggerStore {
     });
   }
 
+  monitorFailures(): Promise<ReadonlyMap<string, MonitorFailure>> {
+    return this.#call(async () => {
+      const rows = await this.#database
+        .select({
+          failure: marblesMonitorStates.failure,
+          key: marblesMonitorStates.key,
+        })
+        .from(marblesMonitorStates)
+        .where(
+          and(
+            eq(marblesMonitorStates.scope, this.#scope),
+            isNotNull(marblesMonitorStates.failure)
+          )
+        );
+      const failures = new Map<string, MonitorFailure>();
+      for (const row of rows) {
+        const parsed = parsedMonitorFailure(row.failure);
+        if (parsed !== undefined) {
+          failures.set(row.key, parsed);
+        }
+      }
+      return failures;
+    });
+  }
+
   monitorState(key: string): Promise<MonitorState | undefined> {
     return this.#call(async () => {
       const [row] = await this.#database
         .select({
+          failure: marblesMonitorStates.failure,
           observed: marblesMonitorStates.observed,
           pending: marblesMonitorStates.pending,
         })
@@ -77,10 +130,30 @@ export class DatabaseTriggerStore implements TriggerStore {
     });
   }
 
+  saveMonitorFailure(key: string, failure: MonitorFailure): Promise<void> {
+    return this.#call(async () => {
+      const parsed = monitorFailureSchema.parse(failure);
+      await this.#database
+        .insert(marblesMonitorStates)
+        .values({
+          failure: parsed,
+          key,
+          observed: {},
+          pending: null,
+          scope: this.#scope,
+        })
+        .onConflictDoUpdate({
+          set: { failure: parsed },
+          target: [marblesMonitorStates.scope, marblesMonitorStates.key],
+        });
+    });
+  }
+
   saveMonitorState(key: string, state: MonitorState): Promise<void> {
     return this.#call(async () => {
-      const { observed, pending } = storedMonitorState(key, state);
+      const { failure, observed, pending } = storedMonitorState(key, state);
       const values = {
+        failure: failure ?? null,
         observed,
         pending:
           pending === undefined
@@ -115,23 +188,36 @@ export class DatabaseTriggerStore implements TriggerStore {
 
 type MonitorRow = Pick<
   typeof marblesMonitorStates.$inferSelect,
-  "observed" | "pending"
+  "failure" | "observed" | "pending"
 >;
 
+function parsedMonitorFailure(raw: unknown): MonitorFailure | undefined {
+  if (raw === null || raw === undefined) {
+    return undefined;
+  }
+  const parsed = monitorFailureSchema.safeParse(raw);
+  return parsed.success ? parsed.data : undefined;
+}
+
 function monitorStateOf(row: MonitorRow): MonitorState {
+  const failure = parsedMonitorFailure(row.failure);
   const { observed, pending } = monitorStateSchema.parse({
     observed: row.observed,
     ...(row.pending === null ? {} : { pending: row.pending }),
   });
-  return pending === undefined
-    ? { observed }
-    : {
-        observed,
-        pending: { input: pending.input, workflow: pending.workflow },
-      };
+  return {
+    ...(failure === undefined ? {} : { failure }),
+    observed,
+    ...(pending === undefined
+      ? {}
+      : {
+          pending: { input: pending.input, workflow: pending.workflow },
+        }),
+  };
 }
 
 export interface ScheduleSnapshot {
+  readonly failure?: MonitorFailure;
   readonly key: string;
   readonly kind: "schedule" | "monitor";
   readonly label: string;
@@ -201,6 +287,66 @@ async function latestOutcomeOf(
       };
 }
 
+async function monitorStatesForScope(
+  database: StoreDatabase,
+  scope: string
+): Promise<{
+  readonly failures: ReadonlyMap<string, MonitorFailure>;
+  readonly pending: ReadonlyMap<string, string>;
+}> {
+  const monitors = await database
+    .select({
+      failure: marblesMonitorStates.failure,
+      key: marblesMonitorStates.key,
+      pending: marblesMonitorStates.pending,
+    })
+    .from(marblesMonitorStates)
+    .where(eq(marblesMonitorStates.scope, scope));
+  const pending = new Map(
+    monitors.flatMap((row) =>
+      row.pending === null ? [] : [[row.key, row.pending.workflow] as const]
+    )
+  );
+  const failures = new Map(
+    monitors.flatMap((row) => {
+      const parsed = parsedMonitorFailure(row.failure);
+      return parsed === undefined ? [] : [[row.key, parsed] as const];
+    })
+  );
+  return { failures, pending };
+}
+
+function snapshotOfSchedule(
+  schedule: Awaited<
+    ReturnType<typeof runStoreEffect<readonly StoredSchedule[]>>
+  >[number],
+  latest: LatestOutcome,
+  cursor: ScheduleCursor | undefined,
+  monitors: {
+    readonly failures: ReadonlyMap<string, MonitorFailure>;
+    readonly pending: ReadonlyMap<string, string>;
+  }
+): ScheduleSnapshot {
+  const target = scheduledTarget(schedule.target);
+  const kind = target?.kind ?? "schedule";
+  const settled = cursor?.lastSettledAt;
+  const nextDueAt = cursor?.nextDueAt ?? null;
+  const launch =
+    kind === "monitor" ? monitors.pending.get(schedule.id) : undefined;
+  const failure =
+    kind === "monitor" ? monitors.failures.get(schedule.id) : undefined;
+  return {
+    ...(failure === undefined ? {} : { failure }),
+    key: schedule.id,
+    kind,
+    label: target?.label ?? schedule.id,
+    ...(settled === undefined ? {} : { lastSettledAt: isoOf(settled) }),
+    ...latest,
+    ...(nextDueAt === null ? {} : { nextDue: isoOf(nextDueAt) }),
+    ...(launch === undefined ? {} : { pending: launch }),
+  };
+}
+
 export function storedSchedules(
   database: StoreDatabase,
   scope: string,
@@ -211,22 +357,9 @@ export function storedSchedules(
     const schedules = [...(await runStoreEffect(store.listSchedules))].sort(
       (a, b) => a.id.localeCompare(b.id)
     );
-    const monitors = await database
-      .select({
-        key: marblesMonitorStates.key,
-        pending: marblesMonitorStates.pending,
-      })
-      .from(marblesMonitorStates)
-      .where(eq(marblesMonitorStates.scope, scope));
-    const pending = new Map(
-      monitors.flatMap((row) =>
-        row.pending === null ? [] : [[row.key, row.pending.workflow] as const]
-      )
-    );
+    const monitors = await monitorStatesForScope(database, scope);
     const stored: ScheduleSnapshot[] = [];
     for (const schedule of schedules) {
-      const target = scheduledTarget(schedule.target);
-      const kind = target?.kind ?? "schedule";
       const cursor = await runStoreEffect(store.getCursor(schedule.id));
       const occurrences = await runStoreEffect(
         store.listOccurrences({ scheduleId: schedule.id })
@@ -237,18 +370,7 @@ export function storedSchedules(
         occurrences.filter((each) => each.state.kind !== "skipped").at(-1),
         liveness
       );
-      const settled = cursor?.lastSettledAt;
-      const nextDueAt = cursor?.nextDueAt ?? null;
-      const launch = kind === "monitor" ? pending.get(schedule.id) : undefined;
-      stored.push({
-        key: schedule.id,
-        kind,
-        label: target?.label ?? schedule.id,
-        ...(settled === undefined ? {} : { lastSettledAt: isoOf(settled) }),
-        ...latest,
-        ...(nextDueAt === null ? {} : { nextDue: isoOf(nextDueAt) }),
-        ...(launch === undefined ? {} : { pending: launch }),
-      });
+      stored.push(snapshotOfSchedule(schedule, latest, cursor, monitors));
     }
     return stored;
   });

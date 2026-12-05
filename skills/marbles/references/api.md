@@ -344,21 +344,24 @@ export const periodic = schedule(deploy({}, { env: "staging" })).every("30m");
 ### `monitor`
 
 ```ts
-// File glob monitor (relative to workspace root)
+// File glob monitor (relative to workspace root; .retries(n) defaults to 3)
 export const docsWatch = monitor("docs/**/*.md")
   .name("docs-watch") // one word, used with `marbles trigger docs-watch`
+  .retries(3)         // handler retries before recording failure (default 3)
   .every("5m")        // default "1m"
   .do(({ files }) => {
     if (files?.modified.length) return release(); // returning a childless locked node launches it
   });
 
-// HTTP monitor (fires when response hash or non-2xx status changes)
+// HTTP monitor (redirects followed; 304 is no change; statuses outside 2xx/3xx fail the poll; .strict() skips the handler on bad status)
 export const apiWatch = monitor("https://status.example.com/health")
   .name("api-health")
   .request(async () => ({ headers: { Authorization: `Bearer ${process.env.TOKEN}` } }))
+  .strict() // omit .strict() if .do() should still inspect 4xx/5xx responses
+  .retries(3)
   .every("5m")
   .do(({ change, response }) => {
-    if (change.kind === "http" && response?.status !== 200) {
+    if (change.kind === "http" && response?.ok) {
       return deploy({}, { env: "staging" });
     }
   });

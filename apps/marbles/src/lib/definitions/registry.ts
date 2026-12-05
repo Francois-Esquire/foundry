@@ -20,7 +20,9 @@ export interface MonitorRecord {
   readonly key: string;
   readonly label?: string;
   readonly request?: MonitorRequest;
+  readonly retries?: number;
   readonly source: MonitorSpec;
+  readonly strict?: boolean;
   readonly trigger: Trigger;
 }
 
@@ -91,13 +93,15 @@ export class Registry {
   }
 
   monitor(record: MonitorRecord): void {
-    const { handler, key, request, source, trigger } = record;
+    const { handler, key, request, retries, source, strict, trigger } = record;
     if (this.#schedules.has(key)) {
       throw new Error(`schedule "${key}" already registered`);
     }
     this.define({
       fn: detector(key, source, handlerResponse(key, handler), {
         ...(request === undefined ? {} : { request }),
+        ...(retries === undefined ? {} : { retries }),
+        ...(strict === undefined ? {} : { strict }),
       }),
       kind: "step",
       name: key,

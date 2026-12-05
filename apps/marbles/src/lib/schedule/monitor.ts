@@ -1,5 +1,6 @@
 import { globToRegExp } from "@foundry/lib/glob";
 import { canonicalizeJson } from "@foundry/lib/json";
+import { isSuspendSignal } from "@foundry/workflows/executable";
 import { z } from "zod";
 import type { StepFn } from "~/lib/definitions";
 import { isLockedNode } from "~/lib/definitions";
@@ -10,7 +11,12 @@ import type { WorkspaceCatalogue } from "~/lib/managers/workspaces";
 import type { Launch } from "~/lib/runs/launch";
 import { launchTarget } from "~/lib/runs/launch";
 import { current } from "~/lib/runs/scope";
-import type { MonitorState, TriggerStore } from "~/lib/schedule/store";
+import type {
+  MonitorFailure,
+  MonitorFailureStage,
+  MonitorState,
+  TriggerStore,
+} from "~/lib/schedule/store";
 import { storedMonitorState } from "~/lib/schedule/store";
 import { sha256HexSync } from "~/lib/shared/hash";
 import { isRecord, jsonData, storableJson } from "~/lib/shared/json-data";
@@ -83,18 +89,67 @@ export type MonitorRequest =
   | MonitorRequestInit
   | (() => MonitorRequestInit | Promise<MonitorRequestInit>);
 
+const DEFAULT_HANDLER_RETRIES = 3;
+
 export interface DetectorOptions {
   readonly fetch?: Fetch;
   readonly host?: () => MonitorHost;
   readonly log?: Log;
   readonly request?: MonitorRequest;
+  readonly retries?: number;
   readonly signal?: AbortSignal;
+  readonly strict?: boolean;
 }
 
 interface Observation {
   readonly change: Change | undefined;
-  readonly response?: Response;
+  readonly failure?: Error;
+  readonly response?: () => Response;
   readonly state: Record<string, unknown>;
+}
+
+function handlerRetries(retries: number | undefined): number {
+  if (retries === undefined) {
+    return DEFAULT_HANDLER_RETRIES;
+  }
+  if (!Number.isInteger(retries) || retries < 0) {
+    throw new RangeError("monitor retries must be a non-negative integer");
+  }
+  return retries;
+}
+
+function errorMessage(error: unknown): string {
+  if (error instanceof Error) {
+    return error.message || error.name;
+  }
+  return String(error);
+}
+
+function nextMonitorFailure(
+  previous: MonitorFailure | undefined,
+  stage: MonitorFailureStage,
+  error: unknown
+): MonitorFailure {
+  const continuing = previous?.stage === stage ? previous : undefined;
+  return {
+    count: (continuing?.count ?? 0) + 1,
+    error: errorMessage(error),
+    since: continuing?.since ?? new Date().toISOString(),
+    stage,
+  };
+}
+
+export async function recordMonitorFailure(
+  triggers: TriggerStore,
+  key: string,
+  stage: MonitorFailureStage,
+  error: unknown
+): Promise<void> {
+  const kept = await triggers.monitorState(key);
+  await triggers.saveMonitorFailure(
+    key,
+    nextMonitorFailure(kept?.failure, stage, error)
+  );
 }
 
 function hostOf(key: string, options: DetectorOptions): MonitorHost {
@@ -155,18 +210,133 @@ function observer(
   }
 }
 
+function pollSignal(options: DetectorOptions): AbortSignal | undefined {
+  const runSignal = activeRunSignal();
+  if (options.signal && runSignal) {
+    return AbortSignal.any([options.signal, runSignal]);
+  }
+  return options.signal ?? runSignal ?? undefined;
+}
+
+/**
+ * Failure stage precedence and clearing rules:
+ * - `"poll"`: recorded when polling fails, unless an unrecovered `"handler"`
+ *   failure is already active (so transient poll errors or repeated non-strict
+ *   bad statuses do not mask a failed handler). Cleared by any clean poll.
+ * - `"handler"`: recorded when the handler exhausts retries or returns an
+ *   unstorable launch. Cleared only when a later change's handler succeeds
+ *   (clearing completely on a clean poll, or transitioning to `"poll"` on a
+ *   non-strict bad-status poll).
+ * - `"launch"`: recorded when starting a pending launch fails. Cleared when a
+ *   launch succeeds (`clearMonitorFailure(key, "launch")`) or a later change
+ *   completes cleanly.
+ */
+function nextPollFailure(
+  previous: MonitorFailure | undefined,
+  error: unknown
+): MonitorFailure | undefined {
+  if (previous?.stage === "handler") {
+    return undefined;
+  }
+  return nextMonitorFailure(previous, "poll", error);
+}
+
+async function failPoll(
+  triggers: TriggerStore,
+  key: string,
+  kept: MonitorState | undefined,
+  error: unknown,
+  log?: Log
+): Promise<never> {
+  writeRunLog("info", `[monitor] ${key} poll failed: ${String(error)}`, log);
+  const failure = nextPollFailure(kept?.failure, error);
+  if (failure !== undefined) {
+    await triggers.saveMonitorFailure(key, failure);
+  }
+  throw error;
+}
+
+async function runHandler(
+  respond: MonitorResponse,
+  observed: Observation,
+  signal: AbortSignal | undefined,
+  retries: number,
+  onError: (error: unknown) => Promise<void>
+): Promise<Launch | undefined> {
+  const { change, response } = observed;
+  if (change === undefined) {
+    return undefined;
+  }
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await respond({
+        change,
+        ...(change.kind === "files" ? { files: change } : {}),
+        ...(response === undefined ? {} : { response: response() }),
+      });
+    } catch (error) {
+      if (isSuspendSignal(error)) {
+        throw error;
+      }
+      signal?.throwIfAborted();
+      if (attempt >= retries) {
+        await onError(error);
+        throw error;
+      }
+    }
+  }
+}
+
+async function persistDetection(
+  triggers: TriggerStore,
+  key: string,
+  kept: MonitorState | undefined,
+  seen: Readonly<Record<string, unknown>>,
+  launch: Launch | undefined,
+  failure: Error | undefined,
+  log?: Log
+): Promise<Detection> {
+  const pollFailure =
+    failure === undefined
+      ? undefined
+      : nextMonitorFailure(kept?.failure, "poll", failure);
+  let state: MonitorState;
+  try {
+    state = storedMonitorState(key, {
+      ...(pollFailure === undefined ? {} : { failure: pollFailure }),
+      observed: seen,
+      ...(launch === undefined ? {} : { pending: launch }),
+    });
+  } catch (error) {
+    await triggers.saveMonitorState(key, {
+      failure: nextMonitorFailure(kept?.failure, "handler", error),
+      observed: seen,
+    });
+    throw error;
+  }
+  await triggers.saveMonitorState(key, state);
+  if (failure !== undefined) {
+    writeRunLog(
+      "info",
+      `[monitor] ${key} poll failed: ${String(failure)}`,
+      log
+    );
+    throw failure;
+  }
+  return state.pending === undefined
+    ? { changed: true }
+    : { changed: true, launch: state.pending };
+}
+
 export function detector(
   key: string,
   spec: MonitorSpec,
   respond: MonitorResponse,
   options: DetectorOptions = {}
 ): StepFn<MonitorInput, Detection> {
+  const retries = handlerRetries(options.retries);
   return async () => {
-    const runSignal = activeRunSignal();
-    const signal =
-      options.signal && runSignal
-        ? AbortSignal.any([options.signal, runSignal])
-        : (options.signal ?? runSignal ?? undefined);
+    const signal = pollSignal(options);
     signal?.throwIfAborted();
     const host = hostOf(key, options);
     const triggers = triggersOf(key, host);
@@ -181,43 +351,52 @@ export function detector(
     try {
       observed = await observe(previous, signal);
     } catch (error) {
+      if (isSuspendSignal(error)) {
+        throw error;
+      }
       signal?.throwIfAborted();
-      writeRunLog(
-        "info",
-        `[monitor] ${key} poll failed: ${String(error)}`,
-        options.log
-      );
-      return { changed: false };
+      return await failPoll(triggers, key, kept, error, options.log);
     }
     signal?.throwIfAborted();
     if (observed.change === undefined) {
+      if (observed.failure !== undefined) {
+        return await failPoll(
+          triggers,
+          key,
+          kept,
+          observed.failure,
+          options.log
+        );
+      }
+      if (kept?.failure?.stage === "poll") {
+        await triggers.clearMonitorFailure(key, "poll");
+      }
       return { changed: false };
     }
     const { observed: seen } = storedMonitorState(key, {
       observed: observed.state,
     });
-    const launch = await respond({
-      change: observed.change,
-      ...(observed.change.kind === "files" ? { files: observed.change } : {}),
-      ...(observed.response === undefined
-        ? {}
-        : { response: observed.response }),
-    });
+    const launch = await runHandler(
+      respond,
+      observed,
+      signal,
+      retries,
+      (error) =>
+        triggers.saveMonitorState(key, {
+          failure: nextMonitorFailure(kept?.failure, "handler", error),
+          observed: seen,
+        })
+    );
     signal?.throwIfAborted();
-    let state: MonitorState;
-    try {
-      state = storedMonitorState(key, {
-        observed: seen,
-        ...(launch === undefined ? {} : { pending: launch }),
-      });
-    } catch (error) {
-      await triggers.saveMonitorState(key, { observed: seen });
-      throw error;
-    }
-    await triggers.saveMonitorState(key, state);
-    return state.pending === undefined
-      ? { changed: true }
-      : { changed: true, launch: state.pending };
+    return await persistDetection(
+      triggers,
+      key,
+      kept,
+      seen,
+      launch,
+      observed.failure,
+      options.log
+    );
   };
 }
 
@@ -288,6 +467,13 @@ function bodyOf(bytes: Uint8Array, contentType: string | null): unknown {
   }
 }
 
+function httpStatusError(response: Response, url: string): Error {
+  const status = response.statusText
+    ? `${String(response.status)} ${response.statusText}`
+    : String(response.status);
+  return new Error(`HTTP ${status} from ${url}`);
+}
+
 async function observeHttp(
   spec: { readonly url: string },
   previous: unknown,
@@ -297,13 +483,23 @@ async function observeHttp(
   const { request } = options;
   const init = typeof request === "function" ? await request() : request;
   const response = await (options.fetch ?? fetch)(spec.url, {
+    redirect: "follow",
     ...init,
     signal,
   });
-  if (response.status === 401 || response.status === 403) {
-    throw new Error(
-      `HTTP ${String(response.status)} from ${spec.url}; check the credentials its request sends`
-    );
+  if (response.status === 304) {
+    return {
+      change: undefined,
+      state: isRecord(previous) ? previous : {},
+    };
+  }
+  const failure =
+    response.status >= 200 && response.status < 400
+      ? undefined
+      : httpStatusError(response, spec.url);
+  if (failure !== undefined && options.strict) {
+    await response.body?.cancel().catch(() => undefined);
+    throw failure;
   }
   const bytes = new Uint8Array(await response.arrayBuffer());
   const contentType = response.headers.get("content-type");
@@ -328,7 +524,8 @@ async function observeHttp(
             previous: last?.current,
             status: response.status,
           },
-    response: replay(response, bytes),
+    ...(failure === undefined ? {} : { failure }),
+    response: () => replay(response, bytes),
     state: { current: body, hash },
   };
 }
