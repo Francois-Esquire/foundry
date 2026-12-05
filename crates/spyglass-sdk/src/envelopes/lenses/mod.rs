@@ -34,7 +34,7 @@ use crate::discovery::DiscoveredPackage;
 use crate::surface_envelope::SurfaceReportV35;
 
 use super::modules::{SemanticsModuleEdgeShardV5, SemanticsModuleIndexV5};
-use super::places::build_places_index;
+use super::places::{build_places_index, to_json};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,25 +52,27 @@ pub struct LensEnvelopes {
 }
 
 impl LensEnvelopes {
+    pub fn lens_json_string(&self, lens: &str) -> Result<String, SdkError> {
+        match lens {
+            "domains" => to_json(&self.domains),
+            "file-roles" => to_json(&self.file_roles),
+            "frequent-change" => to_json(&self.frequent_change),
+            "import-traffic" => to_json(&self.import_traffic),
+            "nesting" => to_json(&self.nesting),
+            "package-sizes" => to_json(&self.package_sizes),
+            "placement" => to_json(&self.placement),
+            "proximity" => to_json(&self.proximity),
+            "responsibility-groups" => to_json(&self.responsibility_groups),
+            "rules" => to_json(&self.rules),
+            other => Err(SdkError::UnknownLens {
+                lens: other.to_owned(),
+            }),
+        }
+    }
+
     pub fn lens_json(&self, lens: &str) -> Result<serde_json::Value, SdkError> {
-        let result = match lens {
-            "domains" => serde_json::to_value(&self.domains),
-            "file-roles" => serde_json::to_value(&self.file_roles),
-            "frequent-change" => serde_json::to_value(&self.frequent_change),
-            "import-traffic" => serde_json::to_value(&self.import_traffic),
-            "nesting" => serde_json::to_value(&self.nesting),
-            "package-sizes" => serde_json::to_value(&self.package_sizes),
-            "placement" => serde_json::to_value(&self.placement),
-            "proximity" => serde_json::to_value(&self.proximity),
-            "responsibility-groups" => serde_json::to_value(&self.responsibility_groups),
-            "rules" => serde_json::to_value(&self.rules),
-            other => {
-                return Err(SdkError::UnknownLens {
-                    lens: other.to_owned(),
-                });
-            }
-        };
-        result.map_err(|err| SdkError::Serialization(err.to_string()))
+        let json = self.lens_json_string(lens)?;
+        serde_json::from_str(&json).map_err(|err| SdkError::Serialization(err.to_string()))
     }
 }
 

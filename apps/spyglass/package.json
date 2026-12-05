@@ -29,6 +29,7 @@
   ],
   "scripts": {
     "build": "bun scripts/build.ts",
+    "build:wasm": "bun scripts/build-wasm.ts",
     "clean": "rm -rf dist .cache .turbo coverage",
     "dev": "bun scripts/dev.ts",
     "dev:package": "bun scripts/dev.ts --package",
@@ -36,6 +37,7 @@
     "start": "bun src/cli/spyglass.ts",
     "test": "bun ../../node_modules/vitest/vitest.mjs run",
     "test:package": "bun ../../node_modules/vitest/vitest.mjs run --config vitest.package.config.ts",
+    "test:wasm": "bun ../../node_modules/vitest/vitest.mjs run --config vitest.wasm.config.ts",
     "test:watch": "bun ../../node_modules/vitest/vitest.mjs",
     "typecheck": "tsc --noEmit"
   },

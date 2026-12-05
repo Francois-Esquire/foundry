@@ -36,9 +36,10 @@ use crate::discovery::{
     path_within_package,
 };
 use crate::envelopes::{
-    DatasetEnvelopesInputV5, DatasetEnvelopesV5, DatasetManifestOptions, DatasetManifestV5,
-    RulesEnvelope, SemanticsDeclarationSource, SemanticsModuleIndexV5, SemanticsSkippedDirectoryV5,
-    build_dataset_envelopes_v5, internals_file, package_projection_file, package_report_file,
+    DEPENDENCY_INVENTORY_FILE, DatasetEnvelopesInputV5, DatasetEnvelopesV5, DatasetManifestOptions,
+    DatasetManifestV5, RulesEnvelope, SemanticsDeclarationSource, SemanticsModuleIndexV5,
+    SemanticsSkippedDirectoryV5, build_dataset_envelopes_v5, internals_file, lens_file,
+    module_edge_shard_file, module_shard_file, package_projection_file, package_report_file,
     posix_basename, to_json,
 };
 use crate::surface_envelope::SurfaceReportV35;
@@ -188,6 +189,128 @@ impl WorkspaceModel {
         Ok(sink.into_files())
     }
 
+    #[must_use]
+    pub fn list_virtual_files(&self) -> Vec<String> {
+        let mut files = vec![
+            "manifest.json".to_owned(),
+            "workspace.json".to_owned(),
+            "concepts/index.json".to_owned(),
+            "modules/index.json".to_owned(),
+        ];
+        if self.envelopes.dependency_inventory.is_some() {
+            files.push(DEPENDENCY_INVENTORY_FILE.to_owned());
+        }
+        for pkg_id in self.surfaces.keys() {
+            files.push(package_report_file(pkg_id));
+        }
+        for pkg_id in self.projections.packages.keys() {
+            files.push(package_projection_file(pkg_id));
+        }
+        for pkg_id in self.internals.keys() {
+            files.push(internals_file(pkg_id));
+        }
+        for name in PROJECTION_NAMES {
+            files.push(format!("projections/{name}.json"));
+        }
+        for shard in &self.envelopes.module_shards {
+            files.push(module_shard_file(&shard.package));
+        }
+        for shard in &self.envelopes.module_edge_shards {
+            files.push(module_edge_shard_file(&shard.package));
+        }
+        for lens_id in self.envelopes.manifest.lenses.keys() {
+            files.push(lens_file(lens_id));
+        }
+        files.sort();
+        files
+    }
+
+    pub fn read_virtual_file(&self, path: &str) -> Result<Option<String>, SdkError> {
+        match path {
+            "manifest.json" => return to_json(&self.envelopes.manifest).map(Some),
+            "workspace.json" => return to_json(&self.workspace_report).map(Some),
+            "concepts/index.json" => return to_json(&self.concepts_index).map(Some),
+            "modules/index.json" => return to_json(&self.envelopes.module_index).map(Some),
+            DEPENDENCY_INVENTORY_FILE => {
+                return self
+                    .envelopes
+                    .dependency_inventory
+                    .as_ref()
+                    .map(to_json)
+                    .transpose();
+            }
+            _ => {}
+        }
+
+        if let Some(name) = path
+            .strip_prefix("projections/")
+            .and_then(|rest| rest.strip_suffix(".json"))
+        {
+            return if PROJECTION_NAMES.contains(&name) {
+                self.projection_json_string(name).map(Some)
+            } else {
+                Ok(None)
+            };
+        }
+
+        if let Some(lens_id) = path
+            .strip_prefix("lenses/")
+            .and_then(|rest| rest.strip_suffix(".json"))
+        {
+            return match self.envelopes.lenses.lens_json_string(lens_id) {
+                Ok(json) => Ok(Some(json)),
+                Err(SdkError::UnknownLens { .. }) => Ok(None),
+                Err(err) => Err(err),
+            };
+        }
+
+        if path.starts_with("modules/edges/") {
+            for shard in &self.envelopes.module_edge_shards {
+                if module_edge_shard_file(&shard.package) == path {
+                    return to_json(shard).map(Some);
+                }
+            }
+            return Ok(None);
+        }
+
+        if path.starts_with("modules/") {
+            for shard in &self.envelopes.module_shards {
+                if module_shard_file(&shard.package) == path {
+                    return to_json(shard).map(Some);
+                }
+            }
+            return Ok(None);
+        }
+
+        if path.starts_with("internals/") {
+            for (pkg_id, report) in &self.internals {
+                if internals_file(pkg_id) == path {
+                    return to_json(report).map(Some);
+                }
+            }
+            return Ok(None);
+        }
+
+        if path.starts_with("packages/") {
+            if path.ends_with(".projection.json") {
+                for (pkg_id, proj) in &self.projections.packages {
+                    if package_projection_file(pkg_id) == path {
+                        return to_json(proj).map(Some);
+                    }
+                }
+                return Ok(None);
+            }
+            for (pkg_id, report) in &self.surfaces {
+                if package_report_file(pkg_id) == path {
+                    return to_json(report).map(Some);
+                }
+            }
+            return Ok(None);
+        }
+
+        Ok(None)
+    }
+
     pub fn write_to_sink(&self, sink: &mut dyn DatasetSink) -> Result<(), SdkError> {
         sink.write_file("workspace.json", &to_json(&self.workspace_report)?)?;
         sink.write_file("concepts/index.json", &to_json(&self.concepts_index)?)?;
@@ -231,6 +354,19 @@ impl SpyglassSdk {
         source: &dyn WorkspaceSource,
         options: &AnalyzeOptions,
     ) -> Result<WorkspaceModel, SdkError> {
+        self.analyze_with_progress(source, options, |_, _| {})
+    }
+
+    pub fn analyze_with_progress<F>(
+        &self,
+        source: &dyn WorkspaceSource,
+        options: &AnalyzeOptions,
+        mut on_progress: F,
+    ) -> Result<WorkspaceModel, SdkError>
+    where
+        F: FnMut(&str, Option<&str>),
+    {
+        on_progress("discover", None);
         let config = source.config()?;
         let git_input = source.git_history()?;
         let git_unavailable_reason = if git_input.is_none() {
@@ -265,6 +401,7 @@ impl SpyglassSdk {
             normalize_ts7_base_url: options.normalize_ts7_base_url,
         };
 
+        on_progress("prepare", None);
         let mut engine = SemanticEngine::new();
         let reply = engine
             .open_workspace(
@@ -313,6 +450,7 @@ impl SpyglassSdk {
             if pkg.files.is_empty() {
                 continue;
             }
+            on_progress("analyze", Some(&pkg.id));
             let facts_result = if has_package_local_tsconfig_resolution(&pkg.path, &files_map) {
                 let mut pkg_files_map: BTreeMap<String, String> = BTreeMap::new();
                 for path in &pkg.files {
@@ -388,6 +526,7 @@ impl SpyglassSdk {
         drop(compiler_paths);
         drop(tsconfig);
 
+        on_progress("derive", None);
         let mut surfaces: BTreeMap<String, SurfaceReportV35> = BTreeMap::new();
         let mut overlap_error: Option<String> = None;
         {
@@ -455,6 +594,7 @@ impl SpyglassSdk {
         drop(package_gravity);
         drop(module_gravity);
 
+        on_progress("assemble", None);
         let ordered_reports: Vec<SurfaceReport> =
             surfaces.values().map(to_ingest_surface_report).collect();
         let ingest_options = WorkspaceIngestOptions {

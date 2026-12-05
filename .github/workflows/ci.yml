@@ -71,6 +71,9 @@ jobs:
         run: |
           cargo fmt --all -- --check
           cargo clippy --workspace --locked --all-targets -- -D warnings
+      - name: Check WASM targets
+        run: |
+          cargo check --target wasm32-wasip1 -p spyglass-core -p spyglass-ts -p spyglass-sdk -p spyglass-wasm --locked
       - name: Run Rust workspace tests
         run: cargo test --workspace --locked
 

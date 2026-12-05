@@ -1,0 +1,141 @@
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import { SpyglassWasmWorkspace } from "../../src/wasm/runtime";
+
+const WASM_FILE = resolve(
+  import.meta.dirname,
+  "../../dist/wasm/spyglass_wasm.wasm"
+);
+
+let cachedModule: WebAssembly.Module | undefined;
+
+function loadWasmModule(): WebAssembly.Module {
+  if (cachedModule !== undefined) {
+    return cachedModule;
+  }
+  if (!existsSync(WASM_FILE)) {
+    throw new Error(
+      `Missing compiled WASM binary at ${WASM_FILE}. Run \`bun run --cwd apps/spyglass build:wasm\` first.`
+    );
+  }
+  cachedModule = new WebAssembly.Module(readFileSync(WASM_FILE));
+  return cachedModule;
+}
+
+describe("spyglass-wasm universal runtime", () => {
+  it("runs full analysis, progress callbacks, dependency inventory, and lazy file reads", () => {
+    const workspace = SpyglassWasmWorkspace.fromModule(loadWasmModule());
+    const version = workspace.engineVersion();
+    expect(version.datasetSchema).toBe(5);
+    expect(version.analysisPolicy).toBeGreaterThan(0);
+
+    workspace.loadSourceTree({
+      files: {
+        "bun.lock": JSON.stringify({
+          lockfileVersion: 1,
+          packages: {
+            "@acme/app": ["@acme/app@workspace:packages/app"],
+            "@acme/core": ["@acme/core@workspace:packages/core"],
+            zod: ["zod@4.0.0", "", {}],
+          },
+          workspaces: {
+            "": { name: "acme" },
+            "packages/app": {
+              dependencies: { "@acme/core": "workspace:*", zod: "^4.0.0" },
+              name: "@acme/app",
+            },
+            "packages/core": { name: "@acme/core" },
+          },
+        }),
+        "package.json": JSON.stringify({
+          name: "acme",
+          private: true,
+          workspaces: ["packages/*"],
+        }),
+        "packages/app/package.json": JSON.stringify({
+          dependencies: { "@acme/core": "workspace:*", zod: "^4.0.0" },
+          exports: { ".": "./src/index.ts" },
+          name: "@acme/app",
+          private: true,
+        }),
+        "packages/app/src/index.ts":
+          'import { greet } from "@acme/core";\nimport { z } from "zod";\nexport const run = (name: string) => z.string().parse(greet(name));\n',
+        "packages/core/package.json": JSON.stringify({
+          exports: { ".": "./src/index.ts" },
+          name: "@acme/core",
+          private: true,
+        }),
+        "packages/core/src/index.ts":
+          'export const greet = (name: string) => "hi " + name;\n',
+        "tsconfig.json": JSON.stringify({
+          compilerOptions: {
+            module: "ESNext",
+            moduleResolution: "Bundler",
+            strict: false,
+            target: "ES2022",
+          },
+        }),
+      },
+      gitUnavailableReason: "not-collected",
+      options: {
+        analyzedAt: "2027-01-01T00:00:00.000Z",
+      },
+      root: "/acme",
+    });
+
+    const phases: string[] = [];
+    const summary = workspace.analyze((phase, detail) => {
+      phases.push(detail === undefined ? phase : `${phase}:${detail}`);
+    });
+
+    expect(summary.packages).toEqual(["@acme/app", "@acme/core"]);
+    expect(summary.modules).toBeGreaterThanOrEqual(2);
+    expect(summary.checkOutcome).toBe("clean");
+    expect(phases).toContain("discover");
+    expect(phases).toContain("prepare");
+    expect(phases).toContain("analyze:@acme/core");
+    expect(phases).toContain("derive");
+    expect(phases).toContain("assemble");
+
+    const manifest = JSON.parse(workspace.manifestJson()) as {
+      files: { dependencyInventory?: string; visualization?: string };
+      schemaVersion: number;
+    };
+    expect(manifest.schemaVersion).toBe(5);
+    expect(manifest.files.dependencyInventory).toBe(
+      "dependencies/inventory.json"
+    );
+    expect(manifest.files.visualization).toBeUndefined();
+
+    const listed = workspace.listFiles();
+    expect(listed).toContain("manifest.json");
+    expect(listed).toContain("dependencies/inventory.json");
+    expect(listed).toContain("internals/@acme__core.json");
+
+    const inventoryRaw = workspace.readFile("dependencies/inventory.json");
+    expect(inventoryRaw).toBeDefined();
+    const inventory = JSON.parse(inventoryRaw ?? "{}") as {
+      graph?: {
+        edges: {
+          name: string;
+          resolution: string;
+          source: string;
+          usage?: { runtimeFiles: string[] };
+        }[];
+        resolution: { status: string };
+      };
+    };
+    expect(inventory.graph?.resolution.status).toBe("complete");
+    expect(
+      inventory.graph?.edges.find(
+        (edge) => edge.source === "@acme/app" && edge.name === "zod"
+      )
+    ).toMatchObject({
+      resolution: "resolved",
+      usage: { runtimeFiles: ["packages/app/src/index.ts"] },
+    });
+
+    expect(workspace.readFile("missing/file.json")).toBeUndefined();
+  });
+});
