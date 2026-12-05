@@ -9,6 +9,7 @@ pub mod internals;
 pub mod lenses;
 pub mod ordering;
 pub mod surface;
+pub mod workspace;
 
 pub use config::{ANALYSIS_POLICY_VERSION, AnalysisPolicy, WorkspaceConfig};
 pub use discovery::{FileKind, ModuleRole, ModuleRoleKind, classify_file, classify_module_role};
