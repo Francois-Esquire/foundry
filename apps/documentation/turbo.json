@@ -2,11 +2,15 @@
   "extends": ["//"],
   "tasks": {
     "docs:build": {
-      "dependsOn": ["^build"],
-      "outputs": ["dist/**", ".blume/**", "public/spyglass/examples/foundry/**"]
+      "dependsOn": ["@foundry.sh/spyglass#build"]
     },
     "docs:dev": {
-      "dependsOn": ["^build"]
+      "cache": false,
+      "dependsOn": ["@foundry.sh/spyglass#build"],
+      "persistent": true
+    },
+    "typecheck": {
+      "dependsOn": []
     }
   }
 }

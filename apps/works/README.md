@@ -1,9 +1,9 @@
 # `@foundry/works`
 
-Foundry Works is the desktop shell for building and running Modules. It is an
-Electron application: a main process that owns the window, a sandboxed preload
-that exposes window chrome operations, and a React renderer with the shell
-layout, theme, and routes.
+Works is a private research app in this repository. Run it from a checkout to
+build and use sandboxed desktop apps called Modules. The Electron main process
+owns the window and control plane. A sandboxed preload exposes window controls
+to the React renderer, which owns the layout, theme, and routes.
 
 ## Layout
 

@@ -1,6 +1,6 @@
 ---
 title: Working with agents
-description: Replace constant babysitting and reckless auto-approval with Feed evidence, live steering, and approval gates.
+description: Follow a coding agent in the Marbles Feed, steer a running session, and use approval gates when a step needs a human decision.
 sidebar:
   label: Working with agents
 ---

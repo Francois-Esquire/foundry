@@ -1,6 +1,6 @@
 ---
 title: Have it ready each morning
-description: Schedule the briefing locally, recover missed mornings, and choose how to read it.
+description: Schedule the morning briefing workflow locally with Marbles, handle missed mornings, and choose how to read and refine the daily report.
 ---
 
 ## Prerequisites

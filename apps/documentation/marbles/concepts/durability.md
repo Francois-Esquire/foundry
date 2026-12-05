@@ -1,6 +1,6 @@
 ---
 title: Durability
-description: What survives laptop sleeps, hot reloads, retries, and crashes, and how to write steps that repeat safely.
+description: Learn what survives hot reloads, restarts, retries, and crashes in Marbles, and how to write steps that replay and repeat safely.
 sidebar:
   label: Durability
 ---

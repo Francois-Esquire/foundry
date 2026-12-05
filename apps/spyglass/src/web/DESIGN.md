@@ -108,10 +108,8 @@ became the map. These viewer features have no Islands counterpart yet:
   outline, bloom, grading) with their Rendering controls;
 - developer tools of the old scene: layer solo/hide and presets, boundary
   overlays, the landmass relayout sliders and the Map and Foundations panels;
-- collections: the Islands chart is one workspace's map, so the viewer's
-  commands (`spyglass`, `serve`, `export`) take one path, and a data root
-  serving several workspaces (the library's `serve.collection`) is refused
-  with a message. `scan` still reads a collection.
+- collections: the Islands chart is one workspace's map, so the CLI and library
+  operate on one workspace at a time.
 
-The analysis, saved datasets, and their public APIs are unchanged; the CLI
-changed only in the viewer's commands taking one workspace.
+The analysis runs in the universal WASM engine (`spyglass_wasm.wasm`) for both
+local scans and the browser scanner.

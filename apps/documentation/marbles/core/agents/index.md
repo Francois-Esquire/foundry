@@ -1,6 +1,6 @@
 ---
 title: Agents
-description: Declare static or dynamic agents, run single turns or structured outputs, and switch routes with extend().
+description: Declare static or dynamic Marbles agents, pair prompts with skills and MCP servers, return structured output, and reroute with extend().
 sidebar:
   label: Overview
 ---

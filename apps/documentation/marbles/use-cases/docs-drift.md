@@ -1,6 +1,6 @@
 ---
 title: Docs drift watcher
-description: When source files change, ask an agent which README and instruction statements are now untrue.
+description: Watch source files with a Marbles file monitor and run a structured agent check that publishes README and docs drift findings to the Feed.
 ---
 
 Code changes faster than the README. Every rename leaves a stale command in

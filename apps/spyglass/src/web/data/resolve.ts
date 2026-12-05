@@ -1,12 +1,11 @@
-import { SEMANTICS_DECLARED_DEPENDENCY_KINDS } from "../../lib/semantics-types";
 import type { CodexSource, LateCodexSource } from "./source";
 import type {
   Codex,
   CodexDependency,
   CodexPlacement,
-  CodexRetiredPackage,
   LateCodex,
 } from "./vocabulary";
+import { SEMANTICS_DECLARED_DEPENDENCY_KINDS } from "./wire-types";
 
 export function resolveLateCodex(source: LateCodexSource): LateCodex {
   return {
@@ -108,7 +107,6 @@ export function resolveCodex(source: CodexSource): Codex {
       labelled: source.placement.packages.map((p) => p.id),
       places: source.placement.places.map(resolvePlacement),
     },
-    retiredPackages: source.history && retiredPackages(source.history, current),
     workspace: {
       coverage: source.dataset.coverage,
       surveyedAt: source.dataset.generatedAt,
@@ -151,30 +149,4 @@ function resolvePlacement(
 
 function shortName(id: string): string {
   return id.split("/").at(-1) ?? id;
-}
-
-function retiredPackages(
-  history: NonNullable<CodexSource["history"]>,
-  current: ReadonlySet<string>
-): CodexRetiredPackage[] {
-  const complete = new Map(
-    history.snapshots
-      .filter((snapshot) => snapshot.status === "complete")
-      .map((snapshot) => [snapshot.commit, snapshot.timestamp])
-  );
-  return [...history.packages]
-    .sort((a, b) => a.id.localeCompare(b.id))
-    .flatMap((pkg) => {
-      if (current.has(pkg.id)) {
-        return [];
-      }
-      const lastSeen = pkg.checkpoints
-        .map((commit) => complete.get(commit))
-        .filter((time): time is string => !!time)
-        .sort()
-        .at(-1);
-      return lastSeen
-        ? [{ id: pkg.id, label: shortName(pkg.id), lastSeen }]
-        : [];
-    });
 }

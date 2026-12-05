@@ -1,6 +1,6 @@
 ---
 title: Workspaces
-description: Read project files, work with sibling repositories, and isolate changes in Git worktrees with workspace.
+description: Read project files with workspace.current, declare sibling repositories, and isolate workflow changes in declarative or scoped Git worktrees.
 ---
 
 A `workspace` represents a directory Marbles operates on, backed by

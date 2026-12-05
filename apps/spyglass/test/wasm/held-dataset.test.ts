@@ -1,12 +1,12 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { SpyglassWasmWorkspace } from "../../src/wasm/runtime";
 import {
   DatasetReplacedError,
   type DatasetTransport,
   datasetReader,
-} from "../../src/lib/dataset";
-import { SpyglassWasmWorkspace } from "../../src/wasm/runtime";
+} from "../../src/web/data/dataset-reader";
 import {
   loadHeldSpyglass,
   loadImports,

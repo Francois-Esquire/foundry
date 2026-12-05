@@ -1,6 +1,6 @@
 ---
 title: One workflow, three ways
-description: Run the same step from the CLI, from an embedded engine, and from an MCP client.
+description: Run the exact same Marbles step definition from the CLI, an embedded TypeScript engine, and an MCP client without changing its code.
 ---
 
 A Marbles definition does not depend on what launches it. This page runs one

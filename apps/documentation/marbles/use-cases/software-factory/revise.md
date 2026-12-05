@@ -1,6 +1,6 @@
 ---
 title: Close the loop
-description: Send findings back to the builder, cap the attempts, keep the reviewer's memory, and flag runs that fail.
+description: Close the software factory revision loop by returning findings to the builder, preserving reviewer memory, capping retries, and flagging failures.
 ---
 
 A factory that only moves forward stalls on the first blocker. The revision

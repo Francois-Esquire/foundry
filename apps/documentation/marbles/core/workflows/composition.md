@@ -1,6 +1,6 @@
 ---
 title: Composition
-description: Build series and parallel trees, nest workflows, configure shared environments, and read ambient workflow state.
+description: Compose Marbles steps in sequence or in parallel, nest workflows, share execution environments, and read workflow state inside a step.
 ---
 
 `workflow` names a tree of locked steps (and nested workflows), validates its

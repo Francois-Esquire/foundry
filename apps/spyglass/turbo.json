@@ -2,7 +2,7 @@
   "extends": ["//"],
   "tasks": {
     "build": {
-      "dependsOn": ["^build"],
+      "dependsOn": ["^build", "build:wasm"],
       "outputs": ["dist/lib/**", "dist/web/**"]
     },
     "build:wasm": {
@@ -25,13 +25,7 @@
     "test": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/apps/documentation/spyglass/reference/cli.md"
-      ]
-    },
-    "test:coverage": {
-      "inputs": [
-        "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/apps/documentation/spyglass/reference/cli.md"
+        "$TURBO_ROOT$/apps/documentation/research/spyglass/reference/cli.md"
       ]
     },
     "test:wasm": {

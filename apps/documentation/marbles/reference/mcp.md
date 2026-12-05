@@ -1,6 +1,6 @@
 ---
 title: MCP server
-description: Launch workflows and agents over STDIO, then watch their output by run ID.
+description: Drive a hosted Marbles workspace over STDIO with marbles mcp to inspect tasks, enqueue workflows, dispatch agents, and track run status.
 ---
 
 The Marbles MCP server reads and writes a workspace's stored state and

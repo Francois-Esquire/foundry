@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import type { DatasetTransport } from "../../src/lib/dataset";
+import type { DatasetTransport } from "../../src/web/data/dataset-reader";
 
 export function memoryTransport(
   files: Record<string, unknown>

@@ -1,6 +1,6 @@
 ---
 title: Compare models and harnesses
-description: Make controlled comparisons and keep failures, uncertainty, and operating cost visible.
+description: Run controlled baseline-versus-candidate comparisons across models and harnesses with frozen fixtures, fresh sessions, and clear scoring.
 ---
 
 Start with a question you can answer, such as whether a candidate finds more

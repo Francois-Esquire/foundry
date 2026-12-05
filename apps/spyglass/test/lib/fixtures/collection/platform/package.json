@@ -1,5 +1,0 @@
-{
-  "name": "platform",
-  "private": true,
-  "workspaces": ["packages/*"]
-}

@@ -1,28 +1,22 @@
-import type { DatasetReader } from "../../lib/dataset";
-import type { DependencyInventory } from "../../lib/dependency-inventory-types";
-import type { Domains } from "../../lib/lenses/domains-types";
-import type { FileRolesPackage } from "../../lib/lenses/file-roles-types";
-import type { ImportTraffic } from "../../lib/lenses/import-traffic-types";
-import type { Nesting } from "../../lib/lenses/nesting-types";
-import type { PackageSize } from "../../lib/lenses/package-sizes-types";
-import type {
-  PlacementPackage,
-  Placements,
-} from "../../lib/lenses/placement-types";
-import type { Proximity } from "../../lib/lenses/proximity-types";
-import type { ResponsibilityGroupsPackage } from "../../lib/lenses/responsibility-groups-types";
-import type {
-  SemanticsHistoryEntities,
-  SemanticsHistorySnapshotRef,
-} from "../../lib/semantics-history-types";
+import type { DatasetReader } from "./dataset-reader";
+import type { PreparedVisualization } from "./visualization-types";
 import type {
   DatasetManifest,
+  DependencyInventory,
+  Domains,
+  FileRolesPackage,
+  ImportTraffic,
+  Nesting,
+  PackageSize,
+  PlacementPackage,
+  Placements,
+  Proximity,
+  ResponsibilityGroupsPackage,
   SemanticsDeclaredDependencies,
   SemanticsManifestPackage,
   SemanticsModuleIndexEntry,
-} from "../../lib/semantics-types";
-import type { PreparedVisualization } from "../../lib/visualization/types";
-import type { WorkspaceDependencyEdgeProjection } from "../../lib/workspace-projection-types";
+  WorkspaceDependencyEdgeProjection,
+} from "./wire-types";
 
 export interface CodexSource {
   dataset: Pick<DatasetManifest, "generatedAt" | "coverage">;
@@ -40,13 +34,6 @@ export interface CodexSource {
   dependencyInventory?: DependencyInventory;
   domains: Domains;
   fileRoles: FileRolesPackage[];
-  history?: {
-    packages: SemanticsHistoryEntities["packages"];
-    snapshots: Pick<
-      SemanticsHistorySnapshotRef,
-      "commit" | "timestamp" | "status"
-    >[];
-  };
   importTraffic: ImportTraffic["pairs"];
   layoutEdges?: { source: string; target: string }[];
   modules: Pick<
@@ -105,7 +92,6 @@ export async function readCodexSource(
     placement,
     domains,
     importTraffic,
-    history,
   ] = await Promise.all([
     reader.manifest(),
     reader.moduleIndex(),
@@ -116,7 +102,6 @@ export async function readCodexSource(
     reader.lens("placement"),
     reader.lens("domains"),
     reader.lens("import-traffic"),
-    reader.history(),
   ]);
   return {
     dataset: manifest,
@@ -132,10 +117,6 @@ export async function readCodexSource(
       : undefined,
     domains: { domains: domains.domains, placements: domains.placements },
     fileRoles: roles.packages,
-    history: history && {
-      packages: history.entities.packages,
-      snapshots: history.manifest.snapshots,
-    },
     importTraffic: importTraffic.pairs,
     modules: index.modules,
     visualization: manifest.files.visualization

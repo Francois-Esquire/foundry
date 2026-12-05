@@ -1,10 +1,10 @@
 import { resolve } from "node:path";
 import { createServer } from "vite";
-import { HELP, parseArguments } from "../src/cli/args";
-import { type ScanProgressEvent, scan } from "../src/lib/scan";
-import { DEFAULT_PORT } from "../src/lib/serve";
-import { workspaceState } from "../src/lib/state";
-import { startServer } from "../src/server/server";
+import { HELP, parseArguments } from "../src/host/cli";
+import { type ScanProgressEvent, scan } from "../src/host/scan";
+import { DEFAULT_PORT } from "../src/host/serve";
+import { startServer } from "../src/host/server";
+import { workspaceState } from "../src/host/state";
 
 const argv = process.argv.slice(2);
 const packageMode = argv.includes("--package");
@@ -17,22 +17,18 @@ if (args.command === "help") {
     `Spyglass development server: scans, then serves with hot reload. Defaults to Foundry; --package defaults to Spyglass itself. Pass a path to analyze another workspace or standalone package.\n\n${HELP}`
   );
 } else if (args.command === "open") {
-  const [root] = args.paths;
-  await scan(root, {
-    history: args.history,
+  await scan(args.path, {
     onProgress: args.quiet
       ? undefined
       : (event: ScanProgressEvent) => {
-          if (event.kind === "phase") {
-            process.stderr.write(
-              `${event.phase}${event.detail ? `: ${event.detail}` : ""}\n`
-            );
-          }
+          process.stderr.write(
+            `${event.phase}${event.detail ? `: ${event.detail}` : ""}\n`
+          );
         },
     state: args.state,
   });
   const files = startServer({
-    output: (await workspaceState(root, args.state)).output,
+    output: (await workspaceState(args.path, args.state)).output,
     port: 0,
   });
   try {
@@ -40,7 +36,7 @@ if (args.command === "help") {
       configFile: resolve(import.meta.dirname, "../vite.config.ts"),
       server: {
         host: "127.0.0.1",
-        open: !args["no-open"],
+        open: !args.noOpen,
         port: args.port ?? DEFAULT_PORT,
         proxy: { "/data": files.url.href },
         strictPort: true,

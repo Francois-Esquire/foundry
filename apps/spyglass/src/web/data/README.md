@@ -15,13 +15,14 @@ produces byte-identical data with and without the codex.
 | `vocabulary.ts` | Codex entities and values, named by meaning.                                                                                     |
 | `resolve.ts`    | `resolveCodex(source)` and `resolveLateCodex(late)`: source fields to codex values. Pure.                                        |
 | `bindings.ts`   | Codex values to visual channels: the size, position, width, and spacing a value maps to. Inks are not here; see below.           |
-| `dataset.ts`    | `viewerDataset(options)`: the library's dataset reader over the viewer's `fetch`, pinned to the dataset the map was laid out from; `servesCollection` to tell a served collection, which the viewer refuses. |
+| `dataset.ts`    | `viewerDataset(options)`: the dataset reader over the viewer's `fetch`, pinned to the dataset the map was laid out from. |
 
-`bindings.ts` imports nothing; `vocabulary.ts` imports library types only.
-`resolve.ts` imports codex files and the library's
-`SEMANTICS_DECLARED_DEPENDENCY_KINDS`. `source.ts` imports types from `src/lib`
-and reads through a `DatasetReader` (`src/lib/dataset.ts`), which alone knows
-dataset paths; `dataset.ts` here gives it the viewer's `fetch`. Nothing here
+`bindings.ts` imports nothing from the renderer; `vocabulary.ts`,
+`wire-types.ts`, and `visualization-types.ts` hold the dataset and layout wire
+shapes. `resolve.ts` imports codex files and
+`SEMANTICS_DECLARED_DEPENDENCY_KINDS`. `source.ts` reads through a
+`DatasetReader` (`src/web/data/dataset-reader.ts`), which alone knows dataset
+paths; `dataset.ts` gives it the viewer's `fetch`. Nothing in `src/web/data/`
 imports from the renderer, so the folder moves as a unit. Tests are in
 `test/web/data/`.
 
@@ -125,7 +126,7 @@ stops the codex compiling instead of reaching the map.
 
 1. If the source field is not read yet, add it to `CodexSource` and read it in
    `readCodexSource`, through the reader; a file the reader does not read yet
-   gets a method in `src/lib/dataset.ts`.
+   gets a method in `src/web/data/dataset-reader.ts`.
 2. Name it by meaning in `vocabulary.ts`.
 3. Resolve it in `resolve.ts` and cover it in `test/web/data/resolve.test.ts`.
 4. When a visual uses it, add the transform to `bindings.ts` and a row above.

@@ -1,4 +1,4 @@
-import { fileFootprint } from "../../lib/file-placement";
+import { fileFootprint } from "../layout/islands-layout/file-placement";
 
 export function footprint(size: number) {
   return fileFootprint(size);

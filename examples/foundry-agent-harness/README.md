@@ -82,12 +82,12 @@ host with your tools, in the directory you start it from.
 
 | Piece | From Marbles |
 | --- | --- |
-| The host | `Engine` from `@foundry.sh/marbles/engine`, built from in-memory session and artifact stores and a `Models` holding the Claude Code provider. |
+| The host | `Engine` from `@foundry.sh/marbles/lib`, built from in-memory session and artifact stores and a `Models` holding the Claude Code provider. |
 | The planner | `agent` with a structured `Output`, so the plan comes back as a typed list instead of text to parse. Its one `engine.agents.session` lasts the mission, so a follow-up goal is planned with the earlier ones in view. |
 | The to-do list | `tasks`: each planned task depends on the one before it, and the loop takes whatever `tasks.ready()` offers next. |
 | The worker | One `engine.agents.session` for the mission, given each task along with its goal. Its `onText`, `onToolCall`, and `onToolResult` handlers feed the screen as the step runs. |
 | The result | `artifact`: each goal writes one version holding a Markdown file per task. |
-| The skills | `defineSkill` reads each `SKILL.md` for its name and description. |
+| The skills | `skills.define(...)` reads each `SKILL.md` for its name and description. |
 
 | On screen | Built from |
 | --- | --- |
@@ -257,12 +257,13 @@ state, and their callers pass it in:
 
 ## Change it
 
-- Another harness: swap `claudeCodeProvider` for `codexProvider` or
-  `piProvider`, exported from the same entry.
+- Another harness: swap `claudeCodeProvider` for `codexProvider` from
+  `@foundry.sh/marbles/providers/codex` or `piProvider` from
+  `@foundry.sh/marbles/providers/pi`.
 - Keep the work: give the engine a `state` directory and a `JsonArtifactStore`.
-  See [Embedding the engine](../../apps/documentation/marbles/reference/engine.md).
+  See [Embedding the engine](../../apps/documentation/marbles/reference/embedding/engine.md).
 - Limit the worker: its prompt tells it not to edit files, which is an
   instruction and not a permission. See
-  [safety and limits](../../apps/documentation/marbles/reference/safety.mdx).
+  [Security](../../apps/documentation/marbles/concepts/security.md).
 - See each turn's model, tokens, and timing: remove `initLogger({ enabled:
   false })`. Marbles prints them to the terminal, over the screen.

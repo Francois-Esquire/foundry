@@ -44,13 +44,7 @@ const INIT = `
 `;
 
 export function launchChromium(): Promise<Browser> {
-  const args = process.env.CI
-    ? [
-        "--enable-unsafe-webgpu",
-        "--use-angle=swiftshader",
-        "--enable-features=Vulkan",
-      ]
-    : [];
+  const args = process.env.CI ? ["--disable-gpu"] : [];
   return chromium.launch({ args, channel: "chromium" });
 }
 

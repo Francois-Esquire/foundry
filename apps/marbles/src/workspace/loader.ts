@@ -455,7 +455,7 @@ export function detectLoaderAdapter(
     return "bun";
   }
   throw new UnsupportedLoaderRuntimeError(
-    "Marbles requires Node.js >=22.18.0 (with module.registerHooks) or Bun >=1.3.14 to load workspace source modules."
+    "Marbles needs Node.js with module.registerHooks or Bun with Bun.plugin to load workspace source modules."
   );
 }
 

@@ -1,6 +1,6 @@
 ---
 title: First automation
-description: Write one step, compose parallel checks into a workflow, and add an agent review.
+description: Build a pre-push Marbles automation step by step, starting with one step, composing parallel checks, and adding a coding agent review.
 sidebar:
   label: First automation
 ---
@@ -46,7 +46,7 @@ import { z } from "zod";
 const command = z.object({ exitCode: z.number(), stderr: z.string() });
 
 const lint = step("lint").exec("bun run lint", { check: false });
-const tests = step("tests").exec("bun test", { check: false });
+const tests = step("tests").exec("bun run test", { check: false });
 
 const verdict = step("verdict")
   .input(z.object({ lint: command, tests: command }))
@@ -69,7 +69,7 @@ marbles trigger pre-push
 
 Three rules govern this tree.
 
-- `.exec("bun test", { check: false })` turns a single command into a step
+- `.exec("bun run test", { check: false })` turns a single command into a step
   returning `{ exitCode, stdout, stderr }`. Passing `check: false` returns a
   nonzero exit code as data instead of failing the step.
 - `verdict` declares its children in `.input(...)`. Children finish first, and

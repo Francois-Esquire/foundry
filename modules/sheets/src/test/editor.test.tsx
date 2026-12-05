@@ -10,10 +10,17 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import { SheetsApp } from "../editor/app";
 import { EditorSession } from "../editor/session";
+import {
+  cell,
+  contentsField,
+  findButton,
+  getButton,
+  getStatus,
+  queryButton,
+} from "./helpers/dom";
 import { FakeHost, workbookFile } from "./helpers/host";
 import { workbooks } from "./helpers/workbooks";
 
-const CELL_ADDRESS = /^[A-Z]+\d+$/;
 const sessions: EditorSession[] = [];
 const ports: MessagePort[] = [];
 
@@ -35,12 +42,6 @@ async function editor(host = new FakeHost()) {
   return { host, session };
 }
 
-const contentsField = () =>
-  screen.getByRole<HTMLInputElement>("textbox", {
-    name: CELL_ADDRESS,
-  });
-const cell = (address: string) =>
-  screen.getByRole("button", { name: new RegExp(`^${address}[:,] `) });
 const savedContents = (
   session: EditorSession,
   address: string,
@@ -52,9 +53,11 @@ it("edits, calculates and saves through the React editor", async () => {
   fireEvent.change(screen.getByLabelText("A1"), {
     target: { value: "=SUM(2,3)" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "Enter" }));
-  await screen.findByRole("button", { name: "A1: 5" });
-  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  fireEvent.click(getButton("Enter"));
+  await waitFor(() =>
+    expect(cell("A1").getAttribute("aria-label")).toBe("A1: 5")
+  );
+  fireEvent.click(getButton("Save"));
   await waitFor(() => expect(host.saves).toHaveLength(1));
   expect(host.saves[0]?.text).toContain("=SUM(2,3)");
   await screen.findByText("Saved");
@@ -87,7 +90,7 @@ it("starts editing a cell with the key typed on it, and Escape drops the typing"
 
   fireEvent.keyDown(cell("A1"), { key: "8" });
   await waitFor(() => expect(contentsField().value).toBe("8"));
-  fireEvent.click(screen.getByRole("button", { name: "Enter" }));
+  fireEvent.click(getButton("Enter"));
   expect(savedContents(session, "A1")).toBe("8");
   expect(cell("A1").textContent).toBe("8");
 });
@@ -96,10 +99,8 @@ it("keeps refused text in the field beside the refusal", async () => {
   const { session } = await editor();
   const long = "x".repeat(32_768);
   fireEvent.change(contentsField(), { target: { value: long } });
-  fireEvent.click(screen.getByRole("button", { name: "Enter" }));
-  expect(screen.getByRole("status").textContent).toBe(
-    "A cell holds at most 32767 characters"
-  );
+  fireEvent.click(getButton("Enter"));
+  expect(getStatus().textContent).toBe("A cell holds at most 32767 characters");
   expect(contentsField().value).toBe(long);
   expect(document.activeElement).not.toBe(cell("A1"));
   expect(savedContents(session, "A1")).toBe("1");
@@ -119,29 +120,25 @@ it("enters typed contents when the field loses focus to another cell", async () 
 
 it("adds, renames and switches sheets, following renamed references", async () => {
   const { session } = await editor();
-  fireEvent.click(screen.getByRole("button", { name: "Add sheet" }));
-  expect(
-    screen.getByRole("button", { name: "Sheet2" }).getAttribute("aria-pressed")
-  ).toBe("true");
+  fireEvent.click(getButton("Add sheet"));
+  expect(getButton("Sheet2").getAttribute("aria-pressed")).toBe("true");
   fireEvent.change(screen.getByLabelText("Sheet name"), {
     target: { value: "Totals" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "Rename" }));
-  expect(
-    screen.getByRole("button", { name: "Totals" }).getAttribute("aria-pressed")
-  ).toBe("true");
+  fireEvent.click(getButton("Rename"));
+  expect(getButton("Totals").getAttribute("aria-pressed")).toBe("true");
   fireEvent.change(contentsField(), { target: { value: "=Sheet1!A1*2" } });
-  fireEvent.click(screen.getByRole("button", { name: "Enter" }));
+  fireEvent.click(getButton("Enter"));
   expect(cell("A1").textContent).toBe("2");
 
-  fireEvent.click(screen.getByRole("button", { name: "Sheet1" }));
+  fireEvent.click(getButton("Sheet1"));
   expect(cell("A1").textContent).toBe("1");
   fireEvent.change(screen.getByLabelText("Sheet name"), {
     target: { value: "Inputs" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+  fireEvent.click(getButton("Rename"));
   expect(savedContents(session, "A1", "Totals")).toBe("=Inputs!A1*2");
-  fireEvent.click(screen.getByRole("button", { name: "Totals" }));
+  fireEvent.click(getButton("Totals"));
   expect(contentsField().value).toBe("=Inputs!A1*2");
   expect(cell("A1").textContent).toBe("2");
 });
@@ -154,7 +151,7 @@ it("keeps what the user is typing when a newer save loads underneath", async () 
   await waitFor(() => expect(cell("B1").textContent).toBe("remote"));
   expect(contentsField().value).toBe("draft");
   expect(document.activeElement).toBe(contentsField());
-  fireEvent.click(screen.getByRole("button", { name: "Enter" }));
+  fireEvent.click(getButton("Enter"));
   expect(savedContents(session, "A1")).toBe("draft");
   expect(savedContents(session, "B1")).toBe("remote");
 });
@@ -184,7 +181,7 @@ it("keeps typed text, unentered, when its sheet is renamed elsewhere", async () 
   expect(savedContents(session, "A1", "Renamed")).toBe("remote");
   expect(session.getSnapshot().dirty).toBe(false);
 
-  fireEvent.click(screen.getByRole("button", { name: "Discard it" }));
+  fireEvent.click(getButton("Discard it"));
   expect(screen.queryByLabelText("Not entered in Sheet1!A1")).toBeNull();
   expect(contentsField().readOnly).toBe(false);
 });
@@ -192,8 +189,8 @@ it("keeps typed text, unentered, when its sheet is renamed elsewhere", async () 
 it("keeps typed text, unentered, when its sheet is removed elsewhere", async () => {
   const host = new FakeHost();
   const { session } = await editor(host);
-  fireEvent.click(screen.getByRole("button", { name: "Add sheet" }));
-  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  fireEvent.click(getButton("Add sheet"));
+  fireEvent.click(getButton("Save"));
   await waitFor(() => expect(session.getSnapshot().dirty).toBe(false));
   fireEvent.change(contentsField(), { target: { value: "on sheet 2" } });
   savedElsewhere(host, "Sheet1");
@@ -231,7 +228,7 @@ it("keeps stranded text however editing is started, until it is discarded", asyn
   expect(savedContents(session, "A1", "Renamed")).toBe("remote");
   expect(session.getSnapshot().dirty).toBe(false);
 
-  fireEvent.click(screen.getByRole("button", { name: "Discard it" }));
+  fireEvent.click(getButton("Discard it"));
   fireEvent.keyDown(cell("A1"), { key: "z" });
   await waitFor(() => expect(contentsField().value).toBe("z"));
 });
@@ -247,7 +244,7 @@ it("never enters stranded text in a different sheet that takes its sheet's name"
 
   for (const others of [["Renamed"], []]) {
     savedElsewhere(host, "Sheet1", others);
-    await screen.findByRole("button", { name: "Sheet1" });
+    await findButton("Sheet1");
     expect(notice().value).toBe("old target draft");
     expect(contentsField().readOnly).toBe(true);
     fireEvent.blur(contentsField());
@@ -255,7 +252,7 @@ it("never enters stranded text in a different sheet that takes its sheet's name"
     expect(session.getSnapshot().dirty).toBe(false);
   }
 
-  fireEvent.click(screen.getByRole("button", { name: "Discard it" }));
+  fireEvent.click(getButton("Discard it"));
   expect(screen.queryByLabelText("Not entered in Sheet1!A1")).toBeNull();
   fireEvent.blur(contentsField());
   expect(savedContents(session, "A1")).toBe("remote");
@@ -263,8 +260,7 @@ it("never enters stranded text in a different sheet that takes its sheet's name"
 });
 
 const sheetName = () => screen.getByLabelText<HTMLInputElement>("Sheet name");
-const renameButton = () =>
-  screen.getByRole<HTMLButtonElement>("button", { name: "Rename" });
+const renameButton = () => getButton("Rename");
 
 it("keeps a sheet name being typed when its sheet is renamed elsewhere", async () => {
   const { host, session } = await editor();
@@ -283,7 +279,7 @@ it("keeps a sheet name being typed when its sheet is renamed elsewhere", async (
   expect(renameButton().disabled).toBe(true);
 
   savedElsewhere(host, "Sheet1", ["Renamed"]);
-  await screen.findByRole("button", { name: "Sheet1" });
+  await findButton("Sheet1");
   fireEvent.change(sheetName(), { target: { value: "typed over" } });
   fireEvent.submit(renameButton());
   expect(
@@ -293,7 +289,7 @@ it("keeps a sheet name being typed when its sheet is renamed elsewhere", async (
   expect(session.getSnapshot().workbook?.sheets).toEqual(["Sheet1", "Renamed"]);
   expect(session.getSnapshot().dirty).toBe(false);
 
-  fireEvent.click(screen.getByRole("button", { name: "Discard it" }));
+  fireEvent.click(getButton("Discard it"));
   expect(screen.queryByLabelText("Name not given to Sheet1")).toBeNull();
   expect(sheetName().value).toBe("Sheet1");
   expect(sheetName().readOnly).toBe(false);
@@ -301,8 +297,8 @@ it("keeps a sheet name being typed when its sheet is renamed elsewhere", async (
 
 it("keeps a sheet name being typed when its sheet is removed elsewhere", async () => {
   const { host, session } = await editor();
-  fireEvent.click(screen.getByRole("button", { name: "Add sheet" }));
-  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  fireEvent.click(getButton("Add sheet"));
+  fireEvent.click(getButton("Save"));
   await waitFor(() => expect(session.getSnapshot().dirty).toBe(false));
   fireEvent.change(sheetName(), { target: { value: "Totals" } });
   savedElsewhere(host, "Sheet1");
@@ -316,11 +312,11 @@ it("keeps a sheet name being typed when its sheet is removed elsewhere", async (
 
 it("drops a sheet name being typed when another sheet is chosen", async () => {
   await editor();
-  fireEvent.click(screen.getByRole("button", { name: "Add sheet" }));
+  fireEvent.click(getButton("Add sheet"));
   fireEvent.change(sheetName(), { target: { value: "Unfinished" } });
-  fireEvent.click(screen.getByRole("button", { name: "Sheet1" }));
+  fireEvent.click(getButton("Sheet1"));
   expect(sheetName().value).toBe("Sheet1");
-  fireEvent.click(screen.getByRole("button", { name: "Sheet2" }));
+  fireEvent.click(getButton("Sheet2"));
   expect(sheetName().value).toBe("Sheet2");
 });
 
@@ -329,9 +325,7 @@ it("enters the text when Enter is clicked with the mouse and returns focus to th
   const field = contentsField();
   act(() => field.focus());
   fireEvent.change(field, { target: { value: "2" } });
-  const enter = screen.getByRole<HTMLButtonElement>("button", {
-    name: "Enter",
-  });
+  const enter = getButton("Enter");
   if (fireEvent.mouseDown(enter)) {
     act(() => enter.focus());
   }
@@ -345,19 +339,17 @@ it("enters the text when Enter is clicked with the mouse and returns focus to th
 it("offers to resolve a lost save", async () => {
   const { host, session } = await editor();
   fireEvent.change(contentsField(), { target: { value: "mine" } });
-  fireEvent.click(screen.getByRole("button", { name: "Enter" }));
+  fireEvent.click(getButton("Enter"));
   const release = host.hold("save");
-  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  fireEvent.click(getButton("Save"));
   host.saveElsewhere(workbookFile({ A1: "theirs" }));
-  await act(async () => {
+  act(() => {
     release();
-    await waitFor(() => expect(session.getSnapshot().conflict).toBe(true));
   });
-  fireEvent.click(
-    screen.getByRole("button", { name: "Use the saved version" })
-  );
+  await waitFor(() => expect(session.getSnapshot().conflict).toBe(true));
+  fireEvent.click(getButton("Use the saved version"));
   expect(cell("A1").textContent).toBe("theirs");
-  expect(screen.queryByRole("button", { name: "Keep my version" })).toBeNull();
+  expect(queryButton("Keep my version")).toBeNull();
 });
 
 it("shows a workbook being created and creates only one", async () => {
@@ -367,18 +359,16 @@ it("shows a workbook being created and creates only one", async () => {
   render(<SheetsApp session={session} />);
   await act(() => session.start());
   const release = host.hold("create");
-  fireEvent.click(screen.getByRole("button", { name: "New workbook" }));
-  const creating = screen.getByRole<HTMLButtonElement>("button", {
-    name: "Creating…",
-  });
+  fireEvent.click(getButton("New workbook"));
+  const creating = getButton("Creating…");
   expect(creating.disabled).toBe(true);
   fireEvent.click(creating);
-  await act(async () => {
+  act(() => {
     release();
-    await waitFor(() => expect(session.getSnapshot().workbook).toBeDefined());
   });
+  await waitFor(() => expect(session.getSnapshot().workbook).toBeDefined());
   expect(host).toMatchObject({ creates: 1, watches: 1 });
-  expect(screen.queryByRole("button", { name: "New workbook" })).toBeNull();
+  expect(queryButton("New workbook")).toBeNull();
 });
 
 const CHANGED_ELSEWHERE = /was renamed or removed elsewhere/;
@@ -403,7 +393,7 @@ it("warns before leaving with unentered contents, including stranded text", asyn
   next.close();
   await screen.findByLabelText("Not entered in Sheet1!A1");
   expect(leaving()).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "Discard it" }));
+  fireEvent.click(getButton("Discard it"));
   expect(leaving()).toBe(false);
 });
 
@@ -421,11 +411,11 @@ it("retains refused contents when the user locally renames their sheet", async (
   const { session } = await editor();
   const pending = "x".repeat(32_768);
   fireEvent.change(contentsField(), { target: { value: pending } });
-  fireEvent.click(screen.getByRole("button", { name: "Enter" }));
+  fireEvent.click(getButton("Enter"));
   fireEvent.change(screen.getByLabelText("Sheet name"), {
     target: { value: "Renamed" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+  fireEvent.click(getButton("Rename"));
   expect(session.getSnapshot().workbook?.sheets).toEqual(["Renamed"]);
   expect(contentsField().readOnly).toBe(false);
   expect(contentsField().value).toBe(pending);
@@ -433,10 +423,10 @@ it("retains refused contents when the user locally renames their sheet", async (
 
 it("discards refused contents when the user explicitly removes their sheet", async () => {
   const { session } = await editor();
-  fireEvent.click(screen.getByRole("button", { name: "Add sheet" }));
+  fireEvent.click(getButton("Add sheet"));
   fireEvent.change(contentsField(), { target: { value: "x".repeat(32_768) } });
-  fireEvent.click(screen.getByRole("button", { name: "Enter" }));
-  fireEvent.click(screen.getByRole("button", { name: "Remove sheet" }));
+  fireEvent.click(getButton("Enter"));
+  fireEvent.click(getButton("Remove sheet"));
   expect(session.getSnapshot().workbook?.sheets).toEqual(["Sheet1"]);
   expect(screen.queryByText(CHANGED_ELSEWHERE)).toBeNull();
   expect(contentsField().readOnly).toBe(false);
@@ -476,7 +466,7 @@ it("reports pending text throughout a save and reports clean only after it is di
   expect(reports).toHaveBeenLastCalledWith(
     expect.objectContaining({ dirty: true })
   );
-  fireEvent.click(screen.getByRole("button", { name: "Enter" }));
+  fireEvent.click(getButton("Enter"));
   const release = host.hold("answer");
   let saved: Promise<void> = Promise.resolve();
   await act(async () => {
@@ -508,11 +498,11 @@ it("reports unfinished names and keeps stranded contents dirty until explicit di
   expect(reports).toHaveBeenLastCalledWith(
     expect.objectContaining({ dirty: true })
   );
-  fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+  fireEvent.click(getButton("Rename"));
   fireEvent.change(screen.getByLabelText("Sheet name"), {
     target: { value: "Sheet1" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+  fireEvent.click(getButton("Rename"));
   expect(reports).toHaveBeenLastCalledWith(
     expect.objectContaining({ dirty: false })
   );
@@ -527,7 +517,7 @@ it("reports unfinished names and keeps stranded contents dirty until explicit di
   expect(reports).toHaveBeenLastCalledWith(
     expect.objectContaining({ dirty: true })
   );
-  fireEvent.click(screen.getByRole("button", { name: "Discard it" }));
+  fireEvent.click(getButton("Discard it"));
   expect(reports).toHaveBeenLastCalledWith(
     expect.objectContaining({ dirty: false })
   );

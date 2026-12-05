@@ -23,7 +23,7 @@ From the repository root:
 
 ```sh
 bun run build --filter=@foundry.sh/marbles
-bun run release:pack --package marbles --version 0.0.1
+bun run release:pack --package marbles
 ```
 
 Packing runs the existing package-consumer tests with `PACKAGE_TARBALL`. A group
@@ -37,13 +37,13 @@ manual CI recovery at the release's tagged commit, downloads its `release-packag
 artifact, checks each archive's identity and recorded SHA-256 digest, and
 attaches the archives. It can attach assets to an existing release whose
 artifact has not expired, without changing its version, and never replaces
-archives already attached:
+archives already attached. Substitute the target release version for `X.Y.Z`.
 
 ```sh
-gh workflow run release-assets.yml --ref main -f package=marbles -f version=0.0.3
+gh workflow run release-assets.yml --ref main -f package=marbles -f version=X.Y.Z
 ```
 
-If the artifact has expired, run `gh workflow run ci.yml --ref marbles-v0.0.3`,
+If the artifact has expired, run `gh workflow run ci.yml --ref marbles-vX.Y.Z`,
 wait for CI to pass, then dispatch attachment as above. Manual CI requires the
 commit to belong to `main` and uploads the same artifact as push CI. Dispatch
 at the release tag, which must contain the recovery workflow, rather than at

@@ -1,6 +1,6 @@
 ---
 title: State
-description: Disk layout, recovery of suspended runs, locks, and the limits of continuity.
+description: Inspect the Marbles disk layout under $FOUNDRY_ROOT, the marbles.db registry, run and artifact storage, locks, and restart recovery.
 ---
 
 ## Persisted state

@@ -1,6 +1,6 @@
 ---
 title: Embedding
-description: Run Marbles definitions programmatically from your own TypeScript application or test suite.
+description: Embed Marbles programmatically in your TypeScript app or test suite using @foundry.sh/marbles/lib, provider subpaths, and bundled packages.
 sidebar:
   label: Overview
 ---

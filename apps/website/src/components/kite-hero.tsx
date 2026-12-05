@@ -55,7 +55,11 @@ export function KiteHero() {
 
   return (
     <div className="kite-hero-layer" data-kite={status}>
-      <canvas className="kite-hero-canvas" ref={setCanvas} />
+      <canvas
+        aria-hidden={status === "ready" ? undefined : true}
+        className="kite-hero-canvas"
+        ref={setCanvas}
+      />
     </div>
   );
 }

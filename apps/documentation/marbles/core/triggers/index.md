@@ -1,6 +1,6 @@
 ---
 title: Triggers
-description: Start or react to behavior automatically on a clock, on external file or HTTP changes, or on workspace events.
+description: Start Marbles workflows on a schedule, monitor files and HTTP sources for changes, or use an observer to respond to workspace events.
 sidebar:
   label: Overview
 ---

@@ -1,6 +1,6 @@
 ---
 title: Plan and build
-description: Have an agent plan and implement the task on its own branch in a worktree, then hand the commit to verification.
+description: Give an agent a task and a Git worktree to plan and implement the change, then pass the resulting commit to the verification workflow.
 ---
 
 The build stage gives each task its own branch, `factory/<task id>`, and

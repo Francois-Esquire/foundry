@@ -1,6 +1,6 @@
 ---
 title: Adjust the design
-description: Use explicit design variables and evidence to guide each iteration.
+description: Guide focused design iterations using explicit levers like information order, density, typography, and feedback while keeping critique in context.
 ---
 
 A design lever is a variable you can change deliberately, such as content

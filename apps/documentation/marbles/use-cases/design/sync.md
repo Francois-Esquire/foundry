@@ -1,6 +1,6 @@
 ---
 title: Keep tokens in sync
-description: Check a Figma library on a schedule and propose its color palette as a pull request.
+description: Schedule a Marbles workflow to watch a Figma library, read updated color styles, and have an agent open a pull request for design tokens.
 ---
 
 A design system lives in two places: the Figma library designers publish, and
