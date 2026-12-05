@@ -19,8 +19,7 @@ import { DatabaseAutomationStore } from "~/database/automations";
 import { asBusy, busyError } from "~/database/busy";
 import {
   ChangeRecorder,
-  counterOf,
-  readObservers,
+  readObserverStatus,
   registerDatabaseWakeKey,
 } from "~/database/changes";
 import { fileIdentity, serialClient } from "~/database/client";
@@ -46,8 +45,7 @@ import { WorkspaceRegistry } from "~/database/workspaces";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { stateDatabase } from "~/layout";
 import type { AutomationStore } from "~/lib/automation/store";
-import type { ObserverState } from "~/lib/events/log";
-import { causingRun } from "~/lib/events/records";
+import type { FailedDelivery, ObserverSummary } from "~/lib/events/store";
 import { keptConfigurations, type ProviderStore } from "~/lib/providers/store";
 import type { RecoveryReport } from "~/lib/recovery";
 import type { OwnerLiveness } from "~/lib/recovery/liveness";
@@ -319,16 +317,15 @@ export async function readStoredObservers(
   state: string,
   scope: string
 ): Promise<{
-  readonly head: number;
-  readonly observers: readonly ObserverState[];
+  readonly failedDeliveries: readonly FailedDelivery[];
+  readonly observers: readonly ObserverSummary[];
 }> {
   const read = await asBusy(() =>
-    readDatabase(stateDatabase(state), async (database) => ({
-      head: (await counterOf(database, scope)).position,
-      observers: await readObservers(database, scope),
-    }))
+    readDatabase(stateDatabase(state), (database) =>
+      readObserverStatus(database, scope)
+    )
   );
-  return read ?? { head: 0, observers: [] };
+  return read ?? { failedDeliveries: [], observers: [] };
 }
 
 export async function readLiveGenerations(
@@ -419,9 +416,7 @@ export function changeTasks<T>(
       state,
       async (database) => {
         const records = new DatabaseWorkspaceRecords({
-          changes: new ChangeRecorder(scope, {
-            causingRun: () => causingRun() ?? undefined,
-          }),
+          changes: new ChangeRecorder(scope),
           database,
           liveness: NODE_OWNER_LIVENESS,
           scope,
@@ -529,9 +524,7 @@ async function busyAsMarbles<T>(opening: Promise<T>): Promise<T> {
 function tasksOver(database: StoreDatabase, scope: string): Tasks {
   return new Tasks({
     store: new DatabaseWorkspaceRecords({
-      changes: new ChangeRecorder(scope, {
-        causingRun: () => causingRun() ?? undefined,
-      }),
+      changes: new ChangeRecorder(scope),
       database,
       liveness: NODE_OWNER_LIVENESS,
       scope,

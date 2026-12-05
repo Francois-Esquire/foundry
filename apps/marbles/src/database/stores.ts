@@ -53,32 +53,26 @@ export function workspaceStores(
       changes.record(transaction, source, write.events);
   return {
     artifacts: surfacingBusy(
-      changes.causing(
-        new SqliteArtifactStore({
-          database,
-          onCommit: recorded(ARTIFACTS_KEY),
-          scope,
-        })
-      )
+      new SqliteArtifactStore({
+        database,
+        onCommit: recorded(ARTIFACTS_KEY),
+        scope,
+      })
     ),
     containers: surfacingBusy(
-      changes.causing(
-        new SqliteContainerStore({
-          database,
-          onCommit: recorded(SANDBOXES_KEY),
-          scope,
-          ...(location === undefined ? {} : { location }),
-        })
-      )
+      new SqliteContainerStore({
+        database,
+        onCommit: recorded(SANDBOXES_KEY),
+        scope,
+        ...(location === undefined ? {} : { location }),
+      })
     ),
     workspaces: surfacingBusy(
-      changes.causing(
-        new SqliteWorkspaceStore({
-          database,
-          onCommit: recorded(WORKSPACES_KEY),
-          scope,
-        })
-      )
+      new SqliteWorkspaceStore({
+        database,
+        onCommit: recorded(WORKSPACES_KEY),
+        scope,
+      })
     ),
   };
 }

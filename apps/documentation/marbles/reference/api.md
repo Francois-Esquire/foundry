@@ -884,15 +884,25 @@ it added and removed), `workflow` (each Run's `run.queued`, `run.started`,
 `sandbox.failed`, `sandbox.destroyed`), `workspace` (`workspace.created`,
 `workspace.updated`, `workspace.entries.changed`, `workspace.removed`) and
 `agent`, for its sessions (`session.created`, `session.updated`,
-`session.messages.appended`). Every `MarblesEvent` has `{ id, type, timestamp,
-scope, data }`, where `scope` is the workspace id and `data` (`MarblesEventData`)
-holds the domain payload (without `id`, `at`, or `type`) with the ids of what it
-is about; read the object by id for anything more.
-`options.types` hands the observer only events of those types. It returns
-the observer's identity, `{ kind: "observer", name, source }`. `marbles list`, MCP `get` (`resource: "workspace"`), and the engine's `describe()` list each declared
+`session.messages.appended`). Every `MarblesEvent` has `{ id, type, timestamp, scope, data }`, where `scope` is
+the workspace id and `data` (`MarblesEventData`) holds the domain payload
+(without `id`, `at`, or `type`) with the ids of what it is about; read the object
+by id for anything more. When delivered to a handler, the event also carries
+`event.signal` (`DeliveredEvent<T>`), an `AbortSignal` that aborts when the call
+times out. The handler takes one argument, the event.
+
+Options on `observe(source, handler, options?)`:
+- `name`: explicit observer name within the workspace and source.
+- `types`: deliver only events whose `type` is in this list.
+- `timeout`: time limit for one call in ms (default 5 minutes, or the engine's `handlerTimeout`).
+- `retries`: retry count on throw or timeout (integer ≥ 0, default `1`).
+- `concurrency`: max concurrent calls for this observer (integer ≥ 1, default `1`).
+
+It returns the observer's identity, `{ kind: "observer", name, source }` (plus any
+configured `concurrency`, `retries`, `timeout`, and `types`). `marbles list`, MCP
+`get` (`resource: "workspace"`), and the engine's `describe()` list each declared
 observer with its name, source, and `types`; `list` prints
-`[observer] <name> ← <source> <types>`, where the `workflow` source reads
-`runs`.
+`[observer] <name> ← <source> <types>`, where the `workflow` source reads `runs`.
 
 ```ts
 import { observe, tasks, workflow } from "@foundry.sh/marbles";
@@ -912,53 +922,45 @@ observe(workflow, async (event) => notifyFailure(event.data.runId), {
 ```
 
 An observer is known by its name within the workspace and source:
-`options.name`, else the top-level `const` the call is assigned to (found
-with the project's own `typescript`; without it, give a name), else the
+`options.name`, else the top-level `const` the call is assigned to, else the
 handler's function name; `observe` refuses one it cannot name, and a
-second observer of a source under a name already declared. Editing a
-handler keeps its place; renaming it makes a new observer. A new observer
-starts from now: it is handed the events committed after its first start,
-never the ones before.
+second observer of a source under a name already declared. Observers are
+persisted in `marbles_observers`. Editing a handler keeps its persisted
+observer; renaming it removes the old one and adds a new observer. An observer
+added after an event was recorded gets nothing for that event.
 
 The host delivers from its start until it stops or retires, one host per
 workspace at a time: across a switch the retiring generation gives
-delivery up, and the next takes each observer up from the place the
-retiring one left it. A host that declares no observer never delivers, so
-it never stands in the way of one that does. Every event is stored with its
-change in the same write, whether or not anything observes it, with the
-run that made it when a run did. An
-observer is handed its source's events in the order they were committed,
-each once it completed the one before. Observers are delivered to
-independently: one that is slow, failing or hung never delays another.
-Each pass hands an observer the events committed when the pass began, so
-events a handler writes to its own source go to the next pass.
+delivery up, and the next takes over pending deliveries. A host that declares no
+observer never claims delivery, so it never stands in the way of one that does.
+Each committed event with at least one matching persisted observer produces one
+JSON-shaped delivery record holding the event, `receivers` (the target scopes),
+`accepted` (the scopes done with it), and per-observer delivery state — committed
+in the same transaction as the domain write. There is never a second copy of an
+event. A scope accepts an event once all of its observers are done with it; when
+every receiver has accepted and every observer succeeded, the record is deleted
+at once.
 
-One that throws keeps its place and is tried again on the same event after a
-backoff (a second, doubling to five minutes), and `marbles status` shows its
-failures, its last error and when it is tried next. A call has a time limit:
-`options.timeout`, in ms, else the host's (five minutes; `handlerTimeout`
-on the engine). A call past it counts as a failure, recorded and shown the
-same way, and the place does not move. The call is not abandoned: until it
-settles, the observer is handed nothing, and `marbles status` says it is
-stuck in a call and since when; its retry starts once the call settles.
-When the host stops, or its engine retires, it waits for the calls in
-flight ten seconds at most, then stops without them; an observer whose
-call did not finish keeps its place, and is handed the event again later.
-One that completed but whose place was not saved is handed the event again
-too: delivery is at least once, so handle an event more than once safely. The
-handler takes the event alone; nothing cancels a call past its limit. A
-handler runs outside any write and outside any run, even when a step's
-write woke delivery, so a definition it calls starts a run of its own. It
-may change things itself.
+Each observer runs independently via its own async generator, up to
+`options.concurrency` calls at a time (default `1`). One observer's work never
+holds up another's. The attempt is recorded before the handler is called and the
+outcome after, so a handler never runs again for an event it has already
+finished; if the process dies or a retiring generation gives up delivery
+(`grace: 0`) while a handler is running, `event.signal` aborts, that attempt
+counts as used and is not run again, and the successor reconciles it as failed.
 
-Events every observer has completed are removed a week after they
-committed, in a workspace with no observers too: every running host
-compacts, every ten minutes, whether it delivers or not. An observer a
-running host has declared always holds them back, whether it is
-delivering, waiting behind another host, idle, retrying or stuck in a
-call. One no host has declared for a week is not waited for: when it next
-moves on, it is told which events it missed (once, in the host's output,
-and in `marbles status`) and goes on after them.
+A handler that throws or times out (`event.signal` aborts at `options.timeout`)
+steps aside until its retry (backoff from 1s, doubling to 5m), so it does not
+block events behind it, and is retried up to `options.retries` times (default
+`1`). Once retries are used up, the event counts as done for that observer; the
+failed delivery record (showing scope, observer, and last error) is kept for
+seven days, visible in `marbles status`, then deleted. When the host stops
+gracefully, it waits up to ten seconds for calls in flight (aborting
+`event.signal` if grace expires); on generation retire (`grace: 0`), it releases
+the delivery claim immediately without waiting for in-flight handlers, and any
+late return writes nothing. A handler runs outside any write and outside any
+run, even when a step's write woke delivery, so a definition it calls starts a
+run of its own. It may change things itself.
 
 `defineConfig(config)` returns a `MarblesConfig`. Export it as a source file's
 `default` to configure `pools` and choose the file's `pool`:

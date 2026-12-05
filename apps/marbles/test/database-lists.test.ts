@@ -63,18 +63,28 @@ describe("lists past what one statement binds", () => {
     await runs.close();
   }, 120_000);
 
-  it("an observer's read names that many types and finds the events of one of them", async () => {
+  it("an observer naming that many types still receives matching events", async () => {
     const state = machine.workspace();
     const records = machine.records(state);
-    await new Tasks({ store: records.taskStore }).create({ title: "Typed" });
+    await records.claimDelivery();
     const types = [
       ...strangers(PAST_THE_LIMIT).map((id) => `type.${id}`),
       "tasks.changed",
     ];
+    await records.deliveries.syncObservers(
+      [{ name: "wide", source: "tasks", types }],
+      Date.now()
+    );
+    await new Tasks({ store: records.taskStore }).create({ title: "Typed" });
 
-    const read = await records.log.read({ after: 0, source: "tasks", types });
-
-    expect(read.map((change) => change.event.type)).toEqual(["tasks.changed"]);
+    const claimed = await records.deliveries.claimNext(
+      { name: "wide", source: "tasks" },
+      Date.now()
+    );
+    expect(claimed.kind).toBe("claimed");
+    if (claimed.kind === "claimed") {
+      expect(claimed.event.type).toBe("tasks.changed");
+    }
     await records.close();
   });
 });

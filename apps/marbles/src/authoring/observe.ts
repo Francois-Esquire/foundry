@@ -23,8 +23,10 @@ import { SOURCE, sourceKey } from "~/lib/events/source";
 import type { RunEvent } from "~/lib/runs/records";
 
 export interface ObserverMeta {
+  readonly concurrency?: number;
   readonly explicitName: boolean;
   readonly handler: Handler<unknown>;
+  readonly retries?: number;
   readonly source: Source;
   readonly timeout?: number;
   readonly types?: readonly string[];
@@ -75,6 +77,39 @@ export function observe(
   if (typeof handler !== "function") {
     throw new TypeError("observe: the handler must be a function");
   }
+  validateObserveOptions(options);
+  const explicitName = options.name !== undefined;
+  const name = explicitName ? options.name.trim() : handler.name;
+  const types = options.types === undefined ? undefined : [...options.types];
+  const extras = {
+    ...(options.concurrency === undefined
+      ? {}
+      : { concurrency: options.concurrency }),
+    ...(options.retries === undefined ? {} : { retries: options.retries }),
+    ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
+    ...(types === undefined ? {} : { types }),
+  };
+  const observer: Observer = {
+    handler: handler as Handler<unknown>,
+    kind: "observer",
+    name,
+    source: key,
+    ...extras,
+  };
+  Object.defineProperty(observer, OBSERVER_META, {
+    value: {
+      explicitName,
+      handler: handler as Handler<unknown>,
+      source: symbol,
+      ...extras,
+    } satisfies ObserverMeta,
+  });
+  const frozen = Object.freeze(observer);
+  trackCreatedDeclaration(frozen);
+  return frozen;
+}
+
+function validateObserveOptions(options: ObserveOptions<MarblesEvent>): void {
   if (options.name !== undefined && options.name.trim() === "") {
     throw new TypeError("observe: an observer's name cannot be blank");
   }
@@ -91,41 +126,34 @@ export function observe(
       "observe: `timeout` is how many ms one call may run, above 0"
     );
   }
-  const explicitName = options.name !== undefined;
-  const name = explicitName ? options.name.trim() : handler.name;
-  const types = options.types === undefined ? undefined : [...options.types];
-  const observer: Observer = {
-    handler: handler as Handler<unknown>,
-    kind: "observer",
-    name,
-    source: key,
-    ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
-    ...(types === undefined ? {} : { types }),
-  };
-  Object.defineProperty(observer, OBSERVER_META, {
-    value: {
-      explicitName,
-      handler: handler as Handler<unknown>,
-      source: symbol,
-      ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
-      ...(types === undefined ? {} : { types }),
-    } satisfies ObserverMeta,
-  });
-  const frozen = Object.freeze(observer);
-  trackCreatedDeclaration(frozen);
-  return frozen;
+  if (
+    options.retries !== undefined &&
+    !(Number.isInteger(options.retries) && options.retries >= 0)
+  ) {
+    throw new TypeError("observe: `retries` is an integer of 0 or more");
+  }
+  if (
+    options.concurrency !== undefined &&
+    !(Number.isInteger(options.concurrency) && options.concurrency >= 1)
+  ) {
+    throw new TypeError("observe: `concurrency` is an integer of 1 or more");
+  }
 }
 
 export interface ObserveOptions<T extends MarblesEvent> {
+  readonly concurrency?: number;
   readonly name?: string;
+  readonly retries?: number;
   readonly timeout?: number;
   readonly types?: readonly T["type"][];
 }
 
 export interface Observer {
+  readonly concurrency?: number;
   readonly handler: Handler<unknown>;
   readonly kind: "observer";
   readonly name: string;
+  readonly retries?: number;
   readonly source: string;
   readonly timeout?: number;
   readonly types?: readonly string[];

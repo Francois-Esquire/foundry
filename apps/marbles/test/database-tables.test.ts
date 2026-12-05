@@ -2,20 +2,17 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTables } from "@foundry/lib/testing";
-import type { Client, InArgs } from "@libsql/client";
 import { createClient } from "@libsql/client";
 import { is, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/libsql";
 import { getTableConfig, SQLiteTable } from "drizzle-orm/sqlite-core";
 import { describe, expect, it } from "vitest";
-import { changesAfter } from "~/database/changes";
 import type { StoreDatabase } from "~/database/open";
 import { initializeDatabase } from "~/database/open";
 // biome-ignore lint/performance/noNamespaceImport: the test reads every table the schema composes, whatever it is named.
 import * as schema from "~/database/schema";
 // biome-ignore lint/performance/noNamespaceImport: as above, for Marbles' own tables.
 import * as own from "~/database/tables";
-import { testMachine } from "./helpers/records";
 
 const OWN_TABLES: readonly unknown[] = Object.values(own);
 const PACKAGE_TABLES: readonly SQLiteTable[] = (
@@ -96,34 +93,6 @@ describe("the package tables in the Marbles database", () => {
     } finally {
       client.close();
       migrated.close();
-    }
-  });
-});
-
-describe("the read of what is left to deliver", () => {
-  it("walks one workspace's events of one source by position, scanning nothing", async () => {
-    const machine = await testMachine();
-    try {
-      const { sql: text, params } = changesAfter(
-        machine.database.database,
-        "ws",
-        { after: 10, limit: 100, source: "tasks", types: ["tasks.changed"] }
-      ).toSQL();
-      const { $client: client } = machine.database.database as unknown as {
-        readonly $client: Client;
-      };
-      const plan = await client.execute({
-        args: params as InArgs,
-        sql: `EXPLAIN QUERY PLAN ${text}`,
-      });
-      const details = plan.rows.map((row) => String(row.detail));
-      expect(details).toEqual([
-        "SEARCH marbles_changes USING INDEX marbles_changes_scope_source_position (scope=? AND source=? AND position>?)",
-        "LIST SUBQUERY 1",
-        "SCAN json_each VIRTUAL TABLE INDEX 1:",
-      ]);
-    } finally {
-      machine.close();
     }
   });
 });

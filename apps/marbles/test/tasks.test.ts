@@ -137,8 +137,9 @@ describe("tasks", () => {
       tasks.create({ id: task.id, title: "Duplicate id" }),
       "duplicate id across workspaces rejected"
     ).rejects.toBeInstanceOf(TaskConflictError);
-    const changesInNextBefore = (await machine.changes(nextState, "tasks"))
-      .length;
+    const deliveriesInNextBefore = (
+      await machine.deliveries(nextState, "tasks")
+    ).length;
     const updated = await tasks.update(task.id, {
       status: "completed",
       title: "Hosted updated from next",
@@ -153,12 +154,12 @@ describe("tasks", () => {
       title: "Hosted updated from next",
     });
     expect(
-      (await machine.changes(nextState, "tasks")).length,
+      (await machine.deliveries(nextState, "tasks")).length,
       "caller workspace records no event for foreign task update"
-    ).toBe(changesInNextBefore);
-    const stateChanges = await machine.changes(state, "tasks");
+    ).toBe(deliveriesInNextBefore);
+    const stateDeliveries = await machine.deliveries(state, "tasks");
     expect(
-      stateChanges.at(-1)?.payload,
+      stateDeliveries.at(-1)?.event,
       "task's own workspace records the cross-workspace change"
     ).toMatchObject({
       data: {

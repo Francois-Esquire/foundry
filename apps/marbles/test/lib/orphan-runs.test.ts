@@ -75,10 +75,10 @@ it.each([
     const unreadable: WorkspaceRecords = {
       claimDelivery: () => memory.claimDelivery(),
       close: () => memory.close(),
-      log: {
-        ...memory.log,
-        declare: () => Promise.reject(new Error("the records cannot be read")),
-        head: () => Promise.reject(new Error("the records cannot be read")),
+      deliveries: {
+        ...memory.deliveries,
+        syncObservers: () =>
+          Promise.reject(new Error("the records cannot be read")),
       },
       releaseDelivery: () => memory.releaseDelivery(),
       taskStore: memory.taskStore,

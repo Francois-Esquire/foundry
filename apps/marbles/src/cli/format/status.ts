@@ -27,6 +27,7 @@ export function workspaceLines(workspace: WorkspaceStatus): string[] {
     ]),
     ...(workspace.runs.recent.length === 0 ? ["none recorded"] : []),
     ...observerLines(workspace.observers),
+    ...failedDeliveryLines(workspace.failedDeliveries),
     ...recoveryLines(workspace.recovery),
   ];
 }
@@ -34,36 +35,38 @@ export function workspaceLines(workspace: WorkspaceStatus): string[] {
 function observerLines(observers: WorkspaceStatus["observers"]): string[] {
   return [
     "observers",
-    ...observers.flatMap((observer) => {
+    ...observers.map((observer) => {
       const state = observerState(observer);
-      return [
-        `${observer.name} (${observer.source})  [${state}] at ${String(observer.position)}`,
-        ...(observer.failures > 0
-          ? [
-              `  ${observer.lastError ?? "failed"} · next try ${observer.retryAt === null ? "unknown" : new Date(observer.retryAt).toISOString()}`,
-            ]
-          : []),
-        ...(observer.missed === null
-          ? []
-          : [
-              `  missed ${String(observer.missed.from)} to ${String(observer.missed.through)}: removed before it received them`,
-            ]),
-      ];
+      return `${observer.name} (${observer.source})  [${state}]`;
     }),
     ...(observers.length === 0 ? ["none recorded"] : []),
   ];
 }
 
 function observerState(observer: WorkspaceStatus["observers"][number]): string {
-  if (observer.stuckSince !== null) {
-    return `stuck in a call since ${new Date(observer.stuckSince).toISOString()}`;
+  const parts: string[] = [];
+  if (observer.pending > 0) {
+    parts.push(`${String(observer.pending)} pending`);
   }
-  if (observer.failures > 0) {
-    return `failing ×${String(observer.failures)}`;
+  if (observer.failed > 0) {
+    parts.push(`${String(observer.failed)} failed`);
   }
-  return observer.behind === 0
-    ? "caught up"
-    : `${String(observer.behind)} behind`;
+  return parts.length === 0 ? "idle" : parts.join(" · ");
+}
+
+function failedDeliveryLines(
+  failures: WorkspaceStatus["failedDeliveries"]
+): string[] {
+  if (failures.length === 0) {
+    return [];
+  }
+  return [
+    `failed deliveries (${String(failures.length)})`,
+    ...failures.flatMap((failure) => [
+      `${failure.scope} · ${failure.observer} (${failure.source})  ${failure.eventType} (${failure.eventId}) · ${new Date(failure.failedAt).toISOString()}`,
+      `  ${failure.lastError}`,
+    ]),
+  ];
 }
 
 function recoveryLines(recovery: WorkspaceStatus["recovery"]): string[] {

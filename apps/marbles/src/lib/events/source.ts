@@ -55,11 +55,17 @@ export function toMarblesEvent<TEvent extends RawEvent>(
   } as DomainEvent<TEvent>;
 }
 
+export type DeliveredEvent<T extends MarblesEvent = MarblesEvent> = T & {
+  readonly signal: AbortSignal;
+};
+
 export type Source<T extends MarblesEvent = MarblesEvent> = symbol & {
   readonly [payloadType]?: T;
 };
 
-export type Handler<T> = (event: T) => void | Promise<void>;
+export type Handler<T> = (
+  event: T extends MarblesEvent ? DeliveredEvent<T> : T
+) => void | Promise<void>;
 
 export const SOURCE: unique symbol = Symbol.for("marbles.source") as never;
 

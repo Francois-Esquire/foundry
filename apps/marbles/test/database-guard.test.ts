@@ -74,8 +74,10 @@ describe("a writer's handle kept open while a newer Marbles migrates", () => {
       });
       const tasks = new Tasks({ store: records.taskStore });
       const before = await tasks.create({ title: "Before" });
-      const observer = { name: "h", source: "tasks" };
-      const { position } = await records.log.declare(observer, Date.now());
+      await records.deliveries.syncObservers(
+        [{ name: "h", source: "tasks", types: null }],
+        Date.now()
+      );
 
       const newer = newerMigrations(root);
       (
@@ -87,12 +89,10 @@ describe("a writer's handle kept open while a newer Marbles migrates", () => {
         () => tasks.update(before.id, { title: "Renamed" }),
         () => tasks.list(),
         () =>
-          records.log.move(observer, {
-            from: position,
-            handed: false,
-            now: Date.now(),
-            to: position + 1,
-          }),
+          records.deliveries.claimNext(
+            { name: "h", source: "tasks" },
+            Date.now()
+          ),
         () =>
           new WorkspaceRegistry({
             acceptWorkspace: (workspaceId) => insideState(state, workspaceId),

@@ -6,10 +6,9 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { tasks } from "@foundry/tasks/store/tables";
-import { max } from "drizzle-orm";
 import { afterEach, expect, it, vi } from "vitest";
 import { readDatabase } from "~/database/open";
-import { marblesChangeLogs, marblesObservers } from "~/database/tables";
+import { marblesDeliveries, marblesObservers } from "~/database/tables";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { stateDatabase } from "~/layout";
@@ -102,37 +101,25 @@ process.exit(0);
 }
 
 async function stored(state: string): Promise<{
-  readonly head: number;
-  readonly observers: readonly {
-    readonly failing: boolean;
-    readonly name: string;
-    readonly position: number;
-  }[];
+  readonly deliveries: number;
+  readonly observers: readonly { readonly name: string }[];
   readonly titles: readonly string[];
 }> {
   const read = await readDatabase(stateDatabase(state), async (database) => {
     const observers = await database
-      .select({
-        failures: marblesObservers.failures,
-        name: marblesObservers.name,
-        position: marblesObservers.position,
-      })
+      .select({ name: marblesObservers.name })
       .from(marblesObservers)
       .orderBy(marblesObservers.scope, marblesObservers.name);
     const titles = await database
       .select({ title: tasks.title })
       .from(tasks)
       .orderBy(tasks.position);
-    const [head] = await database
-      .select({ position: max(marblesChangeLogs.position) })
-      .from(marblesChangeLogs);
+    const deliveries = await database
+      .select({ id: marblesDeliveries.id })
+      .from(marblesDeliveries);
     return {
-      head: head?.position ?? 0,
-      observers: observers.map((row) => ({
-        failing: row.failures > 0,
-        name: row.name,
-        position: row.position,
-      })),
+      deliveries: deliveries.length,
+      observers,
       titles: titles.map((row) => row.title),
     };
   });
@@ -162,9 +149,8 @@ report.afterDispose = await attempt(tasks.create({ title: "late" }));`,
   expect(first.afterDispose).toMatch("was disposed");
   const written = await stored(state);
   expect(written.titles).toEqual(["hosted"]);
-  expect(written.observers).toEqual([
-    { failing: expect.any(Boolean), name: "seenTitles", position: 0 },
-  ]);
+  expect(written.observers).toEqual([{ name: "seenTitles" }]);
+  expect(written.deliveries).toBe(1);
 
   const second = await inHost(
     root,
@@ -180,9 +166,8 @@ await engine.dispose();`
     "hosted\n"
   );
   const after = await stored(state);
-  expect(after.observers).toEqual([
-    { failing: false, name: "seenTitles", position: after.head },
-  ]);
+  expect(after.observers).toEqual([{ name: "seenTitles" }]);
+  expect(after.deliveries).toBe(0);
 }, 120_000);
 
 it("rebinds to another workspace's engine in the same process", async () => {
@@ -266,13 +251,11 @@ process.stdout.write(JSON.stringify({ refused }) + "\\n");
     });
     const all = await records.taskStore.list();
     return {
-      changes: (await records.log.read({ after: 0, source: "tasks" })).length,
       count: all.find((task) => task.title === "counter")?.metadata.count,
       tasks: all.length,
     };
   });
   expect(after).toEqual({
-    changes: 1 + 2 * 2 * rounds,
     count: 2 * rounds,
     tasks: 1 + 2 * rounds,
   });
@@ -329,9 +312,8 @@ it("binds tasks to the workspace a generation hosts, and hands its records to th
     await vi.waitFor(
       async () => {
         const now = await stored(machine.state);
-        expect(now.observers).toEqual([
-          { failing: false, name: "seenTitles", position: now.head },
-        ]);
+        expect(now.observers).toEqual([{ name: "seenTitles" }]);
+        expect(now.deliveries).toBe(0);
       },
       { interval: 100, timeout: 30_000 }
     );

@@ -116,6 +116,7 @@ export type {
 } from "~/lib/definitions/types";
 export { durable } from "~/lib/durable";
 export type {
+  DeliveredEvent,
   DomainEvent,
   MarblesEvent,
   MarblesEventData,

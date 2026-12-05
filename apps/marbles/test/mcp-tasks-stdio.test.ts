@@ -17,67 +17,58 @@ import { eq } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import { readDatabase } from "~/database/open";
-import { marblesChanges, marblesObservers } from "~/database/tables";
+import { marblesDeliveries, marblesObservers } from "~/database/tables";
 import { stateDatabase } from "~/layout";
+import type { DeliveryRecord } from "~/lib/events/store";
 import { cliArgs } from "./helpers/cli";
 import { stopDaemon } from "./helpers/daemon";
 import { testHome } from "./helpers/home";
 import { RecordedStdioTransport } from "./helpers/mcp-stdio";
 
-const change = z.object({
-  payload: z.object({
-    data: z.object({
-      tasks: z.array(
-        z.object({ after: z.object({ tags: z.array(z.string()) }).loose() })
-      ),
-    }),
-    id: z.string(),
-    scope: z.string(),
-    timestamp: z.string(),
-    type: z.literal("tasks.changed"),
-  }),
-  position: z.number(),
-});
 const records = z.object({
-  changes: z.array(change),
+  deliveries: z.array(z.unknown()),
   tasks: z.array(z.object({ tags: z.array(z.string()), title: z.string() })),
 });
 
-async function stored(state: string): Promise<z.infer<typeof records>> {
+async function stored(state: string): Promise<{
+  readonly deliveries: readonly DeliveryRecord[];
+  readonly tasks: readonly {
+    readonly tags: readonly string[];
+    readonly title: string;
+  }[];
+}> {
   const read = await readDatabase(stateDatabase(state), async (database) => {
-    const changes = await database
-      .select({
-        payload: marblesChanges.payload,
-        position: marblesChanges.position,
-      })
-      .from(marblesChanges)
-      .where(eq(marblesChanges.source, "tasks"))
-      .orderBy(marblesChanges.position);
+    const deliveries = await database
+      .select({ record: marblesDeliveries.record })
+      .from(marblesDeliveries)
+      .where(eq(marblesDeliveries.source, "tasks"));
     const tasks = await database
       .select({ tags: taskRows.tags, title: taskRows.title })
       .from(taskRows)
       .orderBy(taskRows.position);
-    return { changes, tasks };
+    return {
+      deliveries: deliveries.map((row) => row.record as DeliveryRecord),
+      tasks,
+    };
   });
-  return records.parse(read);
+  const parsed = records.parse(read);
+  return {
+    deliveries: parsed.deliveries as DeliveryRecord[],
+    tasks: parsed.tasks,
+  };
 }
 
 async function observers(state: string) {
   const read = await readDatabase(stateDatabase(state), (database) =>
     database
       .select({
-        failures: marblesObservers.failures,
         name: marblesObservers.name,
-        position: marblesObservers.position,
+        source: marblesObservers.source,
       })
       .from(marblesObservers)
       .orderBy(marblesObservers.name)
   );
-  return (read ?? []).map((row) => ({
-    failing: row.failures > 0,
-    name: row.name,
-    position: row.position,
-  }));
+  return read ?? [];
 }
 
 async function files(state: string) {
@@ -150,20 +141,8 @@ export const titles = step("titles").do(async () => (await tasks.list()).items.m
     )
   ).toEqual([]);
   const kept = await stored(state);
-  expect(kept.changes).toEqual([
-    expect.objectContaining({
-      payload: expect.objectContaining({
-        data: expect.objectContaining({
-          tasks: [
-            expect.objectContaining({
-              after: expect.objectContaining({ tags: ["cli"] }),
-            }),
-          ],
-        }),
-      }),
-      position: 1,
-    }),
-  ]);
+  expect(kept.tasks).toEqual([{ tags: ["cli"], title: "From CLI" }]);
+  expect(kept.deliveries).toEqual([]);
   try {
     const attached = spawnSync("bun", cliArgs("start", "--source", source), {
       cwd: root,
@@ -208,18 +187,14 @@ export const titles = step("titles").do(async () => (await tasks.list()).items.m
     await vi.waitFor(
       async () => {
         expect(existsSync(seen)).toBe(true);
-        const { changes } = await stored(state);
+        const { deliveries } = await stored(state);
         expect(await observers(state)).toEqual([
-          { failing: true, name: "failing", position: 1 },
-          {
-            failing: false,
-            name: "seen",
-            position: expect.toSatisfy(
-              (position: number) =>
-                position >= (changes.at(-1)?.position ?? Number.NaN)
-            ),
-          },
+          { name: "failing", source: "tasks" },
+          { name: "seen", source: "tasks" },
         ]);
+        expect(deliveries).toHaveLength(1);
+        const [delivery] = deliveries;
+        expect(delivery?.failedAt).not.toBeNull();
       },
       { timeout: 10_000 }
     );
@@ -289,12 +264,13 @@ export const titles = step("titles").do(async () => (await tasks.list()).items.m
       items: [{ tags: ["review", "api"], title: "From MCP" }],
       total: 1,
     });
-    const { changes } = await stored(state);
-    expect(changes).toHaveLength(2);
-    expect(changes[0]?.position).toBe(1);
-    const [failing, seenBy] = await observers(state);
-    expect(failing?.position).toBe(1);
-    expect(seenBy?.position).toBeGreaterThanOrEqual(changes[1]?.position ?? 0);
+    const { deliveries } = await stored(state);
+    expect(deliveries).toHaveLength(1);
+    expect(deliveries[0]?.failedAt).not.toBeNull();
+    expect(await observers(state)).toEqual([
+      { name: "failing", source: "tasks" },
+      { name: "seen", source: "tasks" },
+    ]);
     const settled = await files(state);
     const [first] = JSON.parse(after.stdout).items;
     for (const argv of [

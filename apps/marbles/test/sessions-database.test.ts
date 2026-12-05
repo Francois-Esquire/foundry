@@ -103,6 +103,14 @@ const KINDS: readonly {
 async function recordingSessions(): Promise<RecordingSessionStorage> {
   const machine = await testMachine();
   machines.push(machine);
+  const scopeDir = join(machine.root, "scope");
+  const records = machine.records(scopeDir);
+  await records.claimDelivery();
+  await records.deliveries.syncObservers(
+    [{ name: "probe", source: "sessions", types: null }],
+    Date.now()
+  );
+  await records.close();
   const fail: { next: boolean } = { next: false };
   class FailingRecorder extends ChangeRecorder {
     override async record(
@@ -120,18 +128,16 @@ async function recordingSessions(): Promise<RecordingSessionStorage> {
       fail.next = true;
     },
     recorded: async () =>
-      (await machine.changes(join(machine.root, "scope"), "sessions")).map(
-        (change) => {
-          const event =
-            change.payload as unknown as DomainEvent<SessionChangeEvent>;
-          return {
-            ...event.data,
-            at: event.timestamp,
-            id: event.id,
-            type: event.type,
-          } as SessionChangeEvent;
-        }
-      ),
+      (await machine.deliveries(scopeDir, "sessions")).map((delivery) => {
+        const event =
+          delivery.event as unknown as DomainEvent<SessionChangeEvent>;
+        return {
+          ...event.data,
+          at: event.timestamp,
+          id: event.id,
+          type: event.type,
+        } as SessionChangeEvent;
+      }),
     storage: perScope(
       (scope) =>
         new DatabaseSessionStore({

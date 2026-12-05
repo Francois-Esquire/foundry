@@ -72,7 +72,6 @@ import { Registry } from "~/lib/definitions/registry";
 import type { EngineOptions } from "~/lib/engine";
 import { Engine } from "~/lib/engine";
 import type { WorkspaceRecords } from "~/lib/events/records";
-import { causingRun } from "~/lib/events/records";
 import { sourceKey } from "~/lib/events/source";
 import type { PoolConfig } from "~/lib/executions/record";
 import type { ExecutionStore } from "~/lib/executions/store";
@@ -179,9 +178,19 @@ export function declareCatalog(
   if (target instanceof Registry) {
     return;
   }
-  for (const { handler, name, source, timeout, types } of catalog.observers) {
+  for (const {
+    concurrency,
+    handler,
+    name,
+    retries,
+    source,
+    timeout,
+    types,
+  } of catalog.observers) {
     target.observe(source, handler, {
       name,
+      ...(concurrency === undefined ? {} : { concurrency }),
+      ...(retries === undefined ? {} : { retries }),
       ...(timeout === undefined ? {} : { timeout }),
       ...(types === undefined ? {} : { types }),
     });
@@ -725,9 +734,7 @@ function databaseStoresFor(
   return database === undefined
     ? undefined
     : assembleSqliteWorkspaceStores(database, options.workspaceId, {
-        changes: new ChangeRecorder(options.workspaceId, {
-          causingRun: () => causingRun() ?? undefined,
-        }),
+        changes: new ChangeRecorder(options.workspaceId),
         liveness: options.liveness ?? NODE_OWNER_LIVENESS,
         ...(options.artifacts === undefined
           ? {}
