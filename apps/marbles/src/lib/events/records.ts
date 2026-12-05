@@ -8,7 +8,7 @@ import {
   TASKS,
   toMarblesEvent,
 } from "~/lib/events/source";
-import type { DeliveryStore } from "~/lib/events/store";
+import type { DeliveryRecord, DeliveryStore } from "~/lib/events/store";
 import { MemoryDeliveryStore } from "~/lib/events/store";
 import { EmitListeners, RecordsGate } from "./records-gate";
 
@@ -91,7 +91,12 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
     const hub = hubOf(backing);
     this.#hub = hub;
     this.#listeners = listenersOf(hub, scope);
-    this.deliveries = gated(hub.store.forScope(scope), this.#gate);
+    this.deliveries = gated(
+      hub.store.forScope(scope, (receiver) => {
+        hub.listeners.get(receiver)?.emit();
+      }),
+      this.#gate
+    );
     interface PendingBatch {
       readonly events: readonly MarblesEvent[];
       readonly recordedAt: number;
@@ -198,6 +203,12 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
     }
   }
 
+  records(): readonly DeliveryRecord[] {
+    return this.#hub.store
+      .records()
+      .filter((r) => r.receivers.includes(this.#scope));
+  }
+
   watch(listener: () => void): () => void {
     return this.#listeners.add(listener);
   }
@@ -205,10 +216,13 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
 
 function gated(store: DeliveryStore, gate: RecordsGate): DeliveryStore {
   return {
+    addReceiver: (target, receiver, now) =>
+      gate.run(() => store.addReceiver(target, receiver, now)),
     claimNext: (key, now) => gate.run(() => store.claimNext(key, now)),
     failed: () => gate.run(() => store.failed()),
     observers: () => gate.run(() => store.observers()),
-    pruneFailed: (before) => gate.run(() => store.pruneFailed(before)),
+    pruneFailed: (before, now) =>
+      gate.run(() => store.pruneFailed(before, now)),
     recordOutcome: (key, target, outcome, now) =>
       gate.run(() => store.recordOutcome(key, target, outcome, now)),
     releaseClaim: (key, target, attempts, now) =>

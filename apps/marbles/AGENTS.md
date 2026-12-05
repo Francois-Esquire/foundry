@@ -117,8 +117,12 @@ Source responsibilities and dependency boundaries:
   observer independently over an async generator backed by a `DeliveryStore`
   (`lib/events/store.ts`), recording attempts before calling handlers, retrying
   throws and timeouts (`event.signal`) up to `retries` (default 1) with
-  step-aside and `concurrency` (default 1), deleting successful records on
-  acceptance and keeping permanently failed records for seven days. Provider
+  step-aside and `concurrency` (default 1), supporting one-orbit-out
+  `event.propagate()` via a host-supplied `parentScope` lookup over
+  Web-standard path containment (`lib/events/paths.ts`, wired from
+  `marbles_workspaces` by `database/workspaces.ts`), deleting successful records
+  on acceptance, keeping permanently failed records for seven days, and dropping
+  undelivered propagated receivers after seven days. Provider
   configuration, the machine's and each workspace's, and the identity key
   are kept in a `ProviderStore` (`lib/providers/store.ts`); the
   configuration reads it when the engine starts (`refresh`), not when it

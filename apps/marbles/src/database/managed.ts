@@ -28,6 +28,7 @@ import { DatabaseWorkspaceRecords } from "~/database/tasks";
 import { DatabaseTriggerStore } from "~/database/triggers";
 import type { StoreDatabase } from "~/database/types";
 import { DatabaseUsageStore } from "~/database/usage";
+import { parentScopeInDatabase } from "~/database/workspaces";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import type { AutomationRecord } from "~/lib/automation";
 import type {
@@ -57,7 +58,21 @@ import type { ListedSessionStore, SessionStamp } from "~/lib/usage/evidence";
 import type { StoredUsage, UsageStore } from "~/lib/usage/store";
 import { storedUsageFact } from "~/lib/usage/store";
 import type { Workspace } from "~/state/workspace";
-import { workspaceState } from "~/state/workspace";
+import { insideState, realPathOf, workspaceState } from "~/state/workspace";
+
+export function localParentScope(
+  database: StoreDatabase,
+  root: string,
+  workspaceId: string,
+  stateRoot?: string
+): () => Promise<string | undefined> {
+  return parentScopeInDatabase(database, root, workspaceId, {
+    ...(stateRoot === undefined
+      ? {}
+      : { acceptWorkspace: (id) => insideState(stateRoot, id) }),
+    canonicalize: realPathOf,
+  });
+}
 
 export interface OpenWorkspaceRecordsOptions extends HostDatabaseOptions {
   readonly state: string;
@@ -259,8 +274,9 @@ export function withWorkspaceDatabase(
   options: EngineOptions & { readonly state: string }
 ): WorkspaceDatabaseOptions {
   const { root, state, workspaceId } = options;
+  const stateRoot = defaultStateRoot(state, root, workspaceId);
   const database = new LazyDatabase({
-    state: defaultStateRoot(state, root, workspaceId),
+    state: stateRoot,
     workspaceId,
   });
   const changes = new ChangeRecorder(workspaceId);
@@ -301,6 +317,9 @@ export function withWorkspaceDatabase(
     };
   };
   const sides = sideStores(database, workspaceId, side);
+  const resolveParent = new OverDatabase(database, (opened) =>
+    localParentScope(opened.database, root, workspaceId, stateRoot)
+  );
   return {
     options: {
       ...options,
@@ -308,6 +327,9 @@ export function withWorkspaceDatabase(
       activityStore: options.activityStore ?? sides.activityStore,
       authorizationStore:
         options.authorizationStore ?? sides.authorizationStore,
+      parentScope:
+        options.parentScope ??
+        (() => side.run(async () => (await resolveParent.get())())),
       recoveryLog: options.recoveryLog ?? sides.recoveryLog,
     },
     release: claim(),
@@ -445,13 +467,19 @@ class ManagedWorkspaceRecords implements WorkspaceRecords {
     });
     const deliveries = async () => (await this.#records.get()).deliveries;
     this.deliveries = {
+      addReceiver: (target, receiver, now) =>
+        this.#gate.run(async () =>
+          (await deliveries()).addReceiver(target, receiver, now)
+        ),
       claimNext: (key, now) =>
         this.#gate.run(async () => (await deliveries()).claimNext(key, now)),
       failed: () => this.#gate.run(async () => (await deliveries()).failed()),
       observers: () =>
         this.#gate.run(async () => (await deliveries()).observers()),
-      pruneFailed: (before) =>
-        this.#gate.run(async () => (await deliveries()).pruneFailed(before)),
+      pruneFailed: (before, now) =>
+        this.#gate.run(async () =>
+          (await deliveries()).pruneFailed(before, now)
+        ),
       recordOutcome: (key, target, outcome, now) =>
         this.#gate.run(async () =>
           (await deliveries()).recordOutcome(key, target, outcome, now)

@@ -56,6 +56,7 @@ export function toMarblesEvent<TEvent extends RawEvent>(
 }
 
 export type DeliveredEvent<T extends MarblesEvent = MarblesEvent> = T & {
+  propagate(): Promise<void>;
   readonly signal: AbortSignal;
 };
 

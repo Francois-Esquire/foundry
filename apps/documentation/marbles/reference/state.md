@@ -153,9 +153,14 @@ JSON-shaped delivery record in `marbles_deliveries` in the same transaction as
 the change. The record holds the event, a `receivers` array of scopes, an
 `accepted` array of scopes that have finished with it, and per-observer delivery
 state. There is never a second copy of an event, and an observer added after an
-event was recorded gets nothing for that event. Once all of a scope's observers
-are done with an event, that scope is added to `accepted`; when every receiver
-has accepted and no observer failed for good, the row is deleted immediately.
+event was recorded gets nothing for that event. Once all of a scope's observers are done with an event, that scope is added to
+`accepted`; when every receiver has accepted and no observer failed for good,
+the row is deleted immediately. Calling `event.propagate()` adds the nearest
+enclosing registered workspace (found by comparing whole path segments on real
+paths from `marbles_workspaces`) to `receivers` on that same row as soon as it
+is called, deduplicating by receiver so retries never redeliver. If that
+workspace is not running, it remains on the row until its next start, and
+periodic cleanup drops receivers that remain undelivered after seven days.
 
 One engine delivers a workspace's events to its observers at a time: the
 one whose claim the workspace's row of `marbles_delivery_claims` holds,

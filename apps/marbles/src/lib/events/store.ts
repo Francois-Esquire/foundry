@@ -31,6 +31,7 @@ export interface DeliveryRecord {
   readonly event: MarblesEvent;
   readonly failedAt: number | null;
   readonly id: string;
+  readonly receivedAt?: Readonly<Record<string, number>>;
   readonly receivers: readonly string[];
   readonly recordedAt: number;
   readonly source: string;
@@ -75,10 +76,15 @@ export interface DeliveryTarget {
   readonly scope: string;
 }
 export interface DeliveryStore {
+  addReceiver(
+    target: DeliveryTarget,
+    receiver: string,
+    now: number
+  ): Promise<boolean>;
   claimNext(key: ObserverKey, now: number): Promise<ClaimResult>;
   failed(): Promise<readonly FailedDelivery[]>;
   observers(): Promise<readonly PersistedObserver[]>;
-  pruneFailed(before: number): Promise<number>;
+  pruneFailed(before: number, now?: number): Promise<number>;
   recordOutcome(
     key: ObserverKey,
     target: DeliveryTarget,
@@ -187,6 +193,155 @@ export function buildDeliveryRecord(
   };
 }
 
+const settleRecord = (
+  record: DeliveryRecord,
+  accepted: readonly string[],
+  deliveries: DeliveryRecord["deliveries"],
+  now: number
+): DeliveryRecord | null => {
+  if (!record.receivers.every((r) => accepted.includes(r))) {
+    return { ...record, accepted, deliveries };
+  }
+  const failed = Object.values(deliveries).some((s) =>
+    Object.values(s).some((e) => e.status === "failed")
+  );
+  return failed
+    ? { ...record, accepted, deliveries, failedAt: record.failedAt ?? now }
+    : null;
+};
+
+function latestFailureTime(
+  deliveries: DeliveryRecord["deliveries"]
+): number | undefined {
+  let latest: number | undefined;
+  for (const scoped of Object.values(deliveries)) {
+    for (const entry of Object.values(scoped)) {
+      if (entry.status === "failed" && entry.failedAt !== undefined) {
+        latest =
+          latest === undefined
+            ? entry.failedAt
+            : Math.max(latest, entry.failedAt);
+      }
+    }
+  }
+  return latest;
+}
+
+function assignReceiver(
+  record: DeliveryRecord,
+  scope: string,
+  observers: readonly ObserverDeclaration[],
+  now: number
+): DeliveryRecord | null {
+  const matching = observers.filter(
+    (o) =>
+      o.source === record.source &&
+      (o.types === null || o.types.includes(record.event.type))
+  );
+  if (matching.length > 0) {
+    return {
+      ...record,
+      deliveries: withKey(
+        record.deliveries,
+        scope,
+        Object.fromEntries(
+          matching.map((o) => [o.name, { attempts: 0, status: "pending" }])
+        )
+      ),
+    };
+  }
+  const accepted = record.accepted.includes(scope)
+    ? record.accepted
+    : [...record.accepted, scope];
+  return settleRecord(record, accepted, record.deliveries, now);
+}
+
+export function applyAddReceiver(
+  record: DeliveryRecord,
+  receiver: string,
+  observers: readonly ObserverDeclaration[] | undefined,
+  now: number
+) {
+  if (record.failedAt !== null || record.receivers.includes(receiver)) {
+    return { changed: false, next: record, wake: false };
+  }
+  const added: DeliveryRecord = {
+    ...record,
+    receivedAt: withKey(record.receivedAt ?? {}, receiver, now),
+    receivers: [...record.receivers, receiver],
+  };
+  if (observers === undefined) {
+    return { changed: true, next: added, wake: false };
+  }
+  const next = assignReceiver(added, receiver, observers, now);
+  return {
+    changed: true,
+    next,
+    wake: ownGet(next?.deliveries, receiver) !== undefined,
+  };
+}
+
+export function pruneExpiredReceivers(
+  record: DeliveryRecord,
+  before: number,
+  now?: number,
+  onlyReceiver?: string
+): { readonly changed: boolean; readonly next: DeliveryRecord | null } {
+  const { receivedAt, ...rest } = record;
+  if (record.failedAt !== null || receivedAt === undefined) {
+    return { changed: false, next: record };
+  }
+  const expired = new Set(
+    record.receivers.filter((r) => {
+      if (onlyReceiver !== undefined && r !== onlyReceiver) {
+        return false;
+      }
+      if (record.accepted.includes(r)) {
+        return false;
+      }
+      if ((ownGet(receivedAt, r) ?? Number.POSITIVE_INFINITY) > before) {
+        return false;
+      }
+      const entries = ownGet(record.deliveries, r);
+      if (
+        entries !== undefined &&
+        Object.values(entries).some(
+          (e) => e.status !== "pending" || e.attempts > 0
+        )
+      ) {
+        return false;
+      }
+      return true;
+    })
+  );
+  if (expired.size === 0) {
+    return { changed: false, next: record };
+  }
+  const omit = <T>(m: Readonly<Record<string, T>>) =>
+    Object.fromEntries(Object.entries(m).filter(([k]) => !expired.has(k)));
+  const deliveries = omit(record.deliveries);
+  const kept = omit(receivedAt);
+  const settledAt = latestFailureTime(deliveries) ?? now ?? Date.now();
+  const next = settleRecord(
+    {
+      ...rest,
+      deliveries,
+      ...(Object.keys(kept).length === 0 ? {} : { receivedAt: kept }),
+      receivers: record.receivers.filter((r) => !expired.has(r)),
+    },
+    record.accepted,
+    deliveries,
+    settledAt
+  );
+  return {
+    changed: true,
+    next:
+      next !== null && next.failedAt !== null && next.failedAt <= before
+        ? null
+        : next,
+  };
+}
+
 export function applyClaim(
   record: DeliveryRecord,
   scope: string,
@@ -241,17 +396,9 @@ function updateScope(
     Object.values(updated).every(isTerminal) && !record.accepted.includes(scope)
       ? [...record.accepted, scope]
       : record.accepted;
-  if (!record.receivers.every((r) => accepted.includes(r))) {
-    return { changed: true, next: { ...record, accepted, deliveries } };
-  }
-  const failed = Object.values(deliveries).some((s) =>
-    Object.values(s).some((e) => e.status === "failed")
-  );
   return {
     changed: true,
-    next: failed
-      ? { ...record, accepted, deliveries, failedAt: record.failedAt ?? now }
-      : null,
+    next: settleRecord(record, accepted, deliveries, now),
   };
 }
 
@@ -337,13 +484,23 @@ export function removedObservers(
   return removed;
 }
 
-export const reconcileDelivery = (
+export function reconcileDelivery(
   record: DeliveryRecord,
   scope: string,
   removed: ReadonlySet<string> | undefined,
-  now: number
-) =>
-  updateScope(record, scope, now, (name, entry) => {
+  now: number,
+  declared?: readonly ObserverDeclaration[]
+): { readonly changed: boolean; readonly next: DeliveryRecord | null } {
+  if (
+    ownGet(record.deliveries, scope) === undefined &&
+    declared !== undefined
+  ) {
+    return {
+      changed: true,
+      next: assignReceiver(record, scope, declared, now),
+    };
+  }
+  return updateScope(record, scope, now, (name, entry) => {
     if (entry.status === "running") {
       return {
         attempts: entry.attempts,
@@ -354,6 +511,7 @@ export const reconcileDelivery = (
     }
     return removed?.has(name) && entry.status !== "failed" ? undefined : entry;
   });
+}
 
 export function summarizeDeliveryStatus(
   observers: readonly PersistedObserver[],
@@ -410,6 +568,7 @@ export function summarizeDeliveryStatus(
 export class MemoryDeliveryStore {
   readonly #observers = new Map<string, PersistedObserver>();
   readonly #records = new Map<string, DeliveryRecord>();
+  readonly #syncedScopes = new Set<string>();
 
   record(
     source: string,
@@ -445,10 +604,31 @@ export class MemoryDeliveryStore {
     return [...this.#records.values()].map((r) => structuredClone(r));
   }
 
-  forScope(scope: string): DeliveryStore {
+  forScope(scope: string, onWake?: (receiver: string) => void): DeliveryStore {
     const write = (id: string, next: DeliveryRecord | null) =>
       next === null ? this.#records.delete(id) : this.#records.set(id, next);
     return {
+      addReceiver: async (target, receiver, now) => {
+        const id = recId(target);
+        const r = this.#records.get(id);
+        if (r !== undefined) {
+          const persisted = [...this.#observers.values()].filter(
+            (o) => o.scope === receiver
+          );
+          const observers =
+            persisted.length > 0 || this.#syncedScopes.has(receiver)
+              ? persisted
+              : undefined;
+          const applied = applyAddReceiver(r, receiver, observers, now);
+          if (applied.changed) {
+            write(id, applied.next);
+            if (applied.wake) {
+              onWake?.(receiver);
+            }
+          }
+        }
+        return true;
+      },
       claimNext: async (key, now) => this.#claimNext(scope, key, now),
       failed: async () =>
         summarizeDeliveryStatus([], [...this.#records.values()], scope)
@@ -461,7 +641,7 @@ export class MemoryDeliveryStore {
             ...o,
             types: o.types === null ? null : [...o.types],
           })),
-      pruneFailed: async (before) => {
+      pruneFailed: async (before, now) => {
         let removed = 0;
         for (const [id, r] of this.#records) {
           if (
@@ -470,6 +650,20 @@ export class MemoryDeliveryStore {
             r.failedAt <= before
           ) {
             this.#records.delete(id);
+            removed += 1;
+            continue;
+          }
+          if (r.event.scope !== scope && !r.receivers.includes(scope)) {
+            continue;
+          }
+          const pruned = pruneExpiredReceivers(
+            r,
+            before,
+            now,
+            r.event.scope === scope ? undefined : scope
+          );
+          if (pruned.changed) {
+            write(id, pruned.next);
             removed += 1;
           }
         }
@@ -542,6 +736,7 @@ export class MemoryDeliveryStore {
     now: number,
     write: (id: string, next: DeliveryRecord | null) => unknown
   ): void {
+    this.#syncedScopes.add(scope);
     const existing: PersistedObserver[] = [];
     for (const [id, o] of this.#observers) {
       if (o.scope === scope) {
@@ -566,7 +761,8 @@ export class MemoryDeliveryStore {
         r,
         scope,
         removedBySource.get(r.source),
-        now
+        now,
+        declared
       );
       if (changed) {
         write(id, next);

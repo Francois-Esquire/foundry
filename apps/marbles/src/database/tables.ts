@@ -48,6 +48,11 @@ export const marblesObservers = sqliteTable(
   (table) => [primaryKey({ columns: [table.scope, table.source, table.name] })]
 );
 
+export const marblesObserverScopes = sqliteTable("marbles_observer_scopes", {
+  scope: text().primaryKey(),
+  syncedAt: integer("synced_at").notNull(),
+});
+
 export const marblesSessionRevisions = sqliteTable(
   "marbles_session_revisions",
   {
