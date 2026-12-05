@@ -38,7 +38,7 @@ It all stays one run. The dashboard shows the verification steps under
 `factory-verify` still runs on its own, for a commit you already have:
 
 ```sh
-marbles run factory-verify --input '{"task":"<task id>","branch":"factory/<task id>","commit":"<sha>"}'
+marbles trigger factory-verify --input '{"task":"<task id>","branch":"factory/<task id>","commit":"<sha>"}'
 ```
 
 If one child throws, Marbles aborts the other and fails the run. A failed
@@ -56,13 +56,13 @@ memory](/marbles/use-cases/software-factory/revise#keep-the-reviewers-memory).
 ## The verdict
 
 The commit passes when the tests exit 0 and the review has no blockers.
-Either way, `report.artifact` writes a version of **Factory verification**
+Either way, `feed.artifact` writes a version of **Factory verification**
 with the test output and the verdict, and posts the summary to the Feed.
 
 - **Passed.** `deliver.enqueue(...)` starts the delivery run with the
   artifact version id, so the approval names the evidence for this commit.
   Its key, `factory-deliver:<commit>`, asks for one approval per commit.
-  Verifying the same commit again, from `marbles run factory-verify` or a
+  Verifying the same commit again, from `marbles trigger factory-verify` or a
   second engine, gets the existing delivery back.
 - **Needs changes.** `sendBack` puts the findings on the task, counts the
   attempt, and reopens it. The dispatcher sees a ready task and enqueues

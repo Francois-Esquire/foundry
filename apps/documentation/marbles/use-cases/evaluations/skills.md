@@ -40,22 +40,22 @@ Create `.foundry/marbles/_eval/evaluate.ts`:
 Then create `.foundry/marbles/skill-evals.ts`:
 
 ```ts
-import "./_eval/evaluate";
+export { evaluateSkill } from "./_eval/evaluate";
 ```
 
 Run each variant with the same provider and model. Omitting `model` uses
 that provider's default:
 
 ```sh
-marbles run skill-eval --input '{"variant":"baseline","provider":"codex"}'
-marbles run skill-eval --input '{"variant":"candidate","provider":"codex"}'
+marbles trigger skill-eval --input '{"variant":"baseline","provider":"codex"}'
+marbles trigger skill-eval --input '{"variant":"candidate","provider":"codex"}'
 ```
 
 Each completed run writes a `Skill evaluation trials` artifact version with the exact
 skill text, cases, replies, grades, session references, and reported usage.
-The same `report.artifact(...)` call posts a Feed summary of which cases passed
+The same `feed.artifact(...)` call posts a Feed summary of which cases passed
 or failed. Read that summary to spot failures; use the artifact files for the
-detailed comparison. [Artifacts and the Feed](/marbles/concepts/workspaces-and-artifacts#artifacts-and-the-feed)
+detailed comparison. [Artifacts](/marbles/core/artifacts) and the [Feed](/marbles/core/runtime/feed)
 explains why both are retained.
 Compare the returned version IDs; the latest version alone is not the pair.
 A completed run can contain failed cases. Read `passed` and the case results.
@@ -67,7 +67,7 @@ check whether that evidence is valid. The example does not test repository
 navigation or tool use. CLI configuration and repository instructions remain
 part of the environment, including in the baseline. Use isolated fixtures
 and controlled permissions for a stronger comparison. The no-tools instruction
-is a prompt; enforce restrictions through [session controls](/marbles/reference/agent-sessions)
+is a prompt; enforce restrictions through [session controls](/marbles/reference/operations/agent-sessions)
 when the evaluation requires them.
 
 ## Capture the skill you actually tested

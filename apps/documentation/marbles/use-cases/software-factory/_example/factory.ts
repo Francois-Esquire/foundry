@@ -1,9 +1,16 @@
-import { observe, step, tasks, workflow } from "@foundry.sh/marbles";
+import { observe, run, step, tasks, workflow } from "@foundry.sh/marbles";
 import { TaskError } from "@foundry.sh/marbles/lib";
 import { z } from "zod";
-import { build } from "./_factory/build";
-import { verify } from "./_factory/verify";
+import { build as buildStep } from "./_factory/build";
+import { deliver as deliverWorkflow } from "./_factory/deliver";
+import { factoryFailures as failureObserver } from "./_factory/revise";
+import { verify as verifyWorkflow } from "./_factory/verify";
 import { branchOf, workInput } from "./_factory/work";
+
+export const build = buildStep;
+export const verify = verifyWorkflow;
+export const deliver = deliverWorkflow;
+export const factoryFailures = failureObserver;
 
 const issue = z.object({
   body: z.string(),
@@ -28,34 +35,34 @@ async function findByIssue(issueNumber: number): Promise<string | undefined> {
   } while (cursor !== undefined);
 }
 
-step("factory-import")
+export const factoryImport = step("factory-import")
   .input(z.object({ issue: z.number().int().positive() }))
-  .do(async ({ input, exec }) => {
-    const existing = await findByIssue(input.issue);
+  .do(async ({ issue: issueNumber }) => {
+    const existing = await findByIssue(issueNumber);
     if (existing) {
       return { task: existing };
     }
-    const view = await exec([
+    const view = await run.exec([
       "gh",
       "issue",
       "view",
-      String(input.issue),
+      String(issueNumber),
       "--json",
       "title,body,url",
     ]);
     const { body, title, url } = issue.parse(JSON.parse(view.stdout));
     const task = await tasks.create({
       description: `${body}\n\n${url}`,
-      metadata: { issue: input.issue },
+      metadata: { issue: issueNumber },
       tags: ["factory"],
       title,
     });
     return { task: task.id };
   });
 
-const change = workflow("factory-change")
+export const change = workflow("factory-change")
   .input(workInput)
-  .do(({ input }) =>
+  .do((input) =>
     verify(
       { commit: build({}, input) },
       { branch: branchOf(input.task), task: input.task }
@@ -79,11 +86,12 @@ async function claim(id: string, revision: number): Promise<void> {
   }
 }
 
-observe(tasks, async function dispatchFactory() {
+export const dispatchFactory = observe(tasks, async () => {
   const ready = await tasks.ready({ tags: { all: ["factory"] } });
   for (const task of ready.items) {
     const attempt = Number(task.metadata.attempts ?? 0);
-    await change.enqueue(
+    await run.enqueue(
+      change,
       { task: task.id },
       { key: `factory-change:${task.id}:attempt-${attempt}` }
     );

@@ -1,0 +1,121 @@
+---
+title: Steps
+description: Declare typed units of work with step().do() and one-command step().exec().
+---
+
+A `step` is the smallest unit of durable work in Marbles. Every exported step
+registers in the catalog and can be triggered directly, scheduled, or locked
+into a `workflow` tree.
+
+## Declare a step
+
+Build a step with chained methods and finish with `.do(fn)` or `.exec(cmd)`:
+
+```ts
+import { step } from "@foundry.sh/marbles";
+import { z } from "zod";
+
+export const summarize = step("summarize")
+  .describe("Shown in the catalog and the dashboard launch form.")
+  .input(z.object({ text: z.string() }))
+  .output(z.object({ lines: z.number() }))
+  .config({
+    timeout: "5m",
+    retry: {
+      maxAttempts: 3,
+      backoff: { kind: "exponential", initial: "2s", factor: 2, max: "30s" },
+    },
+  })
+  .do((input) => ({
+    lines: input.text.split("\n").length,
+  }));
+```
+
+- **Export to register.** Export every launchable step (`export const ...`).
+  If you omit the string name (`step().do(...)`), Marbles infers the name from
+  the export identifier. Internal helper steps locked inside an exported
+  workflow do not need to be exported.
+- **Data-only callback.** `.do((input) => ...)` receives only validated input
+  (including completed child results). Use ambient [`run`](/marbles/core/runtime/execution),
+  [`feed`](/marbles/core/runtime/feed), and resources directly inside the body
+  or any helper function it calls.
+- **Schemas.** `.input(schema)` and `.output(schema)` accept Zod or any
+  Standard Schema library. Declare `.input()` before `.do()` so `input` is
+  typed.
+- **Plain JSON outputs.** Step results must be plain JSON so Marbles can
+  persist and replay them. Return ISO strings instead of `Date`, and durable
+  IDs (`session.ref`, artifact version ID, commit SHA) instead of live handles.
+- **Per-step `.config()`.** Sets `timeout` (`"30s"`, `"10m"`, or milliseconds)
+  and opt-in `retry` (`maxAttempts` includes the first attempt). Return
+  [`bail(reason)`](/marbles/core/runtime/durability#bail) to fail immediately
+  without retrying.
+
+## One-command steps
+
+When a step only runs one command, finish with `.exec(...)` instead of `.do()`:
+
+```ts
+import { step } from "@foundry.sh/marbles";
+import { z } from "zod";
+
+export const tests = step("tests").exec("bun test", { check: false });
+
+export const addPackage = step("add-package")
+  .input(z.object({ pkg: z.string() }))
+  .exec("bun add $pkg");
+```
+
+The command string is parsed into argv tokens at load time and never passed
+through a shell. `$pkg` substitutes one validated input key as a single
+argument, so values containing spaces stay intact. The step returns
+`{ exitCode, stdout, stderr }`, and a nonzero exit fails the step unless
+`check: false`.
+
+You can also compute the command array or options per run from `input`:
+
+```ts
+export const testIn = step("test-in")
+  .input(z.object({ dir: z.string() }))
+  .exec("bun test", (input) => ({ check: false, cwd: input.dir }));
+```
+
+Both callbacks may be async. Like `run.exec`, `.exec()` automatically executes
+inside the active run's sandbox when one is configured (pass `sandbox: false`
+to opt out).
+
+## Hand a result to the next step
+
+A parent step declares the child results it consumes in its `.input()` schema:
+
+```ts
+import { step, workflow, workspace } from "@foundry.sh/marbles";
+import { z } from "zod";
+
+const count = step("count-matching")
+  .input(z.object({ extension: z.string() }))
+  .output(z.number())
+  .do(async ({ extension }) => {
+    const files = await workspace.current.files();
+    return files.filter((file) => file.path.endsWith(extension)).length;
+  });
+
+const summarize = step("summarize-count")
+  .input(z.object({ count: z.number(), extension: z.string() }))
+  .output(z.string())
+  .do(({ count, extension }) => `${count} files end in ${extension}`);
+
+export const fileSummary = workflow("file-summary")
+  .input(z.object({ extension: z.string() }))
+  .do((input) =>
+    summarize({ count: count({}, { extension: input.extension }) }, input)
+  );
+```
+
+Run `marbles trigger file-summary --input '{"extension":".ts"}'`.
+
+`summarize(children, literalInput)` always takes **children first, literal
+input second**. Here `count` supplies `count`, and the literal supplies
+`extension`. Putting the same key in both, or supplying a child key omitted
+from the parent's `.input()` schema, fails at load time.
+
+Next: [Composition](/marbles/core/workflows/composition).

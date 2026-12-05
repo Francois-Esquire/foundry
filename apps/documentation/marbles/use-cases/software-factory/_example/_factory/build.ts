@@ -1,4 +1,4 @@
-import { agent, step } from "@foundry.sh/marbles";
+import { agent, run, step, workspace } from "@foundry.sh/marbles";
 import { branchOf, brief, workInput } from "./work";
 
 const builder = agent({
@@ -10,22 +10,26 @@ const builder = agent({
 export const build = step("factory-build")
   .input(workInput)
   .config({ timeout: "30m" })
-  .do(async ({ input, agents, exec, workspaces }) => {
-    const branch = branchOf(input.task);
-    const { git } = workspaces.current;
+  .do(async ({ task }) => {
+    const branch = branchOf(task);
+    const { git } = workspace.current;
     const revising = await git.hasBranch(branch);
     return await git.withWorktree(
       revising ? { base: branch } : { base: "HEAD", branch },
       async () => {
         if (revising) {
-          await exec(["git", "switch", branch]);
+          await run.exec(["git", "switch", branch]);
         }
-        const start = (await exec(["git", "rev-parse", "HEAD"])).stdout.trim();
-        const session = await agents.session(builder);
-        await session.generate(await brief(input.task));
-        const head = (await exec(["git", "rev-parse", "HEAD"])).stdout.trim();
+        const start = (
+          await run.exec(["git", "rev-parse", "HEAD"])
+        ).stdout.trim();
+        const session = await builder.session();
+        await session.generate(await brief(task));
+        const head = (
+          await run.exec(["git", "rev-parse", "HEAD"])
+        ).stdout.trim();
         const dirty = (
-          await exec(["git", "status", "--porcelain"])
+          await run.exec(["git", "status", "--porcelain"])
         ).stdout.trim();
         if (head === start || dirty) {
           throw new Error("Expected a new commit and a clean checkout.");

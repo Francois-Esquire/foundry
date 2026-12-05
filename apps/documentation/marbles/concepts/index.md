@@ -1,116 +1,121 @@
 ---
-title: Concepts
-description: The Marbles vocabulary, what each word declares, and how definitions become runs.
+title: Ethos
+description: Turn the routines you re-prompt every day into named workflows you can trigger by hand, on events, or through MCP.
 sidebar:
-  label: Overview
+  label: Ethos
 ---
 
-A Marbles module is a list of declarations. Each declaration is one part of
-an agent harness: a piece of work, an agent, a place to run, a record to
-keep, or a reason to start. The CLI loads the module, and nothing executes
-until something launches a run.
+Most developers already run multi-agent workflows by hand. You implement a
+change with one agent, open a second terminal to run an adversarial review with
+a model from a different vendor, run tests, check the result in a browser, and
+paste the findings back into the first session. Tomorrow you type the whole
+thing out again.
 
-## The vocabulary
+That kind of repetition happens outside engineering too: compiling a morning
+briefing from Slack and GitHub, checking whether design tokens drifted from
+Figma, or reviewing a spec against a checklist before sharing it.
 
-| Group | Words | Chapter |
-| --- | --- | --- |
-| Work | `step`, `workflow`, `.exec`, `.run()`, `.enqueue()` | [Steps and workflows](/marbles/concepts/steps-and-workflows) |
-| Judgment | `agent`, `skills`, MCP servers, sessions, `models`, `usage`, `prompts` | [Agents, skills, MCP, and sessions](/marbles/concepts/agents-and-sessions) |
-| Coordination | `tasks`, `observe`, `runs` | [Tasks and observability](/marbles/concepts/tasks-and-observability) |
-| Reasons to start | `monitor`, `schedule` | [Monitoring and scheduling](/marbles/concepts/monitoring-and-scheduling) |
-| Places and records | `workspace`, `sandbox`, `artifact`, `report` | [Workspaces, sandboxes, and artifacts](/marbles/concepts/workspaces-and-artifacts) |
-| People and recovery | `ask`, `bail`, retries, parked runs | [Durability, approvals, and local state](/marbles/concepts/durability) |
+Marbles exists so you write those routines once, wire each agent with the right
+prompt, skills, and MCP servers, and stop re-explaining your own process.
 
-Import every word from `@foundry.sh/marbles`. Marbles bundles the
-libraries behind them, so an automation does not depend on the Foundry
-repository. [Foundry primitives](/marbles/concepts/primitives) maps each
-word to its library.
+## Naming a workflow gives you a shortcut
 
-## Definitions, nodes, and runs
-
-A definition describes work. A run is one execution of it, with its own
-input, progress, and result:
+Write the routine once, give it a name, and invoke it anywhere. Here is an
+adversarial code review that runs two models from two different vendors in
+parallel and combines their findings:
 
 ```ts
-import { step } from "@foundry.sh/marbles";
+import { agent, step, workflow } from "@foundry.sh/marbles";
+import { z } from "zod";
 
-const count = step("count-files").do(async ({ workspaces }) => {
-  const files = await workspaces.current.files();
-  return files.length;
+export const claudeReviewer = agent({
+  name: "adversarial-claude",
+  provider: "claude-code",
+  prompt:
+    "Try to break this diff. Report concrete defects with file and line numbers. Do not edit files.",
 });
+
+export const codexReviewer = agent({
+  name: "adversarial-codex",
+  provider: "codex",
+  prompt:
+    "Audit this diff for edge cases, race conditions, and missing tests. Do not edit files.",
+});
+
+const claudePass = step("claude-pass").do(
+  async () =>
+    (await claudeReviewer.generate("Review `git diff main...HEAD`.")).text
+);
+
+const codexPass = step("codex-pass").do(
+  async () =>
+    (await codexReviewer.generate("Review `git diff main...HEAD`.")).text
+);
+
+const combine = step("combine")
+  .input(z.object({ claude: z.string(), codex: z.string() }))
+  .do((input) => input);
+
+export const adversarialReview = workflow(
+  "adversarial-review",
+  combine.parallel({ claude: claudePass(), codex: codexPass() })
+);
 ```
 
-`step("count-files")` creates a builder, and `.do(...)` returns a
-`StepDefinition`. Loading the module registers the name. The callback has
-not run.
+Once `adversarial-review` has a name, three ways of using it open up without
+rewriting a line:
 
-The same definition can be used in several ways:
+- **Run it yourself.** Type `marbles trigger adversarial-review` instead of
+  juggling two terminals and two prompts.
+- **Let your coding agent fire the shortcut.** Connect your editor or CLI agent
+  to `marbles mcp` ([Call from your coding agent](/marbles/get-started/mcp-shortcuts)).
+  Instead of writing a three-paragraph prompt explaining how to review the
+  branch, just say "run `adversarial-review`".
+- **Make it event-driven.** Attach a `monitor`, a `schedule`, or an
+  `observe(tasks, ...)` handler so every incoming PR task triggers the review
+  on its own.
 
-| Expression | What happens |
-| --- | --- |
-| `count()` or `count({})` | Creates a node to place in a workflow. No work executes. |
-| `count({}, input)` | Creates a node carrying literal input. |
-| `await count.run(input?)` | Executes the definition in this process and returns its result. |
-| `await count.enqueue(input?, { key? })` | Starts a separate run on the engine and returns `{ id, result }` at once; a second enqueue with the same key returns the first run. |
-| `await step.enqueue("count-files", input?, { key? })` | The same, found by name, from a module that does not import `count`. |
-| `marbles run count-files` | Runs the registered definition from the CLI and waits for it; `marbles enqueue count-files` queues it and returns its run ID. |
+The same pattern scales from a 30-line check to a full engineering chain:
+implement in a worktree, run a two-vendor adversarial review, verify the result,
+and pause for your sign-off before pushing.
 
-A **node** is one placement of a definition in a workflow tree. Creating one
-is called **locking**: it fixes the node's children and literal input.
-Calling `count()` with no arguments locks a definition that needs no input,
-using the current source checkout; the published `0.0.4` package needs
-`count({})`. [Steps and workflows](/marbles/concepts/steps-and-workflows#run-enqueue-or-lock)
-compares `.run()` and `.enqueue()`.
+## Code owns the routine, agents own the judgment
 
-Use explicit, unique names for launchable steps and workflows. Shared helper
-definitions can live in modules whose names start with `_`; see the
-[catalog rules](/marbles/reference/project#names-and-the-catalog) for name
-inference and discovery.
+Most daily workflows are mechanical work with pockets of judgment. Running
+lint, creating a Git worktree, checking exit codes, parsing JSON, retrying
+flaky commands, and pausing for human approval are better handled by plain
+TypeScript. Reading an unfamiliar diff, weighing trade-offs, or drafting a fix
+against acceptance criteria is where a model earns its keep.
 
-## Resource instances
+Stuffing an entire pipeline into one long agent prompt burns tokens on control
+flow and hopes the model remembers step four. In Marbles, your TypeScript owns
+the control flow:
 
-A resource declaration returns an instance that also has methods:
+- A `step` runs one command, check, or bounded agent turn and returns plain JSON.
+- A `workflow` wires steps in series or parallel and checks every boundary with
+  Zod or any Standard Schema library.
+- An `agent` gets a focused prompt, narrowed `skills`, its own MCP tools, and
+  an optional structured `Output` schema so downstream code never parses prose.
 
-```ts
-import { step, workspace } from "@foundry.sh/marbles";
+Your automations stay short enough to read in 30 seconds, live in Git beside
+your project, and run locally using the CLIs and accounts you already pay for.
 
-const project = workspace({ path: "." });
+## Three rules to keep in mind
 
-step("read-project").do(async () => {
-  const files = await project.files();
-  return { files: files.length };
-});
-```
+- **Exports are registration.** Marbles discovers declarations strictly from
+  module exports in `.foundry/marbles/`. Keep module top level to declarations
+  and put real work inside callbacks so `marbles list` stays fast and
+  side-effect free.
+- **Callbacks take only their own data.** There is no `ctx` bag to thread
+  through helper functions. Import [`run`](/marbles/core/runtime/execution),
+  [`feed`](/marbles/core/runtime/feed),
+  [`workspace`](/marbles/core/environments/workspaces), and
+  [`tasks`](/marbles/core/tasks) directly wherever you need them.
+- **Hot-reloaded on save.** One local daemon hosts your attached workspaces.
+  Save a file in `.foundry/marbles/` and the daemon loads the new version in
+  the background without dropping waiting approvals or observer cursors.
 
-`project` is a `WorkspaceInstance`. Its definition names a directory, and
-`files()` reads it when called. An agent instance has `generate` and
-`stream`; a sandbox starts on its first operation; an artifact has `write`
-and `latest`. Inside a step, those methods use the step's working
-directory, output, and cancellation. The [API
-reference](/marbles/reference/api#using-a-definition) lists them.
+Explore every building block in [Core](/marbles/core/workflows), or continue
+through Concepts.
 
-## Keep module scope to declarations
-
-Marbles imports your modules even for `marbles list`. Declarations
-describe what exists. Operations such as `project.files()`, an agent turn,
-or `tasks.create()` do work. Put operations in step bodies, observer
-handlers, and monitor handlers, so they happen when something runs. `tasks`
-and `runs` refuse calls while a source loads.
-
-## Keep the identities separate
-
-Different records answer different questions:
-
-| Identity | Names |
-| --- | --- |
-| Definition name | What can run: `pre-push`, `check-task`. |
-| Run id | One execution: `rn-…`. `runs.get(id)` reads it. |
-| Task id | One piece of work in the backlog: `tk-…`. It can take many runs. |
-| Session ref | One agent conversation, which can continue across runs. |
-| Artifact version | The exact files an output held at one write. |
-
-A task outlives its runs, a conversation outlives its step, and an
-artifact version outlives the worktree that produced it. Pass ids and
-versions between stages, not temporary paths or live handles.
-
-Next: [Steps and workflows](/marbles/concepts/steps-and-workflows).
+Next: [Continuous loops](/marbles/concepts/continuous-loops).

@@ -56,14 +56,14 @@ The builder and the reviewer read the task's title and description. Write
 what "done" means there:
 
 ```sh
-marbles tasks create "Add --json to marbles status" --tag factory \
-  --description "Acceptance: \`marbles status --json\` prints one JSON object. Existing text output is unchanged. A test covers both."
+marbles tasks create "Add --json to marbles workspaces" --tag factory \
+  --description "Acceptance: \`marbles workspaces --json\` prints one JSON object. Existing text output is unchanged. A test covers both."
 ```
 
 Or import an issue whose body has the criteria:
 
 ```sh
-marbles run factory-import --input '{"issue":42}'
+marbles trigger factory-import --input '{"issue":42}'
 ```
 
 A task that says "fix the bug" gets a builder that guesses. If the criteria

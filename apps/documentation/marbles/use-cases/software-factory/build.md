@@ -38,13 +38,13 @@ flags it for a person.
 
 This builder plans and implements in one session. To review the plan
 before any code is written, split it: a `factory-plan` step whose agent
-writes the plan to task metadata, then `ask.approval` on the plan in its
+writes the plan to task metadata, then `run.ask.approval` on the plan in its
 own step, then the build. The [approval
 pattern](/marbles/use-cases/software-factory/deliver#why-two-steps) is the
 same one delivery uses.
 
 To route the builder by quota, declare it with a function and read
-[`usage`](/marbles/concepts/usage#let-the-agent-pick-its-own-route).
+[`usage`](/marbles/core/agents/models-and-usage#route-an-agent-by-remaining-allowance).
 
 ## Try the stage alone
 
@@ -53,7 +53,7 @@ a task first, since the dispatcher normally does:
 
 ```sh
 marbles tasks start <task id>
-marbles run factory-build --input '{"task":"<task id>"}'
+marbles trigger factory-build --input '{"task":"<task id>"}'
 ```
 
 The build stops at its commit and starts no verification. To run the whole

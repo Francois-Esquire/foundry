@@ -1,0 +1,59 @@
+---
+title: Safety and limits
+description: Host execution authority, sandbox boundaries, permission profiles, and continuity limits.
+---
+
+Marbles executes local TypeScript with the authority of its host process. The
+CLI does not isolate arbitrary module code. Environment variables, tokens,
+filesystem access, and network access inside your `.foundry/marbles/` files
+follow the host process's permissions. Read any automation module before
+running it.
+
+## Agents and authority
+
+A working directory sets context, not a security boundary. Writing "do not edit
+files" in an agent `prompt` is an instruction to the model, not an enforceable
+permission. Authentication and host tools belong to the installed Claude Code,
+Codex, or Pi CLI.
+
+To enforce real boundaries:
+
+- Use a Git worktree (`worktree: true` or `withWorktree`) to keep edits off
+  your active checkout. Worktrees still share the repository `.git` directory
+  and run as your host user.
+- Use a [`sandbox`](/marbles/core/environments/sandboxes) to isolate commands
+  and agent sessions inside a container (network disabled by default, trusted
+  mount roots only, `executable: true` opt-in, no automatic host auth mounts).
+- Attach a harness permission `profile` (`allowedTools`, `disallowedTools`,
+  `unresolved: "deny"`, `maxSteps`) on sandbox sessions to restrict which tools
+  the agent may invoke. Host sessions do not accept `profile`; see
+  [Agent sessions](/marbles/reference/operations/agent-sessions).
+- Gate irreversible side effects (pushing branches, opening PRs, deploying)
+  behind [`run.ask.approval`](/marbles/core/runtime/approvals) with explicit
+  commit and artifact version references.
+
+See [Security](/marbles/concepts/security) for the full four-layer model.
+
+## Scheduling and overlap
+
+Schedule claims prevent two engine generations from dispatching the same
+occurrence of a workspace's schedule, and a schedule skips an occurrence while
+its previous run is still open. Those claims govern Marbles schedules only;
+they do not lock external resources or custom side effects on your machine.
+
+## Continuity limits
+
+Run history, trigger observations, sessions, tasks, and artifacts persist on
+disk under `$FOUNDRY_ROOT` (default `~/.foundry`).
+
+- A run suspended on `run.ask` or paused survives quitting the dashboard,
+  `marbles stop`, and crashes. Queued runs are adopted on restart.
+- A run killed mid-body is marked `interrupted` and is not silently resumed.
+- Cancellation stops active commands and sessions owned by Marbles; it cannot
+  roll back Git commits, HTTP requests, or file writes that already completed.
+- Model judgments and conversation history do not guarantee correctness.
+
+[Durability](/marbles/concepts/durability) records and coordinates work. It
+does not grant permission for an external effect or make arbitrary code execute
+exactly once. Configure retries only where repeating the step is safe, or guard
+repeatable calls with [`durable()`](/marbles/core/runtime/durability).
