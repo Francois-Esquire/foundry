@@ -411,7 +411,20 @@ describe("readStatus", () => {
     const lines = workspace ? workspaceLines(workspace) : [];
     expect(lines).toContain("health monitor  [failing ×3]");
     expect(lines).toContain(
-      "  poll failed since 2026-09-10T01:15:00.000Z: HTTP 503 from https://example.test"
+      "  poll failed ×3 since 2026-09-10T01:15:00.000Z: HTTP 503 from https://example.test"
+    );
+
+    const runningLines = workspace
+      ? workspaceLines({
+          ...workspace,
+          schedules: workspace.schedules.map((entry) =>
+            entry.key === "health" ? { ...entry, running: 4242 } : entry
+          ),
+        })
+      : [];
+    expect(runningLines).toContain("health monitor  [pid 4242]");
+    expect(runningLines).toContain(
+      "  poll failed ×3 since 2026-09-10T01:15:00.000Z: HTTP 503 from https://example.test"
     );
 
     const dirtyLines = workspace
@@ -432,7 +445,7 @@ describe("readStatus", () => {
         })
       : [];
     expect(dirtyLines).toContain(
-      "  poll failed since 2026-09-10T01:15:00.000Z: HTTP 503 Bad Gateway"
+      "  poll failed ×3 since 2026-09-10T01:15:00.000Z: HTTP 503 Bad Gateway"
     );
   });
 });

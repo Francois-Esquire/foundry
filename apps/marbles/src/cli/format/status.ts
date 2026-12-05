@@ -17,7 +17,7 @@ export function workspaceLines(workspace: WorkspaceStatus): string[] {
       ...(schedule.failure === undefined
         ? []
         : [
-            `  ${schedule.failure.stage} failed since ${schedule.failure.since}: ${sanitizeTerminalText(schedule.failure.error)}`,
+            `  ${schedule.failure.stage} failed ×${String(schedule.failure.count)} since ${schedule.failure.since}: ${sanitizeTerminalText(schedule.failure.error)}`,
           ]),
     ]),
     ...(workspace.schedules.length === 0 ? ["none recorded"] : []),

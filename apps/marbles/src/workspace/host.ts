@@ -561,6 +561,7 @@ function hosted(
         elsewhere
       );
       const schedules = await engine.schedules();
+      const failures = await monitorFailures(engine, monitorFailuresRead);
       return dashboardSnapshot(records, {
         activities: activities.list(),
         automationErrors: await automations.errors(),
@@ -569,7 +570,7 @@ function hosted(
         diagnostics: diagnostics.entries,
         feed: entries,
         live: work,
-        monitorFailures: await monitorFailures(engine, monitorFailuresRead),
+        monitorFailures: failures,
         monitors: engine.monitors(),
         nextDue: await nextDues(engine),
         now,

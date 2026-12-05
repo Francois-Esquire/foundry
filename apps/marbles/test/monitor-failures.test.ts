@@ -888,20 +888,20 @@ export const broken = monitor("*.md").name("broken").retries(1).do(() => {
       });
       const [row] = triggerRows(trigger ? [trigger] : []);
       expect(row?.detail).toBe(
-        `handler failed since ${trigger?.failure?.since ?? ""}: handler exploded`
+        `handler failed ×1 since ${trigger?.failure?.since ?? ""}: handler exploded`
       );
 
       host.engine.triggers.monitorFailures = () =>
         Promise.reject(new Error("trigger store unavailable"));
-      const degraded = await host.describe();
-      expect(degraded.monitors).toHaveLength(1);
-      expect(degraded.monitors[0]?.failure).toBeUndefined();
       const degradedSnapshot = await host.snapshot();
       const matchingDiagnostics = (degradedSnapshot.diagnostics ?? []).filter(
         (entry) => entry.message.includes("trigger store unavailable")
       );
       expect(matchingDiagnostics).toHaveLength(1);
       expect(matchingDiagnostics[0]?.level).toBe("error");
+      const degraded = await host.describe();
+      expect(degraded.monitors).toHaveLength(1);
+      expect(degraded.monitors[0]?.failure).toBeUndefined();
     } finally {
       await host.close();
     }

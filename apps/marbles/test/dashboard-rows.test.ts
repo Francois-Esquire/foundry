@@ -88,7 +88,7 @@ describe("triggerRows", () => {
     ]);
     expect(row).toMatchObject({
       detail:
-        "poll failed since 2026-09-10T01:15:00.000Z: HTTP 503 from https://example.test",
+        "poll failed ×2 since 2026-09-10T01:15:00.000Z: HTTP 503 from https://example.test",
       status: { label: "failed", tone: "error" },
     });
 
@@ -109,7 +109,7 @@ describe("triggerRows", () => {
       },
     ]);
     expect(sanitized?.detail).toBe(
-      "poll failed since 2026-09-10T01:15:00.000Z: HTTP 503 Down now"
+      "poll failed ×1 since 2026-09-10T01:15:00.000Z: HTTP 503 Down now"
     );
   });
 });
