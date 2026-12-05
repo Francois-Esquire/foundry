@@ -51,28 +51,93 @@ pub struct LensEnvelopes {
     pub rules: RulesEnvelope,
 }
 
-impl LensEnvelopes {
-    pub fn lens_json_string(&self, lens: &str) -> Result<String, SdkError> {
-        match lens {
-            "domains" => to_json(&self.domains),
-            "file-roles" => to_json(&self.file_roles),
-            "frequent-change" => to_json(&self.frequent_change),
-            "import-traffic" => to_json(&self.import_traffic),
-            "nesting" => to_json(&self.nesting),
-            "package-sizes" => to_json(&self.package_sizes),
-            "placement" => to_json(&self.placement),
-            "proximity" => to_json(&self.proximity),
-            "responsibility-groups" => to_json(&self.responsibility_groups),
-            "rules" => to_json(&self.rules),
-            other => Err(SdkError::UnknownLens {
-                lens: other.to_owned(),
-            }),
+#[derive(Clone, Copy)]
+pub(crate) enum LensRef<'a> {
+    Domains(&'a DomainsEnvelope),
+    FileRoles(&'a FileRolesEnvelope),
+    FrequentChange(&'a FrequentChangeEnvelope),
+    ImportTraffic(&'a ImportTrafficEnvelope),
+    Nesting(&'a NestingEnvelope),
+    PackageSizes(&'a PackageSizesEnvelope),
+    Placement(&'a PlacementEnvelope),
+    Proximity(&'a ProximityEnvelope),
+    ResponsibilityGroups(&'a ResponsibilityGroupsEnvelope),
+    Rules(&'a RulesEnvelope),
+}
+
+impl LensRef<'_> {
+    pub(crate) fn to_json(self) -> Result<String, SdkError> {
+        match self {
+            Self::Domains(v) => to_json(v),
+            Self::FileRoles(v) => to_json(v),
+            Self::FrequentChange(v) => to_json(v),
+            Self::ImportTraffic(v) => to_json(v),
+            Self::Nesting(v) => to_json(v),
+            Self::PackageSizes(v) => to_json(v),
+            Self::Placement(v) => to_json(v),
+            Self::Proximity(v) => to_json(v),
+            Self::ResponsibilityGroups(v) => to_json(v),
+            Self::Rules(v) => to_json(v),
         }
     }
 
+    pub(crate) fn to_value(self) -> Result<serde_json::Value, SdkError> {
+        let result = match self {
+            Self::Domains(v) => serde_json::to_value(v),
+            Self::FileRoles(v) => serde_json::to_value(v),
+            Self::FrequentChange(v) => serde_json::to_value(v),
+            Self::ImportTraffic(v) => serde_json::to_value(v),
+            Self::Nesting(v) => serde_json::to_value(v),
+            Self::PackageSizes(v) => serde_json::to_value(v),
+            Self::Placement(v) => serde_json::to_value(v),
+            Self::Proximity(v) => serde_json::to_value(v),
+            Self::ResponsibilityGroups(v) => serde_json::to_value(v),
+            Self::Rules(v) => serde_json::to_value(v),
+        };
+        result.map_err(|err| SdkError::Serialization(err.to_string()))
+    }
+}
+
+impl LensEnvelopes {
+    pub(crate) fn entries(&self) -> [(&'static str, LensRef<'_>); 10] {
+        [
+            ("domains", LensRef::Domains(&self.domains)),
+            ("file-roles", LensRef::FileRoles(&self.file_roles)),
+            (
+                "frequent-change",
+                LensRef::FrequentChange(&self.frequent_change),
+            ),
+            (
+                "import-traffic",
+                LensRef::ImportTraffic(&self.import_traffic),
+            ),
+            ("nesting", LensRef::Nesting(&self.nesting)),
+            ("package-sizes", LensRef::PackageSizes(&self.package_sizes)),
+            ("placement", LensRef::Placement(&self.placement)),
+            ("proximity", LensRef::Proximity(&self.proximity)),
+            (
+                "responsibility-groups",
+                LensRef::ResponsibilityGroups(&self.responsibility_groups),
+            ),
+            ("rules", LensRef::Rules(&self.rules)),
+        ]
+    }
+
+    pub(crate) fn get(&self, lens: &str) -> Result<LensRef<'_>, SdkError> {
+        self.entries()
+            .into_iter()
+            .find_map(|(id, entry)| (id == lens).then_some(entry))
+            .ok_or_else(|| SdkError::UnknownLens {
+                lens: lens.to_owned(),
+            })
+    }
+
+    pub fn lens_json_string(&self, lens: &str) -> Result<String, SdkError> {
+        self.get(lens)?.to_json()
+    }
+
     pub fn lens_json(&self, lens: &str) -> Result<serde_json::Value, SdkError> {
-        let json = self.lens_json_string(lens)?;
-        serde_json::from_str(&json).map_err(|err| SdkError::Serialization(err.to_string()))
+        self.get(lens)?.to_value()
     }
 }
 

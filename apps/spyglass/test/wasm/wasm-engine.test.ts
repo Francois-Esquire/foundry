@@ -138,4 +138,60 @@ describe("spyglass-wasm universal runtime", () => {
 
     expect(workspace.readFile("missing/file.json")).toBeUndefined();
   });
+
+  it("supports async instantiation, suffix-colliding package names, and safe progress callbacks", async () => {
+    const workspace = await SpyglassWasmWorkspace.fromBytesAsync(
+      readFileSync(WASM_FILE)
+    );
+    const sourceTree = {
+      files: {
+        "package.json": JSON.stringify({
+          name: "edge-cases",
+          private: true,
+          workspaces: ["packages/*"],
+        }),
+        "packages/core/package.json": JSON.stringify({
+          exports: { ".": "./src/index.ts" },
+          name: "core.projection",
+          private: true,
+        }),
+        "packages/core/src/index.ts": "export const value = 1;\n",
+        "tsconfig.json": JSON.stringify({
+          compilerOptions: {
+            module: "ESNext",
+            moduleResolution: "Bundler",
+            strict: false,
+            target: "ES2022",
+          },
+        }),
+      },
+      gitUnavailableReason: "not-collected" as const,
+      options: { analyzedAt: "2027-01-01T00:00:00.000Z" },
+      root: "/edge-cases",
+    };
+
+    workspace.loadSourceTree(sourceTree);
+    expect(() =>
+      workspace.analyze(() => {
+        throw new Error("callback boom");
+      })
+    ).toThrow("callback boom");
+    expect(workspace.engineVersion().datasetSchema).toBe(5);
+
+    workspace.loadSourceTree(sourceTree);
+    expect(() =>
+      workspace.analyze(() => {
+        workspace.engineVersion();
+      })
+    ).toThrow("reentrantly");
+    expect(workspace.engineVersion().datasetSchema).toBe(5);
+
+    const summary = workspace.analyze();
+    expect(summary.packages).toEqual(["core.projection"]);
+    expect(workspace.listFiles()).toContain("packages/core.projection.json");
+    expect(workspace.readFile("packages/core.projection.json")).toBeDefined();
+    expect(
+      workspace.readFile("packages/core.projection.projection.json")
+    ).toBeDefined();
+  });
 });

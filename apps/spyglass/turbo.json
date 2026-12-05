@@ -1,6 +1,23 @@
 {
   "extends": ["//"],
   "tasks": {
+    "build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/lib/**", "dist/web/**"]
+    },
+    "build:wasm": {
+      "inputs": [
+        "scripts/build-wasm.ts",
+        "$TURBO_ROOT$/Cargo.toml",
+        "$TURBO_ROOT$/Cargo.lock",
+        "$TURBO_ROOT$/rust-toolchain.toml",
+        "$TURBO_ROOT$/crates/spyglass-core/**",
+        "$TURBO_ROOT$/crates/spyglass-ts/**",
+        "$TURBO_ROOT$/crates/spyglass-sdk/**",
+        "$TURBO_ROOT$/crates/spyglass-wasm/**"
+      ],
+      "outputs": ["dist/wasm/**"]
+    },
     "dev:package": {
       "cache": false,
       "persistent": true
@@ -16,6 +33,9 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/apps/documentation/spyglass/reference/cli.md"
       ]
+    },
+    "test:wasm": {
+      "dependsOn": ["build:wasm"]
     }
   }
 }

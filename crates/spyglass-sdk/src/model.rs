@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 
 use serde::{Deserialize, Serialize};
 use spyglass_core::config::{AnalysisPolicy, WorkspaceConfig};
@@ -19,7 +20,9 @@ use spyglass_core::workspace::ingest::{
 use spyglass_core::workspace::intelligence::{
     WorkspaceIntelligence, analyze_workspace_intelligence,
 };
-use spyglass_core::workspace::projections::{WorkspaceProjections, build_all_projections};
+use spyglass_core::workspace::projections::{
+    WorkspacePackageProjection, WorkspaceProjections, build_all_projections,
+};
 use spyglass_ts::SemanticEngine;
 use spyglass_ts::types::{
     ExtractionPolicy as TsExtractionPolicy, PackageSource, SemanticDiagnostic, WorkspaceInput,
@@ -36,26 +39,92 @@ use crate::discovery::{
     path_within_package,
 };
 use crate::envelopes::{
-    DEPENDENCY_INVENTORY_FILE, DatasetEnvelopesInputV5, DatasetEnvelopesV5, DatasetManifestOptions,
-    DatasetManifestV5, RulesEnvelope, SemanticsDeclarationSource, SemanticsModuleIndexV5,
-    SemanticsSkippedDirectoryV5, build_dataset_envelopes_v5, internals_file, lens_file,
-    module_edge_shard_file, module_shard_file, package_projection_file, package_report_file,
-    posix_basename, to_json,
+    DatasetEnvelopesInputV5, DatasetEnvelopesV5, DatasetManifestOptions, DatasetManifestV5,
+    EnvelopeDoc, RulesEnvelope, SemanticsDeclarationSource, SemanticsModuleIndexV5,
+    SemanticsSkippedDirectoryV5, VirtualPath, build_dataset_envelopes_v5, posix_basename, to_json,
 };
 use crate::surface_envelope::SurfaceReportV35;
 use crate::vfs::{DatasetSink, MemoryDatasetSink, WorkspaceSource};
 
-const PROJECTION_NAMES: [&str; 9] = [
-    "manifest",
-    "overview",
-    "package-roles",
-    "directions",
-    "boundaries",
-    "dependency-graph",
-    "implementation-flow",
-    "behavior-flow",
-    "patterns",
+const PROJECTION_FILES: [(&str, &str); 9] = [
+    ("manifest", "projections/manifest.json"),
+    ("overview", "projections/overview.json"),
+    ("package-roles", "projections/package-roles.json"),
+    ("directions", "projections/directions.json"),
+    ("boundaries", "projections/boundaries.json"),
+    ("dependency-graph", "projections/dependency-graph.json"),
+    (
+        "implementation-flow",
+        "projections/implementation-flow.json",
+    ),
+    ("behavior-flow", "projections/behavior-flow.json"),
+    ("patterns", "projections/patterns.json"),
 ];
+
+#[derive(Clone, Copy)]
+enum VirtualDoc<'a> {
+    Workspace(&'a WorkspaceReport),
+    ConceptsIndex(&'a ConceptsIndex),
+    Surface(&'a SurfaceReportV35),
+    PackageProjection(&'a WorkspacePackageProjection),
+    Internals(&'a PackageInternals),
+    Projection(&'a WorkspaceProjections, &'static str),
+    Envelope(EnvelopeDoc<'a>),
+}
+
+impl VirtualDoc<'_> {
+    fn to_json(self) -> Result<String, SdkError> {
+        match self {
+            Self::Workspace(v) => to_json(v),
+            Self::ConceptsIndex(v) => to_json(v),
+            Self::Surface(v) => to_json(v),
+            Self::PackageProjection(v) => to_json(v),
+            Self::Internals(v) => to_json(v),
+            Self::Projection(projections, name) => projection_to_json(projections, name),
+            Self::Envelope(doc) => doc.to_json(),
+        }
+    }
+}
+
+fn projection_to_json(projections: &WorkspaceProjections, name: &str) -> Result<String, SdkError> {
+    match name {
+        "manifest" => to_json(&projections.manifest),
+        "overview" => to_json(&projections.overview),
+        "package-roles" => to_json(&projections.package_roles),
+        "directions" => to_json(&projections.directions),
+        "boundaries" => to_json(&projections.boundaries),
+        "dependency-graph" => to_json(&projections.dependency_graph),
+        "implementation-flow" => to_json(&projections.implementation_flow),
+        "behavior-flow" => to_json(&projections.behavior_flow),
+        "patterns" => to_json(&projections.patterns),
+        other => Err(SdkError::UnknownProjection {
+            projection: other.to_owned(),
+        }),
+    }
+}
+
+fn projection_to_value(
+    projections: &WorkspaceProjections,
+    name: &str,
+) -> Result<serde_json::Value, SdkError> {
+    let result = match name {
+        "manifest" => serde_json::to_value(&projections.manifest),
+        "overview" => serde_json::to_value(&projections.overview),
+        "package-roles" => serde_json::to_value(&projections.package_roles),
+        "directions" => serde_json::to_value(&projections.directions),
+        "boundaries" => serde_json::to_value(&projections.boundaries),
+        "dependency-graph" => serde_json::to_value(&projections.dependency_graph),
+        "implementation-flow" => serde_json::to_value(&projections.implementation_flow),
+        "behavior-flow" => serde_json::to_value(&projections.behavior_flow),
+        "patterns" => serde_json::to_value(&projections.patterns),
+        other => {
+            return Err(SdkError::UnknownProjection {
+                projection: other.to_owned(),
+            });
+        }
+    };
+    result.map_err(|err| SdkError::Serialization(err.to_string()))
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -161,26 +230,60 @@ impl WorkspaceModel {
         self.envelopes.lenses.lens_json(lens)
     }
 
-    fn projection_json_string(&self, name: &str) -> Result<String, SdkError> {
-        match name {
-            "manifest" => to_json(&self.projections.manifest),
-            "overview" => to_json(&self.projections.overview),
-            "package-roles" => to_json(&self.projections.package_roles),
-            "directions" => to_json(&self.projections.directions),
-            "boundaries" => to_json(&self.projections.boundaries),
-            "dependency-graph" => to_json(&self.projections.dependency_graph),
-            "implementation-flow" => to_json(&self.projections.implementation_flow),
-            "behavior-flow" => to_json(&self.projections.behavior_flow),
-            "patterns" => to_json(&self.projections.patterns),
-            other => Err(SdkError::UnknownProjection {
-                projection: other.to_owned(),
-            }),
-        }
+    pub fn projection_json(&self, name: &str) -> Result<serde_json::Value, SdkError> {
+        projection_to_value(&self.projections, name)
     }
 
-    pub fn projection_json(&self, name: &str) -> Result<serde_json::Value, SdkError> {
-        let json = self.projection_json_string(name)?;
-        serde_json::from_str(&json).map_err(|err| SdkError::Serialization(err.to_string()))
+    fn for_each_virtual_file<'a, E>(
+        &'a self,
+        f: &mut impl FnMut(VirtualPath<'a>, VirtualDoc<'a>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        f(
+            VirtualPath::Static("workspace.json"),
+            VirtualDoc::Workspace(&self.workspace_report),
+        )?;
+        f(
+            VirtualPath::Static("concepts/index.json"),
+            VirtualDoc::ConceptsIndex(&self.concepts_index),
+        )?;
+        for (pkg_id, report) in &self.surfaces {
+            f(
+                VirtualPath::Encoded {
+                    prefix: "packages/",
+                    id: pkg_id,
+                    suffix: ".json",
+                },
+                VirtualDoc::Surface(report),
+            )?;
+        }
+        for (pkg_id, proj) in &self.projections.packages {
+            f(
+                VirtualPath::Encoded {
+                    prefix: "packages/",
+                    id: pkg_id,
+                    suffix: ".projection.json",
+                },
+                VirtualDoc::PackageProjection(proj),
+            )?;
+        }
+        for (pkg_id, report) in &self.internals {
+            f(
+                VirtualPath::Encoded {
+                    prefix: "internals/",
+                    id: pkg_id,
+                    suffix: ".json",
+                },
+                VirtualDoc::Internals(report),
+            )?;
+        }
+        for (name, path) in PROJECTION_FILES {
+            f(
+                VirtualPath::Static(path),
+                VirtualDoc::Projection(&self.projections, name),
+            )?;
+        }
+        self.envelopes
+            .for_each_virtual_file(&mut |path, doc| f(path, VirtualDoc::Envelope(doc)))
     }
 
     pub fn to_virtual_files(&self) -> Result<BTreeMap<String, String>, SdkError> {
@@ -191,152 +294,30 @@ impl WorkspaceModel {
 
     #[must_use]
     pub fn list_virtual_files(&self) -> Vec<String> {
-        let mut files = vec![
-            "manifest.json".to_owned(),
-            "workspace.json".to_owned(),
-            "concepts/index.json".to_owned(),
-            "modules/index.json".to_owned(),
-        ];
-        if self.envelopes.dependency_inventory.is_some() {
-            files.push(DEPENDENCY_INVENTORY_FILE.to_owned());
-        }
-        for pkg_id in self.surfaces.keys() {
-            files.push(package_report_file(pkg_id));
-        }
-        for pkg_id in self.projections.packages.keys() {
-            files.push(package_projection_file(pkg_id));
-        }
-        for pkg_id in self.internals.keys() {
-            files.push(internals_file(pkg_id));
-        }
-        for name in PROJECTION_NAMES {
-            files.push(format!("projections/{name}.json"));
-        }
-        for shard in &self.envelopes.module_shards {
-            files.push(module_shard_file(&shard.package));
-        }
-        for shard in &self.envelopes.module_edge_shards {
-            files.push(module_edge_shard_file(&shard.package));
-        }
-        for lens_id in self.envelopes.manifest.lenses.keys() {
-            files.push(lens_file(lens_id));
-        }
-        files.sort();
-        files
+        let mut files = BTreeSet::new();
+        let _ = self.for_each_virtual_file::<Infallible>(&mut |path, _| {
+            files.insert(path.to_cow().into_owned());
+            Ok(())
+        });
+        files.into_iter().collect()
     }
 
-    pub fn read_virtual_file(&self, path: &str) -> Result<Option<String>, SdkError> {
-        match path {
-            "manifest.json" => return to_json(&self.envelopes.manifest).map(Some),
-            "workspace.json" => return to_json(&self.workspace_report).map(Some),
-            "concepts/index.json" => return to_json(&self.concepts_index).map(Some),
-            "modules/index.json" => return to_json(&self.envelopes.module_index).map(Some),
-            DEPENDENCY_INVENTORY_FILE => {
-                return self
-                    .envelopes
-                    .dependency_inventory
-                    .as_ref()
-                    .map(to_json)
-                    .transpose();
+    pub fn read_virtual_file(&self, target: &str) -> Result<Option<String>, SdkError> {
+        let mut matched: Option<VirtualDoc<'_>> = None;
+        let _ = self.for_each_virtual_file::<Infallible>(&mut |path, doc| {
+            if path.matches(target) {
+                matched = Some(doc);
             }
-            _ => {}
-        }
-
-        if let Some(name) = path
-            .strip_prefix("projections/")
-            .and_then(|rest| rest.strip_suffix(".json"))
-        {
-            return if PROJECTION_NAMES.contains(&name) {
-                self.projection_json_string(name).map(Some)
-            } else {
-                Ok(None)
-            };
-        }
-
-        if let Some(lens_id) = path
-            .strip_prefix("lenses/")
-            .and_then(|rest| rest.strip_suffix(".json"))
-        {
-            return match self.envelopes.lenses.lens_json_string(lens_id) {
-                Ok(json) => Ok(Some(json)),
-                Err(SdkError::UnknownLens { .. }) => Ok(None),
-                Err(err) => Err(err),
-            };
-        }
-
-        if path.starts_with("modules/edges/") {
-            for shard in &self.envelopes.module_edge_shards {
-                if module_edge_shard_file(&shard.package) == path {
-                    return to_json(shard).map(Some);
-                }
-            }
-            return Ok(None);
-        }
-
-        if path.starts_with("modules/") {
-            for shard in &self.envelopes.module_shards {
-                if module_shard_file(&shard.package) == path {
-                    return to_json(shard).map(Some);
-                }
-            }
-            return Ok(None);
-        }
-
-        if path.starts_with("internals/") {
-            for (pkg_id, report) in &self.internals {
-                if internals_file(pkg_id) == path {
-                    return to_json(report).map(Some);
-                }
-            }
-            return Ok(None);
-        }
-
-        if path.starts_with("packages/") {
-            if path.ends_with(".projection.json") {
-                for (pkg_id, proj) in &self.projections.packages {
-                    if package_projection_file(pkg_id) == path {
-                        return to_json(proj).map(Some);
-                    }
-                }
-                return Ok(None);
-            }
-            for (pkg_id, report) in &self.surfaces {
-                if package_report_file(pkg_id) == path {
-                    return to_json(report).map(Some);
-                }
-            }
-            return Ok(None);
-        }
-
-        Ok(None)
+            Ok(())
+        });
+        matched.map(VirtualDoc::to_json).transpose()
     }
 
     pub fn write_to_sink(&self, sink: &mut dyn DatasetSink) -> Result<(), SdkError> {
-        sink.write_file("workspace.json", &to_json(&self.workspace_report)?)?;
-        sink.write_file("concepts/index.json", &to_json(&self.concepts_index)?)?;
-
-        for (pkg_id, report) in &self.surfaces {
-            sink.write_file(&package_report_file(pkg_id), &to_json(report)?)?;
-        }
-
-        for (pkg_id, proj) in &self.projections.packages {
-            sink.write_file(&package_projection_file(pkg_id), &to_json(proj)?)?;
-        }
-
-        for (pkg_id, report) in &self.internals {
-            sink.write_file(&internals_file(pkg_id), &to_json(report)?)?;
-        }
-
-        for name in PROJECTION_NAMES {
-            sink.write_file(
-                &format!("projections/{name}.json"),
-                &self.projection_json_string(name)?,
-            )?;
-        }
-
-        self.envelopes.write_to_sink(sink)?;
-
-        Ok(())
+        self.for_each_virtual_file(&mut |path, doc| {
+            let owned = path.to_cow();
+            sink.write_file(owned.as_ref(), &doc.to_json()?)
+        })
     }
 }
 

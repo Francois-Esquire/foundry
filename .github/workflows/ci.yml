@@ -40,7 +40,7 @@ jobs:
             echo "rust=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if git diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA" | grep -qE '^(crates/|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)'; then
+          if git diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA" | grep -qE '^(crates/|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$|apps/spyglass/(src/wasm/|test/wasm/|scripts/build-wasm\.ts|vitest\.wasm\.config\.ts))'; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
           else
             echo "rust=false" >> "$GITHUB_OUTPUT"
@@ -76,6 +76,11 @@ jobs:
           cargo check --target wasm32-wasip1 -p spyglass-core -p spyglass-ts -p spyglass-sdk -p spyglass-wasm --locked
       - name: Run Rust workspace tests
         run: cargo test --workspace --locked
+      - uses: ./.github/actions/setup
+      - name: Build and test WASM runtime
+        run: |
+          bun run --cwd apps/spyglass build:wasm
+          bun run --cwd apps/spyglass test:wasm
 
   validate:
     name: Validate

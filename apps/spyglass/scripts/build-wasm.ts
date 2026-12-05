@@ -9,15 +9,16 @@ const outFile = join(outDir, "spyglass_wasm.wasm");
 
 function toolEnv(): NodeJS.ProcessEnv {
   const home = process.env.HOME ?? "";
-  const extraDirs = [
-    "/opt/homebrew/opt/rustup/bin",
-    "/opt/homebrew/bin",
+  const fallbackDirs = [
     ...(home === "" ? [] : [join(home, ".cargo", "bin")]),
-  ];
+    ...(process.platform === "darwin"
+      ? ["/opt/homebrew/opt/rustup/bin", "/opt/homebrew/bin"]
+      : []),
+  ].filter((dir) => existsSync(dir));
   const current = (process.env.PATH ?? "").split(delimiter).filter(Boolean);
   const merged = [
-    ...extraDirs.filter((dir) => !current.includes(dir)),
     ...current,
+    ...fallbackDirs.filter((dir) => !current.includes(dir)),
   ];
   return { ...process.env, PATH: merged.join(delimiter) };
 }
@@ -69,26 +70,37 @@ if (!existsSync(wasmInput)) {
   throw new Error(`Expected compiled WASM artifact at ${wasmInput}`);
 }
 
-rmSync(outDir, { force: true, recursive: true });
-mkdirSync(outDir, { recursive: true });
+const upToDate =
+  existsSync(outFile) &&
+  statSync(outFile).mtimeMs >= statSync(wasmInput).mtimeMs;
 
-if (profile === "wasm" && hasTool("wasm-opt")) {
-  run("wasm-opt", [
-    "-Oz",
-    "--strip-debug",
-    "--strip-producers",
-    "--enable-bulk-memory",
-    "--enable-nontrapping-float-to-int",
-    "--enable-sign-ext",
-    "--enable-mutable-globals",
-    "--enable-multivalue",
-    "--enable-reference-types",
-    wasmInput,
-    "-o",
-    outFile,
-  ]);
-} else {
-  copyFileSync(wasmInput, outFile);
+if (!upToDate) {
+  rmSync(outDir, { force: true, recursive: true });
+  mkdirSync(outDir, { recursive: true });
+
+  if (profile === "wasm" && hasTool("wasm-opt")) {
+    run("wasm-opt", [
+      "-Oz",
+      "--strip-debug",
+      "--strip-producers",
+      "--enable-bulk-memory",
+      "--enable-nontrapping-float-to-int",
+      "--enable-sign-ext",
+      "--enable-mutable-globals",
+      "--enable-multivalue",
+      "--enable-reference-types",
+      wasmInput,
+      "-o",
+      outFile,
+    ]);
+  } else {
+    if (profile === "wasm") {
+      process.stderr.write(
+        "warning: wasm-opt not found on PATH; copying unoptimized spyglass_wasm.wasm\n"
+      );
+    }
+    copyFileSync(wasmInput, outFile);
+  }
 }
 
 const bytes = statSync(outFile).size;
