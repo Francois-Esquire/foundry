@@ -193,7 +193,7 @@ function readCapability(host: ArtifactCapabilityHost): WorksCapability {
         host.modules,
         principal,
         { capability, digest },
-        `${invocationId}:read`,
+        invocationId,
         signal
       );
       try {
@@ -424,7 +424,7 @@ function listCapability(host: ArtifactCapabilityHost): WorksCapability {
         host.modules,
         principal,
         { capability, digest },
-        `${invocationId}:list`,
+        invocationId,
         signal
       );
       try {

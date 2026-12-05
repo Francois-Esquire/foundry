@@ -21,7 +21,7 @@ function lifetimeOf(path: string, request: Request): Lifetime | null {
     case "HEAD":
       return "request";
     case "POST":
-      return program ? "request" : null;
+      return program ? "stream" : null;
     default:
       return null;
   }
@@ -57,8 +57,10 @@ type Endpoint = Pick<ModuleEndpoint, "origin" | "signal" | "views">;
 
 export function createModuleProxy(
   sessions: { endpoint(token: string): Endpoint | undefined },
-  fetchImplementation: typeof fetch = fetch
+  fetchImplementation: typeof fetch = fetch,
+  options: { readonly requestTimeoutMs?: number } = {}
 ) {
+  const requestTimeoutMs = options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
   return async (request: Request): Promise<Response> => {
     const address = new URL(request.url);
     const endpoint = sessions.endpoint(address.hostname);
@@ -70,22 +72,21 @@ export function createModuleProxy(
     const lifetime = responseLifetime(
       admitted.lifetime,
       request,
-      admitted.endpoint
+      admitted.endpoint,
+      requestTimeoutMs
     );
     try {
       const body =
         request.method === "POST"
           ? await readBody(request, lifetime.signal)
           : undefined;
-      const response = await lifetime.connect(
-        fetchImplementation(target, {
-          body,
-          headers: upstreamHeaders(request, admitted.lifetime),
-          method: request.method,
-          redirect: "manual",
-          signal: lifetime.signal,
-        })
-      );
+      const response = await fetchImplementation(target, {
+        body,
+        headers: upstreamHeaders(request, admitted.lifetime),
+        method: request.method,
+        redirect: "manual",
+        signal: lifetime.signal,
+      });
       if (!allowedResponse(response)) {
         lifetime.end();
         return new Response(null, { status: 502 });
@@ -190,37 +191,44 @@ function isolatedHeaders(response: Response): Headers {
 function responseLifetime(
   lifetime: Lifetime,
   request: Request,
-  endpoint: Endpoint
+  endpoint: Endpoint,
+  requestTimeoutMs: number
 ) {
   if (lifetime === "request") {
     return {
       body: (body: ReadableStream<Uint8Array> | null) => body,
-      connect: (response: Promise<Response>) => response,
       end: () => undefined,
       signal: AbortSignal.any([
         request.signal,
-        AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        endpoint.signal,
+        AbortSignal.timeout(requestTimeoutMs),
       ]),
     };
   }
   const controller = new AbortController();
   const sources = [request.signal, endpoint.signal];
-  const end = () => {
+  const cleanup = () => {
     for (const source of sources) {
       source.removeEventListener("abort", end);
     }
-    controller.abort();
+  };
+  const end = () => {
+    cleanup();
+    if (!controller.signal.aborted) {
+      controller.abort();
+    }
   };
   for (const source of sources) {
     if (source.aborted) {
       end();
+    } else {
+      source.addEventListener("abort", end, { once: true });
     }
-    source.addEventListener("abort", end, { once: true });
   }
   return {
     body(body: ReadableStream<Uint8Array> | null) {
       if (!body) {
-        end();
+        cleanup();
         return null;
       }
       const reader = body.getReader();
@@ -234,7 +242,7 @@ function responseLifetime(
               const { done, value } = await reader.read();
               if (done) {
                 stream.close();
-                end();
+                cleanup();
               } else {
                 stream.enqueue(value);
               }
@@ -244,28 +252,23 @@ function responseLifetime(
             }
           },
           start(stream) {
-            controller.signal.addEventListener(
-              "abort",
-              () => {
-                reader.cancel().catch(() => undefined);
-                settle(() =>
-                  stream.error(new Error("The Module app stopped serving"))
-                );
-              },
-              { once: true }
-            );
+            const onAbort = () => {
+              reader.cancel().catch(() => undefined);
+              settle(() =>
+                stream.error(new Error("The Module app stopped serving"))
+              );
+            };
+            if (controller.signal.aborted) {
+              onAbort();
+            } else {
+              controller.signal.addEventListener("abort", onAbort, {
+                once: true,
+              });
+            }
           },
         },
         { highWaterMark: 0 }
       );
-    },
-    async connect(response: Promise<Response>): Promise<Response> {
-      const timer = setTimeout(end, REQUEST_TIMEOUT_MS);
-      try {
-        return await response;
-      } finally {
-        clearTimeout(timer);
-      }
     },
     end,
     signal: controller.signal,

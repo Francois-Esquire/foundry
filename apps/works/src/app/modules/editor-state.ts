@@ -1,6 +1,23 @@
 import { z } from "zod";
 
 const EDITOR_STATE_VERSION = 1;
+const APPROVALS_WAITING_VERSION = 1;
+
+export interface ApprovalsWaitingNotice {
+  readonly capabilities: readonly string[];
+  readonly type: "foundry.approvals/waiting";
+  readonly version: typeof APPROVALS_WAITING_VERSION;
+}
+
+export function createApprovalsWaitingNotice(
+  capabilities: readonly string[]
+): ApprovalsWaitingNotice {
+  return {
+    capabilities: [...capabilities],
+    type: "foundry.approvals/waiting",
+    version: APPROVALS_WAITING_VERSION,
+  };
+}
 
 const readySchema = z.object({
   type: z.literal("foundry.editor-state/ready"),

@@ -228,7 +228,7 @@ interface AuthorizedArtifactScope {
 async function authorizeBroaderScope(
   host: Pick<ArtifactCapabilityHost, "moduleArtifacts" | "modules">,
   principal: ModulePrincipal,
-  invocationId: string,
+  claimId: string,
   signal?: AbortSignal
 ): Promise<AuthorizedArtifactScope> {
   const manifest =
@@ -256,7 +256,7 @@ async function authorizeBroaderScope(
     host.modules,
     principal,
     { capability: ARTIFACT_CAPABILITIES.list, digest: policy.digest },
-    `${invocationId}:scope`,
+    claimId,
     signal
   );
   return { permit, types: policy.value.types };
@@ -304,7 +304,7 @@ async function loadBindingContent(
 export async function resolveBinding(
   host: Pick<ArtifactCapabilityHost, "artifacts" | "bindings" | "modules">,
   principal: ModulePrincipal,
-  invocationId: string,
+  claimId: string,
   bindingId: string,
   options: {
     readonly access: "read" | "write";
@@ -320,7 +320,7 @@ export async function resolveBinding(
       capability: ARTIFACT_CAPABILITIES.binding,
       digest: bindingOnly(ARTIFACT_CAPABILITIES.binding).resolve(null).digest,
     },
-    `${invocationId}:binding`,
+    claimId,
     options.signal
   );
   try {
@@ -404,17 +404,12 @@ async function resolveScopedTarget(
     "artifacts" | "moduleArtifacts" | "modules"
   >,
   principal: ModulePrincipal,
-  invocationId: string,
+  claimId: string,
   artifactId: string,
   path: string | undefined,
   signal?: AbortSignal
 ): Promise<ResolvedArtifactTarget> {
-  const scope = await authorizeBroaderScope(
-    host,
-    principal,
-    invocationId,
-    signal
-  );
+  const scope = await authorizeBroaderScope(host, principal, claimId, signal);
   try {
     const artifact = await loadUserArtifact(host.artifacts, artifactId);
     if (scope.permit.signal.aborted) {
@@ -468,7 +463,7 @@ export async function resolveTarget(
     const resolved = await resolveBinding(
       host,
       principal,
-      invocationId,
+      `${invocationId}:binding`,
       selector.binding,
       options
     );
@@ -477,7 +472,7 @@ export async function resolveTarget(
   return resolveScopedTarget(
     host,
     principal,
-    invocationId,
+    `${invocationId}:scope`,
     selector.artifactId ?? "",
     selector.path,
     options.signal

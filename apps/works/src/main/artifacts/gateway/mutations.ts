@@ -591,7 +591,7 @@ export class ArtifactMutations {
             {
               capability: ARTIFACT_CAPABILITIES.create,
               digest: input.digest,
-              invocationId: `${input.invocationId}:create-retry`,
+              invocationId: input.invocationId,
               principal: input.principal,
               signal: input.signal,
             },
@@ -610,7 +610,7 @@ export class ArtifactMutations {
           {
             capability: ARTIFACT_CAPABILITIES.create,
             digest: input.digest,
-            invocationId: `${input.invocationId}:create`,
+            invocationId: input.invocationId,
             principal: input.principal,
             signal: input.signal,
           },
@@ -656,7 +656,7 @@ export class ArtifactMutations {
                 {
                   capability: ARTIFACT_CAPABILITIES.save,
                   digest: input.digest,
-                  invocationId: `${input.invocationId}:save-retry`,
+                  invocationId: input.invocationId,
                   principal: input.principal,
                   signal: input.signal,
                   target: input.target,
@@ -679,7 +679,7 @@ export class ArtifactMutations {
               {
                 capability: ARTIFACT_CAPABILITIES.save,
                 digest: input.digest,
-                invocationId: `${input.invocationId}:save`,
+                invocationId: input.invocationId,
                 principal: input.principal,
                 signal: input.signal,
                 target: input.target,

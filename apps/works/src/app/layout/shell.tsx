@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { ApprovalPrompt } from "~/app/approvals/approval-prompt";
+import { ApprovalsProvider } from "~/app/approvals/approvals";
 import { Emblem } from "~/app/components/emblem";
 import { MainLayout } from "~/app/layout/main-layout";
 import { ModuleNav } from "~/app/layout/module-nav";
@@ -52,26 +53,28 @@ function toggleFullscreen(): void {
 
 export function Shell({ children }: { children: ReactNode }) {
   return (
-    <MainLayout
-      bottomNav={bottomNavItems.map((item) => (
-        <NavItem key={item.to} {...item} />
-      ))}
-      logo={
-        <>
-          <Emblem className="h-3.5 w-auto text-foreground/60" />
-          <span className="font-semibold text-[0.6875rem] text-muted-foreground/60 uppercase tracking-[0.2em]">
-            Works
-          </span>
-        </>
-      }
-      moduleNav={<ModuleNav />}
-      onClose={closeWindow}
-      onMaximize={toggleFullscreen}
-      onMinimize={minimizeWindow}
-      topNav={topNavItems.map((item) => <NavItem key={item.to} {...item} />)}
-    >
-      {children}
-      <ApprovalPrompt />
-    </MainLayout>
+    <ApprovalsProvider>
+      <MainLayout
+        bottomNav={bottomNavItems.map((item) => (
+          <NavItem key={item.to} {...item} />
+        ))}
+        logo={
+          <>
+            <Emblem className="h-3.5 w-auto text-foreground/60" />
+            <span className="font-semibold text-[0.6875rem] text-muted-foreground/60 uppercase tracking-[0.2em]">
+              Works
+            </span>
+          </>
+        }
+        moduleNav={<ModuleNav />}
+        onClose={closeWindow}
+        onMaximize={toggleFullscreen}
+        onMinimize={minimizeWindow}
+        topNav={topNavItems.map((item) => <NavItem key={item.to} {...item} />)}
+      >
+        {children}
+        <ApprovalPrompt />
+      </MainLayout>
+    </ApprovalsProvider>
   );
 }

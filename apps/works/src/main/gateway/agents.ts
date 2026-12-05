@@ -1,7 +1,10 @@
 import type { ModuleCommands } from "@foundry/modules";
-import { EXECUTION_STATUSES } from "@foundry.sh/marbles/lib";
+import {
+  EXECUTION_STATUSES,
+  type ExecutionStatus,
+} from "@foundry.sh/marbles/lib";
 import { z } from "zod";
-import type { ModuleAgents } from "~/main/ai/agents";
+import type { CancelRequestResult, ModuleAgents } from "~/main/ai/agents";
 import { AI_LIMITS, parseAgentPolicy } from "~/main/ai/budget";
 import { authorizeRuntimePermit } from "~/main/gateway/authority";
 import {
@@ -9,6 +12,7 @@ import {
   defineStream,
   defineUnary,
   fields,
+  input,
   noConstraints,
   object,
   optional,
@@ -27,7 +31,7 @@ export const AGENT_CAPABILITIES = Object.freeze({
 export interface AgentsHost {
   readonly agents: Pick<
     ModuleAgents,
-    "cancel" | "cancelInstallation" | "run" | "stream"
+    "cancel" | "cancelInstallation" | "cancelRequest" | "run" | "stream"
   >;
   readonly modules: Pick<ModuleCommands, "authorization" | "getGatewayContext">;
 }
@@ -53,6 +57,29 @@ const executionInput = fields({
     text("The execution id returned by works.agents.run.")
   ),
 });
+
+type AgentCancelInput =
+  | { readonly execution: string }
+  | { readonly request: string };
+
+type AgentCancelOutput =
+  | { readonly status: ExecutionStatus }
+  | CancelRequestResult;
+
+const cancelInput = input<AgentCancelInput>(
+  z.union([
+    z.strictObject({ execution: z.string().min(1).max(200) }),
+    z.strictObject({ request: z.string().min(1).max(200) }),
+  ]),
+  object(
+    {
+      execution: text("The execution id returned by works.agents.run."),
+      request: text("The idempotency request id passed to works.agents.run."),
+    },
+    [],
+    "Provide either `execution` or `request` (not both)."
+  )
+);
 
 const ownOnly = (capability: string) =>
   noConstraints(
@@ -105,13 +132,13 @@ function agentRunCapability(host: AgentsHost): WorksCapability {
         text("Optional system instructions for the agent.")
       ),
     }),
-    invoke: (input, context, policy) =>
-      host.agents.run(context.principal, input, policy.value, async () => {
+    invoke: (request, context, policy) =>
+      host.agents.run(context.principal, request, policy.value, async () => {
         const { permit } = await authorizeRuntimePermit(
           host.modules,
           context.principal,
           { capability, digest: policy.digest },
-          `${context.invocationId}:agent`
+          context.invocationId
         );
         return permit;
       }),
@@ -180,11 +207,28 @@ function agentCancelCapability(host: AgentsHost): WorksCapability {
   return defineUnary({
     capability,
     documentation:
-      "Cancel a running agent execution started by this Module and revoke its delegated grants.",
-    input: executionInput,
-    invoke: ({ execution }, context) =>
-      host.agents.cancel(context.principal, execution),
-    output: object({ status: statusPortable }, ["status"]),
+      "Cancel a running or pending agent execution started by this Module by execution id or request id, and revoke its delegated grants.",
+    input: cancelInput,
+    invoke: (target, context): Promise<AgentCancelOutput> =>
+      "execution" in target
+        ? host.agents.cancel(context.principal, target.execution)
+        : host.agents.cancelRequest(context.principal, target.request),
+    output: object(
+      {
+        execution: text(
+          "Execution id when cancelling a request that had already launched."
+        ),
+        kind: portable({
+          description:
+            "Request cancellation outcome: cancelled-execution, cancelled-request, or already-settled.",
+          enum: ["already-settled", "cancelled-execution", "cancelled-request"],
+          type: "string",
+        }),
+        request: text("Cancelled request id when cancelled before launch."),
+        status: statusPortable,
+      },
+      ["status"]
+    ),
     policy: ownOnly(capability),
   });
 }

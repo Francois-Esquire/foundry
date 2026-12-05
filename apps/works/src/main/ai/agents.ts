@@ -1,16 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type {
-  Authorization,
-  Grant,
-  GrantId,
-  Permit,
-  Principal,
-} from "@foundry/authorization";
-import {
-  capabilityIdentity,
-  MODULE_CAPABILITY_ACTION,
-  moduleInstallationPrincipal,
-} from "@foundry/modules";
+import type { GrantId, Permit } from "@foundry/authorization";
 import {
   ModuleGatewayError,
   type ModulePrincipal,
@@ -35,8 +24,12 @@ import {
   resolveAllowedRoute,
   type TokenBudgetReservation,
 } from "./budget";
-
-const MODULE_DELEGATE_PRINCIPAL_KIND = "module.delegate";
+import {
+  type AgentDelegationAuthorization,
+  type DelegationRegistrar,
+  delegateAgentCapabilities,
+} from "./delegation";
+import { RequestCancellationTracker } from "./request-cancellation";
 
 interface AgentRunInput {
   readonly delegateCapabilities?: readonly string[];
@@ -46,6 +39,18 @@ interface AgentRunInput {
   readonly request: string;
   readonly system?: string;
 }
+
+export type CancelRequestResult =
+  | {
+      readonly execution: string;
+      readonly kind: "already-settled" | "cancelled-execution";
+      readonly status: ExecutionStatus;
+    }
+  | {
+      readonly kind: "cancelled-request";
+      readonly request: string;
+      readonly status: "cancelled";
+    };
 
 interface AgentRunStarted {
   readonly execution: string;
@@ -80,10 +85,7 @@ type AgentStreamEvent =
   | ({ readonly kind: "status" } & AgentRunState);
 
 interface ModuleAgentsOptions {
-  readonly authorization?: Pick<
-    Authorization,
-    "authorize" | "grant" | "listGrants" | "revoke"
-  >;
+  readonly authorization?: AgentDelegationAuthorization;
   readonly budget?: ModuleTokenBudget;
   readonly execution: Pick<WorksExecution, "cancel" | "launch" | "runs">;
   readonly models: AiModelRouter;
@@ -106,11 +108,6 @@ interface ActiveAgentRun {
   readonly settled: Promise<void>;
 }
 
-interface DelegationRegistrar {
-  onGrant(grantId: GrantId): void;
-  onPermit(permit: Permit): void;
-}
-
 interface AgentTurnOutput {
   readonly model: string;
   readonly provider: string;
@@ -130,31 +127,11 @@ const unavailable = () =>
     "This agent execution is not available"
   );
 
+const requestCancelled = () =>
+  new ModuleGatewayError("cancelled", "Agent request was cancelled");
+
 function isSettled(status: ExecutionStatus): boolean {
   return SETTLED_EXECUTION_STATUSES.has(status);
-}
-
-function normalizeCapabilityTarget(capability: string): string {
-  return capability.includes("@")
-    ? capability
-    : capabilityIdentity(capability, 1);
-}
-
-function targetCoveredByGrant(grant: Grant, targetValue: string): boolean {
-  const { target } = grant.scope;
-  if (target.kind === "any") {
-    return true;
-  }
-  if (target.kind === "exact") {
-    return target.value === targetValue;
-  }
-  if (target.kind === "prefix") {
-    return targetValue.startsWith(target.value);
-  }
-  if (target.kind === "in") {
-    return target.values.includes(targetValue);
-  }
-  return false;
 }
 
 function linkPermitToController(
@@ -182,6 +159,7 @@ export class ModuleAgents {
   readonly #active = new Map<string, ActiveAgentRun>();
   readonly #authorization: ModuleAgentsOptions["authorization"];
   readonly #budget: ModuleTokenBudget;
+  readonly #cancellations = new RequestCancellationTracker();
   readonly #execution: ModuleAgentsOptions["execution"];
   readonly #live = new Map<string, LiveRunRecord>();
   readonly #models: AiModelRouter;
@@ -229,6 +207,11 @@ export class ModuleAgents {
       )
       .digest("hex");
     const { installationId, moduleId, runtimeInstanceId } = principal;
+    const requestScope = {
+      installationId,
+      request: input.request,
+      runtimeInstanceId,
+    };
 
     return await this.#turns.run(installationId, async () => {
       const existing = this.#existingReceipt(
@@ -240,120 +223,143 @@ export class ModuleAgents {
       if (existing !== undefined) {
         return existing;
       }
+      if (this.#cancellations.isCancelled(requestScope)) {
+        throw requestCancelled();
+      }
 
-      const reservation = this.#budget.reserve({
-        estimatedInputTokens: estimateInputTokens(input.prompt, input.system),
-        installationId,
-        policy,
-        runtimeInstanceId,
-      });
-
-      const delegationId = randomUUID();
-      let authority: AcquiredAuthority;
+      const inFlight = this.#cancellations.beginStart(requestScope);
       try {
-        authority = await this.#acquireAuthority({
-          authorize,
-          delegateCapabilities,
-          delegationId,
-          principal,
+        const reservation = this.#budget.reserve({
+          estimatedInputTokens: estimateInputTokens(input.prompt, input.system),
+          installationId,
+          policy,
+          runtimeInstanceId,
         });
-      } catch (error) {
-        reservation.settle();
-        throw error;
-      }
 
-      let liveRecord: LiveRunRecord | undefined;
-      let launched: {
-        readonly id: string;
-        readonly result: Promise<AgentTurnOutput>;
-      };
-      try {
-        launched = await this.#execution.launch<AgentTurnOutput>(
-          WORKS_TASKS.agentRun,
-          {
-            correlation: {
-              agentRun: "1",
-              delegationId,
-              input: digest,
-              installationId,
-              model: route.model,
-              moduleId,
-              provider: route.provider,
-              request: input.request,
-              runtimeInstanceId,
+        const delegationId = randomUUID();
+        let authority: AcquiredAuthority;
+        try {
+          authority = await this.#acquireAuthority({
+            authorize,
+            delegateCapabilities,
+            delegationId,
+            principal,
+          });
+        } catch (error) {
+          reservation.settle();
+          throw error;
+        }
+
+        if (this.#cancellations.isCancelled(requestScope)) {
+          reservation.settle();
+          await authority.release("Agent request was cancelled");
+          throw requestCancelled();
+        }
+
+        let liveRecord: LiveRunRecord | undefined;
+        let launched: {
+          readonly id: string;
+          readonly result: Promise<AgentTurnOutput>;
+        };
+        try {
+          launched = await this.#execution.launch<AgentTurnOutput>(
+            WORKS_TASKS.agentRun,
+            {
+              correlation: {
+                agentRun: "1",
+                delegationId,
+                input: digest,
+                installationId,
+                model: route.model,
+                moduleId,
+                provider: route.provider,
+                request: input.request,
+                runtimeInstanceId,
+              },
+              queue: { kind: "workflows", moduleId },
+              signal: AbortSignal.any([
+                authority.controller.signal,
+                inFlight.signal,
+              ]),
             },
-            queue: { kind: "workflows", moduleId },
-            signal: authority.controller.signal,
-          },
-          (context) => {
-            const record = this.#ensureLive(context.run.id, {
-              model: route.model,
-              provider: route.provider,
-            });
-            liveRecord = record;
-            return this.#executeAgentTurn({
-              context,
-              input,
-              maxSteps,
-              record,
-              reservation,
-              route,
-            });
-          }
-        );
-      } catch (error) {
-        reservation.settle();
-        await authority.release("Agent run failed to launch");
-        throw error;
-      }
-
-      const { id, result } = launched;
-      liveRecord = this.#ensureLive(id, {
-        model: route.model,
-        provider: route.provider,
-      });
-
-      const retained = this.#recordReceipt(installationId, input.request, {
-        execution: id,
-        input: digest,
-        runtimeInstanceId,
-        status: "queued",
-      });
-
-      const settled = result
-        .then(
-          (completed) => {
-            retained.status = "complete";
-            if (liveRecord && !isSettled(liveRecord.state.status)) {
-              this.#updateState(liveRecord, {
-                status: "complete",
-                steps: completed.steps,
-                text: completed.text,
-                usage: completed.usage,
+            (context) => {
+              const record = this.#ensureLive(context.run.id, {
+                model: route.model,
+                provider: route.provider,
+              });
+              liveRecord = record;
+              return this.#executeAgentTurn({
+                context,
+                input,
+                maxSteps,
+                record,
+                reservation,
+                route,
               });
             }
-          },
-          (error: unknown) => {
-            this.#handleRunFailure(id, retained, liveRecord, error);
-          }
-        )
-        .finally(async () => {
+          );
+        } catch (error) {
           reservation.settle();
-          this.#live.delete(id);
-          try {
-            await authority.release("Agent run settled");
-          } finally {
-            this.#active.delete(id);
-          }
-        })
-        .catch(() => undefined);
-      this.#active.set(id, { installationId, settled });
+          await authority.release("Agent run failed to launch");
+          throw error;
+        }
 
-      return {
-        execution: id,
-        retried: false,
-        status: this.#execution.runs.get(id)?.status ?? "queued",
-      };
+        const { id, result } = launched;
+        liveRecord = this.#ensureLive(id, {
+          model: route.model,
+          provider: route.provider,
+        });
+
+        const retained = this.#recordReceipt(installationId, input.request, {
+          execution: id,
+          input: digest,
+          runtimeInstanceId,
+          status: "queued",
+        });
+
+        const settled = result
+          .then(
+            (completed) => {
+              retained.status = "complete";
+              if (liveRecord && !isSettled(liveRecord.state.status)) {
+                this.#updateState(liveRecord, {
+                  status: "complete",
+                  steps: completed.steps,
+                  text: completed.text,
+                  usage: completed.usage,
+                });
+              }
+            },
+            (error: unknown) => {
+              this.#handleRunFailure(id, retained, liveRecord, error);
+            }
+          )
+          .finally(async () => {
+            reservation.settle();
+            this.#live.delete(id);
+            try {
+              await authority.release("Agent run settled");
+            } finally {
+              this.#active.delete(id);
+            }
+          })
+          .catch(() => undefined);
+        this.#active.set(id, { installationId, settled });
+
+        if (this.#cancellations.isCancelled(requestScope)) {
+          await this.#execution.cancel(id).catch(() => undefined);
+          await settled;
+          throw requestCancelled();
+        }
+
+        return {
+          execution: id,
+          retried: false,
+          status: this.#execution.runs.get(id)?.status ?? "queued",
+        };
+      } finally {
+        inFlight.finish();
+      }
     });
   }
 
@@ -483,12 +489,13 @@ export class ModuleAgents {
         register.onPermit(rootPermit);
       }
       if (input.delegateCapabilities.length > 0) {
-        await this.#delegateCapabilities(
-          input.principal,
-          input.delegationId,
-          input.delegateCapabilities,
-          register
-        );
+        await delegateAgentCapabilities({
+          authorization: this.#authorization,
+          capabilities: input.delegateCapabilities,
+          delegationId: input.delegationId,
+          principal: input.principal,
+          register,
+        });
       }
     } catch (error) {
       await release("Agent run failed to initialize");
@@ -697,6 +704,35 @@ export class ModuleAgents {
     return { status: this.#execution.runs.get(id)?.status ?? run.status };
   }
 
+  async cancelRequest(
+    principal: ModulePrincipal,
+    request: string
+  ): Promise<CancelRequestResult> {
+    const abortedInFlight = await this.#cancellations.cancel({
+      installationId: principal.installationId,
+      request,
+      runtimeInstanceId: principal.runtimeInstanceId,
+    });
+    const run = this.#findExecutionForRequest(principal, request);
+    if (run === undefined) {
+      return {
+        kind: "cancelled-request",
+        request,
+        status: "cancelled",
+      };
+    }
+    const settledBefore = !abortedInFlight && isSettled(run.status);
+    const { status } = await this.cancel(principal, run.id);
+    return {
+      execution: run.id,
+      kind:
+        !settledBefore && status === "cancelled"
+          ? "cancelled-execution"
+          : "already-settled",
+      status,
+    };
+  }
+
   cancelInstallation(installationId: string): Promise<void> {
     return this.#turns.run(installationId, () =>
       this.#cancelOpen(
@@ -709,6 +745,7 @@ export class ModuleAgents {
   async stoppedInstallation(installationId: string): Promise<void> {
     await this.cancelInstallation(installationId);
     this.#receipts.delete(installationId);
+    this.#cancellations.clearInstallation(installationId);
     this.#budget.clearInstallation(installationId);
   }
 
@@ -717,86 +754,6 @@ export class ModuleAgents {
       () => true,
       () => true
     );
-  }
-
-  async #delegateCapabilities(
-    principal: ModulePrincipal,
-    delegationId: string,
-    capabilities: readonly string[],
-    register: DelegationRegistrar
-  ): Promise<void> {
-    if (this.#authorization === undefined) {
-      throw denied(
-        "Delegated capabilities require the Works authorization control plane"
-      );
-    }
-    const parentPrincipal = moduleInstallationPrincipal(
-      principal.installationId
-    );
-    const activeGrants = await this.#authorization.listGrants({
-      action: MODULE_CAPABILITY_ACTION,
-      principal: parentPrincipal,
-      state: "active",
-    });
-    const delegatePrincipal: Principal = {
-      id: `${principal.moduleId}:agent:${delegationId}`,
-      kind: MODULE_DELEGATE_PRINCIPAL_KIND,
-    };
-
-    for (const capability of capabilities) {
-      const targetValue = normalizeCapabilityTarget(capability);
-      const parentGrant = activeGrants.find(
-        (grant) =>
-          grant.canDelegate &&
-          (grant.sessionId === undefined ||
-            grant.sessionId === principal.runtimeInstanceId) &&
-          targetCoveredByGrant(grant, targetValue)
-      );
-      if (parentGrant === undefined) {
-        throw denied(
-          `Capability "${capability}" cannot be delegated to this agent run (no active delegable grant)`
-        );
-      }
-      const childGrant = await this.#authorization.grant({
-        canDelegate: false,
-        holder: { kind: "exact", principal: delegatePrincipal },
-        issuer: parentPrincipal,
-        parentIds: [parentGrant.id],
-        reason: `Attenuated capability for agent run ${delegationId}`,
-        requestedBy: parentPrincipal,
-        scope: {
-          action: MODULE_CAPABILITY_ACTION,
-          ...(parentGrant.scope.constraintsDigest === undefined
-            ? {}
-            : { constraintsDigest: parentGrant.scope.constraintsDigest }),
-          target: { kind: "exact", value: targetValue },
-        },
-        sessionId: principal.runtimeInstanceId,
-      });
-      register.onGrant(childGrant.id);
-
-      const outcome = await this.#authorization.authorize(
-        {
-          action: MODULE_CAPABILITY_ACTION,
-          ...(parentGrant.scope.constraintsDigest === undefined
-            ? {}
-            : { constraintsDigest: parentGrant.scope.constraintsDigest }),
-          principal: delegatePrincipal,
-          sessionId: principal.runtimeInstanceId,
-          target: targetValue,
-        },
-        `agent:${delegationId}:cap:${targetValue}`,
-        { openPending: false }
-      );
-      if (outcome.kind !== "permitted") {
-        throw denied(
-          outcome.kind === "denied"
-            ? `Delegated capability "${capability}" is denied: ${outcome.reason}`
-            : `Delegated capability "${capability}" is not approved`
-        );
-      }
-      register.onPermit(outcome.permit);
-    }
   }
 
   async #cancelOpen(
@@ -855,6 +812,31 @@ export class ModuleAgents {
     for (const listener of record.listeners) {
       listener(event);
     }
+  }
+
+  #findExecutionForRequest(
+    principal: ModulePrincipal,
+    request: string
+  ): ExecutionRun | undefined {
+    const receipt = this.#receipts.get(principal.installationId)?.get(request);
+    if (
+      receipt !== undefined &&
+      receipt.runtimeInstanceId === principal.runtimeInstanceId
+    ) {
+      const current = this.#execution.runs.get(receipt.execution);
+      if (current !== undefined) {
+        return current;
+      }
+    }
+    return this.#execution.runs
+      .list()
+      .find(
+        (run) =>
+          run.correlation.agentRun === "1" &&
+          run.correlation.installationId === principal.installationId &&
+          run.correlation.runtimeInstanceId === principal.runtimeInstanceId &&
+          run.correlation.request === request
+      );
   }
 
   #owned(principal: ModulePrincipal, id: string): ExecutionRun {

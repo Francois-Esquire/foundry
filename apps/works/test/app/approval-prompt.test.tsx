@@ -7,6 +7,7 @@ import {
   moduleInstallationPrincipal,
 } from "@foundry/modules";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -15,7 +16,9 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorksApi } from "~/app/api/client";
+import { APPROVAL_ARM_DELAY_MS } from "~/app/approvals/approval-card";
 import { ApprovalPrompt } from "~/app/approvals/approval-prompt";
+import { ApprovalsProvider } from "~/app/approvals/approvals";
 import { ModuleApprovals } from "~/main/gateway/approvals";
 import { moduleInstallationId } from "~/main/modules/runtime/installation";
 import { fakeApi, openFakeVault } from "../helpers/fake-api";
@@ -29,6 +32,7 @@ vi.mock("~/app/api/client", () => ({ worksApi: () => client.api }));
 const directories: string[] = [];
 
 afterEach(async () => {
+  vi.useRealTimers();
   cleanup();
   client.api = undefined;
   await Promise.all(
@@ -61,7 +65,16 @@ describe("ApprovalPrompt", () => {
     });
     client.api = fakeApi(await openFakeVault(), host.library, { approvals });
 
-    render(<ApprovalPrompt />);
+    vi.useFakeTimers({
+      shouldAdvanceTime: true,
+      toFake: ["setTimeout", "clearTimeout"],
+    });
+
+    render(
+      <ApprovalsProvider>
+        <ApprovalPrompt />
+      </ApprovalsProvider>
+    );
     expect(
       screen.queryByRole("region", { name: "Capability approval request" })
     ).toBeNull();
@@ -90,7 +103,7 @@ describe("ApprovalPrompt", () => {
       }),
     });
 
-    await screen.findByRole("region", {
+    const firstRegion = await screen.findByRole("region", {
       name: "Capability approval request",
     });
     expect(
@@ -102,12 +115,66 @@ describe("ApprovalPrompt", () => {
       expect(screen.getByText("1 of 2")).toBeDefined();
     });
 
+    expect(firstRegion.getAttribute("data-armed")).toBe("false");
+    fireEvent.pointerMove(firstRegion);
+    fireEvent.keyDown(firstRegion, { key: "Enter" });
+    expect(firstRegion.getAttribute("data-armed")).toBe("false");
     fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
+    expect((await host.modules.authorization.getGrant(first.id))?.state).toBe(
+      "pending"
+    );
+
+    act(() => {
+      vi.advanceTimersByTime(APPROVAL_ARM_DELAY_MS);
+    });
+    expect(
+      firstRegion.getAttribute("data-armed"),
+      "dwell completion alone does not arm without fresh pointer movement"
+    ).toBe("false");
+    fireEvent.pointerMove(firstRegion);
+    expect(firstRegion.getAttribute("data-armed")).toBe("true");
+
+    const originalResolve = approvals.resolve.bind(approvals);
+    const resolveGate = Promise.withResolvers<void>();
+    const noopResolveOnce = vi
+      .spyOn(approvals, "resolve")
+      .mockImplementationOnce(async () => {
+        await resolveGate.promise;
+        return { grantId: first.id, state: "pending" } as never;
+      });
+    const allowOnceButton = screen.getByRole("button", {
+      name: "Allow once",
+    }) as HTMLButtonElement;
+    fireEvent.click(allowOnceButton);
+    await waitFor(() => {
+      expect(allowOnceButton.disabled, "button busy while resolving").toBe(
+        true
+      );
+    });
+    await act(async () => {
+      resolveGate.resolve();
+      await resolveGate.promise;
+    });
+    expect(
+      allowOnceButton.disabled,
+      "successful RPC stays busy until snapshot removes grant"
+    ).toBe(true);
+    fireEvent.click(allowOnceButton);
+    expect(
+      noopResolveOnce,
+      "stale snapshot cannot submit duplicate decision"
+    ).toHaveBeenCalledTimes(1);
+    noopResolveOnce.mockRestore();
+    await originalResolve({ decision: "once", grantId: first.id });
 
     await waitFor(() => {
       expect(screen.getByText("works.desktop.clipboard.read@1")).toBeDefined();
     });
+    const secondRegion = screen.getByRole("region", {
+      name: "Capability approval request",
+    });
     expect(screen.queryByText("1 of 2")).toBeNull();
+    expect(secondRegion.getAttribute("data-armed")).toBe("false");
     expect(await host.modules.authorization.getGrant(first.id)).toMatchObject({
       state: "active",
       usesRemaining: 1,
@@ -128,7 +195,6 @@ describe("ApprovalPrompt", () => {
       expect(screen.getByText("1 of 2")).toBeDefined();
     });
 
-    const originalResolve = approvals.resolve.bind(approvals);
     let failOnce = true;
     vi.spyOn(approvals, "resolve").mockImplementation((input) => {
       if (failOnce) {
@@ -138,6 +204,11 @@ describe("ApprovalPrompt", () => {
       return originalResolve(input);
     });
 
+    act(() => {
+      vi.advanceTimersByTime(APPROVAL_ARM_DELAY_MS);
+    });
+    fireEvent.pointerMove(secondRegion);
+    expect(secondRegion.getAttribute("data-armed")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "Deny" }));
     await waitFor(() => {
       expect(screen.getByRole("alert").textContent).toBe("Temporary conflict");
@@ -148,12 +219,26 @@ describe("ApprovalPrompt", () => {
     await waitFor(() => {
       expect(screen.getByText("works.desktop.clipboard.write@1")).toBeDefined();
     });
+    const thirdRegion = screen.getByRole("region", {
+      name: "Capability approval request",
+    });
     expect(screen.queryByRole("alert")).toBeNull();
+    expect(thirdRegion.getAttribute("data-armed")).toBe("false");
     expect((await host.modules.authorization.getGrant(second.id))?.state).toBe(
       "denied"
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+    const denyButton = screen.getByRole("button", { name: "Deny" });
+    await act(async () => {
+      denyButton.focus();
+    });
+    expect(document.activeElement).toBe(denyButton);
+    expect(thirdRegion.getAttribute("data-armed")).toBe("false");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(APPROVAL_ARM_DELAY_MS);
+    });
+    expect(thirdRegion.getAttribute("data-armed")).toBe("true");
+    fireEvent.click(denyButton);
 
     await waitFor(() => {
       expect(

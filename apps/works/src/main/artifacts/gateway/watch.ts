@@ -75,7 +75,7 @@ export async function* watchArtifactEntry(
     host.modules,
     principal,
     { capability: ARTIFACT_CAPABILITIES.watch, digest },
-    `${invocationId}:watch`,
+    invocationId,
     signal
   );
   let target: ResolvedArtifactTarget | undefined;
