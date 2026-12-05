@@ -1,5 +1,48 @@
 # Changelog
 
+## [0.0.4](https://github.com/Francois-Esquire/foundry/compare/spyglass-v0.0.3...spyglass-v0.0.4) (2026-12-05)
+
+
+### ⚠ BREAKING CHANGES
+
+* portable authoring, cloud store seams, and stateless execution primitives ([#156](https://github.com/Francois-Esquire/foundry/issues/156))
+* **agents:** remove unused subsystems ahead of the harness rewrite ([#154](https://github.com/Francois-Esquire/foundry/issues/154))
+* **marbles:** stateProviders is no longer exported from @foundry.sh/marbles/lib; call DatabaseProviderStore.forState(state).
+* **marbles:** stateProviders is no longer exported from @foundry.sh/marbles/lib; call DatabaseProviderStore.forState(state).
+* **marbles:** ProviderConfigurationOptions.state is replaced by `store`; the configuration is read by `read()` or `refresh()`, which a starting engine runs, not at construction. CONFIGURATION_PARTIAL is gone, since no write can land in part.
+* **marbles:** ProviderConfigurationOptions.state is replaced by `store`; the configuration is read by `read()` or `refresh()`, which a starting engine runs, not at construction. CONFIGURATION_PARTIAL is gone, since no write can land in part.
+
+### Features
+
+* **agents:** cloud-native runtime readiness for @foundry/agents (Track C5) ([#181](https://github.com/Francois-Esquire/foundry/issues/181)) ([29929ea](https://github.com/Francois-Esquire/foundry/commit/29929ea9138cba0b1e5816c871b8984cd9f5075b))
+* **artifacts:** stage blob bytes before the store transaction ([#82](https://github.com/Francois-Esquire/foundry/issues/82)) ([26be7aa](https://github.com/Francois-Esquire/foundry/commit/26be7aadabe54954fc062ce0c17b08f9d8791758))
+* **authorization:** add unified authorization control plane package ([#155](https://github.com/Francois-Esquire/foundry/issues/155)) ([52dcf21](https://github.com/Francois-Esquire/foundry/commit/52dcf21040ce554918ef0a69b45839f5d80fdb89))
+* **authorization:** migrate callers to @foundry/authorization and retire legacy module ([#163](https://github.com/Francois-Esquire/foundry/issues/163)) ([ce867c4](https://github.com/Francois-Esquire/foundry/commit/ce867c4ca8c75996dead56a351e9ea85391ef702))
+* **marbles,agents,models:** native activity lifecycle, typed fields, stop state, and recovery ([#221](https://github.com/Francois-Esquire/foundry/issues/221)) ([a0ea047](https://github.com/Francois-Esquire/foundry/commit/a0ea047f6ff2834d3d7ba7af849caed0750ea002))
+* **marbles:** host every workspace in one engine generation and switch generations on change ([#98](https://github.com/Francois-Esquire/foundry/issues/98)) ([b90c18d](https://github.com/Francois-Esquire/foundry/commit/b90c18d5abe8623c8b74ec44a3f056c56198ea26))
+* **marbles:** keep all remaining state in the Marbles database and derive every path from the Foundry home ([#95](https://github.com/Francois-Esquire/foundry/issues/95)) ([308794a](https://github.com/Francois-Esquire/foundry/commit/308794ab382536a3c0a8b9e2c827552230f16fa9))
+* **marbles:** observe every source over one change log ([#99](https://github.com/Francois-Esquire/foundry/issues/99)) ([6aa0360](https://github.com/Francois-Esquire/foundry/commit/6aa03604afc65c5f41ebf96c0e59c9028762a7b7))
+* **marbles:** recover the database, containers and child processes at engine start ([#97](https://github.com/Francois-Esquire/foundry/issues/97)) ([3e0bdee](https://github.com/Francois-Esquire/foundry/commit/3e0bdeef08481fdd7e852a67bd287516a833b42e))
+* **modules:** centralize the reusable Module library ([#53](https://github.com/Francois-Esquire/foundry/issues/53)) ([3e5548c](https://github.com/Francois-Esquire/foundry/commit/3e5548c300f576caaf01fcdc34b08389cf01a498))
+* **spyglass-fs:** add native FS adapter, golden regression tests, and TS parity suite ([#234](https://github.com/Francois-Esquire/foundry/issues/234)) ([ad3cc13](https://github.com/Francois-Esquire/foundry/commit/ad3cc13918095854011247b3c23157667d81724d))
+* **spyglass:** add universal wasm32-wasip1 spyglass-wasm crate and runtime ([#238](https://github.com/Francois-Esquire/foundry/issues/238)) ([26699eb](https://github.com/Francois-Esquire/foundry/commit/26699eb9ca80de3614a8886329c84fce7ec63ae3))
+* **spyglass:** port dependency inventory to Rust and fix optional manifest defaults ([#237](https://github.com/Francois-Esquire/foundry/issues/237)) ([5a972f1](https://github.com/Francois-Esquire/foundry/commit/5a972f1bdcfcd8f477599149217733ffda750ee2))
+* **spyglass:** run browser GitHub scanner on universal WASM in a Web Worker ([#239](https://github.com/Francois-Esquire/foundry/issues/239)) ([e79f952](https://github.com/Francois-Esquire/foundry/commit/e79f9525a086ab84920975c9b2f0d461b0c04295))
+* **tasks:** SQLite store, tables and conformance suite beside the in-memory store ([#77](https://github.com/Francois-Esquire/foundry/issues/77)) ([d812871](https://github.com/Francois-Esquire/foundry/commit/d812871dfedb0b65d9a9d99016e5ff383141f442))
+
+
+### Bug Fixes
+
+* **ci:** enforce --offline --ignore-scripts for bun install in package tests ([#197](https://github.com/Francois-Esquire/foundry/issues/197)) ([cce555f](https://github.com/Francois-Esquire/foundry/commit/cce555fea8142c5b0deaca57c822ee25a57aa67e))
+* **lib:** honor injected process lookups for the current pid ([#216](https://github.com/Francois-Esquire/foundry/issues/216)) ([8300372](https://github.com/Francois-Esquire/foundry/commit/83003722c48d5c829a66b26f21d9074335f29dbc))
+* **spyglass:** resolve Rust analysis correctness bugs and TS extractor gaps ([#235](https://github.com/Francois-Esquire/foundry/issues/235)) ([1da5df3](https://github.com/Francois-Esquire/foundry/commit/1da5df3c4b4917d2c73a6beee208ce3dafcb748e))
+
+
+### Code Refactoring
+
+* **agents:** remove unused subsystems ahead of the harness rewrite ([#154](https://github.com/Francois-Esquire/foundry/issues/154)) ([0eb9fbf](https://github.com/Francois-Esquire/foundry/commit/0eb9fbfa219d0725b6166cc227ae322477a2049d))
+* portable authoring, cloud store seams, and stateless execution primitives ([#156](https://github.com/Francois-Esquire/foundry/issues/156)) ([58ee506](https://github.com/Francois-Esquire/foundry/commit/58ee5062d0070366e4065252bb0391c814e4f2c3))
+
 ## [0.0.3](https://github.com/Francois-Esquire/foundry/compare/spyglass-v0.0.2...spyglass-v0.0.3) (2026-11-09)
 
 
