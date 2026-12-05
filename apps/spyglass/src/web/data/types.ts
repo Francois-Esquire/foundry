@@ -1,4 +1,5 @@
 import type { Crossing } from "../../lib/collection-types";
+import type { DatasetTransport } from "../../lib/dataset";
 import type {
   FileRole,
   FileRolesPackage,
@@ -65,6 +66,7 @@ type SpyglassFoundation = DependencyFoundation;
 export interface DatasetRef {
   generatedAt: string;
   root: string;
+  transport?: DatasetTransport;
 }
 
 export interface FrameReadings {

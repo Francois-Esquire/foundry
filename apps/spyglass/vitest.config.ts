@@ -15,6 +15,7 @@ export default defineConfig({
       "test/*.test.ts",
       "test/cli/**/*.test.ts",
       "test/lib/**/*.test.ts",
+      "test/scan/**/*.test.ts",
       "test/web/**/*.test.ts",
     ],
     maxWorkers: process.env.CI ? 2 : 4,
