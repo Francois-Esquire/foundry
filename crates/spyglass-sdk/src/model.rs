@@ -595,7 +595,10 @@ fn build_workspace_dependency_inventory(
 
     let mut inventory = build_dependency_inventory(posix_basename(root), &manifests, units_skipped)
         .map_err(|(path, message)| SdkError::InvalidConfig { path, message })?;
-    let bun_lock = read_manifest_text(source, files_map, "bun.lock")?;
+    let bun_lock = match read_manifest_text(source, files_map, "bun.lock") {
+        Ok(text) => text,
+        Err(_) => Some(String::new()),
+    };
     inventory.graph = Some(resolve_dependency_graph(bun_lock.as_deref(), &inventory));
 
     let imports_by_package: BTreeMap<String, Vec<ExternalImportSite<'_>>> = local_facts_by_pkg
@@ -730,6 +733,78 @@ mod tests {
                 "configs/base.json".to_owned(),
                 "tsconfig.json".to_owned(),
             ]
+        );
+    }
+
+    #[test]
+    fn unreadable_bun_lock_degrades_graph_resolution_instead_of_aborting_scan() {
+        struct UnreadableLockSource {
+            inner: crate::MemoryFs,
+        }
+
+        impl WorkspaceSource for UnreadableLockSource {
+            fn root(&self) -> &str {
+                self.inner.root()
+            }
+
+            fn list_files(&self) -> Result<Vec<String>, SdkError> {
+                self.inner.list_files()
+            }
+
+            fn read_text(&self, rel_path: &str) -> Result<Option<String>, SdkError> {
+                if rel_path == "bun.lock" {
+                    return Err(SdkError::Io {
+                        path: "bun.lock".to_owned(),
+                        message: "permission denied".to_owned(),
+                    });
+                }
+                self.inner.read_text(rel_path)
+            }
+
+            fn config(&self) -> Result<spyglass_core::config::WorkspaceConfig, SdkError> {
+                self.inner.config()
+            }
+        }
+
+        let fs = crate::MemoryFs::new("/workspace")
+            .with_file(
+                "package.json",
+                r#"{"name":"root","workspaces":["packages/*"]}"#,
+            )
+            .with_file(
+                "packages/a/package.json",
+                r#"{"name":"@ws/a","dependencies":{"zod":"^3.0.0"}}"#,
+            )
+            .with_file(
+                "packages/a/src/index.ts",
+                "import { z } from 'zod'; export const x = z;",
+            );
+        let source = UnreadableLockSource { inner: fs };
+        let model = crate::SpyglassSdk::new()
+            .analyze(&source, &AnalyzeOptions::default())
+            .expect("scan should succeed when bun.lock is unreadable");
+        let graph = model
+            .dependency_inventory()
+            .graph
+            .as_ref()
+            .expect("dependency graph should be present");
+        assert_eq!(
+            graph.resolution.status,
+            spyglass_core::dependencies::DependencyResolutionStatus::Unavailable
+        );
+        assert!(
+            graph
+                .resolution
+                .issues
+                .iter()
+                .any(|issue| issue.contains("Unsupported or unreadable bun.lock"))
+        );
+        assert!(
+            model
+                .dependency_inventory()
+                .packages
+                .iter()
+                .any(|pkg| pkg.name == "@ws/a")
         );
     }
 }
