@@ -5,8 +5,8 @@ import {
   useEffect,
   useState,
 } from "react";
-import type { CommandState } from "../command/types";
-import { commandActions, selectRetryHandler } from "./labels";
+import { type CommandState, isActiveCommandStatus } from "../command/types";
+import { commandActions, resolveRetryHandler } from "./labels";
 
 export interface ReferenceChip {
   readonly id: string;
@@ -97,7 +97,10 @@ function StatusActionStrip({
   }
 
   const stripClass = statusStripClass(state.status);
-  const retryHandler = selectRetryHandler(actions, onRetry, onRerun);
+  const retryHandler = resolveRetryHandler(actions.retry, {
+    onRerun,
+    onRetry,
+  });
 
   return (
     <div className={stripClass}>
@@ -121,17 +124,17 @@ function StatusActionStrip({
             Inspect
           </button>
         ) : null}
-        {actions.retryLabel && retryHandler ? (
+        {actions.retry && retryHandler ? (
           <button
             className={
-              actions.canRerun
+              actions.retry.action === "rerun"
                 ? "ak-btn ak-btn-primary"
                 : "ak-btn ak-btn-secondary"
             }
             onClick={retryHandler}
             type="button"
           >
-            {actions.retryLabel}
+            {actions.retry.label}
           </button>
         ) : null}
         {actions.dismissLabel && onDiscard ? (
@@ -174,7 +177,7 @@ export function CommandBar({
 
   const isActive = state.status === "starting" || state.status === "running";
   const isCancelling = state.status === "cancelling";
-  const isBusy = isActive || isCancelling;
+  const isBusy = isActiveCommandStatus(state.status);
   const canSubmit = !(disabled || isBusy) && draftPrompt.trim().length > 0;
 
   useEffect(() => {

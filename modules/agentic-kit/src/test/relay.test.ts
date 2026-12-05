@@ -105,7 +105,6 @@ describe("createModuleRelay and view transport", () => {
       return result;
     };
 
-    // Health, upgrade, assets, extraRoutes, 404
     const health = await relay.fetch(
       new Request("http://module.local/_foundry/health")
     );
@@ -138,7 +137,6 @@ describe("createModuleRelay and view transport", () => {
     const missing = await relay.fetch(new Request("http://module.local/nope"));
     expect(missing?.status, "unknown route 404").toBe(404);
 
-    // Gateway browser client talking directly to relay
     const gatewayClient = createModuleGatewayClient({
       baseUrl: "http://module.local",
       fetch: fetchThroughRelay,
@@ -157,7 +155,6 @@ describe("createModuleRelay and view transport", () => {
       "disallowed artifact alias rejected"
     ).rejects.toMatchObject({ code: "unknown-alias" });
 
-    // Agent run enforces delegateCapabilities: []
     const runResult = await gatewayClient.runAgent({
       prompt: "Summarize",
       request: "req-1",
@@ -176,7 +173,6 @@ describe("createModuleRelay and view transport", () => {
       request: "req-1",
     });
 
-    // Reject non-empty delegateCapabilities
     const badDelegateRes = await fetchThroughRelay(
       "http://module.local/_module/agents/run",
       {
@@ -195,7 +191,6 @@ describe("createModuleRelay and view transport", () => {
       ok: false,
     });
 
-    // Cancel accepts { execution } or { request } and rejects both/neither
     expect(
       await gatewayClient.cancelAgent({ execution: "exec-1" }),
       "cancel by execution"
@@ -218,7 +213,6 @@ describe("createModuleRelay and view transport", () => {
       "cancel with both execution and request rejected"
     ).toMatchObject({ code: "invalid-input", ok: false });
 
-    // AI stream SSE framing
     const aiEvents: RelayEvent[] = [];
     for await (const frame of gatewayClient.streamAi({ prompt: "Hi" })) {
       aiEvents.push(frame);
@@ -229,7 +223,6 @@ describe("createModuleRelay and view transport", () => {
       { kind: "gateway-complete" },
     ]);
 
-    // Theme stream
     const themeEvents: RelayEvent[] = [];
     for await (const frame of gatewayClient.watchTheme()) {
       themeEvents.push(frame);
@@ -242,7 +235,6 @@ describe("createModuleRelay and view transport", () => {
       { kind: "gateway-complete" },
     ]);
 
-    // Artifact watch with binding + after cursor, and artifactId + path
     const watchBinding = await relay.fetch(
       new Request(
         "http://module.local/_module/artifacts/watch?binding=b1&contentId=c1&digest=d1"
@@ -268,7 +260,6 @@ describe("createModuleRelay and view transport", () => {
       { artifactId: "a1", path: "notes.md" },
     ]);
 
-    // Optional execution routes for Documents workflows view
     const execStart = await relay.fetch(
       new Request("http://module.local/_module/execution", {
         body: JSON.stringify({ alias: "start", input: { workflow: "w1" } }),
@@ -342,7 +333,6 @@ describe("createModuleRelay and view transport", () => {
 
     const relay = createTestRelay(client);
 
-    // Already-aborted request never invokes client.observe
     const preAborted = new AbortController();
     preAborted.abort();
     const preAbortedRes = await relay.fetch(
@@ -356,7 +346,6 @@ describe("createModuleRelay and view transport", () => {
     expect(preAbortedRes, "already-aborted response").toBeDefined();
     expect(observeCalls, "already-aborted request skips observe").toBe(0);
 
-    // Abort mid-stream withdraws pending observation and invokes iterator.return()
     const abortCtrl = new AbortController();
     const streamRes = await relay.fetch(
       new Request("http://module.local/_module/ai/stream", {
@@ -375,7 +364,6 @@ describe("createModuleRelay and view transport", () => {
     expect(iteratorReturned, "iterator.return called on abort").toBe(true);
     reader?.releaseLock();
 
-    // Error event framing on stream failure
     const errRes = await relay.fetch(
       new Request(
         "http://module.local/_module/agents/stream?execution=exec-err"
@@ -393,7 +381,6 @@ describe("createModuleRelay and view transport", () => {
       ]);
     }
 
-    // Transport-closed when client is undefined
     const disconnectedRelay = createTestRelay(undefined);
     const closedCall = await disconnectedRelay.fetch(
       new Request("http://module.local/_module/artifacts", {
@@ -418,7 +405,6 @@ describe("createModuleRelay and view transport", () => {
       });
     }
 
-    // Malformed SSE frame yields gateway-error
     const malformedResponse = new Response("data: {not-valid-json\n\n", {
       headers: { "content-type": "text/event-stream" },
     });
@@ -431,7 +417,6 @@ describe("createModuleRelay and view transport", () => {
       },
     ]);
 
-    // GatewayRelayError preserves code
     const err = new GatewayRelayError("unauthorized", "Denied");
     expect(err.code).toBe("unauthorized");
     expect(err.name).toBe("GatewayRelayError");

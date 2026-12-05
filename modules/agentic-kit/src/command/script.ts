@@ -16,27 +16,31 @@ export interface RejectedScriptLine {
   readonly reason: string;
 }
 
-export interface ParsedEditScript<TEdit> {
-  readonly edits: readonly TEdit[];
-  readonly invalidFencedJson: boolean;
-  readonly mode: "fenced-json" | "ndjson";
-  readonly narration: readonly string[];
-  readonly rejectedLines: readonly RejectedScriptLine[];
-}
+export type ParsedEditScript<TEdit> =
+  | {
+      readonly kind: "invalid-fence";
+      readonly rejectedLines: readonly RejectedScriptLine[];
+    }
+  | {
+      readonly edits: readonly TEdit[];
+      readonly kind: "script";
+      readonly narration: readonly string[];
+      readonly rejectedLines: readonly RejectedScriptLine[];
+    };
 
-const SINGLE_FENCE_PATTERN = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i;
 const LINE_SPLIT = /\r?\n/;
+const FENCE_LINE = /^[ \t]*```/;
+const OPEN_FENCE_JSON = /^[ \t]*```(?:json)?[ \t]*$/i;
+const CLOSE_FENCE = /^[ \t]*```[ \t]*$/;
 
-function invalidFenced<TEdit>(
+function invalidFence<TEdit>(
+  line: number,
   raw: string,
   reason: string
 ): ParsedEditScript<TEdit> {
   return {
-    edits: [],
-    invalidFencedJson: true,
-    mode: "fenced-json",
-    narration: [],
-    rejectedLines: [{ line: 1, raw, reason }],
+    kind: "invalid-fence",
+    rejectedLines: [{ line, raw, reason }],
   };
 }
 
@@ -69,58 +73,99 @@ function validateItem<TEdit>(
   }
 }
 
+function collectSurroundingNarration(
+  lines: readonly string[],
+  openIndex: number,
+  closeIndex: number
+): string[] {
+  const narration: string[] = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    if (index >= openIndex && index <= closeIndex) {
+      continue;
+    }
+    const line = (lines[index] ?? "").trim();
+    if (line.length > 0) {
+      narration.push(line);
+    }
+  }
+  return narration;
+}
+
 function parseFencedBlock<TEdit>(
-  trimmed: string,
+  lines: readonly string[],
+  fenceIndices: readonly number[],
   editSchema: z.ZodType<TEdit>
 ): ParsedEditScript<TEdit> {
-  const match = SINGLE_FENCE_PATTERN.exec(trimmed);
-  if (!match) {
-    return invalidFenced(trimmed, "Unclosed or malformed fenced JSON block");
+  const openIndex = fenceIndices[0] ?? 0;
+  const openLine = lines[openIndex] ?? "";
+  if (fenceIndices.length !== 2) {
+    return invalidFence(
+      openIndex + 1,
+      openLine.trim(),
+      fenceIndices.length === 1
+        ? "Unclosed or malformed fenced JSON block"
+        : "Multiple fenced blocks are not supported"
+    );
   }
-  const inner = match[1] ?? "";
-  if (inner.includes("```")) {
-    return invalidFenced(trimmed, "Multiple fenced blocks are not supported");
+
+  const closeIndex = fenceIndices[1] ?? openIndex;
+  const closeLine = lines[closeIndex] ?? "";
+  if (!(OPEN_FENCE_JSON.test(openLine) && CLOSE_FENCE.test(closeLine))) {
+    return invalidFence(
+      openIndex + 1,
+      openLine.trim(),
+      "Unclosed or malformed fenced JSON block"
+    );
   }
-  const edits: TEdit[] = [];
-  const rejectedLines: RejectedScriptLine[] = [];
+
+  const inner = lines.slice(openIndex + 1, closeIndex).join("\n");
   let decoded: unknown;
   try {
     decoded = JSON.parse(inner);
   } catch {
-    return invalidFenced(inner.trim(), "Invalid JSON inside fenced block");
+    return invalidFence(
+      openIndex + 2,
+      inner.trim(),
+      "Invalid JSON inside fenced block"
+    );
   }
 
+  const edits: TEdit[] = [];
+  const rejectedLines: RejectedScriptLine[] = [];
   if (Array.isArray(decoded)) {
     for (let index = 0; index < decoded.length; index += 1) {
       const item = decoded[index];
       validateItem(
         item,
         editSchema,
-        index + 1,
+        openIndex + 2 + index,
         JSON.stringify(item),
         edits,
         rejectedLines
       );
     }
   } else {
-    validateItem(decoded, editSchema, 1, inner.trim(), edits, rejectedLines);
+    validateItem(
+      decoded,
+      editSchema,
+      openIndex + 2,
+      inner.trim(),
+      edits,
+      rejectedLines
+    );
   }
 
   if (rejectedLines.length > 0) {
     return {
-      edits: [],
-      invalidFencedJson: true,
-      mode: "fenced-json",
-      narration: [],
+      kind: "invalid-fence",
       rejectedLines,
     };
   }
 
   return {
     edits,
-    invalidFencedJson: false,
-    mode: "fenced-json",
-    narration: [],
+    kind: "script",
+    narration: collectSurroundingNarration(lines, openIndex, closeIndex),
     rejectedLines: [],
   };
 }
@@ -129,25 +174,29 @@ export function parseEditScript<TEdit>(
   text: string,
   editSchema: z.ZodType<TEdit>
 ): ParsedEditScript<TEdit> {
-  const trimmed = text.trim();
-  if (trimmed.length === 0) {
+  if (text.trim().length === 0) {
     return {
       edits: [],
-      invalidFencedJson: false,
-      mode: "ndjson",
+      kind: "script",
       narration: [],
       rejectedLines: [],
     };
   }
 
-  if (trimmed.startsWith("```")) {
-    return parseFencedBlock(trimmed, editSchema);
+  const lines = text.split(LINE_SPLIT);
+  const fenceIndices: number[] = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    if (FENCE_LINE.test(lines[index] ?? "")) {
+      fenceIndices.push(index);
+    }
+  }
+  if (fenceIndices.length > 0) {
+    return parseFencedBlock(lines, fenceIndices, editSchema);
   }
 
   const edits: TEdit[] = [];
   const narration: string[] = [];
   const rejectedLines: RejectedScriptLine[] = [];
-  const lines = text.split(LINE_SPLIT);
 
   for (let index = 0; index < lines.length; index += 1) {
     const line = (lines[index] ?? "").trim();
@@ -174,8 +223,7 @@ export function parseEditScript<TEdit>(
 
   return {
     edits,
-    invalidFencedJson: false,
-    mode: "ndjson",
+    kind: "script",
     narration,
     rejectedLines,
   };
@@ -183,9 +231,14 @@ export function parseEditScript<TEdit>(
 
 export function extractLiveNarration(text: string): readonly string[] {
   const narration: string[] = [];
+  let inFence = false;
   for (const rawLine of text.split(LINE_SPLIT)) {
     const line = rawLine.trim();
-    if (line.length === 0 || line.startsWith("{") || line.startsWith("```")) {
+    if (line.startsWith("```")) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence || line.length === 0 || line.startsWith("{")) {
       continue;
     }
     narration.push(line);

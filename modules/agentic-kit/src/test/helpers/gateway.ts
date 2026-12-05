@@ -131,11 +131,26 @@ export function createScriptedStream<T>(): ScriptedStream<T> {
 }
 
 export interface FakeGatewayArtifactHandlers {
-  binding?: (input: unknown) => BoundArtifact | Promise<BoundArtifact>;
-  create?: (input: unknown) => CreatedArtifact | Promise<CreatedArtifact>;
-  files?: (input: unknown) => ArtifactListPage | Promise<ArtifactListPage>;
-  read?: (input: unknown) => unknown | Promise<unknown>;
-  save?: (input: unknown) => SaveAnswer | Promise<SaveAnswer>;
+  binding?: (
+    input: unknown,
+    signal?: AbortSignal
+  ) => BoundArtifact | Promise<BoundArtifact>;
+  create?: (
+    input: unknown,
+    signal?: AbortSignal
+  ) => CreatedArtifact | Promise<CreatedArtifact>;
+  files?: (
+    input: unknown,
+    signal?: AbortSignal
+  ) => ArtifactListPage | Promise<ArtifactListPage>;
+  read?: (input: unknown, signal?: AbortSignal) => unknown | Promise<unknown>;
+  save?: (
+    input: unknown,
+    signal?: AbortSignal
+  ) => SaveAnswer | Promise<SaveAnswer>;
+  [alias: string]:
+    | ((input: unknown, signal?: AbortSignal) => unknown | Promise<unknown>)
+    | undefined;
 }
 
 export interface FakeGateway {
@@ -168,7 +183,9 @@ export interface FakeGateway {
   readonly watchQueries: URLSearchParams[];
 }
 
-export function createFakeGateway(): FakeGateway {
+export function createFakeGateway(
+  initialHandlers?: FakeGatewayArtifactHandlers
+): FakeGateway {
   const artifactCalls: Array<{
     readonly alias: string;
     readonly input: unknown;
@@ -228,6 +245,7 @@ export function createFakeGateway(): FakeGateway {
       createdByRequest.set(input.request, created);
       return created;
     },
+    ...initialHandlers,
   };
 
   const client: ModuleGatewayClient = {
@@ -238,14 +256,14 @@ export function createFakeGateway(): FakeGateway {
     ): Promise<T> {
       signal?.throwIfAborted();
       artifactCalls.push({ alias, input });
-      const handler = handlers[alias as keyof FakeGatewayArtifactHandlers];
+      const handler = handlers[alias];
       if (!handler) {
         throw new GatewayRelayError(
           "unknown-alias",
           `No fake handler registered for "${alias}"`
         );
       }
-      return (await handler(input)) as T;
+      return (await handler(input, signal)) as T;
     },
 
     async cancelAgent(input, signal) {

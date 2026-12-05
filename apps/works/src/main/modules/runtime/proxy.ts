@@ -55,14 +55,10 @@ function upstreamHeaders(
 
 type Endpoint = Pick<ModuleEndpoint, "origin" | "signal" | "views">;
 
-export interface ModuleProxyOptions {
-  readonly requestTimeoutMs?: number;
-}
-
 export function createModuleProxy(
   sessions: { endpoint(token: string): Endpoint | undefined },
   fetchImplementation: typeof fetch = fetch,
-  options: ModuleProxyOptions = {}
+  options: { readonly requestTimeoutMs?: number } = {}
 ) {
   const requestTimeoutMs = options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
   return async (request: Request): Promise<Response> => {

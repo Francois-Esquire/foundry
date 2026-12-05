@@ -10,7 +10,7 @@ import {
 import { Button } from "~/app/components/button";
 import type { ApprovalDecision, PendingApprovalView } from "~/shared/approvals";
 
-const DEFAULT_ARM_DELAY_MS = 650;
+export const APPROVAL_ARM_DELAY_MS = 650;
 
 const DECISION_ACTIONS: readonly {
   readonly decision: ApprovalDecision;
@@ -71,7 +71,6 @@ function ApprovalDecisionButton(props: {
 export interface ApprovalCardProps {
   readonly active: PendingApprovalView;
   readonly ariaLabel?: string;
-  readonly armDelayMs?: number;
   readonly busy: boolean;
   readonly cardRef?: Ref<HTMLElement>;
   readonly className: string;
@@ -83,7 +82,6 @@ export interface ApprovalCardProps {
 export function ApprovalCard({
   active,
   ariaLabel = "Capability approval request",
-  armDelayMs = DEFAULT_ARM_DELAY_MS,
   busy,
   cardRef,
   className,
@@ -91,36 +89,27 @@ export function ApprovalCard({
   onResolve,
   total,
 }: ApprovalCardProps) {
-  const [dwellGrantId, setDwellGrantId] = useState<string | null>(null);
-  const [armedGrantId, setArmedGrantId] = useState<string | null>(null);
+  const [dwellElapsed, setDwellElapsed] = useState(false);
+  const [armed, setArmed] = useState(false);
+  const [keyboardFocused, setKeyboardFocused] = useState(false);
   const activePointersRef = useRef<Set<number>>(new Set());
-  const keyboardFocusedGrantRef = useRef<string | null>(null);
-  const dwellReady = dwellGrantId === active.grantId;
-  const armed = armedGrantId === active.grantId;
 
   useEffect(() => {
-    activePointersRef.current.clear();
-    setArmedGrantId((current) => (current === active.grantId ? null : current));
-    if (armDelayMs <= 0) {
-      setDwellGrantId(active.grantId);
-      return;
-    }
     const timer = setTimeout(() => {
-      setDwellGrantId(active.grantId);
-      if (keyboardFocusedGrantRef.current === active.grantId) {
-        setArmedGrantId(active.grantId);
-      }
-    }, armDelayMs);
+      setDwellElapsed(true);
+    }, APPROVAL_ARM_DELAY_MS);
     return () => {
       clearTimeout(timer);
     };
-  }, [active.grantId, armDelayMs]);
+  }, []);
+
+  const isArmed = armed || (dwellElapsed && keyboardFocused);
 
   const handlePointerArm = useCallback(() => {
-    if (dwellReady) {
-      setArmedGrantId(active.grantId);
+    if (dwellElapsed) {
+      setArmed(true);
     }
-  }, [active.grantId, dwellReady]);
+  }, [dwellElapsed]);
 
   const handlePointerDownCapture = useCallback(
     (event: PointerEvent<HTMLElement>) => {
@@ -141,23 +130,23 @@ export function ApprovalCard({
   }, []);
 
   const handleKeyboardBlur = useCallback(() => {
-    keyboardFocusedGrantRef.current = null;
+    setKeyboardFocused(false);
   }, []);
 
   const handleKeyboardFocus = useCallback(() => {
     if (activePointersRef.current.size === 0) {
-      keyboardFocusedGrantRef.current = active.grantId;
-      if (dwellReady) {
-        setArmedGrantId(active.grantId);
+      setKeyboardFocused(true);
+      if (dwellElapsed) {
+        setArmed(true);
       }
     }
-  }, [active.grantId, dwellReady]);
+  }, [dwellElapsed]);
 
   return (
     <section
       aria-label={ariaLabel}
       className={className}
-      data-armed={armed ? "true" : "false"}
+      data-armed={isArmed ? "true" : "false"}
       onBlurCapture={handleBlurCapture}
       onPointerCancelCapture={handlePointerReleaseCapture}
       onPointerDownCapture={handlePointerDownCapture}
@@ -202,7 +191,7 @@ export function ApprovalCard({
       <div className="mt-3 flex flex-wrap justify-end gap-1.5">
         {DECISION_ACTIONS.map((action) => (
           <ApprovalDecisionButton
-            armed={armed}
+            armed={isArmed}
             busy={busy}
             decision={action.decision}
             grantId={active.grantId}

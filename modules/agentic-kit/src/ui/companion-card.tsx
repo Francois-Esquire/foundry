@@ -1,5 +1,5 @@
 import { type ChangeEvent, useCallback } from "react";
-import type { CompanionCreationState } from "../command/proposal";
+import type { CompanionCreationState } from "../command/types";
 
 function companionStatusLabel(companion: CompanionCreationState): string {
   if (companion.status === "created") {
@@ -64,7 +64,7 @@ export function CompanionCardItem({
         <code className="ak-companion-path">{companion.path}</code>
         <span className="ak-companion-mime">{companion.mime}</span>
       </div>
-      {companion.error ? (
+      {companion.status === "failed" || companion.status === "uncertain" ? (
         <p className="ak-companion-error">{companion.error}</p>
       ) : null}
       {companion.status !== "created" && onCreate ? (

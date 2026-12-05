@@ -1,10 +1,6 @@
-import type { ArtifactEntryClient } from "../draft/types";
+import type { ArtifactEntryClient, ReceiptEvidence } from "../draft/types";
 import type { AiUsage, ModuleGatewayClient } from "../view/gateway";
-import type {
-  CompanionCreationState,
-  ProposalBase,
-  ProposalBaseSnapshot,
-} from "./proposal";
+import type { ProposalBase, ProposalBaseSnapshot } from "./proposal";
 import type { CommandTransport } from "./run";
 import type { CompanionArtifactDraft, RejectedScriptLine } from "./script";
 
@@ -18,6 +14,12 @@ export type CommandStatus =
   | "stale"
   | "starting";
 
+export function isActiveCommandStatus(status: CommandStatus): boolean {
+  return (
+    status === "starting" || status === "running" || status === "cancelling"
+  );
+}
+
 export type CommandPhase =
   | "answer"
   | "cancelling"
@@ -29,6 +31,42 @@ export type CommandPhase =
   | "starting"
   | "streaming"
   | "validating";
+
+export type CompanionCreationStatus =
+  | "created"
+  | "creating"
+  | "failed"
+  | "pending"
+  | "uncertain";
+
+interface CompanionCreationBase {
+  readonly content: string;
+  readonly mime: string;
+  readonly name: string;
+  readonly path: string;
+  readonly request: string;
+}
+
+export type CompanionCreationState =
+  | (CompanionCreationBase & {
+      readonly status: "pending";
+    })
+  | (CompanionCreationBase & {
+      readonly status: "creating";
+    })
+  | (CompanionCreationBase & {
+      readonly artifactId: string;
+      readonly evidence: ReceiptEvidence;
+      readonly status: "created";
+    })
+  | (CompanionCreationBase & {
+      readonly error: string;
+      readonly status: "uncertain";
+    })
+  | (CompanionCreationBase & {
+      readonly error: string;
+      readonly status: "failed";
+    });
 
 export interface CommandStepRecord {
   readonly step: number;
@@ -60,6 +98,7 @@ export interface CommandState<TProposal> {
   readonly status: CommandStatus;
   readonly steps: readonly CommandStepRecord[];
   readonly streamText: string;
+  readonly transport: "inline" | "sweeping" | null;
   readonly usage: AiUsage | null;
 }
 
@@ -193,6 +232,7 @@ export function idleCommandState<TProposal>(
     status: "idle",
     steps: [],
     streamText: "",
+    transport: null,
     usage: null,
   };
 }

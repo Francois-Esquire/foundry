@@ -721,22 +721,14 @@ export class ModuleAgents {
         status: "cancelled",
       };
     }
-    if (!abortedInFlight && isSettled(run.status)) {
-      await this.#active.get(run.id)?.settled;
-      return {
-        execution: run.id,
-        kind: "already-settled",
-        status: this.#execution.runs.get(run.id)?.status ?? run.status,
-      };
-    }
-    if (!isSettled(run.status)) {
-      await this.#execution.cancel(run.id);
-    }
-    await this.#active.get(run.id)?.settled;
-    const status = this.#execution.runs.get(run.id)?.status ?? run.status;
+    const settledBefore = !abortedInFlight && isSettled(run.status);
+    const { status } = await this.cancel(principal, run.id);
     return {
       execution: run.id,
-      kind: status === "cancelled" ? "cancelled-execution" : "already-settled",
+      kind:
+        !settledBefore && status === "cancelled"
+          ? "cancelled-execution"
+          : "already-settled",
       status,
     };
   }

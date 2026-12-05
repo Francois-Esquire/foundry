@@ -1,5 +1,7 @@
 import type { SaveAnswer, SavedBase, WatchEvent } from "./draft";
 
+export type ReceiptEvidence = "recorded" | "recovery-required";
+
 export interface ArtifactEntrySummary {
   readonly bytes: number;
   readonly digest: string;
@@ -46,6 +48,7 @@ export interface SaveEntryInput {
   readonly expectedContentId?: string;
   readonly expectedDigest: string;
   readonly request?: string;
+  readonly retentionKey?: string;
   readonly retry?: boolean;
   readonly target: ArtifactTarget;
   readonly text: string;
@@ -58,6 +61,7 @@ export interface CreateArtifactInput {
   readonly name: string;
   readonly path?: string;
   readonly request?: string;
+  readonly retentionKey?: string;
 }
 
 export interface CreatedArtifact {
@@ -66,7 +70,7 @@ export interface CreatedArtifact {
   readonly bytes: number;
   readonly contentId: string;
   readonly digest: string;
-  readonly evidence: "recorded" | "recovery-required";
+  readonly evidence: ReceiptEvidence;
   readonly mode: "write";
   readonly path: string;
   readonly retried: boolean;
@@ -115,10 +119,12 @@ export interface ArtifactWatchOptions {
 }
 
 export interface ArtifactEntryClient {
+  clearRetainedRequest(key?: string): void;
   create(
     input: CreateArtifactInput,
     signal?: AbortSignal
   ): Promise<CreatedArtifact>;
+  getRetainedRequest(key: string): string | undefined;
   list(cursor?: string, signal?: AbortSignal): Promise<ArtifactListPage>;
   openBoundEntry(
     binding: string,

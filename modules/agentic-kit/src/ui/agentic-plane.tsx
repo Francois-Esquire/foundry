@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { CommandState } from "../command/types";
 import { CompanionCardItem } from "./companion-card";
-import { commandActions, PHASE_LABELS, selectRetryHandler } from "./labels";
+import { commandActions, PHASE_LABELS, resolveRetryHandler } from "./labels";
 
 export interface AgenticPlaneProps {
   readonly acceptDisabled?: boolean;
@@ -109,7 +109,10 @@ function PlaneFooter({
   readonly state: CommandState<unknown>;
 }) {
   const actions = commandActions(state);
-  const retryHandler = selectRetryHandler(actions, onRetry, onRerun);
+  const retryHandler = resolveRetryHandler(actions.retry, {
+    onRerun,
+    onRetry,
+  });
 
   return (
     <footer className="ak-plane-footer">
@@ -126,17 +129,17 @@ function PlaneFooter({
           {acceptLabel}
         </button>
       ) : null}
-      {actions.retryLabel && retryHandler ? (
+      {actions.retry && retryHandler ? (
         <button
           className={
-            actions.canRerun
+            actions.retry.action === "rerun"
               ? "ak-btn ak-btn-primary"
               : "ak-btn ak-btn-secondary"
           }
           onClick={retryHandler}
           type="button"
         >
-          {actions.retryLabel}
+          {actions.retry.label}
         </button>
       ) : null}
       {actions.dismissLabel && onDiscard ? (

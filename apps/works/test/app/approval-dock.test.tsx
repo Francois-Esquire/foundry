@@ -7,6 +7,7 @@ import {
   moduleInstallationPrincipal,
 } from "@foundry/modules";
 import {
+  act,
   cleanup,
   fireEvent,
   screen,
@@ -15,6 +16,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorksApi } from "~/app/api/client";
+import { APPROVAL_ARM_DELAY_MS } from "~/app/approvals/approval-card";
 import type { EditorStateConnect } from "~/app/modules/editor-state";
 import { ModuleApprovals } from "~/main/gateway/approvals";
 import { ModuleBuilds } from "~/main/modules/builds/controller";
@@ -33,6 +35,7 @@ vi.mock("~/app/api/client", () => ({ worksApi: () => client.api }));
 const directories: string[] = [];
 
 afterEach(async () => {
+  vi.useRealTimers();
   cleanup();
   client.api = undefined;
   await Promise.all(
@@ -137,6 +140,11 @@ describe("ApprovalDock and host waiting notice", () => {
       sessions: uiSessions,
     });
 
+    vi.useFakeTimers({
+      shouldAdvanceTime: true,
+      toFake: ["setTimeout", "clearTimeout"],
+    });
+
     renderApp(
       `/m/${encodeURIComponent(docsMod.id)}?binding=binding-1&view=editor&release=${encodeURIComponent(docsVersion.contentId)}`
     );
@@ -150,7 +158,6 @@ describe("ApprovalDock and host waiting notice", () => {
       waitingNotices.push(event.data);
     };
 
-    // Focus a host control before any approval appears to verify focus restoration
     const manageLink = screen.getByRole("link", { name: "Manage module" });
     manageLink.focus();
     expect(document.activeElement, "initial focus on host link").toBe(
@@ -162,7 +169,6 @@ describe("ApprovalDock and host waiting notice", () => {
       false
     );
 
-    // Trigger pending approvals for BOTH the open docked module and an undocked background module
     const docsPrincipal = moduleInstallationPrincipal(
       moduleInstallationId(docsMod.id)
     );
@@ -195,7 +201,6 @@ describe("ApprovalDock and host waiting notice", () => {
       name: "Capability approval request",
     });
 
-    // Overlay non-reflow structure: dock is an absolute pointer-events-none overlay inside the relative iframe container
     const shield = screen.getByTestId("approval-iframe-shield");
     expect(
       dock.parentElement,
@@ -206,7 +211,6 @@ describe("ApprovalDock and host waiting notice", () => {
     expect(dock.className).toContain("pointer-events-none");
     expect(dockRegion.className).toContain("pointer-events-auto");
 
-    // Corner ApprovalPrompt is hidden while ApprovalDock is actively displaying a pending approval
     expect(
       screen.getAllByRole("region", {
         name: "Capability approval request",
@@ -222,7 +226,6 @@ describe("ApprovalDock and host waiting notice", () => {
       "undocked background approval is deferred until dock clears"
     ).toBeNull();
 
-    // Host-owned iframe shield + inert + focus moved into the dock
     expect(
       shield,
       "translucent shield covers iframe while approval is pending"
@@ -234,7 +237,6 @@ describe("ApprovalDock and host waiting notice", () => {
       dockRegion
     );
 
-    // Host posts read-only waiting notice over the editor-state MessagePort
     await waitFor(() => {
       expect(
         waitingNotices,
@@ -246,7 +248,6 @@ describe("ApprovalDock and host waiting notice", () => {
       });
     });
 
-    // Clickjacking guard: pointermove, keydown, and blind click BEFORE 650ms dwell are ignored
     const allowOnceButton = within(dock).getByRole("button", {
       name: "Allow once",
     });
@@ -269,7 +270,6 @@ describe("ApprovalDock and host waiting notice", () => {
       (await host.modules.authorization.getGrant(docsPending.id))?.state
     ).toBe("pending");
 
-    // Forged approval messages from the iframe (MessagePort and window.postMessage) are completely ignored
     connection.port.postMessage({
       decision: "always",
       grantId: docsPending.id,
@@ -302,9 +302,8 @@ describe("ApprovalDock and host waiting notice", () => {
       (await host.modules.authorization.getGrant(docsPending.id))?.state
     ).toBe("pending");
 
-    // After the 650ms dwell completes, fresh pointer movement inside the dock arms the decision buttons
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 700);
+    act(() => {
+      vi.advanceTimersByTime(APPROVAL_ARM_DELAY_MS);
     });
     expect(
       dockRegion.getAttribute("data-armed"),
@@ -347,19 +346,17 @@ describe("ApprovalDock and host waiting notice", () => {
       });
     });
 
-    // Undocked background module request appears in corner ApprovalPrompt once dock clears
     const cornerRegion = await screen.findByRole("region", {
       name: "Capability approval request",
     });
     expect(
       within(cornerRegion).getByText("Background Widget requests permission")
     ).toBeDefined();
-    // Arbitrary keydown alone does not arm
     fireEvent.keyDown(cornerRegion, { key: "Tab" });
     expect(cornerRegion.getAttribute("data-armed")).toBe("false");
 
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 700);
+    act(() => {
+      vi.advanceTimersByTime(APPROVAL_ARM_DELAY_MS);
     });
     const cornerDenyButton = within(cornerRegion).getByRole("button", {
       name: "Deny",
