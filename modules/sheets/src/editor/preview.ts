@@ -1,6 +1,6 @@
 import { auditWorkbookErrors, type FormulaErrorEntry } from "../agentic/audit";
 import { positionOf } from "../workbook/address";
-import type { WorkbookOperation } from "../workbook/operations";
+import type { SheetLineage } from "../workbook/operations";
 import type { CellValue } from "../workbook/value";
 import type { Workbook } from "../workbook/workbook";
 
@@ -70,42 +70,20 @@ function sameCellValue(left: CellValue, right: CellValue): boolean {
   return "value" in left && "value" in right && left.value === right.value;
 }
 
-function replaySheetOrigins(
-  baseSheets: readonly string[],
-  operations: readonly WorkbookOperation[]
-): Map<string, string | null> {
-  const originByCurrent = new Map<string, string | null>(
-    baseSheets.map((name) => [name, name])
-  );
-  for (const op of operations) {
-    if (op.kind === "add-sheet") {
-      originByCurrent.set(op.name, null);
-    } else if (op.kind === "rename-sheet" && op.sheet !== op.to) {
-      const origin = originByCurrent.get(op.sheet) ?? null;
-      originByCurrent.delete(op.sheet);
-      originByCurrent.set(op.to, origin);
-    } else if (op.kind === "remove-sheet") {
-      originByCurrent.delete(op.sheet);
-    }
-  }
-  return originByCurrent;
-}
-
 function trackSheetLineage(
   baseSheets: readonly string[],
   candidateSheets: readonly string[],
-  operations: readonly WorkbookOperation[]
+  lineage: SheetLineage
 ): {
   readonly candidateToBase: Map<string, string>;
   readonly structureChanges: SheetStructureChange[];
 } {
-  const originByCurrent = replaySheetOrigins(baseSheets, operations);
   const candidateToBase = new Map<string, string>();
   const survivingOrigins = new Set<string>();
   const structureChanges: SheetStructureChange[] = [];
 
   for (const name of candidateSheets) {
-    const origin = originByCurrent.get(name) ?? null;
+    const origin = lineage.get(name) ?? null;
     if (origin === null) {
       structureChanges.push({ kind: "added", sheet: name });
       continue;
@@ -228,12 +206,12 @@ function diffFormulaErrors(
 export function buildProposalPreview(
   base: Workbook,
   candidate: Workbook,
-  operations: readonly WorkbookOperation[]
+  lineage: SheetLineage
 ): WorkbookProposalPreview {
   const { candidateToBase, structureChanges } = trackSheetLineage(
     base.sheets,
     candidate.sheets,
-    operations
+    lineage
   );
 
   const cellChanges: CellChangePreview[] = [];

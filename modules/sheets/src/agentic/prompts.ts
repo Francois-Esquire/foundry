@@ -2,21 +2,16 @@ import { formatCellValue } from "../editor/preview";
 import type { WorkbookView } from "../editor/session";
 import { addressOf, positionOf } from "../workbook/address";
 import { WORKBOOK_MIME } from "../workbook/file";
-import { parseCellRange } from "../workbook/operations";
+import {
+  parseCellRange,
+  type SheetSelectionScope,
+} from "../workbook/operations";
 import { auditWorkbookErrors, formatErrorAudit } from "./audit";
+
+export type { SheetSelectionScope } from "../workbook/operations";
 
 const MAX_SWEEPING_WORKBOOK_CHARS = 24_000;
 const MAX_REFERENCE_CHARS = 6000;
-
-export type SheetSelectionScope =
-  | {
-      readonly end: string;
-      readonly kind: "range";
-      readonly sheet: string;
-      readonly start: string;
-    }
-  | { readonly kind: "sheet"; readonly sheet: string }
-  | { readonly kind: "workbook" };
 
 export interface SheetPromptReference {
   readonly artifactId: string;
@@ -61,7 +56,21 @@ export function formatScopeLabel(scope: SheetSelectionScope): string {
     : `${scope.sheet}!${scope.start}:${scope.end}`;
 }
 
-function buildSystemPrompt(readOnly: boolean): string {
+function buildScopeRule(scope: SheetSelectionScope): string {
+  const label = formatScopeLabel(scope);
+  if (scope.kind === "range") {
+    return `Scope constraint: ONLY edit cells within ${label}. Do NOT edit cells outside that range or modify sheets (add/rename/remove/reorder).`;
+  }
+  if (scope.kind === "sheet") {
+    return `Scope constraint: ONLY edit sheet "${scope.sheet}". Do NOT edit other sheets, add sheets, or reorder sheets.`;
+  }
+  return "Scope: Whole workbook (all sheets and structural operations allowed).";
+}
+
+function buildSystemPrompt(
+  readOnly: boolean,
+  scope: SheetSelectionScope
+): string {
   const editRules = readOnly
     ? "The workbook is READ-ONLY. Do NOT emit workbook edit operations. Respond with concise plain-text analysis lines, and optionally emit a companion Markdown report using a create line."
     : [
@@ -75,6 +84,7 @@ function buildSystemPrompt(readOnly: boolean): string {
         '  {"kind":"rename-sheet","sheet":"Sheet1","to":"Inputs"}',
         '  {"kind":"remove-sheet","sheet":"Old"}',
         '  {"kind":"reorder-sheets","names":["Summary","Inputs"]}',
+        buildScopeRule(scope),
       ].join("\n");
 
   return [
@@ -186,7 +196,7 @@ export function buildSheetPrompt(
   const scopeLabel = formatScopeLabel(scope);
   const auditSummary = formatErrorAudit(auditWorkbookErrors(view));
   const refsSection = formatReferences(references);
-  const system = buildSystemPrompt(readOnly);
+  const system = buildSystemPrompt(readOnly, scope);
 
   if (scope.kind === "range") {
     const context = serializeRangeContext(view, scope);

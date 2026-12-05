@@ -1,5 +1,9 @@
 // @vitest-environment happy-dom
-import { createFakeGateway } from "@foundry/agentic-kit/testing";
+import {
+  createDeferred,
+  createFakeGateway,
+} from "@foundry/agentic-kit/testing";
+import type { AgentRunResult } from "@foundry/agentic-kit/view";
 import {
   act,
   cleanup,
@@ -9,6 +13,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, expect, it } from "vitest";
 import { SheetsApp } from "../editor/app";
 import { EditorSession } from "../editor/session";
@@ -64,7 +69,6 @@ it("selects a range, streams toast to Agentic Plane, displays waiting approval &
   render(<SheetsApp gateway={gateway.client} session={session} />);
   await act(() => session.start());
 
-  // 1. Theme stream sets dark appearance on document root.
   await act(async () => {
     themeStream.push({ effective: "dark", mode: "dark", revision: 1 });
   });
@@ -72,7 +76,6 @@ it("selects a range, streams toast to Agentic Plane, displays waiting approval &
     expect(document.documentElement.dataset.theme).toBe("dark")
   );
 
-  // 2. Host sends foundry.approvals/waiting over editor-state port -> amber pill renders.
   const { hostPort } = connectHostPort("binding");
   await act(async () => {
     hostPort.postMessage({
@@ -83,7 +86,6 @@ it("selects a range, streams toast to Agentic Plane, displays waiting approval &
   });
   await screen.findByText("Waiting for your approval in Works…");
 
-  // Clear waiting notice.
   await act(async () => {
     hostPort.postMessage({
       capabilities: [],
@@ -95,15 +97,13 @@ it("selects a range, streams toast to Agentic Plane, displays waiting approval &
     expect(screen.queryByText("Waiting for your approval in Works…")).toBeNull()
   );
 
-  // 3. Range selection: click A1 then Shift+click B2 -> scope chip updates to Sheet1!A1:B2.
   const cellA1 = screen.getByRole("button", { name: "A1: 10" });
-  const cellB2 = screen.getByRole("button", { name: "B2: 15" });
+  const cellC2 = screen.getByRole("button", { name: "C2, empty" });
   fireEvent.click(cellA1);
-  fireEvent.click(cellB2, { shiftKey: true });
-  expect(screen.getByText("Sheet1!A1:B2")).toBeTruthy();
-  expect(cellB2.closest("td")?.dataset.inRange).toBe("true");
+  fireEvent.click(cellC2, { shiftKey: true });
+  expect(screen.getByText("Sheet1!A1:C2")).toBeTruthy();
+  expect(cellC2.closest("td")?.dataset.inRange).toBe("true");
 
-  // 4. Submit command via CommandBar -> RunToast appears -> clicking opens Agentic Plane & hides toast.
   const aiStream = gateway.queueAiStream();
   const promptInput = screen.getByLabelText("Agentic command");
   fireEvent.change(promptInput, {
@@ -120,11 +120,9 @@ it("selects a range, streams toast to Agentic Plane, displays waiting approval &
   });
   fireEvent.click(openToastButton);
 
-  // Agentic Plane is open and RunToast is hidden.
   expect(screen.getByLabelText("Agentic Plane")).toBeTruthy();
   expect(screen.queryByRole("button", { name: OPEN_AGENTIC_PLANE })).toBeNull();
 
-  // Finish stream with a formula that evaluates to 50 via HyperFormula.
   await act(async () => {
     aiStream.push({
       text: [
@@ -136,13 +134,11 @@ it("selects a range, streams toast to Agentic Plane, displays waiting approval &
     aiStream.complete();
   });
 
-  // Calculated HyperFormula preview renders in Agentic Plane.
   const plane = screen.getByLabelText("Agentic Plane");
   await within(plane).findByText("Calculated Preview");
   expect(within(plane).getByText("Sheet1!C1")).toBeTruthy();
   expect(within(plane).getByText("50")).toBeTruthy();
 
-  // 5. Accept into Draft -> cell updates in grid, then Save commits via host.
   const acceptButton = within(plane).getByRole("button", {
     name: "Accept into Draft",
   });
@@ -154,4 +150,84 @@ it("selects a range, streams toast to Agentic Plane, displays waiting approval &
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(host.saves).toHaveLength(1));
   expect(host.saves[0]?.text).toContain("=SUM(A1:B2)");
+});
+
+it("cancels active host runs on unmount and supports StrictMode stale Re-run", async () => {
+  history.replaceState(null, "", "/?binding=binding");
+  const host = new FakeHost(workbookFile({ A1: "10", B1: "20" }));
+  const gateway = createFakeGateway();
+  gateway.queueThemeStream();
+
+  const session = new EditorSession(host, workbooks, "binding");
+  sessions.push(session);
+
+  const { unmount } = render(
+    <StrictMode>
+      <SheetsApp gateway={gateway.client} session={session} />
+    </StrictMode>
+  );
+  await act(() => session.start());
+
+  fireEvent.click(
+    screen.getByRole("button", { name: "Switch to Whole workbook" })
+  );
+
+  const firstStream = gateway.queueAgentStream("exec-ui-1");
+  gateway.queueAgentRun(() => ({
+    execution: "exec-ui-1",
+    retried: false,
+    status: "queued",
+  }));
+
+  fireEvent.change(screen.getByLabelText("Agentic command"), {
+    target: { value: "Compute sum in C1" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+
+  await waitFor(() => expect(gateway.agentRuns).toHaveLength(1));
+  const firstRequest = gateway.agentRuns[0]?.request;
+
+  await act(async () => {
+    firstStream.push({
+      execution: "exec-ui-1",
+      kind: "status",
+      status: "complete",
+      text: '{"kind":"set-cell","sheet":"Sheet1","cell":"C1","contents":"=A1+B1"}',
+    });
+    firstStream.complete();
+  });
+
+  await screen.findByText("Edit proposal ready");
+
+  act(() => {
+    session.apply({
+      cell: "A1",
+      contents: "100",
+      kind: "enter",
+      sheet: "Sheet1",
+    });
+  });
+
+  const rerunButton = await screen.findByRole("button", { name: "Re-run" });
+
+  const pendingGate = createDeferred<AgentRunResult>();
+  gateway.queueAgentRun((_input, signal) => {
+    signal?.addEventListener("abort", () => {
+      pendingGate.reject(
+        Object.assign(new Error("aborted"), { name: "AbortError" })
+      );
+    });
+    return pendingGate.promise;
+  });
+
+  fireEvent.click(rerunButton);
+  await waitFor(() => expect(gateway.agentRuns).toHaveLength(2));
+  const [, secondRun] = gateway.agentRuns;
+  expect(secondRun?.request).not.toBe(firstRequest);
+  expect(secondRun?.prompt).toContain("A1: 100");
+
+  unmount();
+  await waitFor(() =>
+    expect(gateway.agentCancels).toEqual([{ request: secondRun?.request }])
+  );
 });

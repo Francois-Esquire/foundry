@@ -4,7 +4,6 @@ import {
   type RawCellContent,
 } from "hyperformula";
 import {
-  addressOf,
   type CellReference,
   MAX_COLUMNS,
   MAX_ROWS,
@@ -14,6 +13,7 @@ import { readContents } from "../workbook/contents";
 import type { SavedSheet } from "../workbook/file";
 import type { CellValue } from "../workbook/value";
 import {
+  buildFillWrites,
   Calculation,
   type CellWrite,
   FormulaEngine,
@@ -78,34 +78,17 @@ export class HyperFormulaEngine extends FormulaEngine {
           start: { col: to.start.column, row: to.start.row, sheet: id },
         }
       );
-      const fromHeight = from.end.row - from.start.row + 1;
-      const fromWidth = from.end.column - from.start.column + 1;
-      const { end: toEnd, start: toStart } = to;
-      const writes: CellWrite[] = [];
-      for (let { row } = toStart; row <= toEnd.row; row += 1) {
-        const filledRow = filled[row - toStart.row];
-        for (let { column } = toStart; column <= toEnd.column; column += 1) {
-          const srcRow =
-            from.start.row +
-            ((((row - from.start.row) % fromHeight) + fromHeight) % fromHeight);
-          const srcCol =
-            from.start.column +
-            ((((column - from.start.column) % fromWidth) + fromWidth) %
-              fromWidth);
-          const sourceCell = addressOf({ column: srcCol, row: srcRow });
-          const sourceContents = sheet.cells[sourceCell] ?? "";
-          const shifted = filledRow?.[column - to.start.column];
-          const contents =
-            sourceContents.startsWith("=") && typeof shifted === "string"
-              ? shifted
-              : sourceContents;
-          writes.push({
-            cell: addressOf({ column, row }),
-            contents,
-          });
+      return buildFillWrites(
+        sheet,
+        from,
+        to,
+        (rowOffset, colOffset, source) => {
+          const shifted = filled[rowOffset]?.[colOffset];
+          return source.startsWith("=") && typeof shifted === "string"
+            ? shifted
+            : source;
         }
-      }
-      return writes;
+      );
     } finally {
       engine.destroy();
     }

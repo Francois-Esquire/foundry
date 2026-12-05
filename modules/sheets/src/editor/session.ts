@@ -206,8 +206,8 @@ export class EditorSession {
     return true;
   }
 
-  rejectProposal(proposalId?: string): void {
-    this.#proposals.reject(proposalId);
+  discardProposal(proposalId?: string): void {
+    this.#proposals.discard(proposalId);
   }
 
   async save(): Promise<void> {
@@ -427,7 +427,9 @@ export class EditorSession {
     const reported = this.#draft.newer;
     let document: OpenWorkbook;
     try {
-      document = await this.#host.read(binding, this.#abort.signal);
+      document = await this.#host.read(binding, this.#abort.signal, {
+        refresh: true,
+      });
     } catch (error) {
       this.#failure(error);
       return;

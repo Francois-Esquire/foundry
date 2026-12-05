@@ -2,6 +2,7 @@ import {
   createDeferred,
   createFakeGateway,
 } from "@foundry/agentic-kit/testing";
+import type { AgentRunResult } from "@foundry/agentic-kit/view";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { auditWorkbookErrors } from "../agentic/audit";
 import {
@@ -34,22 +35,30 @@ afterEach(() => {
 
 async function setup(options?: {
   cells?: Record<string, string>;
+  extraSheets?: readonly string[];
   references?: readonly (ReferenceArtifactSummary & { text: string })[];
   writable?: boolean;
 }) {
-  const host: FakeHost & Partial<WorkbookHost> = new FakeHost(
-    workbookFile(
-      options?.cells ?? {
-        A1: "Item",
-        A2: "Rent",
-        A3: "Food",
-        B1: "Cost",
-        B2: "1000",
-        B3: "500",
-        C1: "=1/0",
-      }
-    )
-  );
+  const wb = workbooks.create();
+  const initialCells = options?.cells ?? {
+    A1: "Item",
+    A2: "Rent",
+    A3: "Food",
+    B1: "Cost",
+    B2: "1000",
+    B3: "500",
+    C1: "=1/0",
+  };
+  for (const [cell, contents] of Object.entries(initialCells)) {
+    wb.enter({ cell, sheet: "Sheet1" }, contents);
+  }
+  for (const sheetName of options?.extraSheets ?? []) {
+    wb.addSheet(sheetName);
+  }
+  const initialText = wb.toFile();
+  wb.close();
+
+  const host: FakeHost & Partial<WorkbookHost> = new FakeHost(initialText);
   host.writable = options?.writable ?? true;
 
   const copies: Array<{ name: string; text: string }> = [];
@@ -94,7 +103,7 @@ async function setup(options?: {
 }
 
 describe("Agentic Sheets domain sweep", () => {
-  it("runs inline formula preview + reject, sweeping summary tab + companion report + atomic accept + save + copy", async () => {
+  it("runs inline formula preview + discard, sweeping summary tab + off-grid preview + companion report + atomic accept + save + copy", async () => {
     const { commands, copies, gateway, host, session } = await setup({
       references: [
         {
@@ -107,7 +116,6 @@ describe("Agentic Sheets domain sweep", () => {
       ],
     });
 
-    // 1. Local formula audit detects existing #DIV/0! error.
     const initialView = session.getSnapshot().workbook;
     expect(initialView).toBeDefined();
     if (initialView) {
@@ -120,10 +128,9 @@ describe("Agentic Sheets domain sweep", () => {
       });
     }
 
-    // 2. Inline aiStream proposal with calculated HyperFormula preview & off-grid change, then reject.
     const inlineStream = gateway.queueAiStream();
     const inlineRun = commands.submit({
-      instruction: "Add a total formula and an off-grid note",
+      instruction: "Add a total formula in B4",
       scope: { end: "B4", kind: "range", sheet: "Sheet1", start: "B2" },
     });
     inlineStream.push({
@@ -134,7 +141,6 @@ describe("Agentic Sheets domain sweep", () => {
       text: [
         "Computing range sum.",
         '{"kind":"set-cell","sheet":"Sheet1","cell":"B4","contents":"=SUM(B2:B3)"}',
-        '{"kind":"set-cell","sheet":"Sheet1","cell":"AA105","contents":"=B4*0.1"}',
       ].join("\n"),
       type: "finish",
     });
@@ -143,8 +149,7 @@ describe("Agentic Sheets domain sweep", () => {
 
     const inlineSnap = commands.getSnapshot();
     expect(inlineSnap.status, "inline proposal ready").toBe("proposed");
-    expect(inlineSnap.proposal?.prepared.preview.totalCellsChanged).toBe(2);
-    expect(inlineSnap.proposal?.prepared.preview.offGridCount).toBe(1);
+    expect(inlineSnap.proposal?.prepared.preview.totalCellsChanged).toBe(1);
     const b4Change = inlineSnap.proposal?.prepared.preview.cellChanges.find(
       (c) => c.cell === "B4"
     );
@@ -152,26 +157,15 @@ describe("Agentic Sheets domain sweep", () => {
       kind: "number",
       value: 1500,
     });
-    expect(
-      inlineSnap.proposal?.prepared.preview.cellChanges.find(
-        (c) => c.cell === "AA105"
-      ),
-      "off-grid cell flagged"
-    ).toMatchObject({
-      afterValue: { kind: "number", value: 150 },
-      offGrid: true,
-    });
     expect(session.getSnapshot().dirty, "draft untouched before accept").toBe(
       false
     );
 
-    // Rejecting closes candidate and leaves workbook untouched.
     const closeSpy = vi.spyOn(Workbook.prototype, "close");
     commands.discard();
-    expect(closeSpy, "rejected candidate closed").toHaveBeenCalledTimes(1);
+    expect(closeSpy, "discarded candidate closed").toHaveBeenCalledTimes(1);
     expect(session.getSnapshot().contentRevision, "revision unchanged").toBe(1);
 
-    // 3. Sweeping agentRun with Reference Artifact: add Summary tab, fix #DIV/0!, propose Companion Markdown audit report.
     const refs = await session.listReferences();
     expect(refs).toHaveLength(1);
     const loadedRef = await session.readReference("ref-notes");
@@ -206,6 +200,7 @@ describe("Agentic Sheets domain sweep", () => {
       text: [
         "Building Summary tab and resolving C1 error.",
         '{"kind":"set-cell","sheet":"Sheet1","cell":"C1","contents":"=B2+B3"}',
+        '{"kind":"set-cell","sheet":"Sheet1","cell":"AA105","contents":"=C1*0.1"}',
         '{"kind":"add-sheet","name":"Summary"}',
         '{"kind":"set-cell","sheet":"Summary","cell":"A1","contents":"Total"}',
         '{"kind":"set-cell","sheet":"Summary","cell":"B1","contents":"=SUM(Sheet1!B2:B3)"}',
@@ -221,6 +216,14 @@ describe("Agentic Sheets domain sweep", () => {
     expect(preview?.structureChanges).toEqual([
       { kind: "added", sheet: "Summary" },
     ]);
+    expect(preview?.offGridCount, "off-grid cell counted").toBe(1);
+    expect(
+      preview?.cellChanges.find((c) => c.cell === "AA105"),
+      "off-grid cell flagged"
+    ).toMatchObject({
+      afterValue: { kind: "number", value: 150 },
+      offGrid: true,
+    });
     expect(preview?.resolvedErrors, "C1 error resolved").toHaveLength(1);
     expect(preview?.newErrors, "zero new errors").toHaveLength(0);
     expect(
@@ -229,7 +232,6 @@ describe("Agentic Sheets domain sweep", () => {
     ).toEqual({ kind: "number", value: 1500 });
     expect(sweepSnap.companions).toHaveLength(1);
 
-    // 4. Create companion report via works.artifacts.create BEFORE or AFTER accept.
     const createdCompanion = await commands.createCompanion(0);
     expect(createdCompanion).toMatchObject({
       artifactId: "art-1",
@@ -237,7 +239,6 @@ describe("Agentic Sheets domain sweep", () => {
       status: "created",
     });
 
-    // 5. Atomic accept swaps workbook, Draft, and WorkbookView in ONE publish.
     let publishCount = 0;
     const unsub = session.subscribe(() => {
       publishCount += 1;
@@ -255,7 +256,6 @@ describe("Agentic Sheets domain sweep", () => {
       session.getSnapshot().workbook?.value({ cell: "B1", sheet: "Summary" })
     ).toEqual({ kind: "number", value: 1500 });
 
-    // 6. Separate fenced save commits edits; saveAsCopy preserves active binding.
     await session.save();
     expect(host.saves, "fenced save recorded").toHaveLength(1);
     expect(session.getSnapshot().dirty, "clean after save").toBe(false);
@@ -285,14 +285,12 @@ describe("Agentic Sheets safety and behavioral regressions", () => {
     firstStream.complete();
     await run1;
 
-    // Refuses accept while cell/sheet input is uncommitted.
     expect(
       await commands.accept({ hasPendingInput: true }),
       "refused with pending input"
     ).toBe(false);
     expect(commands.getSnapshot().status, "still proposed").toBe("proposed");
 
-    // Manual edit marks proposal stale and closes candidate Workbook.
     const closeSpy = vi.spyOn(Workbook.prototype, "close");
     session.apply({
       cell: "B2",
@@ -305,7 +303,6 @@ describe("Agentic Sheets safety and behavioral regressions", () => {
     );
     expect(closeSpy, "stale candidate closed").toHaveBeenCalledTimes(1);
 
-    // Watch guard: external save while proposal is undecided marks newer without silently reloading.
     await session.save();
     const secondStream = gateway.queueAiStream();
     const run2 = commands.submit({
@@ -334,7 +331,6 @@ describe("Agentic Sheets safety and behavioral regressions", () => {
   it("enforces read-only mode: allows audit answer + companion report, rejects workbook edits", async () => {
     const { commands, gateway, session } = await setup({ writable: false });
 
-    // 1. Audit explanation + companion Markdown report succeeds on read-only workbook.
     const auditStream = gateway.queueAgentStream("exec-ro-1");
     gateway.queueAgentRun(() => ({
       execution: "exec-ro-1",
@@ -365,7 +361,6 @@ describe("Agentic Sheets safety and behavioral regressions", () => {
       status: "created",
     });
 
-    // 2. Edit operations are rejected in domain logic when read-only.
     const editStream = gateway.queueAiStream();
     const runEdit = commands.submit({
       instruction: "Overwrite A1",
@@ -387,15 +382,202 @@ describe("Agentic Sheets safety and behavioral regressions", () => {
     ).toBe("Item");
   });
 
-  it("cancels by { request } before execution arrives, counts malformed NDJSON + bad companion workbooks, and supports per-operation toggling", async () => {
+  it("enforces range and sheet command scopes on proposed operations", async () => {
+    const { commands, gateway } = await setup({ extraSheets: ["Other"] });
+
+    const outOfRangeStream = gateway.queueAiStream();
+    const outOfRangeRun = commands.submit({
+      instruction: "Update selection",
+      scope: { end: "B2", kind: "range", sheet: "Sheet1", start: "A1" },
+    });
+    outOfRangeStream.push({
+      text: [
+        '{"kind":"set-cell","sheet":"Sheet1","cell":"A1","contents":"Ok"}',
+        '{"kind":"set-cell","sheet":"Sheet1","cell":"Z99","contents":"Escaped"}',
+      ].join("\n"),
+      type: "finish",
+    });
+    outOfRangeStream.complete();
+    await outOfRangeRun;
+
+    expect(commands.getSnapshot().status, "Z99 rejected in A1:B2 scope").toBe(
+      "failed"
+    );
+    expect(commands.getSnapshot().error?.code).toBe("out-of-scope");
+    expect(commands.getSnapshot().error?.message).toContain("Z99");
+    expect(commands.getSnapshot().rejectedLines).toHaveLength(1);
+
+    const structuralStream = gateway.queueAiStream();
+    const structuralRun = commands.submit({
+      instruction: "Add a sheet",
+      scope: { end: "B2", kind: "range", sheet: "Sheet1", start: "A1" },
+    });
+    structuralStream.push({
+      text: [
+        '{"kind":"add-sheet","name":"Injected"}',
+        '{"kind":"rename-sheet","sheet":"Sheet1","to":"Renamed"}',
+        '{"kind":"remove-sheet","sheet":"Other"}',
+      ].join("\n"),
+      type: "finish",
+    });
+    structuralStream.complete();
+    await structuralRun;
+
+    expect(
+      commands.getSnapshot().status,
+      "structural ops rejected in range scope"
+    ).toBe("failed");
+    expect(commands.getSnapshot().error?.code).toBe("out-of-scope");
+    expect(commands.getSnapshot().rejectedLines).toHaveLength(3);
+
+    const crossSheetStream = gateway.queueAgentStream("exec-sheet-reject");
+    gateway.queueAgentRun(() => ({
+      execution: "exec-sheet-reject",
+      retried: false,
+      status: "queued",
+    }));
+    const crossSheetRun = commands.submit({
+      instruction: "Edit active sheet only",
+      scope: { kind: "sheet", sheet: "Sheet1" },
+    });
+    crossSheetStream.push({
+      execution: "exec-sheet-reject",
+      kind: "status",
+      status: "complete",
+      text: '{"kind":"set-cell","sheet":"Other","cell":"A1","contents":"Cross"}',
+    });
+    crossSheetStream.complete();
+    await crossSheetRun;
+
+    expect(
+      commands.getSnapshot().status,
+      "cross-sheet edit rejected in sheet scope"
+    ).toBe("failed");
+    expect(commands.getSnapshot().error?.code).toBe("out-of-scope");
+    expect(commands.getSnapshot().error?.message).toContain("Other");
+
+    const validSheetStream = gateway.queueAgentStream("exec-sheet-ok");
+    gateway.queueAgentRun(() => ({
+      execution: "exec-sheet-ok",
+      retried: false,
+      status: "queued",
+    }));
+    const validSheetRun = commands.submit({
+      instruction: "Edit active sheet",
+      scope: { kind: "sheet", sheet: "Sheet1" },
+    });
+    validSheetStream.push({
+      execution: "exec-sheet-ok",
+      kind: "status",
+      status: "complete",
+      text: '{"kind":"set-cell","sheet":"Sheet1","cell":"Z99","contents":"Allowed"}',
+    });
+    validSheetStream.complete();
+    await validSheetRun;
+
+    expect(
+      commands.getSnapshot().status,
+      "active-sheet edit allowed in sheet scope"
+    ).toBe("proposed");
+  });
+
+  it("rebuilds prompt against latest workbook with a fresh request ID on stale Re-run, and never replays an earlier command on pre-run failure", async () => {
+    const { commands, gateway, session } = await setup();
+
+    const firstStream = gateway.queueAgentStream("exec-stale-1");
+    gateway.queueAgentRun(() => ({
+      execution: "exec-stale-1",
+      retried: false,
+      status: "queued",
+    }));
+    const firstRun = commands.submit({
+      instruction: "Summarize total cost",
+      scope: { kind: "workbook" },
+    });
+    firstStream.push({
+      execution: "exec-stale-1",
+      kind: "status",
+      status: "complete",
+      text: '{"kind":"set-cell","sheet":"Sheet1","cell":"B4","contents":"=SUM(B2:B3)"}',
+    });
+    firstStream.complete();
+    await firstRun;
+
+    const firstRequestId = gateway.agentRuns[0]?.request;
+    expect(firstRequestId).toBeTruthy();
+    expect(commands.getSnapshot().status).toBe("proposed");
+
+    session.apply({
+      cell: "B2",
+      contents: "2500",
+      kind: "enter",
+      sheet: "Sheet1",
+    });
+    expect(commands.getSnapshot().status, "became stale after edit").toBe(
+      "stale"
+    );
+
+    const rerunStream = gateway.queueAgentStream("exec-stale-2");
+    gateway.queueAgentRun(() => ({
+      execution: "exec-stale-2",
+      retried: false,
+      status: "queued",
+    }));
+    const rerunPromise = commands.rerun();
+    await vi.waitFor(() => expect(gateway.agentRuns).toHaveLength(2));
+
+    const [, secondRun] = gateway.agentRuns;
+    expect(secondRun?.request, "fresh request ID on Re-run").not.toBe(
+      firstRequestId
+    );
+    expect(
+      secondRun?.prompt,
+      "prompt rebuilt with fresh workbook cell value"
+    ).toContain("B2: 2500");
+
+    rerunStream.push({
+      execution: "exec-stale-2",
+      kind: "status",
+      status: "complete",
+      text: '{"kind":"set-cell","sheet":"Sheet1","cell":"B4","contents":"=SUM(B2:B3)"}',
+    });
+    rerunStream.complete();
+    await rerunPromise;
+
+    expect(commands.getSnapshot().status).toBe("proposed");
+    expect(
+      commands.getSnapshot().proposal?.prepared.preview.cellChanges[0]
+        ?.afterValue
+    ).toEqual({ kind: "number", value: 3000 });
+
+    const preRunFailed = await commands.submit({
+      instruction: "   ",
+      scope: { kind: "workbook" },
+    });
+    expect(preRunFailed, "empty instruction fails pre-run").toBe(false);
+    expect(commands.getSnapshot().status).toBe("failed");
+    expect(
+      commands.getSnapshot().request,
+      "pre-run failure has no request"
+    ).toBeNull();
+    expect(commands.getSnapshot().error?.code).toBe("invalid-input");
+
+    await commands.retry();
+    expect(
+      gateway.agentRuns,
+      "Retry after pre-run failure never replays earlier run"
+    ).toHaveLength(2);
+
+    commands.discard();
+    expect(commands.getSnapshot().status, "Dismiss resets to idle").toBe(
+      "idle"
+    );
+  });
+
+  it("cancels by { request } before execution arrives, counts malformed lines, and surfaces toggleOperation errors", async () => {
     const { commands, gateway } = await setup();
 
-    // 1. Pre-execution cancel sends { request }.
-    const runGate = createDeferred<{
-      execution: string;
-      retried: boolean;
-      status: string;
-    }>();
+    const runGate = createDeferred<AgentRunResult>();
     gateway.queueAgentRun((_input, signal) => {
       signal?.addEventListener("abort", () => {
         runGate.reject(
@@ -419,22 +601,28 @@ describe("Agentic Sheets safety and behavioral regressions", () => {
       "cancelled by request before execution"
     ).toEqual([{ request: reqId }]);
 
-    // 2. Malformed NDJSON + invalid companion workbook JSON are counted in rejectedLines, while valid ops survive.
-    const mixedStream = gateway.queueAiStream();
+    const mixedStream = gateway.queueAgentStream("exec-toggle");
+    gateway.queueAgentRun(() => ({
+      execution: "exec-toggle",
+      retried: false,
+      status: "queued",
+    }));
     const mixedRun = commands.submit({
-      instruction: "Edit two cells",
-      scope: { end: "B3", kind: "range", sheet: "Sheet1", start: "B2" },
+      instruction: "Add Summary sheet and populate it",
+      scope: { kind: "workbook" },
     });
     mixedStream.push({
+      execution: "exec-toggle",
+      kind: "status",
+      status: "complete",
       text: [
-        "Applying two updates.",
+        "Creating Summary sheet.",
         "{not valid json",
         '{"kind":"set-cell","sheet":"Sheet1","cell":"B2","contents":"1100","extra":true}',
         `{"kind":"create","name":"Broken.workbook.json","mime":"${WORKBOOK_MIME}","content":"not-json"}`,
-        '{"kind":"set-cell","sheet":"Sheet1","cell":"B2","contents":"1100"}',
-        '{"kind":"set-cell","sheet":"Sheet1","cell":"B3","contents":"550"}',
+        '{"kind":"add-sheet","name":"Summary"}',
+        '{"kind":"set-cell","sheet":"Summary","cell":"A1","contents":"=SUM(Sheet1!B2:B3)"}',
       ].join("\n"),
-      type: "finish",
     });
     mixedStream.complete();
     await mixedRun;
@@ -449,16 +637,23 @@ describe("Agentic Sheets safety and behavioral regressions", () => {
       mixedSnap.companions,
       "broken companion workbook excluded"
     ).toHaveLength(0);
-    expect(mixedSnap.proposal?.prepared.preview.totalCellsChanged).toBe(2);
 
-    // 3. Per-operation toggle recomputes preview and closes superseded candidate Workbook.
+    commands.toggleOperation(0);
+    const afterFailedToggle = commands.getSnapshot();
+    expect(
+      afterFailedToggle.proposal?.selectedIndexes,
+      "keeps previous valid selection when subset fails"
+    ).toEqual([0, 1]);
+    expect(
+      afterFailedToggle.proposal?.toggleError,
+      "surfaces error reason when toggled subset fails"
+    ).toContain('There is no sheet named "Summary"');
+
     const closeSpy = vi.spyOn(Workbook.prototype, "close");
     commands.toggleOperation(1);
     expect(closeSpy, "superseded candidate closed").toHaveBeenCalledTimes(1);
-    expect(
-      commands.getSnapshot().proposal?.prepared.preview.totalCellsChanged
-    ).toBe(1);
     expect(commands.getSnapshot().proposal?.selectedIndexes).toEqual([0]);
+    expect(commands.getSnapshot().proposal?.toggleError).toBeNull();
   });
 
   it("explicitly refuses oversized workbooks without truncating or calling the gateway", async () => {

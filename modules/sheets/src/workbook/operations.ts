@@ -1,33 +1,39 @@
 import { z } from "zod";
 import type { FormulaEngine, SheetCellRange } from "../calculation/engine";
-import { addressOf, MAX_COLUMNS, MAX_ROWS, positionOf } from "./address";
+import {
+  addressOf,
+  type CellPosition,
+  MAX_COLUMNS,
+  MAX_ROWS,
+  positionOf,
+} from "./address";
 import { WorkbookError } from "./errors";
 import type { SavedSheet } from "./file";
 
 export const MAX_BATCH_OPERATIONS = 256;
+export const MAX_SHEETS = 64;
+export const MAX_CONTENTS_LENGTH = 32_767;
 const MAX_BATCH_CELLS = 10_000;
-const MAX_CELL_CONTENTS = 32_767;
-const MAX_SHEET_COUNT = 64;
-const MAX_SHEET_NAME = 31;
+const MAX_SHEET_NAME_LENGTH = 31;
 const INVALID_SHEET_CHARS = /['[\]:*?/\\]/;
 
 const setCellSchema = z.strictObject({
   cell: z.string().min(1),
-  contents: z.string().max(MAX_CELL_CONTENTS),
+  contents: z.string().max(MAX_CONTENTS_LENGTH),
   kind: z.literal("set-cell"),
   sheet: z.string().min(1),
 });
 
 const enterCellSchema = z.strictObject({
   cell: z.string().min(1),
-  contents: z.string().max(MAX_CELL_CONTENTS),
+  contents: z.string().max(MAX_CONTENTS_LENGTH),
   kind: z.literal("enter"),
   sheet: z.string().min(1),
 });
 
 const setRangeSchema = z.strictObject({
   kind: z.literal("set-range"),
-  rows: z.array(z.array(z.string().max(MAX_CELL_CONTENTS)).min(1)).min(1),
+  rows: z.array(z.array(z.string().max(MAX_CONTENTS_LENGTH)).min(1)).min(1),
   sheet: z.string().min(1),
   start: z.string().min(1),
 });
@@ -60,7 +66,7 @@ const reorderSheetsSchema = z.strictObject({
   names: z.array(z.string().min(1)).min(1),
 });
 
-export const workbookOperationSchema = z.discriminatedUnion("kind", [
+export const workbookOperationSchemas = [
   setCellSchema,
   enterCellSchema,
   setRangeSchema,
@@ -69,9 +75,53 @@ export const workbookOperationSchema = z.discriminatedUnion("kind", [
   renameSheetSchema,
   removeSheetSchema,
   reorderSheetsSchema,
-]);
+] as const;
 
-export type WorkbookOperation = z.infer<typeof workbookOperationSchema>;
+type RawWorkbookOperation = z.infer<
+  z.ZodDiscriminatedUnion<typeof workbookOperationSchemas>
+>;
+
+export type WorkbookOperation = Exclude<
+  RawWorkbookOperation,
+  { readonly kind: "enter" }
+>;
+
+export function normalizeWorkbookOperation(
+  operation: RawWorkbookOperation
+): WorkbookOperation {
+  if (operation.kind === "enter") {
+    return {
+      cell: operation.cell,
+      contents: operation.contents,
+      kind: "set-cell",
+      sheet: operation.sheet,
+    };
+  }
+  return operation;
+}
+
+export type SheetSelectionScope =
+  | {
+      readonly end: string;
+      readonly kind: "range";
+      readonly sheet: string;
+      readonly start: string;
+    }
+  | { readonly kind: "sheet"; readonly sheet: string }
+  | { readonly kind: "workbook" };
+
+export interface ScopeViolation {
+  readonly index: number;
+  readonly operation: WorkbookOperation;
+  readonly reason: string;
+}
+
+export type SheetLineage = ReadonlyMap<string, string | null>;
+
+export interface AppliedOperationsResult {
+  readonly lineage: SheetLineage;
+  readonly sheets: readonly SavedSheet[];
+}
 
 interface MutableSheet {
   cells: Record<string, string>;
@@ -99,20 +149,187 @@ export function parseCellRange(range: string): SheetCellRange {
   };
 }
 
-function findSheet(sheets: MutableSheet[], name: string): MutableSheet {
-  const sheet = sheets.find((item) => item.name === name);
-  if (!sheet) {
-    throw new WorkbookError(`There is no sheet named "${name}"`, {
-      code: "unknown-sheet",
-    });
+function isPositionWithin(pos: CellPosition, bounds: SheetCellRange): boolean {
+  return (
+    pos.row >= bounds.start.row &&
+    pos.row <= bounds.end.row &&
+    pos.column >= bounds.start.column &&
+    pos.column <= bounds.end.column
+  );
+}
+
+function isRangeWithin(inner: SheetCellRange, bounds: SheetCellRange): boolean {
+  return (
+    isPositionWithin(inner.start, bounds) && isPositionWithin(inner.end, bounds)
+  );
+}
+
+function errorReason(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
+}
+
+function checkSetCellInRange(
+  op: Extract<WorkbookOperation, { readonly kind: "set-cell" }>,
+  sheetName: string,
+  bounds: SheetCellRange,
+  label: string
+): string | null {
+  if (op.sheet !== sheetName) {
+    return `Cell edit targets sheet "${op.sheet}", outside scoped range ${label}.`;
   }
-  return sheet;
+  try {
+    return isPositionWithin(positionOf(op.cell), bounds)
+      ? null
+      : `Cell ${op.sheet}!${op.cell} is outside scoped range ${label}.`;
+  } catch (error) {
+    return errorReason(error, "Invalid cell address.");
+  }
+}
+
+function checkSetRangeInRange(
+  op: Extract<WorkbookOperation, { readonly kind: "set-range" }>,
+  sheetName: string,
+  bounds: SheetCellRange,
+  label: string
+): string | null {
+  if (op.sheet !== sheetName) {
+    return `Range edit targets sheet "${op.sheet}", outside scoped range ${label}.`;
+  }
+  try {
+    const origin = positionOf(op.start);
+    const maxWidth = Math.max(...op.rows.map((row) => row.length));
+    const end: CellPosition = {
+      column: origin.column + maxWidth - 1,
+      row: origin.row + op.rows.length - 1,
+    };
+    return isRangeWithin({ end, start: origin }, bounds)
+      ? null
+      : `Range starting at ${op.sheet}!${op.start} extends outside scoped range ${label}.`;
+  } catch (error) {
+    return errorReason(error, "Invalid range start.");
+  }
+}
+
+function checkFillInRange(
+  op: Extract<WorkbookOperation, { readonly kind: "fill" }>,
+  sheetName: string,
+  bounds: SheetCellRange,
+  label: string
+): string | null {
+  if (op.sheet !== sheetName) {
+    return `Fill targets sheet "${op.sheet}", outside scoped range ${label}.`;
+  }
+  try {
+    return isRangeWithin(parseCellRange(op.to), bounds)
+      ? null
+      : `Fill target ${op.sheet}!${op.to} extends outside scoped range ${label}.`;
+  } catch (error) {
+    return errorReason(error, "Invalid fill range.");
+  }
+}
+
+function checkRangeOperation(
+  op: WorkbookOperation,
+  sheetName: string,
+  bounds: SheetCellRange,
+  label: string
+): string | null {
+  switch (op.kind) {
+    case "set-cell":
+      return checkSetCellInRange(op, sheetName, bounds, label);
+    case "set-range":
+      return checkSetRangeInRange(op, sheetName, bounds, label);
+    case "fill":
+      return checkFillInRange(op, sheetName, bounds, label);
+    default:
+      return `Operation "${op.kind}" is not allowed when scoped to range ${label}.`;
+  }
+}
+
+function checkSheetOperation(
+  operation: WorkbookOperation,
+  activeSheet: string,
+  scopedSheet: string
+): { readonly nextSheet: string; readonly reason: string | null } {
+  switch (operation.kind) {
+    case "set-cell":
+    case "set-range":
+    case "fill":
+      return {
+        nextSheet: activeSheet,
+        reason:
+          operation.sheet === activeSheet
+            ? null
+            : `Operation "${operation.kind}" targets sheet "${operation.sheet}", outside scoped sheet "${scopedSheet}".`,
+      };
+    case "rename-sheet":
+      return operation.sheet === activeSheet
+        ? { nextSheet: operation.to, reason: null }
+        : {
+            nextSheet: activeSheet,
+            reason: `Cannot rename sheet "${operation.sheet}" when scoped to sheet "${scopedSheet}".`,
+          };
+    case "remove-sheet":
+      return {
+        nextSheet: activeSheet,
+        reason:
+          operation.sheet === activeSheet
+            ? null
+            : `Cannot remove sheet "${operation.sheet}" when scoped to sheet "${scopedSheet}".`,
+      };
+    case "add-sheet":
+      return {
+        nextSheet: activeSheet,
+        reason: `Cannot add sheet "${operation.name}" when scoped to sheet "${scopedSheet}".`,
+      };
+    default:
+      return {
+        nextSheet: activeSheet,
+        reason: `Cannot reorder sheets when scoped to sheet "${scopedSheet}".`,
+      };
+  }
+}
+
+export function validateOperationsScope(
+  operations: readonly WorkbookOperation[],
+  scope: SheetSelectionScope
+): readonly ScopeViolation[] {
+  if (scope.kind === "workbook") {
+    return [];
+  }
+
+  const violations: ScopeViolation[] = [];
+
+  if (scope.kind === "range") {
+    const bounds = parseCellRange(`${scope.start}:${scope.end}`);
+    const label =
+      scope.start === scope.end
+        ? `${scope.sheet}!${scope.start}`
+        : `${scope.sheet}!${scope.start}:${scope.end}`;
+    for (const [index, operation] of operations.entries()) {
+      const reason = checkRangeOperation(operation, scope.sheet, bounds, label);
+      if (reason) {
+        violations.push({ index, operation, reason });
+      }
+    }
+    return violations;
+  }
+
+  let activeSheet = scope.sheet;
+  for (const [index, operation] of operations.entries()) {
+    const check = checkSheetOperation(operation, activeSheet, scope.sheet);
+    activeSheet = check.nextSheet;
+    if (check.reason) {
+      violations.push({ index, operation, reason: check.reason });
+    }
+  }
+  return violations;
 }
 
 function validateSheetName(name: string): void {
   if (
     !name ||
-    name.length > MAX_SHEET_NAME ||
+    name.length > MAX_SHEET_NAME_LENGTH ||
     name !== name.trim() ||
     INVALID_SHEET_CHARS.test(name)
   ) {
@@ -123,6 +340,43 @@ function validateSheetName(name: string): void {
   }
 }
 
+export function validateSheets(sheets: readonly SavedSheet[]): void {
+  if (sheets.length > MAX_SHEETS) {
+    throw new WorkbookError("A workbook holds at most 64 sheets", {
+      code: "too-many-sheets",
+    });
+  }
+  const names = new Set<string>();
+  for (const { name, cells } of sheets) {
+    validateSheetName(name);
+    const lower = name.toLowerCase();
+    if (names.has(lower)) {
+      throw new WorkbookError(`There is already a sheet named "${name}"`, {
+        code: "duplicate-sheet-name",
+      });
+    }
+    names.add(lower);
+    for (const [cell, contents] of Object.entries(cells)) {
+      positionOf(cell);
+      if (contents.length > MAX_CONTENTS_LENGTH) {
+        throw new WorkbookError("A cell holds at most 32767 characters", {
+          code: "contents-too-long",
+        });
+      }
+    }
+  }
+}
+
+function findSheet(sheets: MutableSheet[], name: string): MutableSheet {
+  const sheet = sheets.find((item) => item.name === name);
+  if (!sheet) {
+    throw new WorkbookError(`There is no sheet named "${name}"`, {
+      code: "unknown-sheet",
+    });
+  }
+  return sheet;
+}
+
 function writeCell(
   sheet: MutableSheet,
   cell: string,
@@ -130,7 +384,7 @@ function writeCell(
   budget: { cells: number }
 ): void {
   positionOf(cell);
-  if (contents.length > MAX_CELL_CONTENTS) {
+  if (contents.length > MAX_CONTENTS_LENGTH) {
     throw new WorkbookError("A cell holds at most 32767 characters", {
       code: "contents-too-long",
     });
@@ -212,6 +466,7 @@ function applyFill(
 
 function applyRenameSheet(
   sheets: MutableSheet[],
+  lineage: Map<string, string | null>,
   sheetName: string,
   to: string,
   engine: FormulaEngine
@@ -230,6 +485,9 @@ function applyRenameSheet(
     });
   }
   const rewrites = engine.renameSheetReferences(sheets, sheetName, to);
+  const origin = lineage.get(sheetName) ?? null;
+  lineage.delete(sheetName);
+  lineage.set(to, origin);
   target.name = to;
   for (const { reference, contents } of rewrites) {
     const owner = sheets.find((item) => item.name === reference.sheet);
@@ -266,11 +524,11 @@ function applyReorderSheets(
   return ordered;
 }
 
-export function applyOperationsToSheets(
+export function applyOperations(
   sheets: readonly SavedSheet[],
   operations: readonly WorkbookOperation[],
   engine: FormulaEngine
-): readonly SavedSheet[] {
+): AppliedOperationsResult {
   if (operations.length > MAX_BATCH_OPERATIONS) {
     throw new WorkbookError(
       `A proposal can contain at most ${String(MAX_BATCH_OPERATIONS)} operations`,
@@ -281,12 +539,14 @@ export function applyOperationsToSheets(
     cells: { ...sheet.cells },
     name: sheet.name,
   }));
+  const lineage = new Map<string, string | null>(
+    sheets.map((sheet) => [sheet.name, sheet.name])
+  );
   const budget = { cells: 0 };
 
   for (const op of operations) {
     switch (op.kind) {
       case "set-cell":
-      case "enter":
         writeCell(findSheet(current, op.sheet), op.cell, op.contents, budget);
         break;
       case "set-range":
@@ -297,7 +557,7 @@ export function applyOperationsToSheets(
         break;
       case "add-sheet": {
         validateSheetName(op.name);
-        if (current.length >= MAX_SHEET_COUNT) {
+        if (current.length >= MAX_SHEETS) {
           throw new WorkbookError("A workbook holds at most 64 sheets", {
             code: "too-many-sheets",
           });
@@ -313,10 +573,11 @@ export function applyOperationsToSheets(
           );
         }
         current.push({ cells: {}, name: op.name });
+        lineage.set(op.name, null);
         break;
       }
       case "rename-sheet":
-        applyRenameSheet(current, op.sheet, op.to, engine);
+        applyRenameSheet(current, lineage, op.sheet, op.to, engine);
         break;
       case "remove-sheet":
         findSheet(current, op.sheet);
@@ -326,6 +587,7 @@ export function applyOperationsToSheets(
           });
         }
         current = current.filter((item) => item.name !== op.sheet);
+        lineage.delete(op.sheet);
         break;
       case "reorder-sheets":
         current = applyReorderSheets(current, op.names);
@@ -334,5 +596,5 @@ export function applyOperationsToSheets(
         break;
     }
   }
-  return current;
+  return { lineage, sheets: current };
 }

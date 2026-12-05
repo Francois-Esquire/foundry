@@ -230,7 +230,6 @@ it("proposes an atomic batch with set-range, fill, cross-sheet formulas, rename,
     "cross-sheet sum calculated"
   ).toEqual({ kind: "number", value: 20 });
 
-  // Base workbook remains completely untouched and independently usable after candidate closes.
   candidate.close();
   expect(base.toFile(), "base file untouched").toBe(baseFile);
   expect(base.sheets, "base sheets untouched").toEqual(["Sheet1", "Scratch"]);

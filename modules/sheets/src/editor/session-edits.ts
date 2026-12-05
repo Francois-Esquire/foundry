@@ -155,9 +155,9 @@ export class ProposalSlot {
     if (!(current && matchesProposalBase(base, current))) {
       throw new Error("Workbook changed since this command started.");
     }
-    const candidate = workbook.propose(operations);
+    const { candidate, lineage } = workbook.proposeWithLineage(operations);
     try {
-      const preview = buildProposalPreview(workbook, candidate, operations);
+      const preview = buildProposalPreview(workbook, candidate, lineage);
       this.clear();
       const held: HeldProposal = {
         base,
@@ -219,7 +219,7 @@ export class ProposalSlot {
     return { candidate, ok: true };
   }
 
-  reject(proposalId?: string): void {
+  discard(proposalId?: string): void {
     if (
       !this.#held ||
       (proposalId !== undefined && this.#held.id !== proposalId)

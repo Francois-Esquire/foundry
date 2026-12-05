@@ -20,7 +20,20 @@ async function opened(host = new FakeHost()) {
 }
 
 const snapshot = (session: EditorSession) => session.getSnapshot();
-const watched = () => new Promise((resolve) => setTimeout(resolve, 0));
+const nextPublish = (
+  session: EditorSession,
+  predicate: (
+    state: ReturnType<EditorSession["getSnapshot"]>
+  ) => boolean = () => true
+) =>
+  new Promise<void>((resolve) => {
+    const unsubscribe = session.subscribe(() => {
+      if (predicate(session.getSnapshot())) {
+        unsubscribe();
+        resolve();
+      }
+    });
+  });
 const contents = (session: EditorSession) =>
   snapshot(session).workbook?.contents(A1);
 const enter = (session: EditorSession, text: string) =>
@@ -201,8 +214,9 @@ it("keeps a newer save reported after a lost save when keeping mine", async () =
   release();
   await saving;
   expect(snapshot(session).conflict).toBe(true);
+  const observedThird = nextPublish(session);
   host.saveElsewhere(workbookFile({ A1: "third" }));
-  await watched();
+  await observedThird;
 
   session.keepLocal();
   expect(snapshot(session)).toMatchObject({ conflict: false, newer: true });
@@ -218,8 +232,9 @@ it("loads a newer save reported after a lost save when taking theirs", async () 
   host.saveElsewhere(workbookFile({ A1: "theirs" }));
   release();
   await saving;
+  const observedThird = nextPublish(session);
   host.saveElsewhere(workbookFile({ A1: "third" }));
-  await watched();
+  await observedThird;
 
   session.takeSaved();
   await vi.waitFor(() => expect(contents(session)).toBe("third"));
@@ -427,9 +442,9 @@ it("retains a clean watch observation during a save after the local edit was rev
   const release = host.hold("save");
   const saving = session.save();
   enter(session, "1");
+  const observedTheirs = nextPublish(session, (state) => state.newer);
   host.saveElsewhere(workbookFile({ A1: "theirs" }));
-  await vi.waitFor(() => expect(host.reads).toBeGreaterThanOrEqual(1));
-  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  await observedTheirs;
   expect(snapshot(session).newer).toBe(true);
   release();
   await saving;
@@ -468,8 +483,12 @@ it("reports lost live updates and clears the warning when following resumes", as
   sessions.push(session);
   const messages: string[] = [];
   session.subscribe(() => messages.push(session.getSnapshot().message));
+  const restored = nextPublish(
+    session,
+    (state) => state.message === "Live updates restored"
+  );
   await session.start();
-  await watched();
+  await restored;
   expect(messages).toContain("Live updates disconnected");
   expect(snapshot(session).message).toBe("Live updates restored");
   expect(contents(session)).toBe("1");

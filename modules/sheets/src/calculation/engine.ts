@@ -16,6 +16,46 @@ export interface CellWrite {
   readonly contents: string;
 }
 
+export function buildFillWrites(
+  sheet: SavedSheet,
+  from: SheetCellRange,
+  to: SheetCellRange,
+  resolveCell?: (
+    rowOffset: number,
+    colOffset: number,
+    sourceContents: string
+  ) => string
+): readonly CellWrite[] {
+  const fromHeight = from.end.row - from.start.row + 1;
+  const fromWidth = from.end.column - from.start.column + 1;
+  const { end: toEnd, start: toStart } = to;
+  const writes: CellWrite[] = [];
+  for (let { row } = toStart; row <= toEnd.row; row += 1) {
+    for (let { column } = toStart; column <= toEnd.column; column += 1) {
+      const srcRow =
+        from.start.row +
+        ((((row - from.start.row) % fromHeight) + fromHeight) % fromHeight);
+      const srcCol =
+        from.start.column +
+        ((((column - from.start.column) % fromWidth) + fromWidth) % fromWidth);
+      const sourceCell = addressOf({ column: srcCol, row: srcRow });
+      const sourceContents = sheet.cells[sourceCell] ?? "";
+      const contents = resolveCell
+        ? resolveCell(
+            row - toStart.row,
+            column - toStart.column,
+            sourceContents
+          )
+        : sourceContents;
+      writes.push({
+        cell: addressOf({ column, row }),
+        contents,
+      });
+    }
+  }
+  return writes;
+}
+
 export abstract class FormulaEngine {
   abstract calculate(sheets: readonly SavedSheet[]): Calculation;
 
@@ -35,27 +75,7 @@ export abstract class FormulaEngine {
     if (!sheet) {
       return [];
     }
-    const fromHeight = from.end.row - from.start.row + 1;
-    const fromWidth = from.end.column - from.start.column + 1;
-    const { end: toEnd, start: toStart } = to;
-    const writes: CellWrite[] = [];
-    for (let { row } = toStart; row <= toEnd.row; row += 1) {
-      for (let { column } = toStart; column <= toEnd.column; column += 1) {
-        const srcRow =
-          from.start.row +
-          ((((row - from.start.row) % fromHeight) + fromHeight) % fromHeight);
-        const srcCol =
-          from.start.column +
-          ((((column - from.start.column) % fromWidth) + fromWidth) %
-            fromWidth);
-        const sourceCell = addressOf({ column: srcCol, row: srcRow });
-        writes.push({
-          cell: addressOf({ column, row }),
-          contents: sheet.cells[sourceCell] ?? "",
-        });
-      }
-    }
-    return writes;
+    return buildFillWrites(sheet, from, to);
   }
 }
 

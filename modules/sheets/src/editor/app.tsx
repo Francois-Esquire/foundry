@@ -24,6 +24,7 @@ import {
 import { SheetProposalView } from "../agentic/proposal-view";
 import {
   createSheetCommands,
+  type SheetCommands,
   useSheetCommands,
 } from "../agentic/sheet-commands";
 import type { CellReference } from "../workbook/address";
@@ -40,9 +41,9 @@ const AUDIT_PROMPT =
 const SILENT_THEME_GATEWAY: ModuleGatewayClient = {
   ...defaultGatewayClient,
   watchTheme: () => ({
-    async *[Symbol.asyncIterator]() {
-      // No-op when no explicit gateway client is injected (e.g. editor unit tests).
-    },
+    [Symbol.asyncIterator]: () => ({
+      next: () => Promise.resolve({ done: true as const, value: undefined }),
+    }),
   }),
 };
 
@@ -119,15 +120,39 @@ function resolveScope(
   };
 }
 
+function useSheetCommandsController(
+  session: EditorSession,
+  gateway: ModuleGatewayClient
+): SheetCommands {
+  const [entry, setEntry] = useState<{
+    readonly commands: SheetCommands;
+    readonly gateway: ModuleGatewayClient;
+    readonly session: EditorSession;
+  }>(() => ({
+    commands: createSheetCommands(session, gateway, { autoConnect: false }),
+    gateway,
+    session,
+  }));
+
+  let active = entry;
+  if (entry.session !== session || entry.gateway !== gateway) {
+    active = {
+      commands: createSheetCommands(session, gateway, { autoConnect: false }),
+      gateway,
+      session,
+    };
+    setEntry(active);
+  }
+
+  useEffect(() => active.commands.connect(), [active.commands]);
+  return active.commands;
+}
+
 export function SheetsApp({ gateway, session }: SheetsAppProps) {
   const commandGateway = gateway ?? defaultGatewayClient;
   const themeGateway = gateway ?? SILENT_THEME_GATEWAY;
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot);
-  const commands = useMemo(
-    () => createSheetCommands(session, commandGateway),
-    [session, commandGateway]
-  );
-  useEffect(() => () => commands.dispose(), [commands]);
+  const commands = useSheetCommandsController(session, commandGateway);
 
   const cmd = useSheetCommands(commands);
   const contents = usePending<CellReference>(session);
@@ -182,13 +207,12 @@ export function SheetsApp({ gateway, session }: SheetsAppProps) {
       return;
     }
     setCopying(true);
-    try {
-      await session.saveAsCopy(`${state.name} Copy`);
-    } catch {
-      // Session publishes error message.
-    } finally {
-      setCopying(false);
-    }
+    await session
+      .saveAsCopy(`${state.name} Copy`)
+      .catch(() => undefined)
+      .finally(() => {
+        setCopying(false);
+      });
   }, [copying, session, state.name]);
 
   const handleSubmit = useCallback(
@@ -219,6 +243,9 @@ export function SheetsApp({ gateway, session }: SheetsAppProps) {
   const handleRetry = useCallback(() => {
     commands.retry().catch(() => undefined);
   }, [commands]);
+  const handleRerun = useCallback(() => {
+    commands.rerun({ references, scope: activeScope }).catch(() => undefined);
+  }, [activeScope, commands, references]);
   const handleDiscard = useCallback(() => commands.discard(), [commands]);
   const openPlane = useCallback(() => commands.setPlaneOpen(true), [commands]);
   const closePlane = useCallback(
@@ -402,6 +429,7 @@ export function SheetsApp({ gateway, session }: SheetsAppProps) {
               onDiscard={handleDiscard}
               onInspect={openPlane}
               onRemoveReference={removeReference}
+              onRerun={handleRerun}
               onRetry={handleRetry}
               onSubmit={handleSubmit}
               placeholder="Ask an agent for formulas, summaries, or audits…"
@@ -422,7 +450,8 @@ export function SheetsApp({ gateway, session }: SheetsAppProps) {
         onClose={closePlane}
         onCreateCompanion={createCompanion}
         onDiscard={handleDiscard}
-        onRerun={handleRetry}
+        onRerun={handleRerun}
+        onRetry={handleRetry}
         onUpdateCompanionName={updateCompanionName}
         state={cmd}
       >

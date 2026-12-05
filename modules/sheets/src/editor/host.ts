@@ -35,17 +35,40 @@ export interface SavedCopyResult {
   readonly path: string;
 }
 
+export interface ReadWorkbookOptions {
+  readonly expectedContentId?: string;
+  readonly refresh?: boolean;
+}
+
+export interface SaveWorkbookOptions {
+  readonly request?: string;
+  readonly retry?: boolean;
+}
+
+export interface CreateWorkbookOptions {
+  readonly request?: string;
+}
+
 export interface WorkbookHost {
-  create(text: string, signal: AbortSignal): Promise<string>;
+  create(
+    text: string,
+    signal: AbortSignal,
+    options?: CreateWorkbookOptions
+  ): Promise<string>;
   createCopy?(
     name: string,
     text: string,
-    signal: AbortSignal
+    signal: AbortSignal,
+    options?: CreateWorkbookOptions
   ): Promise<SavedCopyResult>;
   listReferences?(
     signal: AbortSignal
   ): Promise<readonly ReferenceArtifactSummary[]>;
-  read(binding: string, signal: AbortSignal): Promise<OpenWorkbook>;
+  read(
+    binding: string,
+    signal: AbortSignal,
+    options?: ReadWorkbookOptions
+  ): Promise<OpenWorkbook>;
   readReference?(
     artifactId: string,
     signal: AbortSignal
@@ -55,7 +78,8 @@ export interface WorkbookHost {
     digest: string,
     text: string,
     signal: AbortSignal,
-    expectedContentId?: string
+    expectedContentId?: string,
+    options?: SaveWorkbookOptions
   ): Promise<SaveAnswer>;
   watch(
     binding: string,

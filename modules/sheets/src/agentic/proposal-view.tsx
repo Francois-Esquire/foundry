@@ -26,7 +26,6 @@ function describeStructure(change: SheetStructureChange): string {
 function describeOperation(op: WorkbookOperation): string {
   switch (op.kind) {
     case "set-cell":
-    case "enter":
       return `${op.sheet}!${op.cell} = ${op.contents || "(clear)"}`;
     case "set-range":
       return `${op.sheet}!${op.start} (${String(op.rows.length)}×${String(op.rows[0]?.length ?? 0)} range)`;
@@ -133,6 +132,12 @@ export function SheetProposalView({
             </li>
           ))}
         </ul>
+      ) : null}
+
+      {proposal.toggleError ? (
+        <div className="ak-plane-error" role="alert">
+          <p>{proposal.toggleError}</p>
+        </div>
       ) : null}
 
       {allOperations.length > 1 && onToggleOperation ? (
