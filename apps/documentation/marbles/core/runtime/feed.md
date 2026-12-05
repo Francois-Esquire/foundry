@@ -1,6 +1,6 @@
 ---
 title: Feed
-description: Publish milestones, human-readable results, linked artifact versions, and logs with feed.
+description: Publish run milestones, human-readable results, linked artifact versions, and live logs to the Marbles dashboard Feed during execution.
 ---
 
 The **Feed** is the dashboard view where people follow what automations did,

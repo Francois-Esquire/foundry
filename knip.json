@@ -22,6 +22,7 @@
         "src/examples/marbles-walkthrough.ts"
       ],
       "ignoreDependencies": [
+        "@pierre/diffs",
         "@react-three/fiber",
         "@react-three/postprocessing",
         "@types/three",

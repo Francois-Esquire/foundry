@@ -1,6 +1,6 @@
 ---
 title: Productivity
-description: Build a morning briefing from the work your team did while you were away.
+description: Build a local Marbles productivity workflow that gathers overnight team updates, highlights decisions needing you, and saves a morning briefing.
 sidebar:
   label: The morning briefing
 ---

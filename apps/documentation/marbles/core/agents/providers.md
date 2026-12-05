@@ -1,6 +1,6 @@
 ---
 title: Providers
-description: Configure built-in CLI and API providers, resolve model names, and register custom provider plugins.
+description: Configure built-in CLI and API agent providers in Marbles, enable opt-in gateways, resolve model names, and write custom provider plugins.
 ---
 
 Marbles separates your agent definitions from the provider that runs each turn.

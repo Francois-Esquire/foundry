@@ -25,13 +25,13 @@ console.log(await stream.usage);
 ```
 
 That is the whole 80% path. History persists to an in-memory store, tool calls
-run through a permissive authorizer, and the next turn on the same harness sees
-the first. To resume across harnesses, share a `store` and reuse the
-`sessionId`.
+are gated by a fail-closed `Authorization` instance with no grants by default,
+and the next turn on the same harness sees the first. To resume across
+harnesses, share a `store` and reuse the `sessionId`.
 
 Everything else in this package is a swap on one of those defaults: a real
-`store`, a real `policy`, more `tools` (skills, MCP servers),
-`compaction`.
+`store`, an `authorization` instance with grants, more `tools` (skills, MCP
+servers), `compaction`.
 
 ## How it comes together
 
@@ -138,7 +138,8 @@ The same thing without a conversation. Use it when the caller owns history.
 type AgentHarnessSettings = Omit<LoopAgentSettings, "toolsContext"> & {
   toolsContext?: Record<string, unknown>; // the one object every tool receives as `context`
   sessionId?: string; // fixed at construction; default: context.sessionId, else a fresh UUID
-  policy?: AgentAuthorizer; // default: fully permissive
+  authorization?: Authorization; // default: empty, fail-closed Authorization (no grants)
+  authoritySessionId?: string;
   permission?: HarnessPermissionCallback; // live approval, claimed before execution
   agentId?: string; // default: "agent"
   agentGeneration?: number;
@@ -201,15 +202,15 @@ The source is what an audit trail and a per-source policy key on.
 A `SessionHarness` for coding work: `CODING_INSTRUCTIONS` prepended to yours,
 `stopWhen` derived from `maxSteps`, and one turn at a time behind an
 interruptible gate (no live steering). The host supplies the coding tools and
-must set `agentId`, `policy`, `tools`, and `maxSteps`.
+must set `agentId`, `authorization`, `tools`, and `maxSteps`.
 
 ### `createDriverSession(settings, driver) => HarnessSession`
 
 Runs an external CLI harness — a `HarnessTurnDriver` — behind the same
 `HarnessSession` surface. Its native activity, tool events, and approvals are
 persisted to `settings.store`, and its permission requests are decided against
-`settings.policy` (asking the host's `approve` callback when one is set).
-Requires `agentId`, `policy`, `profile`, `store`, and `model` (a `ModelRoute`).
+`settings.authorization` (asking the host's `approve` callback when one is set).
+Requires `agentId`, `authorization`, `profile`, `store`, and `model` (a `ModelRoute`).
 
 ---
 
@@ -641,12 +642,9 @@ const harness = new AgentHarness({ agentId: "coder", authorization, model });
 `AgentHarness` defaults to an empty, fail-closed `Authorization` instance with
 no grants. Without a `permission` callback, `authorization.check()` runs in
 `needsApproval` (repeatable and side-effect-free), while
-`authorization.authorize()` claims the invocation at execution time and wires
-`permit.signal` into the tool's `abortSignal`, releasing the permit in
-`finally`.
-  `execute`. Authority is spent only by `claim`, immediately before the effect,
-  keyed by a stable `invocationId` so a replayed continuation re-runs against
-  its own claim.
+`authorization.authorize()` claims the invocation immediately before execution
+— keyed by a stable `invocationId` — and wires `permit.signal` into the tool's
+`abortSignal`, releasing the permit in `finally`.
 
 `explainCapability` is the human framing an approval dialog shows;
 `describeCapability` is the flat line an audit log wants. This entry is
@@ -680,6 +678,22 @@ registry.add(...skills).remove(name);
 Spread `registry.tools` into a harness's `tools` and append
 `registry.instructions` to its instructions, and the model gets the catalog and
 the loaders together. Bundles stay in memory — the registry holds no paths.
+
+---
+
+## `@foundry/agents/mcp`
+
+Portable MCP client (`McpClient`) and remote URL guard (`validateRemoteMcpUrl`),
+plus the `McpServerDefinition`, `McpClientOptions`, `ResolveMcpHeaders`,
+`SpawnStdio`, and `StdioTransportHooks` contracts. Stdio server spawning is
+injected via `SpawnStdio` so this entry stays free of Node runtime imports.
+
+---
+
+## `@foundry/agents/node`
+
+Node/Bun MCP stdio adapters: `createNodeMcpClient` and `spawnStdioTransport`,
+wiring child-process stdio transports onto `@foundry/agents/mcp`.
 
 ---
 

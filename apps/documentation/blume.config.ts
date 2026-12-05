@@ -1,14 +1,52 @@
 import { defineConfig } from "blume";
 
+const siteUrl = "https://francois-esquire.github.io/foundry";
+
 export default defineConfig({
+  agents: {
+    agentReadability: true,
+    catalog: {
+      queries: {
+        "api:docs": [
+          "fetch a Foundry or Marbles documentation page as JSON",
+          "list every page in the Foundry documentation",
+        ],
+        "docs:llms-txt": [
+          "what can I run locally with Marbles",
+          "how to write TypeScript workflows for coding agents with Marbles",
+          "overview of Foundry Research projects Works and Spyglass",
+        ],
+        "skill:foundry": [
+          "write portable prompts with skill and file references across coding agents",
+          "configure Marbles workflows, agents, monitors, schedules, and approvals",
+        ],
+        "skill:marbles": [
+          "author .foundry/marbles/ TypeScript workflows with @foundry.sh/marbles",
+          "debug Marbles steps, monitors, observers, and approvals",
+        ],
+      },
+    },
+    contentSignals: {
+      aiInput: true,
+      aiTrain: true,
+      search: true,
+    },
+    llmsTxt: {
+      details:
+        "Write workflows in `.foundry/marbles/` with `@foundry.sh/marbles`. Run one with `marbles trigger <name>` or use the local daemon for schedules and file monitors. Marbles exports the `prompt` tag for skill, file, and agent references across providers. In Foundry Research, Works runs sandboxed desktop Modules from a checkout. `@foundry.sh/spyglass` scans TypeScript workspaces and opens a local map. Install the Marbles authoring skill with `npx skills add Francois-Esquire/foundry --skill marbles`.",
+      enabled: true,
+    },
+    skills: "../../skills",
+    webmcp: true,
+  },
   content: {
     include: [
       "marbles/**/*.md",
       "marbles/**/*.mdx",
       "prompts/**/*.md",
       "prompts/**/*.mdx",
-      "spyglass/**/*.md",
-      "spyglass/**/*.mdx",
+      "research/**/*.md",
+      "research/**/*.mdx",
     ],
     root: ".",
   },
@@ -16,20 +54,106 @@ export default defineConfig({
     base: "/foundry",
     site: "https://francois-esquire.github.io",
   },
-  description: "Documentation for Foundry's local developer tools.",
+  description:
+    "Write local TypeScript workflows with Marbles, use portable prompts across coding agents, and explore Works and Spyglass in Foundry Research.",
   github: {
     dir: "apps/documentation",
     owner: "Francois-Esquire",
     repo: "foundry",
   },
   navigation: {
+    actions: [{ href: "https://foundry.sh", label: "foundry.sh" }],
     tabs: [
       { label: "Marbles", path: "/marbles" },
-      { label: "Spyglass", path: "/spyglass" },
       { label: "Prompts", path: "/prompts" },
+      {
+        items: [
+          {
+            description: "Run Works from source or install Spyglass from npm",
+            label: "Overview",
+            path: "/research",
+          },
+          {
+            description:
+              "Desktop harness for authoring and running sandboxed Modules",
+            label: "Works",
+            path: "/research/works",
+            tag: "Research",
+          },
+          {
+            description:
+              "Workspace analysis and interactive codebase map viewer",
+            label: "Spyglass",
+            path: "/research/spyglass",
+            tag: "npm",
+          },
+        ],
+        label: "Research",
+        path: "/research",
+      },
     ],
   },
   redirects: [
+    {
+      from: "/spyglass",
+      to: "/research/spyglass",
+    },
+    {
+      from: "/spyglass/start-here",
+      to: "/research/spyglass/start-here",
+    },
+    {
+      from: "/spyglass/examples",
+      to: "/research/spyglass/try-it-out",
+    },
+    {
+      from: "/research/spyglass/examples",
+      to: "/research/spyglass/try-it-out",
+    },
+    {
+      from: "/spyglass/contributing",
+      to: "/research/spyglass/contributing",
+    },
+    {
+      from: "/spyglass/concepts/how-spyglass-reads-a-codebase",
+      to: "/research/spyglass/how-it-works",
+    },
+    {
+      from: "/research/spyglass/concepts/how-spyglass-reads-a-codebase",
+      to: "/research/spyglass/how-it-works",
+    },
+    {
+      from: "/spyglass/guides/explore-the-map",
+      to: "/research/spyglass/guides/explore-the-map",
+    },
+    {
+      from: "/spyglass/guides/history",
+      to: "/research/spyglass/guides/scan-a-workspace",
+    },
+    {
+      from: "/research/spyglass/guides/history",
+      to: "/research/spyglass/guides/scan-a-workspace",
+    },
+    {
+      from: "/spyglass/guides/scan-a-workspace",
+      to: "/research/spyglass/guides/scan-a-workspace",
+    },
+    {
+      from: "/spyglass/reference/cli",
+      to: "/research/spyglass/reference/cli",
+    },
+    {
+      from: "/spyglass/reference/configuration",
+      to: "/research/spyglass/reference/configuration",
+    },
+    {
+      from: "/spyglass/reference/library",
+      to: "/research/spyglass/reference/library",
+    },
+    {
+      from: "/spyglass/reference/output",
+      to: "/research/spyglass/reference/output",
+    },
     {
       from: "/marbles/use-cases/software-factory/work-log",
       to: "/marbles/use-cases/software-factory/intake",
@@ -351,8 +475,36 @@ export default defineConfig({
       to: "/marbles/use-cases/design/sync",
     },
   ],
+  seo: {
+    organization: {
+      name: "Foundry",
+      sameAs: ["https://github.com/Francois-Esquire/foundry"],
+      url: "https://foundry.sh",
+    },
+    robots: true,
+    sitemap: true,
+    software: {
+      applicationCategory: "DeveloperApplication",
+      description:
+        "Marbles runs TypeScript workflows locally. Combine shell commands with coding agents, schedule runs, and pause a step for human approval.",
+      license: "MIT",
+      name: "Foundry Marbles",
+      operatingSystem: "macOS, Linux",
+      price: 0,
+      sameAs: [
+        "https://www.npmjs.com/package/@foundry.sh/marbles",
+        "https://github.com/Francois-Esquire/foundry",
+        "https://foundry.sh",
+        siteUrl,
+      ],
+    },
+    structuredData: true,
+  },
   theme: {
-    accent: "gray",
+    accent: {
+      dark: "#d4d4d8",
+      light: "#3f3f46",
+    },
     fonts: {
       body: "inter",
       display: "inter",

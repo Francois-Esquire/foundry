@@ -395,7 +395,7 @@ Source responsibilities and dependency boundaries:
   `defineConfig`) return pure, immutable values without ambient catalog
   mutation or runtime AST inspection; builders and instances capture their
   execution scope (`captureScope`: the load's workspace or the binding of
-  the engine whose run made them, never that run). On Node 22.18+,
+  the engine whose run made them, never that run). On Node.js,
   `module.registerHooks` propagates `?marbles-load=` across local imports and
   `AsyncLocalStorage` carries the active `LoadingRoute` across `import()`; on
   Bun, a minimal `Bun.plugin` maps `@foundry.sh/marbles*` and tracks local

@@ -345,6 +345,7 @@ It is interim: `SqliteArtifactStore` (below) is its replacement. Pair it with
 | `@foundry/artifacts/store/memory`     | `MemoryArtifactStore`, the default `Artifacts` uses.          |
 | `@foundry/artifacts/store/sqlite`     | `SqliteArtifactStore`, over a host's Drizzle database.        |
 | `@foundry/artifacts/store/tables`     | The Drizzle tables it uses.                                   |
+| `@foundry/artifacts/transaction`      | `runArtifactTransaction`, `ArtifactTransaction`, and transaction option/effect types. |
 | `@foundry/artifacts/testing`          | `describeArtifactStore`, `describeArtifacts`, and test doubles such as `interceptCommits`. |
 | `@foundry/artifacts/node`             | `JsonArtifactStore` (interim), `blobFiles`, and `artifactFileSystem`. |
 
@@ -373,7 +374,8 @@ const artifacts = new Artifacts({ files: blobFiles(blobRoot), store });
 ```
 
 The tables are `artifacts`, `artifact_contents` and `artifact_blobs`, one row per
-record, field for field: a `Date` is integer epoch milliseconds, inline bytes are
+record, field for field: timestamps (`number`, integer epoch milliseconds per `epochMsSchema`)
+are stored in integer columns, inline bytes are
 a blob, metadata, a Content tree and a blob's chunks are JSON text, and a blob row
 fills exactly one of `bytes`, `path` and `chunks`. Two lookup tables,
 `artifact_content_blobs` and `artifact_blob_chunks`, hold one row per blob a
@@ -394,7 +396,7 @@ surrogate, which in JavaScript matches half of a stored pair, matches
 (four digits and a comma per unit, the fields joined by `|`), where `instr`
 finds a code-unit substring exactly, never starting inside a unit or crossing
 a field. Text holding NUL matches nothing, since no stored text holds one, and
-reads nothing. A cursor whose time is not a valid `Date` compares by `id_order`
+reads nothing. A cursor whose `createdAt` is not a finite epoch-millisecond number compares by `id_order`
 alone, as the memory store's comparison reduces to, and the order stays by
 time.
 
@@ -431,8 +433,8 @@ id the store never held.
 ### Change events
 
 The write also carries `events`: what the change did, as change events
-(`ArtifactEvent`, schema `artifactEventSchema` in `./schema`, types exported from
-`.`), in the order its operations made them. The `Artifacts` instance's operations build them,
+(`ArtifactEvent` and `ArtifactEventType` types exported from `.`),
+in the order its operations made them. The `Artifacts` instance's operations build them,
 never a store; a host records them in `onCommit`, on the transaction it is handed,
 so an event lands exactly when its change does: once per commit that succeeds, never
 for one refused or rolled back.
@@ -549,8 +551,9 @@ as well:
 - Inside a JSON column (metadata, a tree, chunks): `-0`, a number that is not finite,
   `undefined`, an array hole, an object that is not plain (a `Date`, a `Map`), or a
   cycle. JSON escapes NUL and lone surrogates, so strings keep them.
-- `byteLength` that is not a safe integer, or is `-0`; a time that is not a valid
-  `Date`; a blob with other than one of `bytes`, `path` and `chunks`, or with a source
+- `byteLength`, `revision`, or a timestamp (`createdAt`, `updatedAt`, `archivedAt`,
+  `publishedAt`, `frozenAt`) that is not a safe integer epoch millisecond or is `-0`;
+  a blob with other than one of `bytes`, `path` and `chunks`, or with a source
   key present and `undefined` (the row could only read it back absent).
 
 A row the store would not have written (a blob row with no source, or two) fails the
@@ -590,7 +593,7 @@ store's commit resolves, before the host's outcome is known. A directory bound t
 Known limits:
 
 - A listing's `limit` bounds the rows it returns, not the work behind them. Text holding
-  a lone surrogate (matched on `text_units`), a cursor whose time is not a valid `Date`
+  a lone surrogate (matched on `text_units`), a cursor whose `createdAt` is not a finite epoch-millisecond number
   (which compares by `id_order`, and no index orders by `id_order` alone), and `total`
   (a count of every match) can each examine every Artifact in the scope. Ordinary text
   is matched with `instr` and examines them too; type and cursor filters search their

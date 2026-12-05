@@ -1,6 +1,6 @@
 ---
 title: Roadmap
-description: What Marbles is focused on now, what comes next, and where it is heading.
+description: Follow the Marbles roadmap from standalone local TypeScript automation now to browser and MCP resources next and hosted collaboration later.
 sidebar:
   label: Now, Next, Later
 ---

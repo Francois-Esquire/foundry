@@ -25,7 +25,7 @@
     "test": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/apps/documentation/spyglass/reference/cli.md"
+        "$TURBO_ROOT$/apps/documentation/research/spyglass/reference/cli.md"
       ]
     },
     "test:wasm": {

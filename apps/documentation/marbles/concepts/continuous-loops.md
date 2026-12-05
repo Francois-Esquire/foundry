@@ -1,6 +1,6 @@
 ---
 title: Continuous loops
-description: Move from running scripts by hand to reactive pipelines built with tasks, observe, and keyed run.enqueue.
+description: Move from running scripts by hand to reactive Marbles pipelines built with tasks, observe, keyed run.enqueue, and bounded loops.
 sidebar:
   label: Continuous loops
 ---

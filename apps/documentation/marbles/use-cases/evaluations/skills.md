@@ -1,6 +1,6 @@
 ---
 title: Test and improve skills
-description: Compare skill instructions against concrete cases and review proposed improvements before adopting them.
+description: Test handwritten and agent-written skills against concrete review fixtures, capture the tested skill version, and iterate from failures.
 ---
 
 Handwritten and agent-written skills need the same evidence. Test whether a

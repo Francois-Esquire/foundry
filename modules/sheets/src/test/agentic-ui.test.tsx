@@ -17,6 +17,13 @@ import { StrictMode } from "react";
 import { afterEach, expect, it } from "vitest";
 import { SheetsApp } from "../editor/app";
 import { EditorSession } from "../editor/session";
+import {
+  cell,
+  findButton,
+  getButton,
+  getStatus,
+  queryButton,
+} from "./helpers/dom";
 import { FakeHost, workbookFile } from "./helpers/host";
 import { workbooks } from "./helpers/workbooks";
 
@@ -97,8 +104,10 @@ it("selects a range, streams toast to Agentic Plane, displays waiting approval &
     expect(screen.queryByText("Waiting for your approval in Works…")).toBeNull()
   );
 
-  const cellA1 = screen.getByRole("button", { name: "A1: 10" });
-  const cellC2 = screen.getByRole("button", { name: "C2, empty" });
+  const cellA1 = cell("A1");
+  const cellC2 = cell("C2");
+  expect(cellA1.getAttribute("aria-label")).toBe("A1: 10");
+  expect(cellC2.getAttribute("aria-label")).toBe("C2, empty");
   fireEvent.click(cellA1);
   fireEvent.click(cellC2, { shiftKey: true });
   expect(screen.getByText("Sheet1!A1:C2")).toBeTruthy();
@@ -109,19 +118,17 @@ it("selects a range, streams toast to Agentic Plane, displays waiting approval &
   fireEvent.change(promptInput, {
     target: { value: "Sum the selected range into C1" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  fireEvent.click(getButton("Run"));
 
   await act(async () => {
     aiStream.push({ text: "Calculating total for A1:B2\n", type: "delta" });
   });
 
-  const openToastButton = await screen.findByRole("button", {
-    name: OPEN_AGENTIC_PLANE,
-  });
+  const openToastButton = await findButton(OPEN_AGENTIC_PLANE);
   fireEvent.click(openToastButton);
 
   expect(screen.getByLabelText("Agentic Plane")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: OPEN_AGENTIC_PLANE })).toBeNull();
+  expect(queryButton(OPEN_AGENTIC_PLANE)).toBeNull();
 
   await act(async () => {
     aiStream.push({
@@ -144,13 +151,15 @@ it("selects a range, streams toast to Agentic Plane, displays waiting approval &
   });
   fireEvent.click(acceptButton);
 
-  await screen.findByRole("button", { name: "C1: 50" });
+  await waitFor(() =>
+    expect(cell("C1").getAttribute("aria-label")).toBe("C1: 50")
+  );
   expect(screen.queryByLabelText("Agentic Plane")).toBeNull();
 
-  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  fireEvent.click(getButton("Save"));
   await waitFor(() => expect(host.saves).toHaveLength(1));
   expect(host.saves[0]?.text).toContain("=SUM(A1:B2)");
-}, 15_000);
+});
 
 it("cancels active host runs on unmount and supports StrictMode stale Re-run", async () => {
   history.replaceState(null, "", "/?binding=binding");
@@ -168,9 +177,7 @@ it("cancels active host runs on unmount and supports StrictMode stale Re-run", a
   );
   await act(() => session.start());
 
-  fireEvent.click(
-    screen.getByRole("button", { name: "Switch to Whole workbook" })
-  );
+  fireEvent.click(getButton("Switch to Whole workbook"));
 
   const firstStream = gateway.queueAgentStream("exec-ui-1");
   gateway.queueAgentRun(() => ({
@@ -182,7 +189,7 @@ it("cancels active host runs on unmount and supports StrictMode stale Re-run", a
   fireEvent.change(screen.getByLabelText("Agentic command"), {
     target: { value: "Compute sum in C1" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  fireEvent.click(getButton("Run"));
 
   await waitFor(() => expect(gateway.agentRuns).toHaveLength(1));
   const firstRequest = gateway.agentRuns[0]?.request;
@@ -208,7 +215,7 @@ it("cancels active host runs on unmount and supports StrictMode stale Re-run", a
     });
   });
 
-  const rerunButton = await screen.findByRole("button", { name: "Re-run" });
+  const rerunButton = await findButton("Re-run");
 
   const pendingGate = createDeferred<AgentRunResult>();
   gateway.queueAgentRun((_input, signal) => {
@@ -248,7 +255,7 @@ it("blocks proposal acceptance at the UI boundary while a cell edit is pending a
   fireEvent.change(screen.getByLabelText("Agentic command"), {
     target: { value: "Set A1 to 42" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  fireEvent.click(getButton("Run"));
   await act(async () => {
     aiStream.push({
       text: '{"kind":"set-cell","sheet":"Sheet1","cell":"A1","contents":"42"}',
@@ -262,8 +269,8 @@ it("blocks proposal acceptance at the UI boundary while a cell edit is pending a
   const cellInput = screen.getByLabelText<HTMLInputElement>("A1");
   fireEvent.change(cellInput, { target: { value: "99" } });
 
-  fireEvent.click(screen.getByRole("button", { name: "Accept into Draft" }));
-  expect(screen.getByRole("status").textContent).toBe(
+  fireEvent.click(getButton("Accept into Draft"));
+  expect(getStatus().textContent).toBe(
     "Finish or discard your pending cell or sheet edit first."
   );
   expect(
@@ -271,10 +278,12 @@ it("blocks proposal acceptance at the UI boundary while a cell edit is pending a
   ).toBe("10");
 
   fireEvent.keyDown(cellInput, { key: "Escape" });
-  expect(screen.getByRole("status").textContent).not.toBe(
+  expect(getStatus().textContent).not.toBe(
     "Finish or discard your pending cell or sheet edit first."
   );
 
-  fireEvent.click(screen.getByRole("button", { name: "Accept into Draft" }));
-  await screen.findByRole("button", { name: "A1: 42" });
+  fireEvent.click(getButton("Accept into Draft"));
+  await waitFor(() =>
+    expect(cell("A1").getAttribute("aria-label")).toBe("A1: 42")
+  );
 });

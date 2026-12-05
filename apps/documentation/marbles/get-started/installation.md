@@ -1,11 +1,11 @@
 ---
 title: Setup
-description: Install the Marbles CLI, initialize .foundry/marbles/index.ts, connect a provider, and add the coding-agent skill.
+description: Install the Marbles CLI, create a workspace entry in .foundry/marbles/index.ts, connect a model provider, and install the Marbles skill.
 sidebar:
   label: Setup
 ---
 
-Marbles runs on Bun (`>= 1.3.14`) and Node (`>= 22.18.0`) on macOS or Linux.
+Headless Marbles commands run on Node.js or Bun on macOS and Linux. The terminal dashboard requires Bun. See the [package manifest](https://github.com/Francois-Esquire/foundry/blob/main/apps/marbles/package.json) for supported runtime versions.
 It bundles the Foundry libraries it needs, so you do not need to clone the
 Foundry repository.
 

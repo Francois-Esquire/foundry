@@ -1,6 +1,6 @@
 ---
 title: Use Cases
-description: Blueprints built from a few marbles each, from a docs watcher to a full software factory.
+description: Browse practical Marbles automation blueprints, from docs drift watchers and release patrol to evaluations, design sync, and a software factory.
 sidebar:
   label: Overview
 ---

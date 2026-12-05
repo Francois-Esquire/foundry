@@ -9,6 +9,8 @@ import "../styles/product-page.css";
 interface Props {
   description?: string;
   noindex?: boolean;
+  ogImage?: string;
+  ogImageAlt?: string;
   title?: string;
 }
 
@@ -16,8 +18,81 @@ const {
   title = "Foundry — Open-source local tools",
   description = site.description,
   noindex = false,
+  ogImage = "/og.png",
+  ogImageAlt = "Foundry — Tools that come apart. On purpose.",
 } = Astro.props;
-const canonical = new URL(Astro.url.pathname, Astro.site);
+const siteOrigin = Astro.site ?? "https://foundry.sh";
+const origin = Astro.site
+  ? Astro.site.toString().replace(/\/$/, "")
+  : "https://foundry.sh";
+const canonical = new URL(Astro.url.pathname, siteOrigin);
+const ogImageUrl = new URL(ogImage, siteOrigin).href;
+const isMarblesSurface =
+  Astro.url.pathname === "/" || Astro.url.pathname === "/marbles/";
+
+const graph: Record<string, unknown>[] = [
+  {
+    "@id": `${origin}/#organization`,
+    "@type": "Organization",
+    name: "Foundry",
+    sameAs: [site.repository, site.docs],
+    url: `${origin}/`,
+  },
+  {
+    "@id": `${origin}/#website`,
+    "@type": "WebSite",
+    description: site.description,
+    name: "Foundry",
+    publisher: { "@id": `${origin}/#organization` },
+    url: `${origin}/`,
+  },
+  {
+    "@id": `${canonical.href}#webpage`,
+    "@type": "WebPage",
+    description,
+    image: ogImageUrl,
+    isPartOf: { "@id": `${origin}/#website` },
+    ...(isMarblesSurface
+      ? { mainEntity: { "@id": `${origin}/#marbles` } }
+      : {}),
+    name: title,
+    publisher: { "@id": `${origin}/#organization` },
+    url: canonical.href,
+  },
+];
+
+if (isMarblesSurface) {
+  graph.push({
+    "@id": `${origin}/#marbles`,
+    "@type": "SoftwareApplication",
+    applicationCategory: "DeveloperApplication",
+    description:
+      "Marbles runs TypeScript workflows locally. Combine shell commands with coding agents, schedule runs, and pause a step for human approval.",
+    image: ogImageUrl,
+    license: "https://opensource.org/licenses/MIT",
+    name: "Foundry Marbles",
+    offers: {
+      "@type": "Offer",
+      price: "0",
+      priceCurrency: "USD",
+    },
+    operatingSystem: "macOS, Linux",
+    publisher: { "@id": `${origin}/#organization` },
+    sameAs: [
+      "https://www.npmjs.com/package/@foundry.sh/marbles",
+      site.repository,
+      `${site.docs}marbles`,
+    ],
+    softwareRequirements:
+      "Node.js or Bun. The terminal dashboard requires Bun.",
+    url: `${origin}/marbles/`,
+  });
+}
+
+const structuredData = JSON.stringify({
+  "@context": "https://schema.org",
+  "@graph": graph,
+});
 ---
 
 <!doctype html>
@@ -29,22 +104,47 @@ const canonical = new URL(Astro.url.pathname, Astro.site);
     <meta name="description" content={description} />
     <meta name="theme-color" content="#f4f1ea" />
     {noindex && <meta name="robots" content="noindex" />}
-    <link rel="canonical" href={canonical} />
+    {!noindex && <link rel="canonical" href={canonical} />}
+    <link rel="describedby" href="/llms.txt" type="text/plain" />
+    <link rel="describedby" href={`${site.docs}agent-readability.json`} type="application/json" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="preload" href="/fonts/inter-regular.woff2" as="font" type="font/woff2" crossorigin />
-    <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="Foundry" />
-    <meta property="og:title" content={title} />
-    <meta property="og:description" content={description} />
-    <meta property="og:url" content={canonical} />
-    <meta name="twitter:card" content="summary" />
+    {
+      !noindex && (
+        <>
+          <meta property="og:type" content="website" />
+          <meta property="og:site_name" content="Foundry" />
+          <meta property="og:title" content={title} />
+          <meta property="og:description" content={description} />
+          <meta property="og:url" content={canonical} />
+          <meta property="og:image" content={ogImageUrl} />
+          <meta property="og:image:width" content="1200" />
+          <meta property="og:image:height" content="630" />
+          <meta property="og:image:type" content="image/png" />
+          <meta property="og:image:alt" content={ogImageAlt} />
+          <meta name="twitter:card" content="summary_large_image" />
+          <meta name="twitter:title" content={title} />
+          <meta name="twitter:description" content={description} />
+          <meta name="twitter:image" content={ogImageUrl} />
+          <meta name="twitter:image:alt" content={ogImageAlt} />
+          <script type="application/ld+json" set:html={structuredData} />
+        </>
+      )
+    }
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
     <header class="site-header wrap">
       <a class="wordmark" href="/" aria-label="Foundry home">foundry<span>.sh</span></a>
       <nav aria-label="Main navigation">
-        {navigation.map((link) => <a href={link.href}>{link.label}</a>)}
+        {
+          navigation.map((link) => (
+            <a href={link.href} aria-current={Astro.url.pathname === link.href ? "page" : undefined}>
+              {link.label}
+            </a>
+          ))
+        }
+        <a class="docs-link" href={site.docs}>Docs <Arrow /></a>
         <a class="docs-link" href={site.repository}>GitHub <Arrow /></a>
       </nav>
     </header>

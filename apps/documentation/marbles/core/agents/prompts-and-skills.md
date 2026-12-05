@@ -1,6 +1,6 @@
 ---
 title: Prompts & skills
-description: Compose portable prompts across harnesses with prompt`` and package reusable instructions with skills.
+description: Compose portable prompts across Claude Code, Codex, Pi, and API providers with prompt templates and reusable skills definitions.
 ---
 
 `prompt` and `skills` let you author instructions once and run them cleanly

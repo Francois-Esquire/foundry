@@ -30,11 +30,11 @@ export async function loadVersion(
   contentId: ContentId,
 ) {
   const versions = createModuleVersions({ artifacts, store });
-  return versions.load({ moduleId, contentId });
+  return versions.get({ moduleId, contentId });
 }
 ```
 
-`load` returns `null` when the Module or Content does not exist and throws
+`get` returns `null` when the Module or Content does not exist and throws
 `ModuleManifestValidationError` for mutable Content, missing or invalid SemVer tags,
 Content of another Artifact, a missing or invalid Manifest, Manifest paths absent from
 the Content Tree, and runnable `outputs/` entries that are not files or directories.
@@ -213,10 +213,9 @@ first in every key and index) and `position` (put order). `module_positions` hol
 counter per scope, the position the scope's next new row of any table takes; it only
 grows, across connections and reopening. A scope that has rows but no counter row yet
 (rows written before there was one) starts past its highest position on its first
-commit that puts or deletes anything, a delete-only commit included. An Installation's Grants are one JSON array on its row, in
-Grant order; they change only with their Installation. Timestamps, which the records
-hold as `Date`s, are ISO 8601 text, exact to the millisecond across the whole range a
-`Date` holds. The package ships no migrations.
+commit that puts or deletes anything, a delete-only commit included. Timestamps
+(`createdAt`, `updatedAt`, `leaseExpiresAt`) are integer epoch milliseconds
+(`number`). The package ships no migrations.
 
 Each `commit` is one database transaction, and a throwing `onCommit` rolls it back.
 `onCommit` receives the store's own copy of the write, taken when `commit` was called:
@@ -275,9 +274,8 @@ through a transaction's view as well, a write that puts any of these, with a
   lone surrogate is bound changed. A read, filter or delete by such a key finds
   nothing, and the constructor refuses such a `scope`. Manifests and Grants are JSON,
   which escapes both, so they keep them.
-- An invalid `Date`, or a value that is not a `Date`, in a timestamp.
-- NaN, an infinity, `-0` or a number beyond `Number.MAX_SAFE_INTEGER` in an integer
-  column (`generation`, `startAttempts`; the schema accepts `-0`).
+- NaN, an infinity, `-0`, a non-number, or a number beyond `Number.MAX_SAFE_INTEGER` in an integer
+  column (`createdAt`, `updatedAt`, `leaseExpiresAt`, `generation`, `startAttempts`).
 - In a JSON value (a manifest, a Grant): NaN, an infinity or `-0`, `undefined` as a
   property or array item, a hole, anything but a plain object or array (a `Date`, a
   `Map`), or a value that contains itself.
@@ -386,9 +384,11 @@ that probe costs one more write.
   registry names nothing missing; a retry archives again (a no-op: an archived Artifact
   keeps its `archivedAt`) and then retires the Module.
 
-A registry a host implements itself (Works keeps registrations in Artifact metadata)
-offers `transaction` as one Artifact transaction that its commands join, so the whole
-operation commits as one there.
+A registry a host implements itself over its Artifact store can offer
+`transaction` as one Artifact transaction that its commands join, so the whole
+operation commits as one there. (Works uses `SqliteModuleStore` in its SQLite
+database alongside `@foundry/authorization`, migrating legacy artifact-metadata
+records on startup.)
 
 `captureModuleWorkspaceSource(filesystem, root)` from `@foundry/modules` uses
 its `ModuleSourceFileSystem` interface. `@foundry/modules/node` exposes the disk
@@ -506,9 +506,10 @@ Recovery retains the low-level automatic-start path and its attempt budget.
 Its host `launch(installation)` resolver must validate policy before returning;
 it can use `validateModuleActivation` for the same Grant, persistence and resource
 checks as explicit activation. The library cannot choose a host's settings or
-providers. Works is the only shipped host in this tree. It keeps Module records and
-containers in memory for one process, so it has nothing to recover at boot, and uses
-validated activation when a View opens.
+providers. Works is the only shipped host in this tree. It persists Module
+registrations, retained manifests, and installations in its SQLite database
+through `SqliteModuleStore` alongside `@foundry/authorization` grants and
+restrictions, and uses validated activation when a View opens.
 
 Access runs each revoke and carry-over in a registry transaction of its own and
 registers each cancellation with `effects.afterCommit`, so Invocations are cancelled

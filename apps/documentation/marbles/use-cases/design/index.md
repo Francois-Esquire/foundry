@@ -1,6 +1,6 @@
 ---
 title: Design
-description: Carry a product brief through wireframes, design iterations, implementation, and ongoing care.
+description: Use Marbles to guide a product design lifecycle from initial brief and wireframes through prototype iterations, handoff, and review evidence.
 sidebar:
   label: The lifecycle
 ---

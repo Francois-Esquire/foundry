@@ -196,21 +196,22 @@ const store = new SqliteWorkspaceStore({
 const workspaces = new Workspaces({ store, onError: log });
 ```
 
-The tables hold each record field for field. A `Date` is integer epoch
-milliseconds. A registration's `source` spreads over `source_kind`,
-`source_path`, and `source_id`. One `workspace_entries` row holds any entry
-type; the columns only a file has (`bytes`, `digest`, `extension`, `kind`,
-`mime`) and a symlink's `target` are null on the other types, and a read
-gives back only the fields the row's type has. Each read is one indexed
-query, except `listWorkspaces`, which is two:
+The tables hold each record field for field. Timestamps (`createdAt`,
+`updatedAt`, `lastReconciledAt`) are integer epoch milliseconds (`number`). A
+registration's `source` spreads over `source_kind`, `source_path`, and
+`source_id`. One `workspace_entries` row holds any entry type; the columns only
+a file has (`bytes`, `digest`, `extension`, `kind`, `mime`) and a symlink's
+`target` are null on the other types, and a read gives back only the fields the
+row's type has. Each read is one indexed query, except `listWorkspaces`, which
+is two:
 
-| Read                       | Served by                                                     |
-| -------------------------- | ------------------------------------------------------------- |
-| `getWorkspace`             | the primary key `(scope, id)`                                 |
-| `listWorkspaces`           | `workspaces_scope_created (scope, created_at, id)`, a count   |
-| `findWorkspaceByPath`      | `workspaces_scope_source_path (scope, source_path, created_at, id)` |
-| `findWorkspaceBySourceId`  | `workspaces_scope_source_id (scope, source_id, created_at, id)` |
-| `getEntry`, `listEntries`  | the primary key `(scope, workspace_id, id)`                   |
+| Read                         | Served by                                                           |
+| ---------------------------- | ------------------------------------------------------------------- |
+| `getWorkspace(id)`           | the primary key `(scope, id)`                                       |
+| `getWorkspace({ path })`     | `workspaces_scope_source_path (scope, source_path, created_at, id)` |
+| `getWorkspace({ sourceId })` | `workspaces_scope_source_id (scope, source_id, created_at, id)`     |
+| `listWorkspaces`             | `workspaces_scope_created (scope, created_at, id)`, a count         |
+| `getEntry`, `listEntries`    | the primary key `(scope, workspace_id, id)`                         |
 
 `listEntries` sorts in the store, because SQLite's collation orders text by
 code point, not by code unit.
@@ -272,7 +273,8 @@ transaction's view are checked the same way:
   MIME type.
 - A `bytes` of `-0`. The schema accepts it, and SQLite gives back `0`. A
   `bytes` that is not a safe integer is refused too.
-- A `Date` that is not valid.
+- A timestamp (`createdAt`, `updatedAt`, `lastReconciledAt`) or `revision`
+  that is not a safe integer epoch millisecond or is `-0`.
 
 A read or delete by a key no row can hold finds nothing, and the constructor
 refuses such a `scope`.
@@ -290,10 +292,10 @@ inside its own transaction's `work` (or from `onCommit`) could only wait for
 itself. It is refused at once with a `ReentrantCallError` from
 `@foundry/lib/turns` that says to use the view, or the transaction, instead.
 A caller that is merely concurrent with a transaction still waits its turn.
-The stores tell the two apart by asynchronous context, with
-`AsyncLocalStorage` from `node:async_hooks`, so the package needs a runtime
-that provides it: Node, Bun, Deno, or a worker runtime with Node
-compatibility.
+The stores tell the two apart by asynchronous context via
+`@foundry/lib/async-scope` (which uses conditional `"node"` / `"bun"` exports
+backed by `AsyncLocalStorage`, with a no-op `"default"` fallback so `.` and
+`./store/memory` stay 100% Web-standard).
 
 Known limit: saving a Workspace File is last write wins, as before this
 store; neither store compares a version when it commits.

@@ -1,6 +1,6 @@
 ---
 title: Brief and wireframes
-description: Establish the product task and information order before refining the visual design.
+description: Write a product brief, map user journeys and edge states, build plain wireframes and local prototypes, and record design decisions.
 ---
 
 Write the brief before asking an agent for screens. Name who will use the

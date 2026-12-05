@@ -4,7 +4,7 @@ import { z } from "zod";
 const command = z.object({ exitCode: z.number(), stderr: z.string() });
 
 const lint = step("lint").exec("bun run lint", { check: false });
-const tests = step("tests").exec("bun test", { check: false });
+const tests = step("tests").exec("bun run test", { check: false });
 
 export const reviewer = agent({
   name: "diff-reviewer",

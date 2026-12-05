@@ -35,7 +35,7 @@ channel is retried under the job's retry policy. `RunContext.signal` aborts
 when the run is cancelled, times out, or is drained. On resume,
 `resolutions` and `checkpoint` carry what the run needs to replay.
 `resolveSuspension` takes an optional `expectedRevision` and fails with
-`StaleSuspensionRevisionError` when the suspension has moved on. `removeJob`
+`StaleSuspensionRevisionError` when the suspension has moved on. `deleteJob`
 deletes a settled job with its runs and suspensions in one commit, records
 `job.removed` with the job and its run ids, and fails with
 `JobNotSettledError` while the job is open and `JobNotFoundError` once
@@ -90,6 +90,7 @@ cancelled (aborting its `signal`), and wakes `awaitJob` callers.
 | `./store/tables` | Drizzle tables `queue_jobs`, `queue_runs`, `queue_suspensions`, `queue_pools`, `queue_watermarks` |
 | `./client` | `createQueueClient()`, a Promise wrapper for plain TypeScript callers; its `register` takes a handler that returns an outcome, a promise of one, or an Effect, and its `saveCheckpoint` can be awaited or yielded |
 | `./node` | `nodeQueueOptions()`, `nodeQueueLayer()`, and `createNodeQueueClient()` with Node/Bun OS process identity (`thisProcess()`) and liveness (`isGone`) defaults |
+| `./testing` | Vitest test helpers (`describeQueueStore`, `memoryStore`, `withQueue`, `run`, and SQLite test helpers) |
 
 The SQLite store's `onCommit(transaction, write)` runs inside the commit's
 transaction and receives the events it records, so an outbox writes them in

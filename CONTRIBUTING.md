@@ -11,7 +11,8 @@ bun run test
 bun run test:package
 ```
 
-`validate` runs Ultracite, Sherif, TypeScript, and Knip. `test` runs the default
+`validate` runs Ultracite, Sherif, TypeScript, Knip, boundary tests
+(`test:boundaries`), and plugin sync checks (`plugins:check`). `test` runs the default
 package suites. `test:package` separately installs packed public packages into
 temporary projects, so it needs registry access. Marbles checks its installed
 library, TypeScript declarations, CLI, and the registry shared by CLI and config.
@@ -21,23 +22,41 @@ Marbles and Spyglass have `prepack` hooks for ordinary local packing. CI builds
 explicitly and uses `--ignore-scripts` during packing and publishing to preserve
 the tested build.
 
+## Issues and pull requests
+
+Use the [issue chooser](https://github.com/Francois-Esquire/foundry/issues/new/choose) to report a bug or propose a change. For a bug, include the smallest example that shows it. For a change, describe what someone should be able to do when it lands.
+
+The [pull request template](.github/pull_request_template.md) asks authors to link the issue, describe what changed, and record what they checked. For a review, the following format works for both code and documentation. Put blocking findings first.
+
+```markdown
+- Findings: Give the location, what goes wrong, and how to see it. Mark suggestions as optional.
+- Spec: Did the change deliver the outcome described in the issue or PR?
+- Standards: Does it follow the conventions for this part of the repository?
+- Verification: What did you check? What still needs a test or a manual look?
+```
+
 ## Repository commands
 
 | Command | Purpose |
 | --- | --- |
-| `bun run validate` | Combined code checks, dependency consistency, typecheck, and dead code |
+| `bun run validate` | Combined code checks, dependency consistency, typecheck, dead code, boundary tests, and plugin sync checks |
 | `bun run lint` / `lint:fix` | Check or fix lint issues with Ultracite's Biome rules |
 | `bun run format` / `format:fix` | Check or fix formatting |
 | `bun run check` / `fix` | Combined lint, formatting, and import organization |
 | `bun run typecheck` | Run package typechecks through Turbo |
 | `bun run lint:deps` / `lint:deps-fix` | Check or fix dependency consistency with Sherif |
 | `bun run dead-code` | Find unused code and dependencies with Knip |
+| `bun run test:boundaries` | Run repository-level architecture and runtime boundary tests |
+| `bun run plugins:check` / `plugins:sync` | Verify or sync packaged plugin skills and manifests under `plugins/chronicles` |
 | `bun run build` | Run package builds in dependency order |
 | `bun run test` / `test:coverage` | Run package tests or coverage scripts |
 | `bun run test:watch` | Run package test watchers locally |
+| `bun run rust:build` / `rust:check` / `rust:test` | Build, lint (`cargo fmt` + Clippy), or test the Cargo workspace under `crates/` |
 | `bun run clean` | Remove package outputs and root task caches |
 | `bun run dev` | Start package development tasks |
+| `bun run marbles` | Run the built Marbles CLI (`apps/marbles/dist/cli.js`) |
 | `bun run dev:marbles` | Run the Marbles CLI from source in watch mode |
+| `bun run spyglass` | Run the built Spyglass CLI (`apps/spyglass/dist/lib/spyglass.js`) |
 | `bun run dev:spyglass` | Scan Foundry and open Spyglass with hot reload |
 | `bun run dev:spyglass:package` | Scan Spyglass as a standalone package and open with hot reload |
 
@@ -47,7 +66,10 @@ or use `bun run typecheck --filter=@foundry.sh/marbles` for Turbo filtering.
 
 ## Package conventions
 
-`apps/` owns runnable applications, `packages/` owns shared libraries, and
+`apps/` owns runnable applications, `packages/` owns shared libraries,
+`modules/` owns Foundry Works micro-app modules, `crates/` owns the Rust Cargo
+workspace, `examples/` owns runnable consumer examples, `skills/` owns
+standalone agent skills, `plugins/` owns packaged coding-agent plugins, and
 `tooling/` owns repository tools and configuration. Packages keep tests in
 `src/test/`; apps keep tests in root `test/`. The
 [`test-discipline` skill](./skills/test-discipline/SKILL.md) holds what to
@@ -83,13 +105,16 @@ task begins using a secret.
 ## Continuous integration
 
 Pull requests and every push to `main` run one CI workflow whose jobs run in
-parallel, each on its own runner. **Validate** runs `bun run validate`, so
-documentation types are checked with the other workspaces. **Test Spyglass**
-splits Spyglass's suite into three Vitest shards, and **Test packages** tests
-the rest; on pull requests both test only changed packages and their dependents
-using Turbo's affected graph. **Release archives** builds every package, tests
-release/workflow policy, and checks public packages and their tarballs in
-isolated consumers. **Documentation** validates links and builds the docs site.
+parallel, each on its own runner. **Detect changes** checks whether Rust
+workspace files changed, and **Rust workspace** runs `cargo fmt`, Clippy, and
+`cargo test` when they did (always on `main` and manual runs). **Validate** runs
+`bun run validate`, so documentation types, boundary tests, and plugin sync are
+checked with the other workspaces. **Test Spyglass** splits Spyglass's suite
+into three Vitest shards, and **Test packages** tests the rest; on pull requests
+both test only changed packages and their dependents using Turbo's affected
+graph. **Release archives** builds every package, tests release/workflow policy,
+and checks public packages and their tarballs in isolated consumers.
+**Documentation** validates links and builds the docs site.
 
 Each job except **Release archives** restores and saves its own Turbo cache
 through GitHub Actions; pull requests also read `main`'s caches. **Release
@@ -121,8 +146,10 @@ push to `main` only after it lands.
 
 The [documentation site](https://francois-esquire.github.io/foundry/) is hosted
 on this repository's GitHub Pages. Its source lives in
-[apps/documentation/marbles](apps/documentation/marbles/index.md), [apps/documentation/spyglass](apps/documentation/spyglass/index.md),
-and [apps/documentation/prompts](apps/documentation/prompts/index.md). The `@foundry/docs`
+[apps/documentation/marbles](apps/documentation/marbles/index.md),
+[apps/documentation/prompts](apps/documentation/prompts/index.md),
+[apps/documentation/research/works](apps/documentation/research/works/index.md),
+and [apps/documentation/research/spyglass](apps/documentation/research/spyglass/index.md). The `@foundry/docs`
 workspace package owns Blume and its configuration. Pages live directly in the
 package, and `blume.config.ts` names the content folders to publish.
 
@@ -173,13 +200,9 @@ are unchanged, so CI and release-tooling fixes reach those branches.
   library manifests stay aligned but do not get tags, releases, or npm artifacts.
   Marbles and Spyglass stay outside that group.
 
-Marbles and Spyglass start at **0.0.1 (alpha)**. Any `0.0.x` release can
-introduce breaking changes. During alpha, `always-bump-patch` keeps releases
-on `0.0.x`, including features and breaking changes. Use `!` and a `BREAKING CHANGE:` footer to keep
-migration information in the release notes. The first supported API milestone
-is a deliberate `0.1.0` release: change its versioning strategy to `default`,
-set `prerelease` to `false`, and use a `Release-As: 0.1.0` commit footer. Review
-and document the compatibility policy before merging that milestone.
+Release Please uses the versioning strategy in [release-please-config.json](release-please-config.json) for each package. With `always-bump-patch`, even a breaking change gets a patch release. Use `!` and a `BREAKING CHANGE:` footer to put migration instructions in the release notes.
+
+Before the first supported API milestone, document its compatibility policy. To cut that release, switch the package to the `default` strategy, set `prerelease` to `false`, and specify the milestone version in a `Release-As:` commit footer.
 
 Marbles lists Foundry libraries as `devDependencies`; its build inlines their
 code. The release integration includes changes to those libraries since the
@@ -193,7 +216,7 @@ touch `bun.lock`. Internal dependency ranges remain `workspace:*`. Changelogs
 are committed through release PRs; CI and publishing never regenerate or
 overwrite them.
 
-Bun 1.3.14 retains older workspace-version metadata in `bun.lock` when only
+Bun retains older workspace-version metadata in `bun.lock` when only
 versions change ([upstream issue](https://github.com/oven-sh/bun/issues/18906)),
 and a frozen install accepts it, so release PRs leave the lockfile alone. Do not
 hand-edit it or re-resolve registry dependencies to fix that metadata. Bun packs
@@ -245,11 +268,10 @@ To publish an existing release manually:
 4. After the downloaded archives pass verification and consumer tests, approve
    the `npm` environment deployment to publish the tested tarballs.
 
-The equivalent CLI invocation is:
+To publish a specific release, substitute its version for `X.Y.Z`. Omit the version to select the highest published GitHub release.
 
 ```sh
-gh workflow run publish.yml --ref main -f package=marbles -f version=0.0.1
-# Omit version to resolve the highest published version for Marbles.
+gh workflow run publish.yml --ref main -f package=marbles -f version=X.Y.Z
 gh workflow run publish.yml --ref main -f package=marbles
 ```
 
@@ -274,10 +296,10 @@ the selected commit to be an ancestor of `main`.
 If CI for the release commit is still running or failed when the release is
 created, attaching fails and names the commit; re-run CI for that commit, then
 re-run the failed jobs. To attach assets to an existing release by hand, run
-`gh workflow run release-assets.yml --ref main -f package=marbles -f version=0.0.3`.
+`gh workflow run release-assets.yml --ref main -f package=marbles -f version=X.Y.Z`.
 A rerun confirms archives that are already attached and never replaces them.
 If the CI artifact has expired, dispatch CI at the exact release tag:
-`gh workflow run ci.yml --ref marbles-v0.0.3`. CI rebuilds, tests and uploads
+`gh workflow run ci.yml --ref marbles-vX.Y.Z`. CI rebuilds, tests and uploads
 fresh archives for that same commit. Wait for it to pass, then dispatch
 `release-assets.yml` as above. The release tag must contain this CI recovery
 workflow; do not dispatch at current `main` to recover an older release.
@@ -292,9 +314,7 @@ rechecks every release and tag after approval, and publishes those same tarballs
 in dependency order with lifecycle scripts disabled. Only that job has
 `id-token: write`; it has no checkout, dependency installation, or cache.
 
-Every publication uses npm's `latest` dist-tag. A `0.0.x` version is the
-project's alpha stage, not an npm channel, and the GitHub prerelease badge does
-not change the tag. An explicit older version selects that release exactly and
+Every publication uses npm's `latest` dist-tag, including GitHub prereleases. An explicit older version selects that release exactly and
 still moves `latest` to it, so check the current npm version before approving.
 Already-published npm versions cause an error rather than being silently
 skipped. npm versions cannot be overwritten. GitHub Releases remain available
@@ -365,9 +385,7 @@ checks cannot verify the GitHub-to-npm OIDC exchange.
 ## Publishing the VS Code extension
 
 `tooling/vscode-extension` is a Release Please component of its own,
-`vscode-extension`, tagged `vscode-extension-v<version>`. Its manifest entry
-of `0.0.0` means unreleased, so the first release is `0.0.1`; each later
-release bumps the patch. Only commits that touch the extension's directory
+`vscode-extension`, tagged `vscode-extension-v<version>`. Release Please reads the current version from its manifest. Only commits that touch the extension's directory
 reach its changelog, and the VSIX ships that changelog. Extension releases
 are not GitHub prereleases, so the newest one carries GitHub's **Latest**
 label. The workspace package is private and never goes to npm.
@@ -398,17 +416,17 @@ publishing, because the Marketplace already has that version. It also skips
 if someone uploaded a different build under the same version, so publish
 only through this workflow or the attached VSIX.
 
-To recover by hand, from `main`:
+To recover a release from `main`, substitute the extension release version for `X.Y.Z`.
 
 ```sh
 # Attach and verify assets without publishing.
-gh workflow run extension-release.yml --ref main -f version=0.0.1
+gh workflow run extension-release.yml --ref main -f version=X.Y.Z
 # Verify again, then wait for approval and publish.
-gh workflow run marketplace-publish.yml --ref main -f version=0.0.1
+gh workflow run marketplace-publish.yml --ref main -f version=X.Y.Z
 ```
 
 If a release lacks an attached file and CI's artifact has expired, run
-`gh workflow run ci.yml --ref vscode-extension-v0.0.1`, wait for it to pass,
+`gh workflow run ci.yml --ref vscode-extension-vX.Y.Z`, wait for it to pass,
 then dispatch attachment again. A rebuild differs in bytes, so it can supply a
 missing pair, but it cannot replace one already attached.
 

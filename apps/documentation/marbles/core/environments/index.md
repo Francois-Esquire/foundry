@@ -1,6 +1,6 @@
 ---
 title: Environments
-description: Choose where work runs using workspaces, ephemeral Git worktrees, isolated sandboxes, and shared run environments.
+description: Choose where a Marbles step runs and which files it can access using workspaces, temporary Git worktrees, sandbox isolation, and shared environments.
 sidebar:
   label: Overview
 ---

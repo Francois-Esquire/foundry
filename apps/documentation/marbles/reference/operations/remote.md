@@ -1,6 +1,6 @@
 ---
 title: Remote execution
-description: Run Marbles on another machine and understand the current single-host deployment boundary.
+description: Prepare and run Marbles on a remote machine with local state and credentials, and understand the current single-host operational boundary.
 ---
 
 Marbles can run on another machine as a CLI process with its own project,

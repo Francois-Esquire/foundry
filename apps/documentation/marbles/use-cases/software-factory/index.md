@@ -1,6 +1,6 @@
 ---
 title: Software Factory
-description: SDLC on the factory floor, built from the same small marbles as everything else.
+description: Build a human-supervised software factory in Marbles that carries tasks from intake through worktrees, verification, and PR approvals.
 sidebar:
   label: The factory floor
 ---

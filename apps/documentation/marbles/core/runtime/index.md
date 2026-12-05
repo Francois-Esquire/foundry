@@ -1,6 +1,6 @@
 ---
 title: Runtime
-description: Control the active run, pause for human input, memoize durable blocks, bail without retries, and post to the Feed.
+description: Use the Marbles runtime to pause a step for human input, keep results across retries, fail a step without retrying, and post progress to the Feed.
 sidebar:
   label: Overview
 ---

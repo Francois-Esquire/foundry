@@ -85,8 +85,10 @@ factory can build several instances. The root entry exports no provider.
 `gatewayModels(config)` reads them from the server's `GET <baseURL>/models`,
 each id as a text model with nothing else known.
 
-The root entry, `/providers/gateway`, `/providers/vercel`, `/cost` and
-`/catalog/*` are Web-standard. The three harness providers need Node.
+The root entry, `./providers/gateway`, `./providers/vercel`, `./drivers/codex`,
+and `./drivers/pi` are Web-standard (the drivers accept injected process
+launchers). The three harness providers (`./providers/claude-code`,
+`./providers/codex`, and `./providers/pi`) need Node.
 
 `vercelModels(config, { signal })` reads the Vercel AI Gateway's
 `GET /models` listing. It uses the configured base URL and sends a bearer
@@ -123,7 +125,14 @@ uses the discovered catalog.
 
 | Subpath | What it holds |
 | --- | --- |
-| `.` | Core `Models`, `claudeCodeCallCost`, and shared `ModelCosts` type re-exports |
+| `.` | Core `Models`, `fromSdk`, `claudeCodeCallCost`, observability helpers, `modelErrors`, and shared `ModelCosts` type re-exports |
+| `./providers/gateway` | OpenAI-compatible HTTP `gatewayProvider` and `gatewayModels` |
+| `./providers/vercel` | Vercel AI Gateway `vercelProvider` and `vercelModels` |
+| `./providers/claude-code` | Claude Code CLI `claudeCodeProvider`, `claudeCodeModels`, `CLAUDE_CODE_DEFAULT_MODELS`, and `createClaudeCodeDriver` |
+| `./providers/codex` | Codex CLI `codexProvider`, `codexModels`, and `createCodexDriver` |
+| `./providers/pi` | Pi CLI `piProvider`, `PI_DEFAULT_MODELS`, and `createPiDriver` |
+| `./drivers/codex` | Portable `createCodexDriver` turn driver and `CliProcess` contract (injected process launcher) |
+| `./drivers/pi` | Portable `createPiDriver` turn driver and `CliProcess` contract (injected process launcher and extension writer) |
 
 Catalog pricing (`costFromUsage`, `createCatalogPricing`, `createModelsDevFeed`) lives in `@foundry/usage/pricing`.
 
@@ -188,7 +197,7 @@ The model catalog is application data, not a dependency version catalog.
 [`ai-sdk-provider-pi`](https://github.com/ben-vargas/ai-sdk-provider-pi) 0.1.0,
 with AI SDK's `wrapLanguageModel` adapting its V3 model to the V4 contract.
 The provider embeds Pi 0.52.12. Sandbox sessions use the separately pinned
-Pi 1.3.0 CLI over RPC. Models remains private at 0.1.0 when Marbles releases.
+Pi 1.3.0 CLI over RPC. Marbles bundles Models as a private workspace package.
 
 ```ts
 import { Models } from "@foundry/models";

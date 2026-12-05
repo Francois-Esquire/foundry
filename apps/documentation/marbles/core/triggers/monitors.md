@@ -1,6 +1,6 @@
 ---
 title: Monitors
-description: Poll workspace file globs or HTTP endpoints and trigger runs or tasks when changes are detected.
+description: Poll workspace file globs or HTTP endpoints with Marbles monitor, detect content changes, and trigger workflow runs or backlog tasks.
 ---
 
 `monitor` polls either a file glob (relative to the workspace root) or an HTTP

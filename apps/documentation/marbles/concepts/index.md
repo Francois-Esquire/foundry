@@ -1,6 +1,6 @@
 ---
 title: Ethos
-description: Turn the routines you re-prompt every day into named workflows you can trigger by hand, on events, or through MCP.
+description: Turn the routines you repeat with a coding agent into named Marbles workflows you can run by hand, on workspace events, or through MCP.
 sidebar:
   label: Ethos
 ---

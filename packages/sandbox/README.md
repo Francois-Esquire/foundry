@@ -56,13 +56,13 @@ package depending on the SDK.
 
 ```typescript
 import { createContainers } from "@foundry/sandbox/node";
-import { createMicrosandboxRuntime } from "@foundry/sandbox/node/microsandbox";
+import { createMicrosandboxDriver } from "@foundry/sandbox/providers/microsandbox";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
 import { createVirtualSandbox } from "@foundry/sandbox/virtual";
 
 const containers = createContainers({
+  driver: createMicrosandboxDriver(),
   instanceLabel: "example",
-  runtime: createMicrosandboxRuntime(),
   store: new MemoryContainerStore(),
 });
 const c = await containers.start({
@@ -216,7 +216,7 @@ and `containerId`:
 | `sandbox.started`   | the write that moves the row into `running`: a first boot, a reopen (after a failure too) or a restart |
 | `sandbox.stopped`   | the write that moves the row into `stopped`: its last handle closing, `shutdown`, or `stop` of a row left booted |
 | `sandbox.failed`    | the write that moves the row into `failed`: a boot that does not come up, or a live restart that fails |
-| `sandbox.destroyed` | `remove`, in the write that deletes the row; none if it was already gone           |
+| `sandbox.destroyed` | `delete`, in the write that deletes the row; none if it was already gone           |
 
 A row that enters `starting` or `restarting`, a new native name, a spec
 recorded for the next boot, and a row put again in the status it already has
@@ -468,7 +468,8 @@ await c.volumes?.list(); // only when `Containers` has allowedMountRoots
 await containers.restart(id, newSpec); // the one change mechanism; handles follow
 await c.close(); // last handle out stops the VM, row -> stopped
 await containers.stop(id); // remove a not-live row's retained VMs; the row stays
-await containers.get(id); // one row | undefined
+await containers.delete(id); // remove a not-live row once its VMs are gone
+await containers.get(id); // one row | null
 await containers.list(); // rows for the UI
 await containers.shutdown();
 ```
@@ -527,12 +528,12 @@ row's status as it was, when the inventory cannot be read, when a VM will not go
 own (left, and named in the error).
 
 A row is in flight from the moment `start` or `open` is called until its boot
-settles. Meanwhile `stop` and `remove` refuse it as they refuse a live row,
+settles. Meanwhile `stop` and `delete` refuse it as they refuse a live row,
 `recover` passes it over, `open` joins the boot, and `shutdown` waits for it and
 then closes what it booted.
 
-`close` never deletes a row; the owner calls `remove(id)` when it goes, which
-refuses while a handle is open. `open`, `stop`, `remove` and `shutdown` wait
+`close` never deletes a row; the owner calls `delete(id)` when it goes, which
+refuses while a handle is open. `open`, `stop`, `delete` and `shutdown` wait
 for an in-flight release or `stop` of the same row, so a stop never overlaps the
 next boot.
 
@@ -554,7 +555,7 @@ it on every VM it boots, as the `com.foundry.container.store` label. A VM is a
 row's only when all three say so: it carries this store's identity, its name
 is one of that row's own (`<rowId>-<generation>`), and its id label names that
 row. Every stop or removal asks this right before it acts (`stop`, `recover`,
-`remove`, `sweep`, the retries of `sweep` and `shutdown`, `open`'s removal of
+`delete`, `sweep`, the retries of `sweep` and `shutdown`, `open`'s removal of
 the old VM, a close, a restart, a failed boot), and a VM is kept to retry only
 if it passes. The instance label names a workspace, not a store, so two
 engines over one workspace root (two Foundry homes, or a script with no host
@@ -562,7 +563,7 @@ database beside a daemon) share it; the store label is what keeps one's sweep
 from taking the other's VMs.
 
 A VM that does not pass is never stopped or removed, and never left unseen.
-`recover` and `remove` name one that bears a claimed row's id or name in
+`recover` and `delete` name one that bears a claimed row's id or name in
 `conflicts` and keep the row `removing`. `sweep` (and `recover`, through it)
 names every VM under this instance's labels it could not prove its own in
 `passedOver`: another store's, one with no store or no id label, one whose
@@ -584,7 +585,7 @@ VM left this way gives the same command (`removeByHand`).
 or `restart` removes the VM it just booted, tries to mark the row `failed`,
 and rejects with the commit's error. A VM `Containers` cannot remove stays
 its own: after a failed post-boot commit, after a guest setup that
-failed, when its last handle closes, or when `open` or `remove` fails to
+failed, when its last handle closes, or when `open` or `delete` fails to
 stop or remove an old native name (the runtime cannot say whether such a VM
 is gone or stuck). `sweep` and `shutdown` retry it against the runtime's
 inventory, which drops a VM that is gone; `shutdown` rejects while one
@@ -595,7 +596,7 @@ Limits:
 - The list of VMs `Containers` could not remove is in memory. If the process
   is lost first, their cleanup is not guaranteed: the next process's `open`
   removes a VM whose name the row still records, but not one whose row has
-  moved on to a later name. `remove` and `recover` delete a row only once
+  moved on to a later name. `delete` and `recover` delete a row only once
   every VM labelled with its id is gone, whatever its name.
 - VMs a crashed engine left over a store in memory (a script with no host
   database) carry that store's identity, which no later store has: no one
@@ -605,7 +606,7 @@ Limits:
   once it is gone, a start takes the row over and retries it.
 - `sweep` removes VMs; it does not repair rows. A row left `starting`,
   `restarting` or `running` with no VM (after a commit that failed while a
-  VM was removed) stays so until a later `open` or `remove` of it.
+  VM was removed) stays so until a later `open` or `delete` of it.
 - Once `open` has failed to stop an old native name, `shutdown` reads the
   runtime's inventory to settle it, even when that VM was simply gone.
 
@@ -615,7 +616,7 @@ and `detached`. `detached` defaults to `false`, so a VM dies with the process;
 set it to `true` to let a VM outlive the process (experimental: nothing
 reattaches yet, so the next `open` replaces it).
 
-`createMicrosandboxRuntime()` is the real `ContainerRuntime`.
+`createMicrosandboxDriver()` from `@foundry/sandbox/providers/microsandbox` is the real MicroSandbox `Driver`.
 
 ## `@foundry/sandbox/testing`
 
@@ -636,7 +637,7 @@ booted instance, and can fail installs, stops and removes.
 `@foundry/sandbox` publishes explicit canonical subpaths with no wildcard exports:
 `.` (Web-standard contracts, schemas, constants, and path helpers), `./tools`,
 `./virtual`, `./store`, `./store/memory`, `./store/sqlite`, `./store/tables`,
-`./testing`, `./node`, and `./node/microsandbox`.
+`./testing`, `./node`, and `./providers/microsandbox`.
 For example, `createSandboxToolkit` comes from `@foundry/sandbox/tools` and
 `createContainers` comes from `@foundry/sandbox/node`.
 

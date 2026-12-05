@@ -1,6 +1,6 @@
 ---
 title: Build the morning report
-description: Record your departure, collect a fixed window of updates, and save a briefing with evidence.
+description: Define briefing priorities, record when you log off, gather updates across a fixed window, and save a morning report with source evidence.
 ---
 
 ## Prerequisites

@@ -64,7 +64,7 @@ export const dashboardCommand = defineCommand({
   async interactive(ctx) {
     if (!("Bun" in globalThis)) {
       throw new Error(
-        "the interactive dashboard currently requires Bun; headless commands work natively on Node.js 22.18+"
+        "the interactive dashboard currently requires Bun; headless commands work natively on Node.js"
       );
     }
     const { runInteractive } = await import("~/tui/interactive");

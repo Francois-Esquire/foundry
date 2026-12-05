@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-`crates/spyglass_semantic` depends on [`pingdotgg/ts-rust`](https://github.com/pingdotgg/ts-rust) pinned at commit `91f3d021c4f1f102cebee704ac285e85ae0c8ff5` (`goport_core` and its internal workspace crates).
+`crates/spyglass-ts` depends on [`pingdotgg/ts-rust`](https://github.com/pingdotgg/ts-rust) pinned at commit `91f3d021c4f1f102cebee704ac285e85ae0c8ff5` (`goport_core` and its internal workspace crates).
 
 Any redistribution of native binaries or WebAssembly modules compiled from this workspace incorporates code and data from `pingdotgg/ts-rust` and its upstream sources and must preserve their license notices:
 

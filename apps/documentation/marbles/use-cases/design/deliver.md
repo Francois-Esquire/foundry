@@ -1,6 +1,6 @@
 ---
 title: Build and review
-description: Turn an approved design into an implementation with explicit visual and interaction evidence.
+description: Hand off an approved design artifact to implementation with executable acceptance criteria, visual review checks, and post-delivery care.
 ---
 
 Approve a specific design record before implementation. The handoff should

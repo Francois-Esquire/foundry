@@ -1,6 +1,6 @@
 ---
 title: Make it automatic
-description: Fire automations on a clock or file change, then connect tasks and observe so work dispatches itself.
+description: Trigger Marbles automations on schedules or file monitors, then connect a tasks backlog and observe so ready work dispatches itself.
 sidebar:
   label: Make it automatic
 ---

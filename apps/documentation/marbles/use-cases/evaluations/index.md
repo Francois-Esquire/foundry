@@ -1,6 +1,6 @@
 ---
 title: Evaluations
-description: Compare models, harnesses, and skills against recorded tasks and explicit checks.
+description: Build a repeatable Marbles evaluation loop that compares models, harnesses, and skills on recorded cases with preserved evidence and checks.
 sidebar:
   label: The evaluation loop
 ---

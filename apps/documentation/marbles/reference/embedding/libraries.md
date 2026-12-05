@@ -1,6 +1,6 @@
 ---
 title: Bundled libraries
-description: The Foundry libraries Marbles bundles into one local automation runtime and the package entry points it exports.
+description: Explore the TypeScript libraries that Marbles bundles into its local workflow runtime and find the entry points available to your project.
 sidebar:
   label: Bundled libraries
 ---

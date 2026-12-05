@@ -1,6 +1,6 @@
 ---
 title: Artifacts
-description: Persist named, versioned outputs across runs, worktrees, and sandboxes with artifact.
+description: Declare, write, and read named, versioned Marbles outputs that persist across runs, temporary Git worktrees, and sandbox containers.
 ---
 
 An `artifact` is a named output with content versions, backed by

@@ -1,8 +1,8 @@
 ---
 title: Contributing
-description: Build, test, and maintain Marbles and its documentation.
-sidebar:
-  hidden: true
+description: Build, test, and package Marbles from the Foundry repository, understand source ownership, and maintain skills and documentation.
+seo:
+  title: Contributing to Marbles
 ---
 
 From the Foundry repository root:
@@ -51,7 +51,7 @@ outside the checkout:
 bun install --frozen-lockfile
 bun run build --filter=@foundry.sh/marbles
 cd apps/marbles
-bun pm pack --ignore-scripts --filename /tmp/foundry.sh-marbles-0.0.2.tgz
+bun pm pack --ignore-scripts --filename /tmp/foundry.sh-marbles.tgz
 ```
 
 Distribute that archive for [standalone installation](/marbles/get-started/installation).
@@ -77,8 +77,8 @@ installed *from* elsewhere and are managed by the CLI, not by hand.
 
 Blume and its configuration live in the `apps/documentation/` package. Marbles
 pages live in `apps/documentation/marbles`; `blume.config.ts` selects the published content
-and `marbles/meta.ts` orders it. Marbles, Spyglass, and Prompts are header tabs,
-each scoped to its own folder. The home page is the custom `pages/index.astro`, rendered
+and `marbles/meta.ts` orders it. `Marbles`, `Prompts`, and `Research` (a dropdown
+containing Overview, Works, and Spyglass) are header tabs, each scoped to its own folder. The home page is the custom `pages/index.astro`, rendered
 without a sidebar; its links are not covered by `docs:check`, so confirm them
 against the built site.
 

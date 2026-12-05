@@ -156,6 +156,11 @@ nav a {
   font-size: 13px;
   text-decoration: none;
 }
+nav a[aria-current="page"] {
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+}
 .docs-link {
   margin-left: 20px;
 }
@@ -253,8 +258,28 @@ nav a {
 }
 .marbles-snippet-panel {
   overflow: hidden;
+  color: var(--code-text);
   background: var(--code-surface);
   border-radius: 4px;
+}
+.marbles-snippet-header {
+  display: flex;
+  align-items: center;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--code-raised);
+}
+.marbles-snippet-code {
+  padding: 16px 18px 18px;
+  margin: 0;
+  overflow-x: auto;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.7;
+  tab-size: 2;
+  background-color: var(--code-surface) !important;
+}
+.marbles-snippet-code code {
+  font-family: inherit;
 }
 .hero-figure {
   min-width: 0;
@@ -830,6 +855,10 @@ h1 {
   font-size: 14px;
   color: var(--code-text);
 }
+.closing-content p code {
+  font-family: var(--mono);
+  font-size: 0.92em;
+}
 .closing-content .button {
   margin-top: 25px;
   color: var(--ink);
@@ -890,6 +919,8 @@ h1 {
   color: var(--muted);
 }
 .site-footer nav {
+  flex-wrap: wrap;
+  gap: 8px 24px;
   margin-left: auto;
 }
 .site-footer nav a {
