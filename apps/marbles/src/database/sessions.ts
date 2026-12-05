@@ -40,16 +40,14 @@ export class DatabaseSessionStore implements ListedSessionStore {
     const changes = options.changes ?? new ChangeRecorder(scope);
     this.#database = database;
     this.#scope = scope;
-    this.#store = changes.causing(
-      new SqliteSessionStore({
-        database,
-        onCommit: async (transaction, write) => {
-          await raiseRevisions(transaction, scope, write);
-          await changes.record(transaction, SESSIONS_KEY, write.events);
-        },
-        scope,
-      })
-    );
+    this.#store = new SqliteSessionStore({
+      database,
+      onCommit: async (transaction, write) => {
+        await raiseRevisions(transaction, scope, write);
+        await changes.record(transaction, SESSIONS_KEY, write.events);
+      },
+      scope,
+    });
   }
 
   commit(write: SessionStoreWrite): Promise<void> {

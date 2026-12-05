@@ -32,6 +32,14 @@ export function workspaceAt(
   return { dir: join(state, id), id, root };
 }
 
+export function realPathOf(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
 export function insideState(state: string, id: string): boolean {
   const dir = join(state, id);
   const stat = lstatSync(dir, { throwIfNoEntry: false });

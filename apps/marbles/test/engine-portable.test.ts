@@ -80,7 +80,7 @@ describe("portable Engine execution", () => {
         outputSink,
         print: () => undefined,
         readFeedMedia: async () => new Uint8Array(),
-        records: new MemoryWorkspaceRecords(),
+        records: new MemoryWorkspaceRecords({ scope: "ws-portable" }),
         root: "/virtual/workspace",
         sessions: new MemorySessionStore(),
         skills: skillsSpy,

@@ -1,69 +1,57 @@
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { ChangeRecorder } from "~/database/changes";
 import type { MarblesDatabase } from "~/database/open";
 import { initializeDatabase } from "~/database/open";
-import { marblesChanges } from "~/database/tables";
+import { marblesDeliveries } from "~/database/tables";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { stateDatabase } from "~/layout";
-import { causingRun } from "~/lib/events/records";
+import type { DeliveryRecord } from "~/lib/events/store";
 
 export interface TestMachine {
-  changes(state: string, source?: string): Promise<readonly RecordedChange[]>;
   close(): void;
   readonly database: MarblesDatabase;
+  deliveries(
+    state: string,
+    source?: string
+  ): Promise<readonly DeliveryRecord[]>;
   records(state: string): DatabaseWorkspaceRecords;
   readonly root: string;
   workspace(): string;
 }
 
-interface RecordedChange {
-  readonly id: string;
-  readonly payload: { readonly type: string } & Record<string, unknown>;
-  readonly position: number;
-  readonly runId: string | null;
-  readonly source: string;
-  readonly type: string;
-}
-
 export async function testMachine(): Promise<TestMachine> {
   const root = mkdtempSync(join(tmpdir(), "marbles-machine-"));
   const database = await initializeDatabase(stateDatabase(root));
-  const changes = async (
+  const deliveries = async (
     state: string,
     source?: string
-  ): Promise<RecordedChange[]> => {
+  ): Promise<DeliveryRecord[]> => {
+    const scope = basename(state);
     const rows = await database.database
-      .select()
-      .from(marblesChanges)
+      .select({ record: marblesDeliveries.record })
+      .from(marblesDeliveries)
       .where(
         and(
-          eq(marblesChanges.scope, basename(state)),
-          source === undefined ? undefined : eq(marblesChanges.source, source)
+          sql`exists (select 1 from json_each(${marblesDeliveries.record}, '$.receivers') where value = ${scope})`,
+          source === undefined
+            ? undefined
+            : eq(marblesDeliveries.source, source)
         )
       )
-      .orderBy(asc(marblesChanges.position));
-    return rows.map((row) => ({
-      id: row.id,
-      payload: row.payload as RecordedChange["payload"],
-      position: row.position,
-      runId: row.runId,
-      source: row.source,
-      type: row.type,
-    }));
+      .orderBy(asc(marblesDeliveries.recordedAt), asc(sql`rowid`));
+    return rows.map((row) => row.record as DeliveryRecord);
   };
   return {
-    changes,
     close: () => database.close(),
     database,
+    deliveries,
     records: (state) =>
       new DatabaseWorkspaceRecords({
-        changes: new ChangeRecorder(basename(state), {
-          causingRun: () => causingRun() ?? undefined,
-        }),
+        changes: new ChangeRecorder(basename(state)),
         database: database.database,
         liveness: NODE_OWNER_LIVENESS,
         scope: basename(state),

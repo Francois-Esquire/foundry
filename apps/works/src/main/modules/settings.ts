@@ -38,6 +38,12 @@ const recordSchema = z.object({
   values: z.unknown(),
 });
 
+export interface ArtifactLimits {
+  readonly chunkBytes: number;
+  readonly maxFileBytes: number;
+  readonly pageSize: number;
+}
+
 export interface AuthoringTurnLimits {
   readonly deadlineMs: number;
   readonly maxSteps: number;
@@ -147,6 +153,15 @@ export class ModuleSettings {
   async applyQueues(moduleId: string): Promise<void> {
     this.#effective.delete(moduleId);
     await this.#configureQueues(moduleId, await this.effective(moduleId));
+  }
+
+  async artifactLimits(moduleId: string): Promise<ArtifactLimits> {
+    const effective = await this.effective(moduleId);
+    return {
+      chunkBytes: effective["artifacts.chunkBytes"],
+      maxFileBytes: effective["artifacts.maxFileBytes"],
+      pageSize: effective["explorer.pageSize"],
+    };
   }
 
   async authoringLimits(moduleId: string): Promise<AuthoringTurnLimits> {

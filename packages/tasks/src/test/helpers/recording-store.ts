@@ -6,6 +6,10 @@ export class RecordingStore implements TaskStore {
   readonly writes: TaskStoreWrite[] = [];
   readonly #inner = new MemoryTaskStore();
 
+  get scope(): string {
+    return this.#inner.scope;
+  }
+
   children(parentId: Parameters<TaskStore["children"]>[0]) {
     return this.#inner.children(parentId);
   }
@@ -26,8 +30,8 @@ export class RecordingStore implements TaskStore {
     return this.#inner.list(query);
   }
 
-  listDependencies() {
-    return this.#inner.listDependencies();
+  listDependencies(scope?: string) {
+    return this.#inner.listDependencies(scope);
   }
 
   transaction<T>(work: (view: TaskStore) => Promise<T>): Promise<T> {
@@ -38,7 +42,8 @@ export class RecordingStore implements TaskStore {
         dependenciesOf: (ids) => view.dependenciesOf(ids),
         get: (id) => view.get(id),
         list: (query) => view.list(query),
-        listDependencies: () => view.listDependencies(),
+        listDependencies: (scope) => view.listDependencies(scope),
+        scope: view.scope,
       })
     );
   }

@@ -1,33 +1,34 @@
 import { ambient } from "~/lib/async-context";
 import { withinDurableContext } from "~/lib/durable";
-import type { LoggedChange, MoveOutcome, ObserverKey } from "~/lib/events/log";
-import { CHANGE_BATCH } from "~/lib/events/log";
 import type { WorkspaceRecords } from "~/lib/events/records";
-import type { Fact, Handler, Source } from "~/lib/events/source";
+import type {
+  DeliveredEvent,
+  Handler,
+  MarblesEvent,
+  Source,
+} from "~/lib/events/source";
 import { sourceKey } from "~/lib/events/source";
+import type {
+  ClaimResult,
+  DeliveryTarget,
+  ObserverKey,
+  OutcomeInput,
+} from "~/lib/events/store";
 import type { ExecutionContext } from "~/lib/runs/context";
 import { inContext } from "~/lib/runs/context";
 import { current } from "~/lib/runs/scope";
 
 export const DELIVERY_POLL_MS = 1000;
 
-const CHANGE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
-
-const COMPACTION_EVERY_MS = 10 * 60 * 1000;
-
+const FAILED_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const PRUNE_EVERY_MS = 10 * 60 * 1000;
 const HANDLER_TIMEOUT_MS = 5 * 60 * 1000;
-
 const STOP_GRACE_MS = 10 * 1000;
-
 const LONGEST_RETRY_MS = 5 * 60 * 1000;
 const FIRST_RETRY_MS = 1000;
 
-export function retryDelay(failures: number): number {
-  return Math.min(
-    FIRST_RETRY_MS * 2 ** Math.max(0, failures - 1),
-    LONGEST_RETRY_MS
-  );
-}
+export const retryDelay = (failures: number): number =>
+  Math.min(FIRST_RETRY_MS * 2 ** Math.max(0, failures - 1), LONGEST_RETRY_MS);
 
 export interface DeliveryClock {
   after(ms: number): { readonly done: Promise<void>; cancel(): void };
@@ -37,98 +38,106 @@ export interface DeliveryClock {
 
 const WALL_CLOCK: DeliveryClock = {
   after(ms) {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const done = new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, ms);
-      timer.unref?.();
+    let id: ReturnType<typeof setTimeout> | undefined;
+    const done = new Promise<void>((r) => {
+      id = setTimeout(r, ms);
+      id.unref?.();
     });
-    return { cancel: () => clearTimeout(timer), done };
+    return { cancel: () => clearTimeout(id), done };
   },
   every(ms, tick) {
-    const timer = setInterval(tick, ms);
-    timer.unref?.();
-    return { cancel: () => clearInterval(timer) };
+    const id = setInterval(tick, ms);
+    id.unref?.();
+    return { cancel: () => clearInterval(id) };
   },
   now: () => Date.now(),
 };
 
 export interface ObserveOptions {
+  readonly concurrency?: number | undefined;
   readonly name: string;
+  readonly retries?: number | undefined;
   readonly timeout?: number | undefined;
   readonly types?: readonly string[];
 }
 
-interface Observer {
-  call: { readonly since: number; readonly settled: Promise<void> } | undefined;
-  failures: number;
-  readonly handler: Handler<unknown>;
-  readonly key: ObserverKey;
-  lane: Promise<void> | undefined;
-  position: number;
-  retryAt: number | null;
-  readonly timeout: number;
-  readonly types: readonly string[] | undefined;
-}
-
 export interface DeliveryOptions {
   readonly clock?: DeliveryClock;
-  readonly compactionStep?: number | undefined;
   readonly context?: ExecutionContext;
   readonly handlerTimeout?: number | undefined;
+  readonly parentScope?:
+    | (() => string | undefined | Promise<string | undefined>)
+    | undefined;
   readonly print: (line: string) => void;
   readonly records: WorkspaceRecords;
   readonly retention?: number | undefined;
   readonly stopGrace?: number | undefined;
 }
 
+type ClaimedItem = Extract<ClaimResult, { readonly kind: "claimed" }>;
 type Outcome =
-  | { readonly kind: "completed" }
-  | { readonly error: unknown; readonly kind: "threw" }
-  | { readonly kind: "timed out" }
-  | { readonly kind: "abandoned" };
+  | { readonly kind: "completed" | "abandoned" }
+  | { readonly kind: "failed"; readonly message: string };
+
+interface Observer {
+  busy: boolean;
+  readonly concurrency: number;
+  dirty: boolean;
+  readonly handler: Handler<unknown>;
+  readonly inFlight: Set<Promise<void>>;
+  readonly key: ObserverKey;
+  loop: Promise<void> | undefined;
+  readonly retries: number;
+  readonly timeout: number;
+  readonly types: readonly string[] | null;
+  wakeWaiter: (() => void) | undefined;
+}
+
+interface PendingOutcome {
+  readonly generation: number;
+  readonly key: ObserverKey;
+  readonly now: number;
+  readonly observer: Observer;
+  readonly outcome: OutcomeInput;
+  readonly target: DeliveryTarget;
+}
 
 export class Delivery {
   readonly #observers: Observer[] = [];
   readonly #context: ExecutionContext | undefined;
   readonly #records: WorkspaceRecords;
+  readonly #parentScope: DeliveryOptions["parentScope"];
   readonly #print: (line: string) => void;
   readonly #clock: DeliveryClock;
   readonly #retention: number;
-  readonly #compactionStep: number | undefined;
   readonly #handlerTimeout: number;
   readonly #stopGrace: number;
-  #claimed = false;
-  #claiming: Promise<void> | undefined;
-  #phase:
-    | "new"
-    | "starting"
-    | "waiting"
-    | "running"
-    | "compacting"
-    | "stopped" = "new";
-  #pass: Promise<void> | undefined;
-  #again = false;
-  readonly #abandon = new Set<() => void>();
-  readonly #stopped: { gaveUp: boolean } = { gaveUp: false };
-  #timer: { cancel(): void } | undefined;
-  #compactTimer: { cancel(): void } | undefined;
-  #compacting: Promise<void> | undefined;
-  #compactionProblem: string | undefined;
-  #problem: string | undefined;
+  readonly #stop = new AbortController();
+  readonly #idleWaiters = new Set<() => void>();
+  readonly #problems = new Map<string, string>();
+  readonly #pendingOutcomes: PendingOutcome[] = [];
   readonly #built = ambient.snapshot();
+  #claimed = false as boolean;
+  #claiming: Promise<void> | undefined;
+  #flushingOutcomes: Promise<void> | undefined;
+  #generation = 0;
+  #phase: "new" | "starting" | "waiting" | "running" | "stopped" = "new";
+  #timer: { cancel(): void } | undefined;
+  #pruneTimer: { cancel(): void } | undefined;
+  #pruning: Promise<void> | undefined;
 
   constructor(options: DeliveryOptions) {
     this.#records = options.records;
+    this.#parentScope = options.parentScope;
     this.#print = options.print;
     this.#context = options.context;
     this.#clock = options.clock ?? WALL_CLOCK;
-    this.#retention = options.retention ?? CHANGE_RETENTION_MS;
-    this.#compactionStep = options.compactionStep;
+    this.#retention = options.retention ?? FAILED_RETENTION_MS;
     this.#handlerTimeout = options.handlerTimeout ?? HANDLER_TIMEOUT_MS;
     this.#stopGrace = options.stopGrace ?? STOP_GRACE_MS;
   }
 
-  observe<T extends Fact>(
+  observe<T extends MarblesEvent>(
     source: Source<T>,
     handler: Handler<T>,
     options: ObserveOptions
@@ -137,37 +146,26 @@ export class Delivery {
     if (key === undefined) {
       throw new TypeError("observe: the source is not something Marbles emits");
     }
-    const name = options.name.trim();
-    if (name === "") {
-      throw new TypeError("observe: an observer's name cannot be blank");
-    }
+    const name = validateOptions(options);
     if (
-      options.timeout !== undefined &&
-      !(Number.isFinite(options.timeout) && options.timeout > 0)
-    ) {
-      throw new TypeError(
-        "observe: an observer's timeout is a number of ms above 0"
-      );
-    }
-    if (
-      this.#observers.some(
-        (observer) => observer.key.source === key && observer.key.name === name
-      )
+      this.#observers.some((o) => o.key.source === key && o.key.name === name)
     ) {
       throw new Error(
         `observe: an observer of ${key} named "${name}" is already declared in this workspace; give each its own name`
       );
     }
     this.#observers.push({
-      call: undefined,
-      failures: 0,
+      busy: false,
+      concurrency: options.concurrency ?? 1,
+      dirty: false,
       handler: handler as Handler<unknown>,
+      inFlight: new Set(),
       key: { name, source: key },
-      lane: undefined,
-      position: 0,
-      retryAt: null,
+      loop: undefined,
+      retries: options.retries ?? 1,
       timeout: options.timeout ?? this.#handlerTimeout,
-      types: options.types === undefined ? undefined : [...options.types],
+      types: options.types === undefined ? null : [...options.types],
+      wakeWaiter: undefined,
     });
   }
 
@@ -176,500 +174,661 @@ export class Delivery {
       return;
     }
     if (this.#observers.length === 0) {
-      this.#phase = "compacting";
-      this.#compactEvery();
+      this.#phase = "starting";
+      const cleared = await this.#clearRemovedObservers();
+      if (this.#phase !== "starting") {
+        return;
+      }
+      if (cleared) {
+        this.#phase = "running";
+        this.#pruneEvery();
+      } else {
+        this.#phase = "waiting";
+        this.#pruneEvery();
+        this.#timer = this.#clock.every(DELIVERY_POLL_MS, () => this.#tick());
+      }
       return;
     }
     this.#phase = "starting";
-    await this.#declare();
-    if (this.#phase === "starting") {
-      this.#compactEvery();
-    }
-    const holder = await this.#claim();
+    const holder = await this.#takeControl("starting");
     if (this.#phase !== "starting") {
-      await this.#release();
       return;
     }
-    if (holder !== undefined) {
+    if (holder === undefined) {
+      this.#phase = "running";
+      this.#startConsumers();
+    } else {
       this.#print(
         `[observe] not delivering here: the changes of this workspace are delivered by ${holder}; delivering here once it stops`
       );
       this.#phase = "waiting";
-      this.#tickEvery();
-      return;
     }
-    try {
-      await this.#takeOver();
-    } catch (error) {
-      await this.#release();
-      throw error;
-    }
-    if (this.#phase !== "starting") {
-      await this.#release();
-      return;
-    }
-    this.#phase = "running";
-    this.#tickEvery();
-    this.wake();
+    this.#pruneEvery();
+    this.#timer = this.#clock.every(DELIVERY_POLL_MS, () => this.#tick());
   }
 
   wake(): void {
     if (this.#phase !== "running") {
       return;
     }
-    if (this.#pass !== undefined) {
-      this.#again = true;
-      return;
+    for (const o of this.#observers) {
+      if (o.loop === undefined) {
+        continue;
+      }
+      o.dirty = true;
+      notifyObserver(o);
     }
-    this.#again = false;
-    this.#pass = this.#built(() =>
-      current.exit(() => {
-        const context = this.#context;
-        return context === undefined
-          ? this.#run()
-          : inContext(context, () => this.#run());
-      })
-    );
   }
 
   async idle(): Promise<void> {
-    for (;;) {
-      const running = [
-        this.#pass,
-        this.#compacting,
-        ...this.#observers.map((observer) => observer.lane),
-      ].filter((work) => work !== undefined);
-      if (running.length === 0) {
-        return;
-      }
-      await Promise.allSettled(running);
+    await Promise.resolve();
+    while (!this.#isIdle()) {
+      await new Promise<void>((r) => this.#idleWaiters.add(r));
+      await Promise.resolve();
     }
   }
 
   async stop(options: { readonly grace?: number } = {}): Promise<void> {
     this.#phase = "stopped";
     this.#timer?.cancel();
+    this.#pruneTimer?.cancel();
     this.#timer = undefined;
-    this.#compactTimer?.cancel();
-    this.#compactTimer = undefined;
+    this.#pruneTimer = undefined;
+    const grace = options.grace ?? this.#stopGrace;
+    if (grace <= 0) {
+      this.#stop.abort(new Error("delivery stopped"));
+    }
+    this.#wakeAll();
     try {
-      await this.#pass;
       await this.#claiming;
-      await this.#compacting;
-      await this.#lanesWithin(options.grace ?? this.#stopGrace);
-    } finally {
-      this.#stopped.gaveUp = true;
-      for (const abandon of this.#abandon) {
-        abandon();
+      await this.#pruning;
+      await this.#flushingOutcomes;
+      await Promise.allSettled(
+        this.#observers.flatMap((o) => (o.loop === undefined ? [] : [o.loop]))
+      );
+      const active = this.#observers.flatMap((o) => [...o.inFlight]);
+      if (grace > 0 && active.length > 0) {
+        const waiting = this.#clock.after(grace);
+        await Promise.race([Promise.allSettled(active), waiting.done]);
+        waiting.cancel();
       }
+      if (grace > 0) {
+        await this.#flushPendingOutcomes();
+      }
+    } finally {
+      if (!this.#stop.signal.aborted) {
+        this.#stop.abort(new Error("delivery stopped"));
+      }
+      this.#wakeAll();
+      await Promise.allSettled(
+        this.#observers.flatMap((o) => (o.loop === undefined ? [] : [o.loop]))
+      );
+      await this.#release();
+      this.#notifyIdle();
+    }
+  }
+
+  #wakeAll(): void {
+    for (const o of this.#observers) {
+      notifyObserver(o);
+    }
+  }
+
+  #isIdle(): boolean {
+    return (
+      this.#claiming === undefined &&
+      this.#flushingOutcomes === undefined &&
+      this.#pruning === undefined &&
+      this.#observers.every(
+        (o) => !(o.busy || o.dirty) && o.inFlight.size === 0
+      )
+    );
+  }
+
+  #notifyIdle(): void {
+    if (!this.#isIdle()) {
+      return;
+    }
+    for (const resolve of this.#idleWaiters) {
+      resolve();
+    }
+    this.#idleWaiters.clear();
+  }
+
+  #startConsumers(): void {
+    const generation = this.#generation;
+    for (const o of this.#observers) {
+      o.busy = true;
+      o.loop = this.#built(() =>
+        current.exit(() =>
+          this.#context === undefined
+            ? this.#consume(o, generation)
+            : inContext(this.#context, () => this.#consume(o, generation))
+        )
+      );
+    }
+  }
+
+  async *#eventsFor(
+    o: Observer,
+    generation: number
+  ): AsyncGenerator<ClaimedItem> {
+    while (this.#phase === "running" && generation === this.#generation) {
+      o.busy = true;
+      o.dirty = false;
+      if (o.inFlight.size >= o.concurrency) {
+        await this.#wait(o, null);
+        continue;
+      }
+      let claimed: ClaimResult;
+      try {
+        claimed = await this.#records.deliveries.claimNext(
+          o.key,
+          this.#clock.now()
+        );
+        this.#problems.delete("poll");
+      } catch (error) {
+        this.#report("poll", `[observe] ${String(error)}`);
+        await this.#park(o, null);
+        continue;
+      }
+      if (claimed.kind === "unclaimed") {
+        this.#dropped(o, "claiming its next event");
+        return;
+      }
+      if (claimed.kind === "claimed") {
+        if (
+          this.#phase !== "running" ||
+          this.#stop.signal.aborted ||
+          generation !== this.#generation
+        ) {
+          await this.#unclaim(o, claimed, generation);
+          return;
+        }
+        yield claimed;
+        continue;
+      }
+      if (!o.dirty) {
+        await this.#park(o, claimed.nextRetryAt);
+      }
+    }
+  }
+
+  async #park(o: Observer, nextRetryAt: number | null): Promise<void> {
+    o.busy = false;
+    this.#notifyIdle();
+    await this.#wait(o, nextRetryAt);
+  }
+
+  async #consume(o: Observer, generation: number): Promise<void> {
+    try {
+      for await (const item of this.#eventsFor(o, generation)) {
+        if (
+          this.#phase !== "running" ||
+          this.#stop.signal.aborted ||
+          generation !== this.#generation
+        ) {
+          await this.#unclaim(o, item, generation);
+          break;
+        }
+        const task = this.#handle(o, item, generation).finally(() => {
+          o.inFlight.delete(task);
+          o.dirty =
+            this.#phase === "running" && generation === this.#generation;
+          notifyObserver(o);
+          this.#notifyIdle();
+        });
+        o.inFlight.add(task);
+      }
+    } finally {
+      o.busy = false;
+      o.dirty = false;
+      o.loop = undefined;
+      this.#notifyIdle();
+    }
+  }
+
+  async #wait(o: Observer, nextRetryAt: number | null): Promise<void> {
+    if (this.#phase !== "running" || o.dirty) {
+      return;
+    }
+    const { promise: woken, resolve } = Promise.withResolvers<void>();
+    o.wakeWaiter = resolve;
+    const retry =
+      nextRetryAt === null
+        ? undefined
+        : this.#clock.after(Math.max(0, nextRetryAt - this.#clock.now()));
+    retry?.done.then(() => {
+      if (this.#phase === "running") {
+        o.busy = true;
+      }
+      resolve();
+    });
+    await woken;
+    retry?.cancel();
+    if (o.wakeWaiter === resolve) {
+      o.wakeWaiter = undefined;
+    }
+  }
+
+  async #unclaim(
+    o: Observer,
+    item: ClaimedItem,
+    generation: number
+  ): Promise<void> {
+    if (!this.#claimed || generation !== this.#generation) {
+      return;
+    }
+    try {
+      const released = await this.#records.deliveries.releaseClaim(
+        o.key,
+        { id: item.id, scope: item.scope },
+        item.attempts,
+        this.#clock.now()
+      );
+      if (!released) {
+        this.#dropped(o, "releasing an unrun event");
+      }
+    } catch (error) {
+      this.#report("poll", `[observe] ${String(error)}`);
+    }
+  }
+
+  async #handle(
+    o: Observer,
+    item: ClaimedItem,
+    generation: number
+  ): Promise<void> {
+    const outcome = await this.#call(o, item, generation);
+    if (
+      outcome.kind === "abandoned" ||
+      this.#stop.signal.aborted ||
+      generation !== this.#generation
+    ) {
+      return;
+    }
+    const now = this.#clock.now();
+    const input = this.#outcomeInput(o, item, outcome, now);
+    const target: DeliveryTarget = { id: item.id, scope: item.scope };
+    try {
+      const saved = await this.#records.deliveries.recordOutcome(
+        o.key,
+        target,
+        input,
+        now
+      );
+      if (!saved) {
+        this.#dropped(o, "recording its outcome");
+      }
+    } catch (error) {
+      this.#report("poll", `[observe] ${String(error)}`);
+      if (this.#claimed && generation === this.#generation) {
+        this.#pendingOutcomes.push({
+          generation,
+          key: o.key,
+          now,
+          observer: o,
+          outcome: input,
+          target,
+        });
+      }
+    }
+  }
+
+  async #flushPendingOutcomes(): Promise<void> {
+    while (this.#claimed && this.#pendingOutcomes.length > 0) {
+      const [next] = this.#pendingOutcomes;
+      if (next === undefined) {
+        break;
+      }
+      if (next.generation !== this.#generation) {
+        this.#pendingOutcomes.shift();
+        continue;
+      }
+      try {
+        const saved = await this.#records.deliveries.recordOutcome(
+          next.key,
+          next.target,
+          next.outcome,
+          next.now
+        );
+        if (!saved) {
+          this.#dropped(next.observer, "recording its outcome");
+          return;
+        }
+        this.#pendingOutcomes.shift();
+        this.#problems.delete("poll");
+        if (next.outcome.kind === "retry" && this.#phase === "running") {
+          next.observer.dirty = true;
+          notifyObserver(next.observer);
+        }
+      } catch (error) {
+        this.#report("poll", `[observe] ${String(error)}`);
+        return;
+      }
+    }
+  }
+
+  #outcomeInput(
+    o: Observer,
+    item: ClaimedItem,
+    outcome: Outcome,
+    now: number
+  ): OutcomeInput {
+    if (outcome.kind !== "failed") {
+      return { kind: "succeeded" };
+    }
+    const max = 1 + o.retries;
+    const head = `[observe] ${o.key.name} (${o.key.source}) failed on ${item.event.type} ${item.id} (attempt ${String(item.attempts)} of ${String(max)}`;
+    if (item.attempts < max) {
+      const delay = retryDelay(item.attempts);
+      this.#print(
+        `${head}; trying again in ${seconds(delay)}): ${outcome.message}`
+      );
+      return { error: outcome.message, kind: "retry", retryAt: now + delay };
+    }
+    this.#print(`${head}; giving up): ${outcome.message}`);
+    return { error: outcome.message, failedAt: now, kind: "failed" };
+  }
+
+  async #propagate(
+    o: Observer,
+    item: ClaimedItem,
+    signal: AbortSignal,
+    generation: number
+  ): Promise<void> {
+    if (signal.aborted || generation !== this.#generation) {
+      return;
+    }
+    const target = await this.#parentScope?.();
+    if (
+      target === undefined ||
+      signal.aborted ||
+      generation !== this.#generation
+    ) {
+      return;
+    }
+    const saved = await this.#records.deliveries.addReceiver(
+      { id: item.id, scope: item.scope },
+      target,
+      this.#clock.now()
+    );
+    if (!saved && generation === this.#generation) {
+      this.#dropped(o, "propagating an event");
+    }
+  }
+
+  async #call(
+    o: Observer,
+    item: ClaimedItem,
+    generation: number
+  ): Promise<Outcome> {
+    if (this.#stop.signal.aborted || generation !== this.#generation) {
+      return { kind: "abandoned" };
+    }
+    const timeout = new AbortController();
+    const signal = AbortSignal.any([timeout.signal, this.#stop.signal]);
+    let finished = false as boolean;
+    let propagating: Promise<void> | undefined;
+    const propagate = (): Promise<void> => {
+      if (finished || signal.aborted || generation !== this.#generation) {
+        return Promise.resolve();
+      }
+      if (propagating === undefined) {
+        propagating = this.#propagate(o, item, signal, generation);
+        propagating.catch(() => undefined);
+      }
+      return propagating;
+    };
+    const ev: DeliveredEvent = {
+      ...structuredClone(item.event),
+      propagate,
+      signal,
+    };
+    const finishPropagating = async (): Promise<void> => {
+      finished = true;
+      if (propagating !== undefined) {
+        await propagating.catch((e: unknown) => {
+          this.#report("poll", `[observe] ${String(e)}`);
+        });
+      }
+    };
+    const settled: Promise<Outcome> = Promise.resolve()
+      .then(() =>
+        withinDurableContext(["observer", o.key.source, o.key.name], () =>
+          o.handler(ev)
+        )
+      )
+      .then(
+        async (): Promise<Outcome> => {
+          await finishPropagating();
+          return { kind: "completed" };
+        },
+        async (e: unknown): Promise<Outcome> => {
+          await finishPropagating();
+          return {
+            kind: "failed",
+            message: e instanceof Error ? e.message : String(e),
+          };
+        }
+      );
+    const limit = this.#clock.after(o.timeout);
+    const { promise: stopped, resolve: stop } =
+      Promise.withResolvers<Outcome>();
+    const onStop = () => stop({ kind: "abandoned" });
+    this.#stop.signal.addEventListener("abort", onStop, { once: true });
+    const outcome = await Promise.race([
+      settled,
+      stopped,
+      limit.done.then((): Outcome => {
+        const message = `the handler did not finish within ${seconds(o.timeout)}`;
+        timeout.abort(new Error(message));
+        return { kind: "failed", message };
+      }),
+    ]);
+    finished = true;
+    this.#stop.signal.removeEventListener("abort", onStop);
+    limit.cancel();
+    if (timeout.signal.aborted) {
+      settled.catch(() => undefined);
+      return outcome;
+    }
+    return this.#stop.signal.aborted ? { kind: "abandoned" } : outcome;
+  }
+
+  #dropped(o: Observer, what: string): void {
+    this.#print(
+      `[observe] ${o.key.name} (${o.key.source}): not ${what}: this engine no longer delivers this workspace's changes`
+    );
+    this.#claimed = false;
+    this.#generation += 1;
+    this.#pendingOutcomes.length = 0;
+    if (this.#phase === "running") {
+      this.#phase = "waiting";
+      for (const observer of this.#observers) {
+        observer.dirty = false;
+      }
+      this.#wakeAll();
+    }
+  }
+
+  async #clearRemovedObservers(): Promise<boolean> {
+    const holder = await this.#records.claimDelivery();
+    if (holder !== undefined) {
+      return false;
+    }
+    this.#claimed = true;
+    try {
+      if (this.#phase === "starting" || this.#phase === "waiting") {
+        await this.#records.deliveries.syncObservers([], this.#clock.now());
+        return true;
+      }
+      return false;
+    } finally {
       await this.#release();
     }
   }
 
-  async #lanesWithin(grace: number): Promise<void> {
-    const lanes = this.#observers
-      .map((observer) => observer.lane)
-      .filter((lane) => lane !== undefined);
-    if (lanes.length === 0 || grace <= 0) {
-      return;
+  async #takeControl(
+    expect: "starting" | "waiting"
+  ): Promise<string | undefined> {
+    const holder = await this.#records.claimDelivery();
+    if (holder !== undefined) {
+      return holder;
     }
-    const waiting = this.#clock.after(grace);
-    await Promise.race([Promise.allSettled(lanes), waiting.done]);
-    waiting.cancel();
-  }
-
-  async #declare(): Promise<void> {
-    for (const observer of this.#observers) {
-      await this.#declareOne(observer);
-    }
-  }
-
-  async #declareOne(observer: Observer): Promise<void> {
-    const state = await this.#records.log.declare(
-      observer.key,
-      this.#clock.now()
-    );
-    observer.position = state.position;
-    observer.failures = state.failures;
-    observer.retryAt = state.retryAt;
-  }
-
-  async #takeOver(): Promise<void> {
-    for (const observer of this.#observers) {
-      if (!(await this.#records.log.unstick(observer.key))) {
-        this.#dropped(observer, "clearing what a gone deliverer left stuck");
+    this.#claimed = true;
+    let ok = false;
+    try {
+      if (this.#phase === expect) {
+        const now = this.#clock.now();
+        await this.#records.deliveries
+          .pruneFailed(now - this.#retention, now)
+          .catch((e: unknown) => {
+            this.#report("prune", `[observe] cleanup: ${String(e)}`);
+          });
+        if (this.#phase === expect) {
+          await this.#records.deliveries.syncObservers(
+            this.#observers.map((o) => ({ ...o.key, types: o.types })),
+            now
+          );
+          ok = this.#phase === expect;
+          if (ok) {
+            this.#generation += 1;
+          }
+        }
+      }
+    } finally {
+      if (!ok) {
+        await this.#release();
       }
     }
-  }
-
-  #dropped(observer: Observer, what: string): void {
-    this.#print(
-      `[observe] ${describe(observer.key)}: not ${what}: this engine no longer delivers this workspace's changes`
-    );
-  }
-
-  async #claim(): Promise<string | undefined> {
-    const holder = await this.#records.claimDelivery();
-    if (holder === undefined) {
-      this.#claimed = true;
-    }
-    return holder;
+    return undefined;
   }
 
   async #release(): Promise<void> {
-    // biome-ignore lint/suspicious/noUnnecessaryConditions: Biome narrows the field to its initial value; a claim sets it.
     if (this.#claimed) {
       await this.#records.releaseDelivery();
       this.#claimed = false;
     }
   }
 
-  #tickEvery(): void {
-    this.#timer = this.#clock.every(DELIVERY_POLL_MS, () => {
-      this.#tick();
-    });
-  }
-
   #tick(): void {
     if (this.#phase === "running") {
-      this.wake();
-      return;
+      if (
+        this.#pendingOutcomes.length > 0 &&
+        this.#flushingOutcomes === undefined
+      ) {
+        this.#flushingOutcomes = this.#flushPendingOutcomes().finally(() => {
+          this.#flushingOutcomes = undefined;
+          this.wake();
+          this.#notifyIdle();
+        });
+      } else {
+        this.wake();
+      }
+    } else if (this.#phase === "waiting" && this.#claiming === undefined) {
+      this.#claiming = this.#claimWaiting().finally(() => {
+        this.#claiming = undefined;
+        this.#notifyIdle();
+      });
     }
-    if (this.#phase !== "waiting" || this.#claiming !== undefined) {
-      return;
-    }
-    this.#claiming = this.#claimWaiting().finally(() => {
-      this.#claiming = undefined;
-    });
   }
 
   async #claimWaiting(): Promise<void> {
-    let holder: string | undefined;
+    if (this.#observers.length === 0) {
+      try {
+        const cleared = await this.#clearRemovedObservers();
+        if (cleared && this.#phase === "waiting") {
+          this.#phase = "running";
+          this.#timer?.cancel();
+          this.#timer = undefined;
+        }
+      } catch (error) {
+        this.#report("poll", `[observe] ${String(error)}`);
+      }
+      return;
+    }
     try {
-      holder = await this.#claim();
-      if (holder !== undefined) {
+      if ((await this.#takeControl("waiting")) !== undefined) {
         return;
       }
-      await this.#declare();
-      await this.#takeOver();
     } catch (error) {
-      this.#report(error);
+      this.#report("poll", `[observe] ${String(error)}`);
       return;
     }
-    if (this.#phase !== "waiting") {
-      return;
+    await Promise.allSettled(
+      this.#observers.flatMap((o) => (o.loop === undefined ? [] : [o.loop]))
+    );
+    if (this.#phase === "waiting") {
+      this.#print(
+        "[observe] delivering here: the engine that delivered let go"
+      );
+      this.#phase = "running";
+      this.#startConsumers();
     }
-    this.#print("[observe] delivering here: the engine that delivered let go");
-    this.#phase = "running";
-    this.wake();
   }
 
-  #takeAgain(): boolean {
-    const again = this.#again;
-    this.#again = false;
-    return again;
+  #pruneEvery(): void {
+    const ms = Math.min(
+      PRUNE_EVERY_MS,
+      Math.max(1, Math.floor(this.#retention / 2))
+    );
+    const run = () => {
+      if (this.#pruning !== undefined || this.#phase === "stopped") {
+        return;
+      }
+      const now = this.#clock.now();
+      this.#pruning = this.#built(() =>
+        current.exit(() =>
+          this.#records.deliveries.pruneFailed(now - this.#retention, now).then(
+            () => {
+              this.#problems.delete("prune");
+            },
+            (e: unknown) => {
+              this.#report("prune", `[observe] cleanup: ${String(e)}`);
+            }
+          )
+        )
+      ).finally(() => {
+        this.#pruning = undefined;
+        this.#notifyIdle();
+      });
+    };
+    this.#pruneTimer = this.#clock.every(ms, run);
+    run();
   }
 
-  #report(error: unknown): void {
-    const line = `[observe] ${String(error)}`;
-    if (line !== this.#problem) {
-      this.#problem = line;
+  #report(slot: string, line: string): void {
+    if (this.#problems.get(slot) !== line) {
+      this.#problems.set(slot, line);
       this.#print(line);
     }
   }
-
-  async #run(): Promise<void> {
-    try {
-      do {
-        try {
-          await this.#startDue();
-          this.#problem = undefined;
-        } catch (error) {
-          this.#report(error);
-        }
-      } while (this.#takeAgain() && this.#phase === "running");
-    } finally {
-      this.#pass = undefined;
-    }
-  }
-
-  async #startDue(): Promise<void> {
-    const head = await this.#records.log.head();
-    const now = this.#clock.now();
-    for (const observer of this.#observers) {
-      if (this.#phase !== "running") {
-        return;
-      }
-      if (
-        observer.lane !== undefined ||
-        observer.call !== undefined ||
-        observer.position >= head ||
-        (observer.retryAt !== null && observer.retryAt > now)
-      ) {
-        continue;
-      }
-      observer.lane = this.#lane(observer, head);
-    }
-  }
-
-  async #lane(observer: Observer, head: number): Promise<void> {
-    let caughtUp = false;
-    try {
-      caughtUp = await this.#catchUp(observer, head);
-    } catch (error) {
-      this.#report(error);
-    } finally {
-      observer.lane = undefined;
-    }
-    if (caughtUp) {
-      this.wake();
-    }
-  }
-
-  #compactEvery(): void {
-    const interval = Math.min(
-      COMPACTION_EVERY_MS,
-      Math.max(1, Math.floor(this.#retention / 2))
-    );
-    this.#compactTimer = this.#clock.every(interval, () => {
-      this.#compactSoon();
-    });
-    this.#compactSoon();
-  }
-
-  #compactSoon(): void {
-    if (this.#compacting !== undefined || this.#phase === "stopped") {
-      return;
-    }
-    this.#compacting = this.#built(() =>
-      current.exit(() => this.#compact())
-    ).finally(() => {
-      this.#compacting = undefined;
-    });
-  }
-
-  async #compact(): Promise<void> {
-    try {
-      for (;;) {
-        const now = this.#clock.now();
-        const bound = now - this.#retention;
-        const step = await this.#records.log.compact({
-          before: bound,
-          ...(this.#compactionStep === undefined
-            ? {}
-            : { limit: this.#compactionStep }),
-          now,
-          registered: this.#observers.map((observer) => observer.key),
-          seenSince: bound,
-        });
-        if (step.done || this.#phase === "stopped") {
-          this.#compactionProblem = undefined;
-          return;
-        }
-        await new Promise<void>((resume) => setTimeout(resume, 0));
-      }
-    } catch (error) {
-      const line = `[observe] compaction: ${String(error)}`;
-      if (line !== this.#compactionProblem) {
-        this.#compactionProblem = line;
-        this.#print(line);
-      }
-    }
-  }
-
-  async #catchUp(observer: Observer, head: number): Promise<boolean> {
-    for (;;) {
-      const batch = await this.#records.log.read({
-        after: observer.position,
-        limit: CHANGE_BATCH,
-        source: observer.key.source,
-        ...(observer.types === undefined ? {} : { types: observer.types }),
-      });
-      for (const change of batch) {
-        if (change.position > head) {
-          return (
-            observer.position >= head || (await this.#moveTo(observer, head))
-          );
-        }
-        if (this.#phase !== "running") {
-          return false;
-        }
-        if (!(await this.#hand(observer, change))) {
-          return false;
-        }
-      }
-      if (batch.length < CHANGE_BATCH) {
-        break;
-      }
-    }
-    return observer.position >= head || (await this.#moveTo(observer, head));
-  }
-
-  async #hand(observer: Observer, change: LoggedChange): Promise<boolean> {
-    const outcome = await this.#call(observer, change);
-    switch (outcome.kind) {
-      case "abandoned":
-        return false;
-      case "threw":
-        await this.#failed(
-          observer,
-          change,
-          describeError(outcome.error),
-          null
-        );
-        return false;
-      case "timed out":
-        await this.#failed(
-          observer,
-          change,
-          `the handler did not finish within ${seconds(observer.timeout)}`,
-          observer.call?.since ?? null
-        );
-        return false;
-      default:
-        return await this.#moveTo(observer, change.position, change);
-    }
-  }
-
-  async #call(observer: Observer, change: LoggedChange): Promise<Outcome> {
-    const fact = structuredClone(change.fact);
-    const settled: Promise<Outcome> = Promise.resolve()
-      .then(() =>
-        withinDurableContext(
-          ["observer", observer.key.source, observer.key.name],
-          () => observer.handler(fact)
-        )
-      )
-      .then(
-        () => ({ kind: "completed" }),
-        (error: unknown) => ({ error, kind: "threw" })
-      );
-    observer.call = {
-      settled: settled.then(() => undefined),
-      since: this.#clock.now(),
-    };
-    const limit = this.#clock.after(observer.timeout);
-    const abandoned = Promise.withResolvers<Outcome>();
-    const abandon = () => abandoned.resolve({ kind: "abandoned" });
-    this.#abandon.add(abandon);
-    if (this.#stopped.gaveUp) {
-      abandon();
-    }
-    const outcome = await Promise.race([
-      settled,
-      limit.done.then((): Outcome => ({ kind: "timed out" })),
-      abandoned.promise,
-    ]);
-    this.#abandon.delete(abandon);
-    limit.cancel();
-    if (outcome.kind === "timed out") {
-      settled.then(() => this.#unstuck(observer));
-      return outcome;
-    }
-    observer.call = undefined;
-    return this.#stopped.gaveUp ? { kind: "abandoned" } : outcome;
-  }
-
-  async #unstuck(observer: Observer): Promise<void> {
-    observer.call = undefined;
-    if (this.#stopped.gaveUp) {
-      return;
-    }
-    try {
-      if (!(await this.#records.log.unstick(observer.key))) {
-        this.#dropped(observer, "clearing its stuck mark");
-        return;
-      }
-    } catch (error) {
-      this.#report(error);
-    }
-    this.wake();
-  }
-
-  async #moveTo(
-    observer: Observer,
-    to: number,
-    completed?: LoggedChange
-  ): Promise<boolean> {
-    if (this.#stopped.gaveUp) {
-      return false;
-    }
-    let moved: MoveOutcome;
-    try {
-      moved = await this.#records.log.move(observer.key, {
-        from: observer.position,
-        handed: completed !== undefined,
-        now: this.#clock.now(),
-        to,
-      });
-    } catch (error) {
-      if (completed !== undefined) {
-        this.#print(
-          `[observe] ${describe(observer.key)} completed ${completed.fact.type} ${String(completed.position)}, but that was not saved and it may run again: ${String(error)}`
-        );
-      }
-      return false;
-    }
-    if (moved.kind === "unclaimed") {
-      this.#dropped(observer, "moving its place");
-      return false;
-    }
-    if (moved.kind === "elsewhere") {
-      await this.#declareOne(observer);
-      return false;
-    }
-    if (moved.missed !== null) {
-      this.#print(
-        `[observe] ${describe(observer.key)} missed changes ${String(moved.missed.from)} to ${String(moved.missed.through)}: they were removed before it received them; it goes on after them`
-      );
-    }
-    observer.position = to;
-    observer.failures = 0;
-    observer.retryAt = null;
-    return true;
-  }
-
-  async #failed(
-    observer: Observer,
-    change: LoggedChange,
-    message: string,
-    stuckSince: number | null
-  ): Promise<void> {
-    if (this.#stopped.gaveUp) {
-      return;
-    }
-    const failures = observer.failures + 1;
-    const delay = retryDelay(failures);
-    const now = this.#clock.now();
-    observer.failures = failures;
-    observer.retryAt = now + delay;
-    this.#print(
-      `[observe] ${describe(observer.key)} failed on ${change.fact.type} ${String(change.position)} (failure ${String(failures)}; trying again in ${seconds(delay)}${stuckSince === null ? "" : ", once this call settles"}): ${message}`
-    );
-    try {
-      const written = await this.#records.log.fail(observer.key, {
-        error: message,
-        now,
-        retryAt: observer.retryAt,
-        stuckSince,
-      });
-      if (!written) {
-        this.#dropped(observer, "recording its failure");
-      }
-    } catch (saving) {
-      this.#report(saving);
-    }
-  }
 }
 
-function describe(key: ObserverKey): string {
-  return `${key.name} (${key.source})`;
+function validateOptions(o: ObserveOptions): string {
+  const name = o.name.trim();
+  const bad =
+    (name === "" && "name cannot be blank") ||
+    (o.timeout !== undefined &&
+      !(Number.isFinite(o.timeout) && o.timeout > 0) &&
+      "timeout is a number of ms above 0") ||
+    (o.retries !== undefined &&
+      !(Number.isInteger(o.retries) && o.retries >= 0) &&
+      "retries is an integer of 0 or more") ||
+    (o.concurrency !== undefined &&
+      !(Number.isInteger(o.concurrency) && o.concurrency >= 1) &&
+      "concurrency is an integer of 1 or more");
+  if (bad) {
+    throw new TypeError(`observe: an observer's ${bad}`);
+  }
+  return name;
 }
 
-function describeError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+function notifyObserver(o: Observer): void {
+  const waiter = o.wakeWaiter;
+  o.wakeWaiter = undefined;
+  waiter?.();
 }
 
-function seconds(ms: number): string {
-  return `${String(Math.round(ms / 1000))}s`;
-}
+const seconds = (ms: number): string => `${String(Math.round(ms / 1000))}s`;

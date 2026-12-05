@@ -1,16 +1,11 @@
-import type { TaskStore } from "@foundry/tasks/store";
-import { MemoryTaskStore } from "@foundry/tasks/store/memory";
+import { MemoryTaskStore, scopedTaskStore } from "@foundry/tasks/store/memory";
 import { SqliteTaskStore } from "@foundry/tasks/store/sqlite";
 import { describeTaskStore } from "@foundry/tasks/testing";
 import { libsqlDatabases } from "./helpers/sqlite";
 
 describeTaskStore("MemoryTaskStore", () => {
-  const scoped = new Map<string, TaskStore>();
-  return (scope) => {
-    const store = scoped.get(scope) ?? new MemoryTaskStore();
-    scoped.set(scope, store);
-    return store;
-  };
+  const store = new MemoryTaskStore();
+  return (scope) => scopedTaskStore(store, scope);
 });
 
 for (const location of ["memory", "file"] as const) {

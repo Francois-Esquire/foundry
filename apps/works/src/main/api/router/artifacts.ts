@@ -4,6 +4,7 @@ import { z } from "zod";
 import { base, refusals, requires } from "../context";
 
 const artifacts = base.use(requires(["artifacts"])).use(refusals);
+const editors = base.use(requires(["editors"])).use(refusals);
 
 const cursorSchema = z.object({
   createdAt: z.number().int(),
@@ -14,6 +15,11 @@ export const artifactsRouter = {
   archive: artifacts
     .input(z.object({ id: z.string().min(1) }))
     .handler(({ context, input }) => context.artifacts.archive(input.id)),
+  clearDefaultEditor: editors
+    .input(z.object({ mime: z.string().trim().min(1).max(160) }))
+    .handler(({ context, input }) =>
+      context.editors.clearDefaultEditor(input.mime)
+    ),
   create: artifacts
     .input(
       z.object({
@@ -31,6 +37,20 @@ export const artifactsRouter = {
   delete: artifacts
     .input(z.object({ id: z.string().min(1) }))
     .handler(({ context, input }) => context.artifacts.delete(input.id)),
+  editors: editors
+    .input(
+      z
+        .object({
+          entry: z.string().min(1).max(512).optional(),
+          id: z.string().min(1).optional(),
+          mime: z.string().trim().min(1).max(160).optional(),
+        })
+        .refine(
+          (value) => (value.id === undefined) !== (value.mime === undefined),
+          "Provide either an artifact id or a MIME type"
+        )
+    )
+    .handler(({ context, input }) => context.editors.editors(input)),
   get: artifacts
     .input(z.object({ id: z.string().min(1) }))
     .handler(async ({ context, input }) => {
@@ -54,6 +74,24 @@ export const artifactsRouter = {
         .optional()
     )
     .handler(({ context, input }) => context.artifacts.list(input ?? {})),
+  open: editors
+    .input(
+      z
+        .object({
+          choose: z.boolean().optional(),
+          entry: z.string().min(1).max(512).optional(),
+          id: z.string().min(1),
+          moduleId: z.string().min(1).optional(),
+          rememberDefault: z.boolean().optional(),
+          view: z.string().min(1).optional(),
+        })
+        .refine(
+          (value) =>
+            (value.moduleId === undefined) === (value.view === undefined),
+          "Provide both moduleId and view when choosing a specific editor"
+        )
+    )
+    .handler(({ context, input }) => context.editors.open(input)),
   readText: artifacts
     .input(
       z.object({
@@ -71,6 +109,15 @@ export const artifactsRouter = {
       }
       return preview;
     }),
+  setDefaultEditor: editors
+    .input(
+      z.object({
+        mime: z.string().trim().min(1).max(160),
+        moduleId: z.string().min(1),
+        view: z.string().min(1),
+      })
+    )
+    .handler(({ context, input }) => context.editors.setDefaultEditor(input)),
   thumbnail: artifacts
     .input(
       z.object({

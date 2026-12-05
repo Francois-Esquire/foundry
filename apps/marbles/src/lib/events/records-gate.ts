@@ -37,6 +37,10 @@ export class EmitListeners {
     return () => this.#listeners.delete(listener);
   }
 
+  get size(): number {
+    return this.#listeners.size;
+  }
+
   emit(): void {
     for (const listener of this.#listeners) {
       listener();

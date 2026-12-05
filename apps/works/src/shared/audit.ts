@@ -8,7 +8,9 @@ import {
 } from "@foundry.sh/marbles/lib";
 import { WORKS_TASKS } from "./execution";
 import {
+  fileSaveEvidence,
   gatewayCall,
+  OBSERVATION,
   type SaveActor,
   savedEvidence,
   unrecordedGatewayCalls,
@@ -114,14 +116,24 @@ export function scopedGaps(
 
 const LABELS: Readonly<Record<string, string>> = {
   [WORKS_TASKS.access]: "Access change",
+  [WORKS_TASKS.agentRun]: "Agent run",
+  [WORKS_TASKS.aiGenerate]: "AI generate",
+  [WORKS_TASKS.aiStream]: "AI stream",
   [WORKS_TASKS.authoringTurn]: "Chat turn",
   [WORKS_TASKS.build]: "Build",
   [WORKS_TASKS.create]: "Module create",
+  [WORKS_TASKS.fileCreate]: "File create",
+  [WORKS_TASKS.fileRecover]: "File save recovery",
+  [WORKS_TASKS.fileSave]: "File save",
   [WORKS_TASKS.import]: "Module import",
+  [WORKS_TASKS.mcpResource]: "MCP resource",
+  [WORKS_TASKS.mcpTool]: "MCP tool",
+  [WORKS_TASKS.moduleCall]: "Inter-module call",
   [WORKS_TASKS.power]: "Module on/off",
   [WORKS_TASKS.program]: "App (Program lifetime)",
   [WORKS_TASKS.publish]: "Release publish",
   [WORKS_TASKS.save]: "Source save",
+  [WORKS_TASKS.secretFetch]: "Secret proxy fetch",
   [WORKS_TASKS.select]: "Release select",
   [WORKS_TASKS.settings]: "Settings change",
   [WORKS_TASKS.sourceRecover]: "Source save recovery",
@@ -140,12 +152,14 @@ export function isWorkflowRun(run: AuditRun): boolean {
 }
 
 const SAVE_TASKS: ReadonlySet<string> = new Set([
+  WORKS_TASKS.fileCreate,
+  WORKS_TASKS.fileSave,
   WORKS_TASKS.publish,
   WORKS_TASKS.save,
   WORKS_TASKS.sourceSync,
 ]);
 
-type SavedKind = "release" | "source";
+type SavedKind = "file" | "release" | "source";
 
 export interface ArtifactSaveRow {
   readonly action: "created" | "saved";
@@ -162,29 +176,46 @@ export interface ArtifactSaveRow {
 }
 
 function committedSaves(run: AuditRun): ArtifactSaveRow[] {
-  return run.observations.flatMap((observation) => {
-    const data = savedEvidence(observation);
-    if (!data) {
+  return run.observations.flatMap<ArtifactSaveRow>((observation) => {
+    const source = savedEvidence(observation);
+    if (source) {
+      return [
+        {
+          action: "saved",
+          artifactId: source.artifactId,
+          contentId: source.contentId,
+          id: `${run.id}/${observation.id}`,
+          kind: source.kind,
+          moduleId: source.moduleId,
+          origin: source.actor,
+          ...(source.recoveredFrom === undefined
+            ? {}
+            : { recoveredFrom: source.recoveredFrom }),
+          runId: run.id,
+          ...(source.tag === undefined ? {} : { tag: source.tag }),
+          updatedAt: source.updatedAt,
+        },
+      ];
+    }
+    const file = fileSaveEvidence(observation);
+    if (!file) {
       return [];
     }
     return [
       {
         action:
-          observation.kind === "result" && observation.type === "create"
+          observation.kind === "result" &&
+          observation.type === OBSERVATION.create
             ? "created"
             : "saved",
-        artifactId: data.artifactId,
-        contentId: data.contentId,
+        artifactId: file.artifactId,
+        contentId: file.contentId,
         id: `${run.id}/${observation.id}`,
-        kind: data.kind,
-        moduleId: data.moduleId,
-        origin: data.actor,
-        ...(data.recoveredFrom === undefined
-          ? {}
-          : { recoveredFrom: data.recoveredFrom }),
+        kind: "file",
+        moduleId: file.moduleId,
+        origin: file.actor,
         runId: run.id,
-        ...(data.tag === undefined ? {} : { tag: data.tag }),
-        updatedAt: data.updatedAt,
+        updatedAt: file.updatedAt,
       },
     ];
   });

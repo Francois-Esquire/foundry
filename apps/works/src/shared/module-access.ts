@@ -2,6 +2,7 @@ import type { RestrictionKind } from "@foundry/authorization";
 import type { InstallationStatus } from "@foundry/modules";
 
 export const SCOPE_AREAS = {
+  artifacts: "Artifacts",
   workflows: "Workflows",
 } as const;
 
@@ -35,6 +36,7 @@ export interface ModuleAccessView {
   readonly requests: readonly ModuleAccessRequestView[];
   readonly restrictions: readonly ModuleAccessRestrictionView[];
   readonly scope: {
+    readonly artifacts: readonly string[];
     readonly network: readonly string[];
     readonly workflows: readonly string[];
   };

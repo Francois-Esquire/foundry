@@ -14,43 +14,36 @@ function report(orphaned = false): StatusReport {
         alive: true,
         artifacts: 3,
         config: "/repo/one/marbles.config.ts",
+        failedDeliveries: [
+          {
+            attempts: 2,
+            eventId: "ev-42",
+            eventType: "run.completed",
+            failedAt: Date.parse("2026-11-15T12:00:02.000Z"),
+            lastError: "the webhook is down",
+            observer: "deploy",
+            scope: "ws1",
+            source: "runs",
+          },
+        ],
         host: "generation",
         hosted: true,
         id: "ws1",
         lastSeen: null,
         observers: [
           {
-            behind: 0,
-            failures: 0,
-            lastError: null,
-            missed: null,
+            failed: 0,
             name: "notify",
-            position: 4,
-            retryAt: null,
+            pending: 0,
             source: "tasks",
-            stuckSince: null,
+            types: null,
           },
           {
-            behind: 3,
-            failures: 2,
-            lastError: "the webhook is down",
-            missed: { from: 1, through: 1 },
+            failed: 1,
             name: "deploy",
-            position: 1,
-            retryAt: Date.parse("2026-11-15T12:00:02.000Z"),
+            pending: 2,
             source: "runs",
-            stuckSince: null,
-          },
-          {
-            behind: 1,
-            failures: 1,
-            lastError: "the handler did not finish within 300s",
-            missed: null,
-            name: "hung",
-            position: 3,
-            retryAt: Date.parse("2026-11-15T12:05:01.000Z"),
-            source: "tasks",
-            stuckSince: Date.parse("2026-11-15T12:00:00.000Z"),
+            types: ["run.completed"],
           },
         ],
         pid: 123,
@@ -195,16 +188,17 @@ describe("the last recovery", () => {
   });
 });
 
-describe("the observers", () => {
-  test("are shown each with its place, a failing one with its error and next try, and what one missed", () => {
+describe("the observers and failed deliveries", () => {
+  test("show each observer's state and every failed delivery with scope, observer, and last error", () => {
     const text = statusText(report());
     expect(text).toContain("observers");
-    expect(text).toContain("notify (tasks)  [caught up] at 4");
-    expect(text).toContain("deploy (runs)  [failing ×2] at 1");
+    expect(text).toContain("notify (tasks)  [idle]");
+    expect(text).toContain("deploy (runs)  [2 pending · 1 failed]");
+    expect(text).toContain("failed deliveries (1)");
     expect(text).toContain(
-      "  the webhook is down · next try 2026-11-15T12:00:02.000Z"
+      "ws1 · deploy (runs)  run.completed (ev-42) · 2026-11-15T12:00:02.000Z"
     );
-    expect(text).toContain("  missed 1 to 1: removed before it received them");
+    expect(text).toContain("  the webhook is down");
   });
 });
 

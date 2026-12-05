@@ -370,22 +370,37 @@ export const apiWatch = monitor("https://status.example.com/health")
 ### `observe`
 
 Subscribe to workspace events emitted by `workflow`, `run`, `agent`, `artifact`,
-`sandbox`, `workspace`, or `tasks`. Observers run lightweight by default
-(`run.active === false`, `run.id === null`); call `durable(...)`, `run.invoke(...)`,
-or `run.enqueue(...)` inside an observer to start a durable run:
+`sandbox`, `workspace`, or `tasks`. Each handler takes one argument, a delivered
+`MarblesEvent` with `{ id, type, timestamp, scope, data, signal, propagate }`
+(`scope` is the workspace id where the event happened, domain fields without
+`id`, `at`, or `type` live under `event.data`, `event.signal` is an
+`AbortSignal` that aborts on timeout, and `await event.propagate()` adds the
+nearest enclosing registered workspace by real path to the same delivery record
+immediately, once per workspace, stopping when there is no observer of the
+source or no outer workspace, and dropping undelivered offline receivers after
+seven days).
+Each observer runs independently over its own async generator, retrying throws
+or timeouts up to `retries` times (default `1`) while stepping aside so events
+behind it are not blocked, and deleting successful delivery records immediately
+while keeping permanently failed records for seven days in `marbles status`.
+Observers run lightweight by default (`run.active === false`, `run.id === null`);
+call `durable(...)`, `run.invoke(...)`, or `run.enqueue(...)` inside an observer
+to start a durable run:
 
 ```ts
 export const onRunChange = observe(
   run,
   (event) => {
     if (event.type === "run.completed") {
-      feed.log("completed", event.runId);
+      feed.log("completed", event.data.runId);
     }
   },
   {
     name: "audit-runs",        // optional if exported as a named const
     types: ["run.completed"],  // optional event-type filter
-    timeout: 5_000,            // optional ms timeout per invocation
+    timeout: 5_000,            // optional ms timeout per invocation (aborts event.signal)
+    retries: 1,                // optional retry count on throw or timeout (default 1)
+    concurrency: 1,            // optional concurrent calls per observer (default 1)
   }
 );
 ```

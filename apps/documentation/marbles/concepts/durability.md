@@ -238,7 +238,7 @@ A raw `Engine` uses limit 1 unless its `pools` option overrides it.
 | Agent session | Which messages belong to this conversation. |
 | Artifact content | Which files and evidence a particular output version contains. |
 | Trigger state | When a schedule finished or which observation a monitor last handled. |
-| Tasks and change facts | What there is to do, and which committed changes each observer has handled. |
+| Tasks and change events | What there is to do, and which committed changes each observer has handled. |
 
 [Workflows](https://github.com/Francois-Esquire/foundry/blob/main/packages/workflows/README.md),
 [Agents](https://github.com/Francois-Esquire/foundry/blob/main/packages/agents/README.md),

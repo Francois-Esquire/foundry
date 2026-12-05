@@ -5,7 +5,16 @@ import type { InstallationId } from "@foundry/modules";
 import type { ModuleLiveApprovalsOptions } from "@foundry/modules/gateway";
 import type { Driver } from "@foundry/sandbox";
 import { Models } from "@foundry.sh/marbles/lib";
+import { ModuleAgents } from "./ai/agents";
+import { ModuleTokenBudget } from "./ai/budget";
+import { ModuleAi } from "./ai/service";
 import type { RouterContext } from "./api/context";
+import { EditorBindings } from "./artifacts/bindings";
+import { openSqliteEditorPreferenceStore } from "./artifacts/editor-preferences";
+import { discoverEditors } from "./artifacts/editors";
+import { recoverArtifactEvidence } from "./artifacts/gateway/mutations";
+import { openSqliteArtifactReceiptStore } from "./artifacts/gateway/receipts";
+import { EditorResolver } from "./artifacts/resolver";
 import { WorksArtifacts } from "./artifacts/service";
 import { openWorksArtifacts } from "./artifacts/store";
 import {
@@ -13,6 +22,10 @@ import {
   type WorksAuthorization,
 } from "./authorization";
 import type { DesktopBridge } from "./desktop/bridge";
+import { type McpServerAdapter, ModuleMcpHub } from "./ecosystem/mcp-hub";
+import { WorksMcpServer } from "./ecosystem/mcp-server";
+import { ModuleBus } from "./ecosystem/module-bus";
+import { SecretProxy } from "./ecosystem/secret-proxy";
 import { ExecutionAudit } from "./execution/audit";
 import type { WorksExecution } from "./execution/contract";
 import { startWorksEngine, type WorksEngineOptions } from "./execution/engine";
@@ -54,6 +67,7 @@ import {
   type ModuleRuntime,
   ModuleSessions,
 } from "./modules/runtime/controller";
+import { moduleInstallationId } from "./modules/runtime/installation";
 import { ProgramCalls } from "./modules/runtime/program-calls";
 import {
   createModuleRuntime,
@@ -64,6 +78,7 @@ import { ModuleSandboxes } from "./modules/sandboxes/coordinator";
 import { ModuleSettings } from "./modules/settings";
 import type { ThemeFeed } from "./modules/theme-capability";
 import { type QuitCleanup, shutdownInStages } from "./quit";
+import type { Vault } from "./vault/vault";
 
 export interface WorksOptions {
   readonly artifacts?: ArtifactSubstrate;
@@ -73,6 +88,7 @@ export interface WorksOptions {
   readonly driver?: () => Promise<Driver>;
   readonly executionStore?: WorksEngineOptions["executionStore"];
   readonly liveApprovals?: boolean | ModuleLiveApprovalsOptions;
+  readonly mcpServers?: readonly McpServerAdapter[];
   readonly models?: Models;
   readonly moduleRoot: string;
   readonly print?: (line: string) => void;
@@ -80,6 +96,7 @@ export interface WorksOptions {
   readonly routes?: AuthoringModels;
   readonly theme?: ThemeFeed;
   readonly userData: string;
+  readonly vault?: Pick<Vault, "resolve">;
 }
 
 interface WorksServices {
@@ -89,6 +106,7 @@ interface WorksServices {
   readonly audit: ExecutionAudit;
   readonly authoring: ModuleAuthoring;
   readonly builds: ModuleBuilds;
+  readonly editors: EditorResolver;
   readonly moduleSettings: ModuleSettings;
   readonly modules: ModuleLibrary;
   readonly power: ModulePower;
@@ -99,6 +117,9 @@ export interface Works {
   readonly authorization: Authorization;
   close(): Promise<void>;
   readonly delegation: ModuleDelegation;
+  readonly mcp: ModuleMcpHub;
+  readonly mcpServer: WorksMcpServer;
+  readonly moduleBus: ModuleBus;
   readonly rpc: WorksServices;
   readonly stages: readonly (readonly QuitCleanup[])[];
   readonly testing: {
@@ -222,11 +243,72 @@ async function composeOver(
     registeredArtifacts: persistence.registeredArtifacts,
   });
 
+  const artifactSubstrate =
+    options.artifacts ??
+    (await openWorksArtifacts({
+      blobDirectory: path.join(userData, "artifacts", "blobs"),
+      database: authority.database,
+    }));
+  const artifactReceipts = await openSqliteArtifactReceiptStore({
+    database: authority.database,
+  });
+  const editorBindings = new EditorBindings();
+  teardown.add(0, {
+    shutdown: () => {
+      editorBindings.close();
+      return Promise.resolve();
+    },
+  });
+  const editorPreferences = await openSqliteEditorPreferenceStore({
+    database: authority.database,
+  });
+  const artifacts = new WorksArtifacts(artifactSubstrate);
+
   const workflows = new ModuleWorkflows({ execution, models: routes });
   teardown.add(0, workflows);
+  const artifactHost = {
+    artifacts: artifactSubstrate,
+    bindings: editorBindings,
+    execution,
+    limits: (moduleId: string) => moduleSettings.artifactLimits(moduleId),
+    moduleArtifacts: persistence.artifacts,
+    modules: persistence.modules,
+    onError: (message: string, cause?: unknown) => {
+      print(cause === undefined ? message : `${message}: ${String(cause)}`);
+    },
+    receipts: artifactReceipts,
+  };
+  const tokenBudget = new ModuleTokenBudget();
+  const ai = new ModuleAi({ budget: tokenBudget, execution, models: routes });
+  teardown.add(0, ai);
+  const agents = new ModuleAgents({
+    authorization: authority.authorization,
+    budget: tokenBudget,
+    execution,
+    models: routes,
+  });
+  teardown.add(0, agents);
+  const mcp = new ModuleMcpHub({
+    execution,
+    ...(options.mcpServers === undefined
+      ? {}
+      : { servers: options.mcpServers }),
+  });
+  teardown.add(0, mcp);
+  const moduleBus = new ModuleBus({ execution });
+  const secrets =
+    options.vault === undefined
+      ? undefined
+      : new SecretProxy({ execution, vault: options.vault });
   const gateway = worksCapabilities({
+    agents: { agents, modules: persistence.modules },
+    ai,
+    artifacts: artifactHost,
     ...(options.desktop === undefined ? {} : { desktop: options.desktop }),
     execution: { modules: persistence.modules, workflows },
+    mcp,
+    moduleBus,
+    ...(secrets === undefined ? {} : { secrets }),
     ...(options.theme === undefined ? {} : { theme: options.theme }),
   });
   const providers = capabilityProviders(gateway);
@@ -247,6 +329,16 @@ async function composeOver(
 
   for (const { error, moduleId } of await sourceEvidence.recoverAll()) {
     print(`Module ${moduleId} save recovery failed: ${String(error)}`);
+  }
+  for (const {
+    error,
+    installationId,
+    operation,
+    request,
+  } of await recoverArtifactEvidence(artifactHost)) {
+    print(
+      `Artifact ${operation} evidence recovery failed (${installationId}/${request}): ${String(error)}`
+    );
   }
 
   const capacity = new SandboxCapacity();
@@ -286,12 +378,13 @@ async function composeOver(
   });
   const delegation = createModuleDelegation(authority.authorization);
 
+  const liveApprovals = options.liveApprovals ?? true;
   const calls = new ProgramCalls();
   const runtime = await (options.programs ?? createModuleRuntime)({
     capacity,
     ...(options.driver === undefined ? {} : { driver: options.driver }),
     execution,
-    liveApprovals: options.liveApprovals ?? true,
+    liveApprovals,
     observeInvocation: calls.record,
     persistence,
     providers,
@@ -299,7 +392,12 @@ async function composeOver(
     settings: moduleSettings,
     stopped: async (installationId) => {
       const results = await Promise.allSettled([
+        Promise.resolve().then(() =>
+          editorBindings.stopped(moduleInstallationId(installationId))
+        ),
+        ai.stoppedInstallation(installationId),
         workflows.stoppedInstallation(installationId),
+        agents.stoppedInstallation(installationId),
         approvals.stoppedInstallation(installationId as InstallationId),
       ]);
       const failures = results.flatMap((result) =>
@@ -325,6 +423,27 @@ async function composeOver(
   power.govern({
     live: (moduleId) => sandboxes.live().includes(moduleId),
     stop: (moduleId) => sandboxes.stop(moduleId),
+  });
+  power.govern({
+    stop: (moduleId) => {
+      editorBindings.invalidate(moduleInstallationId(moduleId));
+      return Promise.resolve();
+    },
+  });
+
+  const editors = new EditorResolver({
+    artifacts: artifactSubstrate,
+    bindings: editorBindings,
+    discover: discoverEditors({
+      library: modules,
+      liveApprovals: liveApprovals !== false,
+      onError: (moduleId, error) => {
+        print(`Module ${moduleId} editor discovery failed: ${String(error)}`);
+      },
+      power,
+      store: persistence.modules,
+    }),
+    preferences: editorPreferences,
   });
 
   const capabilities: readonly WorksCapability[] = [
@@ -367,14 +486,12 @@ async function composeOver(
     print(`Run retention failed: ${String(error)}`);
   }
 
-  const artifactSubstrate =
-    options.artifacts ??
-    (await openWorksArtifacts({
-      blobDirectory: path.join(userData, "artifacts", "blobs"),
-      database: authority.database,
-    }));
-  const artifacts = new WorksArtifacts(artifactSubstrate);
-
+  const mcpServer = new WorksMcpServer({
+    access,
+    authorization: authority.authorization,
+    bus: moduleBus,
+    modules,
+  });
   const stages = teardown.ordered();
   const rpc = {
     access,
@@ -383,6 +500,7 @@ async function composeOver(
     audit: new ExecutionAudit({ retention, runs: execution.runs }),
     authoring,
     builds,
+    editors,
     moduleSettings,
     modules,
     power,
@@ -397,6 +515,9 @@ async function composeOver(
       }
     },
     delegation,
+    mcp,
+    mcpServer,
+    moduleBus,
     rpc,
     stages,
     testing: {
