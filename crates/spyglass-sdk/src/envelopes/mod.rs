@@ -10,10 +10,12 @@ pub use manifest::*;
 pub use modules::*;
 pub(crate) use places::{posix_basename, to_json};
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use spyglass_core::config::{AnalysisPolicy, WorkspaceConfig};
+use spyglass_core::dependencies::DependencyInventory;
 use spyglass_core::evolution::churn::WorkspaceModuleGraph;
 use spyglass_core::internals::pipeline::PackageInternals;
 use spyglass_core::workspace::concepts::ConceptsIndex;
@@ -23,7 +25,82 @@ use spyglass_core::workspace::projections::WorkspaceProjections;
 use crate::SdkError;
 use crate::discovery::DiscoveredPackage;
 use crate::surface_envelope::SurfaceReportV35;
-use crate::vfs::DatasetSink;
+use crate::vfs::{DatasetSink, encode_package_file};
+
+#[derive(Clone, Copy)]
+pub(crate) enum VirtualPath<'a> {
+    Static(&'static str),
+    Dynamic(&'a str),
+    Encoded {
+        prefix: &'static str,
+        id: &'a str,
+        suffix: &'static str,
+    },
+}
+
+fn matches_encoded(id: &str, mut encoded: &str) -> bool {
+    let mut first = true;
+    for part in id.split('/') {
+        if !first {
+            let Some(rest) = encoded.strip_prefix("__") else {
+                return false;
+            };
+            encoded = rest;
+        }
+        first = false;
+        let Some(rest) = encoded.strip_prefix(part) else {
+            return false;
+        };
+        encoded = rest;
+    }
+    encoded.is_empty()
+}
+
+impl<'a> VirtualPath<'a> {
+    pub(crate) fn matches(self, candidate: &str) -> bool {
+        match self {
+            Self::Static(path) => path == candidate,
+            Self::Dynamic(path) => path == candidate,
+            Self::Encoded { prefix, id, suffix } => candidate
+                .strip_prefix(prefix)
+                .and_then(|rest| rest.strip_suffix(suffix))
+                .is_some_and(|mid| matches_encoded(id, mid)),
+        }
+    }
+
+    pub(crate) fn to_cow(self) -> Cow<'a, str> {
+        match self {
+            Self::Static(path) => Cow::Borrowed(path),
+            Self::Dynamic(path) => Cow::Borrowed(path),
+            Self::Encoded { prefix, id, suffix } => {
+                Cow::Owned(format!("{prefix}{}{suffix}", encode_package_file(id)))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum EnvelopeDoc<'a> {
+    Manifest(&'a DatasetManifestV5),
+    DependencyInventory(&'a DependencyInventory),
+    ModuleIndex(&'a SemanticsModuleIndexV5),
+    ModuleShard(&'a SemanticsModuleShardV5),
+    ModuleEdgeShard(&'a SemanticsModuleEdgeShardV5),
+    Lens(LensRef<'a>),
+}
+
+impl EnvelopeDoc<'_> {
+    pub(crate) fn to_json(self) -> Result<String, SdkError> {
+        match self {
+            Self::Manifest(v) => to_json(v),
+            Self::DependencyInventory(v) => to_json(v),
+            Self::ModuleIndex(v) => to_json(v),
+            Self::ModuleShard(v) => to_json(v),
+            Self::ModuleEdgeShard(v) => to_json(v),
+            Self::Lens(v) => v.to_json(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,41 +110,70 @@ pub struct DatasetEnvelopesV5 {
     pub module_shards: Vec<SemanticsModuleShardV5>,
     pub module_edge_shards: Vec<SemanticsModuleEdgeShardV5>,
     pub lenses: LensEnvelopes,
+    pub dependency_inventory: DependencyInventory,
 }
 
 impl DatasetEnvelopesV5 {
-    pub fn write_to_sink(&self, sink: &mut dyn DatasetSink) -> Result<(), SdkError> {
-        sink.write_file("manifest.json", &to_json(&self.manifest)?)?;
-        sink.write_file("modules/index.json", &to_json(&self.module_index)?)?;
+    pub(crate) fn for_each_virtual_file<'a, E>(
+        &'a self,
+        f: &mut impl FnMut(VirtualPath<'a>, EnvelopeDoc<'a>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        f(
+            VirtualPath::Static("manifest.json"),
+            EnvelopeDoc::Manifest(&self.manifest),
+        )?;
+        let inventory_path = self
+            .manifest
+            .files
+            .dependency_inventory
+            .as_deref()
+            .unwrap_or(DEPENDENCY_INVENTORY_FILE);
+        f(
+            VirtualPath::Dynamic(inventory_path),
+            EnvelopeDoc::DependencyInventory(&self.dependency_inventory),
+        )?;
+        f(
+            VirtualPath::Static("modules/index.json"),
+            EnvelopeDoc::ModuleIndex(&self.module_index),
+        )?;
         for shard in &self.module_shards {
-            sink.write_file(&module_shard_file(&shard.package), &to_json(shard)?)?;
+            f(
+                VirtualPath::Encoded {
+                    prefix: "modules/",
+                    id: &shard.package,
+                    suffix: ".json",
+                },
+                EnvelopeDoc::ModuleShard(shard),
+            )?;
         }
         for shard in &self.module_edge_shards {
-            sink.write_file(&module_edge_shard_file(&shard.package), &to_json(shard)?)?;
+            f(
+                VirtualPath::Encoded {
+                    prefix: "modules/edges/",
+                    id: &shard.package,
+                    suffix: ".json",
+                },
+                EnvelopeDoc::ModuleEdgeShard(shard),
+            )?;
         }
-        sink.write_file(&lens_file("domains"), &to_json(&self.lenses.domains)?)?;
-        sink.write_file(&lens_file("file-roles"), &to_json(&self.lenses.file_roles)?)?;
-        sink.write_file(
-            &lens_file("frequent-change"),
-            &to_json(&self.lenses.frequent_change)?,
-        )?;
-        sink.write_file(
-            &lens_file("import-traffic"),
-            &to_json(&self.lenses.import_traffic)?,
-        )?;
-        sink.write_file(&lens_file("nesting"), &to_json(&self.lenses.nesting)?)?;
-        sink.write_file(
-            &lens_file("package-sizes"),
-            &to_json(&self.lenses.package_sizes)?,
-        )?;
-        sink.write_file(&lens_file("placement"), &to_json(&self.lenses.placement)?)?;
-        sink.write_file(&lens_file("proximity"), &to_json(&self.lenses.proximity)?)?;
-        sink.write_file(
-            &lens_file("responsibility-groups"),
-            &to_json(&self.lenses.responsibility_groups)?,
-        )?;
-        sink.write_file(&lens_file("rules"), &to_json(&self.lenses.rules)?)?;
+        for (id, lens) in self.lenses.entries() {
+            f(
+                VirtualPath::Encoded {
+                    prefix: "lenses/",
+                    id,
+                    suffix: ".json",
+                },
+                EnvelopeDoc::Lens(lens),
+            )?;
+        }
         Ok(())
+    }
+
+    pub fn write_to_sink(&self, sink: &mut dyn DatasetSink) -> Result<(), SdkError> {
+        self.for_each_virtual_file(&mut |path, doc| {
+            let owned = path.to_cow();
+            sink.write_file(owned.as_ref(), &doc.to_json()?)
+        })
     }
 
     pub fn insert_into_virtual_files(
@@ -96,11 +202,12 @@ pub struct DatasetEnvelopesInputV5<'a> {
     pub projections: &'a WorkspaceProjections,
     pub concepts_index: &'a ConceptsIndex,
     pub module_graph: &'a WorkspaceModuleGraph,
+    pub dependency_inventory: DependencyInventory,
 }
 
 #[must_use]
 pub fn build_dataset_envelopes_v5(
-    input: &DatasetEnvelopesInputV5<'_>,
+    input: DatasetEnvelopesInputV5<'_>,
     options: &DatasetManifestOptions,
 ) -> DatasetEnvelopesV5 {
     let module_records = build_module_records_v5(input.workspace_report, input.surfaces);
@@ -120,6 +227,11 @@ pub fn build_dataset_envelopes_v5(
         policy: input.policy,
     });
 
+    let mut manifest_options = options.clone();
+    if manifest_options.dependency_inventory_file.is_none() {
+        manifest_options.dependency_inventory_file = Some(DEPENDENCY_INVENTORY_FILE.to_owned());
+    }
+
     let manifest = build_dataset_manifest_v5(
         &DatasetManifestInputV5 {
             root: input.root,
@@ -132,7 +244,7 @@ pub fn build_dataset_envelopes_v5(
             module_shards: &module_shards,
             module_edge_shards: &module_edge_shards,
         },
-        options,
+        &manifest_options,
     );
 
     DatasetEnvelopesV5 {
@@ -141,6 +253,7 @@ pub fn build_dataset_envelopes_v5(
         module_shards,
         module_edge_shards,
         lenses,
+        dependency_inventory: input.dependency_inventory,
     }
 }
 
@@ -237,10 +350,7 @@ mod tests {
             manifest_val["files"]["dependencyInventory"],
             "dependencies/inventory.json"
         );
-        assert_eq!(
-            manifest_val["files"]["visualization"],
-            "visualization/map.json"
-        );
+        assert!(manifest_val["files"].get("visualization").is_none());
 
         let mod_index_val =
             serde_json::to_value(&envelopes.module_index).expect("module index json");
@@ -318,6 +428,7 @@ mod tests {
             .insert_into_virtual_files(&mut vfiles)
             .expect("insert virtual files");
         assert!(vfiles.contains_key("manifest.json"));
+        assert!(vfiles.contains_key("dependencies/inventory.json"));
         assert!(vfiles.contains_key("modules/index.json"));
         assert!(vfiles.contains_key("modules/@acme__core.json"));
         assert!(vfiles.contains_key("lenses/rules.json"));
@@ -396,5 +507,31 @@ mod tests {
         assert_eq!(pos_a, pos_b);
         assert!(pos_a["packages/core/src/alpha.ts"].x.is_finite());
         assert!(pos_a["packages/core/src/Zebra.ts"].y.is_finite());
+    }
+
+    #[test]
+    fn custom_dependency_inventory_path_matches_written_file() {
+        let fs = MemoryFs::new("/virtual-repo")
+            .with_file(
+                "package.json",
+                r#"{"name":"virtual-monorepo","private":true,"workspaces":["packages/*"]}"#,
+            )
+            .with_file(
+                "packages/core/package.json",
+                r#"{"name":"@acme/core","private":true,"exports":{".":"./src/index.ts"}}"#,
+            )
+            .with_file("packages/core/src/index.ts", "export const x = 1;\n");
+        let mut model = SpyglassSdk::new()
+            .analyze(&fs, &AnalyzeOptions::default())
+            .expect("analyze");
+        model.envelopes.manifest.files.dependency_inventory =
+            Some("custom/inventory.json".to_owned());
+        let mut files = BTreeMap::new();
+        model
+            .envelopes
+            .insert_into_virtual_files(&mut files)
+            .expect("emit virtual files");
+        assert!(files.contains_key("custom/inventory.json"));
+        assert!(!files.contains_key(DEPENDENCY_INVENTORY_FILE));
     }
 }

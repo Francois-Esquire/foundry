@@ -1,9 +1,16 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 
 use serde::{Deserialize, Serialize};
 use spyglass_core::config::{AnalysisPolicy, WorkspaceConfig};
+use spyglass_core::dependencies::{
+    DependencyAnalysisAvailability, DependencyInventory, DependencyPackageRole, ExternalImportSite,
+    InventoryPackageManifest, SkipReason, build_dependency_inventory, enrich_dependency_usage,
+    resolve_dependency_graph,
+};
 use spyglass_core::evolution::churn::GitHistoryUnavailableReason;
 use spyglass_core::internals::pipeline::{PackageInternals, package_internals};
+use spyglass_core::jsonc::strip_jsonc;
 use spyglass_core::lenses::rules::CheckOutcome;
 use spyglass_core::surface::report::SurfaceReport;
 use spyglass_core::workspace::concepts::{ConceptsIndex, build_concepts_index};
@@ -13,7 +20,9 @@ use spyglass_core::workspace::ingest::{
 use spyglass_core::workspace::intelligence::{
     WorkspaceIntelligence, analyze_workspace_intelligence,
 };
-use spyglass_core::workspace::projections::{WorkspaceProjections, build_all_projections};
+use spyglass_core::workspace::projections::{
+    WorkspacePackageProjection, WorkspaceProjections, build_all_projections,
+};
 use spyglass_ts::SemanticEngine;
 use spyglass_ts::types::{
     ExtractionPolicy as TsExtractionPolicy, PackageSource, SemanticDiagnostic, WorkspaceInput,
@@ -31,23 +40,91 @@ use crate::discovery::{
 };
 use crate::envelopes::{
     DatasetEnvelopesInputV5, DatasetEnvelopesV5, DatasetManifestOptions, DatasetManifestV5,
-    RulesEnvelope, SemanticsModuleIndexV5, build_dataset_envelopes_v5, internals_file,
-    package_projection_file, package_report_file, posix_basename, to_json,
+    EnvelopeDoc, RulesEnvelope, SemanticsDeclarationSource, SemanticsModuleIndexV5,
+    SemanticsSkippedDirectoryV5, VirtualPath, build_dataset_envelopes_v5, posix_basename, to_json,
 };
-use crate::surface_envelope::{SurfaceReportV35, strip_jsonc};
+use crate::surface_envelope::SurfaceReportV35;
 use crate::vfs::{DatasetSink, MemoryDatasetSink, WorkspaceSource};
 
-const PROJECTION_NAMES: [&str; 9] = [
-    "manifest",
-    "overview",
-    "package-roles",
-    "directions",
-    "boundaries",
-    "dependency-graph",
-    "implementation-flow",
-    "behavior-flow",
-    "patterns",
+const PROJECTION_FILES: [(&str, &str); 9] = [
+    ("manifest", "projections/manifest.json"),
+    ("overview", "projections/overview.json"),
+    ("package-roles", "projections/package-roles.json"),
+    ("directions", "projections/directions.json"),
+    ("boundaries", "projections/boundaries.json"),
+    ("dependency-graph", "projections/dependency-graph.json"),
+    (
+        "implementation-flow",
+        "projections/implementation-flow.json",
+    ),
+    ("behavior-flow", "projections/behavior-flow.json"),
+    ("patterns", "projections/patterns.json"),
 ];
+
+#[derive(Clone, Copy)]
+enum VirtualDoc<'a> {
+    Workspace(&'a WorkspaceReport),
+    ConceptsIndex(&'a ConceptsIndex),
+    Surface(&'a SurfaceReportV35),
+    PackageProjection(&'a WorkspacePackageProjection),
+    Internals(&'a PackageInternals),
+    Projection(&'a WorkspaceProjections, &'static str),
+    Envelope(EnvelopeDoc<'a>),
+}
+
+impl VirtualDoc<'_> {
+    fn to_json(self) -> Result<String, SdkError> {
+        match self {
+            Self::Workspace(v) => to_json(v),
+            Self::ConceptsIndex(v) => to_json(v),
+            Self::Surface(v) => to_json(v),
+            Self::PackageProjection(v) => to_json(v),
+            Self::Internals(v) => to_json(v),
+            Self::Projection(projections, name) => projection_to_json(projections, name),
+            Self::Envelope(doc) => doc.to_json(),
+        }
+    }
+}
+
+fn projection_to_json(projections: &WorkspaceProjections, name: &str) -> Result<String, SdkError> {
+    match name {
+        "manifest" => to_json(&projections.manifest),
+        "overview" => to_json(&projections.overview),
+        "package-roles" => to_json(&projections.package_roles),
+        "directions" => to_json(&projections.directions),
+        "boundaries" => to_json(&projections.boundaries),
+        "dependency-graph" => to_json(&projections.dependency_graph),
+        "implementation-flow" => to_json(&projections.implementation_flow),
+        "behavior-flow" => to_json(&projections.behavior_flow),
+        "patterns" => to_json(&projections.patterns),
+        other => Err(SdkError::UnknownProjection {
+            projection: other.to_owned(),
+        }),
+    }
+}
+
+fn projection_to_value(
+    projections: &WorkspaceProjections,
+    name: &str,
+) -> Result<serde_json::Value, SdkError> {
+    let result = match name {
+        "manifest" => serde_json::to_value(&projections.manifest),
+        "overview" => serde_json::to_value(&projections.overview),
+        "package-roles" => serde_json::to_value(&projections.package_roles),
+        "directions" => serde_json::to_value(&projections.directions),
+        "boundaries" => serde_json::to_value(&projections.boundaries),
+        "dependency-graph" => serde_json::to_value(&projections.dependency_graph),
+        "implementation-flow" => serde_json::to_value(&projections.implementation_flow),
+        "behavior-flow" => serde_json::to_value(&projections.behavior_flow),
+        "patterns" => serde_json::to_value(&projections.patterns),
+        other => {
+            return Err(SdkError::UnknownProjection {
+                projection: other.to_owned(),
+            });
+        }
+    };
+    result.map_err(|err| SdkError::Serialization(err.to_string()))
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -132,6 +209,11 @@ impl WorkspaceModel {
     }
 
     #[must_use]
+    pub fn dependency_inventory(&self) -> &DependencyInventory {
+        &self.envelopes.dependency_inventory
+    }
+
+    #[must_use]
     pub fn rules_lens(&self) -> &RulesEnvelope {
         &self.envelopes.lenses.rules
     }
@@ -148,26 +230,60 @@ impl WorkspaceModel {
         self.envelopes.lenses.lens_json(lens)
     }
 
-    fn projection_json_string(&self, name: &str) -> Result<String, SdkError> {
-        match name {
-            "manifest" => to_json(&self.projections.manifest),
-            "overview" => to_json(&self.projections.overview),
-            "package-roles" => to_json(&self.projections.package_roles),
-            "directions" => to_json(&self.projections.directions),
-            "boundaries" => to_json(&self.projections.boundaries),
-            "dependency-graph" => to_json(&self.projections.dependency_graph),
-            "implementation-flow" => to_json(&self.projections.implementation_flow),
-            "behavior-flow" => to_json(&self.projections.behavior_flow),
-            "patterns" => to_json(&self.projections.patterns),
-            other => Err(SdkError::UnknownProjection {
-                projection: other.to_owned(),
-            }),
-        }
+    pub fn projection_json(&self, name: &str) -> Result<serde_json::Value, SdkError> {
+        projection_to_value(&self.projections, name)
     }
 
-    pub fn projection_json(&self, name: &str) -> Result<serde_json::Value, SdkError> {
-        let json = self.projection_json_string(name)?;
-        serde_json::from_str(&json).map_err(|err| SdkError::Serialization(err.to_string()))
+    fn for_each_virtual_file<'a, E>(
+        &'a self,
+        f: &mut impl FnMut(VirtualPath<'a>, VirtualDoc<'a>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        f(
+            VirtualPath::Static("workspace.json"),
+            VirtualDoc::Workspace(&self.workspace_report),
+        )?;
+        f(
+            VirtualPath::Static("concepts/index.json"),
+            VirtualDoc::ConceptsIndex(&self.concepts_index),
+        )?;
+        for (pkg_id, report) in &self.surfaces {
+            f(
+                VirtualPath::Encoded {
+                    prefix: "packages/",
+                    id: pkg_id,
+                    suffix: ".json",
+                },
+                VirtualDoc::Surface(report),
+            )?;
+        }
+        for (pkg_id, proj) in &self.projections.packages {
+            f(
+                VirtualPath::Encoded {
+                    prefix: "packages/",
+                    id: pkg_id,
+                    suffix: ".projection.json",
+                },
+                VirtualDoc::PackageProjection(proj),
+            )?;
+        }
+        for (pkg_id, report) in &self.internals {
+            f(
+                VirtualPath::Encoded {
+                    prefix: "internals/",
+                    id: pkg_id,
+                    suffix: ".json",
+                },
+                VirtualDoc::Internals(report),
+            )?;
+        }
+        for (name, path) in PROJECTION_FILES {
+            f(
+                VirtualPath::Static(path),
+                VirtualDoc::Projection(&self.projections, name),
+            )?;
+        }
+        self.envelopes
+            .for_each_virtual_file(&mut |path, doc| f(path, VirtualDoc::Envelope(doc)))
     }
 
     pub fn to_virtual_files(&self) -> Result<BTreeMap<String, String>, SdkError> {
@@ -176,32 +292,32 @@ impl WorkspaceModel {
         Ok(sink.into_files())
     }
 
+    #[must_use]
+    pub fn list_virtual_files(&self) -> Vec<String> {
+        let mut files = BTreeSet::new();
+        let _ = self.for_each_virtual_file::<Infallible>(&mut |path, _| {
+            files.insert(path.to_cow().into_owned());
+            Ok(())
+        });
+        files.into_iter().collect()
+    }
+
+    pub fn read_virtual_file(&self, target: &str) -> Result<Option<String>, SdkError> {
+        let mut matched: Option<VirtualDoc<'_>> = None;
+        let _ = self.for_each_virtual_file::<Infallible>(&mut |path, doc| {
+            if path.matches(target) {
+                matched = Some(doc);
+            }
+            Ok(())
+        });
+        matched.map(VirtualDoc::to_json).transpose()
+    }
+
     pub fn write_to_sink(&self, sink: &mut dyn DatasetSink) -> Result<(), SdkError> {
-        sink.write_file("workspace.json", &to_json(&self.workspace_report)?)?;
-        sink.write_file("concepts/index.json", &to_json(&self.concepts_index)?)?;
-
-        for (pkg_id, report) in &self.surfaces {
-            sink.write_file(&package_report_file(pkg_id), &to_json(report)?)?;
-        }
-
-        for (pkg_id, proj) in &self.projections.packages {
-            sink.write_file(&package_projection_file(pkg_id), &to_json(proj)?)?;
-        }
-
-        for (pkg_id, report) in &self.internals {
-            sink.write_file(&internals_file(pkg_id), &to_json(report)?)?;
-        }
-
-        for name in PROJECTION_NAMES {
-            sink.write_file(
-                &format!("projections/{name}.json"),
-                &self.projection_json_string(name)?,
-            )?;
-        }
-
-        self.envelopes.write_to_sink(sink)?;
-
-        Ok(())
+        self.for_each_virtual_file(&mut |path, doc| {
+            let owned = path.to_cow();
+            sink.write_file(owned.as_ref(), &doc.to_json()?)
+        })
     }
 }
 
@@ -219,6 +335,19 @@ impl SpyglassSdk {
         source: &dyn WorkspaceSource,
         options: &AnalyzeOptions,
     ) -> Result<WorkspaceModel, SdkError> {
+        self.analyze_with_progress(source, options, |_, _| {})
+    }
+
+    pub fn analyze_with_progress<F>(
+        &self,
+        source: &dyn WorkspaceSource,
+        options: &AnalyzeOptions,
+        mut on_progress: F,
+    ) -> Result<WorkspaceModel, SdkError>
+    where
+        F: FnMut(&str, Option<&str>),
+    {
+        on_progress("discover", None);
         let config = source.config()?;
         let git_input = source.git_history()?;
         let git_unavailable_reason = if git_input.is_none() {
@@ -253,6 +382,7 @@ impl SpyglassSdk {
             normalize_ts7_base_url: options.normalize_ts7_base_url,
         };
 
+        on_progress("prepare", None);
         let mut engine = SemanticEngine::new();
         let reply = engine
             .open_workspace(
@@ -297,79 +427,79 @@ impl SpyglassSdk {
             BTreeMap::new();
         let mut internals_by_pkg: BTreeMap<String, PackageInternals> = BTreeMap::new();
 
-        if options.include_internals {
-            for (pkg, boundary) in packages.iter().zip(boundaries.iter()) {
-                if pkg.files.is_empty() {
-                    continue;
+        for (pkg, boundary) in packages.iter().zip(boundaries.iter()) {
+            if pkg.files.is_empty() {
+                continue;
+            }
+            on_progress("analyze", Some(&pkg.id));
+            let facts_result = if has_package_local_tsconfig_resolution(&pkg.path, &files_map) {
+                let mut pkg_files_map: BTreeMap<String, String> = BTreeMap::new();
+                for path in &pkg.files {
+                    if let Some(content) = files_map.get(path) {
+                        pkg_files_map.insert(path.clone(), content.clone());
+                    }
                 }
-                let facts_result = if has_package_local_tsconfig_resolution(&pkg.path, &files_map) {
-                    let mut pkg_files_map: BTreeMap<String, String> = BTreeMap::new();
-                    for path in &pkg.files {
-                        if let Some(content) = files_map.get(path) {
-                            pkg_files_map.insert(path.clone(), content.clone());
+                let pkg_json_path = format!("{}/package.json", pkg.path);
+                if let Some(pkg_json) = files_map.get(&pkg_json_path) {
+                    pkg_files_map.insert(pkg_json_path, pkg_json.clone());
+                }
+                for (path, content) in &files_map {
+                    if path_within_package(path, &pkg.path)
+                        && (path.ends_with(".d.ts")
+                            || path.ends_with(".d.mts")
+                            || path.ends_with(".d.cts"))
+                    {
+                        pkg_files_map
+                            .entry(path.clone())
+                            .or_insert_with(|| content.clone());
+                    }
+                }
+                let pkg_tsconfig = find_package_tsconfig(&pkg.path, &files_map);
+                if let Some(ref cfg) = pkg_tsconfig {
+                    for cfg_in_chain in collect_tsconfig_extends_chain(cfg, &files_map) {
+                        if let Some(content) = files_map.get(&cfg_in_chain) {
+                            pkg_files_map.insert(cfg_in_chain, content.clone());
                         }
                     }
-                    let pkg_json_path = format!("{}/package.json", pkg.path);
-                    if let Some(pkg_json) = files_map.get(&pkg_json_path) {
-                        pkg_files_map.insert(pkg_json_path, pkg_json.clone());
-                    }
-                    for (path, content) in &files_map {
-                        if path_within_package(path, &pkg.path)
-                            && (path.ends_with(".d.ts")
-                                || path.ends_with(".d.mts")
-                                || path.ends_with(".d.cts"))
-                        {
+                }
+                if files_map.contains_key("tsconfig.json") {
+                    for cfg_in_chain in collect_tsconfig_extends_chain("tsconfig.json", &files_map)
+                    {
+                        if let Some(content) = files_map.get(&cfg_in_chain) {
                             pkg_files_map
-                                .entry(path.clone())
+                                .entry(cfg_in_chain)
                                 .or_insert_with(|| content.clone());
                         }
                     }
-                    let pkg_tsconfig = find_package_tsconfig(&pkg.path, &files_map);
-                    if let Some(ref cfg) = pkg_tsconfig {
-                        for cfg_in_chain in collect_tsconfig_extends_chain(cfg, &files_map) {
-                            if let Some(content) = files_map.get(&cfg_in_chain) {
-                                pkg_files_map.insert(cfg_in_chain, content.clone());
-                            }
-                        }
-                    }
-                    if files_map.contains_key("tsconfig.json") {
-                        for cfg_in_chain in
-                            collect_tsconfig_extends_chain("tsconfig.json", &files_map)
-                        {
-                            if let Some(content) = files_map.get(&cfg_in_chain) {
-                                pkg_files_map
-                                    .entry(cfg_in_chain)
-                                    .or_insert_with(|| content.clone());
-                            }
-                        }
-                    }
+                }
 
-                    let pkg_source = PackageSource {
-                        root: root.clone(),
-                        boundary: boundary.clone(),
-                        files: pkg_files_map,
-                        root_files: pkg.files.clone(),
-                        compiler_paths: compiler_paths.clone(),
-                        compiler_options: None,
-                        tsconfig: pkg_tsconfig.or_else(|| tsconfig.clone()),
-                    };
-
-                    engine.extract_package_local(pkg_source, ts_policy.clone())
-                } else {
-                    engine.extract_package_local_from_session(session_id, boundary, &ts_policy)
+                let pkg_source = PackageSource {
+                    root: root.clone(),
+                    boundary: boundary.clone(),
+                    files: pkg_files_map,
+                    root_files: pkg.files.clone(),
+                    compiler_paths: compiler_paths.clone(),
+                    compiler_options: None,
+                    tsconfig: pkg_tsconfig.or_else(|| tsconfig.clone()),
                 };
 
-                match facts_result {
-                    Ok(facts) => {
+                engine.extract_package_local(pkg_source, ts_policy.clone())
+            } else {
+                engine.extract_package_local_from_session(session_id, boundary, &ts_policy)
+            };
+
+            match facts_result {
+                Ok(facts) => {
+                    if options.include_internals {
                         let local_report = to_package_local_report(pkg, &facts, &pkg.files);
                         let pkg_internals = package_internals(&local_report, &options.policy);
                         internals_by_pkg.insert(pkg.id.clone(), pkg_internals);
-                        local_facts_by_pkg.insert(pkg.id.clone(), facts);
                     }
-                    Err(err) => {
-                        engine.dispose_session(session_id);
-                        return Err(SdkError::SemanticEngine(err));
-                    }
+                    local_facts_by_pkg.insert(pkg.id.clone(), facts);
+                }
+                Err(err) => {
+                    engine.dispose_session(session_id);
+                    return Err(SdkError::SemanticEngine(err));
                 }
             }
         }
@@ -377,6 +507,7 @@ impl SpyglassSdk {
         drop(compiler_paths);
         drop(tsconfig);
 
+        on_progress("derive", None);
         let mut surfaces: BTreeMap<String, SurfaceReportV35> = BTreeMap::new();
         let mut overlap_error: Option<String> = None;
         {
@@ -427,6 +558,15 @@ impl SpyglassSdk {
 
         engine.dispose_session(session_id);
         drop(engine);
+        let dependency_inventory = build_workspace_dependency_inventory(
+            source,
+            &files_map,
+            &root,
+            declaration_source,
+            &packages,
+            &units_skipped,
+            &local_facts_by_pkg,
+        )?;
         drop(local_facts_by_pkg);
         let diagnostics = std::mem::take(&mut snapshot.diagnostics);
         drop(snapshot);
@@ -435,6 +575,7 @@ impl SpyglassSdk {
         drop(package_gravity);
         drop(module_gravity);
 
+        on_progress("assemble", None);
         let ordered_reports: Vec<SurfaceReport> =
             surfaces.values().map(to_ingest_surface_report).collect();
         let ingest_options = WorkspaceIngestOptions {
@@ -471,7 +612,7 @@ impl SpyglassSdk {
         };
 
         let envelopes = build_dataset_envelopes_v5(
-            &DatasetEnvelopesInputV5 {
+            DatasetEnvelopesInputV5 {
                 root: &root,
                 packages: &packages,
                 config: &config,
@@ -482,6 +623,7 @@ impl SpyglassSdk {
                 projections: &projections,
                 concepts_index: &concepts_index,
                 module_graph: &module_graph,
+                dependency_inventory,
             },
             &manifest_options,
         );
@@ -503,6 +645,103 @@ impl SpyglassSdk {
     }
 }
 
+fn package_manifest_rel_path(pkg_path: &str) -> String {
+    if pkg_path.is_empty() {
+        "package.json".to_owned()
+    } else {
+        format!("{pkg_path}/package.json")
+    }
+}
+
+fn read_manifest_text(
+    source: &dyn WorkspaceSource,
+    files_map: &BTreeMap<String, String>,
+    rel_path: &str,
+) -> Result<Option<String>, SdkError> {
+    if let Some(cached) = files_map.get(rel_path) {
+        return Ok(Some(cached.clone()));
+    }
+    source.read_text(rel_path)
+}
+
+fn build_workspace_dependency_inventory(
+    source: &dyn WorkspaceSource,
+    files_map: &BTreeMap<String, String>,
+    root: &str,
+    declaration_source: Option<SemanticsDeclarationSource>,
+    packages: &[DiscoveredPackage],
+    units_skipped: &[SemanticsSkippedDirectoryV5],
+    local_facts_by_pkg: &BTreeMap<String, spyglass_ts::types::PackageLocalFacts>,
+) -> Result<DependencyInventory, SdkError> {
+    let mut manifests: Vec<InventoryPackageManifest> = Vec::new();
+
+    for pkg in packages {
+        if let Some(json) =
+            read_manifest_text(source, files_map, &package_manifest_rel_path(&pkg.path))?
+        {
+            manifests.push(InventoryPackageManifest {
+                path: pkg.path.clone(),
+                role: DependencyPackageRole::Workspace,
+                analysis: DependencyAnalysisAvailability::Available,
+                manifest_json: json,
+            });
+        }
+    }
+
+    for skipped in units_skipped {
+        if skipped.reason == SkipReason::AnalysisUnsupported
+            && skipped.name.is_some()
+            && let Some(json) =
+                read_manifest_text(source, files_map, &package_manifest_rel_path(&skipped.path))?
+        {
+            manifests.push(InventoryPackageManifest {
+                path: skipped.path.clone(),
+                role: DependencyPackageRole::Workspace,
+                analysis: DependencyAnalysisAvailability::Unsupported,
+                manifest_json: json,
+            });
+        }
+    }
+
+    if declaration_source != Some(SemanticsDeclarationSource::PackageJson)
+        && let Some(root_json) = read_manifest_text(source, files_map, "package.json")?
+    {
+        manifests.push(InventoryPackageManifest {
+            path: String::new(),
+            role: DependencyPackageRole::Root,
+            analysis: DependencyAnalysisAvailability::Unsupported,
+            manifest_json: root_json,
+        });
+    }
+
+    let mut inventory = build_dependency_inventory(posix_basename(root), &manifests, units_skipped)
+        .map_err(|(path, message)| SdkError::InvalidConfig { path, message })?;
+    let bun_lock = match read_manifest_text(source, files_map, "bun.lock") {
+        Ok(text) => text,
+        Err(_) => Some(String::new()),
+    };
+    inventory.graph = Some(resolve_dependency_graph(bun_lock.as_deref(), &inventory));
+
+    let imports_by_package: BTreeMap<String, Vec<ExternalImportSite<'_>>> = local_facts_by_pkg
+        .iter()
+        .map(|(pkg_id, facts)| {
+            let sites = facts
+                .imports
+                .iter()
+                .filter(|imp| imp.scope == "external")
+                .map(|imp| ExternalImportSite {
+                    source_module: imp.source_module.as_str(),
+                    specifier: imp.specifier.as_str(),
+                    type_only: imp.type_only,
+                })
+                .collect();
+            (pkg_id.clone(), sites)
+        })
+        .collect();
+
+    Ok(enrich_dependency_usage(inventory, &imports_by_package))
+}
+
 fn has_package_local_tsconfig_resolution(
     pkg_path: &str,
     files_map: &BTreeMap<String, String>,
@@ -520,7 +759,8 @@ fn has_package_local_tsconfig_resolution(
         let Some(raw) = files_map.get(&path) else {
             continue;
         };
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&strip_jsonc(raw))
+        if let Ok(cleaned) = strip_jsonc(raw)
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&cleaned)
             && let Some(co) = val.get("compilerOptions")
         {
             let has_paths = co
@@ -614,6 +854,78 @@ mod tests {
                 "configs/base.json".to_owned(),
                 "tsconfig.json".to_owned(),
             ]
+        );
+    }
+
+    #[test]
+    fn unreadable_bun_lock_degrades_graph_resolution_instead_of_aborting_scan() {
+        struct UnreadableLockSource {
+            inner: crate::MemoryFs,
+        }
+
+        impl WorkspaceSource for UnreadableLockSource {
+            fn root(&self) -> &str {
+                self.inner.root()
+            }
+
+            fn list_files(&self) -> Result<Vec<String>, SdkError> {
+                self.inner.list_files()
+            }
+
+            fn read_text(&self, rel_path: &str) -> Result<Option<String>, SdkError> {
+                if rel_path == "bun.lock" {
+                    return Err(SdkError::Io {
+                        path: "bun.lock".to_owned(),
+                        message: "permission denied".to_owned(),
+                    });
+                }
+                self.inner.read_text(rel_path)
+            }
+
+            fn config(&self) -> Result<spyglass_core::config::WorkspaceConfig, SdkError> {
+                self.inner.config()
+            }
+        }
+
+        let fs = crate::MemoryFs::new("/workspace")
+            .with_file(
+                "package.json",
+                r#"{"name":"root","workspaces":["packages/*"]}"#,
+            )
+            .with_file(
+                "packages/a/package.json",
+                r#"{"name":"@ws/a","dependencies":{"zod":"^3.0.0"}}"#,
+            )
+            .with_file(
+                "packages/a/src/index.ts",
+                "import { z } from 'zod'; export const x = z;",
+            );
+        let source = UnreadableLockSource { inner: fs };
+        let model = crate::SpyglassSdk::new()
+            .analyze(&source, &AnalyzeOptions::default())
+            .expect("scan should succeed when bun.lock is unreadable");
+        let graph = model
+            .dependency_inventory()
+            .graph
+            .as_ref()
+            .expect("dependency graph should be present");
+        assert_eq!(
+            graph.resolution.status,
+            spyglass_core::dependencies::DependencyResolutionStatus::Unavailable
+        );
+        assert!(
+            graph
+                .resolution
+                .issues
+                .iter()
+                .any(|issue| issue.contains("Unsupported or unreadable bun.lock"))
+        );
+        assert!(
+            model
+                .dependency_inventory()
+                .packages
+                .iter()
+                .any(|pkg| pkg.name == "@ws/a")
         );
     }
 }

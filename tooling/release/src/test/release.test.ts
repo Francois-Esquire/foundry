@@ -362,7 +362,13 @@ test("CI runs parallel jobs behind one Verify check, main keeps its tested archi
   };
   const commandsOf = (id: string) =>
     job(id).steps.flatMap(({ run }) => (run ? [run] : []));
-  const bunWork = ["docs", "release", "test", "test-spyglass", "validate"];
+  const bunWork = [
+    "docs",
+    "release",
+    "test",
+    "test-spyglass-browser",
+    "validate",
+  ];
   const work = ["changes", "rust", ...bunWork].sort();
   expect(Object.keys(ci.jobs).sort()).toEqual([...work, "verify"].sort());
   for (const id of Object.keys(ci.jobs)) {
@@ -421,12 +427,8 @@ test("CI runs parallel jobs behind one Verify check, main keeps its tested archi
 
   const testSteps = {
     test: [
-      "bun run test --affected --filter=!@foundry.sh/spyglass --concurrency=2 --continue=always",
-      "bun run test --filter=!@foundry.sh/spyglass --concurrency=2 --continue=always",
-    ],
-    "test-spyglass": [
-      "bun run turbo run test --affected --filter=@foundry.sh/spyglass -- --shard=$SHARD/3",
-      "bun run turbo run test --filter=@foundry.sh/spyglass -- --shard=$SHARD/3",
+      "bun run test --affected --concurrency=2 --continue=always",
+      "bun run test --concurrency=2 --continue=always",
     ],
   };
   for (const [id, [affected, all]] of Object.entries(testSteps)) {
@@ -438,21 +440,12 @@ test("CI runs parallel jobs behind one Verify check, main keeps its tested archi
       "github.event_name != 'pull_request'"
     );
   }
-  const spyglass = job("test-spyglass");
-  expect(spyglass.strategy?.matrix).toEqual({ shard: [1, 2, 3] });
-  for (const { run, env } of spyglass.steps) {
-    if (run?.includes("--shard")) {
-      expect(env?.SHARD).toBe(actionExpression("matrix.shard"));
-    }
-  }
-  for (const action of [
-    "./.github/actions/setup",
-    "./.github/actions/save-turbo-cache",
-  ]) {
-    expect(
-      spyglass.steps.find(({ uses }) => uses === action)?.with?.["turbo-cache"]
-    ).toBe(`test-spyglass-${actionExpression("matrix.shard")}`);
-  }
+  expect(commandsOf("test-spyglass-browser")).toContain(
+    "bun run build --filter=@foundry/website"
+  );
+  expect(commandsOf("test-spyglass-browser")).toContain(
+    "bun run --cwd apps/spyglass test:browser"
+  );
 
   const release = job("release");
   const releaseCommands = commandsOf("release");

@@ -111,34 +111,19 @@ change coupling, and change radius, in the workspace report and each file's
 record.
 _Avoid_: history (that is checkpoints)
 
-**History**:
-Past checkpoints of the workspace, read from Git; part of the dataset when a
-scan asks for it.
-
-**Checkpoint**:
-A past commit of the workspace that history analyzes.
-
-**Snapshot**:
-One checkpoint's saved analysis.
-
 **Configuration**:
-What a workspace declares to Spyglass in its configuration directory,
-`.foundry/spyglass/`: exclusions, history settings, domains, and rules. Analysis
+What a workspace declares to Spyglass in its static configuration file,
+`.foundry/spyglass/config.json`: exclusions, domains, and rules. Analysis
 thresholds are not configuration; they are built in.
 _Avoid_: config, semantics config, analysis config
 
-**Configuration directory**:
-`.foundry/spyglass/` at the workspace root; each configuration file in it
-declares part of the configuration, and a key is declared in one file only.
-_Avoid_: source, authoring folder, state directory
-
 **Configuration file**:
-A file in the configuration directory that default-exports part of the
-configuration; `_`-prefixed helpers are not configuration files.
-_Avoid_: module, source
+`.foundry/spyglass/config.json` at the workspace root, a static JSON file that
+declares the workspace's configuration.
+_Avoid_: configuration directory, module, source
 
 **Setting**:
-One entry of the configuration, such as `history.range`; a top-level
+One entry of the configuration, such as `exclude`; a top-level
 setting is a key.
 _Avoid_: option (that is the command line)
 
@@ -195,10 +180,9 @@ _Avoid_: target, scope, operator subject (`OperatorSubject`, the symbol,
 concept, package, boundary, or behavior an architectural operator acts on)
 
 **Effect**:
-What a rule says of its operator. `permit`: a plan to apply the operator to a
-place under the subject may be authorized. `require`: under the subject, the
-operator's outcome must hold; for `internalize`, no package-public symbol is
-unused outside its package. A `require` permits too.
+What a rule says of its operator. `require`: under the subject, the operator's
+outcome must hold; for `internalize`, no package-public symbol is unused outside
+its package. `permit`: reserved declaration that produces no violation.
 _Avoid_: action, mode, expected effect and covered effect (an operator's
 predicted architectural change and the plan's coverage of it)
 
@@ -207,45 +191,7 @@ A kind of architectural change from the operator catalog, such as
 `internalize`: a package-public symbol leaves its package's public surface.
 A rule names an operator; `internalize` is the only one so far.
 _Avoid_: codemod, mutator, `internalize-symbol` (the opportunity's
-operation), `internalize-export` (its mutator)
-
-**Mutator**:
-The code that edits the workspace to apply a plan: `internalize-export`, for
-`internalize`, which `spyglass apply --write` runs, journaled, verified, and
-restored on any failure. Nothing else in Spyglass edits a workspace's sources. The code
-still calls it an operator (`StructuralOperator` and `OperatorId` in
-`operators.ts`, `MutationResult.operator`, and the catalog's
-`legacyOperatorId`).
-_Avoid_: operator, codemod, apply
-
-**Preview**:
-What apply shows without `--write`: each statement the mutator would edit,
-before and after, and the files it would change, once the plan is
-authorized again. Spyglass writes no source file.
-_Avoid_: dry run, diff
-
-**Pending write**:
-An apply's write the saved dataset does not describe yet, as the apply
-journal, `apply/journal.json` in the state directory, records it: `writing`
-until every check after the write passed, which the next apply restores;
-`verified` until the scan after the write publishes. Plan, apply, and check
-refuse while one is pending; a scan refuses one still `writing`.
-_Avoid_: marker, lock (that is the state directory's), dirty (Git's word)
-
-**Scan after a write**:
-The scan `apply --write` runs right after it writes: staged beside the
-dataset, internals included and history carried over. The write's
-structural checks read the staged package report; if they pass, the staged
-dataset is swapped in, and if anything fails, it is discarded with the
-write. Until it publishes, the write is pending.
-_Avoid_: refresh, rescan
-
-**Current**:
-Said of a saved dataset whose recorded inputs hash equals the workspace's
-now: no source edit, no commit, and no tracked file added or removed since
-the scan, on the same UTC day, under the same exclusions, profile, and
-analysis version. Plan and apply need a current dataset.
-_Avoid_: fresh, up to date
+operation)
 
 **Violation**:
 A place where a `require` rule's outcome does not hold: for `internalize`, an
@@ -256,17 +202,6 @@ the violations at every scan, and `spyglass check` prints them and exits `3`
 when there is one.
 _Avoid_: finding, error, failure
 
-**Authorization**:
-Whether a mutator may apply one plan, checked cheapest first: a rule must
-permit the operator at the plan's place, or the plan is refused by rule; a
-mutator must execute exactly that plan, or it is not executable; and
-readiness must authorize its execution plan, after running the baseline
-commands. Only an authorized plan gets an authorization record, ids and
-fingerprints only, which `spyglass plan` saves in the state directory and
-apply checks again before it writes.
-_Avoid_: approval, permission (a rule's `permit`), readiness alone (the last
-of the three checks)
-
 ### What a scan saves
 
 **Scan**:
@@ -276,8 +211,8 @@ _Avoid_: survey, refresh, build
 
 **Dataset**:
 The files a scan saves: among them the manifest, the workspace report,
-package reports, projections, and lens outputs, plus internals and history
-when the scan includes them. The dataset is the product.
+package reports, projections, dependency inventory, and lens outputs, plus
+internals when the scan includes them. The dataset is the product.
 _Avoid_: output (that is its directory), semantics, survey (the viewer's
 word)
 
@@ -321,16 +256,16 @@ _Avoid_: suggestion, recommendation, finding, violation (that needs a rule)
 **Plan**:
 A package report's read-only plan for one opportunity: the files it would
 change, what it predicts, and its status, `ready`, `blocked`, or
-`unsupported`, with the blockers' reasons. A plan never writes; a mutator
-applies it.
+`unsupported`, with the blockers' reasons. A plan never writes.
 _Avoid_: patch, fix, codemod
 
-**Execution plan**:
-The exact source transformations that would realize one or more
-architectural operators, planned against the working tree and judged by
-readiness; an operator built from a saved plan gets one. Its id and
-fingerprint are not the saved plan's: an authorization record names both.
-_Avoid_: plan alone (that is the package report's saved plan), patch, diff
+**Dependency inventory**:
+The dataset's workspace dependency catalog, `output/dependencies/inventory.json`:
+every declared package manifest (including root and analysis-unsupported
+packages), the lockfile-resolved dependency graph when `bun.lock` is present,
+and static external import usage per analyzed package.
+_Avoid_: lockfile, dependency graph alone (that is the projection or resolved
+graph inside the inventory)
 
 **Projection**:
 A shape of the reports that no renderer owns; it copies and never infers.
@@ -406,69 +341,29 @@ id, holding its workspace record, its output, and its cache.
 The short digest of a workspace's resolved root that names its state
 directory.
 
-**Cache**:
-Per-package results and the workspace fingerprint that let the next scan
-reuse work, kept in `<state directory>/cache`.
-
 **Workspace record**:
 The state directory's `workspace.json`: which workspace it belongs to and
 when a scan last saved its dataset.
 _Avoid_: workspace report
 
-### Several workspaces
-
-**Collection**:
-One or more workspaces read together, named by their paths each time; none
-holds another. A collection keeps no state of its own: each workspace keeps
-its own. The CLI forms one only from two or more distinct paths.
-_Avoid_: project set, multi-workspace, merged spyglass
-
-**Qualified id**:
-A package's id in a collection: its workspace's id, a colon, and its
-package name, `<workspace id>:<package>`. A package of one name in two
-workspaces is two packages with two qualified ids. Inside one workspace's
-dataset, ids stay bare.
-_Avoid_: global id, full name, scoped name (npm's scope is part of the
-package name)
-
-**Crossing**:
-A declared dependency of a package in one workspace of a collection on a
-package of another, matched by name. A name its own workspace holds, a
-`workspace:` range, or a name two or more other workspaces hold makes none.
-_Avoid_: cross edge, link, external dependency (a name no workspace of the
-collection holds)
-
-**Ambiguous dependency**:
-A declared dependency whose name two or more other workspaces of the
-collection hold; the collection manifest lists it with its candidates, the
-analyzed packages of that name, and makes no crossing of it.
-_Avoid_: conflict, duplicate
-
-**Label**:
-What people call a workspace in a collection: its `package.json` name, else
-its directory's name, told apart from an equal one by its parent directory,
-then by its id's first digits. Ids identify workspaces; labels only name
-them.
-_Avoid_: workspace name (that is the `package.json` name alone), title
-
-**Frame**:
-One workspace on the map: its islands, laid out as that workspace alone
-would be, beside the other workspaces of a collection, inside its own rim
-and under its label. A single workspace is one frame.
-_Avoid_: region, panel, chart (the whole map)
-
-**Collection manifest**:
-The workspaces of a collection, where each one's dataset is, and the
-crossings between them, derived from their saved manifests, never kept as
-state; `spyglass export` writes it beside the datasets it copies. It is not a
-lens: a lens reads one dataset and is saved in it.
-_Avoid_: collection dataset, manifest alone (that is a dataset's)
-
 ### What reads a dataset
+
+**Held dataset**:
+A dataset produced and kept in memory rather than published to a state
+directory's output; the viewer reads it through the same dataset interface as
+a served or exported dataset.
+_Avoid_: virtual dataset, memory dataset
+
+**Browser scan**:
+A client-side scan of a public repository at a pinned commit, performed in the
+browser without a server and presented alongside its visibility gaps.
+_Avoid_: web scan, remote scan
 
 **Viewer**:
 What a browser loads to show a dataset; `serve` hosts it beside the
-dataset, and `spyglass export` copies it into a static viewer.
+dataset, and `spyglass export` copies it into a static viewer. Visualization
+manifestations (such as islands layout) belong to the viewer, not the core
+dataset.
 _Avoid_: web assets, web root, app, explorer, client
 
 **Static viewer**:

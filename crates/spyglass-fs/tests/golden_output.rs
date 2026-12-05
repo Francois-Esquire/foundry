@@ -12,7 +12,7 @@ const DETERMINISTIC_NOW: &str = "2027-01-01T00:00:00.000Z";
 
 fn fixture_dir(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../apps/spyglass/test/lib/fixtures")
+        .join("tests/fixtures")
         .join(name)
 }
 
@@ -188,6 +188,10 @@ const SEMANTICS_GOLDEN: &[(&str, &str)] = &[
         "3f13bbe8e6f1e14228df5ca3bfb14c319fc92454a7c28f6c7c90c3b575172697",
     ),
     (
+        "dependencies/inventory.json",
+        "5072e7880c5aae15c536dd44d4915c25de72ae0fb35cff5f321a61b00475ae55",
+    ),
+    (
         "internals/@s__a.json",
         "be045709f8ce7a74e5f02e8f5ba65c9e1a8be8d30884af27f70a0d5e3bd7f7be",
     ),
@@ -241,7 +245,7 @@ const SEMANTICS_GOLDEN: &[(&str, &str)] = &[
     ),
     (
         "manifest.json",
-        "3beaa51eeb7a34a5d43965dfaf3a2b7048529d8fe83e288bdc7459902bc34022",
+        "44f8ad1e7c8351b5c89ea331d92e40f54f84ceefb223379c38cc1f7a16e2d159",
     ),
     (
         "modules/@s__a.json",
@@ -343,6 +347,10 @@ const LOCALITY_GOLDEN: &[(&str, &str)] = &[
         "c7aeef09b0ca8c04d34ccdfb1eadb3aa7a5baeff77ddfd7e74f4d36dd6e6d0b4",
     ),
     (
+        "dependencies/inventory.json",
+        "ee17fd67946267484bd4a5eca6b8fbc58c77b00181ca762c3a6689d92cd6fb47",
+    ),
+    (
         "internals/@l__app.json",
         "eec1029675cb40c753cd1cd236a1ebc0e1a638b633d570302cc797cdc505b6a0",
     ),
@@ -404,7 +412,7 @@ const LOCALITY_GOLDEN: &[(&str, &str)] = &[
     ),
     (
         "manifest.json",
-        "0c6adbb51ef87becc672b81a64f107087d3b8d97fbde5713adc5dcdf477fadd0",
+        "66ae93853c89ce5ebf2687cbf97ec0922e2c77e15998f2b3e5e664d896da6481",
     ),
     (
         "modules/@l__app.json",

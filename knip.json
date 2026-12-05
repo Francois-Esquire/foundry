@@ -4,12 +4,16 @@
     "apps/spyglass": {
       "entry": [
         "scripts/*.ts",
-        "src/lib/index.ts",
-        "src/lib/semantics-worker.ts",
-        "src/lib/config-worker.ts",
-        "vitest.package.config.ts"
+        "src/host/index.ts",
+        "src/web/scan/wasm-worker.ts",
+        "test/browser/**/*.test.ts",
+        "test/package.test.ts",
+        "test/wasm/**/*.test.ts",
+        "vitest.browser.config.ts",
+        "vitest.package.config.ts",
+        "vitest.wasm.config.ts"
       ],
-      "ignore": ["test/lib/fixtures/**"],
+      "ignore": ["test/fixtures/**"],
       "ignoreDependencies": ["@vgpu/wgsl-std"]
     },
     "apps/website": {
@@ -83,7 +87,8 @@
         ".foundry/marbles/**/*.ts",
         "!.foundry/marbles/**/_*",
         "!.foundry/marbles/**/_*/**"
-      ]
+      ],
+      "ignore": ["crates/spyglass-fs/tests/fixtures/**"]
     },
     "modules/documents": {
       "entry": ["src/program.ts", "src/view.tsx", "src/workflows.ts"]

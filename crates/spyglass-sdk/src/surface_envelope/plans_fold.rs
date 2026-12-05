@@ -12,7 +12,6 @@ use spyglass_core::surface::opportunities::ReductionOperation;
 use crate::discovery::{DiscoveredPackage, path_within_package};
 
 use super::dependencies::{SurfaceDependenciesV35, SymbolDependencyUsageV35};
-use super::jsonc::strip_jsonc;
 use super::opportunities::ReductionOpportunityV35;
 use super::symbols::SurfaceSymbolV35;
 use super::types::{
@@ -21,6 +20,7 @@ use super::types::{
     PlanConsequenceV35, PlanPackageRefV35, PlanStatusV35, PlannedChangeKindV35, PlannedChangeV35,
     StructuralDeltaV35, SurfaceCoreInputV35,
 };
+use spyglass_core::jsonc::strip_jsonc;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -261,7 +261,9 @@ pub(super) fn tsconfig_references_source(
     dest_dir: &str,
     source_dir: &str,
 ) -> bool {
-    let cleaned = strip_jsonc(tsconfig_text);
+    let Ok(cleaned) = strip_jsonc(tsconfig_text) else {
+        return false;
+    };
     let Ok(val) = serde_json::from_str::<serde_json::Value>(&cleaned) else {
         return false;
     };

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { PreparedVisualization } from "../../src/lib/visualization/types";
+import type { PreparedVisualization } from "../../src/web/data/visualization-types";
 import { readIslandsChartInputs } from "../../src/web/islands-host/chart";
 import {
   DEFAULT_ISLANDS_SETTINGS,

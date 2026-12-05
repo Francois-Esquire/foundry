@@ -40,7 +40,7 @@ jobs:
             echo "rust=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if git diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA" | grep -qE '^(crates/|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)'; then
+          if git diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA" | grep -qE '^(crates/|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$|apps/spyglass/(src/wasm/|test/wasm/|scripts/build-wasm\.ts|vitest\.wasm\.config\.ts))'; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
           else
             echo "rust=false" >> "$GITHUB_OUTPUT"
@@ -71,8 +71,16 @@ jobs:
         run: |
           cargo fmt --all -- --check
           cargo clippy --workspace --locked --all-targets -- -D warnings
+      - name: Check WASM targets
+        run: |
+          cargo check --target wasm32-wasip1 -p spyglass-core -p spyglass-ts -p spyglass-sdk -p spyglass-wasm --locked
       - name: Run Rust workspace tests
         run: cargo test --workspace --locked
+      - uses: ./.github/actions/setup
+      - name: Build and test WASM runtime
+        run: |
+          bun run --cwd apps/spyglass build:wasm
+          bun run --cwd apps/spyglass test:wasm
 
   validate:
     name: Validate
@@ -92,39 +100,6 @@ jobs:
         with:
           turbo-cache: validate
 
-  test-spyglass:
-    name: Test Spyglass (${{ matrix.shard }} of 3)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-        with:
-          turbo-cache: test-spyglass-${{ matrix.shard }}
-      - name: Test Spyglass if affected
-        if: github.event_name == 'pull_request'
-        env:
-          TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}
-          TURBO_SCM_HEAD: ${{ github.sha }}
-          SHARD: ${{ matrix.shard }}
-        run: bun run turbo run test --affected --filter=@foundry.sh/spyglass -- --shard=$SHARD/3
-      - name: Test Spyglass on main and manual runs
-        if: github.event_name != 'pull_request'
-        env:
-          SHARD: ${{ matrix.shard }}
-        run: bun run turbo run test --filter=@foundry.sh/spyglass -- --shard=$SHARD/3
-      - uses: ./.github/actions/save-turbo-cache
-        if: always()
-        with:
-          turbo-cache: test-spyglass-${{ matrix.shard }}
-
   test:
     name: Test packages
     runs-on: ubuntu-latest
@@ -137,19 +112,65 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           turbo-cache: test
+      - name: Cache Cargo on pull requests
+        if: github.event_name == 'pull_request'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-rust-wasm-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-rust-wasm-
+            ${{ runner.os }}-rust-
       - name: Test affected packages
         if: github.event_name == 'pull_request'
         env:
           TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}
           TURBO_SCM_HEAD: ${{ github.sha }}
-        run: bun run test --affected --filter=!@foundry.sh/spyglass --concurrency=2 --continue=always
+        run: bun run test --affected --concurrency=2 --continue=always
       - name: Test all packages on main and manual runs
         if: github.event_name != 'pull_request'
-        run: bun run test --filter=!@foundry.sh/spyglass --concurrency=2 --continue=always
+        run: bun run test --concurrency=2 --continue=always
       - uses: ./.github/actions/save-turbo-cache
         if: always()
         with:
           turbo-cache: test
+
+  test-spyglass-browser:
+    name: Test Spyglass browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          turbo-cache: test-spyglass-browser
+      - name: Cache Cargo on pull requests
+        if: github.event_name == 'pull_request'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-rust-wasm-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-rust-wasm-
+            ${{ runner.os }}-rust-
+      - name: Build website with WASM scanner
+        run: bun run build --filter=@foundry/website
+      - name: Prepare Chromium for browser tests
+        run: bun run --cwd apps/spyglass prepare:chromium
+      - name: Run mocked browser acceptance tests
+        run: bun run --cwd apps/spyglass test:browser
+      - uses: ./.github/actions/save-turbo-cache
+        if: always()
+        with:
+          turbo-cache: test-spyglass-browser
 
   release:
     name: Release archives
@@ -208,6 +229,18 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           turbo-cache: docs
+      - name: Cache Cargo on pull requests
+        if: github.event_name == 'pull_request'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-rust-wasm-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-rust-wasm-
+            ${{ runner.os }}-rust-
       - name: Check documentation
         run: bun run docs:check
       - name: Build documentation
@@ -219,7 +252,7 @@ jobs:
 
   verify:
     name: Verify
-    needs: [changes, validate, rust, test-spyglass, test, release, docs]
+    needs: [changes, validate, rust, test, test-spyglass-browser, release, docs]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -229,4 +262,4 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$RESULTS" | jq -e 'all(.[]; .result == "success" or .result == "skipped") and all(["changes", "validate", "test-spyglass", "test", "release", "docs"][]; $r[.].result == "success")' --argjson r "$RESULTS" > /dev/null
+          echo "$RESULTS" | jq -e 'all(.[]; .result == "success" or .result == "skipped") and all(["changes", "validate", "test", "test-spyglass-browser", "release", "docs"][]; $r[.].result == "success")' --argjson r "$RESULTS" > /dev/null

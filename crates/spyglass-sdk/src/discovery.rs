@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use spyglass_core::WorkspaceConfig;
+use spyglass_core::dependencies::extract_declared_dependencies;
 use spyglass_core::discovery::{FIXTURE_DIR, is_excluded_path, normalize_workspace_path};
+use spyglass_core::jsonc::strip_jsonc;
 use spyglass_core::ordering::js_locale_compare;
 use spyglass_ts::types::{BoundaryEntrypointInput, BoundaryInput};
 
@@ -11,7 +13,6 @@ use crate::envelopes::{
     SemanticsDeclarationSource, SemanticsDeclaredDependenciesV5, SemanticsSkipReason,
     SemanticsSkippedDirectoryV5,
 };
-use crate::surface_envelope::strip_jsonc;
 use crate::vfs::{WorkspaceSource, normalize_rel_path};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -456,25 +457,6 @@ fn dir_has_typescript_sources(dir: &str, all_files: &[String], standalone: bool)
     })
 }
 
-fn extract_declared_dependencies(pkg_val: &serde_json::Value) -> SemanticsDeclaredDependenciesV5 {
-    let read_map = |key: &str| -> Option<BTreeMap<String, String>> {
-        let obj = pkg_val.get(key)?.as_object()?;
-        let mut out = BTreeMap::new();
-        for (k, v) in obj {
-            if let Some(range) = v.as_str() {
-                out.insert(k.clone(), range.to_owned());
-            }
-        }
-        Some(out)
-    };
-    SemanticsDeclaredDependenciesV5 {
-        dependencies: read_map("dependencies"),
-        dev_dependencies: read_map("devDependencies"),
-        optional_dependencies: read_map("optionalDependencies"),
-        peer_dependencies: read_map("peerDependencies"),
-    }
-}
-
 fn has_dot_segment(path: &str) -> bool {
     path.split('/').any(|seg| seg.starts_with('.'))
 }
@@ -721,7 +703,10 @@ fn load_tsconfig_extends(
         let Some(raw) = files_map.get(&current) else {
             continue;
         };
-        let Ok(val) = serde_json::from_str::<serde_json::Value>(&strip_jsonc(raw)) else {
+        let Ok(cleaned) = strip_jsonc(raw) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&cleaned) else {
             continue;
         };
         let base_dir = current.rsplit_once('/').map_or("", |(dir, _)| dir);
@@ -766,7 +751,10 @@ pub(crate) fn collect_tsconfig_extends_chain(
             continue;
         };
         chain.push(current.clone());
-        let Ok(val) = serde_json::from_str::<serde_json::Value>(&strip_jsonc(raw)) else {
+        let Ok(cleaned) = strip_jsonc(raw) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&cleaned) else {
             continue;
         };
         let base_dir = current.rsplit_once('/').map_or("", |(dir, _)| dir);

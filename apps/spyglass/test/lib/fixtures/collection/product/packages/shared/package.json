@@ -1,7 +1,0 @@
-{
-  "name": "@k/shared",
-  "private": true,
-  "exports": {
-    ".": "./src/index.ts"
-  }
-}
