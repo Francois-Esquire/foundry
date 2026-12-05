@@ -9,6 +9,7 @@ repository = "https://github.com/Francois-Esquire/foundry"
 rust-version = "1.88"
 
 [workspace.dependencies]
+goport_core = { git = "https://github.com/pingdotgg/ts-rust.git", rev = "91f3d021c4f1f102cebee704ac285e85ae0c8ff5", default-features = false }
 indexmap = "2.14.0"
 rustc-hash = "2.1.2"
 serde = { version = "1.0.228", features = ["derive"] }
