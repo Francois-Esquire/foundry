@@ -3,6 +3,7 @@ import type { DefinitionOptions } from "~/lib/definitions/inputs";
 import type { FeedEntrySnapshot } from "~/lib/feed/read";
 import type { RunRecord } from "~/lib/runs/records";
 import type { LiveWork } from "~/lib/runs/step-work";
+import type { MonitorFailure } from "~/lib/schedule/store";
 import type { JsonValue } from "~/model/json";
 import type { LogEntry, SetupLogEntry } from "~/model/log";
 import type { InputAttention, RunStatus } from "~/model/run-status";
@@ -14,6 +15,7 @@ export type ItemKind = "schedule" | "monitor" | "workflow" | "step";
 export interface TriggerSnapshot {
   readonly configuration?: JsonValue;
   readonly description: string;
+  readonly failure?: MonitorFailure;
   readonly id: string;
   readonly kind: "schedule" | "monitor";
   readonly lifetime?: "durable" | "sandbox";

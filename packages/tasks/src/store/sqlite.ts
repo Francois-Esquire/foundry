@@ -30,6 +30,11 @@ import { TaskConflictError, TaskRevisionConflictError } from "../errors";
 import type { Task, TaskDependency, TaskId, TaskStoreWrite } from "../schema";
 import { depthOfPath, edgeKey } from "../schema";
 import type { TaskStore, TaskStoreListQuery } from "./index";
+import {
+  edgeBelongsToScope,
+  referencedTaskIds,
+  resolveWriteScope,
+} from "./scope";
 import { taskDependencies, tasks } from "./tables";
 
 export type TaskDatabase = SqliteDatabase;
@@ -41,18 +46,15 @@ export interface SqliteTaskStoreOptions {
   readonly maxParameters?: number;
   readonly onCommit?: (
     transaction: TaskTransaction,
-    write: TaskStoreWrite
+    write: TaskStoreWrite,
+    scope: string
   ) => Promise<void>;
   readonly scope: string;
 }
 
-const {
-  position: _position,
-  scope: _scope,
-  ...taskColumns
-} = getTableColumns(tasks);
+const { position: _position, ...taskColumns } = getTableColumns(tasks);
 
-type StoredTaskRow = Omit<typeof tasks.$inferSelect, "position" | "scope">;
+type StoredTaskRow = Omit<typeof tasks.$inferSelect, "position">;
 
 const dependencyColumns = {
   dependsOnId: taskDependencies.dependsOnId,
@@ -65,9 +67,9 @@ const REENTRY =
   "SqliteTaskStore was called from inside its own transaction or onCommit hook; use the view passed to the transaction's work, or the transaction passed to onCommit, instead";
 
 export class SqliteTaskStore implements TaskStore {
+  readonly scope: string;
   readonly #database: TaskDatabase;
   readonly #maxParameters: number;
-  readonly #scope: string;
   readonly #onCommit: SqliteTaskStoreOptions["onCommit"];
   readonly #turns = new Turns(REENTRY);
 
@@ -75,7 +77,7 @@ export class SqliteTaskStore implements TaskStore {
     assertScope(options.scope);
     this.#database = options.database;
     this.#maxParameters = resolveMaxParameters(options.maxParameters);
-    this.#scope = options.scope;
+    this.scope = options.scope;
     this.#onCommit = options.onCommit;
   }
 
@@ -100,6 +102,7 @@ export class SqliteTaskStore implements TaskStore {
           transaction,
           owned.expectedRevisions
         );
+        const writeScope = await this.#resolveWriteScope(transaction, owned);
         await this.#deleteTasks(
           transaction,
           (owned.deleteTasks ?? []).filter(storableText)
@@ -109,11 +112,16 @@ export class SqliteTaskStore implements TaskStore {
           (owned.deleteDependencies ?? []).filter(
             (edge) =>
               storableText(edge.taskId) && storableText(edge.dependsOnId)
-          )
+          ),
+          writeScope
         );
-        await this.#putTasks(transaction, owned.putTasks ?? []);
-        await this.#putDependencies(transaction, owned.putDependencies ?? []);
-        await this.#onCommit?.(transaction, owned);
+        await this.#putTasks(transaction, owned.putTasks ?? [], writeScope);
+        await this.#putDependencies(
+          transaction,
+          owned.putDependencies ?? [],
+          writeScope
+        );
+        await this.#onCommit?.(transaction, owned, writeScope);
       })
     );
   }
@@ -126,7 +134,7 @@ export class SqliteTaskStore implements TaskStore {
       const [row] = await this.#database
         .select(taskColumns)
         .from(tasks)
-        .where(and(eq(tasks.scope, this.#scope), eq(tasks.id, id)));
+        .where(eq(tasks.id, id));
       return row === undefined ? null : hydrateTask(row);
     });
   }
@@ -151,12 +159,13 @@ export class SqliteTaskStore implements TaskStore {
     const parentCondition = parentConditionOf(query.parentId);
     const pathFilter = pathPrefixConditionOf(query.pathPrefix);
     if (query.ids === undefined) {
+      const targetScope = query.scope ?? this.scope;
       const rows = await transaction
         .select(taskColumns)
         .from(tasks)
         .where(
           and(
-            eq(tasks.scope, this.#scope),
+            eq(tasks.scope, targetScope),
             statusCondition,
             parentCondition,
             pathFilter.condition
@@ -169,8 +178,10 @@ export class SqliteTaskStore implements TaskStore {
     if (validIds.length === 0) {
       return [];
     }
+    const scopeCondition =
+      query.scope === undefined ? undefined : eq(tasks.scope, query.scope);
     const reservedParameters =
-      1 +
+      (query.scope === undefined ? 0 : 1) +
       (query.status === undefined ? 0 : 1) +
       (query.parentId !== undefined && query.parentId !== null ? 1 : 0) +
       pathFilter.paramCount;
@@ -190,7 +201,7 @@ export class SqliteTaskStore implements TaskStore {
         .from(tasks)
         .where(
           and(
-            eq(tasks.scope, this.#scope),
+            scopeCondition,
             inArray(tasks.id, only),
             statusCondition,
             parentCondition,
@@ -207,7 +218,7 @@ export class SqliteTaskStore implements TaskStore {
         .from(tasks)
         .where(
           and(
-            eq(tasks.scope, this.#scope),
+            scopeCondition,
             inArray(tasks.id, batch),
             statusCondition,
             parentCondition,
@@ -225,7 +236,17 @@ export class SqliteTaskStore implements TaskStore {
   }
 
   children(parentId: TaskId): Promise<readonly Task[]> {
-    return this.list({ parentId });
+    return this.#turns.run(async () => {
+      if (!storableText(parentId)) {
+        return [];
+      }
+      const rows = await this.#database
+        .select(taskColumns)
+        .from(tasks)
+        .where(eq(tasks.parentId, parentId))
+        .orderBy(tasks.position);
+      return rows.map(hydrateTask);
+    });
   }
 
   dependenciesOf(ids: readonly TaskId[]): Promise<readonly TaskDependency[]> {
@@ -235,37 +256,41 @@ export class SqliteTaskStore implements TaskStore {
         if (valid.length === 0) {
           return [];
         }
+        const candidates = await this.#loadDependencyCandidates(
+          transaction,
+          valid
+        );
+        if (candidates.length === 0) {
+          return [];
+        }
+        const endpointIds = [
+          ...new Set(
+            candidates.flatMap((row) => [row.taskId, row.dependsOnId])
+          ),
+        ];
+        const scopeById = await this.#loadTaskScopes(transaction, endpointIds);
         const seen = new Map<
           string,
           { readonly edge: TaskDependency; readonly position: number }
         >();
-        for (const batch of rowBatches(valid, 2, this.#maxParameters, 1)) {
-          const rows = await transaction
-            .select({
-              dependsOnId: taskDependencies.dependsOnId,
-              position: taskDependencies.position,
-              taskId: taskDependencies.taskId,
-            })
-            .from(taskDependencies)
-            .where(
-              and(
-                eq(taskDependencies.scope, this.#scope),
-                or(
-                  inArray(taskDependencies.taskId, batch),
-                  inArray(taskDependencies.dependsOnId, batch)
-                )
-              )
+        for (const row of candidates) {
+          if (
+            !edgeBelongsToScope(
+              row.scope,
+              scopeById.get(row.taskId),
+              scopeById.get(row.dependsOnId),
+              this.scope
             )
-            .orderBy(taskDependencies.position);
-          for (const row of rows) {
-            const edge: TaskDependency = {
-              dependsOnId: row.dependsOnId,
-              taskId: row.taskId,
-            };
-            const key = edgeKey(edge);
-            if (!seen.has(key)) {
-              seen.set(key, { edge, position: row.position });
-            }
+          ) {
+            continue;
+          }
+          const edge: TaskDependency = {
+            dependsOnId: row.dependsOnId,
+            taskId: row.taskId,
+          };
+          const key = edgeKey(edge);
+          if (!seen.has(key)) {
+            seen.set(key, { edge, position: row.position });
           }
         }
         return [...seen.values()]
@@ -275,14 +300,76 @@ export class SqliteTaskStore implements TaskStore {
     );
   }
 
-  listDependencies(): Promise<readonly TaskDependency[]> {
-    return this.#turns.run(() =>
-      this.#database
+  async #loadDependencyCandidates(
+    transaction: TaskTransaction,
+    valid: readonly TaskId[]
+  ): Promise<
+    readonly {
+      readonly dependsOnId: TaskId;
+      readonly position: number;
+      readonly scope: string;
+      readonly taskId: TaskId;
+    }[]
+  > {
+    const candidates: {
+      readonly dependsOnId: TaskId;
+      readonly position: number;
+      readonly scope: string;
+      readonly taskId: TaskId;
+    }[] = [];
+    for (const batch of rowBatches(valid, 2, this.#maxParameters)) {
+      const rows = await transaction
+        .select({
+          dependsOnId: taskDependencies.dependsOnId,
+          position: taskDependencies.position,
+          scope: taskDependencies.scope,
+          taskId: taskDependencies.taskId,
+        })
+        .from(taskDependencies)
+        .where(
+          or(
+            inArray(taskDependencies.taskId, batch),
+            inArray(taskDependencies.dependsOnId, batch)
+          )
+        )
+        .orderBy(taskDependencies.position);
+      for (const row of rows) {
+        candidates.push(row);
+      }
+    }
+    return candidates;
+  }
+
+  async #loadTaskScopes(
+    transaction: TaskTransaction,
+    ids: readonly TaskId[]
+  ): Promise<Map<TaskId, string>> {
+    const scopeById = new Map<TaskId, string>();
+    for (const batch of rowBatches(ids, 1, this.#maxParameters)) {
+      const rows = await transaction
+        .select({ id: tasks.id, scope: tasks.scope })
+        .from(tasks)
+        .where(inArray(tasks.id, batch));
+      for (const row of rows) {
+        scopeById.set(row.id, row.scope);
+      }
+    }
+    return scopeById;
+  }
+
+  listDependencies(
+    scope: string = this.scope
+  ): Promise<readonly TaskDependency[]> {
+    return this.#turns.run(async () => {
+      if (!storableText(scope)) {
+        return [];
+      }
+      return await this.#database
         .select(dependencyColumns)
         .from(taskDependencies)
-        .where(eq(taskDependencies.scope, this.#scope))
-        .orderBy(taskDependencies.position)
-    );
+        .where(eq(taskDependencies.scope, scope))
+        .orderBy(taskDependencies.position);
+    });
   }
 
   transaction<T>(work: (view: TaskStore) => Promise<T>): Promise<T> {
@@ -292,7 +379,7 @@ export class SqliteTaskStore implements TaskStore {
           new SqliteTaskStore({
             database: transaction,
             maxParameters: this.#maxParameters,
-            scope: this.#scope,
+            scope: this.scope,
             ...(this.#onCommit === undefined
               ? {}
               : { onCommit: this.#onCommit }),
@@ -315,11 +402,11 @@ export class SqliteTaskStore implements TaskStore {
     }
     const ids = entries.map(([id]) => id as TaskId).filter(storableText);
     const actualById = new Map<TaskId, Revision>();
-    for (const batch of rowBatches(ids, 1, this.#maxParameters, 1)) {
+    for (const batch of rowBatches(ids, 1, this.#maxParameters)) {
       const rows = await transaction
         .select({ id: tasks.id, revision: tasks.revision })
         .from(tasks)
-        .where(and(eq(tasks.scope, this.#scope), inArray(tasks.id, batch)));
+        .where(inArray(tasks.id, batch));
       for (const row of rows) {
         actualById.set(row.id, row.revision);
       }
@@ -338,16 +425,15 @@ export class SqliteTaskStore implements TaskStore {
     transaction: TaskTransaction,
     ids: readonly TaskId[]
   ): Promise<void> {
-    for (const batch of rowBatches(ids, 1, this.#maxParameters, 1)) {
-      await transaction
-        .delete(tasks)
-        .where(and(eq(tasks.scope, this.#scope), inArray(tasks.id, batch)));
+    for (const batch of rowBatches(ids, 1, this.#maxParameters)) {
+      await transaction.delete(tasks).where(inArray(tasks.id, batch));
     }
   }
 
   async #deleteDependencies(
     transaction: TaskTransaction,
-    edges: readonly TaskDependency[]
+    edges: readonly TaskDependency[],
+    scope: string
   ): Promise<void> {
     const batchSize = Math.min(
       MAX_EXPRESSION_DEPTH / 2,
@@ -358,7 +444,7 @@ export class SqliteTaskStore implements TaskStore {
         .delete(taskDependencies)
         .where(
           and(
-            eq(taskDependencies.scope, this.#scope),
+            eq(taskDependencies.scope, scope),
             or(
               ...batch.map((edge) =>
                 and(
@@ -372,38 +458,64 @@ export class SqliteTaskStore implements TaskStore {
     }
   }
 
+  async #resolveWriteScope(
+    transaction: TaskTransaction,
+    write: TaskStoreWrite
+  ): Promise<string> {
+    const ids = referencedTaskIds(write).filter(storableText);
+    const existingScopes = new Map<TaskId, string>();
+    for (const batch of rowBatches(ids, 1, this.#maxParameters)) {
+      const rows = await transaction
+        .select({ id: tasks.id, scope: tasks.scope })
+        .from(tasks)
+        .where(inArray(tasks.id, batch));
+      for (const row of rows) {
+        existingScopes.set(row.id, row.scope);
+      }
+    }
+    return resolveWriteScope(write, (id) => existingScopes.get(id), this.scope);
+  }
+
   async #putTasks(
     transaction: TaskTransaction,
-    records: readonly Task[]
+    records: readonly Task[],
+    scope: string
   ): Promise<void> {
+    if (records.length === 0) {
+      return;
+    }
     const columns = Object.keys(getTableColumns(tasks)).length;
-    const first = await this.#nextPosition(transaction, tasks);
+    const first = await this.#nextPosition(transaction, tasks, scope);
     const rows = records.map(({ depth: _depth, ...task }, index) => ({
       ...task,
       position: first + index,
-      scope: this.#scope,
     }));
     for (const batch of rowBatches(rows, columns, this.#maxParameters)) {
-      await transaction
-        .insert(tasks)
-        .values(batch)
-        .onConflictDoUpdate({
-          set: replaceTask,
-          target: [tasks.scope, tasks.id],
-        });
+      await transaction.insert(tasks).values(batch).onConflictDoUpdate({
+        set: replaceTask,
+        target: tasks.id,
+      });
     }
   }
 
   async #putDependencies(
     transaction: TaskTransaction,
-    edges: readonly TaskDependency[]
+    edges: readonly TaskDependency[],
+    scope: string
   ): Promise<void> {
+    if (edges.length === 0) {
+      return;
+    }
     const columns = Object.keys(getTableColumns(taskDependencies)).length;
-    const first = await this.#nextPosition(transaction, taskDependencies);
+    const first = await this.#nextPosition(
+      transaction,
+      taskDependencies,
+      scope
+    );
     const rows = edges.map((edge, index) => ({
       ...edge,
       position: first + index,
-      scope: this.#scope,
+      scope,
     }));
     for (const batch of rowBatches(rows, columns, this.#maxParameters)) {
       await transaction
@@ -415,12 +527,13 @@ export class SqliteTaskStore implements TaskStore {
 
   async #nextPosition(
     transaction: TaskTransaction,
-    table: typeof tasks | typeof taskDependencies
+    table: typeof tasks | typeof taskDependencies,
+    scope: string
   ): Promise<number> {
     const [last] = await transaction
       .select({ position: max(table.position) })
       .from(table)
-      .where(eq(table.scope, this.#scope));
+      .where(eq(table.scope, scope));
     return (last?.position ?? 0) + 1;
   }
 }
@@ -461,6 +574,9 @@ function unstorableField(write: TaskStoreWrite): string | undefined {
 }
 
 function isStorableListQuery(query: TaskStoreListQuery): boolean {
+  if (query.scope !== undefined && !storableText(query.scope)) {
+    return false;
+  }
   if (query.status !== undefined && !storableText(query.status)) {
     return false;
   }

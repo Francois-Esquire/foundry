@@ -148,51 +148,48 @@ with no Marbles process running makes and migrates the database under
 `locks/process`, as a program hosting a workspace does. Under `--dry-run`
 the tasks are in memory and nothing is written.
 
-Every change fact a workspace's stores commit (its tasks, workflow Runs,
-artifacts, sandbox containers, agent sessions and workspace catalogue) is
-written to its change log, `marbles_changes`, in the same transaction as the
-change, at the next position of the workspace's counter in
-`marbles_change_logs`, with the run that made it, if one did. Positions
-follow commit order and are never given twice. Each observer's place is a
-row of `marbles_observers`, by workspace, source and name.
+Every change event a workspace's stores commit (its tasks, workflow Runs,
+artifacts, sandbox containers, agent sessions and workspace catalogue) that
+matches at least one persisted observer in `marbles_observers` is written as one
+JSON-shaped delivery record in `marbles_deliveries` in the same transaction as
+the change. The record holds the event, a `receivers` array of scopes, an
+`accepted` array of scopes that have finished with it, and per-observer delivery
+state. There is never a second copy of an event, and an observer added after an
+event was recorded gets nothing for that event. Once all of a scope's observers are done with an event, that scope is added to
+`accepted`; when every receiver has accepted and no observer failed for good,
+the row is deleted immediately. Calling `event.propagate()` adds the nearest
+enclosing registered workspace (found by comparing whole path segments on real
+paths from `marbles_workspaces`) to `receivers` on that same row as soon as it
+is called, deduplicating by receiver so retries never redeliver. If that
+workspace is not running, it remains on the row until its next start, and
+periodic cleanup drops receivers that remain undelivered after seven days.
 
-One engine delivers a workspace's changes to its observers at a time: the
+One engine delivers a workspace's events to its observers at a time: the
 one whose claim the workspace's row of `marbles_delivery_claims` holds,
 from its start until it stops. A claim is a transaction that reads the row
 and takes it; a claim whose process has exited holds nothing. A second
-host of the same workspace files its observers, reads and writes the
-workspace, but prints `[observe] not delivering here`, and takes delivery
-over within a second of the first letting go, each observer from the place
-the first left it. An observer's place moves only from where it was read,
-so two deliverers never move one back.
+host of the same workspace reads and writes the workspace, prints
+`[observe] not delivering here`, and takes delivery over within a second of the
+first letting go.
 
-Delivery is at least once per observer: a handler that completed but
-whose place was not saved runs again. A handler that throws, or runs past
-its time limit, keeps its place and is tried again after a backoff; other
-handlers go on, each observer on its own. A call past its limit keeps its
-observer waiting until it settles, which `marbles_observers.stuck_since`
-records. A host that stops waits ten seconds at most for the calls in
-flight; their observers keep their places. The
-delivering host is woken at once by a change made in its process and
-notices one made in another within a second. When it stops, or its
-process exits, a host that was refused delivery takes it over within a
-second and delivers what was written meanwhile.
-
-Facts committed more than a week ago that every observer holding them
-back has completed are removed by every running host, every ten minutes,
-whether it delivers or not and whether or not it declares any observer: a
-workspace that observes nothing keeps a week of history, not all of it. A
-host removes them in bounded steps, each one short transaction, so no
-pass holds the write lock long however old the log is; it needs no claim,
-and two hosts compacting at once only leave each other less. Every
-observer a running host declares holds them back, whatever it is doing,
-waiting behind another host included, and so does one any host declared
-in the last week. An observer's place never moves past removed facts in
-silence: the write that moves it records the range in `missed_from` and
-`missed_through`. Every write to an observer's place, failure or stuck
-mark holds only while its writer still holds the workspace's delivery
-claim, in the same statement; a refused write is printed and dropped. A
-host that declares no observer never claims delivery.
+Each observer runs independently over its own async generator, up to
+`concurrency` calls at a time (default `1`). Each attempt is recorded before the
+handler is called and its outcome after, so a handler never runs again for an
+event it has already finished; if the process dies or a retiring generation
+gives up delivery (`grace: 0`) while a handler is running, `event.signal`
+aborts, that attempt counts as used and is not run again, and the successor
+reconciles it as failed. A handler that throws or times out (`event.signal`
+aborts at `timeout`) steps aside until its retry so it does not block events
+behind it, retrying up to `retries` times (default `1`). Once retries are used
+up, the event counts as done for that observer; the failed record (showing
+scope, observer, and last error) is kept for seven days, visible in
+`marbles status`, then deleted by periodic cleanup. A host that stops gracefully
+waits ten seconds at most for calls in flight, aborting `event.signal` if grace
+expires; a retiring generation stops delivery with zero grace, releases the
+delivery claim immediately, and writes nothing if an in-flight handler returns
+late. Every observer and delivery write holds only while its writer still holds
+the workspace's delivery claim; a refused write is printed and dropped. A host
+that declares no observer never holds the delivery claim.
 
 An engine without the host's database records only what it keeps there:
 one that opens its own for a state dir records its tasks, Runs and
@@ -205,7 +202,7 @@ or checkout is deleted, and after it is detached. A host that keeps the
 database open while another Marbles migrates it further refuses every
 write from then on with an error saying so; restart it with the newer
 Marbles. Until then, if it is the one delivering, it keeps the delivery
-claim: each new fact runs its observers again, and their places cannot be
+claim: each new event runs its observers again, and their places cannot be
 recorded.
 
 Text the database cannot give back intact is refused before anything is
@@ -337,10 +334,10 @@ triggers are live, from its engine; another workspace's are read from the
 database at most every two seconds, its triggers from their schedules, cursors and latest occurrences
 (`scheduling_schedules`, `scheduling_cursors`, `scheduling_occurrences`)
 and pending monitor launch (`marbles_monitor_states`), and offer no control there. A run or artifact
-its store deletes takes its shares with it in the same transaction. Sharing
-or unsharing an artifact records `artifact.shared` or `artifact.unshared`,
-naming the other workspace, in the owner's change log in the share's own
-transaction; only the owner's observers see it.
+its store deletes takes its shares with it in the same transaction. Sharing or unsharing an artifact records `artifact.shared` or
+`artifact.unshared`, naming the other workspace, as a delivery record for the
+owner's observers in the share's own transaction; only the owner's observers see
+it.
 
 Links are derived, never read: `<workspace root>/.marbles/artifacts/<id>/<path>`
 for an artifact the workspace owns, and `artifacts/@<owner>/<id>/<path>` for

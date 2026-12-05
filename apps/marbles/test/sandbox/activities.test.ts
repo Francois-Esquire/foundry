@@ -579,7 +579,7 @@ it("updates indexed status and runId columns when higher revisions settle an act
       status: "complete",
       stop: { available: false, reason: "Activity has already ended." },
     },
-    source,
+    source: { ...source, runId: "run-2" },
   });
   expect(
     await store.load({ includeActive: true }),
@@ -587,7 +587,11 @@ it("updates indexed status and runId columns when higher revisions settle an act
   ).toHaveLength(0);
   expect(
     await store.load({ runIds: [source.runId] }),
-    "still indexed by runId"
+    "old runId index entry replaced on higher revision"
+  ).toHaveLength(0);
+  expect(
+    await store.load({ runIds: ["run-2"] }),
+    "updated runId indexed on higher revision"
   ).toHaveLength(1);
 });
 
@@ -760,6 +764,68 @@ export const plain = step("plain").do(() => 1);
     liveActivities([liveRunActivity, historicalActivity], []),
     "no live runs produces no liveWork activities"
   ).toEqual([]);
+
+  // 1b. liveActivities bounds large histories for a single live run under the IPC line budget, keeping active and newest records first.
+  const heavyCommand = "x".repeat(1800);
+  const heavyPrompt = "y".repeat(1800);
+  const bigLiveHistory: ActivityRecord[] = [
+    ...Array.from({ length: 350 }, (_, index) => ({
+      event: {
+        ...event,
+        actions: [] as const,
+        command: heavyCommand,
+        endedAt: 1_700_000_000_000 + index,
+        id: `completed-${String(index)}`,
+        prompt: heavyPrompt,
+        revision: 2,
+        status: "complete" as const,
+        stop: {
+          available: false as const,
+          reason: "Activity has already ended.",
+        },
+      },
+      source: { ...source, runId: "run-live" },
+    })),
+    {
+      event: {
+        ...event,
+        actions: ["stop"] as const,
+        command: heavyCommand,
+        id: "still-running",
+        prompt: heavyPrompt,
+        revision: 1,
+        startedAt: 1_699_999_000_000,
+        status: "running" as const,
+        stop: { available: true as const },
+      },
+      source: { ...source, runId: "run-live" },
+    },
+  ];
+  const unboundedBytes = Buffer.byteLength(JSON.stringify(bigLiveHistory));
+  expect(unboundedBytes, "fixture exceeds 1 MiB unbounded").toBeGreaterThan(
+    1024 * 1024
+  );
+  const bounded = liveActivities(
+    bigLiveHistory,
+    [{ record: { id: "run-live" } as never, work: [] }],
+    64 * 1024
+  );
+  expect(
+    Buffer.byteLength(JSON.stringify(bounded)),
+    "bounded payload stays within byte budget"
+  ).toBeLessThanOrEqual(64 * 1024);
+  expect(
+    bounded.some((item) => item.event.id === "still-running"),
+    "active stoppable activity prioritized over older completed history"
+  ).toBe(true);
+  expect(
+    bounded.some((item) => item.event.id === "completed-349"),
+    "newest completed activity retained within budget"
+  ).toBe(true);
+  expect(
+    bounded.some((item) => item.event.id === "completed-0"),
+    "oldest completed activities trimmed when exceeding budget"
+  ).toBe(false);
 
   // 2. Retiring generation rev 2 completion must not revert to rev 1 unknown after retiring gen exits.
   const host = await hostWorkspace({

@@ -153,10 +153,11 @@ function triggerSnapshot(
   stored: ScheduleSnapshot,
   owner: OwnerWorkspace
 ): TriggerSnapshot {
-  const { key, kind, label, lastStatus, nextDue, pending, running } = stored;
+  const { failure, key, kind, label, lastStatus, nextDue, pending, running } =
+    stored;
   let status: TriggerSnapshot["status"] =
     kind === "monitor" ? "watching" : "waiting";
-  if (lastStatus === "failed") {
+  if (lastStatus === "failed" || failure !== undefined) {
     status = "failed";
   }
   if (running !== null) {
@@ -164,6 +165,7 @@ function triggerSnapshot(
   }
   return {
     description: `${kind} in ${owner.name}${pending === undefined ? "" : ` · a launch of ${pending} waits`}`,
+    ...(failure === undefined ? {} : { failure }),
     id: key,
     kind,
     name: `${label} · ${owner.name}`,

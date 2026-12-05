@@ -73,10 +73,10 @@ task that is no longer ready with `not_ready`. Without `requireReady: true`,
 
 ## Observe what changed
 
-`observe(source, handler, options?)` calls `handler` with each change fact
+`observe(source, handler, options?)` calls `handler` with each `MarblesEvent`
 the source commits in the workspace, from the observer's first start on.
 
-| Source | Facts |
+| Source | Events |
 | --- | --- |
 | `tasks` | `tasks.changed`, one per write, holding each task `before` and `after` and the edges added and removed |
 | `workflow` | `run.queued`, `run.started`, `run.suspended`, `run.resumed`, `run.completed`, `run.failed`, `run.cancelled`, `run.updated` |
@@ -85,18 +85,25 @@ the source commits in the workspace, from the observer's first start on.
 | `sandbox` | `sandbox.created`, `sandbox.started`, `sandbox.stopped`, `sandbox.failed`, `sandbox.destroyed` |
 | `workspace` | `workspace.created`, `workspace.updated`, `workspace.entries.changed`, `workspace.removed` |
 
-Every fact is `{ type, id, at, ... }` with the ids of what it is about, such
-as `runId` on a run fact. Read the object by id for anything more.
-`options.types` narrows delivery to those types, and `options.timeout` sets
-the time limit for one call in ms.
+Every `MarblesEvent` is `{ id, type, timestamp, scope, data }`, where `scope` is
+the workspace id where the event happened and `event.data` holds the domain
+payload without repeating `id`, `at`, or `type`, such as `event.data.runId` on a
+run event. When delivered to a handler, the event also carries `event.signal`,
+an `AbortSignal` that aborts at the handler timeout, and `event.propagate()`,
+which sends the event one enclosing workspace out. Read the object by id for
+anything more.
+`options.types` narrows delivery to those types, `options.timeout` sets the time
+limit for one call in ms (default 5 minutes), `options.retries` sets retries on
+throw or timeout (default `1`), and `options.concurrency` sets concurrent calls
+per observer (default `1`).
 
 ```ts
 import { observe, runs, workflow } from "@foundry.sh/marbles";
 
 observe(
   workflow,
-  async ({ runId }) => {
-    const run = await runs.get(runId);
+  async (event) => {
+    const run = await runs.get(event.data.runId);
     console.error(`${run?.name} failed: ${run?.error}`);
   },
   { name: "failures", types: ["run.failed"] }
@@ -104,25 +111,42 @@ observe(
 ```
 
 An observer is known by its name: `options.name`, else the `const` it is
-assigned to, else the handler's function name. Editing a handler keeps its
-place. Renaming it starts a new observer from that moment.
+assigned to, else the handler's function name. Observers are persisted; editing
+a handler keeps its observer identity, while renaming or adding a new observer
+only receives events recorded after it was added.
 
 Delivery follows a few rules:
 
-- **At least once, in order.** Each observer gets its source's facts in
-  commit order. A handler that throws keeps its place and gets the same
-  fact again after a backoff, from one second doubling to five minutes.
-  Make handlers safe to repeat.
-- **Independent.** A slow, failing, or stuck observer never delays another.
-- **Own writes come next pass.** Facts a handler writes to its own source
-  arrive on the following pass.
+- **Transactional and disposable.** Each event has one JSON delivery record with
+  `receivers` and `accepted` scopes. Once every receiver accepts (all of its
+  observers are done), successful records are deleted at once.
+- **No re-running finished work.** Each attempt is recorded before calling the
+  handler and its outcome after. If the process dies while a handler is running,
+  that attempt counts as used and is not run again.
+- **Bounded retries, non-blocking.** A throwing or timed-out handler
+  (`event.signal` aborts at `timeout`) steps aside until its retry so it never
+  blocks events behind it, retrying up to `options.retries` times (default `1`).
+  Permanently failed records are kept for seven days, visible in
+  `marbles status`, then deleted.
+- **Independent and concurrent.** Each observer consumes events on its own async
+  generator up to `options.concurrency` (default `1`). A slow, failing, or
+  timed-out observer never delays another.
 - **Outside any run.** A handler runs outside every write and every run. A
   definition it runs or enqueues starts a run of its own.
 - **One host at a time.** Across an engine switch, the retiring generation
-  hands each observer to the next at the place it stopped.
+  releases delivery and the next takes over pending records.
+- **Nested propagation.** Calling `await event.propagate()` adds the nearest
+  enclosing registered workspace (by real path) as a receiver on the same
+  delivery record, taking effect when called. Every matching observer of that
+  source in the receiving workspace gets the event with the originating
+  `event.scope`; it travels further only if an observer there calls
+  `event.propagate()` again, stops if that workspace has no observer of the
+  source, and does nothing at the outermost workspace or on duplicate/retry
+  calls. If the receiving workspace is not running, the receiver stays on the
+  record until its next start, or is dropped after seven days.
 
 The [API reference](/marbles/reference/api#exports) gives the timing,
-retention, and compaction details.
+retry, and retention details.
 
 ## Hand off work
 
@@ -132,9 +156,9 @@ A handler should return quickly, so hand long work to a run.
 run then says which task it serves, and an observer of `workflow` can find
 that task even when the run settles before anything else is written.
 
-Put the task id in the key too. Delivery is at least once, so a handler
-that enqueued and then threw sees the same change again. With a key, the
-second delivery gets the first run back instead of starting another:
+Put the task id in the key too. If a handler enqueues and then throws before
+returning, a retry sees the same change again. With a key, the retry gets the
+first run back instead of starting another:
 
 ```ts
 observe(tasks, async function dispatch() {
@@ -198,7 +222,7 @@ returns matching runs, oldest first; `status` takes one status or an array.
 | `input`, `output`, `error` | The run's input, the result once `complete`, the error message otherwise. |
 | `queuedAt`, `startedAt`, `endedAt` | ISO timestamps. |
 
-Status names can differ from fact names. A suspended run has status `suspended`
+Status names can differ from event names. A suspended run has status `suspended`
 and emitted `run.suspended`; a completed run has status `complete` and emitted
 `run.completed`.
 
@@ -209,8 +233,8 @@ it refuses while a source loads and once its host is disposed.
 
 The same records drive what you see:
 
-- `marbles status` shows recent runs and each observer's position, failures,
-  last error, and next retry.
+- `marbles status` shows recent runs, persisted observers with pending/failed
+  counts, and any permanently failed deliveries (scope, observer, and last error).
 - `marbles list` prints `[observer] name ← source types` for each observer.
 - `marbles watch <runId>` follows a run's output until it ends.
 - The dashboard shows runs, their steps, and live agent turns, and the Feed

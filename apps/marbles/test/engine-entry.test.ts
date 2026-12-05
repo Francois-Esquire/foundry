@@ -135,7 +135,7 @@ describe("the published Engine", () => {
       (
         await across(() =>
           published(state, "memory", {
-            records: new MemoryWorkspaceRecords(),
+            records: new MemoryWorkspaceRecords({ scope: "memory" }),
           })
         )
       ).read

@@ -45,7 +45,7 @@ import type { ObserveOptions } from "~/lib/events";
 import { Delivery } from "~/lib/events";
 import type { WorkspaceRecords } from "~/lib/events/records";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
-import type { Fact, Handler, Source } from "~/lib/events/source";
+import type { Handler, MarblesEvent, Source } from "~/lib/events/source";
 import type { ExecutionRun, ExecutionRuns, PoolConfig } from "~/lib/executions";
 import { Executions } from "~/lib/executions";
 import type { ExecutionStore } from "~/lib/executions/store";
@@ -143,6 +143,7 @@ export interface EngineOptions {
   readonly log?: (level: LogLevel, message: string, origin: LogOrigin) => void;
   readonly models: Models;
   readonly outputSink?: RunOutputSink;
+  readonly parentScope?: () => string | undefined | Promise<string | undefined>;
   readonly pools?: Readonly<Record<string, PoolConfig>>;
   readonly priceFeed?: PriceFeed;
   readonly print?: (line: string) => void;
@@ -382,10 +383,12 @@ export class Engine {
         poolOf: (name) => this.#definitions.poolOf(name),
       },
     });
-    this.#records = options.records ?? new MemoryWorkspaceRecords();
+    this.#records =
+      options.records ?? new MemoryWorkspaceRecords({ scope: workspaceId });
     this.#delivery = new Delivery({
       context: this.context,
       handlerTimeout: options.handlerTimeout,
+      parentScope: options.parentScope,
       print,
       records: this.#records,
       retention: options.changeRetention,
@@ -535,7 +538,7 @@ export class Engine {
     this.#definitions.monitor(record);
   }
 
-  observe<T extends Fact>(
+  observe<T extends MarblesEvent>(
     source: Source<T>,
     handler: Handler<T>,
     options: Partial<ObserveOptions> = {}

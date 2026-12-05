@@ -39,7 +39,7 @@ import type {
   WorkspaceHandle,
   WorkspaceWorktree,
 } from "~/lib/definitions/types";
-import type { Observable } from "~/lib/events/source";
+import type { DomainEvent, Observable } from "~/lib/events/source";
 import { observable, RUNS } from "~/lib/events/source";
 import type { RunQuery, RunView } from "~/lib/managers/runs";
 import type { RunEvent } from "~/lib/runs/records";
@@ -57,7 +57,10 @@ type RunEnqueueArgs<R> =
     ? [input?: R, options?: EnqueueOptions]
     : [input: R, options?: EnqueueOptions];
 
-export interface RunApi extends Run, RunReads, Observable<RunEvent> {
+export interface RunApi
+  extends Run,
+    RunReads,
+    Observable<DomainEvent<RunEvent>> {
   enqueue<R, O>(
     target: Runnable<R, O>,
     ...args: RunEnqueueArgs<R>

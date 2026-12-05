@@ -20,6 +20,7 @@ import {
   hostParamsSchema,
   isWorkspaceMethod,
   liveRunsSchema,
+  MAX_LINE_BYTES,
   queuedParamsSchema,
   retireParamsSchema,
   runListQuerySchema,
@@ -424,8 +425,19 @@ async function main(): Promise<void> {
     const { id } = workspaceIdSchema.parse(raw);
     const { engine } = workspaces().get(id);
     const runs = liveRuns(await engine.runs(), engine.scopes);
+    const envelopeBytes = Buffer.byteLength(
+      JSON.stringify({
+        id: Number.MAX_SAFE_INTEGER,
+        result: { activities: [], runs },
+      })
+    );
+    const activityBudget = Math.max(0, MAX_LINE_BYTES - envelopeBytes - 4096);
     return {
-      activities: liveActivities(engine.activities.list(), runs),
+      activities: liveActivities(
+        engine.activities.list(),
+        runs,
+        activityBudget
+      ),
       runs,
     };
   };

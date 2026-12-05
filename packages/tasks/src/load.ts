@@ -17,19 +17,13 @@ interface UpdateLoadPlan {
   readonly targetedIds: ReadonlySet<TaskId>;
 }
 
-async function loadSnapshot(store: TaskStore): Promise<TaskSnapshot> {
-  const [tasks, dependencies] = await Promise.all([
-    store.list(),
-    store.listDependencies(),
-  ]);
-  return { dependencies, tasks: tasks.map(normalizeTask) };
-}
-
 export async function loadSubtree(
   store: TaskStore,
   root: Task
 ): Promise<readonly Task[]> {
-  const rows = (await store.list({ pathPrefix: root.path })).map(normalizeTask);
+  const rows = (
+    await store.list({ pathPrefix: root.path, scope: root.scope })
+  ).map(normalizeTask);
   if (!rows.some((row) => row.id === root.id)) {
     return [root, ...rows];
   }
@@ -98,7 +92,21 @@ export async function loadSnapshotForUpdate(
 ): Promise<TaskSnapshot> {
   const plan = planUpdateLoad(updates);
   if (plan.needsAddDep) {
-    return loadSnapshot(store);
+    const targeted = (await fetchTasksByIds(store, [...plan.targetedIds])).map(
+      normalizeTask
+    );
+    const scopes = new Set(targeted.map((task) => task.scope));
+    if (scopes.size !== 1) {
+      const edgeByKey = new Map<string, TaskDependency>();
+      await loadRemovedDependencyEdges(store, edgeByKey, plan.removeDepTaskIds);
+      return { dependencies: [...edgeByKey.values()], tasks: targeted };
+    }
+    const [scope] = scopes;
+    const [tasks, dependencies] = await Promise.all([
+      store.list({ scope }),
+      store.listDependencies(scope),
+    ]);
+    return { dependencies, tasks: tasks.map(normalizeTask) };
   }
   const byId = new Map<TaskId, Task>();
   for (const task of await fetchTasksByIds(store, [...plan.targetedIds])) {
@@ -237,6 +245,13 @@ function collectCreateTargets(inputs: readonly CreateTaskInput[]): {
   return { siblingParents, targetedIds };
 }
 
+function addIds(target: Set<TaskId>, ids: readonly string[] | undefined) {
+  for (const id of ids ?? []) {
+    target.add(taskId(id));
+  }
+  return (ids?.length ?? 0) > 0;
+}
+
 function planUpdateLoad(updates: readonly TaskUpdateEntry[]): UpdateLoadPlan {
   const targetedIds = new Set<TaskId>();
   const readyCheckIds = new Set<TaskId>();
@@ -247,18 +262,14 @@ function planUpdateLoad(updates: readonly TaskUpdateEntry[]): UpdateLoadPlan {
   for (const entry of updates) {
     const id = taskId(entry.id);
     targetedIds.add(id);
-    if ((entry.dependsOn?.add?.length ?? 0) > 0) {
+    if (addIds(targetedIds, entry.dependsOn?.add)) {
       needsAddDep = true;
     }
     if (entry.requireReady === true) {
       readyCheckIds.add(id);
     }
-    const removals = entry.dependsOn?.remove ?? [];
-    if (removals.length > 0) {
+    if (addIds(targetedIds, entry.dependsOn?.remove)) {
       removeDepTaskIds.add(id);
-      for (const depId of removals) {
-        targetedIds.add(taskId(depId));
-      }
     }
     if (entry.parentId !== undefined) {
       const nextParentId =
@@ -287,6 +298,7 @@ async function loadMoveContext(
   if (moveTargets.length === 0) {
     return;
   }
+  let scope: string | undefined;
   const siblingParents = new Set<TaskId | null>();
   const movedSubtreePaths = new Set<string>();
   for (const move of moveTargets) {
@@ -294,19 +306,26 @@ async function loadMoveContext(
     if (current === undefined) {
       continue;
     }
+    if (scope !== undefined && current.scope !== scope) {
+      return;
+    }
+    scope ??= current.scope;
     if (moveTargets.length === 1 && current.parentId === move.parentId) {
       continue;
     }
     siblingParents.add(move.parentId);
     movedSubtreePaths.add(current.path);
   }
+  if (scope === undefined) {
+    return;
+  }
   for (const parentId of siblingParents) {
-    for (const sibling of await store.list({ parentId })) {
+    for (const sibling of await store.list({ parentId, scope })) {
       byId.set(sibling.id, normalizeTask(sibling));
     }
   }
   for (const prefix of movedSubtreePaths) {
-    for (const descendant of await store.list({ pathPrefix: prefix })) {
+    for (const descendant of await store.list({ pathPrefix: prefix, scope })) {
       byId.set(descendant.id, normalizeTask(descendant));
     }
   }

@@ -2,7 +2,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { thisProcess } from "@foundry/lib/node/process-identity";
-import type { Enqueued, EnqueueOptions, RunView } from "@foundry.sh/marbles";
+import type {
+  DomainEvent,
+  Enqueued,
+  EnqueueOptions,
+  RunView,
+} from "@foundry.sh/marbles";
 import { observe, run, step, tasks, workflow } from "@foundry.sh/marbles";
 import type { CollectInput } from "@foundry.sh/marbles/lib";
 import {
@@ -145,7 +150,7 @@ describe(".enqueue()", () => {
     const dispatcher = observe(
       tasks,
       async (event) => {
-        for (const delta of event.tasks) {
+        for (const delta of event.data.tasks) {
           if (delta.before !== null || delta.after === null) {
             continue;
           }
@@ -284,8 +289,8 @@ describe("run", () => {
     const greet = step("greet-run").do(() => "hello");
     const completions = observe(
       workflow,
-      async (fact: RunEvent) => {
-        seen.push(await run.get(fact.runId));
+      async (event: DomainEvent<RunEvent>) => {
+        seen.push(await run.get(event.data.runId));
       },
       { name: "completions", types: ["run.completed"] }
     );
