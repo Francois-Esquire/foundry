@@ -65,7 +65,7 @@ See [Spyglass Start here](https://francois-esquire.github.io/foundry/research/sp
 
 ## Gotchas
 
-- Headless Marbles commands run on Node.js or Bun. The dashboard and Spyglass require Bun. For work on Foundry itself, use the Bun version in the [root manifest](https://github.com/Francois-Esquire/foundry/blob/main/package.json).
+- Headless Marbles and Spyglass commands (`scan`, `export`, `report`, `lens`, `check`) run on Node.js or Bun. The Marbles dashboard and Spyglass local viewer (`serve`) require Bun. For work on Foundry itself, use the Bun version in the [root manifest](https://github.com/Francois-Esquire/foundry/blob/main/package.json).
 - **Provider adapters**: Authenticate each coding-agent CLI (`claude`, `codex`, `pi`) on `PATH` and install only the provider adapters you need. See [Providers](https://francois-esquire.github.io/foundry/marbles/core/agents/providers.md).
 - **Works is private research**: Foundry Works runs from a repository checkout (`bun run dev --filter=@foundry/works`) with Microsandbox installed; it is not published to npm.
 

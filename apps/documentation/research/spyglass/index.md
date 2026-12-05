@@ -1,6 +1,6 @@
 ---
 title: Spyglass
-description: Spyglass analyzes TypeScript workspaces locally, maps packages and imports into an interactive browser viewer, and provides CLI and library APIs.
+description: Spyglass analyzes TypeScript workspaces via a universal WebAssembly engine, offering a CLI, library, interactive map viewer, and browser scanner.
 sidebar:
   label: Introduction
 ---
@@ -28,15 +28,20 @@ subcommand, Spyglass does both and opens the browser. The workspace itself is
 never modified, except where you point `spyglass export`, and nothing leaves
 your machine.
 
-Spyglass is a package, `@foundry.sh/spyglass`, with one binary and a library. It
-runs on Bun and needs Git only when you ask for history.
+Spyglass is published as `@foundry.sh/spyglass`, with one CLI binary, a
+TypeScript library, a local interactive viewer, and a browser Web Worker
+scanner — all powered by one universal `wasm32-wasip1` Rust engine
+(`spyglass_wasm.wasm`). `scan` and `exportViewer` run natively via WebAssembly
+on both Bun and Node; `serve` and the local viewer run on Bun. Git evolution
+(churn, hotspots, and change coupling) is read automatically when `git` is
+available.
 
 - [Start here](/research/spyglass/start-here): install, scan, and open the viewer.
 - [Examples](/research/spyglass/examples): explore Spyglass's map of Foundry in your browser.
 - [How Spyglass reads a codebase](/research/spyglass/concepts/how-spyglass-reads-a-codebase):
   what the scan computes.
 - [Scan a workspace](/research/spyglass/guides/scan-a-workspace): what a scan
-  reads, where datasets are stored, and how incremental scans work.
+  reads, how the WASM pipeline runs, and how datasets are published atomically.
 - [Explore the map](/research/spyglass/guides/explore-the-map): what you are looking at
   and how to move around.
 - [CLI](/research/spyglass/reference/cli), [library](/research/spyglass/reference/library),

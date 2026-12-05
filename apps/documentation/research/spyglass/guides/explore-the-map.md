@@ -110,11 +110,12 @@ open. Both return focus to the control that opened them.
 Under a reduced-motion preference, focus jumps instead of travelling, and
 regions appear without fading in.
 
-## History
+## Git evolution
 
-After a scan with `--history`, packages that existed at an earlier
-checkpoint but are gone now appear as wrecks. See
-[history](/research/spyglass/guides/history).
+When scanning a Git repository with `git` available, Spyglass reads commit
+history automatically — no extra flag is required. Churn, hotspots, and change
+coupling are folded into the dataset and appear in the map's recorded-change
+layer and proximity ties.
 
 ## When the map will not open
 

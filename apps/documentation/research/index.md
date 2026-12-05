@@ -17,7 +17,7 @@ Works lets you build a small desktop app, review its source, and run it as a san
 
 ### [Spyglass](/research/spyglass)
 
-Spyglass scans TypeScript files and Git history, then opens a local map of the workspace. Each package gets an island. Select a file to see its imports and which files depend on it. The CLI and library use the Rust analysis engine in `crates/spyglass-*`.
+Spyglass provides read-only TypeScript workspace analysis powered by its universal Rust/WebAssembly engine (`spyglass_wasm.wasm` from `crates/spyglass-*`). Use `@foundry.sh/spyglass` as a CLI, Node or Bun library, local interactive browser map, or Web Worker browser scanner.
 
 [Install Spyglass](/research/spyglass/start-here) · [Explore the map of Foundry](/research/spyglass/examples)
 

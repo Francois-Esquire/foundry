@@ -1,6 +1,6 @@
 ---
 title: Scan a workspace
-description: Learn what workspace declarations spyglass scan reads, each scan phase, where datasets are stored, how caching works, and failure recovery.
+description: Learn what workspace declarations spyglass scan reads, each WebAssembly scan phase, where datasets are stored, atomic swaps, and error handling.
 ---
 
 ```sh
@@ -8,8 +8,9 @@ spyglass scan /path/to/workspace
 ```
 
 A scan turns a directory of packages into a dataset the viewer can read. It
-never writes inside the workspace. When the workspace has a configuration
-directory, `.foundry/spyglass/`, the scan runs its files first; see
+never writes inside the workspace. When the workspace has static JSON
+configuration at `.foundry/spyglass/config.json`, the scan reads it before
+analysis and never executes workspace code; see
 [Configuration](/research/spyglass/reference/configuration).
 
 ## What counts as a workspace
@@ -50,11 +51,13 @@ reason that lands in the manifest:
 | `no package manifest` | No `package.json` |
 | `analysis unsupported` | No TypeScript source |
 
-Dot-directories, `node_modules`, and `.foundry` are never entered. Within a
-unit, files under `test/fixtures/` and build configuration files such as
-`*.config.ts` are left out of analysis. To leave a unit out, list it under
-`exclude` in the workspace's [configuration](/research/spyglass/reference/configuration);
-an exclusion that matches no unit is recorded as `excludeUnmatched`.
+Dot-directories, `node_modules`, and `.foundry` are never entered, and symbolic
+links, binary files, and files larger than 2 MiB are skipped during the walk.
+Within a unit, files under `test/fixtures/` and build configuration files such
+as `*.config.ts` are left out of analysis. To leave a unit out, list it under
+`exclude` in the workspace's
+[configuration](/research/spyglass/reference/configuration); an exclusion that
+matches no unit is recorded as `excludeUnmatched`.
 
 ## What a scan does
 
@@ -62,36 +65,37 @@ Progress lines go to stderr, one per phase, from `spyglass scan` and from the
 default `spyglass <path>` alike:
 
 ```text
-discover       find the units
-fingerprint    hash every source, manifest, and the Git state
-analyze        one worker per package, in parallel, for package-local facts
-derive         one worker for the whole workspace: imports, references, evolution, concepts
-ingest         merge the package reports into one workspace report
-intelligence   graph metrics, concepts on the graph, recurring patterns
-project        renderer-neutral views
-write          the dataset with each package's internals
-internals: …   per-package internal structure, derived during write
-lenses         views derived from the dataset, one file per lens
-visualization  the viewer's prepared map; then the manifest, then one atomic swap
+walk           collect manifests, .gitignore layers, config.json, and source files
+git            read Git commit history and tracked files when git is available
+discover       resolve package patterns, exclusions, and skipped units
+prepare        build the in-memory TypeScript program and module graph
+analyze: …     analyze each package's symbols, complexity, gravity, boundaries, and internals
+derive         derive workspace reports, concepts, evolution signals, and lenses
+assemble       assemble the dataset manifest and virtual files in memory
+write          stage every dataset file and swap output/ atomically
 ```
 
-Git is read when it is there: churn, hotspots, and change coupling come from
-`git log`. A directory that is not a repository scans fine and those
-sections are empty.
+`discover`, `prepare`, `analyze`, `derive`, and `assemble` execute inside the
+bundled universal `wasm32-wasip1` Rust engine (`spyglass_wasm.wasm`), so local
+scans run in-process on both Bun and Node without a worker pool. The same
+`spyglass_wasm.wasm` engine also runs in a browser Web Worker to scan public
+GitHub repositories directly in the browser (`apps/spyglass/src/web/scan/`).
 
-Workers run under the same Bun that runs Spyglass, so none is needed on the
-PATH. The scan ends with `Dataset saved to <dir>` on stdout; with
-`--json`, its result is one line of JSON instead, and `--quiet` silences the
-progress.
+Git is read automatically when `git` is on the PATH and the directory is a Git
+repository: churn, hotspots, and change coupling come from `git log`. A
+directory that is not a repository scans fine and those sections are empty.
+
+The scan ends with `Dataset saved to <dir>` on stdout; with `--json` or
+`--format json`, its result is JSON instead, and `--quiet` silences progress
+output on stderr.
 
 ## Where it goes
 
 ```text
 ~/.foundry/spyglass/<id>/
-  workspace.json   the workspace record: which workspace this is
-  lock             held while a scan runs
-  output/          the dataset
-  cache/           per-package results and the workspace fingerprint
+  workspace.json   workspace record: root, id, Spyglass version, last scan
+  lock             held while a scan or export runs
+  output/          published dataset (swapped atomically via temporary .stage-<uuid>)
 ```
 
 `<id>` is derived from the resolved path, so a symlinked path and its target
@@ -99,47 +103,44 @@ share one state directory and two checkouts never do. `--state <path>`
 replaces `~/.foundry/spyglass`. The files are described in the
 [output reference](/research/spyglass/reference/output).
 
-## Incremental scans
+## Atomic publication and re-scans
 
-Each package's local analysis is keyed by its own sources and manifest; a
-package that has not changed is not re-analyzed. The assembled reports are
-keyed by the whole workspace, including the Git state and the day, so a
-change anywhere re-derives every package from the cached local results, and
-the first scan of a new day does the same. Dataset files that come out
-identical are linked from the previous dataset rather than rewritten. The
-manifest records how many units were analyzed and how many were reused.
+Each scan runs the full `spyglass_wasm.wasm` pipeline in memory with no
+on-disk analysis `cache/` directory. During `write`, Spyglass writes every
+generated dataset file into a temporary `.stage-<uuid>` directory beside
+`output/` and then replaces `output/` in one atomic swap. A running viewer or
+concurrent reader never sees a half-written dataset.
 
-There is no rebuild flag. To start over, delete the state directory for the
-workspace.
+Abandoned `.stage-*` directories left behind by an interrupted scan are removed
+automatically when the next scan starts. If a scan fails at any phase before
+publication, its staging directory is deleted and the previously published
+`output/` stays intact.
 
 ## When a scan fails
 
-Spyglass prints `Spyglass: <message>` on stderr and exits with code 1; bad
-arguments exit with code 2 and add `Run spyglass --help for usage.` The
-messages you are most likely to meet:
+Spyglass prints `Spyglass: <message>` on stderr and exits with code `1`; bad
+arguments exit with code `2`. The messages you are most likely to meet:
 
 - `Workspace path does not exist`, or `Workspace is not a directory`: the
   path names nothing, or a file.
-- `Packages failed analysis: <id> (<error>)`, or the failing package's own
-  error: the first failure stops the scan, nothing is published, and the
-  previous dataset stays.
-- `Workspace … is being scanned, exported, or applied by process …`:
-  another scan of the same workspace is running, an export is copying its
-  dataset, or an apply is checking a change; one at a time holds a state
-  directory, and the second fails instead of waiting. A lock left by a process that has
-  exited is taken over.
-- `The viewer's files are missing from <path>`: the default command or
-  `serve` finds no built viewer. The default command checks before it
-  scans, so nothing is scanned. Reinstall the package or, from source,
-  build it; or use `scan` alone.
-- `No dataset found for <root> in <output>`: `serve`, `report`,
-  `lens`, or `export` on a workspace that has never been scanned with this `--state`. Run `spyglass scan` first.
+- Invalid configuration errors: invalid JSON, symlinked `.foundry` paths, or
+  legacy executable `.foundry/spyglass/*.ts` files stop the scan before any
+  analysis runs; see [Configuration](/research/spyglass/reference/configuration).
+- `Workspace … is being scanned or exported by process …`: another scan of the
+  same workspace is running or an export is copying its dataset; one at a time
+  holds a state directory, and the second fails instead of waiting. A lock left
+  by a process that has exited is taken over.
+- `The viewer's files are missing from <path>`: the default command or `serve`
+  finds no built viewer. The default command checks before it scans, so nothing
+  is scanned. Reinstall the package or, from source, build it; or use `scan`
+  alone.
+- `No dataset found for <root>. Run spyglass scan to save one.`: `serve`,
+  `report`, `lens`, `check`, or `export` on a workspace that has never been
+  scanned with this `--state`. Run `spyglass scan` first.
 - `Spyglass reads dataset schema version 5; this dataset has version <n>`:
-  `serve`, `report`, `lens`, or `export` on a dataset saved by another
+  `serve`, `report`, `lens`, `check`, or `export` on a dataset saved by another
   Spyglass version. Scan again.
 - `The dataset has no <id> lens. Run spyglass scan again.`: `lens` on a
   dataset saved before that lens existed. Scan again.
-- A port in use: found after the scan, which has already saved the
-  dataset. Serve it on another port with `spyglass serve --port <number>`.
-- `Command failed: git rev-parse HEAD`: `--history` on a directory that is
-  not a Git repository. The dataset without history was already saved.
+- A port in use: found after the scan, which has already saved the dataset.
+  Serve it on another port with `spyglass serve --port <number>`.

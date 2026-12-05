@@ -26,8 +26,9 @@ added, load and validate them through Varlock.
 
 - `src/pages/index.astro`: the home page (`KiteHero`, `#marbles`, `MarblesSnippet`,
   `#libraries` with `ExplodedStack`, `#about`, and closing section); `marbles.astro`,
-  `tools.astro`, `research.astro` (Works and Spyglass), `404.astro`, `llms.txt.ts`,
-  `robots.txt.ts`, and `sitemap.xml.ts` sit beside it.
+  `tools.astro`, `research.astro` (Works and Spyglass), `spyglass/scan.astro`
+  (`noindex` browser GitHub scanner mounting `ScanPage` from `apps/spyglass`),
+  `404.astro`, `llms.txt.ts`, `robots.txt.ts`, and `sitemap.xml.ts` sit beside it.
 - `src/components/kite-hero.tsx` and `src/gpu/kite/`: interactive WebGPU sky-and-kite
   canvas mounted behind the homepage hero folds, built with `vgpu` and `@vgpu/wgsl`.
 - `src/components/marbles-snippet.astro`: server-rendered ten-line Marbles automation

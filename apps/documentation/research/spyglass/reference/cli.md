@@ -1,10 +1,10 @@
 ---
 title: CLI
-description: Commands, flags, output, and exit codes of the spyglass binary.
+description: "Reference for the spyglass CLI binary: scan, serve, export, report, lens, and check commands, flags, output formats, and exit codes."
 ---
 
 The same scans and server are available from code: see the
-[library](/spyglass/reference/library).
+[library](/research/spyglass/reference/library).
 
 ## Usage
 

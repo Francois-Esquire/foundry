@@ -120,7 +120,11 @@ export default defineConfig({
     },
     {
       from: "/spyglass/guides/history",
-      to: "/research/spyglass/guides/history",
+      to: "/research/spyglass/guides/scan-a-workspace",
+    },
+    {
+      from: "/research/spyglass/guides/history",
+      to: "/research/spyglass/guides/scan-a-workspace",
     },
     {
       from: "/spyglass/guides/scan-a-workspace",

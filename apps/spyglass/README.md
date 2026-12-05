@@ -122,3 +122,7 @@ src/web/islands-host/ bridge to the Islands WebGPU renderer
 src/web/islands/      synced Islands WebGPU renderer
 public/               viewer static files
 ```
+
+## Documentation
+
+Read the full guides and reference in the [Spyglass documentation](https://francois-esquire.github.io/foundry/research/spyglass).

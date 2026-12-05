@@ -1,6 +1,8 @@
 ---
 title: Configuration
-description: The static configuration file, .foundry/spyglass/config.json, its settings, domains, and rules, and what else Spyglass reads from a workspace.
+description: Reference for static JSON configuration in .foundry/spyglass/config.json, including exclusions, domains, architecture rules, and workspace inputs.
+seo:
+  title: Spyglass Configuration
 ---
 
 Spyglass takes its runtime options from the command line. What a workspace
@@ -51,7 +53,7 @@ inside it. Spyglass uses domains to tell an intended placement from an
 accidental one, without hiding either: the `domains` lens saves, in
 `lenses/domains.json`, the places each domain's facets name, the facets
 that name none, and a domain label for every place the `placement` lens
-lists inside a domain. See [the dataset](/spyglass/reference/output).
+lists inside a domain. See [the dataset](/research/spyglass/reference/output).
 
 ```json
 {
@@ -99,8 +101,8 @@ A place is in a domain when one of the domain's facets covers it: a path
 facet covers everything at or below its path, a symbol facet only its
 symbol. A place in a nested domain is in its parents too.
 
-Domains are not an analysis input: a scan with new domains reuses every
-package's results, and only the lens outputs are written again.
+Domains are not an analysis input: they are evaluated only when deriving the
+`domains` lens and do not alter package-level analysis.
 
 ## Rules
 
@@ -140,11 +142,11 @@ subject, since the `require` already permits. `rules` is declared in one
 configuration file, like every key. `foundry.config.json` does not accept
 rules.
 
-Rules are not an analysis input: a scan with new rules reuses every
-package's results, and writes the `rules` lens again. That lens,
+Rules are not an analysis input: they are evaluated only when deriving the
+`rules` lens and do not alter package-level analysis. That lens,
 `lenses/rules.json`, holds the rules as declared and every place that
-breaks a `require`; [`spyglass check`](/spyglass/reference/cli#check) prints it
-and exits `3` when a rule is broken.
+breaks a `require`; [`spyglass check`](/research/spyglass/reference/cli#check)
+prints it and exits `3` when a rule is broken.
 
 ## Errors
 
