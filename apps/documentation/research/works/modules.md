@@ -1,6 +1,6 @@
 ---
 title: Modules & samples
-description: On-disk layout, sandboxed builds, immutable releases, and the sample Modules developed in the Foundry repository.
+description: Inspect the files behind a Works Module, build an immutable release in a sandbox, and explore the Documents and Sheets examples in the repository.
 ---
 
 In Foundry Works, every application capability is packaged as an Artifact-backed **Module** managed through `@foundry/modules`.

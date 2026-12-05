@@ -3,8 +3,7 @@ title: Start Here
 description: Install @foundry.sh/spyglass or build it from source, scan a TypeScript workspace, open the local map viewer, and migrate from Atlas.
 ---
 
-Spyglass runs on Bun 1.3.14 or newer. It is one package with one binary,
-`spyglass`. To run it from a checkout of Foundry:
+Spyglass runs on Bun and installs one command, `spyglass`. To build it from a Foundry checkout, use the Bun version in the [root manifest](https://github.com/Francois-Esquire/foundry/blob/main/package.json).
 
 ```sh
 git clone https://github.com/Francois-Esquire/foundry.git

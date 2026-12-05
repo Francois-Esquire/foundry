@@ -6,7 +6,7 @@ a `SKILL.md` at its root.
 
 | Skill | What it does |
 | --- | --- |
-| [`foundry`](./foundry/SKILL.md) | Navigate and use Foundry's local TypeScript tools—Marbles (`@foundry.sh/marbles`), portable `prompt` tooling, and Foundry Research (Works and Spyglass). |
+| [`foundry`](./foundry/SKILL.md) | Find setup guides for Marbles, portable prompts, Works, and Spyglass. |
 | [`marbles`](./marbles/SKILL.md) | Author, structure, and debug TypeScript workspace automations in `.foundry/marbles/` using `@foundry.sh/marbles`. |
 | [`test-discipline`](./test-discipline/SKILL.md) | Write tests as an interface-level guide using a few large real-usage suites, with clear folder layout, helpers, and harnesses. |
 | [`requirements`](./requirements/SKILL.md) | Capture and resolve natural-language requirements into `requirements.md`. |

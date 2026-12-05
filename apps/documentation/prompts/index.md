@@ -5,7 +5,7 @@ sidebar:
   label: Introduction
 ---
 
-**Foundry Prompts reads and writes prompts the way coding harnesses read them.**
+Use the `prompt` tag in `@foundry.sh/marbles` to write one prompt that can refer to skills, files, and other agents across providers.
 
 Each harness uses its own notation: Claude Code invokes a skill as `/name`,
 Codex mentions one as `$name`, Pi loads one as `/skill:name`, and direct API
@@ -15,7 +15,7 @@ harnesses mention a file as `@path`, and Claude Code mentions an agent as
 
 ## Portable prompts in Marbles
 
-`@foundry.sh/marbles` (`0.0.4` and newer) exports the `prompt` tagged template
+`@foundry.sh/marbles` exports the `prompt` tagged template
 and `Prompt` type. Author prompts once using Foundry's base syntax (`$skill`,
 `@file`, `@"agent (agent)"`), or interpolate `agent` definitions, inline skills
 from `skills.define(...)`, and nested `Prompt` values directly:
@@ -51,7 +51,7 @@ for skill discovery and agent session integration.
 
 ## The `@foundry/prompts` workspace library
 
-Under the hood, Marbles builds on the `@foundry/prompts` workspace package. Its
+Marbles bundles `@foundry/prompts`, a private workspace package in the Foundry repository. Its
 Web-standard root entry exports `prompt`, `direct`, `assemble`, `ref`, `Parser`,
 `HIGHLIGHT_SCOPES`, and `check`, while stock harness dialects live at opt-in
 provider subpaths (`@foundry/prompts/providers/claude-code`,

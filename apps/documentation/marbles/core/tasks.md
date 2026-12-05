@@ -1,6 +1,6 @@
 ---
 title: Tasks
-description: Keep a durable workspace backlog with dependency graphs, optimistic concurrency, and reactive outer-loop dispatch.
+description: Keep a durable backlog in a Marbles workspace, track dependencies, handle concurrent edits, and dispatch work when a task becomes ready.
 ---
 
 `tasks` is the workspace's durable backlog, backed by

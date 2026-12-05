@@ -11,7 +11,7 @@ import { libraries, site } from "../site";
     <header>
       <p class="section-label">Tools</p>
       <h1>One tool, built from readable parts.</h1>
-      <p class="product-page-intro">Foundry builds local, open-source agentic infrastructure. Use Marbles as a complete workflow runtime, and inspect or adapt the underlying TypeScript libraries directly in the MIT-licensed repository.</p>
+      <p class="product-page-intro">Install Marbles from npm to run TypeScript workflows locally. The Foundry repository contains the CLI and the libraries it uses.</p>
       <a class="button" href="/marbles/">Explore Marbles <Arrow /></a>
     </header>
     <section>
@@ -19,12 +19,14 @@ import { libraries, site } from "../site";
       <div>
         <p>Write workflows in TypeScript, give agents a workspace, and keep human decisions in the loop. Run definitions from the CLI, embed the engine in Bun, or dispatch work over MCP.</p>
         <a class="text-link" href="/marbles/">Read about Marbles <Arrow /></a>
+        <p>Use the <code>prompt</code> tag from <code>@foundry.sh/marbles</code> to write skill and file references once. Marbles renders them for the active provider.</p>
+        <a class="text-link" href={`${site.docs}prompts`}>Write portable prompts <Arrow /></a>
       </div>
     </section>
     <section>
       <h2>Libraries</h2>
       <div>
-        <p>Six core layers of Marbles live alongside the rest of Foundry’s 15 private workspace packages in <a class="part-link" href={`${site.repository}/tree/main/packages`}><code>packages/</code></a> in the same MIT-licensed repository:</p>
+        <p>The table links to six libraries Marbles uses. The repository keeps all 15 shared libraries as private workspace packages in <a class="part-link" href={`${site.repository}/tree/main/packages`}><code>packages/</code></a>.</p>
         <table class="parts-list" aria-label="Core Foundry libraries">
           <thead><tr><th scope="col">Package</th><th scope="col">What it is</th></tr></thead>
           <tbody>

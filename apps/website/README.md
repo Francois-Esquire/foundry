@@ -1,9 +1,6 @@
 # foundry.sh
 
-Foundry's website: "Tools that come apart. On purpose." A warm
-workshop for exploring Marbles, its underlying TypeScript libraries,
-and Foundry Research (Works and Spyglass). Documentation stays in the
-separate Blume site.
+The Astro site at [foundry.sh](https://foundry.sh) introduces Marbles, its TypeScript libraries, and the Works and Spyglass research projects. Setup guides and API references live on the [documentation site](https://francois-esquire.github.io/foundry/).
 
 From the repository root:
 

@@ -5,7 +5,7 @@ Foundry's documentation site, built with [Blume](https://github.com/haydenblease
 ## Structure
 
 - [`blume.config.ts`](blume.config.ts) — site metadata, navigation tabs, redirects, SEO/JSON-LD, and agent discovery (`llms.txt`, `agents.skills`, AI catalog).
-- [`pages/index.astro`](pages/index.astro) — custom landing page spotlighting Marbles, Research projects (Works and Spyglass), and agent-ready surfaces.
+- [`pages/index.astro`](pages/index.astro) — landing page for Marbles, portable prompts, Works, Spyglass, and the docs for coding agents.
 - [`marbles/`](marbles/index.md) — Marbles documentation: Get Started, Concepts, Core pillars, Dashboard, Use Cases, and Reference.
 - [`prompts/`](prompts/index.md) — Prompt dialect documentation, editor support, and linting.
 - [`research/`](research/index.md) — Foundry Research documentation:

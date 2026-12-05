@@ -67,7 +67,7 @@ if (isMarblesSurface) {
     "@type": "SoftwareApplication",
     applicationCategory: "DeveloperApplication",
     description:
-      "Composable local automation in TypeScript, with coding agents where judgment is useful.",
+      "Marbles runs TypeScript workflows locally. Combine shell commands with coding agents, schedule runs, and pause a step for human approval.",
     image: ogImageUrl,
     license: "https://opensource.org/licenses/MIT",
     name: "Foundry Marbles",
@@ -83,7 +83,8 @@ if (isMarblesSurface) {
       site.repository,
       `${site.docs}marbles`,
     ],
-    softwareRequirements: "Node.js 22.18+ or Bun 1.3.14+",
+    softwareRequirements:
+      "Node.js or Bun. The terminal dashboard requires Bun.",
     url: `${origin}/marbles/`,
   });
 }

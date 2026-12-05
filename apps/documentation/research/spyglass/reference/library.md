@@ -27,13 +27,12 @@ await both.stop();
 
 ## Runtime
 
-- Spyglass runs on Bun 1.3.14 or newer. `bun add @foundry.sh/spyglass` installs the
+- Spyglass uses Bun. `bun add @foundry.sh/spyglass` installs the
   library and the `spyglass` binary together.
 - Under Node, the package loads and `scan` works, but it starts its
   analysis workers with `bun` from the `PATH`, so Bun must still be
   installed. Under Bun, the running Bun starts them.
-- `serve` needs Bun itself. Under Node it rejects with
-  `Spyglass serve needs Bun (>=1.3.14).`
+- `serve` needs Bun itself. Under Node it rejects with an error naming the required Bun version.
 - The declarations use `URL`, which a TypeScript project gets from the DOM
   library, `@types/node`, or Bun's types.
 
@@ -199,7 +198,7 @@ CLI prints the same message after `Spyglass: `.
 | `scan.package` names no package of the workspace | `Workspace <root> has no package named <name>.` |
 | The path is missing or not a directory | `Workspace path does not exist: <path>`, `Workspace is not a directory: <root>` |
 | The configuration is invalid | The message names the file and the setting; see [configuration](/research/spyglass/reference/configuration) |
-| `serve` without Bun, or with a bad port | `Spyglass serve needs Bun (>=1.3.14).`, `Port must be an integer between 0 and 65535.` |
+| `serve` without Bun, or with a bad port | An error naming the required Bun version, or `Port must be an integer between 0 and 65535.` |
 | A collection has no paths, or a workspace inside another | `A collection needs at least one workspace.`, `Workspace <outer> holds workspace <inner>; the workspaces of a collection cannot overlap.` |
 | A workspace of `scan.collection` fails | `Spyglass could not scan <root>: <message>`, with the workspace's own error as `cause` and the scans before it as `scanned`; those workspaces stay saved |
 | `serve` cannot find the viewer's files | `The viewer's files are missing from <dir>. Reinstall the package, or build it first when running from source.` |

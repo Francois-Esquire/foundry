@@ -135,7 +135,7 @@ grammar reads one line at a time, so:
 
 ## Releases
 
-Release Please versions this extension independently, starting at `0.0.1`.
+Release Please versions this extension independently.
 CI builds and tests each VSIX, releases attach it, and the Marketplace
 receives those same bytes after approval.
 [CONTRIBUTING](https://github.com/Francois-Esquire/foundry/blob/main/CONTRIBUTING.md#publishing-the-vs-code-extension)

@@ -1,6 +1,6 @@
 ---
 title: Dashboard overview
-description: Operate Marbles workflows from the terminal UI across Dashboard, Catalog, Feed, Usage, Diagnostics, and Settings.
+description: Run and inspect Marbles workflows in the terminal dashboard, browse the catalog, follow the Feed, and check provider usage and settings.
 sidebar:
   label: Overview
 ---

@@ -19,9 +19,10 @@ export const GET: APIRoute = ({ site: siteOrigin }) => {
 
 > ${site.description}
 
-Foundry is an MIT-licensed, local-first collection of TypeScript tools, shared libraries, and agentic engineering skills. Everything runs on your machine and keeps its state on disk.
+Write workflows in \`.foundry/marbles/\` with \`@foundry.sh/marbles\`. The CLI runs them locally and keeps their history on disk. Install it with \`bun add --global @foundry.sh/marbles\`.
 
-**Headline tool — Marbles (\`@foundry.sh/marbles\`):** Write inspectable TypeScript workflows in \`.foundry/marbles/\` combining deterministic steps, durable runs, schedules, monitors, human approvals, and coding-agent harnesses (Claude Code, Codex, Pi, or hosted models). Install with \`bun add --global @foundry.sh/marbles\`.
+- [First automation](${site.docs}marbles/get-started/quickstart): Run a step, combine checks, and add an agent review.
+- [Portable prompts](${site.docs}prompts): Import \`prompt\` from \`@foundry.sh/marbles\` to render skill, file, and agent references for each provider.
 
 ## Website Pages
 
@@ -30,7 +31,7 @@ Foundry is an MIT-licensed, local-first collection of TypeScript tools, shared l
 - [Tools](${origin}/tools/): Marbles and the shared TypeScript libraries.
 - [Research](${origin}/research/): Foundry Research projects — Works and Spyglass.
 
-## Documentation & Agent Surfaces
+## Documentation for coding agents
 
 - [Documentation Site](${site.docs}): Full Blume documentation for Marbles, Prompts, and Research.
 - [Documentation llms.txt](${site.docs}llms.txt): Complete index of every documentation page with one-line summaries.
@@ -41,10 +42,12 @@ Foundry is an MIT-licensed, local-first collection of TypeScript tools, shared l
 
 ## Research Projects
 
-- [Works](${site.docs}research/works): Local Electron desktop harness and control plane for authoring, governing, and running sandboxed micro-app Modules.
-- [Spyglass](${site.docs}research/spyglass): Workspace analysis CLI (\`@foundry.sh/spyglass\`), library, Rust core, and interactive codebase map viewer.
+- [Works](${site.docs}research/works): Private Electron research app for building and running sandboxed Modules. Run it from a checkout.
+- [Spyglass](${site.docs}research/spyglass): TypeScript workspace analysis CLI (\`@foundry.sh/spyglass\`), library, Rust core, and interactive codebase map viewer.
 
-## Highlighted Libraries
+## Libraries in the repository
+
+These are private MIT-licensed workspace packages.
 
 ${libraryLines}
 

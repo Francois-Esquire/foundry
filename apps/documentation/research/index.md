@@ -1,35 +1,28 @@
 ---
 title: Foundry Research
-description: Explore Foundry Research, where local-first prototypes like Works and Spyglass are built alongside Marbles on shared Foundry packages.
+description: Build sandboxed desktop Modules with Works or map a TypeScript workspace with Spyglass. Find each research project's source, setup guide, and examples.
 sidebar:
   label: Overview
 ---
 
-Foundry Research is where new local-first ideas are built and tested in the open alongside [Marbles](/marbles). Both projects live in the same repository so they can share domain packages, execution engines, authorization primitives, and lessons learned directly.
+Works and Spyglass live alongside [Marbles](/marbles) in the Foundry repository. Run Works from a checkout or install Spyglass from npm.
 
 ## Active research projects
 
 ### [Works](/research/works)
 
-**A local desktop harness for authoring, governing, and running sandboxed micro-app Modules.**
+Works lets you build a small desktop app, review its source, and run it as a sandboxed Module. The Electron shell keeps credentials in its vault and controls each Module's access to the host. [Documents and Sheets](/research/works/modules) are two examples.
 
-Foundry Works (`apps/works`) is an Electron application and headless control plane built on top of Foundry's shared packages—`@foundry/modules`, `@foundry/artifacts`, `@foundry/sandbox`, `@foundry/authorization`, and the Marbles execution engine. It explores how people and coding agents can build, review, version, and run small, single-purpose local applications (such as [Documents and Sheets](/research/works/modules)) without giving untrusted code ambient access to their machine.
-
-- **Status:** Private research application in the repository (not published to npm). Core Phase 1 harness landed on `main`.
-- **Start reading:** [Works overview](/research/works) · [Architecture & control plane](/research/works/architecture) · [Modules & samples](/research/works/modules)
+[Run Works from a checkout](/research/works) · [Architecture and permissions](/research/works/architecture)
 
 ### [Spyglass](/research/spyglass)
 
-**Workspace analysis as a CLI, library, Rust core, and local interactive map viewer.**
+Spyglass scans TypeScript files and Git history, then opens a local map of the workspace. Each package gets an island. Select a file to see its imports and which files depend on it. The CLI and library use the Rust analysis engine in `crates/spyglass-*`.
 
-Spyglass (`@foundry.sh/spyglass`) scans a TypeScript workspace read-only, saves structural and evolutionary datasets outside the repository, and serves a local browser map where packages appear as islands, files as settlements, and dependencies as sea routes. Alongside the TypeScript CLI and viewer, `crates/spyglass-*` houses the Rust extraction and analysis engine.
-
-- **Status:** Research / Alpha (`0.0.3` on npm as `@foundry.sh/spyglass`).
-- **Start reading:** [Spyglass overview](/research/spyglass) · [Start here](/research/spyglass/start-here) · [Live map of Foundry](/research/spyglass/examples)
+[Install Spyglass](/research/spyglass/start-here) · [Explore the map of Foundry](/research/spyglass/examples)
 
 ## How research feeds back into Foundry
 
-Research projects are not isolated demos—they exercise the same underlying libraries that power Marbles:
+Works uses `@foundry/modules` to install Modules, `@foundry/sandbox` to run them, `@foundry/artifacts` to store releases, and `@foundry/authorization` to grant or revoke access.
 
-- **Works** drives requirements for `@foundry/authorization` (live revocable permits and guardrails), `@foundry/modules` (packaging, capabilities, and supervision), `@foundry/sandbox` (Microsandbox isolation), and `@foundry/artifacts` (immutable versioned releases).
-- **Spyglass** informs how Foundry models workspaces, dependency graphs, and architectural signals—and exports the live interactive map of this repository embedded in these docs.
+The Spyglass example in these docs is an export of this repository. Open a package on the map to inspect its dependencies.

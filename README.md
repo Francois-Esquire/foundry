@@ -11,8 +11,8 @@
 <br />
 <br />
 
-Local-first TypeScript tools, shared libraries, and agentic engineering skills.<br />
-Everything runs on your machine, keeps its state on disk, and sends nothing anywhere unless you tell it to.
+Foundry builds Marbles, a local TypeScript runtime for workflows that use coding agents.<br />
+The MIT-licensed libraries behind it live in this repository.
 
 <br />
 
@@ -31,9 +31,9 @@ Everything runs on your machine, keeps its state on disk, and sends nothing anyw
 
 ## Marbles
 
-**Agentic infrastructure, unpacked.**
+Write a code review as a TypeScript workflow in `.foundry/marbles/`. A step can run your tests, ask a coding agent to read the diff, or pause for approval. [Marbles](apps/marbles/README.md) keeps the run history on disk.
 
-[Marbles](apps/marbles/README.md) (`@foundry.sh/marbles`) turns recurring engineering rituals and coding-agent loops into inspectable TypeScript under `.foundry/marbles/`. Combine deterministic shell steps, durable workflows, schedules, monitors, human approval gates, and coding-agent harnesses (Claude Code, Codex, Pi, or hosted models)—then run them once from the CLI, keep the daemon running, operate them in the terminal dashboard, or dispatch them over MCP.
+Run a workflow once from the CLI or leave the daemon running for schedules and monitors. Use the terminal dashboard to inspect runs and approvals, or trigger work from an MCP client.
 
 ```ts
 // .foundry/marbles/assess.ts
@@ -62,14 +62,16 @@ export const watch = monitor("incidents.md").every("1m").do(() => assess());
 
 ### Quickstart
 
-**In your terminal** *(Node.js 22.18+ or Bun 1.3.14+; interactive TUI dashboard requires Bun)*:
+The Marbles CLI runs on Node.js or Bun. The terminal dashboard requires Bun.
 
 ```sh
 bun add --global @foundry.sh/marbles
-marbles trigger assess
+marbles --help
 ```
 
-**For your coding agent** *(Claude Code, Codex, and compatible harnesses)*:
+The [first automation guide](https://francois-esquire.github.io/foundry/marbles/get-started/quickstart) starts with a step you can run without a model account. To run the incident example above, [set up Codex](https://francois-esquire.github.io/foundry/marbles/get-started/installation), save the file in your project, and run `marbles trigger assess`.
+
+To install the Marbles skill for your coding agent:
 
 ```sh
 npx skills add Francois-Esquire/foundry --skill marbles
@@ -85,13 +87,15 @@ Or point any agent directly at [`llms.txt`](https://francois-esquire.github.io/f
   <sub>The Marbles terminal dashboard: live provider quota windows, spend tracking, and model pricing across harnesses.</sub>
 </p>
 
-[Marbles README](apps/marbles/README.md) · [Docs](https://francois-esquire.github.io/foundry/marbles) · [Core Pillars](https://francois-esquire.github.io/foundry/marbles/core/workflows) · [Software Factory](https://francois-esquire.github.io/foundry/marbles/use-cases/software-factory) · [API Reference](https://francois-esquire.github.io/foundry/marbles/reference/api)
+[Marbles README](apps/marbles/README.md) · [Docs](https://francois-esquire.github.io/foundry/marbles) · [Workflows](https://francois-esquire.github.io/foundry/marbles/core/workflows) · [Software Factory](https://francois-esquire.github.io/foundry/marbles/use-cases/software-factory) · [API Reference](https://francois-esquire.github.io/foundry/marbles/reference/api)
 
 ---
 
-## Portable Prompts
+## Portable prompts
 
-Author dialect-independent prompts once with the `prompt` template tag exported from `@foundry.sh/marbles` (`$skill`, `@file`, `@"agent (agent)"`), and render them automatically in the notation each harness expects—Claude Code, Codex, Pi, or direct API models—backed by [`@foundry/prompts`](packages/prompts/README.md), [lint rules](tooling/linting/README.md), and a [VS Code extension](tooling/vscode-extension/README.md).
+Import the `prompt` tag from `@foundry.sh/marbles` to refer to a skill as `$skill`, a file as `@file`, or an agent as `@"agent (agent)"`. When a session opens, Marbles renders those references for Claude Code, Codex, Pi, or a direct API model.
+
+The [prompt library](packages/prompts/README.md) implements the dialects. The [lint rules](tooling/linting/README.md) check references, and the [VS Code extension](tooling/vscode-extension/README.md) highlights them as you write.
 
 <p align="center">
   <picture>
@@ -107,18 +111,18 @@ Author dialect-independent prompts once with the `prompt` template tag exported 
 
 ## Foundry Research
 
-Alongside Marbles, Foundry explores local-first application harnesses and codebase cartography in the open. Both projects live in this repository so they share architecture, libraries, and lessons directly.
+Works runs desktop apps in sandboxes. Spyglass maps the packages and files in a TypeScript workspace.
 
 | Project | Status | What it explores | Links |
 | --- | --- | --- | --- |
-| [**Works**](apps/works/README.md) | Research *(private)* | An Electron desktop harness and control plane for authoring, governing, and running sandboxed micro-app **Modules**—including [Documents](modules/documents/README.md) and [Sheets](modules/sheets/README.md) over [Agentic Kit](modules/agentic-kit/README.md). | [README](apps/works/README.md) · [Docs](https://francois-esquire.github.io/foundry/research/works) · [Architecture](https://francois-esquire.github.io/foundry/research/works/architecture) |
-| [**Spyglass**](apps/spyglass/README.md) | Research / Alpha *(`@foundry.sh/spyglass`)* | Read-only TypeScript workspace analysis as a CLI, library, Rust core ([`crates/spyglass-*`](crates/README.md)), and local browser map where packages are islands, files are settlements, and dependencies are sea routes. | [README](apps/spyglass/README.md) · [Docs](https://francois-esquire.github.io/foundry/research/spyglass) · [Live Map of Foundry](https://francois-esquire.github.io/foundry/research/spyglass/examples) |
+| [**Works**](apps/works/README.md) | Private workspace app | An Electron app for building and running sandboxed Modules, including [Documents](modules/documents/README.md) and [Sheets](modules/sheets/README.md) over [Agentic Kit](modules/agentic-kit/README.md). | [README](apps/works/README.md) · [Docs](https://francois-esquire.github.io/foundry/research/works) · [Architecture](https://francois-esquire.github.io/foundry/research/works/architecture) |
+| [**Spyglass**](apps/spyglass/README.md) | [![npm: @foundry.sh/spyglass](https://img.shields.io/npm/v/@foundry.sh/spyglass?label=%40foundry.sh%2Fspyglass&color=1c1a17)](https://www.npmjs.com/package/@foundry.sh/spyglass) | Read-only TypeScript workspace analysis as a CLI, library, Rust core ([`crates/spyglass-*`](crates/README.md)), and local browser map where packages are islands, files are settlements, and dependencies are sea routes. | [README](apps/spyglass/README.md) · [Docs](https://francois-esquire.github.io/foundry/research/spyglass) · [Live Map of Foundry](https://francois-esquire.github.io/foundry/research/spyglass/examples) |
 
 ---
 
-## How It Comes Apart
+## How it comes apart
 
-Foundry is structured into strictly acyclic tiers ([ADR-0001](docs/adr/0001-package-architecture-and-runtime-boundaries.md), [ADR-0002](docs/adr/0002-unified-authorization-control-plane.md), [ADR-0003](docs/adr/0003-domain-crud-and-store-conventions.md)). Every library's `.` and `./store/memory` entry points are 100% Web-standard TypeScript with zero `node:*` imports; OS adapters live under `./node` and provider integrations under `./providers/*`.
+Foundry is structured into strictly acyclic tiers ([ADR-0001](docs/adr/0001-package-architecture-and-runtime-boundaries.md), [ADR-0002](docs/adr/0002-unified-authorization-control-plane.md), [ADR-0003](docs/adr/0003-domain-crud-and-store-conventions.md)). Every library's `.` and `./store/memory` entry points are 100% Web-standard TypeScript with zero `node:*` imports. Portable utilities such as the core path resolver also run on Deno. OS adapters live under `./node` and provider integrations under `./providers/*`.
 
 ```mermaid
 flowchart TB
@@ -225,7 +229,7 @@ docs/              Architecture Decision Records (ADRs), Context Map, and README
 
 ## Develop & Contribute
 
-Foundry uses **Bun `1.4.5`**, **Turborepo**, **Vitest**, and **Cargo** (for Rust crates).
+Use the Bun version in the root [package.json](package.json). Turborepo runs workspace commands, Vitest runs tests, and Cargo builds the Rust crates.
 
 ```sh
 git clone https://github.com/Francois-Esquire/foundry.git
@@ -242,7 +246,7 @@ bun install --frozen-lockfile
 | **Spyglass from source** | `bun run dev:spyglass` | [`apps/spyglass/`](apps/spyglass/README.md) |
 | **Full validation** | `bun run validate` | Ultracite, Sherif, TypeScript, Knip, boundary tests, plugin sync |
 
-Public packages release independently on npm (`@foundry.sh/marbles` `0.0.4`, `@foundry.sh/spyglass` `0.0.3` — both `0.0.x` alphas); shared libraries in `packages/*` and Foundry Works remain private workspace packages.
+Marbles and Spyglass are available on npm. Works and the shared libraries in `packages/*` are private workspace packages.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), and [docs/CONTEXT-MAP.md](docs/CONTEXT-MAP.md) for setup, standards, testing discipline, and release procedures.
 

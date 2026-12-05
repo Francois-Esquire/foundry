@@ -1,12 +1,14 @@
 # Spyglass
 
+[![npm: @foundry.sh/spyglass](https://img.shields.io/npm/v/@foundry.sh/spyglass?label=%40foundry.sh%2Fspyglass&color=1c1a17)](https://www.npmjs.com/package/@foundry.sh/spyglass)
+
 Workspace analysis as a CLI, a library, and a local viewer. Point it at a
 directory of TypeScript packages; Spyglass analyzes them, saves the result
 outside the workspace, and serves a map you can explore in the browser:
 packages as territories, files as settlements, dependencies as the routes
 between them.
 
-Spyglass runs on [Bun](https://bun.sh) 1.4.5 or newer. Git is optional: a scan
+Spyglass runs on [Bun](https://bun.sh). Git is optional. A scan
 reads evolution from the Git log, and `--history` analyzes Git checkpoints,
 when `git` is on the PATH.
 
@@ -15,7 +17,7 @@ bun add -g @foundry.sh/spyglass
 spyglass /path/to/workspace      # scan, serve, open the browser
 ```
 
-To run it from a checkout of Foundry:
+From a Foundry checkout, use the Bun version in the root [package.json](../../package.json).
 
 ```sh
 git clone https://github.com/Francois-Esquire/foundry.git
@@ -142,7 +144,7 @@ path.
 `--state` replaces `~/.foundry/spyglass`. The server maps `/data/*` to
 `output/*` unchanged and never serves the cache.
 
-Documentation: <https://francois-esquire.github.io/foundry/research/spyglass/>
+Documentation: <https://francois-esquire.github.io/foundry/research/spyglass>
 
 ## Rendering
 

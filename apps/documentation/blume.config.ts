@@ -12,12 +12,12 @@ export default defineConfig({
           "list every page in the Foundry documentation",
         ],
         "docs:llms-txt": [
-          "what is Foundry and Marbles",
+          "what can I run locally with Marbles",
           "how to write TypeScript workflows for coding agents with Marbles",
           "overview of Foundry Research projects Works and Spyglass",
         ],
         "skill:foundry": [
-          "use Foundry tools and Marbles TypeScript automations",
+          "write portable prompts with skill and file references across coding agents",
           "configure Marbles workflows, agents, monitors, schedules, and approvals",
         ],
         "skill:marbles": [
@@ -33,7 +33,7 @@ export default defineConfig({
     },
     llmsTxt: {
       details:
-        "Foundry builds local, open-source TypeScript infrastructure for agentic engineering. Reach for **Marbles** (`@foundry.sh/marbles`) when you want inspectable TypeScript automations in `.foundry/marbles/` combining deterministic steps, durable workflows, schedules, monitors, human approvals, and coding-agent harnesses (Claude Code, Codex, Pi, or hosted models). Install with `bun add --global @foundry.sh/marbles` and run `marbles trigger <name>`. Use **Prompts** (the portable `prompt` template tag exported from `@foundry.sh/marbles`, backed by `@foundry/prompts`) to author prompts with skill, agent, and file references that render automatically for Claude Code, Codex, Pi, or direct API models. Explore **Research** for **Works** (local Electron desktop harness for sandboxed micro-app Modules) and **Spyglass** (`@foundry.sh/spyglass`, TypeScript workspace analysis and interactive codebase maps). Standalone agent skills can also be installed from `Francois-Esquire/foundry` via `npx skills add Francois-Esquire/foundry --skill marbles`.",
+        "Write workflows in `.foundry/marbles/` with `@foundry.sh/marbles`. Run one with `marbles trigger <name>` or use the local daemon for schedules and file monitors. Marbles exports the `prompt` tag for skill, file, and agent references across providers. In Foundry Research, Works runs sandboxed desktop Modules from a checkout. `@foundry.sh/spyglass` scans TypeScript workspaces and opens a local map. Install the Marbles authoring skill with `npx skills add Francois-Esquire/foundry --skill marbles`.",
       enabled: true,
     },
     skills: "../../skills",
@@ -55,7 +55,7 @@ export default defineConfig({
     site: "https://francois-esquire.github.io",
   },
   description:
-    "Documentation for Foundry: Marbles local TypeScript agentic workflows, Prompts dialect tooling, and Foundry Research (Works and Spyglass).",
+    "Write local TypeScript workflows with Marbles, use portable prompts across coding agents, and explore Works and Spyglass in Foundry Research.",
   github: {
     dir: "apps/documentation",
     owner: "Francois-Esquire",
@@ -69,8 +69,7 @@ export default defineConfig({
       {
         items: [
           {
-            description:
-              "Local-first prototypes and architectural explorations",
+            description: "Run Works from source or install Spyglass from npm",
             label: "Overview",
             path: "/research",
           },
@@ -86,7 +85,7 @@ export default defineConfig({
               "Workspace analysis and interactive codebase map viewer",
             label: "Spyglass",
             path: "/research/spyglass",
-            tag: "Alpha",
+            tag: "npm",
           },
         ],
         label: "Research",
@@ -475,10 +474,10 @@ export default defineConfig({
     software: {
       applicationCategory: "DeveloperApplication",
       description:
-        "Local, open-source TypeScript infrastructure for agentic workflows: Marbles CLI, durable workflow runtime, Prompts dialects, and Foundry Research.",
+        "Marbles runs TypeScript workflows locally. Combine shell commands with coding agents, schedule runs, and pause a step for human approval.",
       license: "MIT",
       name: "Foundry Marbles",
-      operatingSystem: "macOS, Linux (Node.js 22.18+, Bun 1.3.14+)",
+      operatingSystem: "macOS, Linux",
       price: 0,
       sameAs: [
         "https://www.npmjs.com/package/@foundry.sh/marbles",

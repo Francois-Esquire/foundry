@@ -51,7 +51,7 @@ outside the checkout:
 bun install --frozen-lockfile
 bun run build --filter=@foundry.sh/marbles
 cd apps/marbles
-bun pm pack --ignore-scripts --filename /tmp/foundry.sh-marbles-0.0.4.tgz
+bun pm pack --ignore-scripts --filename /tmp/foundry.sh-marbles.tgz
 ```
 
 Distribute that archive for [standalone installation](/marbles/get-started/installation).

@@ -13,7 +13,7 @@ import { z } from "zod";
 
 const command = z.object({ exitCode: z.number() });
 const lint = step("lint").exec("bun run lint", { check: false });
-const tests = step("tests").exec("bun test", { check: false });
+const tests = step("tests").exec("bun run test", { check: false });
 
 export const reviewer = agent({
   prompt: "Review the uncommitted changes. Do not edit files.",
@@ -37,12 +37,12 @@ bun run build --filter=@foundry.sh/marbles
 bun run marbles -- --help`;
 
 const marblesWords = [
-  ["step", "does one deterministic or agentic piece of work"],
+  ["step", "runs one piece of work, such as a command or an agent review"],
   ["workflow", "composes steps in sequence or in parallel"],
   ["agent", "brings Claude Code, Codex, Pi, or hosted models into a step"],
   ["session", "retains a conversation across runs"],
   ["monitor", "reacts when files or HTTP sources change"],
-  ["schedule", "decides when recurring work returns"],
+  ["schedule", "sets when a workflow runs"],
   ["observe", "reacts to workspace tasks and queues follow-up runs"],
   ["durable", "retains computed values across retries and restarts"],
 ];
@@ -51,26 +51,25 @@ const marblesLinks = [
   { href: "/marbles", label: "Introduction" },
   { href: "/marbles/get-started/quickstart", label: "Quickstart" },
   { href: "/marbles/concepts", label: "Concepts" },
-  { href: "/marbles/core/workflows", label: "Core pillars" },
+  { href: "/marbles/core/workflows", label: "Workflows" },
   { href: "/marbles/use-cases/software-factory", label: "Software Factory" },
   { href: "/marbles/reference/api", label: "API reference" },
 ];
 
 const researchProjects = [
   {
-    badge: "Research · Private",
+    badge: "Research · Run from a checkout",
     description:
-      "A local Electron desktop harness and control plane for authoring, governing, and running sandboxed micro-app Modules with live revocable authorization.",
+      "Build and run sandboxed desktop Modules in Electron. Works controls what each Module can access and lets you revoke permissions while it runs.",
     links: [
       { href: "/research/works", label: "Overview" },
       { href: "/research/works/architecture", label: "Architecture" },
       { href: "/research/works/modules", label: "Modules & samples" },
     ],
     name: "Works",
-    tagline: "Make something. Make the tool fit.",
   },
   {
-    badge: "Research · Alpha (@foundry.sh/spyglass)",
+    badge: "Research · Install from npm",
     description:
       "Scans a TypeScript workspace read-only and serves a local browser map where packages are islands, files are settlements, and dependencies are sea routes.",
     links: [
@@ -79,7 +78,6 @@ const researchProjects = [
       { href: "/research/spyglass/examples", label: "Live map of Foundry" },
     ],
     name: "Spyglass",
-    tagline: "Get the lay of your code.",
   },
 ];
 
@@ -90,7 +88,7 @@ const agentSurfaces = [
     label: "llms.txt",
   },
   {
-    description: "Actionable single-file skill for coding agents",
+    description: "Setup instructions, examples, and links for coding agents",
     href: "/skill.md",
     label: "skill.md",
   },
@@ -141,18 +139,13 @@ const textLink =
       Tools that come apart. On purpose.
     </h1>
     <p class="mt-6 max-w-2xl text-lg text-muted-foreground leading-relaxed">
-      Foundry builds <strong class="text-foreground">Marbles</strong> and the local,
-      open-source TypeScript libraries that power it—alongside{" "}
-      <strong class="text-foreground">Foundry Research</strong> projects
-      (<strong class="text-foreground">Works</strong> and{" "}
-      <strong class="text-foreground">Spyglass</strong>) developed in the same repository.
-      Everything runs on your machine and keeps its state on disk.
+      Write local TypeScript workflows with Marbles. Use portable prompts across
+      coding agents, or explore the Works and Spyglass projects in Foundry Research.
     </p>
     <div class="mt-8 flex flex-wrap gap-3">
       <a class={primary} href={withBase("/marbles/get-started/quickstart")}>Start with Marbles</a>
+      <a class={secondary} href={withBase("/prompts")}>Write portable prompts</a>
       <a class={secondary} href={withBase("/research")}>Explore Research</a>
-      <a class={secondary} href={website} rel="noreferrer" target="_blank">foundry.sh</a>
-      <a class={secondary} href={repo} rel="noreferrer" target="_blank">GitHub</a>
     </div>
   </section>
 
@@ -163,14 +156,12 @@ const textLink =
           Spotlight · Marbles
         </p>
         <h2 class="font-semibold text-2xl text-foreground tracking-tight md:text-3xl">
-          Agentic infrastructure, unpacked.
+          Run a pre-push check with Marbles
         </h2>
         <p class="mt-4 text-muted-foreground leading-relaxed">
-          Modules in <code class="text-foreground">.foundry/marbles/</code> turn
-          recurring rituals and agent loops into inspectable TypeScript. Run them
-          once with <code class="text-foreground">marbles trigger</code>, keep
-          the local daemon running for schedules and monitors, approve sensitive
-          actions in the terminal dashboard, or dispatch work over MCP.
+          Save your workflow in <code class="text-foreground">.foundry/marbles/</code>.
+          This one runs lint, tests, and an agent review in parallel. Trigger it
+          from the CLI or an MCP client. The daemon handles schedules and monitors.
         </p>
         <ul class="mt-6 space-y-2 text-sm">
           {
@@ -195,10 +186,9 @@ const textLink =
       <div>
         <CodeBlock code={marblesSample} lang="ts" title=".foundry/marbles/pre-push.ts" />
         <p class="mt-3 text-muted-foreground text-sm">
-          Install with <code class="text-foreground">bun add --global @foundry.sh/marbles</code>,
-          then run <code class="text-foreground">marbles trigger pre-push</code>.
-          Pair with <a class={textLink} href={withBase("/prompts")}>Prompts</a> for
-          checked Claude Code, Codex, and Pi prompt references.
+          The <a class={textLink} href={withBase("/marbles/get-started/quickstart")}>first automation guide</a>
+          starts with one step and shows when to add Zod and a coding agent.
+          Once this workflow is in your project, run <code class="text-foreground">marbles trigger pre-push</code>.
         </p>
       </div>
     </div>
@@ -211,11 +201,10 @@ const textLink =
           Research
         </p>
         <h2 class="font-semibold text-2xl text-foreground tracking-tight md:text-3xl">
-          Explorations built on the same parts.
+          Works and Spyglass
         </h2>
         <p class="mt-4 text-muted-foreground leading-relaxed">
-          Alongside Marbles, Foundry explores local-first application harnesses
-          and codebase cartography in the open.{" "}
+          Run a sandboxed desktop app or explore a map of your TypeScript workspace.{" "}
           <a class={textLink} href={withBase("/research")}>Read the Research overview</a>.
         </p>
       </div>
@@ -227,7 +216,7 @@ const textLink =
                 {project.badge}
               </p>
               <h3 class="mt-2 font-semibold text-foreground text-xl tracking-tight">
-                {project.name} — {project.tagline}
+                {project.name}
               </h3>
               <p class="mt-3 text-muted-foreground text-sm leading-relaxed">
                 {project.description}
@@ -253,7 +242,7 @@ const textLink =
           For coding agents
         </p>
         <h2 class="font-semibold text-2xl text-foreground tracking-tight md:text-3xl">
-          Built for agentic engineering.
+          Give your agent the docs
         </h2>
         <p class="mt-4 text-muted-foreground leading-relaxed">
           Every page on this site has a raw Markdown mirror at{" "}
@@ -285,7 +274,8 @@ const textLink =
         <p class="mt-4 text-muted-foreground leading-relaxed">
           For Marbles usage, start with the standalone{" "}
           <a class={textLink} href={withBase("/marbles/get-started/installation")}>installation guide</a>.
-          To work on Foundry from source, use Bun 1.4.5 or newer:
+          To work on Foundry from source, use the Bun version in the{" "}
+          <a class={textLink} href={`${repo}/blob/main/package.json`}>root package.json</a>.
         </p>
         <div class="mt-6">
           <CodeBlock code={setupSample} lang="sh" />

@@ -1,6 +1,6 @@
 ---
 title: Marbles
-description: Marbles turns coding-agent rituals into inspectable TypeScript scripts, durable workflows, approvals, and continuous outer loops.
+description: Write TypeScript workflows in Marbles to run shell commands alongside coding agents, inspect the results, and pause a step for human approval.
 sidebar:
   label: Introduction
 ---
@@ -10,9 +10,6 @@ a diff, run the tests in another terminal, check how much of this week's quota
 is left, and wait for someone to say "ship it". Marbles gives each of those
 parts a name in TypeScript. You write a short script, and the `marbles` CLI
 runs it, keeps its history, and shows you what it is doing.
-
-Marbles is **alpha** (`0.0.4`). Any `0.0.x` release may introduce breaking
-changes; `0.1.0` will mark the first supported API baseline.
 
 ## Your rituals, as scripts
 
@@ -34,7 +31,7 @@ import { z } from "zod";
 
 const command = z.object({ exitCode: z.number() });
 const lint = step("lint").exec("bun run lint", { check: false });
-const tests = step("tests").exec("bun test", { check: false });
+const tests = step("tests").exec("bun run test", { check: false });
 
 export const reviewer = agent({
   prompt: "Review the uncommitted changes. Do not edit files.",

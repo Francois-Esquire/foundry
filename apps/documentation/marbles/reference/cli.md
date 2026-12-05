@@ -72,8 +72,7 @@ Every resource command defaults to `list`, accepts `--workspace <id|dir>` or
 
 ## Renamed commands
 
-If you have older scripts or muscle memory from earlier alpha builds, the CLI
-prints a reminder pointing to the current command:
+If a script uses a previous command name, the CLI prints the current command.
 
 | Previous command | Current command |
 | --- | --- |

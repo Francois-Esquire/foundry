@@ -27,8 +27,7 @@ consumer, and drives the installed bin, the library under Bun and Node,
 and a TypeScript consumer of its declarations. The release workflow runs
 the same check before publishing.
 
-Spyglass is published independently as `@foundry.sh/spyglass`, starting at
-0.0.1; every published version is npm's `latest`. Release Please maintains its
+Spyglass publishes independently as `@foundry.sh/spyglass`. Release Please maintains its
 release PR, version, and changelog. Once CI passes for the merged PR, a
 `spyglass-vX.Y.Z` GitHub Release receives the package archives that CI built
 and tested at that commit, and the publisher starts automatically. The protected `npm` environment requires maintainer approval before

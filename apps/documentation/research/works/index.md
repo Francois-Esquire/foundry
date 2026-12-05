@@ -1,17 +1,15 @@
 ---
 title: Works
-description: Local Electron desktop harness and control plane for authoring, governing, and running sandboxed micro-app Modules.
+description: Build and run sandboxed Modules in Works, a private Electron research app with versioned releases, an encrypted vault, and revocable permissions.
 sidebar:
   label: Introduction
 ---
 
-**Foundry Works** is a local desktop application and control plane for building, reviewing, and running **Modules**—small, versioned micro-apps executed inside isolated sandboxes with explicit host authorization.
-
-Works is a **private research project** in `apps/works` and is not published to npm. The Phase 1 core harness—including `DesktopBridge`, live `ModuleApprovals`, and `WorksArtifacts` / `EditorBindings`—is wired on `main`.
+Works is an Electron desktop app for building, reviewing, and running Modules. Each Module is a versioned micro-app that runs in a sandbox and needs permission to use host capabilities. Run this private research app from `apps/works` in a Foundry checkout.
 
 ## What Works explores
 
-Instead of treating software tools as monolithic apps you cannot inspect or modify, Works separates the **host shell** from the **Modules** it runs:
+The shell and the Modules it runs have different jobs:
 
 - **Works owns** the window chrome, encrypted credential vault, SQLite control plane, execution engine, authorization hub, sandbox supervision, and audit trail.
 - **Modules supply** application functionality, views, editors, and workflows packaged as immutable Artifacts.
@@ -35,7 +33,7 @@ Because the packaged renderer loads as a `file://` document, routes are hash-bas
 
 ## Run Works from a checkout
 
-Works requires Bun `1.4.5+` and a local [Microsandbox](https://github.com/microsandbox/microsandbox) installation to build and run Modules.
+Works requires Bun and a local [Microsandbox](https://github.com/microsandbox/microsandbox) installation to build and run Modules.
 
 ```sh
 git clone https://github.com/Francois-Esquire/foundry.git

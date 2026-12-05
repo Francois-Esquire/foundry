@@ -1,6 +1,6 @@
 ---
 title: Durable & bail
-description: Memoize repeatable JSON work across retries and restarts with durable(), and stop retries immediately with bail().
+description: Use durable() to reuse completed work across Marbles retries and restarts, and return bail() to fail a step when another attempt cannot help.
 ---
 
 Two compact runtime helpers control how failures and repeated executions behave
