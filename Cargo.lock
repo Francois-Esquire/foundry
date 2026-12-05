@@ -581,6 +581,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "spyglass-sdk"
+version = "0.1.0"
+dependencies = [
+ "indexmap",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "spyglass-core",
+ "spyglass-ts",
+ "thiserror",
+]
+
+[[package]]
 name = "spyglass-ts"
 version = "0.1.0"
 dependencies = [
