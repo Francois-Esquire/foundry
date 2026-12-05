@@ -65,6 +65,9 @@ export interface DeliveryOptions {
   readonly clock?: DeliveryClock;
   readonly context?: ExecutionContext;
   readonly handlerTimeout?: number | undefined;
+  readonly parentScope?:
+    | (() => string | undefined | Promise<string | undefined>)
+    | undefined;
   readonly print: (line: string) => void;
   readonly records: WorkspaceRecords;
   readonly retention?: number | undefined;
@@ -103,6 +106,7 @@ export class Delivery {
   readonly #observers: Observer[] = [];
   readonly #context: ExecutionContext | undefined;
   readonly #records: WorkspaceRecords;
+  readonly #parentScope: DeliveryOptions["parentScope"];
   readonly #print: (line: string) => void;
   readonly #clock: DeliveryClock;
   readonly #retention: number;
@@ -124,6 +128,7 @@ export class Delivery {
 
   constructor(options: DeliveryOptions) {
     this.#records = options.records;
+    this.#parentScope = options.parentScope;
     this.#print = options.print;
     this.#context = options.context;
     this.#clock = options.clock ?? WALL_CLOCK;
@@ -434,7 +439,7 @@ export class Delivery {
     item: ClaimedItem,
     generation: number
   ): Promise<void> {
-    const outcome = await this.#call(o, item);
+    const outcome = await this.#call(o, item, generation);
     if (
       outcome.kind === "abandoned" ||
       this.#stop.signal.aborted ||
@@ -526,14 +531,67 @@ export class Delivery {
     return { error: outcome.message, failedAt: now, kind: "failed" };
   }
 
-  async #call(o: Observer, item: ClaimedItem): Promise<Outcome> {
-    if (this.#stop.signal.aborted) {
+  async #propagate(
+    o: Observer,
+    item: ClaimedItem,
+    signal: AbortSignal,
+    generation: number
+  ): Promise<void> {
+    if (signal.aborted || generation !== this.#generation) {
+      return;
+    }
+    const target = await this.#parentScope?.();
+    if (
+      target === undefined ||
+      signal.aborted ||
+      generation !== this.#generation
+    ) {
+      return;
+    }
+    const saved = await this.#records.deliveries.addReceiver(
+      { id: item.id, scope: item.scope },
+      target,
+      this.#clock.now()
+    );
+    if (!saved && generation === this.#generation) {
+      this.#dropped(o, "propagating an event");
+    }
+  }
+
+  async #call(
+    o: Observer,
+    item: ClaimedItem,
+    generation: number
+  ): Promise<Outcome> {
+    if (this.#stop.signal.aborted || generation !== this.#generation) {
       return { kind: "abandoned" };
     }
     const timeout = new AbortController();
+    const signal = AbortSignal.any([timeout.signal, this.#stop.signal]);
+    let finished = false as boolean;
+    let propagating: Promise<void> | undefined;
+    const propagate = (): Promise<void> => {
+      if (finished || signal.aborted || generation !== this.#generation) {
+        return Promise.resolve();
+      }
+      if (propagating === undefined) {
+        propagating = this.#propagate(o, item, signal, generation);
+        propagating.catch(() => undefined);
+      }
+      return propagating;
+    };
     const ev: DeliveredEvent = {
       ...structuredClone(item.event),
-      signal: AbortSignal.any([timeout.signal, this.#stop.signal]),
+      propagate,
+      signal,
+    };
+    const finishPropagating = async (): Promise<void> => {
+      finished = true;
+      if (propagating !== undefined) {
+        await propagating.catch((e: unknown) => {
+          this.#report("poll", `[observe] ${String(e)}`);
+        });
+      }
     };
     const settled: Promise<Outcome> = Promise.resolve()
       .then(() =>
@@ -542,11 +600,17 @@ export class Delivery {
         )
       )
       .then(
-        () => ({ kind: "completed" }),
-        (e: unknown) => ({
-          kind: "failed",
-          message: e instanceof Error ? e.message : String(e),
-        })
+        async (): Promise<Outcome> => {
+          await finishPropagating();
+          return { kind: "completed" };
+        },
+        async (e: unknown): Promise<Outcome> => {
+          await finishPropagating();
+          return {
+            kind: "failed",
+            message: e instanceof Error ? e.message : String(e),
+          };
+        }
       );
     const limit = this.#clock.after(o.timeout);
     const { promise: stopped, resolve: stop } =
@@ -562,6 +626,7 @@ export class Delivery {
         return { kind: "failed", message };
       }),
     ]);
+    finished = true;
     this.#stop.signal.removeEventListener("abort", onStop);
     limit.cancel();
     if (timeout.signal.aborted) {
@@ -615,13 +680,21 @@ export class Delivery {
     let ok = false;
     try {
       if (this.#phase === expect) {
-        await this.#records.deliveries.syncObservers(
-          this.#observers.map((o) => ({ ...o.key, types: o.types })),
-          this.#clock.now()
-        );
-        ok = this.#phase === expect;
-        if (ok) {
-          this.#generation += 1;
+        const now = this.#clock.now();
+        await this.#records.deliveries
+          .pruneFailed(now - this.#retention, now)
+          .catch((e: unknown) => {
+            this.#report("prune", `[observe] cleanup: ${String(e)}`);
+          });
+        if (this.#phase === expect) {
+          await this.#records.deliveries.syncObservers(
+            this.#observers.map((o) => ({ ...o.key, types: o.types })),
+            now
+          );
+          ok = this.#phase === expect;
+          if (ok) {
+            this.#generation += 1;
+          }
         }
       }
     } finally {
@@ -704,18 +777,17 @@ export class Delivery {
       if (this.#pruning !== undefined || this.#phase === "stopped") {
         return;
       }
+      const now = this.#clock.now();
       this.#pruning = this.#built(() =>
         current.exit(() =>
-          this.#records.deliveries
-            .pruneFailed(this.#clock.now() - this.#retention)
-            .then(
-              () => {
-                this.#problems.delete("prune");
-              },
-              (e: unknown) => {
-                this.#report("prune", `[observe] cleanup: ${String(e)}`);
-              }
-            )
+          this.#records.deliveries.pruneFailed(now - this.#retention, now).then(
+            () => {
+              this.#problems.delete("prune");
+            },
+            (e: unknown) => {
+              this.#report("prune", `[observe] cleanup: ${String(e)}`);
+            }
+          )
         )
       ).finally(() => {
         this.#pruning = undefined;

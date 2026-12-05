@@ -1,9 +1,10 @@
 import type { SqliteDatabase } from "@foundry/lib/sqlite";
-import { and, asc, eq, isNotNull, isNull, lte, sql } from "drizzle-orm";
+import { and, asc, eq, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import { batches, inList } from "~/database/lists";
 import {
   marblesDeliveries,
   marblesDeliveryClaims,
+  marblesObserverScopes,
   marblesObservers,
 } from "~/database/tables";
 import type { StoreDatabase } from "~/database/types";
@@ -23,10 +24,12 @@ import type {
   PersistedObserver,
 } from "~/lib/events/store";
 import {
+  applyAddReceiver,
   applyClaim,
   applyOutcome,
   applyReleaseClaim,
   buildDeliveryRecord,
+  pruneExpiredReceivers,
   reconcileDelivery,
   removedObservers,
   summarizeDeliveryStatus,
@@ -192,6 +195,49 @@ export class DatabaseDeliveryStore implements DeliveryStore {
     this.#owner = owner;
   }
 
+  addReceiver(
+    target: DeliveryTarget,
+    receiver: string,
+    now: number
+  ): Promise<boolean> {
+    let wake = false;
+    return this.#asHolder(false, async (tx) => {
+      const row = (
+        await tx.select().from(marblesDeliveries).where(deliveryWhere(target))
+      ).at(0);
+      if (row === undefined) {
+        return true;
+      }
+      const [synced] = await tx
+        .select({ scope: marblesObserverScopes.scope })
+        .from(marblesObserverScopes)
+        .where(eq(marblesObserverScopes.scope, receiver));
+      const persisted = await readObservers(tx, receiver);
+      const observers =
+        persisted.length > 0 || synced !== undefined ? persisted : undefined;
+      const {
+        changed,
+        next,
+        wake: shouldWake,
+      } = applyAddReceiver(
+        row.record as DeliveryRecord,
+        receiver,
+        observers,
+        now
+      );
+      if (changed) {
+        await writeRow(tx, row, next);
+        wake = shouldWake;
+      }
+      return true;
+    }).then((claimed) => {
+      if (claimed && wake) {
+        wakeScope(this.#db, receiver);
+      }
+      return claimed;
+    });
+  }
+
   claimNext(key: ObserverKey, now: number): Promise<ClaimResult> {
     return this.#asHolder<ClaimResult>({ kind: "unclaimed" }, async (tx) => {
       const entry = entryFrom(this.#scope, key.name);
@@ -255,17 +301,45 @@ export class DatabaseDeliveryStore implements DeliveryStore {
     return readObservers(this.#db, this.#scope);
   }
 
-  async pruneFailed(before: number): Promise<number> {
-    const res = await this.#db
-      .delete(marblesDeliveries)
-      .where(
-        and(
-          eq(marblesDeliveries.scope, this.#scope),
-          isNotNull(marblesDeliveries.failedAt),
-          lte(marblesDeliveries.failedAt, before)
-        )
-      );
-    return (res as { readonly rowsAffected: number }).rowsAffected;
+  pruneFailed(before: number, now?: number): Promise<number> {
+    return this.#db.transaction(async (tx) => {
+      const res = await tx
+        .delete(marblesDeliveries)
+        .where(
+          and(
+            eq(marblesDeliveries.scope, this.#scope),
+            isNotNull(marblesDeliveries.failedAt),
+            lte(marblesDeliveries.failedAt, before)
+          )
+        );
+      let removed = (res as { readonly rowsAffected: number }).rowsAffected;
+      const pending = await tx
+        .select()
+        .from(marblesDeliveries)
+        .where(
+          and(
+            isNull(marblesDeliveries.failedAt),
+            or(
+              eq(marblesDeliveries.scope, this.#scope),
+              receiverIs(this.#scope)
+            ),
+            sql`exists (select 1 from json_each(${marblesDeliveries.record}, '$.receivedAt') where value <= ${before})`
+          )
+        );
+      for (const row of pending) {
+        const pruned = pruneExpiredReceivers(
+          row.record as DeliveryRecord,
+          before,
+          now,
+          row.scope === this.#scope ? undefined : this.#scope
+        );
+        if (pruned.changed) {
+          await writeRow(tx, row, pruned.next);
+          removed += 1;
+        }
+      }
+      return removed;
+    });
   }
 
   recordOutcome(
@@ -344,7 +418,14 @@ export class DatabaseDeliveryStore implements DeliveryStore {
       for (const batch of batches(rows)) {
         await tx.insert(marblesObservers).values(batch);
       }
-      await this.#reconcileActive(tx, removedBySource, now);
+      await tx
+        .insert(marblesObserverScopes)
+        .values({ scope: this.#scope, syncedAt: now })
+        .onConflictDoUpdate({
+          set: { syncedAt: now },
+          target: marblesObserverScopes.scope,
+        });
+      await this.#reconcileActive(tx, removedBySource, declared, now);
       return true;
     });
   }
@@ -352,6 +433,7 @@ export class DatabaseDeliveryStore implements DeliveryStore {
   async #reconcileActive(
     tx: Tx,
     removedBySource: ReadonlyMap<string, ReadonlySet<string>>,
+    declared: readonly ObserverDeclaration[],
     now: number
   ): Promise<void> {
     const active = await tx
@@ -369,7 +451,8 @@ export class DatabaseDeliveryStore implements DeliveryStore {
         row.record as DeliveryRecord,
         this.#scope,
         removedBySource.get(row.source),
-        now
+        now,
+        declared
       );
       if (changed) {
         await writeRow(tx, row, next);

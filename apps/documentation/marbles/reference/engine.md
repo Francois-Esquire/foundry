@@ -240,8 +240,11 @@ every claim.
 
 `WorkspaceRecords` is the type a host implements to keep the tasks
 elsewhere: `taskStore`, the delivery store its stores record into
-(`deliveries`), `watch`, `close`, and the delivery claim (`claimDelivery` and
-`releaseDelivery`).
+(`deliveries`, including `addReceiver` for `event.propagate()`), `watch`,
+`close`, and the delivery claim (`claimDelivery` and `releaseDelivery`). Pass
+`parentScope` on `EngineOptions` to tell delivery how to resolve the nearest
+enclosing workspace id for `event.propagate()` (the Node host wires this from
+`marbles_workspaces` automatically).
 
 ## Package instances
 

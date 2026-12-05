@@ -885,11 +885,12 @@ it added and removed), `workflow` (each Run's `run.queued`, `run.started`,
 `workspace.updated`, `workspace.entries.changed`, `workspace.removed`) and
 `agent`, for its sessions (`session.created`, `session.updated`,
 `session.messages.appended`). Every `MarblesEvent` has `{ id, type, timestamp, scope, data }`, where `scope` is
-the workspace id and `data` (`MarblesEventData`) holds the domain payload
-(without `id`, `at`, or `type`) with the ids of what it is about; read the object
-by id for anything more. When delivered to a handler, the event also carries
-`event.signal` (`DeliveredEvent<T>`), an `AbortSignal` that aborts when the call
-times out. The handler takes one argument, the event.
+the workspace id where the event happened and `data` (`MarblesEventData`) holds
+the domain payload (without `id`, `at`, or `type`) with the ids of what it is
+about; read the object by id for anything more. When delivered to a handler, the
+event also carries `event.signal` (`DeliveredEvent<T>`), an `AbortSignal` that
+aborts when the call times out, and `event.propagate()`, which forwards the
+event one enclosing workspace out. The handler takes one argument, the event.
 
 Options on `observe(source, handler, options?)`:
 - `name`: explicit observer name within the workspace and source.
@@ -939,7 +940,17 @@ JSON-shaped delivery record holding the event, `receivers` (the target scopes),
 in the same transaction as the domain write. There is never a second copy of an
 event. A scope accepts an event once all of its observers are done with it; when
 every receiver has accepted and every observer succeeded, the record is deleted
-at once.
+at once. Calling `await event.propagate()` adds the nearest enclosing registered
+workspace (resolved by whole-segment containment on real paths) to `receivers`
+on that same delivery record as soon as it is called — never copying the event
+and never delivering to the same workspace twice (a second call, such as on a
+retry, does nothing). Every matching observer of that source in the receiving
+workspace receives the event with `event.scope` kept as the originating scope;
+the event goes no further unless an observer there calls `event.propagate()`
+again, stops if that workspace has no observer of the source, and is a no-op at
+the outermost workspace. If the receiving workspace is not running, it stays on
+the record until it next starts, and is dropped if still undelivered after seven
+days.
 
 Each observer runs independently via its own async generator, up to
 `options.concurrency` calls at a time (default `1`). One observer's work never

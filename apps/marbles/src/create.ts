@@ -36,7 +36,7 @@ import {
 import { ChangeRecorder } from "~/database/changes";
 import { artifactBlobs } from "~/database/local-artifacts";
 import type { WorkspaceDatabase } from "~/database/managed";
-import { defaultWorkspaceDatabase } from "~/database/managed";
+import { defaultWorkspaceDatabase, localParentScope } from "~/database/managed";
 import type { StoreDatabase } from "~/database/open";
 import { providerStoreForState, readAutomations } from "~/database/open";
 import { DatabaseProviderStore } from "~/database/providers";
@@ -129,6 +129,7 @@ export interface CreateEngineOptions {
   readonly liveness?: OwnerLiveness;
   readonly log?: (level: LogLevel, message: string, origin: LogOrigin) => void;
   readonly outputSink?: RunOutputSink;
+  readonly parentScope?: EngineOptions["parentScope"];
   readonly plugins?: readonly ProviderPlugin[];
   readonly pools?: Readonly<Record<string, PoolConfig>>;
   readonly print: (line: string) => void;
@@ -556,6 +557,7 @@ export function createEngine(options: CreateEngineOptions): Engine {
   const outputSink =
     options.outputSink ??
     (state === undefined ? undefined : new FileRunOutputSink(state));
+  const parentScope = parentScopeFor(options, database);
   const engineOptions: EngineOptions = {
     pools: {
       [DEFAULT_POOL]: DEFAULT_HOSTED_POOL_LIMIT,
@@ -579,6 +581,7 @@ export function createEngine(options: CreateEngineOptions): Engine {
     home,
     ...hostRuntimeOptions(options),
     ...(outputSink === undefined ? {} : { outputSink }),
+    ...(parentScope === undefined ? {} : { parentScope }),
     ...(options.log ? { log: options.log } : {}),
     ...modelsFor(options, assembled?.providers),
     print,
@@ -726,6 +729,21 @@ function installDefaultRuntime(): void {
 }
 
 installDefaultRuntime();
+
+function parentScopeFor(
+  options: CreateEngineOptions,
+  database: StoreDatabase | undefined
+): EngineOptions["parentScope"] {
+  if (options.parentScope !== undefined || database === undefined) {
+    return options.parentScope;
+  }
+  return localParentScope(
+    database,
+    options.root,
+    options.workspaceId,
+    options.stateRoot
+  );
+}
 
 function databaseStoresFor(
   options: CreateEngineOptions,

@@ -86,10 +86,12 @@ the source commits in the workspace, from the observer's first start on.
 | `workspace` | `workspace.created`, `workspace.updated`, `workspace.entries.changed`, `workspace.removed` |
 
 Every `MarblesEvent` is `{ id, type, timestamp, scope, data }`, where `scope` is
-the workspace id and `event.data` holds the domain payload without repeating
-`id`, `at`, or `type`, such as `event.data.runId` on a run event. When delivered
-to a handler, the event also carries `event.signal`, an `AbortSignal` that
-aborts at the handler timeout. Read the object by id for anything more.
+the workspace id where the event happened and `event.data` holds the domain
+payload without repeating `id`, `at`, or `type`, such as `event.data.runId` on a
+run event. When delivered to a handler, the event also carries `event.signal`,
+an `AbortSignal` that aborts at the handler timeout, and `event.propagate()`,
+which sends the event one enclosing workspace out. Read the object by id for
+anything more.
 `options.types` narrows delivery to those types, `options.timeout` sets the time
 limit for one call in ms (default 5 minutes), `options.retries` sets retries on
 throw or timeout (default `1`), and `options.concurrency` sets concurrent calls
@@ -133,6 +135,15 @@ Delivery follows a few rules:
   definition it runs or enqueues starts a run of its own.
 - **One host at a time.** Across an engine switch, the retiring generation
   releases delivery and the next takes over pending records.
+- **Nested propagation.** Calling `await event.propagate()` adds the nearest
+  enclosing registered workspace (by real path) as a receiver on the same
+  delivery record, taking effect when called. Every matching observer of that
+  source in the receiving workspace gets the event with the originating
+  `event.scope`; it travels further only if an observer there calls
+  `event.propagate()` again, stops if that workspace has no observer of the
+  source, and does nothing at the outermost workspace or on duplicate/retry
+  calls. If the receiving workspace is not running, the receiver stays on the
+  record until its next start, or is dropped after seven days.
 
 The [API reference](/marbles/reference/api#exports) gives the timing,
 retry, and retention details.

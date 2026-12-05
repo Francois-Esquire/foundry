@@ -22,8 +22,13 @@ import { stateDatabase } from "~/layout";
 import type { Engine } from "~/lib/engine";
 import type { LogLevel, LogOrigin } from "~/lib/shared/log";
 import type { Workspace } from "~/state/workspace";
-import { insideState, workspaceAt, workspaceState } from "~/state/workspace";
-import { openLoadSession, realPathOf } from "~/workspace/loader";
+import {
+  insideState,
+  realPathOf,
+  workspaceAt,
+  workspaceState,
+} from "~/state/workspace";
+import { openLoadSession } from "~/workspace/loader";
 import {
   DEFAULT_SOURCE,
   filterSourceFiles,

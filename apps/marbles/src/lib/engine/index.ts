@@ -143,6 +143,7 @@ export interface EngineOptions {
   readonly log?: (level: LogLevel, message: string, origin: LogOrigin) => void;
   readonly models: Models;
   readonly outputSink?: RunOutputSink;
+  readonly parentScope?: () => string | undefined | Promise<string | undefined>;
   readonly pools?: Readonly<Record<string, PoolConfig>>;
   readonly priceFeed?: PriceFeed;
   readonly print?: (line: string) => void;
@@ -387,6 +388,7 @@ export class Engine {
     this.#delivery = new Delivery({
       context: this.context,
       handlerTimeout: options.handlerTimeout,
+      parentScope: options.parentScope,
       print,
       records: this.#records,
       retention: options.changeRetention,
