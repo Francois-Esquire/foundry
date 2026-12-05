@@ -13,9 +13,9 @@ use super::complexity::summarize_local_complexity_v35;
 use super::gravity::build_module_roles_map;
 use super::plans_fold::{inventory_fold_files, resolve_posix_relative, tsconfig_references_source};
 use super::plans_internalize::normalize_entrypoint_name;
-use super::strip_jsonc;
 use super::symbols::classify_specifier;
 use super::types::{FoldFileKindV35, FoldFileV35};
+use spyglass_core::jsonc::strip_jsonc;
 
 #[test]
 fn strip_jsonc_and_resolve_project_references() {
@@ -25,7 +25,7 @@ fn strip_jsonc_and_resolve_project_references() {
         /* block comment */
         "references": [{ "path": "../core", }, { "path": "../café", },],
     }"#;
-    let stripped = strip_jsonc(tsconfig);
+    let stripped = strip_jsonc(tsconfig).expect("strip JSONC");
     let parsed: serde_json::Value =
         serde_json::from_str(&stripped).expect("parse stripped JSONC with UTF-8");
     assert_eq!(parsed["references"][1]["path"], "../café");
@@ -178,7 +178,7 @@ fn builds_module_roles_and_empty_export_graph_cleanly() {
 fn strips_bom_prefixed_jsonc_and_detects_relative_underflow() {
     let bom_tsconfig =
         "\u{FEFF}{\n  // leading comment\n  \"references\": [{ \"path\": \"../core\", }],\n}";
-    let stripped = strip_jsonc(bom_tsconfig);
+    let stripped = strip_jsonc(bom_tsconfig).expect("strip BOM JSONC");
     let parsed: serde_json::Value =
         serde_json::from_str(&stripped).expect("parse BOM-prefixed JSONC");
     assert_eq!(parsed["references"][0]["path"], "../core");

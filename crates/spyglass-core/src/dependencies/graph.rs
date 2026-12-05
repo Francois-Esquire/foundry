@@ -1,10 +1,15 @@
+use std::fmt;
+
+use indexmap::IndexMap;
 use rustc_hash::{FxHashMap, FxHashSet};
+use serde::de::{MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 
+use crate::jsonc::strip_jsonc;
 use crate::ordering::js_locale_compare;
 
 use super::inventory::extract_declared_dependencies;
-use super::jsonc::strip_jsonc;
 use super::types::{
     ALL_DECLARED_DEPENDENCY_KINDS, DEPENDENCY_GRAPH_SCHEMA_VERSION, DeclaredDependencies,
     DeclaredDependencyKind, DependencyEdge, DependencyInventory, DependencyInventoryPackage,
@@ -14,8 +19,47 @@ use super::types::{
 };
 
 struct LockData {
-    packages: Map<String, Value>,
+    packages: IndexMap<String, Value>,
     workspaces: Map<String, Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawLockData {
+    lockfile_version: Option<Value>,
+    #[serde(default, deserialize_with = "deserialize_ordered_packages")]
+    packages: Option<IndexMap<String, Value>>,
+    workspaces: Option<Map<String, Value>>,
+}
+
+fn deserialize_ordered_packages<'de, D>(
+    deserializer: D,
+) -> Result<Option<IndexMap<String, Value>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct OrderedMapVisitor;
+
+    impl<'de> Visitor<'de> for OrderedMapVisitor {
+        type Value = Option<IndexMap<String, Value>>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a JSON object mapping package locators to lock entries")
+        }
+
+        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+        where
+            A: MapAccess<'de>,
+        {
+            let mut ordered = IndexMap::with_capacity(map.size_hint().unwrap_or(0));
+            while let Some((key, value)) = map.next_entry::<String, Value>()? {
+                ordered.insert(key, value);
+            }
+            Ok(Some(ordered))
+        }
+    }
+
+    deserializer.deserialize_map(OrderedMapVisitor)
 }
 
 struct LockEntry {
@@ -32,8 +76,14 @@ fn parse_lock(bun_lock_text: Option<&str>, issues: &mut Vec<String>) -> Option<L
         );
         return None;
     };
-    let parsed: Result<Value, _> = serde_json::from_str(&strip_jsonc(raw));
-    let Ok(Value::Object(mut data)) = parsed else {
+    let Ok(cleaned) = strip_jsonc(raw) else {
+        issues.push(
+            "Unsupported or unreadable bun.lock; this reader supports text lockfileVersion 1."
+                .to_owned(),
+        );
+        return None;
+    };
+    let Ok(data) = serde_json::from_str::<RawLockData>(&cleaned) else {
         issues.push(
             "Unsupported or unreadable bun.lock; this reader supports text lockfileVersion 1."
                 .to_owned(),
@@ -41,18 +91,11 @@ fn parse_lock(bun_lock_text: Option<&str>, issues: &mut Vec<String>) -> Option<L
         return None;
     };
     let version_ok = data
-        .get("lockfileVersion")
+        .lockfile_version
+        .as_ref()
         .and_then(Value::as_u64)
         .is_some_and(|v| v == 1);
-    let packages = data.remove("packages").and_then(|v| match v {
-        Value::Object(map) => Some(map),
-        _ => None,
-    });
-    let workspaces = data.remove("workspaces").and_then(|v| match v {
-        Value::Object(map) => Some(map),
-        _ => None,
-    });
-    match (version_ok, packages, workspaces) {
+    match (version_ok, data.packages, data.workspaces) {
         (true, Some(packages), Some(workspaces)) => Some(LockData {
             packages,
             workspaces,
@@ -174,7 +217,6 @@ fn edges_for_declarations(
     locator: &str,
     declarations: &DeclaredDependencies,
     optional_peers: &FxHashSet<&str>,
-    peer_meta: Option<&Map<String, Value>>,
     by_locator: &FxHashMap<&str, &LockEntry>,
 ) -> Vec<DependencyEdge> {
     let mut edges = Vec::new();
@@ -189,14 +231,8 @@ fn edges_for_declarations(
         sorted.sort_by(|(a, _), (b, _)| js_locale_compare(a, b));
         for (name, range) in sorted {
             let target = resolve_target(locator, name, by_locator);
-            let is_optional_peer = kind == DeclaredDependencyKind::PeerDependencies
-                && (optional_peers.contains(name)
-                    || peer_meta
-                        .and_then(|meta| meta.get(name))
-                        .and_then(Value::as_object)
-                        .and_then(|entry| entry.get("optional"))
-                        .and_then(Value::as_bool)
-                        == Some(true));
+            let is_optional_peer =
+                kind == DeclaredDependencyKind::PeerDependencies && optional_peers.contains(name);
             let optional = kind == DeclaredDependencyKind::OptionalDependencies || is_optional_peer;
             let resolution = if target.is_some() {
                 DependencyResolutionState::Resolved
@@ -225,22 +261,27 @@ fn edges_for_metadata(
     by_locator: &FxHashMap<&str, &LockEntry>,
 ) -> Vec<DependencyEdge> {
     let declarations = extract_declared_dependencies(metadata);
-    let optional_peers: FxHashSet<&str> = metadata
+    let mut optional_peers: FxHashSet<&str> = metadata
         .get("optionalPeers")
         .and_then(Value::as_array)
         .map(|arr| arr.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
-    let peer_meta = metadata
+    if let Some(peer_meta) = metadata
         .get("peerDependenciesMeta")
-        .and_then(Value::as_object);
-    edges_for_declarations(
-        source,
-        locator,
-        &declarations,
-        &optional_peers,
-        peer_meta,
-        by_locator,
-    )
+        .and_then(Value::as_object)
+    {
+        for (peer, entry) in peer_meta {
+            if entry
+                .as_object()
+                .and_then(|obj| obj.get("optional"))
+                .and_then(Value::as_bool)
+                == Some(true)
+            {
+                optional_peers.insert(peer.as_str());
+            }
+        }
+    }
+    edges_for_declarations(source, locator, &declarations, &optional_peers, by_locator)
 }
 
 fn workspace_edges(
@@ -266,7 +307,6 @@ fn workspace_edges(
         locator,
         &pkg.declared_dependencies,
         &optional_peers,
-        None,
         by_locator,
     );
     let locked = saved.map(extract_declared_dependencies).unwrap_or_default();

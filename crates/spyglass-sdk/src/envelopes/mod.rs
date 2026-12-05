@@ -34,16 +34,19 @@ pub struct DatasetEnvelopesV5 {
     pub module_shards: Vec<SemanticsModuleShardV5>,
     pub module_edge_shards: Vec<SemanticsModuleEdgeShardV5>,
     pub lenses: LensEnvelopes,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dependency_inventory: Option<DependencyInventory>,
+    pub dependency_inventory: DependencyInventory,
 }
 
 impl DatasetEnvelopesV5 {
     pub fn write_to_sink(&self, sink: &mut dyn DatasetSink) -> Result<(), SdkError> {
         sink.write_file("manifest.json", &to_json(&self.manifest)?)?;
-        if let Some(inventory) = &self.dependency_inventory {
-            sink.write_file(DEPENDENCY_INVENTORY_FILE, &to_json(inventory)?)?;
-        }
+        let inventory_path = self
+            .manifest
+            .files
+            .dependency_inventory
+            .as_deref()
+            .unwrap_or(DEPENDENCY_INVENTORY_FILE);
+        sink.write_file(inventory_path, &to_json(&self.dependency_inventory)?)?;
         sink.write_file("modules/index.json", &to_json(&self.module_index)?)?;
         for shard in &self.module_shards {
             sink.write_file(&module_shard_file(&shard.package), &to_json(shard)?)?;
@@ -102,12 +105,12 @@ pub struct DatasetEnvelopesInputV5<'a> {
     pub projections: &'a WorkspaceProjections,
     pub concepts_index: &'a ConceptsIndex,
     pub module_graph: &'a WorkspaceModuleGraph,
-    pub dependency_inventory: Option<DependencyInventory>,
+    pub dependency_inventory: DependencyInventory,
 }
 
 #[must_use]
 pub fn build_dataset_envelopes_v5(
-    input: &DatasetEnvelopesInputV5<'_>,
+    input: DatasetEnvelopesInputV5<'_>,
     options: &DatasetManifestOptions,
 ) -> DatasetEnvelopesV5 {
     let module_records = build_module_records_v5(input.workspace_report, input.surfaces);
@@ -128,8 +131,7 @@ pub fn build_dataset_envelopes_v5(
     });
 
     let mut manifest_options = options.clone();
-    if input.dependency_inventory.is_some() && manifest_options.dependency_inventory_file.is_none()
-    {
+    if manifest_options.dependency_inventory_file.is_none() {
         manifest_options.dependency_inventory_file = Some(DEPENDENCY_INVENTORY_FILE.to_owned());
     }
 
@@ -154,7 +156,7 @@ pub fn build_dataset_envelopes_v5(
         module_shards,
         module_edge_shards,
         lenses,
-        dependency_inventory: input.dependency_inventory.clone(),
+        dependency_inventory: input.dependency_inventory,
     }
 }
 
@@ -408,5 +410,31 @@ mod tests {
         assert_eq!(pos_a, pos_b);
         assert!(pos_a["packages/core/src/alpha.ts"].x.is_finite());
         assert!(pos_a["packages/core/src/Zebra.ts"].y.is_finite());
+    }
+
+    #[test]
+    fn custom_dependency_inventory_path_matches_written_file() {
+        let fs = MemoryFs::new("/virtual-repo")
+            .with_file(
+                "package.json",
+                r#"{"name":"virtual-monorepo","private":true,"workspaces":["packages/*"]}"#,
+            )
+            .with_file(
+                "packages/core/package.json",
+                r#"{"name":"@acme/core","private":true,"exports":{".":"./src/index.ts"}}"#,
+            )
+            .with_file("packages/core/src/index.ts", "export const x = 1;\n");
+        let mut model = SpyglassSdk::new()
+            .analyze(&fs, &AnalyzeOptions::default())
+            .expect("analyze");
+        model.envelopes.manifest.files.dependency_inventory =
+            Some("custom/inventory.json".to_owned());
+        let mut files = BTreeMap::new();
+        model
+            .envelopes
+            .insert_into_virtual_files(&mut files)
+            .expect("emit virtual files");
+        assert!(files.contains_key("custom/inventory.json"));
+        assert!(!files.contains_key(DEPENDENCY_INVENTORY_FILE));
     }
 }

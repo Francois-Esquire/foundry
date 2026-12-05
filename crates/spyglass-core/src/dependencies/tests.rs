@@ -2,14 +2,15 @@ use std::collections::BTreeMap;
 
 use serde_json::json;
 
+use super::usage::imported_package;
 use super::{
     DeclaredDependencyKind, DependencyAnalysisAvailability, DependencyEdge, DependencyInventory,
     DependencyNodeKind, DependencyPackageRole, DependencyResolutionSource,
     DependencyResolutionState, DependencyResolutionStatus, DependencyUsageMethod,
     ExternalImportSite, InventoryPackageManifest, SkipReason, SkippedDirectory,
-    build_dependency_inventory, enrich_dependency_usage, imported_package,
-    resolve_dependency_graph,
+    build_dependency_inventory, enrich_dependency_usage, resolve_dependency_graph,
 };
+use crate::jsonc::{JsoncError, strip_jsonc};
 
 fn build_workspace_inventory(
     manifests: &[(
@@ -20,16 +21,16 @@ fn build_workspace_inventory(
     )],
     skipped: &[SkippedDirectory],
 ) -> DependencyInventory {
-    let entries: Vec<InventoryPackageManifest<'_>> = manifests
+    let entries: Vec<InventoryPackageManifest> = manifests
         .iter()
         .map(|(path, role, analysis, json)| InventoryPackageManifest {
-            path,
+            path: (*path).to_owned(),
             role: *role,
             analysis: *analysis,
-            manifest_json: json.as_str(),
+            manifest_json: json.clone(),
         })
         .collect();
-    build_dependency_inventory("repo", &entries, skipped)
+    build_dependency_inventory("repo", &entries, skipped).expect("valid inventory manifests")
 }
 
 fn find_edge<'a>(
@@ -396,7 +397,7 @@ fn usage_enrichment_deduplicates_handles_subpaths_and_distinguishes_uncovered_pa
         ],
     );
 
-    let enriched = enrich_dependency_usage(&inventory, &imports);
+    let enriched = enrich_dependency_usage(inventory, &imports);
     let graph = enriched.graph.as_ref().expect("graph");
     let zod = find_edge(&graph.edges, "a", "zod")
         .and_then(|e| e.usage.as_ref())
@@ -425,4 +426,90 @@ fn usage_enrichment_deduplicates_handles_subpaths_and_distinguishes_uncovered_pa
     assert_eq!(summary.analyzed_packages, vec!["a"]);
     assert_eq!(summary.method, DependencyUsageMethod::StaticImports);
     assert_eq!(summary.unavailable_packages, vec!["b", "workspace-root:"]);
+}
+
+#[test]
+fn rejects_malformed_jsonc_and_malformed_package_manifests() {
+    assert_eq!(
+        strip_jsonc(r#"{"a": 1} /* unclosed"#),
+        Err(JsoncError::UnterminatedBlockComment)
+    );
+    let fused = strip_jsonc("1/*c*/2").expect("closed block comment");
+    assert!(serde_json::from_str::<serde_json::Value>(&fused).is_err());
+    let empty_obj_comma = strip_jsonc("{,}").expect("strip preserves leading comma");
+    assert!(serde_json::from_str::<serde_json::Value>(&empty_obj_comma).is_err());
+    let empty_arr_comma = strip_jsonc("[,]").expect("strip preserves leading comma");
+    assert!(serde_json::from_str::<serde_json::Value>(&empty_arr_comma).is_err());
+
+    let inventory = build_workspace_inventory(
+        &[(
+            "packages/a",
+            DependencyPackageRole::Workspace,
+            DependencyAnalysisAvailability::Available,
+            json!({ "name": "a" }).to_string(),
+        )],
+        &[],
+    );
+    let bad_lock = r#"{"lockfileVersion": 1, "workspaces": {}, "packages": {}} /* unclosed"#;
+    let graph = resolve_dependency_graph(Some(bad_lock), &inventory);
+    assert_eq!(
+        graph.resolution.status,
+        DependencyResolutionStatus::Unavailable
+    );
+    assert!(graph.resolution.source.is_none());
+
+    let invalid_json = vec![InventoryPackageManifest {
+        path: "packages/broken".to_owned(),
+        role: DependencyPackageRole::Workspace,
+        analysis: DependencyAnalysisAvailability::Available,
+        manifest_json: "{not json".to_owned(),
+    }];
+    assert!(build_dependency_inventory("repo", &invalid_json, &[]).is_err());
+
+    let non_object = vec![InventoryPackageManifest {
+        path: String::new(),
+        role: DependencyPackageRole::Root,
+        analysis: DependencyAnalysisAvailability::Unsupported,
+        manifest_json: "[]".to_owned(),
+    }];
+    assert!(build_dependency_inventory("repo", &non_object, &[]).is_err());
+}
+
+#[test]
+fn preserves_bun_lock_package_insertion_order_for_transitive_edges() {
+    let inventory = build_workspace_inventory(
+        &[(
+            "packages/app",
+            DependencyPackageRole::Workspace,
+            DependencyAnalysisAvailability::Available,
+            json!({
+                "name": "app",
+                "dependencies": { "zeta": "^1.0.0", "beta": "^1.0.0" }
+            })
+            .to_string(),
+        )],
+        &[],
+    );
+    let lock = r#"{
+        "lockfileVersion": 1,
+        "workspaces": {
+            "packages/app": {
+                "name": "app",
+                "dependencies": { "zeta": "^1.0.0", "beta": "^1.0.0" }
+            }
+        },
+        "packages": {
+            "zeta": ["zeta@1.0.0", "", { "dependencies": { "alpha": "^1.0.0" } }],
+            "alpha": ["alpha@1.0.0", "", {}],
+            "beta": ["beta@1.0.0", "", { "dependencies": { "alpha": "^1.0.0" } }]
+        }
+    }"#;
+    let graph = resolve_dependency_graph(Some(lock), &inventory);
+    let transitive_sources: Vec<&str> = graph
+        .edges
+        .iter()
+        .filter(|edge| edge.source.starts_with("lock:"))
+        .map(|edge| edge.source.as_str())
+        .collect();
+    assert_eq!(transitive_sources, vec!["lock:zeta", "lock:beta"]);
 }

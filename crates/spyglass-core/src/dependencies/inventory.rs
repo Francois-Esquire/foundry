@@ -10,11 +10,11 @@ use super::types::{
     SkippedDirectory,
 };
 
-pub struct InventoryPackageManifest<'a> {
-    pub path: &'a str,
+pub struct InventoryPackageManifest {
+    pub path: String,
     pub role: DependencyPackageRole,
     pub analysis: DependencyAnalysisAvailability,
-    pub manifest_json: &'a str,
+    pub manifest_json: String,
 }
 
 #[must_use]
@@ -37,12 +37,22 @@ pub fn extract_declared_dependencies(manifest: &Value) -> DeclaredDependencies {
     }
 }
 
-#[must_use]
-pub fn parse_inventory_package(
+pub(crate) fn parse_inventory_package(
     root_basename: &str,
-    entry: &InventoryPackageManifest<'_>,
-) -> Option<DependencyInventoryPackage> {
-    let manifest: Value = serde_json::from_str(entry.manifest_json).ok()?;
+    entry: &InventoryPackageManifest,
+) -> Result<DependencyInventoryPackage, (String, String)> {
+    let manifest_path = || {
+        if entry.path.is_empty() {
+            "package.json".to_owned()
+        } else {
+            format!("{}/package.json", entry.path)
+        }
+    };
+    let manifest: Value = serde_json::from_str(&entry.manifest_json)
+        .map_err(|err| (manifest_path(), format!("Invalid JSON: {err}")))?;
+    if !manifest.is_object() {
+        return Err((manifest_path(), "Expected JSON object".to_owned()));
+    }
     let name = manifest
         .get("name")
         .and_then(Value::as_str)
@@ -71,39 +81,38 @@ pub fn parse_inventory_package(
         .get("version")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    Some(DependencyInventoryPackage {
+    Ok(DependencyInventoryPackage {
         analysis: entry.analysis,
         declared_dependencies: extract_declared_dependencies(&manifest),
         id,
         name,
         optional_peers: (!optional_peers.is_empty()).then_some(optional_peers),
-        path: entry.path.to_owned(),
+        path: entry.path.clone(),
         role: entry.role,
         version,
     })
 }
 
-#[must_use]
 pub fn build_dependency_inventory(
     root_basename: &str,
-    manifests: &[InventoryPackageManifest<'_>],
+    manifests: &[InventoryPackageManifest],
     skipped: &[SkippedDirectory],
-) -> DependencyInventory {
+) -> Result<DependencyInventory, (String, String)> {
     let mut packages: Vec<DependencyInventoryPackage> = manifests
         .iter()
-        .filter_map(|entry| parse_inventory_package(root_basename, entry))
-        .collect();
+        .map(|entry| parse_inventory_package(root_basename, entry))
+        .collect::<Result<Vec<_>, _>>()?;
     packages.sort_by(|a, b| js_locale_compare(&a.id, &b.id));
     let filtered_skipped = skipped
         .iter()
         .filter(|entry| entry.reason != SkipReason::AnalysisUnsupported)
         .cloned()
         .collect();
-    DependencyInventory {
+    Ok(DependencyInventory {
         graph: None,
         packages,
         schema_version: DEPENDENCY_INVENTORY_SCHEMA_VERSION,
         skipped: filtered_skipped,
         usage: None,
-    }
+    })
 }

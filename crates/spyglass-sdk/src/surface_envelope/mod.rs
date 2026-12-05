@@ -21,7 +21,6 @@ pub use hotspots::*;
 pub use operators::*;
 pub use opportunities::*;
 pub use profile::*;
-pub(crate) use spyglass_core::dependencies::strip_jsonc;
 pub use symbols::*;
 pub use types::*;
 

@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::types::{
     DependencyEdgeUsage, DependencyInventory, DependencyUsageMethod, DependencyUsageSummary,
-    ResolvedDependencyGraph,
 };
 
 pub struct ExternalImportSite<'a> {
@@ -18,7 +17,7 @@ struct UsageFiles {
 }
 
 #[must_use]
-pub fn imported_package(specifier: &str) -> Option<String> {
+pub(crate) fn imported_package(specifier: &str) -> Option<String> {
     if specifier.starts_with('.')
         || specifier.starts_with('/')
         || specifier.starts_with('#')
@@ -87,7 +86,7 @@ fn build_edge_usage(files: Option<&UsageFiles>) -> DependencyEdgeUsage {
 
 #[must_use]
 pub fn enrich_dependency_usage(
-    inventory: &DependencyInventory,
+    mut inventory: DependencyInventory,
     imports_by_package: &BTreeMap<String, Vec<ExternalImportSite<'_>>>,
 ) -> DependencyInventory {
     let evidence: BTreeMap<&str, BTreeMap<String, UsageFiles>> = imports_by_package
@@ -95,22 +94,13 @@ pub fn enrich_dependency_usage(
         .map(|(pkg_id, sites)| (pkg_id.as_str(), collect_import_evidence(sites)))
         .collect();
 
-    let graph = inventory.graph.as_ref().map(|g| ResolvedDependencyGraph {
-        edges: g
-            .edges
-            .iter()
-            .map(|edge| {
-                let mut next = edge.clone();
-                if let Some(pkg_evidence) = evidence.get(edge.source.as_str()) {
-                    next.usage = Some(build_edge_usage(pkg_evidence.get(&edge.name)));
-                }
-                next
-            })
-            .collect(),
-        nodes: g.nodes.clone(),
-        resolution: g.resolution.clone(),
-        schema_version: g.schema_version,
-    });
+    if let Some(graph) = &mut inventory.graph {
+        for edge in &mut graph.edges {
+            if let Some(pkg_evidence) = evidence.get(edge.source.as_str()) {
+                edge.usage = Some(build_edge_usage(pkg_evidence.get(&edge.name)));
+            }
+        }
+    }
 
     let mut analyzed_packages: Vec<String> = inventory
         .packages
@@ -128,15 +118,10 @@ pub fn enrich_dependency_usage(
         .collect();
     unavailable_packages.sort();
 
-    DependencyInventory {
-        graph,
-        packages: inventory.packages.clone(),
-        schema_version: inventory.schema_version,
-        skipped: inventory.skipped.clone(),
-        usage: Some(DependencyUsageSummary {
-            analyzed_packages,
-            method: DependencyUsageMethod::StaticImports,
-            unavailable_packages,
-        }),
-    }
+    inventory.usage = Some(DependencyUsageSummary {
+        analyzed_packages,
+        method: DependencyUsageMethod::StaticImports,
+        unavailable_packages,
+    });
+    inventory
 }

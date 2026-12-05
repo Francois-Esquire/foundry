@@ -326,10 +326,7 @@ export function renderOrder(order: Order): string {
         .expect("dependency inventory response");
         assert!(matches!(
             inv_resp,
-            SessionResponse::QueryDependencyInventory {
-                inventory: Some(_),
-                ..
-            }
+            SessionResponse::QueryDependencyInventory { .. }
         ));
     }
 

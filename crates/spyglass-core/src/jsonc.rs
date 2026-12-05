@@ -1,5 +1,23 @@
-#[must_use]
-pub fn strip_jsonc(raw: &str) -> String {
+use std::fmt;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsoncError {
+    UnterminatedBlockComment,
+    InvalidUtf8,
+}
+
+impl fmt::Display for JsoncError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnterminatedBlockComment => f.write_str("unterminated block comment in JSONC"),
+            Self::InvalidUtf8 => f.write_str("invalid UTF-8 in JSONC"),
+        }
+    }
+}
+
+impl std::error::Error for JsoncError {}
+
+pub fn strip_jsonc(raw: &str) -> Result<String, JsoncError> {
     let raw = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
     let bytes = raw.as_bytes();
     let mut no_comments = Vec::with_capacity(bytes.len());
@@ -35,10 +53,19 @@ pub fn strip_jsonc(raw: &str) -> String {
         }
         if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
             i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+            let mut closed = false;
+            while i + 1 < bytes.len() {
+                if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    i += 2;
+                    closed = true;
+                    break;
+                }
                 i += 1;
             }
-            i = (i + 2).min(bytes.len());
+            if !closed {
+                return Err(JsoncError::UnterminatedBlockComment);
+            }
+            no_comments.push(b' ');
             continue;
         }
         no_comments.push(b);
@@ -74,7 +101,10 @@ pub fn strip_jsonc(raw: &str) -> String {
             while look < no_comments.len() && no_comments[look].is_ascii_whitespace() {
                 look += 1;
             }
-            if matches!(no_comments.get(look), Some(b'}' | b']')) {
+            let prev = out.iter().rev().copied().find(|c| !c.is_ascii_whitespace());
+            if matches!(no_comments.get(look), Some(b'}' | b']'))
+                && !matches!(prev, None | Some(b'{' | b'[' | b','))
+            {
                 i += 1;
                 continue;
             }
@@ -83,5 +113,5 @@ pub fn strip_jsonc(raw: &str) -> String {
         i += 1;
     }
 
-    String::from_utf8(out).unwrap_or_else(|_| raw.to_owned())
+    String::from_utf8(out).map_err(|_| JsoncError::InvalidUtf8)
 }

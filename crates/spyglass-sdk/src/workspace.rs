@@ -281,7 +281,7 @@ impl Workspace {
         Ok(self.analyze()?.modules_index())
     }
 
-    pub fn dependency_inventory(&mut self) -> Result<Option<&DependencyInventory>, SdkError> {
+    pub fn dependency_inventory(&mut self) -> Result<&DependencyInventory, SdkError> {
         Ok(self.analyze()?.dependency_inventory())
     }
 

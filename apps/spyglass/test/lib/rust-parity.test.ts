@@ -735,10 +735,14 @@ describe("TS vs Rust full dataset parity (Items 1, 2 & 3)", () => {
         {
           dependencies: {
             "@s/b": "workspace:*",
+            "@scope/parent": "^1.0.0",
+            drifted: "^2.0.0",
             zod: "^4.0.0",
           },
           exports: { ".": "./src/index.ts" },
           name: "@s/a",
+          peerDependencies: { "opt-peer": "^1.0.0" },
+          peerDependenciesMeta: { "opt-peer": { optional: true } },
           private: true,
         },
         null,
@@ -749,91 +753,120 @@ describe("TS vs Rust full dataset parity (Items 1, 2 & 3)", () => {
       join(workspace, "apps/a/src/external-use.ts"),
       'import { z } from "zod";\nimport type { ZodType } from "zod/v4";\nexport const schema = z;\nexport type Schema = ZodType;\n'
     );
-    const lockJson = JSON.stringify(
-      {
-        lockfileVersion: 1,
-        packages: {
-          "@s/a": ["@s/a@workspace:apps/a"],
-          "@s/b": ["@s/b@workspace:packages/b"],
-          "@s/c": ["@s/c@workspace:tooling/c"],
-          tooling: ["tooling@1.0.0", "", {}],
-          zod: ["zod@4.0.0", "", {}],
-        },
-        workspaces: {
-          "": {
-            devDependencies: { tooling: "1.0.0" },
-            name: "deps-parity",
-          },
-          "apps/a": {
-            dependencies: { "@s/b": "workspace:*", zod: "^4.0.0" },
-            name: "@s/a",
-          },
-          "packages/b": { name: "@s/b" },
-          "tooling/c": { name: "@s/c" },
-        },
+    const lockJson = `{
+  "lockfileVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "deps-parity",
+      "devDependencies": { "tooling": "1.0.0" }
+    },
+    "apps/a": {
+      "name": "@s/a",
+      "dependencies": {
+        "@s/b": "workspace:*",
+        "@scope/parent": "^1.0.0",
+        "drifted": "^1.0.0",
+        "zod": "^4.0.0"
       },
-      null,
-      2
-    );
+      "peerDependencies": { "opt-peer": "^1.0.0" }
+    },
+    "packages/b": { "name": "@s/b" },
+    "tooling/c": { "name": "@s/c" }
+  },
+  "packages": {
+    "zod": ["zod@4.0.0", "", { "dependencies": { "alpha": "^1.0.0" } }],
+    "@scope/parent": [
+      "@scope/parent@1.0.0",
+      "",
+      {
+        "dependencies": { "@scope/child": "^1.0.0" },
+        "peerDependencies": { "opt-peer": "^1.0.0" },
+        "optionalPeers": ["opt-peer"]
+      }
+    ],
+    "@scope/parent/@scope/child": ["@scope/child@1.2.3", "", {}],
+    "alpha": ["alpha@1.0.0", "", {}],
+    "tooling": ["tooling@1.0.0", "", { "dependencies": { "alpha": "^1.0.0" } }],
+    "@s/a": ["@s/a@workspace:apps/a"],
+    "@s/b": ["@s/b@workspace:packages/b"],
+    "@s/c": ["@s/c@workspace:tooling/c"],
+  }
+}`;
     writeFileSync(
       join(workspace, "bun.lock"),
-      `// lockfile comment\n${lockJson.slice(0, -1)},}\n`
+      `// lockfile comment\n${lockJson}\n`
     );
 
-    const tsResult = await generateSemantics({
-      analyzeLocal: inProcessLocal,
-      cache: tsCache,
-      config: DEFAULT_CONFIGURATION,
-      derive: inProcessDerive,
-      internals: true,
-      mode: "full",
-      now: DETERMINISTIC_NOW,
-      output: tsOut,
-      root: workspace,
-    });
-    expect(tsResult.errors).toEqual([]);
+    for (const includeInternals of [true, false]) {
+      const suffix = includeInternals ? "with-internals" : "no-internals";
+      const runTsOut = `${tsOut}-${suffix}`;
+      const runTsCache = `${tsCache}-${suffix}`;
+      const runRustOut = `${rustOut}-${suffix}`;
 
-    try {
-      execFileSync(
-        dumpDatasetBinary,
-        [workspace, rustOut, "--now", DETERMINISTIC_NOW.toISOString()],
-        {
+      const tsResult = await generateSemantics({
+        analyzeLocal: inProcessLocal,
+        cache: runTsCache,
+        config: DEFAULT_CONFIGURATION,
+        derive: inProcessDerive,
+        internals: includeInternals,
+        mode: "full",
+        now: DETERMINISTIC_NOW,
+        output: runTsOut,
+        root: workspace,
+      });
+      expect(tsResult.errors).toEqual([]);
+
+      const rustArgs = [
+        workspace,
+        runRustOut,
+        "--now",
+        DETERMINISTIC_NOW.toISOString(),
+        ...(includeInternals ? [] : ["--no-internals"]),
+      ];
+      try {
+        execFileSync(dumpDatasetBinary, rustArgs, {
           cwd: REPO_ROOT,
           encoding: "utf8",
           env: rustEnv(),
           maxBuffer: MAX_EXEC_BUFFER,
           stdio: "pipe",
-        }
-      );
-    } catch (error) {
-      throw formatSubprocessError("dump_dataset (deps)", error);
-    }
+        });
+      } catch (error) {
+        throw formatSubprocessError(`dump_dataset (${suffix})`, error);
+      }
 
-    const tsInventory = normalizeArtifact(
-      DATASET_FILES.dependencyInventory,
-      JSON.parse(
-        readFileSync(join(tsOut, DATASET_FILES.dependencyInventory), "utf8")
-      )
-    );
-    const rustInventory = normalizeArtifact(
-      DATASET_FILES.dependencyInventory,
-      JSON.parse(
-        readFileSync(join(rustOut, DATASET_FILES.dependencyInventory), "utf8")
-      )
-    );
-    const diffs: ParityDifference[] = [];
-    diffJson(
-      DATASET_FILES.dependencyInventory,
-      tsInventory,
-      rustInventory,
-      "$",
-      diffs
-    );
-    expect(
-      diffs,
-      diffs.length === 0
-        ? "0-diff dependency inventory"
-        : formatParityDiffs(diffs)
-    ).toEqual([]);
+      const tsInventory = normalizeArtifact(
+        DATASET_FILES.dependencyInventory,
+        JSON.parse(
+          readFileSync(
+            join(runTsOut, DATASET_FILES.dependencyInventory),
+            "utf8"
+          )
+        )
+      );
+      const rustInventory = normalizeArtifact(
+        DATASET_FILES.dependencyInventory,
+        JSON.parse(
+          readFileSync(
+            join(runRustOut, DATASET_FILES.dependencyInventory),
+            "utf8"
+          )
+        )
+      );
+      const diffs: ParityDifference[] = [];
+      diffJson(
+        DATASET_FILES.dependencyInventory,
+        tsInventory,
+        rustInventory,
+        "$",
+        diffs
+      );
+      expect(
+        diffs,
+        diffs.length === 0
+          ? `0-diff dependency inventory (${suffix})`
+          : formatParityDiffs(diffs)
+      ).toEqual([]);
+    }
   }, 60_000);
 });

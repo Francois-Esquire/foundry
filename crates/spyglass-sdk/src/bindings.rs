@@ -205,7 +205,7 @@ pub enum SessionResponse {
     QueryDependencyInventory {
         workspace_id: String,
         revision: u64,
-        inventory: Option<Box<DependencyInventory>>,
+        inventory: Box<DependencyInventory>,
     },
     ExportVirtualFiles {
         workspace_id: String,
@@ -463,7 +463,7 @@ impl SdkSession {
             SessionRequest::QueryDependencyInventory { workspace_id } => {
                 let ws = self.workspaces.require_mut(&workspace_id)?;
                 let revision = ws.revision();
-                let inventory = ws.dependency_inventory()?.cloned().map(Box::new);
+                let inventory = Box::new(ws.dependency_inventory()?.clone());
                 Ok(SessionResponse::QueryDependencyInventory {
                     workspace_id,
                     revision,
