@@ -27,7 +27,7 @@ import { DATASET_SCHEMA_VERSION } from "../../src/web/data/wire-types";
 const FIXTURE = resolve(import.meta.dirname, "../fixtures/semantics");
 const CLI_DOC = resolve(
   import.meta.dirname,
-  "../../../documentation/spyglass/reference/cli.md"
+  "../../../documentation/research/spyglass/reference/cli.md"
 );
 const LENS_MARKDOWN_PREFIX = /^# package-sizes\n\n```json\n/;
 const USAGE_BLOCK = /## Usage\n\n```text\n([\s\S]*?)```/;
