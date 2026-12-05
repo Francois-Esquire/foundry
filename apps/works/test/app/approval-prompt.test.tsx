@@ -228,15 +228,15 @@ describe("ApprovalPrompt", () => {
       "denied"
     );
 
+    const denyButton = screen.getByRole("button", { name: "Deny" });
     await act(async () => {
-      fireEvent.keyDown(thirdRegion, { key: "Tab" });
+      denyButton.focus();
     });
+    expect(document.activeElement).toBe(denyButton);
     expect(thirdRegion.getAttribute("data-armed")).toBe("false");
     await act(async () => {
       await vi.advanceTimersByTimeAsync(APPROVAL_ARM_DELAY_MS);
     });
-    const denyButton = screen.getByRole("button", { name: "Deny" });
-    fireEvent.focus(denyButton);
     expect(thirdRegion.getAttribute("data-armed")).toBe("true");
     fireEvent.click(denyButton);
 
