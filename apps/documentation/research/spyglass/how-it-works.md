@@ -13,15 +13,11 @@ the graph would support, never applied.
 
 ## One engine, three runtimes
 
-Every Spyglass surface runs the same Rust analysis stack compiled to a single
-`wasm32-wasip1` binary (`spyglass_wasm.wasm`):
+The CLI, library, and browser scanner share a Rust analysis engine compiled to WebAssembly (`spyglass_wasm.wasm`). The map viewer reads the resulting dataset.
 
-- **CLI and library scans (`scan`, `export`, `report`, `lens`, `check`)** run
-  in-process via WebAssembly on both **Node.js** and **Bun**.
-- **The local map server (`serve` and default `spyglass [path]`)** runs on
-  **Bun** (`>=1.3.14`) and serves the saved dataset over `127.0.0.1`.
-- **Browser scanning** runs the exact same `spyglass_wasm.wasm` binary inside a
-  Web Worker.
+- The `spyglass` CLI runs on Bun. Use `scan` to save a dataset and `serve` to open it locally.
+- In a Node.js or Bun program, call `scan` to analyze a workspace or `exportViewer` to export a saved scan. The library's local server, `serve`, requires Bun.
+- The [browser scanner](https://foundry.sh/spyglass/scan/) reads a public GitHub repository and runs the engine in a Web Worker.
 
 Configuration at `.foundry/spyglass/config.json` is static JSON only — Spyglass
 never executes workspace code when scanning.

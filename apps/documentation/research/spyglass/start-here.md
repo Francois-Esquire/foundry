@@ -5,11 +5,7 @@ seo:
   title: Spyglass Quickstart
 ---
 
-Spyglass installs one command, `spyglass`, and a TypeScript library powered by
-its bundled `spyglass_wasm.wasm` engine. Headless commands (`scan`, `export`,
-`report`, `lens`, `check`) run natively via WebAssembly on both **Node.js** and
-**Bun**; `serve` and the local map viewer require [Bun](https://bun.sh) 1.3.14
-or newer.
+Use the `spyglass` CLI to scan a checkout and open its map. The CLI requires [Bun](https://bun.sh). For a Node.js project, the [library](/research/spyglass/reference/library) provides `scan` and `exportViewer`.
 
 ## Install
 
@@ -17,10 +13,7 @@ or newer.
 bun add -g @foundry.sh/spyglass
 ```
 
-For headless scans or CI checks without the local viewer server, you can also
-install with npm (`npm install -g @foundry.sh/spyglass`) or run via `npx`. To
-run Spyglass directly from a Foundry source checkout instead, see
-[Contributing](/research/spyglass/contributing).
+For a source build, see [Contributing](/research/spyglass/contributing).
 
 ## Scan and open the map
 
@@ -44,7 +37,7 @@ spyglass serve /path/to/workspace
 `scan` prints phase progress on stderr and finishes with
 `Dataset saved to <dir>` on stdout. When `git` is available on `PATH`, Git
 evolution signals (churn, hotspots, and change coupling) are collected
-automatically. Nothing is ever written inside your workspace.
+automatically. By default, Spyglass stores the results outside your workspace.
 
 ## Inspect from the terminal or export
 

@@ -7,30 +7,31 @@ The CLI's scans, local server, and static viewer export, called from code. A
 program scans a workspace, reads what came back, serves it, or exports a static
 bundle with the same results the CLI produces.
 
+In Node.js or Bun, scan a checkout and export a map you can serve from a static host:
+
 ```ts
-import { exportViewer, scan, serve } from "@foundry.sh/spyglass";
+import { exportViewer, scan } from "@foundry.sh/spyglass";
 
-const everything = await scan("./my-workspace"); // workspace and every package's internals
-const report = await everything.packageReport("@acme/db");
-const workspace = await scan.workspace("./my-workspace"); // workspace level only
-const db = await scan.package("./my-workspace", "@acme/db"); // one package's internals, saves nothing
-
-const server = await serve("./my-workspace", { port: 0 });
-server.url;
-await server.stop();
-
+const result = await scan("./my-workspace");
+const report = await result.workspaceReport();
 await exportViewer("./my-workspace", "./static-site");
+```
+
+In Bun, use `serve` to open a local server for the saved scan:
+
+```ts
+import { serve } from "@foundry.sh/spyglass";
+
+const server = await serve("./my-workspace");
+console.log(server.url.href);
+// When you're done, call await server.stop().
 ```
 
 ## Runtime
 
-- Spyglass runs on Bun 1.3.14 or newer and executes workspace analysis in its
-  bundled universal `spyglass_wasm.wasm` engine. `bun add @foundry.sh/spyglass`
-  installs the library and the `spyglass` binary together.
-- Under Node, the package loads and both `scan` and `exportViewer` run
-  natively via WebAssembly.
-- `serve` uses `Bun.serve` and requires Bun itself. Under Node it rejects with
-  `Spyglass serve needs Bun (>=1.3.14).`
+- In Node.js or Bun, use `scan` to analyze a checkout and `exportViewer` to copy an existing dataset and viewer to a directory.
+- The local server, `serve`, uses `Bun.serve`. The installed CLI also requires Bun.
+- Install the library with `npm install @foundry.sh/spyglass` or `bun add @foundry.sh/spyglass`.
 - The declarations use `URL`, which a TypeScript project gets from the DOM
   library, `@types/node`, or Bun's types.
 
@@ -170,7 +171,7 @@ prints the same message after `Spyglass: `.
 | `scan.package` names no package of the workspace | `The dataset has no package named <name>.` |
 | The path is missing or not a directory | `Workspace path does not exist: <path>`, `Workspace is not a directory: <root>` |
 | The configuration is invalid | See [configuration](/research/spyglass/reference/configuration) |
-| `serve` without Bun, or with a bad port | `Spyglass serve needs Bun (>=1.3.14).`, `Port must be an integer between 0 and 65535.` |
+| `serve` without Bun, or with a bad port | An error naming the required Bun runtime or the valid port range |
 | `serve` or `exportViewer` cannot find the viewer's files | `The viewer's files are missing from <dir>. Reinstall the package, or build it first when running from source.` |
 | `exportViewer` targets an unsafe or non-empty directory | `<target> holds files Spyglass did not write…`, `<target> overlaps the state directory…`, etc. |
 

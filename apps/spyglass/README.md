@@ -1,8 +1,14 @@
 # Spyglass
 
-Workspace analysis as a CLI, a library, a local viewer, and a browser scanner — powered by one universal `wasm32-wasip1` Rust engine (`spyglass_wasm.wasm`). Point it at a directory of TypeScript packages; Spyglass analyzes them, saves the result outside the workspace, and serves a map you can explore in the browser: packages as territories, files as settlements, dependencies as the routes between them.
+[![npm: @foundry.sh/spyglass](https://img.shields.io/npm/v/@foundry.sh/spyglass?label=%40foundry.sh%2Fspyglass&color=1c1a17)](https://www.npmjs.com/package/@foundry.sh/spyglass)
 
-Spyglass runs on [Bun](https://bun.sh) 1.3.14 or newer for local serving, and `scan` runs natively via WebAssembly in both Bun and Node. Git is optional: a scan reads evolution from the Git log when `git` is on the PATH.
+Spyglass maps the packages and files in a TypeScript workspace. Select a file to see its imports and which files depend on it.
+
+[Explore Foundry's map](https://francois-esquire.github.io/foundry/research/spyglass/try-it-out) · [Scan a public GitHub repository](https://foundry.sh/spyglass/scan/)
+
+## Run it on your checkout
+
+The CLI uses [Bun](https://bun.sh). With Git available, a local scan also shows which files change most often.
 
 ```sh
 bun add -g @foundry.sh/spyglass
@@ -43,26 +49,29 @@ Options:
 
 Exit codes: `0` done, `1` failed, `2` bad arguments, `3` rule violation (`check`).
 
-The workspace is never modified. The server binds to `127.0.0.1` only. `report`, `lens`, `check`, and `export` read the saved dataset and scan nothing; `export` writes a self-contained static viewer and dataset copy for any static host.
+By default, Spyglass saves scans outside the workspace. The server binds to `127.0.0.1` only. `report`, `lens`, `check`, and `export` read the saved dataset and scan nothing; `export` writes a self-contained static viewer and dataset copy for any static host.
 
 ## Library
 
+In Node.js or Bun, scan a checkout and export a map you can serve from a static host:
+
 ```ts
-import { exportViewer, scan, serve } from "@foundry.sh/spyglass";
+import { exportViewer, scan } from "@foundry.sh/spyglass";
 
-const everything = await scan("./my-workspace"); // workspace and every package's internals
-const report = await everything.packageReport("@acme/db");
-const workspace = await scan.workspace("./my-workspace"); // workspace level only
-const db = await scan.package("./my-workspace", "@acme/db"); // one package's internals, saves nothing
-
-const server = await serve("./my-workspace", { port: 0 });
-console.log(server.url.href);
-await server.stop();
-
+const result = await scan("./my-workspace");
+const report = await result.workspaceReport();
 await exportViewer("./my-workspace", "./static-site");
 ```
 
-`scan` and `exportViewer` run in both Bun and Node via `spyglass_wasm.wasm`; `serve` uses `Bun.serve`.
+In Bun, use `serve` to open a local server for the saved scan:
+
+```ts
+import { serve } from "@foundry.sh/spyglass";
+
+const server = await serve("./my-workspace");
+console.log(server.url.href);
+// When you're done, call await server.stop().
+```
 
 ## Configuration
 

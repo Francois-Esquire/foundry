@@ -43,7 +43,9 @@ Write workflows in \`.foundry/marbles/\` with \`@foundry.sh/marbles\`. The CLI r
 ## Research Projects
 
 - [Works](${site.docs}research/works): Private Electron research app for building and running sandboxed Modules. Run it from a checkout.
-- [Spyglass](${site.docs}research/spyglass): TypeScript workspace analysis CLI (\`@foundry.sh/spyglass\`), Node/Bun library, universal Rust/WebAssembly engine, and interactive codebase map viewer.
+- [Spyglass](${site.docs}research/spyglass): Map the packages, files, and imports in a TypeScript workspace.
+- [Explore Foundry's map](${site.docs}research/spyglass/try-it-out): Browse the saved map from the docs build.
+- [Scan a public GitHub repository](${origin}/spyglass/scan/): Analyze a public TypeScript repository in the browser.
 
 ## Libraries in the repository
 

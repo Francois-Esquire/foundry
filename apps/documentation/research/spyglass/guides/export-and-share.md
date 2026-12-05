@@ -22,9 +22,7 @@ spyglass scan /path/to/workspace
 spyglass export ./dist-map /path/to/workspace
 ```
 
-Both `scan` and `export` run natively via `spyglass_wasm.wasm` on **Node.js**
-and **Bun**. Pass `--state <dir>` to both commands if you store datasets outside
-`~/.foundry/spyglass`.
+The CLI runs on Bun. Pass `--state <dir>` to both commands if the scan uses a custom state directory.
 
 The exported directory contains:
 

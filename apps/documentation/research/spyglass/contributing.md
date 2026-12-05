@@ -36,7 +36,7 @@ to `dist/wasm/spyglass_wasm.wasm`. `build` ensures `dist/wasm/spyglass_wasm.wasm
 is up to date, bundles the CLI (`dist/lib/spyglass.js`), library entry
 (`dist/lib/index.js`), and shared chunks into `dist/lib` with Bun, writes the
 library's TypeScript declarations to `dist/lib/index.d.ts` with tsup, and
-builds the viewer and browser scanner into `dist/web` with Vite.
+builds the static viewer into `dist/web` with Vite. The Foundry website hosts the browser scanner at [/spyglass/scan/](https://foundry.sh/spyglass/scan/).
 
 `test` runs the Vitest suite on Bun across the WASI runtime, host CLI and
 library, renderer, and browser loaders. `test:package` packs the npm tarball,

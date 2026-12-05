@@ -75,11 +75,7 @@ assemble       assemble the dataset manifest and virtual files in memory
 write          stage every dataset file and swap output/ atomically
 ```
 
-`discover`, `prepare`, `analyze`, `derive`, and `assemble` execute inside the
-bundled universal `wasm32-wasip1` Rust engine (`spyglass_wasm.wasm`), so local
-scans run in-process on both Bun and Node without a worker pool. The same
-`spyglass_wasm.wasm` engine also runs in a browser Web Worker to scan public
-GitHub repositories directly in the browser (`apps/spyglass/src/web/scan/`).
+The CLI runs the analysis phases in Bun. Node.js programs can run the same engine through the [library](/research/spyglass/reference/library). To analyze a public GitHub repository without a local checkout, use the [browser scanner](https://foundry.sh/spyglass/scan/).
 
 Git is read automatically when `git` is on the PATH and the directory is a Git
 repository: churn, hotspots, and change coupling come from `git log`. A

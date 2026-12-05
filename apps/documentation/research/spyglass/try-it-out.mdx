@@ -1,17 +1,17 @@
 ---
 title: Try it out
-description: Explore the interactive Spyglass codebase map generated from the Foundry repository and inspect its live dataset manifest directly in your browser.
+description: Explore a saved map of Foundry or scan a public TypeScript repository on GitHub in your browser to see its packages, files, and imports.
 seo:
   title: Try Spyglass
 ---
 
 import { withBase } from "blume/components/islands/base-path.ts";
 
-## Explore Foundry's own map
+The map below shows Foundry at the time of the docs build. To map a different project, [scan a public GitHub repository](https://foundry.sh/spyglass/scan/) in your browser. For files on your machine, [scan a local checkout](/research/spyglass/start-here).
 
-This is Spyglass reading its own repository. Each documentation build scans the
-current Foundry checkout and publishes the saved dataset beside the same viewer
-shipped in `@foundry.sh/spyglass`.
+## Explore Foundry's map
+
+Select a package to see which others depend on it. Zoom in to follow an import down to the file.
 
 <div style={{ display: "flex", flexWrap: "wrap", gap: "1rem" }}>
   <a href={withBase("/spyglass/examples/foundry/?view=map")} target="_blank" rel="noopener noreferrer">
@@ -30,12 +30,7 @@ shipped in `@foundry.sh/spyglass`.
   style={{ width: "100%", height: "720px", border: "1px solid var(--border)", borderRadius: "12px" }}
 />
 
-Drag to pan, scroll to zoom into an island's districts and files, or click any
-package to inspect what it imports and what depends on it. See
-[Explore the map](/research/spyglass/guides/explore-the-map) for controls and
-chart settings.
+The [map guide](/research/spyglass/guides/explore-the-map) explains the controls and Git history overlays.
 
-This viewer loads static files exported by Spyglass — it does not scan your
-machine or require a running server. To publish a static map like this for your
-own repository, see
+The example loads a saved dataset. To publish a map of your own, see
 [Export and share a map](/research/spyglass/guides/export-and-share).

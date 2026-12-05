@@ -114,8 +114,7 @@ spyglass check . --json
 
 ### Example GitHub Actions job
 
-Because `scan` and `check` run in-process through `spyglass_wasm.wasm`, a CI job
-works on **Node.js** or **Bun** with no extra native toolchain:
+For a project that uses Bun, add Spyglass with `bun add --dev @foundry.sh/spyglass` and commit the manifest and lockfile. The job uses that installation to scan the checkout and check the saved results.
 
 ```yaml
 name: Spyglass check
@@ -126,19 +125,16 @@ jobs:
   architecture:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: npx @foundry.sh/spyglass scan . --state .spyglass-state --quiet
-      - run: npx @foundry.sh/spyglass check . --state .spyglass-state --format markdown
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      - run: ./node_modules/.bin/spyglass scan . --state "$RUNNER_TEMP/spyglass" --quiet
+      - run: ./node_modules/.bin/spyglass check . --state "$RUNNER_TEMP/spyglass" --format markdown
 ```
 
-Passing `--state` inside CI keeps the dataset in a predictable temporary
-directory (and `fetch-depth: 0` is optional — include it only if you also read
-Git evolution reports or lenses in the same job).
+The example reads Bun's version from the project's `packageManager` field. Both commands use the same temporary dataset directory. If the job also needs Git history, set `fetch-depth: 0` on the checkout step.
 
 ## Useful companion commands
 
