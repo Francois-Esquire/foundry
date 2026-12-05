@@ -332,6 +332,14 @@ readiness; an operator built from a saved plan gets one. Its id and
 fingerprint are not the saved plan's: an authorization record names both.
 _Avoid_: plan alone (that is the package report's saved plan), patch, diff
 
+**Dependency inventory**:
+The dataset's workspace dependency catalog, `output/dependencies/inventory.json`:
+every declared package manifest (including root and analysis-unsupported
+packages), the lockfile-resolved dependency graph when `bun.lock` is present,
+and static external import usage per analyzed package.
+_Avoid_: lockfile, dependency graph alone (that is the projection or resolved
+graph inside the inventory)
+
 **Projection**:
 A shape of the reports that no renderer owns; it copies and never infers.
 The workspace's are in `output/projections/`, each package's in

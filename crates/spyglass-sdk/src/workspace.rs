@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use spyglass_core::WorkspaceConfig;
+use spyglass_core::dependencies::DependencyInventory;
 use spyglass_core::internals::pipeline::PackageInternals;
 use spyglass_core::lenses::rules::CheckOutcome;
 use spyglass_core::workspace::ingest::WorkspaceReport;
@@ -278,6 +279,10 @@ impl Workspace {
 
     pub fn modules_index(&mut self) -> Result<&SemanticsModuleIndexV5, SdkError> {
         Ok(self.analyze()?.modules_index())
+    }
+
+    pub fn dependency_inventory(&mut self) -> Result<&DependencyInventory, SdkError> {
+        Ok(self.analyze()?.dependency_inventory())
     }
 
     pub fn surface(&mut self, package: &str) -> Result<&SurfaceReportV35, SdkError> {

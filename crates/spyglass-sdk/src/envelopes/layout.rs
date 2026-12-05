@@ -17,6 +17,8 @@ pub const RULES_SCHEMA_VERSION: u32 = 1;
 
 pub const MODULE_INDEX_COVERAGE_NOTE: &str = "Module record dependencies list cross-package module edges only. Every directed edge, intra-package and cross-package, is in the edge shard of the package owning its source module.";
 
+pub const DEPENDENCY_INVENTORY_FILE: &str = "dependencies/inventory.json";
+
 pub const DEFAULT_EPOCH_TIMESTAMP: &str = "1970-01-01T00:00:00.000Z";
 
 #[must_use]
