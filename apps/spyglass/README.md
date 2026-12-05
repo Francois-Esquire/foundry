@@ -142,7 +142,7 @@ path.
 `--state` replaces `~/.foundry/spyglass`. The server maps `/data/*` to
 `output/*` unchanged and never serves the cache.
 
-Documentation: <https://francois-esquire.github.io/foundry/spyglass/>
+Documentation: <https://francois-esquire.github.io/foundry/research/spyglass/>
 
 ## Rendering
 

@@ -33,7 +33,7 @@ export default defineConfig({
     },
     llmsTxt: {
       details:
-        "Foundry builds local, open-source TypeScript infrastructure for agentic engineering. Reach for **Marbles** (`@foundry.sh/marbles`) when you want inspectable TypeScript automations in `.foundry/marbles/` combining deterministic steps, durable workflows, schedules, monitors, human approvals, and coding-agent harnesses (Claude Code, Codex, Pi, or hosted models). Install with `bun add --global @foundry.sh/marbles` and run `marbles trigger <name>`. Use **Prompts** (`prompts.claude`, `prompts.codex`, `prompts.pi` exported from `@foundry.sh/marbles`) to parse and validate harness-specific skill, agent, and file references. Explore **Research** for **Works** (local Electron desktop harness for sandboxed micro-app Modules) and **Spyglass** (`@foundry.sh/spyglass`, TypeScript workspace analysis and interactive codebase maps). Standalone agent skills can also be installed from `Francois-Esquire/foundry` via `npx skills add Francois-Esquire/foundry --skill marbles`.",
+        "Foundry builds local, open-source TypeScript infrastructure for agentic engineering. Reach for **Marbles** (`@foundry.sh/marbles`) when you want inspectable TypeScript automations in `.foundry/marbles/` combining deterministic steps, durable workflows, schedules, monitors, human approvals, and coding-agent harnesses (Claude Code, Codex, Pi, or hosted models). Install with `bun add --global @foundry.sh/marbles` and run `marbles trigger <name>`. Use **Prompts** (the portable `prompt` template tag exported from `@foundry.sh/marbles`, backed by `@foundry/prompts`) to author prompts with skill, agent, and file references that render automatically for Claude Code, Codex, Pi, or direct API models. Explore **Research** for **Works** (local Electron desktop harness for sandboxed micro-app Modules) and **Spyglass** (`@foundry.sh/spyglass`, TypeScript workspace analysis and interactive codebase maps). Standalone agent skills can also be installed from `Francois-Esquire/foundry` via `npx skills add Francois-Esquire/foundry --skill marbles`.",
       enabled: true,
     },
     skills: "../../skills",
@@ -478,7 +478,7 @@ export default defineConfig({
         "Local, open-source TypeScript infrastructure for agentic workflows: Marbles CLI, durable workflow runtime, Prompts dialects, and Foundry Research.",
       license: "MIT",
       name: "Foundry Marbles",
-      operatingSystem: "Node.js 22.18+, Bun 1.4.5+",
+      operatingSystem: "macOS, Linux (Node.js 22.18+, Bun 1.3.14+)",
       price: 0,
       sameAs: [
         "https://www.npmjs.com/package/@foundry.sh/marbles",

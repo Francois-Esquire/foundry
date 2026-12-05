@@ -34,4 +34,4 @@ The `modules/` workspace directory holds the first wave of Works Modules and the
 | `@foundry/documents` | `modules/documents/` | Standalone Markdown editor Module with host-registered workflows. |
 | `@foundry/sheets` | `modules/sheets/` | React workbook editor Module with named sheets, cross-sheet formulas calculated by HyperFormula, and agentic command previews. |
 
-Each Module package builds its own `.module.json` artifact (for example, `bun run --cwd=modules/sheets build` writes `dist/sheets.module.json`) and runs its own Vitest and typecheck suites through Turborepo.
+`@foundry/documents` and `@foundry/sheets` each build their own `.module.json` artifact (for example, `bun run --cwd=modules/sheets build` writes `dist/sheets.module.json`), while `@foundry/agentic-kit` is the shared source library package they import. All three packages run their own Vitest and typecheck suites through Turborepo.

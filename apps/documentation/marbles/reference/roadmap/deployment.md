@@ -47,9 +47,9 @@ socket, or keep filesystem state, so they take the library profile.
 What already supports these targets:
 
 - Headless operation exists. A non-terminal `marbles` attaches and
-  streams; `marbles daemon` runs in the foreground for systemd or launchd;
-  SIGTERM drains; the daemon re-hosts every workspace marked `hosted` on
-  restart.
+  streams; `marbles start` launches the background daemon and attaches the
+  current workspace while `marbles stop` drains and shuts it down; SIGTERM
+  drains; the daemon re-hosts every workspace marked `hosted` on restart.
 - The scheduler is externally drivable. `tick()` takes an injected clock,
   signal, and scheduled flag; the loop takes an injected sleep. Monitors
   record what they last saw in the trigger store, so a poll in another
@@ -73,8 +73,9 @@ What blocks them:
 
 - The only transports are a `0o600` Unix socket and stdio MCP. There is no
   HTTP, WebSocket, authentication, or health endpoint.
-- `marbles daemon` takes no source, so a fresh container has no workspace
-  until a client attaches one.
+- There is no foreground daemon mode that attaches multiple workspaces at boot
+  (`marbles start` detaches into the background for one workspace), so a fresh
+  container has no foreground supervisor entrypoint until a client attaches one.
 - Run persistence is hard-wired. The engine builds an in-memory
   orchestrator store hydrated from run files on disk, and writes run files
   plus the run extras (ledger, session, literals) itself. Nothing lets a
@@ -126,9 +127,10 @@ structured events with a line renderer for terminals.
 
 ### Boot: attach at start
 
-`marbles daemon --attach <source>` (repeatable), plus an environment
-variable form for images, so a container hosts its workspace with no
-client call. Keep the `hosted` record as the restart path.
+`marbles start --foreground --attach <source>` (repeatable), plus an
+environment variable form for images, so a container runs the daemon in the
+foreground and hosts its workspaces with no separate client call. Keep
+`marbles stop` and the `hosted` record as the drain and restart paths.
 
 ### State: open the run store seam
 
@@ -178,7 +180,7 @@ choosing a third-party backend decides where those tokens may go.
 ### Packaging
 
 A Dockerfile that builds the app, installs the harness CLIs,
-sets `FOUNDRY_ROOT` to a volume, and runs `marbles daemon --attach`.
+sets `FOUNDRY_ROOT` to a volume, and runs `marbles start --foreground --attach`.
 Platform notes for Railway, Render, and Cloudflare Containers follow from
 it.
 

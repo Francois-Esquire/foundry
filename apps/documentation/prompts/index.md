@@ -1,58 +1,114 @@
 ---
 title: Prompts
-description: Parse, inspect, validate, and format skill, agent, and file references in prompts for Claude Code, Codex, and Pi using @foundry.sh/marbles.
+description: Author portable prompts with @foundry.sh/marbles and the prompt tag, or render and check Claude Code, Codex, and Pi dialects via @foundry/prompts.
 sidebar:
   label: Introduction
 ---
 
-**`prompts` reads a prompt the way a coding harness reads it.** It comes
-with Marbles: import it from `@foundry.sh/marbles`.
+**Foundry Prompts reads and writes prompts the way coding harnesses read them.**
 
-Each harness has its own notation. Claude Code invokes a skill as `/name`,
-Codex mentions one as `$name`, and Pi loads one as `/skill:name`. All three
-mention a file as `@path`; Claude Code mentions an agent as
-`@"name (agent)"`. `prompts` knows these notations. It lists what a prompt
-references, checks each reference against the skills, agents, and files you
-tell it about, and writes a reference in the notation each harness expects.
+Each harness uses its own notation: Claude Code invokes a skill as `/name`,
+Codex mentions one as `$name`, Pi loads one as `/skill:name`, and direct API
+models read semantic prose (`skill "name"`, `` `src/auth` ``). All three CLI
+harnesses mention a file as `@path`, and Claude Code mentions an agent as
+`@"name (agent)"`.
+
+## Portable prompts in Marbles
+
+`@foundry.sh/marbles` (`0.0.4` and newer) exports the `prompt` tagged template
+and `Prompt` type. Author prompts once using Foundry's base syntax (`$skill`,
+`@file`, `@"agent (agent)"`), or interpolate `agent` definitions, inline skills
+from `skills.define(...)`, and nested `Prompt` values directly:
 
 ```typescript
-import { prompts, ref } from "@foundry.sh/marbles";
+import { agent, prompt, skills } from "@foundry.sh/marbles";
 
-prompts.add({ skill: ["code-review"], agent: ["reviewer"] });
+const reviewChecklist = skills.define({
+  manifest: `---
+name: review-checklist
+description: Check diffs for regressions and missing tests
+---
+List high-severity issues first with file paths.`,
+});
 
-const reviewer = ref.agent("reviewer");
-const review = prompts.claude`/code-review @src/auth, then ask ${reviewer}.`;
+export const security = agent({
+  name: "security-auditor",
+  prompt: "Audit authentication and permission boundaries.",
+});
 
-review.text;
-// '/code-review @src/auth, then ask @"reviewer (agent)".'
-review.references;
-// the skill, the file, and the agent, each with its position
-review.diagnostics;
-// empty here; without "reviewer" in the list, 'Unknown agent "reviewer".'
+export const reviewer = agent({
+  name: "reviewer",
+  skills: skills.load().add(reviewChecklist).pick("review-checklist"),
+  prompt: prompt`Use $code-review on @src/auth, follow ${reviewChecklist}, and consult ${security}.`,
+});
 ```
 
-`prompts.codex` and `prompts.pi` work the same way. A reference interpolated
-with `ref` is written in the notation of the tag it lands in, so the same
-skill reads as `/code-review`, `$code-review`, or `/skill:code-review`.
+When a Marbles session opens and resolves its provider, Marbles renders the
+`Prompt` automatically for Claude Code, Codex, Pi, or direct API models. Nested
+prompts (`prompt\`${header}\\n${body}\``) compose without flattening inner
+references. See [Prompts & skills in Marbles](/marbles/core/agents/prompts-and-skills)
+for skill discovery and agent session integration.
 
-`prompts.add` says what exists: a list of names or a function per kind
-(`skill`, `agent`, `file`). A kind you have not described is never
-questioned. Diagnostics are read against what exists each time you ask, so
-a skill added after the prompt was written still resolves. With
-`prompts.strict = true`, a tag throws a `PromptError` instead of returning
-a prompt with errors.
+## The `@foundry/prompts` workspace library
 
-An agent takes its prompt as a string, so pass `review.text` or
-`String(review)` as `agent({ prompt })`. `@foundry.sh/marbles` exports
-`prompts`, `ref`, `PromptError`, and the `Prompt` class.
+Under the hood, Marbles builds on the `@foundry/prompts` workspace package. Its
+Web-standard root entry exports `prompt`, `direct`, `assemble`, `ref`, `Parser`,
+`HIGHLIGHT_SCOPES`, and `check`, while stock harness dialects live at opt-in
+provider subpaths (`@foundry/prompts/providers/claude-code`,
+`@foundry/prompts/providers/codex`, and `@foundry/prompts/providers/pi`).
 
-These exports are not in `0.0.3`. They ship in the next release.
+Render an immutable `Prompt` against any dialect or inspect its parsed
+references directly:
+
+```typescript
+import { direct, prompt } from "@foundry/prompts";
+import { claudeCode } from "@foundry/prompts/providers/claude-code";
+import { codex } from "@foundry/prompts/providers/codex";
+import { pi } from "@foundry/prompts/providers/pi";
+
+const header = prompt`Use $code-review on @src/auth.`;
+const body = prompt`Ask @"reviewer (agent)".`;
+const review = prompt`${header}\n${body}`;
+
+review.references; // [skill("code-review"), file("src/auth"), agent("reviewer")]
+review.render(claudeCode).text;
+// 'Use /code-review on @src/auth.\nAsk @"reviewer (agent)".'
+review.render(codex).text;
+// 'Use $code-review on @src/auth.\nAsk agent "reviewer".'
+review.render(pi).text;
+// 'Use skill "code-review" on @src/auth.\nAsk agent "reviewer".'
+review.render(direct).text;
+// 'Use skill "code-review" on `src/auth`.\nAsk agent "reviewer".'
+```
+
+Hosts that validate prompts against known skills, agents, and files can assemble
+a scoped `Prompts` instance with `assemble(...)` to inspect diagnostics
+(`unresolved-reference`, `foreign-notation`, `misread-reference`,
+`unsupported-reference`, `template-only`, `consumed-by-harness`):
+
+```typescript
+import { assemble, ref } from "@foundry/prompts";
+import { claudeCode } from "@foundry/prompts/providers/claude-code";
+import { codex } from "@foundry/prompts/providers/codex";
+import { pi } from "@foundry/prompts/providers/pi";
+
+const mine = assemble({
+  dialects: { claude: claudeCode, codex, pi },
+  sources: [{ agent: ["reviewer"], skill: ["code-review"] }],
+  strict: false,
+  surface: "message",
+});
+
+const rendered = mine.claude`/code-review @src/auth, then ask ${ref.agent("reviewer")}.`;
+rendered.ok; // true
+rendered.diagnostics; // []
+```
 
 ## In the editor
 
 [Editor support](/prompts/editor) covers a VS Code extension that highlights
 these references as you write them, in TypeScript and in skill, agent, and
-rule files. [Linting](/prompts/lint) covers the ESLint and Oxlint rules that
-check them.
+rule files. [Linting](/prompts/lint) covers the ESLint, Oxlint, and Biome rules
+that check them statically using `@foundry/prompts`.
 
 ![One review written for Claude Code, Codex, and Pi, each reference highlighted in VS Code](./images/harnesses-dark.png)

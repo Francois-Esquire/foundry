@@ -7,7 +7,7 @@ sidebar:
 
 **Foundry Works** is a local desktop application and control plane for building, reviewing, and running **Modules**—small, versioned micro-apps executed inside isolated sandboxes with explicit host authorization.
 
-Works is a **private research project** in `apps/works` and is not published to npm. The core Phase 1 micro-app harness has landed on `main`; several Phase 1 surfaces (live approval UI polish, `DesktopBridge`, and the redesigned Artifacts / Editor binding layer) remain under active work.
+Works is a **private research project** in `apps/works` and is not published to npm. The Phase 1 core harness—including `DesktopBridge`, live `ModuleApprovals`, and `WorksArtifacts` / `EditorBindings`—is wired on `main`.
 
 ## What Works explores
 
@@ -26,6 +26,8 @@ Because the packaged renderer loads as a `file://` document, routes are hash-bas
 | Route | Purpose |
 | --- | --- |
 | `/` | Open and launch installed Module apps. |
+| `/artifacts` | Browse user Artifacts and open them in bound editor Modules. |
+| `/artifacts/:artifactId` | Inspect and edit a specific user Artifact. |
 | `/modules` | Browse and manage the Module library. |
 | `/modules/:moduleId` | Manage one Module across **Source** (folder tree + diff editor), **Changes**, **Releases** (sandbox builds and previews), and **Access & settings**. |
 | `/m/:moduleId` | Run a Module's latest release as a micro-app with minimal shell chrome. |

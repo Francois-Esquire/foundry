@@ -35,9 +35,20 @@ Provider and integration credentials are declared once in `apps/works/src/shared
 
 ## Unified authorization & live revocation
 
-Every host capability exposed to a Module (`works.execution.start`, `works.execution.watch`, `works.execution.cancel`, `works.system.theme`, and approved HTTPS `network` destinations) is governed by `@foundry/authorization`:
+Every host capability exposed to a Module (`apps/works/src/main/modules/capabilities.ts` and `composeWorks`) is governed by `@foundry/authorization`:
 
-- Requests require explicit user approval.
+- **Execution**: `works.execution.start`, `works.execution.watch`, `works.execution.cancel`
+- **Desktop**: `works.desktop.theme` (and legacy `works.system.theme`), `works.desktop.notify`, `works.desktop.dialog.open`, `works.desktop.dialog.save`, `works.desktop.clipboard.read`, `works.desktop.clipboard.write` via `DesktopBridge`
+- **Artifacts**: `works.artifacts.read`, `works.artifacts.save`, `works.artifacts.create`, `works.artifacts.watch`, `works.artifacts.list`
+- **Editors**: `works.editors.binding` via `EditorBindings` and `EditorResolver`
+- **AI**: `works.ai.generate`, `works.ai.stream` (model allowlists and session token budgets)
+- **Agents**: `works.agents.run`, `works.agents.stream`, `works.agents.cancel` (durable multi-step runs with attenuated capability delegation)
+- **MCP**: `works.mcp.tools.list`, `works.mcp.tools.call`, `works.mcp.resources.read`
+- **Secrets**: `works.secrets.fetch` (host Vault `SecretProxy` HTTPS header injection without exposing credentials)
+- **Modules**: `works.modules.call` (cross-Module `ModuleBus` calls with target allowlists and depth/cycle limits)
+- **Network**: approved HTTPS `network` egress destinations
+
+- Requests require explicit user approval (`ModuleApprovals`).
 - Authorized executions receive a live `Permit` whose `AbortSignal` aborts in-flight invocations and workflows immediately if a Grant is revoked or a `deny` Restriction is added.
 - Module-scoped restrictions can be created or lifted from the **Access & settings** tab.
 

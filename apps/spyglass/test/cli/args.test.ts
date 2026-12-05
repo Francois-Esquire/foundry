@@ -18,7 +18,7 @@ import {
 
 const REPOSITORY = resolve(import.meta.dirname, "../../../..");
 const HELP_BLOCKS = {
-  "apps/documentation/spyglass/reference/cli.md": "## Usage",
+  "apps/documentation/research/spyglass/reference/cli.md": "## Usage",
   "apps/spyglass/README.md": "## Commands",
 } as const;
 
