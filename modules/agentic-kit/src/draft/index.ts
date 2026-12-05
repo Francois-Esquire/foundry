@@ -27,6 +27,8 @@ export {
   type ArtifactWatchOptions,
   type ArtifactWatchUpdate,
   type BoundArtifact,
+  type BoundEntryReadOptions,
+  type BoundEntrySnapshot,
   type CreateArtifactInput,
   type CreatedArtifact,
   type ReadEntryResult,

@@ -203,40 +203,42 @@ function ModuleAppSession() {
           onRetry={retry}
         />
       )}
-      {error && !app ? (
-        <div className="m-auto max-w-lg p-6 text-sm" role="alert">
-          <p className="whitespace-pre-wrap">{error}</p>
-          <Button className="mt-4" onClick={retry} variant="outline">
-            Try again
-          </Button>
-        </div>
-      ) : null}
-      {app && view && (
-        <div className="relative flex min-h-0 flex-1 flex-col">
-          <iframe
-            className="min-h-0 w-full flex-1 bg-white"
-            inert={hasPendingApproval}
-            key={`${app.origin}:${view.id}`}
-            ref={setFrame}
-            sandbox="allow-scripts allow-same-origin allow-forms"
-            src={viewUrl(app.origin, view.path, binding)}
-            title={view.title ?? details.data?.name ?? "Module app"}
-          />
-          {hasPendingApproval && (
-            <div
-              aria-hidden="true"
-              className="pointer-events-auto absolute inset-0 z-10 bg-background/40 backdrop-blur-[1px]"
-              data-testid="approval-iframe-shield"
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {error && !app ? (
+          <div className="m-auto max-w-lg p-6 text-sm" role="alert">
+            <p className="whitespace-pre-wrap">{error}</p>
+            <Button className="mt-4" onClick={retry} variant="outline">
+              Try again
+            </Button>
+          </div>
+        ) : null}
+        {app && view && (
+          <>
+            <iframe
+              className="min-h-0 w-full flex-1 bg-white"
+              inert={hasPendingApproval}
+              key={`${app.origin}:${view.id}`}
+              ref={setFrame}
+              sandbox="allow-scripts allow-same-origin allow-forms"
+              src={viewUrl(app.origin, view.path, binding)}
+              title={view.title ?? details.data?.name ?? "Module app"}
             />
-          )}
-        </div>
-      )}
-      {!(error || app) && (
-        <p className="m-auto p-6 text-muted-foreground text-sm" role="status">
-          {statusOf(state)}
-        </p>
-      )}
-      <ApprovalDock moduleId={moduleId} />
+            {hasPendingApproval && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-auto absolute inset-0 z-10 bg-background/40 backdrop-blur-[1px]"
+                data-testid="approval-iframe-shield"
+              />
+            )}
+          </>
+        )}
+        {!(error || app) && (
+          <p className="m-auto p-6 text-muted-foreground text-sm" role="status">
+            {statusOf(state)}
+          </p>
+        )}
+        <ApprovalDock moduleId={moduleId} />
+      </div>
     </div>
   );
 }

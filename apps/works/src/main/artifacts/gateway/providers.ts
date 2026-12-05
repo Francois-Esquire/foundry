@@ -151,7 +151,6 @@ function bindingCapability(host: ArtifactCapabilityHost): WorksCapability {
         {
           access: "read",
           refresh: Boolean(request.refresh),
-          reuseInvocationClaim: true,
           signal,
         }
       );

@@ -1,52 +1,44 @@
 import { useSyncExternalStore } from "react";
-import type { AiUsage } from "../view/gateway";
 import {
-  finalizeProposal,
-  reduceStreamEvent,
+  failedCommandState,
+  findCompanion,
+  hasUndecidedCompanion,
+  normalizeSubmitRequest,
+  postAcceptState,
+  readOnlyFailurePatch,
   renameCompanion,
-  runCompanionCreate,
+  replaceCompanion,
+  stalePatch,
+  startingState,
 } from "./companions";
+import {
+  executeCommandRun,
+  invokeAcceptHandler,
+  resolveRerunRequest,
+  runFencedCompanionCreate,
+} from "./consume";
 import {
   type CompanionCreationState,
   isBaseStale,
   type ProposalBaseSnapshot,
 } from "./proposal";
+import type { CommandCancelHandle } from "./run";
 import {
-  type CommandCancelHandle,
-  type CommandRunEvent,
-  runAgenticCommand,
-} from "./run";
-import { extractLiveNarration } from "./script";
-import {
+  type CommandAcceptHandler,
+  type CommandFailOptions,
   type CommandState,
   type CommandStore,
   type CommandStoreOptions,
   type CommandSubmitRequest,
-  formatCommandError,
   idleCommandState,
 } from "./types";
 
-interface MutableRunOutcome {
-  execution: string | null;
-  failed: boolean;
-  model: string | null;
-  provider: string | null;
-  text: string | null;
-  usage: AiUsage | null;
+interface RetainedRun<TProposal> {
+  readonly request: CommandSubmitRequest<TProposal>;
+  readonly requestId: string;
 }
 
 const ACTIVE_STATUSES = new Set(["starting", "running", "cancelling"]);
-
-function recordFinish(
-  outcome: MutableRunOutcome,
-  event: Extract<CommandRunEvent, { kind: "finish" }>
-): void {
-  outcome.text = event.text;
-  outcome.usage = event.usage ?? outcome.usage;
-  outcome.model = event.model ?? outcome.model;
-  outcome.provider = event.provider ?? outcome.provider;
-  outcome.execution = event.execution ?? outcome.execution;
-}
 
 export function createCommandStore<TProposal>(
   options: CommandStoreOptions
@@ -55,9 +47,12 @@ export function createCommandStore<TProposal>(
   let state: CommandState<TProposal> = idleCommandState<TProposal>();
   let activeController: AbortController | null = null;
   let activeCancelHandle: CommandCancelHandle | null = null;
-  let lastRequest: CommandSubmitRequest<TProposal> | null = null;
+  let lastRun: RetainedRun<TProposal> | null = null;
   let runSeq = 0;
+  let commandGeneration = 0;
   let staleDuringRun = false;
+  let staleReasonDuringRun: string | undefined;
+  let accepting = false;
 
   const emit = (next: CommandState<TProposal>) => {
     state = next;
@@ -67,66 +62,62 @@ export function createCommandStore<TProposal>(
   };
   const patch = (partial: Partial<CommandState<TProposal>>) =>
     emit({ ...state, ...partial });
-  const setCompanion = (index: number, next: CompanionCreationState) =>
-    patch({
-      companions: state.companions.map((item, idx) =>
-        idx === index ? next : item
-      ),
-    });
 
-  async function consumeRun(
-    seq: number,
+  const setCompanionByRequest = (
+    requestId: string,
+    next: CompanionCreationState
+  ) =>
+    patch({ companions: replaceCompanion(state.companions, requestId, next) });
+
+  function abortActiveRun(): void {
+    const handle = activeCancelHandle;
+    const controller = activeController;
+    activeCancelHandle = null;
+    activeController = null;
+    staleDuringRun = false;
+    staleReasonDuringRun = undefined;
+    handle?.cancel().catch(() => undefined);
+    controller?.abort();
+  }
+
+  async function runNormalized(
     request: CommandSubmitRequest<TProposal>,
-    controller: AbortController
-  ): Promise<MutableRunOutcome | null> {
-    const parseNarration = request.parseLiveNarration ?? extractLiveNarration;
-    const outcome: MutableRunOutcome = {
-      execution: null,
-      failed: false,
-      model: null,
-      provider: null,
-      text: null,
-      usage: null,
-    };
+    requestId: string
+  ): Promise<void> {
+    const seq = runSeq + 1;
+    runSeq = seq;
+    commandGeneration += 1;
+    lastRun = { request, requestId };
+    staleDuringRun = false;
+    staleReasonDuringRun = undefined;
+    activeCancelHandle = null;
+    const controller = new AbortController();
+    activeController = controller;
+    const readOnly = request.readOnly === true;
 
-    for await (const event of runAgenticCommand(
-      options.gateway,
-      request.transport,
-      {
-        onCancelHandle: (handle) => {
-          if (runSeq === seq) {
-            activeCancelHandle = handle;
-          }
-        },
-        signal: controller.signal,
-      }
-    )) {
-      if (runSeq !== seq) {
-        return null;
-      }
-      if (event.kind === "error") {
-        patch({
-          error: {
-            code: event.code,
-            message: formatCommandError(event.code, event.message),
-          },
-          phase: "failed",
-          status: "failed",
-        });
-        return { ...outcome, failed: true, text: null };
-      }
-      if (event.kind === "finish") {
-        recordFinish(outcome, event);
-        continue;
-      }
-      const next = reduceStreamEvent(state, event, parseNarration);
-      if (next) {
-        outcome.execution = next.execution ?? outcome.execution;
-        patch(next);
-      }
-    }
+    emit(startingState(state.planeOpen, request, requestId, readOnly));
 
-    return runSeq === seq ? outcome : null;
+    await executeCommandRun({
+      clearActiveHandles: () => {
+        activeController = null;
+        activeCancelHandle = null;
+      },
+      controller,
+      gateway: options.gateway,
+      getStaleInfo: () => ({
+        reason: staleReasonDuringRun,
+        stale: staleDuringRun,
+      }),
+      getState: () => state,
+      isCurrent: () => runSeq === seq,
+      onCancelHandle: (handle) => {
+        activeCancelHandle = handle;
+      },
+      patch,
+      readOnly,
+      request,
+      requestId,
+    });
   }
 
   async function submit(
@@ -135,76 +126,26 @@ export function createCommandStore<TProposal>(
     if (ACTIVE_STATUSES.has(state.status)) {
       return;
     }
+    const normalized = normalizeSubmitRequest(request);
+    await runNormalized(normalized.request, normalized.requestId);
+  }
 
-    const seq = runSeq + 1;
-    runSeq = seq;
-    lastRequest = request;
-    staleDuringRun = false;
-    activeCancelHandle = null;
-    const controller = new AbortController();
-    activeController = controller;
-    const readOnly = request.readOnly === true;
-
-    emit({
-      ...idleCommandState<TProposal>(state.planeOpen),
-      base: request.base,
-      phase: "starting",
-      prompt: request.prompt,
-      readOnly,
-      scopeLabel: request.base.scopeLabel,
-      status: "starting",
-    });
-
-    const outcome = await consumeRun(seq, request, controller);
-    if (runSeq !== seq) {
+  async function rerun(
+    buildRequest: () =>
+      | CommandSubmitRequest<TProposal>
+      | null
+      | Promise<CommandSubmitRequest<TProposal> | null>
+  ): Promise<void> {
+    if (ACTIVE_STATUSES.has(state.status)) {
       return;
     }
-    activeController = null;
-    activeCancelHandle = null;
-
-    if (!outcome || outcome.failed) {
-      return;
-    }
-    if (outcome.text === null) {
-      patch({
-        error: { code: "cancelled", message: formatCommandError("cancelled") },
-        phase: "failed",
-        status: "failed",
-      });
-      return;
-    }
-
-    patch({
-      execution: outcome.execution,
-      model: outcome.model,
-      phase: "validating",
-      provider: outcome.provider,
-      streamText: outcome.text,
-      usage: outcome.usage,
-    });
-
-    try {
-      const built = await request.buildProposal(outcome.text, {
-        base: request.base,
-        readOnly,
-      });
-      if (runSeq === seq) {
-        patch(finalizeProposal(state, built, readOnly, staleDuringRun));
-      }
-    } catch (error) {
-      if (runSeq === seq) {
-        patch({
-          error: {
-            code: "invalid-proposal",
-            message:
-              error instanceof Error
-                ? error.message
-                : "Failed to validate proposal",
-          },
-          phase: "failed",
-          status: "failed",
-        });
-      }
+    const previousRequest = state.request;
+    const built = await resolveRerunRequest(buildRequest, (code, message) =>
+      fail(code, message)
+    );
+    if (built) {
+      const normalized = normalizeSubmitRequest(built, previousRequest);
+      await runNormalized(normalized.request, normalized.requestId);
     }
   }
 
@@ -221,60 +162,134 @@ export function createCommandStore<TProposal>(
     controller?.abort();
   }
 
-  function markStaleIfChanged(current: ProposalBaseSnapshot): void {
-    if (!(state.base && isBaseStale(state.base, current))) {
+  function markStale(reason?: string): void {
+    if (accepting) {
       return;
     }
     if (ACTIVE_STATUSES.has(state.status)) {
       staleDuringRun = true;
-    } else if (state.status === "proposed") {
-      patch({ phase: "stale", status: "stale" });
+      staleReasonDuringRun = reason ?? staleReasonDuringRun;
+      return;
+    }
+    if (state.status === "proposed") {
+      patch(stalePatch(reason));
+    } else if (state.status === "stale" && reason) {
+      patch({ error: { code: "stale", message: reason } });
     }
   }
 
-  async function accept(): Promise<boolean> {
-    if (state.status !== "proposed" || state.proposal === null) {
+  function markStaleIfChanged(current: ProposalBaseSnapshot): void {
+    if (!accepting && state.base && isBaseStale(state.base, current)) {
+      markStale();
+    }
+  }
+
+  async function accept(
+    apply?: CommandAcceptHandler<TProposal>
+  ): Promise<boolean> {
+    if (accepting || state.status !== "proposed" || !state.base) {
+      return false;
+    }
+    if (state.proposal === null) {
       return false;
     }
     if (state.readOnly) {
-      patch({
-        error: { code: "read-only", message: formatCommandError("read-only") },
-        phase: "failed",
-        proposal: null,
-        status: "failed",
-      });
+      patch(readOnlyFailurePatch());
       return false;
     }
-    const { proposal } = state;
-    await lastRequest?.onAccept?.(proposal);
-    emit(idleCommandState<TProposal>(false));
+
+    const generation = commandGeneration;
+    const { base, proposal } = state;
+    accepting = true;
+    let applied = false;
+    try {
+      applied = await invokeAcceptHandler(
+        proposal,
+        base,
+        apply,
+        lastRun?.request.onAccept,
+        () => commandGeneration === generation,
+        (reason) => patch(stalePatch(reason))
+      );
+    } finally {
+      accepting = false;
+    }
+    if (!applied) {
+      return false;
+    }
+
+    lastRun = null;
+    const transition = postAcceptState(state);
+    if (transition.bumpGeneration) {
+      commandGeneration += 1;
+    }
+    emit(transition.next);
     return true;
   }
 
-  function discard(): void {
+  function resetCommand(): void {
     runSeq += 1;
-    activeController?.abort();
-    activeController = null;
-    activeCancelHandle = null;
-    staleDuringRun = false;
+    commandGeneration += 1;
+    lastRun = null;
+    abortActiveRun();
+  }
+
+  function fail(
+    code: string,
+    message?: string,
+    failOptions?: CommandFailOptions
+  ): void {
+    resetCommand();
+    emit(failedCommandState(state.planeOpen, code, message, failOptions));
+  }
+
+  function discard(): void {
+    resetCommand();
     emit(idleCommandState<TProposal>(false));
   }
 
-  async function createCompanion(
-    index: number
-  ): Promise<CompanionCreationState | null> {
-    const companion = state.companions[index];
-    if (
-      !companion ||
-      companion.status === "creating" ||
-      companion.status === "created"
-    ) {
-      return null;
+  function dispose(): void {
+    const wasActive = ACTIVE_STATUSES.has(state.status);
+    runSeq += 1;
+    commandGeneration += 1;
+    abortActiveRun();
+    if (wasActive) {
+      emit(idleCommandState<TProposal>(false));
     }
-    setCompanion(index, { ...companion, error: undefined, status: "creating" });
-    const result = await runCompanionCreate(companion, options.artifacts);
-    setCompanion(index, result);
-    return result;
+  }
+
+  function createCompanion(
+    target: number | string
+  ): Promise<CompanionCreationState | null> {
+    return runFencedCompanionCreate(target, {
+      artifacts: options.artifacts,
+      getCompanions: () => state.companions,
+      getGeneration: () => commandGeneration,
+      setByRequest: setCompanionByRequest,
+    });
+  }
+
+  function updateCompanion(
+    target: number | string,
+    updates: { readonly name?: string }
+  ): void {
+    const companion = findCompanion(state.companions, target);
+    if (companion?.status === "pending" && updates.name !== undefined) {
+      setCompanionByRequest(
+        companion.request,
+        renameCompanion(companion, updates.name)
+      );
+    }
+  }
+
+  function updateProposal(updater: (proposal: TProposal) => TProposal): void {
+    if (state.status !== "proposed" || state.proposal === null) {
+      return;
+    }
+    const next = updater(state.proposal);
+    if (next !== state.proposal) {
+      patch({ proposal: next });
+    }
   }
 
   return {
@@ -282,47 +297,36 @@ export function createCommandStore<TProposal>(
     cancel,
     createCompanion,
     discard,
+    dispose,
+    fail,
     getSnapshot: () => state,
     isBusyOrUndecided: () =>
       ACTIVE_STATUSES.has(state.status) ||
       state.status === "proposed" ||
       state.status === "stale" ||
-      state.companions.some((item) => item.status === "creating"),
+      hasUndecidedCompanion(state.companions),
+    markStale,
     markStaleIfChanged,
-    async retry() {
-      if (!lastRequest) {
-        return;
+    rerun,
+    retry: async () => {
+      if (lastRun && !ACTIVE_STATUSES.has(state.status)) {
+        await runNormalized(lastRun.request, lastRun.requestId);
       }
-      const requestToRetry = lastRequest;
-      if (state.status !== "idle") {
-        emit(idleCommandState<TProposal>(state.planeOpen));
-      }
-      await submit(requestToRetry);
     },
-    setPlaneOpen(open) {
+    setPlaneOpen: (open) => {
       if (state.planeOpen !== open) {
         patch({ planeOpen: open });
       }
     },
     submit,
-    subscribe(listener) {
+    subscribe: (listener) => {
       listeners.add(listener);
       return () => {
         listeners.delete(listener);
       };
     },
-    updateCompanion(index, updates) {
-      const companion = state.companions[index];
-      if (
-        !companion ||
-        companion.status === "creating" ||
-        companion.status === "created" ||
-        updates.name === undefined
-      ) {
-        return;
-      }
-      setCompanion(index, renameCompanion(companion, updates.name));
-    },
+    updateCompanion,
+    updateProposal,
   };
 }
 

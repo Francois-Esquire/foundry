@@ -3,11 +3,14 @@ import {
   type PointerEvent,
   type Ref,
   useCallback,
+  useEffect,
   useRef,
   useState,
 } from "react";
 import { Button } from "~/app/components/button";
 import type { ApprovalDecision, PendingApprovalView } from "~/shared/approvals";
+
+const DEFAULT_ARM_DELAY_MS = 650;
 
 const DECISION_ACTIONS: readonly {
   readonly decision: ApprovalDecision;
@@ -26,6 +29,7 @@ function ApprovalDecisionButton(props: {
   readonly decision: ApprovalDecision;
   readonly grantId: string;
   readonly label: string;
+  readonly onKeyboardBlur: () => void;
   readonly onKeyboardFocus: () => void;
   readonly onResolve: (grantId: string, decision: ApprovalDecision) => void;
   readonly variant: "default" | "destructive" | "outline" | "secondary";
@@ -36,6 +40,7 @@ function ApprovalDecisionButton(props: {
     decision,
     grantId,
     label,
+    onKeyboardBlur,
     onKeyboardFocus,
     onResolve,
     variant,
@@ -52,6 +57,7 @@ function ApprovalDecisionButton(props: {
     <Button
       aria-disabled={!armed || busy}
       disabled={busy}
+      onBlur={onKeyboardBlur}
       onClick={handleClick}
       onFocus={onKeyboardFocus}
       size="xs"
@@ -65,6 +71,7 @@ function ApprovalDecisionButton(props: {
 export interface ApprovalCardProps {
   readonly active: PendingApprovalView;
   readonly ariaLabel?: string;
+  readonly armDelayMs?: number;
   readonly busy: boolean;
   readonly cardRef?: Ref<HTMLElement>;
   readonly className: string;
@@ -76,6 +83,7 @@ export interface ApprovalCardProps {
 export function ApprovalCard({
   active,
   ariaLabel = "Capability approval request",
+  armDelayMs = DEFAULT_ARM_DELAY_MS,
   busy,
   cardRef,
   className,
@@ -83,13 +91,36 @@ export function ApprovalCard({
   onResolve,
   total,
 }: ApprovalCardProps) {
+  const [dwellGrantId, setDwellGrantId] = useState<string | null>(null);
   const [armedGrantId, setArmedGrantId] = useState<string | null>(null);
   const activePointersRef = useRef<Set<number>>(new Set());
+  const keyboardFocusedGrantRef = useRef<string | null>(null);
+  const dwellReady = dwellGrantId === active.grantId;
   const armed = armedGrantId === active.grantId;
 
-  const arm = useCallback(() => {
-    setArmedGrantId(active.grantId);
-  }, [active.grantId]);
+  useEffect(() => {
+    activePointersRef.current.clear();
+    setArmedGrantId((current) => (current === active.grantId ? null : current));
+    if (armDelayMs <= 0) {
+      setDwellGrantId(active.grantId);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDwellGrantId(active.grantId);
+      if (keyboardFocusedGrantRef.current === active.grantId) {
+        setArmedGrantId(active.grantId);
+      }
+    }, armDelayMs);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [active.grantId, armDelayMs]);
+
+  const handlePointerArm = useCallback(() => {
+    if (dwellReady) {
+      setArmedGrantId(active.grantId);
+    }
+  }, [active.grantId, dwellReady]);
 
   const handlePointerDownCapture = useCallback(
     (event: PointerEvent<HTMLElement>) => {
@@ -109,11 +140,18 @@ export function ApprovalCard({
     activePointersRef.current.clear();
   }, []);
 
+  const handleKeyboardBlur = useCallback(() => {
+    keyboardFocusedGrantRef.current = null;
+  }, []);
+
   const handleKeyboardFocus = useCallback(() => {
     if (activePointersRef.current.size === 0) {
-      arm();
+      keyboardFocusedGrantRef.current = active.grantId;
+      if (dwellReady) {
+        setArmedGrantId(active.grantId);
+      }
     }
-  }, [arm]);
+  }, [active.grantId, dwellReady]);
 
   return (
     <section
@@ -121,10 +159,10 @@ export function ApprovalCard({
       className={className}
       data-armed={armed ? "true" : "false"}
       onBlurCapture={handleBlurCapture}
-      onKeyDownCapture={arm}
       onPointerCancelCapture={handlePointerReleaseCapture}
       onPointerDownCapture={handlePointerDownCapture}
-      onPointerMove={arm}
+      onPointerEnter={handlePointerArm}
+      onPointerMove={handlePointerArm}
       onPointerUpCapture={handlePointerReleaseCapture}
       ref={cardRef}
       tabIndex={-1}
@@ -170,6 +208,7 @@ export function ApprovalCard({
             grantId={active.grantId}
             key={action.decision}
             label={action.label}
+            onKeyboardBlur={handleKeyboardBlur}
             onKeyboardFocus={handleKeyboardFocus}
             onResolve={onResolve}
             variant={action.variant}

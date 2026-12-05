@@ -16,6 +16,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorksApi } from "~/app/api/client";
 import { ApprovalPrompt } from "~/app/approvals/approval-prompt";
+import { ApprovalsProvider } from "~/app/approvals/approvals";
 import { ModuleApprovals } from "~/main/gateway/approvals";
 import { moduleInstallationId } from "~/main/modules/runtime/installation";
 import { fakeApi, openFakeVault } from "../helpers/fake-api";
@@ -61,7 +62,16 @@ describe("ApprovalPrompt", () => {
     });
     client.api = fakeApi(await openFakeVault(), host.library, { approvals });
 
-    render(<ApprovalPrompt />);
+    const wait = (ms: number) =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, ms);
+      });
+
+    render(
+      <ApprovalsProvider>
+        <ApprovalPrompt armDelayMs={40} />
+      </ApprovalsProvider>
+    );
     expect(
       screen.queryByRole("region", { name: "Capability approval request" })
     ).toBeNull();
@@ -102,16 +112,53 @@ describe("ApprovalPrompt", () => {
       expect(screen.getByText("1 of 2")).toBeDefined();
     });
 
-    // Clickjacking guard: blind click before pointer movement or keyboard navigation lands harmlessly
+    // Clickjacking guard: pointermove, keydown, and blind click BEFORE dwell are ignored
+    expect(region.getAttribute("data-armed")).toBe("false");
+    fireEvent.pointerMove(region);
+    fireEvent.keyDown(region, { key: "Enter" });
     expect(region.getAttribute("data-armed")).toBe("false");
     fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
     expect((await host.modules.authorization.getGrant(first.id))?.state).toBe(
       "pending"
     );
 
+    // After dwell completes, fresh pointer movement arms the card
+    await wait(60);
+    expect(
+      region.getAttribute("data-armed"),
+      "dwell completion alone does not arm without fresh pointer movement"
+    ).toBe("false");
     fireEvent.pointerMove(region);
     expect(region.getAttribute("data-armed")).toBe("true");
-    fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
+
+    // Verify resolvingGrantId clears in finally after a resolve promise settles
+    const originalResolve = approvals.resolve.bind(approvals);
+    const resolveGate = Promise.withResolvers<void>();
+    const noopResolveOnce = vi
+      .spyOn(approvals, "resolve")
+      .mockImplementationOnce(async () => {
+        await resolveGate.promise;
+        return { grantId: first.id, state: "pending" } as never;
+      });
+    const allowOnceButton = screen.getByRole("button", {
+      name: "Allow once",
+    }) as HTMLButtonElement;
+    fireEvent.click(allowOnceButton);
+    await waitFor(() => {
+      expect(allowOnceButton.disabled, "button busy while resolving").toBe(
+        true
+      );
+    });
+    resolveGate.resolve();
+    await waitFor(() => {
+      expect(
+        allowOnceButton.disabled,
+        "resolvingGrantId clears in finally after resolve settles"
+      ).toBe(false);
+    });
+    noopResolveOnce.mockRestore();
+
+    fireEvent.click(allowOnceButton);
 
     await waitFor(() => {
       expect(screen.getByText("works.desktop.clipboard.read@1")).toBeDefined();
@@ -138,7 +185,6 @@ describe("ApprovalPrompt", () => {
       expect(screen.getByText("1 of 2")).toBeDefined();
     });
 
-    const originalResolve = approvals.resolve.bind(approvals);
     let failOnce = true;
     vi.spyOn(approvals, "resolve").mockImplementation((input) => {
       if (failOnce) {
@@ -148,13 +194,15 @@ describe("ApprovalPrompt", () => {
       return originalResolve(input);
     });
 
+    await wait(60);
     fireEvent.pointerMove(region);
+    expect(region.getAttribute("data-armed")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "Deny" }));
     await waitFor(() => {
       expect(screen.getByRole("alert").textContent).toBe("Temporary conflict");
     });
 
-    // Retrying succeeds and the next prompt does not inherit the stale error
+    // Retrying succeeds and the next prompt does not inherit the stale error or armed state
     fireEvent.click(screen.getByRole("button", { name: "Deny" }));
     await waitFor(() => {
       expect(screen.getByText("works.desktop.clipboard.write@1")).toBeDefined();
@@ -165,7 +213,10 @@ describe("ApprovalPrompt", () => {
       "denied"
     );
 
-    // Keyboard navigation arms the next request immediately
+    // Arbitrary keydown never arms; explicit keyboard focus into a decision button after dwell arms cleanly
+    fireEvent.keyDown(region, { key: "Tab" });
+    expect(region.getAttribute("data-armed")).toBe("false");
+    await wait(60);
     const denyButton = screen.getByRole("button", { name: "Deny" });
     fireEvent.focus(denyButton);
     expect(region.getAttribute("data-armed")).toBe("true");
