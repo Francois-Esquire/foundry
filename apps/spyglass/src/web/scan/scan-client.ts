@@ -1,9 +1,9 @@
-import type { DatasetTransport } from "../../lib/dataset";
-import { DatasetReplacedError } from "../../lib/dataset";
 import type {
   SpyglassSourceTreeInput,
   SpyglassWorkspaceSummary,
 } from "../../wasm/runtime";
+import type { DatasetTransport } from "../data/dataset-reader";
+import { DatasetReplacedError } from "../data/dataset-reader";
 import type {
   GitHubLoadOptions,
   RepositoryAcquisitionProgress,

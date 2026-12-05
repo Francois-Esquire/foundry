@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type {
   DependencyEdge,
+  DependencyInventory,
   DependencyNode,
-} from "../../src/lib/dependency-graph-types";
-import type { DependencyInventory } from "../../src/lib/dependency-inventory-types";
+} from "../../src/web/data/wire-types";
 import {
   deriveFoundations,
   deriveInternalFoundations,
-} from "../../src/lib/visualization/foundations";
+} from "../../src/web/layout/islands-layout/foundations";
 
 const workspace = (id: string): DependencyNode => ({
   id,

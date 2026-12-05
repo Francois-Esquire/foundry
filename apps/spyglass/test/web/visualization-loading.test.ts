@@ -1,14 +1,14 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { datasetReader } from "../../src/lib/dataset";
+import { datasetReader } from "../../src/web/data/dataset-reader";
 import {
   prepareVisualization,
   visualizationInputKey,
-} from "../../src/lib/visualization/prepare";
-import { readVisualizationInput } from "../../src/lib/visualization/read";
+} from "../../src/web/layout/islands-layout/prepare";
+import { readVisualizationInput } from "../../src/web/layout/islands-layout/read";
 import { loadSpyglass } from "../../src/web/layout/load-spyglass";
 import { memoryTransport, stubFetch } from "../helpers/dataset-transport";
 
-vi.mock("../../src/lib/visualization/prepare", { spy: true });
+vi.mock("../../src/web/layout/islands-layout/prepare", { spy: true });
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();

@@ -1,9 +1,8 @@
 export const VALUE_EXPORTS = [
-  "COLLECTION_SCHEMA_VERSION",
   "DATASET_SCHEMA_VERSION",
   "DatasetNotFoundError",
   "DatasetReplacedError",
-  "HISTORY_SCHEMA_VERSION",
+  "exportViewer",
   "scan",
   "serve",
 ];
@@ -36,7 +35,6 @@ await server.stop();
 const missing = await failure(serve(workspace, { port: 0, state: empty }));
 
 console.log(JSON.stringify({
-  collections: [typeof scan.collection, typeof serve.collection],
   exports: Object.keys(spyglass).sort(),
   full: {
     internals: internals.topology.package.id,
@@ -56,30 +54,25 @@ console.log(JSON.stringify({
 
 export const TYPES_SOURCE = `
 import {
-  COLLECTION_SCHEMA_VERSION,
   DATASET_SCHEMA_VERSION,
   DatasetNotFoundError,
   DatasetReplacedError,
-  HISTORY_SCHEMA_VERSION,
+  exportViewer,
   scan,
   serve,
 } from "@foundry.sh/spyglass";
 import type {
-  SpyglassConfig,
-  SpyglassServer,
-  CollectionManifest,
-  CollectionProgressEvent,
-  CollectionScan,
-  CollectionScanOptions,
-  CollectionServer,
   DatasetManifest,
-  HistoryManifest,
+  ExportOptions,
   PackageInternals,
   PackageReport,
   Scan,
   ScanOptions,
   ScanProgressEvent,
   ServeOptions,
+  SpyglassConfig,
+  SpyglassServer,
+  StaticViewer,
   WorkspaceReport,
   WorkspaceScan,
 } from "@foundry.sh/spyglass";
@@ -90,15 +83,13 @@ import { DEFAULT_PORT } from "@foundry.sh/spyglass";
 
 const kinds: string[] = [];
 const options: ScanOptions = {
-  history: true,
   onProgress: (event: ScanProgressEvent) => {
-    kinds.push(event.kind === "history" ? \`history \${event.event.kind}\` : event.kind);
+    kinds.push(event.phase);
   },
   state: "./state",
 };
 const full: Scan = await scan(".", options);
 const manifest: DatasetManifest = full.manifest;
-const history: HistoryManifest | undefined = full.history?.manifest;
 const internals: PackageInternals = await full.internals("@s/a");
 const report: PackageReport = await full.packageReport("@s/a");
 const level: WorkspaceScan = await scan.workspace(".", options);
@@ -114,41 +105,20 @@ const server: SpyglassServer = await serve(".", serveOptions);
 const address: string = server.url.href;
 await server.stop();
 
-const workspaceKinds: string[] = [];
-const collectionOptions: CollectionScanOptions = {
-  history: true,
-  onProgress: (event: CollectionProgressEvent) => {
-    workspaceKinds.push(\`\${event.id} \${event.root} \${event.event.kind}\`);
-  },
-  state: "./state",
-};
-const collection: CollectionScan = await scan.collection(["../a", "../b"], collectionOptions);
-const collectionManifest: CollectionManifest = collection.manifest;
-const scans: Scan[] = collection.workspaces;
-type Crossing = CollectionManifest["crossings"][number];
-const crossing: Crossing | undefined = collectionManifest.crossings[0];
-const collectionServer: CollectionServer = await serve.collection(["../a", "../b"], serveOptions);
-const roots: string[] = collectionServer.roots;
-// @ts-expect-error A collection's server has roots, not one root.
-const oneRoot: string = collectionServer.root;
-await collectionServer.stop();
-// @ts-expect-error scan.collection takes paths, not one path.
-await scan.collection("../a");
-const collectionSchema: 1 = COLLECTION_SCHEMA_VERSION;
+const exportOptions: ExportOptions = { state: "./state" };
+const exported: StaticViewer = await exportViewer(".", "./out", exportOptions);
 
 type Entry = DatasetManifest["packages"][number];
 const status: Entry["status"] = "complete";
 // @ts-expect-error A package the scan tried is complete or failed.
 const skipped: Entry["status"] = "skipped";
 const dataset: 5 = DATASET_SCHEMA_VERSION;
-const historySchema: 1 = HISTORY_SCHEMA_VERSION;
 const caught = (error: unknown): boolean =>
   error instanceof DatasetNotFoundError || error instanceof DatasetReplacedError;
 
 export const config = {
   domains: [{ facets: ["packages/a"], name: "core", reason: "The model." }],
   exclude: ["packages/fixtures"],
-  history: { checkpoints: 6, strategy: "monthly" },
   rules: [{ effect: "require", operator: "internalize", subject: "packages/a" }],
 } satisfies SpyglassConfig;
 const domain: NonNullable<SpyglassConfig["domains"]>[number] = { name: "core" };
@@ -158,7 +128,7 @@ const rule: Rule = { effect: "permit", operator: "internalize", subject: "packag
 const moved: Rule = { effect: "permit", operator: "move", subject: "packages/a" };
 
 export const used = [
-  address, caught, collectionSchema, crossing, oneRoot, roots, scans, workspaceKinds, dataset, DEFAULT_PORT, domain, fresh, history, historySchema,
+  address, caught, dataset, DEFAULT_PORT, domain, exported, fresh,
   internals, kinds, manifest, moved, report, rule, skipped, status, viewerRoot,
   workspaceReport,
 ];

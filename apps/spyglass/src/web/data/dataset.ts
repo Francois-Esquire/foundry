@@ -2,9 +2,8 @@ import type {
   DatasetReader,
   DatasetReaderOptions,
   DatasetTransport,
-} from "../../lib/dataset";
-import { DatasetReplacedError, datasetReader } from "../../lib/dataset";
-import { COLLECTION_MANIFEST } from "../../lib/dataset-layout";
+} from "./dataset-reader";
+import { DatasetReplacedError, datasetReader } from "./dataset-reader";
 import type { DatasetRef } from "./types";
 
 const DATA_ROOT = "./data/";
@@ -58,21 +57,4 @@ export function viewerDataset({
     ...options,
     ...(dataset && { pin: dataset.generatedAt }),
   });
-}
-
-export async function servesCollection(signal?: AbortSignal): Promise<boolean> {
-  const response = await fetch(`${DATA_ROOT}${COLLECTION_MANIFEST}`, {
-    cache: "no-store",
-    method: "HEAD",
-    signal,
-  });
-  if (response.status === 404) {
-    return false;
-  }
-  if (response.ok || response.status === 503) {
-    return true;
-  }
-  throw new Error(
-    `Could not load ${COLLECTION_MANIFEST} (${response.status}).`
-  );
 }

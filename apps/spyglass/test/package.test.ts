@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { spawn, spawnSync } from "bun";
 import {
   createSourceFile,
@@ -27,6 +27,7 @@ import {
   SyntaxKind,
 } from "typescript";
 import { afterAll, beforeAll, expect, test } from "vitest";
+import { installFromLockedCache } from "./helpers/local-registry";
 import {
   LIBRARY_SCRIPT,
   NODE_SCRIPT,
@@ -36,12 +37,9 @@ import {
 } from "./helpers/package-consumer";
 
 const NO_DATASET = /^No dataset found for /;
-
-import { installFromLockedCache } from "./helpers/local-registry";
-
 const PACKAGE_ROOT = resolve(import.meta.dirname, "..");
 const REPO_ROOT = resolve(PACKAGE_ROOT, "../..");
-const FIXTURE = join(PACKAGE_ROOT, "test/lib/fixtures/semantics");
+const FIXTURE = join(PACKAGE_ROOT, "test/fixtures/semantics");
 const SERVER_URL = /Spyglass: (http:\/\/\S+)/;
 const SERVER_TIMEOUT_MS = 20_000;
 const TEST_TIMEOUT_MS = 300_000;
@@ -196,8 +194,13 @@ beforeAll(async () => {
   cpSync(FIXTURE, workspace, { recursive: true });
   mkdirSync(join(workspace, ".foundry/spyglass"), { recursive: true });
   writeFileSync(
-    join(workspace, ".foundry/spyglass/index.ts"),
-    'import type { SpyglassConfig } from "@foundry.sh/spyglass";\n\nexport default { exclude: ["packages/docs-only"], rules: [{ effect: "require", operator: "internalize", subject: "packages/a" }] } satisfies SpyglassConfig;\n'
+    join(workspace, ".foundry/spyglass/config.json"),
+    JSON.stringify({
+      exclude: ["packages/docs-only"],
+      rules: [
+        { effect: "require", operator: "internalize", subject: "packages/a" },
+      ],
+    })
   );
 }, TEST_TIMEOUT_MS);
 
@@ -223,16 +226,17 @@ test(
     );
     expect(readFileSync(join(installed, "LICENSE"), "utf8")).toContain("MIT");
     expect(readdirSync(installed)).not.toContain("src");
-    expect(readdirSync(join(installed, "dist")).sort()).toEqual(["lib", "web"]);
-    for (const file of [
-      "spyglass.js",
-      "index.js",
-      "index.d.ts",
-      "semantics-worker.js",
-      "config-worker.js",
-    ]) {
+    expect(readdirSync(join(installed, "dist")).sort()).toEqual([
+      "lib",
+      "wasm",
+      "web",
+    ]);
+    for (const file of ["spyglass.js", "index.js", "index.d.ts"]) {
       expect(existsSync(join(installed, "dist/lib", file))).toBe(true);
     }
+    expect(existsSync(join(installed, "dist/wasm/spyglass_wasm.wasm"))).toBe(
+      true
+    );
     expect(existsSync(join(installed, "dist/web/index.html"))).toBe(true);
     expectSelfContained(installed, manifest);
     expect(
@@ -241,7 +245,7 @@ test(
       )
     ).toEqual([]);
 
-    expect(run(cli, ["--help"], consumer)).toContain("spyglass scan [path...]");
+    expect(run(cli, ["--help"], consumer)).toContain("spyglass scan [path]");
     const state = join(consumer, "state");
     const scanned = run(
       process.execPath,
@@ -267,7 +271,7 @@ test(
       reason: "excluded",
     });
     expect(existsSync(join(output, "internals"))).toBe(true);
-    expect(existsSync(join(output, "manifests"))).toBe(false);
+    expect(existsSync(join(output, "dependencies/inventory.json"))).toBe(true);
 
     expect(
       run(cli, ["report", "@s/a", workspace, "--state", state], consumer)
@@ -317,7 +321,6 @@ test(
       )
     );
     expect(result.exports).toEqual(VALUE_EXPORTS);
-    expect(result.collections).toEqual(["function", "function"]);
     expect(result.full).toMatchObject({
       internals: "@s/a",
       packages: ["@s/a:complete", "@s/b:complete", "@s/c:complete"],
@@ -359,7 +362,7 @@ test(
     run(
       "bun",
       [
-        join(consumer, "node_modules/typescript/bin/tsc"),
+        join(REPO_ROOT, "node_modules/typescript/bin/tsc"),
         "--project",
         "tsconfig.json",
       ],
@@ -370,12 +373,15 @@ test(
 );
 
 test(
-  "Node imports the installed library and scans with bun on the PATH",
+  "Node imports the installed library and scans natively via WASM without bun on PATH",
   () => {
+    const nodeBin = execFileSync("which", ["node"], {
+      encoding: "utf8",
+    }).trim();
     const result = JSON.parse(
-      run("node", ["--input-type=module", "--eval", NODE_SCRIPT], consumer, {
+      run(nodeBin, ["--input-type=module", "--eval", NODE_SCRIPT], consumer, {
         ...process.env,
-        PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH ?? ""}`,
+        PATH: "",
         SPYGLASS_STATE: join(consumer, "node-state"),
         SPYGLASS_WORKSPACE: workspace,
       })

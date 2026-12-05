@@ -2,6 +2,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { SpyglassWasmWorkspace } from "../../src/wasm/runtime";
+import { datasetReader } from "../../src/web/data/dataset-reader";
+import {
+  DATASET_SCHEMA_VERSION,
+  LENS_IDS,
+  LENS_SCHEMA_VERSIONS,
+} from "../../src/web/data/wire-types";
 
 const WASM_FILE = resolve(
   import.meta.dirname,
@@ -24,10 +30,10 @@ function loadWasmModule(): WebAssembly.Module {
 }
 
 describe("spyglass-wasm universal runtime", () => {
-  it("runs full analysis, progress callbacks, dependency inventory, and lazy file reads", () => {
+  it("runs full analysis, progress callbacks, dependency inventory, and lazy file reads", async () => {
     const workspace = SpyglassWasmWorkspace.fromModule(loadWasmModule());
     const version = workspace.engineVersion();
-    expect(version.datasetSchema).toBe(5);
+    expect(version.datasetSchema).toBe(DATASET_SCHEMA_VERSION);
     expect(version.analysisPolicy).toBeGreaterThan(0);
 
     workspace.loadSourceTree({
@@ -137,6 +143,30 @@ describe("spyglass-wasm universal runtime", () => {
     });
 
     expect(workspace.readFile("missing/file.json")).toBeUndefined();
+
+    const reader = datasetReader(async (path) => {
+      const raw = workspace.readFile(path);
+      return raw === undefined ? undefined : (JSON.parse(raw) as unknown);
+    });
+    const parsedManifest = await reader.manifest();
+    expect(parsedManifest.schemaVersion).toBe(DATASET_SCHEMA_VERSION);
+    expect(Object.keys(parsedManifest.lenses).sort()).toEqual(
+      [...LENS_IDS].sort()
+    );
+    for (const id of LENS_IDS) {
+      expect(parsedManifest.lenses[id]?.schemaVersion).toBe(
+        LENS_SCHEMA_VERSIONS[id]
+      );
+      expect(await reader.lens(id)).toBeDefined();
+    }
+    expect(await reader.dependencyInventory()).toBeDefined();
+    expect((await reader.internals("@acme/core")).topology.package.id).toBe(
+      "@acme/core"
+    );
+    expect(
+      (await reader.packageReport("@acme/core")).summary.totalSymbols
+    ).toBeGreaterThan(0);
+    expect((await reader.workspaceReport()).workspace.packageCount).toBe(2);
   });
 
   it("supports async instantiation, suffix-colliding package names, and safe progress callbacks", async () => {
