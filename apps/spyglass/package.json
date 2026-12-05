@@ -24,7 +24,8 @@
     "spyglass": "./dist/lib/spyglass.js"
   },
   "files": [
-    "dist",
+    "dist/lib",
+    "dist/web",
     "CHANGELOG.md"
   ],
   "scripts": {
@@ -36,6 +37,7 @@
     "prepack": "bun run build",
     "start": "bun src/cli/spyglass.ts",
     "test": "bun ../../node_modules/vitest/vitest.mjs run",
+    "test:browser": "bun ../../node_modules/vitest/vitest.mjs run --config vitest.browser.config.ts",
     "test:package": "bun ../../node_modules/vitest/vitest.mjs run --config vitest.package.config.ts",
     "test:wasm": "bun ../../node_modules/vitest/vitest.mjs run --config vitest.wasm.config.ts",
     "test:watch": "bun ../../node_modules/vitest/vitest.mjs",
@@ -65,6 +67,7 @@
     "@vitejs/plugin-react": "6.3.0",
     "d3-contour": "^4.0.3",
     "happy-dom": "^21.0.4",
+    "playwright-core": "1.63.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "tsup": "^9.0.0",

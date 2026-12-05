@@ -474,6 +474,17 @@ _Avoid_: collection dataset, manifest alone (that is a dataset's)
 
 ### What reads a dataset
 
+**Held dataset**:
+A dataset produced and kept in memory rather than published to a state
+directory's output; the viewer reads it through the same dataset interface as
+a served or exported dataset.
+_Avoid_: virtual dataset, memory dataset
+
+**Browser scan**:
+A client-side scan of a public repository at a pinned commit, performed in the
+browser without a server and presented alongside its visibility gaps.
+_Avoid_: web scan, remote scan
+
 **Viewer**:
 What a browser loads to show a dataset; `serve` hosts it beside the
 dataset, and `spyglass export` copies it into a static viewer.

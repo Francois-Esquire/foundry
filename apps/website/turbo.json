@@ -1,0 +1,18 @@
+{
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "dependsOn": ["@foundry.sh/spyglass#build:wasm"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/apps/spyglass/src/**"]
+    },
+    "dev": {
+      "cache": false,
+      "dependsOn": ["@foundry.sh/spyglass#build:wasm"],
+      "persistent": true
+    },
+    "typecheck": {
+      "dependsOn": [],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/apps/spyglass/src/**"]
+    }
+  }
+}
