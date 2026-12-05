@@ -2236,6 +2236,36 @@ describe("harness permission", () => {
       "curl -b [redacted] https://example.com",
     ],
     [
+      "multiline secret assignment with backslash-newline continuation",
+      "API_KEY=prefix\\\nremainingPart next",
+      "API_KEY=[redacted] next",
+    ],
+    [
+      "multiline secret assignment with CRLF continuation",
+      "API_KEY=prefix\\\r\nremainingPart next",
+      "API_KEY=[redacted] next",
+    ],
+    [
+      "multiline cli password flag with backslash-newline continuation",
+      "tool --password first\\\nsecond next",
+      "tool --password [redacted] next",
+    ],
+    [
+      "multiline curl -u with backslash-newline continuation",
+      "curl -u admin:first\\\nsecond https://example.com",
+      "curl -u [redacted] https://example.com",
+    ],
+    [
+      "multiline double-quoted secret with line continuation",
+      'API_KEY="first\\\nsecond" next',
+      "API_KEY=[redacted] next",
+    ],
+    [
+      "plain newline still terminates secret assignment",
+      "API_KEY=secret\nNEXT=plain",
+      "API_KEY=[redacted]\nNEXT=plain",
+    ],
+    [
       "git push -u upstream preserved",
       "git push -u origin main",
       "git push -u origin main",
