@@ -581,6 +581,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "spyglass-fs"
+version = "0.1.0"
+dependencies = [
+ "foundry-paths",
+ "serde_json",
+ "spyglass-core",
+ "spyglass-sdk",
+]
+
+[[package]]
 name = "spyglass-sdk"
 version = "0.1.0"
 dependencies = [
