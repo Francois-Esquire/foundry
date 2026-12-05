@@ -5,10 +5,7 @@ import {
 import type { AgentRunResult } from "@foundry/agentic-kit/view";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { auditWorkbookErrors } from "../agentic/audit";
-import {
-  createSheetCommands,
-  type SheetCommands,
-} from "../agentic/sheet-commands";
+import { createSheetCommands } from "../agentic/sheet-commands";
 import type {
   ReferenceArtifactContent,
   ReferenceArtifactSummary,
@@ -21,11 +18,11 @@ import { FakeHost, workbookFile } from "./helpers/host";
 import { workbooks } from "./helpers/workbooks";
 
 const sessions: EditorSession[] = [];
-const controllers: SheetCommands[] = [];
+const cleanups: Array<() => void> = [];
 
 afterEach(() => {
-  for (const controller of controllers.splice(0)) {
-    controller.dispose();
+  for (const cleanup of cleanups.splice(0)) {
+    cleanup();
   }
   for (const session of sessions.splice(0)) {
     session.close();
@@ -98,7 +95,7 @@ async function setup(options?: {
   sessions.push(session);
   await session.start();
   const commands = createSheetCommands(session, gateway.client);
-  controllers.push(commands);
+  cleanups.push(commands.connect());
   return { commands, copies, gateway, host, session };
 }
 
@@ -147,8 +144,9 @@ describe("Agentic Sheets domain sweep", () => {
     inlineStream.complete();
     await inlineRun;
 
-    const inlineSnap = commands.getSnapshot();
+    const inlineSnap = commands.store.getSnapshot();
     expect(inlineSnap.status, "inline proposal ready").toBe("proposed");
+    expect(inlineSnap.transport, "inline transport recorded").toBe("inline");
     expect(inlineSnap.proposal?.prepared.preview.totalCellsChanged).toBe(1);
     const b4Change = inlineSnap.proposal?.prepared.preview.cellChanges.find(
       (c) => c.cell === "B4"
@@ -162,7 +160,7 @@ describe("Agentic Sheets domain sweep", () => {
     );
 
     const closeSpy = vi.spyOn(Workbook.prototype, "close");
-    commands.discard();
+    commands.store.discard();
     expect(closeSpy, "discarded candidate closed").toHaveBeenCalledTimes(1);
     expect(session.getSnapshot().contentRevision, "revision unchanged").toBe(1);
 
@@ -210,8 +208,9 @@ describe("Agentic Sheets domain sweep", () => {
     agentStream.complete();
     await sweepRun;
 
-    const sweepSnap = commands.getSnapshot();
+    const sweepSnap = commands.store.getSnapshot();
     expect(sweepSnap.status, "sweeping proposal ready").toBe("proposed");
+    expect(sweepSnap.transport, "sweeping transport recorded").toBe("sweeping");
     const preview = sweepSnap.proposal?.prepared.preview;
     expect(preview?.structureChanges).toEqual([
       { kind: "added", sheet: "Summary" },
@@ -232,7 +231,7 @@ describe("Agentic Sheets domain sweep", () => {
     ).toEqual({ kind: "number", value: 1500 });
     expect(sweepSnap.companions).toHaveLength(1);
 
-    const createdCompanion = await commands.createCompanion(0);
+    const createdCompanion = await commands.store.createCompanion(0);
     expect(createdCompanion).toMatchObject({
       artifactId: "art-1",
       name: "Formula Audit.md",
@@ -270,7 +269,7 @@ describe("Agentic Sheets domain sweep", () => {
 });
 
 describe("Agentic Sheets safety and behavioral regressions", () => {
-  it("invalidates proposals on manual edit, refuses accept with pending input, and guards watch against silent auto-reload", async () => {
+  it("invalidates proposals on manual edit and guards watch against silent auto-reload", async () => {
     const { commands, gateway, host, session } = await setup();
 
     const firstStream = gateway.queueAiStream();
@@ -285,11 +284,9 @@ describe("Agentic Sheets safety and behavioral regressions", () => {
     firstStream.complete();
     await run1;
 
-    expect(
-      await commands.accept({ hasPendingInput: true }),
-      "refused with pending input"
-    ).toBe(false);
-    expect(commands.getSnapshot().status, "still proposed").toBe("proposed");
+    expect(commands.store.getSnapshot().status, "proposed ready").toBe(
+      "proposed"
+    );
 
     const closeSpy = vi.spyOn(Workbook.prototype, "close");
     session.apply({
@@ -298,7 +295,7 @@ describe("Agentic Sheets safety and behavioral regressions", () => {
       kind: "enter",
       sheet: "Sheet1",
     });
-    expect(commands.getSnapshot().status, "stale after manual edit").toBe(
+    expect(commands.store.getSnapshot().status, "stale after manual edit").toBe(
       "stale"
     );
     expect(closeSpy, "stale candidate closed").toHaveBeenCalledTimes(1);
@@ -315,7 +312,7 @@ describe("Agentic Sheets safety and behavioral regressions", () => {
     });
     secondStream.complete();
     await run2;
-    expect(commands.getSnapshot().status).toBe("proposed");
+    expect(commands.store.getSnapshot().status).toBe("proposed");
 
     host.saveElsewhere(workbookFile({ B2: "9999" }));
     await vi.waitFor(() => expect(session.getSnapshot().newer).toBe(true));
@@ -323,9 +320,129 @@ describe("Agentic Sheets safety and behavioral regressions", () => {
       session.getSnapshot().workbook?.contents({ cell: "B2", sheet: "Sheet1" }),
       "watch guard kept live workbook from auto-reloading"
     ).toBe("1200");
-    expect(commands.getSnapshot().status, "external watch marks stale").toBe(
-      "stale"
+    expect(
+      commands.store.getSnapshot().status,
+      "external watch marks stale"
+    ).toBe("stale");
+  });
+
+  it("ignores submit and rerun while a command is active without aborting or failing the active run", async () => {
+    const { commands, gateway } = await setup();
+
+    const activeStream = gateway.queueAiStream();
+    const activeRun = commands.submit({
+      instruction: "Set B4 to sum",
+      scope: { end: "B4", kind: "range", sheet: "Sheet1", start: "B2" },
+    });
+    activeStream.push({ text: "Working...\n", type: "delta" });
+    await vi.waitFor(() =>
+      expect(commands.store.getSnapshot().status).toBe("running")
     );
+
+    const invalidSubmit = await commands.submit({
+      instruction: "   ",
+      scope: { kind: "workbook" },
+    });
+    expect(invalidSubmit, "invalid submit refused while active").toBe(false);
+    expect(
+      commands.store.getSnapshot().status,
+      "active run untouched by invalid submit"
+    ).toBe("running");
+
+    const secondSubmit = await commands.submit({
+      instruction: "Overwrite A1",
+      scope: { end: "A1", kind: "range", sheet: "Sheet1", start: "A1" },
+    });
+    expect(secondSubmit, "second submit refused while active").toBe(false);
+    expect(
+      commands.store.getSnapshot().status,
+      "active run untouched by valid submit"
+    ).toBe("running");
+
+    await commands.rerun({ scope: { kind: "workbook" } });
+    expect(gateway.aiInputs, "no extra AI calls while active").toHaveLength(1);
+    expect(gateway.agentRuns, "no extra agent calls while active").toHaveLength(
+      0
+    );
+
+    activeStream.push({
+      text: '{"kind":"set-cell","sheet":"Sheet1","cell":"B4","contents":"=SUM(B2:B3)"}',
+      type: "finish",
+    });
+    activeStream.complete();
+    expect(await activeRun, "original submit resolves true").toBe(true);
+    expect(commands.store.getSnapshot().status).toBe("proposed");
+    expect(commands.store.getSnapshot().prompt).toBe("Set B4 to sum");
+  });
+
+  it("fails cleanly on malformed fenced JSON at start and after prose instead of treating it as a no-op answer", async () => {
+    const { commands, gateway } = await setup();
+
+    const fenceAtStart = gateway.queueAiStream();
+    const runStart = commands.submit({
+      instruction: "Update A2",
+      scope: { end: "A2", kind: "range", sheet: "Sheet1", start: "A2" },
+    });
+    fenceAtStart.push({
+      text: "```json\n{not valid json\n```",
+      type: "finish",
+    });
+    fenceAtStart.complete();
+    await runStart;
+
+    expect(
+      commands.store.getSnapshot().status,
+      "malformed fence at start fails"
+    ).toBe("failed");
+    expect(commands.store.getSnapshot().error?.code).toBe("invalid-proposal");
+    expect(commands.store.getSnapshot().rejectedLines).toHaveLength(1);
+
+    const fenceAfterProse = gateway.queueAiStream();
+    const runProse = commands.submit({
+      instruction: "Update A2",
+      scope: { end: "A2", kind: "range", sheet: "Sheet1", start: "A2" },
+    });
+    fenceAfterProse.push({
+      text: [
+        "Updating A2 as requested:",
+        "```json",
+        '{"kind":"set-cell","sheet":"Sheet1","cell":"A2","contents":"2000"',
+      ].join("\n"),
+      type: "finish",
+    });
+    fenceAfterProse.complete();
+    await runProse;
+
+    expect(
+      commands.store.getSnapshot().status,
+      "unclosed fence after prose fails"
+    ).toBe("failed");
+    expect(commands.store.getSnapshot().error?.code).toBe("invalid-proposal");
+    expect(commands.store.getSnapshot().rejectedLines).toHaveLength(1);
+
+    const invalidSchemaFence = gateway.queueAiStream();
+    const runInvalidSchema = commands.submit({
+      instruction: "Update A2",
+      scope: { end: "A2", kind: "range", sheet: "Sheet1", start: "A2" },
+    });
+    invalidSchemaFence.push({
+      text: [
+        "Applying change:",
+        "```json",
+        '{"kind":"set-cell","sheet":"Sheet1","cell":"A2","contents":"2000","extra":true}',
+        "```",
+      ].join("\n"),
+      type: "finish",
+    });
+    invalidSchemaFence.complete();
+    await runInvalidSchema;
+
+    expect(
+      commands.store.getSnapshot().status,
+      "schema-invalid fence after prose fails"
+    ).toBe("failed");
+    expect(commands.store.getSnapshot().error?.code).toBe("invalid-proposal");
+    expect(commands.store.getSnapshot().rejectedLines).toHaveLength(1);
   });
 
   it("enforces read-only mode: allows audit answer + companion report, rejects workbook edits", async () => {
@@ -353,11 +470,12 @@ describe("Agentic Sheets safety and behavioral regressions", () => {
     auditStream.complete();
     await runAudit;
 
-    expect(commands.getSnapshot().status, "read-only answer allowed").toBe(
-      "answer"
-    );
-    expect(commands.getSnapshot().answer).toContain("divides by zero");
-    expect(await commands.createCompanion(0)).toMatchObject({
+    expect(
+      commands.store.getSnapshot().status,
+      "read-only answer allowed"
+    ).toBe("answer");
+    expect(commands.store.getSnapshot().answer).toContain("divides by zero");
+    expect(await commands.store.createCompanion(0)).toMatchObject({
       status: "created",
     });
 
@@ -373,10 +491,10 @@ describe("Agentic Sheets safety and behavioral regressions", () => {
     editStream.complete();
     await runEdit;
 
-    expect(commands.getSnapshot().status, "read-only edit failed").toBe(
+    expect(commands.store.getSnapshot().status, "read-only edit failed").toBe(
       "failed"
     );
-    expect(commands.getSnapshot().error?.code).toBe("read-only");
+    expect(commands.store.getSnapshot().error?.code).toBe("read-only");
     expect(
       session.getSnapshot().workbook?.contents({ cell: "A1", sheet: "Sheet1" })
     ).toBe("Item");
@@ -400,12 +518,13 @@ describe("Agentic Sheets safety and behavioral regressions", () => {
     outOfRangeStream.complete();
     await outOfRangeRun;
 
-    expect(commands.getSnapshot().status, "Z99 rejected in A1:B2 scope").toBe(
-      "failed"
-    );
-    expect(commands.getSnapshot().error?.code).toBe("out-of-scope");
-    expect(commands.getSnapshot().error?.message).toContain("Z99");
-    expect(commands.getSnapshot().rejectedLines).toHaveLength(1);
+    expect(
+      commands.store.getSnapshot().status,
+      "Z99 rejected in A1:B2 scope"
+    ).toBe("failed");
+    expect(commands.store.getSnapshot().error?.code).toBe("out-of-scope");
+    expect(commands.store.getSnapshot().error?.message).toContain("Z99");
+    expect(commands.store.getSnapshot().rejectedLines).toHaveLength(1);
 
     const structuralStream = gateway.queueAiStream();
     const structuralRun = commands.submit({
@@ -424,11 +543,11 @@ describe("Agentic Sheets safety and behavioral regressions", () => {
     await structuralRun;
 
     expect(
-      commands.getSnapshot().status,
+      commands.store.getSnapshot().status,
       "structural ops rejected in range scope"
     ).toBe("failed");
-    expect(commands.getSnapshot().error?.code).toBe("out-of-scope");
-    expect(commands.getSnapshot().rejectedLines).toHaveLength(3);
+    expect(commands.store.getSnapshot().error?.code).toBe("out-of-scope");
+    expect(commands.store.getSnapshot().rejectedLines).toHaveLength(3);
 
     const crossSheetStream = gateway.queueAgentStream("exec-sheet-reject");
     gateway.queueAgentRun(() => ({
@@ -450,11 +569,11 @@ describe("Agentic Sheets safety and behavioral regressions", () => {
     await crossSheetRun;
 
     expect(
-      commands.getSnapshot().status,
+      commands.store.getSnapshot().status,
       "cross-sheet edit rejected in sheet scope"
     ).toBe("failed");
-    expect(commands.getSnapshot().error?.code).toBe("out-of-scope");
-    expect(commands.getSnapshot().error?.message).toContain("Other");
+    expect(commands.store.getSnapshot().error?.code).toBe("out-of-scope");
+    expect(commands.store.getSnapshot().error?.message).toContain("Other");
 
     const validSheetStream = gateway.queueAgentStream("exec-sheet-ok");
     gateway.queueAgentRun(() => ({
@@ -476,7 +595,7 @@ describe("Agentic Sheets safety and behavioral regressions", () => {
     await validSheetRun;
 
     expect(
-      commands.getSnapshot().status,
+      commands.store.getSnapshot().status,
       "active-sheet edit allowed in sheet scope"
     ).toBe("proposed");
   });
@@ -505,7 +624,7 @@ describe("Agentic Sheets safety and behavioral regressions", () => {
 
     const firstRequestId = gateway.agentRuns[0]?.request;
     expect(firstRequestId).toBeTruthy();
-    expect(commands.getSnapshot().status).toBe("proposed");
+    expect(commands.store.getSnapshot().status).toBe("proposed");
 
     session.apply({
       cell: "B2",
@@ -513,7 +632,7 @@ describe("Agentic Sheets safety and behavioral regressions", () => {
       kind: "enter",
       sheet: "Sheet1",
     });
-    expect(commands.getSnapshot().status, "became stale after edit").toBe(
+    expect(commands.store.getSnapshot().status, "became stale after edit").toBe(
       "stale"
     );
 
@@ -544,9 +663,9 @@ describe("Agentic Sheets safety and behavioral regressions", () => {
     rerunStream.complete();
     await rerunPromise;
 
-    expect(commands.getSnapshot().status).toBe("proposed");
+    expect(commands.store.getSnapshot().status).toBe("proposed");
     expect(
-      commands.getSnapshot().proposal?.prepared.preview.cellChanges[0]
+      commands.store.getSnapshot().proposal?.prepared.preview.cellChanges[0]
         ?.afterValue
     ).toEqual({ kind: "number", value: 3000 });
 
@@ -555,21 +674,21 @@ describe("Agentic Sheets safety and behavioral regressions", () => {
       scope: { kind: "workbook" },
     });
     expect(preRunFailed, "empty instruction fails pre-run").toBe(false);
-    expect(commands.getSnapshot().status).toBe("failed");
+    expect(commands.store.getSnapshot().status).toBe("failed");
     expect(
-      commands.getSnapshot().request,
+      commands.store.getSnapshot().request,
       "pre-run failure has no request"
     ).toBeNull();
-    expect(commands.getSnapshot().error?.code).toBe("invalid-input");
+    expect(commands.store.getSnapshot().error?.code).toBe("invalid-input");
 
-    await commands.retry();
+    await commands.store.retry();
     expect(
       gateway.agentRuns,
       "Retry after pre-run failure never replays earlier run"
     ).toHaveLength(2);
 
-    commands.discard();
-    expect(commands.getSnapshot().status, "Dismiss resets to idle").toBe(
+    commands.store.discard();
+    expect(commands.store.getSnapshot().status, "Dismiss resets to idle").toBe(
       "idle"
     );
   });
@@ -593,7 +712,7 @@ describe("Agentic Sheets safety and behavioral regressions", () => {
     });
     await vi.waitFor(() => expect(gateway.agentRuns).toHaveLength(1));
     const reqId = gateway.agentRuns[0]?.request;
-    await commands.cancel();
+    await commands.store.cancel();
     await pendingRun;
 
     expect(
@@ -627,7 +746,7 @@ describe("Agentic Sheets safety and behavioral regressions", () => {
     mixedStream.complete();
     await mixedRun;
 
-    const mixedSnap = commands.getSnapshot();
+    const mixedSnap = commands.store.getSnapshot();
     expect(mixedSnap.status).toBe("proposed");
     expect(
       mixedSnap.rejectedLines,
@@ -639,7 +758,7 @@ describe("Agentic Sheets safety and behavioral regressions", () => {
     ).toHaveLength(0);
 
     commands.toggleOperation(0);
-    const afterFailedToggle = commands.getSnapshot();
+    const afterFailedToggle = commands.store.getSnapshot();
     expect(
       afterFailedToggle.proposal?.selectedIndexes,
       "keeps previous valid selection when subset fails"
@@ -652,8 +771,8 @@ describe("Agentic Sheets safety and behavioral regressions", () => {
     const closeSpy = vi.spyOn(Workbook.prototype, "close");
     commands.toggleOperation(1);
     expect(closeSpy, "superseded candidate closed").toHaveBeenCalledTimes(1);
-    expect(commands.getSnapshot().proposal?.selectedIndexes).toEqual([0]);
-    expect(commands.getSnapshot().proposal?.toggleError).toBeNull();
+    expect(commands.store.getSnapshot().proposal?.selectedIndexes).toEqual([0]);
+    expect(commands.store.getSnapshot().proposal?.toggleError).toBeNull();
   });
 
   it("explicitly refuses oversized workbooks without truncating or calling the gateway", async () => {
@@ -671,9 +790,9 @@ describe("Agentic Sheets safety and behavioral regressions", () => {
     expect(submitted, "oversized workbook refused").toBe(false);
     expect(gateway.agentRuns, "zero agent calls").toHaveLength(0);
     expect(gateway.aiInputs, "zero ai calls").toHaveLength(0);
-    expect(commands.getSnapshot().status).toBe("failed");
-    expect(commands.getSnapshot().error?.code).toBe("workbook-too-large");
-    expect(commands.getSnapshot().error?.message).toContain(
+    expect(commands.store.getSnapshot().status).toBe("failed");
+    expect(commands.store.getSnapshot().error?.code).toBe("workbook-too-large");
+    expect(commands.store.getSnapshot().error?.message).toContain(
       "without truncating"
     );
   });

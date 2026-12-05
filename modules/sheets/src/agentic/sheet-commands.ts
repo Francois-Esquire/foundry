@@ -1,17 +1,15 @@
 import {
   type CommandBuildResult,
-  type CommandState,
   type CommandStore,
   type CommandSubmitRequest,
   type CompanionArtifactDraft,
-  type CompanionCreationState,
   createCommandStore,
+  isActiveCommandStatus,
   parseEditScript,
   type RejectedScriptLine,
 } from "@foundry/agentic-kit/command";
 import { createArtifactEntryClient } from "@foundry/agentic-kit/draft";
 import type { ModuleGatewayClient } from "@foundry/agentic-kit/view";
-import { useSyncExternalStore } from "react";
 import { z } from "zod";
 import type { EditorSession, PreparedSheetProposal } from "../editor/session";
 import { WORKBOOK_MIME } from "../workbook/file";
@@ -47,7 +45,7 @@ export interface SheetCommandProposal {
   readonly allOperations: readonly WorkbookOperation[];
   readonly prepared: PreparedSheetProposal;
   readonly selectedIndexes: readonly number[];
-  readonly toggleError?: string | null;
+  readonly toggleError: string | null;
 }
 
 interface SheetCommandSubmitInput {
@@ -67,28 +65,13 @@ interface SheetCommandRerunOverrides {
   readonly scope?: SheetSelectionScope;
 }
 
-interface SheetCommandsOptions {
-  readonly autoConnect?: boolean;
-}
-
-export type SheetCommandState = CommandState<SheetCommandProposal>;
-
 export interface SheetCommands {
-  accept(options?: { readonly hasPendingInput?: boolean }): Promise<boolean>;
-  cancel(): Promise<void>;
-  connect(): () => void;
-  createCompanion(index: number): Promise<CompanionCreationState | null>;
-  discard(): void;
-  dispose(): void;
-  getSnapshot(): SheetCommandState;
-  isBusyOrUndecided(): boolean;
-  rerun(overrides?: SheetCommandRerunOverrides): Promise<void>;
-  retry(): Promise<void>;
-  setPlaneOpen(open: boolean): void;
-  submit(input: SheetCommandSubmitInput): Promise<boolean>;
-  subscribe(listener: () => void): () => void;
-  toggleOperation(index: number): void;
-  updateCompanionName(index: number, name: string): void;
+  readonly accept: () => Promise<boolean>;
+  readonly connect: () => () => void;
+  readonly rerun: (overrides?: SheetCommandRerunOverrides) => Promise<void>;
+  readonly store: CommandStore<SheetCommandProposal>;
+  readonly submit: (input: SheetCommandSubmitInput) => Promise<boolean>;
+  readonly toggleOperation: (index: number) => void;
 }
 
 type PreparedCommandRequest =
@@ -154,10 +137,97 @@ function formatScopeRejectionMessage(
   return `Rejected ${String(violations.length)} out-of-scope operations for ${scopeLabel}: ${first}`;
 }
 
+function buildSheetProposal(
+  text: string,
+  context: {
+    readonly base: CommandSubmitRequest<SheetCommandProposal>["base"];
+    readonly readOnly: boolean;
+  },
+  session: EditorSession,
+  scope: SheetSelectionScope,
+  scopeLabel: string
+): CommandBuildResult<SheetCommandProposal> {
+  const parsed = parseEditScript(text, sheetScriptLineSchema);
+  if (parsed.kind === "invalid-fence") {
+    return {
+      code: "invalid-proposal",
+      kind: "failed",
+      message:
+        parsed.rejectedLines[0]?.reason ??
+        "Model returned a malformed fenced JSON block.",
+      rejectedLines: parsed.rejectedLines,
+    };
+  }
+  const rejected = [...parsed.rejectedLines];
+  const { companions, operations } = splitScriptLines(
+    parsed.edits,
+    session,
+    rejected
+  );
+
+  const violations = validateOperationsScope(operations, scope);
+  if (violations.length > 0) {
+    for (const violation of violations) {
+      rejected.push({
+        line: 0,
+        raw: JSON.stringify(violation.operation),
+        reason: violation.reason,
+      });
+    }
+    return {
+      code: "out-of-scope",
+      kind: "failed",
+      message: formatScopeRejectionMessage(violations, scopeLabel),
+      rejectedLines: rejected,
+    };
+  }
+
+  if (operations.length === 0) {
+    const answer =
+      parsed.narration.join("\n").trim() ||
+      (companions.length > 0
+        ? "Prepared companion artifact for review."
+        : "No workbook changes proposed.");
+    return {
+      answer,
+      companions,
+      kind: "answer",
+      narration: parsed.narration,
+      rejectedLines: rejected,
+    };
+  }
+
+  if (context.readOnly) {
+    return {
+      code: "read-only",
+      kind: "failed",
+      message: "This workbook is read-only. Draft edits are disabled.",
+      rejectedLines: rejected,
+    };
+  }
+
+  const prepared = session.prepareProposal(
+    context.base,
+    operations,
+    companions
+  );
+  return {
+    companions,
+    kind: "proposal",
+    narration: parsed.narration,
+    proposal: {
+      allOperations: operations,
+      prepared,
+      selectedIndexes: operations.map((_, idx) => idx),
+      toggleError: null,
+    },
+    rejectedLines: rejected,
+  };
+}
+
 export function createSheetCommands(
   session: EditorSession,
-  gateway: ModuleGatewayClient,
-  options: SheetCommandsOptions = {}
+  gateway: ModuleGatewayClient
 ): SheetCommands {
   const artifacts = createArtifactEntryClient(gateway);
   const store: CommandStore<SheetCommandProposal> =
@@ -185,13 +255,6 @@ export function createSheetCommands(
     } else {
       store.markStale("This workbook became read-only.");
     }
-
-    if (
-      beforeState.status === "proposed" &&
-      store.getSnapshot().status === "stale"
-    ) {
-      session.discardProposal();
-    }
   }
 
   function disconnect(): void {
@@ -201,7 +264,7 @@ export function createSheetCommands(
     unsubSession = null;
   }
 
-  function dispose(): void {
+  function cleanup(): void {
     disconnect();
     session.setWatchGuard(false);
     session.discardProposal();
@@ -211,17 +274,17 @@ export function createSheetCommands(
   function connect(): () => void {
     if (!unsubStore) {
       unsubStore = store.subscribe(() => {
+        const next = store.getSnapshot();
         session.setWatchGuard(store.isBusyOrUndecided());
+        if (next.status !== "proposed") {
+          session.discardProposal();
+        }
       });
     }
     if (!unsubSession) {
       unsubSession = session.subscribe(handleSessionChange);
     }
-    return dispose;
-  }
-
-  if (options.autoConnect !== false) {
-    connect();
+    return cleanup;
   }
 
   function buildCommandRequest(
@@ -325,77 +388,14 @@ export function createSheetCommands(
       ok: true,
       request: {
         base,
-        buildProposal(text, context): CommandBuildResult<SheetCommandProposal> {
-          const parsed = parseEditScript(text, sheetScriptLineSchema);
-          const rejected = [...parsed.rejectedLines];
-          const { companions, operations } = splitScriptLines(
-            parsed.edits,
+        buildProposal: (text, context) =>
+          buildSheetProposal(
+            text,
+            context,
             session,
-            rejected
-          );
-
-          const violations = validateOperationsScope(operations, scope);
-          if (violations.length > 0) {
-            for (const violation of violations) {
-              rejected.push({
-                line: 0,
-                raw: JSON.stringify(violation.operation),
-                reason: violation.reason,
-              });
-            }
-            return {
-              code: "out-of-scope",
-              kind: "failed",
-              message: formatScopeRejectionMessage(
-                violations,
-                promptResult.scopeLabel
-              ),
-              rejectedLines: rejected,
-            };
-          }
-
-          if (operations.length === 0) {
-            const answer =
-              parsed.narration.join("\n").trim() ||
-              (companions.length > 0
-                ? "Prepared companion artifact for review."
-                : "No workbook changes proposed.");
-            return {
-              answer,
-              companions,
-              kind: "answer",
-              narration: parsed.narration,
-              rejectedLines: rejected,
-            };
-          }
-
-          if (context.readOnly) {
-            return {
-              code: "read-only",
-              kind: "failed",
-              message: "This workbook is read-only. Draft edits are disabled.",
-              rejectedLines: rejected,
-            };
-          }
-
-          const prepared = session.prepareProposal(
-            context.base,
-            operations,
-            companions
-          );
-          return {
-            companions,
-            kind: "proposal",
-            narration: parsed.narration,
-            proposal: {
-              allOperations: operations,
-              prepared,
-              selectedIndexes: operations.map((_, idx) => idx),
-              toggleError: null,
-            },
-            rejectedLines: rejected,
-          };
-        },
+            scope,
+            promptResult.scopeLabel
+          ),
         prompt: instruction,
         readOnly: !snap.writable,
         transport,
@@ -404,6 +404,9 @@ export function createSheetCommands(
   }
 
   async function submit(input: SheetCommandSubmitInput): Promise<boolean> {
+    if (isActiveCommandStatus(store.getSnapshot().status)) {
+      return false;
+    }
     const retained: RetainedSheetInput = {
       instruction: input.instruction,
       references: [...(input.references ?? [])],
@@ -426,7 +429,7 @@ export function createSheetCommands(
   }
 
   async function rerun(overrides?: SheetCommandRerunOverrides): Promise<void> {
-    if (!lastInput) {
+    if (!lastInput || isActiveCommandStatus(store.getSnapshot().status)) {
       return;
     }
     const nextInput: RetainedSheetInput = {
@@ -451,22 +454,13 @@ export function createSheetCommands(
     });
   }
 
-  async function accept(acceptOptions?: {
-    readonly hasPendingInput?: boolean;
-  }): Promise<boolean> {
+  async function accept(): Promise<boolean> {
     const current = store.getSnapshot();
     if (current.status !== "proposed" || !current.proposal) {
       return false;
     }
-    if (acceptOptions?.hasPendingInput) {
-      session.acceptProposal(current.proposal.prepared.id, acceptOptions);
-      return false;
-    }
     return await store.accept((proposal) => {
-      const applied = session.acceptProposal(
-        proposal.prepared.id,
-        acceptOptions
-      );
+      const applied = session.acceptProposal(proposal.prepared.id);
       if (!applied) {
         return {
           ok: false,
@@ -518,32 +512,12 @@ export function createSheetCommands(
     }
   }
 
-  function discard(): void {
-    session.discardProposal();
-    store.discard();
-  }
-
   return {
     accept,
-    cancel: () => store.cancel(),
     connect,
-    createCompanion: (index) => store.createCompanion(index),
-    discard,
-    dispose,
-    getSnapshot: () => store.getSnapshot(),
-    isBusyOrUndecided: () => store.isBusyOrUndecided(),
     rerun,
-    retry: () => store.retry(),
-    setPlaneOpen: (open) => store.setPlaneOpen(open),
+    store,
     submit,
-    subscribe: (listener) => store.subscribe(listener),
     toggleOperation,
-    updateCompanionName(index, name) {
-      store.updateCompanion(index, { name });
-    },
   };
-}
-
-export function useSheetCommands(commands: SheetCommands): SheetCommandState {
-  return useSyncExternalStore(commands.subscribe, commands.getSnapshot);
 }

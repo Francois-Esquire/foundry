@@ -4,14 +4,12 @@ import {
   createArtifactEntryClient,
   safeRelativePath,
 } from "@foundry/agentic-kit/draft";
-import type { RelayEvent } from "@foundry/agentic-kit/program";
 import {
-  defaultGatewayClient,
+  createModuleGatewayClient,
   GatewayRelayError,
   type ModuleGatewayClient,
 } from "@foundry/agentic-kit/view";
 import type { SaveAnswer, SavedBase, WatchEvent } from "../draft";
-import { serverSentEvents } from "../events";
 import { WorkbookError } from "../workbook/errors";
 import { WORKBOOK_MAX_BYTES, WORKBOOK_MIME } from "../workbook/file";
 import type {
@@ -26,136 +24,13 @@ import type {
   WorkbookWatchUpdate,
 } from "./host";
 
-export interface ArtifactTransport {
-  request(alias: string, input: unknown, signal: AbortSignal): Promise<unknown>;
-  watch(query: URLSearchParams, signal: AbortSignal): Promise<Response>;
-}
-
-export const pageTransport: ArtifactTransport = {
-  request: (alias, input, signal) =>
-    defaultGatewayClient.callArtifact(alias, input, signal),
-  watch: (query, signal) =>
-    fetch(`/_module/artifacts/watch?${query}`, {
-      headers: { accept: "text/event-stream" },
-      signal,
-    }),
-};
-
-interface PendingMutation {
-  readonly key: string;
-  readonly request: string;
-}
-
-function isTransport(
-  source: ModuleGatewayClient | ArtifactTransport
-): source is ArtifactTransport {
-  return "request" in source;
-}
-
-function isRelayFrame<T>(value: unknown): value is RelayEvent<T> {
-  if (typeof value !== "object" || value === null || !("kind" in value)) {
-    return false;
-  }
-  const { kind } = value as { kind: unknown };
-  return (
-    kind === "gateway-event" ||
-    kind === "gateway-error" ||
-    kind === "gateway-complete"
-  );
-}
-
-function gatewayFromTransport(
-  transport: ArtifactTransport
-): ModuleGatewayClient {
-  const unsupported = (method: string) => () =>
-    Promise.reject(new Error(`${method} is unavailable on ArtifactTransport`));
-  const unsupportedStream = (method: string) => () => ({
-    [Symbol.asyncIterator]: () => ({
-      next: () =>
-        Promise.reject(
-          new Error(`${method} is unavailable on ArtifactTransport`)
-        ),
-    }),
-  });
-
-  return {
-    callArtifact<T = unknown>(
-      alias: string,
-      input: unknown,
-      signal?: AbortSignal
-    ): Promise<T> {
-      return transport.request(
-        alias,
-        input,
-        signal ?? new AbortController().signal
-      ) as Promise<T>;
-    },
-    cancelAgent: unsupported("cancelAgent"),
-    runAgent: unsupported("runAgent"),
-    streamAgent: unsupportedStream("streamAgent"),
-    streamAi: unsupportedStream("streamAi"),
-    async *watchArtifact<T = unknown>(
-      query: URLSearchParams,
-      signal?: AbortSignal
-    ): AsyncIterable<RelayEvent<T>> {
-      const response = await transport.watch(
-        query,
-        signal ?? new AbortController().signal
-      );
-      if (!response.ok) {
-        await response.body?.cancel().catch(() => undefined);
-        const code =
-          response.status === 401 || response.status === 403
-            ? "unauthorized"
-            : `http-${String(response.status)}`;
-        yield {
-          code,
-          kind: "gateway-error",
-          message: `Relay stream failed (${String(response.status)})`,
-        };
-        return;
-      }
-      for await (const raw of serverSentEvents<T | RelayEvent<T>>(
-        response,
-        signal
-      )) {
-        if (isRelayFrame<T>(raw)) {
-          yield raw;
-        } else {
-          yield { event: raw, kind: "gateway-event" };
-        }
-      }
-    },
-    watchTheme: unsupportedStream("watchTheme"),
-  };
-}
-
-function isUncertainError(error: unknown): boolean {
-  if (error instanceof Error && error.name === "AbortError") {
-    return false;
-  }
-  if (error instanceof GatewayRelayError) {
-    return (
-      error.code === "transport-closed" ||
-      error.code === "uncertain" ||
-      error.code === "timeout" ||
-      error.code.startsWith("http-5")
-    );
-  }
-  return true;
-}
-
 export class ArtifactWorkbookHost implements WorkbookHost {
   readonly #client: ArtifactEntryClient;
-  readonly #pendingSaves = new Map<string, PendingMutation>();
-  #pendingCreate: PendingMutation | null = null;
-  #pendingCopy: PendingMutation | null = null;
 
   constructor(
-    source: ModuleGatewayClient | ArtifactTransport = defaultGatewayClient,
+    gateway: ModuleGatewayClient = createModuleGatewayClient(),
     options: ArtifactEntryClientOptions = {}
   ) {
-    const gateway = isTransport(source) ? gatewayFromTransport(source) : source;
     this.#client = createArtifactEntryClient(gateway, {
       maxReadBytes: WORKBOOK_MAX_BYTES,
       ...options,
@@ -204,32 +79,24 @@ export class ArtifactWorkbookHost implements WorkbookHost {
     expectedContentId?: string,
     options?: SaveWorkbookOptions
   ): Promise<SaveAnswer> {
-    const key = `${expectedContentId ?? ""}\0${digest}\0${text}`;
-    const prior = this.#pendingSaves.get(binding);
-    const reusing = options?.request === undefined && prior?.key === key;
-    const request =
-      options?.request ?? (reusing ? prior.request : crypto.randomUUID());
-    const retry = options?.retry ?? reusing;
+    const retentionKey =
+      options?.request === undefined
+        ? `save:${binding}\0${expectedContentId ?? ""}\0${digest}\0${text}`
+        : undefined;
     try {
-      const answer = await this.#client.save(
+      return await this.#client.save(
         {
           expectedContentId,
           expectedDigest: digest,
-          request,
-          retry,
+          request: options?.request,
+          retentionKey,
+          retry: options?.retry,
           target: { binding },
           text,
         },
         signal
       );
-      this.#pendingSaves.delete(binding);
-      return answer;
     } catch (error) {
-      if (isUncertainError(error)) {
-        this.#pendingSaves.set(binding, { key, request });
-      } else {
-        this.#pendingSaves.delete(binding);
-      }
       if (
         error instanceof GatewayRelayError &&
         error.code === "capacity-exceeded"
@@ -248,35 +115,23 @@ export class ArtifactWorkbookHost implements WorkbookHost {
     signal: AbortSignal,
     options?: CreateWorkbookOptions
   ): Promise<string> {
-    const reusing =
-      options?.request === undefined && this.#pendingCreate?.key === text;
-    const request =
-      options?.request ??
-      (reusing && this.#pendingCreate
-        ? this.#pendingCreate.request
-        : crypto.randomUUID());
-    try {
-      const created = await this.#client.create(
-        {
-          content: text,
-          mime: WORKBOOK_MIME,
-          name: "Untitled workbook",
-          path: "untitled.workbook.json",
-          request,
-        },
-        signal
-      );
-      this.#pendingCreate = null;
-      if (!created.binding) {
-        throw new Error("Created workbook did not return a binding");
-      }
-      return created.binding;
-    } catch (error) {
-      this.#pendingCreate = isUncertainError(error)
-        ? { key: text, request }
-        : null;
-      throw error;
+    const retentionKey =
+      options?.request === undefined ? `create:${text}` : undefined;
+    const created = await this.#client.create(
+      {
+        content: text,
+        mime: WORKBOOK_MIME,
+        name: "Untitled workbook",
+        path: "untitled.workbook.json",
+        request: options?.request,
+        retentionKey,
+      },
+      signal
+    );
+    if (!created.binding) {
+      throw new Error("Created workbook did not return a binding");
     }
+    return created.binding;
   }
 
   async createCopy(
@@ -287,35 +142,26 @@ export class ArtifactWorkbookHost implements WorkbookHost {
   ): Promise<SavedCopyResult> {
     const cleanName = name.trim() || "Workbook copy";
     const path = safeRelativePath(cleanName, WORKBOOK_MIME);
-    const key = `${cleanName}\0${path}\0${text}`;
-    const reusing =
-      options?.request === undefined && this.#pendingCopy?.key === key;
-    const request =
-      options?.request ??
-      (reusing && this.#pendingCopy
-        ? this.#pendingCopy.request
-        : crypto.randomUUID());
-    try {
-      const created = await this.#client.create(
-        {
-          content: text,
-          mime: WORKBOOK_MIME,
-          name: cleanName,
-          path,
-          request,
-        },
-        signal
-      );
-      this.#pendingCopy = null;
-      return {
-        artifactId: created.artifactId,
+    const retentionKey =
+      options?.request === undefined
+        ? `copy:${cleanName}\0${path}\0${text}`
+        : undefined;
+    const created = await this.#client.create(
+      {
+        content: text,
+        mime: WORKBOOK_MIME,
         name: cleanName,
-        path: created.path,
-      };
-    } catch (error) {
-      this.#pendingCopy = isUncertainError(error) ? { key, request } : null;
-      throw error;
-    }
+        path,
+        request: options?.request,
+        retentionKey,
+      },
+      signal
+    );
+    return {
+      artifactId: created.artifactId,
+      name: cleanName,
+      path: created.path,
+    };
   }
 
   async listReferences(

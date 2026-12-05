@@ -1,9 +1,7 @@
+import { createModuleGatewayClient } from "@foundry/agentic-kit/view";
 import { expect, it, vi } from "vitest";
 import type { WatchEvent } from "../draft";
-import {
-  type ArtifactTransport,
-  ArtifactWorkbookHost,
-} from "../editor/artifact-host";
+import { ArtifactWorkbookHost } from "../editor/artifact-host";
 import { serverSentEvents } from "../events";
 
 function stream(...events: string[]) {
@@ -63,13 +61,14 @@ it("ends and cancels the response when aborted while waiting", async () => {
 });
 
 it("closes the watch response once the editor stops reading it", async () => {
-  const { cancel, response } = stream(`data: ${JSON.stringify(removed)}\n\n`);
-  const transport: ArtifactTransport = {
-    request: () => Promise.reject(new Error("not requested")),
-    watch: () => Promise.resolve(response),
-  };
+  const { cancel, response } = stream(
+    `data: ${JSON.stringify({ event: removed, kind: "gateway-event" })}\n\n`
+  );
+  const gateway = createModuleGatewayClient({
+    fetch: () => Promise.resolve(response),
+  });
   const after = { contentId: "content", digest: "d1" };
-  for await (const event of new ArtifactWorkbookHost(transport).watch(
+  for await (const event of new ArtifactWorkbookHost(gateway).watch(
     "b",
     after,
     new AbortController().signal
@@ -89,9 +88,8 @@ it("closes failed and malformed watch responses before reconnecting", async () =
     malformed.response,
   ];
   const controller = new AbortController();
-  const transport: ArtifactTransport = {
-    request: () => Promise.reject(new Error("not requested")),
-    watch: () => {
+  const gateway = createModuleGatewayClient({
+    fetch: () => {
       const next = responses.shift();
       if (!next) {
         controller.abort();
@@ -99,12 +97,10 @@ it("closes failed and malformed watch responses before reconnecting", async () =
       }
       return Promise.resolve(next);
     },
-  };
-  const events = new ArtifactWorkbookHost(transport).watch(
-    "b",
-    { contentId: "content", digest: "d1" },
-    controller.signal
-  );
+  });
+  const events = new ArtifactWorkbookHost(gateway, {
+    reconnectDelay: () => Promise.resolve(),
+  }).watch("b", { contentId: "content", digest: "d1" }, controller.signal);
   const seen: unknown[] = [];
   for await (const event of events) {
     seen.push(event);
@@ -117,13 +113,14 @@ it("closes failed and malformed watch responses before reconnecting", async () =
   );
   expect(refused.cancel).toHaveBeenCalledOnce();
   expect(malformed.cancel).toHaveBeenCalledOnce();
-}, 5000);
+});
 
 it("reports a denied watch once and stops reconnecting", async () => {
-  const watch = vi.fn(() =>
+  const fetchSpy = vi.fn(() =>
     Promise.resolve(new Response(null, { status: 403 }))
   );
-  const iterator = new ArtifactWorkbookHost({ request: vi.fn(), watch })
+  const gateway = createModuleGatewayClient({ fetch: fetchSpy });
+  const iterator = new ArtifactWorkbookHost(gateway)
     .watch(
       "b",
       { contentId: "content", digest: "d1" },
@@ -135,5 +132,5 @@ it("reports a denied watch once and stops reconnecting", async () => {
     terminal: true,
   });
   expect((await iterator.next()).done).toBe(true);
-  expect(watch).toHaveBeenCalledOnce();
+  expect(fetchSpy).toHaveBeenCalledOnce();
 });

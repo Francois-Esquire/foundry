@@ -60,11 +60,12 @@ it("refuses an edit whose calculation fails and keeps its previous state", () =>
 
 it("depends on the FormulaEngine specification alone", () => {
   class Constant extends Calculation {
+    closed = 0;
     value() {
       return { kind: "number", value: 42 } as const;
     }
     close() {
-      // Holds nothing.
+      this.closed += 1;
     }
   }
   class ConstantEngine extends FormulaEngine {

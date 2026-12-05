@@ -231,3 +231,50 @@ it("cancels active host runs on unmount and supports StrictMode stale Re-run", a
     expect(gateway.agentCancels).toEqual([{ request: secondRun?.request }])
   );
 });
+
+it("blocks proposal acceptance at the UI boundary while a cell edit is pending and clears once discarded", async () => {
+  history.replaceState(null, "", "/?binding=binding");
+  const host = new FakeHost(workbookFile({ A1: "10", B1: "20" }));
+  const gateway = createFakeGateway();
+  gateway.queueThemeStream();
+
+  const session = new EditorSession(host, workbooks, "binding");
+  sessions.push(session);
+
+  render(<SheetsApp gateway={gateway.client} session={session} />);
+  await act(() => session.start());
+
+  const aiStream = gateway.queueAiStream();
+  fireEvent.change(screen.getByLabelText("Agentic command"), {
+    target: { value: "Set A1 to 42" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  await act(async () => {
+    aiStream.push({
+      text: '{"kind":"set-cell","sheet":"Sheet1","cell":"A1","contents":"42"}',
+      type: "finish",
+    });
+    aiStream.complete();
+  });
+
+  await screen.findByText("Edit proposal ready");
+
+  const cellInput = screen.getByLabelText<HTMLInputElement>("A1");
+  fireEvent.change(cellInput, { target: { value: "99" } });
+
+  fireEvent.click(screen.getByRole("button", { name: "Accept into Draft" }));
+  expect(screen.getByRole("status").textContent).toBe(
+    "Finish or discard your pending cell or sheet edit first."
+  );
+  expect(
+    session.getSnapshot().workbook?.contents({ cell: "A1", sheet: "Sheet1" })
+  ).toBe("10");
+
+  fireEvent.keyDown(cellInput, { key: "Escape" });
+  expect(screen.getByRole("status").textContent).not.toBe(
+    "Finish or discard your pending cell or sheet edit first."
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Accept into Draft" }));
+  await screen.findByRole("button", { name: "A1: 42" });
+});

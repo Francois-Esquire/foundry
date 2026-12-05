@@ -57,10 +57,6 @@ export interface EditorSnapshot {
   readonly writable: boolean;
 }
 
-export interface AcceptProposalOptions {
-  readonly hasPendingInput?: boolean;
-}
-
 export class EditorSession {
   readonly #host: WorkbookHost;
   readonly #workbooks: Workbooks;
@@ -175,14 +171,10 @@ export class EditorSession {
     );
   }
 
-  acceptProposal(
-    proposalId: string,
-    options: AcceptProposalOptions = {}
-  ): boolean {
+  acceptProposal(proposalId: string): boolean {
     const result = this.#proposals.takeForAccept(
       proposalId,
-      this.#proposalContext(),
-      options.hasPendingInput === true
+      this.#proposalContext()
     );
     if (!result.ok) {
       if (result.message) {

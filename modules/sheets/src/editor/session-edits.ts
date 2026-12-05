@@ -183,20 +183,12 @@ export class ProposalSlot {
 
   takeForAccept(
     proposalId: string,
-    context: ProposalContext,
-    hasPendingInput: boolean
+    context: ProposalContext
   ): ProposalTakeResult {
     const held = this.#held;
     const { current, draft, saving, workbook, writable } = context;
     if (!(held && held.id === proposalId && workbook && draft)) {
       return { message: "", ok: false, stale: false };
-    }
-    if (hasPendingInput) {
-      return {
-        message: "Finish or discard your pending cell or sheet edit first.",
-        ok: false,
-        stale: false,
-      };
     }
     const valid =
       writable &&

@@ -1,3 +1,4 @@
+import { useCommandStore } from "@foundry/agentic-kit/command";
 import {
   AgenticPlane,
   CommandBar,
@@ -25,7 +26,6 @@ import { SheetProposalView } from "../agentic/proposal-view";
 import {
   createSheetCommands,
   type SheetCommands,
-  useSheetCommands,
 } from "../agentic/sheet-commands";
 import type { CellReference } from "../workbook/address";
 import { useEditorState } from "./editor-state";
@@ -37,6 +37,9 @@ import { type SelectionRange, SheetEditor } from "./sheet-editor";
 
 const AUDIT_PROMPT =
   "Audit all formulas in this workbook for errors, broken references, and inconsistencies. Propose safe fixes or a companion Markdown audit report.";
+
+const PENDING_ACCEPT_MESSAGE =
+  "Finish or discard your pending cell or sheet edit first.";
 
 const SILENT_THEME_GATEWAY: ModuleGatewayClient = {
   ...defaultGatewayClient,
@@ -129,7 +132,7 @@ function useSheetCommandsController(
     readonly gateway: ModuleGatewayClient;
     readonly session: EditorSession;
   }>(() => ({
-    commands: createSheetCommands(session, gateway, { autoConnect: false }),
+    commands: createSheetCommands(session, gateway),
     gateway,
     session,
   }));
@@ -137,7 +140,7 @@ function useSheetCommandsController(
   let active = entry;
   if (entry.session !== session || entry.gateway !== gateway) {
     active = {
-      commands: createSheetCommands(session, gateway, { autoConnect: false }),
+      commands: createSheetCommands(session, gateway),
       gateway,
       session,
     };
@@ -154,16 +157,17 @@ export function SheetsApp({ gateway, session }: SheetsAppProps) {
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const commands = useSheetCommandsController(session, commandGateway);
 
-  const cmd = useSheetCommands(commands);
+  const cmd = useCommandStore(commands.store);
   const contents = usePending<CellReference>(session);
   const naming = usePending<Pick<CellReference, "sheet">>(session);
   const hasPending = contents.pending !== null || naming.pending !== null;
-  const isBusy = commands.isBusyOrUndecided();
+  const isBusy = commands.store.isBusyOrUndecided();
   const dirty = state.dirty || hasPending || isBusy;
 
   const { waitingCapabilities } = useEditorState(dirty);
   useTheme(themeGateway);
 
+  const [pendingAcceptBlocked, setPendingAcceptBlocked] = useState(false);
   const [selectionRange, setSelectionRange] = useState<SelectionRange>({
     end: "A1",
     sheet: "Sheet1",
@@ -182,6 +186,12 @@ export function SheetsApp({ gateway, session }: SheetsAppProps) {
     readonly open: boolean;
   }>({ error: null, items: [], loading: false, open: false });
   const [copying, setCopying] = useState(false);
+
+  useEffect(() => {
+    if (!hasPending) {
+      setPendingAcceptBlocked(false);
+    }
+  }, [hasPending]);
 
   const activeScope = useMemo(
     () => resolveScope(scopeMode, selectionRange),
@@ -235,21 +245,29 @@ export function SheetsApp({ gateway, session }: SheetsAppProps) {
   }, [commands, references]);
 
   const handleAccept = useCallback(() => {
-    commands.accept({ hasPendingInput: hasPending }).catch(() => undefined);
+    if (hasPending) {
+      setPendingAcceptBlocked(true);
+      return;
+    }
+    setPendingAcceptBlocked(false);
+    commands.accept().catch(() => undefined);
   }, [commands, hasPending]);
   const handleCancel = useCallback(() => {
-    commands.cancel().catch(() => undefined);
+    commands.store.cancel().catch(() => undefined);
   }, [commands]);
   const handleRetry = useCallback(() => {
-    commands.retry().catch(() => undefined);
+    commands.store.retry().catch(() => undefined);
   }, [commands]);
   const handleRerun = useCallback(() => {
     commands.rerun({ references, scope: activeScope }).catch(() => undefined);
   }, [activeScope, commands, references]);
-  const handleDiscard = useCallback(() => commands.discard(), [commands]);
-  const openPlane = useCallback(() => commands.setPlaneOpen(true), [commands]);
+  const handleDiscard = useCallback(() => commands.store.discard(), [commands]);
+  const openPlane = useCallback(
+    () => commands.store.setPlaneOpen(true),
+    [commands]
+  );
   const closePlane = useCallback(
-    () => commands.setPlaneOpen(false),
+    () => commands.store.setPlaneOpen(false),
     [commands]
   );
   const toggleOperation = useCallback(
@@ -258,12 +276,13 @@ export function SheetsApp({ gateway, session }: SheetsAppProps) {
   );
   const createCompanion = useCallback(
     (index: number) => {
-      commands.createCompanion(index).catch(() => undefined);
+      commands.store.createCompanion(index).catch(() => undefined);
     },
     [commands]
   );
   const updateCompanionName = useCallback(
-    (index: number, name: string) => commands.updateCompanionName(index, name),
+    (index: number, name: string) =>
+      commands.store.updateCompanion(index, { name }),
     [commands]
   );
   const cycleScope = useCallback(() => {
@@ -331,6 +350,8 @@ export function SheetsApp({ gateway, session }: SheetsAppProps) {
   }, [state.binding]);
 
   const acceptHandler = state.writable ? handleAccept : undefined;
+  const statusMessage =
+    hasPending && pendingAcceptBlocked ? PENDING_ACCEPT_MESSAGE : state.message;
 
   return (
     <div className="ak-workspace-shell">
@@ -346,7 +367,7 @@ export function SheetsApp({ gateway, session }: SheetsAppProps) {
             <div className="header-main">
               <h1>{state.name}</h1>
               <p id="status" role="status">
-                {state.message}
+                {statusMessage}
               </p>
             </div>
             {state.workbook ? (
