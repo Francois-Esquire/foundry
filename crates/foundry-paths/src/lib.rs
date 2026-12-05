@@ -105,6 +105,9 @@ pub fn normalize(path: &Path) -> PathBuf {
             }
         }
     }
+    if normalized.as_os_str().is_empty() && !path.as_os_str().is_empty() {
+        normalized.push(Component::CurDir);
+    }
     normalized
 }
 
@@ -197,5 +200,8 @@ mod tests {
             normalize(Path::new("../../a/../b")),
             PathBuf::from("../../b")
         );
+        assert_eq!(normalize(Path::new(".")), PathBuf::from("."));
+        assert_eq!(normalize(Path::new("a/..")), PathBuf::from("."));
+        assert_eq!(normalize(Path::new("")), PathBuf::from(""));
     }
 }
