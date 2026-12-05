@@ -1207,6 +1207,19 @@ fn destructured_exports_emit_symbols_for_all_bound_identifiers() {
         }),
         "destructured RHS must not synthesize malformed object-pattern symbol IDs: {order_evidence:?}"
     );
+    let handle_decl = facts
+        .declarations
+        .iter()
+        .find(|d| d.symbol_id == "packages/a/src/index.ts#handleOrder")
+        .expect("declaration fact for destructured default handler");
+    assert_eq!(handle_decl.initializer.as_deref(), Some("function"));
+
+    let create_decl = facts
+        .declarations
+        .iter()
+        .find(|d| d.symbol_id == "packages/a/src/index.ts#createUser")
+        .expect("declaration fact for destructured binding without default");
+    assert_eq!(create_decl.initializer.as_deref(), Some("none"));
 }
 
 #[test]
@@ -1219,6 +1232,8 @@ fn ownership_recognizes_wrapped_function_initializers_and_arrow_class_fields() {
         "export const h = (() => 3);\n",
         "export const j = (<Fn>(() => 4))!;\n",
         "export const notFn = (42 as number);\n",
+        "const opts: { destructuredFn?: Fn; plain?: number } = {};\n",
+        "export const { destructuredFn = (() => 5) as Fn, plain = 1 } = opts;\n",
         "export class Widget {\n",
         "  count = 0;\n",
         "  handleClick = () => {\n",
@@ -1267,7 +1282,7 @@ fn ownership_recognizes_wrapped_function_initializers_and_arrow_class_fields() {
         .expect("ownership declarations for index.ts")
         .declarations;
 
-    for fn_name in ["f", "g", "h", "j"] {
+    for fn_name in ["f", "g", "h", "j", "destructuredFn"] {
         assert_eq!(
             decls.get(fn_name).map(|d| d.kind.as_str()),
             Some("function-like"),
@@ -1275,6 +1290,7 @@ fn ownership_recognizes_wrapped_function_initializers_and_arrow_class_fields() {
         );
     }
     assert_eq!(decls.get("notFn").map(|d| d.kind.as_str()), Some("other"));
+    assert_eq!(decls.get("plain").map(|d| d.kind.as_str()), Some("other"));
 
     let widget = decls.get("Widget").expect("Widget class declaration");
     assert_eq!(widget.kind, "class");

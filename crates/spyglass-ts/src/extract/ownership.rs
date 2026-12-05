@@ -41,7 +41,9 @@ fn is_function_initializer(init: Node) -> bool {
 fn is_function_like(decl: Node) -> bool {
     match decl.kind() {
         SyntaxKind::FunctionDeclaration => true,
-        SyntaxKind::VariableDeclaration => is_function_initializer(decl.initializer()),
+        SyntaxKind::VariableDeclaration | SyntaxKind::BindingElement => {
+            is_function_initializer(decl.initializer())
+        }
         _ => false,
     }
 }

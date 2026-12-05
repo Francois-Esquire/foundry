@@ -108,10 +108,17 @@ fn write_canonical_json(value: &serde_json::Value, out: &mut String) {
 
 #[must_use]
 pub fn report_fingerprint(report: &SurfaceReport) -> String {
-    let value = serde_json::to_value(report).unwrap_or(serde_json::Value::Null);
-    let mut canonical = String::new();
-    write_canonical_json(&value, &mut canonical);
-    sha256_prefix16(canonical.as_bytes())
+    match serde_json::to_value(report) {
+        Ok(value) => {
+            let mut canonical = String::new();
+            write_canonical_json(&value, &mut canonical);
+            sha256_prefix16(canonical.as_bytes())
+        }
+        Err(_) => {
+            let fallback = format!("fallback:{report:?}");
+            sha256_prefix16(fallback.as_bytes())
+        }
+    }
 }
 
 fn source_of(report: &SurfaceReport) -> WorkspaceReportSource {
