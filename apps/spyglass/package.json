@@ -24,7 +24,8 @@
     "spyglass": "./dist/lib/spyglass.js"
   },
   "files": [
-    "dist",
+    "dist/lib",
+    "dist/web",
     "CHANGELOG.md"
   ],
   "scripts": {

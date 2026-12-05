@@ -14,6 +14,9 @@ export type ScanWorkerRequest =
       id: number;
       path: string;
       type: "read";
+    }
+  | {
+      type: "clear";
     };
 
 export type ScanWorkerResponse =
@@ -50,33 +53,52 @@ interface WorkerScope {
 const workerScope = globalThis as unknown as WorkerScope;
 
 let cachedModule: WebAssembly.Module | undefined;
+let modulePromise: Promise<WebAssembly.Module> | undefined;
 let activeWorkspace: SpyglassWasmWorkspace | undefined;
 
 async function ensureModule(id: number): Promise<WebAssembly.Module> {
   if (cachedModule !== undefined) {
     return cachedModule;
   }
-  workerScope.postMessage({ id, phase: "loading-wasm", type: "progress" });
-  const wasmUrl = new URL(
-    "../../../dist/wasm/spyglass_wasm.wasm",
-    import.meta.url
-  );
-  const response = await fetch(wasmUrl);
-  if (!response.ok) {
-    throw new Error(
-      `Failed to load the Spyglass WASM engine (${response.status}).`
-    );
+  if (modulePromise !== undefined) {
+    return modulePromise;
   }
-  cachedModule =
-    typeof WebAssembly.compileStreaming === "function"
-      ? await WebAssembly.compileStreaming(response.clone()).catch(async () =>
-          WebAssembly.compile(await response.arrayBuffer())
-        )
-      : await WebAssembly.compile(await response.arrayBuffer());
-  return cachedModule;
+  workerScope.postMessage({ id, phase: "loading-wasm", type: "progress" });
+  const load = (async () => {
+    const wasmUrl = new URL(
+      "../../../dist/wasm/spyglass_wasm.wasm",
+      import.meta.url
+    );
+    const response = await fetch(wasmUrl);
+    if (!response.ok) {
+      throw new Error(
+        `Failed to load the Spyglass WASM engine (${response.status}).`
+      );
+    }
+    const compiled =
+      typeof WebAssembly.compileStreaming === "function"
+        ? await WebAssembly.compileStreaming(response.clone()).catch(async () =>
+            WebAssembly.compile(await response.arrayBuffer())
+          )
+        : await WebAssembly.compile(await response.arrayBuffer());
+    cachedModule = compiled;
+    return compiled;
+  })();
+  modulePromise = load;
+  try {
+    return await load;
+  } finally {
+    if (modulePromise === load) {
+      modulePromise = undefined;
+    }
+  }
 }
 
 async function handleMessage(request: ScanWorkerRequest): Promise<void> {
+  if (request.type === "clear") {
+    activeWorkspace = undefined;
+    return;
+  }
   try {
     if (request.type === "scan") {
       const module = await ensureModule(request.id);

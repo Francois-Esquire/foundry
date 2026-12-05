@@ -1,7 +1,7 @@
 import type { DatasetTransport } from "../../lib/dataset";
+import { DatasetReplacedError } from "../../lib/dataset";
 import type {
   SpyglassSourceTreeInput,
-  SpyglassWasmWorkspace,
   SpyglassWorkspaceSummary,
 } from "../../wasm/runtime";
 import type {
@@ -50,15 +50,6 @@ function abortError(): Error {
   return error;
 }
 
-export function createWasmTransport(
-  workspace: SpyglassWasmWorkspace
-): DatasetTransport {
-  return async (path) => {
-    const raw = workspace.readFile(path);
-    return raw === undefined ? undefined : (JSON.parse(raw) as unknown);
-  };
-}
-
 interface PendingCall {
   onProgress?: (phase: string, detail?: string) => void;
   reject: (error: Error) => void;
@@ -78,6 +69,7 @@ type ScanWorkerPayload =
 export function createBrowserScanner(): BrowserScanner {
   let worker: Worker | undefined;
   let scanning = false;
+  let generation = 0;
   let controller: AbortController | undefined;
   let nextId = 0;
   const pending = new Map<number, PendingCall>();
@@ -90,6 +82,7 @@ export function createBrowserScanner(): BrowserScanner {
   };
 
   const dropWorker = (error: Error) => {
+    generation += 1;
     if (worker !== undefined) {
       worker.terminate();
       worker = undefined;
@@ -169,7 +162,11 @@ export function createBrowserScanner(): BrowserScanner {
     if (scanning) {
       dropWorker(reason);
     } else {
-      rejectAllPending(reason);
+      generation += 1;
+      rejectAllPending(new DatasetReplacedError());
+      if (worker !== undefined) {
+        worker.postMessage({ type: "clear" } satisfies ScanWorkerRequest);
+      }
     }
   };
 
@@ -179,6 +176,7 @@ export function createBrowserScanner(): BrowserScanner {
   ) => {
     const parsed = parseGitHubRepositoryInput(input);
     reset();
+    const scanGeneration = generation;
     const localController = new AbortController();
     controller = localController;
     const signal =
@@ -229,8 +227,12 @@ export function createBrowserScanner(): BrowserScanner {
       );
       signal.throwIfAborted();
 
-      const transport: DatasetTransport = (path) =>
-        callWorker<unknown>({ path, type: "read" });
+      const transport: DatasetTransport = (path) => {
+        if (generation !== scanGeneration || worker === undefined) {
+          return Promise.reject(new DatasetReplacedError());
+        }
+        return callWorker<unknown>({ path, type: "read" });
+      };
 
       return {
         acquisitionTiming: loaded.timing,
@@ -253,5 +255,8 @@ export function createBrowserScanner(): BrowserScanner {
     }
   };
 
-  return { reset, scanGitHubRepository };
+  return {
+    reset,
+    scanGitHubRepository,
+  };
 }

@@ -234,7 +234,7 @@ function rateLimited(
   }
   return new RepositoryAcquisitionError(
     "rate-limited",
-    `${host} refused the request with a rate limit (without credentials GitHub allows 60 API requests an hour per network address, and a scan makes 3); ${when}.`,
+    `${host} refused the request with a rate limit (without credentials GitHub allows 60 API requests an hour per network address, and a scan typically makes 3); ${when}.`,
     { ...(resetAt !== undefined && { resetAt }), status }
   );
 }
@@ -258,6 +258,36 @@ const malformed = (what: string, cause?: unknown) =>
     cause === undefined ? undefined : { cause }
   );
 
+async function fetchFromOrigin(
+  origin: string,
+  host: string,
+  url: string,
+  what: string,
+  context: Context,
+  headers?: Record<string, string>
+): Promise<Response> {
+  let response: Response;
+  try {
+    response = await context.fetch(url, {
+      credentials: "omit",
+      ...(headers !== undefined && { headers }),
+      referrerPolicy: "no-referrer",
+      ...(context.signal !== undefined && { signal: context.signal }),
+    });
+  } catch (error) {
+    context.signal?.throwIfAborted();
+    throw networkFailure(host, what, error);
+  }
+  if (response.url !== "" && new URL(response.url).origin !== origin) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new RepositoryAcquisitionError(
+      "unexpected-origin",
+      `${what} was redirected away from ${host}; it was not read.`
+    );
+  }
+  return response;
+}
+
 async function apiRequest(
   path: string,
   accept: string,
@@ -265,25 +295,14 @@ async function apiRequest(
   context: Context,
   missing: readonly number[] = [404]
 ): Promise<Response | undefined> {
-  let response: Response;
-  try {
-    response = await context.fetch(`${API}${path}`, {
-      credentials: "omit",
-      headers: { accept },
-      referrerPolicy: "no-referrer",
-      ...(context.signal !== undefined && { signal: context.signal }),
-    });
-  } catch (error) {
-    context.signal?.throwIfAborted();
-    throw networkFailure("api.github.com", what, error);
-  }
-  if (response.url !== "" && new URL(response.url).origin !== API) {
-    await response.body?.cancel().catch(() => undefined);
-    throw new RepositoryAcquisitionError(
-      "unexpected-origin",
-      `${what} was redirected away from api.github.com; it was not read.`
-    );
-  }
+  const response = await fetchFromOrigin(
+    API,
+    "api.github.com",
+    `${API}${path}`,
+    what,
+    context,
+    { accept }
+  );
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined);
     const { status } = response;
@@ -684,27 +703,13 @@ async function download(
 ): Promise<Downloaded> {
   const path = scope === null ? file.path : `${scope}/${file.path}`;
   const what = `${JSON.stringify(path)} at ${resolved.sha}`;
-  let response: Response;
-  try {
-    response = await context.fetch(
-      `${RAW}/${resolved.owner}/${resolved.repo}/${resolved.sha}/${encodedPath(path)}`,
-      {
-        credentials: "omit",
-        referrerPolicy: "no-referrer",
-        ...(context.signal !== undefined && { signal: context.signal }),
-      }
-    );
-  } catch (error) {
-    context.signal?.throwIfAborted();
-    throw networkFailure("raw.githubusercontent.com", what, error);
-  }
-  if (response.url !== "" && new URL(response.url).origin !== RAW) {
-    await response.body?.cancel().catch(() => undefined);
-    throw new RepositoryAcquisitionError(
-      "unexpected-origin",
-      `${what} was redirected away from raw.githubusercontent.com; it was not read.`
-    );
-  }
+  const response = await fetchFromOrigin(
+    RAW,
+    "raw.githubusercontent.com",
+    `${RAW}/${resolved.owner}/${resolved.repo}/${resolved.sha}/${encodedPath(path)}`,
+    what,
+    context
+  );
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined);
     const { status } = response;
@@ -728,7 +733,7 @@ async function download(
   if (
     bytes === undefined ||
     bytes.byteLength !== file.size ||
-    gitBlobSha(bytes) !== file.sha
+    (await gitBlobSha(bytes)) !== file.sha
   ) {
     throw new RepositoryAcquisitionError(
       "integrity",

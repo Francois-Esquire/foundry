@@ -1,4 +1,11 @@
-import { gitBlobSha } from "../../../src/web/scan/sha1";
+import { createHash } from "node:crypto";
+
+function gitBlobShaSync(bytes: Uint8Array): string {
+  return createHash("sha1")
+    .update(`blob ${bytes.byteLength}\0`)
+    .update(bytes)
+    .digest("hex");
+}
 
 export type FakeEntry =
   | string
@@ -29,7 +36,7 @@ const bytesOf = (entry: string | Uint8Array) =>
   typeof entry === "string" ? encoder.encode(entry) : entry;
 
 export function fakeSha(seed: string): string {
-  return gitBlobSha(encoder.encode(`fake:${seed}`));
+  return gitBlobShaSync(encoder.encode(`fake:${seed}`));
 }
 
 interface Listed {
@@ -58,7 +65,7 @@ function listing(files: Record<string, FakeEntry>, commit: string): Listed[] {
       entries.set(path, {
         mode: "100644",
         path,
-        sha: gitBlobSha(bytes),
+        sha: gitBlobShaSync(bytes),
         size: bytes.byteLength,
         type: "blob",
       });
@@ -67,7 +74,7 @@ function listing(files: Record<string, FakeEntry>, commit: string): Listed[] {
       entries.set(path, {
         mode: "120000",
         path,
-        sha: gitBlobSha(bytes),
+        sha: gitBlobShaSync(bytes),
         size: bytes.byteLength,
         type: "blob",
       });

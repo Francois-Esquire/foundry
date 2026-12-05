@@ -54,7 +54,8 @@ async function declare(): Promise<void> {
   });
 }
 
-rmSync(dist, { force: true, recursive: true });
+rmSync(outdir, { force: true, recursive: true });
+rmSync(resolve(dist, "web"), { force: true, recursive: true });
 await bundle();
 await declare();
 await build({ configFile: resolve(root, "vite.config.ts") });

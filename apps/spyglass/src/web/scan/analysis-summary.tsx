@@ -57,7 +57,7 @@ export function AnalysisSummary({ summary }: { summary: BrowserScanSummary }) {
         <dt>Repository</dt>
         <dd>
           <a
-            href={`https://github.com/${slug}/tree/${commit}${repository.scope === null ? "" : `/${repository.scope}`}`}
+            href={`https://github.com/${slug}/tree/${commit}${repository.scope === null ? "" : `/${repository.scope.split("/").map(encodeURIComponent).join("/")}`}`}
             rel="noreferrer"
             target="_blank"
           >

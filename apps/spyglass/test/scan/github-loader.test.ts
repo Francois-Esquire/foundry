@@ -652,11 +652,11 @@ describe("loadGitHubRepository: downloads", () => {
     expect(most).toBe(2);
   });
 
-  it("matches Git's own blob framing", () => {
-    expect(gitBlobSha(new TextEncoder().encode("hello\n"))).toBe(
+  it("matches Git's own blob framing", async () => {
+    expect(await gitBlobSha(new TextEncoder().encode("hello\n"))).toBe(
       "ce013625030ba8dba906f756967f9e9ca394464a"
     );
-    expect(gitBlobSha(new Uint8Array())).toBe(
+    expect(await gitBlobSha(new Uint8Array())).toBe(
       "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
     );
   });

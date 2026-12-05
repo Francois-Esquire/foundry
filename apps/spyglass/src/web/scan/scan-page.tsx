@@ -15,7 +15,7 @@ import {
 import { afterFirstFrame } from "../timings";
 import Spyglass from "../ui/spyglass-view";
 import { AnalysisSummary, gapLine } from "./analysis-summary";
-import type { RepositoryAcquisitionError } from "./github-loader";
+import { RepositoryAcquisitionError } from "./github-loader";
 import {
   parseGitHubRepositoryInput,
   RepositoryInputError,
@@ -119,8 +119,8 @@ function describeFailure(error: unknown): {
       title: "That repository URL is not supported",
     };
   }
-  if (error instanceof Error && error.name === "RepositoryAcquisitionError") {
-    const { code, message } = error as RepositoryAcquisitionError;
+  if (error instanceof RepositoryAcquisitionError) {
+    const { code, message } = error;
     const titles: Partial<Record<RepositoryAcquisitionError["code"], string>> =
       {
         "limit-exceeded": "The repository is over this page's limits",
@@ -461,9 +461,9 @@ export function ScanPage() {
       </div>
       <p className="spyglass-scan-note">
         Without signing in, GitHub allows 60 API requests an hour from your
-        network address; each scan uses 3, and file downloads use GitHub's raw
-        file host. Limits: up to 5,000 analysis files, 50 MB in total, 1 MB a
-        file.
+        network address; each scan typically uses 3, and file downloads use
+        GitHub's raw file host. Limits: up to 5,000 analysis files, 50 MB in
+        total, 1 MB a file.
       </p>
     </main>
   );
