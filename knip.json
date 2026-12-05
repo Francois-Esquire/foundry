@@ -86,6 +86,9 @@
     },
     "modules/documents": {
       "entry": ["src/program.ts", "src/view.tsx", "src/workflows.ts"]
+    },
+    "modules/sheets": {
+      "entry": ["src/program.ts", "src/view.tsx"]
     }
   }
 }

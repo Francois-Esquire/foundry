@@ -1,0 +1,111 @@
+{
+  "format": "foundry.module-manifest/1",
+  "capabilities": [
+    {
+      "alias": "binding",
+      "capability": "works.editors.binding",
+      "reason": "Opens the workbook you chose",
+      "required": true,
+      "version": 1
+    },
+    {
+      "alias": "read",
+      "capability": "works.artifacts.read",
+      "reason": "Reads the workbook it opened",
+      "required": true,
+      "version": 1
+    },
+    {
+      "alias": "save",
+      "capability": "works.artifacts.save",
+      "reason": "Saves your edits to that workbook",
+      "required": true,
+      "version": 1
+    },
+    {
+      "alias": "watch",
+      "capability": "works.artifacts.watch",
+      "reason": "Shows when the workbook is saved elsewhere",
+      "required": true,
+      "version": 1
+    },
+    {
+      "alias": "create",
+      "capability": "works.artifacts.create",
+      "constraints": {
+        "maxBytes": 1000000,
+        "mimeTypes": ["application/vnd.foundry.workbook+json", "text/markdown"]
+      },
+      "reason": "Creates new workbooks and companion Markdown audit reports you approve",
+      "version": 1
+    },
+    {
+      "alias": "files",
+      "capability": "works.artifacts.list",
+      "constraints": {
+        "types": ["application/vnd.foundry.workbook+json", "text/markdown"]
+      },
+      "reason": "Lists workbooks and Markdown artifacts you can choose as references",
+      "required": false,
+      "version": 1
+    },
+    {
+      "alias": "ai-stream",
+      "capability": "works.ai.stream",
+      "constraints": {
+        "maxTokensPerRequest": 32768,
+        "maxTokensPerSession": 400000
+      },
+      "reason": "Streams inline formula and range edits for your selected cells",
+      "required": false,
+      "version": 1
+    },
+    {
+      "alias": "agent-run",
+      "capability": "works.agents.run",
+      "constraints": {
+        "allowedCapabilities": [],
+        "maxSteps": 8,
+        "maxTokensPerRequest": 32768,
+        "maxTokensPerSession": 400000
+      },
+      "reason": "Runs sweeping workbook updates, summary tabs, and formula audits",
+      "required": false,
+      "version": 1
+    },
+    {
+      "alias": "agent-stream",
+      "capability": "works.agents.stream",
+      "reason": "Follows live progress for agent commands you start",
+      "required": false,
+      "version": 1
+    },
+    {
+      "alias": "agent-cancel",
+      "capability": "works.agents.cancel",
+      "reason": "Stops agent commands when you press Stop",
+      "required": false,
+      "version": 1
+    },
+    {
+      "alias": "theme",
+      "capability": "works.desktop.theme",
+      "reason": "Matches the Sheets editor to Works light or dark appearance",
+      "required": true,
+      "version": 1
+    }
+  ],
+  "compatibility": { "gateway": "1", "runtime": "bun@1" },
+  "editors": [
+    {
+      "mimeTypes": ["application/vnd.foundry.workbook+json"],
+      "mode": "write",
+      "view": "editor"
+    }
+  ],
+  "persistence": { "files": "none" },
+  "program": { "entry": "outputs/program.js" },
+  "views": {
+    "editor": { "path": "/", "title": "Sheets" }
+  }
+}
