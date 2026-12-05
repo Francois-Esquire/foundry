@@ -1,12 +1,12 @@
-import { describe, expect, it } from "vitest";
 import {
   type CommandBuildResult,
   type CommandSubmitRequest,
   createCommandStore,
   type ProposalBase,
-} from "../command/index";
-import { createArtifactEntryClient } from "../draft/index";
-import { GatewayRelayError } from "../view/gateway";
+} from "@foundry/agentic-kit/command";
+import { createArtifactEntryClient } from "@foundry/agentic-kit/draft";
+import { GatewayRelayError } from "@foundry/agentic-kit/view";
+import { describe, expect, it } from "vitest";
 import { createDeferred, createFakeGateway } from "./helpers/gateway";
 
 const baseSnapshot: ProposalBase = {
@@ -393,5 +393,48 @@ describe("CommandStore cancellation and concurrency regressions", () => {
       store.getSnapshot().error?.code,
       "late buildProposal rejection never overwrites cancelled error"
     ).toBe("cancelled");
+  });
+  it("preserves unexpected builder errors and keeps declared validation failures distinct", async () => {
+    const fake = createFakeGateway();
+    const store = createCommandStore<string>({ gateway: fake.client });
+    const cause = new Error("Gateway unavailable", {
+      cause: new Error("Offline"),
+    });
+    const request: CommandSubmitRequest<string> = {
+      base: baseSnapshot,
+      buildProposal: () => {
+        throw cause;
+      },
+      prompt: "Rewrite",
+      transport: { input: { prompt: "Rewrite" }, kind: "inline" },
+    };
+    const stream = fake.queueAiStream();
+    stream.push({ text: "result", type: "finish" });
+    stream.complete();
+    await store.submit(request);
+    expect(store.getSnapshot().error).toMatchObject({
+      cause,
+      code: "proposal-failed",
+    });
+    expect(store.getSnapshot().error?.cause).toBe(cause);
+    await store.rerun(() => {
+      throw cause;
+    });
+    expect(store.getSnapshot().error).toMatchObject({
+      cause,
+      code: "preparation-failed",
+    });
+    const invalid = fake.queueAiStream();
+    invalid.push({ text: "invalid", type: "finish" });
+    invalid.complete();
+    await store.submit({
+      ...request,
+      buildProposal: () => ({
+        code: "invalid-proposal",
+        kind: "failed",
+        message: "Invalid edit",
+      }),
+    });
+    expect(store.getSnapshot().error?.code).toBe("invalid-proposal");
   });
 });

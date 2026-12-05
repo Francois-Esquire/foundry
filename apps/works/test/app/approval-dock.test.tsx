@@ -196,6 +196,17 @@ describe("ApprovalDock and host waiting notice", () => {
       }),
     });
 
+    const nextDocsPending = await host.modules.authorization.request({
+      holder: { kind: "exact", principal: docsPrincipal },
+      reason: "Read document selection",
+      requestedBy: docsPrincipal,
+      scope: moduleCapabilityScope({
+        capability: "works.desktop.clipboard.read",
+        constraintsDigest: "digest-docs-next",
+        version: 1,
+      }),
+    });
+
     const dock = await screen.findByTestId("approval-dock");
     const dockRegion = within(dock).getByRole("region", {
       name: "Capability approval request",
@@ -244,7 +255,7 @@ describe("ApprovalDock and host waiting notice", () => {
         waitingNotices,
         "iframe receives foundry.approvals/waiting notice"
       ).toContainEqual({
-        capabilities: ["works.agents.run"],
+        capabilities: ["works.agents.run", "works.desktop.clipboard.read"],
         type: "foundry.approvals/waiting",
         version: 1,
       });
@@ -316,8 +327,27 @@ describe("ApprovalDock and host waiting notice", () => {
     fireEvent.click(allowOnceButton);
 
     await waitFor(() => {
+      expect(within(dock).getByText("Read document selection")).toBeDefined();
+    });
+    const nextRegion = within(dock).getByRole("region", {
+      name: "Capability approval request",
+    });
+    await waitFor(() => {
+      expect(document.activeElement, "next queued card receives focus").toBe(
+        nextRegion
+      );
+    });
+    act(() => {
+      vi.advanceTimersByTime(APPROVAL_ARM_DELAY_MS);
+    });
+    fireEvent.pointerMove(nextRegion);
+    fireEvent.click(within(nextRegion).getByRole("button", { name: "Deny" }));
+    await waitFor(() => {
       expect(screen.queryByTestId("approval-dock")).toBeNull();
     });
+    expect(
+      (await host.modules.authorization.getGrant(nextDocsPending.id))?.state
+    ).toBe("denied");
     expect(
       await host.modules.authorization.getGrant(docsPending.id),
       "docs grant approved once"

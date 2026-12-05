@@ -4,8 +4,8 @@ import type {
   CreatedArtifact,
   SaveAnswer,
   WatchEvent,
-} from "../../draft/index";
-import type { RelayEvent } from "../../program/relay";
+} from "@foundry/agentic-kit/draft";
+import type { RelayEvent } from "@foundry/agentic-kit/program";
 import {
   type AgentCancelInput,
   type AgentCancelResult,
@@ -17,7 +17,7 @@ import {
   GatewayRelayError,
   type ModuleGatewayClient,
   type ThemeSnapshot,
-} from "../../view/gateway";
+} from "@foundry/agentic-kit/view";
 
 export interface Deferred<T> {
   readonly promise: Promise<T>;

@@ -1,5 +1,3 @@
-import { describe, expect, it } from "vitest";
-import { z } from "zod";
 import {
   type CommandBuildResult,
   type CompanionArtifactDraft,
@@ -7,9 +5,11 @@ import {
   isActiveCommandStatus,
   type ProposalBase,
   parseEditScript,
-} from "../command/index";
-import { createArtifactEntryClient } from "../draft/index";
-import { GatewayRelayError } from "../view/gateway";
+} from "@foundry/agentic-kit/command";
+import { createArtifactEntryClient } from "@foundry/agentic-kit/draft";
+import { GatewayRelayError } from "@foundry/agentic-kit/view";
+import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { createFakeGateway } from "./helpers/gateway";
 
 const sampleEditSchema = z.strictObject({

@@ -24,13 +24,19 @@ export function ApprovalDock({ moduleId }: { readonly moduleId: string }) {
     }
     const currentFocus = document.activeElement;
     const previous = currentFocus instanceof HTMLElement ? currentFocus : null;
-    dockRef.current?.focus();
     return () => {
       if (previous?.isConnected) {
         previous.focus();
       }
     };
   }, [hasActive]);
+
+  const activeGrantId = active?.grantId;
+  useEffect(() => {
+    if (activeGrantId) {
+      dockRef.current?.focus();
+    }
+  }, [activeGrantId]);
 
   if (!(approvals && active)) {
     return null;

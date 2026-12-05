@@ -1,17 +1,17 @@
-import { describe, expect, it } from "vitest";
 import {
   createModuleRelay,
   type GatewayClient,
   type ProgramGateway,
   type RelayAnswer,
   type RelayEvent,
-} from "../program/relay";
+} from "@foundry/agentic-kit/program";
 import {
   createModuleGatewayClient,
   type FetchLike,
   GatewayRelayError,
   serverSentEvents,
-} from "../view/index";
+} from "@foundry/agentic-kit/view";
+import { describe, expect, it } from "vitest";
 import { createDeferred } from "./helpers/gateway";
 
 function createTestRelay(client: GatewayClient | undefined) {

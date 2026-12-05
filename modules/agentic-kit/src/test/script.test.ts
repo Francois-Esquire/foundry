@@ -1,6 +1,9 @@
+import {
+  extractLiveNarration,
+  parseEditScript,
+} from "@foundry/agentic-kit/command";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { extractLiveNarration, parseEditScript } from "../command/index";
 
 const sampleEditSchema = z.strictObject({
   block: z.string().min(1),

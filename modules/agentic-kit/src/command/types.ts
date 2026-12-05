@@ -74,6 +74,7 @@ export interface CommandStepRecord {
 }
 
 export interface CommandError {
+  readonly cause?: unknown;
   readonly code: string;
   readonly message: string;
 }

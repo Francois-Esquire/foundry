@@ -184,7 +184,8 @@ export function invalidProposalPatch<TProposal>(
 ): Partial<CommandState<TProposal>> {
   return {
     error: {
-      code: "invalid-proposal",
+      cause: error,
+      code: "proposal-failed",
       message:
         error instanceof Error ? error.message : "Failed to validate proposal",
     },
