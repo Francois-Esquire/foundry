@@ -1,4 +1,5 @@
 ---
+import Arrow from "../components/arrow.astro";
 import SiteLayout from "../layouts/site-layout.astro";
 import { site } from "../site";
 ---
@@ -15,7 +16,7 @@ import { site } from "../site";
         codebase cartography in the open. Both projects live in the same
         MIT-licensed repository and share libraries and lessons directly.
       </p>
-      <a class="button" href={`${site.docs}research/`}>Read the Research docs</a>
+      <a class="button" href={`${site.docs}research`}>Read the Research docs <Arrow /></a>
     </header>
 
     <section>
@@ -33,11 +34,10 @@ import { site } from "../site";
           <em>Status:</em> Private research project in the repository (core Phase
           1 harness landed on <code>main</code>; not published to npm).
         </p>
-        <p>
-          <a class="text-link" href={`${site.docs}research/works/`}>Read the Works docs →</a>
-          {" · "}
-          <a class="text-link" href={`${site.repository}/tree/main/apps/works`}>Browse source →</a>
-        </p>
+        <div class="product-page-links">
+          <a class="text-link" href={`${site.docs}research/works`}>Read the Works docs <Arrow /></a>
+          <a class="text-link" href={`${site.repository}/tree/main/apps/works`}>Browse source <Arrow /></a>
+        </div>
       </div>
     </section>
 
@@ -56,11 +56,10 @@ import { site } from "../site";
           <em>Status:</em> Research / Alpha, published on npm as{" "}
           <code>@foundry.sh/spyglass</code>.
         </p>
-        <p>
-          <a class="text-link" href={`${site.docs}research/spyglass/`}>Read the Spyglass docs →</a>
-          {" · "}
-          <a class="text-link" href={`${site.docs}research/spyglass/examples/`}>Explore live map of Foundry →</a>
-        </p>
+        <div class="product-page-links">
+          <a class="text-link" href={`${site.docs}research/spyglass`}>Read the Spyglass docs <Arrow /></a>
+          <a class="text-link" href={`${site.docs}research/spyglass/examples`}>Explore live map of Foundry <Arrow /></a>
+        </div>
       </div>
     </section>
 
@@ -74,7 +73,7 @@ import { site } from "../site";
           Marbles execution engine; Spyglass sharpens how Foundry models
           workspaces, dependency graphs, and architectural boundaries.
         </p>
-        <a class="text-link" href="/tools/">See Marbles and the shared libraries →</a>
+        <a class="text-link" href="/tools/">See Marbles and the shared libraries <Arrow /></a>
       </div>
     </section>
   </article>

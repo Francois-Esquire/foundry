@@ -41,8 +41,8 @@ Foundry is an MIT-licensed, local-first collection of TypeScript tools, shared l
 
 ## Research Projects
 
-- [Works](${site.docs}research/works/): Local Electron desktop harness and control plane for authoring, governing, and running sandboxed micro-app Modules.
-- [Spyglass](${site.docs}research/spyglass/): Workspace analysis CLI (\`@foundry.sh/spyglass\`), library, Rust core, and interactive codebase map viewer.
+- [Works](${site.docs}research/works): Local Electron desktop harness and control plane for authoring, governing, and running sandboxed micro-app Modules.
+- [Spyglass](${site.docs}research/spyglass): Workspace analysis CLI (\`@foundry.sh/spyglass\`), library, Rust core, and interactive codebase map viewer.
 
 ## Highlighted Libraries
 

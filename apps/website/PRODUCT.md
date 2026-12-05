@@ -9,7 +9,7 @@ web
 ## Stack
 
 Static Astro site in `apps/website`, integrated with Bun and Turborepo, with selective React islands (`@astrojs/react`).
-All page copy and structure are server-rendered into static HTML. Interactive WebGPU illustrations (`KiteHero` in `src/components/kite-hero.tsx` backed by `src/gpu/kite/`, and `PondFooter` in `src/components/pond-footer.tsx` backed by `src/gpu/pond/`, built with `vgpu` and `@vgpu/wgsl`) mount as client islands and gracefully unmount or hide their canvas when WebGPU is unavailable. The homepage code panel renders via `@pierre/diffs/react` (`src/components/marbles-snippet.tsx`).
+All page copy, navigation, and the homepage Marbles code panel (`src/components/marbles-snippet.astro`, using Astro's built-in `<Code>` component) are server-rendered into static HTML. Interactive WebGPU illustrations (`KiteHero` in `src/components/kite-hero.tsx` backed by `src/gpu/kite/`, and `PondFooter` in `src/components/pond-footer.tsx` backed by `src/gpu/pond/`, built with `vgpu` and `@vgpu/wgsl`) mount as client islands, mark their `<canvas>` `aria-hidden="true"` until ready, and gracefully unmount or hide their canvas when WebGPU is unavailable.
 
 Legacy reference files (`src/components/ascii-sculpture.tsx`, `src/components/ascii-scene.tsx`, `src/components/ascii-fallback.ts`, `src/examples/marbles-assess.ts.txt`, and `src/examples/marbles-walkthrough.ts`) remain in source for reference and are not mounted on any route.
 
@@ -24,31 +24,31 @@ One level owns the expressive display treatment: the hero headline. Product and 
 
 ### Homepage (`/`, `src/pages/index.astro`)
 
-The homepage spotlights **Marbles** and the six exploded libraries behind it:
+The homepage spotlights **Marbles** and six core exploded libraries behind it:
 
-- **Hero stage (`KiteHero` + hero copy):** Eyebrow `"Local · Open source · MIT"`, headline `"Tools that come apart. On purpose."`, supporting copy `"Foundry builds Marbles and the local, open-source TypeScript libraries that power it."` set in body type, and primary CTA `"Explore Marbles"` linking to `#marbles`.
-- **Marbles fold (`#marbles`):** Product label `"Marbles"`, headline `"Agentic infrastructure, unpacked."`, short description (`"Write workflows in TypeScript, give agents a workspace, and decide what happens next."`), and links to `/marbles/` and the Marbles docs.
-- **Marbles snippet fold (`"A workflow in six lines"`):** `<MarblesSnippet client:visible />` renders a six-line `.foundry/marbles/assess.ts` workflow snippet via `@pierre/diffs/react` (an `agent`, a `step` returning `report.artifact(...)`, and a `monitor` polling `incidents.md`). Do not replace real code with an invented diagram or timeline.
-- **Libraries section (`#libraries`):** Label `"Libraries"`, headline `"And the parts that power it."`, a two-column table (`Package` | `What it is`) linking to `packages/<name>` on GitHub, paired with the unnumbered isometric SVG `<ExplodedStack />` (`src/components/exploded-stack.astro`) showing Marbles pulled apart into the six shared libraries it imports: `@foundry/workflows`, `@foundry/agents`, `@foundry/models`, `@foundry/workspaces`, `@foundry/artifacts`, and `@foundry/sandbox`. Keep `<ExplodedStack />` and `src/site.ts` true to the real package graph; update them if Marbles' dependencies change. Parts are not numbered.
+- **Hero stage (`KiteHero` + hero copy):** Eyebrow `"Local · Open source · MIT"`, headline `"Tools that come apart. On purpose."`, supporting copy `"Foundry builds Marbles and the local, open-source TypeScript libraries that power it."` set in body type, and primary CTA `"See Marbles"` linking to `#marbles`.
+- **Marbles fold (`#marbles`):** Product label `"Marbles"`, headline `"Agentic infrastructure, unpacked."`, short description (`"Write workflows in TypeScript, give agents a workspace, and decide what happens next."`), and links to `/marbles/` (`"Explore Marbles"`) and the Marbles docs.
+- **Marbles snippet fold (`"An automation in ten lines"`):** `<MarblesSnippet />` (`src/components/marbles-snippet.astro`) statically server-renders a ten-line exported `.foundry/marbles/assess.ts` module using the current ambient Marbles API (`artifact`, `agent`, `step`, `triage.generate`, `feed.artifact`, and `monitor`). Do not replace real code with an invented diagram or timeline.
+- **Libraries section (`#libraries`):** Label `"Libraries"`, headline `"And the parts that power it."`, framing that Marbles bundles 14 MIT-licensed TypeScript packages in the repository with six core libraries highlighted in a two-column table (`Package` | `What it is`) linking to `packages/<name>` on GitHub, paired with the unnumbered isometric SVG `<ExplodedStack />` (`src/components/exploded-stack.astro`, importing `libraries` from `src/site.ts`) showing Marbles pulled apart into `@foundry/workflows`, `@foundry/agents`, `@foundry/models`, `@foundry/workspaces`, `@foundry/artifacts`, and `@foundry/sandbox`. Keep `<ExplodedStack />` and `src/site.ts` true to the real package graph; update them if Marbles' dependencies change. Parts are not numbered.
 - **About Foundry (`#about`):** `"Nothing leaves your machine unless you say so."` with the repository facts (runs on your machine, keeps state on disk, MIT licensed, built from libraries readable in the same repository) and a link to GitHub.
-- **Closing section & footer:** `"Pick a tool. Take it apart."` pointing to the documentation site, followed by `<PondFooter client:visible />` in `src/layouts/site-layout.astro`.
+- **Closing section & footer:** `"Pick a tool. Take it apart."` noting both `@foundry.sh/marbles` on npm and running from a checkout, pointing to the documentation site, followed by `<PondFooter client:visible />` in `src/layouts/site-layout.astro` with links to `Marbles`, `Tools`, `Research`, `Documentation`, and `GitHub`.
 
 ### Dedicated pages and machine-readable endpoints
 
-Top navigation (`src/site.ts`, `src/layouts/site-layout.astro`) links to `Tools` (`/tools/`), `Research` (`/research/`), `Docs`, and `GitHub`.
+Top navigation (`src/site.ts`, `src/layouts/site-layout.astro`) links to `Tools` (`/tools/`), `Research` (`/research/`), `Docs`, and `GitHub` with `aria-current="page"` on active routes.
 
-- **`/marbles/` (`src/pages/marbles.astro`):** Dedicated Marbles page (`"Make work you can inspect and change."`) covering tasks and observers, composing steps and workflows, the Software Factory guide, and running via CLI, Bun embedding, or MCP, routing into the Blume docs.
-- **`/tools/` (`src/pages/tools.astro`):** Tools overview (`"One tool, built from readable parts."`) pairing Marbles with the table of the six highlighted `@foundry/*` libraries.
+- **`/marbles/` (`src/pages/marbles.astro`):** Dedicated Marbles page (`"Make work you can inspect and change."`) covering tasks and observers, composing steps and workflows, the Software Factory guide, and running via CLI, Bun embedding, or MCP, routing into the canonical Blume docs URLs.
+- **`/tools/` (`src/pages/tools.astro`):** Tools overview (`"One tool, built from readable parts."`) pairing Marbles with the table of six core `@foundry/*` libraries alongside a link to all 15 private workspace packages in `packages/`.
 - **`/research/` (`src/pages/research.astro`):** Foundry Research (`"Explorations built on the same parts."`) showcasing:
   - **Works** — `"Make something. Make the tool fit."` Local Electron desktop harness and headless control plane for authoring, governing, and running sandboxed micro-app Modules (including early Documents and Sheets modules) with encrypted vault separation and live revocable permits via `@foundry/authorization`. Explicitly labeled as a private research project in the repository (core Phase 1 harness landed on `main`; not published to npm).
   - **Spyglass** — `"Get the lay of your code."` Read-only TypeScript workspace analyzer saving structural and Git-evolution datasets outside the repository, with a local browser codebase map and a Rust extraction and analysis core (`crates/spyglass-*`). Explicitly labeled as Research / Alpha, published on npm as `@foundry.sh/spyglass`, with links to the Spyglass docs and the live map of Foundry.
   - **Shared foundation** — explains how Works and Spyglass exercise the same libraries and links back to `/tools/`.
-- **`/404` (`src/pages/404.astro`):** `noindex` not-found page linking home and to the docs.
+- **`/404` (`src/pages/404.astro`):** `noindex` not-found page (`"Page not found — Foundry"`) omitting canonical, Open Graph, Twitter, and JSON-LD tags, linking home and to the docs.
 - **Discovery endpoints:**
   - `/llms.txt` (`src/pages/llms.txt.ts`), linked from `<link rel="describedby" href="/llms.txt" type="text/plain" />` in `site-layout.astro` alongside the docs site's `agent-readability.json`.
   - `/robots.txt` (`src/pages/robots.txt.ts`), declaring `Allow: /`, `Content-Signal: search=yes, ai-input=yes, ai-train=yes`, and the sitemap URL.
   - `/sitemap.xml` (`src/pages/sitemap.xml.ts`), listing `/`, `/marbles/`, `/tools/`, and `/research/`.
-  - JSON-LD structured data in `site-layout.astro` (`Organization`, `WebSite`, `WebPage`, plus `SoftwareApplication` for `Foundry Marbles` on `/` and `/marbles/`).
+  - JSON-LD structured data in `site-layout.astro` (`Organization`, `WebSite`, `WebPage`, plus `SoftwareApplication` for `Foundry Marbles` linked via `mainEntity` on `/` and `/marbles/`, with `operatingSystem: "macOS, Linux"` and `softwareRequirements: "Node.js 22.18+ or Bun 1.3.14+"`).
 
 ### Editorial guardrails
 
@@ -57,7 +57,7 @@ Top navigation (`src/site.ts`, `src/layouts/site-layout.astro`) links to `Tools`
 
 ## Capabilities and constraints
 
-Documentation lives in `apps/documentation/`, is built by Blume, and is deployed separately to `https://francois-esquire.github.io/foundry/` by the Deploy documentation workflow.
+Documentation lives in `apps/documentation/`, is built by Blume, and is deployed separately to `https://francois-esquire.github.io/foundry/` by the Deploy documentation workflow. Non-root Blume documentation URLs use no trailing slash.
 
 The user connected this app to Vercel: pushes deploy to `foundry.sh`. Changes to this website therefore become public through the configured Git deployment.
 

@@ -57,7 +57,11 @@ export function PondFooter({ docsHref, repositoryHref }: PondFooterProps) {
   return (
     <footer className="site-footer" data-pond={status}>
       {status !== "unsupported" && (
-        <canvas className="pond-footer-canvas" ref={setCanvas} />
+        <canvas
+          aria-hidden={status === "ready" ? undefined : true}
+          className="pond-footer-canvas"
+          ref={setCanvas}
+        />
       )}
       <div className="site-footer-bar wrap">
         <a aria-label="Foundry home" className="wordmark" href="/">
@@ -65,6 +69,9 @@ export function PondFooter({ docsHref, repositoryHref }: PondFooterProps) {
         </a>
         <p>Local, open-source tools. MIT licensed.</p>
         <nav aria-label="Footer navigation">
+          <a href="/marbles/">Marbles</a>
+          <a href="/tools/">Tools</a>
+          <a href="/research/">Research</a>
           <a href={docsHref}>Documentation</a>
           <a href={repositoryHref}>GitHub</a>
         </nav>

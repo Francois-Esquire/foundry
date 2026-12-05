@@ -52,6 +52,9 @@ const graph: Record<string, unknown>[] = [
     description,
     image: ogImageUrl,
     isPartOf: { "@id": `${origin}/#website` },
+    ...(isMarblesSurface
+      ? { mainEntity: { "@id": `${origin}/#marbles` } }
+      : {}),
     name: title,
     publisher: { "@id": `${origin}/#organization` },
     url: canonical.href,
@@ -73,13 +76,14 @@ if (isMarblesSurface) {
       price: "0",
       priceCurrency: "USD",
     },
-    operatingSystem: "Node.js 22.18+, Bun 1.4.5+",
+    operatingSystem: "macOS, Linux",
     publisher: { "@id": `${origin}/#organization` },
     sameAs: [
       "https://www.npmjs.com/package/@foundry.sh/marbles",
       site.repository,
-      `${site.docs}marbles/`,
+      `${site.docs}marbles`,
     ],
+    softwareRequirements: "Node.js 22.18+ or Bun 1.3.14+",
     url: `${origin}/marbles/`,
   });
 }
@@ -99,34 +103,46 @@ const structuredData = JSON.stringify({
     <meta name="description" content={description} />
     <meta name="theme-color" content="#f4f1ea" />
     {noindex && <meta name="robots" content="noindex" />}
-    <link rel="canonical" href={canonical} />
+    {!noindex && <link rel="canonical" href={canonical} />}
     <link rel="describedby" href="/llms.txt" type="text/plain" />
     <link rel="describedby" href={`${site.docs}agent-readability.json`} type="application/json" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="preload" href="/fonts/inter-regular.woff2" as="font" type="font/woff2" crossorigin />
-    <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="Foundry" />
-    <meta property="og:title" content={title} />
-    <meta property="og:description" content={description} />
-    <meta property="og:url" content={canonical} />
-    <meta property="og:image" content={ogImageUrl} />
-    <meta property="og:image:width" content="1200" />
-    <meta property="og:image:height" content="630" />
-    <meta property="og:image:type" content="image/png" />
-    <meta property="og:image:alt" content={ogImageAlt} />
-    <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content={title} />
-    <meta name="twitter:description" content={description} />
-    <meta name="twitter:image" content={ogImageUrl} />
-    <meta name="twitter:image:alt" content={ogImageAlt} />
-    {!noindex && <script type="application/ld+json" set:html={structuredData} />}
+    {
+      !noindex && (
+        <>
+          <meta property="og:type" content="website" />
+          <meta property="og:site_name" content="Foundry" />
+          <meta property="og:title" content={title} />
+          <meta property="og:description" content={description} />
+          <meta property="og:url" content={canonical} />
+          <meta property="og:image" content={ogImageUrl} />
+          <meta property="og:image:width" content="1200" />
+          <meta property="og:image:height" content="630" />
+          <meta property="og:image:type" content="image/png" />
+          <meta property="og:image:alt" content={ogImageAlt} />
+          <meta name="twitter:card" content="summary_large_image" />
+          <meta name="twitter:title" content={title} />
+          <meta name="twitter:description" content={description} />
+          <meta name="twitter:image" content={ogImageUrl} />
+          <meta name="twitter:image:alt" content={ogImageAlt} />
+          <script type="application/ld+json" set:html={structuredData} />
+        </>
+      )
+    }
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
     <header class="site-header wrap">
       <a class="wordmark" href="/" aria-label="Foundry home">foundry<span>.sh</span></a>
       <nav aria-label="Main navigation">
-        {navigation.map((link) => <a href={link.href}>{link.label}</a>)}
+        {
+          navigation.map((link) => (
+            <a href={link.href} aria-current={Astro.url.pathname === link.href ? "page" : undefined}>
+              {link.label}
+            </a>
+          ))
+        }
         <a class="docs-link" href={site.docs}>Docs <Arrow /></a>
         <a class="docs-link" href={site.repository}>GitHub <Arrow /></a>
       </nav>

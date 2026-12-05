@@ -1,25 +1,20 @@
 ---
+import { libraries } from "../site";
+
 interface Plate {
   centerY: number;
   depth: number;
   halfWidth: number;
 }
 
-const libraries = [
-  "workflows",
-  "agents",
-  "models",
-  "workspaces",
-  "artifacts",
-  "sandbox",
-];
+const libraryNames = libraries.map(({ path }) => path);
 
 const centerX = 200;
 const firstCenterY = 104;
 const spacing = 92;
 const labelX = 430;
 const tool = { centerY: firstCenterY, depth: 16, halfWidth: 168 };
-const parts = libraries.map((name, index) => ({
+const parts = libraryNames.map((name, index) => ({
   name,
   plate: {
     centerY: firstCenterY + (index + 1) * spacing,
@@ -82,7 +77,7 @@ const marbles = [
   { x: 42, y: 6 },
 ];
 
-const description = `Marbles pulled apart into six of the Foundry libraries it imports: ${libraries.map((name) => `@foundry/${name}`).join(", ")}.`;
+const description = `Marbles pulled apart into six of the Foundry libraries it imports: ${libraryNames.map((name) => `@foundry/${name}`).join(", ")}.`;
 const toolFaces = faces(tool);
 const toolLeader = leader(tool);
 ---

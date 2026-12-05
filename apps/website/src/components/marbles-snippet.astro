@@ -1,0 +1,21 @@
+---
+import { Code } from "astro:components";
+
+const snippet = `import { agent, artifact, feed, monitor, step } from "@foundry.sh/marbles";
+
+export const brief = artifact({ name: "brief", type: "text/markdown" });
+export const triage = agent({ provider: "codex", prompt: "Check incidents." });
+
+export const assess = step("assess").do(async () => {
+  const { text } = await triage.generate("Check log.");
+  await feed.artifact(brief, { "brief.md": text });
+});
+export const watch = monitor("incidents.md").every("1m").do(() => assess());`;
+---
+
+<figure class="marbles-snippet-panel">
+  <figcaption class="marbles-snippet-header">
+    <span class="file-name">.foundry/marbles/assess.ts</span>
+  </figcaption>
+  <Code class="marbles-snippet-code" code={snippet} lang="ts" theme="vesper" />
+</figure>
