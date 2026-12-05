@@ -453,4 +453,30 @@ mod tests {
         ws.load_snapshot(next).unwrap();
         assert_eq!(ws.options(), &AnalyzeOptions::default());
     }
+
+    #[test]
+    fn set_git_unavailable_reason_clears_previous_git_history() {
+        let mut ws = Workspace::from_snapshot(sample_snapshot()).unwrap();
+        ws.set_git_history(GitHistoryInput {
+            log: "commit 1111111111111111111111111111111111111111\t2026-01-01T00:00:00Z\nM\tpackages/core/src/index.ts\n"
+                .to_owned(),
+            shallow: false,
+            tracked_files: Some(vec!["packages/core/src/index.ts".to_owned()]),
+        });
+        let first_surface =
+            serde_json::to_value(ws.analyze().unwrap().surface("@demo/core").unwrap()).unwrap();
+        assert_eq!(first_surface["churn"]["available"], serde_json::json!(true));
+
+        ws.set_git_unavailable_reason(GitHistoryUnavailableReason::NotGitRepository);
+        let second_surface =
+            serde_json::to_value(ws.analyze().unwrap().surface("@demo/core").unwrap()).unwrap();
+        assert_eq!(
+            second_surface["churn"]["available"],
+            serde_json::json!(false)
+        );
+        assert_eq!(
+            second_surface["churn"]["reason"],
+            serde_json::json!("not-git-repository")
+        );
+    }
 }

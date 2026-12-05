@@ -279,6 +279,7 @@ impl MemoryFs {
     }
 
     pub fn set_git_unavailable_reason(&mut self, reason: GitHistoryUnavailableReason) {
+        self.git_history = None;
         self.git_unavailable_reason = reason;
     }
 
