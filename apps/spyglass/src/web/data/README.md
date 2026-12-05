@@ -20,7 +20,7 @@ produces byte-identical data with and without the codex.
 `bindings.ts` imports nothing; `vocabulary.ts` imports library types only.
 `resolve.ts` imports codex files and the library's
 `SEMANTICS_DECLARED_DEPENDENCY_KINDS`. `source.ts` imports types from `src/lib`
-and reads through a `DatasetReader` (`src/lib/dataset.ts`), which alone knows
+and reads through a `DatasetReader` (`src/web/data/dataset-reader.ts`), which alone knows
 dataset paths; `dataset.ts` here gives it the viewer's `fetch`. Nothing here
 imports from the renderer, so the folder moves as a unit. Tests are in
 `test/web/data/`.
@@ -125,7 +125,7 @@ stops the codex compiling instead of reaching the map.
 
 1. If the source field is not read yet, add it to `CodexSource` and read it in
    `readCodexSource`, through the reader; a file the reader does not read yet
-   gets a method in `src/lib/dataset.ts`.
+   gets a method in `src/web/data/dataset-reader.ts`.
 2. Name it by meaning in `vocabulary.ts`.
 3. Resolve it in `resolve.ts` and cover it in `test/web/data/resolve.test.ts`.
 4. When a visual uses it, add the transform to `bindings.ts` and a row above.

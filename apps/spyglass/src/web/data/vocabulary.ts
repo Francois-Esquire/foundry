@@ -1,16 +1,14 @@
 import type {
   DomainMatch,
   DomainPlacement,
-} from "../../lib/lenses/domains-types";
-import type { FileRolesPackage } from "../../lib/lenses/file-roles-types";
-import type { Nesting } from "../../lib/lenses/nesting-types";
-import type {
+  FileRolesPackage,
+  Nesting,
+  PackageResponsibilityGroups,
   PlacementLabel,
   PlacementLevel,
-} from "../../lib/lenses/placement-types";
-import type { Proximity } from "../../lib/lenses/proximity-types";
-import type { PackageResponsibilityGroups } from "../../lib/lenses/responsibility-groups-types";
-import type { SemanticsDeclaredDependencyKind } from "../../lib/semantics-types";
+  Proximity,
+  SemanticsDeclaredDependencyKind,
+} from "./wire-types";
 
 type FileKind = "source" | "test" | "story" | "config" | "other" | "unknown";
 

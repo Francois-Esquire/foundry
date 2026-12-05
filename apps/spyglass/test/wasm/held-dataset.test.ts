@@ -5,7 +5,7 @@ import {
   DatasetReplacedError,
   type DatasetTransport,
   datasetReader,
-} from "../../src/lib/dataset";
+} from "../../src/web/data/dataset-reader";
 import { SpyglassWasmWorkspace } from "../../src/wasm/runtime";
 import {
   loadHeldSpyglass,

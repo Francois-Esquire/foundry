@@ -2,9 +2,12 @@ import type {
   DatasetReader,
   DatasetReaderOptions,
   DatasetTransport,
-} from "../../lib/dataset";
-import { DatasetReplacedError, datasetReader } from "../../lib/dataset";
-import { COLLECTION_MANIFEST } from "../../lib/dataset-layout";
+} from "./dataset-reader";
+import {
+  COLLECTION_MANIFEST,
+  DatasetReplacedError,
+  datasetReader,
+} from "./dataset-reader";
 import type { DatasetRef } from "./types";
 
 const DATA_ROOT = "./data/";

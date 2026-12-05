@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { datasetReader } from "../../../src/lib/dataset";
+import { datasetReader } from "../../../src/web/data/dataset-reader";
 import {
   readCodexSource,
   readLateCodexSource,

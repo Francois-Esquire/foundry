@@ -1,5 +1,5 @@
-import type { DatasetTransport } from "../../lib/dataset";
-import { DatasetReplacedError } from "../../lib/dataset";
+import type { DatasetTransport } from "../data/dataset-reader";
+import { DatasetReplacedError } from "../data/dataset-reader";
 import type {
   SpyglassSourceTreeInput,
   SpyglassWorkspaceSummary,

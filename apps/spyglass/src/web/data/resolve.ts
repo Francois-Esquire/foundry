@@ -1,4 +1,3 @@
-import { SEMANTICS_DECLARED_DEPENDENCY_KINDS } from "../../lib/semantics-types";
 import type { CodexSource, LateCodexSource } from "./source";
 import type {
   Codex,
@@ -7,6 +6,7 @@ import type {
   CodexRetiredPackage,
   LateCodex,
 } from "./vocabulary";
+import { SEMANTICS_DECLARED_DEPENDENCY_KINDS } from "./wire-types";
 
 export function resolveLateCodex(source: LateCodexSource): LateCodex {
   return {

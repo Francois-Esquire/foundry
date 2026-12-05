@@ -1,9 +1,0 @@
-{
-  "name": "planning-root",
-  "private": true,
-  "workspaces": {
-    "packages": [
-      "packages/*"
-    ]
-  }
-}

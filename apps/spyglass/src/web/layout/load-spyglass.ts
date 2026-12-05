@@ -1,10 +1,7 @@
-import type { DatasetTransport } from "../../lib/dataset";
-import { DatasetNotFoundError, datasetReader } from "../../lib/dataset";
-import { placeFiles } from "../../lib/file-placement";
-import { prepareVisualization } from "../../lib/visualization/prepare";
-import { ownDependencies } from "../../lib/visualization/sea-stacks";
 import { footprint } from "../data/bindings";
 import { pinnedRead, servesCollection, viewerDataset } from "../data/dataset";
+import type { DatasetTransport } from "../data/dataset-reader";
+import { DatasetNotFoundError, datasetReader } from "../data/dataset-reader";
 import { placementKey, resolveCodex, resolveLateCodex } from "../data/resolve";
 import {
   type CodexSource,
@@ -14,6 +11,9 @@ import {
 import type { DatasetRef, SpyglassData, Territory } from "../data/types";
 import type { LateCodex } from "../data/vocabulary";
 import { markLoad } from "../timings";
+import { placeFiles } from "./islands-layout/file-placement";
+import { ownDependencies } from "./islands-layout/own-dependencies";
+import { prepareVisualization } from "./islands-layout/prepare";
 
 const unreadReadings: LateCodex = {
   nesting: { folders: [], pathRegions: [], seams: [] },
@@ -78,7 +78,7 @@ const atDataRoot = (generatedAt: string): DatasetRef => ({
   root: "",
 });
 
-export const COLLECTION_UNSUPPORTED =
+const COLLECTION_UNSUPPORTED =
   "This spyglass serves a collection of workspaces; the map draws one workspace at a time. Open each workspace on its own.";
 
 export async function loadHeldSpyglass(

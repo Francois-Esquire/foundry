@@ -1,23 +1,23 @@
-import type { Crossing } from "../../lib/collection-types";
-import type { DatasetTransport } from "../../lib/dataset";
-import type {
-  FileRole,
-  FileRolesPackage,
-} from "../../lib/lenses/file-roles-types";
-import type { PackageResponsibilityGroups } from "../../lib/lenses/responsibility-groups-types";
-import type { OwnDependency } from "../../lib/visualization/sea-stacks";
+import type { OwnDependency } from "../layout/islands-layout/own-dependencies";
 import type {
   DependencyFoundation,
   FoundationGroup,
   InternalFoundation,
   PreparedVisualization,
-} from "../../lib/visualization/types";
+} from "../layout/islands-layout/types";
+import type { DatasetTransport } from "./dataset-reader";
 import type {
   CodexDomains,
   CodexNesting,
   CodexPlacement,
   CodexProximity,
 } from "./vocabulary";
+import type {
+  Crossing,
+  FileRole,
+  FileRolesPackage,
+  PackageResponsibilityGroups,
+} from "./wire-types";
 
 export interface SpyglassFile {
   directory: string;

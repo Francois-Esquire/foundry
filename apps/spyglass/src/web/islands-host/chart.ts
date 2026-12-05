@@ -1,8 +1,8 @@
-import type { DatasetReader } from "../../lib/dataset";
-import type { SemanticsModuleIndex } from "../../lib/semantics-types";
-import type { PreparedVisualization } from "../../lib/visualization/types";
 import { pinnedRead, viewerDataset } from "../data/dataset";
+import type { DatasetReader } from "../data/dataset-reader";
 import type { DatasetRef, SpyglassData } from "../data/types";
+import type { SemanticsModuleIndex } from "../data/wire-types";
+import type { PreparedVisualization } from "../layout/islands-layout/types";
 import { type Chart, chartFromDataset } from "./islands-api";
 
 type ChartReader = Pick<

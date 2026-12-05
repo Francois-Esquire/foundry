@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import type { PreparedVisualization } from "../../src/lib/visualization/types";
 import { readIslandsChartInputs } from "../../src/web/islands-host/chart";
 import {
   DEFAULT_ISLANDS_SETTINGS,
@@ -19,6 +18,7 @@ import {
   zoomed,
 } from "../../src/web/islands-host/map-view";
 import { pickIdentity } from "../../src/web/islands-host/pick-identity";
+import type { PreparedVisualization } from "../../src/web/layout/islands-layout/types";
 import { island } from "../helpers/island-fixture";
 
 const size = { height: 400, width: 600 };

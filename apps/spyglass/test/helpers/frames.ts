@@ -1,5 +1,5 @@
-import { prepareVisualization } from "../../src/lib/visualization/prepare";
 import type { FrameReadings, SpyglassFrame } from "../../src/web/data/types";
+import { prepareVisualization } from "../../src/web/layout/islands-layout/prepare";
 
 const noReadings: FrameReadings = {
   domains: { declared: [], placements: {} },

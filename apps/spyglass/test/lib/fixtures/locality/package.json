@@ -1,9 +1,0 @@
-{
-  "name": "locality-root",
-  "private": true,
-  "workspaces": {
-    "packages": [
-      "packages/*"
-    ]
-  }
-}

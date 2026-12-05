@@ -86,23 +86,13 @@
       "assist": { "enabled": false }
     },
     {
-      "includes": [
-        "apps/spyglass/test/lib/fixtures/**",
-        "apps/spyglass/test/fixtures/spyglass.json"
-      ],
+      "includes": ["apps/spyglass/test/fixtures/**"],
       "linter": { "enabled": false },
       "formatter": { "enabled": false },
       "assist": { "enabled": false }
     },
     {
-      "includes": [
-        "apps/spyglass/src/lib/dataset.ts",
-        "apps/spyglass/src/lib/dataset-layout.ts",
-        "apps/spyglass/src/lib/*-types.ts",
-        "apps/spyglass/src/lib/lenses/*-types.ts",
-        "apps/spyglass/src/lib/lenses/package-internals.ts",
-        "apps/spyglass/src/web/**"
-      ],
+      "includes": ["apps/spyglass/src/wasm/**", "apps/spyglass/src/web/**"],
       "linter": {
         "rules": { "correctness": { "noNodejsModules": "error" } }
       }
