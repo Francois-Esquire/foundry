@@ -196,7 +196,7 @@ export function createDocumentEditorSession(
       return { ok: true };
     },
 
-    async createNew(name) {
+    async createNew(name, createOptions) {
       const generation = sessionGeneration;
       if (creatingNewGeneration === generation) {
         return null;
@@ -209,7 +209,8 @@ export function createDocumentEditorSession(
             onBindingChanged: options.onBindingChanged,
             openBinding: (binding) => this.open(binding),
           },
-          name
+          name,
+          createOptions
         );
       } finally {
         if (creatingNewGeneration === generation) {
@@ -245,7 +246,9 @@ export function createDocumentEditorSession(
       if (!(state.draft && state.writable) || state.draft.text === text) {
         return;
       }
-      artifacts.clearRetainedRequest();
+      if (!state.saving) {
+        artifacts.clearRetainedRequest();
+      }
       emit({
         draft: editDraft(state.draft, text),
         draftRevision: state.draftRevision + 1,
@@ -299,6 +302,9 @@ export function createDocumentEditorSession(
         bound: null,
         draft: null,
         loading: true,
+        references: [],
+        referencesError: null,
+        referencesLoading: false,
         removed: false,
         saving: false,
         selection: EMPTY_SELECTION,

@@ -21,6 +21,7 @@ interface Listed {
 const SETTLED = new Set(["complete", "failed", "cancelled", "interrupted"]);
 const MAX_SUMMARY_LENGTH = 65_536;
 const MAX_READ_ATTEMPTS = 4;
+const MAX_RECONNECT_ATTEMPTS = 5;
 
 const element = <T extends HTMLElement>(id: string) =>
   document.getElementById(id) as T;
@@ -123,6 +124,7 @@ async function followOnce(
 }
 
 async function follow(execution: string, generation: number): Promise<void> {
+  let reconnects = 0;
   for (;;) {
     if (generation !== startGeneration || current !== execution) {
       return;
@@ -131,13 +133,14 @@ async function follow(execution: string, generation: number): Promise<void> {
     if (outcome === "done") {
       return;
     }
-    if (outcome === "unwatched") {
+    if (outcome === "unwatched" || reconnects >= MAX_RECONNECT_ATTEMPTS) {
       if (generation === startGeneration && current === execution) {
         document.body.dataset.status = "unwatched";
         report("This app can no longer follow the workflow");
       }
       return;
     }
+    reconnects += 1;
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
 }

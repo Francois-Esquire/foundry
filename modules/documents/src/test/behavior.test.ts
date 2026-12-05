@@ -584,11 +584,11 @@ describe("Documents regression behaviors", () => {
     };
 
     expect(
-      await session.createNew("Fresh Note"),
+      await session.createNew("Fresh Note", { force: true }),
       "transient createNew fails"
     ).toBeNull();
     fake.queueWatchStream();
-    const created = await session.createNew("Fresh Note");
+    const created = await session.createNew("Fresh Note", { force: true });
     expect(created?.binding, "createNew retry succeeded").toBe("bind-new");
     expect(createInputs[1]?.request, "createNew retained request ID").toBe(
       createInputs[0]?.request

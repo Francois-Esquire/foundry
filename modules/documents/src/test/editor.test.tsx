@@ -192,11 +192,20 @@ describe("Documents React UI sweep", () => {
       expect(document.body.dataset.dirty, "dirty before save").toBe("true");
     });
 
+    const newButton = screen.getByRole("button", {
+      name: "New",
+    }) as HTMLButtonElement;
+    expect(newButton.disabled, "New disabled while dirty").toBe(true);
+    expect(newButton.title, "New tooltip explains unsaved guard").toContain(
+      "Save or discard unsaved changes"
+    );
+
     const saveButton = screen.getByRole("button", { name: "Save" });
     fireEvent.click(saveButton);
     await waitFor(() => {
       expect(saves.length, "fenced save executed").toBe(1);
       expect(document.body.dataset.dirty, "clean after save").toBe("false");
+      expect(newButton.disabled, "New re-enabled after save").toBe(false);
     });
 
     expect(

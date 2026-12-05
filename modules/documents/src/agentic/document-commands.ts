@@ -106,6 +106,7 @@ export function createDocumentCommands(options: {
         buildSweepingProposalResult({
           base: context.base,
           baseText,
+          editableBlockIds: builtPrompt.editableBlockIds,
           rawText,
           truncatedToOutline: builtPrompt.truncatedToOutline,
         }),

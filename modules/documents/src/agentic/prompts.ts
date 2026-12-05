@@ -29,6 +29,7 @@ export interface BuiltInlinePrompt {
 }
 
 export interface BuiltSweepingPrompt {
+  readonly editableBlockIds: ReadonlySet<string> | null;
   readonly kind: "sweeping";
   readonly prompt: string;
   readonly scopeLabel: string;
@@ -36,38 +37,77 @@ export interface BuiltSweepingPrompt {
   readonly truncatedToOutline: boolean;
 }
 
+const OUTLINE_MAX_CHARS = 12_000;
 const OUTLINE_WINDOW_BUDGET = 30_000;
 const SURROUNDING_BLOCKS = 2;
+const REFERENCES_HEADER =
+  "\n\nReference Markdown artifacts (read-only context):\n\n";
+const REFERENCE_TRUNCATION_NOTICE =
+  "\n[Reference truncated to fit host prompt limit]";
+const BLOCK_TRUNCATION_NOTICE = "\n[Block truncated to fit host prompt limit]";
+const MIN_REFERENCE_BODY_CHARS = 16;
 
 function formatBlock(block: MarkdownBlock): string {
   return `[${block.id}]\n${block.text}\n[/${block.id}]`;
+}
+
+function formatBlockWithinBudget(
+  block: MarkdownBlock,
+  budgetChars: number
+): { readonly formatted: string; readonly truncated: boolean } {
+  const full = formatBlock(block);
+  if (full.length <= budgetChars) {
+    return { formatted: full, truncated: false };
+  }
+  const wrapperLen = `[${block.id}]\n\n[/${block.id}]`.length;
+  const maxBody = Math.max(
+    0,
+    budgetChars - wrapperLen - BLOCK_TRUNCATION_NOTICE.length
+  );
+  const clamped = `[${block.id}]\n${block.text.slice(0, maxBody)}${BLOCK_TRUNCATION_NOTICE}\n[/${block.id}]`;
+  return {
+    formatted:
+      clamped.length <= budgetChars ? clamped : clamped.slice(0, budgetChars),
+    truncated: true,
+  };
 }
 
 function formatReferences(
   references: readonly LoadedReference[],
   budgetChars: number
 ): string {
-  if (references.length === 0 || budgetChars <= 0) {
+  if (references.length === 0) {
+    return "";
+  }
+  let remaining = budgetChars - REFERENCES_HEADER.length;
+  if (remaining <= 0) {
     return "";
   }
   const sections: string[] = [];
-  let remaining = budgetChars;
   for (const ref of references) {
+    const separatorLen = sections.length > 0 ? 2 : 0;
     const header = `### Reference: ${ref.name}\n`;
-    if (remaining <= header.length + 64) {
+    const availableForBody = remaining - separatorLen - header.length;
+    if (availableForBody <= 0) {
       break;
     }
-    const maxBody = remaining - header.length - 48;
-    const body =
-      ref.text.length <= maxBody
-        ? ref.text
-        : `${ref.text.slice(0, maxBody)}\n[Reference truncated to fit host prompt limit]`;
+    let body: string;
+    if (ref.text.length <= availableForBody) {
+      body = ref.text;
+    } else {
+      const maxTruncatedBody =
+        availableForBody - REFERENCE_TRUNCATION_NOTICE.length;
+      if (maxTruncatedBody < MIN_REFERENCE_BODY_CHARS) {
+        break;
+      }
+      body = `${ref.text.slice(0, maxTruncatedBody)}${REFERENCE_TRUNCATION_NOTICE}`;
+    }
     const section = `${header}${body}`;
     sections.push(section);
-    remaining -= section.length + 2;
+    remaining -= separatorLen + section.length;
   }
   return sections.length > 0
-    ? `\n\nReference Markdown artifacts (read-only context):\n\n${sections.join("\n\n")}`
+    ? `${REFERENCES_HEADER}${sections.join("\n\n")}`
     : "";
 }
 
@@ -146,39 +186,37 @@ export function buildInlinePrompt(
   };
 }
 
-function selectWindowBlocks(
-  blocks: readonly MarkdownBlock[],
-  selection: TextSelection
-): readonly MarkdownBlock[] {
-  const covered = findCoveringBlockIndices(
-    blocks,
-    selection.start,
-    selection.end
-  );
-  const center = covered ? covered.startIndex : 0;
-  let lo = center;
-  let hi = covered ? covered.endIndex : center;
-  let used = 0;
+interface SelectedWindow {
+  readonly editableBlockIds: ReadonlySet<string>;
+  readonly firstId: string;
+  readonly formatted: string;
+  readonly lastId: string;
+}
 
-  for (let i = lo; i <= hi; i += 1) {
-    used += formatBlock(blocks[i] as MarkdownBlock).length + 2;
-  }
+function expandWindowRange(
+  blocks: readonly MarkdownBlock[],
+  initialLo: number,
+  initialHi: number,
+  initialUsed: number,
+  budget: number
+): { readonly hi: number; readonly lo: number } {
+  let lo = initialLo;
+  let hi = initialHi;
+  let used = initialUsed;
 
   while (lo > 0 || hi < blocks.length - 1) {
     let grew = false;
     if (hi < blocks.length - 1) {
-      const candidate = blocks[hi + 1] as MarkdownBlock;
-      const size = formatBlock(candidate).length + 2;
-      if (used + size <= OUTLINE_WINDOW_BUDGET) {
+      const size = formatBlock(blocks[hi + 1] as MarkdownBlock).length + 2;
+      if (used + size <= budget) {
         hi += 1;
         used += size;
         grew = true;
       }
     }
     if (lo > 0) {
-      const candidate = blocks[lo - 1] as MarkdownBlock;
-      const size = formatBlock(candidate).length + 2;
-      if (used + size <= OUTLINE_WINDOW_BUDGET) {
+      const size = formatBlock(blocks[lo - 1] as MarkdownBlock).length + 2;
+      if (used + size <= budget) {
         lo -= 1;
         used += size;
         grew = true;
@@ -188,7 +226,55 @@ function selectWindowBlocks(
       break;
     }
   }
-  return blocks.slice(lo, hi + 1);
+  return { hi, lo };
+}
+
+function selectWindowBlocks(
+  blocks: readonly MarkdownBlock[],
+  selection: TextSelection,
+  budgetChars: number
+): SelectedWindow {
+  const budget = Math.max(0, budgetChars);
+  const covered = findCoveringBlockIndices(
+    blocks,
+    selection.start,
+    selection.end
+  );
+  const center = covered ? covered.startIndex : 0;
+  const anchor = blocks[center] as MarkdownBlock;
+  const anchorFull = formatBlock(anchor);
+
+  if (anchorFull.length > budget) {
+    const clamped = formatBlockWithinBudget(anchor, budget);
+    return {
+      editableBlockIds: new Set<string>(),
+      firstId: anchor.id,
+      formatted: clamped.formatted,
+      lastId: anchor.id,
+    };
+  }
+
+  let hi = center;
+  let used = anchorFull.length;
+  const targetHi = covered ? covered.endIndex : center;
+
+  while (hi < targetHi) {
+    const size = formatBlock(blocks[hi + 1] as MarkdownBlock).length + 2;
+    if (used + size > budget) {
+      break;
+    }
+    hi += 1;
+    used += size;
+  }
+
+  const expanded = expandWindowRange(blocks, center, hi, used, budget);
+  const chosen = blocks.slice(expanded.lo, expanded.hi + 1);
+  return {
+    editableBlockIds: new Set(chosen.map((block) => block.id)),
+    firstId: chosen[0]?.id ?? anchor.id,
+    formatted: chosen.map(formatBlock).join("\n\n"),
+    lastId: chosen.at(-1)?.id ?? anchor.id,
+  };
 }
 
 export function buildSweepingPrompt(
@@ -212,22 +298,42 @@ export function buildSweepingPrompt(
       ].join(" ");
 
   let documentBody: string;
+  let editableBlockIds: ReadonlySet<string> | null = null;
   if (blocks.length === 0) {
     documentBody =
       '(Empty document — use {"op":"insert","after":"start","text":"..."} to add content.)';
   } else if (truncatedToOutline) {
-    const windowBlocks = selectWindowBlocks(blocks, selection);
-    const firstId = windowBlocks[0]?.id ?? "b1";
-    const lastId = windowBlocks.at(-1)?.id ?? firstId;
+    const promptPrefixLen = `Instruction:\n${instruction}\n\nDocument:\n`
+      .length;
+    const framingReserve = 512;
+    const availableForDoc = Math.max(
+      0,
+      MAX_HOST_PROMPT_CHARS - promptPrefixLen - framingReserve
+    );
+    const outlineBudget = Math.min(
+      OUTLINE_MAX_CHARS,
+      Math.floor(availableForDoc * 0.3)
+    );
+    const outline = documentOutline(blocks, outlineBudget);
+    const windowBudget = Math.min(
+      OUTLINE_WINDOW_BUDGET,
+      Math.max(0, availableForDoc - outline.length)
+    );
+    const window = selectWindowBlocks(blocks, selection, windowBudget);
+    ({ editableBlockIds } = window);
+    const scopeLine =
+      window.editableBlockIds.size > 0
+        ? `Only blocks ${window.firstId}..${window.lastId} are included in full below; all other blocks appear only in the outline. Edit only the full blocks shown below or create a companion artifact.`
+        : `Block ${window.firstId} was truncated to fit the host prompt limit; no blocks are included in full. Answer in plain text or create a companion artifact.`;
     documentBody = [
       `SCOPE NOTICE: This document (${String(text.length)} chars) exceeds the full-document prompt limit (${String(MAX_FULL_DOC_CHARS)} chars).`,
-      `Only blocks ${firstId}..${lastId} are included in full below; all other blocks appear only in the outline. Edit only the full blocks shown below or create a companion artifact.`,
+      scopeLine,
       "",
       "Document outline:",
-      documentOutline(blocks),
+      outline,
       "",
-      `Included full blocks (${firstId}..${lastId}):`,
-      windowBlocks.map(formatBlock).join("\n\n"),
+      `Included full blocks (${window.firstId}..${window.lastId}):`,
+      window.formatted,
     ].join("\n");
   } else {
     documentBody = blocks.map(formatBlock).join("\n\n");
@@ -237,6 +343,7 @@ export function buildSweepingPrompt(
   const prompt = attachReferencesWithinLimit(corePrompt, references);
 
   return {
+    editableBlockIds,
     kind: "sweeping",
     prompt,
     scopeLabel: truncatedToOutline

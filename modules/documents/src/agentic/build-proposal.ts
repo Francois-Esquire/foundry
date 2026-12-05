@@ -58,10 +58,12 @@ export function buildInlineProposalResult(params: {
 export function buildSweepingProposalResult(params: {
   readonly base: ProposalBase;
   readonly baseText: string;
+  readonly editableBlockIds?: ReadonlySet<string> | null;
   readonly rawText: string;
   readonly truncatedToOutline: boolean;
 }): CommandBuildResult<DocumentProposal> {
-  const { base, baseText, rawText, truncatedToOutline } = params;
+  const { base, baseText, editableBlockIds, rawText, truncatedToOutline } =
+    params;
   const parsed = parseEditScript(rawText, documentEditOpSchema);
   if (parsed.kind === "invalid-fence") {
     return {
@@ -73,7 +75,9 @@ export function buildSweepingProposalResult(params: {
       rejectedLines: parsed.rejectedLines,
     };
   }
-  const resolved = resolveDocumentChanges(baseText, parsed.edits);
+  const resolved = resolveDocumentChanges(baseText, parsed.edits, {
+    editableBlockIds,
+  });
   const semanticRejections: RejectedScriptLine[] = resolved.errors.map(
     (reason, idx) => ({
       line: parsed.rejectedLines.length + idx + 1,

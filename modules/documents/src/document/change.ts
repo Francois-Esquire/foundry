@@ -73,49 +73,82 @@ function blockLabel(prefix: string, block: MarkdownBlock): string {
     : `${prefix} ${block.id}`;
 }
 
-function resolveOpToChange(
+function isOutsideEditableWindow(
+  blockId: string,
+  editableBlockIds?: ReadonlySet<string> | null
+): boolean {
+  return Boolean(editableBlockIds && !editableBlockIds.has(blockId));
+}
+
+function resolveReplaceOp(
+  blocks: readonly MarkdownBlock[],
+  blockIndexById: ReadonlyMap<string, number>,
+  op: Extract<DocumentEditOp, { readonly op: "replace" }>,
+  id: string,
+  editableBlockIds?: ReadonlySet<string> | null
+): DocumentChange | string {
+  const idx = blockIndexById.get(op.block);
+  const block = idx === undefined ? undefined : blocks[idx];
+  if (!block) {
+    return `Unknown block "${op.block}" for replace`;
+  }
+  if (isOutsideEditableWindow(op.block, editableBlockIds)) {
+    return `Block "${op.block}" is outside the editable window shown in full`;
+  }
+  return {
+    after: op.text,
+    before: block.text,
+    id,
+    label: blockLabel("Replace", block),
+    range: { end: block.end, start: block.start },
+    selected: true,
+  };
+}
+
+function resolveDeleteOp(
   baseText: string,
   blocks: readonly MarkdownBlock[],
   blockIndexById: ReadonlyMap<string, number>,
-  op: Exclude<DocumentEditOp, { readonly op: "create" }>,
-  changeIndex: number
+  op: Extract<DocumentEditOp, { readonly op: "delete" }>,
+  id: string,
+  editableBlockIds?: ReadonlySet<string> | null
 ): DocumentChange | string {
-  const id = `chg-${String(changeIndex)}`;
-  if (op.op === "replace") {
-    const idx = blockIndexById.get(op.block);
-    const block = idx === undefined ? undefined : blocks[idx];
-    if (!block) {
-      return `Unknown block "${op.block}" for replace`;
-    }
-    return {
-      after: op.text,
-      before: block.text,
-      id,
-      label: blockLabel("Replace", block),
-      range: { end: block.end, start: block.start },
-      selected: true,
-    };
+  const idx = blockIndexById.get(op.block);
+  const block = idx === undefined ? undefined : blocks[idx];
+  if (idx === undefined || !block) {
+    return `Unknown block "${op.block}" for delete`;
   }
-
-  if (op.op === "delete") {
-    const idx = blockIndexById.get(op.block);
-    const block = idx === undefined ? undefined : blocks[idx];
-    if (idx === undefined || !block) {
-      return `Unknown block "${op.block}" for delete`;
-    }
-    const nextBlock = blocks[idx + 1];
-    const end = nextBlock ? nextBlock.start : baseText.length;
-    return {
-      after: "",
-      before: baseText.slice(block.start, end),
-      id,
-      label: blockLabel("Delete", block),
-      range: { end, start: block.start },
-      selected: true,
-    };
+  if (isOutsideEditableWindow(op.block, editableBlockIds)) {
+    return `Block "${op.block}" is outside the editable window shown in full`;
   }
+  const nextBlock = blocks[idx + 1];
+  const end = nextBlock ? nextBlock.start : baseText.length;
+  return {
+    after: "",
+    before: baseText.slice(block.start, end),
+    id,
+    label: blockLabel("Delete", block),
+    range: { end, start: block.start },
+    selected: true,
+  };
+}
 
+function resolveInsertOp(
+  baseText: string,
+  blocks: readonly MarkdownBlock[],
+  blockIndexById: ReadonlyMap<string, number>,
+  op: Extract<DocumentEditOp, { readonly op: "insert" }>,
+  id: string,
+  editableBlockIds?: ReadonlySet<string> | null
+): DocumentChange | string {
   if (op.after === "start") {
+    const [firstBlock] = blocks;
+    if (
+      editableBlockIds &&
+      !(firstBlock && editableBlockIds.has(firstBlock.id))
+    ) {
+      return 'Insert at "start" is outside the editable window shown in full';
+    }
     return {
       after: baseText.length > 0 ? `${op.text}\n\n` : op.text,
       before: "",
@@ -125,11 +158,13 @@ function resolveOpToChange(
       selected: true,
     };
   }
-
   const idx = blockIndexById.get(op.after);
   const anchor = idx === undefined ? undefined : blocks[idx];
   if (!anchor) {
     return `Unknown anchor block "${op.after}" for insert`;
+  }
+  if (isOutsideEditableWindow(op.after, editableBlockIds)) {
+    return `Anchor block "${op.after}" is outside the editable window shown in full`;
   }
   return {
     after: `\n\n${op.text}`,
@@ -141,9 +176,42 @@ function resolveOpToChange(
   };
 }
 
+function resolveOpToChange(
+  baseText: string,
+  blocks: readonly MarkdownBlock[],
+  blockIndexById: ReadonlyMap<string, number>,
+  op: Exclude<DocumentEditOp, { readonly op: "create" }>,
+  changeIndex: number,
+  editableBlockIds?: ReadonlySet<string> | null
+): DocumentChange | string {
+  const id = `chg-${String(changeIndex)}`;
+  if (op.op === "replace") {
+    return resolveReplaceOp(blocks, blockIndexById, op, id, editableBlockIds);
+  }
+  if (op.op === "delete") {
+    return resolveDeleteOp(
+      baseText,
+      blocks,
+      blockIndexById,
+      op,
+      id,
+      editableBlockIds
+    );
+  }
+  return resolveInsertOp(
+    baseText,
+    blocks,
+    blockIndexById,
+    op,
+    id,
+    editableBlockIds
+  );
+}
+
 export function resolveDocumentChanges(
   baseText: string,
-  ops: readonly DocumentEditOp[]
+  ops: readonly DocumentEditOp[],
+  options?: { readonly editableBlockIds?: ReadonlySet<string> | null }
 ): ResolvedDocumentOps {
   const blocks = parseBlocks(baseText);
   const blockIndexById = new Map<string, number>();
@@ -173,7 +241,8 @@ export function resolveDocumentChanges(
       blocks,
       blockIndexById,
       op,
-      changes.length + 1
+      changes.length + 1,
+      options?.editableBlockIds
     );
     if (typeof resolved === "string") {
       errors.push(resolved);
@@ -244,6 +313,7 @@ export function applyDocumentChanges(
   const ordered = indexed.toSorted(
     (left, right) =>
       right.change.range.start - left.change.range.start ||
+      right.change.range.end - left.change.range.end ||
       right.index - left.index
   );
 

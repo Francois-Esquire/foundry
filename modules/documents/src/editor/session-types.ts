@@ -66,7 +66,10 @@ export interface DocumentEditorSession {
     proposalBase: ProposalBase,
     changes: readonly DocumentChange[]
   ): AcceptChangesResult;
-  createNew(name?: string): Promise<CreatedArtifact | null>;
+  createNew(
+    name?: string,
+    options?: { readonly force?: boolean }
+  ): Promise<CreatedArtifact | null>;
   currentBase(scopeLabel: string): ProposalBase | null;
   dispose(): void;
   edit(text: string): void;

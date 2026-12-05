@@ -75,8 +75,13 @@ export function DocumentHeader({
         ) : null}
         <button
           className="ak-btn ak-btn-ghost ak-btn-sm"
-          disabled={doc.saving}
+          disabled={doc.saving || doc.dirty}
           onClick={onNew}
+          title={
+            doc.dirty
+              ? "Save or discard unsaved changes before creating a new document"
+              : undefined
+          }
           type="button"
         >
           New

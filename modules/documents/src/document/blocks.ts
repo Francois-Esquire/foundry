@@ -128,21 +128,72 @@ export function parseBlocks(text: string): readonly MarkdownBlock[] {
   return blocks;
 }
 
-export function documentOutline(blocks: readonly MarkdownBlock[]): string {
+const MAX_OUTLINE_ENTRY_CHARS = 120;
+const DEFAULT_MAX_OUTLINE_CHARS = 12_000;
+
+function formatOutlineEntry(block: MarkdownBlock): string {
+  const raw =
+    block.heading === undefined
+      ? (() => {
+          const firstLine = block.text.split("\n")[0]?.trim() ?? "";
+          const snippet =
+            firstLine.length > 72 ? `${firstLine.slice(0, 71)}…` : firstLine;
+          return `- ${block.id}: ${snippet}`;
+        })()
+      : `- ${block.id}: ${block.text}`;
+  return raw.length > MAX_OUTLINE_ENTRY_CHARS
+    ? `${raw.slice(0, MAX_OUTLINE_ENTRY_CHARS - 1)}…`
+    : raw;
+}
+
+function finalizeOmittedOutline(
+  lines: string[],
+  used: number,
+  limit: number,
+  omitted: number
+): string {
+  const notice = `… (${String(omitted)} more blocks omitted)`;
+  if (lines.length === 0) {
+    return notice.length <= limit ? notice : notice.slice(0, limit);
+  }
+  if (used + 1 + notice.length <= limit) {
+    lines.push(notice);
+  }
+  return lines.join("\n");
+}
+
+export function documentOutline(
+  blocks: readonly MarkdownBlock[],
+  maxChars = DEFAULT_MAX_OUTLINE_CHARS
+): string {
   if (blocks.length === 0) {
     return "(empty document)";
   }
-  return blocks
-    .map((block) => {
-      if (block.heading !== undefined) {
-        return `- ${block.id}: ${block.text}`;
-      }
-      const firstLine = block.text.split("\n")[0]?.trim() ?? "";
-      const snippet =
-        firstLine.length > 72 ? `${firstLine.slice(0, 71)}…` : firstLine;
-      return `- ${block.id}: ${snippet}`;
-    })
-    .join("\n");
+  const limit = Math.max(0, maxChars);
+  if (limit === 0) {
+    return "";
+  }
+  const lines: string[] = [];
+  let used = 0;
+  for (let index = 0; index < blocks.length; index += 1) {
+    const block = blocks[index];
+    if (!block) {
+      continue;
+    }
+    const entry = formatOutlineEntry(block);
+    const sep = lines.length > 0 ? 1 : 0;
+    const remainingAfter = blocks.length - index - 1;
+    const omissionReserve =
+      remainingAfter > 0
+        ? `\n… (${String(remainingAfter)} more blocks omitted)`.length
+        : 0;
+    if (used + sep + entry.length + omissionReserve > limit) {
+      return finalizeOmittedOutline(lines, used, limit, blocks.length - index);
+    }
+    lines.push(entry);
+    used += sep + entry.length;
+  }
+  return lines.join("\n");
 }
 
 export function findCoveringBlockIndices(

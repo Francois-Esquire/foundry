@@ -205,6 +205,13 @@ export async function loadMarkdownReference(
     if (!ctx.isCurrent(generation)) {
       return null;
     }
+    const alreadyLoaded = ctx
+      .getState()
+      .references.find((ref) => ref.id === artifactId);
+    if (alreadyLoaded) {
+      ctx.emit({ referencesLoading: false });
+      return alreadyLoaded;
+    }
     const loaded: LoadedReference = {
       bytes: read.bytes.byteLength,
       id: artifactId,
@@ -344,8 +351,17 @@ export async function createNewMarkdown(
     readonly onBindingChanged?: (binding: string) => void;
     readonly openBinding: (binding: string) => Promise<void>;
   },
-  name?: string
+  name?: string,
+  options?: { readonly force?: boolean }
 ): Promise<CreatedArtifact | null> {
+  const force = options?.force ?? false;
+  if (ctx.getState().dirty && !force) {
+    ctx.emit({
+      statusMessage:
+        "Save or discard unsaved changes before creating a new document",
+    });
+    return null;
+  }
   const generation = ctx.getGeneration();
   const title = name?.trim() || "Untitled";
 
@@ -360,6 +376,12 @@ export async function createNewMarkdown(
       return null;
     }
     if (created.binding) {
+      if (ctx.getState().dirty && !force) {
+        ctx.emit({
+          statusMessage: `Created ${created.path}. Save or discard unsaved changes before switching.`,
+        });
+        return created;
+      }
       ctx.onBindingChanged?.(created.binding);
       await ctx.openBinding(created.binding);
     } else {
