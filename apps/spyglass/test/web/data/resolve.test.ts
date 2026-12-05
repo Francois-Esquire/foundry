@@ -76,19 +76,6 @@ const source: CodexSource = {
       modules: coreRoles,
     },
   ],
-  history: {
-    packages: [
-      { checkpoints: ["old", "new", "failed"], id: "@foundry/former" },
-      { checkpoints: ["old"], id: "@foundry/core" },
-      { checkpoints: ["failed"], id: "@foundry/unfinished" },
-      { checkpoints: ["old"], id: "@foundry/early" },
-    ],
-    snapshots: [
-      { commit: "old", status: "complete", timestamp: "2026-01-01" },
-      { commit: "new", status: "complete", timestamp: "2026-03-01" },
-      { commit: "failed", status: "failed", timestamp: "2026-04-01" },
-    ],
-  },
   importTraffic: [
     {
       consumerFiles: ["packages/models/index.ts"],
@@ -352,19 +339,6 @@ describe("resolveCodex", () => {
         to: "@foundry/core",
       },
     ]);
-  });
-
-  it("retires absent packages at their last complete checkpoint", () => {
-    expect(codex.retiredPackages).toEqual([
-      { id: "@foundry/early", label: "early", lastSeen: "2026-01-01" },
-      { id: "@foundry/former", label: "former", lastSeen: "2026-03-01" },
-    ]);
-  });
-
-  it("leaves retirement unknown without history", () => {
-    expect(
-      resolveCodex({ ...source, history: undefined }).retiredPackages
-    ).toBeUndefined();
   });
 });
 

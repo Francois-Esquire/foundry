@@ -47,7 +47,7 @@ export async function exportViewer(
   const viewer = await viewerRoot();
   const { workspace } = await savedDataset(root, options.state);
   const target = resolve(directory);
-  await checkPlace(target, [workspace], viewer);
+  await checkPlace(target, workspace, viewer);
   await checkContents(target);
   const release = lockState(workspace);
   try {
@@ -76,20 +76,18 @@ async function writeMarker(stage: string): Promise<void> {
 
 async function checkPlace(
   target: string,
-  workspaces: readonly WorkspaceState[],
+  workspace: WorkspaceState,
   viewer: string
 ): Promise<void> {
   const real = await resolveThroughLinks(target);
   const refuse = (reason: string): never => {
     throw new Error(`${target} ${reason}. Choose another directory.`);
   };
-  for (const workspace of workspaces) {
-    if (isFilesystemPathWithin(real, workspace.root, sep)) {
-      refuse(`holds the workspace ${workspace.root}`);
-    }
-    if (overlaps(real, await realpath(workspace.directory))) {
-      refuse(`overlaps the state directory ${workspace.directory}`);
-    }
+  if (isFilesystemPathWithin(real, workspace.root, sep)) {
+    refuse(`holds the workspace ${workspace.root}`);
+  }
+  if (overlaps(real, await realpath(workspace.directory))) {
+    refuse(`overlaps the state directory ${workspace.directory}`);
   }
   if (overlaps(real, await realpath(viewer))) {
     refuse(`overlaps the viewer's files in ${viewer}`);

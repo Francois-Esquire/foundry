@@ -1,11 +1,11 @@
-import type { OwnDependency } from "../layout/islands-layout/own-dependencies";
+import type { DatasetTransport } from "./dataset-reader";
 import type {
   DependencyFoundation,
   FoundationGroup,
   InternalFoundation,
+  OwnDependency,
   PreparedVisualization,
-} from "../layout/islands-layout/types";
-import type { DatasetTransport } from "./dataset-reader";
+} from "./visualization-types";
 import type {
   CodexDomains,
   CodexNesting,
@@ -13,7 +13,6 @@ import type {
   CodexProximity,
 } from "./vocabulary";
 import type {
-  Crossing,
   FileRole,
   FileRolesPackage,
   PackageResponsibilityGroups,
@@ -91,7 +90,6 @@ export interface SpyglassFrame {
 
 export interface SpyglassData {
   coverage: string;
-  crossings?: readonly Crossing[];
   declaredDependencies?: {
     from: string;
     to: string;

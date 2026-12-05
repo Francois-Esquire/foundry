@@ -162,7 +162,7 @@ jobs:
             ${{ runner.os }}-rust-wasm-
             ${{ runner.os }}-rust-
       - name: Build website with WASM scanner
-        run: bun run --filter @foundry/website build
+        run: bun run build --filter=@foundry/website
       - name: Prepare Chromium for browser tests
         run: bun run --cwd apps/spyglass prepare:chromium
       - name: Run mocked browser acceptance tests

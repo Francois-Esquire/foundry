@@ -2,32 +2,17 @@ import type { Dirent } from "node:fs";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import ignore from "ignore";
+import {
+  GENERATED_DIRS,
+  isAnalysisInput,
+  SOURCE_FILE,
+} from "../wasm/input-policy";
 import type { SpyglassConfig } from "../web/data/wire-types";
 
-const CONFIG_PATH = ".foundry/spyglass/config.json";
+const CONFIG_DIR = ".foundry/spyglass";
+const CONFIG_PATH = `${CONFIG_DIR}/config.json`;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
-const SOURCE_FILE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
-const NAMED_INPUTS = new Set([".gitignore", "bun.lock", "pnpm-workspace.yaml"]);
-
-const SKIPPED_DIRS = new Set([
-  ".git",
-  "node_modules",
-  "dist",
-  "build",
-  "out",
-  "coverage",
-  ".next",
-  ".turbo",
-  ".cache",
-  "storybook-static",
-  ".foundry",
-]);
-
-function isAnalysisInput(name: string): boolean {
-  return (
-    SOURCE_FILE.test(name) || name.endsWith(".json") || NAMED_INPUTS.has(name)
-  );
-}
+const SKIPPED_DIRS = new Set([".git", ".foundry", ...GENERATED_DIRS]);
 
 interface IgnoreLayer {
   matcher: ReturnType<typeof ignore>;
@@ -73,7 +58,64 @@ function isIgnored(
   return ignored;
 }
 
+function assertRegularDirectory(fullPath: string, label: string): boolean {
+  if (!existsSync(fullPath)) {
+    return false;
+  }
+  const stat = lstatSync(fullPath);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(
+      `Configuration directory ${label} must be a regular directory.`
+    );
+  }
+  return true;
+}
+
+function rejectLegacyFoundryConfig(root: string): void {
+  const legacyFoundryConfig = join(root, "foundry.config.json");
+  if (!existsSync(legacyFoundryConfig)) {
+    return;
+  }
+  const stat = lstatSync(legacyFoundryConfig);
+  if (!stat.isFile()) {
+    return;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(legacyFoundryConfig, "utf8")) as unknown;
+  } catch {
+    return;
+  }
+  if (
+    typeof parsed === "object" &&
+    parsed !== null &&
+    !Array.isArray(parsed) &&
+    "semantics" in parsed
+  ) {
+    throw new Error(
+      `Legacy "semantics" configuration in foundry.config.json is no longer supported. Move it to ${CONFIG_PATH}.`
+    );
+  }
+}
+
+function rejectLegacyConfiguration(root: string): void {
+  assertRegularDirectory(join(root, ".foundry"), ".foundry");
+  const configDir = join(root, CONFIG_DIR);
+  if (assertRegularDirectory(configDir, CONFIG_DIR)) {
+    const legacyFiles = readdirSync(configDir)
+      .filter((name) => SOURCE_FILE.test(name))
+      .sort();
+    if (legacyFiles.length > 0) {
+      throw new Error(
+        `Executable configuration files in ${CONFIG_DIR}/ (${legacyFiles.join(", ")}) are no longer supported. Move your Spyglass configuration to static JSON at ${CONFIG_PATH}.`
+      );
+    }
+  }
+  rejectLegacyFoundryConfig(root);
+}
+
 function readConfig(root: string): SpyglassConfig | undefined {
+  rejectLegacyConfiguration(root);
   const full = join(root, CONFIG_PATH);
   if (!existsSync(full)) {
     return;

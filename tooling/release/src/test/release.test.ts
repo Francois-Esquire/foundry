@@ -418,9 +418,9 @@ test("CI runs parallel jobs behind one Verify check, main keeps its tested archi
     expect(
       job(id).steps.filter(({ uses }) => uses === "./.github/actions/setup")
     ).toHaveLength(1);
-    expect(
-      commandsOf(id).some((command) => command.includes("bun install"))
-    ).toBe(false);
+    expect(commandsOf(id).some((command) => command.includes("install"))).toBe(
+      false
+    );
   }
 
   expect(commandsOf("validate")).toContain("bun run validate");
@@ -441,7 +441,7 @@ test("CI runs parallel jobs behind one Verify check, main keeps its tested archi
     );
   }
   expect(commandsOf("test-spyglass-browser")).toContain(
-    "bun run --filter @foundry/website build"
+    "bun run build --filter=@foundry/website"
   );
   expect(commandsOf("test-spyglass-browser")).toContain(
     "bun run --cwd apps/spyglass test:browser"

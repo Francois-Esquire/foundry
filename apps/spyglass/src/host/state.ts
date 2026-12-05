@@ -18,7 +18,6 @@ import { processAlive } from "@foundry/lib/node/process-identity";
 import { version } from "../../package.json" with { type: "json" };
 
 export interface WorkspaceState {
-  cache: string;
   directory: string;
   id: string;
   output: string;
@@ -77,7 +76,6 @@ export async function workspaceState(
       ? previous
       : current;
   return {
-    cache: join(directory, "cache"),
     directory,
     id,
     output: join(directory, "output"),

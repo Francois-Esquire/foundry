@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import type { SpyglassSourceTreeInput } from "../wasm/runtime";
 
-const MAX_BUFFER = 64 * 1024 * 1024;
+const MAX_BUFFER = 2 ** 28;
 const GIT_TIMEOUT_MS = 30_000;
 
 export interface CollectedGitHistory {
@@ -28,6 +28,23 @@ function isMissingBinary(error: unknown): boolean {
   );
 }
 
+function readGitLog(root: string): string {
+  try {
+    return runGit(root, [
+      "log",
+      "-z",
+      "--numstat",
+      "-M",
+      "--relative",
+      "--format=%x01%H%x00%cI%x00%aN",
+      "--",
+      ".",
+    ]);
+  } catch {
+    return "";
+  }
+}
+
 export function collectGitHistory(root: string): CollectedGitHistory {
   try {
     const inside = runGit(root, ["rev-parse", "--is-inside-work-tree"]).trim();
@@ -46,16 +63,7 @@ export function collectGitHistory(root: string): CollectedGitHistory {
       runGit(root, ["rev-parse", "--is-shallow-repository"]).trim() === "true";
     const trackedRaw = runGit(root, ["ls-files", "-z"]);
     const trackedFiles = trackedRaw.split("\0").filter((entry) => entry !== "");
-    const log = runGit(root, [
-      "log",
-      "-z",
-      "--numstat",
-      "-M",
-      "--relative",
-      "--format=%x01%H%x00%cI%x00%aN",
-      "--",
-      ".",
-    ]);
+    const log = readGitLog(root);
     return { git: { log, shallow, trackedFiles } };
   } catch {
     return { unavailableReason: "git-unavailable" };

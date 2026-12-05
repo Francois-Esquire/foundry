@@ -4,6 +4,11 @@
     "docs:build": {
       "dependsOn": ["@foundry.sh/spyglass#build"]
     },
+    "docs:dev": {
+      "cache": false,
+      "dependsOn": ["@foundry.sh/spyglass#build"],
+      "persistent": true
+    },
     "typecheck": {
       "dependsOn": []
     }

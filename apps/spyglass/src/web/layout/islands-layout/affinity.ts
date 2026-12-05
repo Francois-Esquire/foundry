@@ -2,7 +2,7 @@ import {
   type DependencyFoundation,
   type IslandGeometry,
   maximumFoundationInfluence,
-} from "./types";
+} from "../../data/visualization-types";
 
 type Island = Pick<IslandGeometry, "id" | "x" | "y" | "radius">;
 interface Affinity {

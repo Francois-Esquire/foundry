@@ -45,7 +45,7 @@ disagree, the code wins and the page changes.
 Every behavior a page claims is checked against the packed binary, not the
 source: pack with `bun pm pack`, install the tarball into a scratch
 consumer, and run `spyglass` from its `node_modules/.bin`. Scan a copy of
-`apps/spyglass/test/lib/fixtures/semantics`, and, for the configuration and
-history pages, a copy with a `foundry.config.json` and a copy committed to a
+`apps/spyglass/test/fixtures/semantics`, and, for the configuration page, a
+copy with a `.foundry/spyglass/config.json` and a copy committed to a
 temporary Git repository. Compare the manifest and the output tree with what
 the page says.

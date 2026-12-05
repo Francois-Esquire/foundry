@@ -86,7 +86,8 @@
         ".foundry/marbles/**/*.ts",
         "!.foundry/marbles/**/_*",
         "!.foundry/marbles/**/_*/**"
-      ]
+      ],
+      "ignore": ["crates/spyglass-fs/tests/fixtures/**"]
     },
     "modules/documents": {
       "entry": ["src/program.ts", "src/view.tsx", "src/workflows.ts"]

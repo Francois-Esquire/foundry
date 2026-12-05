@@ -22,6 +22,12 @@
       "cache": false,
       "persistent": true
     },
+    "test": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/documentation/spyglass/reference/cli.md"
+      ]
+    },
     "test:wasm": {
       "dependsOn": ["build:wasm"]
     }

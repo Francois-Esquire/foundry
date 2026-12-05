@@ -1,4 +1,4 @@
-import type { IslandGeometry } from "./types";
+import type { IslandGeometry } from "../../data/visualization-types";
 
 type Point = [number, number];
 interface Shape {

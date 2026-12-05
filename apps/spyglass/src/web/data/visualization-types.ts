@@ -1,6 +1,12 @@
-import type { DependencyInventory } from "../../data/wire-types";
+import type { DependencyInventory } from "./wire-types";
 
 export type Polygon = [number, number][][];
+
+export interface OwnDependency {
+  name: string;
+  reliance: number;
+  territoryId: string;
+}
 
 export interface FoundationMember {
   direct: boolean;

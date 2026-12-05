@@ -87,12 +87,6 @@ export interface LateCodex {
   proximity: CodexProximity;
 }
 
-export interface CodexRetiredPackage {
-  id: string;
-  label: string;
-  lastSeen: string;
-}
-
 export interface Codex {
   declaredDependencies: CodexDeclaredDependency[];
   dependencies: CodexDependency[];
@@ -104,6 +98,5 @@ export interface Codex {
     labelled: string[];
     places: CodexPlacement[];
   };
-  retiredPackages?: CodexRetiredPackage[];
   workspace: CodexWorkspace;
 }

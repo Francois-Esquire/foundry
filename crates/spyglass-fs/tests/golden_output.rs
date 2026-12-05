@@ -12,7 +12,7 @@ const DETERMINISTIC_NOW: &str = "2027-01-01T00:00:00.000Z";
 
 fn fixture_dir(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../apps/spyglass/test/lib/fixtures")
+        .join("tests/fixtures")
         .join(name)
 }
 

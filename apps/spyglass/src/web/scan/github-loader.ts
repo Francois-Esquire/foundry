@@ -1,3 +1,7 @@
+import {
+  GENERATED_DIRS,
+  isAnalysisInput as isSharedAnalysisInput,
+} from "../../wasm/input-policy";
 import type { GitHubRepositoryRequest } from "./github-request";
 import { gitBlobSha } from "./sha1";
 import type {
@@ -98,26 +102,10 @@ const RAW = "https://raw.githubusercontent.com";
 const SYMLINK_MODE = "120000";
 const GITLINK_MODE = "160000";
 const DRIVE_SEGMENT = /^[A-Za-z]:/;
-const SOURCE_FILE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const JAVASCRIPT_FILE = /\.(?:js|jsx|mjs|cjs)$/;
-const NAMED_INPUTS = new Set([".gitignore", "bun.lock", "pnpm-workspace.yaml"]);
-const GENERATED_DIRS = new Set([
-  "node_modules",
-  "dist",
-  "build",
-  "out",
-  "coverage",
-  ".next",
-  ".turbo",
-  ".cache",
-  "storybook-static",
-]);
 
 export function isAnalysisInput(path: string): boolean {
-  const name = path.slice(path.lastIndexOf("/") + 1);
-  return (
-    SOURCE_FILE.test(name) || name.endsWith(".json") || NAMED_INPUTS.has(name)
-  );
+  return isSharedAnalysisInput(path);
 }
 
 function isGeneratedModule(path: string): boolean {

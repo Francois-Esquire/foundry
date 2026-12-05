@@ -86,7 +86,10 @@
       "assist": { "enabled": false }
     },
     {
-      "includes": ["apps/spyglass/test/fixtures/**"],
+      "includes": [
+        "apps/spyglass/test/fixtures/**",
+        "crates/spyglass-fs/tests/fixtures/**"
+      ],
       "linter": { "enabled": false },
       "formatter": { "enabled": false },
       "assist": { "enabled": false }

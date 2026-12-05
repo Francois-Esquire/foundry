@@ -2,16 +2,14 @@ import {
   maximumFoundationInfluence,
   type PreparedVisualization,
   visualizationPolicyVersion,
-} from "../layout/islands-layout/types";
+} from "./visualization-types";
 import type {
   DatasetManifest,
   DependencyInventory,
-  HistoryManifest,
   LensId,
   LensOutputs,
   PackageInternals,
   PackageReport,
-  SemanticsHistoryEntities,
   SemanticsManifestPackage,
   SemanticsModuleEdgeShard,
   SemanticsModuleIndex,
@@ -19,11 +17,7 @@ import type {
   WorkspaceGraphProjection,
   WorkspaceReport,
 } from "./wire-types";
-import {
-  DATASET_SCHEMA_VERSION,
-  HISTORY_SCHEMA_VERSION,
-  LENS_SCHEMA_VERSIONS,
-} from "./wire-types";
+import { DATASET_SCHEMA_VERSION, LENS_SCHEMA_VERSIONS } from "./wire-types";
 
 const DATASET_FILES = {
   dependencyInventory: "dependencies/inventory.json",
@@ -32,26 +26,15 @@ const DATASET_FILES = {
   workspace: "workspace.json",
 } as const;
 
-export const COLLECTION_MANIFEST = "collection.json";
-
-const HISTORY_DIRECTORY = "history";
-const HISTORY_MANIFEST = `${HISTORY_DIRECTORY}/manifest.json`;
-
 export type DatasetTransport = (path: string) => Promise<unknown>;
 
 export interface DatasetReaderOptions {
   pin?: string;
 }
 
-interface DatasetHistory {
-  entities: SemanticsHistoryEntities;
-  manifest: HistoryManifest;
-}
-
 export interface DatasetReader {
   dependencyGraph(): Promise<WorkspaceGraphProjection>;
   dependencyInventory(): Promise<DependencyInventory | undefined>;
-  history(): Promise<DatasetHistory | undefined>;
   internals(name: string): Promise<PackageInternals>;
   lens<I extends LensId>(id: I): Promise<LensOutputs[I]>;
   manifest(): Promise<DatasetManifest>;
@@ -126,15 +109,43 @@ function verifyDependencyInventory(value: unknown): DependencyInventory {
   }
   const inventory = value as unknown as DependencyInventory;
   if (inventory.graph !== undefined) {
-    const nodes = new Set(inventory.graph.nodes.map((node) => node.id));
-    const invalidEdge = inventory.graph.edges.some(
-      (edge) =>
-        !nodes.has(edge.source) ||
-        (edge.resolution === "resolved" &&
-          (edge.target === undefined || !nodes.has(edge.target))) ||
-        (edge.resolution === "unresolved" && edge.target !== undefined)
-    );
-    if (nodes.size !== inventory.graph.nodes.length || invalidEdge) {
+    const graph: unknown = inventory.graph;
+    if (
+      !(
+        isObject(graph) &&
+        Array.isArray(graph.nodes) &&
+        Array.isArray(graph.edges)
+      )
+    ) {
+      throw new Error(
+        "The dependency inventory has an invalid graph structure. Run spyglass scan again."
+      );
+    }
+    const nodes = new Set<string>();
+    for (const node of graph.nodes) {
+      if (!isObject(node) || typeof node.id !== "string") {
+        throw new Error(
+          "The dependency inventory has an invalid graph node. Run spyglass scan again."
+        );
+      }
+      nodes.add(node.id);
+    }
+    const invalidEdge = graph.edges.some((edge) => {
+      if (!isObject(edge) || typeof edge.source !== "string") {
+        return true;
+      }
+      if (!nodes.has(edge.source)) {
+        return true;
+      }
+      if (edge.resolution === "resolved") {
+        return typeof edge.target !== "string" || !nodes.has(edge.target);
+      }
+      if (edge.resolution === "unresolved") {
+        return edge.target !== undefined;
+      }
+      return true;
+    });
+    if (nodes.size !== graph.nodes.length || invalidEdge) {
       throw new Error(
         "The dependency inventory has invalid graph references. Run spyglass scan again."
       );
@@ -274,7 +285,6 @@ export function datasetReader(
 ): DatasetReader {
   let manifest: Promise<DatasetManifest> | undefined;
   let index: Promise<SemanticsModuleIndex> | undefined;
-  let history: Promise<DatasetHistory | undefined> | undefined;
   const readManifest = (): Promise<DatasetManifest> => {
     manifest ??= checkedManifest(read, options.pin);
     return manifest;
@@ -300,10 +310,6 @@ export function datasetReader(
       return path === undefined
         ? undefined
         : verifyDependencyInventory(await required<unknown>(read, path));
-    },
-    history: () => {
-      history ??= readManifest().then(() => readHistory(read));
-      return history;
     },
     internals: async (name) =>
       verifyInternals(
@@ -358,27 +364,6 @@ async function checkedManifest(
     throw new DatasetReplacedError();
   }
   return manifest as unknown as DatasetManifest;
-}
-
-async function readHistory(
-  read: DatasetTransport
-): Promise<DatasetHistory | undefined> {
-  const manifest = (await read(HISTORY_MANIFEST)) as
-    | HistoryManifest
-    | undefined;
-  if (manifest === undefined) {
-    return;
-  }
-  if (manifest.schemaVersion !== HISTORY_SCHEMA_VERSION) {
-    throw new Error(
-      `Spyglass reads history schema version ${HISTORY_SCHEMA_VERSION}; this dataset's history has version ${manifest.schemaVersion}.`
-    );
-  }
-  const entities = await required<SemanticsHistoryEntities>(
-    read,
-    `${HISTORY_DIRECTORY}/${manifest.files.entities}`
-  );
-  return { entities, manifest };
 }
 
 function packageEntry(

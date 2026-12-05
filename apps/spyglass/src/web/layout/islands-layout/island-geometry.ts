@@ -1,5 +1,5 @@
 import { contours } from "d3-contour";
-import type { Polygon } from "./types";
+import type { Polygon } from "../../data/visualization-types";
 
 function contourSigma(radius: number, files: number) {
   return Math.max(4, Math.min(10, (radius / Math.sqrt(files)) * 0.65));

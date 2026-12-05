@@ -188,7 +188,6 @@ describe("readCodexSource", () => {
     expect(reads).not.toContain("modules/core.json");
     expect(reads).not.toContain("modules/core-edges.json");
     expect([...new Set(reads)].sort()).toEqual([
-      "history/manifest.json",
       "lenses/domains.json",
       "lenses/file-roles.json",
       "lenses/import-traffic.json",
@@ -263,7 +262,6 @@ describe("readCodexSource", () => {
         package: "@foundry/core",
       },
     ]);
-    expect(source.history).toBeUndefined();
   });
 
   it("asks for a new scan when the dataset was saved before the package-sizes lens", async () => {
@@ -310,26 +308,58 @@ describe("readCodexSource", () => {
     }
   });
 
-  it("picks package history when it was recorded", async () => {
-    const source = await read({
-      ...scanned(),
-      "history/entities.json": {
-        modules: [],
-        packages: [{ checkpoints: ["c1"], id: "@foundry/old" }],
-      },
-      "history/manifest.json": {
-        files: { entities: "entities.json" },
-        schemaVersion: 1,
-        snapshots: [
-          { commit: "c1", status: "complete", timestamp: "2026-01-01" },
+  it("rejects malformed dependency inventory graphs instead of throwing TypeError", async () => {
+    const withInventory = (inventory: unknown) => {
+      const files = scanned();
+      const manifest = files["manifest.json"] as {
+        files: Record<string, unknown>;
+      };
+      return {
+        ...files,
+        "dependencies/inventory.json": inventory,
+        "manifest.json": {
+          ...manifest,
+          files: {
+            ...manifest.files,
+            dependencyInventory: "dependencies/inventory.json",
+          },
+        },
+      };
+    };
+
+    const missingNodes = withInventory({
+      graph: { edges: [] },
+      packages: [],
+      schemaVersion: 1,
+      skipped: [],
+    });
+    await expect(
+      datasetReader(memoryTransport(missingNodes)).dependencyInventory()
+    ).rejects.toThrow("invalid graph structure");
+
+    const badResolution = withInventory({
+      graph: {
+        edges: [
+          {
+            kind: "dependencies",
+            name: "zod",
+            range: "^3.0.0",
+            resolution: "bogus",
+            source: "@foundry/core",
+          },
         ],
+        nodes: [
+          { id: "@foundry/core", kind: "workspace", name: "@foundry/core" },
+        ],
+        resolution: { issues: [], status: "complete" },
+        schemaVersion: 1,
       },
+      packages: [],
+      schemaVersion: 1,
+      skipped: [],
     });
-    expect(source.history).toEqual({
-      packages: [{ checkpoints: ["c1"], id: "@foundry/old" }],
-      snapshots: [
-        { commit: "c1", status: "complete", timestamp: "2026-01-01" },
-      ],
-    });
+    await expect(
+      datasetReader(memoryTransport(badResolution)).dependencyInventory()
+    ).rejects.toThrow("invalid graph references");
   });
 });

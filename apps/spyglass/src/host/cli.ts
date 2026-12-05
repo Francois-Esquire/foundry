@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { version } from "../../package.json" with { type: "json" };
 import type { LensId } from "../web/data/wire-types";
 import { LENS_IDS } from "../web/data/wire-types";
@@ -11,6 +11,7 @@ import {
   formatPackageReport,
   formatRulesCheck,
   formatWorkspaceSummary,
+  type OutputFormat,
 } from "./render";
 import { type ScanProgressEvent, scan } from "./scan";
 import { checkPort, DEFAULT_PORT, serve, viewerRoot } from "./serve";
@@ -41,13 +42,11 @@ Options:
 `;
 
 export class UsageError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "UsageError";
   }
 }
-
-type OutputFormat = "json" | "markdown" | "text";
 
 export type ParsedArgs =
   | { command: "help" }
@@ -170,7 +169,14 @@ function applyFlag(
       return index + 1;
     case "--port": {
       const port = Number(nextValue(argv, index, "--port"));
-      checkPort(port);
+      try {
+        checkPort(port);
+      } catch (error) {
+        throw new UsageError(
+          error instanceof Error ? error.message : String(error),
+          { cause: error }
+        );
+      }
       flags.port = port;
       return index + 1;
     }
@@ -182,7 +188,6 @@ function applyFlag(
       return index;
     case "--json":
       flags.json = true;
-      flags.format = "json";
       return index;
     case "--format":
       flags.format = parseFormat(nextValue(argv, index, "--format"));
@@ -259,6 +264,28 @@ function buildExportCommand(
   };
 }
 
+function isWorkspacePathArg(value: string): boolean {
+  return (
+    value === "." ||
+    value === ".." ||
+    value.startsWith("./") ||
+    value.startsWith("../") ||
+    isAbsolute(value)
+  );
+}
+
+function resolveOutputFormat(flags: RawFlags): OutputFormat {
+  if (flags.json && flags.format !== undefined && flags.format !== "json") {
+    throw new UsageError(
+      `Cannot combine --json with --format ${flags.format}.`
+    );
+  }
+  if (flags.json) {
+    return "json";
+  }
+  return flags.format ?? "text";
+}
+
 function buildCommand(
   command: string,
   rest: readonly string[],
@@ -267,7 +294,7 @@ function buildCommand(
 ): ParsedArgs {
   const stateOpt = flags.state === undefined ? {} : { state: flags.state };
   const portOpt = flags.port === undefined ? {} : { port: flags.port };
-  const format = flags.format ?? "text";
+  const format = resolveOutputFormat(flags);
 
   switch (command) {
     case "scan":
@@ -276,9 +303,14 @@ function buildCommand(
         1,
         "spyglass scan accepts at most one workspace path."
       );
+      if (format === "markdown") {
+        throw new UsageError(
+          "spyglass scan supports --format text or --format json."
+        );
+      }
       return {
         command: "scan",
-        json: flags.json,
+        json: format === "json",
         path: resolve(cwd, rest[0] ?? "."),
         quiet: flags.quiet,
         ...stateOpt,
@@ -304,18 +336,30 @@ function buildCommand(
         2,
         "spyglass report accepts an optional target and workspace path."
       );
-      const [target, workspace] = rest;
+      const [first, second] = rest;
+      if (
+        second === undefined &&
+        first !== undefined &&
+        isWorkspacePathArg(first)
+      ) {
+        return {
+          command: "report",
+          format,
+          path: resolve(cwd, first),
+          ...stateOpt,
+        };
+      }
       return {
         command: "report",
         format,
-        path: resolve(cwd, workspace ?? "."),
+        path: resolve(cwd, second ?? "."),
         ...stateOpt,
-        ...(target !== undefined && { target }),
+        ...(first !== undefined && { target: first }),
       };
     }
     case "lens":
       return buildLensCommand(rest, format, cwd, stateOpt);
-    default:
+    case "check":
       assertMaxPositionals(
         rest,
         1,
@@ -327,6 +371,8 @@ function buildCommand(
         path: resolve(cwd, rest[0] ?? "."),
         ...stateOpt,
       };
+    default:
+      throw new UsageError(`Unknown command ${JSON.stringify(command)}.`);
   }
 }
 
@@ -457,7 +503,12 @@ export async function main(
           );
         } else {
           const pkg = await saved.reader.packageReport(args.target);
-          process.stdout.write(formatPackageReport(pkg, args.format));
+          const moduleCount =
+            saved.manifest.packages.find((entry) => entry.id === args.target)
+              ?.modules.count ?? 0;
+          process.stdout.write(
+            formatPackageReport(pkg, args.format, moduleCount)
+          );
         }
         return EXIT_OK;
       }

@@ -1,10 +1,10 @@
-import type { DependencyInventory } from "../../data/wire-types";
 import type {
   DependencyFoundation,
   FoundationMember,
   InternalFoundation,
   IslandGeometry,
-} from "./types";
+} from "../../data/visualization-types";
+import type { DependencyInventory } from "../../data/wire-types";
 
 type FoundationIsland = Pick<IslandGeometry, "id" | "x" | "y" | "radius">;
 

@@ -2,8 +2,8 @@
   "$schema": "https://turbo.build/schema.json",
   "ui": "tui",
   // `--affected` selects a task when a changed file matches its `inputs`, so
-  // a task whose inputs reach outside its package, such as Spyglass's tests
-  // reading its CLI reference in the docs, runs when that file changes.
+  // a task whose inputs reach outside its package, such as the website build
+  // bundling Spyglass's browser scanner, runs when those files change.
   "futureFlags": {
     "affectedUsingTaskInputs": true
   },

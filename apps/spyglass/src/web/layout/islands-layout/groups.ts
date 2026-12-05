@@ -1,4 +1,7 @@
-import type { DependencyFoundation, FoundationGroup } from "./types";
+import type {
+  DependencyFoundation,
+  FoundationGroup,
+} from "../../data/visualization-types";
 
 function foundationGroupId(memberIds: readonly string[]): string {
   return `foundation-group:${JSON.stringify([...new Set(memberIds)].sort())}`;

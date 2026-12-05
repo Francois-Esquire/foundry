@@ -18,7 +18,7 @@ const external = Object.keys(dependencies);
 const WORKSPACE_PACKAGES = /^@foundry\//;
 
 function ensureWasm(): void {
-  if (existsSync(wasmFile)) {
+  if (existsSync(wasmFile) && process.env.TURBO_HASH !== undefined) {
     return;
   }
   execFileSync(process.execPath, [resolve(root, "scripts/build-wasm.ts")], {

@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { SpyglassSourceTreeInput } from "../wasm/runtime";
-import { datasetReader } from "../web/data/dataset-reader";
+import type {
+  SpyglassSourceTreeInput,
+  SpyglassWasmWorkspace,
+} from "../wasm/runtime";
+import { type DatasetReader, datasetReader } from "../web/data/dataset-reader";
 import type {
   DatasetManifest,
   PackageInternals,
@@ -78,60 +81,89 @@ function buildSourceTree(
   };
 }
 
-function runAndPublish(
+function analyzeSourceTree(
+  sourceTree: SpyglassSourceTreeInput,
+  onProgress?: (event: ScanProgressEvent) => void
+): SpyglassWasmWorkspace {
+  const workspace = createWasmWorkspace();
+  workspace.loadSourceTree(sourceTree);
+  workspace.analyze((phase, detail) => {
+    onProgress?.({
+      kind: "phase",
+      phase,
+      ...(detail !== undefined && { detail }),
+    });
+  });
+  return workspace;
+}
+
+function removeAbandonedStages(directory: string): void {
+  let entries: string[];
+  try {
+    entries = readdirSync(directory);
+  } catch {
+    return;
+  }
+  for (const name of entries) {
+    if (name.startsWith(".stage-")) {
+      rmSync(join(directory, name), { force: true, recursive: true });
+    }
+  }
+}
+
+async function runAndPublish(
   root: string,
   includeInternals: boolean,
   options: ScanOptions
 ): Promise<{ manifest: DatasetManifest; output: string }> {
-  return (async () => {
-    const state = await workspaceState(root, options.state);
+  const state = await workspaceState(root, options.state);
+  const release = lockState(state);
+  const stage = join(state.directory, `.stage-${randomUUID()}`);
+  try {
     recoverDirectory(state.output);
-    const release = lockState(state);
-    const stage = join(state.directory, `.stage-${randomUUID()}`);
-    try {
-      recordWorkspace(state);
-      const sourceTree = buildSourceTree(
-        state.root,
-        includeInternals,
-        options.onProgress
-      );
-      const workspace = createWasmWorkspace();
-      workspace.loadSourceTree(sourceTree);
-      workspace.analyze((phase, detail) => {
-        options.onProgress?.({
-          kind: "phase",
-          phase,
-          ...(detail !== undefined && { detail }),
-        });
-      });
+    removeAbandonedStages(state.directory);
+    recordWorkspace(state);
+    const sourceTree = buildSourceTree(
+      state.root,
+      includeInternals,
+      options.onProgress
+    );
+    const workspace = analyzeSourceTree(sourceTree, options.onProgress);
 
-      options.onProgress?.({ kind: "phase", phase: "write" });
-      mkdirSync(stage, { recursive: true });
-      for (const relPath of workspace.listFiles()) {
-        const content = workspace.readFile(relPath);
-        if (content === undefined) {
-          continue;
-        }
-        const target = join(stage, relPath);
-        mkdirSync(dirname(target), { recursive: true });
-        writeFileSync(target, content, "utf8");
+    options.onProgress?.({ kind: "phase", phase: "write" });
+    mkdirSync(stage, { recursive: true });
+    for (const relPath of workspace.listFiles()) {
+      const content = workspace.readFile(relPath);
+      if (content === undefined) {
+        continue;
       }
-
-      replaceDirectory(stage, state.output);
-      recordSavedDataset(state);
-      const manifest = JSON.parse(workspace.manifestJson()) as DatasetManifest;
-      return { manifest, output: state.output };
-    } catch (error) {
-      rmSync(stage, { force: true, recursive: true });
-      throw error;
-    } finally {
-      release();
+      const target = join(stage, relPath);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, content, "utf8");
     }
-  })();
+
+    replaceDirectory(stage, state.output);
+    recordSavedDataset(state);
+    const manifest = JSON.parse(workspace.manifestJson()) as DatasetManifest;
+    return { manifest, output: state.output };
+  } catch (error) {
+    rmSync(stage, { force: true, recursive: true });
+    throw error;
+  } finally {
+    release();
+  }
 }
 
-function pinnedReader(output: string, generatedAt: string) {
-  return datasetReader(fileTransport(output), { pin: generatedAt });
+async function readPinned<T>(
+  output: string,
+  generatedAt: string,
+  read: (reader: DatasetReader) => Promise<T>
+): Promise<T> {
+  const fresh = () =>
+    datasetReader(fileTransport(output), { pin: generatedAt });
+  const value = await read(fresh());
+  await fresh().manifest();
+  return value;
 }
 
 async function scanFull(
@@ -141,12 +173,14 @@ async function scanFull(
   const { manifest, output } = await runAndPublish(root, true, options);
   const { generatedAt } = manifest;
   return {
-    internals: (name) => pinnedReader(output, generatedAt).internals(name),
+    internals: (name) =>
+      readPinned(output, generatedAt, (reader) => reader.internals(name)),
     manifest,
     output,
     packageReport: (name) =>
-      pinnedReader(output, generatedAt).packageReport(name),
-    workspaceReport: () => pinnedReader(output, generatedAt).workspaceReport(),
+      readPinned(output, generatedAt, (reader) => reader.packageReport(name)),
+    workspaceReport: () =>
+      readPinned(output, generatedAt, (reader) => reader.workspaceReport()),
   };
 }
 
@@ -159,7 +193,8 @@ async function scanWorkspace(
   return {
     manifest,
     output,
-    workspaceReport: () => pinnedReader(output, generatedAt).workspaceReport(),
+    workspaceReport: () =>
+      readPinned(output, generatedAt, (reader) => reader.workspaceReport()),
   };
 }
 
@@ -170,15 +205,7 @@ async function scanPackage(
 ): Promise<PackageInternals> {
   const resolved = await resolveRoot(root);
   const sourceTree = buildSourceTree(resolved, true, options.onProgress);
-  const workspace = createWasmWorkspace();
-  workspace.loadSourceTree(sourceTree);
-  workspace.analyze((phase, detail) => {
-    options.onProgress?.({
-      kind: "phase",
-      phase,
-      ...(detail !== undefined && { detail }),
-    });
-  });
+  const workspace = analyzeSourceTree(sourceTree, options.onProgress);
   const reader = datasetReader(async (path) => {
     const raw = workspace.readFile(path);
     return raw === undefined ? undefined : (JSON.parse(raw) as unknown);

@@ -1,5 +1,5 @@
 import type { DatasetReader } from "../../data/dataset-reader";
-import type { VisualizationInput } from "./types";
+import type { VisualizationInput } from "../../data/visualization-types";
 
 export async function readVisualizationInput(
   reader: DatasetReader

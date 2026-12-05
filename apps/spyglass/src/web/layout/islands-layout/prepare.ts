@@ -1,3 +1,12 @@
+import {
+  defaultVisualizationSettings,
+  type IslandGeometry,
+  maximumFoundationInfluence,
+  type PreparedVisualization,
+  type VisualizationInput,
+  type VisualizationSettings,
+  visualizationPolicyVersion,
+} from "../../data/visualization-types";
 import { fileFootprint } from "./file-placement";
 import {
   deriveFoundations,
@@ -7,15 +16,6 @@ import {
 import { chartSize, settlePackages } from "./geography";
 import { prepareFoundationGroups } from "./groups";
 import { landContours } from "./island-geometry";
-import {
-  defaultVisualizationSettings,
-  type IslandGeometry,
-  maximumFoundationInfluence,
-  type PreparedVisualization,
-  type VisualizationInput,
-  type VisualizationSettings,
-  visualizationPolicyVersion,
-} from "./types";
 
 function canonicalProperties(value: unknown): unknown {
   if (Array.isArray(value)) {

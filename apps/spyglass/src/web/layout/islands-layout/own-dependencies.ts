@@ -1,14 +1,9 @@
+import type { OwnDependency } from "../../data/visualization-types";
 import type {
   DependencyEdge,
   DependencyInventory,
 } from "../../data/wire-types";
 import { deriveFoundations } from "./foundations";
-
-export interface OwnDependency {
-  name: string;
-  reliance: number;
-  territoryId: string;
-}
 
 const DEFAULT_RELIANCE = {
   declared: 0.1,

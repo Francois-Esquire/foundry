@@ -1,5 +1,4 @@
 export const DATASET_SCHEMA_VERSION = 5;
-export const HISTORY_SCHEMA_VERSION = 1;
 
 export const SEMANTICS_DECLARED_DEPENDENCY_KINDS = [
   "dependencies",
@@ -573,32 +572,101 @@ export interface WorkspaceGraphProjection {
   nodes: Record<string, unknown>[];
 }
 
+interface SurfaceTarget {
+  boundaryType: string;
+  name?: string;
+  path: string;
+}
+
+interface SurfaceSummary {
+  declaredSurfaceRatio: number;
+  exportUtilization: number;
+  externallyUsedSymbols: number;
+  externalSurfaceRatio: number;
+  moduleExportedSymbols: number;
+  moduleOnlyExports: number;
+  packagePublicSymbols: number;
+  totalSymbols: number;
+  unusedExternalExports: number;
+}
+
+interface SurfaceSymbol {
+  declarationFile: string;
+  exported: boolean;
+  externalFiles: string[];
+  externalImportSites: number;
+  externalPackages: string[];
+  externalReferences: number;
+  id: string;
+  kind: string;
+  name: string;
+  packagePublic: boolean;
+}
+
+interface ReductionOpportunity {
+  id: string;
+  operation: string;
+  summary: string;
+  symbol?: string;
+  target: string;
+}
+
+interface ReductionPlan {
+  blockers?: string[];
+  files?: string[];
+  id: string;
+  opportunityId: string;
+  status: "blocked" | "ready" | "unsupported";
+}
+
 export interface PackageReport {
-  boundary?: Record<string, unknown>;
-  dependencies?: Record<string, unknown>;
-  evolution?: Record<string, unknown>;
-  modules?: Record<string, unknown>[];
-  policyVersion?: number;
+  anchor?: { reason?: string; target: string };
+  architecturalProfile: Record<string, unknown>;
+  boundaryInteractions: Record<string, unknown>;
+  changeCoupling: Record<string, unknown>;
+  changeRadius: Record<string, unknown>;
+  churn: Record<string, unknown>;
+  conceptBehavioralLocality: Record<string, unknown>;
+  conceptInventory: Record<string, unknown>;
+  conceptOverlap: Record<string, unknown>;
+  conceptOwnership: Record<string, unknown>;
+  dependencies: Record<string, unknown>;
+  dependencyGravity: Record<string, unknown>;
+  evolutionaryPressure: Record<string, unknown>;
+  hotspots: Record<string, unknown>;
+  ineligibleOperations: Record<string, unknown>[];
+  localComplexity: Record<string, unknown>;
+  operators: Record<string, unknown>[];
+  opportunities: ReductionOpportunity[];
+  plans: ReductionPlan[];
+  policyVersion: number;
+  recenteringCandidates: Record<string, unknown>;
   schemaVersion: number;
-  summary?: Record<string, unknown>;
-  target: {
-    name: string;
-    path?: string;
-    type?: string;
-  };
-  [key: string]: unknown;
+  structuralPressure: Record<string, unknown>;
+  summary: SurfaceSummary;
+  symbols: SurfaceSymbol[];
+  target: SurfaceTarget;
+}
+
+interface WorkspaceReportSource {
+  anchored: boolean;
+  package: string;
+  policyVersion?: number;
+  reportId: string;
+  schemaVersion: number;
+  target: string;
 }
 
 export interface WorkspaceReport {
-  architecture?: Record<string, unknown>;
-  boundaries?: Record<string, unknown>;
-  concepts?: Record<string, unknown>;
-  evolution?: Record<string, unknown>;
-  graph?: Record<string, unknown>;
-  ingestion?: Record<string, unknown>;
+  architecture: Record<string, unknown>;
+  boundaries: Record<string, unknown>;
+  concepts: Record<string, unknown>;
+  evolution: Record<string, unknown>;
+  graph: Record<string, unknown>;
+  ingestion: Record<string, unknown>;
   intelligence?: Record<string, unknown>;
-  packages?: { packages: Record<string, unknown>[] };
-  sources?: Record<string, unknown>[];
+  packages: { packages: Record<string, unknown>[] };
+  sources: WorkspaceReportSource[];
   workspace: {
     packageCount: number;
     reportCount: number;
@@ -614,33 +682,13 @@ export interface PackageInternals {
   review: Record<string, unknown>;
   rewiring: Record<string, unknown>;
   topology: {
-    package: { id: string; [key: string]: unknown };
-    [key: string]: unknown;
+    edges: Record<string, unknown>[];
+    entrypoints: Record<string, unknown>[];
+    modules: Record<string, unknown>[];
+    package: {
+      id: string;
+      name?: string;
+      path: string;
+    };
   };
-}
-
-export interface SemanticsHistorySnapshotRef {
-  commit: string;
-  status: "complete" | "failed";
-  timestamp: string;
-}
-
-export interface SemanticsHistoryEntities {
-  modules: { id: string; segments: { path: string }[] }[];
-  packages: { checkpoints: string[]; id: string }[];
-  schemaVersion: number;
-}
-
-export interface HistoryManifest {
-  files: { entities: string; manifest: string; timeline: string };
-  generatedAt: string;
-  schemaVersion: number;
-  snapshots: SemanticsHistorySnapshotRef[];
-}
-
-export interface Crossing {
-  from: `${string}:${string}`;
-  kind: SemanticsDeclaredDependencyKind;
-  range: string;
-  to: `${string}:${string}`;
 }

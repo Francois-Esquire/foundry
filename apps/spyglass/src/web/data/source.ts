@@ -1,5 +1,5 @@
-import type { PreparedVisualization } from "../layout/islands-layout/types";
 import type { DatasetReader } from "./dataset-reader";
+import type { PreparedVisualization } from "./visualization-types";
 import type {
   DatasetManifest,
   DependencyInventory,
@@ -13,8 +13,6 @@ import type {
   Proximity,
   ResponsibilityGroupsPackage,
   SemanticsDeclaredDependencies,
-  SemanticsHistoryEntities,
-  SemanticsHistorySnapshotRef,
   SemanticsManifestPackage,
   SemanticsModuleIndexEntry,
   WorkspaceDependencyEdgeProjection,
@@ -36,13 +34,6 @@ export interface CodexSource {
   dependencyInventory?: DependencyInventory;
   domains: Domains;
   fileRoles: FileRolesPackage[];
-  history?: {
-    packages: SemanticsHistoryEntities["packages"];
-    snapshots: Pick<
-      SemanticsHistorySnapshotRef,
-      "commit" | "timestamp" | "status"
-    >[];
-  };
   importTraffic: ImportTraffic["pairs"];
   layoutEdges?: { source: string; target: string }[];
   modules: Pick<
@@ -101,7 +92,6 @@ export async function readCodexSource(
     placement,
     domains,
     importTraffic,
-    history,
   ] = await Promise.all([
     reader.manifest(),
     reader.moduleIndex(),
@@ -112,7 +102,6 @@ export async function readCodexSource(
     reader.lens("placement"),
     reader.lens("domains"),
     reader.lens("import-traffic"),
-    reader.history(),
   ]);
   return {
     dataset: manifest,
@@ -128,10 +117,6 @@ export async function readCodexSource(
       : undefined,
     domains: { domains: domains.domains, placements: domains.placements },
     fileRoles: roles.packages,
-    history: history && {
-      packages: history.entities.packages,
-      snapshots: history.manifest.snapshots,
-    },
     importTraffic: importTraffic.pairs,
     modules: index.modules,
     visualization: manifest.files.visualization

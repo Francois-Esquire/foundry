@@ -1,6 +1,9 @@
+import type {
+  DependencyFoundation,
+  IslandGeometry,
+} from "../../data/visualization-types";
 import { createFoundationAttraction } from "./affinity";
 import { createCoastSeparation } from "./coast-collision";
-import type { DependencyFoundation, IslandGeometry } from "./types";
 
 function latitude(layer: number): number {
   return -220 * layer;
