@@ -114,9 +114,10 @@ describe("readStatus", () => {
     ]);
   });
 
-  it("reads each observer's place, how far it is behind, and a failing one's error", async () => {
+  it("reads persisted observers, pending counts, and permanently failed deliveries", async () => {
     const { state } = await layout();
     const database = await initializeDatabase(stateDatabase(state));
+    const failedAt = Date.parse("2026-09-10T02:00:00.000Z");
     try {
       const records = new DatabaseWorkspaceRecords({
         database: database.database,
@@ -125,20 +126,53 @@ describe("readStatus", () => {
       });
       expect(await records.claimDelivery()).toBeUndefined();
       const now = Date.now();
-      const steady = { name: "steady", source: "tasks" };
-      const flaky = { name: "flaky", source: "tasks" };
-      expect((await records.log.declare(steady, now)).position).toBe(2);
-      await records.log.declare(flaky, now);
+      await records.deliveries.syncObservers(
+        [
+          { name: "steady", source: "tasks", types: null },
+          { name: "flaky", source: "tasks", types: null },
+        ],
+        now
+      );
       const tasks = new Tasks({ store: records.taskStore });
       await tasks.create({ title: "A" });
       await tasks.create({ title: "B" });
-      await records.log.move(steady, { from: 2, handed: false, now, to: 4 });
-      await records.log.fail(flaky, {
-        error: "down",
-        now,
-        retryAt: now + 1000,
-        stuckSince: null,
-      });
+      const firstSteady = await records.deliveries.claimNext(
+        { name: "steady", source: "tasks" },
+        now
+      );
+      expect(firstSteady.kind).toBe("claimed");
+      if (firstSteady.kind === "claimed") {
+        await records.deliveries.recordOutcome(
+          { name: "steady", source: "tasks" },
+          { id: firstSteady.id, scope: firstSteady.scope },
+          { kind: "succeeded" },
+          now
+        );
+      }
+      const secondSteady = await records.deliveries.claimNext(
+        { name: "steady", source: "tasks" },
+        now
+      );
+      if (secondSteady.kind === "claimed") {
+        await records.deliveries.recordOutcome(
+          { name: "steady", source: "tasks" },
+          { id: secondSteady.id, scope: secondSteady.scope },
+          { kind: "succeeded" },
+          now
+        );
+      }
+      const firstFlaky = await records.deliveries.claimNext(
+        { name: "flaky", source: "tasks" },
+        now
+      );
+      if (firstFlaky.kind === "claimed") {
+        await records.deliveries.recordOutcome(
+          { name: "flaky", source: "tasks" },
+          { id: firstFlaky.id, scope: firstFlaky.scope },
+          { error: "down", failedAt, kind: "failed" },
+          failedAt
+        );
+      }
       await records.close();
     } finally {
       database.close();
@@ -146,27 +180,19 @@ describe("readStatus", () => {
 
     const [workspace] = (await readStatus(state)).workspaces;
     expect(workspace?.observers).toEqual([
+      { failed: 1, name: "flaky", pending: 1, source: "tasks", types: null },
+      { failed: 0, name: "steady", pending: 0, source: "tasks", types: null },
+    ]);
+    expect(workspace?.failedDeliveries).toEqual([
       {
-        behind: 2,
-        failures: 1,
+        attempts: 1,
+        eventId: expect.any(String),
+        eventType: "tasks.changed",
+        failedAt,
         lastError: "down",
-        missed: null,
-        name: "flaky",
-        position: 2,
-        retryAt: expect.any(Number),
+        observer: "flaky",
+        scope: "ws1",
         source: "tasks",
-        stuckSince: null,
-      },
-      {
-        behind: 0,
-        failures: 0,
-        lastError: null,
-        missed: null,
-        name: "steady",
-        position: 4,
-        retryAt: null,
-        source: "tasks",
-        stuckSince: null,
       },
     ]);
   });

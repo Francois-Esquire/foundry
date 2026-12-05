@@ -16,48 +16,34 @@ export const marblesWorkspaces = sqliteTable("marbles_workspaces", {
   root: text().notNull(),
 });
 
-export const marblesChanges = sqliteTable(
-  "marbles_changes",
+export const marblesDeliveries = sqliteTable(
+  "marbles_deliveries",
   {
+    failedAt: integer("failed_at"),
     id: text().notNull(),
-    payload: text({ mode: "json" }).$type<unknown>().notNull(),
-    position: integer().notNull(),
+    record: text({ mode: "json" }).$type<unknown>().notNull(),
     recordedAt: integer("recorded_at").notNull(),
-    runId: text("run_id"),
     scope: text().notNull(),
     source: text().notNull(),
-    type: text().notNull(),
   },
   (table) => [
-    primaryKey({ columns: [table.scope, table.position] }),
-    index("marbles_changes_scope_source_position").on(
-      table.scope,
+    primaryKey({ columns: [table.scope, table.id] }),
+    index("marbles_deliveries_scope_failed_at").on(table.scope, table.failedAt),
+    index("marbles_deliveries_source_failed_recorded").on(
       table.source,
-      table.position
+      table.failedAt,
+      table.recordedAt
     ),
   ]
 );
 
-export const marblesChangeLogs = sqliteTable("marbles_change_logs", {
-  compacted: integer().notNull().default(0),
-  position: integer().notNull().default(0),
-  scope: text().primaryKey(),
-});
-
 export const marblesObservers = sqliteTable(
   "marbles_observers",
   {
-    failures: integer().notNull().default(0),
-    lastError: text("last_error"),
-    missedFrom: integer("missed_from"),
-    missedThrough: integer("missed_through"),
     name: text().notNull(),
-    position: integer().notNull(),
-    retryAt: integer("retry_at"),
     scope: text().notNull(),
-    seenAt: integer("seen_at").notNull(),
     source: text().notNull(),
-    stuckSince: integer("stuck_since"),
+    types: text({ mode: "json" }).$type<readonly string[] | null>(),
   },
   (table) => [primaryKey({ columns: [table.scope, table.source, table.name] })]
 );

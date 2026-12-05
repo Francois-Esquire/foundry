@@ -251,12 +251,17 @@ describe("the database's task store", () => {
     try {
       const state = machine.workspace();
       const records = machine.records(state);
+      await records.claimDelivery();
+      await records.deliveries.syncObservers(
+        [{ name: "watch", source: "tasks", types: null }],
+        Date.now()
+      );
       const tasks = new Tasks({ store: records.taskStore });
       await expect(tasks.create({ title: "a\u0000b" })).rejects.toThrow(
         TaskStorageError
       );
       expect((await tasks.list()).items).toEqual([]);
-      expect(await machine.changes(state)).toEqual([]);
+      expect(await machine.deliveries(state)).toEqual([]);
       await records.close();
     } finally {
       machine.close();

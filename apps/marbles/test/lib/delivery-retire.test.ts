@@ -88,22 +88,16 @@ it("lets the next engine deliver while the retired engine's observer is still ha
   release.resolve();
 }, 30_000);
 
-it("writes nothing about a handler that returns after the next engine delivered", async () => {
+it("counts an in-flight handler as used on retire, never re-runs it, and writes nothing when it returns late", async () => {
   const calls: string[] = [];
   const oldCall = Promise.withResolvers<void>();
   const entered = Promise.withResolvers<void>();
-  let failFirstOnce = true;
   const handler: Handler<MarblesEvent> = async (event) => {
     const what = titles(event).join(",");
     calls.push(what);
     if (calls.length === 1) {
       entered.resolve();
       await oldCall.promise;
-      return;
-    }
-    if (what === "first" && failFirstOnce) {
-      failFirstOnce = false;
-      throw new Error("the next engine's first try fails");
     }
   };
   const old = engineHere();
@@ -116,10 +110,6 @@ it("writes nothing about a handler that returns after the next engine delivered"
   const next = engineHere();
   next.observe(TASKS, handler, { name: "watcher" });
   await next.start();
-  await vi.waitFor(() => expect(calls).toEqual(["first", "first"]), {
-    interval: 50,
-    timeout: 10_000,
-  });
   oldCall.resolve();
   await old.dispose();
   await new Tasks({ store: next.taskStore }).create({ title: "second" });
@@ -127,7 +117,7 @@ it("writes nothing about a handler that returns after the next engine delivered"
     interval: 50,
     timeout: 10_000,
   });
-  expect(calls.filter((call) => call === "first")).toHaveLength(3);
+  expect(calls).toEqual(["first", "second"]);
 }, 30_000);
 
 it("ends a retired engine whose handler never returns once its runs have, and stops it", async () => {

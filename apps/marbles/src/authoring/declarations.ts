@@ -21,8 +21,10 @@ import type { MarblesConfig } from "./config";
 import type { Observer } from "./observe";
 
 export interface DeclaredObserver {
+  readonly concurrency?: number;
   readonly handler: Handler<unknown>;
   readonly name: string;
+  readonly retries?: number;
   readonly source: Source;
   readonly timeout?: number;
   readonly types?: readonly string[];

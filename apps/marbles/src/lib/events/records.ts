@@ -1,21 +1,20 @@
 import { ownedWrite } from "@foundry/lib/plain-json";
 import type { TaskStore, TaskStoreWrite } from "@foundry/tasks";
 import { MemoryTaskStore, scopedTaskStore } from "@foundry/tasks/store/memory";
-import type { ChangeLog, RecordedEvent } from "~/lib/events/log";
-import { MemoryChangeLog } from "~/lib/events/log";
+import type { MarblesEvent } from "~/lib/events/source";
 import {
   assertEventScope,
   sourceKey,
   TASKS,
   toMarblesEvent,
 } from "~/lib/events/source";
-import { callingRun } from "~/lib/runs/calling";
-import { current } from "~/lib/runs/scope";
+import type { DeliveryStore } from "~/lib/events/store";
+import { MemoryDeliveryStore } from "~/lib/events/store";
 import { EmitListeners, RecordsGate } from "./records-gate";
 
 export interface WorkspaceRecords extends DeliveryLease {
   close(): Promise<void>;
-  readonly log: ChangeLog;
+  readonly deliveries: DeliveryStore;
   readonly taskStore: TaskStore;
   watch(listener: () => void): () => void;
 }
@@ -25,14 +24,10 @@ export interface DeliveryLease {
   releaseDelivery(): Promise<void>;
 }
 
-interface ScopedChannel {
-  deliveryOwner: string | undefined;
-  readonly listeners: EmitListeners;
-  readonly log: MemoryChangeLog;
-}
-
-export function causingRun(): string | null {
-  return current.getStore()?.scope.id ?? callingRun() ?? null;
+interface MemoryHub {
+  readonly deliveryOwners: Map<string, string>;
+  readonly listeners: Map<string, EmitListeners>;
+  readonly store: MemoryDeliveryStore;
 }
 
 function owning(
@@ -49,25 +44,28 @@ function owning(
 }
 
 const TASKS_KEY = sourceKey(TASKS) ?? "tasks";
-const channelsByStore = new WeakMap<
-  MemoryTaskStore,
-  Map<string, ScopedChannel>
->();
+const hubsByStore = new WeakMap<MemoryTaskStore, MemoryHub>();
 
-function channelOf(backing: MemoryTaskStore, scope: string): ScopedChannel {
-  const channels =
-    channelsByStore.get(backing) ??
-    channelsByStore.set(backing, new Map()).get(backing);
-  let channel = channels?.get(scope);
-  if (channel === undefined) {
-    channel = {
-      deliveryOwner: undefined,
-      listeners: new EmitListeners(),
-      log: new MemoryChangeLog(),
+function hubOf(backing: MemoryTaskStore): MemoryHub {
+  let hub = hubsByStore.get(backing);
+  if (hub === undefined) {
+    hub = {
+      deliveryOwners: new Map(),
+      listeners: new Map(),
+      store: new MemoryDeliveryStore(),
     };
-    channels?.set(scope, channel);
+    hubsByStore.set(backing, hub);
   }
-  return channel;
+  return hub;
+}
+
+function listenersOf(hub: MemoryHub, scope: string): EmitListeners {
+  let listeners = hub.listeners.get(scope);
+  if (listeners === undefined) {
+    listeners = new EmitListeners();
+    hub.listeners.set(scope, listeners);
+  }
+  return listeners;
 }
 
 export interface MemoryWorkspaceRecordsOptions {
@@ -77,42 +75,53 @@ export interface MemoryWorkspaceRecordsOptions {
 
 export class MemoryWorkspaceRecords implements WorkspaceRecords {
   readonly taskStore: TaskStore;
-  readonly log: ChangeLog;
+  readonly deliveries: DeliveryStore;
   readonly #gate = new RecordsGate();
-  readonly #channel: ScopedChannel;
+  readonly #hub: MemoryHub;
+  readonly #listeners: EmitListeners;
   readonly #owner = crypto.randomUUID();
+  readonly #scope: string;
 
   constructor(options: MemoryWorkspaceRecordsOptions) {
     const { scope } = options;
     assertEventScope(scope);
+    this.#scope = scope;
     const backing = options.store ?? new MemoryTaskStore();
     const store = scopedTaskStore(backing, scope);
-    this.#channel = channelOf(backing, scope);
-    this.log = gated(this.#channel.log, this.#gate);
+    const hub = hubOf(backing);
+    this.#hub = hub;
+    this.#listeners = listenersOf(hub, scope);
+    this.deliveries = gated(hub.store.forScope(scope), this.#gate);
+    interface PendingBatch {
+      readonly events: readonly MarblesEvent[];
+      readonly recordedAt: number;
+      readonly targetScope: string;
+    }
     const collect =
-      (runId: string | null, into: [string, RecordedEvent[]][]) =>
+      (into: PendingBatch[]) =>
       (committed: TaskStoreWrite, targetScope: string): void => {
         const events = committed.events ?? [];
         if (events.length === 0) {
           return;
         }
         const prepared = events.map((raw) => toMarblesEvent(raw, targetScope));
-        const recordedAt = Date.now();
-        into.push([
+        into.push({
+          events: prepared,
+          recordedAt: Date.now(),
           targetScope,
-          prepared.map((event) => ({
-            event,
-            recordedAt,
-            runId,
-            source: TASKS_KEY,
-          })),
-        ]);
+        });
       };
-    const settle = (entries: readonly [string, readonly RecordedEvent[]][]) => {
-      for (const [targetScope, events] of entries) {
-        const target = channelOf(backing, targetScope);
-        target.log.record(events);
-        target.listeners.emit();
+    const settle = (entries: readonly PendingBatch[]) => {
+      for (const { events, recordedAt, targetScope } of entries) {
+        const woken = hub.store.record(
+          TASKS_KEY,
+          events,
+          [targetScope],
+          recordedAt
+        );
+        for (const receiver of woken) {
+          hub.listeners.get(receiver)?.emit();
+        }
       }
     };
     this.taskStore = {
@@ -120,12 +129,11 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
       commit: (write) =>
         owning(write, (owned) =>
           this.#gate.run(async () => {
-            const runId = causingRun();
-            const events: [string, RecordedEvent[]][] = [];
+            const entries: PendingBatch[] = [];
             await scopedTaskStore(backing, scope, {
-              onCommit: collect(runId, events),
+              onCommit: collect(entries),
             }).commit(owned);
-            settle(events);
+            settle(entries);
           })
         ),
       dependenciesOf: (ids) => this.#gate.run(() => store.dependenciesOf(ids)),
@@ -136,18 +144,17 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
       scope,
       transaction: (work) =>
         this.#gate.run(async () => {
-          const events: [string, RecordedEvent[]][] = [];
+          const entries: PendingBatch[] = [];
           const result = await backing.transaction((view) => {
             const scopedView = scopedTaskStore(view, scope);
             return work({
               children: (parentId) => scopedView.children(parentId),
               commit: (write) =>
-                owning(write, (owned) => {
-                  const runId = causingRun();
-                  return scopedTaskStore(view, scope, {
-                    onCommit: collect(runId, events),
-                  }).commit(owned);
-                }),
+                owning(write, (owned) =>
+                  scopedTaskStore(view, scope, {
+                    onCommit: collect(entries),
+                  }).commit(owned)
+                ),
               dependenciesOf: (ids) => scopedView.dependenciesOf(ids),
               get: (id) => scopedView.get(id),
               list: (query) => scopedView.list(query),
@@ -156,7 +163,7 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
               scope,
             });
           });
-          settle(events);
+          settle(entries);
           return result;
         }),
     };
@@ -164,13 +171,11 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
 
   claimDelivery(): Promise<string | undefined> {
     return this.#gate.run(() => {
-      if (
-        this.#channel.deliveryOwner !== undefined &&
-        this.#channel.deliveryOwner !== this.#owner
-      ) {
+      const holder = this.#hub.deliveryOwners.get(this.#scope);
+      if (holder !== undefined && holder !== this.#owner) {
         return Promise.resolve("another engine in this process");
       }
-      this.#channel.deliveryOwner = this.#owner;
+      this.#hub.deliveryOwners.set(this.#scope, this.#owner);
       return Promise.resolve(undefined);
     });
   }
@@ -188,25 +193,27 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
   }
 
   #release(): void {
-    if (this.#channel.deliveryOwner === this.#owner) {
-      this.#channel.deliveryOwner = undefined;
+    if (this.#hub.deliveryOwners.get(this.#scope) === this.#owner) {
+      this.#hub.deliveryOwners.delete(this.#scope);
     }
   }
 
   watch(listener: () => void): () => void {
-    return this.#channel.listeners.add(listener);
+    return this.#listeners.add(listener);
   }
 }
 
-function gated(log: ChangeLog, gate: RecordsGate): ChangeLog {
+function gated(store: DeliveryStore, gate: RecordsGate): DeliveryStore {
   return {
-    compact: (bound) => gate.run(() => log.compact(bound)),
-    declare: (key, now) => gate.run(() => log.declare(key, now)),
-    fail: (key, failure) => gate.run(() => log.fail(key, failure)),
-    head: () => gate.run(() => log.head()),
-    move: (key, move) => gate.run(() => log.move(key, move)),
-    observers: () => gate.run(() => log.observers()),
-    read: (query) => gate.run(() => log.read(query)),
-    unstick: (key) => gate.run(() => log.unstick(key)),
+    claimNext: (key, now) => gate.run(() => store.claimNext(key, now)),
+    failed: () => gate.run(() => store.failed()),
+    observers: () => gate.run(() => store.observers()),
+    pruneFailed: (before) => gate.run(() => store.pruneFailed(before)),
+    recordOutcome: (key, target, outcome, now) =>
+      gate.run(() => store.recordOutcome(key, target, outcome, now)),
+    releaseClaim: (key, target, attempts, now) =>
+      gate.run(() => store.releaseClaim(key, target, attempts, now)),
+    syncObservers: (declared, now) =>
+      gate.run(() => store.syncObservers(declared, now)),
   };
 }

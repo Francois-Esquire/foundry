@@ -239,8 +239,8 @@ holder releases it or its process is gone. Records kept in memory grant
 every claim.
 
 `WorkspaceRecords` is the type a host implements to keep the tasks
-elsewhere: `taskStore`, the change log its stores record into (`log`),
-`watch`, `close`, and the delivery claim (`claimDelivery` and
+elsewhere: `taskStore`, the delivery store its stores record into
+(`deliveries`), `watch`, `close`, and the delivery claim (`claimDelivery` and
 `releaseDelivery`).
 
 ## Package instances

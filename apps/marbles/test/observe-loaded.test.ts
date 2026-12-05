@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { asc } from "drizzle-orm";
 import { afterEach, expect, it } from "vitest";
 import { readDatabase } from "~/database/open";
-import { marblesChanges, marblesObservers } from "~/database/tables";
+import { marblesDeliveries, marblesObservers } from "~/database/tables";
 import { stateDatabase } from "~/layout";
 
 const SRC = resolve("src");
@@ -83,7 +83,7 @@ process.exit(0);
     encoding: "utf8",
     timeout: 60_000,
   });
-  const { runId, scope } = JSON.parse(output.trim().split("\n").at(-1) ?? "{}");
+  const { scope } = JSON.parse(output.trim().split("\n").at(-1) ?? "{}");
 
   expect(readFileSync(seen, "utf8").trim().split("\n").sort()).toEqual([
     `artifacts artifact.created ${scope}`,
@@ -91,14 +91,9 @@ process.exit(0);
     `tasks tasks.changed ${scope}`,
   ]);
   const stored = await readDatabase(stateDatabase(state), async (database) => ({
-    changes: await database
-      .select({
-        runId: marblesChanges.runId,
-        source: marblesChanges.source,
-        type: marblesChanges.type,
-      })
-      .from(marblesChanges)
-      .orderBy(asc(marblesChanges.position)),
+    deliveries: await database
+      .select({ id: marblesDeliveries.id })
+      .from(marblesDeliveries),
     observers: await database
       .select({
         name: marblesObservers.name,
@@ -115,10 +110,5 @@ process.exit(0);
     { name: "taskEvents", source: "tasks" },
     { name: "workspaceEvents", source: "workspaces" },
   ]);
-  const made = (from: string, type: string) =>
-    stored?.changes.find(
-      (change) => change.source === from && change.type === type
-    );
-  expect(made("tasks", "tasks.changed")?.runId).toBe(runId);
-  expect(made("artifacts", "artifact.created")?.runId).toBe(runId);
+  expect(stored?.deliveries).toEqual([]);
 }, 120_000);

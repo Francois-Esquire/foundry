@@ -5,7 +5,7 @@ import { and, eq } from "drizzle-orm";
 import { aroundCalls, busyError } from "~/database/busy";
 import {
   ChangeRecorder,
-  DatabaseChangeLog,
+  DatabaseDeliveryStore,
   scheduleWakeScope,
   watchScope,
 } from "~/database/changes";
@@ -20,10 +20,10 @@ import {
 import { marblesDeliveryClaims } from "~/database/tables";
 import type { StoreDatabase } from "~/database/types";
 
-import type { ChangeLog } from "~/lib/events/log";
 import type { WorkspaceRecords } from "~/lib/events/records";
 import { RecordsGate } from "~/lib/events/records-gate";
 import { sourceKey, TASKS } from "~/lib/events/source";
+import type { DeliveryStore } from "~/lib/events/store";
 import type { OwnerLiveness } from "~/lib/recovery/liveness";
 import { PORTABLE_OWNER_LIVENESS } from "~/lib/recovery/liveness";
 
@@ -42,7 +42,7 @@ export interface DatabaseWorkspaceRecordsOptions {
 
 export class DatabaseWorkspaceRecords implements WorkspaceRecords {
   readonly taskStore: TaskStore;
-  readonly log: ChangeLog;
+  readonly deliveries: DeliveryStore;
   readonly changes: ChangeRecorder;
   readonly #database: StoreDatabase;
   readonly #scope: string;
@@ -63,32 +63,24 @@ export class DatabaseWorkspaceRecords implements WorkspaceRecords {
       );
     }
     this.changes = changes;
-    this.log = aroundCalls(
-      new DatabaseChangeLog(database, scope, this.#owner),
+    this.deliveries = aroundCalls(
+      new DatabaseDeliveryStore(database, scope, this.#owner),
       (call) => this.#call(call)
     );
-    const store = changes.causing(
-      new SqliteTaskStore({
-        database,
-        onCommit: async (transaction, write, targetScope) => {
-          await changes.record(
-            transaction,
-            TASKS_KEY,
-            write.events,
-            null,
-            targetScope
-          );
-          if (
-            targetScope !== scope &&
-            write.events !== undefined &&
-            write.events.length > 0
-          ) {
-            scheduleWakeScope(database, targetScope);
-          }
-        },
-        scope,
-      })
-    );
+    const store = new SqliteTaskStore({
+      database,
+      onCommit: async (transaction, write, targetScope) => {
+        await changes.record(transaction, TASKS_KEY, write.events, targetScope);
+        if (
+          targetScope !== scope &&
+          write.events !== undefined &&
+          write.events.length > 0
+        ) {
+          scheduleWakeScope(database, targetScope);
+        }
+      },
+      scope,
+    });
     const committing = <T>(call: () => Promise<T>): Promise<T> =>
       this.#call(call);
     this.taskStore = {

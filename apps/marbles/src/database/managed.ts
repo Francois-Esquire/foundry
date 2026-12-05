@@ -37,10 +37,9 @@ import type {
 } from "~/lib/automation/store";
 import { storedAutomation } from "~/lib/automation/store";
 import type { EngineOptions } from "~/lib/engine";
-import type { ChangeLog } from "~/lib/events/log";
 import type { WorkspaceRecords } from "~/lib/events/records";
-import { causingRun } from "~/lib/events/records";
 import { RecordsGate } from "~/lib/events/records-gate";
+import type { DeliveryStore } from "~/lib/events/store";
 import type {
   ExecutionObservation,
   RetentionGap,
@@ -71,9 +70,7 @@ export function openWorkspaceRecords(
   const database = new LazyDatabase(options);
   return new ManagedWorkspaceRecords(
     database,
-    new ChangeRecorder(options.workspaceId, {
-      causingRun: () => causingRun() ?? undefined,
-    }),
+    new ChangeRecorder(options.workspaceId),
     () => database.close()
   );
 }
@@ -93,9 +90,7 @@ export function openWorkspaceDatabase(
   options: OpenWorkspaceRecordsOptions
 ): WorkspaceDatabase {
   const database = new LazyDatabase(options);
-  const changes = new ChangeRecorder(options.workspaceId, {
-    causingRun: () => causingRun() ?? undefined,
-  });
+  const changes = new ChangeRecorder(options.workspaceId);
   const records = new ManagedWorkspaceRecords(database, changes, () =>
     Promise.resolve()
   );
@@ -181,12 +176,8 @@ export function defaultWorkspaceRuns(
     state: defaultStateRoot(state, root, workspaceId),
     workspaceId,
   });
-  return new ManagedRunStore(
-    database,
-    new ChangeRecorder(workspaceId, {
-      causingRun: () => causingRun() ?? undefined,
-    }),
-    () => database.close()
+  return new ManagedRunStore(database, new ChangeRecorder(workspaceId), () =>
+    database.close()
   );
 }
 
@@ -272,9 +263,7 @@ export function withWorkspaceDatabase(
     state: defaultStateRoot(state, root, workspaceId),
     workspaceId,
   });
-  const changes = new ChangeRecorder(workspaceId, {
-    causingRun: () => causingRun() ?? undefined,
-  });
+  const changes = new ChangeRecorder(workspaceId);
   const make: {
     readonly [K in keyof DatabaseKept]-?: (
       done: () => Promise<void>
@@ -419,7 +408,7 @@ class OverDatabase<T> {
 
 class ManagedWorkspaceRecords implements WorkspaceRecords {
   readonly taskStore: TaskStore;
-  readonly log: ChangeLog;
+  readonly deliveries: DeliveryStore;
   readonly #gate = new RecordsGate();
   readonly #changes: ChangeRecorder;
   readonly #records: OverDatabase<DatabaseWorkspaceRecords>;
@@ -454,20 +443,27 @@ class ManagedWorkspaceRecords implements WorkspaceRecords {
       );
       return built;
     });
-    const log = async () => (await this.#records.get()).log;
-    this.log = {
-      compact: (bound) =>
-        this.#gate.run(async () => (await log()).compact(bound)),
-      declare: (key, now) =>
-        this.#gate.run(async () => (await log()).declare(key, now)),
-      fail: (key, failure) =>
-        this.#gate.run(async () => (await log()).fail(key, failure)),
-      head: () => this.#gate.run(async () => (await log()).head()),
-      move: (key, move) =>
-        this.#gate.run(async () => (await log()).move(key, move)),
-      observers: () => this.#gate.run(async () => (await log()).observers()),
-      read: (query) => this.#gate.run(async () => (await log()).read(query)),
-      unstick: (key) => this.#gate.run(async () => (await log()).unstick(key)),
+    const deliveries = async () => (await this.#records.get()).deliveries;
+    this.deliveries = {
+      claimNext: (key, now) =>
+        this.#gate.run(async () => (await deliveries()).claimNext(key, now)),
+      failed: () => this.#gate.run(async () => (await deliveries()).failed()),
+      observers: () =>
+        this.#gate.run(async () => (await deliveries()).observers()),
+      pruneFailed: (before) =>
+        this.#gate.run(async () => (await deliveries()).pruneFailed(before)),
+      recordOutcome: (key, target, outcome, now) =>
+        this.#gate.run(async () =>
+          (await deliveries()).recordOutcome(key, target, outcome, now)
+        ),
+      releaseClaim: (key, target, attempts, now) =>
+        this.#gate.run(async () =>
+          (await deliveries()).releaseClaim(key, target, attempts, now)
+        ),
+      syncObservers: (declared, now) =>
+        this.#gate.run(async () =>
+          (await deliveries()).syncObservers(declared, now)
+        ),
     };
     const store = async () => (await this.#records.get()).taskStore;
     this.taskStore = {

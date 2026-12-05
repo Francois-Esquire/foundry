@@ -45,7 +45,13 @@ it("records RUNS events for a workflow's runs and none for a host task's", async
   try {
     const state = machine.workspace();
     const scope = basename(state);
-    const { changes } = machine.records(state);
+    const records = machine.records(state);
+    await records.claimDelivery();
+    await records.deliveries.syncObservers(
+      [{ name: "runs-watch", source: "runs", types: null }],
+      Date.now()
+    );
+    const { changes } = records;
     const store = await new DatabaseRunStore({
       changes,
       database: machine.database.database,
@@ -84,16 +90,13 @@ it("records RUNS events for a workflow's runs and none for a host task's", async
         })
       );
     }
-    const logged = await machine.changes(state);
+    const logged = await machine.deliveries(state, "runs");
     expect(
-      logged
-        .filter((change) => change.source === "runs")
-        .map(
-          (change) =>
-            (change.payload as { readonly data?: { readonly runId?: string } })
-              .data?.runId
-        )
+      logged.map(
+        (delivery) => (delivery.event.data as { readonly runId?: string }).runId
+      )
     ).toEqual(["rn-flow"]);
+    await records.close();
   } finally {
     machine.close();
   }

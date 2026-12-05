@@ -76,28 +76,31 @@ export type {
 } from "./automation/store";
 export { MemoryAutomationStore } from "./automation/store";
 export type {
-  ChangeLog,
-  ChangeQuery,
-  CompactionBound,
-  LoggedChange,
-  MissedRange,
-  MoveOutcome,
-  ObserverFailure,
-  ObserverKey,
-  ObserverMove,
-  ObserverState,
-} from "./events/log";
-export { MemoryChangeLog } from "./events/log";
-export type {
   DeliveryLease,
   MemoryWorkspaceRecordsOptions,
   WorkspaceRecords,
 } from "./events/records";
 export { MemoryWorkspaceRecords } from "./events/records";
 export type {
+  DeliveredEvent,
   DomainEvent,
   MarblesEvent,
   MarblesEventData,
 } from "./events/source";
+export type {
+  ClaimResult,
+  DeliveryRecord,
+  DeliveryStore,
+  DeliveryTarget,
+  FailedDelivery,
+  ObserverDeclaration,
+  ObserverDelivery,
+  ObserverDeliveryStatus,
+  ObserverKey,
+  ObserverSummary,
+  OutcomeInput,
+  PersistedObserver,
+} from "./events/store";
+export { MemoryDeliveryStore } from "./events/store";
 export type { RunQuery, RunView } from "./managers/runs";
 export type { ActivityRecord, ActivityStore } from "./sandbox/activities";
