@@ -136,8 +136,10 @@ describe("the stores an engine keeps beside its records", () => {
           event: {
             ...activity.event,
             actions: [],
+            endedAt: expect.any(Number),
             revision: 2,
             status: "failed",
+            stop: { available: false, reason: "Activity has already ended." },
             summary: "its process exited while it was running",
           },
           source,

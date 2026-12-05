@@ -41,7 +41,10 @@ it("nests native activities by session under owning steps and preserves distinct
       activity("parent", { stepId: "write" }),
       activity("child", {
         attention: "question",
+        command: "tail -f build.log",
         parentId: "parent",
+        prompt: "Check build drift",
+        schedule: "*/5 * * * *",
         stepId: "write",
       }),
       activity("parent", { sessionId: "other", stepId: "unrepresented" }),
@@ -58,6 +61,9 @@ it("nests native activities by session under owning steps and preserves distinct
   expect(rows[3]?.attention).toBe("question");
   expect(new Set(rows.map((row) => selectionKey(row.selection))).size).toBe(5);
   expect(matchingRuns([snapshot], "child")).toHaveLength(1);
+  expect(matchingRuns([snapshot], "tail -f")).toHaveLength(1);
+  expect(matchingRuns([snapshot], "*/5")).toHaveLength(1);
+  expect(matchingRuns([snapshot], "build drift")).toHaveLength(1);
 });
 
 it("renders cycles, missing parents and foreign-session parents without losing activities", () => {

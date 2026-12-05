@@ -418,6 +418,7 @@ export class Engine {
     this.#feedEntries = options.artifacts;
     this.activities = new HarnessActivities({
       feed: this.#publisher,
+      sessions: this.sessions,
       ...(options.activityStore ? { store: options.activityStore } : {}),
     });
     this.#recoveryLog = options.recoveryLog;
@@ -608,7 +609,6 @@ export class Engine {
     await this.#listModels();
     let running: QueuedWorkflows | undefined;
     try {
-      await this.activities.load();
       const store = await this.#runs.open((runId) =>
         this.#scopes.get(runId)?.recorded()
       );
@@ -643,6 +643,11 @@ export class Engine {
       await running.queue.pause();
       this.#executions.attach(running.queue);
       await this.#executions.load();
+      await this.activities.load({ includeActive: true });
+      const pendingRunIds = this.#executions.list().map((run) => run.id);
+      if (pendingRunIds.length > 0) {
+        await this.activities.load({ runIds: pendingRunIds }, { cache: false });
+      }
       this.#running = running;
       await this.#launcher.attach(running.queue);
       this.#definitions.registerAll(running);

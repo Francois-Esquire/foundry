@@ -1,7 +1,7 @@
 import type { StreamPart } from "@foundry/core/agents";
-import { createNativeActivities } from "../harness/native-activity";
 import { record } from "../harness/payload";
 import { type DriverRun, toolReporter } from "../harness/tool-report";
+import { createCodexActivities } from "./activities";
 
 interface EventOptions {
   agentId: string;
@@ -18,7 +18,7 @@ interface EventOptions {
 export function createCodexEvents(options: EventOptions) {
   let { run } = options;
   const { push } = options;
-  const activities = createNativeActivities(run, crypto.randomUUID());
+  const activities = createCodexActivities(run);
   const tools = toolReporter(options.agentId, "codex", () => run);
   const countedSteps = new Set<string>();
   let steps = 0;
@@ -59,11 +59,11 @@ export function createCodexEvents(options: EventOptions) {
     started: boolean
   ) => {
     const item = record(params.item);
-    for (const child of await activities.codexItem(item)) {
+    for (const child of await activities.item(item)) {
       try {
         await options.subscribeChild(child);
       } catch {
-        await activities.codexTurn(child, undefined);
+        await activities.turn(child, {});
       }
     }
     if (!isTool(item.type)) {
@@ -92,6 +92,7 @@ export function createCodexEvents(options: EventOptions) {
   return {
     activityId,
     close: activities.close,
+    observeChildThread: activities.thread,
     async receive(method: string, params: Record<string, unknown>) {
       const parent = options.isParentThread(params.threadId);
       if (
@@ -101,9 +102,9 @@ export function createCodexEvents(options: EventOptions) {
       ) {
         const turn = record(params.turn);
         options.onChildTurn(params.threadId, turn);
-        await activities.codexTurn(
+        await activities.turn(
           params.threadId,
-          turn.status,
+          turn,
           method === "turn/started" && typeof turn.id === "string"
         );
         return;

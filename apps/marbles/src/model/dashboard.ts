@@ -1,3 +1,4 @@
+import type { HarnessActivityEvent } from "@foundry/core/agents";
 import type { DefinitionOptions } from "~/lib/definitions/inputs";
 import type { FeedEntrySnapshot } from "~/lib/feed/read";
 import type { RunRecord } from "~/lib/runs/records";
@@ -79,29 +80,13 @@ export interface StepSnapshot {
   readonly work?: readonly LiveWorkSnapshot[];
 }
 
-export interface HarnessActivitySnapshot {
-  readonly actions?: readonly "stop"[];
-  readonly agentId: string;
+export const OTHER_WORKSPACE_STOP_REASON =
+  "Switch to this workspace to control its activities.";
+
+export type HarnessActivitySnapshot = Readonly<HarnessActivityEvent> & {
   readonly attention?: InputAttention;
-  readonly harness: string;
-  readonly id: string;
-  readonly kind: "subagent" | "task" | "watch" | "schedule";
-  readonly lifetime: "session" | "sandbox";
-  readonly nativeId?: string;
-  readonly parentId?: string;
-  readonly revision: number;
-  readonly sessionId: string;
-  readonly status:
-    | "running"
-    | "waiting"
-    | "complete"
-    | "failed"
-    | "cancelled"
-    | "unknown";
   readonly stepId?: string;
-  readonly summary?: string;
-  readonly title: string;
-}
+};
 
 export interface RunSnapshot {
   readonly activities?: readonly HarnessActivitySnapshot[];

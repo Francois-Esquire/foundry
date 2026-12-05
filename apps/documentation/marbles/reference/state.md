@@ -37,7 +37,9 @@ workspace this machine has run, and says which of them the process hosts.
                           cursor and occurrences, each monitor's state, the
                           triggers agents created, each agent turn's usage, its
                           artifact and sandbox records, its agent grants, the
-                          approvals waiting in the feed, its harness activities,
+                          approvals waiting in the feed, its harness activities
+                          (`marbles_harness_activities`, indexed by workspace
+                          scope with `run_id` and `status`),
                           and which engine delivers its task changes; and the
                           machine's and each workspace's provider configuration,
                           with the key instance identities are digested with.

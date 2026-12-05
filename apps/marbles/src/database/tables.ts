@@ -204,9 +204,18 @@ export const marblesHarnessActivities = sqliteTable(
     key: text().notNull(),
     record: text({ mode: "json" }).$type<unknown>().notNull(),
     revision: integer().notNull(),
+    runId: text("run_id").notNull(),
     scope: text().notNull(),
+    status: text().notNull(),
   },
-  (table) => [primaryKey({ columns: [table.scope, table.key] })]
+  (table) => [
+    primaryKey({ columns: [table.scope, table.key] }),
+    index("marbles_harness_activities_scope_run").on(table.scope, table.runId),
+    index("marbles_harness_activities_scope_status").on(
+      table.scope,
+      table.status
+    ),
+  ]
 );
 
 export const marblesDeliveryClaims = sqliteTable("marbles_delivery_claims", {

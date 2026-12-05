@@ -1044,22 +1044,29 @@ describe("the Codex native driver", () => {
     codex.children[0]?.resumeResponses.set("snap", {
       initialTurnsPage: {
         data: [
-          { id: "already", status: "inProgress" },
+          { id: "already", startedAt: 1_700_000_000, status: "inProgress" },
           { status: "completed" },
         ],
       },
-      thread: { id: "snap" },
+      thread: {
+        createdAt: 1_699_999_900,
+        id: "snap",
+        name: "Inspect snapshot diffs",
+        preview: "Inspect snapshot diffs in full",
+      },
     });
-    codex.children[0]?.resumeResponses.set("flat", { thread: { id: "flat" } });
+    codex.children[0]?.resumeResponses.set("flat", {
+      thread: { agentRole: "reviewer", id: "flat" },
+    });
     codex.notify("item/completed", {
       item: {
         agentsStates: {
           child: { message: "Exploring", status: "running" },
           done: { status: "completed" },
-          flat: {},
           snap: { status: "pendingInit" },
         },
         id: "spawn",
+        prompt: "Audit authentication flow\nCheck edge cases",
         receiverThreadIds: ["child", 7],
         senderThreadId: "thread-1",
         status: "completed",
@@ -1070,13 +1077,41 @@ describe("the Codex native driver", () => {
     });
     codex.notify("item/completed", {
       item: {
+        agentsStates: { flat: {} },
+        id: "wait-flat",
+        senderThreadId: "thread-1",
+        status: "completed",
+        tool: "wait",
+        type: "collabAgentToolCall",
+      },
+      threadId: "thread-1",
+    });
+    codex.notify("item/completed", {
+      item: {
         agentsStates: { grandchild: { status: "errored" } },
         id: "spawn-2",
+        prompt: "Verify migration SQL",
         senderThreadId: "child",
+        status: "completed",
         tool: "spawnAgent",
         type: "collabAgentToolCall",
       },
       threadId: "child",
+    });
+    codex.notify("item/completed", {
+      item: {
+        agentsStates: {
+          child: { message: "Exploring", status: "running" },
+        },
+        id: "send-1",
+        prompt: "Follow-up instruction that must not replace spawn prompt",
+        receiverThreadIds: ["child"],
+        senderThreadId: "thread-1",
+        status: "completed",
+        tool: "sendInput",
+        type: "collabAgentToolCall",
+      },
+      threadId: "thread-1",
     });
     codex.notify("item/agentMessage/delta", {
       delta: "private child",
@@ -1084,7 +1119,11 @@ describe("the Codex native driver", () => {
     });
     codex.notify("turn/started", {
       threadId: "child",
-      turn: { id: "child-turn", status: "inProgress" },
+      turn: {
+        id: "child-turn",
+        startedAt: 1_700_000_010,
+        status: "inProgress",
+      },
     });
     await vi.waitFor(() =>
       expect(latest("snap")?.actions, "snapshot turn").toEqual(["stop"])
@@ -1095,17 +1134,28 @@ describe("the Codex native driver", () => {
     expect(
       ["child", "done", "snap", "flat", "grandchild"].map((id) => [
         latest(id)?.status,
+        latest(id)?.title,
         latest(id)?.summary,
         latest(id)?.parentId === undefined,
       ]),
       "subagents"
     ).toEqual([
-      ["running", "Exploring", true],
-      ["complete", undefined, true],
-      ["running", undefined, true],
-      ["unknown", undefined, true],
-      ["failed", undefined, false],
+      ["running", "Audit authentication flow", "Exploring", true],
+      ["complete", "Audit authentication flow", undefined, true],
+      ["running", "Inspect snapshot diffs", undefined, true],
+      ["unknown", "reviewer", undefined, true],
+      ["failed", "Verify migration SQL", undefined, false],
     ]);
+    expect(latest("child"), "child typed fields").toMatchObject({
+      prompt: "Audit authentication flow\nCheck edge cases",
+      startedAt: 1_700_000_010_000,
+      stop: { available: true },
+    });
+    expect(latest("snap"), "snap thread metadata").toMatchObject({
+      prompt: "Inspect snapshot diffs in full",
+      startedAt: 1_699_999_900_000,
+      stop: { available: true },
+    });
     expect(
       codex
         .sent("thread/resume")
@@ -1143,12 +1193,21 @@ describe("the Codex native driver", () => {
     ).rejects.toThrow("Codex subagent has no controllable active turn.");
     codex.notify("turn/completed", {
       threadId: "child",
-      turn: { id: "child-turn", status: "interrupted" },
+      turn: {
+        completedAt: 1_700_000_050,
+        id: "child-turn",
+        status: "interrupted",
+      },
     });
     await vi.waitFor(() =>
       expect(latest("child"), "interrupted child").toMatchObject({
         actions: [],
         status: "waiting",
+        stop: {
+          available: false,
+          reason: "Codex subagent has no active turn to interrupt.",
+        },
+        title: "Audit authentication flow",
       })
     );
     codex.notify("item/agentMessage/delta", {
@@ -1212,6 +1271,163 @@ describe("the Codex native driver", () => {
     expect(codex.children, "one app-server").toHaveLength(1);
     await codex.driver.close?.();
     expect(latest("child")?.status, "unknown once closed").toBe("unknown");
+
+    const restarted = harness();
+    const restartedActivities: HarnessActivity[] = [];
+    const resumedTurn = await restarted.driver.run(
+      runOptions({
+        onActivity: async (activity) => {
+          restartedActivities.push(activity);
+        },
+        profile: PROFILE,
+      })
+    );
+    restarted.notify("turn/started", {
+      threadId: "child",
+      turn: { id: "after-restart", status: "inProgress" },
+    });
+    restarted.notify("turn/completed", {
+      threadId: "thread-1",
+      turn: { status: "completed" },
+    });
+    await collect(resumedTurn);
+    expect(
+      restartedActivities.find((activity) => activity.nativeId === "child")?.id,
+      "stable activity identity across driver restarts for the same session"
+    ).toBe(childId);
+    await restarted.driver.close?.();
+  });
+
+  it("reopens a completed Codex child subagent on a subsequent turn, keeps it stoppable, rejects stale earlier turns, and preserves long prompt titles unclipped for downstream redaction", async () => {
+    const codex = harness();
+    const observations: {
+      readonly activity: HarnessActivity;
+      readonly executionOrder?: string;
+    }[] = [];
+    const turn = await codex.driver.run(
+      runOptions({
+        onActivity: async (activity, options) => {
+          observations.push({
+            activity,
+            executionOrder: options?.executionOrder,
+          });
+        },
+        profile: PROFILE,
+      })
+    );
+    const longPrompt = `${"Audit deploy script ".repeat(6)}API_KEY="sk-live-secret-123" https://user:pw@example.com`;
+    codex.notify("item/completed", {
+      item: {
+        agentsStates: {
+          worker: { status: "running" },
+        },
+        id: "spawn-worker",
+        prompt: longPrompt,
+        receiverThreadIds: ["worker"],
+        senderThreadId: "thread-1",
+        status: "completed",
+        tool: "spawnAgent",
+        type: "collabAgentToolCall",
+      },
+      threadId: "thread-1",
+    });
+    codex.notify("item/started", {
+      item: {
+        agentsStates: {
+          worker: { status: "running" },
+        },
+        id: "wait-t1",
+        receiverThreadIds: ["worker"],
+        senderThreadId: "thread-1",
+        status: "inProgress",
+        tool: "wait",
+        type: "collabAgentToolCall",
+      },
+      threadId: "thread-1",
+    });
+    codex.notify("turn/started", {
+      threadId: "worker",
+      turn: { id: "t1", startedAt: 1_700_000_010, status: "inProgress" },
+    });
+    codex.notify("turn/completed", {
+      threadId: "worker",
+      turn: { completedAt: 1_700_000_020, id: "t1", status: "completed" },
+    });
+    await vi.waitFor(() =>
+      expect(observations.at(-1)?.activity.status, "t1 completed").toBe(
+        "complete"
+      )
+    );
+    const orderAfterT1 = observations.at(-1)?.executionOrder;
+    expect(orderAfterT1, "t1 carries execution order").toBeDefined();
+    expect(
+      observations.find((entry) => entry.activity.nativeId === "worker")
+        ?.activity.title,
+      "long prompt first line is not pre-clipped before downstream redaction"
+    ).toBe(longPrompt);
+
+    codex.notify("turn/started", {
+      threadId: "worker",
+      turn: { id: "t2", startedAt: 1_700_000_030, status: "inProgress" },
+    });
+    await vi.waitFor(() =>
+      expect(observations.at(-1)?.activity.status, "t2 reopens child").toBe(
+        "running"
+      )
+    );
+    const t2Observation = observations.at(-1);
+    expect(t2Observation?.activity, "t2 is active and stoppable").toMatchObject(
+      {
+        actions: ["stop"],
+        startedAt: 1_700_000_030_000,
+        status: "running",
+        stop: { available: true },
+      }
+    );
+    expect(
+      t2Observation?.activity.endedAt,
+      "endedAt cleared on t2 reopen"
+    ).toBeUndefined();
+    expect(
+      (t2Observation?.executionOrder ?? "") > (orderAfterT1 ?? ""),
+      "t2 advances executionOrder strictly past t1"
+    ).toBe(true);
+
+    const countBeforeStale = observations.length;
+    codex.notify("turn/completed", {
+      threadId: "worker",
+      turn: { completedAt: 1_700_000_025, id: "t1", status: "failed" },
+    });
+    codex.notify("item/completed", {
+      item: {
+        agentsStates: {
+          worker: { message: "Delayed turn 1 completion", status: "completed" },
+        },
+        id: "wait-t1",
+        receiverThreadIds: ["worker"],
+        senderThreadId: "thread-1",
+        status: "completed",
+        tool: "wait",
+        type: "collabAgentToolCall",
+      },
+      threadId: "thread-1",
+    });
+    await codex.driver.stopActivity?.(t2Observation?.activity.id ?? "");
+    expect(
+      codex.sent("turn/interrupt").map((message) => message.params),
+      "stopActivity interrupts t2"
+    ).toContainEqual({ threadId: "worker", turnId: "t2" });
+    expect(
+      observations.length,
+      "stale t1 turn completion and delayed t1 collab item completion dropped after t2 started"
+    ).toBe(countBeforeStale);
+
+    codex.notify("turn/completed", {
+      threadId: "thread-1",
+      turn: { status: "completed" },
+    });
+    await collect(turn);
+    await codex.driver.close?.();
   });
 
   it("decodes split UTF-8 frames and drains queued frames on early exit over portable Web streams", async () => {

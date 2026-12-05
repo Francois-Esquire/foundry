@@ -12,6 +12,7 @@ import type {
   WorkspaceMethod,
 } from "~/process/protocol";
 import {
+  activityRecordsSchema,
   DAEMON_METHODS,
   GENERATION_METHODS,
   GENERATION_NOTIFICATIONS,
@@ -19,6 +20,7 @@ import {
   hostParamsSchema,
   isWorkspaceMethod,
   liveRunsSchema,
+  MAX_LINE_BYTES,
   queuedParamsSchema,
   retireParamsSchema,
   runListQuerySchema,
@@ -30,7 +32,7 @@ import { dispatchSchema } from "~/workspace/dispatch";
 import type { GenerationHost, WorkspaceHost } from "~/workspace/host";
 import type { StagedWorkspaces, WorkspaceLoad } from "~/workspace/hosted";
 import { HostedWorkspaces } from "~/workspace/hosted";
-import { liveRuns } from "~/workspace/live-work";
+import { liveActivities, liveRuns } from "~/workspace/live-work";
 import {
   registerSetupStep,
   SETUP_STEP,
@@ -150,7 +152,10 @@ function call(
         p.enabled === true
       );
     case "snapshot":
-      return host.snapshot(liveRunsSchema.parse(p.live ?? []));
+      return host.snapshot(
+        liveRunsSchema.parse(p.live ?? []),
+        activityRecordsSchema.parse(p.activities ?? [])
+      );
     case "steer":
       return runs.steer(
         text(p.runId, "runId"),
@@ -419,7 +424,22 @@ async function main(): Promise<void> {
   const liveWork = async (raw: unknown): Promise<unknown> => {
     const { id } = workspaceIdSchema.parse(raw);
     const { engine } = workspaces().get(id);
-    return liveRuns(await engine.runs(), engine.scopes);
+    const runs = liveRuns(await engine.runs(), engine.scopes);
+    const envelopeBytes = Buffer.byteLength(
+      JSON.stringify({
+        id: Number.MAX_SAFE_INTEGER,
+        result: { activities: [], runs },
+      })
+    );
+    const activityBudget = Math.max(0, MAX_LINE_BYTES - envelopeBytes - 4096);
+    return {
+      activities: liveActivities(
+        engine.activities.list(),
+        runs,
+        activityBudget
+      ),
+      runs,
+    };
   };
 
   const stop = (): Promise<void> => {

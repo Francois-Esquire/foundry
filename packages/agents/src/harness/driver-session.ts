@@ -1,10 +1,11 @@
-import type {
-  HarnessActivity,
-  HarnessToolEvent,
-  HarnessTurnDriver,
-} from "@foundry/core/agents";
 import {
+  canStopHarnessActivity,
+  type HarnessActivity,
+  type HarnessActivityPopulationSnapshot,
+  type HarnessToolEvent,
+  type HarnessTurnDriver,
   SessionExpiredError,
+  stopUnavailable,
   validateHarnessProfile,
 } from "@foundry/core/agents";
 import { withAbort } from "@foundry/lib/abort";
@@ -15,6 +16,7 @@ import { Sessions } from "../session/sessions";
 import {
   createHarnessActivityRecorder,
   isActivityActive,
+  type RecordHarnessActivityOptions,
   reduceHarnessActivities,
 } from "./activity";
 import type { EventQueue } from "./event-queue";
@@ -48,13 +50,14 @@ export function createDriverSession(
   const basePartPolicy = compactPartPolicy(settings);
   const persistActivity = createHarnessActivityRecorder({
     ...settings,
+    clock,
     harness: driver.id,
     sessionId,
   });
   const recordActivity = async (
     activity: HarnessActivity,
     queue?: EventQueue<DriverQueuePart>,
-    options?: { readonly expectedRevision?: number }
+    options?: RecordHarnessActivityOptions
   ) => {
     const event = await persistActivity(
       {
@@ -68,6 +71,14 @@ export function createDriverSession(
       options
     );
     if (event) {
+      await queue?.enqueue({ event, type: "harness-activity" });
+    }
+  };
+  const reconcileActivitySnapshot = async (
+    snapshot: HarnessActivityPopulationSnapshot,
+    queue?: EventQueue<DriverQueuePart>
+  ) => {
+    for (const event of await persistActivity.reconcileSnapshot(snapshot)) {
       await queue?.enqueue({ event, type: "harness-activity" });
     }
   };
@@ -131,9 +142,13 @@ export function createDriverSession(
       return driver.run({
         input: attemptInput,
         nativeSessionId,
-        onActivity: async (activity) => {
+        onActivity: async (activity, activityOptions) => {
           progress.emitted = true;
-          await recordActivity(activity, queue);
+          await recordActivity(activity, queue, activityOptions);
+        },
+        onActivitySnapshot: async (snapshot) => {
+          progress.emitted = true;
+          await reconcileActivitySnapshot(snapshot, queue);
         },
         onSessionId: async (nextNativeSessionId) => {
           await sessions.appendMessage({
@@ -386,9 +401,17 @@ export function createDriverSession(
         event.harness === driver.id && lifetimes.includes(event.lifetime)
     )) {
       if (isActivityActive(activity)) {
-        await recordActivity({ ...activity, status: "unknown" }, undefined, {
-          expectedRevision: activity.revision,
-        });
+        await recordActivity(
+          {
+            ...activity,
+            status: "unknown",
+            stop: stopUnavailable("Harness session is no longer attached."),
+          },
+          undefined,
+          {
+            expectedRevision: activity.revision,
+          }
+        );
       }
     }
   };
@@ -412,12 +435,7 @@ export function createDriverSession(
             const activity = reduceHarnessActivities(history).find(
               (event) => event.harness === driver.id && event.id === id
             );
-            if (
-              !(
-                activity?.actions?.includes("stop") &&
-                isActivityActive(activity)
-              )
-            ) {
+            if (!canStopHarnessActivity(activity)) {
               throw new Error("Activity does not support stopping.");
             }
             await driver.stopActivity?.(id);

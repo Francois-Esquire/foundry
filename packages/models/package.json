@@ -70,6 +70,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.330",
     "@foundry/tsconfig": "workspace:*",
     "@types/bun": "1.4.5",
     "@types/node": "^26.6.6",
@@ -81,11 +82,15 @@
     "vitest": "^5.1.1"
   },
   "peerDependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.330",
     "ai-sdk-provider-claude-code": "4.4.1",
     "ai-sdk-provider-codex-cli": "2.4.0",
     "ai-sdk-provider-pi": "0.1.0"
   },
   "peerDependenciesMeta": {
+    "@anthropic-ai/claude-agent-sdk": {
+      "optional": true
+    },
     "ai-sdk-provider-claude-code": {
       "optional": true
     },

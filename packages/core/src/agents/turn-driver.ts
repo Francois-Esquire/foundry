@@ -2,6 +2,8 @@ import type { Output, TextStreamPart, ToolSet } from "ai";
 import type {
   HarnessActivity,
   HarnessActivityEvent,
+  HarnessActivityObservationOptions,
+  HarnessActivityPopulationSnapshot,
   HarnessToolEvent,
 } from "./activity";
 import type {
@@ -74,7 +76,13 @@ export interface HarnessTurnDriver {
     permission: HarnessPermissionCallback;
     question: HarnessQuestionCallback;
     tools?: ToolSet;
-    onActivity: (activity: HarnessActivity) => Promise<void>;
+    onActivity: (
+      activity: HarnessActivity,
+      options?: HarnessActivityObservationOptions
+    ) => Promise<void>;
+    onActivitySnapshot?: (
+      snapshot: HarnessActivityPopulationSnapshot
+    ) => Promise<void>;
     onToolEvent: (event: HarnessToolEvent) => Promise<void>;
     onSessionId: (nativeSessionId: string) => Promise<void>;
     responseFormat?: HarnessResponseFormat;

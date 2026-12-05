@@ -5,16 +5,16 @@ import type {
 import type { StreamPart } from "@foundry/core/agents";
 import type { LanguageModelUsage } from "ai";
 import type { ClaudeCodeSettings } from "ai-sdk-provider-claude-code";
-import type { NativeActivities } from "../harness/native-activity";
 import { record } from "../harness/payload";
 import type { DriverRun } from "../harness/tool-report";
+import type { ClaudeActivities } from "./activities";
 import type { ReportClaudeTool } from "./tools";
 
 const POLICY_REFUSAL = "CLI permission policy refused the tool call";
 
 export function claudeMessages(
   run: DriverRun,
-  activities: NativeActivities,
+  activities: ClaudeActivities,
   report: ReportClaudeTool
 ): NonNullable<ClaudeCodeSettings["onSdkMessage"]> {
   let { nativeSessionId } = run;
@@ -28,7 +28,7 @@ export function claudeMessages(
     });
   return async (message) => {
     const data = record(message);
-    await activities.claudeMessage(data);
+    await activities.message(data);
     if (
       typeof data.session_id === "string" &&
       data.session_id &&
@@ -49,25 +49,16 @@ export function claudeMessages(
 }
 
 export function claudeActivityHooks(
-  activities: NativeActivities
+  activities: ClaudeActivities
 ): ClaudeCodeSettings["hooks"] {
-  const subagent = async (data: unknown) => {
-    await activities.claudeHook(record(data));
+  const handle = async (data: unknown) => {
+    await activities.hook(record(data));
     return {};
   };
   return {
-    Stop: [
-      {
-        hooks: [
-          async (data) => {
-            await activities.claudeSchedules(record(data));
-            return {};
-          },
-        ],
-      },
-    ],
-    SubagentStart: [{ hooks: [subagent] }],
-    SubagentStop: [{ hooks: [subagent] }],
+    Stop: [{ hooks: [handle] }],
+    SubagentStart: [{ hooks: [handle] }],
+    SubagentStop: [{ hooks: [handle] }],
   };
 }
 

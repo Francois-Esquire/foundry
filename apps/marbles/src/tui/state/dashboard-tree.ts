@@ -53,9 +53,18 @@ export function matchingRuns(
         run.name,
         run.id,
         run.status,
-        ...(run.activities ?? []).map(
-          (activity) =>
-            `${activity.title} ${activity.id} ${activity.status} ${activity.kind}`
+        ...(run.activities ?? []).map((activity) =>
+          [
+            activity.title,
+            activity.id,
+            activity.status,
+            activity.kind,
+            activity.command,
+            activity.schedule,
+            activity.prompt,
+          ]
+            .filter(Boolean)
+            .join(" ")
         ),
         ...flattenSteps(run.steps).map(
           ({ step }) => `${step.name} ${step.id} ${step.status}`
