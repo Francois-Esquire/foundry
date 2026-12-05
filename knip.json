@@ -85,7 +85,7 @@
       ]
     },
     "modules/documents": {
-      "entry": ["src/program.ts", "src/view.ts", "src/workflows.ts"]
+      "entry": ["src/program.ts", "src/view.tsx", "src/workflows.ts"]
     }
   }
 }

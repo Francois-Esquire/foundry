@@ -1,6 +1,7 @@
 {
   "extends": "@foundry/tsconfig/base.json",
   "compilerOptions": {
+    "jsx": "react-jsx",
     "lib": ["ESNext", "DOM", "DOM.Iterable"],
     "types": ["bun"]
   },

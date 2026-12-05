@@ -1,5 +1,4 @@
-import { editorState } from "./editor-state";
-import { serverSentEvents } from "./events";
+import { editorState, serverSentEvents } from "@foundry/agentic-kit/view";
 import { allFiles } from "./files";
 
 interface Execution {
@@ -31,10 +30,10 @@ const summaryView = element<HTMLParagraphElement>("summary");
 
 let current: string | undefined;
 
-editorState(
-  () => new URLSearchParams(location.search).get("binding"),
-  () => false
-);
+editorState({
+  binding: () => new URLSearchParams(location.search).get("binding"),
+  dirty: () => false,
+});
 
 async function request<T>(
   path: string,
@@ -87,7 +86,16 @@ async function follow(execution: string): Promise<void> {
         `/_module/execution/watch?${new URLSearchParams({ execution })}`,
         { headers: { accept: "text/event-stream" } }
       );
-      for await (const run of serverSentEvents<Execution>(response)) {
+      for await (const frame of serverSentEvents<Execution>(response)) {
+        if (frame.kind === "gateway-error") {
+          document.body.dataset.status = "unwatched";
+          report("This app can no longer follow the workflow", frame.code);
+          return;
+        }
+        if (frame.kind !== "gateway-event") {
+          continue;
+        }
+        const run = frame.event;
         heard = true;
         if (current !== execution) {
           return;

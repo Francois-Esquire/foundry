@@ -63,6 +63,51 @@
       "capability": "works.execution.cancel",
       "reason": "Stops the workflows it started",
       "version": 1
+    },
+    {
+      "alias": "ai-stream",
+      "capability": "works.ai.stream",
+      "constraints": {
+        "maxTokensPerRequest": 32768,
+        "maxTokensPerSession": 400000
+      },
+      "reason": "Streams inline edits for your selected Markdown text",
+      "required": false,
+      "version": 1
+    },
+    {
+      "alias": "agent-run",
+      "capability": "works.agents.run",
+      "constraints": {
+        "allowedCapabilities": [],
+        "maxSteps": 8,
+        "maxTokensPerRequest": 32768,
+        "maxTokensPerSession": 400000
+      },
+      "reason": "Runs sweeping Markdown edits and creates companion document proposals",
+      "required": false,
+      "version": 1
+    },
+    {
+      "alias": "agent-stream",
+      "capability": "works.agents.stream",
+      "reason": "Follows live progress for agent commands you start",
+      "required": true,
+      "version": 1
+    },
+    {
+      "alias": "agent-cancel",
+      "capability": "works.agents.cancel",
+      "reason": "Stops agent commands when you press Stop",
+      "required": true,
+      "version": 1
+    },
+    {
+      "alias": "theme",
+      "capability": "works.desktop.theme",
+      "reason": "Matches the Documents editor to Works light or dark appearance",
+      "required": true,
+      "version": 1
     }
   ],
   "compatibility": { "gateway": "1", "runtime": "bun@1" },
