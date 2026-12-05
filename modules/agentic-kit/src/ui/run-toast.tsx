@@ -1,4 +1,5 @@
-import type { CommandPhase, CommandState } from "../command/types";
+import type { CommandState } from "../command/types";
+import { commandActions, PHASE_LABELS } from "./labels";
 
 export interface RunToastProps {
   readonly changeCount?: number;
@@ -6,19 +7,6 @@ export interface RunToastProps {
   readonly onOpenPlane: () => void;
   readonly state: CommandState<unknown>;
 }
-
-const PHASE_LABELS: Readonly<Record<CommandPhase, string>> = {
-  answer: "Answer ready",
-  cancelling: "Stopping…",
-  failed: "Failed",
-  idle: "Idle",
-  queued: "Queued…",
-  ready: "Ready to review",
-  stale: "Outdated",
-  starting: "Starting…",
-  streaming: "Streaming…",
-  validating: "Validating preview…",
-};
 
 function previewTail(state: CommandState<unknown>): string {
   if (state.status === "failed" && state.error) {
@@ -50,6 +38,7 @@ export function RunToast({
   const companionCount = state.companions.length;
   const phaseLabel = PHASE_LABELS[state.phase];
   const tail = previewTail(state);
+  const actions = commandActions(state);
 
   return (
     <div
@@ -62,18 +51,18 @@ export function RunToast({
         onClick={onOpenPlane}
         type="button"
       >
-        <div className="ak-run-toast-header">
+        <span className="ak-run-toast-header">
           <span className="ak-phase-badge" data-phase={state.phase}>
             {phaseLabel}
           </span>
           <span className="ak-run-toast-prompt">{state.prompt}</span>
           <span className="ak-run-toast-open-hint">Open Agentic Plane</span>
-        </div>
+        </span>
 
-        <p className="ak-run-toast-preview">{tail}</p>
+        <span className="ak-run-toast-preview">{tail}</span>
 
         {changeCount !== undefined || companionCount > 0 ? (
-          <div className="ak-run-toast-counts">
+          <span className="ak-run-toast-counts">
             {changeCount === undefined ? null : (
               <span className="ak-count-pill">
                 {changeCount} {changeCount === 1 ? "edit" : "edits"}
@@ -87,10 +76,10 @@ export function RunToast({
                   : "companion artifacts"}
               </span>
             ) : null}
-          </div>
+          </span>
         ) : null}
       </button>
-      {onDismiss && (state.status === "answer" || state.status === "failed") ? (
+      {onDismiss && actions.canDismissToast ? (
         <button
           aria-label="Dismiss toast"
           className="ak-run-toast-dismiss"

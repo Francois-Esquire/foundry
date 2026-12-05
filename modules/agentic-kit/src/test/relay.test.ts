@@ -185,6 +185,7 @@ describe("createModuleRelay and view transport", () => {
           prompt: "Sneaky",
           request: "req-2",
         }),
+        headers: { "content-type": "application/json" },
         method: "POST",
       }
     );
@@ -208,6 +209,7 @@ describe("createModuleRelay and view transport", () => {
       "http://module.local/_module/agents/cancel",
       {
         body: JSON.stringify({ execution: "exec-1", request: "req-1" }),
+        headers: { "content-type": "application/json" },
         method: "POST",
       }
     );
@@ -270,6 +272,7 @@ describe("createModuleRelay and view transport", () => {
     const execStart = await relay.fetch(
       new Request("http://module.local/_module/execution", {
         body: JSON.stringify({ alias: "start", input: { workflow: "w1" } }),
+        headers: { "content-type": "application/json; charset=utf-8" },
         method: "POST",
       })
     );
@@ -345,6 +348,7 @@ describe("createModuleRelay and view transport", () => {
     const preAbortedRes = await relay.fetch(
       new Request("http://module.local/_module/ai/stream", {
         body: JSON.stringify({ prompt: "ignored" }),
+        headers: { "content-type": "application/json" },
         method: "POST",
         signal: preAborted.signal,
       })
@@ -357,6 +361,7 @@ describe("createModuleRelay and view transport", () => {
     const streamRes = await relay.fetch(
       new Request("http://module.local/_module/ai/stream", {
         body: JSON.stringify({ prompt: "wait for approval" }),
+        headers: { "content-type": "application/json" },
         method: "POST",
         signal: abortCtrl.signal,
       })
@@ -393,6 +398,7 @@ describe("createModuleRelay and view transport", () => {
     const closedCall = await disconnectedRelay.fetch(
       new Request("http://module.local/_module/artifacts", {
         body: JSON.stringify({ alias: "binding", input: {} }),
+        headers: { "content-type": "application/json" },
         method: "POST",
       })
     );
@@ -429,5 +435,58 @@ describe("createModuleRelay and view transport", () => {
     const err = new GatewayRelayError("unauthorized", "Denied");
     expect(err.code).toBe("unauthorized");
     expect(err.name).toBe("GatewayRelayError");
+  });
+
+  it("rejects non-JSON content-type on POST relay endpoints for CSRF hardening", async () => {
+    const client: GatewayClient = {
+      async call() {
+        return { ok: true };
+      },
+      observe() {
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield { text: "ok", type: "finish" };
+          },
+        };
+      },
+    };
+    const relay = createTestRelay(client);
+
+    const endpoints = [
+      ["/_module/artifacts", { alias: "binding", input: {} }],
+      ["/_module/agents/run", { prompt: "Hi", request: "r1" }],
+      ["/_module/agents/cancel", { request: "r1" }],
+      ["/_module/ai/stream", { prompt: "Hi" }],
+      ["/_module/execution", { alias: "start", input: {} }],
+    ] as const;
+
+    for (const [path, payload] of endpoints) {
+      const missingHeader = await relay.fetch(
+        new Request(`http://module.local${path}`, {
+          body: JSON.stringify(payload),
+          method: "POST",
+        })
+      );
+      expect(missingHeader?.status, `${path} missing content-type -> 415`).toBe(
+        415
+      );
+      expect(
+        await missingHeader?.json(),
+        `${path} missing content-type payload`
+      ).toEqual({
+        code: "invalid-input",
+        message: "Expected application/json",
+        ok: false,
+      });
+
+      const wrongHeader = await relay.fetch(
+        new Request(`http://module.local${path}`, {
+          body: JSON.stringify(payload),
+          headers: { "content-type": "text/plain" },
+          method: "POST",
+        })
+      );
+      expect(wrongHeader?.status, `${path} text/plain -> 415`).toBe(415);
+    }
   });
 });

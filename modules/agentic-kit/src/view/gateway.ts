@@ -41,8 +41,7 @@ export type AgentRunStatus =
   | "failed"
   | "interrupted"
   | "queued"
-  | "running"
-  | (string & {});
+  | "running";
 
 export interface AgentRunInput {
   readonly maxSteps?: number;

@@ -30,8 +30,7 @@ export function CompanionCardItem({
   readonly onCreate?: (index: number) => void;
   readonly onUpdateName?: (index: number, name: string) => void;
 }) {
-  const locked =
-    companion.status === "creating" || companion.status === "created";
+  const locked = companion.status !== "pending";
   const canRetry =
     companion.status === "failed" || companion.status === "uncertain";
 

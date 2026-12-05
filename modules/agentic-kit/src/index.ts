@@ -1,8 +1,11 @@
 // biome-ignore lint/performance/noBarrelFile: Declared package root entry point (.).
 export {
+  type CommandAcceptHandler,
+  type CommandAcceptResult,
   type CommandBuildResult,
   type CommandCancelHandle,
   type CommandError,
+  type CommandFailOptions,
   type CommandPhase,
   type CommandRunEvent,
   type CommandState,
@@ -41,6 +44,8 @@ export {
   type ArtifactWatchUpdate,
   answered,
   type BoundArtifact,
+  type BoundEntryReadOptions,
+  type BoundEntrySnapshot,
   type CreateArtifactInput,
   type CreatedArtifact,
   createArtifactEntryClient,
@@ -75,8 +80,11 @@ export {
 export {
   AgenticPlane,
   type AgenticPlaneProps,
+  type CommandActionDescriptor,
   CommandBar,
   type CommandBarProps,
+  commandActions,
+  PHASE_LABELS,
   type ReferenceChip,
   RunToast,
   type RunToastProps,

@@ -29,6 +29,7 @@ function reduceApprovals(
 
 export interface ApprovalsContextValue {
   errorFor(grantId: string): string | null;
+  readonly hasActiveDockedApproval: boolean;
   readonly pending: readonly PendingApprovalView[];
   pendingFor(moduleId: string): readonly PendingApprovalView[];
   registerDock(moduleId: string): () => void;
@@ -39,7 +40,7 @@ export interface ApprovalsContextValue {
 
 const ApprovalsContext = createContext<ApprovalsContextValue | null>(null);
 
-export function useApprovalsController(): ApprovalsContextValue {
+function useApprovalsController(): ApprovalsContextValue {
   const { state: snapshot } = useReducedStream({
     initial: null,
     open: openApprovals,
@@ -83,6 +84,11 @@ export function useApprovalsController(): ApprovalsContextValue {
     [pending]
   );
 
+  const hasActiveDockedApproval = useMemo(
+    () => pending.some((item) => dockedModuleIds.has(item.moduleId)),
+    [dockedModuleIds, pending]
+  );
+
   const undockedPending = useMemo(
     () => pending.filter((item) => !dockedModuleIds.has(item.moduleId)),
     [dockedModuleIds, pending]
@@ -102,6 +108,7 @@ export function useApprovalsController(): ApprovalsContextValue {
               ? caught.message
               : "Could not resolve approval request",
         });
+      } finally {
         setResolvingGrantId((current) =>
           current === grantId ? null : current
         );
@@ -119,6 +126,7 @@ export function useApprovalsController(): ApprovalsContextValue {
   return useMemo(
     () => ({
       errorFor,
+      hasActiveDockedApproval,
       pending,
       pendingFor,
       registerDock,
@@ -128,6 +136,7 @@ export function useApprovalsController(): ApprovalsContextValue {
     }),
     [
       errorFor,
+      hasActiveDockedApproval,
       pending,
       pendingFor,
       registerDock,

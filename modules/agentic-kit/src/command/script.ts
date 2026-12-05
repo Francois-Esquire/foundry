@@ -18,6 +18,7 @@ export interface RejectedScriptLine {
 
 export interface ParsedEditScript<TEdit> {
   readonly edits: readonly TEdit[];
+  readonly invalidFencedJson: boolean;
   readonly mode: "fenced-json" | "ndjson";
   readonly narration: readonly string[];
   readonly rejectedLines: readonly RejectedScriptLine[];
@@ -25,6 +26,19 @@ export interface ParsedEditScript<TEdit> {
 
 const SINGLE_FENCE_PATTERN = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i;
 const LINE_SPLIT = /\r?\n/;
+
+function invalidFenced<TEdit>(
+  raw: string,
+  reason: string
+): ParsedEditScript<TEdit> {
+  return {
+    edits: [],
+    invalidFencedJson: true,
+    mode: "fenced-json",
+    narration: [],
+    rejectedLines: [{ line: 1, raw, reason }],
+  };
+}
 
 function formatIssue(error: z.ZodError): string {
   const [first] = error.issues;
@@ -55,17 +69,17 @@ function validateItem<TEdit>(
   }
 }
 
-function parseSingleFence<TEdit>(
+function parseFencedBlock<TEdit>(
   trimmed: string,
   editSchema: z.ZodType<TEdit>
-): ParsedEditScript<TEdit> | null {
+): ParsedEditScript<TEdit> {
   const match = SINGLE_FENCE_PATTERN.exec(trimmed);
   if (!match) {
-    return null;
+    return invalidFenced(trimmed, "Unclosed or malformed fenced JSON block");
   }
   const inner = match[1] ?? "";
   if (inner.includes("```")) {
-    return null;
+    return invalidFenced(trimmed, "Multiple fenced blocks are not supported");
   }
   const edits: TEdit[] = [];
   const rejectedLines: RejectedScriptLine[] = [];
@@ -73,12 +87,7 @@ function parseSingleFence<TEdit>(
   try {
     decoded = JSON.parse(inner);
   } catch {
-    rejectedLines.push({
-      line: 1,
-      raw: inner.trim(),
-      reason: "Invalid JSON inside fenced block",
-    });
-    return { edits, mode: "fenced-json", narration: [], rejectedLines };
+    return invalidFenced(inner.trim(), "Invalid JSON inside fenced block");
   }
 
   if (Array.isArray(decoded)) {
@@ -97,7 +106,23 @@ function parseSingleFence<TEdit>(
     validateItem(decoded, editSchema, 1, inner.trim(), edits, rejectedLines);
   }
 
-  return { edits, mode: "fenced-json", narration: [], rejectedLines };
+  if (rejectedLines.length > 0) {
+    return {
+      edits: [],
+      invalidFencedJson: true,
+      mode: "fenced-json",
+      narration: [],
+      rejectedLines,
+    };
+  }
+
+  return {
+    edits,
+    invalidFencedJson: false,
+    mode: "fenced-json",
+    narration: [],
+    rejectedLines: [],
+  };
 }
 
 export function parseEditScript<TEdit>(
@@ -106,12 +131,17 @@ export function parseEditScript<TEdit>(
 ): ParsedEditScript<TEdit> {
   const trimmed = text.trim();
   if (trimmed.length === 0) {
-    return { edits: [], mode: "ndjson", narration: [], rejectedLines: [] };
+    return {
+      edits: [],
+      invalidFencedJson: false,
+      mode: "ndjson",
+      narration: [],
+      rejectedLines: [],
+    };
   }
 
-  const fenced = parseSingleFence(trimmed, editSchema);
-  if (fenced) {
-    return fenced;
+  if (trimmed.startsWith("```")) {
+    return parseFencedBlock(trimmed, editSchema);
   }
 
   const edits: TEdit[] = [];
@@ -142,7 +172,13 @@ export function parseEditScript<TEdit>(
     validateItem(decoded, editSchema, index + 1, line, edits, rejectedLines);
   }
 
-  return { edits, mode: "ndjson", narration, rejectedLines };
+  return {
+    edits,
+    invalidFencedJson: false,
+    mode: "ndjson",
+    narration,
+    rejectedLines,
+  };
 }
 
 export function extractLiveNarration(text: string): readonly string[] {

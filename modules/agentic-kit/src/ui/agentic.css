@@ -241,6 +241,7 @@
 }
 
 .ak-run-toast-preview {
+  display: block;
   max-height: 4.4em;
   margin: 0;
   overflow: hidden;
