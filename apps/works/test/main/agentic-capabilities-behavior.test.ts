@@ -318,7 +318,6 @@ describe("Governed agentic capabilities behavior and regressions", () => {
       return dispatched.output as Output;
     };
 
-    // 1. Invalid inputs (neither or both) rejected with invalid-input
     await expect(
       call("cancel", {}),
       "cancel with neither execution nor request is invalid-input"
@@ -328,7 +327,6 @@ describe("Governed agentic capabilities behavior and regressions", () => {
       "cancel with both execution and request is invalid-input"
     ).rejects.toMatchObject({ code: "invalid-input" });
 
-    // 2. Cancel-by-request before run starts records tombstone and blocks delayed start
     const launchSpy = vi.spyOn(execution, "launch");
     const preCancel = await call("cancel", { request: "req-pre-cancel" });
     expect(preCancel, "pre-launch cancel reports cancelled-request").toEqual({
@@ -350,7 +348,6 @@ describe("Governed agentic capabilities behavior and regressions", () => {
       "tombstoned request never calls execution.launch"
     ).not.toHaveBeenCalled();
 
-    // Tombstone is scoped by runtimeInstanceId: another runtime can use the same request id
     const otherRuntimeRun = await call<{ execution: string; status: string }>(
       "run",
       { prompt: "Different runtime", request: "req-pre-cancel" },
@@ -361,7 +358,6 @@ describe("Governed agentic capabilities behavior and regressions", () => {
       "other runtime is unaffected by runtimeA tombstone"
     ).toBeTruthy();
 
-    // 3. Cancelling a request whose execution already completed returns already-settled
     const completedRun = await call<{ execution: string }>("run", {
       prompt: "Finish before cancel",
       request: "req-already-complete",
@@ -393,7 +389,6 @@ describe("Governed agentic capabilities behavior and regressions", () => {
       status: "complete",
     });
 
-    // 4. Cancel-by-request during authority acquisition blocks launch cleanly
     const authEntered = Promise.withResolvers<void>();
     const authGate = Promise.withResolvers<void>();
     const originalGetGatewayContext = host.modules.getGatewayContext.bind(
@@ -450,7 +445,6 @@ describe("Governed agentic capabilities behavior and regressions", () => {
     cancelAuthSpy.mockRestore();
     contextSpy.mockRestore();
 
-    // 5. Cancel-by-request while execution.launch is in-flight cancels the newly launched run
     const launchEntered = Promise.withResolvers<void>();
     const launchGate = Promise.withResolvers<void>();
     const originalLaunch = execution.launch.bind(execution);
@@ -493,7 +487,6 @@ describe("Governed agentic capabilities behavior and regressions", () => {
     cancelLaunchSpy.mockRestore();
     launchSpy.mockRestore();
 
-    // 6. Cancel-by-request after launch cancels the live execution, and repeating reports already-settled
     const live = await call<{ execution: string }>("run", {
       prompt: "Hold until cancelled by request",
       request: "req-after-launch",
@@ -518,9 +511,7 @@ describe("Governed agentic capabilities behavior and regressions", () => {
   });
 
   it("bounds RequestCancellationTracker tombstones per installation via FIFO eviction without evicting in-flight starts", async () => {
-    const tracker = new RequestCancellationTracker({
-      maxTombstonesPerInstallation: 3,
-    });
+    const tracker = new RequestCancellationTracker();
     const key = (installationId: string, request: string) => ({
       installationId,
       request,
@@ -532,57 +523,41 @@ describe("Governed agentic capabilities behavior and regressions", () => {
     const cancelInFlight = tracker.cancel(inFlightKey);
     expect(inFlight.signal.aborted).toBe(true);
 
-    // Fill past the cap while req-active is still in-flight
-    await tracker.cancel(key("inst-a", "req-1"));
-    await tracker.cancel(key("inst-a", "req-2"));
-    await tracker.cancel(key("inst-a", "req-3"));
-    await tracker.cancel(key("inst-a", "req-4"));
+    for (
+      let index = 0;
+      index < MAX_TOMBSTONES_PER_INSTALLATION + 1;
+      index += 1
+    ) {
+      await tracker.cancel(key("inst-a", `req-${index}`));
+    }
 
     expect(
       tracker.isCancelled(inFlightKey),
       "in-flight tombstone is never evicted"
     ).toBe(true);
     expect(
-      tracker.isCancelled(key("inst-a", "req-1")),
+      tracker.isCancelled(key("inst-a", "req-0")),
       "oldest inactive tombstone evicted FIFO"
     ).toBe(false);
     expect(
-      tracker.isCancelled(key("inst-a", "req-2")),
+      tracker.isCancelled(key("inst-a", "req-1")),
       "second oldest inactive tombstone evicted FIFO"
     ).toBe(false);
-    expect(tracker.isCancelled(key("inst-a", "req-3"))).toBe(true);
-    expect(tracker.isCancelled(key("inst-a", "req-4"))).toBe(true);
+    expect(tracker.isCancelled(key("inst-a", "req-2"))).toBe(true);
+    expect(
+      tracker.isCancelled(
+        key("inst-a", `req-${MAX_TOMBSTONES_PER_INSTALLATION}`)
+      )
+    ).toBe(true);
 
-    // Another installation has its own independent cap
     await tracker.cancel(key("inst-b", "req-b1"));
     expect(tracker.isCancelled(key("inst-b", "req-b1"))).toBe(true);
-    expect(tracker.isCancelled(key("inst-a", "req-3"))).toBe(true);
+    expect(tracker.isCancelled(key("inst-a", "req-2"))).toBe(true);
 
-    // Finishing the in-flight start allows overflow eviction to run on next cancel
     inFlight.finish();
     expect(await cancelInFlight).toBe(true);
-    await tracker.cancel(key("inst-a", "req-5"));
+    await tracker.cancel(key("inst-a", "req-after-finish"));
     expect(tracker.isCancelled(inFlightKey)).toBe(false);
-    expect(tracker.isCancelled(key("inst-a", "req-5"))).toBe(true);
-
-    // Default cap constant bounds repeated bogus cancellations per installation
-    const defaultTracker = new RequestCancellationTracker();
-    for (
-      let index = 0;
-      index < MAX_TOMBSTONES_PER_INSTALLATION + 10;
-      index += 1
-    ) {
-      await defaultTracker.cancel(key("inst-default", `bogus-${index}`));
-    }
-    expect(
-      defaultTracker.isCancelled(key("inst-default", "bogus-0")),
-      "oldest tombstone evicted past default cap"
-    ).toBe(false);
-    expect(
-      defaultTracker.isCancelled(
-        key("inst-default", `bogus-${MAX_TOMBSTONES_PER_INSTALLATION + 9}`)
-      ),
-      "newest tombstone retained"
-    ).toBe(true);
+    expect(tracker.isCancelled(key("inst-a", "req-after-finish"))).toBe(true);
   });
 });

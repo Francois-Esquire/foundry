@@ -2,8 +2,6 @@
 export { safeRelativePath } from "../draft/types";
 export { createCommandStore, useCommandStore } from "./commands";
 export {
-  type CompanionCreationState,
-  type CompanionCreationStatus,
   createCompanionState,
   isBaseStale,
   type ProposalBase,
@@ -37,5 +35,8 @@ export {
   type CommandStore,
   type CommandStoreOptions,
   type CommandSubmitRequest,
+  type CompanionCreationState,
+  type CompanionCreationStatus,
   formatCommandError,
+  isActiveCommandStatus,
 } from "./types";

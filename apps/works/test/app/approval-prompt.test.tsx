@@ -7,6 +7,7 @@ import {
   moduleInstallationPrincipal,
 } from "@foundry/modules";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -15,6 +16,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorksApi } from "~/app/api/client";
+import { APPROVAL_ARM_DELAY_MS } from "~/app/approvals/approval-card";
 import { ApprovalPrompt } from "~/app/approvals/approval-prompt";
 import { ApprovalsProvider } from "~/app/approvals/approvals";
 import { ModuleApprovals } from "~/main/gateway/approvals";
@@ -30,6 +32,7 @@ vi.mock("~/app/api/client", () => ({ worksApi: () => client.api }));
 const directories: string[] = [];
 
 afterEach(async () => {
+  vi.useRealTimers();
   cleanup();
   client.api = undefined;
   await Promise.all(
@@ -62,14 +65,14 @@ describe("ApprovalPrompt", () => {
     });
     client.api = fakeApi(await openFakeVault(), host.library, { approvals });
 
-    const wait = (ms: number) =>
-      new Promise<void>((resolve) => {
-        setTimeout(resolve, ms);
-      });
+    vi.useFakeTimers({
+      shouldAdvanceTime: true,
+      toFake: ["setTimeout", "clearTimeout"],
+    });
 
     render(
       <ApprovalsProvider>
-        <ApprovalPrompt armDelayMs={40} />
+        <ApprovalPrompt />
       </ApprovalsProvider>
     );
     expect(
@@ -100,7 +103,7 @@ describe("ApprovalPrompt", () => {
       }),
     });
 
-    const region = await screen.findByRole("region", {
+    const firstRegion = await screen.findByRole("region", {
       name: "Capability approval request",
     });
     expect(
@@ -112,26 +115,25 @@ describe("ApprovalPrompt", () => {
       expect(screen.getByText("1 of 2")).toBeDefined();
     });
 
-    // Clickjacking guard: pointermove, keydown, and blind click BEFORE dwell are ignored
-    expect(region.getAttribute("data-armed")).toBe("false");
-    fireEvent.pointerMove(region);
-    fireEvent.keyDown(region, { key: "Enter" });
-    expect(region.getAttribute("data-armed")).toBe("false");
+    expect(firstRegion.getAttribute("data-armed")).toBe("false");
+    fireEvent.pointerMove(firstRegion);
+    fireEvent.keyDown(firstRegion, { key: "Enter" });
+    expect(firstRegion.getAttribute("data-armed")).toBe("false");
     fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
     expect((await host.modules.authorization.getGrant(first.id))?.state).toBe(
       "pending"
     );
 
-    // After dwell completes, fresh pointer movement arms the card
-    await wait(60);
+    act(() => {
+      vi.advanceTimersByTime(APPROVAL_ARM_DELAY_MS);
+    });
     expect(
-      region.getAttribute("data-armed"),
+      firstRegion.getAttribute("data-armed"),
       "dwell completion alone does not arm without fresh pointer movement"
     ).toBe("false");
-    fireEvent.pointerMove(region);
-    expect(region.getAttribute("data-armed")).toBe("true");
+    fireEvent.pointerMove(firstRegion);
+    expect(firstRegion.getAttribute("data-armed")).toBe("true");
 
-    // Verify resolvingGrantId clears in finally after a resolve promise settles
     const originalResolve = approvals.resolve.bind(approvals);
     const resolveGate = Promise.withResolvers<void>();
     const noopResolveOnce = vi
@@ -163,8 +165,11 @@ describe("ApprovalPrompt", () => {
     await waitFor(() => {
       expect(screen.getByText("works.desktop.clipboard.read@1")).toBeDefined();
     });
+    const secondRegion = screen.getByRole("region", {
+      name: "Capability approval request",
+    });
     expect(screen.queryByText("1 of 2")).toBeNull();
-    expect(region.getAttribute("data-armed")).toBe("false");
+    expect(secondRegion.getAttribute("data-armed")).toBe("false");
     expect(await host.modules.authorization.getGrant(first.id)).toMatchObject({
       state: "active",
       usesRemaining: 1,
@@ -194,32 +199,38 @@ describe("ApprovalPrompt", () => {
       return originalResolve(input);
     });
 
-    await wait(60);
-    fireEvent.pointerMove(region);
-    expect(region.getAttribute("data-armed")).toBe("true");
+    act(() => {
+      vi.advanceTimersByTime(APPROVAL_ARM_DELAY_MS);
+    });
+    fireEvent.pointerMove(secondRegion);
+    expect(secondRegion.getAttribute("data-armed")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "Deny" }));
     await waitFor(() => {
       expect(screen.getByRole("alert").textContent).toBe("Temporary conflict");
     });
 
-    // Retrying succeeds and the next prompt does not inherit the stale error or armed state
+    // Retrying succeeds and the next prompt does not inherit the stale error
     fireEvent.click(screen.getByRole("button", { name: "Deny" }));
     await waitFor(() => {
       expect(screen.getByText("works.desktop.clipboard.write@1")).toBeDefined();
     });
+    const thirdRegion = screen.getByRole("region", {
+      name: "Capability approval request",
+    });
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(region.getAttribute("data-armed")).toBe("false");
+    expect(thirdRegion.getAttribute("data-armed")).toBe("false");
     expect((await host.modules.authorization.getGrant(second.id))?.state).toBe(
       "denied"
     );
 
-    // Arbitrary keydown never arms; explicit keyboard focus into a decision button after dwell arms cleanly
-    fireEvent.keyDown(region, { key: "Tab" });
-    expect(region.getAttribute("data-armed")).toBe("false");
-    await wait(60);
+    fireEvent.keyDown(thirdRegion, { key: "Tab" });
+    expect(thirdRegion.getAttribute("data-armed")).toBe("false");
+    act(() => {
+      vi.advanceTimersByTime(APPROVAL_ARM_DELAY_MS);
+    });
     const denyButton = screen.getByRole("button", { name: "Deny" });
     fireEvent.focus(denyButton);
-    expect(region.getAttribute("data-armed")).toBe("true");
+    expect(thirdRegion.getAttribute("data-armed")).toBe("true");
     fireEvent.click(denyButton);
 
     await waitFor(() => {

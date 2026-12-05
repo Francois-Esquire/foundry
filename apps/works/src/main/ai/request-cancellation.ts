@@ -21,14 +21,6 @@ export class RequestCancellationTracker {
     string,
     { readonly controller: AbortController; readonly settled: Promise<void> }
   >();
-  readonly #maxTombstonesPerInstallation: number;
-
-  constructor(options?: { readonly maxTombstonesPerInstallation?: number }) {
-    this.#maxTombstonesPerInstallation = Math.max(
-      1,
-      options?.maxTombstonesPerInstallation ?? MAX_TOMBSTONES_PER_INSTALLATION
-    );
-  }
 
   isCancelled(key: ScopedRequestKey): boolean {
     return (
@@ -87,12 +79,12 @@ export class RequestCancellationTracker {
     const tombstones = this.#cancelledByInstallation.get(installationId);
     if (
       tombstones === undefined ||
-      tombstones.size <= this.#maxTombstonesPerInstallation
+      tombstones.size <= MAX_TOMBSTONES_PER_INSTALLATION
     ) {
       return;
     }
     for (const candidate of tombstones) {
-      if (tombstones.size <= this.#maxTombstonesPerInstallation) {
+      if (tombstones.size <= MAX_TOMBSTONES_PER_INSTALLATION) {
         break;
       }
       if (!this.#inFlight.has(candidate)) {
