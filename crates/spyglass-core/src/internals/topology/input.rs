@@ -305,11 +305,13 @@ impl<'r> SymbolResolver<'r> {
                 declaration_module: module,
                 symbol_id: symbol.id.as_str(),
             };
-            declared
-                .entry(module)
-                .or_default()
-                .entry(symbol.name.as_str())
-                .or_insert(resolution);
+            if symbol.exported {
+                declared
+                    .entry(module)
+                    .or_default()
+                    .entry(symbol.name.as_str())
+                    .or_insert(resolution);
+            }
             by_id.entry(symbol.id.as_str()).or_insert(resolution);
         }
 
@@ -330,6 +332,7 @@ impl<'r> SymbolResolver<'r> {
 
         let mut named_re_exports: FxHashMap<&'r str, FxHashMap<&'r str, NamedForward<'r>>> =
             FxHashMap::default();
+        let mut explicit_re_exports: FxHashMap<&'r str, FxHashSet<&'r str>> = FxHashMap::default();
         let mut star_re_exports: FxHashMap<&'r str, Vec<&'r str>> = FxHashMap::default();
 
         for site in &report.imports {
@@ -343,11 +346,26 @@ impl<'r> SymbolResolver<'r> {
             let target = strip_package_prefix(target_raw, prefix);
             if site.kind == PackageLocalImportKind::StarReExport {
                 star_re_exports.entry(module).or_default().push(target);
+            } else if site.kind == PackageLocalImportKind::ReExport
+                && let (Some(local_name), Some(imported_name)) =
+                    (site.local_name.as_deref(), site.imported_name.as_deref())
+            {
+                if explicit_re_exports
+                    .entry(module)
+                    .or_default()
+                    .insert(local_name)
+                {
+                    named_re_exports.entry(module).or_default().insert(
+                        local_name,
+                        NamedForward {
+                            target,
+                            name: imported_name,
+                        },
+                    );
+                }
             } else if matches!(
                 site.kind,
-                PackageLocalImportKind::ReExport
-                    | PackageLocalImportKind::Named
-                    | PackageLocalImportKind::Type
+                PackageLocalImportKind::Named | PackageLocalImportKind::Type
             ) && let (Some(local_name), Some(imported_name)) =
                 (site.local_name.as_deref(), site.imported_name.as_deref())
             {
@@ -372,7 +390,7 @@ impl<'r> SymbolResolver<'r> {
 
     fn resolve(&mut self, module: &'r str, name: &'r str) -> Option<SymbolResolution<'r>> {
         let mut visited = FxHashSet::default();
-        self.walk(module, name, &mut visited)
+        self.walk(module, name, &mut visited).0
     }
 
     fn walk(
@@ -380,19 +398,20 @@ impl<'r> SymbolResolver<'r> {
         module: &'r str,
         name: &'r str,
         visited: &mut FxHashSet<(&'r str, &'r str)>,
-    ) -> Option<SymbolResolution<'r>> {
+    ) -> (Option<SymbolResolution<'r>>, bool) {
         let key = (module, name);
         if let Some(&cached) = self.memo.get(&key) {
-            return cached;
+            return (cached, false);
         }
         if !visited.insert(key) {
-            return None;
+            return (None, true);
         }
         let mut found = self
             .declared
             .get(module)
             .and_then(|names| names.get(name))
             .copied();
+        let mut hit_cycle = false;
 
         if found.is_none()
             && let Some(forward) = self
@@ -401,10 +420,12 @@ impl<'r> SymbolResolver<'r> {
                 .and_then(|forwards| forwards.get(name))
                 .copied()
         {
-            found = self.walk(forward.target, forward.name, visited);
+            let (candidate, child_cycle) = self.walk(forward.target, forward.name, visited);
+            found = candidate;
+            hit_cycle |= child_cycle;
         }
 
-        if found.is_none() {
+        if found.is_none() && name != "default" {
             let len = self.star_re_exports.get(module).map_or(0, Vec::len);
             for idx in 0..len {
                 let Some(target) = self
@@ -415,15 +436,19 @@ impl<'r> SymbolResolver<'r> {
                 else {
                     break;
                 };
-                found = self.walk(target, name, visited);
-                if found.is_some() {
+                let (candidate, child_cycle) = self.walk(target, name, visited);
+                hit_cycle |= child_cycle;
+                if candidate.is_some() {
+                    found = candidate;
                     break;
                 }
             }
         }
 
-        self.memo.insert(key, found);
-        found
+        if found.is_some() || !hit_cycle {
+            self.memo.insert(key, found);
+        }
+        (found, found.is_none() && hit_cycle)
     }
 }
 
@@ -620,5 +645,211 @@ pub(super) fn build_module_edges(
         edges,
         self_imports: self_imports_sorted,
         external_specifiers,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn star_re_export(source: &str, target: &str) -> PackageLocalImport {
+        PackageLocalImport {
+            binding_occurrences: None,
+            imported_name: None,
+            kind: PackageLocalImportKind::StarReExport,
+            local_name: None,
+            members: None,
+            scope: PackageLocalImportScope::Internal,
+            source_module: source.into(),
+            specifier: target.into(),
+            target_module: Some(target.into()),
+            type_only: false,
+            uses: None,
+        }
+    }
+
+    fn named_re_export(source: &str, target: &str, name: &str) -> PackageLocalImport {
+        PackageLocalImport {
+            binding_occurrences: None,
+            imported_name: Some(name.into()),
+            kind: PackageLocalImportKind::ReExport,
+            local_name: Some(name.into()),
+            members: None,
+            scope: PackageLocalImportScope::Internal,
+            source_module: source.into(),
+            specifier: target.into(),
+            target_module: Some(target.into()),
+            type_only: false,
+            uses: None,
+        }
+    }
+
+    fn symbol(file: &str, id: &str, name: &str, exported: bool) -> PackageLocalSymbol {
+        PackageLocalSymbol {
+            declaration_file: file.into(),
+            exported,
+            id: id.into(),
+            kind: SymbolKind::Function,
+            name: name.into(),
+            package_public: false,
+            start_line: 1,
+        }
+    }
+
+    #[test]
+    fn cyclic_star_re_exports_do_not_poison_memoization() {
+        let report_b_has_c = PackageLocalReport {
+            package: PackageLocalIdentity {
+                name: Some("@test/cycle".into()),
+                path: "pkg".into(),
+            },
+            symbols: vec![symbol("pkg/src/c.ts", "sym:Foo", "Foo", true)],
+            imports: vec![
+                star_re_export("pkg/src/a.ts", "pkg/src/b.ts"),
+                star_re_export("pkg/src/b.ts", "pkg/src/a.ts"),
+                star_re_export("pkg/src/b.ts", "pkg/src/c.ts"),
+            ],
+            ..Default::default()
+        };
+        let mut resolver = SymbolResolver::new(&report_b_has_c, "pkg/");
+        let from_a = resolver.resolve("src/a.ts", "Foo").expect("a resolves Foo");
+        assert_eq!(from_a.declaration_module, "src/c.ts");
+        assert_eq!(from_a.symbol_id, "sym:Foo");
+        let from_b = resolver.resolve("src/b.ts", "Foo").expect("b resolves Foo");
+        assert_eq!(from_b.declaration_module, "src/c.ts");
+        assert_eq!(from_b.symbol_id, "sym:Foo");
+
+        let report_a_has_c = PackageLocalReport {
+            package: PackageLocalIdentity {
+                name: Some("@test/cycle-poison".into()),
+                path: "pkg".into(),
+            },
+            symbols: vec![symbol("pkg/src/c.ts", "sym:Foo", "Foo", true)],
+            imports: vec![
+                star_re_export("pkg/src/a.ts", "pkg/src/b.ts"),
+                star_re_export("pkg/src/a.ts", "pkg/src/c.ts"),
+                star_re_export("pkg/src/b.ts", "pkg/src/a.ts"),
+            ],
+            ..Default::default()
+        };
+        let mut resolver_poison = SymbolResolver::new(&report_a_has_c, "pkg/");
+        let from_a_first = resolver_poison
+            .resolve("src/a.ts", "Foo")
+            .expect("a resolves Foo through c after b cycle");
+        assert_eq!(from_a_first.declaration_module, "src/c.ts");
+        assert_eq!(from_a_first.symbol_id, "sym:Foo");
+        let from_b_after = resolver_poison
+            .resolve("src/b.ts", "Foo")
+            .expect("b resolves Foo without stale None memoization");
+        assert_eq!(from_b_after.declaration_module, "src/c.ts");
+        assert_eq!(from_b_after.symbol_id, "sym:Foo");
+    }
+
+    #[test]
+    fn private_declarations_do_not_shadow_re_exports() {
+        let report = PackageLocalReport {
+            package: PackageLocalIdentity {
+                name: Some("@test/vis".into()),
+                path: "pkg".into(),
+            },
+            symbols: vec![
+                symbol("pkg/src/barrel.ts", "sym:privateHelper", "helper", false),
+                symbol("pkg/src/impl.ts", "sym:exportedHelper", "helper", true),
+                symbol("pkg/src/defaulted.ts", "sym:localFn", "localFn", false),
+            ],
+            default_exports: vec![PackageLocalDefaultExport {
+                module: "pkg/src/defaulted.ts".into(),
+                symbol_id: Some("sym:localFn".into()),
+            }],
+            imports: vec![named_re_export(
+                "pkg/src/barrel.ts",
+                "pkg/src/impl.ts",
+                "helper",
+            )],
+            ..Default::default()
+        };
+        let mut resolver = SymbolResolver::new(&report, "pkg/");
+        let helper = resolver
+            .resolve("src/barrel.ts", "helper")
+            .expect("barrel resolves re-exported helper");
+        assert_eq!(helper.declaration_module, "src/impl.ts");
+        assert_eq!(helper.symbol_id, "sym:exportedHelper");
+
+        assert!(resolver.resolve("src/defaulted.ts", "localFn").is_none());
+        let defaulted = resolver
+            .resolve("src/defaulted.ts", "default")
+            .expect("default export backed by local symbol resolves");
+        assert_eq!(defaulted.declaration_module, "src/defaulted.ts");
+        assert_eq!(defaulted.symbol_id, "sym:localFn");
+    }
+
+    #[test]
+    fn star_re_exports_do_not_forward_default() {
+        let report = PackageLocalReport {
+            package: PackageLocalIdentity {
+                name: Some("@test/star-default".into()),
+                path: "pkg".into(),
+            },
+            symbols: vec![
+                symbol("pkg/src/mod.ts", "sym:DefaultImpl", "DefaultImpl", true),
+                symbol("pkg/src/mod.ts", "sym:named", "named", true),
+            ],
+            default_exports: vec![PackageLocalDefaultExport {
+                module: "pkg/src/mod.ts".into(),
+                symbol_id: Some("sym:DefaultImpl".into()),
+            }],
+            imports: vec![
+                star_re_export("pkg/src/star_barrel.ts", "pkg/src/mod.ts"),
+                named_re_export("pkg/src/explicit_barrel.ts", "pkg/src/mod.ts", "default"),
+            ],
+            ..Default::default()
+        };
+        let mut resolver = SymbolResolver::new(&report, "pkg/");
+        assert!(resolver.resolve("src/star_barrel.ts", "default").is_none());
+        let named = resolver
+            .resolve("src/star_barrel.ts", "named")
+            .expect("star re-export still forwards named symbols");
+        assert_eq!(named.symbol_id, "sym:named");
+        let explicit = resolver
+            .resolve("src/explicit_barrel.ts", "default")
+            .expect("explicit named re-export still forwards default");
+        assert_eq!(explicit.symbol_id, "sym:DefaultImpl");
+    }
+
+    #[test]
+    fn explicit_re_export_takes_precedence_over_private_named_import() {
+        let report = PackageLocalReport {
+            package: PackageLocalIdentity {
+                name: Some("@test/reexport-precedence".into()),
+                path: "pkg".into(),
+            },
+            symbols: vec![
+                symbol("pkg/src/a_internal.ts", "sym:internal", "helper", true),
+                symbol("pkg/src/z_public.ts", "sym:public", "helper", true),
+            ],
+            imports: vec![
+                PackageLocalImport {
+                    binding_occurrences: None,
+                    imported_name: Some("helper".into()),
+                    kind: PackageLocalImportKind::Named,
+                    local_name: Some("helper".into()),
+                    members: None,
+                    scope: PackageLocalImportScope::Internal,
+                    source_module: "pkg/src/barrel.ts".into(),
+                    specifier: "./a_internal".into(),
+                    target_module: Some("pkg/src/a_internal.ts".into()),
+                    type_only: false,
+                    uses: None,
+                },
+                named_re_export("pkg/src/barrel.ts", "pkg/src/z_public.ts", "helper"),
+            ],
+            ..Default::default()
+        };
+        let mut resolver = SymbolResolver::new(&report, "pkg/");
+        let resolved = resolver
+            .resolve("src/barrel.ts", "helper")
+            .expect("explicit re-export wins over earlier private named import");
+        assert_eq!(resolved.declaration_module, "src/z_public.ts");
+        assert_eq!(resolved.symbol_id, "sym:public");
     }
 }

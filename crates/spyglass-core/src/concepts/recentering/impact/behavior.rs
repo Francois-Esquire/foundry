@@ -8,7 +8,7 @@ use super::types::{
     BehaviorImpact, ImpactCertainty, ScenarioBehaviorPlacement, ScenarioImpactFacts,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum BehaviorField {
     Governing,
     Implementation,
@@ -51,8 +51,9 @@ pub(super) fn simulate_behavior_impact(
         .iter()
         .map(|row| (row.package.clone(), row.clone()))
         .collect();
-    let mut relocated = 0usize;
-    let mut unplaced = 0usize;
+    let mut governing_relocated = 0usize;
+    let mut governing_unplaced = 0usize;
+    let mut adapter_unplaced = 0usize;
 
     let mut move_count = |from_pkg: &str,
                           count: usize,
@@ -61,7 +62,10 @@ pub(super) fn simulate_behavior_impact(
         if count == 0 {
             return;
         }
-        relocated += count;
+        let moves_governing = fields.contains(&BehaviorField::Governing);
+        if moves_governing {
+            governing_relocated += count;
+        }
         let from_row = predicted
             .entry(from_pkg.to_string())
             .or_insert_with(|| empty_row(from_pkg));
@@ -82,7 +86,11 @@ pub(super) fn simulate_behavior_impact(
             }
         }
         let Some(to) = single_destination(proposed, responsibility) else {
-            unplaced += count;
+            if moves_governing {
+                governing_unplaced += count;
+            } else {
+                adapter_unplaced += count;
+            }
             return;
         };
         let to_row = predicted
@@ -183,16 +191,16 @@ pub(super) fn simulate_behavior_impact(
     let consumer_behavior_unaffected: usize = current_rows.iter().map(|row| row.weak).sum();
 
     BehaviorImpact {
-        certainty: if unplaced > 0 {
+        certainty: if governing_unplaced + adapter_unplaced > 0 {
             ImpactCertainty::Unknown
         } else {
             ImpactCertainty::Certain
         },
         consumer_behavior_unaffected,
         current_by_package: current_rows,
-        governing_behavior_preserved: total as i64 - relocated as i64,
-        governing_behavior_relocated: relocated,
-        governing_behavior_unplaced: unplaced,
+        governing_behavior_preserved: total.saturating_sub(governing_relocated) as i64,
+        governing_behavior_relocated: governing_relocated,
+        governing_behavior_unplaced: governing_unplaced,
         packages_added,
         packages_removed,
         predicted_by_package: predicted_rows,
@@ -215,4 +223,93 @@ pub(super) fn predicted_span(behavior: &BehaviorImpact) -> Vec<String> {
         .collect();
     out.sort();
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::concepts::recentering::candidates::ConceptRecenteringPolicy;
+    use crate::concepts::recentering::impact::derive_scenario_impact_facts;
+    use crate::concepts::recentering::miscentering::assess_miscentering;
+    use crate::concepts::recentering::scenarios::{
+        ScenarioBehaviorPackage, ScenarioResponsibilityPlacement,
+    };
+
+    #[test]
+    fn adapter_relocations_do_not_reduce_governing_behavior_preserved() {
+        let policy = ConceptRecenteringPolicy::default();
+        let facts =
+            super::super::super::candidates::tests::base_facts("@acme/core", "@acme/foreign");
+        let finding = assess_miscentering(&facts, &[], &policy)
+            .finding
+            .expect("expected finding");
+        let mut impact_facts = derive_scenario_impact_facts(&finding, &facts, &[]);
+        impact_facts.scenario.behavior = vec![
+            ScenarioBehaviorPackage {
+                adapters: 0,
+                construction: 0,
+                conversions: 0,
+                governing: 2,
+                governing_share: 0.4,
+                package: "@acme/core".to_string(),
+            },
+            ScenarioBehaviorPackage {
+                adapters: 6,
+                construction: 0,
+                conversions: 0,
+                governing: 3,
+                governing_share: 0.6,
+                package: "@acme/foreign".to_string(),
+            },
+        ];
+
+        let current = ScenarioPlacement {
+            responsibilities: vec![
+                ScenarioResponsibilityPlacement {
+                    packages: vec!["@acme/core".to_string(), "@acme/foreign".to_string()],
+                    responsibility: ScenarioResponsibility::DomainBehavior,
+                },
+                ScenarioResponsibilityPlacement {
+                    packages: vec!["@acme/foreign".to_string()],
+                    responsibility: ScenarioResponsibility::Implementation,
+                },
+            ],
+            semantic_center: "@acme/core".to_string(),
+        };
+        let proposed = ScenarioPlacement {
+            responsibilities: vec![
+                ScenarioResponsibilityPlacement {
+                    packages: vec!["@acme/core".to_string()],
+                    responsibility: ScenarioResponsibility::DomainBehavior,
+                },
+                ScenarioResponsibilityPlacement {
+                    packages: vec!["@acme/impl".to_string()],
+                    responsibility: ScenarioResponsibility::Implementation,
+                },
+            ],
+            semantic_center: "@acme/core".to_string(),
+        };
+
+        let impact = simulate_behavior_impact(&impact_facts, &current, &proposed);
+        assert!(impact.governing_behavior_preserved >= 0);
+        assert_eq!(impact.governing_behavior_preserved, 2);
+        assert_eq!(impact.governing_behavior_relocated, 3);
+        assert_eq!(impact.governing_behavior_unplaced, 0);
+        assert_eq!(impact.certainty, ImpactCertainty::Certain);
+
+        let impl_row = impact
+            .predicted_by_package
+            .iter()
+            .find(|row| row.package == "@acme/impl")
+            .expect("predicted row for @acme/impl");
+        assert_eq!(impl_row.implementation, Some(6));
+        assert_eq!(impl_row.governing, Some(0));
+
+        let core_row = impact
+            .predicted_by_package
+            .iter()
+            .find(|row| row.package == "@acme/core")
+            .expect("predicted row for @acme/core");
+        assert_eq!(core_row.governing, Some(5));
+    }
 }

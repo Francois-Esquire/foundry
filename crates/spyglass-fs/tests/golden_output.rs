@@ -333,7 +333,7 @@ const SEMANTICS_GOLDEN: &[(&str, &str)] = &[
     ),
     (
         "workspace.json",
-        "5c9ecaefff12f0703d391ef51c3e33ea50dfe92ca807cf5bd7eb21b2b971d865",
+        "7df1f95ece5c2169539209869010a48a3bd9e7e6a7b1a74dc4ecafac0eb8bbf3",
     ),
 ];
 
@@ -528,7 +528,7 @@ const LOCALITY_GOLDEN: &[(&str, &str)] = &[
     ),
     (
         "workspace.json",
-        "d992c4f06df4c683810ff96890451380b1bdf1f0345c7fa42c430841bb4e7954",
+        "951b31335c0b35d952b1eaf44dcfc3900ca6e46dfb7d97f6f5522c53cb10dfab",
     ),
 ];
 

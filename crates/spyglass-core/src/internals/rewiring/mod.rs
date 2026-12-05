@@ -927,4 +927,131 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn ambiguous_multi_candidate_local_move_does_not_add_module() {
+        let baseline_local = build_full_fixture();
+        let baseline_topo =
+            analyze_internal_package_topology(&baseline_local, &InternalTopologyPolicy::default());
+        let baseline_loc = analyze_symbol_locality(
+            &baseline_local,
+            &baseline_topo,
+            &InternalLocalityPolicy::default(),
+            &ExtractionPolicy::default().seed_kinds,
+        );
+        let baseline_resp =
+            analyze_internal_responsibilities(&baseline_local, &baseline_topo, &baseline_loc);
+        let baseline_prim = analyze_primitive_conventions(
+            &baseline_local,
+            &baseline_topo,
+            &baseline_loc,
+            &baseline_resp,
+            &PrimitiveConventionsPolicy::default(),
+        );
+        let baseline_rewiring = analyze_internal_rewiring(
+            &baseline_local,
+            &baseline_topo,
+            &baseline_loc,
+            &baseline_resp,
+            &baseline_prim,
+        );
+        let baseline_auth_move = baseline_rewiring
+            .scenarios
+            .iter()
+            .find(|s| {
+                s.kind == InternalRewiringScenarioKind::ColocatePrimitive
+                    && s.subject.module.as_deref() == Some("src/shared/types.ts")
+                    && s.subject
+                        .symbol_ids
+                        .as_ref()
+                        .is_some_and(|ids| ids.iter().any(|id| id == "sym:AuthId"))
+            })
+            .expect("baseline AuthId colocate scenario");
+        assert!(baseline_auth_move.proposed.candidate_modules.is_empty());
+        assert_eq!(
+            baseline_auth_move.effects.module_composition.modules,
+            BeforeAfter {
+                before: baseline_topo.summary.primary_modules,
+                after: baseline_topo.summary.primary_modules + 1,
+            }
+        );
+
+        let mut local = build_full_fixture();
+        for (path, id, name, specifier) in [
+            ("pkg/src/auth/id_a.ts", "sym:UserId", "UserId", "./id_a"),
+            (
+                "pkg/src/auth/id_b.ts",
+                "sym:SessionId",
+                "SessionId",
+                "./id_b",
+            ),
+        ] {
+            local.sources.push(PackageLocalSourceFile {
+                path: path.into(),
+                kind: FileKind::Source,
+            });
+            local.symbols.push(PackageLocalSymbol {
+                id: id.into(),
+                name: name.into(),
+                kind: SymbolKind::Type,
+                declaration_file: path.into(),
+                exported: true,
+                package_public: false,
+                start_line: 1,
+            });
+            local.declarations.push(PackageLocalDeclaration {
+                symbol_id: id.into(),
+                alias_shape: Some(PackageLocalAliasShape::Brand),
+                ..Default::default()
+            });
+            local.imports.push(PackageLocalImport {
+                source_module: "pkg/src/auth/login.ts".into(),
+                target_module: Some(path.into()),
+                specifier: specifier.into(),
+                scope: PackageLocalImportScope::Internal,
+                kind: PackageLocalImportKind::Type,
+                imported_name: Some(name.into()),
+                local_name: Some(name.into()),
+                type_only: true,
+                binding_occurrences: Some(1),
+                members: None,
+                uses: None,
+            });
+        }
+
+        let topo = analyze_internal_package_topology(&local, &InternalTopologyPolicy::default());
+        let loc = analyze_symbol_locality(
+            &local,
+            &topo,
+            &InternalLocalityPolicy::default(),
+            &ExtractionPolicy::default().seed_kinds,
+        );
+        let resp = analyze_internal_responsibilities(&local, &topo, &loc);
+        let prim = analyze_primitive_conventions(
+            &local,
+            &topo,
+            &loc,
+            &resp,
+            &PrimitiveConventionsPolicy::default(),
+        );
+        let rewiring = analyze_internal_rewiring(&local, &topo, &loc, &resp, &prim);
+
+        let auth_move = rewiring
+            .scenarios
+            .iter()
+            .find(|s| {
+                s.kind == InternalRewiringScenarioKind::ColocatePrimitive
+                    && s.subject.module.as_deref() == Some("src/shared/types.ts")
+                    && s.subject
+                        .symbol_ids
+                        .as_ref()
+                        .is_some_and(|ids| ids.iter().any(|id| id == "sym:AuthId"))
+            })
+            .expect("ambiguous AuthId colocate scenario");
+        assert_eq!(auth_move.proposed.candidate_modules.len(), 2);
+        assert_eq!(
+            auth_move.effects.module_composition.modules,
+            BeforeAfter::same(topo.summary.primary_modules)
+        );
+    }
 }

@@ -71,7 +71,7 @@ pub(super) fn kind_of(node: Node) -> &'static str {
         SyntaxKind::InterfaceDeclaration => "interface",
         SyntaxKind::TypeAliasDeclaration => "type",
         SyntaxKind::EnumDeclaration => "enum",
-        SyntaxKind::VariableDeclaration => "variable",
+        SyntaxKind::VariableDeclaration | SyntaxKind::BindingElement => "variable",
         SyntaxKind::ModuleDeclaration => "namespace",
         _ => "other",
     }
@@ -96,12 +96,16 @@ pub(super) fn is_reference_findable(node: Node) -> bool {
             | SyntaxKind::TypeAliasDeclaration
             | SyntaxKind::EnumDeclaration
             | SyntaxKind::VariableDeclaration
+            | SyntaxKind::BindingElement
             | SyntaxKind::ModuleDeclaration
     )
 }
 
 pub(super) fn has_export_modifier(node: Node) -> bool {
-    let holder = if node.kind() == SyntaxKind::VariableDeclaration {
+    let holder = if matches!(
+        node.kind(),
+        SyntaxKind::VariableDeclaration | SyntaxKind::BindingElement
+    ) {
         ancestor_of_kind(node, SyntaxKind::VariableStatement)
     } else {
         Some(node)
@@ -146,6 +150,24 @@ pub(super) fn name_text(node: Node, file_ctx: &FileContext) -> Option<String> {
     }
 }
 
+fn collect_binding_identifiers(node: Node, out: &mut Vec<Node>) {
+    if node.is_nil() {
+        return;
+    }
+    match node.kind() {
+        SyntaxKind::Identifier => out.push(node),
+        SyntaxKind::ObjectBindingPattern | SyntaxKind::ArrayBindingPattern => {
+            for elem in node.elements().iter() {
+                if elem.is_nil() || elem.kind() != SyntaxKind::BindingElement {
+                    continue;
+                }
+                collect_binding_identifiers(elem.name(), out);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub(super) fn top_level_declarations(file_root: Node) -> Vec<Node> {
     let mut declarations = Vec::new();
     for stmt in file_root.statements().iter() {
@@ -162,9 +184,13 @@ pub(super) fn top_level_declarations(file_root: Node) -> Vec<Node> {
                 let decl_list = stmt.declaration_list();
                 if !decl_list.is_nil() {
                     for decl in decl_list.declarations().nodes().iter() {
-                        let name = decl.name();
-                        if !name.is_nil() && name.kind() == SyntaxKind::Identifier {
-                            declarations.push(decl);
+                        let mut idents = Vec::new();
+                        collect_binding_identifiers(decl.name(), &mut idents);
+                        for ident in idents {
+                            let binding = ident.parent();
+                            if !binding.is_nil() {
+                                declarations.push(binding);
+                            }
                         }
                     }
                 }

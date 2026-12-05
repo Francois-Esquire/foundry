@@ -98,7 +98,7 @@ pub(super) fn collect_package_local_declarations(
                         fact.jsx = Some(true);
                     }
                 }
-                SyntaxKind::VariableDeclaration => {
+                SyntaxKind::VariableDeclaration | SyntaxKind::BindingElement => {
                     let init = node.initializer();
                     if init.is_nil() {
                         fact.initializer = Some("none".to_string());
@@ -132,12 +132,14 @@ pub(super) fn collect_package_local_declarations(
                             });
                         }
                     }
-                    let tn = node.type_();
-                    if !tn.is_nil()
-                        && tn.kind() == SyntaxKind::TypeReference
-                        && let Some(ann) = resolve_local(checker, leftmost_name(tn.type_name()))
-                    {
-                        fact.annotation = Some(ann);
+                    if node.kind() == SyntaxKind::VariableDeclaration {
+                        let tn = node.type_();
+                        if !tn.is_nil()
+                            && tn.kind() == SyntaxKind::TypeReference
+                            && let Some(ann) = resolve_local(checker, leftmost_name(tn.type_name()))
+                        {
+                            fact.annotation = Some(ann);
+                        }
                     }
                 }
                 SyntaxKind::TypeAliasDeclaration => {

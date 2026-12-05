@@ -257,4 +257,48 @@ mod tests {
         let dup_result = generate_recentering_scenarios(&dup_s_facts, &policy);
         assert!(dup_result.diagnostics.deduplicated >= 1);
     }
+
+    #[test]
+    fn skips_formalize_representation_boundary_when_converter_packages_empty() {
+        let mut policy = ConceptRecenteringPolicy::default();
+        policy.scenarios.max_scenarios_per_finding = 10;
+
+        let mut facts = super::super::candidates::tests::base_facts("@acme/core", "@acme/foreign");
+        let overlap_id = crate::concepts::overlap::ConceptIdentity {
+            file: "packages/persist/src/order.ts".to_string(),
+            id: "packages/persist/src/order.ts#OrderRow".to_string(),
+            in_target: false,
+            kind: crate::concepts::ConceptSeedKind::Interface,
+            name: "OrderRow".to_string(),
+            package: "@acme/persist".to_string(),
+        };
+        facts.intent.representation_boundaries = vec![
+            crate::concepts::recentering::candidates::RepresentationBoundaryContext {
+                converter_packages: Vec::new(),
+                explicit_bidirectional_conversion: false,
+                overlapping_concept: Some(overlap_id),
+                structural_overlap: Some(0.6),
+            },
+        ];
+
+        let finding = assess_miscentering(&facts, &[], &policy)
+            .finding
+            .expect("expected finding");
+        let s_facts = derive_scenario_facts(&finding, &facts, &[]);
+        assert!(!s_facts.boundaries.is_empty());
+        assert!(
+            s_facts
+                .boundaries
+                .iter()
+                .all(|b| b.converter_packages.is_empty())
+        );
+
+        let result = generate_recentering_scenarios(&s_facts, &policy);
+        assert!(
+            !result
+                .scenarios
+                .iter()
+                .any(|s| s.kind == RecenteringScenarioKind::FormalizeRepresentationBoundary)
+        );
+    }
 }

@@ -18,9 +18,9 @@ use crate::internals::primitives::{
 };
 use crate::internals::responsibilities::ResponsibilityModuleStatus;
 use crate::internals::rewiring::facts::{
-    CandidateModuleRef, CandidateSource, ConventionEffects, CurrentArrangement,
-    InternalRewiringScenario, InternalRewiringScenarioKind, LocalityRelation, ProposedArrangement,
-    ProposedScope, RewiringFacts, RewiringPreservation, ScenarioCandidate, ScenarioEligibility,
+    CandidateSource, ConventionEffects, CurrentArrangement, InternalRewiringScenario,
+    InternalRewiringScenarioKind, LocalityRelation, ProposedArrangement, ProposedScope,
+    RewiringFacts, RewiringPreservation, ScenarioCandidate, ScenarioEligibility,
     ScenarioProvenance, ScenarioRationale, ScenarioSubject, format_role_counts, role_counts,
     scenario_id, subject_ids,
 };
@@ -31,14 +31,6 @@ pub(super) use conventions::collect_conventions;
 pub use modules::collect_modules;
 pub use relationships::collect_relationships;
 pub use symbols::collect_symbols;
-
-pub(super) fn single_candidate_module(candidates: &[CandidateModuleRef]) -> Option<&str> {
-    if candidates.len() == 1 {
-        candidates.first().map(|c| c.module.as_str())
-    } else {
-        None
-    }
-}
 
 pub(super) fn groups_interdepend<T>(
     facts: &RewiringFacts<'_>,
