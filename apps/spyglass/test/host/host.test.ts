@@ -284,6 +284,16 @@ describe("Spyglass WASM host & CLI", () => {
     expect(() =>
       parseArguments(["report", "--format", "text", "--json"], tempDir)
     ).toThrow(UsageError);
+    expect(() => parseArguments(["scan", "--port", "1234"], tempDir)).toThrow(
+      UsageError
+    );
+    expect(() => parseArguments(["report", "--no-open"], tempDir)).toThrow(
+      UsageError
+    );
+    expect(() =>
+      parseArguments(["serve", "--format", "json"], tempDir)
+    ).toThrow(UsageError);
+    expect(() => parseArguments(["--json"], tempDir)).toThrow(UsageError);
 
     const cliDoc = readFileSync(CLI_DOC, "utf8");
     const docMatch = USAGE_BLOCK.exec(cliDoc);

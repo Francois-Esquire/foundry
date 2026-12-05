@@ -286,12 +286,42 @@ function resolveOutputFormat(flags: RawFlags): OutputFormat {
   return flags.format ?? "text";
 }
 
+type CommandFlag = "--format" | "--json" | "--no-open" | "--port" | "--quiet";
+
+const ALLOWED_FLAGS: Record<string, ReadonlySet<CommandFlag>> = {
+  check: new Set<CommandFlag>(["--format", "--json"]),
+  export: new Set<CommandFlag>(),
+  lens: new Set<CommandFlag>(["--format", "--json"]),
+  open: new Set<CommandFlag>(["--no-open", "--port", "--quiet"]),
+  report: new Set<CommandFlag>(["--format", "--json"]),
+  scan: new Set<CommandFlag>(["--format", "--json", "--quiet"]),
+  serve: new Set<CommandFlag>(["--no-open", "--port"]),
+};
+
+function assertAllowedFlags(command: string, flags: RawFlags): void {
+  const allowed = ALLOWED_FLAGS[command] ?? new Set<CommandFlag>();
+  const used: [CommandFlag, boolean][] = [
+    ["--port", flags.port !== undefined],
+    ["--no-open", flags.noOpen],
+    ["--quiet", flags.quiet],
+    ["--json", flags.json],
+    ["--format", flags.format !== undefined],
+  ];
+  const label = command === "open" ? "spyglass" : `spyglass ${command}`;
+  for (const [flag, present] of used) {
+    if (present && !allowed.has(flag)) {
+      throw new UsageError(`${label} does not take ${flag}.`);
+    }
+  }
+}
+
 function buildCommand(
   command: string,
   rest: readonly string[],
   flags: RawFlags,
   cwd: string
 ): ParsedArgs {
+  assertAllowedFlags(command, flags);
   const stateOpt = flags.state === undefined ? {} : { state: flags.state };
   const portOpt = flags.port === undefined ? {} : { port: flags.port };
   const format = resolveOutputFormat(flags);
@@ -398,6 +428,7 @@ export function parseArguments(
   }
   const [first, ...rest] = flags.positionals;
   if (first === undefined || !COMMANDS.has(first)) {
+    assertAllowedFlags("open", flags);
     if (flags.positionals.length > 1) {
       throw new UsageError("Expected at most one workspace path.");
     }
