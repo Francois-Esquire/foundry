@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import react from "@astrojs/react";
 import { wgslVitePlugin } from "@vgpu/wgsl/loader-vite";
 import { defineConfig } from "astro/config";
-import { noNodeBuiltins } from "../spyglass/scripts/no-node-builtins";
+import { noNodeBuiltins } from "./no-node-builtins";
 
 export default defineConfig({
   integrations: [
