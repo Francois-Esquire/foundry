@@ -5,5 +5,10 @@ export {
   type CommandBarProps,
   type ReferenceChip,
 } from "./command-bar";
+export {
+  type CommandActionDescriptor,
+  commandActions,
+  PHASE_LABELS,
+} from "./labels";
 export { RunToast, type RunToastProps } from "./run-toast";
 export { type UseThemeOptions, useTheme } from "./use-theme";

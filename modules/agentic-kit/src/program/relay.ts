@@ -2,8 +2,10 @@ import {
   handleAgentCancel,
   handleAgentRun,
   handleAiStream,
-  type ProgramGateway,
   relayAllowlisted,
+} from "./handlers";
+import {
+  type ProgramGateway,
   relayObserve,
   singleSseError,
   watchInput,

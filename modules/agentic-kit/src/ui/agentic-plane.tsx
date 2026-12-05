@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
-import type { CommandPhase, CommandState } from "../command/types";
+import type { CommandState } from "../command/types";
 import { CompanionCardItem } from "./companion-card";
+import { commandActions, PHASE_LABELS, selectRetryHandler } from "./labels";
 
 export interface AgenticPlaneProps {
   readonly acceptDisabled?: boolean;
@@ -11,22 +12,10 @@ export interface AgenticPlaneProps {
   readonly onCreateCompanion?: (index: number) => void;
   readonly onDiscard?: () => void;
   readonly onRerun?: () => void;
+  readonly onRetry?: () => void;
   readonly onUpdateCompanionName?: (index: number, name: string) => void;
   readonly state: CommandState<unknown>;
 }
-
-const PHASE_LABELS: Readonly<Record<CommandPhase, string>> = {
-  answer: "Answer ready",
-  cancelling: "Stopping…",
-  failed: "Failed",
-  idle: "Idle",
-  queued: "Queued…",
-  ready: "Ready to review",
-  stale: "Outdated",
-  starting: "Starting…",
-  streaming: "Streaming…",
-  validating: "Validating preview…",
-};
 
 function TraceSection({ state }: { readonly state: CommandState<unknown> }) {
   if (
@@ -108,6 +97,7 @@ function PlaneFooter({
   onAccept,
   onDiscard,
   onRerun,
+  onRetry,
   state,
 }: {
   readonly acceptDisabled: boolean;
@@ -115,76 +105,51 @@ function PlaneFooter({
   readonly onAccept?: () => void;
   readonly onDiscard?: () => void;
   readonly onRerun?: () => void;
+  readonly onRetry?: () => void;
   readonly state: CommandState<unknown>;
 }) {
-  if (state.status === "proposed") {
-    return (
-      <footer className="ak-plane-footer">
-        {onAccept ? (
-          <button
-            className="ak-btn ak-btn-primary"
-            disabled={acceptDisabled}
-            onClick={onAccept}
-            type="button"
-          >
-            {acceptLabel}
-          </button>
-        ) : null}
-        {onDiscard ? (
-          <button
-            className="ak-btn ak-btn-ghost"
-            onClick={onDiscard}
-            type="button"
-          >
-            Discard
-          </button>
-        ) : null}
-      </footer>
-    );
-  }
-  if (state.status === "stale" || state.status === "failed") {
-    return (
-      <footer className="ak-plane-footer">
-        {state.status === "stale" ? (
-          <span className="ak-plane-stale-note">
-            Draft changed — re-run to refresh this proposal.
-          </span>
-        ) : null}
-        {onRerun ? (
-          <button
-            className="ak-btn ak-btn-primary"
-            onClick={onRerun}
-            type="button"
-          >
-            Re-run
-          </button>
-        ) : null}
-        {onDiscard ? (
-          <button
-            className="ak-btn ak-btn-ghost"
-            onClick={onDiscard}
-            type="button"
-          >
-            Discard
-          </button>
-        ) : null}
-      </footer>
-    );
-  }
-  if (state.status === "answer" && onDiscard) {
-    return (
-      <footer className="ak-plane-footer">
+  const actions = commandActions(state);
+  const retryHandler = selectRetryHandler(actions, onRetry, onRerun);
+
+  return (
+    <footer className="ak-plane-footer">
+      {state.status === "stale" && actions.summary ? (
+        <span className="ak-plane-stale-note">{actions.summary}</span>
+      ) : null}
+      {actions.canAccept && onAccept ? (
+        <button
+          className="ak-btn ak-btn-primary"
+          disabled={acceptDisabled}
+          onClick={onAccept}
+          type="button"
+        >
+          {acceptLabel}
+        </button>
+      ) : null}
+      {actions.retryLabel && retryHandler ? (
+        <button
+          className={
+            actions.canRerun
+              ? "ak-btn ak-btn-primary"
+              : "ak-btn ak-btn-secondary"
+          }
+          onClick={retryHandler}
+          type="button"
+        >
+          {actions.retryLabel}
+        </button>
+      ) : null}
+      {actions.dismissLabel && onDiscard ? (
         <button
           className="ak-btn ak-btn-ghost"
           onClick={onDiscard}
           type="button"
         >
-          Dismiss
+          {actions.dismissLabel}
         </button>
-      </footer>
-    );
-  }
-  return <footer className="ak-plane-footer" />;
+      ) : null}
+    </footer>
+  );
 }
 
 export function AgenticPlane({
@@ -196,6 +161,7 @@ export function AgenticPlane({
   onCreateCompanion,
   onDiscard,
   onRerun,
+  onRetry,
   onUpdateCompanionName,
   state,
 }: AgenticPlaneProps) {
@@ -277,6 +243,7 @@ export function AgenticPlane({
         onAccept={onAccept}
         onDiscard={onDiscard}
         onRerun={onRerun}
+        onRetry={onRetry}
         state={state}
       />
     </aside>

@@ -299,4 +299,218 @@ describe("SQLite snapshot/check and proxy hardening", () => {
     );
     expect(response.status).toBe(413);
   });
+
+  it("keeps POST /_module/ai/stream SSE and unary POST /_module/agents/run alive past requestTimeoutMs while propagating disconnect and runtime stop", async () => {
+    const wait = (ms: number) =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, ms);
+      });
+
+    // 1. Static GET still enforces the finite requestTimeoutMs
+    const staticEndpoint = {
+      origin: "http://127.0.0.1:3000",
+      signal: new AbortController().signal,
+      views: [{ id: "main", path: "/" }],
+    };
+    let staticAbortReason: unknown;
+    const staticProxy = createModuleProxy(
+      { endpoint: () => staticEndpoint },
+      async (_input, init) =>
+        await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            staticAbortReason = init.signal?.reason;
+            reject(init.signal?.reason ?? new Error("aborted"));
+          });
+        }),
+      { requestTimeoutMs: 40 }
+    );
+    const timedOut = await staticProxy(
+      new Request("module-app://token/view.js")
+    );
+    expect(timedOut.status, "static GET times out at requestTimeoutMs").toBe(
+      502
+    );
+    expect(
+      staticAbortReason instanceof Error ? staticAbortReason.name : "",
+      "static GET aborts with TimeoutError"
+    ).toBe("TimeoutError");
+
+    // 2. POST /_module/ai/stream with accept: text/event-stream survives past requestTimeoutMs and aborts on runtime stop / client disconnect
+    const streamEndpointController = new AbortController();
+    const streamEndpoint = {
+      origin: "http://127.0.0.1:3000",
+      signal: streamEndpointController.signal,
+      views: [{ id: "main", path: "/" }],
+    };
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    let streamUpstreamSignal: AbortSignal | undefined;
+    const sseProxy = createModuleProxy(
+      { endpoint: () => streamEndpoint },
+      async (_input, init) => {
+        streamUpstreamSignal = init?.signal ?? undefined;
+        await wait(80);
+        if (init?.signal?.aborted) {
+          throw init.signal.reason ?? new Error("aborted");
+        }
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(encoder.encode("data: first\n\n"));
+              setTimeout(() => {
+                if (!init?.signal?.aborted) {
+                  controller.enqueue(encoder.encode("data: second\n\n"));
+                }
+              }, 80);
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" }, status: 200 }
+        );
+      },
+      { requestTimeoutMs: 40 }
+    );
+
+    const sseResponse = await sseProxy(
+      new Request("module-app://token/_module/ai/stream", {
+        body: JSON.stringify({ prompt: "hello" }),
+        headers: {
+          accept: "text/event-stream",
+          "content-type": "application/json",
+        },
+        method: "POST",
+      })
+    );
+    expect(sseResponse.status, "POST SSE survives past requestTimeoutMs").toBe(
+      200
+    );
+    const reader = sseResponse.body?.getReader();
+    if (!reader) {
+      throw new Error("Expected SSE response body");
+    }
+    const firstChunk = await reader.read();
+    expect(decoder.decode(firstChunk.value)).toBe("data: first\n\n");
+    const secondChunk = await reader.read();
+    expect(
+      decoder.decode(secondChunk.value),
+      "SSE stream stays alive well past requestTimeoutMs"
+    ).toBe("data: second\n\n");
+    expect(streamUpstreamSignal?.aborted).toBe(false);
+
+    // Runtime stop aborts the active SSE stream cleanly
+    streamEndpointController.abort(new Error("runtime stopped"));
+    await expect(reader.read()).rejects.toThrow("Module app stopped serving");
+    expect(streamUpstreamSignal?.aborted).toBe(true);
+
+    // Client disconnect aborts a new POST SSE request cleanly
+    const disconnectEndpoint = {
+      origin: "http://127.0.0.1:3000",
+      signal: new AbortController().signal,
+      views: [{ id: "main", path: "/" }],
+    };
+    let disconnectUpstreamSignal: AbortSignal | undefined;
+    const disconnectProxy = createModuleProxy(
+      { endpoint: () => disconnectEndpoint },
+      async (_input, init) => {
+        disconnectUpstreamSignal = init?.signal ?? undefined;
+        return await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(init.signal?.reason ?? new Error("aborted"));
+          });
+        });
+      },
+      { requestTimeoutMs: 40 }
+    );
+    const clientAbort = new AbortController();
+    const pendingSse = disconnectProxy(
+      new Request("module-app://token/_module/ai/stream", {
+        body: JSON.stringify({ prompt: "disconnect" }),
+        headers: { accept: "text/event-stream" },
+        method: "POST",
+        signal: clientAbort.signal,
+      })
+    );
+    await wait(60);
+    expect(
+      disconnectUpstreamSignal?.aborted,
+      "POST SSE still waiting past requestTimeoutMs before client disconnects"
+    ).toBe(false);
+    clientAbort.abort();
+    expect((await pendingSse).status).toBe(502);
+    expect(disconnectUpstreamSignal?.aborted).toBe(true);
+
+    // 3. Unary POST /_module/agents/run survives past requestTimeoutMs (e.g. approval wait) and aborts on disconnect/stop
+    const unaryEndpointController = new AbortController();
+    const unaryEndpoint = {
+      origin: "http://127.0.0.1:3000",
+      signal: unaryEndpointController.signal,
+      views: [{ id: "main", path: "/" }],
+    };
+    const unaryOkProxy = createModuleProxy(
+      { endpoint: () => unaryEndpoint },
+      async (_input, init) => {
+        await wait(90);
+        if (init?.signal?.aborted) {
+          throw init.signal.reason ?? new Error("aborted");
+        }
+        return Response.json({ execution: "exec-1", status: "queued" });
+      },
+      { requestTimeoutMs: 40 }
+    );
+
+    const unaryOk = await unaryOkProxy(
+      new Request("module-app://token/_module/agents/run", {
+        body: JSON.stringify({ prompt: "wait for approval", request: "r1" }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      })
+    );
+    expect(
+      unaryOk.status,
+      "unary POST /_module/agents/run survives past requestTimeoutMs"
+    ).toBe(200);
+    expect(await unaryOk.json()).toEqual({
+      execution: "exec-1",
+      status: "queued",
+    });
+
+    let unaryUpstreamSignal: AbortSignal | undefined;
+    const unaryHoldProxy = createModuleProxy(
+      { endpoint: () => unaryEndpoint },
+      async (_input, init) => {
+        unaryUpstreamSignal = init?.signal ?? undefined;
+        return await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(init.signal?.reason ?? new Error("aborted"));
+          });
+        });
+      },
+      { requestTimeoutMs: 40 }
+    );
+
+    const unaryClientAbort = new AbortController();
+    const unaryDisconnected = unaryHoldProxy(
+      new Request("module-app://token/_module/agents/run", {
+        body: JSON.stringify({ prompt: "abort client", request: "r2" }),
+        method: "POST",
+        signal: unaryClientAbort.signal,
+      })
+    );
+    await wait(60);
+    expect(unaryUpstreamSignal?.aborted).toBe(false);
+    unaryClientAbort.abort();
+    expect((await unaryDisconnected).status).toBe(502);
+    expect(unaryUpstreamSignal?.aborted).toBe(true);
+
+    const unaryStopped = unaryHoldProxy(
+      new Request("module-app://token/_module/agents/run", {
+        body: JSON.stringify({ prompt: "stop runtime", request: "r3" }),
+        method: "POST",
+      })
+    );
+    await wait(60);
+    expect(unaryUpstreamSignal?.aborted).toBe(false);
+    unaryEndpointController.abort(new Error("runtime stopped"));
+    expect((await unaryStopped).status).toBe(502);
+    expect(unaryUpstreamSignal?.aborted).toBe(true);
+  });
 });

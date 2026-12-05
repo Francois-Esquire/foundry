@@ -195,40 +195,36 @@ describe("ApprovalDock and host waiting notice", () => {
       name: "Capability approval request",
     });
 
-    // Single-placement routing: Docs Editor only in ApprovalDock, Background Widget only in corner ApprovalPrompt
-    await waitFor(() => {
-      expect(
-        screen.getAllByRole("region", {
-          name: "Capability approval request",
-        }),
-        "exactly two approval regions (one docked, one undocked)"
-      ).toHaveLength(2);
-    });
+    // Overlay non-reflow structure: dock is an absolute pointer-events-none overlay inside the relative iframe container
+    const shield = screen.getByTestId("approval-iframe-shield");
+    expect(
+      dock.parentElement,
+      "ApprovalDock shares the relative module viewport container with iframe and shield"
+    ).toBe(iframe.parentElement);
+    expect(shield.parentElement).toBe(iframe.parentElement);
+    expect(dock.className).toContain("absolute");
+    expect(dock.className).toContain("pointer-events-none");
+    expect(dockRegion.className).toContain("pointer-events-auto");
+
+    // Corner ApprovalPrompt is hidden while ApprovalDock is actively displaying a pending approval
+    expect(
+      screen.getAllByRole("region", {
+        name: "Capability approval request",
+      }),
+      "only the docked approval card is visible while dock is active (corner prompt suppressed)"
+    ).toHaveLength(1);
     expect(
       within(dock).getByText("Docs Editor requests permission")
     ).toBeDefined();
     expect(within(dock).getByText("works.agents.run@1")).toBeDefined();
     expect(
-      within(dock).queryByText("Background Widget requests permission")
-    ).toBeNull();
-
-    const allRegions = screen.getAllByRole("region", {
-      name: "Capability approval request",
-    });
-    const cornerRegion = allRegions.find((region) => !dock.contains(region));
-    if (!cornerRegion) {
-      throw new Error("Expected corner ApprovalPrompt for undocked module");
-    }
-    expect(
-      within(cornerRegion).getByText("Background Widget requests permission")
-    ).toBeDefined();
-    expect(
-      within(cornerRegion).queryByText("Docs Editor requests permission")
+      screen.queryByText("Background Widget requests permission"),
+      "undocked background approval is deferred until dock clears"
     ).toBeNull();
 
     // Host-owned iframe shield + inert + focus moved into the dock
     expect(
-      screen.getByTestId("approval-iframe-shield"),
+      shield,
       "translucent shield covers iframe while approval is pending"
     ).toBeDefined();
     expect(iframe.inert, "iframe is inert while approval is pending").toBe(
@@ -250,18 +246,24 @@ describe("ApprovalDock and host waiting notice", () => {
       });
     });
 
-    // Clickjacking guard: blind pointer-down + focus + click without pointermove lands harmlessly
+    // Clickjacking guard: pointermove, keydown, and blind click BEFORE 650ms dwell are ignored
     const allowOnceButton = within(dock).getByRole("button", {
       name: "Allow once",
     });
     expect(dockRegion.getAttribute("data-armed")).toBe("false");
+    fireEvent.pointerMove(dockRegion);
+    fireEvent.keyDown(dockRegion, { key: "Enter" });
+    expect(
+      dockRegion.getAttribute("data-armed"),
+      "pointermove and keydown before dwell do not arm"
+    ).toBe("false");
     fireEvent.pointerDown(allowOnceButton);
     fireEvent.focus(allowOnceButton);
     fireEvent.pointerUp(allowOnceButton);
     fireEvent.click(allowOnceButton);
     expect(
       resolveSpy,
-      "blind click without pointer movement does not resolve grant"
+      "blind click before dwell does not resolve grant"
     ).not.toHaveBeenCalled();
     expect(
       (await host.modules.authorization.getGrant(docsPending.id))?.state
@@ -300,7 +302,14 @@ describe("ApprovalDock and host waiting notice", () => {
       (await host.modules.authorization.getGrant(docsPending.id))?.state
     ).toBe("pending");
 
-    // Deliberate pointer movement inside the dock arms the decision buttons
+    // After the 650ms dwell completes, fresh pointer movement inside the dock arms the decision buttons
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 700);
+    });
+    expect(
+      dockRegion.getAttribute("data-armed"),
+      "dwell alone does not arm without fresh pointer movement"
+    ).toBe("false");
     fireEvent.pointerMove(dockRegion);
     expect(dockRegion.getAttribute("data-armed")).toBe("true");
     fireEvent.click(allowOnceButton);
@@ -338,13 +347,26 @@ describe("ApprovalDock and host waiting notice", () => {
       });
     });
 
-    // Undocked background module request remains in corner prompt and resolves via keyboard
+    // Undocked background module request appears in corner ApprovalPrompt once dock clears
+    const cornerRegion = await screen.findByRole("region", {
+      name: "Capability approval request",
+    });
     expect(
       within(cornerRegion).getByText("Background Widget requests permission")
     ).toBeDefined();
+    // Arbitrary keydown alone does not arm
     fireEvent.keyDown(cornerRegion, { key: "Tab" });
+    expect(cornerRegion.getAttribute("data-armed")).toBe("false");
+
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 700);
+    });
+    const cornerDenyButton = within(cornerRegion).getByRole("button", {
+      name: "Deny",
+    });
+    fireEvent.focus(cornerDenyButton);
     expect(cornerRegion.getAttribute("data-armed")).toBe("true");
-    fireEvent.click(within(cornerRegion).getByRole("button", { name: "Deny" }));
+    fireEvent.click(cornerDenyButton);
 
     await waitFor(() => {
       expect(

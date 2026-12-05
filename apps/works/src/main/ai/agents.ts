@@ -40,6 +40,18 @@ interface AgentRunInput {
   readonly system?: string;
 }
 
+export type CancelRequestResult =
+  | {
+      readonly execution: string;
+      readonly kind: "already-settled" | "cancelled-execution";
+      readonly status: ExecutionStatus;
+    }
+  | {
+      readonly kind: "cancelled-request";
+      readonly request: string;
+      readonly status: "cancelled";
+    };
+
 interface AgentRunStarted {
   readonly execution: string;
   readonly retried: boolean;
@@ -695,19 +707,8 @@ export class ModuleAgents {
   async cancelRequest(
     principal: ModulePrincipal,
     request: string
-  ): Promise<
-    | {
-        readonly execution: string;
-        readonly kind: "cancelled-execution";
-        readonly status: ExecutionStatus;
-      }
-    | {
-        readonly kind: "cancelled-request";
-        readonly request: string;
-        readonly status: "cancelled";
-      }
-  > {
-    await this.#cancellations.cancel({
+  ): Promise<CancelRequestResult> {
+    const abortedInFlight = await this.#cancellations.cancel({
       installationId: principal.installationId,
       request,
       runtimeInstanceId: principal.runtimeInstanceId,
@@ -720,14 +721,23 @@ export class ModuleAgents {
         status: "cancelled",
       };
     }
+    if (!abortedInFlight && isSettled(run.status)) {
+      await this.#active.get(run.id)?.settled;
+      return {
+        execution: run.id,
+        kind: "already-settled",
+        status: this.#execution.runs.get(run.id)?.status ?? run.status,
+      };
+    }
     if (!isSettled(run.status)) {
       await this.#execution.cancel(run.id);
     }
     await this.#active.get(run.id)?.settled;
+    const status = this.#execution.runs.get(run.id)?.status ?? run.status;
     return {
       execution: run.id,
-      kind: "cancelled-execution",
-      status: this.#execution.runs.get(run.id)?.status ?? run.status,
+      kind: status === "cancelled" ? "cancelled-execution" : "already-settled",
+      status,
     };
   }
 

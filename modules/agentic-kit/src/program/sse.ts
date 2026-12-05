@@ -36,7 +36,7 @@ const SSE_HEADERS = {
 
 const encoder = new TextEncoder();
 
-function failureDetails(error: unknown): {
+export function failureDetails(error: unknown): {
   code: string;
   message: string;
 } {
@@ -103,7 +103,7 @@ function observeClient(
       try {
         streamCtrl.close();
       } catch {
-        // Stream was already closed by the consumer.
+        streamClosed = true;
       }
     }
     cleanup();
@@ -212,34 +212,6 @@ export function relayObserve(
   return observeClient(client, request, alias, input);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function errorJson(code: string, message: string): Response {
-  return Response.json({ code, message, ok: false } satisfies RelayAnswer);
-}
-
-function relayCall(
-  gateway: ProgramGateway,
-  alias: string,
-  input: unknown,
-  signal: AbortSignal
-): Promise<Response> {
-  if (!gateway.client) {
-    return Promise.resolve(
-      errorJson("transport-closed", "Gateway transport is closed")
-    );
-  }
-  return gateway.client
-    .call(alias, input, { signal })
-    .then((output) => Response.json({ ok: true, output } satisfies RelayAnswer))
-    .catch((error: unknown) => {
-      const { code, message } = failureDetails(error);
-      return errorJson(code, message);
-    });
-}
-
 export function watchInput(params: URLSearchParams): Record<string, unknown> {
   const contentId = params.get("contentId");
   const digest = params.get("digest");
@@ -251,95 +223,4 @@ export function watchInput(params: URLSearchParams): Record<string, unknown> {
       ? { artifactId, ...(path ? { path } : {}) }
       : { binding: params.get("binding") ?? "" }),
   };
-}
-
-export async function handleAgentRun(
-  gateway: ProgramGateway,
-  alias: string,
-  request: Request
-): Promise<Response> {
-  const body = await request.json().catch(() => null);
-  if (!isRecord(body)) {
-    return errorJson("invalid-input", "Agent run input must be a JSON object");
-  }
-  const delegated = body.delegateCapabilities;
-  if (
-    delegated !== undefined &&
-    (!Array.isArray(delegated) || delegated.length > 0)
-  ) {
-    return errorJson(
-      "invalid-input",
-      "Agent runs cannot delegate capabilities"
-    );
-  }
-  return relayCall(
-    gateway,
-    alias,
-    { ...body, delegateCapabilities: [] },
-    request.signal
-  );
-}
-
-export async function handleAgentCancel(
-  gateway: ProgramGateway,
-  alias: string,
-  request: Request
-): Promise<Response> {
-  const body = await request.json().catch(() => null);
-  if (!isRecord(body)) {
-    return errorJson("invalid-input", "Cancel input must be a JSON object");
-  }
-  const execution =
-    typeof body.execution === "string" && body.execution.length > 0
-      ? body.execution
-      : undefined;
-  const reqId =
-    typeof body.request === "string" && body.request.length > 0
-      ? body.request
-      : undefined;
-  if (Boolean(execution) === Boolean(reqId)) {
-    return errorJson(
-      "invalid-input",
-      "Provide either execution or request to cancel an agent run"
-    );
-  }
-  return relayCall(
-    gateway,
-    alias,
-    execution ? { execution } : { request: reqId },
-    request.signal
-  );
-}
-
-export async function handleAiStream(
-  gateway: ProgramGateway,
-  alias: string,
-  request: Request
-): Promise<Response> {
-  const body = await request.json().catch(() => null);
-  if (!isRecord(body)) {
-    return singleSseError(
-      "invalid-input",
-      "AI stream input must be a JSON object"
-    );
-  }
-  return relayObserve(gateway, request, alias, body);
-}
-
-export async function relayAllowlisted(
-  gateway: ProgramGateway,
-  request: Request,
-  allowed: ReadonlySet<string>
-): Promise<Response> {
-  const body = await request.json().catch(() => null);
-  if (
-    !(
-      isRecord(body) &&
-      typeof body.alias === "string" &&
-      allowed.has(body.alias)
-    )
-  ) {
-    return errorJson("unknown-alias", "Alias is not allowed on this endpoint");
-  }
-  return relayCall(gateway, body.alias, body.input, request.signal);
 }

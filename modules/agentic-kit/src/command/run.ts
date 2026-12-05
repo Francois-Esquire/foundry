@@ -1,13 +1,19 @@
-import {
-  type AgentRunInput,
-  type AgentRunStatus,
-  type AgentStreamEvent,
-  type AiStreamEvent,
-  type AiStreamInput,
-  type AiUsage,
-  GatewayRelayError,
-  type ModuleGatewayClient,
+import type {
+  AgentRunInput,
+  AgentRunStatus,
+  AiStreamInput,
+  AiUsage,
+  ModuleGatewayClient,
 } from "../view/gateway";
+import {
+  CANCELLED_EVENT,
+  errorText,
+  mapInlineEvent,
+  processAgentEvent,
+  type StreamAccumulator,
+  TERMINAL_FAILURE_STATUSES,
+  toErrorEvent,
+} from "./run-events";
 
 export type CommandTransport =
   | { readonly input: AiStreamInput; readonly kind: "inline" }
@@ -55,165 +61,21 @@ export interface CommandCancelHandle {
 
 export interface RunAgenticCommandOptions {
   readonly onCancelHandle?: (handle: CommandCancelHandle) => void;
+  readonly request?: string;
   readonly signal?: AbortSignal;
-}
-
-interface StreamAccumulator {
-  completed: boolean;
-  model?: string;
-  provider?: string;
-  text: string;
-  usage?: AiUsage;
-}
-
-const TERMINAL_FAILURE_STATUSES = new Set([
-  "cancelled",
-  "failed",
-  "interrupted",
-]);
-
-const CANCELLED_EVENT: CommandRunEvent = {
-  code: "cancelled",
-  kind: "error",
-  message: "Command cancelled",
-};
-
-function toErrorEvent(error: unknown, signal?: AbortSignal): CommandRunEvent {
-  if (signal?.aborted) {
-    return CANCELLED_EVENT;
-  }
-  if (error instanceof GatewayRelayError) {
-    return { code: error.code, kind: "error", message: error.message };
-  }
-  if (error instanceof Error) {
-    return error.name === "AbortError"
-      ? CANCELLED_EVENT
-      : { code: "provider-failure", kind: "error", message: error.message };
-  }
-  return { code: "provider-failure", kind: "error", message: "Command failed" };
-}
-
-function errorText(value: unknown, status: AgentRunStatus): string {
-  if (typeof value === "string" && value.trim().length > 0) {
-    return value;
-  }
-  if (
-    typeof value === "object" &&
-    value !== null &&
-    "message" in value &&
-    typeof value.message === "string"
-  ) {
-    return value.message;
-  }
-  return status === "cancelled"
-    ? "Command cancelled"
-    : `Agent execution ${status}`;
-}
-
-function terminalStatusEvent(
-  status: AgentRunStatus,
-  execution: string,
-  acc: StreamAccumulator,
-  error?: unknown
-): CommandRunEvent | null {
-  if (status === "complete") {
-    return {
-      execution,
-      kind: "finish",
-      model: acc.model,
-      provider: acc.provider,
-      text: acc.text,
-      usage: acc.usage,
-    };
-  }
-  if (TERMINAL_FAILURE_STATUSES.has(status)) {
-    return {
-      code: status === "cancelled" ? "cancelled" : "provider-failure",
-      kind: "error",
-      message: errorText(error, status),
-    };
-  }
-  return null;
-}
-
-function processAgentEvent(
-  event: AgentStreamEvent,
-  execution: string,
-  acc: StreamAccumulator
-): { readonly events: CommandRunEvent[]; readonly stop: boolean } {
-  acc.model = event.model ?? acc.model;
-  acc.provider = event.provider ?? acc.provider;
-  acc.usage = event.usage ?? acc.usage;
-
-  if (event.kind === "delta") {
-    const delta = event.delta ?? "";
-    acc.text = event.text === undefined ? acc.text + delta : event.text;
-    return { events: [{ delta, kind: "delta", text: acc.text }], stop: false };
-  }
-  if (event.kind === "step") {
-    return {
-      events:
-        event.step === undefined
-          ? []
-          : [{ kind: "step", step: event.step, toolName: event.toolName }],
-      stop: false,
-    };
-  }
-
-  if (event.text !== undefined) {
-    ({ text: acc.text } = event);
-  }
-  const status = event.status ?? "running";
-  const emitted: CommandRunEvent[] =
-    event.kind === "snapshot"
-      ? [{ kind: "snapshot", status, steps: event.steps, text: acc.text }]
-      : [{ kind: "status", status, steps: event.steps }];
-  const terminal = terminalStatusEvent(status, execution, acc, event.error);
-  if (terminal) {
-    acc.completed = terminal.kind === "finish";
-    emitted.push(terminal);
-    return { events: emitted, stop: true };
-  }
-  return { events: emitted, stop: false };
-}
-
-function mapInlineEvent(
-  event: AiStreamEvent,
-  currentText: string
-): {
-  readonly emitted: CommandRunEvent;
-  readonly finished: boolean;
-  readonly text: string;
-} {
-  if (event.type === "delta") {
-    const text = currentText + event.text;
-    return {
-      emitted: { delta: event.text, kind: "delta", text },
-      finished: false,
-      text,
-    };
-  }
-  const text = event.text.length > 0 ? event.text : currentText;
-  return {
-    emitted: {
-      finishReason: event.finishReason,
-      kind: "finish",
-      model: event.model,
-      provider: event.provider,
-      text,
-      usage: event.usage,
-    },
-    finished: true,
-    text,
-  };
 }
 
 async function* runInlineCommand(
   gateway: ModuleGatewayClient,
   input: AiStreamInput,
-  signal?: AbortSignal
+  options: RunAgenticCommandOptions
 ): AsyncGenerator<CommandRunEvent> {
-  yield { kind: "started", request: crypto.randomUUID(), status: "running" };
+  const { signal } = options;
+  yield {
+    kind: "started",
+    request: options.request ?? crypto.randomUUID(),
+    status: "running",
+  };
   let text = "";
   let finished = false;
 
@@ -240,7 +102,11 @@ async function* runInlineCommand(
     if (signal?.aborted) {
       yield CANCELLED_EVENT;
     } else if (!finished) {
-      yield { kind: "finish", text };
+      yield {
+        code: "transport-closed",
+        kind: "error",
+        message: "Inline edit stream ended before completion",
+      };
     }
   } catch (error) {
     yield toErrorEvent(error, signal);
@@ -295,7 +161,7 @@ async function* runSweepingCommand(
   options: RunAgenticCommandOptions
 ): AsyncGenerator<CommandRunEvent> {
   const { signal } = options;
-  const request = input.request ?? crypto.randomUUID();
+  const request = input.request ?? options.request ?? crypto.randomUUID();
   let execution: string | null = null;
 
   options.onCancelHandle?.({
@@ -335,6 +201,6 @@ export function runAgenticCommand(
   options: RunAgenticCommandOptions = {}
 ): AsyncGenerator<CommandRunEvent> {
   return transport.kind === "inline"
-    ? runInlineCommand(gateway, transport.input, options.signal)
+    ? runInlineCommand(gateway, transport.input, options)
     : runSweepingCommand(gateway, transport.input, options);
 }

@@ -286,4 +286,136 @@ describe("Agentic UI surfaces, useEditorState waiting notice, and useTheme", () 
 
     channel.port1.close();
   });
+
+  it("ignores Enter during IME composition, renders valid button HTML in RunToast, and keeps action labels consistent", async () => {
+    const fake = createFakeGateway();
+    const store = createCommandStore<{ readonly summary: string }>({
+      gateway: fake.client,
+    });
+    const submitted: string[] = [];
+
+    function Harness() {
+      const state = useCommandStore(store);
+      const handleCancel = useCallback(() => {
+        store.cancel();
+      }, []);
+      const handleDiscard = useCallback(() => {
+        store.discard();
+      }, []);
+      const handleOpenPlane = useCallback(() => {
+        store.setPlaneOpen(true);
+      }, []);
+      const handleClosePlane = useCallback(() => {
+        store.setPlaneOpen(false);
+      }, []);
+      const handleRetry = useCallback(() => {
+        store.retry();
+      }, []);
+      const handleSubmit = useCallback((prompt: string) => {
+        submitted.push(prompt);
+        store.submit({
+          base,
+          buildProposal: (text) => ({
+            kind: "proposal",
+            proposal: { summary: text },
+          }),
+          prompt,
+          transport: { input: { prompt }, kind: "inline" },
+        });
+      }, []);
+
+      return (
+        <div>
+          <RunToast
+            changeCount={state.proposal ? 1 : undefined}
+            onDismiss={handleDiscard}
+            onOpenPlane={handleOpenPlane}
+            state={state}
+          />
+          <CommandBar
+            onCancel={handleCancel}
+            onDiscard={handleDiscard}
+            onRerun={handleRetry}
+            onRetry={handleRetry}
+            onSubmit={handleSubmit}
+            scopeLabel={base.scopeLabel}
+            state={state}
+          />
+          <AgenticPlane
+            onClose={handleClosePlane}
+            onDiscard={handleDiscard}
+            onRerun={handleRetry}
+            onRetry={handleRetry}
+            state={state}
+          />
+        </div>
+      );
+    }
+
+    const { container } = render(<Harness />);
+
+    const textarea = screen.getByLabelText("Agentic command");
+    fireEvent.change(textarea, { target: { value: "日本語入力" } });
+    fireEvent.keyDown(textarea, {
+      isComposing: true,
+      key: "Enter",
+      shiftKey: false,
+    });
+    expect(submitted, "Enter while IME composing does not submit").toEqual([]);
+
+    const aiStream = fake.queueAiStream();
+    fireEvent.keyDown(textarea, {
+      isComposing: false,
+      key: "Enter",
+      shiftKey: false,
+    });
+    expect(submitted, "Enter outside IME submits").toEqual(["日本語入力"]);
+
+    await waitFor(() => {
+      expect(container.querySelector(".ak-run-toast-trigger")).toBeTruthy();
+    });
+    const trigger = container.querySelector(".ak-run-toast-trigger");
+    expect(
+      trigger?.querySelector("div, p"),
+      "RunToast button contains zero block elements"
+    ).toBeNull();
+
+    aiStream.error("transport-closed", "Disconnected");
+    await waitFor(() => {
+      expect(
+        screen.getByText("Retry"),
+        "CommandBar failed shows Retry"
+      ).toBeTruthy();
+      expect(
+        screen.getByText("Dismiss"),
+        "CommandBar failed shows Dismiss"
+      ).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByText("Open Agentic Plane"));
+    await waitFor(() => {
+      const retryButtons = screen.getAllByText("Retry");
+      const dismissButtons = screen.getAllByText("Dismiss");
+      expect(
+        retryButtons.length,
+        "AgenticPlane and CommandBar both show Retry on failed run"
+      ).toBe(2);
+      expect(
+        dismissButtons.length,
+        "AgenticPlane and CommandBar both show Dismiss on failed run"
+      ).toBe(2);
+    });
+
+    store.fail("too-large", "Workbook too large");
+    await waitFor(() => {
+      expect(
+        screen.queryByText("Retry"),
+        "pre-run fail hides Retry button"
+      ).toBeNull();
+      expect(
+        screen.getAllByText("Dismiss").length,
+        "pre-run fail still offers Dismiss"
+      ).toBe(2);
+    });
+  });
 });

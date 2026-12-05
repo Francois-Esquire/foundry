@@ -98,24 +98,54 @@ export interface CommandSubmitRequest<TProposal> {
   readonly transport: CommandTransport;
 }
 
+export type CommandAcceptResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: string };
+
+export type CommandAcceptHandler<TProposal> = (
+  proposal: TProposal,
+  base: ProposalBase
+) => CommandAcceptResult | Promise<CommandAcceptResult>;
+
+export interface CommandFailOptions {
+  readonly openPlane?: boolean;
+  readonly prompt?: string;
+  readonly scopeLabel?: string;
+}
+
 export interface CommandStoreOptions {
   readonly artifacts?: Pick<ArtifactEntryClient, "create">;
   readonly gateway: ModuleGatewayClient;
 }
 
 export interface CommandStore<TProposal> {
-  accept(): Promise<boolean>;
+  accept(apply?: CommandAcceptHandler<TProposal>): Promise<boolean>;
   cancel(): Promise<void>;
-  createCompanion(index: number): Promise<CompanionCreationState | null>;
+  createCompanion(
+    target: number | string
+  ): Promise<CompanionCreationState | null>;
   discard(): void;
+  dispose(): void;
+  fail(code: string, message?: string, options?: CommandFailOptions): void;
   getSnapshot(): CommandState<TProposal>;
   isBusyOrUndecided(): boolean;
+  markStale(reason?: string): void;
   markStaleIfChanged(current: ProposalBaseSnapshot): void;
+  rerun(
+    buildRequest: () =>
+      | CommandSubmitRequest<TProposal>
+      | null
+      | Promise<CommandSubmitRequest<TProposal> | null>
+  ): Promise<void>;
   retry(): Promise<void>;
   setPlaneOpen(open: boolean): void;
   submit(request: CommandSubmitRequest<TProposal>): Promise<void>;
   subscribe(listener: () => void): () => void;
-  updateCompanion(index: number, patch: { readonly name?: string }): void;
+  updateCompanion(
+    target: number | string,
+    patch: { readonly name?: string }
+  ): void;
+  updateProposal(updater: (proposal: TProposal) => TProposal): void;
 }
 
 export function formatCommandError(

@@ -28,6 +28,20 @@ export interface ReadEntryResult {
   readonly text: string;
 }
 
+export interface BoundEntrySnapshot {
+  readonly base: SavedBase;
+  readonly bound: BoundArtifact;
+  readonly bytes: Uint8Array;
+  readonly mime: string | null;
+  readonly text: string;
+}
+
+export interface BoundEntryReadOptions {
+  readonly maxBytes?: number;
+  readonly refresh?: boolean;
+  readonly signal?: AbortSignal;
+}
+
 export interface SaveEntryInput {
   readonly expectedContentId?: string;
   readonly expectedDigest: string;
@@ -106,10 +120,19 @@ export interface ArtifactEntryClient {
     signal?: AbortSignal
   ): Promise<CreatedArtifact>;
   list(cursor?: string, signal?: AbortSignal): Promise<ArtifactListPage>;
+  openBoundEntry(
+    binding: string,
+    options?: BoundEntryReadOptions
+  ): Promise<BoundEntrySnapshot>;
   readAll(
     target: ArtifactTarget,
     options?: { readonly maxBytes?: number; readonly signal?: AbortSignal }
   ): Promise<ReadEntryResult>;
+  reloadBoundEntry(
+    binding: string,
+    expectedContentId?: string,
+    options?: BoundEntryReadOptions
+  ): Promise<BoundEntrySnapshot>;
   resolveBinding(
     binding: string,
     options?: { readonly refresh?: boolean; readonly signal?: AbortSignal }

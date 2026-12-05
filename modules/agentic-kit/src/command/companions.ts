@@ -1,12 +1,69 @@
 import { type ArtifactEntryClient, safeRelativePath } from "../draft/types";
 import { GatewayRelayError } from "../view/gateway";
-import { type CompanionCreationState, createCompanionState } from "./proposal";
+import {
+  type CompanionCreationState,
+  type CompanionCreationStatus,
+  createCompanionState,
+} from "./proposal";
 import type { CommandRunEvent } from "./run";
 import {
   type CommandBuildResult,
+  type CommandFailOptions,
   type CommandState,
+  type CommandSubmitRequest,
   formatCommandError,
+  idleCommandState,
 } from "./types";
+
+const UNDECIDED_COMPANION_STATUSES = new Set<CompanionCreationStatus>([
+  "creating",
+  "pending",
+  "uncertain",
+]);
+
+export function findCompanion(
+  companions: readonly CompanionCreationState[],
+  target: number | string
+): CompanionCreationState | undefined {
+  return typeof target === "number"
+    ? companions[target]
+    : companions.find((item) => item.request === target);
+}
+
+export function hasUndecidedCompanion(
+  companions: readonly CompanionCreationState[]
+): boolean {
+  return companions.some((item) =>
+    UNDECIDED_COMPANION_STATUSES.has(item.status)
+  );
+}
+
+export function normalizeSubmitRequest<TProposal>(
+  request: CommandSubmitRequest<TProposal>,
+  previousRequestId?: string | null
+): {
+  readonly request: CommandSubmitRequest<TProposal>;
+  readonly requestId: string;
+} {
+  if (request.transport.kind === "sweeping") {
+    const provided = request.transport.input.request;
+    const needsFresh =
+      !provided ||
+      (previousRequestId !== undefined && provided === previousRequestId);
+    const requestId = needsFresh ? crypto.randomUUID() : provided;
+    return {
+      request: {
+        ...request,
+        transport: {
+          input: { ...request.transport.input, request: requestId },
+          kind: "sweeping",
+        },
+      },
+      requestId,
+    };
+  }
+  return { request, requestId: crypto.randomUUID() };
+}
 
 export function reduceStreamEvent<TProposal>(
   state: CommandState<TProposal>,
@@ -56,7 +113,8 @@ export function finalizeProposal<TProposal>(
   state: CommandState<TProposal>,
   built: CommandBuildResult<TProposal>,
   readOnly: boolean,
-  staleDuringRun: boolean
+  staleDuringRun: boolean,
+  staleReason?: string
 ): Partial<CommandState<TProposal>> {
   if (built.kind === "failed") {
     return {
@@ -96,6 +154,9 @@ export function finalizeProposal<TProposal>(
   }
   return {
     companions,
+    ...(staleDuringRun && staleReason
+      ? { error: { code: "stale", message: staleReason } }
+      : {}),
     narration,
     phase: staleDuringRun ? "stale" : "ready",
     proposal: built.proposal,
@@ -156,4 +217,91 @@ export function renameCompanion(
     name,
     path: safeRelativePath(name, companion.mime),
   };
+}
+
+export function replaceCompanion(
+  companions: readonly CompanionCreationState[],
+  requestId: string,
+  next: CompanionCreationState
+): readonly CompanionCreationState[] {
+  return companions.map((item) => (item.request === requestId ? next : item));
+}
+
+export function startingState<TProposal>(
+  planeOpen: boolean,
+  request: CommandSubmitRequest<TProposal>,
+  requestId: string,
+  readOnly: boolean
+): CommandState<TProposal> {
+  return {
+    ...idleCommandState<TProposal>(planeOpen),
+    base: request.base,
+    phase: "starting",
+    prompt: request.prompt,
+    readOnly,
+    request: requestId,
+    scopeLabel: request.base.scopeLabel,
+    status: "starting",
+  };
+}
+
+export function failedCommandState<TProposal>(
+  planeOpen: boolean,
+  code: string,
+  message?: string,
+  options?: CommandFailOptions
+): CommandState<TProposal> {
+  return {
+    ...idleCommandState<TProposal>(options?.openPlane ?? planeOpen),
+    error: { code, message: formatCommandError(code, message) },
+    phase: "failed",
+    prompt: options?.prompt ?? "",
+    scopeLabel: options?.scopeLabel ?? "",
+    status: "failed",
+  };
+}
+
+export function readOnlyFailurePatch<TProposal>(): Partial<
+  CommandState<TProposal>
+> {
+  return {
+    error: { code: "read-only", message: formatCommandError("read-only") },
+    phase: "failed",
+    proposal: null,
+    status: "failed",
+  };
+}
+
+export function stalePatch<TProposal>(
+  reason?: string
+): Partial<CommandState<TProposal>> {
+  return {
+    ...(reason ? { error: { code: "stale", message: reason } } : {}),
+    phase: "stale",
+    status: "stale",
+  };
+}
+
+export function postAcceptState<TProposal>(state: CommandState<TProposal>): {
+  readonly bumpGeneration: boolean;
+  readonly next: CommandState<TProposal>;
+} {
+  if (hasUndecidedCompanion(state.companions)) {
+    return {
+      bumpGeneration: !state.companions.some(
+        (item) => item.status === "creating"
+      ),
+      next: {
+        ...idleCommandState<TProposal>(state.planeOpen),
+        answer: "Changes applied.",
+        companions: state.companions,
+        narration: state.narration,
+        phase: "answer",
+        prompt: state.prompt,
+        scopeLabel: state.scopeLabel,
+        status: "answer",
+      },
+    };
+  }
+  return { bumpGeneration: true, next: idleCommandState<TProposal>(false) };
 }

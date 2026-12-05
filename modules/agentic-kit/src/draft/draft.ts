@@ -51,13 +51,7 @@ export type SaveAnswer =
       readonly kind: "conflict";
     }
   | {
-      readonly kind:
-        | "denied"
-        | "failed"
-        | "refused"
-        | "stale"
-        | "uncertain"
-        | (string & {});
+      readonly kind: "denied" | "failed" | "refused" | "stale" | "uncertain";
       readonly reason?: string;
     };
 
@@ -125,7 +119,7 @@ export function answered(
   sent: string,
   answer: SaveAnswer
 ): Draft {
-  if (answer.kind === "saved" && "digest" in answer) {
+  if (answer.kind === "saved") {
     const base: SavedBase = {
       contentId: answer.contentId ?? draft.base.contentId,
       digest: answer.digest,
@@ -138,7 +132,7 @@ export function answered(
       saved: sent,
     };
   }
-  if (answer.kind === "conflict" && "current" in answer) {
+  if (answer.kind === "conflict") {
     return {
       ...draft,
       conflict: {

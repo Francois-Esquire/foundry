@@ -25,8 +25,11 @@ export {
   type RejectedScriptLine,
 } from "./script";
 export {
+  type CommandAcceptHandler,
+  type CommandAcceptResult,
   type CommandBuildResult,
   type CommandError,
+  type CommandFailOptions,
   type CommandPhase,
   type CommandState,
   type CommandStatus,

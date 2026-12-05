@@ -6,6 +6,7 @@ import {
   useState,
 } from "react";
 import type { CommandState } from "../command/types";
+import { commandActions, selectRetryHandler } from "./labels";
 
 export interface ReferenceChip {
   readonly id: string;
@@ -21,6 +22,7 @@ export interface CommandBarProps {
   readonly onDiscard?: () => void;
   readonly onInspect?: () => void;
   readonly onRemoveReference?: (id: string) => void;
+  readonly onRerun?: () => void;
   readonly onRetry?: () => void;
   readonly onSubmit: (prompt: string) => void;
   readonly placeholder?: string;
@@ -62,11 +64,22 @@ function ReferenceChipItem({
   );
 }
 
+function statusStripClass(status: CommandState<unknown>["status"]): string {
+  if (status === "stale") {
+    return "ak-bar-actions ak-bar-actions-warn";
+  }
+  if (status === "failed") {
+    return "ak-bar-actions ak-bar-actions-error";
+  }
+  return "ak-bar-actions";
+}
+
 function StatusActionStrip({
   acceptLabel,
   onAccept,
   onDiscard,
   onInspect,
+  onRerun,
   onRetry,
   state,
 }: {
@@ -74,102 +87,65 @@ function StatusActionStrip({
   readonly onAccept?: () => void;
   readonly onDiscard?: () => void;
   readonly onInspect?: () => void;
+  readonly onRerun?: () => void;
   readonly onRetry?: () => void;
   readonly state: CommandState<unknown>;
 }) {
-  if (state.status === "proposed") {
-    return (
-      <div className="ak-bar-actions">
-        <span className="ak-bar-summary">Edit proposal ready</span>
-        <div className="ak-bar-buttons">
-          {onAccept ? (
-            <button
-              className="ak-btn ak-btn-primary"
-              onClick={onAccept}
-              type="button"
-            >
-              {acceptLabel}
-            </button>
-          ) : null}
-          {onInspect ? (
-            <button
-              className="ak-btn ak-btn-secondary"
-              onClick={onInspect}
-              type="button"
-            >
-              Inspect
-            </button>
-          ) : null}
-          {onDiscard ? (
-            <button
-              className="ak-btn ak-btn-ghost"
-              onClick={onDiscard}
-              type="button"
-            >
-              Discard
-            </button>
-          ) : null}
-        </div>
-      </div>
-    );
+  const actions = commandActions(state);
+  if (!actions.summary) {
+    return null;
   }
-  if (state.status === "stale") {
-    return (
-      <div className="ak-bar-actions ak-bar-actions-warn">
-        <span className="ak-bar-summary">
-          Draft changed since this proposal was generated
-        </span>
-        <div className="ak-bar-buttons">
-          {onRetry ? (
-            <button
-              className="ak-btn ak-btn-primary"
-              onClick={onRetry}
-              type="button"
-            >
-              Re-run
-            </button>
-          ) : null}
-          {onDiscard ? (
-            <button
-              className="ak-btn ak-btn-ghost"
-              onClick={onDiscard}
-              type="button"
-            >
-              Discard
-            </button>
-          ) : null}
-        </div>
+
+  const stripClass = statusStripClass(state.status);
+  const retryHandler = selectRetryHandler(actions, onRetry, onRerun);
+
+  return (
+    <div className={stripClass}>
+      <span className="ak-bar-summary">{actions.summary}</span>
+      <div className="ak-bar-buttons">
+        {actions.canAccept && onAccept ? (
+          <button
+            className="ak-btn ak-btn-primary"
+            onClick={onAccept}
+            type="button"
+          >
+            {acceptLabel}
+          </button>
+        ) : null}
+        {actions.canInspect && onInspect ? (
+          <button
+            className="ak-btn ak-btn-secondary"
+            onClick={onInspect}
+            type="button"
+          >
+            Inspect
+          </button>
+        ) : null}
+        {actions.retryLabel && retryHandler ? (
+          <button
+            className={
+              actions.canRerun
+                ? "ak-btn ak-btn-primary"
+                : "ak-btn ak-btn-secondary"
+            }
+            onClick={retryHandler}
+            type="button"
+          >
+            {actions.retryLabel}
+          </button>
+        ) : null}
+        {actions.dismissLabel && onDiscard ? (
+          <button
+            className="ak-btn ak-btn-ghost"
+            onClick={onDiscard}
+            type="button"
+          >
+            {actions.dismissLabel}
+          </button>
+        ) : null}
       </div>
-    );
-  }
-  if (state.status === "failed" && state.error) {
-    return (
-      <div className="ak-bar-actions ak-bar-actions-error">
-        <span className="ak-bar-summary">{state.error.message}</span>
-        <div className="ak-bar-buttons">
-          {onRetry ? (
-            <button
-              className="ak-btn ak-btn-secondary"
-              onClick={onRetry}
-              type="button"
-            >
-              Retry
-            </button>
-          ) : null}
-          {onDiscard ? (
-            <button
-              className="ak-btn ak-btn-ghost"
-              onClick={onDiscard}
-              type="button"
-            >
-              Dismiss
-            </button>
-          ) : null}
-        </div>
-      </div>
-    );
-  }
-  return null;
+    </div>
+  );
 }
 
 export function CommandBar({
@@ -181,6 +157,7 @@ export function CommandBar({
   onDiscard,
   onInspect,
   onRemoveReference,
+  onRerun,
   onRetry,
   onSubmit,
   placeholder = "Ask an agent to edit or analyze…",
@@ -227,7 +204,11 @@ export function CommandBar({
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>) => {
-      if (event.key === "Enter" && !event.shiftKey) {
+      if (
+        event.key === "Enter" &&
+        !event.shiftKey &&
+        !event.nativeEvent.isComposing
+      ) {
         event.preventDefault();
         submitCurrent();
       }
@@ -272,6 +253,7 @@ export function CommandBar({
         onAccept={onAccept}
         onDiscard={onDiscard}
         onInspect={onInspect}
+        onRerun={onRerun}
         onRetry={onRetry}
         state={state}
       />
