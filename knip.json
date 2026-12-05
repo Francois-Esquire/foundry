@@ -7,7 +7,9 @@
         "src/lib/index.ts",
         "src/lib/semantics-worker.ts",
         "src/lib/config-worker.ts",
-        "vitest.package.config.ts"
+        "test/wasm/**/*.test.ts",
+        "vitest.package.config.ts",
+        "vitest.wasm.config.ts"
       ],
       "ignore": ["test/lib/fixtures/**"],
       "ignoreDependencies": ["@vgpu/wgsl-std"]

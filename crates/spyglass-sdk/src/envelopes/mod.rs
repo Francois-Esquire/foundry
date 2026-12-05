@@ -10,6 +10,7 @@ pub use manifest::*;
 pub use modules::*;
 pub(crate) use places::{posix_basename, to_json};
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -24,7 +25,82 @@ use spyglass_core::workspace::projections::WorkspaceProjections;
 use crate::SdkError;
 use crate::discovery::DiscoveredPackage;
 use crate::surface_envelope::SurfaceReportV35;
-use crate::vfs::DatasetSink;
+use crate::vfs::{DatasetSink, encode_package_file};
+
+#[derive(Clone, Copy)]
+pub(crate) enum VirtualPath<'a> {
+    Static(&'static str),
+    Dynamic(&'a str),
+    Encoded {
+        prefix: &'static str,
+        id: &'a str,
+        suffix: &'static str,
+    },
+}
+
+fn matches_encoded(id: &str, mut encoded: &str) -> bool {
+    let mut first = true;
+    for part in id.split('/') {
+        if !first {
+            let Some(rest) = encoded.strip_prefix("__") else {
+                return false;
+            };
+            encoded = rest;
+        }
+        first = false;
+        let Some(rest) = encoded.strip_prefix(part) else {
+            return false;
+        };
+        encoded = rest;
+    }
+    encoded.is_empty()
+}
+
+impl<'a> VirtualPath<'a> {
+    pub(crate) fn matches(self, candidate: &str) -> bool {
+        match self {
+            Self::Static(path) => path == candidate,
+            Self::Dynamic(path) => path == candidate,
+            Self::Encoded { prefix, id, suffix } => candidate
+                .strip_prefix(prefix)
+                .and_then(|rest| rest.strip_suffix(suffix))
+                .is_some_and(|mid| matches_encoded(id, mid)),
+        }
+    }
+
+    pub(crate) fn to_cow(self) -> Cow<'a, str> {
+        match self {
+            Self::Static(path) => Cow::Borrowed(path),
+            Self::Dynamic(path) => Cow::Borrowed(path),
+            Self::Encoded { prefix, id, suffix } => {
+                Cow::Owned(format!("{prefix}{}{suffix}", encode_package_file(id)))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum EnvelopeDoc<'a> {
+    Manifest(&'a DatasetManifestV5),
+    DependencyInventory(&'a DependencyInventory),
+    ModuleIndex(&'a SemanticsModuleIndexV5),
+    ModuleShard(&'a SemanticsModuleShardV5),
+    ModuleEdgeShard(&'a SemanticsModuleEdgeShardV5),
+    Lens(LensRef<'a>),
+}
+
+impl EnvelopeDoc<'_> {
+    pub(crate) fn to_json(self) -> Result<String, SdkError> {
+        match self {
+            Self::Manifest(v) => to_json(v),
+            Self::DependencyInventory(v) => to_json(v),
+            Self::ModuleIndex(v) => to_json(v),
+            Self::ModuleShard(v) => to_json(v),
+            Self::ModuleEdgeShard(v) => to_json(v),
+            Self::Lens(v) => v.to_json(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,45 +114,66 @@ pub struct DatasetEnvelopesV5 {
 }
 
 impl DatasetEnvelopesV5 {
-    pub fn write_to_sink(&self, sink: &mut dyn DatasetSink) -> Result<(), SdkError> {
-        sink.write_file("manifest.json", &to_json(&self.manifest)?)?;
+    pub(crate) fn for_each_virtual_file<'a, E>(
+        &'a self,
+        f: &mut impl FnMut(VirtualPath<'a>, EnvelopeDoc<'a>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        f(
+            VirtualPath::Static("manifest.json"),
+            EnvelopeDoc::Manifest(&self.manifest),
+        )?;
         let inventory_path = self
             .manifest
             .files
             .dependency_inventory
             .as_deref()
             .unwrap_or(DEPENDENCY_INVENTORY_FILE);
-        sink.write_file(inventory_path, &to_json(&self.dependency_inventory)?)?;
-        sink.write_file("modules/index.json", &to_json(&self.module_index)?)?;
+        f(
+            VirtualPath::Dynamic(inventory_path),
+            EnvelopeDoc::DependencyInventory(&self.dependency_inventory),
+        )?;
+        f(
+            VirtualPath::Static("modules/index.json"),
+            EnvelopeDoc::ModuleIndex(&self.module_index),
+        )?;
         for shard in &self.module_shards {
-            sink.write_file(&module_shard_file(&shard.package), &to_json(shard)?)?;
+            f(
+                VirtualPath::Encoded {
+                    prefix: "modules/",
+                    id: &shard.package,
+                    suffix: ".json",
+                },
+                EnvelopeDoc::ModuleShard(shard),
+            )?;
         }
         for shard in &self.module_edge_shards {
-            sink.write_file(&module_edge_shard_file(&shard.package), &to_json(shard)?)?;
+            f(
+                VirtualPath::Encoded {
+                    prefix: "modules/edges/",
+                    id: &shard.package,
+                    suffix: ".json",
+                },
+                EnvelopeDoc::ModuleEdgeShard(shard),
+            )?;
         }
-        sink.write_file(&lens_file("domains"), &to_json(&self.lenses.domains)?)?;
-        sink.write_file(&lens_file("file-roles"), &to_json(&self.lenses.file_roles)?)?;
-        sink.write_file(
-            &lens_file("frequent-change"),
-            &to_json(&self.lenses.frequent_change)?,
-        )?;
-        sink.write_file(
-            &lens_file("import-traffic"),
-            &to_json(&self.lenses.import_traffic)?,
-        )?;
-        sink.write_file(&lens_file("nesting"), &to_json(&self.lenses.nesting)?)?;
-        sink.write_file(
-            &lens_file("package-sizes"),
-            &to_json(&self.lenses.package_sizes)?,
-        )?;
-        sink.write_file(&lens_file("placement"), &to_json(&self.lenses.placement)?)?;
-        sink.write_file(&lens_file("proximity"), &to_json(&self.lenses.proximity)?)?;
-        sink.write_file(
-            &lens_file("responsibility-groups"),
-            &to_json(&self.lenses.responsibility_groups)?,
-        )?;
-        sink.write_file(&lens_file("rules"), &to_json(&self.lenses.rules)?)?;
+        for (id, lens) in self.lenses.entries() {
+            f(
+                VirtualPath::Encoded {
+                    prefix: "lenses/",
+                    id,
+                    suffix: ".json",
+                },
+                EnvelopeDoc::Lens(lens),
+            )?;
+        }
         Ok(())
+    }
+
+    pub fn write_to_sink(&self, sink: &mut dyn DatasetSink) -> Result<(), SdkError> {
+        self.for_each_virtual_file(&mut |path, doc| {
+            let owned = path.to_cow();
+            sink.write_file(owned.as_ref(), &doc.to_json()?)
+        })
     }
 
     pub fn insert_into_virtual_files(

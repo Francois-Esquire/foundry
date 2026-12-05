@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use spyglass_core::WorkspaceConfig;
 use spyglass_core::dependencies::DependencyInventory;
+use spyglass_core::evolution::churn::GitHistoryUnavailableReason;
 use spyglass_core::internals::pipeline::PackageInternals;
 use spyglass_core::lenses::rules::CheckOutcome;
 use spyglass_core::workspace::ingest::WorkspaceReport;
@@ -25,6 +26,8 @@ pub struct WorkspaceSnapshotInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git: Option<GitHistoryInput>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_unavailable_reason: Option<GitHistoryUnavailableReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<AnalyzeOptions>,
 }
 
@@ -40,6 +43,8 @@ fn snapshot_to_state(
     }
     if let Some(git) = snapshot.git {
         fs.set_git_history(git);
+    } else if let Some(reason) = snapshot.git_unavailable_reason {
+        fs.set_git_unavailable_reason(reason);
     }
     Ok((fs, snapshot.options))
 }
@@ -193,6 +198,11 @@ impl Workspace {
         self.mark_dirty();
     }
 
+    pub fn set_git_unavailable_reason(&mut self, reason: GitHistoryUnavailableReason) {
+        self.fs.set_git_unavailable_reason(reason);
+        self.mark_dirty();
+    }
+
     pub fn set_options(&mut self, options: AnalyzeOptions) {
         self.options = options;
         self.mark_dirty();
@@ -248,8 +258,16 @@ impl Workspace {
     }
 
     pub fn analyze(&mut self) -> Result<&WorkspaceModel, SdkError> {
+        self.analyze_with_progress(|_, _| {})
+    }
+
+    pub fn analyze_with_progress<F>(&mut self, on_progress: F) -> Result<&WorkspaceModel, SdkError>
+    where
+        F: FnMut(&str, Option<&str>),
+    {
         if self.cached.is_none() {
-            let model = SpyglassSdk::new().analyze(&self.fs, &self.options)?;
+            let model =
+                SpyglassSdk::new().analyze_with_progress(&self.fs, &self.options, on_progress)?;
             self.cached = Some(model);
         }
         self.cached
@@ -317,6 +335,14 @@ impl Workspace {
         self.analyze()?.to_virtual_files()
     }
 
+    pub fn list_virtual_files(&mut self) -> Result<Vec<String>, SdkError> {
+        Ok(self.analyze()?.list_virtual_files())
+    }
+
+    pub fn read_virtual_file(&mut self, path: &str) -> Result<Option<String>, SdkError> {
+        self.analyze()?.read_virtual_file(path)
+    }
+
     pub fn write_to_sink(&mut self, sink: &mut dyn DatasetSink) -> Result<(), SdkError> {
         self.analyze()?.write_to_sink(sink)
     }
@@ -351,6 +377,7 @@ mod tests {
             files,
             config: None,
             git: None,
+            git_unavailable_reason: None,
             options: None,
         }
     }
@@ -425,5 +452,31 @@ mod tests {
         next.options = None;
         ws.load_snapshot(next).unwrap();
         assert_eq!(ws.options(), &AnalyzeOptions::default());
+    }
+
+    #[test]
+    fn set_git_unavailable_reason_clears_previous_git_history() {
+        let mut ws = Workspace::from_snapshot(sample_snapshot()).unwrap();
+        ws.set_git_history(GitHistoryInput {
+            log: "commit 1111111111111111111111111111111111111111\t2026-01-01T00:00:00Z\nM\tpackages/core/src/index.ts\n"
+                .to_owned(),
+            shallow: false,
+            tracked_files: Some(vec!["packages/core/src/index.ts".to_owned()]),
+        });
+        let first_surface =
+            serde_json::to_value(ws.analyze().unwrap().surface("@demo/core").unwrap()).unwrap();
+        assert_eq!(first_surface["churn"]["available"], serde_json::json!(true));
+
+        ws.set_git_unavailable_reason(GitHistoryUnavailableReason::NotGitRepository);
+        let second_surface =
+            serde_json::to_value(ws.analyze().unwrap().surface("@demo/core").unwrap()).unwrap();
+        assert_eq!(
+            second_surface["churn"]["available"],
+            serde_json::json!(false)
+        );
+        assert_eq!(
+            second_surface["churn"]["reason"],
+            serde_json::json!("not-git-repository")
+        );
     }
 }

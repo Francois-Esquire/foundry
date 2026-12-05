@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 
 use serde::{Deserialize, Serialize};
 use spyglass_core::config::{AnalysisPolicy, WorkspaceConfig};
@@ -19,7 +20,9 @@ use spyglass_core::workspace::ingest::{
 use spyglass_core::workspace::intelligence::{
     WorkspaceIntelligence, analyze_workspace_intelligence,
 };
-use spyglass_core::workspace::projections::{WorkspaceProjections, build_all_projections};
+use spyglass_core::workspace::projections::{
+    WorkspacePackageProjection, WorkspaceProjections, build_all_projections,
+};
 use spyglass_ts::SemanticEngine;
 use spyglass_ts::types::{
     ExtractionPolicy as TsExtractionPolicy, PackageSource, SemanticDiagnostic, WorkspaceInput,
@@ -37,24 +40,91 @@ use crate::discovery::{
 };
 use crate::envelopes::{
     DatasetEnvelopesInputV5, DatasetEnvelopesV5, DatasetManifestOptions, DatasetManifestV5,
-    RulesEnvelope, SemanticsDeclarationSource, SemanticsModuleIndexV5, SemanticsSkippedDirectoryV5,
-    build_dataset_envelopes_v5, internals_file, package_projection_file, package_report_file,
-    posix_basename, to_json,
+    EnvelopeDoc, RulesEnvelope, SemanticsDeclarationSource, SemanticsModuleIndexV5,
+    SemanticsSkippedDirectoryV5, VirtualPath, build_dataset_envelopes_v5, posix_basename, to_json,
 };
 use crate::surface_envelope::SurfaceReportV35;
 use crate::vfs::{DatasetSink, MemoryDatasetSink, WorkspaceSource};
 
-const PROJECTION_NAMES: [&str; 9] = [
-    "manifest",
-    "overview",
-    "package-roles",
-    "directions",
-    "boundaries",
-    "dependency-graph",
-    "implementation-flow",
-    "behavior-flow",
-    "patterns",
+const PROJECTION_FILES: [(&str, &str); 9] = [
+    ("manifest", "projections/manifest.json"),
+    ("overview", "projections/overview.json"),
+    ("package-roles", "projections/package-roles.json"),
+    ("directions", "projections/directions.json"),
+    ("boundaries", "projections/boundaries.json"),
+    ("dependency-graph", "projections/dependency-graph.json"),
+    (
+        "implementation-flow",
+        "projections/implementation-flow.json",
+    ),
+    ("behavior-flow", "projections/behavior-flow.json"),
+    ("patterns", "projections/patterns.json"),
 ];
+
+#[derive(Clone, Copy)]
+enum VirtualDoc<'a> {
+    Workspace(&'a WorkspaceReport),
+    ConceptsIndex(&'a ConceptsIndex),
+    Surface(&'a SurfaceReportV35),
+    PackageProjection(&'a WorkspacePackageProjection),
+    Internals(&'a PackageInternals),
+    Projection(&'a WorkspaceProjections, &'static str),
+    Envelope(EnvelopeDoc<'a>),
+}
+
+impl VirtualDoc<'_> {
+    fn to_json(self) -> Result<String, SdkError> {
+        match self {
+            Self::Workspace(v) => to_json(v),
+            Self::ConceptsIndex(v) => to_json(v),
+            Self::Surface(v) => to_json(v),
+            Self::PackageProjection(v) => to_json(v),
+            Self::Internals(v) => to_json(v),
+            Self::Projection(projections, name) => projection_to_json(projections, name),
+            Self::Envelope(doc) => doc.to_json(),
+        }
+    }
+}
+
+fn projection_to_json(projections: &WorkspaceProjections, name: &str) -> Result<String, SdkError> {
+    match name {
+        "manifest" => to_json(&projections.manifest),
+        "overview" => to_json(&projections.overview),
+        "package-roles" => to_json(&projections.package_roles),
+        "directions" => to_json(&projections.directions),
+        "boundaries" => to_json(&projections.boundaries),
+        "dependency-graph" => to_json(&projections.dependency_graph),
+        "implementation-flow" => to_json(&projections.implementation_flow),
+        "behavior-flow" => to_json(&projections.behavior_flow),
+        "patterns" => to_json(&projections.patterns),
+        other => Err(SdkError::UnknownProjection {
+            projection: other.to_owned(),
+        }),
+    }
+}
+
+fn projection_to_value(
+    projections: &WorkspaceProjections,
+    name: &str,
+) -> Result<serde_json::Value, SdkError> {
+    let result = match name {
+        "manifest" => serde_json::to_value(&projections.manifest),
+        "overview" => serde_json::to_value(&projections.overview),
+        "package-roles" => serde_json::to_value(&projections.package_roles),
+        "directions" => serde_json::to_value(&projections.directions),
+        "boundaries" => serde_json::to_value(&projections.boundaries),
+        "dependency-graph" => serde_json::to_value(&projections.dependency_graph),
+        "implementation-flow" => serde_json::to_value(&projections.implementation_flow),
+        "behavior-flow" => serde_json::to_value(&projections.behavior_flow),
+        "patterns" => serde_json::to_value(&projections.patterns),
+        other => {
+            return Err(SdkError::UnknownProjection {
+                projection: other.to_owned(),
+            });
+        }
+    };
+    result.map_err(|err| SdkError::Serialization(err.to_string()))
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -160,26 +230,60 @@ impl WorkspaceModel {
         self.envelopes.lenses.lens_json(lens)
     }
 
-    fn projection_json_string(&self, name: &str) -> Result<String, SdkError> {
-        match name {
-            "manifest" => to_json(&self.projections.manifest),
-            "overview" => to_json(&self.projections.overview),
-            "package-roles" => to_json(&self.projections.package_roles),
-            "directions" => to_json(&self.projections.directions),
-            "boundaries" => to_json(&self.projections.boundaries),
-            "dependency-graph" => to_json(&self.projections.dependency_graph),
-            "implementation-flow" => to_json(&self.projections.implementation_flow),
-            "behavior-flow" => to_json(&self.projections.behavior_flow),
-            "patterns" => to_json(&self.projections.patterns),
-            other => Err(SdkError::UnknownProjection {
-                projection: other.to_owned(),
-            }),
-        }
+    pub fn projection_json(&self, name: &str) -> Result<serde_json::Value, SdkError> {
+        projection_to_value(&self.projections, name)
     }
 
-    pub fn projection_json(&self, name: &str) -> Result<serde_json::Value, SdkError> {
-        let json = self.projection_json_string(name)?;
-        serde_json::from_str(&json).map_err(|err| SdkError::Serialization(err.to_string()))
+    fn for_each_virtual_file<'a, E>(
+        &'a self,
+        f: &mut impl FnMut(VirtualPath<'a>, VirtualDoc<'a>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        f(
+            VirtualPath::Static("workspace.json"),
+            VirtualDoc::Workspace(&self.workspace_report),
+        )?;
+        f(
+            VirtualPath::Static("concepts/index.json"),
+            VirtualDoc::ConceptsIndex(&self.concepts_index),
+        )?;
+        for (pkg_id, report) in &self.surfaces {
+            f(
+                VirtualPath::Encoded {
+                    prefix: "packages/",
+                    id: pkg_id,
+                    suffix: ".json",
+                },
+                VirtualDoc::Surface(report),
+            )?;
+        }
+        for (pkg_id, proj) in &self.projections.packages {
+            f(
+                VirtualPath::Encoded {
+                    prefix: "packages/",
+                    id: pkg_id,
+                    suffix: ".projection.json",
+                },
+                VirtualDoc::PackageProjection(proj),
+            )?;
+        }
+        for (pkg_id, report) in &self.internals {
+            f(
+                VirtualPath::Encoded {
+                    prefix: "internals/",
+                    id: pkg_id,
+                    suffix: ".json",
+                },
+                VirtualDoc::Internals(report),
+            )?;
+        }
+        for (name, path) in PROJECTION_FILES {
+            f(
+                VirtualPath::Static(path),
+                VirtualDoc::Projection(&self.projections, name),
+            )?;
+        }
+        self.envelopes
+            .for_each_virtual_file(&mut |path, doc| f(path, VirtualDoc::Envelope(doc)))
     }
 
     pub fn to_virtual_files(&self) -> Result<BTreeMap<String, String>, SdkError> {
@@ -188,32 +292,32 @@ impl WorkspaceModel {
         Ok(sink.into_files())
     }
 
+    #[must_use]
+    pub fn list_virtual_files(&self) -> Vec<String> {
+        let mut files = BTreeSet::new();
+        let _ = self.for_each_virtual_file::<Infallible>(&mut |path, _| {
+            files.insert(path.to_cow().into_owned());
+            Ok(())
+        });
+        files.into_iter().collect()
+    }
+
+    pub fn read_virtual_file(&self, target: &str) -> Result<Option<String>, SdkError> {
+        let mut matched: Option<VirtualDoc<'_>> = None;
+        let _ = self.for_each_virtual_file::<Infallible>(&mut |path, doc| {
+            if path.matches(target) {
+                matched = Some(doc);
+            }
+            Ok(())
+        });
+        matched.map(VirtualDoc::to_json).transpose()
+    }
+
     pub fn write_to_sink(&self, sink: &mut dyn DatasetSink) -> Result<(), SdkError> {
-        sink.write_file("workspace.json", &to_json(&self.workspace_report)?)?;
-        sink.write_file("concepts/index.json", &to_json(&self.concepts_index)?)?;
-
-        for (pkg_id, report) in &self.surfaces {
-            sink.write_file(&package_report_file(pkg_id), &to_json(report)?)?;
-        }
-
-        for (pkg_id, proj) in &self.projections.packages {
-            sink.write_file(&package_projection_file(pkg_id), &to_json(proj)?)?;
-        }
-
-        for (pkg_id, report) in &self.internals {
-            sink.write_file(&internals_file(pkg_id), &to_json(report)?)?;
-        }
-
-        for name in PROJECTION_NAMES {
-            sink.write_file(
-                &format!("projections/{name}.json"),
-                &self.projection_json_string(name)?,
-            )?;
-        }
-
-        self.envelopes.write_to_sink(sink)?;
-
-        Ok(())
+        self.for_each_virtual_file(&mut |path, doc| {
+            let owned = path.to_cow();
+            sink.write_file(owned.as_ref(), &doc.to_json()?)
+        })
     }
 }
 
@@ -231,6 +335,19 @@ impl SpyglassSdk {
         source: &dyn WorkspaceSource,
         options: &AnalyzeOptions,
     ) -> Result<WorkspaceModel, SdkError> {
+        self.analyze_with_progress(source, options, |_, _| {})
+    }
+
+    pub fn analyze_with_progress<F>(
+        &self,
+        source: &dyn WorkspaceSource,
+        options: &AnalyzeOptions,
+        mut on_progress: F,
+    ) -> Result<WorkspaceModel, SdkError>
+    where
+        F: FnMut(&str, Option<&str>),
+    {
+        on_progress("discover", None);
         let config = source.config()?;
         let git_input = source.git_history()?;
         let git_unavailable_reason = if git_input.is_none() {
@@ -265,6 +382,7 @@ impl SpyglassSdk {
             normalize_ts7_base_url: options.normalize_ts7_base_url,
         };
 
+        on_progress("prepare", None);
         let mut engine = SemanticEngine::new();
         let reply = engine
             .open_workspace(
@@ -313,6 +431,7 @@ impl SpyglassSdk {
             if pkg.files.is_empty() {
                 continue;
             }
+            on_progress("analyze", Some(&pkg.id));
             let facts_result = if has_package_local_tsconfig_resolution(&pkg.path, &files_map) {
                 let mut pkg_files_map: BTreeMap<String, String> = BTreeMap::new();
                 for path in &pkg.files {
@@ -388,6 +507,7 @@ impl SpyglassSdk {
         drop(compiler_paths);
         drop(tsconfig);
 
+        on_progress("derive", None);
         let mut surfaces: BTreeMap<String, SurfaceReportV35> = BTreeMap::new();
         let mut overlap_error: Option<String> = None;
         {
@@ -455,6 +575,7 @@ impl SpyglassSdk {
         drop(package_gravity);
         drop(module_gravity);
 
+        on_progress("assemble", None);
         let ordered_reports: Vec<SurfaceReport> =
             surfaces.values().map(to_ingest_surface_report).collect();
         let ingest_options = WorkspaceIngestOptions {
