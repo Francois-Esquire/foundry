@@ -18,23 +18,10 @@ bun run typecheck
 
 Tests live in `src/test/`. The package test reads the built package, so
 build before testing (Turbo does this for `bun run test` at the root).
-
-Works integration tests cover Sheets inside composed Works.
-`apps/works/test/main/sheets.test.ts` imports the built package, runs its
-Program behind the real Module Gateway and Works' proxy, and drives the
-View's routes. It also runs the editor's own `EditorSession` and
-`ArtifactWorkbookHost` over that proxy: open, save, follow another
-editor's save, and resolve a lost save. Another test saves the largest
-workbook Sheets accepts through the real Gateway and gets it back whole in
-a lost save's answer. The committed editor tests use happy-dom and check DOM
-behavior only. Separate integration acceptance runs the actual built package in
-Works Electron with a real Microsandbox Program, Gateway and pinned bindings.
-It covers pending cell and sheet-name text, stranded input, conflicts, pending
-text during a save acknowledgement, route and binding Stay/Leave, and window
-close/quit. Native dialog choices are scripted; OS dialog appearance and human
-input are not covered. Binding navigation uses a scratch renderer entry with
-the production router and providers. The unchanged packaged renderer also has
-its own default Electron smokes. The single-View manifest is preserved.
+The Vitest suite covers workbook invariants, formula calculation, draft and
+conflict races, the `ArtifactWorkbookHost` adapter, agentic command previews
+and scope enforcement, the Bun program relay (`src/test/program.test.ts`),
+and React editor UI interactions in happy-dom.
 
 ## How it is put together
 
@@ -237,8 +224,7 @@ elsewhere. When another Sheets editor saved it, that answer fits too.
 Another writer can save an entry up to Works' own file limit (16 MiB by
 default), and then the Gateway cannot carry the answer: the save fails
 with "the host could not send its answer", nothing is written, and the
-edits stay unsaved. `apps/works/test/main/sheets.test.ts` checks this
-against a 1.5 MB entry saved by another writer.
+edits stay unsaved.
 
 ## Words
 

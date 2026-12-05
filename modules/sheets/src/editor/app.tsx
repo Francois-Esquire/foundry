@@ -208,9 +208,17 @@ export function SheetsApp({ gateway, session }: SheetsAppProps) {
   );
 
   const create = useCallback(() => session.create(), [session]);
-  const loadNewer = useCallback(() => session.loadNewer(), [session]);
+  const loadNewer = useCallback(() => {
+    contents.discard();
+    naming.discard();
+    return session.loadNewer();
+  }, [contents.discard, naming.discard, session]);
   const keepLocal = useCallback(() => session.keepLocal(), [session]);
-  const takeSaved = useCallback(() => session.takeSaved(), [session]);
+  const takeSaved = useCallback(() => {
+    contents.discard();
+    naming.discard();
+    session.takeSaved();
+  }, [contents.discard, naming.discard, session]);
 
   const saveCopy = useCallback(async () => {
     if (copying) {

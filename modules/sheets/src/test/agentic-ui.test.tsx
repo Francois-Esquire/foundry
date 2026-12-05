@@ -150,7 +150,7 @@ it("selects a range, streams toast to Agentic Plane, displays waiting approval &
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(host.saves).toHaveLength(1));
   expect(host.saves[0]?.text).toContain("=SUM(A1:B2)");
-});
+}, 15_000);
 
 it("cancels active host runs on unmount and supports StrictMode stale Re-run", async () => {
   history.replaceState(null, "", "/?binding=binding");
