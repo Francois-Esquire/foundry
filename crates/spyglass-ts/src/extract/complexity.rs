@@ -64,6 +64,7 @@ fn function_name_of(node: Node, file_ctx: &FileContext) -> String {
         && matches!(
             parent.kind(),
             SyntaxKind::VariableDeclaration
+                | SyntaxKind::BindingElement
                 | SyntaxKind::PropertyDeclaration
                 | SyntaxKind::PropertyAssignment
         )
@@ -244,10 +245,13 @@ fn measure_complexity(
         SyntaxKind::BinaryExpression => {
             let op = node.operator_token().kind();
             let counts = match op {
-                SyntaxKind::QuestionQuestionToken => policy.count_nullish_coalescing,
-                SyntaxKind::AmpersandAmpersandToken | SyntaxKind::BarBarToken => {
-                    policy.count_logical_operators
+                SyntaxKind::QuestionQuestionToken | SyntaxKind::QuestionQuestionEqualsToken => {
+                    policy.count_nullish_coalescing
                 }
+                SyntaxKind::AmpersandAmpersandToken
+                | SyntaxKind::BarBarToken
+                | SyntaxKind::AmpersandAmpersandEqualsToken
+                | SyntaxKind::BarBarEqualsToken => policy.count_logical_operators,
                 _ => false,
             };
             if counts {

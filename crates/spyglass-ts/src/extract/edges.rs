@@ -427,7 +427,7 @@ pub(super) fn collect_cruised_module_edges(
                         {
                             let resolved = resolve_specifier_rel(program, file, lit, root);
 
-                            record_cruised_dep(&mut seen, &specifier, resolved, false);
+                            record_cruised_dep(&mut seen, &specifier, resolved, true);
                         }
                     }
                 }

@@ -18,11 +18,13 @@ use crate::internals::rewiring::movement::{
     alignment_of, candidate_modules_for, closure_of, dominant_role, locality_of, provenance_of,
     symbol_uncertainties,
 };
-use crate::internals::rewiring::simulate::{MoveSimulation, MoveSpec, simulate_symbol_move};
+use crate::internals::rewiring::simulate::{
+    MoveSimulation, MoveSpec, MoveTarget, simulate_symbol_move,
+};
 use crate::internals::topology::InternalModuleNode;
 use crate::ordering::sorted_unique_locale;
 
-use super::{groups_interdepend, single_candidate_module};
+use super::groups_interdepend;
 
 #[derive(Clone, Copy)]
 pub(super) enum SplitVariant {
@@ -137,7 +139,7 @@ pub(super) fn simulate_responsibility_split(
                 "dedicated-role-directory",
             ],
         );
-        let target_mod = single_candidate_module(&targets);
+        let target_mod = MoveTarget::from_candidates(&targets);
         let sim = simulate_symbol_move(
             facts,
             MoveSpec {

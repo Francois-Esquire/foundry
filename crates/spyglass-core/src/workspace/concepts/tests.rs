@@ -137,3 +137,67 @@ fn handles_empty_workspace_and_single_package_local_concept() {
     assert_eq!(local.propagation, WorkspaceConceptPropagation::SameLayer);
     assert_eq!(single_concepts.summary.local, 1);
 }
+
+#[test]
+fn unknown_role_packages_report_unmeasured_propagation() {
+    let mut reports = three_package_surface_reports();
+    let mut core_only = reports.remove(0);
+    core_only.dependencies.incoming.clear();
+    core_only.dependencies.outgoing.clear();
+    core_only.dependencies.consumer_packages = 0;
+    core_only.dependencies.dependency_packages = 0;
+    core_only.boundary_interactions.incoming.clear();
+    core_only.boundary_interactions.outgoing.clear();
+    core_only.concept_overlap.candidates.clear();
+    core_only.dependency_gravity_population = Some(1);
+    core_only
+        .dependency_gravity
+        .retain(|k, _| k == "@acme/core");
+
+    let ws_unknown = ingest_workspace_reports(&[core_only.clone()]);
+    let graph_unknown = analyze_workspace_graph_from_report(&ws_unknown);
+    let concepts_unknown = analyze_workspace_concepts(&ws_unknown, &graph_unknown);
+    assert_eq!(concepts_unknown.concepts.len(), 1);
+    let unknown_order = &concepts_unknown.concepts[0];
+    assert!(
+        unknown_order
+            .topology
+            .unknown_packages
+            .contains(&"@acme/service".to_owned())
+    );
+    assert!(unknown_order.topology.paths.is_empty());
+    assert_eq!(
+        unknown_order.propagation,
+        WorkspaceConceptPropagation::Unmeasured
+    );
+
+    let mut isolated_svc = reports.remove(0);
+    isolated_svc.dependencies.incoming.clear();
+    isolated_svc.dependencies.outgoing.clear();
+    isolated_svc.dependencies.consumer_packages = 0;
+    isolated_svc.dependencies.dependency_packages = 0;
+    isolated_svc.boundary_interactions.incoming.clear();
+    isolated_svc.boundary_interactions.outgoing.clear();
+    isolated_svc.concept_overlap.candidates.clear();
+    isolated_svc.dependency_gravity_population = Some(2);
+    isolated_svc
+        .dependency_gravity
+        .retain(|k, _| k == "@acme/service");
+    core_only.dependency_gravity_population = Some(2);
+
+    let ws_disconnected = ingest_workspace_reports(&[core_only, isolated_svc]);
+    let graph_disconnected = analyze_workspace_graph_from_report(&ws_disconnected);
+    let concepts_disconnected = analyze_workspace_concepts(&ws_disconnected, &graph_disconnected);
+    assert_eq!(concepts_disconnected.concepts.len(), 1);
+    let disconnected_order = &concepts_disconnected.concepts[0];
+    assert!(
+        disconnected_order
+            .topology
+            .disconnected_packages
+            .contains(&"@acme/service".to_owned())
+    );
+    assert_eq!(
+        disconnected_order.propagation,
+        WorkspaceConceptPropagation::Disconnected
+    );
+}

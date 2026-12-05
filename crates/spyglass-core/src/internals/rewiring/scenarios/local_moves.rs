@@ -14,9 +14,9 @@ use crate::internals::rewiring::movement::{
     alignment_of, candidate_modules_for, dominant_role, locality_of, provenance_of,
     symbol_uncertainties,
 };
-use crate::internals::rewiring::simulate::{MoveSpec, simulate_symbol_move};
+use crate::internals::rewiring::simulate::{MoveSpec, MoveTarget, simulate_symbol_move};
 
-use super::{ScenarioCollection, single_candidate_module};
+use super::ScenarioCollection;
 
 pub(super) struct LocalMoveContext<'a> {
     pub(super) first: &'a ArchitecturalRoleFinding,
@@ -54,7 +54,7 @@ pub(super) fn collect_local_symbol_moves<'a, 'b>(
         Some(ctx.target),
         ArchitecturalScopeClass::ResponsibilityLocal,
     );
-    let target_module = single_candidate_module(&target_modules);
+    let target_module = MoveTarget::from_candidates(&target_modules);
     let role = dominant_role(ctx.group);
     let directory = alignment_of(
         facts,

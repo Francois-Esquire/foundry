@@ -153,11 +153,21 @@ impl<T> Table<T> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct NormalizedModuleEdge {
+    pub(super) from: String,
+    pub(super) to: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) type_only: Option<bool>,
+}
+
 pub(super) struct Tables {
     pub(super) packages: Table<WorkspacePackage>,
     pub(super) modules: Table<WorkspaceModuleNode>,
     pub(super) module_edges: Table<WorkspaceModuleEdge>,
     pub(super) dependency_edges: Table<WorkspaceDependencyEdge>,
+    pub(super) dependency_edge_members: BTreeMap<String, Vec<NormalizedModuleEdge>>,
     pub(super) boundaries: Table<WorkspaceBoundary>,
     pub(super) concepts: Table<WorkspaceConcept>,
     pub(super) overlaps: Table<WorkspaceConceptOverlap>,
@@ -180,6 +190,7 @@ impl Tables {
             modules: Table::new(WorkspaceEntityKind::Module),
             module_edges: Table::new(WorkspaceEntityKind::ModuleEdge),
             dependency_edges: Table::new(WorkspaceEntityKind::DependencyEdge),
+            dependency_edge_members: BTreeMap::new(),
             boundaries: Table::new(WorkspaceEntityKind::Boundary),
             concepts: Table::new(WorkspaceEntityKind::Concept),
             overlaps: Table::new(WorkspaceEntityKind::Overlap),

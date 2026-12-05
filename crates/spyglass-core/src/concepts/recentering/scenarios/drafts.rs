@@ -455,6 +455,9 @@ impl<'a> GeneratorContext<'a> {
                 .iter()
                 .flat_map(|b| b.converter_packages.iter().cloned()),
         );
+        if converter_packages.is_empty() {
+            return;
+        }
         let mut rationale = vec![Self::evidence(
             RecenteringScenarioEvidenceKind::DeclaredHome,
             ScenarioEvidenceDirection::Split,

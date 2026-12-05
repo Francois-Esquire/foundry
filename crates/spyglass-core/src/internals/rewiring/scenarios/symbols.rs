@@ -13,11 +13,11 @@ use crate::internals::rewiring::movement::{
     alignment_of, candidate_modules_for, dominant_role, locality_of, no_effects, provenance_of,
     symbol_uncertainties,
 };
-use crate::internals::rewiring::simulate::{MoveSpec, simulate_symbol_move};
+use crate::internals::rewiring::simulate::{MoveSpec, MoveTarget, simulate_symbol_move};
 use crate::ordering::{js_locale_compare, sorted_unique_locale};
 
 use super::local_moves::{LocalMoveContext, collect_local_symbol_moves};
-use super::{ScenarioCollection, SymbolGroupEntry, single_candidate_module};
+use super::{ScenarioCollection, SymbolGroupEntry};
 
 pub fn collect_symbols<'a>(facts: &RewiringFacts<'a>, collection: &mut ScenarioCollection<'a>) {
     for finding in &facts.primitives.symbols {
@@ -292,7 +292,7 @@ pub fn collect_symbols<'a>(facts: &RewiringFacts<'a>, collection: &mut ScenarioC
                 &["package-root", "dedicated-role-directory"],
             );
             let simulation = promotable.then(|| {
-                let target_mod = single_candidate_module(&target_modules);
+                let target_mod = MoveTarget::from_candidates(&target_modules);
                 simulate_symbol_move(
                     facts,
                     MoveSpec {

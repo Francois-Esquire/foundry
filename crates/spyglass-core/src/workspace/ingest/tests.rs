@@ -5,12 +5,11 @@ use crate::concepts::inventory::ConceptSeedKind;
 use crate::concepts::overlap::{ConceptIdentity, ConceptOverlapCandidate};
 use crate::concepts::recentering::{DeclaredHome, MiscenteredConceptFinding, MiscenteringSignal};
 use crate::discovery::FileKind;
-use crate::evolution::churn::OversizedPolicySnapshot;
+use crate::evolution::churn::{ModuleDependencyEdge, OversizedPolicySnapshot};
 use crate::evolution::coupling::{
     ChangeCouplingHistory, ChangeCouplingReport, ChangeCouplingReportData, ChangeCouplingSummary,
     CouplingContext, CouplingScope, FileChangeCouplingPair, StaticPathRelation, StaticRelation,
 };
-use crate::hash::sha256_prefix16;
 use crate::surface::gravity::GravityMetrics;
 use crate::surface::report::{SurfaceModuleGravity, SurfaceTarget};
 use test_fixtures::three_package_surface_reports;
@@ -106,26 +105,43 @@ fn ingests_deduplicates_verifies_boundaries_and_rejects_ambiguous_targets() {
 }
 
 #[test]
-fn report_fingerprint_matches_js_json_stringify_bytes() {
-    let reports = three_package_surface_reports();
-    let core = &reports[0];
-    let expected_json = format!(
-        concat!(
-            r#"{{"boundaries":{{"incoming":{{"importSites":3,"moduleEdges":2,"packages":1,"references":6,"symbols":1}},"#,
-            r#""outgoing":{{"importSites":0,"moduleEdges":0,"packages":0,"references":0,"symbols":0}},"#,
-            r#""throughPaths":0}},"#,
-            r#""families":{{"aliases":0,"crossPackageFamilies":1,"distributedFamilies":1,"families":1,"implementations":1,"seeds":1}},"#,
-            r#""history":null,"policyVersion":{},"schemaVersion":{},"#,
-            r#""summary":{{"declaredSurfaceRatio":1,"exportUtilization":1,"externallyUsedSymbols":1,"externalSurfaceRatio":1,"#,
-            r#""moduleExportedSymbols":1,"moduleOnlyExports":0,"packagePublicSymbols":1,"totalSymbols":1,"unusedExternalExports":0}},"#,
-            r#""target":{{"name":"@acme/core","boundaryType":"package","path":"packages/core"}}}}"#,
-        ),
-        core.policy_version, core.schema_version,
+fn report_fingerprint_distinguishes_differing_facts_with_equal_summaries() {
+    let core = three_package_surface_reports().remove(0);
+    let base_fp = report_fingerprint(&core);
+    assert_eq!(base_fp.len(), 16);
+    assert_eq!(base_fp, report_fingerprint(&core.clone()));
+
+    let mut diff_edge = core.clone();
+    diff_edge.dependencies.incoming[0].module_edge_list[0].from_file =
+        "packages/service/src/alt-order-service.ts".to_owned();
+    assert_ne!(base_fp, report_fingerprint(&diff_edge));
+
+    let ws_ambig = ingest_workspace_reports(&[core.clone(), diff_edge]);
+    assert_eq!(ws_ambig.ingestion.reports_accepted, 0);
+    assert_eq!(ws_ambig.ingestion.reports_rejected, 2);
+    assert_eq!(ws_ambig.ingestion.duplicates, 0);
+    assert!(
+        ws_ambig
+            .ingestion
+            .diagnostics
+            .iter()
+            .any(|d| d.kind == WorkspaceDiagnosticKind::AmbiguousTarget)
     );
-    assert_eq!(
-        report_fingerprint(core),
-        sha256_prefix16(expected_json.as_bytes())
+    assert!(
+        !ws_ambig
+            .ingestion
+            .diagnostics
+            .iter()
+            .any(|d| d.kind == WorkspaceDiagnosticKind::DuplicateSource)
     );
+
+    let mut diff_gravity = core.clone();
+    diff_gravity.module_gravity[0].fan_in += 1;
+    assert_ne!(base_fp, report_fingerprint(&diff_gravity));
+
+    let mut diff_concept = core;
+    diff_concept.concept_inventory.families[0].seed.name = "OrderV2".to_owned();
+    assert_ne!(base_fp, report_fingerprint(&diff_concept));
 }
 
 #[test]
@@ -430,6 +446,143 @@ fn roleless_incoming_module_gravity_preserves_existing_stub() {
         .find(|m| m.id == stub_module)
         .expect("stub module node");
     assert_eq!(node.role, None);
-    assert_eq!(node.gravity, None);
-    assert_eq!(node.file_kind, None);
+    assert_eq!(node.file_kind, Some(FileKind::Source));
+    assert_eq!(
+        node.gravity,
+        Some(WorkspaceModuleGravity {
+            fan_in: 9,
+            fan_out: 4,
+            transitive_dependencies: 5,
+            transitive_dependents: 6,
+        })
+    );
+    assert!(
+        !ws.ingestion
+            .conflicts
+            .iter()
+            .any(|c| c.entity == "module" && c.entity_id == stub_module)
+    );
+
+    let core_module = "packages/core/src/order.ts";
+    let expected_role = reports[0].module_gravity[0].role;
+    assert!(expected_role.is_some());
+    let mut roleless_core = reports[0].module_gravity[0].clone();
+    roleless_core.role = None;
+    reports[1].module_gravity.push(roleless_core);
+
+    let ws_preserve_role = ingest_workspace_reports(&reports);
+    let core_node = ws_preserve_role
+        .graph
+        .modules
+        .iter()
+        .find(|m| m.id == core_module)
+        .expect("core module node");
+    assert_eq!(core_node.role, expected_role);
+    assert_eq!(core_node.file_kind, Some(FileKind::Source));
+    assert!(
+        !ws_preserve_role
+            .ingestion
+            .conflicts
+            .iter()
+            .any(|c| c.entity == "module" && c.entity_id == core_module)
+    );
+
+    let conflicting_gravity = reports[1]
+        .module_gravity
+        .last_mut()
+        .expect("roleless core gravity");
+    conflicting_gravity.fan_in += 1;
+    let ws_conflict = ingest_workspace_reports(&reports);
+    assert!(
+        ws_conflict
+            .ingestion
+            .conflicts
+            .iter()
+            .any(|c| c.entity == "module" && c.entity_id == core_module && c.field == "gravity")
+    );
+}
+
+#[test]
+fn dependency_edge_verification_compares_concrete_module_edges() {
+    let mut reports = three_package_surface_reports();
+    reports[1].dependencies.outgoing[0].modules[0].from_file =
+        "packages/service/src/other-service.ts".to_owned();
+
+    let ws = ingest_workspace_reports(&reports);
+    let edge = ws
+        .graph
+        .dependency_edges
+        .iter()
+        .find(|e| e.from == "@acme/service" && e.to == "@acme/core")
+        .expect("service to core edge");
+    assert_eq!(edge.module_edges, 1);
+    assert!(!edge.verified);
+    assert!(ws.ingestion.conflicts.iter().any(|c| {
+        c.entity == "dependencyEdge" && c.entity_id == edge.id && c.field == "moduleEdges"
+    }));
+
+    let mut reordered = three_package_surface_reports();
+    let extra_edge = ModuleDependencyEdge {
+        from_file: "packages/service/src/extra.ts".to_owned(),
+        to_file: "packages/core/src/order.ts".to_owned(),
+        type_only: Some(false),
+    };
+    reordered[0].dependencies.incoming[0]
+        .module_edge_list
+        .push(extra_edge.clone());
+    reordered[1].dependencies.outgoing[0]
+        .modules
+        .insert(0, extra_edge);
+
+    let ws_reordered = ingest_workspace_reports(&reordered);
+    let verified_edge = ws_reordered
+        .graph
+        .dependency_edges
+        .iter()
+        .find(|e| e.from == "@acme/service" && e.to == "@acme/core")
+        .expect("reordered service to core edge");
+    assert_eq!(verified_edge.module_edges, 2);
+    assert!(verified_edge.verified);
+    assert!(
+        !ws_reordered
+            .ingestion
+            .conflicts
+            .iter()
+            .any(|c| c.entity == "dependencyEdge" && c.entity_id == verified_edge.id)
+    );
+}
+
+#[test]
+fn role_bearing_owner_upgrades_package_after_earlier_roleless_gravity_record() {
+    let mut reports = three_package_surface_reports();
+    let owned_module = "packages/service/src/order-service.ts";
+    let expected_owner_pkg = reports[1]
+        .target
+        .name
+        .clone()
+        .unwrap_or_else(|| reports[1].target.path.clone());
+    let expected_role = reports[1]
+        .module_gravity
+        .iter()
+        .find(|m| m.id == owned_module)
+        .and_then(|m| m.role)
+        .expect("service module has role");
+    let mut roleless_from_earlier = reports[1]
+        .module_gravity
+        .iter()
+        .find(|m| m.id == owned_module)
+        .cloned()
+        .expect("service module gravity");
+    roleless_from_earlier.role = None;
+    reports[0].module_gravity.push(roleless_from_earlier);
+
+    let ws = ingest_workspace_reports(&reports);
+    let module = ws
+        .graph
+        .modules
+        .iter()
+        .find(|m| m.id == owned_module)
+        .expect("module present");
+    assert_eq!(module.role, Some(expected_role));
+    assert_eq!(module.package.as_deref(), Some(expected_owner_pkg.as_str()));
 }

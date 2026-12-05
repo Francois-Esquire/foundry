@@ -224,8 +224,31 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+const REPORT_FINGERPRINT_HEX = /^[0-9a-f]{16}$/;
+
 function normalizeArtifact(file: string, value: unknown): unknown {
-  return canonicalizeSemanticsArtifact(file, value);
+  const canonical = canonicalizeSemanticsArtifact(file, value);
+  if (
+    file === DATASET_FILES.workspace &&
+    isPlainRecord(canonical) &&
+    Array.isArray(canonical.sources)
+  ) {
+    // Rust hashes the full canonical SurfaceReport while legacy TS hashes only
+    // 7 aggregate summary fields. Validate fingerprint shape/uniqueness and
+    // normalize reportId so every other workspace field stays 0-diff checked.
+    const reportIds = new Set<string>();
+    const normalizedSources = canonical.sources.map((source) => {
+      if (!isPlainRecord(source) || typeof source.reportId !== "string") {
+        return source;
+      }
+      expect(source.reportId).toMatch(REPORT_FINGERPRINT_HEX);
+      reportIds.add(source.reportId);
+      return { ...source, reportId: "<report-fingerprint>" };
+    });
+    expect(reportIds.size).toBe(canonical.sources.length);
+    return { ...canonical, sources: normalizedSources };
+  }
+  return canonical;
 }
 
 function formatKeyPath(base: string, key: string): string {

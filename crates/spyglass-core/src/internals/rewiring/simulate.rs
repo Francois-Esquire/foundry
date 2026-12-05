@@ -2,13 +2,31 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::internals::primitives::{ArchitecturalRole, ArchitecturalRoleFinding};
 use crate::internals::rewiring::facts::{
-    BeforeAfter, ClosureBlockerReason, ConventionEffects, CycleEffects, CycleOutcome,
-    DependencyEffects, EdgeBoundaryClass, InternalRewiringEffects, LocalityEffects,
+    BeforeAfter, CandidateModuleRef, ClosureBlockerReason, ConventionEffects, CycleEffects,
+    CycleOutcome, DependencyEffects, EdgeBoundaryClass, InternalRewiringEffects, LocalityEffects,
     LocalityRelation, ModuleCompositionEffects, ModuleFanEffect, ProposedRedirect,
     ResponsibilityBoundaryEffects, RewiringFacts, SymbolMovementClosure, scope_group_key,
 };
 use crate::internals::rewiring::movement::closure_of;
 use crate::ordering::{js_locale_compare, sorted_unique_locale};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveTarget<'a> {
+    Existing(&'a str),
+    NewModule,
+    Ambiguous,
+}
+
+impl<'a> MoveTarget<'a> {
+    #[must_use]
+    pub fn from_candidates(candidates: &'a [CandidateModuleRef]) -> Self {
+        match candidates {
+            [] => Self::NewModule,
+            [only] => Self::Existing(only.module.as_str()),
+            _ => Self::Ambiguous,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct MoveSimulation {
@@ -21,7 +39,7 @@ pub struct MoveSpec<'a> {
     pub group: &'a [&'a ArchitecturalRoleFinding],
     pub module: &'a str,
     pub target_region: Option<&'a str>,
-    pub target_module: Option<&'a str>,
+    pub target_module: MoveTarget<'a>,
     pub before: LocalityRelation,
     pub after: LocalityRelation,
     pub conventions: ConventionEffects,
@@ -107,7 +125,7 @@ pub fn simulate_symbol_move(facts: &RewiringFacts<'_>, spec: MoveSpec<'_>) -> Mo
             symbol_ids: sorted_unique_locale(covered),
             target: edge.target.clone(),
         });
-        if spec.target_module != Some(edge.source.as_str()) {
+        if spec.target_module != MoveTarget::Existing(edge.source.as_str()) {
             added += 1;
             let source_region = facts.region_of(&edge.source);
             let after_class = match (source_region, spec.target_region) {
@@ -300,7 +318,8 @@ pub fn simulate_symbol_move(facts: &RewiringFacts<'_>, spec: MoveSpec<'_>) -> Mo
             module_composition: ModuleCompositionEffects {
                 module: spec.module.to_owned(),
                 modules: BeforeAfter {
-                    after: facts.primary_modules.len() + usize::from(spec.target_module.is_none()),
+                    after: facts.primary_modules.len()
+                        + usize::from(spec.target_module == MoveTarget::NewModule),
                     before: facts.primary_modules.len(),
                 },
                 role_groups: BeforeAfter {

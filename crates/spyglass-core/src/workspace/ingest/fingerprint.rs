@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
-
-use serde::Serialize;
+use std::fmt::Write as _;
 
 use crate::evolution::churn::ChurnReport;
+use crate::hash::sha256_prefix16;
 use crate::surface::report::SurfaceReport;
 
 use super::ledger::{Ledger, hash_json};
@@ -40,150 +40,78 @@ pub(super) fn window_id_of(history: Option<&WorkspaceHistoryWindow>) -> String {
     }
 }
 
-struct JsFloat(f64);
+fn write_json_string(value: &str, out: &mut String) {
+    if let Ok(encoded) = serde_json::to_string(value) {
+        out.push_str(&encoded);
+    } else {
+        out.push_str("\"\"");
+    }
+}
 
-impl Serialize for JsFloat {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let v = self.0;
-        if !v.is_finite() {
-            return serializer.serialize_none();
+fn write_canonical_number(num: &serde_json::Number, out: &mut String) {
+    if let Some(i) = num.as_i64() {
+        let _ = write!(out, "{i}");
+    } else if let Some(u) = num.as_u64() {
+        let _ = write!(out, "{u}");
+    } else if let Some(f) = num.as_f64() {
+        if !f.is_finite() {
+            out.push_str("null");
+        } else if f == 0.0 {
+            out.push('0');
+        } else if f.fract() == 0.0
+            && (-9_007_199_254_740_991.0..=9_007_199_254_740_991.0).contains(&f)
+        {
+            let _ = write!(out, "{}", f as i64);
+        } else if let Ok(s) = serde_json::to_string(&f) {
+            out.push_str(&s);
+        } else {
+            out.push_str("null");
         }
-        if v == 0.0 {
-            return serializer.serialize_i64(0);
+    } else {
+        out.push_str("null");
+    }
+}
+
+fn write_canonical_json(value: &serde_json::Value, out: &mut String) {
+    match value {
+        serde_json::Value::Null => out.push_str("null"),
+        serde_json::Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        serde_json::Value::Number(num) => write_canonical_number(num, out),
+        serde_json::Value::String(s) => write_json_string(s, out),
+        serde_json::Value::Array(items) => {
+            out.push('[');
+            for (idx, item) in items.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                write_canonical_json(item, out);
+            }
+            out.push(']');
         }
-        if v.fract() == 0.0 && (-9_007_199_254_740_991.0..=9_007_199_254_740_991.0).contains(&v) {
-            return serializer.serialize_i64(v as i64);
+        serde_json::Value::Object(map) => {
+            out.push('{');
+            let mut entries: Vec<(&str, &serde_json::Value)> =
+                map.iter().map(|(k, v)| (k.as_str(), v)).collect();
+            entries.sort_by_key(|&(k, _)| k);
+            for (idx, (k, v)) in entries.into_iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                write_json_string(k, out);
+                out.push(':');
+                write_canonical_json(v, out);
+            }
+            out.push('}');
         }
-        serializer.serialize_f64(v)
     }
 }
 
 #[must_use]
 pub fn report_fingerprint(report: &SurfaceReport) -> String {
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct FingerprintBoundaryTotals {
-        import_sites: usize,
-        module_edges: usize,
-        packages: usize,
-        references: Option<usize>,
-        symbols: usize,
-    }
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct FingerprintBoundarySummary {
-        incoming: FingerprintBoundaryTotals,
-        outgoing: FingerprintBoundaryTotals,
-        through_paths: usize,
-    }
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct FingerprintFamilies {
-        aliases: usize,
-        cross_package_families: usize,
-        distributed_families: usize,
-        families: usize,
-        implementations: usize,
-        seeds: usize,
-    }
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct FingerprintHistory {
-        window_days: Option<u64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        since: Option<String>,
-        analyzed_at: String,
-        commits_analyzed: usize,
-    }
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct FingerprintSummary {
-        declared_surface_ratio: JsFloat,
-        export_utilization: JsFloat,
-        externally_used_symbols: usize,
-        external_surface_ratio: JsFloat,
-        module_exported_symbols: usize,
-        module_only_exports: usize,
-        package_public_symbols: usize,
-        total_symbols: usize,
-        unused_external_exports: usize,
-    }
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct FingerprintTarget<'a> {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        name: Option<&'a str>,
-        boundary_type: &'a str,
-        path: &'a str,
-    }
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct FingerprintPayload<'a> {
-        boundaries: FingerprintBoundarySummary,
-        families: FingerprintFamilies,
-        history: Option<FingerprintHistory>,
-        policy_version: u32,
-        schema_version: u32,
-        summary: FingerprintSummary,
-        target: FingerprintTarget<'a>,
-    }
-
-    let b = &report.boundary_interactions.summary;
-    let f = &report.concept_inventory.summary;
-    let s = &report.summary;
-    let history = history_of(report).map(|h| FingerprintHistory {
-        window_days: h.window_days,
-        since: h.since,
-        analyzed_at: h.analyzed_at,
-        commits_analyzed: h.commits_analyzed,
-    });
-
-    hash_json(&FingerprintPayload {
-        boundaries: FingerprintBoundarySummary {
-            incoming: FingerprintBoundaryTotals {
-                import_sites: b.incoming.import_sites,
-                module_edges: b.incoming.module_edges,
-                packages: b.incoming.packages,
-                references: b.incoming.references,
-                symbols: b.incoming.symbols,
-            },
-            outgoing: FingerprintBoundaryTotals {
-                import_sites: b.outgoing.import_sites,
-                module_edges: b.outgoing.module_edges,
-                packages: b.outgoing.packages,
-                references: b.outgoing.references,
-                symbols: b.outgoing.symbols,
-            },
-            through_paths: b.through_paths,
-        },
-        families: FingerprintFamilies {
-            aliases: f.aliases,
-            cross_package_families: f.cross_package_families,
-            distributed_families: f.distributed_families,
-            families: f.families,
-            implementations: f.implementations,
-            seeds: f.seeds,
-        },
-        history,
-        policy_version: report.policy_version,
-        schema_version: report.schema_version,
-        summary: FingerprintSummary {
-            declared_surface_ratio: JsFloat(s.declared_surface_ratio),
-            export_utilization: JsFloat(s.export_utilization),
-            externally_used_symbols: s.externally_used_symbols,
-            external_surface_ratio: JsFloat(s.external_surface_ratio),
-            module_exported_symbols: s.module_exported_symbols,
-            module_only_exports: s.module_only_exports,
-            package_public_symbols: s.package_public_symbols,
-            total_symbols: s.total_symbols,
-            unused_external_exports: s.unused_external_exports,
-        },
-        target: FingerprintTarget {
-            name: report.target.name.as_deref(),
-            boundary_type: &report.target.boundary_type,
-            path: &report.target.path,
-        },
-    })
+    let value = serde_json::to_value(report).unwrap_or(serde_json::Value::Null);
+    let mut canonical = String::new();
+    write_canonical_json(&value, &mut canonical);
+    sha256_prefix16(canonical.as_bytes())
 }
 
 fn source_of(report: &SurfaceReport) -> WorkspaceReportSource {

@@ -355,15 +355,22 @@ pub(super) fn propagation_of(
     let mut above = false;
     let mut below = false;
     let mut connected = false;
+    let mut disconnected = false;
     for path in &topology.paths {
         if !role_packages.contains(path.package.as_str()) {
             continue;
         }
-        if matches!(
-            path.relation,
-            WorkspaceConceptPathRelation::Disconnected | WorkspaceConceptPathRelation::Unmeasured
-        ) {
-            continue;
+        match path.relation {
+            WorkspaceConceptPathRelation::Disconnected => {
+                disconnected = true;
+                continue;
+            }
+            WorkspaceConceptPathRelation::Unmeasured => {
+                continue;
+            }
+            WorkspaceConceptPathRelation::Direct
+            | WorkspaceConceptPathRelation::Indirect
+            | WorkspaceConceptPathRelation::ReverseDirected => {}
         }
         connected = true;
         if let Some(layer) = index.layer_of(&path.package) {
@@ -376,7 +383,11 @@ pub(super) fn propagation_of(
         }
     }
     if !connected {
-        return WorkspaceConceptPropagation::Disconnected;
+        return if disconnected {
+            WorkspaceConceptPropagation::Disconnected
+        } else {
+            WorkspaceConceptPropagation::Unmeasured
+        };
     }
     match (above, below) {
         (true, true) => WorkspaceConceptPropagation::Bidirectional,

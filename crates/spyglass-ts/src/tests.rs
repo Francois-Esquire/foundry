@@ -1103,3 +1103,309 @@ fn extract_package_local_excludes_non_root_declaration_files() {
         assert_eq!(symbol_names, vec!["useSecret"]);
     }
 }
+
+#[test]
+fn destructured_exports_emit_symbols_for_all_bound_identifiers() {
+    let mut engine = SemanticEngine::new();
+    let source = concat!(
+        "export interface Order { id: string }\n",
+        "declare function makeService<T>(): { createUser: () => T; deleteUser: () => T; extra: T };\n",
+        "const svc = makeService<Order>();\n",
+        "const pair = [10, 20, 30] as const;\n",
+        "const nested = { a: { b: 3 }, c: 4 };\n",
+        "const sparse = [1, 2, 3];\n",
+        "const handlers: { handleOrder?: (o: Order) => Order } = {};\n",
+        "export const { createUser, deleteUser: removeUser, ...restSvc } = svc;\n",
+        "export const [first, second, ...restPair] = pair;\n",
+        "export const { a: { b }, c = 1 } = nested;\n",
+        "export const [x, , y] = sparse;\n",
+        "export const { handleOrder = (o: Order) => (o.id ? o : o) } = handlers;\n",
+        "export const { fromRhs } = makeService<Order>();\n",
+    );
+    let boundary = BoundaryInput {
+        path: "packages/a".to_string(),
+        name: Some("@test/a".to_string()),
+        boundary_type: "package".to_string(),
+        export_subpaths: None,
+        entrypoints: vec![BoundaryEntrypointInput {
+            entrypoint: ".".to_string(),
+            file: "packages/a/src/index.ts".to_string(),
+        }],
+    };
+    let facts = engine
+        .extract_package_local(
+            PackageSource {
+                root: "/repo".to_string(),
+                boundary: boundary.clone(),
+                files: bmap(&[("packages/a/src/index.ts", source)]),
+                root_files: vec![],
+                compiler_paths: BTreeMap::new(),
+                compiler_options: None,
+                tsconfig: None,
+            },
+            ExtractionPolicy::default(),
+        )
+        .expect("extract_package_local");
+
+    for (expected_name, expected_line) in [
+        ("createUser", 8),
+        ("removeUser", 8),
+        ("restSvc", 8),
+        ("first", 9),
+        ("second", 9),
+        ("restPair", 9),
+        ("b", 10),
+        ("c", 10),
+        ("x", 11),
+        ("y", 11),
+        ("handleOrder", 12),
+        ("fromRhs", 13),
+    ] {
+        let sym = facts
+            .symbols
+            .iter()
+            .find(|s| s.name == expected_name)
+            .unwrap_or_else(|| panic!("missing destructured symbol {expected_name}"));
+        assert_eq!(sym.kind, "variable");
+        assert!(sym.exported, "expected {expected_name} to be exported");
+        assert!(
+            sym.package_public,
+            "expected {expected_name} to be package_public"
+        );
+        assert_eq!(sym.start_line, expected_line);
+        assert_eq!(sym.end_line, expected_line);
+        assert!(sym.start_offset < sym.end_offset);
+    }
+
+    assert!(!facts.symbols.iter().any(|s| s.name == "deleteUser"));
+    assert!(!facts.symbols.iter().any(|s| s.name == "a"));
+
+    let handle_fn = facts
+        .functions
+        .iter()
+        .find(|f| f.owner_symbol_id.as_deref() == Some("packages/a/src/index.ts#handleOrder"))
+        .expect("complexity entry for destructured default arrow function");
+    assert_eq!(handle_fn.name, "handleOrder");
+
+    let order_evidence: Vec<&ConceptEvidenceFact> = facts
+        .concept_evidence
+        .iter()
+        .filter(|ev| ev.target_id == "packages/a/src/index.ts#Order")
+        .collect();
+    assert!(
+        order_evidence.iter().any(|ev| {
+            ev.source.as_ref().map(|s| s.symbol_id.as_str())
+                == Some("packages/a/src/index.ts#handleOrder")
+        }),
+        "destructured default arrow function should attribute concept evidence to handleOrder: {order_evidence:?}"
+    );
+    assert!(
+        !order_evidence.iter().any(|ev| {
+            ev.source
+                .as_ref()
+                .is_some_and(|s| s.symbol_id.contains('{'))
+        }),
+        "destructured RHS must not synthesize malformed object-pattern symbol IDs: {order_evidence:?}"
+    );
+}
+
+#[test]
+fn ownership_recognizes_wrapped_function_initializers_and_arrow_class_fields() {
+    let mut engine = SemanticEngine::new();
+    let source = concat!(
+        "type Fn = () => number;\n",
+        "export const f = (() => 1) as Fn;\n",
+        "export const g = (() => 2) satisfies Fn;\n",
+        "export const h = (() => 3);\n",
+        "export const j = (<Fn>(() => 4))!;\n",
+        "export const notFn = (42 as number);\n",
+        "export class Widget {\n",
+        "  count = 0;\n",
+        "  handleClick = () => {\n",
+        "    return this.count;\n",
+        "  };\n",
+        "  run = (function () {\n",
+        "    return 1;\n",
+        "  }) as Fn;\n",
+        "  render() {\n",
+        "    return this.count;\n",
+        "  }\n",
+        "}\n",
+    );
+    let reply = engine
+        .open_workspace(
+            WorkspaceInput {
+                root: "/repo".to_string(),
+                files: bmap(&[("packages/a/src/index.ts", source)]),
+                declarations: BTreeMap::new(),
+                root_files: vec![],
+                boundaries: vec![BoundaryInput {
+                    path: "packages/a".to_string(),
+                    name: Some("@test/a".to_string()),
+                    boundary_type: "package".to_string(),
+                    export_subpaths: None,
+                    entrypoints: vec![BoundaryEntrypointInput {
+                        entrypoint: ".".to_string(),
+                        file: "packages/a/src/index.ts".to_string(),
+                    }],
+                }],
+                compiler_paths: BTreeMap::new(),
+                compiler_options: None,
+                tsconfig: None,
+                mode: Some("in-memory".to_string()),
+                types_policy: Some("explicit-declarations-and-bundled-libs".to_string()),
+                include_module_edges: false,
+            },
+            ExtractionPolicy::default(),
+        )
+        .expect("open_workspace");
+
+    let decls = &reply
+        .snapshot
+        .ownership_declarations
+        .get("packages/a/src/index.ts")
+        .expect("ownership declarations for index.ts")
+        .declarations;
+
+    for fn_name in ["f", "g", "h", "j"] {
+        assert_eq!(
+            decls.get(fn_name).map(|d| d.kind.as_str()),
+            Some("function-like"),
+            "expected {fn_name} to be function-like"
+        );
+    }
+    assert_eq!(decls.get("notFn").map(|d| d.kind.as_str()), Some("other"));
+
+    let widget = decls.get("Widget").expect("Widget class declaration");
+    assert_eq!(widget.kind, "class");
+    let members = widget
+        .bodied_members
+        .as_ref()
+        .expect("Widget bodied_members");
+    let member_names: Vec<&str> = members.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(member_names, vec!["handleClick", "run", "render"]);
+    assert!(members.iter().all(|m| m.kind == "method"));
+
+    assert!(engine.dispose_session(reply.session_id));
+}
+
+#[test]
+fn inline_import_type_produces_type_only_module_edge() {
+    let mut engine = SemanticEngine::new();
+    let reply = engine
+        .open_workspace(
+            WorkspaceInput {
+                root: "/repo".to_string(),
+                files: bmap(&[
+                    (
+                        "packages/a/src/b.ts",
+                        "export interface B { id: string; }\n",
+                    ),
+                    (
+                        "packages/a/src/index.ts",
+                        "export type T = import(\"./b\").B;\n",
+                    ),
+                ]),
+                declarations: BTreeMap::new(),
+                root_files: vec![],
+                boundaries: vec![BoundaryInput {
+                    path: "packages/a".to_string(),
+                    name: Some("@test/a".to_string()),
+                    boundary_type: "package".to_string(),
+                    export_subpaths: None,
+                    entrypoints: vec![BoundaryEntrypointInput {
+                        entrypoint: ".".to_string(),
+                        file: "packages/a/src/index.ts".to_string(),
+                    }],
+                }],
+                compiler_paths: BTreeMap::new(),
+                compiler_options: None,
+                tsconfig: None,
+                mode: Some("in-memory".to_string()),
+                types_policy: Some("explicit-declarations-and-bundled-libs".to_string()),
+                include_module_edges: true,
+            },
+            ExtractionPolicy::default(),
+        )
+        .expect("open_workspace");
+
+    let edges = reply.snapshot.module_edges.as_ref().expect("module_edges");
+    let index_mod = edges
+        .iter()
+        .find(|m| m.source == "packages/a/src/index.ts")
+        .expect("index module edge");
+    let dep = index_mod
+        .dependencies
+        .iter()
+        .find(|d| d.resolved == "packages/a/src/b.ts")
+        .expect("resolved b.ts dependency");
+    assert!(!dep.could_not_resolve);
+    assert_eq!(dep.dependency_types, vec!["local", "type-only"]);
+
+    assert!(engine.dispose_session(reply.session_id));
+}
+
+#[test]
+fn complexity_counts_logical_assignment_operators() {
+    let mut engine = SemanticEngine::new();
+    let source = concat!(
+        "export function assignLogical(a: number | null, b: number, c: number, d: number) {\n",
+        "  a &&= b;\n",
+        "  a ||= c;\n",
+        "  a ??= d;\n",
+        "  return a;\n",
+        "}\n",
+    );
+    let boundary = BoundaryInput {
+        path: "packages/a".to_string(),
+        name: Some("@test/a".to_string()),
+        boundary_type: "package".to_string(),
+        export_subpaths: None,
+        entrypoints: vec![BoundaryEntrypointInput {
+            entrypoint: ".".to_string(),
+            file: "packages/a/src/index.ts".to_string(),
+        }],
+    };
+    let make_source = || PackageSource {
+        root: "/repo".to_string(),
+        boundary: boundary.clone(),
+        files: bmap(&[("packages/a/src/index.ts", source)]),
+        root_files: vec![],
+        compiler_paths: BTreeMap::new(),
+        compiler_options: None,
+        tsconfig: None,
+    };
+
+    let all_facts = engine
+        .extract_package_local(make_source(), ExtractionPolicy::default())
+        .expect("extract default");
+    assert_eq!(all_facts.functions.len(), 1);
+    assert_eq!(all_facts.functions[0].name, "assignLogical");
+    assert_eq!(all_facts.functions[0].metrics.decisions.logical, 3);
+    assert_eq!(all_facts.functions[0].metrics.decisions.expression, 3);
+    assert_eq!(all_facts.functions[0].metrics.decisions.total, 3);
+
+    let no_nullish = engine
+        .extract_package_local(
+            make_source(),
+            ExtractionPolicy {
+                count_nullish_coalescing: false,
+                ..ExtractionPolicy::default()
+            },
+        )
+        .expect("extract without nullish");
+    assert_eq!(no_nullish.functions[0].metrics.decisions.logical, 2);
+    assert_eq!(no_nullish.functions[0].metrics.decisions.total, 2);
+
+    let no_logical = engine
+        .extract_package_local(
+            make_source(),
+            ExtractionPolicy {
+                count_logical_operators: false,
+                ..ExtractionPolicy::default()
+            },
+        )
+        .expect("extract without logical");
+    assert_eq!(no_logical.functions[0].metrics.decisions.logical, 1);
+    assert_eq!(no_logical.functions[0].metrics.decisions.total, 1);
+}

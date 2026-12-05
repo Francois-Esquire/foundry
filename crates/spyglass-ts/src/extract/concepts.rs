@@ -6,6 +6,40 @@ use crate::types::*;
 
 use super::*;
 
+fn is_direct_binding_of_decl(elem: Node, decl: Node) -> bool {
+    let mut cur = elem.parent();
+    while !cur.is_nil() {
+        if cur == decl {
+            return true;
+        }
+        if !matches!(
+            cur.kind(),
+            SyntaxKind::ObjectBindingPattern
+                | SyntaxKind::ArrayBindingPattern
+                | SyntaxKind::BindingElement
+        ) {
+            return false;
+        }
+        cur = cur.parent();
+    }
+    false
+}
+
+fn top_level_binding_owner(node: Node, decl: Node) -> Option<Node> {
+    let mut cur = node;
+    while !cur.is_nil() && cur != decl {
+        if cur.kind() == SyntaxKind::BindingElement
+            && !cur.name().is_nil()
+            && cur.name().kind() == SyntaxKind::Identifier
+            && is_direct_binding_of_decl(cur, decl)
+        {
+            return Some(cur);
+        }
+        cur = cur.parent();
+    }
+    None
+}
+
 fn top_level_owner(node: Node, file_ctx: &FileContext) -> Option<Node> {
     let mut cur = node;
     while !cur.is_nil() {
@@ -20,7 +54,11 @@ fn top_level_owner(node: Node, file_ctx: &FileContext) -> Option<Node> {
                         let d_start = file_ctx.pos.token_start(text, decl);
                         let d_end = file_ctx.pos.node_end(decl);
                         if d_start <= start && start <= d_end {
-                            return Some(decl);
+                            if !decl.name().is_nil() && decl.name().kind() == SyntaxKind::Identifier
+                            {
+                                return Some(decl);
+                            }
+                            return top_level_binding_owner(node, decl);
                         }
                     }
                 }
