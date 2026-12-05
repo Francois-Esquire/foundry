@@ -58,3 +58,9 @@ paths you changed. The `ultracite` skill holds the full code standards.
 - The `test-discipline` skill ([skills/test-discipline](./skills/test-discipline/SKILL.md))
   holds what to test, how to lay out a test folder, and how to write helpers.
   Load it before writing, moving, or reviewing tests.
+- `test:package` runs in `.github/workflows/publish.yml` on a fresh, unbuilt
+  checkout (`bun install --frozen-lockfile --ignore-scripts`, with no prior
+  `build` or codegen). Never statically import modules that depend on
+  gitignored/generated files inside a Vitest `globalSetup` before that setup
+  generates them; dynamically `import()` them after generation or split
+  generation into an earlier `globalSetup` file.
