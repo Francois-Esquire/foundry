@@ -5,11 +5,8 @@ import type {
   ClaudeCodeSettings,
   MessageInjector,
 } from "ai-sdk-provider-claude-code";
-import {
-  createNativeActivities,
-  type NativeActivities,
-} from "../harness/native-activity";
 import { inputText } from "../harness/payload";
+import { type ClaudeActivities, createClaudeActivities } from "./activities";
 import { claudeActivityHooks, claudeMessages, consume } from "./events";
 import { createClaudeTools } from "./tools";
 
@@ -33,7 +30,8 @@ export function createClaudeCodeDriver(
   let controller: ClaudeCodeQueryController | undefined;
   let injector: MessageInjector | undefined;
   let active: AbortController | undefined;
-  let activities: NativeActivities | undefined;
+  let activities: ClaudeActivities | undefined;
+  let activitiesSessionId: string | undefined;
   return {
     capabilities: { interruption: true, steering: true },
     async close() {
@@ -56,8 +54,13 @@ export function createClaudeCodeDriver(
         forwardAbort();
       }
       run.signal.addEventListener("abort", forwardAbort, { once: true });
-      const runActivities = createNativeActivities(run, crypto.randomUUID());
-      activities = runActivities;
+      if (activities === undefined || activitiesSessionId !== run.sessionId) {
+        activities = createClaudeActivities(run);
+        activitiesSessionId = run.sessionId;
+      } else {
+        activities.setRun(run);
+      }
+      const runActivities = activities;
       const tools = createClaudeTools({
         activities: runActivities,
         agentId: options.agentId,
@@ -65,8 +68,7 @@ export function createClaudeCodeDriver(
         signal: abort.signal,
       });
       const finish = async () => {
-        await runActivities.close();
-        activities = undefined;
+        await runActivities.endTurn();
         run.signal.removeEventListener("abort", forwardAbort);
         active = undefined;
         controller = undefined;

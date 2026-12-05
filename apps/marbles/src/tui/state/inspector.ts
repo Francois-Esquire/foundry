@@ -1,3 +1,4 @@
+import { isActivityActiveStatus } from "@foundry/core/agents";
 import type { ActivityView, Fact } from "~/components/blocks/activity-details";
 import type {
   CatalogDetailsView,
@@ -9,11 +10,12 @@ import type {
   RunOverviewView,
   StepOverviewView,
 } from "~/components/blocks/run-overview";
-import { canRunSchedule } from "~/model/dashboard";
+import { canRunSchedule, OTHER_WORKSPACE_STOP_REASON } from "~/model/dashboard";
 import type { JsonValue } from "~/model/json";
 import type { LogEntry } from "~/model/log";
 import { statusDisplay } from "~/model/run-status";
 import {
+  canStopActivity,
   type DashboardSelection,
   type DashboardSnapshot,
   type DefinitionSnapshot,
@@ -103,15 +105,44 @@ function goneMessage({ run, selection }: Gone): string {
     : `This activity is no longer available in run ${run.id}.`;
 }
 
+function activityStopLabel(
+  run: RunSnapshot,
+  activity: HarnessActivitySnapshot
+): string | undefined {
+  const active = isActivityActiveStatus(activity.status);
+  if (run.workspace !== undefined) {
+    if (activity.stop?.available === false) {
+      return `Unavailable — ${activity.stop.reason}`;
+    }
+    return active ? `Unavailable — ${OTHER_WORKSPACE_STOP_REASON}` : undefined;
+  }
+  if (canStopActivity(activity)) {
+    return "Available (k)";
+  }
+  if (activity.stop?.available === false) {
+    return `Unavailable — ${activity.stop.reason}`;
+  }
+  if (active || activity.status === "unknown") {
+    return "Unavailable";
+  }
+  return undefined;
+}
+
+function formatTimestamp(epochMs: number): string {
+  return new Date(epochMs).toLocaleString();
+}
+
 function activityView(
   run: RunSnapshot,
   activity: HarnessActivitySnapshot
 ): ActivityView<DashboardSelection> {
+  const stopLabel = activityStopLabel(run, activity);
   return {
     breadcrumb: { label: run.id, selection: runSelection(run) },
     facts: [
       { key: "Kind", value: activity.kind },
       { key: "Status", value: statusDisplay(activity).label },
+      ...(stopLabel === undefined ? [] : [{ key: "Stop", value: stopLabel }]),
       { key: "Harness", value: activity.harness },
       { key: "Agent", value: activity.agentId },
       { key: "Lifetime", value: activity.lifetime },
@@ -123,6 +154,22 @@ function activityView(
       ...(activity.parentId
         ? [{ key: "Parent", value: activity.parentId }]
         : []),
+      ...(activity.command
+        ? [{ key: "Command", value: activity.command }]
+        : []),
+      ...(activity.schedule
+        ? [{ key: "Schedule", value: activity.schedule }]
+        : []),
+      ...(activity.prompt ? [{ key: "Prompt", value: activity.prompt }] : []),
+      ...(activity.deadline === undefined
+        ? []
+        : [{ key: "Deadline", value: formatTimestamp(activity.deadline) }]),
+      ...(activity.startedAt === undefined
+        ? []
+        : [{ key: "Started", value: formatTimestamp(activity.startedAt) }]),
+      ...(activity.endedAt === undefined
+        ? []
+        : [{ key: "Ended", value: formatTimestamp(activity.endedAt) }]),
     ],
     ...(activity.summary === undefined ? {} : { summary: activity.summary }),
     title: activity.title,

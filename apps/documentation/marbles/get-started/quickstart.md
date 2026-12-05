@@ -1,60 +1,43 @@
 ---
-title: Your first ritual
-description: Run one step with no credentials, script your pre-push checks, then add an agent review beside them.
+title: First automation
+description: Write one step, compose parallel checks into a workflow, and add an agent review.
+sidebar:
+  label: First automation
 ---
 
-This page turns a pre-push ritual into a script in three moves. The first
-needs nothing but the [Marbles CLI](/marbles/get-started/installation). The
-second adds `zod`. The third adds an agent and needs an authenticated
-Claude Code, Codex or Pi CLI with its
-[provider adapter](/marbles/get-started/installation#install-a-provider-adapter).
+This guide builds a pre-push check in three small steps. The first needs only
+the CLI from [Setup](/marbles/get-started/installation). The second adds `zod`.
+The third adds an `agent` review using an installed Claude Code or Codex CLI.
 
 ## Run one step
 
-From your project root, create the authoring directory:
-
-```sh
-mkdir -p .foundry/marbles
-```
-
-Save this complete module as `.foundry/marbles/inventory.ts`:
+Save this file as `.foundry/marbles/inventory.ts`:
 
 ```ts
-import { step } from "@foundry.sh/marbles";
+import { feed, step, workspace } from "@foundry.sh/marbles";
 
-step("inventory").do(async ({ workspaces, log }) => {
-  const files = await workspaces.current.files();
-  log(`Found ${files.length} files`);
+export const inventory = step("inventory").do(async () => {
+  const files = await workspace.current.files();
+  feed.log(`Found ${files.length} files`);
   return { files: files.length };
 });
 ```
 
-`step` registers work named `inventory`. Its callback runs when you launch
-it. `workspaces.current` is your project root, and `log` writes to the run's
-output. The returned object is the result.
+Exporting `inventory` registers it in the catalog. `workspace.current` points
+to your project root, `feed.log` writes to the run stream, and the returned
+JSON object becomes the step result.
 
 ```sh
 marbles list
-marbles run inventory
+marbles trigger inventory
 ```
 
-`list` should include `[step] inventory`. `marbles run` runs it and prints your log
-line and a result like `{"files":12}`. The count depends on the files the
-[Workspaces](https://github.com/Francois-Esquire/foundry/blob/main/packages/workspaces/README.md)
-scanner sees after its ignore rules.
+`marbles list` prints `inventory`. `marbles trigger inventory` runs it, prints
+your log line, and outputs a JSON object like `{"files":12}`.
 
-If nothing is listed, check the filename and your current directory. The
-default source is `./.foundry/marbles`, and a name beginning with `_` is left
-out of discovery.
+## Compose parallel checks
 
-## Script the checks
-
-Before a push you probably run lint and tests. Install the schema library,
-then save `.foundry/marbles/pre-push.ts`:
-
-```sh
-bun add zod@4.4.3
-```
+Save `.foundry/marbles/pre-push.ts` to run lint and tests side by side:
 
 ```ts
 import { step, workflow } from "@foundry.sh/marbles";
@@ -67,64 +50,60 @@ const tests = step("tests").exec("bun test", { check: false });
 
 const verdict = step("verdict")
   .input(z.object({ lint: command, tests: command }))
-  .do(({ input }) => ({
-    lint: input.lint.exitCode === 0,
-    tests: input.tests.exitCode === 0,
+  .do(({ lint: lintResult, tests: testResult }) => ({
+    lint: lintResult.exitCode === 0,
+    tests: testResult.exitCode === 0,
   }));
 
-workflow("pre-push", () => verdict.parallel({ lint: lint(), tests: tests() }));
+export const prePush = workflow(
+  "pre-push",
+  verdict.parallel({ lint: lint(), tests: tests() })
+);
 ```
 
-Swap in your project's own commands. Then run it:
+Swap in your own repo commands, then run:
 
 ```sh
-marbles run pre-push
+marbles trigger pre-push
 ```
 
-Here is what each part does:
+Three rules govern this tree.
 
-- `.exec("bun test", { check: false })` makes a step that is one command.
-  Its result is `{ exitCode, stdout, stderr }`. With `check: false` a
-  failing command is a result, not a failed step.
-- `verdict` declares the results it consumes in its input schema. A parent
-  runs after its children and receives their results under the same keys.
-- `.parallel(...)` runs the children at the same time. Calling a definition
-  with no arguments, as in `lint()`, places it in the tree as a leaf. On the
-  published `0.0.4` package, write `lint({})` instead.
-- `workflow("pre-push", ...)` names the tree so `marbles run` can find it.
+- `.exec("bun test", { check: false })` turns a single command into a step
+  returning `{ exitCode, stdout, stderr }`. Passing `check: false` returns a
+  nonzero exit code as data instead of failing the step.
+- `verdict` declares its children in `.input(...)`. Children finish first, and
+  their results arrive directly in the parent callback.
+- `.parallel(...)` runs `lint()` and `tests()` concurrently. Calling a step
+  definition locks it as a node without executing it.
 
 ## Add an agent review
 
-The review you usually ask for in a chat window becomes a third child. With
-an authenticated agent CLI, replace the file with this version:
+With an authenticated agent CLI and its
+[provider adapter](/marbles/get-started/installation#install-a-provider-adapter),
+add a reviewer beside lint and tests:
 
 <include>./_example/pre-push.ts</include>
 
-`agent(...)` declares instructions, and `generate` runs one turn on a fresh
-session inside the step. The turn uses the step's working directory, writes
-to its output, and stops if you cancel the run. `marbles run pre-push` now
-returns lint, tests, and the agent's findings together.
+`agent(...)` declares instructions. Inside the step, `reviewer.generate(...)`
+runs one turn bound to the step's working directory, output stream, and
+cancellation signal. `marbles trigger pre-push` now returns lint, tests, and
+review findings together.
 
-A prompt that says "do not edit files" is an instruction, not a permission.
-To review in a throwaway checkout instead of your working tree, wrap the
-turn in `workspaces.current.git.withWorktree(...)`; see
-[Workspaces, sandboxes, and artifacts](/marbles/concepts/workspaces-and-artifacts#temporary-git-worktrees).
+A prompt telling an agent not to edit files is only an instruction. To isolate
+an agent when reviewing a committed branch or commit SHA, add
+`.config({ worktree: true })` on the workflow or wrap the call in
+`workspace.current.git.withWorktree(...)` (a fresh worktree checks out a commit,
+not uncommitted working-tree edits). See
+[Workspaces](/marbles/core/environments/workspaces#git-worktrees).
 
-## Edit and run again
+## Edit and rerun
 
-Change a prompt or a command and run `marbles run pre-push` again. The
-Marbles process notices the edit and starts its next engine generation,
-which takes over before your next `marbles run`. An open dashboard shows
-`reloading` and then the new module. Nothing needs restarting.
+Change a prompt or command and run `marbles trigger pre-push` again. The
+Marbles daemon watches `.foundry/marbles/` and hot-loads a new engine
+generation automatically, so you never have to restart it.
 
-Each `marbles run` starts a new run. `marbles status` shows the workspace and its
-recent runs, and `marbles` opens the dashboard, where the Runs panel shows
-each step's output. Run history lives under
-`~/.foundry/marbles/<workspace-id>/`; your source stays in the project. The
-[state reference](/marbles/reference/state) explains the layout.
+Inspect past runs with `marbles runs`. History lives under
+`~/.foundry/marbles/` while your scripts stay in Git.
 
-## Next
-
-The ritual still waits for you to type `marbles run`.
-[The outer loop](/marbles/get-started/outer-loop) gives it a backlog and a
-dispatcher, so it runs when work appears.
+Next: [Dashboard and approvals](/marbles/get-started/marbles-ui).

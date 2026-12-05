@@ -14,8 +14,9 @@ _Avoid_: repository, project, monorepo
 
 **Workspace declaration**:
 The package patterns the workspace's package manager reads, from
-`pnpm-workspace.yaml`, or else `package.json#workspaces`. Discovery and
-import analysis both follow it.
+`pnpm-workspace.yaml`, or else `package.json#workspaces`, or a standalone
+package's `package.json` when no workspace patterns are declared. Discovery
+and import analysis both follow it.
 _Avoid_: workspaces, roots
 
 **Package pattern**:
@@ -52,9 +53,12 @@ _Avoid_: internal survey, in-depth analysis
 **Responsibility**:
 A group of source files inside one package that the package's internals
 infer belong together, from the imports, cycles, concepts, and symbols they
-share and the directories they sit in. Its id is `responsibility:` and a
-hash of its members.
-_Avoid_: responsibility region, region alone, neighborhood, district
+share and the directories they sit in; files the inference cannot place are
+unresolved. Its id is `responsibility:` and a hash of its members. Within
+internals, responsibilities relate by imports; the `proximity` lens also
+treats co-changed responsibilities as related.
+_Avoid_: responsibility region, region alone, neighborhood, district (the
+viewer's word for one drawn), domain
 
 **Responsibility group**:
 Responsibilities of one package joined by a greedy modularity merge over the
@@ -161,13 +165,25 @@ that names no place in the dataset is unmatched, and the `domains` lens
 reports it.
 _Avoid_: member, path, scope, region, anchor (AnalysisConfig's built-in pin)
 
+**Fact**:
+A policy-free observation extracted directly from a workspace's source files,
+type checker, package manifests, or Git log before any threshold or
+classification runs.
+_Avoid_: metric, finding, rule, heuristic
+
+**Policy**:
+Spyglass's built-in thresholds, gates, weights, and classification criteria
+that derive observations, labels, and opportunities from facts. Policy is
+built in and versioned, never declared in workspace configuration.
+_Avoid_: rule (that is workspace-declared), config, analysis config
+
 **Rule**:
 What the workspace says of its own structure: that an operator may be
 applied under a subject, or that its outcome must hold there. Declared under
 `rules`, as `{ operator, subject, effect }`, and named by its index,
 `rules[0]`, so reordering the list renames every rule. No analysis reads
 rules.
-_Avoid_: policy (AnalysisConfig's thresholds), constraint (readiness's word),
+_Avoid_: policy (built-in analytical thresholds), constraint (readiness's word),
 lint rule, gate
 
 **Subject**:
@@ -371,14 +387,6 @@ folder below the package root after a technical root such as `src`, or `.`
 for files directly in the root. It holds every folder its internals
 list.
 _Avoid_: region alone (responsibilities are regions too), area, module group
-
-**Responsibility**:
-A group of source files inside one package that its internals infer belong
-together, from their imports, concepts, and directories; files the
-inference cannot place are unresolved. Responsibilities are related when
-one imports from the other or their files change together.
-_Avoid_: responsibility region, region alone, neighborhood, district (the
-viewer's word for one drawn), domain
 
 **Seam**:
 The primary edges, imports between two source files, from one path region

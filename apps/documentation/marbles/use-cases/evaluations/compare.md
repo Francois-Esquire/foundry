@@ -17,7 +17,7 @@ instructions and tools, so describe comparisons across providers as comparisons
 of complete setups.
 
 Use a fresh session per trial. For code-writing tasks, create a fresh checkout
-or [sandbox](/marbles/concepts/workspaces-and-artifacts) and run the same
+or [sandbox](/marbles/core/environments/sandboxes) and run the same
 verification commands afterward. Keep expected answers and the grader outside
 the candidate's accessible files when testing whether it can solve a task.
 

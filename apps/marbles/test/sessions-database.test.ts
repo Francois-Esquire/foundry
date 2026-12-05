@@ -23,6 +23,7 @@ import { openWorkspaceDatabase } from "~/database/managed";
 import { readResourceView } from "~/database/open";
 import { DatabaseSessionStore } from "~/database/sessions";
 import { stateDatabase } from "~/layout";
+import type { DomainEvent } from "~/lib/events/source";
 import type { ListedSessionStore } from "~/lib/usage/evidence";
 import { listsSessions } from "~/lib/usage/evidence";
 import { workspaceState } from "~/state/workspace";
@@ -102,6 +103,14 @@ const KINDS: readonly {
 async function recordingSessions(): Promise<RecordingSessionStorage> {
   const machine = await testMachine();
   machines.push(machine);
+  const scopeDir = join(machine.root, "scope");
+  const records = machine.records(scopeDir);
+  await records.claimDelivery();
+  await records.deliveries.syncObservers(
+    [{ name: "probe", source: "sessions", types: null }],
+    Date.now()
+  );
+  await records.close();
   const fail: { next: boolean } = { next: false };
   class FailingRecorder extends ChangeRecorder {
     override async record(
@@ -119,9 +128,16 @@ async function recordingSessions(): Promise<RecordingSessionStorage> {
       fail.next = true;
     },
     recorded: async () =>
-      (await machine.changes(join(machine.root, "scope"), "sessions")).map(
-        (change) => change.payload as unknown as SessionChangeEvent
-      ),
+      (await machine.deliveries(scopeDir, "sessions")).map((delivery) => {
+        const event =
+          delivery.event as unknown as DomainEvent<SessionChangeEvent>;
+        return {
+          ...event.data,
+          at: event.timestamp,
+          id: event.id,
+          type: event.type,
+        } as SessionChangeEvent;
+      }),
     storage: perScope(
       (scope) =>
         new DatabaseSessionStore({

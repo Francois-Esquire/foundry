@@ -1,41 +1,31 @@
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { globToRegExp } from "@foundry/lib/glob";
-import { Workspaces } from "@foundry/workspaces";
-import { directory } from "@foundry/workspaces/node";
-import { git } from "@foundry/workspaces/node/git";
 import {
   schedule as declareSchedule,
   monitor,
   run,
   step,
-  workflow,
 } from "@foundry.sh/marbles";
 import { Catalog } from "@foundry.sh/marbles/lib";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
-import { defaultWorkspaceTriggers } from "~/database/managed";
-import type { LocalWorkspaces } from "~/host/workspaces";
 import type { AnyDefinition } from "~/lib/definitions";
-import type { EngineOptions } from "~/lib/engine";
 import { registration, rollSchedule } from "~/lib/schedule";
-import type {
-  Change,
-  DetectorOptions,
-  Fetch,
-  MonitorContext,
-  MonitorHandler,
-  MonitorHost,
-  MonitorSpec,
-} from "~/lib/schedule/monitor";
-import { detector, handlerResponse } from "~/lib/schedule/monitor";
+import type { Fetch, MonitorSpec } from "~/lib/schedule/monitor";
+import { detector } from "~/lib/schedule/monitor";
 import type { TriggerStore } from "~/lib/schedule/store";
-import { MemoryTriggerStore } from "~/lib/schedule/store";
-import { createLog, type Log } from "~/lib/shared/log";
-import { isRecord, NotStorableError } from "~/state/json";
+import { isRecord } from "~/state/json";
 
-import { declared, startEngine, testEngine } from "./helpers/engine";
-import { bindLaunch, launch } from "./helpers/launch";
+import { declared, startEngine } from "./helpers/engine";
+import { launch } from "./helpers/launch";
+import {
+  createMonitorHarness,
+  httpSpec,
+  jsonReply,
+  recorder,
+  stubFetch,
+} from "./helpers/monitor";
 import { temporaryDirectory } from "./helpers/temporary";
 
 const SHA_256_HEX_PATTERN = /^[0-9a-f]{64}$/;
@@ -45,72 +35,14 @@ const CADENCE_PATTERN = /cadence/;
 const KEY_PATTERN = /^[a-z0-9-]+-[0-9a-f]{6}$/;
 const WRAP_PATTERN = /wrap it in a named workflow/;
 const REQUEST_PATTERN = /only an http or https source sends a request/;
+const RETRIES_PATTERN = /non-negative integer/;
+const STRICT_PATTERN = /only an http or https source can be strict/;
 
-const catalogues: LocalWorkspaces[] = [];
+const harness = createMonitorHarness();
 
 afterEach(async () => {
-  await Promise.all(catalogues.splice(0).map((open) => open.closeAll()));
+  await harness.cleanup();
 });
-
-let hosted: MonitorHost & { readonly triggers: TriggerStore } & Pick<
-    EngineOptions,
-    "root" | "state" | "workspaces"
-  >;
-let hostedLog: Log;
-let hostedSignal: AbortSignal;
-
-function hostIn(root: string, state?: string) {
-  const lines: string[] = [];
-  const log = createLog((_level, message) => lines.push(message));
-  const { signal } = new AbortController();
-  const catalogue = new Workspaces().extend(directory(), git());
-  catalogues.push(catalogue);
-  const stateOption = state === undefined ? {} : { state };
-  const triggers =
-    state === undefined
-      ? new MemoryTriggerStore()
-      : defaultWorkspaceTriggers(state, root, "test");
-  hosted = { catalogue, root, triggers, workspaces: catalogue, ...stateOption };
-  hostedLog = log;
-  hostedSignal = signal;
-  bindLaunch(
-    testEngine({
-      print: (line) => lines.push(line),
-      root,
-      triggers,
-      workspaces: catalogue,
-      ...stateOption,
-    }).bindings
-  );
-  return { lines, log, signal };
-}
-
-const detectorIn = (
-  key: string,
-  spec: MonitorSpec,
-  handler: MonitorHandler,
-  options: DetectorOptions = {}
-) =>
-  detector(key, spec, handlerResponse(key, handler), {
-    host: () => hosted,
-    log: hostedLog,
-    signal: hostedSignal,
-    ...options,
-  });
-
-function recorder() {
-  const changes: Change[] = [];
-  const contexts: MonitorContext[] = [];
-  return {
-    changes,
-    contexts,
-    handler: (context: MonitorContext) => {
-      changes.push(context.change);
-      contexts.push(context);
-      return Promise.resolve(changes.length);
-    },
-  };
-}
 
 describe("glob", () => {
   it("matches ** across directories, * within one, and {a,b} alternatives", () => {
@@ -136,9 +68,9 @@ describe("files detector", () => {
     writeFileSync(join(root, "a.md"), "one\n");
     writeFileSync(join(root, "sub", "b.md"), "two\n");
     writeFileSync(join(root, "c.txt"), "ignored\n");
-    hostIn(root);
+    harness.hostIn(root);
     const { changes, contexts, handler } = recorder();
-    const detect = detectorIn("m", spec, handler);
+    const detect = harness.detectorIn("m", spec, handler);
 
     await expect(detect({})).resolves.toEqual({ changed: true });
     expect(changes[0]).toMatchObject({
@@ -175,21 +107,21 @@ describe("files detector", () => {
     const state = temporaryDirectory("marbles-mon-state-");
     writeFileSync(join(root, "a.md"), "one\n");
 
-    hostIn(root, state);
+    harness.hostIn(root, state);
     const first = recorder();
-    await detectorIn("m", spec, first.handler)({});
-    const stored = await hosted.triggers.monitorState("m");
+    await harness.detectorIn("m", spec, first.handler)({});
+    const stored = await harness.hosted.triggers.monitorState("m");
     const files = isRecord(stored?.observed.files) ? stored.observed.files : {};
     expect(files["a.md"]).toMatch(SHA_256_HEX_PATTERN_2);
 
-    hostIn(root, state);
+    harness.hostIn(root, state);
     const second = recorder();
-    const detect = detectorIn("m", spec, second.handler);
+    const detect = harness.detectorIn("m", spec, second.handler);
     await expect(detect({})).resolves.toEqual({
       changed: false,
     });
     writeFileSync(join(root, "a.md"), "two\n");
-    hostIn(root, state);
+    harness.hostIn(root, state);
     await detect({});
     expect(second.changes[0]).toMatchObject({ modified: [{ path: "a.md" }] });
   });
@@ -200,9 +132,9 @@ describe("files detector", () => {
       mkdirSync(join(root, "empty.md"));
       writeFileSync(join(root, "a.md"), "one\n");
       symlinkSync("a.md", join(root, "link.md"));
-      hostIn(root);
+      harness.hostIn(root);
       const { changes, handler } = recorder();
-      const detect = detectorIn("m", spec, handler);
+      const detect = harness.detectorIn("m", spec, handler);
 
       await expect(detect({})).resolves.toEqual({ changed: true });
       expect(changes[0]).toEqual({
@@ -237,7 +169,7 @@ describe("files detector", () => {
         return handler(context);
       }),
     ]);
-    hostIn(root);
+    harness.hostIn(root);
     const [key] = [...collected.monitors.keys()] as [string];
     const guides = declared(collected).definitions.get(key);
     if (!guides) {
@@ -263,7 +195,7 @@ describe("files detector", () => {
       ship({}, { task: files?.added[0]?.path ?? "" })
     );
     const collected = Catalog.collect([ship, watched]);
-    hostIn(root);
+    harness.hostIn(root);
     const [key] = [...collected.monitors.keys()] as [string];
     const detect = declared(collected).definitions.get(key) as AnyDefinition;
 
@@ -280,9 +212,9 @@ describe("files detector", () => {
     const ship = step("ship")
       .input(z.object({ task: z.string() }))
       .do((input) => input.task);
-    hostIn(root, state);
+    harness.hostIn(root, state);
     let handled = 0;
-    const detect = detectorIn("m", spec, ({ files }) => {
+    const detect = harness.detectorIn("m", spec, ({ files }) => {
       handled += 1;
       return ship({}, { task: files?.added[0]?.path ?? "" });
     });
@@ -291,13 +223,15 @@ describe("files detector", () => {
       launch: { input: { task: "guide.md" }, workflow: "ship" },
     };
     await expect(detect({})).resolves.toEqual(expected);
-    expect(await hosted.triggers.monitorState("m")).toMatchObject({
+    expect(await harness.hosted.triggers.monitorState("m")).toMatchObject({
       pending: expected.launch,
     });
     await expect(detect({})).resolves.toEqual(expected);
     expect(handled).toBe(1);
-    await hosted.triggers.clearPendingLaunch("m");
-    expect((await hosted.triggers.monitorState("m"))?.pending).toBeUndefined();
+    await harness.hosted.triggers.clearPendingLaunch("m");
+    expect(
+      (await harness.hosted.triggers.monitorState("m"))?.pending
+    ).toBeUndefined();
     await expect(detect({})).resolves.toEqual({ changed: false });
   });
 
@@ -316,14 +250,14 @@ describe("files detector", () => {
       ship({}, { task: files?.added[0]?.path ?? "" })
     );
     const collected = Catalog.collect([ship, watched]);
-    hostIn(root, state);
+    harness.hostIn(root, state);
     const [key] = [...collected.monitors.keys()] as [string];
     const schedule = declared(collected).schedules.get(key);
     if (!schedule) {
       throw new Error("expected the monitor's schedule");
     }
     const engine = await startEngine({
-      ...hosted,
+      ...harness.hosted,
       catalog: collected,
       print: () => undefined,
     });
@@ -331,7 +265,9 @@ describe("files detector", () => {
       rollSchedule(engine, schedule, { print: () => undefined })
     ).rejects.toThrow("cannot ship guide.md");
     expect(attempts).toBe(1);
-    expect((await hosted.triggers.monitorState(key))?.pending).toBeUndefined();
+    expect(
+      (await harness.hosted.triggers.monitorState(key))?.pending
+    ).toBeUndefined();
     await expect(
       rollSchedule(engine, schedule, { print: () => undefined })
     ).resolves.toEqual({ value: { changed: false } });
@@ -355,18 +291,18 @@ describe("files detector", () => {
       const tidy = step("tidy").do(() => "tidied");
       const watched = monitor("**/*.md").do(() => undefined);
       const collected = Catalog.collect([ship, tidy, watched]);
-      hostIn(root, persisted ? state : undefined);
+      harness.hostIn(root, persisted ? state : undefined);
       const [key] = [...collected.monitors.keys()] as [string];
       const watching = declared(collected).schedules.get(key);
       if (!watching) {
         throw new Error("expected the monitor's schedule");
       }
-      await hosted.triggers.saveMonitorState(key, {
+      await harness.hosted.triggers.saveMonitorState(key, {
         observed: {},
         pending: { input: null, workflow: "ship" },
       });
       const engine = await startEngine({
-        ...hosted,
+        ...harness.hosted,
         catalog: collected,
         print: () => undefined,
       });
@@ -379,7 +315,7 @@ describe("files detector", () => {
         rollSchedule(engine, scheduled, { print: () => undefined })
       ).resolves.toEqual({ value: "tidied" });
       expect(shipped).toBe(0);
-      expect(await hosted.triggers.monitorState(key)).toBeUndefined();
+      expect(await harness.hosted.triggers.monitorState(key)).toBeUndefined();
       await expect(
         rollSchedule(engine, watching, { print: () => undefined })
       ).resolves.toEqual({ value: { changed: true } });
@@ -393,7 +329,7 @@ describe("files detector", () => {
     const tidy = step("tidy").do(() => "tidied");
     const scheduled = declareSchedule(tidy({})).every("1h");
     const watched = monitor("**/*.md").do(() => undefined);
-    hostIn(root);
+    harness.hostIn(root);
     const kinds = [
       ...declared([tidy, scheduled, watched]).schedules.values(),
     ].map((entry) => registration(entry, undefined, 0)?.target.input);
@@ -415,13 +351,13 @@ describe("files detector", () => {
       const ship = step("ship")
         .input(z.object({ task: z.string() }))
         .do((input) => input.task);
-      hostIn(root, persisted ? state : undefined);
+      harness.hostIn(root, persisted ? state : undefined);
       let handled = 0;
-      const detect = detectorIn("m", spec, ({ files }) => {
+      const detect = harness.detectorIn("m", spec, ({ files }) => {
         handled += 1;
         return ship({}, { task: files?.added[0]?.path ?? "" });
       });
-      await hosted.triggers.forgetMonitor("m");
+      await harness.hosted.triggers.forgetMonitor("m");
       const expected = {
         changed: true,
         launch: { input: { task: "guide.md" }, workflow: "ship" },
@@ -429,90 +365,11 @@ describe("files detector", () => {
       await expect(detect({})).resolves.toEqual(expected);
       await expect(detect({})).resolves.toEqual(expected);
       expect(handled).toBe(1);
-      await hosted.triggers.clearPendingLaunch("m");
+      await harness.hosted.triggers.clearPendingLaunch("m");
       await expect(detect({})).resolves.toEqual({ changed: false });
       expect(handled).toBe(1);
     }
   );
-
-  it("a pending launch whose target is gone fails one tick, not every tick", async () => {
-    const root = temporaryDirectory("marbles-mon-");
-    const state = temporaryDirectory("marbles-mon-state-");
-    writeFileSync(join(root, "guide.md"), "one\n");
-    const watched = monitor("**/*.md").do(() => undefined);
-    const collected = Catalog.collect([watched]);
-    hostIn(root, state);
-    const [key] = [...collected.monitors.keys()] as [string];
-    const schedule = declared(collected).schedules.get(key);
-    if (!schedule) {
-      throw new Error("expected the monitor's schedule");
-    }
-    await hosted.triggers.saveMonitorState(key, {
-      observed: {},
-      pending: { input: null, workflow: "gone" },
-    });
-    const engine = await startEngine({
-      ...hosted,
-      catalog: collected,
-      print: () => undefined,
-    });
-    await expect(
-      rollSchedule(engine, schedule, { print: () => undefined })
-    ).rejects.toThrow();
-    expect((await hosted.triggers.monitorState(key))?.pending).toBeUndefined();
-    await expect(
-      rollSchedule(engine, schedule, { print: () => undefined })
-    ).resolves.toEqual({ value: { changed: true } });
-    await engine.stop();
-  });
-
-  it("a launch whose start fails for now stays pending and goes out next tick", async () => {
-    const root = temporaryDirectory("marbles-mon-");
-    const state = temporaryDirectory("marbles-mon-state-");
-    writeFileSync(join(root, "guide.md"), "one\n");
-    let setups = 0;
-    const bodies: string[] = [];
-    const ship = step("ship").do(() => {
-      bodies.push("shipped");
-      return "shipped";
-    });
-    const flaky = workflow("flaky").do(() => {
-      setups += 1;
-      if (setups === 1) {
-        throw new Error("not yet");
-      }
-      return ship({});
-    });
-    let handled = 0;
-    const watched = monitor("**/*.md").do(() => {
-      handled += 1;
-      return flaky({});
-    });
-    const collected = Catalog.collect([ship, flaky, watched]);
-    hostIn(root, state);
-    const [key] = [...collected.monitors.keys()] as [string];
-    const schedule = declared(collected).schedules.get(key);
-    if (!schedule) {
-      throw new Error("expected the monitor's schedule");
-    }
-    const engine = await startEngine({
-      ...hosted,
-      catalog: collected,
-      print: () => undefined,
-    });
-    await expect(
-      rollSchedule(engine, schedule, { print: () => undefined })
-    ).rejects.toThrow("not yet");
-    expect(await hosted.triggers.monitorState(key)).toMatchObject({
-      pending: { workflow: "flaky" },
-    });
-    await expect(
-      rollSchedule(engine, schedule, { print: () => undefined })
-    ).resolves.toEqual({ value: "shipped" });
-    expect(handled).toBe(1);
-    expect(bodies).toEqual(["shipped"]);
-    await engine.stop();
-  });
 
   it("refuses a tree with children from the handler", async () => {
     const root = temporaryDirectory("marbles-mon-");
@@ -523,7 +380,7 @@ describe("files detector", () => {
       .do((input) => input.a);
     const watched = monitor("**/*.md").do(() => b({ a: a({}) }));
     const collected = Catalog.collect([a, b, watched]);
-    hostIn(root);
+    harness.hostIn(root);
     const [key] = [...collected.monitors.keys()] as [string];
     const detect = declared(collected).definitions.get(key) as AnyDefinition;
     await expect(launch(detect)).rejects.toThrow(WRAP_PATTERN);
@@ -531,40 +388,19 @@ describe("files detector", () => {
 });
 
 describe("http detector", () => {
-  function stub(replies: (() => Response)[]) {
-    const calls: RequestInit[] = [];
-    const fetchImpl: Fetch = (_, init) => {
-      calls.push(init);
-      const next = replies.shift();
-      if (!next) {
-        throw new Error("no reply queued");
-      }
-      return Promise.resolve(next());
-    };
-    return { calls, fetch: fetchImpl };
-  }
-  const httpSpec = (): MonitorSpec => ({
-    kind: "http",
-    url: "https://example.test",
-  });
-  const json =
-    (value: unknown, status = 200) =>
-    () =>
-      new Response(JSON.stringify(value), { status });
-
   it("hands the body on first sight and on change only", async () => {
-    const { fetch, calls } = stub([
-      json({ tags: ["v1"] }),
-      json({ tags: ["v1"] }),
-      json({ tags: ["v1", "v2"] }),
+    const { fetch, calls } = stubFetch([
+      jsonReply({ tags: ["v1"] }),
+      jsonReply({ tags: ["v1"] }),
+      jsonReply({ tags: ["v1", "v2"] }),
     ]);
     const spec: MonitorSpec = {
       kind: "http",
       url: "https://example.test/releases",
     };
-    hostIn("/nowhere");
+    harness.hostIn("/nowhere");
     const { changes, contexts, handler } = recorder();
-    const detect = detectorIn("r", spec, handler, { fetch });
+    const detect = harness.detectorIn("r", spec, handler, { fetch });
 
     await expect(detect({})).resolves.toEqual({ changed: true });
     expect(changes[0]).toEqual({
@@ -588,31 +424,6 @@ describe("http detector", () => {
     });
   });
 
-  it("logs a failed poll and keeps the last state", async () => {
-    const { fetch } = stub([
-      json("a"),
-      json("denied", 401),
-      () => {
-        throw new Error("offline");
-      },
-      json("a"),
-    ]);
-    const spec: MonitorSpec = { kind: "http", url: "https://example.test" };
-    const { lines } = hostIn("/nowhere");
-    const { changes, handler } = recorder();
-    const detect = detectorIn("r", spec, handler, { fetch });
-
-    await detect({});
-    await expect(detect({})).resolves.toEqual({ changed: false });
-    await expect(detect({})).resolves.toEqual({ changed: false });
-    expect(lines).toEqual([
-      "[monitor] r poll failed: Error: HTTP 401 from https://example.test; check the credentials its request sends",
-      "[monitor] r poll failed: Error: offline",
-    ]);
-    await expect(detect({})).resolves.toEqual({ changed: false });
-    expect(changes).toHaveLength(1);
-  });
-
   it.each([
     ["-0", '{"n":-0}', { n: 0 }],
     ["a number too large to be finite", '{"n":1e400}', { n: null }],
@@ -623,79 +434,31 @@ describe("http detector", () => {
         undefined,
         temporaryDirectory("marbles-mon-state-"),
       ]) {
-        const { fetch } = stub([
+        const { fetch } = stubFetch([
           () => new Response(body),
           () => new Response(body),
         ]);
-        hostIn("/nowhere", state);
+        harness.hostIn("/nowhere", state);
         const { changes, handler } = recorder();
-        const detect = detectorIn("r", httpSpec(), handler, { fetch });
+        const detect = harness.detectorIn("r", httpSpec(), handler, { fetch });
 
         await expect(detect({})).resolves.toEqual({ changed: true });
         await expect(detect({})).resolves.toEqual({ changed: false });
         expect(changes).toEqual([
           expect.objectContaining({ current: seen, kind: "http" }),
         ]);
-        await hosted.triggers.close();
+        await harness.hosted.triggers.close();
       }
     }
   );
 
-  it("keeps what the handler saw when the launch it asks for cannot be kept, and never hands it the change again", async () => {
-    const { fetch } = stub([json({ n: 1 }), json({ n: 1 })]);
-    const { log, signal } = hostIn(
-      "/nowhere",
-      temporaryDirectory("marbles-mon-state-")
-    );
-    let handled = 0;
-    const detect = detector(
-      "r",
-      httpSpec(),
-      () => {
-        handled += 1;
-        return Promise.resolve({ input: { at: 1n }, workflow: "ship" });
-      },
-      { fetch, host: () => hosted, log, signal }
-    );
-
-    await expect(detect({})).rejects.toThrow(NotStorableError);
-    await expect(detect({})).resolves.toEqual({ changed: false });
-    expect(handled).toBe(1);
-    expect(await hosted.triggers.monitorState("r")).toMatchObject({
-      observed: { current: { n: 1 } },
-    });
-    expect((await hosted.triggers.monitorState("r"))?.pending).toBeUndefined();
-    await hosted.triggers.close();
-  });
-
-  it("sees a move to an error status as a change, with its real status", async () => {
-    const { fetch } = stub([
-      json("a"),
-      json("a", 500),
-      json("a", 500),
-      json("a"),
-    ]);
-    const spec: MonitorSpec = { kind: "http", url: "https://example.test" };
-    hostIn("/nowhere");
-    const { changes, contexts, handler } = recorder();
-    const detect = detectorIn("r", spec, handler, { fetch });
-
-    await detect({});
-    await expect(detect({})).resolves.toEqual({ changed: true });
-    expect(changes[1]).toMatchObject({ current: "a", status: 500 });
-    expect(contexts[1]?.response?.status).toBe(500);
-    await expect(detect({})).resolves.toEqual({ changed: false });
-    await expect(detect({})).resolves.toEqual({ changed: true });
-    expect(changes[2]).toMatchObject({ status: 200 });
-  });
-
   it("sends the monitor's request, calling a function at every poll", async () => {
-    const { fetch, calls } = stub([json("a"), json("a")]);
+    const { fetch, calls } = stubFetch([jsonReply("a"), jsonReply("a")]);
     const spec: MonitorSpec = { kind: "http", url: "https://example.test" };
-    hostIn("/nowhere");
+    harness.hostIn("/nowhere");
     const { handler } = recorder();
     let polls = 0;
-    const detect = detectorIn("r", spec, handler, {
+    const detect = harness.detectorIn("r", spec, handler, {
       fetch,
       request: () => {
         polls += 1;
@@ -715,7 +478,7 @@ describe("http detector", () => {
 
   it("hashes a binary body as bytes and keeps how the response described itself", async () => {
     const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0xff, 0x00]);
-    const { fetch } = stub([
+    const { fetch } = stubFetch([
       () => {
         const reply = new Response(png, {
           headers: { "content-type": "image/png" },
@@ -733,9 +496,9 @@ describe("http detector", () => {
       kind: "http",
       url: "https://example.test/logo",
     };
-    hostIn("/nowhere");
+    harness.hostIn("/nowhere");
     const { changes, contexts, handler } = recorder();
-    await detectorIn("r", spec, handler, { fetch })({});
+    await harness.detectorIn("r", spec, handler, { fetch })({});
 
     expect(changes[0]?.kind === "http" && changes[0].current).toEqual({
       bytes: 6,
@@ -753,14 +516,14 @@ describe("http detector", () => {
   });
 
   it("honors active run cancellation even when an explicit live options.signal is supplied", async () => {
-    hostIn("/nowhere");
+    harness.hostIn("/nowhere");
     const callerController = new AbortController();
     let handled = 0;
     let seenSignal: AbortSignal | null | undefined;
     const fetchImpl: Fetch = (_url, init) => {
       seenSignal = init.signal;
       run.abort("run cancelled");
-      return Promise.resolve(json({ v: 1 })());
+      return Promise.resolve(jsonReply({ v: 1 })());
     };
     const detect = detector(
       "r-abort",
@@ -770,8 +533,8 @@ describe("http detector", () => {
       },
       {
         fetch: fetchImpl,
-        host: () => hosted,
-        log: hostedLog,
+        host: () => harness.hosted,
+        log: harness.log,
         signal: callerController.signal,
       }
     );
@@ -781,33 +544,40 @@ describe("http detector", () => {
     expect(callerController.signal.aborted).toBe(false);
     expect(seenSignal?.aborted).toBe(true);
     expect(handled).toBe(0);
-    expect(await hosted.triggers.monitorState("r-abort")).toBeUndefined();
+    expect(
+      await harness.hosted.triggers.monitorState("r-abort")
+    ).toBeUndefined();
   });
 
   it("stops instead of returning a pending launch when aborted while reading monitor state", async () => {
-    hostIn("/nowhere");
+    harness.hostIn("/nowhere");
     const controller = new AbortController();
-    const baseTriggers = hosted.triggers;
+    const baseTriggers = harness.hosted.triggers;
     await baseTriggers.saveMonitorState("r-pending-abort", {
       observed: { hash: "h1" },
       pending: { input: null, workflow: "ship" },
     });
     const triggers: TriggerStore = {
+      clearMonitorFailure: (key, stage) =>
+        baseTriggers.clearMonitorFailure(key, stage),
       clearPendingLaunch: (key) => baseTriggers.clearPendingLaunch(key),
       close: () => baseTriggers.close(),
       forgetMonitor: (key) => baseTriggers.forgetMonitor(key),
+      monitorFailures: () => baseTriggers.monitorFailures(),
       monitorState: async (key) => {
         const kept = await baseTriggers.monitorState(key);
         controller.abort(new Error("poll cancelled during state read"));
         return kept;
       },
+      saveMonitorFailure: (key, failure) =>
+        baseTriggers.saveMonitorFailure(key, failure),
       saveMonitorState: (key, state) =>
         baseTriggers.saveMonitorState(key, state),
       schedules: () => baseTriggers.schedules(),
     };
     const detect = detector("r-pending-abort", httpSpec(), () => undefined, {
-      host: () => ({ ...hosted, triggers }),
-      log: hostedLog,
+      host: () => ({ ...harness.hosted, triggers }),
+      log: harness.log,
       signal: controller.signal,
     });
 
@@ -894,5 +664,25 @@ describe("monitor factory", () => {
       monitor("https://example.test/b").do(handler),
     ]);
     expect([...plain.monitors.keys()]).toEqual([sent?.key]);
+  });
+
+  it("takes strict only for an http source", () => {
+    expect(() => monitor("*.md").strict()).toThrow(STRICT_PATTERN);
+    const strictMonitor = monitor("https://example.test/health")
+      .strict()
+      .do(handler);
+    expect(strictMonitor.strict).toBe(true);
+  });
+
+  it("takes retries for any monitor and rejects negative or non-integer counts", () => {
+    expect(() => monitor("*.md").retries(-1)).toThrow(RETRIES_PATTERN);
+    expect(() => monitor("*.md").retries(1.5)).toThrow(RETRIES_PATTERN);
+    expect(() => monitor("*.md").retries(Number.NaN)).toThrow(RETRIES_PATTERN);
+    const fileMonitor = monitor("*.md").retries(0).do(handler);
+    const httpMonitor = monitor("https://example.test/health")
+      .retries(5)
+      .do(handler);
+    expect(fileMonitor.retries).toBe(0);
+    expect(httpMonitor.retries).toBe(5);
   });
 });

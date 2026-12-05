@@ -451,6 +451,7 @@ test("a paused step resumes with an optional prompt", async () => {
 test.each([
   { status: "running", stoppable: true, supported: true },
   { status: "running", stoppable: false, supported: false },
+  { status: "waiting", stoppable: false, supported: false },
   { status: "complete", stoppable: false, supported: true },
   { status: "unknown", stoppable: false, supported: true },
 ] as const)(
@@ -475,6 +476,7 @@ test.each([
             {
               actions: supported ? ["stop"] : [],
               agentId: "coder",
+              command: "bun run test:watch",
               harness: "claude-code",
               id: "child",
               kind: "task",
@@ -482,6 +484,12 @@ test.each([
               revision: 1,
               sessionId: "child-session",
               status,
+              stop: supported
+                ? { available: true }
+                : {
+                    available: false,
+                    reason: "Native schedules cannot be stopped from Marbles.",
+                  },
               title: "Background test run",
             },
           ],
@@ -501,9 +509,19 @@ test.each([
         sessionId: "child-session",
       })
     );
-    expect(ui.captureCharFrame()).toContain("Background test run");
-    expect(ui.captureCharFrame()).not.toContain("s steer");
-    expect(ui.captureCharFrame().includes("k stop activity")).toBe(stoppable);
+    const selectedFrame = ui.captureCharFrame();
+    expect(selectedFrame).toContain("Background test run");
+    expect(selectedFrame).toContain("bun run test:watch");
+    expect(selectedFrame).not.toContain("s steer");
+    expect(selectedFrame.includes("k stop activity")).toBe(stoppable);
+    const activeUnstoppable =
+      (status === "running" || status === "waiting") && !stoppable;
+    expect(selectedFrame.includes("stop unavailable")).toBe(activeUnstoppable);
+    if (!supported) {
+      expect(selectedFrame).toContain(
+        "Native schedules cannot be stopped from Marbles."
+      );
+    }
     await press(ui, "p");
     await press(ui, "s");
     expect(calls).toEqual([]);

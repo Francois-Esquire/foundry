@@ -75,6 +75,8 @@ export const taskMetadataPatchSchema = z.preprocess(
   z.record(z.string(), z.json())
 ) as unknown as z.ZodType<MetadataPatch, MetadataPatch>;
 
+export const DEFAULT_TASK_SCOPE = "default";
+
 const timestampSchema = z.int().min(0) as z.ZodType<Timestamp, Timestamp>;
 const revisionSchema = z.int().min(1) as z.ZodType<Revision, Revision>;
 
@@ -87,6 +89,7 @@ export const taskObjectSchema = z.strictObject({
   parentId: taskIdSchema.nullable(),
   path: taskPathSchema,
   revision: revisionSchema,
+  scope: z.string().min(1),
   settledAt: timestampSchema.nullable(),
   status: taskStatusSchema,
   tags: z.array(z.string()).readonly(),

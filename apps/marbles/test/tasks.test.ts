@@ -1,5 +1,6 @@
-import { Tasks } from "@foundry/tasks";
-import type { TaskEvent } from "@foundry.sh/marbles";
+import { basename } from "node:path";
+import { TaskConflictError, Tasks } from "@foundry/tasks";
+import type { DomainEvent, TaskEvent } from "@foundry.sh/marbles";
 import {
   agent,
   artifact,
@@ -56,6 +57,7 @@ function host(state: string, askable = false, collect?: CollectInput): Engine {
     print: () => undefined,
     records: machine.records(state),
     state,
+    workspaceId: basename(state),
   });
   engines.push(engine);
   setHost(engine);
@@ -75,11 +77,13 @@ describe("tasks", () => {
   });
 
   it("is the host's workspace tasks, delivered to what the source observes", async () => {
-    const seen: TaskEvent[] = [];
+    const seen: DomainEvent<TaskEvent>[] = [];
+    const argCounts: number[] = [];
     const obs = observe(
       tasks,
-      (payload) => {
-        seen.push(payload);
+      (event, ...extra: unknown[]) => {
+        argCounts.push(1 + extra.length);
+        seen.push(event);
       },
       { name: "hosted" }
     );
@@ -89,7 +93,18 @@ describe("tasks", () => {
 
     const task = await tasks.create({ tags: ["review"], title: "Hosted" });
     await vi.waitFor(() => expect(seen).toHaveLength(1));
-    expect(seen[0]?.tasks[0]?.after).toEqual(task);
+    expect(argCounts).toEqual([1]);
+    expect(seen[0]?.id.length).toBeGreaterThan(0);
+    expect(seen[0]?.type).toBe("tasks.changed");
+    expect(Number.isNaN(Date.parse(seen[0]?.timestamp ?? ""))).toBe(false);
+    expect(seen[0]?.scope).toBe(engine.workspaceId);
+    expect(seen[0]?.data.tasks[0]?.after).toEqual(task);
+    expect("workspace" in (seen[0] ?? {})).toBe(false);
+    expect("tasks" in (seen[0] ?? {})).toBe(false);
+    expect("at" in (seen[0] ?? {})).toBe(false);
+    expect("id" in (seen[0]?.data ?? {})).toBe(false);
+    expect("at" in (seen[0]?.data ?? {})).toBe(false);
+    expect("type" in (seen[0]?.data ?? {})).toBe(false);
     const stored = async (dir: string) => {
       const records = machine.records(dir);
       try {
@@ -113,6 +128,46 @@ describe("tasks", () => {
       moved.id,
     ]);
     expect(await stored(state)).toEqual([task.id]);
+
+    expect(await tasks.get(task.id), "get across workspaces").toEqual(task);
+    expect(task.scope, "task carries its workspace scope").toBe(
+      basename(state)
+    );
+    await expect(
+      tasks.create({ id: task.id, title: "Duplicate id" }),
+      "duplicate id across workspaces rejected"
+    ).rejects.toBeInstanceOf(TaskConflictError);
+    const deliveriesInNextBefore = (
+      await machine.deliveries(nextState, "tasks")
+    ).length;
+    const updated = await tasks.update(task.id, {
+      status: "completed",
+      title: "Hosted updated from next",
+    });
+    expect(
+      updated,
+      "cross-workspace update keeps original scope"
+    ).toMatchObject({
+      id: task.id,
+      scope: basename(state),
+      status: "completed",
+      title: "Hosted updated from next",
+    });
+    expect(
+      (await machine.deliveries(nextState, "tasks")).length,
+      "caller workspace records no event for foreign task update"
+    ).toBe(deliveriesInNextBefore);
+    const stateDeliveries = await machine.deliveries(state, "tasks");
+    expect(
+      stateDeliveries.at(-1)?.event,
+      "task's own workspace records the cross-workspace change"
+    ).toMatchObject({
+      data: {
+        tasks: [{ after: { id: task.id, title: "Hosted updated from next" } }],
+      },
+      scope: basename(state),
+      type: "tasks.changed",
+    });
   });
 
   it("a handler's call starts its own run, even when a step's write woke delivery; a call in a step body still joins that step's run", async () => {
@@ -133,7 +188,9 @@ describe("tasks", () => {
     const triggerObs = observe(
       tasks,
       (event) => {
-        if (event.tasks.some((delta) => delta.after?.title === "Trigger")) {
+        if (
+          event.data.tasks.some((delta) => delta.after?.title === "Trigger")
+        ) {
           ids.handler = current.getStore()?.scope.id ?? "outside any run";
           asked.run().catch(() => undefined);
         }
@@ -233,9 +290,23 @@ describe("tasks", () => {
     const extra = observe(tasks, () => undefined, { id: "x", name: "extra" });
     const typed = observe(
       tasks,
-      (payload) => {
-        // @ts-expect-error The payload is the source's.
-        expect(payload.missing).toBeUndefined();
+      (event) => {
+        // @ts-expect-error The event has no unknown top-level field.
+        expect(event.missing).toBeUndefined();
+        // @ts-expect-error Domain fields live under event.data, not on the event.
+        expect(event.tasks).toBeUndefined();
+        // @ts-expect-error timestamp replaces at on MarblesEvent.
+        expect(event.at).toBeUndefined();
+        // @ts-expect-error scope replaces workspace on MarblesEvent.
+        expect(event.workspace).toBeUndefined();
+        // @ts-expect-error id lives on event, not event.data.
+        expect(event.data.id).toBeUndefined();
+        // @ts-expect-error at is stripped from event.data.
+        expect(event.data.at).toBeUndefined();
+        // @ts-expect-error type lives on event, not event.data.
+        expect(event.data.type).toBeUndefined();
+        expect(event.data.tasks).toBeDefined();
+        expect(event.scope).toBeTypeOf("string");
       },
       { name: "typed" }
     );
@@ -245,14 +316,17 @@ describe("tasks", () => {
       source: "tasks",
     });
     const handed: string[] = [];
-    const byFunctionObs = observe(tasks, function byFunction(payload) {
-      handed.push(payload.type);
+    const byFunctionObs = observe(tasks, function byFunction(event) {
+      handed.push(event.type);
     });
     expect(byFunctionObs).toMatchObject({ name: "byFunction" });
     const runs = observe(
       workflow,
       (event) => {
-        handed.push(event.runId);
+        handed.push(event.data.runId);
+        if (event.type === "run.updated") {
+          handed.push(...event.data.changed);
+        }
       },
       { name: "runs", types: ["run.failed"] }
     );
@@ -261,10 +335,40 @@ describe("tasks", () => {
       name: "runs",
       source: "runs",
     });
-    const a = observe(artifact, () => undefined, { name: "a" });
-    const s = observe(sandbox, () => undefined, { name: "s" });
-    const w = observe(workspace, () => undefined, { name: "w" });
-    const g = observe(agent, () => undefined, { name: "g" });
+    const a = observe(
+      artifact,
+      (event) => {
+        if (event.type === "artifact.renamed") {
+          handed.push(event.data.name);
+        }
+      },
+      { name: "a" }
+    );
+    const s = observe(
+      sandbox,
+      (event) => {
+        handed.push(event.data.containerId);
+      },
+      { name: "s" }
+    );
+    const w = observe(
+      workspace,
+      (event) => {
+        if (event.type === "workspace.entries.changed") {
+          handed.push(...event.data.added);
+        }
+      },
+      { name: "w" }
+    );
+    const g = observe(
+      agent,
+      (event) => {
+        if (event.type === "session.messages.appended") {
+          handed.push(...event.data.messageIds);
+        }
+      },
+      { name: "g" }
+    );
     expect(a.source).toBe("artifacts");
     expect(s.source).toBe("sandboxes");
     expect(w.source).toBe("workspaces");

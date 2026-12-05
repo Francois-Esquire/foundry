@@ -84,26 +84,24 @@ against the built site.
 
 Each Marbles section has one job:
 
-- **Get Started** installs the standalone CLI, scripts a first ritual,
-  closes the outer loop with tasks and observers, and tours the UI.
-- **Concepts** explains how the parts fit: steps and workflows; agents,
-  skills, MCP, and sessions; tasks and observability; monitoring and
-  scheduling; workspaces and artifacts; durability and local state.
-- **Use Cases** builds useful automations, small blueprints first. Software
-  Factory is a sequence of runnable stages; smaller use cases stay on one
-  page.
-- **Reference** holds exact commands, options, state rules, troubleshooting,
-  and the advanced remote and embedding boundaries.
-- **Roadmap** describes current priorities and planned capabilities in a
-  Now, Next, and Later sequence. Keep proposed APIs separate from supported
-  reference material.
+- **Get Started** guides setup (`.foundry/marbles/index.ts`), a first
+  automation, schedules/monitors and the outer loop, and the dashboard.
+- **Concepts** covers ethos, continuous loops, working with agents, budgets and
+  routing, durability, and security.
+- **Core** documents all 19 `@foundry.sh/marbles` exports across eight
+  single-word pillars (`Workflows`, `Triggers`, `Runtime`, `Agents`,
+  `Environments`, `Tasks`, `Artifacts`, `Configuration`).
+- **Use Cases** builds real automations from small blueprints up to the
+  Software Factory.
+- **Reference** holds exact API, CLI, MCP, Testing, Embedding, Operations, and
+  Roadmap documentation.
 
 A section heading does not need a duplicate child landing page. Software
 Factory's first page explains its specific workflow and prerequisites.
 Tutorials state the outcome, required setup, files to create, how to verify
 success, and the next extension. Shared setup has one canonical home.
 
-Safety and dry-run boundaries live in `reference/safety.mdx`. Old public
+Safety and dry-run boundaries live in `reference/operations/safety.mdx`. Old public
 routes redirect through `blume.config.ts`; update internal links to the new
 routes. Keep contributor setup outside the product quickstart.
 
@@ -153,8 +151,8 @@ the canonical files live in `use-cases/software-factory/_example/`. Assemble
 the named files in chapter order and check each version of the launch module.
 
 Use a scratch project with `zod` and `typescript` resolvable beside the sample,
-then run `bun run marbles -- --source <path> --dry-run list`. Dry execution
-substitutes command output; examples that parse GitHub JSON or require real
+then run `bun run marbles -- --source <path> list` to verify module discovery,
+exports, and schemas. Examples that parse GitHub JSON or require real
 commit IDs need a local Git fixture and mocked provider and GitHub responses
 for behavior checks. Do not publish test pull requests to validate a guide.
 

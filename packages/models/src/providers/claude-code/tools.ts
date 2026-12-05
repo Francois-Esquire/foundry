@@ -7,7 +7,6 @@ import type {
   CanUseTool,
   ClaudeCodeSettings,
 } from "ai-sdk-provider-claude-code";
-import type { NativeActivities } from "../harness/native-activity";
 import { record } from "../harness/payload";
 import { answerClaudeQuestion } from "../harness/questions";
 import { toolPermissionMeta } from "../harness/tool-meta";
@@ -16,6 +15,7 @@ import {
   type ToolReport,
   toolReporter,
 } from "../harness/tool-report";
+import type { ClaudeActivities } from "./activities";
 
 export type ReportClaudeTool = (
   report: Omit<ToolReport, "activityId">
@@ -26,7 +26,7 @@ type ToolCall = Pick<ToolReport, "input" | "toolCallId" | "toolName">;
 const FOUNDRY_MCP_PREFIX = "mcp__foundry__";
 
 export interface ClaudeToolsOptions {
-  activities: NativeActivities;
+  activities: ClaudeActivities;
   agentId: string;
   run: DriverRun;
   signal: AbortSignal;
@@ -155,7 +155,7 @@ export function createClaudeTools({
         toolActivities.set(data.tool_use_id, activities.id(data.agent_id));
       }
       if (outcome === "ran") {
-        await activities.claudeTool(data);
+        await activities.tool(data);
       }
       const call: ToolCall = {
         input: data.tool_input,

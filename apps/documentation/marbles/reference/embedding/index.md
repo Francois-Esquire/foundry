@@ -1,0 +1,33 @@
+---
+title: Embedding
+description: Run Marbles definitions programmatically from your own TypeScript application or test suite.
+sidebar:
+  label: Overview
+---
+
+The `marbles` CLI is one host for your automations. When you want to run a
+step on demand inside an application, test suite, or custom service, embed
+Marbles directly through `@foundry.sh/marbles/lib`.
+
+## Package entry points
+
+| Import | Intended use | Reference |
+| --- | --- | --- |
+| `@foundry.sh/marbles` | Author steps, workflows, triggers, agents, and resources across the eight Core pillars. | [API reference](/marbles/reference/api) |
+| `@foundry.sh/marbles/providers` | Author custom provider plugins with `defineProvider`. | [Providers](/marbles/core/agents/providers) |
+| `@foundry.sh/marbles/providers/<name>` | Import built-in provider plugins (`claude-code`, `codex`, `gateway`, `pi`, `vercel`). | [Configuration](/marbles/core/configuration#opt-in-providers) |
+| `@foundry.sh/marbles/lib` | Build an `Engine` with explicit stores, collect catalogs (`Catalog`, `collectCatalog`, `defineWorkspace`), and import bundled classes (`Tasks`, `MemoryTaskStore`, `TaskError`, `CommandError`, `PromptError`). | [Engine reference](/marbles/reference/embedding/engine) |
+
+The Foundry libraries underneath (`Workflows`, `Agents`, `Artifacts`, `Tasks`,
+`Workspaces`, `Sandbox`) are bundled inside `@foundry.sh/marbles/lib`, so
+embedding hosts do not need separate workspace installs.
+
+## Next
+
+- [One workflow, three ways](/marbles/reference/embedding/one-workflow-three-ways)
+  runs the same step from the CLI, from a TypeScript program, and from an MCP
+  client.
+- [Embedding the engine](/marbles/reference/embedding/engine) documents every
+  `Engine` option, store contract, and lifecycle rule.
+- [Testing](/marbles/reference/testing) shows how to unit-test definitions with
+  in-memory stores.

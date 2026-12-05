@@ -1,13 +1,16 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type {
-  Task,
-  TaskEvent,
-  TaskStore,
-  TaskStoreWrite,
+import {
+  type Task,
+  TaskConflictError,
+  type TaskEvent,
+  type TaskStore,
+  type TaskStoreWrite,
+  Tasks,
+  taskId,
 } from "@foundry/tasks";
-import { taskId } from "@foundry/tasks";
+import { MemoryTaskStore } from "@foundry/tasks/store/memory";
 import { describeTaskStore } from "@foundry/tasks/testing";
 import { afterAll, describe, expect, it } from "vitest";
 import { openWorkspaceRecords } from "~/database/managed";
@@ -15,6 +18,7 @@ import { DatabaseWorkspaceRecords } from "~/database/tasks";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import type { WorkspaceRecords } from "~/lib/events/records";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
+import type { DomainEvent } from "~/lib/events/source";
 import type { TestMachine } from "./helpers/records";
 import { testMachine } from "./helpers/records";
 
@@ -49,7 +53,12 @@ const KINDS: readonly {
 }[] = [
   {
     name: "MemoryWorkspaceRecords",
-    open: () => Promise.resolve(perScope(() => new MemoryWorkspaceRecords())),
+    open: () => {
+      const store = new MemoryTaskStore();
+      return Promise.resolve(
+        perScope((scope) => new MemoryWorkspaceRecords({ scope, store }))
+      );
+    },
   },
   {
     name: "DatabaseWorkspaceRecords",
@@ -95,6 +104,7 @@ function creating(title: string): TaskStoreWrite & { events: TaskEvent[] } {
     parentId: null,
     path: "000001",
     revision: 1,
+    scope: "ws",
     settledAt: null,
     status: "open",
     tags: [],
@@ -126,13 +136,41 @@ function tamper(write: TaskStoreWrite & { events: TaskEvent[] }): void {
   }
 }
 
+async function observeTasks(records: WorkspaceRecords): Promise<void> {
+  await records.claimDelivery();
+  await records.deliveries.syncObservers(
+    [{ name: "probe", source: "tasks", types: null }],
+    Date.now()
+  );
+}
+
+async function drainTaskEvents(
+  records: WorkspaceRecords
+): Promise<DomainEvent<TaskEvent>[]> {
+  const seen: DomainEvent<TaskEvent>[] = [];
+  for (;;) {
+    const claimed = await records.deliveries.claimNext(
+      { name: "probe", source: "tasks" },
+      Date.now()
+    );
+    if (claimed.kind !== "claimed") {
+      return seen;
+    }
+    seen.push(claimed.event as DomainEvent<TaskEvent>);
+    await records.deliveries.recordOutcome(
+      { name: "probe", source: "tasks" },
+      { id: claimed.id, scope: claimed.scope },
+      { kind: "succeeded" },
+      Date.now()
+    );
+  }
+}
+
 async function kept(records: WorkspaceRecords) {
   const tasks = await records.taskStore.list();
-  const changes = await records.log.read({ after: 0, source: "tasks" });
+  const events = await drainTaskEvents(records);
   return {
-    changes: changes.map(
-      (change) => (change.fact as TaskEvent).tasks[0]?.after?.title
-    ),
+    changes: events.map((event) => event.data.tasks[0]?.after?.title),
     tasks: tasks.map((task) => task.title),
   };
 }
@@ -144,6 +182,7 @@ describe("records own a write from the call", () => {
     describe(kind.name, () => {
       it("keeps the write as called though the caller changes it at once", async () => {
         const records = (await kind.open())("ws");
+        await observeTasks(records);
         const write = creating("Kept");
         const committed = records.taskStore.commit(write);
         tamper(write);
@@ -153,6 +192,7 @@ describe("records own a write from the call", () => {
 
       it("keeps the write as called though it waits behind a transaction", async () => {
         const records = (await kind.open())("ws");
+        await observeTasks(records);
         const { transaction } = records.taskStore;
         if (transaction === undefined) {
           throw new Error("the store offers no transaction");
@@ -181,6 +221,7 @@ describe("records own a write from the call", () => {
 
       it("keeps a write through a transaction's view as called", async () => {
         const records = (await kind.open())("ws");
+        await observeTasks(records);
         const { transaction } = records.taskStore;
         if (transaction === undefined) {
           throw new Error("the store offers no transaction");
@@ -193,6 +234,94 @@ describe("records own a write from the call", () => {
         });
         expect(await kept(records)).toEqual(AS_CALLED);
       });
+    });
+  }
+});
+
+describe("MemoryWorkspaceRecords scope validation", () => {
+  it.each(["", "\u0000", "\uD800"])(
+    "rejects invalid scope %j with RangeError",
+    (scope) => {
+      expect(() => new MemoryWorkspaceRecords({ scope })).toThrow(RangeError);
+    }
+  );
+});
+
+describe("cross-workspace task changes record events in the task's workspace", () => {
+  for (const kind of KINDS) {
+    it(`routes cross-workspace updates, dependency changes, deletes, and mixed batches on ${kind.name}`, async () => {
+      const open = await kind.open();
+      const recordsB = open("ws-b");
+      const recordsC = open("ws-c");
+      const tasksB = new Tasks({ store: recordsB.taskStore });
+      const tasksC = new Tasks({ store: recordsC.taskStore });
+
+      const firstC = await tasksC.create({ id: "c-1", title: "C one" });
+      const secondC = await tasksC.create({ id: "c-2", title: "C two" });
+      const taskB = await tasksB.create({ id: "b-1", title: "B one" });
+
+      expect(await tasksB.get(firstC.id), "get from B sees C task").toEqual(
+        firstC
+      );
+      expect(
+        (await tasksB.list()).items.map((t) => t.id),
+        "list in B stays scoped to B"
+      ).toEqual(["b-1"]);
+      await expect(
+        tasksB.create({ id: firstC.id, title: "Dup" }),
+        "duplicate id across workspaces rejected"
+      ).rejects.toBeInstanceOf(TaskConflictError);
+
+      await observeTasks(recordsB);
+      await observeTasks(recordsC);
+
+      const updated = await tasksB.update(firstC.id, {
+        status: "active",
+        title: "C one from B",
+      });
+      expect(updated.scope, "updated task keeps C scope").toBe("ws-c");
+      await tasksB.addDependency(secondC.id, firstC.id);
+      await tasksB.removeDependency(secondC.id, firstC.id);
+      await tasksB.delete(secondC.id);
+
+      expect(
+        await drainTaskEvents(recordsB),
+        "B received no events for C changes"
+      ).toEqual([]);
+      const cChanges = await drainTaskEvents(recordsC);
+      expect(
+        cChanges,
+        "C received all four cross-workspace changes"
+      ).toHaveLength(4);
+      const cEvents = cChanges.map((event) => event.data);
+      expect(cEvents[0]?.tasks[0]?.after?.title, "update recorded in C").toBe(
+        "C one from B"
+      );
+      expect(
+        cEvents[1]?.dependencies.added,
+        "dependency add recorded in C"
+      ).toEqual([{ dependsOnId: firstC.id, taskId: secondC.id }]);
+      expect(
+        cEvents[2]?.dependencies.removed,
+        "dependency remove recorded in C"
+      ).toEqual([{ dependsOnId: firstC.id, taskId: secondC.id }]);
+      expect(cEvents[3]?.tasks[0]?.after, "delete recorded in C").toBeNull();
+
+      await expect(
+        tasksB.update([
+          { id: taskB.id, title: "B batch" },
+          { id: firstC.id, title: "C batch" },
+        ]),
+        "multi-scope batch rejected"
+      ).rejects.toMatchObject({ code: "invalid_operation" });
+      expect(
+        await drainTaskEvents(recordsB),
+        "rejected batch records nothing in B"
+      ).toEqual([]);
+      expect(
+        await drainTaskEvents(recordsC),
+        "rejected batch records nothing in C"
+      ).toEqual([]);
     });
   }
 });

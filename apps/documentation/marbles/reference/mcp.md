@@ -6,7 +6,6 @@ description: Launch workflows and agents over STDIO, then watch their output by 
 The Marbles MCP server reads and writes a workspace's stored state and
 drives a running Marbles process. It manages nothing: it never starts the
 process, never attaches a workspace, and runs no source or trigger itself.
-This holds under `--dry-run` too.
 External agents can list workspaces, read or change the workspace's tasks,
 and, while the Marbles process hosts the workspace, inspect its loaded
 configuration, enqueue workflows, dispatch agents, read run status, and
@@ -36,7 +35,7 @@ The example uses the common `mcpServers` configuration shape. Adapt the
 client configuration as needed, keeping the same command and arguments.
 `--source` accepts a single module or a directory. Without it, the server
 looks for `.foundry/marbles` under its working directory, with the CLI's
-legacy `marbles.config.ts` fallback. See [project discovery](/marbles/reference/project).
+legacy `marbles.config.ts` fallback. See [project discovery](/marbles/reference/operations/project).
 
 Starting the server finds the `--source` workspace without running its
 source. It starts without a source too: the task tools still work, and the
@@ -55,9 +54,8 @@ tools that need a host name the missing source. What each tool needs:
 - `list` (`definitions`, `runs`), `get` (`definition`, `run`),
   `enqueue_workflow`, `dispatch_agent`, and `cancel_run` need a running Marbles
   process that hosts the workspace and has it `ready`. Without one they return
-  a structured `{ error: { code, message } }` refusal that says
-  `marbles daemon attach` hosts it. Host the workspace with `marbles daemon attach`,
-  `marbles`, `marbles run <name>`, or `marbles enqueue <name>` first.
+  a structured `{ error: { code, message } }` refusal. Host the workspace with
+  `marbles start`, `marbles`, or `marbles trigger <name>` first.
 
 The server joins the Marbles process on each call and leaves it after, so
 a process started or stopped while the server runs is seen by the next
@@ -66,15 +64,11 @@ starts the next generation, which takes over once it has loaded. The
 workspace's schedules and monitors run in the current generation, never in
 the server.
 
-The server also accepts `--dry-run`, and keeps everything under the Foundry home `FOUNDRY_ROOT` names, as the [CLI](/marbles/reference/cli#flags) does.
-Diagnostics go to stderr; stdout carries MCP messages only. The server
-runs in a child process whose stdout is stderr, so whatever it and the
-processes it starts print to stdout goes to stderr too.
-
-Under `--dry-run` the server still hosts nothing and loads no source. It
-joins no Marbles process, even one that hosts the workspace, and writes
-nothing. [Tools](#tools) says what each tool does then. A dry run of a
-workflow goes through `marbles run <name> --dry-run`.
+The server keeps everything under the Foundry home `FOUNDRY_ROOT` names, as the
+[CLI](/marbles/reference/cli#flags) does. Diagnostics go to stderr; stdout
+carries MCP messages only. The server runs in a child process whose stdout is
+stderr, so whatever it and the processes it starts print to stdout goes to
+stderr too.
 
 ## Tools
 
@@ -99,12 +93,6 @@ when its state directory is a symlink. The hosted tools reach a workspace only
 through the Marbles process that hosts it: an id that is not hosted returns
 `{ error: { code: "not_hosted", message } }`, and a workspace that is not `ready`
 returns `{ error: { code: "not_ready", message } }`.
-
-Under `--dry-run`, `list` (`resource: "workspaces"`) names only the server's own
-workspace, as `stopped`. The task tools answer from memory for that workspace and
-refuse any other id. `list` (`definitions`, `runs`), `get` (`definition`, `run`),
-`enqueue_workflow`, `dispatch_agent`, and `cancel_run` return a refusal that names
-`marbles run <name> --dry-run`.
 
 Dispatch responses are acknowledgements, even if their status is already
 `completed`. They contain no final `output`, `text`, or `error`; call `get`
@@ -218,12 +206,9 @@ turn. The lookup also accepts other workflow run IDs the engine knows,
 including runs started by a schedule, by `engine.launch`, or by an
 `enqueue`. Host task runs use
 their separate task controls. The
-[output journal](/marbles/reference/state#run-output) stays on disk, and
+[output journal](/marbles/reference/operations/state#run-output) stays on disk, and
 its files have no automatic retention policy yet.
 
-Under `--dry-run` the server runs nothing. Its in-memory tasks end with
-the connection.
-
-`marbles daemon stop` ends the process and every workspace it hosts; `marbles
-status` shows the process and which workspaces are hosted. Custom artifact
-tools, sandbox tools, and remote transport are outside this iteration.
+`marbles stop` ends the process and every workspace it hosts;
+`marbles workspaces` shows the process and which workspaces are hosted. Custom
+artifact tools, sandbox tools, and remote transport are outside this iteration.

@@ -106,6 +106,15 @@ export async function readOnce(
 
   for (;;) {
     const decoded = decodeBase64(chunk.data);
+    if (
+      chunk.offset !== offset ||
+      (chunk.next !== null && decoded.length === 0)
+    ) {
+      throw new GatewayRelayError(
+        "provider-failure",
+        "Artifact chunk did not advance the requested offset"
+      );
+    }
     if (offset + decoded.length > buffer.length) {
       return null;
     }
@@ -140,6 +149,18 @@ export async function readOnce(
   }
 }
 
+function unavailableUpdate(code?: string): ArtifactWatchUpdate {
+  const terminal = code !== undefined && TERMINAL_WATCH_CODES.has(code);
+  return {
+    ...(code ? { code } : {}),
+    kind: "unavailable",
+    message: terminal
+      ? "Live updates are unavailable: access was denied."
+      : "Live updates are disconnected. Reconnecting…",
+    terminal,
+  };
+}
+
 export async function watchSession(
   gateway: ModuleGatewayClient,
   target: ArtifactTarget,
@@ -148,43 +169,38 @@ export async function watchSession(
   signal: AbortSignal
 ): Promise<{ readonly cursor: SavedBase | null; readonly terminal: boolean }> {
   let cursor = initialCursor;
+  const iterator = gateway
+    .watchArtifact<WatchEvent>(buildWatchQuery(target, cursor), signal)
+    [Symbol.asyncIterator]();
   try {
-    for await (const frame of gateway.watchArtifact<WatchEvent>(
-      buildWatchQuery(target, cursor),
-      signal
-    )) {
-      if (signal.aborted) {
-        return { cursor, terminal: true };
+    for (;;) {
+      let next: Awaited<ReturnType<typeof iterator.next>>;
+      try {
+        next = await iterator.next();
+      } catch {
+        if (signal.aborted) {
+          return { cursor, terminal: true };
+        }
+        onEvent(unavailableUpdate());
+        return { cursor, terminal: false };
       }
+      if (next.done || signal.aborted) {
+        return { cursor, terminal: signal.aborted };
+      }
+      const frame = next.value;
       if (frame.kind === "gateway-event") {
         const { event } = frame;
+        onEvent(event);
         if (event.contentId && event.entry) {
           cursor = { contentId: event.contentId, digest: event.entry.digest };
         }
-        onEvent(event);
       } else if (frame.kind === "gateway-error") {
         const terminal = TERMINAL_WATCH_CODES.has(frame.code);
-        onEvent({
-          code: frame.code,
-          kind: "unavailable",
-          message: terminal
-            ? "Live updates are unavailable: access was denied."
-            : "Live updates are disconnected. Reconnecting…",
-          terminal,
-        });
+        onEvent(unavailableUpdate(frame.code));
         return { cursor, terminal };
       }
     }
-    return { cursor, terminal: false };
-  } catch {
-    if (signal.aborted) {
-      return { cursor, terminal: true };
-    }
-    onEvent({
-      kind: "unavailable",
-      message: "Live updates are disconnected. Reconnecting…",
-      terminal: false,
-    });
-    return { cursor, terminal: false };
+  } finally {
+    await iterator.return?.();
   }
 }

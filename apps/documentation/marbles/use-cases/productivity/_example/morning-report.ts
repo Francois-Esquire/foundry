@@ -1,6 +1,14 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { agent, artifact, step, workflow } from "@foundry.sh/marbles";
+import {
+  agent,
+  artifact,
+  feed,
+  run,
+  step,
+  workflow,
+  workspace,
+} from "@foundry.sh/marbles";
 import { Output } from "ai";
 import { z } from "zod";
 
@@ -56,7 +64,7 @@ const departures = artifact({
 });
 const briefings = artifact({ name: "Morning briefing", type: "text/markdown" });
 
-const collector = agent({
+export const collector = agent({
   name: "morning-collector",
   prompt: `Read the one requested source to prepare a personal morning report.
 Use only reading tools. Do not send messages, edit files or documents, or change issues.
@@ -80,9 +88,9 @@ Use unavailable when access fails. An empty result is not evidence of successful
   provider: "codex",
 });
 
-step("leave-work")
+export const leaveWork = step("leave-work")
   .input(z.object({ at: timestamp.optional() }))
-  .do(async ({ input }) => {
+  .do(async (input) => {
     const at = new Date(input.at ?? Date.now()).toISOString();
     if (Date.parse(at) > Date.now()) {
       throw new Error("Departure must not be in the future.");
@@ -95,11 +103,11 @@ step("leave-work")
 
 const prepare = step("morning-window")
   .input(windowInput)
-  .do(async ({ input, workspaces }) => {
+  .do(async (input) => {
     const selected = profile.parse(
       JSON.parse(
         await readFile(
-          join(workspaces.current.root, ".foundry/briefing.json"),
+          join(workspace.current.root, ".foundry/briefing.json"),
           "utf8"
         )
       )
@@ -168,13 +176,13 @@ function validateCollection(
 const collect = step("collect-morning-updates")
   .input(z.object({ window: reportWindow }))
   .config({ timeout: "10m" })
-  .do(async ({ input: { window }, agents, log, signal }) => {
+  .do(async ({ window }) => {
     const sources: Evidence["sources"] = [];
     for (const selected of window.profile.sources) {
-      signal.throwIfAborted();
+      run.signal?.throwIfAborted();
       let sessionId: string | null = null;
       try {
-        const session = await agents.session(collector);
+        const session = await collector.session();
         sessionId = session.ref.id;
         const reply = await session.generate(
           JSON.stringify({
@@ -192,8 +200,8 @@ const collect = step("collect-morning-updates")
         );
         sources.push({ ...result, sessionId, source: selected });
       } catch (error) {
-        signal.throwIfAborted();
-        log(`Collection failed for ${selected.id}`, error);
+        run.signal?.throwIfAborted();
+        feed.log(`Collection failed for ${selected.id}`, error);
         sources.push({
           items: [],
           note: "Collection failed or returned invalid evidence. Inspect the run output and this source's session, then retry.",
@@ -264,26 +272,24 @@ function renderBriefing(data: Evidence): string {
 
 const writeReport = step("write-morning-report")
   .input(z.object({ evidence }))
-  .do(async ({ input, report }) => {
-    const body = renderBriefing(input.evidence);
-    const version = await report.artifact(
+  .do(async ({ evidence: data }) => {
+    const body = renderBriefing(data);
+    const version = await feed.artifact(
       briefings,
       {
         "briefing.md": `# Morning briefing\n\n${body}`,
-        "evidence.json": JSON.stringify(input.evidence, null, 2),
+        "evidence.json": JSON.stringify(data, null, 2),
       },
       { body }
     );
     return {
-      incomplete: input.evidence.sources.some(
-        (entry) => entry.status !== "checked"
-      ),
+      incomplete: data.sources.some((entry) => entry.status !== "checked"),
       version: version.id,
     };
   });
 
 export const morningReport = workflow("morning-report")
   .input(windowInput)
-  .do(({ input }) =>
+  .do((input) =>
     writeReport({ evidence: collect({ window: prepare({}, input) }) })
   );

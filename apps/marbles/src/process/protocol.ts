@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { RunRecordSchema } from "~/lib/runs/records";
 import type { LiveWork } from "~/lib/runs/step-work";
+import {
+  type ActivityRecord,
+  activityRecordSchema,
+} from "~/lib/sandbox/activities";
 import type { RunListQuery, WorkspaceState } from "~/model/connection";
 import type { LiveRun } from "~/model/dashboard";
 
@@ -269,6 +273,20 @@ const liveWorkSchema: z.ZodType<LiveWork> = z.discriminatedUnion("kind", [
 export const liveRunsSchema: z.ZodType<LiveRun[]> = z.array(
   z.object({ record: RunRecordSchema, work: z.array(liveWorkSchema) })
 );
+
+export const activityRecordsSchema: z.ZodType<ActivityRecord[]> =
+  z.array(activityRecordSchema);
+
+export const liveWorkSnapshotSchema = z.union([
+  z.object({
+    activities: activityRecordsSchema,
+    runs: liveRunsSchema,
+  }),
+  liveRunsSchema.transform((runs) => ({
+    activities: [] as ActivityRecord[],
+    runs,
+  })),
+]);
 
 const identitySchema = z.object({
   pid: z.number().int(),

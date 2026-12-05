@@ -1,3 +1,4 @@
+import { isActivityActiveStatus } from "@foundry/core/agents";
 import { canRunSchedule } from "~/model/dashboard";
 import { isPaused, isTerminal } from "~/model/run-status";
 import {
@@ -970,6 +971,17 @@ const COMMANDS: readonly Command[] = [
       context.resolved.kind === "activity" &&
       !ownedElsewhere(context.resolved.run) &&
       canStopActivity(context.resolved.activity),
+  },
+  {
+    key: "k on an activity",
+    label: "stop unavailable",
+    section: "Run controls",
+    when: (context) =>
+      onDashboard(context) &&
+      context.resolved.kind === "activity" &&
+      isActivityActiveStatus(context.resolved.activity.status) &&
+      (ownedElsewhere(context.resolved.run) ||
+        !canStopActivity(context.resolved.activity)),
   },
   {
     help: "Pause or resume a trigger an agent created",

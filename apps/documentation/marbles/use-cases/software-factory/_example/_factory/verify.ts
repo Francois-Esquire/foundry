@@ -1,10 +1,13 @@
 import {
   agent,
   artifact,
+  feed,
+  run,
   type SessionRef,
   step,
   tasks,
   workflow,
+  workspace,
 } from "@foundry.sh/marbles";
 import { Output } from "ai";
 import { z } from "zod";
@@ -19,14 +22,14 @@ const checked = z.object({ exitCode: z.number(), output: z.string() });
 
 const tests = step("factory-tests")
   .input(changeInput)
-  .do(({ input, exec, workspaces }) =>
-    workspaces.current.git.withWorktree({ base: input.commit }, async () => {
-      const install = await exec(["bun", "install", "--frozen-lockfile"], {
+  .do(({ commit }) =>
+    workspace.current.git.withWorktree({ base: commit }, async () => {
+      const install = await run.exec(["bun", "install", "--frozen-lockfile"], {
         check: false,
       });
       const result =
         install.exitCode === 0
-          ? await exec(["bun", "test"], { check: false })
+          ? await run.exec(["bun", "test"], { check: false })
           : install;
       return {
         exitCode: result.exitCode,
@@ -43,22 +46,19 @@ const reviewer = agent({
 
 const review = step("factory-review")
   .input(changeInput)
-  .do(({ input, agents, workspaces }) =>
-    workspaces.current.git.withWorktree({ base: input.commit }, async () => {
-      const earlier = (await tasks.get(input.task))?.metadata.reviewer as
+  .do(({ commit, task }) =>
+    workspace.current.git.withWorktree({ base: commit }, async () => {
+      const earlier = (await tasks.get(task))?.metadata.reviewer as
         | SessionRef
         | undefined;
-      const session = await agents.session(
-        reviewer,
+      const session = await reviewer.session(
         earlier ? { session: earlier } : {}
       );
       const reply = await session.generate(
-        `${await brief(input.task)}\n\nReview ${input.commit}.`,
-        {
-          output: Output.object({ schema: findings }),
-        }
+        `${await brief(task)}\n\nReview ${commit}.`,
+        { output: Output.object({ schema: findings }) }
       );
-      await tasks.update(input.task, {
+      await tasks.update(task, {
         metadata: { reviewer: JSON.parse(JSON.stringify(session.ref)) },
       });
       return findings.parse(reply.output);
@@ -72,42 +72,46 @@ const evidence = artifact({
 
 const verdict = step("factory-verdict")
   .input(changeInput.extend({ review: findings, tests: checked }))
-  .do(async ({ input, report }) => {
-    const passed =
-      input.tests.exitCode === 0 && input.review.blockers.length === 0;
-    const body = [
-      `Tests exited ${input.tests.exitCode}.`,
-      ...input.review.blockers.map(
-        (blocker) => `- ${blocker.file}: ${blocker.problem}`
-      ),
-    ].join("\n");
-    const version = await report.artifact(
-      evidence,
-      { "tests.txt": input.tests.output, "verdict.md": body },
-      {
-        body,
-        title: `${input.task} ${passed ? "verified" : "needs changes"} at ${input.commit.slice(0, 8)}`,
-      }
-    );
-    const change = {
-      branch: input.branch,
-      commit: input.commit,
-      task: input.task,
-    };
-    if (passed) {
-      await deliver.enqueue(
-        { ...change, evidence: version.id },
-        { key: `factory-deliver:${input.commit}` }
+  .do(
+    async ({
+      branch,
+      commit,
+      review: reviewResult,
+      task,
+      tests: testResult,
+    }) => {
+      const passed =
+        testResult.exitCode === 0 && reviewResult.blockers.length === 0;
+      const body = [
+        `Tests exited ${testResult.exitCode}.`,
+        ...reviewResult.blockers.map(
+          (blocker) => `- ${blocker.file}: ${blocker.problem}`
+        ),
+      ].join("\n");
+      const version = await feed.artifact(
+        evidence,
+        { "tests.txt": testResult.output, "verdict.md": body },
+        {
+          body,
+          title: `${task} ${passed ? "verified" : "needs changes"} at ${commit.slice(0, 8)}`,
+        }
       );
-    } else {
-      await sendBack(input.task, body);
+      if (passed) {
+        await run.enqueue(
+          deliver,
+          { branch, commit, evidence: version.id, task },
+          { key: `factory-deliver:${commit}` }
+        );
+      } else {
+        await sendBack(task, body);
+      }
+      return { evidence: version.id, passed };
     }
-    return { evidence: version.id, passed };
-  });
+  );
 
 export const verify = workflow("factory-verify")
   .input(changeInput)
-  .do(({ input }) =>
+  .do((input) =>
     verdict.parallel(
       { review: review({}, input), tests: tests({}, input) },
       input

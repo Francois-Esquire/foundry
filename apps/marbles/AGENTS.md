@@ -111,11 +111,18 @@ Source responsibilities and dependency boundaries:
   in a `UsageStore` (`lib/usage/store.ts`). Agent grants, restrictions, and
   pending approvals live in `@foundry/authorization` (`SqliteAuthorizationStore`
   in `database/stores.ts`), and harness activities in an `ActivityStore`
-  (`lib/sandbox/activities.ts`), each in memory without one. Which engine delivers a workspace's
-  changes is a claim its `records` grant (`claimDelivery`, the
-  `DeliveryLease` seam); `lib/events/delivery.ts` hands each observer,
-  known by workspace, source and name, the facts of its source from the
-  change log (`lib/events/log.ts`), in order, from its own place. Provider
+  (`lib/sandbox/activities.ts`), each in memory without one. Which engine
+  delivers a workspace's events is a claim its `records` grant (`claimDelivery`,
+  the `DeliveryLease` seam); `lib/events/index.ts` (`Delivery`) runs each
+  observer independently over an async generator backed by a `DeliveryStore`
+  (`lib/events/store.ts`), recording attempts before calling handlers, retrying
+  throws and timeouts (`event.signal`) up to `retries` (default 1) with
+  step-aside and `concurrency` (default 1), supporting one-orbit-out
+  `event.propagate()` via a host-supplied `parentScope` lookup over
+  Web-standard path containment (`lib/events/paths.ts`, wired from
+  `marbles_workspaces` by `database/workspaces.ts`), deleting successful records
+  on acceptance, keeping permanently failed records for seven days, and dropping
+  undelivered propagated receivers after seven days. Provider
   configuration, the machine's and each workspace's, and the identity key
   are kept in a `ProviderStore` (`lib/providers/store.ts`); the
   configuration reads it when the engine starts (`refresh`), not when it
@@ -141,7 +148,7 @@ Source responsibilities and dependency boundaries:
   is registered on that queue, and `lib/engine/setup.ts` builds the
   engine's stores, context, agents manager and bindings.
   `lib/runs/records.ts` projects the queue's Jobs and Runs into
-  `RunRecord`s and its events into `RUNS` facts.
+  `RunRecord`s and its events into `RUNS` events.
   `lib/schedule/loop.ts` runs `@foundry/scheduling`'s scheduler over the
   trigger store's schedule store while a host runs (`run`), registering
   every declared and agent-created schedule (`registration` in
@@ -252,22 +259,20 @@ Source responsibilities and dependency boundaries:
   `artifactBlobs`. `WorkspaceRegistry` in `workspaces.ts`
   and `ResourceView` accept an optional `acceptWorkspace` predicate;
   local hosts pass `insideState` to exclude linked workspace directories.
-  Other stores include `changes.ts`, a workspace's change log: every change
-  fact any of its stores commits (`marbles_changes`), at the next
-  position of the workspace's counter (`marbles_change_logs`, never
-  reused, compaction or not), with the run that made it, and each
-  observer's place (`marbles_observers`). Every store below records its
-  facts there through one `ChangeRecorder` per workspace, called by the
+  Other stores include `changes.ts`, a workspace's transactional delivery store:
+  persisted observers (`marbles_observers`) and JSON-shaped event delivery
+  records (`marbles_deliveries`), one per event holding `event`, `receivers`,
+  `accepted`, and per-observer delivery state. Every store below records its
+  events there through one `ChangeRecorder` per workspace, called by the
   store's `onCommit` hook on the transaction it is handed, so a change
-  and its facts commit together; the recorder notes the causing run when
-  the store is handed the write (`causing`), and wakes delivery in this
-  process. `tasks.ts` is a workspace's tasks: the package's
-  `SqliteTaskStore` scoped by the workspace id, and the records
-  (`DatabaseWorkspaceRecords`) that own the workspace's recorder and log.
+  and its delivery record commit together and wake delivery in this process.
+  `tasks.ts` is a workspace's tasks: the package's `SqliteTaskStore` scoped by
+  the workspace id, and the records (`DatabaseWorkspaceRecords`) that own the
+  workspace's recorder and delivery store.
   `sessions.ts` is a workspace's agent sessions the same
   way: the package's `SqliteSessionStore` scoped by the workspace id, whose
   `onCommit` hook raises each session's row in `marbles_session_revisions`
-  and records its facts,
+  and records its events,
   the listing usage recovery, `marbles sessions` and `status` read. A row
   exists only for a session record put; a commit that puts messages first
   reads, through a view of its own transaction, the session each leaves,

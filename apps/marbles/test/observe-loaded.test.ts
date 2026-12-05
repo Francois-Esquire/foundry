@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { asc } from "drizzle-orm";
 import { afterEach, expect, it } from "vitest";
 import { readDatabase } from "~/database/open";
-import { marblesChanges, marblesObservers } from "~/database/tables";
+import { marblesDeliveries, marblesObservers } from "~/database/tables";
 import { stateDatabase } from "~/layout";
 
 const SRC = resolve("src");
@@ -18,7 +18,7 @@ afterEach(async () => {
   );
 });
 
-it("delivers a loaded module's observers of every word the facts of a step's work, each with the run that made it, and names one by its export", async () => {
+it("delivers a loaded module's observers of every word the events of a step's work, each with the run that made it, and names one by its export", async () => {
   const root = await mkdtemp(join(tmpdir(), "marbles-observe-loaded-"));
   roots.push(root);
   const dir = join(root, "ws");
@@ -33,19 +33,19 @@ const log = (line) => {
   appendFileSync(${JSON.stringify(seen)}, line + "\\n");
   globalThis.observed?.();
 };
-export const runFacts = observe(workflow, async function runFacts(fact) {
-  const view = await run.get(fact.runId);
-  log("runs " + fact.type + " " + view?.name + " " + view?.status);
+export const runEvents = observe(workflow, async function runEvents(event) {
+  const view = await run.get(event.data.runId);
+  log("runs " + event.type + " " + view?.name + " " + view?.status + " " + event.scope);
 }, { types: ["run.completed"] });
-export const artifactFacts = observe(artifact, function artifactFacts(fact) {
-  log("artifacts " + fact.type);
+export const artifactEvents = observe(artifact, function artifactEvents(event) {
+  log("artifacts " + event.type + " " + event.scope);
 }, { types: ["artifact.created"] });
-export const taskFacts = observe(tasks, (fact) => {
-  log("tasks " + fact.type);
+export const taskEvents = observe(tasks, (event) => {
+  log("tasks " + event.type + " " + event.scope);
 });
-export const sandboxFacts = observe(sandbox, () => undefined, { name: "sandboxFacts" });
-export const workspaceFacts = observe(workspace, () => undefined, { name: "workspaceFacts" });
-export const sessionFacts = observe(agent, () => undefined, { name: "sessionFacts" });
+export const sandboxEvents = observe(sandbox, () => undefined, { name: "sandboxEvents" });
+export const workspaceEvents = observe(workspace, () => undefined, { name: "workspaceEvents" });
+export const sessionEvents = observe(agent, () => undefined, { name: "sessionEvents" });
 export const notes = artifact({ name: "notes", type: "text/markdown" });
 export const write = step("write").do(async () => {
   await tasks.create({ title: "from a step" });
@@ -74,7 +74,7 @@ await engine.start();
 const runId = await engine.execute(opened.catalog.definitions.get("write"), {});
 await allObserved;
 await engine.dispose();
-process.stdout.write(JSON.stringify({ runId }) + "\\n");
+process.stdout.write(JSON.stringify({ runId, scope: engine.workspaceId }) + "\\n");
 process.exit(0);
 `
   );
@@ -83,22 +83,17 @@ process.exit(0);
     encoding: "utf8",
     timeout: 60_000,
   });
-  const { runId } = JSON.parse(output.trim().split("\n").at(-1) ?? "{}");
+  const { scope } = JSON.parse(output.trim().split("\n").at(-1) ?? "{}");
 
   expect(readFileSync(seen, "utf8").trim().split("\n").sort()).toEqual([
-    "artifacts artifact.created",
-    "runs run.completed write complete",
-    "tasks tasks.changed",
+    `artifacts artifact.created ${scope}`,
+    `runs run.completed write complete ${scope}`,
+    `tasks tasks.changed ${scope}`,
   ]);
   const stored = await readDatabase(stateDatabase(state), async (database) => ({
-    changes: await database
-      .select({
-        runId: marblesChanges.runId,
-        source: marblesChanges.source,
-        type: marblesChanges.type,
-      })
-      .from(marblesChanges)
-      .orderBy(asc(marblesChanges.position)),
+    deliveries: await database
+      .select({ id: marblesDeliveries.id })
+      .from(marblesDeliveries),
     observers: await database
       .select({
         name: marblesObservers.name,
@@ -108,17 +103,12 @@ process.exit(0);
       .orderBy(asc(marblesObservers.name)),
   }));
   expect(stored?.observers).toEqual([
-    { name: "artifactFacts", source: "artifacts" },
-    { name: "runFacts", source: "runs" },
-    { name: "sandboxFacts", source: "sandboxes" },
-    { name: "sessionFacts", source: "sessions" },
-    { name: "taskFacts", source: "tasks" },
-    { name: "workspaceFacts", source: "workspaces" },
+    { name: "artifactEvents", source: "artifacts" },
+    { name: "runEvents", source: "runs" },
+    { name: "sandboxEvents", source: "sandboxes" },
+    { name: "sessionEvents", source: "sessions" },
+    { name: "taskEvents", source: "tasks" },
+    { name: "workspaceEvents", source: "workspaces" },
   ]);
-  const made = (from: string, type: string) =>
-    stored?.changes.find(
-      (change) => change.source === from && change.type === type
-    );
-  expect(made("tasks", "tasks.changed")?.runId).toBe(runId);
-  expect(made("artifacts", "artifact.created")?.runId).toBe(runId);
+  expect(stored?.deliveries).toEqual([]);
 }, 120_000);

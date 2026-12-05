@@ -2,7 +2,7 @@ import type { TaskEvent, TaskStore } from "@foundry/tasks";
 import { Tasks } from "@foundry/tasks";
 import { MemoryTaskStore } from "@foundry/tasks/store/memory";
 import { hostTaskStore } from "~/authoring/runtime";
-import type { Observable } from "~/lib/events/source";
+import type { DomainEvent, Observable } from "~/lib/events/source";
 import { observable, TASKS } from "~/lib/events/source";
 
 interface TasksState {
@@ -58,4 +58,7 @@ const calling = new Proxy(new Tasks({ store: tasksState().unhosted }), {
   },
 });
 
-export const tasks: Tasks & Observable<TaskEvent> = observable(calling, TASKS);
+export const tasks: Tasks & Observable<DomainEvent<TaskEvent>> = observable(
+  calling,
+  TASKS
+);

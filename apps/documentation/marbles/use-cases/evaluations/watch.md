@@ -8,16 +8,17 @@ replace `.foundry/marbles/skill-evals.ts` with this module. It watches the skill
 file and launches the named evaluation step when its contents change.
 
 ```ts
-import { monitor } from "@foundry.sh/marbles";
+import { feed, monitor } from "@foundry.sh/marbles";
 import { evaluateSkill } from "./_eval/evaluate";
 
-monitor("skills/review/SKILL.md")
+export { evaluateSkill };
+
+export const skillWatch = monitor("skills/review/SKILL.md")
+  .name("skill-watch")
   .every("1m")
-  .do(({ files, report }) => {
+  .do(({ files }) => {
     if (files?.removed.length) {
-      report.milestone({
-        title: "Review skill removed; evaluation needs a skill.",
-      });
+      feed.log.warn("Review skill removed; evaluation needs a skill.");
       return;
     }
     return evaluateSkill({}, { variant: "candidate", provider: "codex" });
@@ -25,9 +26,9 @@ monitor("skills/review/SKILL.md")
 ```
 
 The handler returns a childless lock of a named step. A bare definition would
-not launch anything. Run `marbles list`, inspect the monitor with
-`marbles run <monitor-key>`, then keep `marbles` or `marbles </dev/null`
-running to poll continuously. The first observation includes an existing file,
+not launch anything. Run `marbles list`, test the monitor with
+`marbles trigger skill-watch`, then run `marbles start` (or open `marbles`) to
+poll continuously. The first observation includes an existing file,
 so it can launch the first check without an edit.
 Each launch makes two model calls. Choose the polling cadence with that
 usage in mind.
@@ -48,7 +49,7 @@ modules themselves starts the Marbles process's next engine generation on its ow
 ## Add recurrence deliberately
 
 A scheduled trial can catch provider changes even when files stay the same.
-Add `schedule(evaluateSkill({}, { variant: "candidate", provider: "codex" })).every("1d")`
+Export `export const dailyEval = schedule(evaluateSkill({}, { variant: "candidate", provider: "codex" })).every("1d")`
 to the module and import `schedule` when that recurring cost is useful. Rerun
 the baseline under the same conditions before attributing a score change to
 the skill.
@@ -57,7 +58,7 @@ Cap cases, per-step timeout, and improvement attempts. A monitor's polling
 interval does not limit all manually or independently launched trials. Use
 one dispatch path or coordinate claims before adding several producers.
 Pending launches can be redelivered; a failed trial is not automatically
-relaunched just because its files are unchanged. See [trigger delivery](/marbles/concepts/monitoring-and-scheduling#launch-work-from-a-change).
+relaunched just because its files are unchanged. See [Monitors](/marbles/core/triggers/monitors#launch-work-from-a-change).
 
 This loop reports evidence. It does not rewrite the watched skill or adopt
 an improvement automatically. Feed its failures into the

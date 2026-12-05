@@ -22,19 +22,28 @@ unresolved flow.
 
 ## Make a local prototype
 
-The existing `prototype` step can draft self-contained HTML and CSS from a
-brief. This complete module registers it:
+Save this step as `.foundry/marbles/wireframe.ts` to draft self-contained HTML
+and CSS from a brief:
 
 ```ts
-import { prototype } from "@foundry.sh/marbles/prebuilt";
+import { agent, step } from "@foundry.sh/marbles";
+import { z } from "zod";
 
-prototype({ name: "design-wireframe" });
+export const prototyper = agent({
+  name: "design-prototyper",
+  prompt:
+    "Draft a self-contained HTML and CSS wireframe from the brief. Include empty and loading states and explain the information order. Do not edit files.",
+});
+
+export const wireframe = step("design-wireframe")
+  .input(z.object({ brief: z.string() }))
+  .do(async ({ brief }) => (await prototyper.generate(brief)).text);
 ```
 
-Save it as `.foundry/marbles/wireframe.ts`, then run:
+Run it with:
 
 ```sh
-marbles run design-wireframe --input '{"brief":"Wireframe a support queue for an on-call engineer. Show ownership, severity, and time waiting. Include empty and loading states. Keep the current product navigation. Explain the information order."}'
+marbles trigger design-wireframe --input '{"brief":"Wireframe a support queue for an on-call engineer. Show ownership, severity, and time waiting. Include empty and loading states. Keep the current product navigation. Explain the information order."}'
 ```
 
 The step requires an authenticated CLI provider. Its result is text; it does

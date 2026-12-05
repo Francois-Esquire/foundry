@@ -184,27 +184,27 @@ export default defineConfig({
     },
     {
       from: "/marbles/foundation/composition",
-      to: "/marbles/concepts/steps-and-workflows",
+      to: "/marbles/core/workflows",
     },
     {
       from: "/marbles/foundation/contexts",
-      to: "/marbles/concepts/steps-and-workflows#contexts",
+      to: "/marbles/core/runtime",
     },
     {
       from: "/marbles/foundation/agents-and-sessions",
-      to: "/marbles/concepts/agents-and-sessions",
+      to: "/marbles/core/agents",
     },
     {
       from: "/marbles/foundation/usage",
-      to: "/marbles/concepts/usage",
+      to: "/marbles/core/agents/models-and-usage",
     },
     {
       from: "/marbles/foundation/workspaces-and-sandboxes",
-      to: "/marbles/concepts/workspaces-and-artifacts",
+      to: "/marbles/core/environments",
     },
     {
       from: "/marbles/foundation/artifacts-and-results",
-      to: "/marbles/concepts/workspaces-and-artifacts#artifacts-and-the-feed",
+      to: "/marbles/core/artifacts",
     },
     {
       from: "/marbles/foundation/durability",
@@ -212,15 +212,19 @@ export default defineConfig({
     },
     {
       from: "/marbles/foundation/triggers",
-      to: "/marbles/concepts/monitoring-and-scheduling",
+      to: "/marbles/core/triggers",
     },
     {
       from: "/marbles/foundation/execution-and-state",
-      to: "/marbles/concepts/durability#local-execution-and-state",
+      to: "/marbles/reference/operations/state",
     },
     {
       from: "/marbles/foundation/primitives",
-      to: "/marbles/concepts/primitives",
+      to: "/marbles/reference/embedding/libraries",
+    },
+    {
+      from: "/marbles/concepts/primitives",
+      to: "/marbles/reference/embedding/libraries",
     },
     {
       from: "/marbles/concepts/automation-as-code",
@@ -228,15 +232,39 @@ export default defineConfig({
     },
     {
       from: "/marbles/concepts/composition",
-      to: "/marbles/concepts/steps-and-workflows",
+      to: "/marbles/core/workflows",
+    },
+    {
+      from: "/marbles/concepts/steps-and-workflows",
+      to: "/marbles/core/workflows",
+    },
+    {
+      from: "/marbles/concepts/agents-and-sessions",
+      to: "/marbles/core/agents",
+    },
+    {
+      from: "/marbles/concepts/usage",
+      to: "/marbles/core/agents/models-and-usage",
+    },
+    {
+      from: "/marbles/concepts/tasks-and-observability",
+      to: "/marbles/core/tasks",
+    },
+    {
+      from: "/marbles/concepts/monitoring-and-scheduling",
+      to: "/marbles/core/triggers",
     },
     {
       from: "/marbles/concepts/schedules-and-monitors",
-      to: "/marbles/concepts/monitoring-and-scheduling",
+      to: "/marbles/core/triggers",
+    },
+    {
+      from: "/marbles/concepts/workspaces-and-artifacts",
+      to: "/marbles/core/environments",
     },
     {
       from: "/marbles/concepts/execution-and-state",
-      to: "/marbles/concepts/durability#local-execution-and-state",
+      to: "/marbles/reference/operations/state",
     },
     {
       from: "/marbles/guides/software-factory",
@@ -244,11 +272,59 @@ export default defineConfig({
     },
     {
       from: "/marbles/reference/configuration",
-      to: "/marbles/reference/project",
+      to: "/marbles/core/configuration",
     },
     {
       from: "/marbles/safety-and-limits",
-      to: "/marbles/reference/safety",
+      to: "/marbles/reference/operations/safety",
+    },
+    {
+      from: "/marbles/library",
+      to: "/marbles/reference/embedding",
+    },
+    {
+      from: "/marbles/library/one-workflow-three-ways",
+      to: "/marbles/reference/embedding/one-workflow-three-ways",
+    },
+    {
+      from: "/marbles/library/host-a-workspace",
+      to: "/marbles/reference/embedding/engine",
+    },
+    {
+      from: "/marbles/roadmap",
+      to: "/marbles/reference/roadmap",
+    },
+    {
+      from: "/marbles/roadmap/deployment",
+      to: "/marbles/reference/roadmap/deployment",
+    },
+    {
+      from: "/marbles/reference/engine",
+      to: "/marbles/reference/embedding/engine",
+    },
+    {
+      from: "/marbles/reference/project",
+      to: "/marbles/reference/operations/project",
+    },
+    {
+      from: "/marbles/reference/state",
+      to: "/marbles/reference/operations/state",
+    },
+    {
+      from: "/marbles/reference/safety",
+      to: "/marbles/reference/operations/safety",
+    },
+    {
+      from: "/marbles/reference/agent-sessions",
+      to: "/marbles/reference/operations/agent-sessions",
+    },
+    {
+      from: "/marbles/reference/remote",
+      to: "/marbles/reference/operations/remote",
+    },
+    {
+      from: "/marbles/reference/troubleshooting",
+      to: "/marbles/reference/operations/troubleshooting",
     },
     {
       from: "/marbles/recipes",

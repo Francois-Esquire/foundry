@@ -1,139 +1,120 @@
 ---
-title: The outer loop
-description: Give a script a backlog and a dispatcher with tasks, observe, and .enqueue().
+title: Make it automatic
+description: Fire automations on a clock or file change, then connect tasks and observe so work dispatches itself.
+sidebar:
+  label: Make it automatic
 ---
 
-The [first ritual](/marbles/get-started/quickstart) runs when you type
-`marbles run`. An outer loop runs it when work appears: a task lands in the
-backlog, an observer notices, and the observer enqueues a run without
-waiting for it. A second observer watches runs and flags the ones that fail.
+Running `marbles trigger` by hand is useful, but the point of scripting a
+ritual is letting something else start it. Start with a direct `schedule` or
+`monitor`, then add a `tasks` backlog when work needs dependencies, retries
+across runs, or multiple producers.
 
-This example needs no agent account. It uses `zod` and features from the
-current source checkout (`.enqueue()` with a key, and `runs`); see
-[installation](/marbles/get-started/installation#install-the-package). Use a
-scratch project so its tasks do not mix with another workspace's.
+## Start with a schedule or monitor
+
+Export a `schedule` or `monitor` from any file in `.foundry/marbles/`:
+
+```ts
+import { monitor, schedule } from "@foundry.sh/marbles";
+import { prePush } from "./pre-push";
+
+export const nightlyCheck = schedule(prePush).at({ hour: 2 });
+
+export const sourceWatch = monitor("src/**/*.ts")
+  .name("source")
+  .every("10m")
+  .do(({ files }) => {
+    if (files?.modified.length) {
+      return prePush();
+    }
+  });
+```
+
+Start the background daemon with `marbles start`. Schedules tick on their clock
+and monitors poll on their cadence even after you close your terminal. Test the
+monitor immediately with `marbles trigger source`, and stop the daemon anytime
+with `marbles stop`.
 
 ## Write the loop
 
-Save this complete module as `.foundry/marbles/outer-loop.ts`:
+Direct triggers work well for standalone checks. When work comes from several
+places (you, a monitor, a schedule, or an MCP client) or needs dependency
+ordering, put `tasks` and `observe` in the middle.
+
+Save this complete module in a scratch project as
+`.foundry/marbles/outer-loop.ts` (it needs no model account):
 
 <include>./_example/outer-loop.ts</include>
 
-The module has four parts:
+Four pieces make the loop work:
 
-- **`check-task`** is an ordinary step. It runs the tests, writes the exit
-  code onto the task's metadata, and completes the task. Its input is the
-  task id, so every run says which task it belongs to.
-- **`claim`** moves a task from `open` to `active` in one atomic change.
-  `requireReady: true` refuses a task whose dependencies are not settled,
-  and `expectedRevision` refuses a task that changed since it was read. A
-  refused claim means another pass, another writer, or the run itself got
-  there first.
-- **`dispatchChecks`** runs after every committed task change. It asks
-  `tasks.ready()` for open, unblocked tasks tagged `checks`. For each one it
-  calls `checkTask.enqueue(...)` with a key, then claims the task.
-  `.enqueue()` resolves as soon as the run is admitted, with `{ id, result }`,
-  so the observer returns without waiting for the tests.
-- **`flagFailures`** observes runs and receives only `run.failed` and
-  `run.cancelled` facts. It reads the run with `runs.get(runId)`, takes the
-  task id from the run's input, counts the attempt, and retags the task
-  `needs-owner` with the error.
+- `check-task` runs tests with `run.exec`, records the exit code on task
+  metadata, and completes the task. Taking `task` in its input links every run
+  to the task it served.
+- `claim` moves a task from `open` to `active` atomically. `requireReady: true`
+  refuses tasks with unfinished dependencies, and `expectedRevision` rejects
+  stale reads.
+- `dispatchChecks` observes `tasks`. After every committed task change, it
+  queries `tasks.ready()` for unblocked tasks tagged `checks`, calls
+  `run.enqueue(...)` with a deduplication key, and claims each task.
+- `flagFailures` observes `run` for `run.failed` and `run.cancelled` events,
+  reads the run with `run.get(event.data.runId)`, increments `attempt`, and
+  retags the task `needs-owner`.
 
-The dispatcher queries `ready()` on every change instead of looking for one
-task's tag being added. A task that depends on another becomes ready when
-that other task completes, and that completion is the change that wakes the
-observer.
+Because `dispatchChecks` queries `tasks.ready()` on every change, tasks with
+`dependsOn` edges created in code (`tasks.create({ dependsOn: [first.id], ... })`)
+automatically unlock and dispatch the moment their prerequisite completes.
 
 ## Run it
 
-Attach the workspace to the Marbles process, then add two tasks, the second
-depending on the first:
+Start the daemon and queue two tasks from the CLI:
 
 ```sh
-marbles daemon attach
+marbles start
 marbles tasks create "Check the release branch" --tag checks --json
-marbles tasks create "Check after the first" --tag checks --depends-on <id from the first>
+marbles tasks create "Check docs links" --tag checks --json
 ```
 
-A few seconds later, list them:
+A few seconds later, inspect the tasks and runs:
 
 ```sh
 marbles tasks list --json
+marbles runs
 ```
 
-Both tasks end `completed` with `"exitCode"` in their metadata, and the
-second ran only after the first finished. `marbles runs` shows two
-`check-task` runs, and `marbles status` shows both observers `caught up`.
-Stop the process with `marbles daemon stop` when you are done.
-
-## How delivery behaves
-
-Observers receive each change at least once, in commit order, starting
-from their first start. A handler that throws keeps its place and gets the
-same fact again after a backoff, so write handlers that are safe to repeat.
-
-The key makes the enqueue safe to repeat. `check-task:<task id>:attempt-0`
-names one run of `check-task`. If the handler throws after enqueuing, the
-redelivered change enqueues with the same key and gets that run back, so
-the tests run once.
-
-The dispatcher enqueues first and claims second, so a task is never left
-`active` without a run. If the enqueue throws, nothing is claimed, and the
-next delivery tries again. Once the claim lands, the task drops out of
-`ready()` and later passes skip it.
-
-A key matches its run whatever became of it. If the key never changed, a
-reopened task would get its old failed run back and nothing would check
-it. So `flagFailures` adds one to the task's `attempt` when a check fails
-or is cancelled, and the next enqueue uses a new key. Once you have fixed
-the cause, put the task back:
+Both tasks finish `completed` with `exitCode` in metadata. If a check run
+fails or is cancelled, `flagFailures` bumps `attempt` and retags it
+`needs-owner`. After fixing the cause, reopen it with:
 
 ```sh
-marbles tasks update <id> --tag checks
-marbles tasks reopen <id>
+marbles tasks update <id> --status open --tag checks
 ```
 
-The reopened task is ready, the dispatcher enqueues
-`check-task:<task id>:attempt-1`, and the check runs again.
+The observer sees the reopened task and enqueues `attempt-1` with a fresh
+deduplication key. Stop the daemon with `marbles stop` when done.
 
-A run can also end without either fact, such as one marked `interrupted`
-after the Marbles process stopped mid-body. Before you reopen its task,
-set `attempt` one higher yourself, adding `--metadata '{"attempt":1}'` to
-the update for a task still on its first attempt.
+For the full rules behind keyed `run.enqueue`, observer delivery and retries,
+and task claims, see [Continuous loops](/marbles/concepts/continuous-loops)
+and [Tasks](/marbles/core/tasks).
 
-The observer's own writes are changes too. They arrive on the next pass,
-where the claimed tasks are no longer ready, so the loop settles.
+## Feed the loop from triggers
 
-An observer is known by its name, here the function name. Editing the
-handler keeps its place. Renaming it starts a new observer from that
-moment. [Tasks and observability](/marbles/concepts/tasks-and-observability)
-covers the delivery rules and the event sources.
-
-## Feed the loop
-
-Anything that creates a task feeds the loop: you at the command line, an
-MCP client with the task tools, a schedule, or a monitor. Add this to the
-module to queue a check every night and whenever source files change:
+Any schedule or monitor can drop work into `tasks`:
 
 ```ts
-const nightly = step("nightly-checks").do(async () => {
-  const task = await tasks.create({ tags: ["checks"], title: "Nightly checks" });
-  return { task: task.id };
-});
-schedule(nightly).at({ hour: 2 });
+import { monitor, schedule, tasks } from "@foundry.sh/marbles";
 
-monitor("src/**/*.ts")
-  .name("source")
+export const nightly = schedule("nightly-checks")
+  .at({ hour: 2 })
+  .do(async () => {
+    await tasks.create({ tags: ["checks"], title: "Nightly checks" });
+  });
+
+export const onSourceEdit = monitor("src/**/*.ts")
+  .name("source-checks")
   .do(async () => {
     await tasks.create({ tags: ["checks"], title: "Source changed" });
   });
 ```
 
-Import `schedule` and `monitor` alongside the others. The monitor polls
-every minute and reports existing files as added on its first poll, so it
-queues one task when it starts. [Monitoring and
-scheduling](/marbles/concepts/monitoring-and-scheduling) covers cadence,
-keys, and HTTP sources.
-
-Next, [the Marbles UI](/marbles/get-started/marbles-ui) shows where runs,
-questions, tasks, triggers, and observers appear while the loop runs.
+Next: [Call from your coding agent](/marbles/get-started/mcp-shortcuts).

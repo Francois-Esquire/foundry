@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { DatabaseActivityStore } from "~/database/activities";
 import { initializeDatabase } from "~/database/open";
 import { marblesMonitorStates } from "~/database/tables";
 import { stateDatabase } from "~/layout";
@@ -53,10 +54,81 @@ describe("other workspaces on the dashboard", () => {
         pending: { input: null, workflow: "refresh" },
         scope: "ws2",
       });
+      const ws2Activities = new DatabaseActivityStore({
+        database,
+        scope: "ws2",
+      });
+      await ws2Activities.put("act-task", {
+        event: {
+          actions: ["stop"],
+          agentId: "writer",
+          command: "bun run build",
+          harness: "claude-code",
+          id: "act-task",
+          kind: "task",
+          lifetime: "session",
+          revision: 1,
+          sessionId: "session-2",
+          startedAt: 1_700_000_000_000,
+          status: "running",
+          stop: { available: true },
+          title: "Build docs",
+        },
+        source: { definition: "guides", path: ["guides"], runId: "rn-newer" },
+      });
+      await ws2Activities.put("act-schedule", {
+        event: {
+          actions: [],
+          agentId: "writer",
+          harness: "claude-code",
+          id: "act-schedule",
+          kind: "schedule",
+          lifetime: "sandbox",
+          prompt: "Check docs drift",
+          revision: 1,
+          schedule: "*/15 * * * *",
+          sessionId: "session-2",
+          status: "waiting",
+          stop: {
+            available: false,
+            reason:
+              "Claude Code native schedules cannot be stopped from Marbles.",
+          },
+          title: "Docs drift check",
+        },
+        source: { definition: "guides", path: ["guides"], runId: "rn-newer" },
+      });
       const read = otherWorkspaces({ database, state, workspace: "ws1" });
       const { runs, triggers } = await read(Date.now());
       expect(runs.map((run) => run.id)).toEqual(["rn-newer", "rn-two"]);
       expect(runs[0]).toMatchObject({
+        activities: expect.arrayContaining([
+          expect.objectContaining({
+            actions: [],
+            command: "bun run build",
+            id: "act-task",
+            startedAt: 1_700_000_000_000,
+            status: "running",
+            stop: {
+              available: false,
+              reason: "Switch to this workspace to control its activities.",
+            },
+            title: "Build docs",
+          }),
+          expect.objectContaining({
+            actions: [],
+            id: "act-schedule",
+            prompt: "Check docs drift",
+            schedule: "*/15 * * * *",
+            status: "waiting",
+            stop: {
+              available: false,
+              reason:
+                "Claude Code native schedules cannot be stopped from Marbles.",
+            },
+            title: "Docs drift check",
+          }),
+        ]),
         definitionId: "guides",
         name: "guides · two",
         workspace: { id: "ws2", name: "two" },

@@ -19,7 +19,7 @@ import { DatabaseWorkspaceRecords } from "~/database/tasks";
 import { DatabaseTriggerStore } from "~/database/triggers";
 import type { StoreDatabase } from "~/database/types";
 import { DatabaseUsageStore } from "~/database/usage";
-import type { Fact } from "~/lib/events/source";
+import type { RawEvent } from "~/lib/events/source";
 import {
   ARTIFACTS,
   SANDBOXES,
@@ -48,37 +48,31 @@ export function workspaceStores(
     (source: string) =>
     (
       transaction: Parameters<ChangeRecorder["record"]>[0],
-      write: { readonly events?: readonly Fact[] }
+      write: { readonly events?: readonly RawEvent[] }
     ) =>
       changes.record(transaction, source, write.events);
   return {
     artifacts: surfacingBusy(
-      changes.causing(
-        new SqliteArtifactStore({
-          database,
-          onCommit: recorded(ARTIFACTS_KEY),
-          scope,
-        })
-      )
+      new SqliteArtifactStore({
+        database,
+        onCommit: recorded(ARTIFACTS_KEY),
+        scope,
+      })
     ),
     containers: surfacingBusy(
-      changes.causing(
-        new SqliteContainerStore({
-          database,
-          onCommit: recorded(SANDBOXES_KEY),
-          scope,
-          ...(location === undefined ? {} : { location }),
-        })
-      )
+      new SqliteContainerStore({
+        database,
+        onCommit: recorded(SANDBOXES_KEY),
+        scope,
+        ...(location === undefined ? {} : { location }),
+      })
     ),
     workspaces: surfacingBusy(
-      changes.causing(
-        new SqliteWorkspaceStore({
-          database,
-          onCommit: recorded(WORKSPACES_KEY),
-          scope,
-        })
-      )
+      new SqliteWorkspaceStore({
+        database,
+        onCommit: recorded(WORKSPACES_KEY),
+        scope,
+      })
     ),
   };
 }
