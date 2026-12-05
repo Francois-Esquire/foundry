@@ -1,13 +1,11 @@
 import {
-  type CommandState,
+  type CommandStore,
   type CommandSubmitRequest,
-  type CompanionCreationState,
   createCommandStore,
-  type ProposalBaseSnapshot,
+  isActiveCommandStatus,
 } from "@foundry/agentic-kit/command";
 import { createArtifactEntryClient } from "@foundry/agentic-kit/draft";
 import type { ModuleGatewayClient } from "@foundry/agentic-kit/view";
-import { useSyncExternalStore } from "react";
 import type {
   AcceptChangesResult,
   DocumentEditorSession,
@@ -23,36 +21,16 @@ import {
   type DocumentCommandScope,
 } from "./prompts";
 
-export interface DocumentCommandSnapshot
-  extends CommandState<DocumentProposal> {
-  readonly acceptError: string | null;
-  readonly activeMode: "inline" | "sweeping" | null;
-  readonly selectedChangeCount: number;
-}
-
 export interface DocumentCommands {
   acceptSelected(): Promise<AcceptChangesResult>;
-  cancel(): Promise<void>;
-  createCompanion(index: number): Promise<CompanionCreationState | null>;
-  discard(): void;
-  dispose(): void;
-  getSnapshot(): DocumentCommandSnapshot;
-  isBusyOrUndecided(): boolean;
-  markStale(reason?: string): void;
-  markStaleIfChanged(current: ProposalBaseSnapshot): void;
   rerun(): Promise<void>;
-  retry(): Promise<void>;
-  setPlaneOpen(open: boolean): void;
+  readonly store: CommandStore<DocumentProposal>;
   submit(
     prompt: string,
     options?: { readonly scope?: DocumentCommandScope }
   ): Promise<void>;
-  subscribe(listener: () => void): () => void;
   toggleChange(id: string): void;
-  updateCompanionName(index: number, name: string): void;
 }
-
-const ACTIVE_STATUSES = new Set(["starting", "running", "cancelling"]);
 
 export function createDocumentCommands(options: {
   readonly gateway: ModuleGatewayClient;
@@ -64,41 +42,10 @@ export function createDocumentCommands(options: {
     gateway,
   });
 
-  const listeners = new Set<() => void>();
-  let acceptError: string | null = null;
-  let activeRunMode: "inline" | "sweeping" | null = null;
   let lastSubmission: {
     readonly prompt: string;
     readonly scope?: DocumentCommandScope;
   } | null = null;
-
-  function computeSnapshot(): DocumentCommandSnapshot {
-    const raw = store.getSnapshot();
-    const selectedChangeCount = raw.proposal
-      ? raw.proposal.changes.filter((change) => change.selected).length
-      : 0;
-    return {
-      ...raw,
-      acceptError,
-      activeMode:
-        raw.status === "idle" ? null : (raw.proposal?.mode ?? activeRunMode),
-      selectedChangeCount,
-    };
-  }
-
-  let snapshot = computeSnapshot();
-
-  function notify(): void {
-    snapshot = computeSnapshot();
-    for (const listener of listeners) {
-      listener();
-    }
-  }
-
-  store.subscribe(() => {
-    acceptError = null;
-    notify();
-  });
 
   function buildSubmitRequest(
     prompt: string,
@@ -130,7 +77,6 @@ export function createDocumentCommands(options: {
     if (!base) {
       return null;
     }
-    activeRunMode = builtPrompt.kind;
 
     if (builtPrompt.kind === "inline") {
       return {
@@ -180,14 +126,13 @@ export function createDocumentCommands(options: {
     prompt: string,
     submitOptions?: { readonly scope?: DocumentCommandScope }
   ): Promise<void> {
-    if (ACTIVE_STATUSES.has(store.getSnapshot().status)) {
+    if (isActiveCommandStatus(store.getSnapshot().status)) {
       return;
     }
     if (!session.getSnapshot().draft) {
       return;
     }
     lastSubmission = { prompt, scope: submitOptions?.scope };
-    acceptError = null;
 
     let request: CommandSubmitRequest<DocumentProposal> | null;
     try {
@@ -215,15 +160,10 @@ export function createDocumentCommands(options: {
             ? (current.error?.message ??
               "Draft changed since this proposal was generated")
             : "No proposal is ready to accept";
-        acceptError = reason;
-        notify();
         return { ok: false, reason };
       }
       if (!current.proposal.changes.some((change) => change.selected)) {
-        const reason = "Select at least one change to accept";
-        acceptError = reason;
-        notify();
-        return { ok: false, reason };
+        return { ok: false, reason: "Select at least one change to accept" };
       }
 
       let failureReason: string | null = null;
@@ -239,45 +179,19 @@ export function createDocumentCommands(options: {
           failureReason ??
           store.getSnapshot().error?.message ??
           "Could not accept proposed edits";
-        acceptError = reason;
-        notify();
         return { ok: false, reason };
-      }
-      if (acceptError !== null) {
-        acceptError = null;
-        notify();
       }
       return { ok: true };
     },
-    cancel: () => store.cancel(),
-    createCompanion: (index) => store.createCompanion(index),
-    discard() {
-      acceptError = null;
-      lastSubmission = null;
-      store.discard();
-    },
-    dispose: () => store.dispose(),
-    getSnapshot: () => snapshot,
-    isBusyOrUndecided: () => store.isBusyOrUndecided(),
-    markStale: (reason) => store.markStale(reason),
-    markStaleIfChanged: (current) => store.markStaleIfChanged(current),
     async rerun() {
-      if (!lastSubmission) {
+      if (!lastSubmission || store.getSnapshot().status === "idle") {
         return;
       }
       const { prompt, scope } = lastSubmission;
-      acceptError = null;
       await store.rerun(() => buildSubmitRequest(prompt, scope));
     },
-    retry: () => store.retry(),
-    setPlaneOpen: (open) => store.setPlaneOpen(open),
+    store,
     submit,
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
     toggleChange(id) {
       store.updateProposal((proposal) => {
         if (!proposal.changes.some((change) => change.id === id)) {
@@ -293,14 +207,5 @@ export function createDocumentCommands(options: {
         };
       });
     },
-    updateCompanionName(index, name) {
-      store.updateCompanion(index, { name });
-    },
   };
-}
-
-export function useDocumentCommands(
-  commands: DocumentCommands
-): DocumentCommandSnapshot {
-  return useSyncExternalStore(commands.subscribe, commands.getSnapshot);
 }

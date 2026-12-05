@@ -63,6 +63,16 @@ export function buildSweepingProposalResult(params: {
 }): CommandBuildResult<DocumentProposal> {
   const { base, baseText, rawText, truncatedToOutline } = params;
   const parsed = parseEditScript(rawText, documentEditOpSchema);
+  if (parsed.kind === "invalid-fence") {
+    return {
+      code: "invalid-proposal",
+      kind: "failed",
+      message:
+        parsed.rejectedLines[0]?.reason ??
+        "Model returned a malformed fenced JSON edit block",
+      rejectedLines: parsed.rejectedLines,
+    };
+  }
   const resolved = resolveDocumentChanges(baseText, parsed.edits);
   const semanticRejections: RejectedScriptLine[] = resolved.errors.map(
     (reason, idx) => ({

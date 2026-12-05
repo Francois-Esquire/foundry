@@ -1,11 +1,13 @@
+import type { CommandState } from "@foundry/agentic-kit/command";
 import { useCallback } from "react";
 import type { DocumentChange } from "../document/change";
 import { diffLines, diffStats } from "../document/diff";
-import type { DocumentCommandSnapshot } from "./document-commands";
+import type { DocumentProposal } from "./build-proposal";
 
 export interface DocumentProposalViewProps {
+  readonly acceptError?: string | null;
   readonly onToggleChange: (id: string) => void;
-  readonly state: DocumentCommandSnapshot;
+  readonly state: CommandState<DocumentProposal>;
 }
 
 const DIFF_SIGN = {
@@ -61,12 +63,13 @@ function ChangeDiffCard({
 }
 
 export function DocumentProposalView({
+  acceptError = null,
   onToggleChange,
   state,
 }: DocumentProposalViewProps) {
   if (
     (state.status === "running" || state.status === "starting") &&
-    state.activeMode === "inline" &&
+    state.transport === "inline" &&
     state.streamText.trim().length > 0
   ) {
     return (
@@ -116,9 +119,9 @@ export function DocumentProposalView({
         </p>
       ) : null}
 
-      {state.acceptError && state.acceptError !== state.error?.message ? (
+      {acceptError && acceptError !== state.error?.message ? (
         <p className="doc-proposal-notice doc-proposal-error" role="alert">
-          {state.acceptError}
+          {acceptError}
         </p>
       ) : null}
 

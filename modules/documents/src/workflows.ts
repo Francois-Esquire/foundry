@@ -78,37 +78,47 @@ function show(run: Execution): void {
   }
 }
 
+async function followOnce(
+  execution: string
+): Promise<"done" | "reconnect" | "unwatched"> {
+  let heard = false;
+  try {
+    const response = await fetch(
+      `/_module/execution/watch?${new URLSearchParams({ execution })}`,
+      { headers: { accept: "text/event-stream" } }
+    );
+    for await (const frame of serverSentEvents<Execution>(response)) {
+      if (frame.kind === "gateway-error") {
+        document.body.dataset.status = "unwatched";
+        report("This app can no longer follow the workflow", frame.code);
+        return "done";
+      }
+      if (frame.kind !== "gateway-event") {
+        continue;
+      }
+      const run = frame.event;
+      heard = true;
+      if (current !== execution) {
+        return "done";
+      }
+      show(run);
+      if (SETTLED.has(run.status)) {
+        return "done";
+      }
+    }
+  } catch {
+    return heard ? "reconnect" : "unwatched";
+  }
+  return heard ? "reconnect" : "unwatched";
+}
+
 async function follow(execution: string): Promise<void> {
   for (;;) {
-    let heard = false;
-    try {
-      const response = await fetch(
-        `/_module/execution/watch?${new URLSearchParams({ execution })}`,
-        { headers: { accept: "text/event-stream" } }
-      );
-      for await (const frame of serverSentEvents<Execution>(response)) {
-        if (frame.kind === "gateway-error") {
-          document.body.dataset.status = "unwatched";
-          report("This app can no longer follow the workflow", frame.code);
-          return;
-        }
-        if (frame.kind !== "gateway-event") {
-          continue;
-        }
-        const run = frame.event;
-        heard = true;
-        if (current !== execution) {
-          return;
-        }
-        show(run);
-        if (SETTLED.has(run.status)) {
-          return;
-        }
-      }
-    } catch {
-      // Reconnect below.
+    const outcome = await followOnce(execution);
+    if (outcome === "done") {
+      return;
     }
-    if (!heard) {
+    if (outcome === "unwatched") {
       document.body.dataset.status = "unwatched";
       report("This app can no longer follow the workflow");
       return;

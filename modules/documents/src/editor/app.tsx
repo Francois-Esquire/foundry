@@ -1,3 +1,4 @@
+import { useCommandStore } from "@foundry/agentic-kit/command";
 import type { ArtifactListItem } from "@foundry/agentic-kit/draft";
 import {
   AgenticPlane,
@@ -18,10 +19,7 @@ import {
   useMemo,
   useState,
 } from "react";
-import {
-  createDocumentCommands,
-  useDocumentCommands,
-} from "../agentic/document-commands";
+import { createDocumentCommands } from "../agentic/document-commands";
 import type { DocumentCommandScope } from "../agentic/prompts";
 import { DocumentProposalView } from "../agentic/proposal-view";
 import { DocumentBanners, DocumentHeader } from "./banners";
@@ -76,10 +74,11 @@ export function DocumentsApp({
     const editorSession = createDocumentEditorSession({
       gateway,
       initialBinding,
-      isCommandActiveOrProposed: () => commandApi?.isBusyOrUndecided() ?? false,
-      onBaseChanged: (snap) => commandApi?.markStaleIfChanged(snap),
+      isCommandActiveOrProposed: () =>
+        commandApi?.store.isBusyOrUndecided() ?? false,
+      onBaseChanged: (snap) => commandApi?.store.markStaleIfChanged(snap),
       onBindingChanged,
-      onExternalChange: (reason) => commandApi?.markStale(reason),
+      onExternalChange: (reason) => commandApi?.store.markStale(reason),
       reconnectDelay,
     });
     commandApi = createDocumentCommands({ gateway, session: editorSession });
@@ -87,9 +86,9 @@ export function DocumentsApp({
   });
 
   const doc = useDocumentSession(session);
-  const cmd = useDocumentCommands(commands);
+  const cmd = useCommandStore(commands.store);
   const theme = useTheme(gateway);
-  const isDirty = doc.dirty || commands.isBusyOrUndecided();
+  const isDirty = doc.dirty || commands.store.isBusyOrUndecided();
   const { waitingCapabilities } = useEditorState(isDirty, {
     binding: doc.binding,
   });
@@ -97,6 +96,7 @@ export function DocumentsApp({
   const [scopeOverride, setScopeOverride] = useState<"auto" | "document">(
     "auto"
   );
+  const [acceptError, setAcceptError] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [copyOpen, setCopyOpen] = useState(false);
   const [copyName, setCopyName] = useState("");
@@ -104,12 +104,20 @@ export function DocumentsApp({
   useEffect(() => {
     session.open(initialBinding);
     return () => {
-      commands.dispose();
+      commands.store.dispose();
       session.dispose();
     };
   }, [commands, initialBinding, session]);
 
+  useEffect(() => {
+    setAcceptError(null);
+  }, [cmd.proposal, cmd.status]);
+
   useBodyDatasetSync(doc, isDirty);
+
+  const selectedChangeCount = cmd.proposal
+    ? cmd.proposal.changes.filter((change) => change.selected).length
+    : 0;
 
   const hasSelection = doc.selection.end > doc.selection.start;
   const effectiveScope: DocumentCommandScope =
@@ -131,24 +139,26 @@ export function DocumentsApp({
   const handlers = useMemo(
     () => ({
       accept: () => {
-        commands.acceptSelected();
+        commands.acceptSelected().then((result) => {
+          setAcceptError(result.ok ? null : result.reason);
+        });
       },
       attachRef: (item: ArtifactListItem) => {
         session.readReference(item.artifactId, item.name);
       },
       cancel: () => {
-        commands.cancel();
+        commands.store.cancel();
       },
-      closePlane: () => commands.setPlaneOpen(false),
+      closePlane: () => commands.store.setPlaneOpen(false),
       createCompanion: (index: number) => {
-        commands.createCompanion(index);
+        commands.store.createCompanion(index);
       },
-      discard: () => commands.discard(),
+      discard: () => commands.store.discard(),
       keepMine: () => session.keepMine(),
       newFile: () => {
         session.createNew();
       },
-      openPlane: () => commands.setPlaneOpen(true),
+      openPlane: () => commands.store.setPlaneOpen(true),
       refreshRefs: () => {
         session.listReferences();
       },
@@ -160,7 +170,7 @@ export function DocumentsApp({
         commands.rerun();
       },
       retry: () => {
-        commands.retry();
+        commands.store.retry();
       },
       save: () => {
         session.save();
@@ -176,7 +186,7 @@ export function DocumentsApp({
         session.edit(event.target.value),
       toggleChange: (id: string) => commands.toggleChange(id),
       updateCompanionName: (index: number, name: string) =>
-        commands.updateCompanionName(index, name),
+        commands.store.updateCompanion(index, { name }),
     }),
     [commands, session]
   );
@@ -300,13 +310,10 @@ export function DocumentsApp({
                 </div>
               ) : null}
               <CommandBar
-                acceptLabel={formatAcceptLabel(
-                  "Accept",
-                  cmd.selectedChangeCount
-                )}
+                acceptLabel={formatAcceptLabel("Accept", selectedChangeCount)}
                 disabled={!doc.draft}
                 onAccept={
-                  doc.writable && cmd.selectedChangeCount > 0
+                  doc.writable && selectedChangeCount > 0
                     ? handlers.accept
                     : undefined
                 }
@@ -335,11 +342,8 @@ export function DocumentsApp({
       </div>
 
       <AgenticPlane
-        acceptDisabled={!doc.writable || cmd.selectedChangeCount === 0}
-        acceptLabel={formatAcceptLabel(
-          "Accept selected",
-          cmd.selectedChangeCount
-        )}
+        acceptDisabled={!doc.writable || selectedChangeCount === 0}
+        acceptLabel={formatAcceptLabel("Accept selected", selectedChangeCount)}
         onAccept={doc.writable ? handlers.accept : undefined}
         onClose={handlers.closePlane}
         onCreateCompanion={handlers.createCompanion}
@@ -350,6 +354,7 @@ export function DocumentsApp({
         state={cmd}
       >
         <DocumentProposalView
+          acceptError={acceptError}
           onToggleChange={handlers.toggleChange}
           state={cmd}
         />

@@ -66,9 +66,9 @@ describe("Documents domain sweep", () => {
     const session = createDocumentEditorSession({
       gateway: fake.client,
       initialBinding: doc.binding,
-      isCommandActiveOrProposed: () => commands.isBusyOrUndecided(),
-      onBaseChanged: (snap) => commands.markStaleIfChanged(snap),
-      onExternalChange: (reason) => commands.markStale(reason),
+      isCommandActiveOrProposed: () => commands.store.isBusyOrUndecided(),
+      onBaseChanged: (snap) => commands.store.markStaleIfChanged(snap),
+      onExternalChange: (reason) => commands.store.markStale(reason),
       reconnectDelay: () => Promise.resolve(),
     });
     commands = createDocumentCommands({ gateway: fake.client, session });
@@ -129,13 +129,21 @@ describe("Documents domain sweep", () => {
       fake.aiInputs[0]?.prompt,
       "inline prompt includes reference"
     ).toContain("Style Guide.md");
-    expect(commands.getSnapshot(), "inline proposal ready").toMatchObject({
-      activeMode: "inline",
-      selectedChangeCount: 1,
-      status: "proposed",
-    });
+    expect(commands.store.getSnapshot(), "inline proposal ready").toMatchObject(
+      {
+        proposal: { mode: "inline" },
+        status: "proposed",
+        transport: "inline",
+      }
+    );
+    expect(
+      commands.store
+        .getSnapshot()
+        .proposal?.changes.filter((change) => change.selected).length,
+      "1 selected inline change"
+    ).toBe(1);
 
-    commands.discard();
+    commands.store.discard();
     expect(
       session.getSnapshot().draft?.text,
       "discard leaves draft unchanged"
@@ -216,8 +224,9 @@ describe("Documents domain sweep", () => {
     sweepStream.complete();
     await sweepRun;
 
-    const sweepState = commands.getSnapshot();
+    const sweepState = commands.store.getSnapshot();
     expect(sweepState.status, "sweeping proposal ready").toBe("proposed");
+    expect(sweepState.transport, "sweeping transport").toBe("sweeping");
     expect(sweepState.proposal?.changes.length, "4 document changes").toBe(4);
     expect(sweepState.companions.length, "1 companion artifact").toBe(1);
     expect(sweepState.companions[0]?.path, "safe companion path").toBe(
@@ -227,12 +236,15 @@ describe("Documents domain sweep", () => {
     const deleteChangeId = sweepState.proposal?.changes[3]?.id ?? "";
     commands.toggleChange(deleteChangeId);
     const updatedStats = diffStats(
-      commands.getSnapshot().proposal?.changes ?? []
+      commands.store.getSnapshot().proposal?.changes ?? []
     );
     expect(updatedStats.selectedCount, "3 of 4 selected").toBe(3);
 
-    const createdCompanion = await commands.createCompanion(0);
+    const createdCompanion = await commands.store.createCompanion(0);
     expect(createdCompanion?.status, "companion created").toBe("created");
+    if (createdCompanion?.status === "created") {
+      expect(createdCompanion.artifactId, "companion artifact id").toBeTruthy();
+    }
     expect(createdCompanion?.path, "companion path").toBe(
       "launch-checklist.md"
     );

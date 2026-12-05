@@ -26,9 +26,9 @@ function createWiredSession(
   const session = createDocumentEditorSession({
     gateway: ctx.fake.client,
     initialBinding: ctx.doc.binding,
-    isCommandActiveOrProposed: () => commands.isBusyOrUndecided(),
-    onBaseChanged: (snap) => commands.markStaleIfChanged(snap),
-    onExternalChange: (reason) => commands.markStale(reason),
+    isCommandActiveOrProposed: () => commands.store.isBusyOrUndecided(),
+    onBaseChanged: (snap) => commands.store.markStaleIfChanged(snap),
+    onExternalChange: (reason) => commands.store.markStale(reason),
     reconnectDelay: () => Promise.resolve(),
   });
   commands = createDocumentCommands({ gateway: ctx.fake.client, session });
@@ -71,9 +71,10 @@ describe("Documents regression behaviors", () => {
     aiStream1.complete();
     await run1;
 
-    expect(commands.getSnapshot().status, "marked stale on completion").toBe(
-      "stale"
-    );
+    expect(
+      commands.store.getSnapshot().status,
+      "marked stale on completion"
+    ).toBe("stale");
     const blocked = await commands.acceptSelected();
     expect(blocked.ok, "stale proposal cannot be accepted").toBe(false);
 
@@ -84,7 +85,7 @@ describe("Documents regression behaviors", () => {
     aiStream2.complete();
     await run2;
 
-    expect(commands.getSnapshot().status, "rerun is fresh proposed").toBe(
+    expect(commands.store.getSnapshot().status, "rerun is fresh proposed").toBe(
       "proposed"
     );
     expect(await commands.acceptSelected(), "fresh accept succeeds").toEqual({
@@ -128,13 +129,15 @@ describe("Documents regression behaviors", () => {
     roStream.complete();
     await roRun;
 
-    expect(commands.getSnapshot().status, "answer status on read-only").toBe(
-      "answer"
-    );
-    expect(commands.getSnapshot().companions.length, "companion allowed").toBe(
-      1
-    );
-    const created = await commands.createCompanion(0);
+    expect(
+      commands.store.getSnapshot().status,
+      "answer status on read-only"
+    ).toBe("answer");
+    expect(
+      commands.store.getSnapshot().companions.length,
+      "companion allowed"
+    ).toBe(1);
+    const created = await commands.store.createCompanion(0);
     expect(created?.status, "companion created independently").toBe("created");
 
     fake.queueAgentRun(() => ({
@@ -153,10 +156,11 @@ describe("Documents regression behaviors", () => {
     badStream.complete();
     await badRun;
 
-    expect(commands.getSnapshot().status, "read-only draft edit rejected").toBe(
-      "failed"
-    );
-    expect(commands.getSnapshot().error?.code).toBe("read-only");
+    expect(
+      commands.store.getSnapshot().status,
+      "read-only draft edit rejected"
+    ).toBe("failed");
+    expect(commands.store.getSnapshot().error?.code).toBe("read-only");
     expect(session.getSnapshot().draft?.text, "draft untouched").toBe(
       "# Read Only Spec\n\nImmutable text."
     );
@@ -194,7 +198,7 @@ describe("Documents regression behaviors", () => {
     stream.complete();
     await run;
 
-    const snap = commands.getSnapshot();
+    const snap = commands.store.getSnapshot();
     expect(snap.status, "valid op still produces proposal").toBe("proposed");
     expect(
       snap.proposal?.changes.length,
@@ -204,17 +208,94 @@ describe("Documents regression behaviors", () => {
     session.dispose();
   });
 
+  it("fails malformed fenced JSON at start or after prose as invalid-proposal instead of an answer", async () => {
+    const { commands, fake, session } = createWiredSession({
+      text: "# One\n\nBody paragraph.",
+    });
+    fake.queueWatchStream();
+    await session.open();
+
+    const cases = [
+      {
+        execution: "exec-fence-start",
+        label: "broken fenced JSON at start",
+        text: ["```json", "{not valid json", "```"].join("\n"),
+      },
+      {
+        execution: "exec-fence-prose",
+        label: "unclosed fenced JSON after prose",
+        text: [
+          "Here are the edits to apply:",
+          "```json",
+          JSON.stringify({ block: "b2", op: "replace", text: "Updated." }),
+        ].join("\n"),
+      },
+      {
+        execution: "exec-fence-schema",
+        label: "invalid schema inside fenced JSON after prose",
+        text: [
+          "Applying requested update.",
+          "```json",
+          JSON.stringify({
+            block: "b2",
+            extra: true,
+            op: "replace",
+            text: "Updated.",
+          }),
+          "```",
+        ].join("\n"),
+      },
+    ];
+
+    for (const item of cases) {
+      fake.queueAgentRun(() => ({
+        execution: item.execution,
+        retried: false,
+        status: "running",
+      }));
+      const stream = fake.queueAgentStream(item.execution);
+      const run = commands.submit("Edit body");
+      stream.push({
+        execution: item.execution,
+        kind: "status",
+        status: "complete",
+        text: item.text,
+      });
+      stream.complete();
+      await run;
+
+      const snap = commands.store.getSnapshot();
+      expect(snap.status, `${item.label} fails rather than answer`).toBe(
+        "failed"
+      );
+      expect(snap.error?.code, `${item.label} error code`).toBe(
+        "invalid-proposal"
+      );
+      expect(
+        snap.rejectedLines.length,
+        `${item.label} preserves rejectedLines`
+      ).toBeGreaterThan(0);
+      expect(snap.answer, `${item.label} does not produce answer`).toBeNull();
+      commands.store.discard();
+    }
+    session.dispose();
+  });
+
   it("cancels sweeping command by { request } before execution id arrives", async () => {
     const { commands, fake, session } = createWiredSession();
     fake.queueWatchStream();
     await session.open();
 
+    const runStarted = createDeferred<void>();
     const runGate = createDeferred<AgentRunResult>();
-    fake.queueAgentRun(() => runGate.promise);
+    fake.queueAgentRun(() => {
+      runStarted.resolve();
+      return runGate.promise;
+    });
 
     const run = commands.submit("Long sweeping rewrite");
-    await Promise.resolve();
-    await commands.cancel();
+    await runStarted.promise;
+    await commands.store.cancel();
 
     expect(fake.agentCancels.length, "cancelAgent called once").toBe(1);
     expect(
@@ -230,9 +311,10 @@ describe("Documents regression behaviors", () => {
       status: "cancelled",
     });
     await run;
-    expect(commands.getSnapshot().status, "failed/cancelled settled").toBe(
-      "failed"
-    );
+    expect(
+      commands.store.getSnapshot().status,
+      "failed/cancelled settled"
+    ).toBe("failed");
     session.dispose();
   });
 
@@ -250,11 +332,14 @@ describe("Documents regression behaviors", () => {
         throw new GatewayRelayError(code, code);
       });
       await commands.submit("Check error");
-      expect(commands.getSnapshot().error?.code, `code ${code}`).toBe(code);
-      expect(commands.getSnapshot().error?.message, `msg ${code}`).toContain(
-        expectedSnippet
+      expect(commands.store.getSnapshot().error?.code, `code ${code}`).toBe(
+        code
       );
-      commands.discard();
+      expect(
+        commands.store.getSnapshot().error?.message,
+        `msg ${code}`
+      ).toContain(expectedSnippet);
+      commands.store.discard();
     }
     session.dispose();
   });
@@ -598,9 +683,12 @@ describe("Documents regression behaviors", () => {
     aiStream.complete();
     await run;
 
-    expect(commands.getSnapshot().status, "proposal ready").toBe("proposed");
-    const proposalBase = commands.getSnapshot().proposal?.base;
-    const proposalChanges = commands.getSnapshot().proposal?.changes ?? [];
+    expect(commands.store.getSnapshot().status, "proposal ready").toBe(
+      "proposed"
+    );
+    const proposalBase = commands.store.getSnapshot().proposal?.base;
+    const proposalChanges =
+      commands.store.getSnapshot().proposal?.changes ?? [];
 
     doc.contentId = "cnt-v2";
     doc.digest = "sha256:v2";
@@ -617,7 +705,7 @@ describe("Documents regression behaviors", () => {
     await newerObserved;
 
     expect(
-      commands.getSnapshot().status,
+      commands.store.getSnapshot().status,
       "watch immediately marked pending proposal stale"
     ).toBe("stale");
     expect(
@@ -644,7 +732,7 @@ describe("Documents regression behaviors", () => {
       session.getSnapshot().draft?.newer,
       "newer cleared after reload"
     ).toBeNull();
-    commands.discard();
+    commands.store.discard();
 
     const reloadGate = createDeferred<BoundArtifact>();
     const originalBinding = fake.handlers.binding;
@@ -716,7 +804,7 @@ describe("Documents regression behaviors", () => {
     midStream.complete();
     await midRun;
     expect(
-      commands.getSnapshot().status,
+      commands.store.getSnapshot().status,
       "mid-reload command marked stale on completion"
     ).toBe("stale");
     session.dispose();
@@ -733,7 +821,9 @@ describe("Documents regression behaviors", () => {
       throw new GatewayRelayError("transport-closed", "Temporary glitch");
     });
     await commands.submit("Polish plan", { scope: "document" });
-    expect(commands.getSnapshot().status, "transient failure").toBe("failed");
+    expect(commands.store.getSnapshot().status, "transient failure").toBe(
+      "failed"
+    );
     const failedRequestId = fake.agentRuns[0]?.request;
     expect(failedRequestId, "request id recorded").toBeTruthy();
 
@@ -743,7 +833,7 @@ describe("Documents regression behaviors", () => {
       status: "running",
     }));
     const retryStream = fake.queueAgentStream("exec-retry-ok");
-    const retryRun = commands.retry();
+    const retryRun = commands.store.retry();
     retryStream.push({
       execution: "exec-retry-ok",
       kind: "status",
@@ -756,14 +846,16 @@ describe("Documents regression behaviors", () => {
     expect(fake.agentRuns[1]?.request, "Retry reused same request ID").toBe(
       failedRequestId
     );
-    expect(commands.getSnapshot().status, "proposal ready after retry").toBe(
-      "proposed"
-    );
+    expect(
+      commands.store.getSnapshot().status,
+      "proposal ready after retry"
+    ).toBe("proposed");
 
     session.edit("# Plan\n\nGamma latest manual edit.");
-    expect(commands.getSnapshot().status, "edit made proposal stale").toBe(
-      "stale"
-    );
+    expect(
+      commands.store.getSnapshot().status,
+      "edit made proposal stale"
+    ).toBe("stale");
 
     fake.queueAgentRun(() => ({
       execution: "exec-rerun-fresh",
@@ -798,18 +890,20 @@ describe("Documents regression behaviors", () => {
     await commands.submit("x".repeat(MAX_HOST_PROMPT_CHARS + 100), {
       scope: "document",
     });
-    expect(commands.getSnapshot().status, "pre-run error fails command").toBe(
-      "failed"
-    );
-    expect(commands.getSnapshot().error?.code, "invalid-input error code").toBe(
-      "invalid-input"
-    );
     expect(
-      commands.getSnapshot().request,
+      commands.store.getSnapshot().status,
+      "pre-run error fails command"
+    ).toBe("failed");
+    expect(
+      commands.store.getSnapshot().error?.code,
+      "invalid-input error code"
+    ).toBe("invalid-input");
+    expect(
+      commands.store.getSnapshot().request,
       "pre-run failure has no request"
     ).toBeNull();
 
-    await commands.retry();
+    await commands.store.retry();
     expect(
       fake.agentRuns.length,
       "retry after pre-run failure never replays an older run"

@@ -5,13 +5,12 @@ import {
   answered,
   type CreatedArtifact,
   edit as editDraft,
+  isUncertainOutcome,
   newerThan,
   reloaded,
   type SaveAnswer,
   type SavedBase,
-  sameBase,
 } from "@foundry/agentic-kit/draft";
-import { GatewayRelayError } from "@foundry/agentic-kit/view";
 import { applyDocumentChanges, type DocumentChange } from "../document/change";
 import { allFiles } from "../files";
 import {
@@ -22,54 +21,12 @@ import {
   saveStatusMessage,
 } from "./session-types";
 
-export interface RetainedSave {
-  readonly base: SavedBase;
-  readonly binding: string;
-  readonly request: string;
-  readonly text: string;
-}
-
-export interface RetainedCreate {
-  readonly content: string;
-  readonly name: string;
-  readonly request: string;
-}
-
 export interface SessionOpsContext {
   readonly artifacts: ArtifactEntryClient;
   readonly emit: (patch: Partial<DocumentSessionState>) => void;
   readonly getGeneration: () => number;
   readonly getState: () => DocumentSessionState;
   readonly isCurrent: (generation: number) => boolean;
-}
-
-const CLEAR_RETAINED_KINDS = new Set([
-  "conflict",
-  "denied",
-  "refused",
-  "stale",
-]);
-
-const DEFINITIVE_CREATE_REJECTION_CODES = new Set([
-  "denied",
-  "invalid-input",
-  "not-found",
-  "refused",
-  "unauthorized",
-]);
-
-function shouldClearRetainedSave(answer: SaveAnswer): boolean {
-  if (answer.kind === "saved" && "digest" in answer) {
-    return answer.evidence !== "recovery-required";
-  }
-  return CLEAR_RETAINED_KINDS.has(answer.kind);
-}
-
-function shouldClearRetainedCreateOnError(error: unknown): boolean {
-  return (
-    error instanceof GatewayRelayError &&
-    DEFINITIVE_CREATE_REJECTION_CODES.has(error.code)
-  );
 }
 
 export function validateAndApplyChanges(
@@ -141,8 +98,6 @@ export function validateAndApplyChanges(
 
 export async function performFencedSave(
   ctx: SessionOpsContext & {
-    readonly getRetained: () => RetainedSave | null;
-    readonly setRetained: (next: RetainedSave | null) => void;
     readonly notifyBaseChanged: () => void;
   }
 ): Promise<SaveAnswer | null> {
@@ -150,11 +105,9 @@ export async function performFencedSave(
     artifacts,
     emit,
     getGeneration,
-    getRetained,
     getState,
     isCurrent,
     notifyBaseChanged,
-    setRetained,
   } = ctx;
   const generation = getGeneration();
   const { binding, draft, saving, writable } = getState();
@@ -163,22 +116,13 @@ export async function performFencedSave(
   }
   const sent = draft.text;
   const { base } = draft;
-  const prior = getRetained();
-  const isRetry =
-    prior !== null &&
-    prior.binding === binding &&
-    prior.text === sent &&
-    sameBase(prior.base, base);
-  const request = isRetry ? prior.request : crypto.randomUUID();
-  setRetained({ base, binding, request, text: sent });
 
   emit({ saving: true, statusMessage: "Saving…" });
   try {
     const answer = await artifacts.save({
       expectedContentId: base.contentId,
       expectedDigest: base.digest,
-      request,
-      retry: isRetry || undefined,
+      retentionKey: `save:${binding}`,
       target: { binding },
       text: sent,
     });
@@ -186,11 +130,8 @@ export async function performFencedSave(
       return null;
     }
     const latestState = getState();
-    if (latestState.binding !== binding || !latestState.draft) {
+    if (!latestState.draft) {
       return null;
-    }
-    if (shouldClearRetainedSave(answer)) {
-      setRetained(null);
     }
     emit({
       draft: answered(latestState.draft, sent, answer),
@@ -202,12 +143,14 @@ export async function performFencedSave(
     }
     return answer;
   } catch (error) {
-    if (!isCurrent(generation) || getState().binding !== binding) {
+    if (!isCurrent(generation)) {
       return null;
     }
     emit({
       saving: false,
-      statusMessage: `Not saved: ${errorMessage(error, "save failed")}`,
+      statusMessage: isUncertainOutcome(error)
+        ? `Save outcome uncertain — retry to confirm (${errorMessage(error, "save failed")})`
+        : `Not saved: ${errorMessage(error, "save failed")}`,
     });
     return null;
   }
@@ -286,10 +229,7 @@ export async function loadMarkdownReference(
 }
 
 export async function saveDraftAsCopy(
-  ctx: SessionOpsContext & {
-    readonly getRetainedCopy: () => RetainedCreate | null;
-    readonly setRetainedCopy: (next: RetainedCreate | null) => void;
-  },
+  ctx: SessionOpsContext,
   name: string
 ): Promise<CreatedArtifact | null> {
   const generation = ctx.getGeneration();
@@ -298,25 +238,16 @@ export async function saveDraftAsCopy(
   if (!draft || trimmed.length === 0) {
     return null;
   }
-  const content = draft.text;
-  const prior = ctx.getRetainedCopy();
-  const isRetry =
-    prior !== null && prior.name === trimmed && prior.content === content;
-  const request = isRetry ? prior.request : crypto.randomUUID();
-  ctx.setRetainedCopy({ content, name: trimmed, request });
 
   try {
     const created = await ctx.artifacts.create({
-      content,
+      content: draft.text,
       mime: "text/markdown",
       name: trimmed,
-      request,
+      retentionKey: `copy:${binding ?? ""}:${trimmed}`,
     });
-    if (!ctx.isCurrent(generation) || ctx.getState().binding !== binding) {
+    if (!ctx.isCurrent(generation)) {
       return null;
-    }
-    if (created.evidence !== "recovery-required") {
-      ctx.setRetainedCopy(null);
     }
     ctx.emit({
       statusMessage:
@@ -326,14 +257,13 @@ export async function saveDraftAsCopy(
     });
     return created;
   } catch (error) {
-    if (!ctx.isCurrent(generation) || ctx.getState().binding !== binding) {
+    if (!ctx.isCurrent(generation)) {
       return null;
     }
-    if (shouldClearRetainedCreateOnError(error)) {
-      ctx.setRetainedCopy(null);
-    }
     ctx.emit({
-      statusMessage: `Could not save copy: ${errorMessage(error, "create failed")}`,
+      statusMessage: isUncertainOutcome(error)
+        ? `Copy outcome uncertain — retry to confirm (${errorMessage(error, "create failed")})`
+        : `Could not save copy: ${errorMessage(error, "create failed")}`,
     });
     return null;
   }
@@ -341,7 +271,6 @@ export async function saveDraftAsCopy(
 
 export async function reloadBoundDocument(
   ctx: SessionOpsContext & {
-    readonly clearRetained: () => void;
     readonly isCommandProtected?: () => boolean;
     readonly notifyBaseChanged: () => void;
     readonly onExternalChange?: (reason: string) => void;
@@ -366,7 +295,7 @@ export async function reloadBoundDocument(
     return;
   }
   const latest = ctx.getState();
-  if (latest.binding !== binding || !latest.draft) {
+  if (!latest.draft) {
     return;
   }
   if (options.fromWatch && ctx.isCommandProtected?.()) {
@@ -391,7 +320,7 @@ export async function reloadBoundDocument(
   );
   const contentChanged = nextDraft.text !== latest.draft.text;
   if (contentChanged) {
-    ctx.clearRetained();
+    ctx.artifacts.clearRetainedRequest();
   }
   ctx.emit({
     bound: appliedReload ? snapshot.bound : latest.bound,
@@ -412,34 +341,23 @@ export async function reloadBoundDocument(
 
 export async function createNewMarkdown(
   ctx: SessionOpsContext & {
-    readonly getRetainedCreate: () => RetainedCreate | null;
     readonly onBindingChanged?: (binding: string) => void;
     readonly openBinding: (binding: string) => Promise<void>;
-    readonly setRetainedCreate: (next: RetainedCreate | null) => void;
   },
   name?: string
 ): Promise<CreatedArtifact | null> {
   const generation = ctx.getGeneration();
   const title = name?.trim() || "Untitled";
-  const content = `# ${title}\n`;
-  const prior = ctx.getRetainedCreate();
-  const isRetry =
-    prior !== null && prior.name === title && prior.content === content;
-  const request = isRetry ? prior.request : crypto.randomUUID();
-  ctx.setRetainedCreate({ content, name: title, request });
 
   try {
     const created = await ctx.artifacts.create({
-      content,
+      content: `# ${title}\n`,
       mime: "text/markdown",
       name: title,
-      request,
+      retentionKey: `create:${title}`,
     });
     if (!ctx.isCurrent(generation)) {
       return null;
-    }
-    if (created.evidence !== "recovery-required") {
-      ctx.setRetainedCreate(null);
     }
     if (created.binding) {
       ctx.onBindingChanged?.(created.binding);
@@ -452,11 +370,10 @@ export async function createNewMarkdown(
     if (!ctx.isCurrent(generation)) {
       return null;
     }
-    if (shouldClearRetainedCreateOnError(error)) {
-      ctx.setRetainedCreate(null);
-    }
     ctx.emit({
-      statusMessage: `Could not create: ${errorMessage(error, "create failed")}`,
+      statusMessage: isUncertainOutcome(error)
+        ? `Create outcome uncertain — retry to confirm (${errorMessage(error, "create failed")})`
+        : `Could not create: ${errorMessage(error, "create failed")}`,
     });
     return null;
   }
