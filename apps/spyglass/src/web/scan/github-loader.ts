@@ -441,7 +441,8 @@ async function resolveRevision(
       `GitHub's response for ${refWhat} is not a full commit SHA.`
     );
   }
-  if (GIT_SHA.test(ref) && sha !== ref) {
+  const normalizedRef = ref.toLowerCase();
+  if (GIT_SHA.test(normalizedRef) && sha !== normalizedRef) {
     throw new RepositoryAcquisitionError(
       "malformed-response",
       `GitHub resolved commit ${ref} to a different commit.`
@@ -583,10 +584,14 @@ function classify(
     omissions.nodeModules.push(entry.path);
   } else if (!selects(entry.path)) {
     omissions.notAnalysisInput += 1;
-  } else if (entry.size === undefined) {
+  } else if (
+    typeof entry.size !== "number" ||
+    !Number.isSafeInteger(entry.size) ||
+    entry.size < 0
+  ) {
     throw new RepositoryAcquisitionError(
       "malformed-response",
-      `GitHub's listing gives no size for ${JSON.stringify(entry.path)}.`
+      `GitHub's listing gives an invalid size for ${JSON.stringify(entry.path)}.`
     );
   } else if (entry.size > limits.maxFileBytes) {
     omissions.tooLarge.push({ path: entry.path, size: entry.size });
@@ -728,7 +733,15 @@ async function download(
       )
     );
   }
-  const bytes = await boundedBody(response, file.size);
+  let bytes: Uint8Array | undefined;
+  try {
+    bytes = await boundedBody(response, file.size);
+  } catch (error) {
+    if (context.signal?.aborted) {
+      throw error;
+    }
+    throw networkFailure("raw.githubusercontent.com", what, error);
+  }
   context.signal?.throwIfAborted();
   if (
     bytes === undefined ||
@@ -880,7 +893,7 @@ export async function loadGitHubRepository(
     "dependencies-not-installed",
     "public-repositories-only",
     ...(request.scope === null ? [] : (["outside-scope-not-read"] as const)),
-    ...(request.ref === null || GIT_SHA.test(request.ref)
+    ...(request.ref === null || GIT_SHA.test(request.ref.toLowerCase())
       ? []
       : (["named-ref-resolved-by-github"] as const)),
   ];

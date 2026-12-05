@@ -101,6 +101,7 @@ async function handleMessage(request: ScanWorkerRequest): Promise<void> {
   }
   try {
     if (request.type === "scan") {
+      activeWorkspace = undefined;
       const module = await ensureModule(request.id);
       const workspace = SpyglassWasmWorkspace.fromModule(module);
       workspace.loadSourceTree(request.input);

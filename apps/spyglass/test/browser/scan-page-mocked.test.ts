@@ -246,9 +246,14 @@ describe("scan page (mocked GitHub, real Chromium, WASM Web Worker)", () => {
   it("cancels during download; late responses publish and report nothing", async () => {
     const { github, page } = await open();
     const held = deferred<void>();
+    const settled = deferred<void>();
     github.hook(async (url) => {
       if (url.host === "raw.githubusercontent.com") {
-        await held.promise;
+        try {
+          await held.promise;
+        } finally {
+          settled.resolve();
+        }
       }
     });
     await scan(page, { repo: "https://github.com/octo/demo" });
@@ -261,7 +266,13 @@ describe("scan page (mocked GitHub, real Chromium, WASM Web Worker)", () => {
       .toContain("Scan cancelled. Nothing was kept.");
     const before = await statuses(page);
     held.resolve();
-    await page.waitForTimeout(1500);
+    await settled.promise;
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+        )
+    );
     expect(await statuses(page)).toEqual(before);
     expect(await resultPanel(page).count()).toBe(0);
   });

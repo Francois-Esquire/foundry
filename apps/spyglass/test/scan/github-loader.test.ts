@@ -387,6 +387,36 @@ describe("loadGitHubRepository: refusals before download", () => {
       }),
     ],
     [
+      "negative blob size",
+      "/git/trees/",
+      JSON.stringify({
+        tree: [
+          { mode: "100644", path: "a.ts", sha: OLD, size: -5, type: "blob" },
+        ],
+        truncated: false,
+      }),
+    ],
+    [
+      "fractional blob size",
+      "/git/trees/",
+      JSON.stringify({
+        tree: [
+          { mode: "100644", path: "a.ts", sha: OLD, size: 1.5, type: "blob" },
+        ],
+        truncated: false,
+      }),
+    ],
+    [
+      "non-numeric blob size",
+      "/git/trees/",
+      JSON.stringify({
+        tree: [
+          { mode: "100644", path: "a.ts", sha: OLD, size: "10", type: "blob" },
+        ],
+        truncated: false,
+      }),
+    ],
+    [
       "empty tree path",
       "/git/trees/",
       JSON.stringify({
@@ -762,5 +792,48 @@ describe("loadGitHubRepository: abort", () => {
     expect(error.code).toBe("missing-file");
     expect(siblings.length).toBeGreaterThan(0);
     expect(siblings.every((signal) => signal.aborted)).toBe(true);
+  });
+
+  it("classifies a mid-stream body drop as a network error", async () => {
+    const { github, load } = setup();
+    github.hook((url) => {
+      if (
+        url.host === "raw.githubusercontent.com" &&
+        url.pathname.endsWith("/package.json")
+      ) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.error(new TypeError("connection reset"));
+          },
+        });
+        return new Response(stream, { status: 200 });
+      }
+    });
+    const error = await failure(load());
+    expect(error.code).toBe("network");
+    expect(error.cause).toBeInstanceOf(TypeError);
+  });
+
+  it("recognizes uppercase 40-hex commit refs without named-ref warnings", async () => {
+    const hexSha = "abcdef0123456789abcdef0123456789abcdef01";
+    const { github, load } = setup({
+      commits: { [hexSha]: FILES },
+      defaultBranch: "main",
+      refs: { [hexSha.toUpperCase()]: hexSha, main: hexSha },
+    });
+    const loaded = await load({ ref: hexSha.toUpperCase() });
+    expect(loaded.repository.refKind).toBe("commit-sha");
+    expect(loaded.repository.resolvedCommit).toBe(hexSha);
+    expect(loaded.acquisition.limitations).not.toContain(
+      "named-ref-resolved-by-github"
+    );
+
+    github.hook((url) =>
+      url.pathname.includes(`/commits/${hexSha.toUpperCase()}`)
+        ? new Response(OLD)
+        : undefined
+    );
+    const mismatch = await failure(load({ ref: hexSha.toUpperCase() }));
+    expect(mismatch.code).toBe("malformed-response");
   });
 });

@@ -75,5 +75,5 @@ export function refKindOf(
   if (requestedRef === null) {
     return "default-branch";
   }
-  return GIT_SHA.test(requestedRef) ? "commit-sha" : "named";
+  return GIT_SHA.test(requestedRef.toLowerCase()) ? "commit-sha" : "named";
 }
