@@ -1,4 +1,5 @@
-pub(crate) fn strip_jsonc(raw: &str) -> String {
+#[must_use]
+pub fn strip_jsonc(raw: &str) -> String {
     let raw = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
     let bytes = raw.as_bytes();
     let mut no_comments = Vec::with_capacity(bytes.len());

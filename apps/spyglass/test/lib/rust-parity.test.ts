@@ -210,14 +210,11 @@ function ensureDumpDatasetBinary(): string {
 /**
  * Artifacts intentionally excluded from the core Rust parity gate.
  *
- * - Visualization (`visualization/map.json`) and dependency inventory
- *   (`dependencies/inventory.json`) are out of scope for core Rust parity.
+ * - Visualization (`visualization/map.json`) belongs to the viewer
+ *   manifestation rather than the core Rust analysis engine.
  */
 function isOutOfScopeArtifact(file: string): boolean {
-  return (
-    file === DATASET_FILES.visualization ||
-    file === DATASET_FILES.dependencyInventory
-  );
+  return file === DATASET_FILES.visualization;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -228,6 +225,14 @@ const REPORT_FINGERPRINT_HEX = /^[0-9a-f]{16}$/;
 
 function normalizeArtifact(file: string, value: unknown): unknown {
   const canonical = canonicalizeSemanticsArtifact(file, value);
+  if (
+    file === DATASET_FILES.manifest &&
+    isPlainRecord(canonical) &&
+    isPlainRecord(canonical.files)
+  ) {
+    const { visualization: _visualization, ...files } = canonical.files;
+    return { ...canonical, files };
+  }
   if (
     file === DATASET_FILES.workspace &&
     isPlainRecord(canonical) &&
@@ -481,6 +486,17 @@ describe("TS vs Rust full dataset parity (Items 1, 2 & 3)", () => {
     ).toContain(DATASET_FILES.manifest);
     expect(
       comparedFiles,
+      "dependencies/inventory.json included in parity comparison"
+    ).toContain(DATASET_FILES.dependencyInventory);
+    const rustManifest = JSON.parse(
+      readFileSync(join(rustOut, DATASET_FILES.manifest), "utf8")
+    ) as { files: { dependencyInventory?: string; visualization?: string } };
+    expect(rustManifest.files.dependencyInventory).toBe(
+      DATASET_FILES.dependencyInventory
+    );
+    expect(rustManifest.files.visualization).toBeUndefined();
+    expect(
+      comparedFiles,
       "workspace.json included in parity comparison"
     ).toContain(DATASET_FILES.workspace);
     expect(
@@ -691,5 +707,133 @@ describe("TS vs Rust full dataset parity (Items 1, 2 & 3)", () => {
         ? "TS vs Rust parity (locality + git)"
         : `TS vs Rust parity (locality + git: ${diffs.length} differences across ${new Set(diffs.map((diff) => diff.file)).size} files)\n${formatParityDiffs(diffs)}`;
     expect(diffs, parityLabel).toEqual([]);
+  }, 60_000);
+
+  it("matches dependencies/inventory.json with bun.lock resolution, unsupported manifests, and static external import usage", async () => {
+    const workspace = join(sandboxDir, "deps-workspace");
+    const tsOut = join(sandboxDir, "deps-ts-dataset");
+    const tsCache = join(sandboxDir, "deps-ts-cache");
+    const rustOut = join(sandboxDir, "deps-rust-dataset");
+
+    cpSync(SEMANTICS_FIXTURE, workspace, { recursive: true });
+    writeFileSync(
+      join(workspace, "package.json"),
+      JSON.stringify(
+        {
+          devDependencies: { tooling: "1.0.0" },
+          name: "deps-parity",
+          private: true,
+          workspaces: ["apps/*", "packages/*", "tooling/*"],
+        },
+        null,
+        2
+      )
+    );
+    writeFileSync(
+      join(workspace, "apps/a/package.json"),
+      JSON.stringify(
+        {
+          dependencies: {
+            "@s/b": "workspace:*",
+            zod: "^4.0.0",
+          },
+          exports: { ".": "./src/index.ts" },
+          name: "@s/a",
+          private: true,
+        },
+        null,
+        2
+      )
+    );
+    writeFileSync(
+      join(workspace, "apps/a/src/external-use.ts"),
+      'import { z } from "zod";\nimport type { ZodType } from "zod/v4";\nexport const schema = z;\nexport type Schema = ZodType;\n'
+    );
+    const lockJson = JSON.stringify(
+      {
+        lockfileVersion: 1,
+        packages: {
+          "@s/a": ["@s/a@workspace:apps/a"],
+          "@s/b": ["@s/b@workspace:packages/b"],
+          "@s/c": ["@s/c@workspace:tooling/c"],
+          tooling: ["tooling@1.0.0", "", {}],
+          zod: ["zod@4.0.0", "", {}],
+        },
+        workspaces: {
+          "": {
+            devDependencies: { tooling: "1.0.0" },
+            name: "deps-parity",
+          },
+          "apps/a": {
+            dependencies: { "@s/b": "workspace:*", zod: "^4.0.0" },
+            name: "@s/a",
+          },
+          "packages/b": { name: "@s/b" },
+          "tooling/c": { name: "@s/c" },
+        },
+      },
+      null,
+      2
+    );
+    writeFileSync(
+      join(workspace, "bun.lock"),
+      `// lockfile comment\n${lockJson.slice(0, -1)},}\n`
+    );
+
+    const tsResult = await generateSemantics({
+      analyzeLocal: inProcessLocal,
+      cache: tsCache,
+      config: DEFAULT_CONFIGURATION,
+      derive: inProcessDerive,
+      internals: true,
+      mode: "full",
+      now: DETERMINISTIC_NOW,
+      output: tsOut,
+      root: workspace,
+    });
+    expect(tsResult.errors).toEqual([]);
+
+    try {
+      execFileSync(
+        dumpDatasetBinary,
+        [workspace, rustOut, "--now", DETERMINISTIC_NOW.toISOString()],
+        {
+          cwd: REPO_ROOT,
+          encoding: "utf8",
+          env: rustEnv(),
+          maxBuffer: MAX_EXEC_BUFFER,
+          stdio: "pipe",
+        }
+      );
+    } catch (error) {
+      throw formatSubprocessError("dump_dataset (deps)", error);
+    }
+
+    const tsInventory = normalizeArtifact(
+      DATASET_FILES.dependencyInventory,
+      JSON.parse(
+        readFileSync(join(tsOut, DATASET_FILES.dependencyInventory), "utf8")
+      )
+    );
+    const rustInventory = normalizeArtifact(
+      DATASET_FILES.dependencyInventory,
+      JSON.parse(
+        readFileSync(join(rustOut, DATASET_FILES.dependencyInventory), "utf8")
+      )
+    );
+    const diffs: ParityDifference[] = [];
+    diffJson(
+      DATASET_FILES.dependencyInventory,
+      tsInventory,
+      rustInventory,
+      "$",
+      diffs
+    );
+    expect(
+      diffs,
+      diffs.length === 0
+        ? "0-diff dependency inventory"
+        : formatParityDiffs(diffs)
+    ).toEqual([]);
   }, 60_000);
 });

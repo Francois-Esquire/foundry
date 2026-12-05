@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use spyglass_core::config::{AnalysisPolicy, WorkspaceConfig};
+use spyglass_core::dependencies::DependencyInventory;
 use spyglass_core::evolution::churn::WorkspaceModuleGraph;
 use spyglass_core::internals::pipeline::PackageInternals;
 use spyglass_core::workspace::concepts::ConceptsIndex;
@@ -33,11 +34,16 @@ pub struct DatasetEnvelopesV5 {
     pub module_shards: Vec<SemanticsModuleShardV5>,
     pub module_edge_shards: Vec<SemanticsModuleEdgeShardV5>,
     pub lenses: LensEnvelopes,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependency_inventory: Option<DependencyInventory>,
 }
 
 impl DatasetEnvelopesV5 {
     pub fn write_to_sink(&self, sink: &mut dyn DatasetSink) -> Result<(), SdkError> {
         sink.write_file("manifest.json", &to_json(&self.manifest)?)?;
+        if let Some(inventory) = &self.dependency_inventory {
+            sink.write_file(DEPENDENCY_INVENTORY_FILE, &to_json(inventory)?)?;
+        }
         sink.write_file("modules/index.json", &to_json(&self.module_index)?)?;
         for shard in &self.module_shards {
             sink.write_file(&module_shard_file(&shard.package), &to_json(shard)?)?;
@@ -96,6 +102,7 @@ pub struct DatasetEnvelopesInputV5<'a> {
     pub projections: &'a WorkspaceProjections,
     pub concepts_index: &'a ConceptsIndex,
     pub module_graph: &'a WorkspaceModuleGraph,
+    pub dependency_inventory: Option<DependencyInventory>,
 }
 
 #[must_use]
@@ -120,6 +127,12 @@ pub fn build_dataset_envelopes_v5(
         policy: input.policy,
     });
 
+    let mut manifest_options = options.clone();
+    if input.dependency_inventory.is_some() && manifest_options.dependency_inventory_file.is_none()
+    {
+        manifest_options.dependency_inventory_file = Some(DEPENDENCY_INVENTORY_FILE.to_owned());
+    }
+
     let manifest = build_dataset_manifest_v5(
         &DatasetManifestInputV5 {
             root: input.root,
@@ -132,7 +145,7 @@ pub fn build_dataset_envelopes_v5(
             module_shards: &module_shards,
             module_edge_shards: &module_edge_shards,
         },
-        options,
+        &manifest_options,
     );
 
     DatasetEnvelopesV5 {
@@ -141,6 +154,7 @@ pub fn build_dataset_envelopes_v5(
         module_shards,
         module_edge_shards,
         lenses,
+        dependency_inventory: input.dependency_inventory.clone(),
     }
 }
 
@@ -237,10 +251,7 @@ mod tests {
             manifest_val["files"]["dependencyInventory"],
             "dependencies/inventory.json"
         );
-        assert_eq!(
-            manifest_val["files"]["visualization"],
-            "visualization/map.json"
-        );
+        assert!(manifest_val["files"].get("visualization").is_none());
 
         let mod_index_val =
             serde_json::to_value(&envelopes.module_index).expect("module index json");
@@ -318,6 +329,7 @@ mod tests {
             .insert_into_virtual_files(&mut vfiles)
             .expect("insert virtual files");
         assert!(vfiles.contains_key("manifest.json"));
+        assert!(vfiles.contains_key("dependencies/inventory.json"));
         assert!(vfiles.contains_key("modules/index.json"));
         assert!(vfiles.contains_key("modules/@acme__core.json"));
         assert!(vfiles.contains_key("lenses/rules.json"));

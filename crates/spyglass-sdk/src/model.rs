@@ -2,6 +2,11 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use spyglass_core::config::{AnalysisPolicy, WorkspaceConfig};
+use spyglass_core::dependencies::{
+    DependencyAnalysisAvailability, DependencyInventory, DependencyPackageRole, ExternalImportSite,
+    InventoryPackageManifest, SkipReason, build_dependency_inventory, enrich_dependency_usage,
+    resolve_dependency_graph,
+};
 use spyglass_core::evolution::churn::GitHistoryUnavailableReason;
 use spyglass_core::internals::pipeline::{PackageInternals, package_internals};
 use spyglass_core::lenses::rules::CheckOutcome;
@@ -30,8 +35,9 @@ use crate::discovery::{
     path_within_package,
 };
 use crate::envelopes::{
-    DatasetEnvelopesInputV5, DatasetEnvelopesV5, DatasetManifestOptions, DatasetManifestV5,
-    RulesEnvelope, SemanticsModuleIndexV5, build_dataset_envelopes_v5, internals_file,
+    DEPENDENCY_INVENTORY_FILE, DatasetEnvelopesInputV5, DatasetEnvelopesV5, DatasetManifestOptions,
+    DatasetManifestV5, RulesEnvelope, SemanticsDeclarationSource, SemanticsModuleIndexV5,
+    SemanticsSkippedDirectoryV5, build_dataset_envelopes_v5, internals_file,
     package_projection_file, package_report_file, posix_basename, to_json,
 };
 use crate::surface_envelope::{SurfaceReportV35, strip_jsonc};
@@ -129,6 +135,11 @@ impl WorkspaceModel {
     #[must_use]
     pub fn modules_index(&self) -> &SemanticsModuleIndexV5 {
         &self.envelopes.module_index
+    }
+
+    #[must_use]
+    pub fn dependency_inventory(&self) -> Option<&DependencyInventory> {
+        self.envelopes.dependency_inventory.as_ref()
     }
 
     #[must_use]
@@ -427,6 +438,14 @@ impl SpyglassSdk {
 
         engine.dispose_session(session_id);
         drop(engine);
+        let dependency_inventory = build_workspace_dependency_inventory(
+            source,
+            &root,
+            declaration_source,
+            &packages,
+            &units_skipped,
+            &local_facts_by_pkg,
+        )?;
         drop(local_facts_by_pkg);
         let diagnostics = std::mem::take(&mut snapshot.diagnostics);
         drop(snapshot);
@@ -467,6 +486,7 @@ impl SpyglassSdk {
             declared_dependencies,
             started_at: options.analyzed_at.clone(),
             finished_at: options.analyzed_at.clone(),
+            dependency_inventory_file: Some(DEPENDENCY_INVENTORY_FILE.to_owned()),
             ..DatasetManifestOptions::default()
         };
 
@@ -482,6 +502,7 @@ impl SpyglassSdk {
                 projections: &projections,
                 concepts_index: &concepts_index,
                 module_graph: &module_graph,
+                dependency_inventory: Some(dependency_inventory),
             },
             &manifest_options,
         );
@@ -501,6 +522,99 @@ impl SpyglassSdk {
             diagnostics,
         })
     }
+}
+
+fn package_manifest_rel_path(pkg_path: &str) -> String {
+    if pkg_path.is_empty() {
+        "package.json".to_owned()
+    } else {
+        format!("{pkg_path}/package.json")
+    }
+}
+
+fn build_workspace_dependency_inventory(
+    source: &dyn WorkspaceSource,
+    root: &str,
+    declaration_source: Option<SemanticsDeclarationSource>,
+    packages: &[DiscoveredPackage],
+    units_skipped: &[SemanticsSkippedDirectoryV5],
+    local_facts_by_pkg: &BTreeMap<String, spyglass_ts::types::PackageLocalFacts>,
+) -> Result<DependencyInventory, SdkError> {
+    let mut raw_entries: Vec<(
+        String,
+        DependencyPackageRole,
+        DependencyAnalysisAvailability,
+        String,
+    )> = Vec::new();
+
+    for pkg in packages {
+        if let Some(json) = source.read_text(&package_manifest_rel_path(&pkg.path))? {
+            raw_entries.push((
+                pkg.path.clone(),
+                DependencyPackageRole::Workspace,
+                DependencyAnalysisAvailability::Available,
+                json,
+            ));
+        }
+    }
+
+    for skipped in units_skipped {
+        if skipped.reason == SkipReason::AnalysisUnsupported
+            && skipped.name.is_some()
+            && let Some(json) = source.read_text(&package_manifest_rel_path(&skipped.path))?
+        {
+            raw_entries.push((
+                skipped.path.clone(),
+                DependencyPackageRole::Workspace,
+                DependencyAnalysisAvailability::Unsupported,
+                json,
+            ));
+        }
+    }
+
+    if declaration_source != Some(SemanticsDeclarationSource::PackageJson)
+        && let Some(root_json) = source.read_text("package.json")?
+    {
+        raw_entries.push((
+            String::new(),
+            DependencyPackageRole::Root,
+            DependencyAnalysisAvailability::Unsupported,
+            root_json,
+        ));
+    }
+
+    let manifests: Vec<InventoryPackageManifest<'_>> = raw_entries
+        .iter()
+        .map(|(path, role, analysis, json)| InventoryPackageManifest {
+            path: path.as_str(),
+            role: *role,
+            analysis: *analysis,
+            manifest_json: json.as_str(),
+        })
+        .collect();
+
+    let mut inventory = build_dependency_inventory(posix_basename(root), &manifests, units_skipped);
+    let bun_lock = source.read_text("bun.lock")?;
+    inventory.graph = Some(resolve_dependency_graph(bun_lock.as_deref(), &inventory));
+
+    let imports_by_package: BTreeMap<String, Vec<ExternalImportSite<'_>>> = local_facts_by_pkg
+        .iter()
+        .map(|(pkg_id, facts)| {
+            let sites = facts
+                .imports
+                .iter()
+                .filter(|imp| imp.scope == "external")
+                .map(|imp| ExternalImportSite {
+                    source_module: imp.source_module.as_str(),
+                    specifier: imp.specifier.as_str(),
+                    type_only: imp.type_only,
+                })
+                .collect();
+            (pkg_id.clone(), sites)
+        })
+        .collect();
+
+    Ok(enrich_dependency_usage(&inventory, &imports_by_package))
 }
 
 fn has_package_local_tsconfig_resolution(

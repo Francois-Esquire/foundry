@@ -12,8 +12,8 @@ use spyglass_core::surface::opportunities::ReductionOperation;
 use crate::discovery::{DiscoveredPackage, path_within_package};
 
 use super::dependencies::{SurfaceDependenciesV35, SymbolDependencyUsageV35};
-use super::jsonc::strip_jsonc;
 use super::opportunities::ReductionOpportunityV35;
+use super::strip_jsonc;
 use super::symbols::SurfaceSymbolV35;
 use super::types::{
     FoldBoundaryUsageV35, FoldDestinationV35, FoldFileKindV35, FoldFileV35, FoldPackagePlanV35,

@@ -21,13 +21,14 @@ pub use discovery::{
     path_within_package,
 };
 pub use envelopes::{
-    DatasetEnvelopesInputV5, DatasetEnvelopesV5, DatasetManifestOptions, DatasetManifestV5,
-    LensEnvelopes, RuleMissing, RulesEnvelope, SemanticsModuleEdgeShardV5, SemanticsModuleIndexV5,
-    SemanticsModuleShardV5, build_dataset_envelopes_v5, build_dataset_manifest_v5,
-    build_lens_envelopes,
+    DEPENDENCY_INVENTORY_FILE, DatasetEnvelopesInputV5, DatasetEnvelopesV5, DatasetManifestOptions,
+    DatasetManifestV5, LensEnvelopes, RuleMissing, RulesEnvelope, SemanticsModuleEdgeShardV5,
+    SemanticsModuleIndexV5, SemanticsModuleShardV5, build_dataset_envelopes_v5,
+    build_dataset_manifest_v5, build_lens_envelopes,
 };
 pub use model::{AnalyzeOptions, SpyglassSdk, WorkspaceModel};
 pub use registry::{WorkspaceDescriptor, Workspaces};
+pub use spyglass_core::dependencies::DependencyInventory;
 pub use surface_envelope::{
     SurfaceCoreFieldsV35, SurfaceCoreInputV35, SurfaceReportV35, build_surface_core_v35,
 };
@@ -204,6 +205,7 @@ export function renderOrder(order: Order): string {
         let virtual_files = model.to_virtual_files().expect("virtual files");
         for expected in [
             "manifest.json",
+            "dependencies/inventory.json",
             "workspace.json",
             "concepts/index.json",
             "packages/@acme__core.json",
@@ -311,6 +313,24 @@ export function renderOrder(order: Order): string {
         )
         .expect("projection response");
         assert!(matches!(proj_resp, SessionResponse::QueryProjection { .. }));
+
+        let inv_resp: SessionResponse = serde_json::from_str(
+            &session.dispatch_json(
+                &serde_json::json!({
+                    "op": "queryDependencyInventory",
+                    "workspaceId": "ws-1"
+                })
+                .to_string(),
+            ),
+        )
+        .expect("dependency inventory response");
+        assert!(matches!(
+            inv_resp,
+            SessionResponse::QueryDependencyInventory {
+                inventory: Some(_),
+                ..
+            }
+        ));
     }
 
     #[test]

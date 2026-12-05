@@ -3,6 +3,10 @@ use std::collections::BTreeMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use spyglass_core::config::{ANALYSIS_POLICY_VERSION, WORKSPACE_INTELLIGENCE_POLICY_VERSION};
+pub use spyglass_core::dependencies::{
+    DeclaredDependencies as SemanticsDeclaredDependenciesV5, SkipReason as SemanticsSkipReason,
+    SkippedDirectory as SemanticsSkippedDirectoryV5,
+};
 use spyglass_core::internals::pipeline::PackageInternals;
 use spyglass_core::ordering::js_locale_compare;
 use spyglass_core::surface::report::SURFACE_REPORT_SCHEMA_VERSION;
@@ -30,38 +34,6 @@ spyglass_core::wire_enum! {
         #[default]
         PackageJson = "package.json",
     }
-}
-
-spyglass_core::wire_enum! {
-    pub enum SemanticsSkipReason {
-        NoPackageManifest = "no package manifest",
-        Excluded = "excluded",
-        AnalysisUnsupported = "analysis unsupported",
-        GeneratedOutput = "generated output",
-        Gitignored = "gitignored",
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SemanticsSkippedDirectoryV5 {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    pub path: String,
-    pub reason: SemanticsSkipReason,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SemanticsDeclaredDependenciesV5 {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dependencies: Option<BTreeMap<String, String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dev_dependencies: Option<BTreeMap<String, String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub peer_dependencies: Option<BTreeMap<String, String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub optional_dependencies: Option<BTreeMap<String, String>>,
 }
 
 spyglass_core::wire_enum! {
@@ -239,11 +211,11 @@ impl Default for DatasetManifestFilesV5 {
     fn default() -> Self {
         Self {
             concept_index: "concepts/index.json".to_owned(),
-            dependency_inventory: Some("dependencies/inventory.json".to_owned()),
+            dependency_inventory: None,
             manifest: default_manifest_file(),
             module_index: "modules/index.json".to_owned(),
             projections: DatasetManifestProjectionFilesV5::default(),
-            visualization: Some("visualization/map.json".to_owned()),
+            visualization: None,
             workspace: "workspace.json".to_owned(),
         }
     }
@@ -453,17 +425,10 @@ pub fn build_dataset_manifest_v5(
 
     let workspace_name = options.workspace_name.clone();
 
-    let defaults = DatasetManifestFilesV5::default();
     let files = DatasetManifestFilesV5 {
-        dependency_inventory: options
-            .dependency_inventory_file
-            .clone()
-            .or(defaults.dependency_inventory),
-        visualization: options
-            .visualization_file
-            .clone()
-            .or(defaults.visualization),
-        ..defaults
+        dependency_inventory: options.dependency_inventory_file.clone(),
+        visualization: options.visualization_file.clone(),
+        ..DatasetManifestFilesV5::default()
     };
 
     DatasetManifestV5 {

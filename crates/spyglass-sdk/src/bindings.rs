@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use spyglass_core::WorkspaceConfig;
+use spyglass_core::dependencies::DependencyInventory;
 use spyglass_core::internals::pipeline::PackageInternals;
 use spyglass_core::lenses::rules::CheckOutcome;
 use spyglass_core::workspace::ingest::WorkspaceReport;
@@ -107,6 +108,9 @@ pub enum SessionRequest {
         workspace_id: String,
         projection: String,
     },
+    QueryDependencyInventory {
+        workspace_id: String,
+    },
     ExportVirtualFiles {
         workspace_id: String,
     },
@@ -197,6 +201,11 @@ pub enum SessionResponse {
         revision: u64,
         projection: String,
         data: serde_json::Value,
+    },
+    QueryDependencyInventory {
+        workspace_id: String,
+        revision: u64,
+        inventory: Option<Box<DependencyInventory>>,
     },
     ExportVirtualFiles {
         workspace_id: String,
@@ -449,6 +458,16 @@ impl SdkSession {
                     revision,
                     projection,
                     data,
+                })
+            }
+            SessionRequest::QueryDependencyInventory { workspace_id } => {
+                let ws = self.workspaces.require_mut(&workspace_id)?;
+                let revision = ws.revision();
+                let inventory = ws.dependency_inventory()?.cloned().map(Box::new);
+                Ok(SessionResponse::QueryDependencyInventory {
+                    workspace_id,
+                    revision,
+                    inventory,
                 })
             }
             SessionRequest::ExportVirtualFiles { workspace_id } => {

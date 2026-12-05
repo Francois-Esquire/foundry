@@ -11,9 +11,9 @@ use crate::discovery::DiscoveredPackage;
 
 use super::complexity::summarize_local_complexity_v35;
 use super::gravity::build_module_roles_map;
-use super::jsonc::strip_jsonc;
 use super::plans_fold::{inventory_fold_files, resolve_posix_relative, tsconfig_references_source};
 use super::plans_internalize::normalize_entrypoint_name;
+use super::strip_jsonc;
 use super::symbols::classify_specifier;
 use super::types::{FoldFileKindV35, FoldFileV35};
 
