@@ -65,11 +65,14 @@ build — Spyglass swaps the directory atomically via a temporary staging folder
 so readers never see a partial export.
 
 To protect unrelated files from accidental deletion, `export` checks the target
-directory before writing and refuses if:
+directory's top-level entries before writing and refuses if:
 
-- The directory contains files not listed in its `.spyglass-static-viewer.json`
-  marker (`.DS_Store` is ignored, and legacy `.atlas-static-viewer.json` exports
-  are recognized and refreshed cleanly).
+- The directory contains top-level entries not listed in its
+  `.spyglass-static-viewer.json` marker (`.DS_Store` is ignored, and legacy
+  `.atlas-static-viewer.json` exports are recognized and refreshed cleanly).
+  Always use a dedicated export directory and do not place your own files inside
+  generated subdirectories like `data/` or `assets/`, which are replaced on
+  refresh.
 - The target path is a symbolic link or is not a directory.
 - The target path holds the workspace itself, overlaps the Spyglass state
   directory, or overlaps the installed viewer assets.

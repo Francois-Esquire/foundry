@@ -51,8 +51,11 @@ reason that lands in the manifest:
 | `no package manifest` | No `package.json` |
 | `analysis unsupported` | No TypeScript source |
 
-Dot-directories, `node_modules`, and `.foundry` are never entered, and symbolic
-links, binary files, and files larger than 2 MiB are skipped during the walk.
+`.git`, `.foundry`, `node_modules`, and generated output directories (`dist`,
+`build`, `out`, `coverage`, `.next`, `.turbo`, `.cache`, `storybook-static`) are
+never entered (other unignored hidden directories may still be walked unless
+excluded or gitignored), and symbolic links, binary files, and files larger than
+2 MiB are skipped during the walk.
 Within a unit, files under `test/fixtures/` and build configuration files such
 as `*.config.ts` are left out of analysis. To leave a unit out, list it under
 `exclude` in the workspace's

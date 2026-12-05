@@ -63,8 +63,9 @@ order it. Where a page and the code disagree, the code wins and the page
 changes.
 
 Every behavior a page claims is checked against the packed binary, not the
-source: pack with `bun pm pack`, install the tarball into a scratch consumer,
-and run `spyglass` from its `node_modules/.bin`. Scan a copy of
+source: pack from `apps/spyglass` with `bun --cwd apps/spyglass pm pack`,
+install the resulting tarball into a scratch consumer, and run `spyglass` from
+its `node_modules/.bin`. Scan a copy of
 `crates/spyglass-fs/tests/fixtures/semantics`, and, for the configuration page,
 a copy with a `.foundry/spyglass/config.json` and a copy committed to a
 temporary Git repository. Compare the manifest and the output tree with what
