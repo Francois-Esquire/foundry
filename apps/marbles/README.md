@@ -75,11 +75,11 @@ release may need an archive built from a checkout; contributors can
 Save this as `.foundry/marbles/inventory.ts` in your project:
 
 ```ts
-import { step } from "@foundry.sh/marbles";
+import { feed, step, workspace } from "@foundry.sh/marbles";
 
-export const inventory = step("inventory").do(async ({ workspaces, log }) => {
-  const files = await workspaces.current.files();
-  log(`Found ${files.length} files`);
+export const inventory = step("inventory").do(async () => {
+  const files = await workspace.current.files();
+  feed.log(`Found ${files.length} files`);
   return { files: files.length };
 });
 ```
@@ -88,7 +88,7 @@ From that project's root:
 
 ```sh
 marbles list
-marbles run inventory
+marbles trigger inventory
 ```
 
 The result contains the file count. This example needs no agent credentials
@@ -103,16 +103,16 @@ name with `durable(name, callback, dependencies?)` to distinguish calls with
 the same callback source.
 
 ```ts
-import { durable, schedule } from "@foundry.sh/marbles";
+import { durable, feed, run, schedule } from "@foundry.sh/marbles";
 
 export const refresh = schedule("refresh")
   .every("5m")
-  .do(async ({ exec, log }) => {
+  .do(async () => {
     const version = await durable(async () => {
-      const result = await exec(["git", "rev-parse", "HEAD"]);
+      const result = await run.exec(["git", "rev-parse", "HEAD"]);
       return result.stdout.trim();
     });
-    log(`Saved version: ${version}`);
+    feed.log(`Saved version: ${version}`);
   });
 ```
 
@@ -161,26 +161,26 @@ export const reviewer = agent({
   prompt: "Review the staged changes. Report findings without editing files.",
 });
 
-export const review = step("review").do(async ({ agents }) => {
+export const review = step("review").do(async () => {
   const claude = await usage.query("claude-code");
   const route = claude.weekly?.exhausted
     ? reviewer.extend({ provider: "codex" })
     : reviewer.extend({ provider: "claude-code" });
-  const session = await agents.session(route);
+  const session = await route.session();
   return (await session.generate("Review the staged changes.")).text;
 });
 ```
 
-[Usage](https://francois-esquire.github.io/foundry/marbles/foundation/usage/)
+[Models and usage](https://francois-esquire.github.io/foundry/marbles/core/agents/models-and-usage/)
 covers what a snapshot holds, and
-[Agents and sessions](https://francois-esquire.github.io/foundry/marbles/foundation/agents-and-sessions/#choose-the-route-when-the-step-runs)
+[Agents](https://francois-esquire.github.io/foundry/marbles/core/agents/#choose-or-change-the-route-with-extend)
 how `extend` merges settings.
 
 An agent can also make the choice itself:
 `agent(async ({ provider }) => ({ prompt, provider, skills, mcp }))` returns
 its definition each time a session opens, so it can read `usage` and pick
 the skills and MCP servers for its route. See
-[defining the agent with a function](https://francois-esquire.github.io/foundry/marbles/foundation/agents-and-sessions/#define-the-agent-with-a-function).
+[defining an agent with a function](https://francois-esquire.github.io/foundry/marbles/core/agents/#define-an-agent-with-a-function).
 
 ## Run locally
 
@@ -464,10 +464,11 @@ only there, as are its Feed questions.
 
 ## Embedding and execution
 
-`@foundry.sh/marbles/engine` exports the engine, durable Execution Runs,
-host tasks and their stores for bundling hosts such as Works. CLI harness SDKs
-load only when those harnesses run. `@foundry.sh/marbles/statuses` exports only
-Execution Run statuses and can load in a renderer.
+`@foundry.sh/marbles/lib` exports the portable host layer—`Engine`, `Catalog`,
+durable run records, statuses, tasks, and in-memory stores—for bundling hosts
+such as Works. Built-in provider plugins and factories live under
+`@foundry.sh/marbles/providers/*` (`claude-code`, `codex`, `gateway`, `pi`,
+`vercel`), and CLI harness SDKs load only when those harnesses run.
 
 Hosts register work with `engine.task` and launch it with `engine.launch` or
 `engine.run`. Every launch is a job of the engine's `@foundry/queue` from the
@@ -502,7 +503,8 @@ workflows, agents, schedules, monitors, observers, and providers (`export const
 ...`) so Marbles collects them into the workspace catalog. CommonJS workspace
 modules (`.cjs`) are refused; use ES modules (`.ts`, `.mts`, `.js`, `.mjs`).
 The interactive TUI dashboard currently requires Bun, while headless commands
-(`list`, `run`, `enqueue`, `watch`, `status`, `tasks`, `mcp`, `daemon`) run
+(`list`, `trigger`, `watch`, `workspaces`, `tasks`, `runs`, `sessions`,
+`artifacts`, `sandboxes`, `start`, `stop`, `mcp`, `settings`, `help`) run
 natively on both Node.js 22.18+ and Bun.
 
 Every load evaluates again each module and data file its source reaches
@@ -514,11 +516,11 @@ exit reclaims them.
 
 | Need | Read |
 | --- | --- |
-| Explore what you can build | [Using Marbles](https://francois-esquire.github.io/foundry/marbles/get-started/using-marbles/) |
-| Understand definitions, runs, resources, and durability | [Foundation](https://francois-esquire.github.io/foundry/marbles/foundation/api/) |
+| Operate the dashboard and approvals | [Marbles UI](https://francois-esquire.github.io/foundry/marbles/get-started/marbles-ui/) |
+| Understand definitions, runs, resources, and durability | [Concepts](https://francois-esquire.github.io/foundry/marbles/concepts/) |
 | Build an issue-driven development cycle | [Software Factory](https://francois-esquire.github.io/foundry/marbles/use-cases/software-factory/) |
 | Look up commands or authoring options | [CLI](https://francois-esquire.github.io/foundry/marbles/reference/cli/) and [API](https://francois-esquire.github.io/foundry/marbles/reference/api/) |
-| Operate or troubleshoot the runtime | [State](https://francois-esquire.github.io/foundry/marbles/reference/state/), [safety](https://francois-esquire.github.io/foundry/marbles/reference/safety/), and [remote execution](https://francois-esquire.github.io/foundry/marbles/reference/remote/) |
-| Host or develop Marbles | [Embedding](https://francois-esquire.github.io/foundry/marbles/reference/engine/) and [Contributing](https://francois-esquire.github.io/foundry/marbles/contributing/) |
+| Operate or troubleshoot the runtime | [State](https://francois-esquire.github.io/foundry/marbles/reference/operations/state/), [security](https://francois-esquire.github.io/foundry/marbles/concepts/security/), and [remote execution](https://francois-esquire.github.io/foundry/marbles/reference/operations/remote/) |
+| Host or develop Marbles | [Embedding](https://francois-esquire.github.io/foundry/marbles/reference/embedding/engine/) and [Contributing](https://francois-esquire.github.io/foundry/marbles/contributing/) |
 
 For terminal UI development, see the [stories guide](stories/README.md).

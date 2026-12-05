@@ -382,7 +382,7 @@ seven days).
 Each observer runs independently over its own async generator, retrying throws
 or timeouts up to `retries` times (default `1`) while stepping aside so events
 behind it are not blocked, and deleting successful delivery records immediately
-while keeping permanently failed records for seven days in `marbles status`.
+while keeping permanently failed records for seven days in `marbles workspaces`.
 Observers run lightweight by default (`run.active === false`, `run.id === null`);
 call `durable(...)`, `run.invoke(...)`, or `run.enqueue(...)` inside an observer
 to start a durable run:
@@ -498,5 +498,8 @@ To author a custom provider plugin, wrap it with `defineProvider` from
 | `marbles trigger <name> --async [--key <k>] [--input '<json>']` | Enqueue asynchronously and print its `runId` |
 | `marbles watch <runId>` | Stream live output of a running execution |
 | `marbles start` / `marbles stop` | Manage the shared background Marbles daemon |
+| `marbles stop --workspace` | Detach only the current workspace so it stops running and will not auto-host on restart |
+| `marbles mcp` | Serve this workspace over stdio for an MCP client (never starts the daemon) |
+| `marbles settings [list \| get <key> \| set <key> <value> \| themes]` | View or update global CLI settings (such as `theme`) |
 | `marbles runs` / `tasks` / `sessions` / `artifacts` / `sandboxes` / `workspaces` | Inspect workspace resources (`--json` supported) |
 | `--source <path>` | Override authoring folder or module (default: `./.foundry/marbles`) |

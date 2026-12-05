@@ -379,6 +379,20 @@ interface Logger { debug/info/warn/error }
 `RetryPolicy` is declarative on purpose — authors say _what_ they want and the
 runtime decides _how_ to schedule it.
 
+## `@foundry/workflows/definitions`
+
+Authoring contracts and validation for reusable `Step` and `Workflow`
+definitions:
+
+```typescript
+DefinitionAuthoringError; // invalid/duplicate keys, cycles, invalid composition, missing/duplicate output
+requireDefinitionKey(value) / requireNodeKey(owner, value);
+interface DefinitionDescriptor / DefinitionBehaviorNodeDescriptor / DefinitionCompositionNodeDescriptor;
+interface DefinitionSource<I, O, X> / DefinitionGraphBuilder<I, O, Values, X>;
+interface RunExecutionContext / DefinitionBinding<X> / DefinitionContext<X>;
+type Runnable<I, O, X> / Factory<I, O, X>;
+```
+
 ## `@foundry/workflows/executable`
 
 ```typescript

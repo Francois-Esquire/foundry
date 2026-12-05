@@ -2,13 +2,14 @@
 
 Highlights what a prompt references: skills, agents, files, commands,
 templates, arguments, harness variables, and shell. It works inside the
-`prompts` tags that `@foundry.sh/marbles` exports and in Claude skill
-files. References use standard TextMate scopes, so stock themes colour
+`prompt` template tag exported from `@foundry.sh/marbles`, `@foundry/prompts`
+dialect tags, and Claude skill files. References use standard TextMate scopes, so stock themes colour
 them. In a template it also reports what the lint plugin reports for a
 prompt: an unknown skill or agent, another vendor's notation, and so on.
 
 | Where | Read as |
 | --- | --- |
+| ``prompt`…` ``, `x.prompt("…")` | Foundry (portable) |
 | ``prompts.claude`…` ``, `x.claude("…")` | Claude Code |
 | ``prompts.codex`…` ``, `x.codex("…")` | Codex |
 | ``prompts.pi`…` ``, `x.pi("…")` | Pi |

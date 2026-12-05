@@ -50,7 +50,7 @@ export const prePush = workflow(
 
 ### Install Marbles
 
-Requires Node.js 22.18+ or Bun 1.4.5+ (the interactive terminal dashboard requires Bun):
+Requires Node.js 22.18+ or Bun 1.3.14+ (the interactive terminal dashboard requires Bun):
 
 ```sh
 bun add --global @foundry.sh/marbles
@@ -63,7 +63,7 @@ marbles trigger pre-push
 - **Human-in-the-loop control** — pause any run with `run.ask.approval(...)`, inspect live output and cost in the terminal dashboard, and keep authority explicit through `@foundry/authorization`.
 - **Quota-aware routing** — inspect live provider usage (`usage.share(...)`) and route work across Claude Code, Codex, Pi, and hosted gateways.
 - **Multiple entry surfaces** — standalone CLI, background daemon, OpenTUI dashboard, MCP server (`marbles mcp`), or embedded engine in Bun/Node programs.
-- **Prompt dialect tooling** — typed prompt tags (`prompts.claude`, `prompts.codex`, `prompts.pi`) with reference checking, [lint rules](tooling/linting/README.md), and a [VS Code extension](tooling/vscode-extension/README.md).
+- **Portable prompt tooling** — the `prompt` template tag exported from `@foundry.sh/marbles` (rendered across Claude Code, Codex, Pi, and direct API models via `@foundry/prompts`) with reference checking, [lint rules](tooling/linting/README.md), and a [VS Code extension](tooling/vscode-extension/README.md).
 
 Read more: [Marbles README](apps/marbles/README.md) · [Marbles Docs](https://francois-esquire.github.io/foundry/marbles/) · [Prompts Docs](https://francois-esquire.github.io/foundry/prompts/) · [Software Factory Guide](https://francois-esquire.github.io/foundry/marbles/use-cases/software-factory/)
 
@@ -120,7 +120,7 @@ Marbles and Works are assembled from focused, private TypeScript packages organi
 
 Foundry ships first-class artifacts for coding agents alongside its human documentation:
 
-- **Standalone Agent Skills ([`skills/`](skills/README.md))** — 12 self-contained skills (`marbles`, `requirements`, `modeling`, `architecture`, `specification`, `plan`, `implementation`, `research`, `prototype`, `audit`, `visualization`, and `documentation`) ready for Claude Code, Codex, and compatible harnesses:
+- **Standalone Agent Skills ([`skills/`](skills/README.md))** — 14 self-contained skills (`foundry`, `marbles`, `test-discipline`, plus the 11 engineering skills `requirements`, `modeling`, `architecture`, `specification`, `plan`, `implementation`, `research`, `prototype`, `audit`, `visualization`, and `documentation`) ready for Claude Code, Codex, and compatible harnesses:
   ```sh
   npx skills add Francois-Esquire/foundry --skill marbles
   ```
@@ -142,7 +142,7 @@ apps/
 packages/          15 shared TypeScript libraries (Domains, Tools/Engines, Primitives)
 modules/           Works Modules: agentic-kit, documents, sheets
 crates/            Rust workspace: foundry-paths and Spyglass core/FS/SDK/TS crates
-skills/            12 standalone agent skills installable via `npx skills add`
+skills/            14 standalone agent skills installable via `npx skills add`
 plugins/           Chronicles Claude Code & Codex plugin
 examples/          Runnable examples using Foundry's published packages
 tooling/           Release tooling, shared tsconfig, prompt linting, and VS Code extension

@@ -1,6 +1,6 @@
 # Context Map
 
-See [ADR-0001](./adr/0001-package-architecture-and-runtime-boundaries.md) for package tiers and runtime boundaries, and [ADR-0003](./adr/0003-domain-crud-and-store-conventions.md) for domain CRUD, store port, error, timestamp, and concurrency conventions.
+See [ADR-0001](./adr/0001-package-architecture-and-runtime-boundaries.md) for package tiers and runtime boundaries, [ADR-0002](./adr/0002-unified-authorization-control-plane.md) for the unified authorization control plane, and [ADR-0003](./adr/0003-domain-crud-and-store-conventions.md) for domain CRUD, store port, error, timestamp, and concurrency conventions.
 
 ## Contexts
 
@@ -31,7 +31,7 @@ See [ADR-0001](./adr/0001-package-architecture-and-runtime-boundaries.md) for pa
 ### Applications
 
 - [Marbles](../apps/marbles/CONTEXT.md): composable local automation host with agent judgment
-- **Works** (`apps/works`): Foundry Works desktop application for authoring and running workspace modules
+- [Works](../apps/works/docs/CONTEXT.md): Foundry Works desktop application for authoring and running workspace modules
 - [Spyglass](../apps/spyglass/CONTEXT.md): scans TypeScript workspaces into structural datasets, lenses, and viewers
 
 ## Relationships
@@ -41,6 +41,6 @@ See [ADR-0001](./adr/0001-package-architecture-and-runtime-boundaries.md) for pa
 - **Workspaces → Artifacts → Modules**: `Artifacts` gives stable identity and versioned content to entries cataloged by `Workspaces`; `Modules` composes `Artifacts` and `Sandbox` into runnable workspace modules
 - **Scheduling → Queue → Workflows**: `Scheduling` claims due occurrences and dispatches them as jobs into `Queue`; `Workflows` executes multi-step `Workflow` and `Step` runs on `Queue` through a queue handler
 - **Authorization ← Agents, Modules, Workflows, Hosts**: `Authorization` owns grants, approval quorums, restrictions, invocation claims, and revocable permits; domain runtimes and hosts consume its control plane rather than duplicating authorization stores
-- **Marbles → Domains, Tools / Engines**: composes `Authorization`, `Workspaces`, `Artifacts`, `Tasks`, `Agents`, `Sandbox`, `Queue`, `Scheduling`, `Workflows`, `Models`, `Prompts`, and `Usage` behind local host facades; each Marbles `ProviderPlugin` translates one configured provider instance (`claude-code`, `claude-work`, `codex`, `pi`, `vercel`, `gateway`) across `@foundry/models/providers/*`, `@foundry/prompts/providers/*`, and `@foundry/usage/providers/*` under the same instance id while preserving billing provider and identity in `Usage`
-- **Works → Artifacts, Modules, Sandbox**: composes workspace modules, artifacts, and sandboxes into a desktop host
+- **Marbles → Domains, Tools / Engines**: composes `Authorization`, `Workspaces`, `Artifacts`, `Tasks`, `Agents`, `Sandbox`, `Queue`, `Scheduling`, `Workflows`, `Models`, `Prompts`, and `Usage` behind local host facades; each Marbles `ProviderPlugin` translates one configured provider instance (`claude-code`, `codex`, `pi`, `vercel`, `gateway`) across `@foundry/models/providers/*`, `@foundry/prompts/providers/*`, and `@foundry/usage/providers/*` under the same instance id while preserving billing provider and identity in `Usage`
+- **Works → Authorization, Artifacts, Modules, Agents, Sandbox, Queue, `@foundry.sh/marbles`**: composes workspace modules, artifacts, authorization, agent runs, queues, sandboxes, and the embedded Marbles engine into a desktop host
 - **Spyglass → Workspaces (scanned subjects)**: analyzes TypeScript workspaces read-only into datasets, projections, and lenses

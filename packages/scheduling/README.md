@@ -82,6 +82,7 @@ pure helpers `nextDue`, `dueOccurrences`, `validateCadence`, and
 | `./queue` | `QueueDispatchLayer`, the adapter onto `@foundry/queue` and the only module that imports it |
 | `./client` | `createSchedulerClient({ dispatch })`, a Promise wrapper |
 | `./node` | `nodeSchedulerOptions()`, `nodeSchedulerLayer()`, and `createNodeSchedulerClient()` with Node/Bun OS process identity (`thisProcess()`) and liveness (`isGone`) defaults |
+| `./testing` | Vitest test helpers (store conformance suite, `FakeDispatch`, scheduler harnesses, and SQLite test helpers) |
 
 Marbles hosts its schedules and monitor polling on this package: its
 schedule loop runs a `Scheduler` over `SqliteScheduleStore`, with a
