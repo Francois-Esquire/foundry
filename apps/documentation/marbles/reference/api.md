@@ -864,33 +864,31 @@ import { observe, runs, workflow } from "@foundry.sh/marbles";
 
 observe(
   workflow,
-  async ({ runId }) => {
-    const run = await runs.get(runId);
+  async (event) => {
+    const run = await runs.get(event.data.runId);
     if (run?.status === "failed") await notify(run.name, run.error);
   },
   { name: "failures", types: ["run.failed"] }
 );
 ```
 
-`observe(source, handler, options?)` calls `handler` with each change fact
+`observe(source, handler, options?)` calls `handler` with each `MarblesEvent`
 `source` commits in the workspace from now on. Each top-level word is a
 source: `tasks` (`tasks.changed`, one per write, holding each task it put
 or removed with its record `before` and `after`, and the dependency edges
 it added and removed), `workflow` (each Run's `run.queued`, `run.started`,
 `run.suspended`, `run.resumed`, `run.completed`, `run.failed`,
 `run.cancelled`, `run.updated`), `artifact`
-(`artifact.created`, `artifact.written`, ..., and `artifact.shared` and
-`artifact.unshared` when this workspace shows one of its artifacts in
-another workspace or stops, typed `ArtifactShareEvent`: `{ id, at, type,
-artifactId, workspace }`, with the other workspace's id in `workspace`),
-`sandbox`
+(`artifact.created`, `artifact.written`, `artifact.revised`, `artifact.published`, `artifact.removed`, ...), `sandbox`
 (`sandbox.created`, `sandbox.started`, `sandbox.stopped`,
 `sandbox.failed`, `sandbox.destroyed`), `workspace` (`workspace.created`,
 `workspace.updated`, `workspace.entries.changed`, `workspace.removed`) and
 `agent`, for its sessions (`session.created`, `session.updated`,
-`session.messages.appended`). Every fact is `{ type, id, at, ... }` with
-the ids of what it is about; read the object by id for anything more.
-`options.types` hands the observer only facts of those types. It returns
+`session.messages.appended`). Every `MarblesEvent` has `{ id, type, timestamp,
+scope, data }`, where `scope` is the workspace id and `data` (`MarblesEventData`)
+holds the domain payload (without `id`, `at`, or `type`) with the ids of what it
+is about; read the object by id for anything more.
+`options.types` hands the observer only events of those types. It returns
 the observer's identity, `{ kind: "observer", name, source }`. `marbles list`, MCP `get` (`resource: "workspace"`), and the engine's `describe()` list each declared
 observer with its name, source, and `types`; `list` prints
 `[observer] <name> ← <source> <types>`, where the `workflow` source reads
@@ -899,15 +897,15 @@ observer with its name, source, and `types`; `list` prints
 ```ts
 import { observe, tasks, workflow } from "@foundry.sh/marbles";
 
-export const reviewRequests = observe(tasks, async ({ tasks: changes }) => {
-  for (const change of changes) {
+export const reviewRequests = observe(tasks, async (event) => {
+  for (const change of event.data.tasks) {
     const added = change.after?.tags.includes("review");
     const before = change.before?.tags.includes("review") ?? false;
     if (added && !before) await requestReview(change.id);
   }
 });
 
-observe(workflow, async ({ runId }) => notifyFailure(runId), {
+observe(workflow, async (event) => notifyFailure(event.data.runId), {
   name: "failures",
   types: ["run.failed"],
 });
@@ -919,23 +917,23 @@ with the project's own `typescript`; without it, give a name), else the
 handler's function name; `observe` refuses one it cannot name, and a
 second observer of a source under a name already declared. Editing a
 handler keeps its place; renaming it makes a new observer. A new observer
-starts from now: it is handed the facts committed after its first start,
+starts from now: it is handed the events committed after its first start,
 never the ones before.
 
 The host delivers from its start until it stops or retires, one host per
 workspace at a time: across a switch the retiring generation gives
 delivery up, and the next takes each observer up from the place the
 retiring one left it. A host that declares no observer never delivers, so
-it never stands in the way of one that does. Every fact is stored with its
+it never stands in the way of one that does. Every event is stored with its
 change in the same write, whether or not anything observes it, with the
 run that made it when a run did. An
-observer is handed its source's facts in the order they were committed,
+observer is handed its source's events in the order they were committed,
 each once it completed the one before. Observers are delivered to
 independently: one that is slow, failing or hung never delays another.
-Each pass hands an observer the facts committed when the pass began, so
-facts a handler writes to its own source go to the next pass.
+Each pass hands an observer the events committed when the pass began, so
+events a handler writes to its own source go to the next pass.
 
-One that throws keeps its place and is tried again on the same fact after a
+One that throws keeps its place and is tried again on the same event after a
 backoff (a second, doubling to five minutes), and `marbles status` shows its
 failures, its last error and when it is tried next. A call has a time limit:
 `options.timeout`, in ms, else the host's (five minutes; `handlerTimeout`
@@ -945,21 +943,21 @@ settles, the observer is handed nothing, and `marbles status` says it is
 stuck in a call and since when; its retry starts once the call settles.
 When the host stops, or its engine retires, it waits for the calls in
 flight ten seconds at most, then stops without them; an observer whose
-call did not finish keeps its place, and is handed the fact again later.
-One that completed but whose place was not saved is handed the fact again
-too: delivery is at least once, so handle a fact more than once safely. The
-handler takes the fact alone; nothing cancels a call past its limit. A
+call did not finish keeps its place, and is handed the event again later.
+One that completed but whose place was not saved is handed the event again
+too: delivery is at least once, so handle an event more than once safely. The
+handler takes the event alone; nothing cancels a call past its limit. A
 handler runs outside any write and outside any run, even when a step's
 write woke delivery, so a definition it calls starts a run of its own. It
 may change things itself.
 
-Facts every observer has completed are removed a week after they
+Events every observer has completed are removed a week after they
 committed, in a workspace with no observers too: every running host
 compacts, every ten minutes, whether it delivers or not. An observer a
 running host has declared always holds them back, whether it is
 delivering, waiting behind another host, idle, retrying or stuck in a
 call. One no host has declared for a week is not waited for: when it next
-moves on, it is told which facts it missed (once, in the host's output,
+moves on, it is told which events it missed (once, in the host's output,
 and in `marbles status`) and goes on after them.
 
 `defineConfig(config)` returns a `MarblesConfig`. Export it as a source file's

@@ -49,9 +49,9 @@ async function workspace(root: string, name: string): Promise<string> {
     source,
     `import { appendFileSync } from "node:fs";
 import { observe, tasks } from "@foundry.sh/marbles";
-export const seenTitles = observe(tasks, function seenTitles(payload) {
+export const seenTitles = observe(tasks, function seenTitles(event) {
   if (process.env.MARBLES_TEST_FAIL) throw new Error("down");
-  const titles = payload.tasks.map((change) => change.after?.title ?? "-");
+  const titles = event.data.tasks.map((change) => change.after?.title ?? "-");
   appendFileSync(${JSON.stringify(join(dir, "seen.log"))}, titles.join(",") + "\\n");
 });
 try {
@@ -283,9 +283,9 @@ function generationSource(dir: string, revision: number): string {
   return `import { appendFileSync } from "node:fs";
 import { observe, step, tasks } from "@foundry.sh/marbles";
 import { z } from ${JSON.stringify(zod)};
-export const seenTitles = observe(tasks, function seenTitles(payload) {
+export const seenTitles = observe(tasks, function seenTitles(event) {
   const revision = ${String(revision)};
-  const titles = payload.tasks.map((change) => change.after?.title ?? "-");
+  const titles = event.data.tasks.map((change) => change.after?.title ?? "-");
   appendFileSync(${JSON.stringify(join(dir, "seen.log"))}, titles.join(",") + (revision > 0 ? "\\n" : ""));
 });
 

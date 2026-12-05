@@ -88,7 +88,16 @@ export type {
   ObserverState,
 } from "./events/log";
 export { MemoryChangeLog } from "./events/log";
-export type { DeliveryLease, WorkspaceRecords } from "./events/records";
+export type {
+  DeliveryLease,
+  MemoryWorkspaceRecordsOptions,
+  WorkspaceRecords,
+} from "./events/records";
 export { MemoryWorkspaceRecords } from "./events/records";
+export type {
+  DomainEvent,
+  MarblesEvent,
+  MarblesEventData,
+} from "./events/source";
 export type { RunQuery, RunView } from "./managers/runs";
 export type { ActivityRecord, ActivityStore } from "./sandbox/activities";

@@ -27,7 +27,12 @@ import type { ChangeLog } from "~/lib/events/log";
 import { CHANGE_BATCH, MemoryChangeLog } from "~/lib/events/log";
 import type { WorkspaceRecords } from "~/lib/events/records";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
-import type { Fact, Handler } from "~/lib/events/source";
+import type {
+  DomainEvent,
+  Handler,
+  MarblesEvent,
+  RawEvent,
+} from "~/lib/events/source";
 import { TASKS } from "~/lib/events/source";
 import { recordSpawned } from "~/process/spawned";
 import { ManualClock } from "./helpers/clock";
@@ -70,7 +75,7 @@ function stateDir(): string {
 
 function engineWith(
   state: string | undefined,
-  observers: Readonly<Record<string, Handler<TaskEvent>>>,
+  observers: Readonly<Record<string, Handler<DomainEvent<TaskEvent>>>>,
   print: (line: string) => void = () => undefined
 ): Engine {
   const engine = testEngine({
@@ -113,9 +118,9 @@ async function storedTitles(state: string): Promise<string[]> {
   }
 }
 
-function titles(events: readonly TaskEvent[]): string[] {
+function titles(events: readonly DomainEvent<TaskEvent>[]): string[] {
   return events.flatMap((event) =>
-    event.tasks.map((delta) => delta.after?.title ?? `-${delta.id}`)
+    event.data.tasks.map((delta) => delta.after?.title ?? `-${delta.id}`)
   );
 }
 
@@ -141,11 +146,11 @@ function losingMoves(fail: number): {
 }
 
 describe("observing tasks", () => {
-  it("hands each fact to every observer; a failing one is filed failing and holds no other back", async () => {
+  it("hands each event to every observer; a failing one is filed failing and holds no other back", async () => {
     const state = stateDir();
     const records = machine.records(state);
     const clock = new ManualClock();
-    const seen: TaskEvent[] = [];
+    const seen: DomainEvent<TaskEvent>[] = [];
     let failures = 0;
     const lines: string[] = [];
     const delivery = new Delivery({
@@ -163,8 +168,8 @@ describe("observing tasks", () => {
     );
     delivery.observe(
       TASKS,
-      (payload: TaskEvent) => {
-        seen.push(payload);
+      (event: DomainEvent<TaskEvent>) => {
+        seen.push(event);
       },
       { name: "steady" }
     );
@@ -180,7 +185,7 @@ describe("observing tasks", () => {
 
     expect(titles(seen)).toEqual(["First", "Second"]);
     expect(failures).toBe(1);
-    expect(seen[0]?.tasks[0]?.after?.tags).toEqual(["review"]);
+    expect(seen[0]?.data.tasks[0]?.after?.tags).toEqual(["review"]);
     const changes = await machine.changes(state, "tasks");
     expect(changes.map((change) => change.payload)).toEqual(seen);
     expect(await places(state)).toEqual([
@@ -198,7 +203,7 @@ describe("observing tasks", () => {
   });
 
   it("installs no timer when stopped while it declares its observers", async () => {
-    const records = new MemoryWorkspaceRecords();
+    const records = new MemoryWorkspaceRecords({ scope: "test" });
     const clock = new ManualClock();
     const delivery = new Delivery({ clock, print: () => undefined, records });
     delivery.observe(TASKS, () => undefined, { name: "steady" });
@@ -220,16 +225,16 @@ describe("observing tasks", () => {
     await records.close();
   });
 
-  it("tries a failing observer again once its backoff is over, on the fact it failed on, before any newer one", async () => {
-    const records = new MemoryWorkspaceRecords();
+  it("tries a failing observer again once its backoff is over, on the event it failed on, before any newer one", async () => {
+    const records = new MemoryWorkspaceRecords({ scope: "test" });
     const clock = new ManualClock();
     const outage: { down: boolean } = { down: true };
     const calls: string[] = [];
     const delivery = new Delivery({ clock, print: () => undefined, records });
     delivery.observe(
       TASKS,
-      (payload: TaskEvent) => {
-        calls.push(titles([payload]).join());
+      (event: DomainEvent<TaskEvent>) => {
+        calls.push(titles([event]).join());
         if (outage.down) {
           throw new Error("down");
         }
@@ -262,7 +267,7 @@ describe("observing tasks", () => {
     await delivery.stop();
   });
 
-  it("hands a fact again, before any newer one, to an observer whose move past it was not saved: at least once", async () => {
+  it("hands an event again, before any newer one, to an observer whose move past it was not saved: at least once", async () => {
     const state = stateDir();
     const calls: string[] = [];
     const lines: string[] = [];
@@ -319,9 +324,9 @@ describe("observing tasks", () => {
     await records.close();
   });
 
-  it("starts a new observer from now: a fact committed before its first start is not handed to it", async () => {
+  it("starts a new observer from now: an event committed before its first start is not handed to it", async () => {
     for (const state of [undefined, stateDir()]) {
-      const seen: TaskEvent[] = [];
+      const seen: DomainEvent<TaskEvent>[] = [];
       const engine = engineWith(state, {
         late: (payload) => {
           seen.push(payload);
@@ -403,23 +408,23 @@ describe("observing tasks", () => {
     const delivery = new Delivery({ print: () => undefined, records });
     delivery.observe(
       TASKS,
-      (handed: Fact) => {
+      (handed: MarblesEvent) => {
         seen.push(handed.id);
       },
       { name: "picky", types: ["tasks.wanted"] }
     );
     await delivery.start();
-    const fact = (id: string, type: string): Fact => ({
+    const event = (id: string, type: string): RawEvent => ({
       at: new Date(0).toISOString(),
       id,
       type,
     });
     await machine.database.database.transaction((transaction) =>
       records.changes.record(transaction, "tasks", [
-        fact("a", "tasks.wanted"),
-        fact("b", "tasks.other"),
-        fact("c", "tasks.wanted"),
-        fact("d", "tasks.other"),
+        event("a", "tasks.wanted"),
+        event("b", "tasks.other"),
+        event("c", "tasks.wanted"),
+        event("d", "tasks.other"),
       ])
     );
     delivery.wake();
@@ -433,9 +438,9 @@ describe("observing tasks", () => {
     expect(seen).toEqual(["a", "c"]);
   });
 
-  it("commits a task change and its fact together, or neither", async () => {
+  it("commits a task change and its event together, or neither", async () => {
     const state = stateDir();
-    const seen: TaskEvent[] = [];
+    const seen: DomainEvent<TaskEvent>[] = [];
     const engine = engineWith(state, {
       notify: (payload) => {
         seen.push(payload);
@@ -479,12 +484,12 @@ describe("observing tasks", () => {
 
   it("a handler can change tasks without a deadlock, and that change is delivered too", async () => {
     for (const state of [undefined, stateDir()]) {
-      const seen: TaskEvent[] = [];
+      const seen: DomainEvent<TaskEvent>[] = [];
       let follow: Tasks | undefined;
       const engine = engineWith(state, {
-        reviewer: async (payload) => {
-          seen.push(payload);
-          const created = payload.tasks.find(
+        reviewer: async (event) => {
+          seen.push(event);
+          const created = event.data.tasks.find(
             (delta) =>
               delta.before === null && delta.after?.tags.includes("review")
           );
@@ -504,10 +509,10 @@ describe("observing tasks", () => {
   });
 
   it("remove and edge-only changes reach observers as they committed", async () => {
-    const seen: TaskEvent[] = [];
+    const seen: DomainEvent<TaskEvent>[] = [];
     const engine = engineWith(undefined, {
-      notify: (payload) => {
-        seen.push(payload);
+      notify: (event) => {
+        seen.push(event);
       },
     });
     const tasks = new Tasks({ store: engine.taskStore });
@@ -521,19 +526,19 @@ describe("observing tasks", () => {
     await engine.stop();
 
     const [, , edge, removal] = seen;
-    expect(edge?.tasks).toEqual([]);
-    expect(edge?.dependencies.added).toEqual([
+    expect(edge?.data.tasks).toEqual([]);
+    expect(edge?.data.dependencies.added).toEqual([
       { dependsOnId: b.id, taskId: a.id },
     ]);
-    expect(removal?.tasks).toEqual([{ after: null, before: a, id: a.id }]);
-    expect(removal?.dependencies.removed).toEqual([
+    expect(removal?.data.tasks).toEqual([{ after: null, before: a, id: a.id }]);
+    expect(removal?.data.dependencies.removed).toEqual([
       { dependsOnId: b.id, taskId: a.id },
     ]);
   });
 
-  it("keeps each workspace's facts and observers apart", async () => {
-    const seenA: TaskEvent[] = [];
-    const seenB: TaskEvent[] = [];
+  it("keeps each workspace's events and observers apart", async () => {
+    const seenA: DomainEvent<TaskEvent>[] = [];
+    const seenB: DomainEvent<TaskEvent>[] = [];
     const [stateA, stateB] = [stateDir(), stateDir()];
     const a = engineWith(stateA, {
       notify: (payload) => {
@@ -562,7 +567,7 @@ describe("observing tasks", () => {
   });
 
   it("reads each pass from an observer's place, not from the start of the log", async () => {
-    const memory = new MemoryWorkspaceRecords();
+    const memory = new MemoryWorkspaceRecords({ scope: "test" });
     const reads: number[] = [];
     const records: WorkspaceRecords = {
       ...delegate(memory),
@@ -628,7 +633,7 @@ describe("a handler's time, and the observers beside it", () => {
   const LIMIT = 60_000;
 
   function delivering(options: { readonly stopGrace?: number } = {}) {
-    const records = new MemoryWorkspaceRecords();
+    const records = new MemoryWorkspaceRecords({ scope: "test" });
     const clock = new ManualClock();
     const lines: string[] = [];
     const delivery = new Delivery({
@@ -643,10 +648,10 @@ describe("a handler's time, and the observers beside it", () => {
   }
 
   function held() {
-    const calls: { readonly fact: string; release(): void }[] = [];
-    const handler = (payload: TaskEvent) => {
+    const calls: { readonly event: string; release(): void }[] = [];
+    const handler = (event: DomainEvent<TaskEvent>) => {
       const { promise, resolve } = Promise.withResolvers<void>();
-      calls.push({ fact: titles([payload]).join(), release: resolve });
+      calls.push({ event: titles([event]).join(), release: resolve });
       return promise;
     };
     return { calls, handler };
@@ -666,8 +671,8 @@ describe("a handler's time, and the observers beside it", () => {
     );
     delivery.observe(
       TASKS,
-      (payload: TaskEvent) => {
-        healthy.push(titles([payload]).join());
+      (event: DomainEvent<TaskEvent>) => {
+        healthy.push(titles([event]).join());
       },
       { name: "healthy" }
     );
@@ -677,7 +682,7 @@ describe("a handler's time, and the observers beside it", () => {
     delivery.wake();
 
     await vi.waitFor(() => expect(healthy).toEqual(["One", "Two"]));
-    expect(hung.calls.map((call) => call.fact)).toEqual(["One"]);
+    expect(hung.calls.map((call) => call.event)).toEqual(["One"]);
     const states = await records.log.observers();
     expect(states.map((state) => [state.name, state.position])).toEqual([
       ["failing", 0],
@@ -718,7 +723,7 @@ describe("a handler's time, and the observers beside it", () => {
 
     hung.calls[0]?.release();
     await vi.waitFor(() => expect(hung.calls).toHaveLength(2));
-    expect(hung.calls[1]?.fact).toBe("Slow");
+    expect(hung.calls[1]?.event).toBe("Slow");
     expect((await records.log.observers())[0]).toMatchObject({
       position: 0,
       stuckSince: null,
@@ -776,7 +781,7 @@ describe("a handler's time, and the observers beside it", () => {
   });
 
   it("hands an observer that writes to its own source only what was there when its pass began", async () => {
-    const records = new MemoryWorkspaceRecords();
+    const records = new MemoryWorkspaceRecords({ scope: "test" });
     const tasks = new Tasks({ store: records.taskStore });
     const trace: string[] = [];
     const log: WorkspaceRecords["log"] = {
@@ -795,8 +800,8 @@ describe("a handler's time, and the observers beside it", () => {
     const echoes: string[] = [];
     traced.observe(
       TASKS,
-      async (payload: TaskEvent) => {
-        const [title = ""] = titles([payload]);
+      async (event: DomainEvent<TaskEvent>) => {
+        const [title = ""] = titles([event]);
         trace.push(`handed ${title}`);
         if (echoes.length < 3 && title.startsWith("Seed")) {
           echoes.push(`Echo ${String(echoes.length + 1)}`);
@@ -855,7 +860,7 @@ describe("delivery lifecycle", () => {
       Promise.withResolvers<void>();
     let entered = false;
     let finished = false;
-    const slow: Handler<TaskEvent> = async () => {
+    const slow: Handler<DomainEvent<TaskEvent>> = async () => {
       entered = true;
       await blocked;
       finished = true;
@@ -892,9 +897,9 @@ describe("delivery lifecycle", () => {
     const state = stateDir();
     const calls: string[] = [];
     const notify =
-      (generation: string): Handler<TaskEvent> =>
-      (payload) => {
-        calls.push(`${generation}:${titles([payload]).join()}`);
+      (generation: string): Handler<DomainEvent<TaskEvent>> =>
+      (event) => {
+        calls.push(`${generation}:${titles([event]).join()}`);
       };
     const older = engineWith(state, { notify: notify("old") });
     await older.start();
@@ -927,9 +932,9 @@ describe("delivery lifecycle", () => {
     const state = stateDir();
     const calls: string[] = [];
     const notify =
-      (generation: string): Handler<TaskEvent> =>
-      (payload) => {
-        calls.push(`${generation}:${titles([payload]).join()}`);
+      (generation: string): Handler<DomainEvent<TaskEvent>> =>
+      (event) => {
+        calls.push(`${generation}:${titles([event]).join()}`);
       };
     const olderRecords = machine.records(state);
     const older = testEngine({
@@ -1032,7 +1037,7 @@ describe("delivery lifecycle", () => {
   });
 
   it("says so, and goes on, when a write it makes about an observer is refused for the claim", async () => {
-    const records = new MemoryWorkspaceRecords();
+    const records = new MemoryWorkspaceRecords({ scope: "test" });
     const lines: string[] = [];
     const refused: WorkspaceRecords["log"] = {
       ...records.log,
@@ -1064,15 +1069,15 @@ describe("delivery lifecycle", () => {
 });
 
 describe("delivery across processes", () => {
-  it("delivers a fact recorded through other records without any change made here", async () => {
+  it("delivers an event recorded through other records without any change made here", async () => {
     const state = stateDir();
-    const seen: TaskEvent[] = [];
+    const seen: DomainEvent<TaskEvent>[] = [];
     const records = machine.records(state);
     const owner = new Delivery({ print: () => undefined, records });
     owner.observe(
       TASKS,
-      (payload: TaskEvent) => {
-        seen.push(payload);
+      (event: DomainEvent<TaskEvent>) => {
+        seen.push(event);
       },
       { name: "notify" }
     );
@@ -1093,7 +1098,7 @@ describe("delivery across processes", () => {
     }
   });
 
-  it("delivers a fact whose deliverer crashed between its commit and its delivery, once the next one starts", async () => {
+  it("delivers an event whose deliverer crashed between its commit and its delivery, once the next one starts", async () => {
     const state = stateDir();
     const script = join(state, "deliverer.ts");
     writeFileSync(
@@ -1107,7 +1112,6 @@ const opened = await openDatabase(${JSON.stringify(machine.database.file)});
 if (opened === undefined) throw new Error("no database");
 const records = new DatabaseWorkspaceRecords({ liveness: NODE_OWNER_LIVENESS, database: opened.database, scope: ${JSON.stringify(basename(state))} });
 const delivery = new Delivery({ print: () => undefined, records });
-// Its handler never completes: the process dies holding the fact.
 delivery.observe(TASKS, () => { process.stdout.write("handling\\n"); return new Promise(() => undefined); }, { name: "notify" });
 records.watch(() => delivery.wake());
 await delivery.start();
@@ -1132,7 +1136,7 @@ setInterval(() => undefined, 1000);
         deliverer.once("exit", (code) => failed(new Error(`exited ${code}`)));
         look();
       });
-    const seen: TaskEvent[] = [];
+    const seen: DomainEvent<TaskEvent>[] = [];
     try {
       await said("delivering");
       const writer = machine.records(state);
@@ -1186,7 +1190,7 @@ setInterval(() => undefined, 1000);
       });
       holder.once("exit", (code) => failed(new Error(`exited ${code}`)));
     });
-    const seen: TaskEvent[] = [];
+    const seen: DomainEvent<TaskEvent>[] = [];
     const survivor = engineWith(state, {
       notify: (payload) => {
         seen.push(payload);
@@ -1240,8 +1244,8 @@ describe("an engine that observes nothing", () => {
   function watching(delivery: Delivery, seen: string[]): Delivery {
     delivery.observe(
       TASKS,
-      (fact: TaskEvent) => {
-        seen.push(titles([fact]).join());
+      (event: DomainEvent<TaskEvent>) => {
+        seen.push(titles([event]).join());
       },
       { name: "watcher" }
     );
@@ -1420,7 +1424,7 @@ describe("compaction", () => {
   const DAY = 24 * 60 * 60 * 1000;
   const LONG_AFTER = 2 * DAY;
 
-  const fact = (id: string): Fact => ({
+  const event = (id: string): RawEvent => ({
     at: new Date(0).toISOString(),
     id,
     type: "tasks.changed",
@@ -1435,7 +1439,7 @@ describe("compaction", () => {
     const spy = vi.spyOn(Date, "now").mockReturnValue(at);
     try {
       await machine.database.database.transaction((transaction) =>
-        records.changes.record(transaction, "tasks", ids.map(fact))
+        records.changes.record(transaction, "tasks", ids.map(event))
       );
     } finally {
       spy.mockRestore();
@@ -1449,7 +1453,7 @@ describe("compaction", () => {
     return records;
   }
 
-  it("keeps giving positions from the counter once every fact was removed", async () => {
+  it("keeps giving positions from the counter once every event was removed", async () => {
     const state = stateDir();
     await record(state, ["a", "b", "c"]);
     const records = await deliverer(state);
@@ -1471,7 +1475,7 @@ describe("compaction", () => {
     await records.close();
   });
 
-  it("removes only old facts every observer holding them back has completed, whichever engine compacts", async () => {
+  it("removes only old events every observer holding them back has completed, whichever engine compacts", async () => {
     const state = stateDir();
     const records = await deliverer(state);
     const { log } = records;
@@ -1529,7 +1533,7 @@ describe("compaction", () => {
     });
     delivery.observe(
       TASKS,
-      (handed: Fact) => {
+      (handed: MarblesEvent) => {
         calls.push(handed.id);
         return calls.length === 1 ? hold : undefined;
       },
@@ -1573,7 +1577,7 @@ describe("compaction", () => {
       const built = new Delivery({ clock, print, records, retention: DAY });
       built.observe(
         TASKS,
-        (handed: Fact) => {
+        (handed: MarblesEvent) => {
           seen.push(handed.id);
         },
         { name: "absent" }
@@ -1671,7 +1675,7 @@ describe("compaction", () => {
     });
     watched.observe(
       TASKS,
-      (handed: Fact) => {
+      (handed: MarblesEvent) => {
         seen.push(handed.id);
       },
       { name: "later" }
@@ -1724,7 +1728,7 @@ describe("compaction", () => {
   });
 
   it("starts though compaction fails, tries again on its next interval, and says so once", async () => {
-    const records = new MemoryWorkspaceRecords();
+    const records = new MemoryWorkspaceRecords({ scope: "test" });
     let tries = 0;
     const log: WorkspaceRecords["log"] = {
       ...records.log,
@@ -1768,7 +1772,7 @@ describe("compaction", () => {
       });
       built.observe(
         TASKS,
-        (handed: Fact) => {
+        (handed: MarblesEvent) => {
           seen.push(handed.id);
         },
         { name: "absent" }
@@ -1872,7 +1876,7 @@ describe("compaction", () => {
     });
     delivery.observe(
       TASKS,
-      (handed: Fact) => {
+      (handed: MarblesEvent) => {
         seen.push(handed.id);
       },
       { name: "racing" }
@@ -1909,7 +1913,7 @@ describe("the delivery timer", () => {
       `import { Delivery } from ${JSON.stringify(resolvePath("src/lib/events/index.ts"))};
 import { MemoryWorkspaceRecords } from ${JSON.stringify(resolvePath("src/lib/events/records.ts"))};
 import { TASKS } from ${JSON.stringify(resolvePath("src/lib/events/source.ts"))};
-const delivery = new Delivery({ print: () => undefined, records: new MemoryWorkspaceRecords() });
+const delivery = new Delivery({ print: () => undefined, records: new MemoryWorkspaceRecords({ scope: "test" }) });
 ${observed ? 'delivery.observe(TASKS, () => undefined, { name: "idle" });' : ""}
 await delivery.start();
 process.stdout.write("started\\n");
@@ -1946,7 +1950,7 @@ process.stdout.write("started\\n");
   });
 
   it("gives up a claim granted after it was stopped, and never starts delivering", async () => {
-    const memory = new MemoryWorkspaceRecords();
+    const memory = new MemoryWorkspaceRecords({ scope: "test" });
     const { promise: granted, resolve: grant } = Promise.withResolvers<
       string | undefined
     >();
@@ -1982,7 +1986,7 @@ process.stdout.write("started\\n");
   });
 
   it("never runs once stopped while its start was still filing observers, and gives the claim up", async () => {
-    const memory = new MemoryWorkspaceRecords();
+    const memory = new MemoryWorkspaceRecords({ scope: "test" });
     const { promise: filed, resolve: file } = Promise.withResolvers<void>();
     const { promise: entered, resolve: enter } = Promise.withResolvers<void>();
     let released = 0;
@@ -2023,7 +2027,7 @@ process.stdout.write("started\\n");
   });
 
   it("reads nothing once delivery has stopped", async () => {
-    const memory = new MemoryWorkspaceRecords();
+    const memory = new MemoryWorkspaceRecords({ scope: "test" });
     let reads = 0;
     const records: WorkspaceRecords = {
       ...delegate(memory),
@@ -2080,7 +2084,13 @@ describe("an earlier Marbles' files", () => {
 it("compacts a memory log that retains more changes than a call takes arguments", async () => {
   const log = new MemoryChangeLog();
   const change = {
-    fact: { at: "", id: "change", type: "changed" },
+    event: {
+      data: {},
+      id: "change",
+      scope: "test",
+      timestamp: "",
+      type: "changed",
+    },
     recordedAt: 0,
     runId: null,
     source: "tasks",
@@ -2223,6 +2233,49 @@ it("routes MemoryWorkspaceRecords events using any existing referenced task ID",
   } finally {
     await writer.close();
     await owner.close();
+  }
+});
+
+it("rejects malformed event scopes before mutating MemoryWorkspaceRecords", async () => {
+  const backing = new MemoryTaskStore();
+  const records = new MemoryWorkspaceRecords({
+    scope: "ws-valid",
+    store: backing,
+  });
+  try {
+    const [existing] = await new Tasks({ store: records.taskStore }).create([
+      { title: "Seed" },
+    ]);
+    expect(existing, "seed task created").toBeDefined();
+    if (existing === undefined) {
+      return;
+    }
+    const malformed = {
+      ...existing,
+      id: "task-malformed" as typeof existing.id,
+      scope: "bad\u0000scope",
+    };
+    await expect(
+      records.taskStore.commit({
+        events: [
+          {
+            at: new Date(0).toISOString(),
+            dependencies: { added: [], removed: [] },
+            id: "ev-bad-scope",
+            tasks: [{ after: malformed, before: null, id: malformed.id }],
+            type: "tasks.changed",
+          },
+        ],
+        putTasks: [malformed],
+      }),
+      "commit with malformed event scope rejects"
+    ).rejects.toThrow(RangeError);
+    expect(
+      await backing.get(malformed.id),
+      "store was not mutated when event validation failed"
+    ).toBeNull();
+  } finally {
+    await records.close();
   }
 });
 

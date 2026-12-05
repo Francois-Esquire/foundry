@@ -367,7 +367,9 @@ export const apiWatch = monitor("https://status.example.com/health")
 ### `observe`
 
 Subscribe to workspace events emitted by `workflow`, `run`, `agent`, `artifact`,
-`sandbox`, `workspace`, or `tasks`. Observers run lightweight by default
+`sandbox`, `workspace`, or `tasks`. Each handler receives one `MarblesEvent`
+with `{ id, type, timestamp, scope, data }` (`scope` is the workspace id, and
+domain fields without `id`, `at`, or `type` live under `event.data`). Observers run lightweight by default
 (`run.active === false`, `run.id === null`); call `durable(...)`, `run.invoke(...)`,
 or `run.enqueue(...)` inside an observer to start a durable run:
 
@@ -376,7 +378,7 @@ export const onRunChange = observe(
   run,
   (event) => {
     if (event.type === "run.completed") {
-      feed.log("completed", event.runId);
+      feed.log("completed", event.data.runId);
     }
   },
   {

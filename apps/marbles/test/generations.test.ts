@@ -149,8 +149,8 @@ export const scheduledLateSchedule = schedule(scheduledLate).every("1s");`
     note("picky");
     return await run.ask.question({ title: "Picky?", choices: ["yes", "no"] });
   });`,
-    `export const seenObserver = observe(tasks, function seen(payload) {
-  for (const change of payload.tasks) {
+    `export const seenObserver = observe(tasks, function seen(event) {
+  for (const change of event.data.tasks) {
     note("seen-" + (change.after?.title ?? "-"));
   }
 });

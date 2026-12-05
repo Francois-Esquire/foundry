@@ -42,8 +42,8 @@ observe(tasks, async function dispatchChecks() {
 
 observe(
   workflow,
-  async function flagFailures({ runId }) {
-    const run = await runs.get(runId);
+  async function flagFailures(event) {
+    const run = await runs.get(event.data.runId);
     const input = run?.input as { task?: string } | undefined;
     const task = input?.task ? await tasks.get(input.task) : null;
     if (run?.name !== "check-task" || !task) {

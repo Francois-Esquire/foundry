@@ -12,7 +12,13 @@ import type {
 import type { run } from "~/authoring/run";
 import { trackCreatedDeclaration } from "~/authoring/runtime";
 import { OBSERVER_META } from "~/lib/definitions/handles";
-import type { Fact, Handler, Observable, Source } from "~/lib/events/source";
+import type {
+  DomainEvent,
+  Handler,
+  MarblesEvent,
+  Observable,
+  Source,
+} from "~/lib/events/source";
 import { SOURCE, sourceKey } from "~/lib/events/source";
 import type { RunEvent } from "~/lib/runs/records";
 
@@ -24,44 +30,44 @@ export interface ObserverMeta {
   readonly types?: readonly string[];
 }
 
-export function observe<T extends Fact>(
+export function observe<T extends MarblesEvent>(
   source: Observable<T>,
   handler: Handler<T>,
   options?: ObserveOptions<T>
 ): Observer;
 export function observe(
   source: typeof run | typeof workflow,
-  handler: Handler<RunEvent>,
-  options?: ObserveOptions<RunEvent>
+  handler: Handler<DomainEvent<RunEvent>>,
+  options?: ObserveOptions<DomainEvent<RunEvent>>
 ): Observer;
 export function observe(
   source: typeof artifact,
-  handler: Handler<ArtifactEvent>,
-  options?: ObserveOptions<ArtifactEvent>
+  handler: Handler<DomainEvent<ArtifactEvent>>,
+  options?: ObserveOptions<DomainEvent<ArtifactEvent>>
 ): Observer;
 export function observe(
   source: typeof sandbox,
-  handler: Handler<SandboxEvent>,
-  options?: ObserveOptions<SandboxEvent>
+  handler: Handler<DomainEvent<SandboxEvent>>,
+  options?: ObserveOptions<DomainEvent<SandboxEvent>>
 ): Observer;
 export function observe(
   source: typeof workspace,
-  handler: Handler<WorkspaceEvent>,
-  options?: ObserveOptions<WorkspaceEvent>
+  handler: Handler<DomainEvent<WorkspaceEvent>>,
+  options?: ObserveOptions<DomainEvent<WorkspaceEvent>>
 ): Observer;
 export function observe(
   source: typeof agent,
-  handler: Handler<SessionChangeEvent>,
-  options?: ObserveOptions<SessionChangeEvent>
+  handler: Handler<DomainEvent<SessionChangeEvent>>,
+  options?: ObserveOptions<DomainEvent<SessionChangeEvent>>
 ): Observer;
 export function observe(
   source: unknown,
   handler: Handler<never>,
-  options: ObserveOptions<Fact> = {}
+  options: ObserveOptions<MarblesEvent> = {}
 ): Observer {
-  const symbol: unknown = (source as Partial<Observable<Fact>> | null)?.[
-    SOURCE
-  ];
+  const symbol: unknown = (
+    source as Partial<Observable<MarblesEvent>> | null
+  )?.[SOURCE];
   const key = typeof symbol === "symbol" ? sourceKey(symbol) : undefined;
   if (typeof symbol !== "symbol" || key === undefined) {
     throw new TypeError("observe: the source is not something Marbles emits");
@@ -110,7 +116,7 @@ export function observe(
   return frozen;
 }
 
-export interface ObserveOptions<T extends Fact> {
+export interface ObserveOptions<T extends MarblesEvent> {
   readonly name?: string;
   readonly timeout?: number;
   readonly types?: readonly T["type"][];

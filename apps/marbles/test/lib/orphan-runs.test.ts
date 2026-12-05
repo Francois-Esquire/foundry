@@ -71,7 +71,7 @@ it.each([
       input: {},
       ...(owner === undefined ? {} : { owner }),
     });
-    const memory = new MemoryWorkspaceRecords();
+    const memory = new MemoryWorkspaceRecords({ scope: "orphan" });
     const unreadable: WorkspaceRecords = {
       claimDelivery: () => memory.claimDelivery(),
       close: () => memory.close(),

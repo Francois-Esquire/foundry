@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openWorkspaceRecords } from "~/database/managed";
 import type { Engine } from "~/lib/engine";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
-import type { Fact, Handler } from "~/lib/events/source";
+import type { Handler, MarblesEvent } from "~/lib/events/source";
 import { TASKS } from "~/lib/events/source";
 import { testEngine } from "../helpers/engine";
 
@@ -41,11 +41,15 @@ const successor = () => ({
   started: thisProcess().started,
 });
 
-function titles(payload: unknown): string[] {
-  const { tasks } = payload as {
-    readonly tasks: readonly { readonly after?: { readonly title?: string } }[];
+function titles(event: unknown): string[] {
+  const { data } = event as {
+    readonly data: {
+      readonly tasks: readonly {
+        readonly after?: { readonly title?: string };
+      }[];
+    };
   };
-  return tasks.map((change) => change.after?.title ?? "-");
+  return data.tasks.map((change) => change.after?.title ?? "-");
 }
 
 it("lets the next engine deliver while the retired engine's observer is still handling a change", async () => {
@@ -89,8 +93,8 @@ it("writes nothing about a handler that returns after the next engine delivered"
   const oldCall = Promise.withResolvers<void>();
   const entered = Promise.withResolvers<void>();
   let failFirstOnce = true;
-  const handler: Handler<Fact> = async (payload) => {
-    const what = titles(payload).join(",");
+  const handler: Handler<MarblesEvent> = async (event) => {
+    const what = titles(event).join(",");
     calls.push(what);
     if (calls.length === 1) {
       entered.resolve();
@@ -158,7 +162,7 @@ it("hands its queued runs over though giving up the delivery claim fails", async
   const lines: string[] = [];
   const old = testEngine({
     print: (line) => lines.push(line),
-    records: new FailingRelease(),
+    records: new FailingRelease({ scope: "retire" }),
     root,
   });
   engines.push(old);

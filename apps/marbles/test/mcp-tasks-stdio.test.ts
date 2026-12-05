@@ -26,9 +26,14 @@ import { RecordedStdioTransport } from "./helpers/mcp-stdio";
 
 const change = z.object({
   payload: z.object({
-    tasks: z.array(
-      z.object({ after: z.object({ tags: z.array(z.string()) }).loose() })
-    ),
+    data: z.object({
+      tasks: z.array(
+        z.object({ after: z.object({ tags: z.array(z.string()) }).loose() })
+      ),
+    }),
+    id: z.string(),
+    scope: z.string(),
+    timestamp: z.string(),
     type: z.literal("tasks.changed"),
   }),
   position: z.number(),
@@ -110,8 +115,8 @@ it("serves the workspace's tasks: a CLI change logged before any observer, tags,
     source,
     `import { appendFileSync } from "node:fs";
 import { observe, step, tasks } from "@foundry.sh/marbles";
-export const seenObserver = observe(tasks, (payload) => {
-  appendFileSync(${JSON.stringify(seen)}, JSON.stringify(payload) + "\\n");
+export const seenObserver = observe(tasks, (event) => {
+  appendFileSync(${JSON.stringify(seen)}, JSON.stringify(event) + "\\n");
 }, { name: "seen" });
 export const failingObserver = observe(tasks, () => {
   throw new Error("not yet");
@@ -148,11 +153,13 @@ export const titles = step("titles").do(async () => (await tasks.list()).items.m
   expect(kept.changes).toEqual([
     expect.objectContaining({
       payload: expect.objectContaining({
-        tasks: [
-          expect.objectContaining({
-            after: expect.objectContaining({ tags: ["cli"] }),
-          }),
-        ],
+        data: expect.objectContaining({
+          tasks: [
+            expect.objectContaining({
+              after: expect.objectContaining({ tags: ["cli"] }),
+            }),
+          ],
+        }),
       }),
       position: 1,
     }),
@@ -222,7 +229,11 @@ export const titles = step("titles").do(async () => (await tasks.list()).items.m
       .map((line) => JSON.parse(line));
     expect(payloads).toMatchObject([
       {
-        tasks: [{ after: { tags: ["review", "api"] }, before: null }],
+        data: {
+          tasks: [{ after: { tags: ["review", "api"] }, before: null }],
+        },
+        scope: expect.any(String),
+        timestamp: expect.any(String),
         type: "tasks.changed",
       },
     ]);

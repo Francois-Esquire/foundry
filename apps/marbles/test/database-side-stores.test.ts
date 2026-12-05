@@ -113,7 +113,7 @@ describe("the stores an engine keeps beside its records", () => {
       testEngine({
         automationStore: new MemoryAutomationStore(),
         executionStore: new MemoryExecutionStore(),
-        records: new MemoryWorkspaceRecords(),
+        records: new MemoryWorkspaceRecords({ scope: "handed" }),
         root,
         runs: new MemoryRunStore(),
         state,
@@ -155,7 +155,7 @@ describe("the stores an engine keeps beside its records", () => {
       testEngine({
         automationStore: new MemoryAutomationStore(),
         executionStore: new MemoryExecutionStore(),
-        records: new MemoryWorkspaceRecords(),
+        records: new MemoryWorkspaceRecords({ scope: "recovered" }),
         root,
         runs: new MemoryRunStore(),
         state,

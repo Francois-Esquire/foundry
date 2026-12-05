@@ -104,7 +104,7 @@ marbles tasks ready --tag checks
 [observer] flagFailures ← runs run.failed
 ```
 
-An observer line names the observer, its source, and the fact types it
+An observer line names the observer, its source, and the event types it
 asked for. `marbles status` adds each observer's position, whether it is
 caught up, retrying, or stuck in a call, and its last error. `list` imports
 your modules, so it is also a quick check that they load. It needs the

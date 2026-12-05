@@ -73,10 +73,10 @@ task that is no longer ready with `not_ready`. Without `requireReady: true`,
 
 ## Observe what changed
 
-`observe(source, handler, options?)` calls `handler` with each change fact
+`observe(source, handler, options?)` calls `handler` with each `MarblesEvent`
 the source commits in the workspace, from the observer's first start on.
 
-| Source | Facts |
+| Source | Events |
 | --- | --- |
 | `tasks` | `tasks.changed`, one per write, holding each task `before` and `after` and the edges added and removed |
 | `workflow` | `run.queued`, `run.started`, `run.suspended`, `run.resumed`, `run.completed`, `run.failed`, `run.cancelled`, `run.updated` |
@@ -85,8 +85,10 @@ the source commits in the workspace, from the observer's first start on.
 | `sandbox` | `sandbox.created`, `sandbox.started`, `sandbox.stopped`, `sandbox.failed`, `sandbox.destroyed` |
 | `workspace` | `workspace.created`, `workspace.updated`, `workspace.entries.changed`, `workspace.removed` |
 
-Every fact is `{ type, id, at, ... }` with the ids of what it is about, such
-as `runId` on a run fact. Read the object by id for anything more.
+Every `MarblesEvent` is `{ id, type, timestamp, scope, data }`, where `scope` is
+the workspace id and `event.data` holds the domain payload without repeating
+`id`, `at`, or `type`, such as `event.data.runId` on a run event. Read the
+object by id for anything more.
 `options.types` narrows delivery to those types, and `options.timeout` sets
 the time limit for one call in ms.
 
@@ -95,8 +97,8 @@ import { observe, runs, workflow } from "@foundry.sh/marbles";
 
 observe(
   workflow,
-  async ({ runId }) => {
-    const run = await runs.get(runId);
+  async (event) => {
+    const run = await runs.get(event.data.runId);
     console.error(`${run?.name} failed: ${run?.error}`);
   },
   { name: "failures", types: ["run.failed"] }
@@ -109,12 +111,12 @@ place. Renaming it starts a new observer from that moment.
 
 Delivery follows a few rules:
 
-- **At least once, in order.** Each observer gets its source's facts in
+- **At least once, in order.** Each observer gets its source's events in
   commit order. A handler that throws keeps its place and gets the same
-  fact again after a backoff, from one second doubling to five minutes.
+  event again after a backoff, from one second doubling to five minutes.
   Make handlers safe to repeat.
 - **Independent.** A slow, failing, or stuck observer never delays another.
-- **Own writes come next pass.** Facts a handler writes to its own source
+- **Own writes come next pass.** Events a handler writes to its own source
   arrive on the following pass.
 - **Outside any run.** A handler runs outside every write and every run. A
   definition it runs or enqueues starts a run of its own.
@@ -198,7 +200,7 @@ returns matching runs, oldest first; `status` takes one status or an array.
 | `input`, `output`, `error` | The run's input, the result once `complete`, the error message otherwise. |
 | `queuedAt`, `startedAt`, `endedAt` | ISO timestamps. |
 
-Status names can differ from fact names. A suspended run has status `suspended`
+Status names can differ from event names. A suspended run has status `suspended`
 and emitted `run.suspended`; a completed run has status `complete` and emitted
 `run.completed`.
 

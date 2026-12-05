@@ -110,7 +110,7 @@ describe("store seams", () => {
       containers: new MemoryContainerStore(),
       executions: new MemoryExecutionStore(),
       providers: new MemoryProviderStore(),
-      records: new MemoryWorkspaceRecords(),
+      records: new MemoryWorkspaceRecords({ scope: "ws-bundle" }),
       runs: new MemoryRunStore(),
       sessions: new MemorySessionStore(),
       triggers: new MemoryTriggerStore(),

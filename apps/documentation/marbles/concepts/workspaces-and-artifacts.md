@@ -223,27 +223,30 @@ showing it.
 Neither copies or moves the resource. A sandbox container stays with the
 workspace that started it.
 
-Sharing an artifact records an `artifact.shared` fact, and unsharing one an
-`artifact.unshared` fact, in the owning workspace. An observer of
-`artifact` there receives them as `ArtifactShareEvent`:
+Sharing an artifact records an `artifact.shared` event, and unsharing one an
+`artifact.unshared` event, in the owning workspace. An observer of
+`artifact` there receives a `MarblesEvent` whose `data` holds the share payload:
 
 ```ts
 import { artifact, observe } from "@foundry.sh/marbles";
 
 observe(
   artifact,
-  (fact) => {
-    if (fact.type === "artifact.shared") {
-      console.error(`${fact.artifactId} is now visible in ${fact.workspace}`);
+  (event) => {
+    if (event.type === "artifact.shared") {
+      console.error(
+        `${event.data.artifactId} is now visible in ${event.data.workspace}`
+      );
     }
   },
   { name: "shares", types: ["artifact.shared", "artifact.unshared"] }
 );
 ```
 
-A share fact holds `id`, `at`, `type`, `artifactId`, and `workspace`, the id
-of the other workspace. Only the owner's observers see it. Typed share
-facts need the current source checkout. [Resources and
+A share event's `data` holds `artifactId` and `workspace`, the id of the other
+workspace, while `id`, `timestamp`, `type`, and `scope` live on the event. Only
+the owner's observers see it. Typed share events need the current source
+checkout. [Resources and
 workspaces](/marbles/reference/state#resources-and-workspaces) covers the
 storage and the `.marbles/` links.
 

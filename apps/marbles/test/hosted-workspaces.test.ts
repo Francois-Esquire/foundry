@@ -47,8 +47,8 @@ export const build = step("build").do(async () => {
 });
 export const dailyBuild = schedule(build).every("1d");
 export const watchNotes = monitor("notes/*.md").do(() => undefined);
-export const pongObserver = observe(tasks, async function pong(payload) {
-  for (const change of payload.tasks) {
+export const pongObserver = observe(tasks, async function pong(event) {
+  for (const change of event.data.tasks) {
     if (change.after?.title === "ping") {
       await tasks.create({ title: "pong ${name}" });
     }

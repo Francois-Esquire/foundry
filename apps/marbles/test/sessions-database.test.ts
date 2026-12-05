@@ -23,6 +23,7 @@ import { openWorkspaceDatabase } from "~/database/managed";
 import { readResourceView } from "~/database/open";
 import { DatabaseSessionStore } from "~/database/sessions";
 import { stateDatabase } from "~/layout";
+import type { DomainEvent } from "~/lib/events/source";
 import type { ListedSessionStore } from "~/lib/usage/evidence";
 import { listsSessions } from "~/lib/usage/evidence";
 import { workspaceState } from "~/state/workspace";
@@ -120,7 +121,16 @@ async function recordingSessions(): Promise<RecordingSessionStorage> {
     },
     recorded: async () =>
       (await machine.changes(join(machine.root, "scope"), "sessions")).map(
-        (change) => change.payload as unknown as SessionChangeEvent
+        (change) => {
+          const event =
+            change.payload as unknown as DomainEvent<SessionChangeEvent>;
+          return {
+            ...event.data,
+            at: event.timestamp,
+            id: event.id,
+            type: event.type,
+          } as SessionChangeEvent;
+        }
       ),
     storage: perScope(
       (scope) =>
