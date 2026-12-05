@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta content="width=device-width, initial-scale=1" name="viewport">
+    <title>Documents</title>
+    <link href="/agentic.css" rel="stylesheet">
+    <style>
+    :root,
+    [data-theme="light"] {
+      --doc-add-bg: #ecfdf5;
+      --doc-add-text: #065f46;
+      --doc-remove-bg: #fef2f2;
+      --doc-remove-text: #991b1b;
+    }
+    [data-theme="dark"] {
+      --doc-add-bg: #0f2d1f;
+      --doc-add-text: #6ee7b7;
+      --doc-remove-bg: #3b151a;
+      --doc-remove-text: #fca5a5;
+    }
+    html,
+    body,
+    #root {
+      height: 100%;
+      padding: 0;
+      margin: 0;
+      font-family: system-ui, -apple-system, sans-serif;
+      color: var(--ak-text);
+      background: var(--ak-surface);
+    }
+    .doc-stage {
+      height: 100%;
+      overflow: hidden;
+    }
+    .doc-stage .ak-floating-dock {
+      position: absolute;
+    }
+    .doc-header {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 16px;
+      background: var(--ak-surface);
+      border-bottom: 1px solid var(--ak-border);
+    }
+    .doc-title-group,
+    .doc-header-actions,
+    .doc-banner-buttons,
+    .doc-ref-actions,
+    .doc-proposal-summary {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .doc-title {
+      margin: 0;
+      font-size: 1rem;
+      font-weight: 600;
+    }
+    .doc-counts,
+    .doc-status-line,
+    .doc-ref-note {
+      margin: 0;
+      font-size: 12px;
+      color: var(--ak-text-subtle);
+    }
+    .doc-status-line {
+      padding: 6px 16px;
+      background: var(--ak-surface-muted);
+      border-bottom: 1px solid var(--ak-border);
+    }
+    .doc-copy-bar,
+    .doc-banner,
+    .doc-ref-picker {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 10px 12px;
+      margin: 10px 16px 0;
+      font-size: 13px;
+      background: var(--ak-surface-muted);
+      border: 1px solid var(--ak-border);
+      border-radius: 10px;
+    }
+    .doc-copy-bar {
+      flex-direction: row;
+      align-items: center;
+    }
+    .doc-banner p {
+      margin: 0;
+    }
+    .doc-banner-warn {
+      color: var(--ak-warn-text);
+      background: var(--ak-warn-bg);
+      border-color: var(--ak-warn-border);
+    }
+    .doc-conflict-pre,
+    .doc-live-preview {
+      max-height: 10rem;
+      padding: 8px;
+      margin: 0;
+      overflow: auto;
+      font:
+        12px / 1.45 ui-monospace,
+        monospace;
+      white-space: pre-wrap;
+      background: var(--ak-surface);
+      border: 1px solid var(--ak-border);
+      border-radius: 8px;
+    }
+    .doc-textarea {
+      box-sizing: border-box;
+      flex: 1 1 auto;
+      width: 100%;
+      min-height: 0;
+      padding: 18px 24px 190px;
+      font:
+        0.9375rem / 1.6 ui-monospace,
+        SFMono-Regular,
+        Menlo,
+        monospace;
+      color: var(--ak-text);
+      resize: none;
+      outline: none;
+      background: var(--ak-surface);
+      border: none;
+    }
+    .doc-scope-toggle-row {
+      display: flex;
+      justify-content: center;
+    }
+    .doc-scope-toggle {
+      background: var(--ak-surface-elevated);
+    }
+    .doc-ref-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .doc-ref-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 180px;
+      padding: 0;
+      margin: 0;
+      overflow-y: auto;
+      list-style: none;
+    }
+    .doc-ref-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 6px;
+      background: var(--ak-surface);
+      border-radius: 6px;
+    }
+    .doc-ref-error {
+      margin: 0;
+      color: var(--ak-danger);
+    }
+    .doc-proposal-view,
+    .doc-change-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .doc-stat-add {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--doc-add-text);
+    }
+    .doc-stat-remove {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--doc-remove-text);
+    }
+    .doc-proposal-notice {
+      padding: 8px 10px;
+      margin: 0;
+      font-size: 12px;
+      background: var(--ak-surface-muted);
+      border: 1px solid var(--ak-border);
+      border-radius: 8px;
+    }
+    .doc-proposal-warn {
+      color: var(--ak-warn-text);
+      background: var(--ak-warn-bg);
+      border-color: var(--ak-warn-border);
+    }
+    .doc-proposal-error {
+      color: var(--ak-danger);
+      background: var(--ak-danger-surface);
+    }
+    .doc-change-card {
+      overflow: hidden;
+      background: var(--ak-surface);
+      border: 1px solid var(--ak-border);
+      border-radius: 10px;
+    }
+    .doc-change-card[data-selected="false"] {
+      opacity: 0.6;
+    }
+    .doc-change-header {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      padding: 8px 10px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      background: var(--ak-surface-muted);
+      border-bottom: 1px solid var(--ak-border);
+    }
+    .doc-diff-body {
+      overflow-x: auto;
+      font:
+        12px / 1.45 ui-monospace,
+        SFMono-Regular,
+        Menlo,
+        monospace;
+    }
+    .doc-diff-line {
+      display: flex;
+      gap: 8px;
+      padding: 1px 10px;
+      word-break: break-word;
+      white-space: pre-wrap;
+    }
+    .doc-diff-sign {
+      flex-shrink: 0;
+      width: 10px;
+      user-select: none;
+    }
+    .doc-diff-add {
+      color: var(--doc-add-text);
+      background: var(--doc-add-bg);
+    }
+    .doc-diff-remove {
+      color: var(--doc-remove-text);
+      background: var(--doc-remove-bg);
+    }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script src="/view.js" type="module"></script>
+  </body>
+</html>

@@ -1,0 +1,123 @@
+{
+  "format": "foundry.module-manifest/1",
+  "capabilities": [
+    {
+      "alias": "binding",
+      "capability": "works.editors.binding",
+      "reason": "Opens the Markdown file you chose",
+      "required": true,
+      "version": 1
+    },
+    {
+      "alias": "read",
+      "capability": "works.artifacts.read",
+      "reason": "Reads the file it opened",
+      "required": true,
+      "version": 1
+    },
+    {
+      "alias": "save",
+      "capability": "works.artifacts.save",
+      "reason": "Saves your edits to that file",
+      "required": true,
+      "version": 1
+    },
+    {
+      "alias": "watch",
+      "capability": "works.artifacts.watch",
+      "reason": "Shows when the file is saved elsewhere",
+      "required": true,
+      "version": 1
+    },
+    {
+      "alias": "create",
+      "capability": "works.artifacts.create",
+      "constraints": { "maxBytes": 1048576, "mimeTypes": ["text/markdown"] },
+      "reason": "Creates new Markdown files",
+      "version": 1
+    },
+    {
+      "alias": "files",
+      "capability": "works.artifacts.list",
+      "constraints": { "types": ["text/markdown"] },
+      "reason": "Lists your Markdown files to summarize",
+      "version": 1
+    },
+    {
+      "alias": "start",
+      "capability": "works.execution.start",
+      "constraints": {
+        "workflows": ["works.examples.ticker@1", "works.text.summarize@1"]
+      },
+      "reason": "Summarizes a file, and runs the example ticker",
+      "version": 1
+    },
+    {
+      "alias": "runs",
+      "capability": "works.execution.watch",
+      "reason": "Follows the workflows it started",
+      "version": 1
+    },
+    {
+      "alias": "cancel",
+      "capability": "works.execution.cancel",
+      "reason": "Stops the workflows it started",
+      "version": 1
+    },
+    {
+      "alias": "ai-stream",
+      "capability": "works.ai.stream",
+      "constraints": {
+        "maxTokensPerRequest": 32768,
+        "maxTokensPerSession": 400000
+      },
+      "reason": "Streams inline edits for your selected Markdown text",
+      "required": false,
+      "version": 1
+    },
+    {
+      "alias": "agent-run",
+      "capability": "works.agents.run",
+      "constraints": {
+        "allowedCapabilities": [],
+        "maxSteps": 8,
+        "maxTokensPerRequest": 32768,
+        "maxTokensPerSession": 400000
+      },
+      "reason": "Runs sweeping Markdown edits and creates companion document proposals",
+      "required": false,
+      "version": 1
+    },
+    {
+      "alias": "agent-stream",
+      "capability": "works.agents.stream",
+      "reason": "Follows live progress for agent commands you start",
+      "required": true,
+      "version": 1
+    },
+    {
+      "alias": "agent-cancel",
+      "capability": "works.agents.cancel",
+      "reason": "Stops agent commands when you press Stop",
+      "required": true,
+      "version": 1
+    },
+    {
+      "alias": "theme",
+      "capability": "works.desktop.theme",
+      "reason": "Matches the Documents editor to Works light or dark appearance",
+      "required": true,
+      "version": 1
+    }
+  ],
+  "compatibility": { "gateway": "1", "runtime": "bun@1" },
+  "editors": [
+    { "mimeTypes": ["text/markdown"], "mode": "write", "view": "editor" }
+  ],
+  "persistence": { "files": "none" },
+  "program": { "entry": "outputs/program.js" },
+  "views": {
+    "editor": { "path": "/", "title": "Documents" },
+    "workflows": { "path": "/workflows", "title": "Workflows" }
+  }
+}
