@@ -1,0 +1,59 @@
+import type { APIRoute } from "astro";
+import { libraries, site } from "../site";
+
+const TRAILING_SLASH = /\/$/;
+
+export const GET: APIRoute = ({ site: siteOrigin }) => {
+  const origin = siteOrigin
+    ? siteOrigin.toString().replace(TRAILING_SLASH, "")
+    : "https://foundry.sh";
+
+  const libraryLines = libraries
+    .map(
+      (lib) =>
+        `- [@foundry/${lib.path}](${site.repository}/tree/main/packages/${lib.path}): ${lib.description}`
+    )
+    .join("\n");
+
+  const body = `# Foundry
+
+> ${site.description}
+
+Foundry is an MIT-licensed, local-first collection of TypeScript tools, shared libraries, and agentic engineering skills. Everything runs on your machine and keeps its state on disk.
+
+**Headline tool — Marbles (\`@foundry.sh/marbles\`):** Write inspectable TypeScript workflows in \`.foundry/marbles/\` combining deterministic steps, durable runs, schedules, monitors, human approvals, and coding-agent harnesses (Claude Code, Codex, Pi, or hosted models). Install with \`bun add --global @foundry.sh/marbles\`.
+
+## Website Pages
+
+- [Home](${origin}/): Overview of Foundry, Marbles, and the libraries behind it.
+- [Marbles](${origin}/marbles/): Local TypeScript workflows, approvals, and outer loops.
+- [Tools](${origin}/tools/): Marbles and the shared TypeScript libraries.
+- [Research](${origin}/research/): Foundry Research projects — Works and Spyglass.
+
+## Documentation & Agent Surfaces
+
+- [Documentation Site](${site.docs}): Full Blume documentation for Marbles, Prompts, and Research.
+- [Documentation llms.txt](${site.docs}llms.txt): Complete index of every documentation page with one-line summaries.
+- [Documentation llms-full.txt](${site.docs}llms-full.txt): Full Markdown corpus of every documentation page.
+- [Foundry Agent Skill](${site.docs}skill.md): Single-file agent skill for working with Foundry and Marbles.
+- [Agent Readability Manifest](${site.docs}agent-readability.json): Machine-readable discovery manifest for the docs site.
+- [Published Agent Skills](${site.docs}.well-known/agent-skills/index.json): Standalone Foundry skills installable via \`npx skills add Francois-Esquire/foundry\`.
+
+## Research Projects
+
+- [Works](${site.docs}research/works/): Local Electron desktop harness and control plane for authoring, governing, and running sandboxed micro-app Modules.
+- [Spyglass](${site.docs}research/spyglass/): Workspace analysis CLI (\`@foundry.sh/spyglass\`), library, Rust core, and interactive codebase map viewer.
+
+## Highlighted Libraries
+
+${libraryLines}
+
+## Source
+
+- [GitHub Repository](${site.repository}): Full MIT-licensed monorepo (apps, 15 shared packages, Rust crates, Works modules, skills, and Chronicles plugin).
+`;
+
+  return new Response(body, {
+    headers: { "Content-Type": "text/plain; charset=utf-8" },
+  });
+};

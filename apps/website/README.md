@@ -27,14 +27,18 @@ added, load and validate them through Varlock.
 
 ## Content
 
-- `src/pages/index.astro`: the home page; product pages, `404.astro`,
+- `src/pages/index.astro`: the home page; `marbles.astro`, `tools.astro`,
+  `research.astro` (Works and Spyglass), `404.astro`, `llms.txt.ts`,
   `robots.txt.ts`, and `sitemap.xml.ts` sit beside it.
 - `src/components/exploded-stack.astro`: the hero's exploded drawing of Marbles
   and its libraries.
 - `src/examples/`: the Marbles module shown in the walkthrough and its line notes.
 - `src/components/ascii-sculpture.tsx` and `ascii-scene.tsx`: the earlier React
   Three Fiber ASCII sculpture, kept for reference but not mounted on the page.
-- `src/layouts/site-layout.astro`: metadata, navigation, and footer.
+- `src/layouts/site-layout.astro`: metadata, Open Graph / X social cards,
+  schema.org JSON-LD, agent discovery links, navigation, and footer.
+- `public/og.png`: 1200×630 Open Graph and X social share card matching the
+  warm-paper exploded-assembly design system.
 - `src/site.ts`: documentation and repository destinations.
 - `src/styles/global.css`: shared layout and design tokens.
 
