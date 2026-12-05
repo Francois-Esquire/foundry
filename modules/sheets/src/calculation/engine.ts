@@ -1,6 +1,20 @@
-import type { CellReference } from "../workbook/address";
+import {
+  addressOf,
+  type CellPosition,
+  type CellReference,
+} from "../workbook/address";
 import type { SavedSheet } from "../workbook/file";
 import type { CellValue } from "../workbook/value";
+
+export interface SheetCellRange {
+  readonly end: CellPosition;
+  readonly start: CellPosition;
+}
+
+export interface CellWrite {
+  readonly cell: string;
+  readonly contents: string;
+}
 
 export abstract class FormulaEngine {
   abstract calculate(sheets: readonly SavedSheet[]): Calculation;
@@ -10,6 +24,39 @@ export abstract class FormulaEngine {
     from: string,
     to: string
   ): readonly FormulaRewrite[];
+
+  fillRange(
+    sheets: readonly SavedSheet[],
+    sheetName: string,
+    from: SheetCellRange,
+    to: SheetCellRange
+  ): readonly CellWrite[] {
+    const sheet = sheets.find((item) => item.name === sheetName);
+    if (!sheet) {
+      return [];
+    }
+    const fromHeight = from.end.row - from.start.row + 1;
+    const fromWidth = from.end.column - from.start.column + 1;
+    const { end: toEnd, start: toStart } = to;
+    const writes: CellWrite[] = [];
+    for (let { row } = toStart; row <= toEnd.row; row += 1) {
+      for (let { column } = toStart; column <= toEnd.column; column += 1) {
+        const srcRow =
+          from.start.row +
+          ((((row - from.start.row) % fromHeight) + fromHeight) % fromHeight);
+        const srcCol =
+          from.start.column +
+          ((((column - from.start.column) % fromWidth) + fromWidth) %
+            fromWidth);
+        const sourceCell = addressOf({ column: srcCol, row: srcRow });
+        writes.push({
+          cell: addressOf({ column, row }),
+          contents: sheet.cells[sourceCell] ?? "",
+        });
+      }
+    }
+    return writes;
+  }
 }
 
 export abstract class Calculation {

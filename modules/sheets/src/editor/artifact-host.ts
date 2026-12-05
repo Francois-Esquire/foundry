@@ -1,8 +1,21 @@
-import type { SaveAnswer, SavedBase } from "../draft";
+import {
+  type ArtifactListPage,
+  type CreatedArtifact,
+  safeRelativePath,
+} from "@foundry/agentic-kit/draft";
+import type { RelayEvent } from "@foundry/agentic-kit/program";
+import type { SaveAnswer, SavedBase, WatchEvent } from "../draft";
 import { serverSentEvents } from "../events";
 import { WorkbookError } from "../workbook/errors";
 import { WORKBOOK_MAX_BYTES, WORKBOOK_MIME } from "../workbook/file";
-import type { OpenWorkbook, WorkbookHost, WorkbookWatchUpdate } from "./host";
+import type {
+  OpenWorkbook,
+  ReferenceArtifactContent,
+  ReferenceArtifactSummary,
+  SavedCopyResult,
+  WorkbookHost,
+  WorkbookWatchUpdate,
+} from "./host";
 
 export interface ArtifactTransport {
   request(alias: string, input: unknown, signal: AbortSignal): Promise<unknown>;
@@ -17,12 +30,21 @@ interface Bound {
 }
 
 interface Chunk {
+  readonly bytes?: number;
   readonly data: string;
   readonly digest: string;
+  readonly mime?: string | null;
   readonly next: number | null;
 }
 
 const READ_ATTEMPTS = 3;
+const TERMINAL_WATCH_CODES = new Set([
+  "unauthorized",
+  "unknown-alias",
+  "unknown-capability",
+  "stale-runtime",
+  "cancelled",
+]);
 
 export const pageTransport: ArtifactTransport = {
   request: relay,
@@ -54,6 +76,28 @@ async function relay(
     throw new Error(answer.code);
   }
   return answer.output;
+}
+
+function unwrapWatchFrame(
+  raw: WorkbookWatchUpdate | RelayEvent<WatchEvent>
+): WorkbookWatchUpdate | "complete" {
+  if (raw.kind === "gateway-complete") {
+    return "complete";
+  }
+  if (raw.kind === "gateway-event") {
+    return raw.event;
+  }
+  if (raw.kind === "gateway-error") {
+    const terminal = TERMINAL_WATCH_CODES.has(raw.code);
+    return {
+      kind: "unavailable",
+      message: terminal
+        ? "Live updates are unavailable: access was denied. Reopen the workbook after restoring access."
+        : "Live updates are disconnected. Reconnecting…",
+      terminal,
+    };
+  }
+  return raw;
 }
 
 export class ArtifactWorkbookHost implements WorkbookHost {
@@ -93,12 +137,19 @@ export class ArtifactWorkbookHost implements WorkbookHost {
     binding: string,
     digest: string,
     text: string,
-    signal: AbortSignal
+    signal: AbortSignal,
+    expectedContentId?: string
   ): Promise<SaveAnswer> {
     try {
       return (await this.#transport.request(
         "save",
-        { binding, expectedDigest: digest, request: crypto.randomUUID(), text },
+        {
+          binding,
+          ...(expectedContentId ? { expectedContentId } : {}),
+          expectedDigest: digest,
+          request: crypto.randomUUID(),
+          text,
+        },
         signal
       )) as SaveAnswer;
     } catch (error) {
@@ -125,6 +176,95 @@ export class ArtifactWorkbookHost implements WorkbookHost {
       signal
     )) as { binding: string };
     return created.binding;
+  }
+
+  async createCopy(
+    name: string,
+    text: string,
+    signal: AbortSignal
+  ): Promise<SavedCopyResult> {
+    const cleanName = name.trim() || "Workbook copy";
+    const path = safeRelativePath(cleanName, WORKBOOK_MIME);
+    const created = (await this.#transport.request(
+      "create",
+      {
+        content: text,
+        mime: WORKBOOK_MIME,
+        name: cleanName,
+        path,
+        request: crypto.randomUUID(),
+      },
+      signal
+    )) as CreatedArtifact;
+    return {
+      artifactId: created.artifactId,
+      name: cleanName,
+      path: created.path,
+    };
+  }
+
+  async listReferences(
+    signal: AbortSignal
+  ): Promise<readonly ReferenceArtifactSummary[]> {
+    const page = (await this.#transport.request(
+      "files",
+      {},
+      signal
+    )) as ArtifactListPage;
+    return page.items.map((item) => ({
+      artifactId: item.artifactId,
+      mime: item.entry?.mime ?? item.type,
+      name: item.name,
+      path: item.entry?.path ?? null,
+    }));
+  }
+
+  async readReference(
+    artifactId: string,
+    signal: AbortSignal
+  ): Promise<ReferenceArtifactContent> {
+    const first = (await this.#transport.request(
+      "read",
+      { artifactId, offset: 0 },
+      signal
+    )) as Chunk;
+    const totalBytes = first.bytes ?? 0;
+    if (totalBytes > WORKBOOK_MAX_BYTES) {
+      throw new WorkbookError("This reference artifact is too large", {
+        code: "too-large",
+      });
+    }
+    const parts: Uint8Array[] = [];
+    let chunk: Chunk = first;
+    let offset = 0;
+    for (;;) {
+      const data = Uint8Array.from(atob(chunk.data), (c) => c.charCodeAt(0));
+      parts.push(data);
+      offset += data.length;
+      if (chunk.next === null) {
+        break;
+      }
+      if (chunk.next !== offset) {
+        throw new Error("The reference artifact was read out of order");
+      }
+      chunk = (await this.#transport.request(
+        "read",
+        { artifactId, offset },
+        signal
+      )) as Chunk;
+    }
+    const combined = new Uint8Array(offset);
+    let cursor = 0;
+    for (const part of parts) {
+      combined.set(part, cursor);
+      cursor += part.length;
+    }
+    return {
+      artifactId,
+      mime: first.mime ?? null,
+      name: artifactId,
+      text: new TextDecoder().decode(combined),
+    };
   }
 
   async *watch(
@@ -188,10 +328,13 @@ export class ArtifactWorkbookHost implements WorkbookHost {
       };
       return;
     }
-    for await (const event of serverSentEvents<WorkbookWatchUpdate>(
-      response,
-      signal
-    )) {
+    for await (const raw of serverSentEvents<
+      WorkbookWatchUpdate | RelayEvent<WatchEvent>
+    >(response, signal)) {
+      const event = unwrapWatchFrame(raw);
+      if (event === "complete") {
+        return;
+      }
       yield event;
       if (event.kind === "unavailable") {
         return;

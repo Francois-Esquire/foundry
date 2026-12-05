@@ -1,4 +1,5 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { Artifacts } from "@foundry/artifacts";
 import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
@@ -14,6 +15,7 @@ import { build } from "bun";
 import { SHEETS_MODULE_ID, SHEETS_PACKAGE_PATH } from ".";
 
 const root = new URL("../", import.meta.url);
+const require = createRequire(import.meta.url);
 
 async function bundle(entry: string, target: "browser" | "bun") {
   const built = await build({
@@ -42,7 +44,9 @@ const sdkEsm: string | undefined = sdkPack.files["dist/index.js"];
 if (sdkEsm === undefined) {
   throw new Error("The Module SDK pack has no dist/index.js");
 }
+const agenticCssPath = require.resolve("@foundry/agentic-kit/ui/agentic.css");
 const files: Record<string, string> = {
+  "outputs/agentic.css": await readFile(agenticCssPath, "utf8"),
   "outputs/program.js": await bundle("src/program.ts", "bun"),
   "outputs/sdk.js": sdkEsm,
   "outputs/view.html": await readFile(new URL("src/view.html", root), "utf8"),

@@ -1,3 +1,8 @@
+import type {
+  CompanionArtifactDraft,
+  ProposalBase,
+  ProposalBaseSnapshot,
+} from "@foundry/agentic-kit/command";
 import type { Workbooks } from "../composition";
 import {
   answered,
@@ -5,40 +10,42 @@ import {
   dirty,
   edit,
   keepMine,
-  observed,
   opened,
-  sameBase,
   takeTheirs,
 } from "../draft";
-import type { CellReference } from "../workbook/address";
-import type { CellValue } from "../workbook/value";
+import type { WorkbookOperation } from "../workbook/operations";
 import type { Workbook } from "../workbook/workbook";
-import type { OpenWorkbook, WorkbookHost } from "./host";
+import type {
+  OpenWorkbook,
+  ReferenceArtifactContent,
+  ReferenceArtifactSummary,
+  SavedCopyResult,
+  WorkbookHost,
+} from "./host";
+import {
+  applyEdit,
+  baseSnapshotOf,
+  createWorkbookCopy,
+  evaluateReload,
+  followWorkbookWatch,
+  type PreparedSheetProposal,
+  ProposalSlot,
+  unchanged,
+  viewOf,
+  type WorkbookEdit,
+  type WorkbookView,
+} from "./session-edits";
 
-export type WorkbookEdit =
-  | {
-      readonly kind: "enter";
-      readonly sheet: string;
-      readonly cell: string;
-      readonly contents: string;
-    }
-  | { readonly kind: "add-sheet" }
-  | {
-      readonly kind: "rename-sheet";
-      readonly sheet: string;
-      readonly to: string;
-    }
-  | { readonly kind: "remove-sheet"; readonly sheet: string };
-
-export interface WorkbookView {
-  contents(reference: CellReference): string;
-  readonly sheets: readonly string[];
-  value(reference: CellReference): CellValue;
-}
+export type {
+  PreparedSheetProposal,
+  WorkbookEdit,
+  WorkbookView,
+} from "./session-edits";
 
 export interface EditorSnapshot {
   readonly binding: string | null;
   readonly conflict: boolean;
+  readonly contentRevision: number;
   readonly creating: boolean;
   readonly dirty: boolean;
   readonly message: string;
@@ -50,19 +57,26 @@ export interface EditorSnapshot {
   readonly writable: boolean;
 }
 
+export interface AcceptProposalOptions {
+  readonly hasPendingInput?: boolean;
+}
+
 export class EditorSession {
   readonly #host: WorkbookHost;
   readonly #workbooks: Workbooks;
   readonly #listeners = new Set<() => void>();
   readonly #abort = new AbortController();
+  readonly #proposals = new ProposalSlot();
   #binding: string | null;
   #draft?: Draft;
   #workbook?: Workbook;
   #view?: WorkbookView;
-  #started: boolean;
+  #commandGuard = false as boolean;
+  #started = false as boolean;
   #opening: Promise<void> | null = null;
   #following = false as boolean;
   #generation = 0;
+  #contentRevision = 0;
   #state: EditorSnapshot;
 
   constructor(
@@ -73,10 +87,10 @@ export class EditorSession {
     this.#host = host;
     this.#workbooks = workbooks;
     this.#binding = binding;
-    this.#started = false;
     this.#state = {
       binding,
       conflict: false,
+      contentRevision: 0,
       creating: false,
       dirty: false,
       message: "",
@@ -94,6 +108,24 @@ export class EditorSession {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
   };
+
+  setWatchGuard(active: boolean): void {
+    this.#commandGuard = active;
+  }
+
+  currentBaseSnapshot(): ProposalBaseSnapshot | null {
+    return baseSnapshotOf(this.#binding, this.#draft, this.#contentRevision);
+  }
+
+  proposalBase(scopeLabel: string): ProposalBase | null {
+    const snap = this.currentBaseSnapshot();
+    return snap ? { ...snap, scopeLabel, token: crypto.randomUUID() } : null;
+  }
+
+  validateWorkbookText(text: string): void {
+    const openedBook = this.#workbooks.open(text);
+    openedBook.close();
+  }
 
   async start(): Promise<void> {
     if (this.#started) {
@@ -123,10 +155,59 @@ export class EditorSession {
       return false;
     }
     this.#generation += 1;
+    this.#contentRevision += 1;
     this.#draft = edit(draft, workbook.toFile());
     this.#view = viewOf(workbook);
     this.#publish({ message: "Unsaved edits" });
     return true;
+  }
+
+  prepareProposal(
+    base: ProposalBase,
+    operations: readonly WorkbookOperation[],
+    companions: readonly CompanionArtifactDraft[] = []
+  ): PreparedSheetProposal {
+    return this.#proposals.prepare(
+      this.#proposalContext(),
+      base,
+      operations,
+      companions
+    );
+  }
+
+  acceptProposal(
+    proposalId: string,
+    options: AcceptProposalOptions = {}
+  ): boolean {
+    const result = this.#proposals.takeForAccept(
+      proposalId,
+      this.#proposalContext(),
+      options.hasPendingInput === true
+    );
+    if (!result.ok) {
+      if (result.message) {
+        this.#publish({ message: result.message });
+      }
+      return false;
+    }
+    const previous = this.#workbook;
+    const draft = this.#draft;
+    if (!(previous && draft)) {
+      result.candidate.close();
+      return false;
+    }
+    this.#workbook = result.candidate;
+    this.#view = viewOf(result.candidate);
+    this.#draft = edit(draft, result.candidate.toFile());
+    this.#generation += 1;
+    this.#contentRevision += 1;
+    previous.close();
+    this.#publish({ message: "Unsaved edits" });
+    return true;
+  }
+
+  rejectProposal(proposalId?: string): void {
+    this.#proposals.reject(proposalId);
   }
 
   async save(): Promise<void> {
@@ -147,7 +228,8 @@ export class EditorSession {
         binding,
         base.digest,
         sent,
-        this.#abort.signal
+        this.#abort.signal,
+        base.contentId
       );
       if (this.#abort.signal.aborted || !this.#draft) {
         return;
@@ -165,6 +247,31 @@ export class EditorSession {
       return;
     }
     await this.#reloadIfClean();
+  }
+
+  async saveAsCopy(name: string): Promise<SavedCopyResult> {
+    const saved = await createWorkbookCopy(
+      this.#host,
+      this.#workbooks,
+      this.#workbook,
+      name,
+      this.#abort.signal
+    );
+    this.#publish({ message: `Saved copy: ${saved.name}` });
+    return saved;
+  }
+
+  async listReferences(): Promise<readonly ReferenceArtifactSummary[]> {
+    return this.#host.listReferences
+      ? await this.#host.listReferences(this.#abort.signal)
+      : [];
+  }
+
+  async readReference(artifactId: string): Promise<ReferenceArtifactContent> {
+    if (!this.#host.readReference) {
+      throw new Error("Reading references is unavailable in this host");
+    }
+    return await this.#host.readReference(artifactId, this.#abort.signal);
   }
 
   create(): Promise<void> {
@@ -210,10 +317,29 @@ export class EditorSession {
     this.#reloadIfClean().catch((error: unknown) => this.#failure(error));
   }
 
+  dispose(): void {
+    this.close();
+  }
+
   close(): void {
     this.#abort.abort();
+    this.#proposals.clear();
     this.#workbook?.close();
     this.#listeners.clear();
+  }
+
+  #proposalContext() {
+    return {
+      current: this.currentBaseSnapshot(),
+      draft: this.#draft,
+      saving: this.#state.saving,
+      workbook: this.#workbook,
+      writable: this.#state.writable,
+    };
+  }
+
+  #isWatchGuarded(): boolean {
+    return this.#commandGuard || this.#proposals.hasActive;
   }
 
   #serialized(opening: Promise<void>): Promise<void> {
@@ -258,54 +384,36 @@ export class EditorSession {
       return;
     }
     this.#loaded(document, document.writable ? "Saved" : "Read only");
-    if (!this.#following) {
-      this.#following = true;
-      this.#follow(binding).catch((error: unknown) => this.#failure(error));
-    }
-  }
-
-  async #follow(binding: string): Promise<void> {
     const after = this.#draft?.base;
-    if (!after) {
-      return;
-    }
-    let disconnected = false;
-    for await (const event of this.#host.watch(
-      binding,
-      after,
-      this.#abort.signal
-    )) {
-      if (this.#abort.signal.aborted || !this.#draft) {
-        return;
-      }
-      if (event.kind === "unavailable") {
-        disconnected = true;
-        this.#publish({ message: event.message });
-        continue;
-      }
-      if (disconnected) {
-        this.#publish({ message: "Live updates restored" });
-        disconnected = false;
-      }
-      const next = observed(this.#draft, event);
-      this.#draft = next.draft;
-      if (next.removed) {
-        this.#publish({
-          message: "This workbook was removed. Your edits are still here.",
-          writable: false,
-        });
-        return;
-      }
-      this.#publish({});
-      if (next.reload) {
-        await this.#reload(false);
-      }
+    if (!this.#following && after) {
+      this.#following = true;
+      followWorkbookWatch({
+        after,
+        binding,
+        getDraft: () => this.#draft,
+        host: this.#host,
+        isGuarded: () => this.#isWatchGuarded(),
+        onMessage: (message) => this.#publish({ message }),
+        onRemoved: () => {
+          this.#proposals.clear();
+          this.#publish({
+            message: "This workbook was removed. Your edits are still here.",
+            writable: false,
+          });
+        },
+        onUpdate: (draft) => {
+          this.#draft = draft;
+          this.#publish({});
+        },
+        reload: () => this.#reload(false),
+        signal: this.#abort.signal,
+      }).catch((error: unknown) => this.#failure(error));
     }
   }
 
   async #reloadIfClean(): Promise<void> {
     const draft = this.#draft;
-    if (draft?.newer && !dirty(draft)) {
+    if (draft?.newer && !dirty(draft) && !this.#isWatchGuarded()) {
       await this.#reload(false);
     }
   }
@@ -328,35 +436,38 @@ export class EditorSession {
     if (this.#abort.signal.aborted || !draft) {
       return;
     }
-    if (sameBase(document.base, draft.base)) {
-      this.#draft =
-        draft.newer === reported ? { ...draft, newer: null } : draft;
-      this.#publish({});
-      return;
-    }
-    const raced = started !== this.#generation || this.#state.saving;
-    if (raced || (!discard && dirty(draft))) {
-      this.#draft = { ...draft, newer: document.base };
-      this.#publish({
-        message: "A newer version is available. Your edits are kept.",
-      });
+    const outcome = evaluateReload({
+      discard,
+      document,
+      draft,
+      guarded: this.#isWatchGuarded(),
+      raced: started !== this.#generation || this.#state.saving,
+      reported,
+    });
+    if (outcome.kind !== "apply") {
+      this.#draft = outcome.draft;
+      this.#publish(
+        outcome.kind === "keep-local" ? { message: outcome.message } : {}
+      );
       return;
     }
     try {
-      this.#install(document.text);
+      this.#install(outcome.document.text);
     } catch (error) {
       this.#failure(error);
       return;
     }
-    this.#loaded(document, "Updated from a newer save");
+    this.#loaded(outcome.document, "Updated from a newer save");
   }
 
   #install(text: string): void {
     const next = this.#workbooks.open(text);
+    this.#proposals.clear();
     this.#workbook?.close();
     this.#workbook = next;
     this.#view = viewOf(next);
     this.#generation += 1;
+    this.#contentRevision += 1;
   }
 
   #loaded(document: OpenWorkbook, message: string): void {
@@ -382,6 +493,7 @@ export class EditorSession {
       ...change,
       binding: this.#binding,
       conflict: Boolean(draft?.conflict),
+      contentRevision: this.#contentRevision,
       dirty: draft ? dirty(draft) : false,
       newer: Boolean(draft?.newer),
       workbook: this.#view,
@@ -397,42 +509,4 @@ export class EditorSession {
       ready: true,
     });
   }
-}
-
-function viewOf(workbook: Workbook): WorkbookView {
-  return {
-    contents: (reference) => workbook.contents(reference),
-    sheets: workbook.sheets,
-    value: (reference) => workbook.value(reference),
-  };
-}
-
-function unchanged(workbook: Workbook, change: WorkbookEdit): boolean {
-  if (change.kind === "enter") {
-    return workbook.contents(change) === change.contents;
-  }
-  return change.kind === "rename-sheet" && change.sheet === change.to;
-}
-
-function applyEdit(workbook: Workbook, change: WorkbookEdit): void {
-  switch (change.kind) {
-    case "enter":
-      workbook.enter(change, change.contents);
-      return;
-    case "add-sheet":
-      workbook.addSheet();
-      return;
-    case "rename-sheet":
-      workbook.renameSheet(change.sheet, change.to);
-      return;
-    case "remove-sheet":
-      workbook.removeSheet(change.sheet);
-      return;
-    default:
-      unexpected(change);
-  }
-}
-
-function unexpected(change: never): never {
-  throw new Error(`Unknown workbook edit: ${JSON.stringify(change)}`);
 }

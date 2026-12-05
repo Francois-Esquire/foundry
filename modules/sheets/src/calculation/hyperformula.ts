@@ -4,6 +4,7 @@ import {
   type RawCellContent,
 } from "hyperformula";
 import {
+  addressOf,
   type CellReference,
   MAX_COLUMNS,
   MAX_ROWS,
@@ -12,7 +13,13 @@ import {
 import { readContents } from "../workbook/contents";
 import type { SavedSheet } from "../workbook/file";
 import type { CellValue } from "../workbook/value";
-import { Calculation, FormulaEngine, type FormulaRewrite } from "./engine";
+import {
+  Calculation,
+  type CellWrite,
+  FormulaEngine,
+  type FormulaRewrite,
+  type SheetCellRange,
+} from "./engine";
 
 export class HyperFormulaEngine extends FormulaEngine {
   calculate(sheets: readonly SavedSheet[]): Calculation {
@@ -43,6 +50,62 @@ export class HyperFormulaEngine extends FormulaEngine {
           ? [{ contents, reference }]
           : [];
       });
+    } finally {
+      engine.destroy();
+    }
+  }
+
+  override fillRange(
+    sheets: readonly SavedSheet[],
+    sheetName: string,
+    from: SheetCellRange,
+    to: SheetCellRange
+  ): readonly CellWrite[] {
+    const sheet = sheets.find((item) => item.name === sheetName);
+    if (!sheet) {
+      return [];
+    }
+    const engine = build(sheets);
+    try {
+      const id = sheetId(engine, sheetName);
+      const filled = engine.getFillRangeData(
+        {
+          end: { col: from.end.column, row: from.end.row, sheet: id },
+          start: { col: from.start.column, row: from.start.row, sheet: id },
+        },
+        {
+          end: { col: to.end.column, row: to.end.row, sheet: id },
+          start: { col: to.start.column, row: to.start.row, sheet: id },
+        }
+      );
+      const fromHeight = from.end.row - from.start.row + 1;
+      const fromWidth = from.end.column - from.start.column + 1;
+      const { end: toEnd, start: toStart } = to;
+      const writes: CellWrite[] = [];
+      for (let { row } = toStart; row <= toEnd.row; row += 1) {
+        const filledRow = filled[row - toStart.row];
+        for (let { column } = toStart; column <= toEnd.column; column += 1) {
+          const srcRow =
+            from.start.row +
+            ((((row - from.start.row) % fromHeight) + fromHeight) % fromHeight);
+          const srcCol =
+            from.start.column +
+            ((((column - from.start.column) % fromWidth) + fromWidth) %
+              fromWidth);
+          const sourceCell = addressOf({ column: srcCol, row: srcRow });
+          const sourceContents = sheet.cells[sourceCell] ?? "";
+          const shifted = filledRow?.[column - to.start.column];
+          const contents =
+            sourceContents.startsWith("=") && typeof shifted === "string"
+              ? shifted
+              : sourceContents;
+          writes.push({
+            cell: addressOf({ column, row }),
+            contents,
+          });
+        }
+      }
+      return writes;
     } finally {
       engine.destroy();
     }

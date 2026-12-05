@@ -15,14 +15,47 @@ export interface WatchUnavailable {
 
 export type WorkbookWatchUpdate = WatchEvent | WatchUnavailable;
 
+export interface ReferenceArtifactSummary {
+  readonly artifactId: string;
+  readonly mime: string | null;
+  readonly name: string;
+  readonly path: string | null;
+}
+
+export interface ReferenceArtifactContent {
+  readonly artifactId: string;
+  readonly mime: string | null;
+  readonly name: string;
+  readonly text: string;
+}
+
+export interface SavedCopyResult {
+  readonly artifactId: string;
+  readonly name: string;
+  readonly path: string;
+}
+
 export interface WorkbookHost {
   create(text: string, signal: AbortSignal): Promise<string>;
+  createCopy?(
+    name: string,
+    text: string,
+    signal: AbortSignal
+  ): Promise<SavedCopyResult>;
+  listReferences?(
+    signal: AbortSignal
+  ): Promise<readonly ReferenceArtifactSummary[]>;
   read(binding: string, signal: AbortSignal): Promise<OpenWorkbook>;
+  readReference?(
+    artifactId: string,
+    signal: AbortSignal
+  ): Promise<ReferenceArtifactContent>;
   save(
     binding: string,
     digest: string,
     text: string,
-    signal: AbortSignal
+    signal: AbortSignal,
+    expectedContentId?: string
   ): Promise<SaveAnswer>;
   watch(
     binding: string,

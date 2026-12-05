@@ -1,5 +1,9 @@
 import { expect, it } from "vitest";
 import { WorkbookError } from "../workbook/errors";
+import {
+  MAX_BATCH_OPERATIONS,
+  type WorkbookOperation,
+} from "../workbook/operations";
 import { MAX_CONTENTS_LENGTH, MAX_SHEETS } from "../workbook/workbook";
 import { workbooks as Workbook } from "./helpers/workbooks";
 
@@ -171,4 +175,120 @@ it("renames a sheet to a different case of its own name", () => {
   expect(refusal(() => workbook.renameSheet("Totals", "sheet1"))).toBe(
     "duplicate-sheet-name"
   );
+});
+
+it("proposes an atomic batch with set-range, fill, cross-sheet formulas, rename, reorder, and remove without mutating base", () => {
+  const base = Workbook.create();
+  base.enter(at("A1"), "Item");
+  base.enter(at("B1"), "Qty");
+  base.addSheet("Scratch");
+  const baseFile = base.toFile();
+
+  const candidate = base.propose([
+    {
+      kind: "set-range",
+      rows: [
+        ["Apples", "3"],
+        ["Oranges", "5"],
+        ["Pears", "2"],
+      ],
+      sheet: "Sheet1",
+      start: "A2",
+    },
+    { cell: "C1", contents: "Double", kind: "set-cell", sheet: "Sheet1" },
+    { cell: "C2", contents: "=B2*2", kind: "set-cell", sheet: "Sheet1" },
+    { from: "C2", kind: "fill", sheet: "Sheet1", to: "C2:C4" },
+    { kind: "add-sheet", name: "Summary" },
+    {
+      cell: "A1",
+      contents: "=SUM(Sheet1!C2:C4)",
+      kind: "set-cell",
+      sheet: "Summary",
+    },
+    { kind: "rename-sheet", sheet: "Sheet1", to: "Data" },
+    { kind: "remove-sheet", sheet: "Scratch" },
+    { kind: "reorder-sheets", names: ["Summary", "Data"] },
+  ]);
+
+  expect(candidate.sheets, "reordered sheets").toEqual(["Summary", "Data"]);
+  expect(candidate.contents(at("C3", "Data")), "filled relative formula").toBe(
+    "=B3*2"
+  );
+  expect(candidate.contents(at("C4", "Data")), "filled row 4 formula").toBe(
+    "=B4*2"
+  );
+  expect(candidate.value(at("C4", "Data")), "filled row 4 value").toEqual({
+    kind: "number",
+    value: 4,
+  });
+  expect(
+    candidate.contents(at("A1", "Summary")),
+    "cross-sheet reference rewritten on rename"
+  ).toBe("=SUM(Data!C2:C4)");
+  expect(
+    candidate.value(at("A1", "Summary")),
+    "cross-sheet sum calculated"
+  ).toEqual({ kind: "number", value: 20 });
+
+  // Base workbook remains completely untouched and independently usable after candidate closes.
+  candidate.close();
+  expect(base.toFile(), "base file untouched").toBe(baseFile);
+  expect(base.sheets, "base sheets untouched").toEqual(["Sheet1", "Scratch"]);
+  expect(base.contents(at("A2")), "base cell untouched").toBe("");
+  base.close();
+});
+
+it("keeps base workbook completely untouched when a later operation in propose() fails", () => {
+  const base = Workbook.create();
+  base.enter(at("A1"), "42");
+  const baseFile = base.toFile();
+
+  expect(
+    refusal(() =>
+      base.propose([
+        { cell: "A1", contents: "999", kind: "set-cell", sheet: "Sheet1" },
+        { kind: "add-sheet", name: "Temp" },
+        { cell: "A0", contents: "bad", kind: "set-cell", sheet: "Temp" },
+      ])
+    ),
+    "invalid address fails whole batch"
+  ).toBe("invalid-address");
+
+  expect(
+    refusal(() =>
+      base.propose([
+        { kind: "add-sheet", name: "Summary" },
+        { kind: "reorder-sheets", names: ["Summary", "Missing"] },
+      ])
+    ),
+    "invalid permutation fails reorder"
+  ).toBe("invalid-operation");
+
+  expect(
+    refusal(() =>
+      base.propose([
+        {
+          kind: "set-range",
+          rows: [["a", "b"], ["c"]],
+          sheet: "Sheet1",
+          start: "A1",
+        },
+      ])
+    ),
+    "jagged range refused"
+  ).toBe("invalid-operation");
+
+  const tooMany: WorkbookOperation[] = Array.from(
+    { length: MAX_BATCH_OPERATIONS + 1 },
+    () => ({ cell: "A1", contents: "1", kind: "set-cell", sheet: "Sheet1" })
+  );
+  expect(
+    refusal(() => base.propose(tooMany)),
+    "batch op limit"
+  ).toBe("batch-too-large");
+
+  expect(base.toFile(), "base unchanged after failed proposals").toBe(baseFile);
+  expect(base.sheets).toEqual(["Sheet1"]);
+  expect(base.value(at("A1"))).toEqual({ kind: "number", value: 42 });
+  base.close();
 });

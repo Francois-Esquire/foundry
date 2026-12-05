@@ -2,6 +2,7 @@ import type { Calculation, FormulaEngine } from "../calculation/engine";
 import { type CellReference, positionOf } from "./address";
 import { WorkbookError } from "./errors";
 import { formatWorkbookFile, parseWorkbookFile, type SavedSheet } from "./file";
+import { applyOperationsToSheets, type WorkbookOperation } from "./operations";
 import type { CellValue } from "./value";
 
 export const MAX_SHEETS = 64;
@@ -46,6 +47,10 @@ export class Workbook {
     return this.#sheets.map((sheet) => sheet.name);
   }
 
+  cells(sheet: string): Readonly<Record<string, string>> {
+    return { ...this.#sheet(sheet).cells };
+  }
+
   contents(reference: CellReference): string {
     positionOf(reference.cell);
     return this.#sheet(reference.sheet).cells[reference.cell] ?? "";
@@ -54,6 +59,15 @@ export class Workbook {
   value(reference: CellReference): CellValue {
     this.contents(reference);
     return this.#calculation.value(reference);
+  }
+
+  propose(operations: readonly WorkbookOperation[]): Workbook {
+    const nextSheets = applyOperationsToSheets(
+      this.#sheets,
+      operations,
+      this.#engine
+    );
+    return new Workbook(nextSheets, this.#engine);
   }
 
   enter(reference: CellReference, contents: string): void {

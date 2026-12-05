@@ -9,16 +9,40 @@ const connectionSchema = z.strictObject({
   view: z.literal("editor"),
 });
 
+const approvalsWaitingSchema = z.strictObject({
+  capabilities: z.array(z.string().min(1).max(160)).max(64),
+  type: z.literal("foundry.approvals/waiting"),
+  version: z.literal(1),
+});
+
 type Connection = z.infer<typeof connectionSchema>;
+
+function sameList(left: readonly string[], right: readonly string[]): boolean {
+  if (left.length !== right.length) {
+    return false;
+  }
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export class EditorStateConnection {
   readonly #page: Window;
+  readonly #onWaitingCapabilities?: (capabilities: readonly string[]) => void;
   #connection: Connection | null = null;
   #port: MessagePort | null = null;
   #dirty = false as boolean;
+  #waiting: readonly string[] = [];
 
-  constructor(page: Window) {
+  constructor(
+    page: Window,
+    onWaitingCapabilities?: (capabilities: readonly string[]) => void
+  ) {
     this.#page = page;
+    this.#onWaitingCapabilities = onWaitingCapabilities;
   }
 
   start(): () => void {
@@ -40,6 +64,18 @@ export class EditorStateConnection {
     }
   }
 
+  waitingCapabilities(): readonly string[] {
+    return this.#waiting;
+  }
+
+  readonly #onPortMessage = (event: MessageEvent<unknown>): void => {
+    const parsed = approvalsWaitingSchema.safeParse(event.data);
+    if (!parsed.success) {
+      return;
+    }
+    this.#setWaiting(parsed.data.capabilities);
+  };
+
   readonly #connect = (event: MessageEvent<unknown>): void => {
     if (event.source !== this.#page.parent) {
       return;
@@ -60,8 +96,19 @@ export class EditorStateConnection {
     this.#disconnect();
     this.#connection = parsed.data;
     this.#port = event.ports[0] ?? null;
+    this.#port?.addEventListener("message", this.#onPortMessage);
+    this.#port?.start?.();
     this.#report();
   };
+
+  #setWaiting(next: readonly string[]): void {
+    const unique = [...new Set(next)];
+    if (sameList(this.#waiting, unique)) {
+      return;
+    }
+    this.#waiting = unique;
+    this.#onWaitingCapabilities?.(unique);
+  }
 
   #report(): void {
     if (!(this.#port && this.#connection)) {
@@ -79,14 +126,25 @@ export class EditorStateConnection {
   }
 
   #disconnect(): void {
-    this.#port?.close();
-    this.#port = null;
+    if (this.#port) {
+      this.#port.removeEventListener("message", this.#onPortMessage);
+      this.#port.close();
+      this.#port = null;
+    }
     this.#connection = null;
+    this.#setWaiting([]);
   }
 }
 
-export function useEditorState(dirty: boolean): void {
-  const [connection] = useState(() => new EditorStateConnection(window));
+export function useEditorState(dirty: boolean): {
+  readonly waitingCapabilities: readonly string[];
+} {
+  const [waitingCapabilities, setWaitingCapabilities] = useState<
+    readonly string[]
+  >([]);
+  const [connection] = useState(
+    () => new EditorStateConnection(window, setWaitingCapabilities)
+  );
   useLayoutEffect(() => connection.setDirty(dirty), [connection, dirty]);
   useEffect(() => connection.start(), [connection]);
   useEffect(() => {
@@ -97,4 +155,5 @@ export function useEditorState(dirty: boolean): void {
     window.addEventListener("beforeunload", prevent);
     return () => window.removeEventListener("beforeunload", prevent);
   }, [dirty]);
+  return { waitingCapabilities };
 }

@@ -1,4 +1,12 @@
-import { type KeyboardEvent, memo, useCallback, useMemo, useRef } from "react";
+import {
+  type KeyboardEvent,
+  type MouseEvent,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+} from "react";
 import { addressOf, type CellPosition, columnName } from "../workbook/address";
 import type { CellValue } from "../workbook/value";
 import type { WorkbookView } from "./session";
@@ -14,6 +22,11 @@ const ARROWS: Readonly<Record<string, CellPosition>> = {
   ArrowRight: { column: 1, row: 0 },
   ArrowUp: { column: 0, row: -1 },
 };
+
+export interface GridSelectionBounds {
+  readonly end: CellPosition;
+  readonly start: CellPosition;
+}
 
 interface ShownCell {
   readonly kind: CellValue["kind"];
@@ -40,24 +53,62 @@ function clamp(value: number, size: number): number {
   return Math.max(0, Math.min(size - 1, value));
 }
 
+function normalizeBounds(
+  anchor: CellPosition,
+  focus: CellPosition
+): GridSelectionBounds {
+  return {
+    end: {
+      column: Math.max(anchor.column, focus.column),
+      row: Math.max(anchor.row, focus.row),
+    },
+    start: {
+      column: Math.min(anchor.column, focus.column),
+      row: Math.min(anchor.row, focus.row),
+    },
+  };
+}
+
 interface GridProps {
   onEdit(initial?: string): void;
+  onExtendRange?(position: CellPosition): void;
   onSelect(position: CellPosition): void;
-  selected: CellPosition;
-  sheet: string;
-  view: WorkbookView;
-  writable: boolean;
+  readonly rangeFocus?: CellPosition;
+  readonly selected: CellPosition;
+  readonly sheet: string;
+  readonly view: WorkbookView;
+  readonly writable: boolean;
 }
 
 export const Grid = memo(function SheetGrid({
   view,
   sheet,
   selected,
+  rangeFocus,
   onSelect,
+  onExtendRange,
   onEdit,
   writable,
 }: GridProps) {
   const table = useRef<HTMLTableElement>(null);
+  const dragging = useRef(false as boolean);
+  const focusPos = rangeFocus ?? selected;
+  const bounds = useMemo(
+    () => normalizeBounds(selected, focusPos),
+    [selected, focusPos]
+  );
+  const hasMultiCellRange =
+    bounds.start.row !== bounds.end.row ||
+    bounds.start.column !== bounds.end.column;
+
+  useEffect(() => {
+    const stopDragging = () => {
+      dragging.current = false;
+    };
+    window.addEventListener("mouseup", stopDragging);
+    return () => window.removeEventListener("mouseup", stopDragging);
+  }, []);
+
   const cells = useMemo(
     () =>
       ROWS.map((row) =>
@@ -67,19 +118,58 @@ export const Grid = memo(function SheetGrid({
       ),
     [view, sheet]
   );
+
   const move = useCallback(
-    (from: CellPosition, step: CellPosition) => {
+    (from: CellPosition, step: CellPosition, extend: boolean) => {
+      const origin = extend ? focusPos : from;
       const next = {
-        column: clamp(from.column + step.column, GRID_COLUMNS),
-        row: clamp(from.row + step.row, GRID_ROWS),
+        column: clamp(origin.column + step.column, GRID_COLUMNS),
+        row: clamp(origin.row + step.row, GRID_ROWS),
       };
       table.current
         ?.querySelector<HTMLButtonElement>(`[data-cell="${addressOf(next)}"]`)
         ?.focus();
-      onSelect(next);
+      if (extend && onExtendRange) {
+        onExtendRange(next);
+      } else {
+        onSelect(next);
+      }
     },
-    [onSelect]
+    [focusPos, onExtendRange, onSelect]
   );
+
+  const handleCellClick = useCallback(
+    (position: CellPosition, shiftKey: boolean) => {
+      if (shiftKey && onExtendRange) {
+        onExtendRange(position);
+      } else {
+        onSelect(position);
+      }
+    },
+    [onExtendRange, onSelect]
+  );
+
+  const handleCellMouseDown = useCallback(
+    (position: CellPosition, shiftKey: boolean) => {
+      if (shiftKey && onExtendRange) {
+        onExtendRange(position);
+        return;
+      }
+      dragging.current = true;
+      onSelect(position);
+    },
+    [onExtendRange, onSelect]
+  );
+
+  const handleCellMouseEnter = useCallback(
+    (position: CellPosition) => {
+      if (dragging.current && onExtendRange) {
+        onExtendRange(position);
+      }
+    },
+    [onExtendRange]
+  );
+
   return (
     <table aria-label="Cells" id="grid" ref={table}>
       <thead>
@@ -96,19 +186,30 @@ export const Grid = memo(function SheetGrid({
         {ROWS.map((row) => (
           <tr key={row}>
             <th scope="row">{row + 1}</th>
-            {COLUMNS.map((column) => (
-              <GridCell
-                column={column}
-                current={row === selected.row && column === selected.column}
-                key={column}
-                onEdit={onEdit}
-                onMove={move}
-                onSelect={onSelect}
-                row={row}
-                shown={cells[row]?.[column] ?? EMPTY}
-                writable={writable}
-              />
-            ))}
+            {COLUMNS.map((column) => {
+              const inRange =
+                hasMultiCellRange &&
+                row >= bounds.start.row &&
+                row <= bounds.end.row &&
+                column >= bounds.start.column &&
+                column <= bounds.end.column;
+              return (
+                <GridCell
+                  column={column}
+                  current={row === selected.row && column === selected.column}
+                  inRange={inRange}
+                  key={column}
+                  onClickCell={handleCellClick}
+                  onEdit={onEdit}
+                  onMouseDownCell={handleCellMouseDown}
+                  onMouseEnterCell={handleCellMouseEnter}
+                  onMove={move}
+                  row={row}
+                  shown={cells[row]?.[column] ?? EMPTY}
+                  writable={writable}
+                />
+              );
+            })}
           </tr>
         ))}
       </tbody>
@@ -117,30 +218,49 @@ export const Grid = memo(function SheetGrid({
 });
 
 interface GridCellProps {
-  column: number;
-  current: boolean;
+  readonly column: number;
+  readonly current: boolean;
+  readonly inRange: boolean;
+  onClickCell(position: CellPosition, shiftKey: boolean): void;
   onEdit(initial?: string): void;
-  onMove(from: CellPosition, step: CellPosition): void;
-  onSelect(position: CellPosition): void;
-  row: number;
-  shown: ShownCell;
-  writable: boolean;
+  onMouseDownCell(position: CellPosition, shiftKey: boolean): void;
+  onMouseEnterCell(position: CellPosition): void;
+  onMove(from: CellPosition, step: CellPosition, extend: boolean): void;
+  readonly row: number;
+  readonly shown: ShownCell;
+  readonly writable: boolean;
 }
 
 const GridCell = memo(function Cell({
   column,
   row,
   current,
+  inRange,
   shown: { kind, text, title },
   writable,
+  onClickCell,
   onEdit,
+  onMouseDownCell,
+  onMouseEnterCell,
   onMove,
-  onSelect,
 }: GridCellProps) {
   const cell = addressOf({ column, row });
-  const select = useCallback(
-    () => onSelect({ column, row }),
-    [column, row, onSelect]
+  const handleClick = useCallback(
+    (event: MouseEvent<HTMLButtonElement>) =>
+      onClickCell({ column, row }, event.shiftKey),
+    [column, row, onClickCell]
+  );
+  const handleMouseDown = useCallback(
+    (event: MouseEvent<HTMLButtonElement>) => {
+      if (event.button === 0) {
+        onMouseDownCell({ column, row }, event.shiftKey);
+      }
+    },
+    [column, row, onMouseDownCell]
+  );
+  const handleMouseEnter = useCallback(
+    () => onMouseEnterCell({ column, row }),
+    [column, row, onMouseEnterCell]
   );
   const edit = useCallback(() => onEdit(), [onEdit]);
   const key = useCallback(
@@ -148,7 +268,7 @@ const GridCell = memo(function Cell({
       const step = ARROWS[event.key];
       if (step) {
         event.preventDefault();
-        onMove({ column, row }, step);
+        onMove({ column, row }, step, event.shiftKey);
         return;
       }
       if (event.key === "Enter" || event.key === "F2") {
@@ -167,14 +287,16 @@ const GridCell = memo(function Cell({
     [column, row, writable, onEdit, onMove]
   );
   return (
-    <td data-kind={kind}>
+    <td data-in-range={inRange ? "true" : undefined} data-kind={kind}>
       <button
         aria-current={current ? "true" : undefined}
         aria-label={kind === "empty" ? `${cell}, empty` : `${cell}: ${text}`}
         data-cell={cell}
-        onClick={select}
+        onClick={handleClick}
         onDoubleClick={edit}
         onKeyDown={key}
+        onMouseDown={handleMouseDown}
+        onMouseEnter={handleMouseEnter}
         tabIndex={current ? 0 : -1}
         title={title}
         type="button"

@@ -4,6 +4,7 @@
     <meta charset="utf-8">
     <meta content="width=device-width, initial-scale=1" name="viewport">
     <title>Sheets</title>
+    <link href="/agentic.css" rel="stylesheet">
     <style>
     :root {
       font-family: system-ui, sans-serif;
@@ -13,17 +14,27 @@
       box-sizing: border-box;
       display: flex;
       flex-direction: column;
-      gap: 8px;
       height: 100vh;
-      padding: 16px;
       margin: 0;
+      color: var(--ak-text, inherit);
+      background: var(--ak-surface, Canvas);
     }
-    #root,
-    #root-content {
+    #root {
       display: flex;
+      width: 100%;
+      height: 100%;
+      min-height: 0;
+    }
+    #root-content {
+      box-sizing: border-box;
+      display: flex;
+      flex: 1 1 auto;
       flex-direction: column;
       gap: 8px;
+      min-width: 0;
       height: 100%;
+      min-height: 0;
+      padding: 16px 16px 136px;
     }
     button,
     input {
@@ -32,12 +43,24 @@
     header,
     .bar {
       display: flex;
+      flex-wrap: wrap;
       gap: 8px;
       align-items: center;
     }
     header {
       gap: 12px;
       align-items: baseline;
+      justify-content: space-between;
+    }
+    .header-main {
+      display: flex;
+      gap: 12px;
+      align-items: baseline;
+    }
+    .header-actions {
+      display: flex;
+      gap: 8px;
+      align-items: center;
     }
     h1 {
       margin: 0;
@@ -46,7 +69,7 @@
     #status {
       margin: 0;
       font-size: 0.875rem;
-      color: GrayText;
+      color: var(--ak-text-muted, GrayText);
     }
     #cell-name {
       min-width: 4rem;
@@ -61,13 +84,20 @@
         0.875rem ui-monospace,
         monospace;
     }
+    #sheets {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
     #sheets button[aria-pressed="true"] {
       font-weight: 600;
     }
     .scroll {
       flex: 1;
+      min-height: 0;
       overflow: auto;
-      border: 1px solid GrayText;
+      border: 1px solid var(--ak-border-strong, GrayText);
+      border-radius: 6px;
     }
     table {
       font-size: 0.8125rem;
@@ -77,14 +107,16 @@
       position: sticky;
       padding: 2px 6px;
       font-weight: 400;
-      color: GrayText;
-      background: Canvas;
+      color: var(--ak-text-muted, GrayText);
+      background: var(--ak-surface-muted, Canvas);
     }
     thead th {
       top: 0;
+      z-index: 2;
     }
     tbody th {
       left: 0;
+      z-index: 1;
       text-align: right;
     }
     td {
@@ -96,7 +128,16 @@
       text-overflow: ellipsis;
       white-space: nowrap;
       cursor: cell;
-      border: 1px solid color-mix(in srgb, GrayText 35%, transparent);
+      user-select: none;
+      border: 1px solid
+        color-mix(in srgb, var(--ak-border-strong, GrayText) 45%, transparent);
+    }
+    td[data-in-range="true"] {
+      background: color-mix(
+        in srgb,
+        var(--ak-accent, #4f46e5) 14%,
+        transparent
+      );
     }
     td button {
       display: block;
@@ -112,16 +153,84 @@
       text-align: right;
     }
     td[data-kind="error"] {
-      color: #c62828;
+      color: var(--ak-danger, #c62828);
     }
     td button[aria-current="true"] {
-      outline: 2px solid Highlight;
+      outline: 2px solid var(--ak-accent, Highlight);
       outline-offset: -2px;
     }
     .notice {
       padding: 8px 12px;
-      border: 1px solid GrayText;
-      border-radius: 6px;
+      background: var(--ak-surface-muted, transparent);
+      border: 1px solid var(--ak-border-strong, GrayText);
+      border-radius: 8px;
+    }
+    .sheets-dock-extras {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      justify-content: flex-end;
+    }
+    .sheets-ref-picker {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 10px 12px;
+      background: var(--ak-surface-elevated, Canvas);
+      border: 1px solid var(--ak-border, GrayText);
+      border-radius: 12px;
+      box-shadow: var(--ak-shadow, none);
+    }
+    .sheets-ref-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      max-height: 160px;
+      overflow-y: auto;
+    }
+    .sheets-proposal-summary {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .sheets-proposal-table {
+      width: 100%;
+      font-size: 12px;
+      border-collapse: collapse;
+    }
+    .sheets-proposal-table th,
+    .sheets-proposal-table td {
+      position: static;
+      min-width: 0;
+      max-width: none;
+      height: auto;
+      padding: 5px 6px;
+      text-align: left;
+      white-space: normal;
+      cursor: default;
+      user-select: text;
+      border: 1px solid var(--ak-border, GrayText);
+    }
+    .sheets-proposal-mono {
+      font-family: ui-monospace, monospace;
+      font-size: 11px;
+      word-break: break-word;
+    }
+    .sheets-badge-error {
+      color: var(--ak-danger, #dc2626);
+      background: var(--ak-danger-surface, #fef2f2);
+      border-color: color-mix(
+        in srgb,
+        var(--ak-danger, #dc2626) 40%,
+        transparent
+      );
+    }
+    .sheets-badge-warn {
+      color: var(--ak-warn-text, #92400e);
+      background: var(--ak-warn-bg, #fffbeb);
+      border-color: var(--ak-warn-border, #fcd34d);
     }
     </style>
   </head>

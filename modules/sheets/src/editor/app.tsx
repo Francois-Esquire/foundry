@@ -1,21 +1,297 @@
-import { useCallback, useEffect, useSyncExternalStore } from "react";
+import {
+  AgenticPlane,
+  CommandBar,
+  type ReferenceChip,
+  RunToast,
+  useTheme,
+} from "@foundry/agentic-kit/ui";
+import {
+  defaultGatewayClient,
+  type ModuleGatewayClient,
+} from "@foundry/agentic-kit/view";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import {
+  formatScopeLabel,
+  type SheetPromptReference,
+  type SheetSelectionScope,
+} from "../agentic/prompts";
+import { SheetProposalView } from "../agentic/proposal-view";
+import {
+  createSheetCommands,
+  useSheetCommands,
+} from "../agentic/sheet-commands";
 import type { CellReference } from "../workbook/address";
 import { useEditorState } from "./editor-state";
+import type { ReferenceArtifactSummary } from "./host";
 import { usePending } from "./pending";
-import type { EditorSession } from "./session";
-import { SheetEditor } from "./sheet-editor";
+import { ReferencePicker } from "./reference-picker";
+import type { EditorSession, EditorSnapshot } from "./session";
+import { type SelectionRange, SheetEditor } from "./sheet-editor";
 
-export function SheetsApp({ session }: { session: EditorSession }) {
+const AUDIT_PROMPT =
+  "Audit all formulas in this workbook for errors, broken references, and inconsistencies. Propose safe fixes or a companion Markdown audit report.";
+
+const SILENT_THEME_GATEWAY: ModuleGatewayClient = {
+  ...defaultGatewayClient,
+  watchTheme: () => ({
+    async *[Symbol.asyncIterator]() {
+      // No-op when no explicit gateway client is injected (e.g. editor unit tests).
+    },
+  }),
+};
+
+export interface SheetsAppProps {
+  readonly gateway?: ModuleGatewayClient;
+  readonly session: EditorSession;
+}
+
+function EditorNotices({
+  onCreate,
+  onKeepLocal,
+  onLoadNewer,
+  onTakeSaved,
+  state,
+}: {
+  readonly onCreate: () => void;
+  readonly onKeepLocal: () => void;
+  readonly onLoadNewer: () => void;
+  readonly onTakeSaved: () => void;
+  readonly state: EditorSnapshot;
+}) {
+  return (
+    <>
+      {!(state.workbook || state.binding) && (
+        <section className="notice">
+          <p>Open a workbook from Artifacts, or start a new one.</p>
+          <button
+            disabled={!state.ready || state.creating}
+            onClick={onCreate}
+            type="button"
+          >
+            {state.creating ? "Creating…" : "New workbook"}
+          </button>
+        </section>
+      )}
+      {state.newer && (
+        <section className="notice">
+          <p>A newer version was saved elsewhere. Your edits are kept.</p>
+          <button disabled={state.saving} onClick={onLoadNewer} type="button">
+            Discard my edits and load it
+          </button>
+        </section>
+      )}
+      {state.conflict && (
+        <section className="notice">
+          <p>This workbook was saved elsewhere while you edited.</p>
+          <button disabled={state.saving} onClick={onKeepLocal} type="button">
+            Keep my version
+          </button>
+          <button disabled={state.saving} onClick={onTakeSaved} type="button">
+            Use the saved version
+          </button>
+        </section>
+      )}
+    </>
+  );
+}
+
+function resolveScope(
+  scopeMode: "range" | "sheet" | "workbook",
+  selection: SelectionRange
+): SheetSelectionScope {
+  if (scopeMode === "workbook") {
+    return { kind: "workbook" };
+  }
+  if (scopeMode === "sheet") {
+    return { kind: "sheet", sheet: selection.sheet };
+  }
+  return {
+    end: selection.end,
+    kind: "range",
+    sheet: selection.sheet,
+    start: selection.start,
+  };
+}
+
+export function SheetsApp({ gateway, session }: SheetsAppProps) {
+  const commandGateway = gateway ?? defaultGatewayClient;
+  const themeGateway = gateway ?? SILENT_THEME_GATEWAY;
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot);
+  const commands = useMemo(
+    () => createSheetCommands(session, commandGateway),
+    [session, commandGateway]
+  );
+  useEffect(() => () => commands.dispose(), [commands]);
+
+  const cmd = useSheetCommands(commands);
   const contents = usePending<CellReference>(session);
   const naming = usePending<Pick<CellReference, "sheet">>(session);
-  const dirty =
-    state.dirty || contents.pending !== null || naming.pending !== null;
-  useEditorState(dirty);
+  const hasPending = contents.pending !== null || naming.pending !== null;
+  const isBusy = commands.isBusyOrUndecided();
+  const dirty = state.dirty || hasPending || isBusy;
+
+  const { waitingCapabilities } = useEditorState(dirty);
+  useTheme(themeGateway);
+
+  const [selectionRange, setSelectionRange] = useState<SelectionRange>({
+    end: "A1",
+    sheet: "Sheet1",
+    start: "A1",
+  });
+  const [scopeMode, setScopeMode] = useState<"range" | "sheet" | "workbook">(
+    "range"
+  );
+  const [references, setReferences] = useState<readonly SheetPromptReference[]>(
+    []
+  );
+  const [picker, setPicker] = useState<{
+    readonly error: string | null;
+    readonly items: readonly ReferenceArtifactSummary[];
+    readonly loading: boolean;
+    readonly open: boolean;
+  }>({ error: null, items: [], loading: false, open: false });
+  const [copying, setCopying] = useState(false);
+
+  const activeScope = useMemo(
+    () => resolveScope(scopeMode, selectionRange),
+    [scopeMode, selectionRange]
+  );
+  const scopeLabel = formatScopeLabel(activeScope);
+  const referenceChips: readonly ReferenceChip[] = useMemo(
+    () => references.map((ref) => ({ id: ref.artifactId, name: ref.name })),
+    [references]
+  );
+  const attachedIds = useMemo(
+    () => new Set(references.map((ref) => ref.artifactId)),
+    [references]
+  );
+
   const create = useCallback(() => session.create(), [session]);
   const loadNewer = useCallback(() => session.loadNewer(), [session]);
   const keepLocal = useCallback(() => session.keepLocal(), [session]);
   const takeSaved = useCallback(() => session.takeSaved(), [session]);
+
+  const saveCopy = useCallback(async () => {
+    if (copying) {
+      return;
+    }
+    setCopying(true);
+    try {
+      await session.saveAsCopy(`${state.name} Copy`);
+    } catch {
+      // Session publishes error message.
+    } finally {
+      setCopying(false);
+    }
+  }, [copying, session, state.name]);
+
+  const handleSubmit = useCallback(
+    (instruction: string) => {
+      commands
+        .submit({ instruction, references, scope: activeScope })
+        .catch(() => undefined);
+    },
+    [activeScope, commands, references]
+  );
+
+  const handleAudit = useCallback(() => {
+    commands
+      .submit({
+        instruction: AUDIT_PROMPT,
+        references,
+        scope: { kind: "workbook" },
+      })
+      .catch(() => undefined);
+  }, [commands, references]);
+
+  const handleAccept = useCallback(() => {
+    commands.accept({ hasPendingInput: hasPending }).catch(() => undefined);
+  }, [commands, hasPending]);
+  const handleCancel = useCallback(() => {
+    commands.cancel().catch(() => undefined);
+  }, [commands]);
+  const handleRetry = useCallback(() => {
+    commands.retry().catch(() => undefined);
+  }, [commands]);
+  const handleDiscard = useCallback(() => commands.discard(), [commands]);
+  const openPlane = useCallback(() => commands.setPlaneOpen(true), [commands]);
+  const closePlane = useCallback(
+    () => commands.setPlaneOpen(false),
+    [commands]
+  );
+  const toggleOperation = useCallback(
+    (index: number) => commands.toggleOperation(index),
+    [commands]
+  );
+  const createCompanion = useCallback(
+    (index: number) => {
+      commands.createCompanion(index).catch(() => undefined);
+    },
+    [commands]
+  );
+  const updateCompanionName = useCallback(
+    (index: number, name: string) => commands.updateCompanionName(index, name),
+    [commands]
+  );
+  const cycleScope = useCallback(() => {
+    setScopeMode((current) => (current === "range" ? "workbook" : "range"));
+  }, []);
+  const closePicker = useCallback(
+    () => setPicker((prev) => ({ ...prev, open: false })),
+    []
+  );
+
+  const openReferencePicker = useCallback(async () => {
+    setPicker((prev) => ({ ...prev, error: null, loading: true, open: true }));
+    try {
+      const items = await session.listReferences();
+      setPicker({ error: null, items, loading: false, open: true });
+    } catch (error) {
+      setPicker((prev) => ({
+        ...prev,
+        error:
+          error instanceof Error ? error.message : "Could not list artifacts",
+        loading: false,
+      }));
+    }
+  }, [session]);
+
+  const selectReference = useCallback(
+    async (item: ReferenceArtifactSummary) => {
+      setPicker((prev) => ({ ...prev, error: null, loading: true }));
+      try {
+        const loaded = await session.readReference(item.artifactId);
+        setReferences((current) => [
+          ...current.filter((ref) => ref.artifactId !== item.artifactId),
+          {
+            artifactId: item.artifactId,
+            mime: loaded.mime ?? item.mime,
+            name: item.name,
+            text: loaded.text,
+          },
+        ]);
+        setPicker((prev) => ({ ...prev, loading: false, open: false }));
+      } catch (error) {
+        setPicker((prev) => ({
+          ...prev,
+          error:
+            error instanceof Error ? error.message : "Could not read reference",
+          loading: false,
+        }));
+      }
+    },
+    [session]
+  );
+
+  const removeReference = useCallback((id: string) => {
+    setReferences((current) => current.filter((ref) => ref.artifactId !== id));
+  }, []);
 
   useEffect(() => {
     if (state.binding) {
@@ -27,62 +303,136 @@ export function SheetsApp({ session }: { session: EditorSession }) {
     }
   }, [state.binding]);
 
+  const acceptHandler = state.writable ? handleAccept : undefined;
+
   return (
-    <main
-      data-conflict={String(state.conflict)}
-      data-dirty={String(dirty)}
-      data-newer={String(state.newer)}
-      data-ready={String(state.ready)}
-      id="root-content"
-    >
-      <header>
-        <h1>{state.name}</h1>
-        <p id="status" role="status">
-          {state.message}
-        </p>
-      </header>
-      {!(state.workbook || state.binding) && (
-        <section className="notice">
-          <p>Open a workbook from Artifacts, or start a new one.</p>
-          <button
-            disabled={!state.ready || state.creating}
-            onClick={create}
-            type="button"
-          >
-            {state.creating ? "Creating…" : "New workbook"}
-          </button>
-        </section>
-      )}
-      {state.newer && (
-        <section className="notice">
-          <p>A newer version was saved elsewhere. Your edits are kept.</p>
-          <button disabled={state.saving} onClick={loadNewer} type="button">
-            Discard my edits and load it
-          </button>
-        </section>
-      )}
-      {state.conflict && (
-        <section className="notice">
-          <p>This workbook was saved elsewhere while you edited.</p>
-          <button disabled={state.saving} onClick={keepLocal} type="button">
-            Keep my version
-          </button>
-          <button disabled={state.saving} onClick={takeSaved} type="button">
-            Use the saved version
-          </button>
-        </section>
-      )}
-      {state.workbook && (
-        <SheetEditor
-          contentsEdit={contents}
-          dirty={state.dirty}
-          nameEdit={naming}
-          saving={state.saving}
-          session={session}
-          view={state.workbook}
-          writable={state.writable}
-        />
-      )}
-    </main>
+    <div className="ak-workspace-shell">
+      <div className="ak-editor-stage">
+        <main
+          data-conflict={String(state.conflict)}
+          data-dirty={String(dirty)}
+          data-newer={String(state.newer)}
+          data-ready={String(state.ready)}
+          id="root-content"
+        >
+          <header>
+            <div className="header-main">
+              <h1>{state.name}</h1>
+              <p id="status" role="status">
+                {state.message}
+              </p>
+            </div>
+            {state.workbook ? (
+              <div className="header-actions">
+                <button
+                  className="ak-btn ak-btn-secondary ak-btn-sm"
+                  disabled={copying}
+                  onClick={saveCopy}
+                  type="button"
+                >
+                  {copying ? "Saving Copy…" : "Save Copy"}
+                </button>
+              </div>
+            ) : null}
+          </header>
+          <EditorNotices
+            onCreate={create}
+            onKeepLocal={keepLocal}
+            onLoadNewer={loadNewer}
+            onTakeSaved={takeSaved}
+            state={state}
+          />
+          {state.workbook && (
+            <SheetEditor
+              contentsEdit={contents}
+              dirty={state.dirty}
+              nameEdit={naming}
+              onSelectionChange={setSelectionRange}
+              saving={state.saving}
+              session={session}
+              view={state.workbook}
+              writable={state.writable}
+            />
+          )}
+        </main>
+
+        {state.workbook ? (
+          <div className="ak-floating-dock">
+            {picker.open ? (
+              <ReferencePicker
+                attachedIds={attachedIds}
+                error={picker.error}
+                items={picker.items}
+                loading={picker.loading}
+                onClose={closePicker}
+                onSelect={selectReference}
+              />
+            ) : null}
+            <RunToast
+              changeCount={cmd.proposal?.prepared.preview.totalCellsChanged}
+              onDismiss={handleDiscard}
+              onOpenPlane={openPlane}
+              state={cmd}
+            />
+            <div className="sheets-dock-extras">
+              <button
+                className="ak-chip ak-chip-add"
+                disabled={isBusy}
+                onClick={cycleScope}
+                type="button"
+              >
+                {scopeMode === "range"
+                  ? "Switch to Whole workbook"
+                  : "Switch to Selected range"}
+              </button>
+              <button
+                className="ak-chip ak-chip-add"
+                disabled={isBusy}
+                onClick={handleAudit}
+                type="button"
+              >
+                Formula Audit
+              </button>
+            </div>
+            <CommandBar
+              acceptLabel="Accept into Draft"
+              onAccept={acceptHandler}
+              onAddReference={openReferencePicker}
+              onCancel={handleCancel}
+              onDiscard={handleDiscard}
+              onInspect={openPlane}
+              onRemoveReference={removeReference}
+              onRetry={handleRetry}
+              onSubmit={handleSubmit}
+              placeholder="Ask an agent for formulas, summaries, or audits…"
+              readOnly={!state.writable}
+              references={referenceChips}
+              scopeLabel={scopeLabel}
+              state={cmd}
+              waitingCapabilities={waitingCapabilities}
+            />
+          </div>
+        ) : null}
+      </div>
+
+      <AgenticPlane
+        acceptDisabled={!state.writable || hasPending}
+        acceptLabel="Accept into Draft"
+        onAccept={acceptHandler}
+        onClose={closePlane}
+        onCreateCompanion={createCompanion}
+        onDiscard={handleDiscard}
+        onRerun={handleRetry}
+        onUpdateCompanionName={updateCompanionName}
+        state={cmd}
+      >
+        {cmd.proposal ? (
+          <SheetProposalView
+            onToggleOperation={toggleOperation}
+            proposal={cmd.proposal}
+          />
+        ) : null}
+      </AgenticPlane>
+    </div>
   );
 }

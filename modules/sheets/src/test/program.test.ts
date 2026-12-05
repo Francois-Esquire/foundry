@@ -1,12 +1,16 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
 const LISTENING = /^listening (\d+)$/;
+const REPO_NODE_MODULES = fileURLToPath(
+  new URL("../../../../node_modules", import.meta.url)
+);
 
 it.each(["relay", "abort", "unauthorized", "cancelled"])(
   "Program %s forwards cancellation or reports a terminal watch failure",
@@ -15,6 +19,7 @@ it.each(["relay", "abort", "unauthorized", "cancelled"])(
   },
   async (scenario) => {
     const directory = await mkdtemp(join(tmpdir(), "sheets-program-"));
+    await symlink(REPO_NODE_MODULES, join(directory, "node_modules"), "dir");
     await copyFile(
       new URL("../program.ts", import.meta.url),
       join(directory, "program.ts")
@@ -87,7 +92,9 @@ export function createProgramGateway() {
         const watch = await fetch(
           `${origin}/_module/artifacts/watch?binding=${scenario}`
         );
-        expect(await watch.text()).toContain('"terminal":true');
+        const body = await watch.text();
+        expect(body).toContain('"kind":"gateway-error"');
+        expect(body).toContain(`"code":"${scenario}"`);
       }
     } finally {
       process.kill();

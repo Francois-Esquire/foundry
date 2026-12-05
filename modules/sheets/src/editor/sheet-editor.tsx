@@ -1,45 +1,57 @@
-import {
-  type ChangeEvent,
-  type FocusEvent,
-  type FormEvent,
-  type KeyboardEvent,
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   addressOf,
   type CellPosition,
   type CellReference,
 } from "../workbook/address";
+import { ContentsBar, type EditRequest } from "./contents-bar";
 import { Grid } from "./grid";
 import type { PendingEdit } from "./pending";
 import type { EditorSession, WorkbookView } from "./session";
+import { SheetControls, SheetTab, StrandedText } from "./sheet-controls";
 
-interface EditRequest {
-  readonly initial?: string;
+export interface SelectionRange {
+  readonly end: string;
+  readonly sheet: string;
+  readonly start: string;
 }
 
 interface SheetTarget {
   readonly sheet: string;
 }
 
-interface SheetEditorProps {
-  contentsEdit: PendingEdit<CellReference>;
-  dirty: boolean;
-  nameEdit: PendingEdit<SheetTarget>;
-  saving: boolean;
-  session: EditorSession;
-  view: WorkbookView;
-  writable: boolean;
+export interface SheetEditorProps {
+  readonly contentsEdit: PendingEdit<CellReference>;
+  readonly dirty: boolean;
+  readonly nameEdit: PendingEdit<SheetTarget>;
+  readonly onSelectionChange?: (range: SelectionRange) => void;
+  readonly saving: boolean;
+  readonly session: EditorSession;
+  readonly view: WorkbookView;
+  readonly writable: boolean;
+}
+
+function normalizedRange(
+  sheet: string,
+  anchor: CellPosition,
+  focus: CellPosition
+): SelectionRange {
+  const start = addressOf({
+    column: Math.min(anchor.column, focus.column),
+    row: Math.min(anchor.row, focus.row),
+  });
+  const end = addressOf({
+    column: Math.max(anchor.column, focus.column),
+    row: Math.max(anchor.row, focus.row),
+  });
+  return { end, sheet, start };
 }
 
 export function SheetEditor({
   contentsEdit,
   dirty,
   nameEdit,
+  onSelectionChange,
   saving,
   session,
   view,
@@ -47,6 +59,10 @@ export function SheetEditor({
 }: SheetEditorProps) {
   const [chosenSheet, setChosenSheet] = useState("");
   const [selected, setSelected] = useState<CellPosition>({ column: 0, row: 0 });
+  const [rangeFocus, setRangeFocus] = useState<CellPosition>({
+    column: 0,
+    row: 0,
+  });
   const [request, setRequest] = useState<EditRequest | null>(null);
   const {
     current: currentContents,
@@ -68,6 +84,17 @@ export function SheetEditor({
     ? chosenSheet
     : (view.sheets[0] ?? "");
   const cell = addressOf(selected);
+  const selectionRange = useMemo(
+    () => normalizedRange(sheet, selected, rangeFocus),
+    [sheet, selected, rangeFocus]
+  );
+
+  useEffect(() => {
+    if (sheet) {
+      onSelectionChange?.(selectionRange);
+    }
+  }, [onSelectionChange, selectionRange, sheet]);
+
   const stranded = contents?.stranded ? contents : null;
   const typed =
     contents &&
@@ -87,6 +114,15 @@ export function SheetEditor({
       dropContents();
       setRequest(null);
       setSelected(position);
+      setRangeFocus(position);
+    },
+    [dropContents]
+  );
+  const extendRange = useCallback(
+    (position: CellPosition) => {
+      dropContents();
+      setRequest(null);
+      setRangeFocus(position);
     },
     [dropContents]
   );
@@ -96,8 +132,9 @@ export function SheetEditor({
       dropName();
       setRequest(null);
       setChosenSheet(name);
+      setRangeFocus(selected);
     },
-    [dropContents, dropName]
+    [dropContents, dropName, selected]
   );
   const startEditing = useCallback(
     (initial?: string) => {
@@ -242,7 +279,9 @@ export function SheetEditor({
       <div className="scroll" ref={grid}>
         <Grid
           onEdit={startEditing}
+          onExtendRange={extendRange}
           onSelect={select}
+          rangeFocus={rangeFocus}
           selected={selected}
           sheet={sheet}
           view={view}
@@ -257,193 +296,5 @@ export function SheetEditor({
         </div>
       )}
     </>
-  );
-}
-
-function SheetTab({
-  current,
-  name,
-  onChoose,
-}: {
-  current: boolean;
-  name: string;
-  onChoose(name: string): void;
-}) {
-  const choose = useCallback(() => onChoose(name), [name, onChoose]);
-  return (
-    <button aria-pressed={current} onClick={choose} type="button">
-      {name}
-    </button>
-  );
-}
-
-function SheetControls({
-  editable,
-  name,
-  writable,
-  onAdd,
-  onRemove,
-  onRename,
-  onType,
-}: {
-  editable: boolean;
-  name: string;
-  writable: boolean;
-  onAdd(): void;
-  onRemove(): void;
-  onRename(): void;
-  onType(name: string): void;
-}) {
-  const change = useCallback(
-    (event: ChangeEvent<HTMLInputElement>) => onType(event.target.value),
-    [onType]
-  );
-  const rename = useCallback(
-    (event: FormEvent) => {
-      event.preventDefault();
-      onRename();
-    },
-    [onRename]
-  );
-  return (
-    <form className="bar" onSubmit={rename}>
-      <button disabled={!writable} onClick={onAdd} type="button">
-        Add sheet
-      </button>
-      <label htmlFor="sheet-name">Sheet name</label>
-      <input
-        disabled={!writable}
-        id="sheet-name"
-        maxLength={31}
-        onChange={change}
-        readOnly={!editable}
-        value={name}
-      />
-      <button disabled={!editable} type="submit">
-        Rename
-      </button>
-      <button disabled={!writable} onClick={onRemove} type="button">
-        Remove sheet
-      </button>
-    </form>
-  );
-}
-
-function StrandedText({
-  children,
-  label,
-  text,
-  onDiscard,
-}: {
-  children: ReactNode;
-  label: string;
-  text: string;
-  onDiscard(): void;
-}) {
-  return (
-    <section className="notice">
-      <p>{children}</p>
-      <input aria-label={label} readOnly value={text} />
-      <button onClick={onDiscard} type="button">
-        Discard it
-      </button>
-    </section>
-  );
-}
-
-function ContentsBar({
-  cell,
-  editable,
-  initial,
-  request,
-  typed,
-  onDone,
-  onDrop,
-  onEnter,
-  onType,
-}: {
-  cell: string;
-  editable: boolean;
-  initial: string;
-  request: EditRequest | null;
-  typed: string | null;
-  onDone(): void;
-  onDrop(): void;
-  onEnter(): boolean;
-  onType(text: string): void;
-}) {
-  const input = useRef<HTMLInputElement>(null);
-  const shown = typed ?? initial;
-
-  useEffect(() => {
-    if (!request) {
-      return;
-    }
-    if (request.initial !== undefined) {
-      onType(request.initial);
-    }
-    input.current?.focus();
-  }, [request]);
-
-  const change = useCallback(
-    (event: ChangeEvent<HTMLInputElement>) => onType(event.target.value),
-    [onType]
-  );
-  const submit = useCallback(
-    (event: FormEvent) => {
-      event.preventDefault();
-      if (onEnter()) {
-        onDone();
-      }
-    },
-    [onEnter, onDone]
-  );
-  const blur = useCallback(
-    (event: FocusEvent<HTMLButtonElement | HTMLInputElement>) => {
-      const next = event.relatedTarget;
-      const bar = event.currentTarget.form;
-      if (!(next instanceof Node && bar?.contains(next))) {
-        onEnter();
-      }
-    },
-    [onEnter]
-  );
-  const key = useCallback(
-    (event: KeyboardEvent<HTMLInputElement>) => {
-      if (event.key !== "Escape") {
-        return;
-      }
-      event.preventDefault();
-      onDrop();
-      onDone();
-    },
-    [onDrop, onDone]
-  );
-
-  return (
-    <form className="bar" onSubmit={submit}>
-      <label htmlFor="contents" id="cell-name">
-        {cell}
-      </label>
-      <input
-        autoComplete="off"
-        id="contents"
-        onBlur={blur}
-        onChange={change}
-        onKeyDown={key}
-        placeholder="A number, text, or a formula such as =SUM(A1:A3)"
-        readOnly={!editable}
-        ref={input}
-        spellCheck={false}
-        value={shown}
-      />
-      <button
-        disabled={!editable || typed === null}
-        onBlur={blur}
-        type="submit"
-      >
-        Enter
-      </button>
-    </form>
   );
 }

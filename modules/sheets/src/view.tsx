@@ -1,3 +1,4 @@
+import { defaultGatewayClient } from "@foundry/agentic-kit/view";
 import { createRoot } from "react-dom/client";
 import { loadWorkbooks } from "./composition";
 import { SheetsApp } from "./editor/app";
@@ -13,5 +14,7 @@ const session = new EditorSession(
   await loadWorkbooks(),
   new URLSearchParams(location.search).get("binding")
 );
-createRoot(root).render(<SheetsApp session={session} />);
+createRoot(root).render(
+  <SheetsApp gateway={defaultGatewayClient} session={session} />
+);
 session.start().catch(() => undefined);

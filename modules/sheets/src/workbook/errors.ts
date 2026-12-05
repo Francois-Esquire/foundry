@@ -1,8 +1,10 @@
 export type WorkbookErrorCode =
+  | "batch-too-large"
   | "contents-too-long"
   | "duplicate-sheet-name"
   | "invalid-address"
   | "invalid-file"
+  | "invalid-operation"
   | "invalid-sheet-name"
   | "last-sheet"
   | "newer-format"
