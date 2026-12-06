@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SpyglassWasmWorkspace } from "../../src/wasm/runtime";
 import {
@@ -13,18 +11,11 @@ import {
   loadLateReadings,
 } from "../../src/web/layout/load-spyglass";
 import { createBrowserScanner } from "../../src/web/scan/scan-client";
-import type {
-  ScanWorkerRequest,
-  ScanWorkerResponse,
-} from "../../src/web/scan/wasm-worker";
+import {
+  createInProcessScanWorker,
+  loadCompiledWasmModule,
+} from "../helpers/in-process-scan-worker";
 import { fakeGitHub } from "../scan/helpers/github-fake";
-
-const WASM_PATH = resolve(
-  import.meta.dirname,
-  "../../dist/wasm/spyglass_wasm.wasm"
-);
-
-const wasmModule = new WebAssembly.Module(readFileSync(WASM_PATH));
 
 const files = {
   "package.json": JSON.stringify({
@@ -49,7 +40,7 @@ function createWasmTransport(
 }
 
 function scanHeld(analyzedAt: string) {
-  const workspace = SpyglassWasmWorkspace.fromModule(wasmModule);
+  const workspace = SpyglassWasmWorkspace.fromModule(loadCompiledWasmModule());
   workspace.loadSourceTree({
     files,
     gitUnavailableReason: "not-git-repository",
@@ -63,77 +54,6 @@ function scanHeld(analyzedAt: string) {
   workspace.analyze();
   const transport = createWasmTransport(workspace);
   return { reader: () => datasetReader(transport), transport };
-}
-
-function createInProcessWorkerClass() {
-  return class InProcessWasmWorker {
-    private readonly messageListeners: ((
-      event: MessageEvent<ScanWorkerResponse>
-    ) => void)[] = [];
-    private activeWorkspace: SpyglassWasmWorkspace | undefined;
-    private terminated = false;
-
-    addEventListener(
-      type: string,
-      listener: (event: MessageEvent<ScanWorkerResponse>) => void
-    ): void {
-      if (type === "message") {
-        this.messageListeners.push(listener);
-      }
-    }
-
-    postMessage(request: ScanWorkerRequest): void {
-      if (this.terminated) {
-        return;
-      }
-      if (request.type === "clear") {
-        this.activeWorkspace = undefined;
-        return;
-      }
-      const emit = (message: ScanWorkerResponse) => {
-        if (this.terminated) {
-          return;
-        }
-        for (const listener of this.messageListeners) {
-          listener({ data: message } as MessageEvent<ScanWorkerResponse>);
-        }
-      };
-      try {
-        if (request.type === "scan") {
-          const workspace = SpyglassWasmWorkspace.fromModule(wasmModule);
-          workspace.loadSourceTree(request.input);
-          const summary = workspace.analyze((phase, detail) => {
-            emit({
-              id: request.id,
-              phase,
-              type: "progress",
-              ...(detail !== undefined && { detail }),
-            });
-          });
-          this.activeWorkspace = workspace;
-          emit({ id: request.id, summary, type: "scan-done" });
-          return;
-        }
-        const raw = this.activeWorkspace?.readFile(request.path);
-        emit({
-          id: request.id,
-          type: "read-done",
-          value: raw === undefined ? undefined : (JSON.parse(raw) as unknown),
-        });
-      } catch (error) {
-        emit({
-          id: request.id,
-          message: error instanceof Error ? error.message : String(error),
-          type: "error",
-        });
-      }
-    }
-
-    terminate(): void {
-      this.terminated = true;
-      this.activeWorkspace = undefined;
-    }
-  };
 }
 
 afterEach(() => {
@@ -167,7 +87,6 @@ describe("a held WASM dataset in the viewer", () => {
   });
 
   it("refuses reads on a prior scanner transport after replacement or reset", async () => {
-    vi.stubGlobal("Worker", createInProcessWorkerClass());
     const commitA = "1111111111111111111111111111111111111111";
     const commitB = "2222222222222222222222222222222222222222";
     const github = fakeGitHub({
@@ -205,24 +124,21 @@ describe("a held WASM dataset in the viewer", () => {
       },
     });
 
-    const scanner = createBrowserScanner();
-    const first = await scanner.scanGitHubRepository(
-      {
-        now: new Date("2026-11-09T00:00:00.000Z"),
-        url: "https://github.com/octo/first",
-      },
-      { fetch: github.fetch }
-    );
+    const scanner = createBrowserScanner({
+      fetch: github.fetch,
+      spawnWorker: createInProcessScanWorker,
+    });
+    const first = await scanner.scanGitHubRepository({
+      now: new Date("2026-11-09T00:00:00.000Z"),
+      url: "https://github.com/octo/first",
+    });
     const firstManifest = await first.dataset.transport("manifest.json");
     expect(firstManifest).toBeDefined();
 
-    const second = await scanner.scanGitHubRepository(
-      {
-        now: new Date("2026-11-09T00:00:00.000Z"),
-        url: "https://github.com/octo/second",
-      },
-      { fetch: github.fetch }
-    );
+    const second = await scanner.scanGitHubRepository({
+      now: new Date("2026-11-09T00:00:00.000Z"),
+      url: "https://github.com/octo/second",
+    });
     await expect(first.dataset.transport("workspace.json")).rejects.toThrow(
       DatasetReplacedError
     );

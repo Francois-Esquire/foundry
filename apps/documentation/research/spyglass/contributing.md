@@ -32,7 +32,10 @@ bun run --cwd apps/spyglass test:browser
 `build:wasm` compiles the Rust engine in
 [`crates/spyglass-*`](https://github.com/Francois-Esquire/foundry/blob/main/crates/README.md)
 (via [`spyglass-wasm`](https://github.com/Francois-Esquire/foundry/blob/main/crates/spyglass-wasm/README.md))
-to `dist/wasm/spyglass_wasm.wasm`. `build` ensures `dist/wasm/spyglass_wasm.wasm`
+to `dist/wasm/spyglass_wasm.wasm`. For fast local iteration after Rust edits,
+export `SPYGLASS_WASM_PROFILE=wasm-dev` (or run
+`bun run --cwd apps/spyglass build:wasm:dev`) to skip fat LTO; leave it unset
+for the release profile. `build` ensures `dist/wasm/spyglass_wasm.wasm`
 is up to date, bundles the CLI (`dist/lib/spyglass.js`), library entry
 (`dist/lib/index.js`), and shared chunks into `dist/lib` with Bun, writes the
 library's TypeScript declarations to `dist/lib/index.d.ts` with tsup, and

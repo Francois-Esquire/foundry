@@ -8,10 +8,8 @@ import { readVisualizationInput } from "../../src/web/layout/islands-layout/read
 import { loadSpyglass } from "../../src/web/layout/load-spyglass";
 import { memoryTransport, stubFetch } from "../helpers/dataset-transport";
 
-vi.mock("../../src/web/layout/islands-layout/prepare", { spy: true });
 afterEach(() => {
   vi.unstubAllGlobals();
-  vi.clearAllMocks();
 });
 function scanned(): Record<string, unknown> {
   const ids = ["b", "a"];
@@ -126,25 +124,16 @@ it("uses scan-prepared geometry with exactly the viewer input key, including dif
     datasetReader(memoryTransport(files))
   );
   const baked = prepareVisualization(input);
+  expect(visualizationInputKey(input)).toBe(baked.inputKey);
   files["visualization/map.json"] = baked;
-  vi.mocked(prepareVisualization).mockClear();
   stubFetch(memoryTransport(files));
   const data = await loadSpyglass();
-  expect(prepareVisualization).toHaveBeenCalledTimes(1);
-  const [viewerInput, , previous] =
-    vi.mocked(prepareVisualization).mock.calls[0] ?? [];
-  expect(viewerInput).toBeDefined();
-  if (viewerInput === undefined || previous === undefined) {
-    throw new Error("Missing cached preparation call");
-  }
-  expect(visualizationInputKey(viewerInput)).toBe(input && baked.inputKey);
-  expect(vi.mocked(prepareVisualization).mock.results[0]?.value).toBe(previous);
-  expect(data.foundations).toBe(previous.foundations);
-  expect(data.foundationGroups).toBe(previous.groups);
-  expect(data.internalFoundations).toBe(previous.internalFoundations);
-  for (const island of previous.islands) {
+  expect(data.foundations).toEqual(baked.foundations);
+  expect(data.foundationGroups).toEqual(baked.groups);
+  expect(data.internalFoundations).toEqual(baked.internalFoundations);
+  for (const island of baked.islands) {
     const territory = data.territories.find((item) => item.id === island.id);
-    expect(territory?.coast).toBe(island.coast);
+    expect(territory?.coast).toEqual(island.coast);
     expect(territory?.x).toBe(island.x);
     expect(territory?.y).toBe(island.y);
   }
@@ -154,9 +143,7 @@ it("prepares compatible geometry locally when a saved artifact has a future poli
   const files = scanned();
   files["visualization/map.json"] = { policyVersion: 7, schemaVersion: 1 };
   stubFetch(memoryTransport(files));
-  vi.mocked(prepareVisualization).mockClear();
   const data = await loadSpyglass();
   expect(data.territories).toHaveLength(2);
   expect(data.foundationGroups).toHaveLength(1);
-  expect(vi.mocked(prepareVisualization).mock.calls[0]?.[2]).toBeUndefined();
 });

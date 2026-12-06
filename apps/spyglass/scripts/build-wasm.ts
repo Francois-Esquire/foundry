@@ -1,11 +1,33 @@
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 
 const appRoot = resolve(import.meta.dirname, "..");
 const repoRoot = resolve(appRoot, "../..");
 const outDir = resolve(appRoot, "dist/wasm");
 const outFile = join(outDir, "spyglass_wasm.wasm");
+const stampDir = resolve(appRoot, ".cache");
+const stampFile = join(stampDir, "wasm-build.json");
+
+type WasmProfile = "wasm" | "wasm-dev";
+
+function resolveProfile(): WasmProfile {
+  const raw = process.env.SPYGLASS_WASM_PROFILE ?? "wasm";
+  if (raw === "wasm" || raw === "wasm-dev") {
+    return raw;
+  }
+  throw new Error(
+    `Unsupported SPYGLASS_WASM_PROFILE=${JSON.stringify(raw)}. Expected "wasm" or "wasm-dev".`
+  );
+}
 
 function toolEnv(): NodeJS.ProcessEnv {
   const home = process.env.HOME ?? "";
@@ -43,8 +65,40 @@ function hasTool(command: string): boolean {
   }
 }
 
-const profile = process.argv.includes("--dev") ? "dev" : "wasm";
-const targetSubdir = profile === "dev" ? "debug" : "wasm";
+interface BuildStamp {
+  bytes: number;
+  mtimeMs: number;
+  outBytes: number;
+  outMtimeMs: number;
+  profile: WasmProfile;
+}
+
+function matchesOptStamp(expected: {
+  bytes: number;
+  mtimeMs: number;
+  profile: WasmProfile;
+}): boolean {
+  if (!(existsSync(outFile) && existsSync(stampFile))) {
+    return false;
+  }
+  try {
+    const parsed = JSON.parse(
+      readFileSync(stampFile, "utf8")
+    ) as Partial<BuildStamp>;
+    const outStat = statSync(outFile);
+    return (
+      parsed.profile === expected.profile &&
+      parsed.bytes === expected.bytes &&
+      parsed.mtimeMs === expected.mtimeMs &&
+      parsed.outBytes === outStat.size &&
+      parsed.outMtimeMs === outStat.mtimeMs
+    );
+  } catch {
+    return false;
+  }
+}
+
+const profile = resolveProfile();
 const targetDir = process.env.CARGO_TARGET_DIR
   ? resolve(repoRoot, process.env.CARGO_TARGET_DIR)
   : resolve(repoRoot, "target");
@@ -63,22 +117,25 @@ run("cargo", [
 const wasmInput = join(
   targetDir,
   "wasm32-wasip1",
-  targetSubdir,
+  profile,
   "spyglass_wasm.wasm"
 );
 if (!existsSync(wasmInput)) {
   throw new Error(`Expected compiled WASM artifact at ${wasmInput}`);
 }
 
-const upToDate =
-  existsSync(outFile) &&
-  statSync(outFile).mtimeMs >= statSync(wasmInput).mtimeMs;
+const inputStat = statSync(wasmInput);
+const useWasmOpt = profile === "wasm" && hasTool("wasm-opt");
 
-if (!upToDate) {
-  rmSync(outDir, { force: true, recursive: true });
-  mkdirSync(outDir, { recursive: true });
-
-  if (profile === "wasm" && hasTool("wasm-opt")) {
+if (useWasmOpt) {
+  const inputStamp = {
+    bytes: inputStat.size,
+    mtimeMs: inputStat.mtimeMs,
+    profile,
+  };
+  if (!matchesOptStamp(inputStamp)) {
+    rmSync(outDir, { force: true, recursive: true });
+    mkdirSync(outDir, { recursive: true });
     run("wasm-opt", [
       "-Oz",
       "--strip-debug",
@@ -93,14 +150,22 @@ if (!upToDate) {
       "-o",
       outFile,
     ]);
-  } else {
-    if (profile === "wasm") {
-      process.stderr.write(
-        "warning: wasm-opt not found on PATH; copying unoptimized spyglass_wasm.wasm\n"
-      );
-    }
-    copyFileSync(wasmInput, outFile);
+    const outStat = statSync(outFile);
+    mkdirSync(stampDir, { recursive: true });
+    writeFileSync(
+      stampFile,
+      `${JSON.stringify({ ...inputStamp, outBytes: outStat.size, outMtimeMs: outStat.mtimeMs })}\n`
+    );
   }
+} else {
+  rmSync(outDir, { force: true, recursive: true });
+  mkdirSync(outDir, { recursive: true });
+  if (profile === "wasm") {
+    process.stderr.write(
+      "warning: wasm-opt not found on PATH; copying unoptimized spyglass_wasm.wasm\n"
+    );
+  }
+  copyFileSync(wasmInput, outFile);
 }
 
 const bytes = statSync(outFile).size;

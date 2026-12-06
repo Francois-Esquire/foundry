@@ -6,6 +6,7 @@
       "outputs": ["dist/lib/**", "dist/web/**"]
     },
     "build:wasm": {
+      "env": ["SPYGLASS_WASM_PROFILE"],
       "inputs": [
         "scripts/build-wasm.ts",
         "$TURBO_ROOT$/Cargo.toml",
@@ -28,8 +29,16 @@
         "$TURBO_ROOT$/apps/documentation/research/spyglass/reference/cli.md"
       ]
     },
-    "test:wasm": {
-      "dependsOn": ["build:wasm"]
+    "test:browser": {
+      "dependsOn": ["@foundry/website#build"],
+      "inputs": ["test/browser/**", "test/scan/helpers/**", "vitest.config.ts"],
+      "outputs": []
+    },
+    "test:coverage": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/documentation/research/spyglass/reference/cli.md"
+      ]
     }
   }
 }
