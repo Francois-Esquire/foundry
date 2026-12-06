@@ -35,6 +35,7 @@ export default defineConfig({
         test: {
           execArgv: ["--no-install"],
           fileParallelism: false,
+          globalSetup: ["./test/browser/helpers/setup-chromium.ts"],
           hookTimeout: 120_000,
           include: ["test/browser/**/*.test.ts"],
           name: "browser",

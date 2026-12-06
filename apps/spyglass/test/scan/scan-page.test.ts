@@ -2,7 +2,10 @@
 import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createBrowserScanner } from "../../src/web/scan/scan-client";
+import {
+  type BrowserScanner,
+  createBrowserScanner,
+} from "../../src/web/scan/scan-client";
 import { ScanPage } from "../../src/web/scan/scan-page";
 import { createInProcessScanWorker } from "../helpers/in-process-scan-worker";
 import { setupViewerDom } from "../helpers/viewer-dom";
@@ -157,14 +160,28 @@ async function mountScanPage(
   }
   const github = fakeGitHub(repositories);
   const spawnWorker = vi.fn(() => createInProcessScanWorker());
-  const scanner = createBrowserScanner({
+  const baseScanner = createBrowserScanner({
     fetch: options.fetchOverride ?? github.fetch,
     spawnWorker,
   });
+  const scans: Promise<void>[] = [];
+  const scanner: BrowserScanner = {
+    reset: () => baseScanner.reset(),
+    scanGitHubRepository: (input, scanOptions) => {
+      const run = baseScanner.scanGitHubRepository(input, scanOptions);
+      scans.push(
+        run.then(
+          () => undefined,
+          () => undefined
+        )
+      );
+      return run;
+    },
+  };
   await act(async () => {
     root.render(createElement(ScanPage, { scanner }));
   });
-  return { github, scanner, spawnWorker };
+  return { github, scanner, scans, spawnWorker };
 }
 
 describe("ScanPage state machine (happy-dom + real WASM engine)", () => {
@@ -265,7 +282,7 @@ describe("ScanPage state machine (happy-dom + real WASM engine)", () => {
   });
 
   it("cancels during download; late responses publish and report nothing", async () => {
-    const { github } = await mountScanPage();
+    const { github, scans } = await mountScanPage();
     const held = deferred<void>();
     const settled = deferred<void>();
     github.hook(async (url) => {
@@ -287,7 +304,7 @@ describe("ScanPage state machine (happy-dom + real WASM engine)", () => {
     held.resolve();
     await settled.promise;
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await Promise.all(scans);
     });
     expect(statusText()).toBe(before);
     expect(resultPanel()).toBeNull();
@@ -325,14 +342,19 @@ describe("ScanPage state machine (happy-dom + real WASM engine)", () => {
   }
 
   it("a second scan replaces a running one, which never shows or publishes", async () => {
-    const { github } = await mountScanPage();
+    const { github, scans } = await mountScanPage();
     const held = deferred<void>();
+    const settled = deferred<void>();
     github.hook(async (url) => {
       if (
         url.host === "raw.githubusercontent.com" &&
         url.pathname.startsWith("/octo/demo/")
       ) {
-        await held.promise;
+        try {
+          await held.promise;
+        } finally {
+          settled.resolve();
+        }
       }
     });
     await submitScan({ repo: "https://github.com/octo/demo" });
@@ -344,8 +366,9 @@ describe("ScanPage state machine (happy-dom + real WASM engine)", () => {
       expect(resultPanel()?.textContent).toContain("octo/other");
     });
     held.resolve();
+    await settled.promise;
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await Promise.all(scans);
     });
     expect(resultPanel()?.textContent).toContain("octo/other");
     expect(resultPanel()?.textContent).not.toContain("octo/demo");

@@ -34,7 +34,7 @@
     "clean": "rm -rf dist .cache .turbo coverage",
     "dev": "bun scripts/dev.ts",
     "dev:package": "bun scripts/dev.ts --package",
-    "prepack": "bun run build",
+    "prepack": "SPYGLASS_WASM_PROFILE=wasm bun run build",
     "prepare:chromium": "playwright-core install chromium --with-deps",
     "start": "bun src/host/cli.ts",
     "test": "bun ../../node_modules/vitest/vitest.mjs run --project unit",
