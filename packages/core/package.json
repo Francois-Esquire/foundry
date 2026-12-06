@@ -56,12 +56,12 @@
     "@ai-sdk/provider": "4.0.39",
     "@foundry/tsconfig": "workspace:*",
     "@types/bun": "1.4.5",
-    "ai": "7.0.179",
+    "ai": "7.0.184",
     "typescript": "^6.0.3"
   },
   "peerDependencies": {
     "@ai-sdk/provider": "4.0.39",
-    "ai": "7.0.179"
+    "ai": "7.0.184"
   },
   "peerDependenciesMeta": {
     "@ai-sdk/provider": {

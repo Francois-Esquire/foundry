@@ -64,9 +64,9 @@
   "devDependencies": {
     "@biomejs/biome": "2.5.12",
     "@foundry/tsconfig": "workspace:*",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "husky": "9.1.7",
-    "knip": "6.47.0",
+    "knip": "6.49.0",
     "sherif": "1.13.0",
     "turbo": "^2.11.13",
     "typescript": "^6.0.3",
