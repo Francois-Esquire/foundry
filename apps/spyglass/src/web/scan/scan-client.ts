@@ -19,7 +19,6 @@ export type BrowserScanProgress =
   | { detail?: string; phase: "engine"; step: string };
 
 interface BrowserScanOptions {
-  readonly fetch?: typeof fetch;
   readonly limits?: GitHubLoadOptions["limits"];
   readonly onProgress?: (progress: BrowserScanProgress) => void;
   readonly readGeneratedJavaScript?: boolean;
@@ -76,13 +75,13 @@ export interface ScanWorker {
   terminate(): void;
 }
 
-export interface BrowserScannerDefaults {
+export interface BrowserScannerDeps {
   readonly fetch?: typeof fetch;
   readonly spawnWorker?: () => ScanWorker;
 }
 
 export function createBrowserScanner(
-  defaults: BrowserScannerDefaults = {}
+  deps: BrowserScannerDeps = {}
 ): BrowserScanner {
   let worker: ScanWorker | undefined;
   let scanning = false;
@@ -113,11 +112,11 @@ export function createBrowserScanner(
       return worker;
     }
     const created: ScanWorker =
-      defaults.spawnWorker === undefined
+      deps.spawnWorker === undefined
         ? new Worker(new URL("./wasm-worker.ts", import.meta.url), {
             type: "module",
           })
-        : defaults.spawnWorker();
+        : deps.spawnWorker();
     created.addEventListener(
       "message",
       (event: MessageEvent<ScanWorkerResponse>) => {
@@ -212,9 +211,8 @@ export function createBrowserScanner(
     signal.addEventListener("abort", onAbort, { once: true });
 
     try {
-      const resolvedFetch = options.fetch ?? defaults.fetch;
       const loaded = await loadGitHubRepository(parsed, {
-        ...(resolvedFetch !== undefined && { fetch: resolvedFetch }),
+        ...(deps.fetch !== undefined && { fetch: deps.fetch }),
         ...(options.limits !== undefined && { limits: options.limits }),
         ...(options.readGeneratedJavaScript !== undefined && {
           readGeneratedJavaScript: options.readGeneratedJavaScript,

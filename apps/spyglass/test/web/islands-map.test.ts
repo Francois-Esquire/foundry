@@ -14,21 +14,15 @@ import {
   type SpyglassState,
 } from "../../src/web/ui/spyglass-state";
 import type { MapHandle } from "../../src/web/view/map-contract";
-import {
-  createFakeIslandsFactory,
-  setupViewerDom,
-} from "../helpers/fake-islands";
 import { loadSpyglass } from "../helpers/reference-spyglass";
+import { setupViewerDom } from "../helpers/viewer-dom";
 
-const fake = vi.hoisted(() => ({
-  factory: undefined as ReturnType<typeof createFakeIslandsFactory> | undefined,
-}));
+const fake = await vi.hoisted(async () =>
+  (await import("../helpers/fake-islands")).createFakeIslandsFactory()
+);
 
 vi.mock("../../src/web/islands/gpu/islands/api/islands", () => ({
-  createIslands: vi.fn(() => {
-    fake.factory ??= createFakeIslandsFactory();
-    return fake.factory.create();
-  }),
+  createIslands: vi.fn(() => fake.create()),
   DEFAULT_ISLANDS_SETTINGS: { selection: false, waveAmplitude: 1 },
 }));
 vi.mock("../../src/web/timings", async (importOriginal) => ({
@@ -49,9 +43,7 @@ let root: Root;
 let container: HTMLDivElement;
 beforeEach(() => {
   vi.clearAllMocks();
-  if (fake.factory) {
-    fake.factory.instances.length = 0;
-  }
+  fake.reset();
   performance.clearMeasures();
   ({ container, root } = setupViewerDom());
 });
@@ -60,12 +52,7 @@ afterEach(async () => {
   container.remove();
 });
 
-function islands() {
-  if (!fake.factory) {
-    throw new Error("The map opened no Islands");
-  }
-  return fake.factory.latest();
-}
+const islands = () => fake.latest();
 
 const settle = () => act(() => islands().emit("stats", { buildMs: null }));
 
@@ -92,7 +79,7 @@ async function mount(
   await act(async () => {
     root.render(createElement(IslandsMap, props));
   });
-  if (options.settled !== false && (fake.factory?.instances.length ?? 0) > 0) {
+  if (options.settled !== false && fake.instances.length > 0) {
     await settle();
   }
   const update = (next: Partial<SpyglassState>) =>

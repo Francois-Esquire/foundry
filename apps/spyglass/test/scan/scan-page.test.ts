@@ -2,28 +2,22 @@
 import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createBrowserScanner } from "../src/web/scan/scan-client";
-import { ScanPage } from "../src/web/scan/scan-page";
-import {
-  createFakeIslandsFactory,
-  setupViewerDom,
-} from "./helpers/fake-islands";
-import { createInProcessScanWorker } from "./helpers/in-process-scan-worker";
+import { createBrowserScanner } from "../../src/web/scan/scan-client";
+import { ScanPage } from "../../src/web/scan/scan-page";
+import { createInProcessScanWorker } from "../helpers/in-process-scan-worker";
+import { setupViewerDom } from "../helpers/viewer-dom";
 import {
   deferred,
   type FakeRepository,
   fakeGitHub,
-} from "./scan/helpers/github-fake";
+} from "./helpers/github-fake";
 
-const fake = vi.hoisted(() => ({
-  factory: undefined as ReturnType<typeof createFakeIslandsFactory> | undefined,
-}));
+const fake = await vi.hoisted(async () =>
+  (await import("../helpers/fake-islands")).createFakeIslandsFactory()
+);
 
-vi.mock("../src/web/islands/gpu/islands/api/islands", () => ({
-  createIslands: vi.fn(() => {
-    fake.factory ??= createFakeIslandsFactory();
-    return fake.factory.create();
-  }),
+vi.mock("../../src/web/islands/gpu/islands/api/islands", () => ({
+  createIslands: vi.fn(() => fake.create()),
   DEFAULT_ISLANDS_SETTINGS: { selection: false, waveAmplitude: 1 },
 }));
 
@@ -63,9 +57,7 @@ let container: HTMLDivElement;
 
 beforeEach(() => {
   vi.clearAllMocks();
-  if (fake.factory) {
-    fake.factory.instances.length = 0;
-  }
+  fake.reset();
   window.history.replaceState(null, "", "/spyglass/scan/");
   ({ container, root } = setupViewerDom());
 });
@@ -141,26 +133,16 @@ async function clickButton(label: string): Promise<void> {
   });
 }
 
-async function waitFor<T>(check: () => T, timeoutMs = 15_000): Promise<T> {
-  const deadline = Date.now() + timeoutMs;
-  let lastError: unknown;
-  while (Date.now() < deadline) {
-    try {
-      const value = check();
-      if (value) {
-        return value;
-      }
-    } catch (error) {
-      lastError = error;
-    }
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    });
-  }
-  if (lastError !== undefined) {
-    throw lastError;
-  }
-  throw new Error("Timed out waiting for condition");
+function waitForAssertion(check: () => void, timeout = 15_000): Promise<void> {
+  return vi.waitFor(
+    async () => {
+      await act(async () => {
+        await Promise.resolve();
+      });
+      check();
+    },
+    { interval: 10, timeout }
+  );
 }
 
 async function mountScanPage(
@@ -202,22 +184,22 @@ describe("ScanPage state machine (happy-dom + real WASM engine)", () => {
       ref: "no-such-branch",
       repo: "https://github.com/octo/demo",
     });
-    await waitFor(() =>
-      alertText().includes(
+    await waitForAssertion(() => {
+      expect(alertText()).toContain(
         'No commit was found for ref "no-such-branch" of github.com/octo/demo.'
-      )
-    );
+      );
+    });
     expect(alertText()).toContain("Ref not found");
   });
 
   it("names a missing repository without claiming it is private", async () => {
     await mountScanPage();
     await submitScan({ repo: "https://github.com/octo/missing" });
-    await waitFor(() =>
-      alertText().includes(
+    await waitForAssertion(() => {
+      expect(alertText()).toContain(
         "Without credentials GitHub answers the same for a private repository"
-      )
-    );
+      );
+    });
   });
 
   it("reports GitHub's rate limit with its reset, and a retry succeeds once it lifts", async () => {
@@ -236,14 +218,16 @@ describe("ScanPage state machine (happy-dom + real WASM engine)", () => {
         : undefined
     );
     await submitScan({ repo: "https://github.com/octo/demo" });
-    await waitFor(() =>
-      alertText().includes("GitHub's rate limit was reached")
-    );
+    await waitForAssertion(() => {
+      expect(alertText()).toContain("GitHub's rate limit was reached");
+    });
     expect(alertText()).toContain("it resets at 2026-11-09T05:48:46.000Z");
 
     limit.delete("rate");
     await clickButton("Try again");
-    await waitFor(() => resultPanel()?.textContent?.includes("octo/demo"));
+    await waitForAssertion(() => {
+      expect(resultPanel()?.textContent).toContain("octo/demo");
+    });
   });
 
   it("reports a blocked or failed network request without falling back", async () => {
@@ -252,9 +236,9 @@ describe("ScanPage state machine (happy-dom + real WASM engine)", () => {
     ) as unknown as typeof fetch;
     await mountScanPage(undefined, { fetchOverride: blockedFetch });
     await submitScan({ repo: "https://github.com/octo/demo" });
-    await waitFor(() =>
-      alertText().includes("or the response was blocked cross-origin")
-    );
+    await waitForAssertion(() => {
+      expect(alertText()).toContain("or the response was blocked cross-origin");
+    });
   });
 
   it("refuses a repository over the 5000-file limit before downloading any file", async () => {
@@ -270,9 +254,9 @@ describe("ScanPage state machine (happy-dom + real WASM engine)", () => {
       },
     });
     await submitScan({ repo: "https://github.com/octo/huge" });
-    await waitFor(() =>
-      alertText().includes("over the provisional 5000-file limit")
-    );
+    await waitForAssertion(() => {
+      expect(alertText()).toContain("over the provisional 5000-file limit");
+    });
     expect(
       github
         .urls()
@@ -294,7 +278,9 @@ describe("ScanPage state machine (happy-dom + real WASM engine)", () => {
       }
     });
     await submitScan({ repo: "https://github.com/octo/demo" });
-    await waitFor(() => statusText().includes("Downloading files from GitHub"));
+    await waitForAssertion(() => {
+      expect(statusText()).toContain("Downloading files from GitHub");
+    });
     await clickButton("Cancel");
     expect(statusText()).toContain("Scan cancelled. Nothing was kept.");
     const before = statusText();
@@ -320,16 +306,18 @@ describe("ScanPage state machine (happy-dom + real WASM engine)", () => {
         }
       });
       await submitScan({ repo: "https://github.com/octo/demo" });
-      await waitFor(() =>
-        statusText().includes("Downloading files from GitHub")
-      );
+      await waitForAssertion(() => {
+        expect(statusText()).toContain("Downloading files from GitHub");
+      });
       await submitScan({ repo: refused });
       expect(alertText()).toContain("That repository URL is not supported");
       expect(statusText()).toContain("Downloading files from GitHub");
       expect(buttonByText("Cancel")).toBeDefined();
 
       held.resolve();
-      await waitFor(() => resultPanel()?.textContent?.includes("octo/demo"));
+      await waitForAssertion(() => {
+        expect(resultPanel()?.textContent).toContain("octo/demo");
+      });
       expect(container.querySelector('[role="alert"]')).toBeNull();
       await clickButton("New scan");
       expect(container.querySelector('[role="alert"]')).toBeNull();
@@ -348,9 +336,13 @@ describe("ScanPage state machine (happy-dom + real WASM engine)", () => {
       }
     });
     await submitScan({ repo: "https://github.com/octo/demo" });
-    await waitFor(() => statusText().includes("Downloading files from GitHub"));
+    await waitForAssertion(() => {
+      expect(statusText()).toContain("Downloading files from GitHub");
+    });
     await submitScan({ repo: "https://github.com/octo/other" });
-    await waitFor(() => resultPanel()?.textContent?.includes("octo/other"));
+    await waitForAssertion(() => {
+      expect(resultPanel()?.textContent).toContain("octo/other");
+    });
     held.resolve();
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -362,7 +354,9 @@ describe("ScanPage state machine (happy-dom + real WASM engine)", () => {
   it("starts over, and a reload prefills the form without scanning", async () => {
     const { github } = await mountScanPage();
     await submitScan({ ref: "nope", repo: "https://github.com/octo/demo" });
-    await waitFor(() => alertText().includes("Ref not found"));
+    await waitForAssertion(() => {
+      expect(alertText()).toContain("Ref not found");
+    });
     expect(new URLSearchParams(window.location.search).get("ref")).toBe("nope");
 
     const savedSearch = window.location.search;
@@ -380,7 +374,9 @@ describe("ScanPage state machine (happy-dom + real WASM engine)", () => {
     expect(reloadedGithub.urls()).toEqual([]);
 
     await clickButton("Scan");
-    await waitFor(() => alertText().includes("Ref not found"));
+    await waitForAssertion(() => {
+      expect(alertText()).toContain("Ref not found");
+    });
     await clickButton("Start over");
     expect(inputByName("repo").value).toBe("");
     expect(window.location.search).toBe("");
@@ -391,7 +387,9 @@ describe("ScanPage state machine (happy-dom + real WASM engine)", () => {
   it("keeps the map when a new scan is begun and then abandoned", async () => {
     await mountScanPage();
     await submitScan({ repo: "https://github.com/octo/demo" });
-    await waitFor(() => resultPanel()?.textContent?.includes("octo/demo"));
+    await waitForAssertion(() => {
+      expect(resultPanel()?.textContent).toContain("octo/demo");
+    });
 
     await clickButton("New scan");
     await clickButton("Keep this map");
@@ -403,6 +401,8 @@ describe("ScanPage state machine (happy-dom + real WASM engine)", () => {
     expect(container.querySelectorAll("canvas").length).toBeGreaterThan(0);
 
     await submitScan({ ref: "main", repo: "https://github.com/octo/other" });
-    await waitFor(() => resultPanel()?.textContent?.includes("octo/other"));
+    await waitForAssertion(() => {
+      expect(resultPanel()?.textContent).toContain("octo/other");
+    });
   });
 });

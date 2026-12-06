@@ -125,25 +125,59 @@ it("uses scan-prepared geometry with exactly the viewer input key, including dif
   );
   const baked = prepareVisualization(input);
   expect(visualizationInputKey(input)).toBe(baked.inputKey);
-  files["visualization/map.json"] = baked;
+  expect(
+    visualizationInputKey({
+      ...input,
+      modules: [...input.modules].reverse(),
+    })
+  ).toBe(baked.inputKey);
+
+  const [firstIsland] = baked.islands;
+  if (!firstIsland) {
+    throw new Error("Expected at least one baked island.");
+  }
+  const sentinelX = 12_345;
+  const saved = {
+    ...baked,
+    islands: baked.islands.map((island) =>
+      island.id === firstIsland.id ? { ...island, x: sentinelX } : island
+    ),
+  };
+  files["visualization/map.json"] = saved;
   stubFetch(memoryTransport(files));
   const data = await loadSpyglass();
-  expect(data.foundations).toEqual(baked.foundations);
-  expect(data.foundationGroups).toEqual(baked.groups);
-  expect(data.internalFoundations).toEqual(baked.internalFoundations);
-  for (const island of baked.islands) {
-    const territory = data.territories.find((item) => item.id === island.id);
-    expect(territory?.coast).toEqual(island.coast);
-    expect(territory?.x).toBe(island.x);
-    expect(territory?.y).toBe(island.y);
-  }
+  expect(data.foundations).toEqual(saved.foundations);
+  expect(data.foundationGroups).toEqual(saved.groups);
+  expect(data.internalFoundations).toEqual(saved.internalFoundations);
+  expect(data.territories.find((item) => item.id === firstIsland.id)?.x).toBe(
+    sentinelX
+  );
 });
 
 it("prepares compatible geometry locally when a saved artifact has a future policy", async () => {
   const files = scanned();
-  files["visualization/map.json"] = { policyVersion: 7, schemaVersion: 1 };
+  const input = await readVisualizationInput(
+    datasetReader(memoryTransport(files))
+  );
+  const baked = prepareVisualization(input);
+  const [firstIsland] = baked.islands;
+  if (!firstIsland) {
+    throw new Error("Expected at least one baked island.");
+  }
+  const sentinelX = 12_345;
+  files["visualization/map.json"] = {
+    ...baked,
+    islands: baked.islands.map((island) =>
+      island.id === firstIsland.id ? { ...island, x: sentinelX } : island
+    ),
+    policyVersion: 7,
+    schemaVersion: 1,
+  };
   stubFetch(memoryTransport(files));
   const data = await loadSpyglass();
   expect(data.territories).toHaveLength(2);
   expect(data.foundationGroups).toHaveLength(1);
+  expect(data.territories.find((item) => item.id === firstIsland.id)?.x).toBe(
+    firstIsland.x
+  );
 });

@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { SpyglassWasmWorkspace } from "../wasm/runtime";
 
-const WASM_PATH = resolve(
+export const WASM_PATH = resolve(
   import.meta.dirname,
   import.meta.filename.endsWith(".ts")
     ? "../../dist/wasm/spyglass_wasm.wasm"
@@ -11,7 +11,7 @@ const WASM_PATH = resolve(
 
 let cachedModule: WebAssembly.Module | undefined;
 
-function loadWasmModule(): WebAssembly.Module {
+export function loadWasmModule(): WebAssembly.Module {
   if (cachedModule !== undefined) {
     return cachedModule;
   }

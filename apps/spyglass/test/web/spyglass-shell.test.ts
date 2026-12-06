@@ -4,21 +4,15 @@ import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createIslands } from "../../src/web/islands/gpu/islands/api/islands";
 import Spyglass from "../../src/web/ui/spyglass-view";
-import {
-  createFakeIslandsFactory,
-  setupViewerDom,
-} from "../helpers/fake-islands";
 import { loadSpyglass } from "../helpers/reference-spyglass";
+import { setupViewerDom } from "../helpers/viewer-dom";
 
-const fake = vi.hoisted(() => ({
-  factory: undefined as ReturnType<typeof createFakeIslandsFactory> | undefined,
-}));
+const fake = await vi.hoisted(async () =>
+  (await import("../helpers/fake-islands")).createFakeIslandsFactory()
+);
 
 vi.mock("../../src/web/islands/gpu/islands/api/islands", () => ({
-  createIslands: vi.fn(() => {
-    fake.factory ??= createFakeIslandsFactory();
-    return fake.factory.create();
-  }),
+  createIslands: vi.fn(() => fake.create()),
   DEFAULT_ISLANDS_SETTINGS: { selection: false, waveAmplitude: 1 },
 }));
 vi.mock("../../src/web/islands-host/chart", async (importOriginal) => ({
@@ -35,9 +29,7 @@ let root: Root;
 let container: HTMLDivElement;
 beforeEach(() => {
   vi.clearAllMocks();
-  if (fake.factory) {
-    fake.factory.instances.length = 0;
-  }
+  fake.reset();
   ({ container, root } = setupViewerDom());
 });
 afterEach(async () => {
@@ -45,12 +37,7 @@ afterEach(async () => {
   container.remove();
 });
 
-function islands() {
-  if (!fake.factory) {
-    throw new Error("The map opened no Islands");
-  }
-  return fake.factory.latest();
-}
+const islands = () => fake.latest();
 
 async function drawFrame() {
   await act(() => islands().emit("frame", { cpuMs: 1 }));

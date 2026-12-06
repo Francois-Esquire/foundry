@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { loadWasmModule, WASM_PATH } from "../../src/host/engine";
 import { SpyglassWasmWorkspace } from "../../src/wasm/runtime";
 import { datasetReader } from "../../src/web/data/dataset-reader";
 import {
@@ -7,16 +8,10 @@ import {
   LENS_IDS,
   LENS_SCHEMA_VERSIONS,
 } from "../../src/web/data/wire-types";
-import {
-  loadCompiledWasmModule,
-  WASM_PATH,
-} from "../helpers/in-process-scan-worker";
 
 describe("spyglass-wasm universal runtime", () => {
   it("runs full analysis, progress callbacks, dependency inventory, and lazy file reads", async () => {
-    const workspace = SpyglassWasmWorkspace.fromModule(
-      loadCompiledWasmModule()
-    );
+    const workspace = SpyglassWasmWorkspace.fromModule(loadWasmModule());
     const version = workspace.engineVersion();
     expect(version.datasetSchema).toBe(DATASET_SCHEMA_VERSION);
     expect(version.analysisPolicy).toBeGreaterThan(0);

@@ -22,7 +22,6 @@ export default defineConfig({
           ],
           hookTimeout: 120_000,
           include: [
-            "test/*.test.ts",
             "test/host/**/*.test.ts",
             "test/scan/**/*.test.ts",
             "test/wasm/**/*.test.ts",

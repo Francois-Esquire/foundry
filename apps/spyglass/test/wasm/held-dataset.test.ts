@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { loadWasmModule } from "../../src/host/engine";
 import { SpyglassWasmWorkspace } from "../../src/wasm/runtime";
 import {
   DatasetReplacedError,
@@ -11,10 +12,7 @@ import {
   loadLateReadings,
 } from "../../src/web/layout/load-spyglass";
 import { createBrowserScanner } from "../../src/web/scan/scan-client";
-import {
-  createInProcessScanWorker,
-  loadCompiledWasmModule,
-} from "../helpers/in-process-scan-worker";
+import { createInProcessScanWorker } from "../helpers/in-process-scan-worker";
 import { fakeGitHub } from "../scan/helpers/github-fake";
 
 const files = {
@@ -40,7 +38,7 @@ function createWasmTransport(
 }
 
 function scanHeld(analyzedAt: string) {
-  const workspace = SpyglassWasmWorkspace.fromModule(loadCompiledWasmModule());
+  const workspace = SpyglassWasmWorkspace.fromModule(loadWasmModule());
   workspace.loadSourceTree({
     files,
     gitUnavailableReason: "not-git-repository",

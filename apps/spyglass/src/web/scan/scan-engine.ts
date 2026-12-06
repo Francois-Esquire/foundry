@@ -51,31 +51,21 @@ export function createScanWorkerHandler({
   loadModule,
   post,
 }: ScanWorkerHost): (request: ScanWorkerRequest) => Promise<void> {
-  let cachedModule: WebAssembly.Module | undefined;
   let modulePromise: Promise<WebAssembly.Module> | undefined;
   let activeWorkspace: SpyglassWasmWorkspace | undefined;
 
-  async function ensureModule(id: number): Promise<WebAssembly.Module> {
-    if (cachedModule !== undefined) {
-      return cachedModule;
+  function ensureModule(id: number): Promise<WebAssembly.Module> {
+    if (modulePromise === undefined) {
+      post({ id, phase: "loading-wasm", type: "progress" });
+      const load = loadModule().catch((error: unknown) => {
+        if (modulePromise === load) {
+          modulePromise = undefined;
+        }
+        throw error;
+      });
+      modulePromise = load;
     }
-    if (modulePromise !== undefined) {
-      return modulePromise;
-    }
-    post({ id, phase: "loading-wasm", type: "progress" });
-    const load = (async () => {
-      const compiled = await loadModule();
-      cachedModule = compiled;
-      return compiled;
-    })();
-    modulePromise = load;
-    try {
-      return await load;
-    } finally {
-      if (modulePromise === load) {
-        modulePromise = undefined;
-      }
-    }
+    return modulePromise;
   }
 
   return async function handleMessage(

@@ -133,13 +133,8 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         run: git merge-base --is-ancestor HEAD origin/main
       - uses: ./.github/actions/setup
-      - name: Restore release Turbo cache on pull requests
-        if: github.event_name == 'pull_request'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .turbo/cache
-          key: turbo-release-${{ github.sha }}-${{ github.run_attempt }}
-          restore-keys: turbo-release-
+          turbo-cache: ${{ github.event_name == 'pull_request' && 'release' || '' }}
       - name: Build packages
         run: bun run build
       - name: Test Spyglass against the shipped WASM binary
@@ -174,12 +169,10 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 90
-      - name: Save release Turbo cache on main
+      - uses: ./.github/actions/save-turbo-cache
         if: github.event_name == 'push'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .turbo/cache
-          key: turbo-release-${{ github.sha }}-${{ github.run_attempt }}
+          turbo-cache: release
 
   docs:
     name: Documentation
@@ -194,8 +187,8 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           turbo-cache: docs
-      - name: Cache Cargo WASM artifacts
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore Cargo WASM artifacts
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -225,4 +218,4 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$RESULTS" | jq -e 'all(.[]; .result == "success")' --argjson r "$RESULTS" > /dev/null
+          echo "$RESULTS" | jq -e 'all(.[]; .result == "success")' > /dev/null

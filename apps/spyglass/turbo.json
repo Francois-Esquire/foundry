@@ -31,8 +31,10 @@
     },
     "test:browser": {
       "dependsOn": ["@foundry/website#build"],
+      "env": ["SPYGLASS_LIVE_BROWSER"],
       "inputs": ["test/browser/**", "test/scan/helpers/**", "vitest.config.ts"],
-      "outputs": []
+      "outputs": [],
+      "passThroughEnv": ["PLAYWRIGHT_BROWSERS_PATH"]
     },
     "test:coverage": {
       "inputs": [

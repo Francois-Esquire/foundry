@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   type Browser,
@@ -44,6 +46,12 @@ const INIT = `
 `;
 
 export function launchChromium(): Promise<Browser> {
+  if (process.env.CI && !existsSync(chromium.executablePath())) {
+    execFileSync("bun", ["run", "prepare:chromium"], {
+      cwd: resolve(import.meta.dirname, "../../.."),
+      stdio: "inherit",
+    });
+  }
   const args = process.env.CI ? ["--disable-gpu"] : [];
   return chromium.launch({ args, channel: "chromium" });
 }

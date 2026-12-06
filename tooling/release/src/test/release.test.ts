@@ -389,15 +389,21 @@ test("CI runs parallel jobs behind one Verify check, main keeps its tested archi
     ...new Set(
       Object.values(ci.jobs).flatMap(
         (entry) =>
-          entry?.steps.flatMap(({ with: inputs }) =>
-            typeof inputs?.["turbo-cache"] === "string" &&
-            inputs["turbo-cache"] !== ""
-              ? [inputs["turbo-cache"]]
-              : []
-          ) ?? []
+          entry?.steps.flatMap(({ with: inputs }) => {
+            const name = inputs?.["turbo-cache"];
+            if (
+              typeof name !== "string" ||
+              name === "" ||
+              name.includes("${{")
+            ) {
+              return [];
+            }
+            return [name];
+          }) ?? []
       )
     ),
   ];
+  expect(turboCacheNames).toContain("release");
   for (const a of turboCacheNames) {
     for (const b of turboCacheNames) {
       if (a !== b) {
@@ -413,7 +419,7 @@ test("CI runs parallel jobs behind one Verify check, main keeps its tested archi
       Object.values(ci.jobs).flatMap(
         (entry) =>
           entry?.steps.flatMap(({ uses, with: inputs }) => {
-            if (!uses?.startsWith("actions/cache@")) {
+            if (!uses?.startsWith("actions/cache")) {
               return [];
             }
             const raw = inputs?.["restore-keys"];
@@ -435,13 +441,21 @@ test("CI runs parallel jobs behind one Verify check, main keeps its tested archi
     }
   }
 
-  for (const id of ["rust", "test", "docs"]) {
+  for (const id of ["rust", "test"]) {
     const cacheStep = job(id).steps.find(({ uses }) =>
       uses?.startsWith("actions/cache@")
     );
     expect(cacheStep, `${id} cargo cache`).toBeDefined();
     expect(cacheStep?.if, `${id} cargo cache seeds from main`).toBeUndefined();
   }
+  const docsCargoCache = job("docs").steps.find(({ uses }) =>
+    uses?.startsWith("actions/cache/restore@")
+  );
+  expect(docsCargoCache, "docs cargo cache is restore-only").toBeDefined();
+  expect(docsCargoCache?.if).toBeUndefined();
+  expect(
+    job("docs").steps.some(({ uses }) => uses?.startsWith("actions/cache@"))
+  ).toBe(false);
 
   const verify = job("verify");
   expect(verify.name).toBe("Verify");
@@ -503,18 +517,20 @@ test("CI runs parallel jobs behind one Verify check, main keeps its tested archi
   const releaseCommands = commandsOf("release");
   expect(ci.env?.SPYGLASS_WASM_PROFILE).toBeUndefined();
   expect(release.env?.SPYGLASS_WASM_PROFILE).toBeUndefined();
+  const releaseSetup = release.steps.find(
+    ({ uses }) => uses === "./.github/actions/setup"
+  );
+  expect(releaseSetup?.with?.["turbo-cache"]).toBe(
+    actionExpression("github.event_name == 'pull_request' && 'release' || ''")
+  );
+  const releaseSaveCache = release.steps.find(
+    ({ uses }) => uses === "./.github/actions/save-turbo-cache"
+  );
+  expect(releaseSaveCache?.if).toBe("github.event_name == 'push'");
+  expect(releaseSaveCache?.with?.["turbo-cache"]).toBe("release");
   expect(
-    release.steps.some(({ with: inputs }) => Boolean(inputs?.["turbo-cache"]))
+    release.steps.some(({ uses }) => uses?.startsWith("actions/cache"))
   ).toBe(false);
-  for (const step of release.steps) {
-    if (step.uses?.startsWith("actions/cache/restore@")) {
-      expect(step.if).toBe("github.event_name == 'pull_request'");
-    } else if (step.uses?.startsWith("actions/cache/save@")) {
-      expect(step.if).toBe("github.event_name == 'push'");
-    } else {
-      expect(step.uses?.startsWith("actions/cache")).not.toBe(true);
-    }
-  }
   expect(releaseCommands.indexOf("bun run build")).toBeGreaterThanOrEqual(0);
   expect(releaseCommands.indexOf("bun run build")).toBeLessThan(
     releaseCommands.indexOf("bun run --cwd apps/spyglass test")
