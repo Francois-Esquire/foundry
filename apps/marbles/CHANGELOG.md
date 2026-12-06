@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.6](https://github.com/Francois-Esquire/foundry/compare/marbles-v0.0.5...marbles-v0.0.6) (2026-12-06)
+
+
+### Bug Fixes
+
+* **marbles,ci:** generate migrations before loading test suite setup ([#243](https://github.com/Francois-Esquire/foundry/issues/243)) ([c743058](https://github.com/Francois-Esquire/foundry/commit/c743058563a9fd54844d0a60c391fdef5e788123))
+
 ## [0.0.5](https://github.com/Francois-Esquire/foundry/compare/marbles-v0.0.4...marbles-v0.0.5) (2026-12-05)
 
 
