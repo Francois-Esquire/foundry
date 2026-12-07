@@ -310,7 +310,7 @@ const ALPHA_OR_CHANNEL = /alpha|dist_tag|DIST_TAG/;
 const actionExpression = (value: string): string => `\${{ ${value} }}`;
 
 const VITEST_RUN =
-  /^(vitest|bun \.\.\/\.\.\/node_modules\/vitest\/vitest\.mjs) run(?: --project unit)?$/;
+  /^(vitest|bun \.\.\/\.\.\/node_modules\/vitest\/vitest\.mjs) run(?: --project [\w-]+)*$/;
 const BUN_TEST = /\bbun test\b/;
 
 test("every workspace tests with one Vitest run", () => {

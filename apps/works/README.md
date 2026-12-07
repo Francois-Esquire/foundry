@@ -148,7 +148,7 @@ preload bridge is absent, and checks Stop and navigation cleanup.
 `test:module-runtime` repeats rendering with a real Bun Module in Microsandbox
 and requires the installed runtime and its Bun image (which may be pulled).
 These tests need a desktop session and remain separate
-from `test`: they run from `vitest.electron.config.ts`, whose setup builds the app
+from `test`: they run under the `electron` project in `vitest.config.ts`, whose setup builds the app
 and bundles the programs in `test/fixtures/` that
 `test/integration/electron.test.ts` launches. `test:module-build` and
 `test:module-runtime` set `WORKS_ELECTRON_BUILD=1` and

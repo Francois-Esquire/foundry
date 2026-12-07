@@ -26,11 +26,38 @@ export default defineConfig({
       }),
   },
   test: {
-    exclude: ["test/**/*.integration.test.ts", "test/package.test.ts"],
     execArgv: ["--no-install"],
     globalSetup: ["test/setup.global.ts"],
     globals: true,
-    include: ["test/**/*.test.{ts,tsx}"],
+    projects: [
+      {
+        extends: true,
+        test: {
+          exclude: ["test/**/*.integration.test.ts", "test/package.test.ts"],
+          include: ["test/**/*.test.{ts,tsx}"],
+          name: "unit",
+        },
+      },
+      {
+        extends: true,
+        test: {
+          exclude: [],
+          fileParallelism: false,
+          hookTimeout: 240_000,
+          include: ["test/**/*.integration.test.ts"],
+          name: "integration",
+          testTimeout: 240_000,
+        },
+      },
+      {
+        extends: true,
+        test: {
+          exclude: [],
+          include: ["test/package.test.ts"],
+          name: "package",
+        },
+      },
+    ],
     server: { deps: { inline: ["zod"] } },
     setupFiles: ["test/setup.ts"],
   },
