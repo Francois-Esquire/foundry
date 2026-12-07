@@ -391,6 +391,7 @@ test("the tarball installs and shares the library registry with the CLI", async 
       readFileSync(join(installed, "package.json"), "utf8")
     );
     expect(readdirSync(installed)).not.toContain("src");
+    expect(readdirSync(installed)).toContain("LICENSE.vendors");
     expect(
       readdirSync(join(installed, "dist", "migrations", "meta"))
     ).toContain("_journal.json");

@@ -80,13 +80,34 @@ export function launchServer(
   connection.onRequest(UnregistrationRequest.type, () => undefined);
   connection.listen();
   onTestFinished(async () => {
+    const exited =
+      server.exitCode !== null || server.signalCode !== null
+        ? Promise.resolve()
+        : once(server, "exit").then(() => undefined);
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await connection.sendRequest(ShutdownRequest.type);
-      await connection.sendNotification(ExitNotification.type);
-      await once(server, "exit", {
-        signal: AbortSignal.timeout(SERVER_EXIT_TIMEOUT_MS),
-      });
+      const handshake = (async () => {
+        await connection.sendRequest(ShutdownRequest.type);
+        await connection.sendNotification(ExitNotification.type);
+        await exited;
+      })();
+      handshake.catch(() => undefined);
+      await Promise.race([
+        handshake,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () =>
+              reject(
+                new Error(
+                  `Timed out after ${SERVER_EXIT_TIMEOUT_MS}ms shutting down editor server`
+                )
+              ),
+            SERVER_EXIT_TIMEOUT_MS
+          );
+        }),
+      ]);
     } finally {
+      clearTimeout(timer);
       if (server.exitCode === null && server.signalCode === null) {
         server.kill("SIGKILL");
       }

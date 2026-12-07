@@ -353,15 +353,32 @@ describe("a stopped clock", () => {
     expect(second.workspace.updatedAt, "no change, no update").toBe(1000);
 
     const file = one(await workspace.files());
-    await workspace.save({
+    const beforeSave = (await workspace.registration()).updatedAt;
+    const saved1 = await workspace.save({
       expectedDigest: file.digest,
       fileId: file.id,
       text: "second",
     });
-    expect(one(await workspace.files()).updatedAt, "save after").toBe(1003);
+    if (saved1.kind !== "saved") {
+      throw new Error("expected first save to succeed");
+    }
+    const afterSave1 = (await workspace.registration()).updatedAt;
+    expect(one(await workspace.files()).updatedAt, "save 1 file").toBe(1003);
+    expect(afterSave1, "save 1 registration").toBeGreaterThan(beforeSave);
+
+    const saved2 = await workspace.save({
+      expectedDigest: saved1.snapshot.digest,
+      fileId: file.id,
+      text: "third",
+    });
+    if (saved2.kind !== "saved") {
+      throw new Error("expected second save to succeed");
+    }
+    const afterSave2 = (await workspace.registration()).updatedAt;
+    expect(afterSave2, "save 2 registration").toBeGreaterThan(afterSave1);
 
     const renamed = await workspace.rename("fixed-clock-rename");
-    expect(renamed.updatedAt, "rename after").toBeGreaterThan(1003);
+    expect(renamed.updatedAt, "rename after").toBeGreaterThan(afterSave2);
   });
 
   it("rejects stale scans after concurrent saves under a stopped clock", async () => {

@@ -36,16 +36,25 @@ it("builds a valid release from a path containing spaces and non-ASCII character
       )
     );
     await run("bun", ["src/build.ts"], { cwd: directory, env });
+    const encoded = await readFile(
+      join(directory, "dist/sheets.module.json"),
+      "utf8"
+    );
     const artifacts = new Artifacts({ store: new MemoryArtifactStore() });
     const version = await importModulePackage({
       artifacts,
-      encoded: await readFile(
-        join(directory, "dist/sheets.module.json"),
-        "utf8"
-      ),
+      encoded,
       modules: new Modules(),
     });
     expect(version.moduleId).toBe("sheets");
+    const release = JSON.parse(encoded) as {
+      content: { blobs: Record<string, string> };
+    };
+    const scripts = Object.values(release.content.blobs)
+      .map((blob) => Buffer.from(blob, "base64").toString("utf8"))
+      .join("\n");
+    expect(scripts).not.toContain("react-dom-client.development.js");
+    expect(scripts).not.toContain("react.development.js");
   } finally {
     await rm(directory, { force: true, recursive: true });
   }
