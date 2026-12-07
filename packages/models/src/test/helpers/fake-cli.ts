@@ -25,6 +25,10 @@ export interface FakeCli {
   readonly root: string;
 }
 
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
 function fakeCli(
   config: Record<string, unknown>,
   name: "claude" | "codex"
@@ -33,7 +37,7 @@ function fakeCli(
   const bin = join(root, name);
   writeFileSync(
     bin,
-    `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE_CLI_FIXTURE)} ${JSON.stringify(root)} ${JSON.stringify(name)} "$@"\n`
+    `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(FAKE_CLI_FIXTURE)} ${shellQuote(root)} ${shellQuote(name)} "$@"\n`
   );
   chmodSync(bin, 0o755);
   const configure = (value: Record<string, unknown>) =>
