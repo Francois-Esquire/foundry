@@ -1,3 +1,4 @@
+export * from "./bun-node-shim";
 export * from "./child-script";
 export * from "./locks";
 export * from "./pid-file";

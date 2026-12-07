@@ -1,5 +1,8 @@
+import { stripBunNodeShim } from "@foundry/lib/testing";
 import { wgslVitePlugin } from "@vgpu/wgsl/loader-vite";
 import { defineConfig } from "vitest/config";
+
+stripBunNodeShim();
 
 export default defineConfig({
   plugins: [wgslVitePlugin()],
