@@ -309,7 +309,8 @@ const ACTION_SHA = /@[a-f0-9]{40}$/;
 const ALPHA_OR_CHANNEL = /alpha|dist_tag|DIST_TAG/;
 const actionExpression = (value: string): string => `\${{ ${value} }}`;
 
-const VITEST_RUN = /^(vitest|bun --bun vitest) run(?: --project [\w-]+)*$/;
+const VITEST_RUN =
+  /^(vitest|bun \.\.\/\.\.\/node_modules\/vitest\/vitest\.mjs) run(?: --project [\w-]+)*$/;
 const BUN_TEST = /\bbun test\b/;
 
 test("every workspace tests with one Vitest run", () => {

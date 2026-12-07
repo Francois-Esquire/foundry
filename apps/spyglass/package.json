@@ -37,11 +37,11 @@
     "prepack": "SPYGLASS_WASM_PROFILE=wasm bun run build",
     "prepare:chromium": "playwright-core install chromium --with-deps",
     "start": "bun src/host/cli.ts",
-    "test": "bun --bun vitest run --project unit",
-    "test:browser": "bun --bun vitest run --project browser --no-file-parallelism",
-    "test:coverage": "bun --bun vitest run --project unit --coverage",
-    "test:package": "bun --bun vitest run --project package",
-    "test:watch": "bun --bun vitest --project unit",
+    "test": "bun ../../node_modules/vitest/vitest.mjs run --project unit",
+    "test:browser": "bun ../../node_modules/vitest/vitest.mjs run --project browser --no-file-parallelism",
+    "test:coverage": "bun ../../node_modules/vitest/vitest.mjs run --project unit --coverage",
+    "test:package": "bun ../../node_modules/vitest/vitest.mjs run --project package",
+    "test:watch": "bun ../../node_modules/vitest/vitest.mjs --project unit",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
