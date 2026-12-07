@@ -28,7 +28,6 @@ export default defineConfig({
   test: {
     execArgv: ["--no-install"],
     globalSetup: ["test/setup.global.ts"],
-    globals: true,
     projects: [
       {
         extends: true,
@@ -57,7 +56,6 @@ export default defineConfig({
         },
       },
     ],
-    server: { deps: { inline: ["zod"] } },
     setupFiles: ["test/setup.ts"],
   },
 });

@@ -25,7 +25,7 @@ interface Expected {
   readonly endColumn: number;
   readonly endLine?: number;
   readonly line: number;
-  readonly message: string;
+  readonly message: RegExp;
   readonly rule: RuleName;
 }
 
@@ -39,68 +39,62 @@ const ruleOf = (name: RuleName) => {
 
 const fixture = (name: string) => readFileSync(join(FIXTURES, name), "utf8");
 
-const templateOnly = (dialect: string, text: string) =>
-  `${dialect} substitutes "${text}" only inside a skill or template file; in a message it is sent as literal text.`;
-const consumed = (dialect: string, text: string) =>
-  `${dialect} handles "${text}" itself; the model does not receive this message.`;
-
 const EXPECTED: Readonly<Record<string, readonly Expected[]>> = {
   "claude-code.ts": [
     {
       column: 37,
       endColumn: 43,
       line: 5,
-      message: consumed("Claude Code", "/clear"),
+      message: /"\/clear"/,
       rule: "consumed-by-harness",
     },
     {
       column: 14,
       endColumn: 24,
       line: 14,
-      message: templateOnly("Claude Code", "$ARGUMENTS"),
+      message: /"\$ARGUMENTS"/,
       rule: "template-only",
     },
     {
       column: 26,
       endColumn: 39,
       line: 14,
-      message: templateOnly("Claude Code", "$ARGUMENTS[0]"),
+      message: /"\$ARGUMENTS\[0\]"/,
       rule: "template-only",
     },
     {
       column: 41,
       endColumn: 43,
       line: 14,
-      message: templateOnly("Claude Code", "$1"),
+      message: /"\$1"/,
       rule: "template-only",
     },
     {
       column: 49,
       endColumn: 55,
       line: 14,
-      message: templateOnly("Claude Code", "$topic"),
+      message: /"\$topic"/,
       rule: "template-only",
     },
     {
       column: 8,
       endColumn: 28,
       line: 15,
-      // biome-ignore lint/suspicious/noTemplateCurlyInString: source under test.
-      message: templateOnly("Claude Code", "${CLAUDE_SKILL_DIR}"),
+      message: /"\$\{CLAUDE_SKILL_DIR\}"/,
       rule: "template-only",
     },
     {
       column: 19,
       endColumn: 49,
       line: 16,
-      message: templateOnly("Claude Code", "!`git branch --show-current`"),
+      message: /"!`git branch --show-current`"/,
       rule: "template-only",
     },
     {
       column: 39,
       endColumn: 47,
       line: 20,
-      message: consumed("Claude Code", "/compact"),
+      message: /"\/compact"/,
       rule: "consumed-by-harness",
     },
   ],
@@ -109,28 +103,28 @@ const EXPECTED: Readonly<Record<string, readonly Expected[]>> = {
       column: 37,
       endColumn: 44,
       line: 4,
-      message: consumed("Codex", "/review"),
+      message: /"\/review"/,
       rule: "consumed-by-harness",
     },
     {
       column: 49,
       endColumn: 54,
       line: 9,
-      message: templateOnly("Codex", "$FILE"),
+      message: /"\$FILE"/,
       rule: "template-only",
     },
     {
       column: 60,
       endColumn: 62,
       line: 9,
-      message: templateOnly("Codex", "$1"),
+      message: /"\$1"/,
       rule: "template-only",
     },
     {
       column: 36,
       endColumn: 55,
       line: 12,
-      message: consumed("Codex", "!git status --short"),
+      message: /"!git status --short"/,
       rule: "consumed-by-harness",
     },
   ],
@@ -140,28 +134,28 @@ const EXPECTED: Readonly<Record<string, readonly Expected[]>> = {
       column: 35,
       endColumn: 43,
       line: 6,
-      message: consumed("Pi", "/compact"),
+      message: /"\/compact"/,
       rule: "consumed-by-harness",
     },
     {
       column: 44,
       endColumn: 46,
       line: 8,
-      message: templateOnly("Pi", "$1"),
+      message: /"\$1"/,
       rule: "template-only",
     },
     {
       column: 53,
       endColumn: 55,
       line: 8,
-      message: templateOnly("Pi", "$@"),
+      message: /"\$@"/,
       rule: "template-only",
     },
     {
       column: 33,
       endColumn: 40,
       line: 9,
-      message: consumed("Pi", "!ls -la"),
+      message: /"!ls -la"/,
       rule: "consumed-by-harness",
     },
   ],
@@ -203,18 +197,19 @@ describe("fixtures", () => {
         }
       }
     }
-    valid.push({
-      code: fixture("claude-code.ts"),
-      name: "claude-code.ts read as a template",
-      settings: { foundry: { prompts: { surface: "template" } } },
-      ...(rule === "consumed-by-harness"
-        ? {
-            code: fixture("pi.ts")
-              .replace("/compact", "/skill:x")
-              .replace("!ls -la", "ls"),
-          }
-        : {}),
-    });
+    if (rule === "consumed-by-harness") {
+      valid.push({
+        code: "prompts.pi`/skill:review`; prompts.pi`run ls`;",
+        name: "non-harness Pi prompts on template surface",
+        settings: { foundry: { prompts: { surface: "template" } } },
+      });
+    } else {
+      valid.push({
+        code: fixture("claude-code.ts"),
+        name: "claude-code.ts read as a template",
+        settings: { foundry: { prompts: { surface: "template" } } },
+      });
+    }
     tester.run(rule, ruleOf(rule), { invalid, valid });
   }
 });

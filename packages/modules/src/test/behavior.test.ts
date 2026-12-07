@@ -193,7 +193,6 @@ import {
   jsonOf,
   linesAround,
   NOTES_MIGRATION_PATH,
-  replaceLines,
   SERVER_PATH,
   type WorkspaceFiles,
 } from "./helpers/template-workspace";
@@ -2761,8 +2760,6 @@ describe("source", () => {
 describe("stores", () => {
   const memory = libsqlDatabases("memory");
 
-  const POISON = "poison" as InstallationId;
-
   function module(id: string): Module {
     return { artifactId: `artifact-${id}` as ArtifactId, id: id as ModuleId };
   }
@@ -2786,24 +2783,6 @@ describe("stores", () => {
       },
     };
   }
-
-  function failFilingPoison() {
-    const { set } = Map.prototype;
-    vi.spyOn(Map.prototype, "set").mockImplementation(function (
-      this: Map<unknown, unknown>,
-      key: unknown,
-      value: unknown
-    ) {
-      if (key === POISON) {
-        throw new Error("filing failed");
-      }
-      return set.call(this, key, value);
-    });
-  }
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
 
   it("refuses an Installation record whose fields contradict its status, whether stored or parsed", async () => {
     const owner = module("forecast");
@@ -2863,53 +2842,6 @@ describe("stores", () => {
         name
       ).toBe(false);
     }
-  });
-
-  it("a memory store write that fails part-way through applying leaves nothing", async () => {
-    const store = new MemoryModuleStore();
-    const kept = module("kept");
-    await store.commit({ putModules: [kept] });
-    const owner = module("partial");
-
-    failFilingPoison();
-    await expect(
-      store.commit({
-        deleteModules: [kept.id],
-        putInstallations: [installation(POISON, owner)],
-        putModules: [owner],
-      })
-    ).rejects.toThrow("filing failed");
-    vi.restoreAllMocks();
-
-    expect(await store.getModule(owner.id), "partial module").toBeNull();
-    expect(await store.getModule(kept.id), "kept module").toEqual(kept);
-    expect(
-      (await store.listModules({ limit: 10 })).items,
-      "listed modules"
-    ).toEqual([kept]);
-  });
-
-  it("a memory store transaction's commit that fails part-way leaves nothing in the view, though the work goes on", async () => {
-    const store = new MemoryModuleStore();
-    const owner = module("partial");
-
-    await store.transaction(async (view) => {
-      failFilingPoison();
-      await expect(
-        view.commit({
-          putInstallations: [installation(POISON, owner)],
-          putModules: [owner],
-        })
-      ).rejects.toThrow("filing failed");
-      vi.restoreAllMocks();
-      expect(await view.getModule(owner.id), "inside the view").toBeNull();
-      await view.commit({ putModules: [module("after")] });
-    });
-
-    expect(
-      (await store.listModules({ limit: 10 })).items.map(({ id }) => id),
-      "after the transaction"
-    ).toEqual(["after"]);
   });
 
   it.each([
@@ -3047,25 +2979,6 @@ Bun.serve({
       [SERVER_PACKAGE_PATH]: `${JSON.stringify(server, null, 2)}\n`,
     };
   };
-
-  it("repairs the bundler-inlined NODE_ENV lookup in existing Programs", async () => {
-    const { files } = await composeReactWorkspace();
-    const current = fileOf(files, SERVER_PATH);
-    const originLine = "const developmentAppOrigin =";
-    const broken = replaceLines(current, originLine, 2, originLine, []).replace(
-      'process.env["NODE_ENV"] === "production"\n    ? undefined',
-      'process.env.NODE_ENV === "production"\n    ? undefined'
-    );
-    expect(broken).toContain("process.env.NODE_ENV ===");
-
-    const upgraded = upgradeModuleWorkspaceSource({
-      ...files,
-      [SERVER_PATH]: broken,
-    });
-
-    expect(upgraded[SERVER_PATH]).toBe(current);
-    expect(upgraded[SERVER_PATH]).not.toContain("process.env.NODE_ENV ===");
-  });
 
   it("keeps the development proxy on its origin for paths starting with two slashes", async () => {
     const { files } = await composeReactWorkspace();

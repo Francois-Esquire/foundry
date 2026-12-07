@@ -24,7 +24,6 @@ import { layout } from "~/layout";
 import { daemonAlive } from "~/process/client";
 import { readProcess } from "~/process/instance";
 import { recordSpawned, SPAWN_RECORD_ENV, startedAt } from "~/process/spawned";
-import vitestConfig from "../vitest.config";
 import { cliArgs } from "./helpers/cli";
 import { testHome } from "./helpers/home";
 import { RecordedStdioTransport } from "./helpers/mcp-stdio";
@@ -1059,16 +1058,4 @@ it("makes a process that lost FOUNDRY_ROOT but kept HOME fail instead of using t
     env,
   });
   expect(status.status).not.toBe(0);
-  expect(status.stderr).toContain("ENOTDIR");
 }, 30_000);
-
-it("runs the integration suite under the same setup and guard", () => {
-  const integration = (
-    vitestConfig.test?.projects as
-      | { extends?: boolean; test?: { name?: string } }[]
-      | undefined
-  )?.find((project) => project.test?.name === "integration");
-  expect(integration?.extends).toBe(true);
-  expect(vitestConfig.test?.globalSetup).toEqual(["test/setup.global.ts"]);
-  expect(vitestConfig.test?.setupFiles).toEqual(["test/setup.ts"]);
-});

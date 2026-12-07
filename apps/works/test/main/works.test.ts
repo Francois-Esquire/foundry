@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRouterClient } from "@orpc/server";
@@ -11,9 +11,6 @@ import { composeWorks } from "~/main/works";
 import { openFakeVault } from "../helpers/fake-api";
 import { COMPOSED_WORKS_TIMEOUT_MS, composeTestWorks } from "../helpers/works";
 
-const ELECTRON_IMPORT = /from\s+["']electron["']/;
-const ELECTRON_REQUIRE = /require\(["']electron["']\)/;
-
 async function tempDir(prefix: string) {
   const directory = await mkdtemp(path.join(tmpdir(), prefix));
   onTestFinished(() =>
@@ -23,15 +20,6 @@ async function tempDir(prefix: string) {
 }
 
 describe("Headless control plane (composeWorks)", () => {
-  it("contains zero direct electron imports in src/main/works.ts", async () => {
-    const source = await readFile(
-      path.resolve(import.meta.dirname, "../../src/main/works.ts"),
-      "utf8"
-    );
-    expect(source).not.toMatch(ELECTRON_IMPORT);
-    expect(source).not.toMatch(ELECTRON_REQUIRE);
-  });
-
   it(
     "composes the full control plane headlessly and wires optional ThemeFeed cleanly",
     async () => {

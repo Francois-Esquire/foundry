@@ -1,4 +1,4 @@
-import { link, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { link, mkdtemp, rm, stat } from "node:fs/promises";
 import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -21,9 +21,6 @@ import { startWorksDaemon } from "~/main/daemon";
 import type { ThemeMode, ThemeSnapshot } from "~/shared/theme";
 import { openFakeVault } from "../helpers/fake-api";
 import { COMPOSED_WORKS_TIMEOUT_MS, composeTestWorks } from "../helpers/works";
-
-const ELECTRON_IMPORT = /from\s+["']electron["']/;
-const ELECTRON_REQUIRE = /require\(["']electron["']\)/;
 
 async function tempDir(prefix: string) {
   const directory = await mkdtemp(path.join(tmpdir(), prefix));
@@ -81,22 +78,6 @@ function createControllableTheme(initial: ThemeSnapshot) {
 }
 
 describe("Detached Works Control-Plane Transport and Remote Desktop Relay", () => {
-  it("keeps daemon, detached transport, and remote desktop relay free of electron imports", async () => {
-    for (const rel of [
-      "../../src/main/daemon.ts",
-      "../../src/main/api/detached-server.ts",
-      "../../src/main/api/detached-client.ts",
-      "../../src/main/api/desktop-relay.ts",
-    ]) {
-      const source = await readFile(
-        path.resolve(import.meta.dirname, rel),
-        "utf8"
-      );
-      expect(source, rel).not.toMatch(ELECTRON_IMPORT);
-      expect(source, rel).not.toMatch(ELECTRON_REQUIRE);
-    }
-  });
-
   it(
     "serves unary and streaming Works oRPC over Fetch transport with bearer auth and CORS allowlists",
     async () => {

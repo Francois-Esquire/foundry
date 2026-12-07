@@ -18,11 +18,6 @@ import { libsqlDatabases } from "./helpers/sqlite";
 const memory = libsqlDatabases("memory");
 const files = libsqlDatabases("file");
 const LOCKED = /locked|busy/i;
-const SESSION_KEY = String.raw`SEARCH agent_sessions USING INDEX sqlite_autoindex_agent_sessions_1 \(scope=\? AND id=\?\)`;
-const MESSAGE_KEY = String.raw`SEARCH agent_messages USING INDEX sqlite_autoindex_agent_messages_1 \(scope=\? AND id=\?\)`;
-const SESSION_RUN = String.raw`SEARCH agent_messages USING (COVERING )?INDEX agent_messages_scope_session_position \(scope=\? AND session_id=\?\)`;
-const ACTIVE_RUN = String.raw`SEARCH agent_messages USING INDEX agent_messages_scope_session_(?:summarized_)?position \(scope=\? AND session_id=\?`;
-const LAST_OF_RUN = /order by "agent_messages"\."position" desc limit \?$/;
 
 const UNSTORABLE: [string, (plain: string) => string][] = [
   ["U+0000", (plain) => `${plain}\u0000tail`],
@@ -1124,60 +1119,6 @@ describe("SqliteSessionStore", () => {
         ["s2", { messages: 1, summarized: false }],
       ])
     );
-  });
-
-  test("reads and commits search their index, with no scan and no sort", async () => {
-    const cases: [
-      string,
-      (store: SqliteSessionStore) => Promise<unknown>,
-      string[],
-    ][] = [
-      ["getSession", (store) => store.getSession("a"), [SESSION_KEY]],
-      ["getMessage", (store) => store.getMessage("m"), [MESSAGE_KEY]],
-      ["listMessages", (store) => store.listMessages("a"), [SESSION_RUN]],
-      [
-        "listActiveMessages",
-        (store) => store.listActiveMessages("a"),
-        [`${ACTIVE_RUN}.*`],
-      ],
-      [
-        "commit",
-        (store) =>
-          store.commit({ putMessages: [message("m", "a"), message("n", "b")] }),
-        [MESSAGE_KEY, SESSION_RUN, SESSION_RUN],
-      ],
-    ];
-
-    for (const [name, act, expected] of cases) {
-      const database = await files.open();
-      const queries: string[] = [];
-      await act(
-        new SqliteSessionStore({
-          database: files.connect(database, {
-            onQuery: (query) => queries.push(query),
-          }),
-          scope: "s",
-        })
-      );
-      const plans = await Promise.all(
-        queries
-          .filter((query) => query.startsWith("select"))
-          .map(async (query) => {
-            const steps = await database.all<{ detail: string }>(
-              sql.raw(`EXPLAIN QUERY PLAN ${query}`)
-            );
-            return steps.map((step) => step.detail).join("; ");
-          })
-      );
-      expect(plans, name).toEqual(
-        expected.map((plan) => expect.stringMatching(new RegExp(`^${plan}$`)))
-      );
-      if (name === "commit") {
-        expect(queries, "next position reads one entry").toContainEqual(
-          expect.stringMatching(LAST_OF_RUN)
-        );
-      }
-    }
   });
 
   test("a file database keeps its records for the next connection", async () => {

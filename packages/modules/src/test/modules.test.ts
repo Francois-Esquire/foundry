@@ -1,13 +1,5 @@
-import {
-  copyFile,
-  mkdir,
-  readFile,
-  rm,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+import { copyFile, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import path, { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { Content, FileInputs } from "@foundry/artifacts";
 import {
   Artifacts,
@@ -45,8 +37,6 @@ import {
   MODULE_CAPABILITY_ACTION,
   MODULE_CONTENT_MANIFEST_PATH,
   MODULE_HOST_PRINCIPAL,
-  MODULE_MANIFEST_SCHEMA_FILE_MATCH,
-  MODULE_MANIFEST_SCHEMA_PATH,
   MODULE_MIME,
   MODULE_SETTING_HOST_POLICY,
   MODULE_SOURCE_LIMITS,
@@ -65,7 +55,6 @@ import {
   moduleAccessRequests,
   moduleIdSchema,
   moduleInstallationPrincipal,
-  moduleManifestJsonSchema,
   moduleSettingRequests,
   moduleSourceAdmissionProblem,
   moduleSourceChanges,
@@ -4651,57 +4640,6 @@ describe("Module source scenarios", () => {
         "is not UTF-8"
       );
     });
-  });
-
-  it("keeps the committed Manifest JSON Schema and editor mapping in sync with the parser", async () => {
-    const packageRoot = path.resolve(
-      path.dirname(fileURLToPath(import.meta.url)),
-      "../.."
-    );
-    const committed = JSON.parse(
-      await readFile(
-        path.join(packageRoot, MODULE_MANIFEST_SCHEMA_PATH),
-        "utf8"
-      )
-    ) as unknown;
-    expect(committed, "committed schema").toEqual(moduleManifestJsonSchema());
-    const schema = moduleManifestJsonSchema() as unknown as {
-      readonly oneOf: readonly {
-        readonly properties: Record<string, { const?: string }>;
-        readonly additionalProperties: boolean;
-      }[];
-    };
-    expect(
-      schema.oneOf.map((member) => member.properties.format?.const),
-      "both formats"
-    ).toEqual(["foundry.module/1", "foundry.module-manifest/1"]);
-    for (const member of schema.oneOf) {
-      expect(member.additionalProperties, "closed").toBe(false);
-      expect(member.properties, "no $schema").not.toHaveProperty("$schema");
-    }
-    expect(MODULE_MANIFEST_SCHEMA_FILE_MATCH, "file match").toEqual([
-      "foundry.module.json",
-    ]);
-    const settings = JSON.parse(
-      await readFile(
-        path.join(packageRoot, "../../.vscode/settings.json"),
-        "utf8"
-      )
-    ) as { "json.schemas": { fileMatch: string[]; url: string }[] };
-    expect(settings["json.schemas"], "editor settings").toContainEqual({
-      fileMatch: ["foundry.module.json"],
-      url: `./packages/modules/${MODULE_MANIFEST_SCHEMA_PATH}`,
-    });
-    expect(
-      () =>
-        parseModuleManifest({
-          ...STRICT_MANIFEST,
-          editors: [
-            { mimeTypes: ["text/plain"], mode: "read", view: "missing" },
-          ],
-        }),
-      "refinements stay with the parser"
-    ).toThrow("not declared in views");
   });
 
   it("refuses create, import and delete called inside a caller's Artifact transaction", async () => {

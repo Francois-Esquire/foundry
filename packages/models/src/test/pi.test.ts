@@ -90,12 +90,7 @@ function loadExtension(source: string, apiKey?: string) {
     name: string;
     execute: (...args: unknown[]) => Promise<unknown>;
   }[] = [];
-  const previous = process.env.FOUNDRY_PI_API_KEY;
-  if (apiKey) {
-    process.env.FOUNDRY_PI_API_KEY = apiKey;
-  } else {
-    delete process.env.FOUNDRY_PI_API_KEY;
-  }
+  vi.stubEnv("FOUNDRY_PI_API_KEY", apiKey || undefined);
   try {
     const factory = new Function(
       source.replace("export default ", "return ")
@@ -107,11 +102,7 @@ function loadExtension(source: string, apiKey?: string) {
         registered.push(definition),
     });
   } finally {
-    if (previous === undefined) {
-      delete process.env.FOUNDRY_PI_API_KEY;
-    } else {
-      process.env.FOUNDRY_PI_API_KEY = previous;
-    }
+    vi.unstubAllEnvs();
   }
   return { handlers, providers, registered };
 }

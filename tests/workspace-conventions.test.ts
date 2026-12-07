@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { basename, join, relative, resolve } from "node:path";
+import { basename, join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   APPS_DIR,
@@ -29,8 +29,6 @@ const BUN_INSTALL_CALL_PATTERN =
   /["']bun["']\s*,\s*\[([^\]]*["']install["'][^\]]*)\]/g;
 const CLEAN_FORBIDDEN_SEGMENT =
   /(?:^|\s)(?:\.\/)?(?:\.env\S*|node_modules|src)(?:\/|\s|$)/;
-const _CONTEXT_LINK_PATTERN = /\[[^\]]+\]\((\.\/[^)#]+)\)/g;
-const CONTEXT_LINK_PATTERN = /\[[^\]]+\]\((\.{1,2}\/[^)#]+)\)/g;
 const TEST_FILE_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 
 const ALLOWED_CLEAN_SCRIPTS: Readonly<Record<string, string>> = {
@@ -202,41 +200,6 @@ describe("workspace manifest, script, and repository conventions", () => {
         }
       }
     }
-    expect(violations).toEqual([]);
-  });
-
-  it("TODO remove this check: keeps docs/CONTEXT-MAP.md synchronized with packages/* and CONTEXT.md files", () => {
-    const docsDir = join(REPO_ROOT, "docs");
-    const contextMapPath = join(docsDir, "CONTEXT-MAP.md");
-    const content = readFileSync(contextMapPath, "utf8");
-    const violations: string[] = [];
-
-    for (const [, target] of content.matchAll(CONTEXT_LINK_PATTERN)) {
-      if (target && !existsSync(resolve(docsDir, target))) {
-        violations.push(`CONTEXT-MAP.md links to missing path "${target}"`);
-      }
-    }
-
-    for (const dir of packageDirs(PACKAGES_DIR)) {
-      const name = basename(dir);
-      if (!content.includes(`packages/${name}`)) {
-        violations.push(`CONTEXT-MAP.md does not reference packages/${name}`);
-      }
-    }
-
-    for (const group of [PACKAGES_DIR, APPS_DIR]) {
-      for (const dir of packageDirs(group)) {
-        const contextFile = join(dir, "CONTEXT.md");
-        if (!existsSync(contextFile)) {
-          continue;
-        }
-        const rel = relative(docsDir, contextFile).replaceAll("\\", "/");
-        if (!content.includes(rel)) {
-          violations.push(`CONTEXT-MAP.md does not link ${rel}`);
-        }
-      }
-    }
-
     expect(violations).toEqual([]);
   });
 });

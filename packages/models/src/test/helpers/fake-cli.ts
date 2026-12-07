@@ -16,7 +16,13 @@ const path = require("node:path");
 const dir = __DIR__;
 const config = JSON.parse(fs.readFileSync(path.join(dir, "config.json"), "utf8"));
 fs.appendFileSync(path.join(dir, "pids"), process.pid + "\\n");
-fs.writeFileSync(path.join(dir, "env.json"), JSON.stringify(process.env));
+if (Array.isArray(config.recordEnv) && config.recordEnv.length > 0) {
+  const recorded = {};
+  for (const key of config.recordEnv) {
+    if (key in process.env) recorded[key] = process.env[key];
+  }
+  fs.writeFileSync(path.join(dir, "env.json"), JSON.stringify(recorded));
+}
 fs.appendFileSync(path.join(dir, "argv"), JSON.stringify(process.argv.slice(2)) + "\\n");
 const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
 const lines = (handle) => {
