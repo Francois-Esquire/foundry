@@ -1,0 +1,702 @@
+import {
+  AgentHarness,
+  type AgentModel,
+  type ObserveTurn,
+  SessionHarness,
+  type SessionMessage,
+  type SessionPart,
+  Sessions,
+} from "@foundry/agents";
+import {
+  compact,
+  createModelSummarizer,
+  maybeCompact,
+  renderTranscript,
+  type SessionRole,
+  selectMarker,
+  toModelMessages,
+} from "@foundry/agents/session";
+import { MemorySessionStore } from "@foundry/agents/store/memory";
+import { MockLanguageModelV4 } from "ai/test";
+import { describe, expect, it, vi } from "vitest";
+import {
+  reply,
+  routed,
+  type StreamResult,
+  say,
+  textGenerateResult,
+} from "./helpers/mock-language-model";
+
+function scriptedModel(
+  streams: StreamResult[],
+  generations: string[]
+): MockLanguageModelV4 {
+  return new MockLanguageModelV4({
+    doGenerate: () => {
+      const next = generations.shift();
+      if (next === undefined) {
+        throw new Error("no generation scripted");
+      }
+      return Promise.resolve(textGenerateResult(next));
+    },
+    doStream: () => {
+      const next = streams.shift();
+      if (next === undefined) {
+        throw new Error("no stream scripted");
+      }
+      return Promise.resolve(next);
+    },
+  });
+}
+
+function recordingObserver() {
+  const settled: { error: unknown; outcome?: string }[][] = [];
+  const observe: ObserveTurn = () => {
+    const outcomes: { error: unknown; outcome?: string }[] = [];
+    settled.push(outcomes);
+    return {
+      emit: (error, outcome) => {
+        if (outcomes.length === 0) {
+          outcomes.push({ error, ...(outcome ? { outcome } : {}) });
+        }
+      },
+      telemetry: { isEnabled: true },
+      wrap: (model) => model,
+    };
+  };
+  return { observe, settled };
+}
+
+const text = (message: { parts: { type: string; text?: string }[] }) =>
+  message.parts
+    .filter((part) => part.type === "text")
+    .map((part) => part.text)
+    .join("");
+
+function unfinished(signal?: AbortSignal): StreamResult {
+  return {
+    stream: new ReadableStream({
+      start: (controller) => {
+        controller.enqueue({ id: "t", type: "text-start" });
+        controller.enqueue({ delta: "partial\n", id: "t", type: "text-delta" });
+        signal?.addEventListener("abort", () => controller.close(), {
+          once: true,
+        });
+      },
+    }),
+  };
+}
+
+async function seed(
+  sessions: Sessions,
+  sessionId: string,
+  turns: [SessionRole, string][]
+) {
+  await sessions.createSession({ id: sessionId });
+  for (const [role, said] of turns) {
+    await sessions.appendMessage({
+      parts: [{ text: said, type: "text" }],
+      role,
+      sessionId,
+    });
+  }
+}
+
+function stored(
+  role: SessionRole,
+  parts: SessionPart[],
+  id: string = role
+): SessionMessage {
+  return {
+    createdAt: 0,
+    id,
+    parts,
+    role,
+    sessionId: "s",
+    status: "complete",
+    updatedAt: 0,
+  };
+}
+
+describe("a session whose context fills up", () => {
+  it("folds older turns before a turn, survives a failing summarizer, and never folds an open approval", async () => {
+    const store = new MemorySessionStore();
+    let failures = 1;
+    const seen: string[][] = [];
+    const summarizer = {
+      summarize: (messages: SessionMessage[]) => {
+        seen.push(messages.map(text));
+        if (failures > 0) {
+          failures -= 1;
+          return Promise.reject(new Error("summarizer down"));
+        }
+        return Promise.resolve("RECAP");
+      },
+    };
+    const model = scriptedModel(
+      [
+        reply([say("ok")], { input: 200 }),
+        reply([say("still ok")], { input: 200 }),
+        reply([say("folded")]),
+      ],
+      []
+    );
+    const harness = new SessionHarness({
+      compaction: {
+        keepTokens: 1,
+        model: { contextWindow: 100, id: "small" },
+        summarizer,
+        window: { highWaterRatio: 1, reservedOutput: 0, safetyMarginRatio: 0 },
+      },
+      instructions: "x",
+      model,
+      sessionId: "s",
+      store,
+    });
+    await harness.generate("first");
+    const survived = await harness.generate("second");
+    expect(survived.status, "turn survives a failing summarizer").toBe(
+      "complete"
+    );
+    const folded = await harness.generate("third");
+    expect(text(folded), "turn after folding").toBe("folded");
+    expect(seen, "summarizer saw whole turns").toEqual([
+      ["first", "ok"],
+      ["first", "ok", "second", "still ok"],
+    ]);
+    expect(
+      (model.doStreamCalls[2]?.prompt ?? []).map((m) => m.role),
+      "folded prompt"
+    ).toEqual(["system", "system", "user"]);
+
+    const sessions = new Sessions({ store });
+    const history = await sessions.listMessages("s");
+    expect(
+      await maybeCompact(store, summarizer, "s", {
+        counter: { count: () => 1 },
+        keepTokens: 1,
+        limit: 1000,
+      }),
+      "under the limit"
+    ).toBeNull();
+    const short = new MemorySessionStore();
+    await seed(new Sessions({ store: short }), "short", [
+      ["user", "hi"],
+      ["assistant", "hello"],
+    ]);
+    expect(
+      await maybeCompact(short, summarizer, "short", {
+        counter: { count: () => 1 },
+        keepTokens: 1e9,
+        limit: -1,
+      }),
+      "over the limit with nothing to fold"
+    ).toBeNull();
+    expect(
+      await compact(store, summarizer, "s", history[0]?.id ?? ""),
+      "nothing before the first message"
+    ).toBeNull();
+
+    const capability = {
+      kind: "mcp.tool",
+      serverId: "s",
+      tool: "danger",
+    } as const;
+    const message = (
+      id: string,
+      role: SessionRole,
+      parts: SessionPart[] = []
+    ): SessionMessage => ({
+      createdAt: 0,
+      id,
+      parts,
+      role,
+      sessionId: "s",
+      status: "complete",
+      updatedAt: 0,
+    });
+    const request: SessionPart = {
+      approvalId: "a1",
+      capability,
+      input: {},
+      name: "danger",
+      toolCallId: "c1",
+      type: "tool_approval_request",
+    };
+    const one = { count: () => 1 };
+    const turns = [
+      message("u1", "user"),
+      message("a1", "assistant", [request]),
+      message("u2", "user"),
+      message("a2", "assistant"),
+      message("u3", "user"),
+      message("a3", "assistant"),
+    ];
+    expect(selectMarker(turns, 2, one), "open approval held back").toBe("a1");
+    expect(
+      selectMarker(
+        [
+          ...turns.slice(0, 2),
+          message("t1", "tool", [
+            {
+              approvalId: "a1",
+              approved: true,
+              type: "tool_approval_response",
+            },
+          ]),
+          ...turns.slice(2),
+        ],
+        2,
+        one
+      ),
+      "answered approval folds"
+    ).toBe("u3");
+    expect(
+      selectMarker(turns.slice(0, 2), 99, one),
+      "nothing to fold"
+    ).toBeUndefined();
+    expect(
+      selectMarker([message("a0", "assistant")], 0, one),
+      "no user turn"
+    ).toBeUndefined();
+
+    const transcript = await renderTranscript([
+      message("u", "user", [{ text: "hello", type: "text" }]),
+      message("a", "assistant", [
+        { text: "thinking", type: "reasoning" },
+        {
+          input: { q: "x" },
+          name: "search",
+          toolCallId: "c1",
+          type: "tool_call",
+        },
+      ]),
+      message("t", "tool", [
+        { output: { ok: true }, toolCallId: "c1", type: "tool_result" },
+      ]),
+    ]);
+    expect(transcript, "rendered transcript").toBe(
+      '[user]\nhello\n\n[assistant]\n(tool_call search) {"q":"x"}\n\n[tool]\n(tool_result) {"type":"json","value":{"ok":true}}'
+    );
+    const rich = new MemorySessionStore();
+    const richSessions = new Sessions({ store: rich });
+    await richSessions.createSession({ id: "rich" });
+    for (const [role, parts] of [
+      [
+        "user",
+        [
+          { text: "look", type: "text" },
+          { type: "image", url: "https://example.com/a.png" },
+        ],
+      ],
+      [
+        "assistant",
+        [
+          { name: "noop", toolCallId: "n1", type: "tool_call" },
+          { toolCallId: "n1", type: "tool_result" },
+          { message: "it broke", type: "error" },
+          {
+            approvalId: "ap",
+            capability,
+            input: {},
+            name: "danger",
+            toolCallId: "d1",
+            type: "tool_approval_request",
+          },
+        ],
+      ],
+      [
+        "system",
+        [{ harness: "codex", nativeSessionId: "n", type: "harness_session" }],
+      ],
+      [
+        "tool",
+        [
+          {
+            approvalId: "ap",
+            approved: false,
+            reason: "not now",
+            type: "tool_approval_response",
+          },
+          { approvalId: "zz", approved: true, type: "tool_approval_response" },
+        ],
+      ],
+      ["user", [{ text: "and now?", type: "text" }]],
+    ] as [SessionRole, SessionPart[]][]) {
+      await richSessions.appendMessage({ parts, role, sessionId: "rich" });
+    }
+    const counted = await new SessionHarness({
+      compaction: {
+        keepTokens: 1,
+        model: { contextWindow: 100, id: "small" },
+        summarizer: { summarize: () => Promise.resolve("RICH RECAP") },
+        window: { highWaterRatio: 1, reservedOutput: 0, safetyMarginRatio: 0 },
+      },
+      instructions: "x",
+      model: scriptedModel([reply([say("compact")])], []),
+      sessionId: "rich",
+      store: rich,
+    }).generate("continue");
+    expect(text(counted), "estimated history folded").toBe("compact");
+    expect(
+      (await richSessions.activeMessages("rich")).map((m) => m.role),
+      "rich history folded"
+    ).toEqual(["summary", "system", "user", "assistant"]);
+    const recapper = scriptedModel([], ["  Recap.  "]);
+    expect(
+      await createModelSummarizer({
+        maxOutputTokens: 64,
+        model: recapper,
+      }).summarize(history),
+      "model summarizer trims"
+    ).toBe("Recap.");
+    expect(recapper.doGenerateCalls[0]?.maxOutputTokens, "summary budget").toBe(
+      64
+    );
+  });
+});
+
+describe("a turn cut short", () => {
+  it("settles every turn that is aborted, abandoned, disconnected, or fails, once", async () => {
+    const { observe, settled } = recordingObserver();
+    const cancelled = [{ error: undefined, outcome: "cancelled" }];
+    const store = new MemorySessionStore();
+    const aborting = new AbortController();
+    const session = new SessionHarness({
+      instructions: "x",
+      model: new MockLanguageModelV4({
+        doStream: ({ abortSignal }) => Promise.resolve(unfinished(abortSignal)),
+      }),
+      observe,
+      sessionId: "cut",
+      store,
+    });
+    expect(session.activity, "idle before turn").toBe("idle");
+    const aborted = session.stream("go", { signal: aborting.signal });
+    expect(session.activity, "running during turn").toBe("running");
+    for await (const event of aborted) {
+      if (event.type === "text-delta") {
+        aborting.abort();
+      }
+    }
+    expect((await aborted.message).status, "aborted turn").toBe("error");
+    await vi.waitFor(() =>
+      expect(session.activity, "idle after aborted turn").toBe("idle")
+    );
+    expect(await aborted.outcome, "aborted outcome").toBe("complete");
+    expect(settled[0], "aborted turn settled").toEqual(cancelled);
+
+    const throwing = await session.generate("again", {
+      onText: () => {
+        throw new Error("handler failed");
+      },
+    });
+    expect(throwing.status, "throwing handler fails the turn").toBe("error");
+    expect(throwing.parts.at(-1), "handler error kept").toEqual({
+      message: "handler failed",
+      type: "error",
+    });
+    expect(settled[1], "throwing handler settled").toEqual(cancelled);
+    expect(
+      (await store.listMessages("cut")).map((m) => [m.role, m.status]),
+      "cut turns kept as errors"
+    ).toEqual([
+      ["user", "complete"],
+      ["assistant", "error"],
+      ["user", "complete"],
+      ["assistant", "error"],
+    ]);
+
+    const direct = new AgentHarness({
+      instructions: "x",
+      model: scriptedModel([unfinished(), unfinished()], []),
+      observe,
+    });
+    const { parts } = await direct.stream({ prompt: "go" });
+    for await (const part of parts) {
+      if (part.type === "text-delta") {
+        break;
+      }
+    }
+    expect(settled[2], "abandoned stream settled").toEqual(cancelled);
+
+    const ui = (await direct.agent.stream({ prompt: "go" }))
+      .toUIMessageStream()
+      .getReader();
+    let chunk = await ui.read();
+    while (!chunk.done && chunk.value.type !== "text-delta") {
+      chunk = await ui.read();
+    }
+    await ui.cancel();
+    await vi.waitFor(() =>
+      expect(settled[3], "disconnected client settled").toEqual(cancelled)
+    );
+
+    const failure = new Error("model down");
+    const down = new AgentHarness({
+      instructions: "x",
+      model: new MockLanguageModelV4({
+        doGenerate: () => Promise.reject(failure),
+        doStream: () => Promise.reject(failure),
+      }),
+      observe,
+    });
+    await expect(
+      down.generate({ prompt: "go" }),
+      "failed generate"
+    ).rejects.toThrow("model down");
+    expect(settled[4], "failed generate settled").toEqual([{ error: failure }]);
+    const failedTurn = await new SessionHarness({
+      instructions: "x",
+      model: new MockLanguageModelV4({
+        doStream: () => Promise.reject(failure),
+      }),
+      observe,
+    }).generate("go");
+    expect(failedTurn.parts.at(-1), "failed stream kept").toEqual({
+      message: "model down",
+      type: "error",
+    });
+    expect(settled.length, "every turn observed").toBe(6);
+  });
+});
+
+describe("history replayed to a model", () => {
+  it("projects every kind of kept part, approval state included", async () => {
+    const capability = {
+      kind: "mcp.tool",
+      serverId: "s",
+      tool: "danger",
+    } as const;
+    const requestFor = (
+      toolCallId: string,
+      approvalId: string,
+      extra: object = {}
+    ): SessionPart => ({
+      approvalId,
+      capability,
+      input: { target: "prod" },
+      name: "danger",
+      toolCallId,
+      type: "tool_approval_request",
+      ...extra,
+    });
+    const danger = (toolCallId: string): SessionPart => ({
+      input: { target: "prod" },
+      name: "danger",
+      toolCallId,
+      type: "tool_call",
+    });
+    const out = await toModelMessages([
+      stored("summary", [{ text: "Earlier, they met.", type: "text" }], "m0"),
+      stored(
+        "user",
+        [
+          { text: "look", type: "text" },
+          {
+            mediaType: "image/png",
+            type: "image",
+            url: "https://example.com/a.png",
+          },
+          { type: "image", url: "https://example.com/b" },
+        ],
+        "m1"
+      ),
+      stored(
+        "assistant",
+        [
+          { text: "thinking", type: "reasoning" },
+          {
+            input: { q: "x" },
+            name: "search",
+            providerOptions: { google: { thoughtSignature: "sig" } },
+            toolCallId: "c1",
+            type: "tool_call",
+          },
+          { output: { hits: 2 }, toolCallId: "c1", type: "tool_result" },
+          { input: {}, name: "fetch", toolCallId: "c2", type: "tool_call" },
+          {
+            isError: true,
+            output: { reason: "404" },
+            toolCallId: "c2",
+            type: "tool_result",
+          },
+          { input: {}, name: "lost", toolCallId: "c3", type: "tool_call" },
+          danger("c4"),
+          requestFor("c4", "a4", { signature: "s4" }),
+          danger("c5"),
+          requestFor("c5", "a5"),
+          danger("c6"),
+          requestFor("c6", "a6"),
+          danger("c7"),
+          requestFor("c7", "a7"),
+          requestFor("c8", "a8", { approvalMode: "deferred" }),
+          { message: "kept error", type: "error" },
+        ],
+        "m2"
+      ),
+      stored(
+        "tool",
+        [
+          { approvalId: "a5", approved: true, type: "tool_approval_response" },
+          {
+            approvalId: "a6",
+            approved: false,
+            reason: "not now",
+            type: "tool_approval_response",
+          },
+          {
+            approvalId: "a7",
+            approved: true,
+            reason: "fine",
+            type: "tool_approval_response",
+          },
+          { output: "done", toolCallId: "c7", type: "tool_result" },
+        ],
+        "m3"
+      ),
+      stored("assistant", [{ message: "only an error", type: "error" }], "m4"),
+    ]);
+    expect(
+      out.map((m) => m.role),
+      "roles"
+    ).toEqual(["system", "user", "assistant", "tool"]);
+    expect(out[0], "summary as system").toEqual({
+      content: "Earlier, they met.",
+      role: "system",
+    });
+    expect(
+      ((out[1]?.content ?? []) as { mediaType?: string; type: string }[]).map(
+        (part) => [part.type, part.mediaType]
+      ),
+      "user images"
+    ).toEqual([
+      ["text", undefined],
+      ["file", "image/png"],
+      ["file", "image/*"],
+    ]);
+    const assistant = out[2]?.content as {
+      type: string;
+      toolCallId?: string;
+      approvalId?: string;
+    }[];
+    expect(
+      assistant.map((p) => [p.type, p.approvalId ?? p.toolCallId]),
+      "assistant parts"
+    ).toEqual([
+      ["reasoning", undefined],
+      ["tool-call", "c1"],
+      ["tool-call", "c2"],
+      ["tool-call", "c3"],
+      ["tool-call", "c4"],
+      ["tool-approval-request", "a4"],
+      ["tool-call", "c5"],
+      ["tool-approval-request", "a5"],
+      ["tool-call", "c6"],
+      ["tool-approval-request", "a6"],
+      ["tool-call", "c7"],
+      ["tool-approval-request", "a7"],
+    ]);
+    expect(assistant[1], "provider options replayed").toMatchObject({
+      providerOptions: { google: { thoughtSignature: "sig" } },
+    });
+    const results = (out[3]?.content ?? []) as object[];
+    expect(results, "tool results and approvals").toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          output: { type: "json", value: { hits: 2 } },
+          toolCallId: "c1",
+        }),
+        expect.objectContaining({
+          output: { type: "error-text", value: '{"reason":"404"}' },
+          toolCallId: "c2",
+        }),
+        expect.objectContaining({
+          approvalId: "a5",
+          approved: true,
+          type: "tool-approval-response",
+        }),
+        expect.objectContaining({
+          output: { type: "error-text", value: "not now" },
+          toolCallId: "c6",
+        }),
+        expect.objectContaining({
+          output: { type: "text", value: "done" },
+          toolCallId: "c7",
+        }),
+      ])
+    );
+  });
+});
+
+describe("prompt caching per provider", () => {
+  it("marks breakpoints or keys requests for the families that cache, and leaves the rest alone", async () => {
+    const cases: [string, object, unknown, unknown, object?][] = [
+      [
+        "anthropic",
+        { id: "m", provider: "anthropic" },
+        undefined,
+        { anthropic: { cacheControl: { type: "ephemeral" } } },
+      ],
+      [
+        "claude via a gateway",
+        { id: "anthropic/claude-x", provider: "gateway" },
+        undefined,
+        { anthropic: { cacheControl: { type: "ephemeral" } } },
+      ],
+      [
+        "openai",
+        { id: "m", provider: "openai" },
+        { openai: { promptCacheKey: "cache" } },
+        undefined,
+      ],
+      [
+        "openai over its own options",
+        { id: "o3", provider: "azure" },
+        { openai: { promptCacheKey: "cache", reasoningSummary: "auto" } },
+        undefined,
+        { openai: { reasoningSummary: "auto" } },
+      ],
+      ["google", { id: "gemini-2", provider: "vertex" }, undefined, undefined],
+      [
+        "unknown with options",
+        { id: "m", provider: "gateway" },
+        { gateway: { order: ["a"] } },
+        undefined,
+        { gateway: { order: ["a"] } },
+      ],
+      ["unknown", { id: "mystery" }, undefined, undefined],
+    ];
+    for (const [label, route, request, breakpoint, providerOptions] of cases) {
+      const model = scriptedModel([reply([say("ok")])], []);
+      await new SessionHarness({
+        instructions: "x",
+        model: routed(model, route as never) as AgentModel,
+        sessionId: "cache",
+        ...(providerOptions
+          ? { providerOptions: providerOptions as never }
+          : {}),
+      }).generate("hi");
+      const [sent] = model.doStreamCalls;
+      expect(sent?.providerOptions, `${label}: request`).toEqual(request);
+      expect(
+        sent?.prompt.at(-1)?.providerOptions,
+        `${label}: breakpoint`
+      ).toEqual(breakpoint);
+    }
+    const turn = scriptedModel([reply([say("ok")])], []);
+    await new SessionHarness({
+      instructions: "x",
+      model: routed(turn, { id: "m", provider: "openai" }) as AgentModel,
+      providerOptions: { openai: { store: false } },
+      sessionId: "cache",
+    }).generate("hi", { providerOptions: { openai: { user: "u1" } }, seed: 7 });
+    expect(
+      turn.doStreamCalls[0]?.providerOptions,
+      "turn options merge"
+    ).toEqual({
+      openai: { promptCacheKey: "cache", store: false, user: "u1" },
+    });
+    expect(turn.doStreamCalls[0]?.seed, "turn settings pass through").toBe(7);
+  });
+});
