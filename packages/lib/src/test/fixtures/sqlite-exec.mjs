@@ -1,4 +1,4 @@
-const [path, statements] = process.argv.slice(2);
+const [path = "", statements = "[]"] = process.argv.slice(2);
 const open =
   "Bun" in globalThis
     ? async () => new (await import("bun:sqlite")).Database(path)

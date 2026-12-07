@@ -1,6 +1,6 @@
 const { Bun } = globalThis;
 const gatewayModes = new WeakMap();
-const closedSockets = [];
+const closedSockets = [{ code: 0, reason: "" }].slice(1);
 const server = Bun.serve({
   fetch(request, gateway) {
     const url = new URL(request.url);

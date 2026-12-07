@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const FAKE_CLI_FIXTURE = fileURLToPath(
-  new URL("../fixtures/fake-cli.cjs", import.meta.url)
+  new URL("../fixtures/fake-cli.ts", import.meta.url)
 );
 
 export interface FakeCli {
@@ -33,7 +33,7 @@ function fakeCli(
   const bin = join(root, name);
   writeFileSync(
     bin,
-    `#!${process.execPath}\nrequire(${JSON.stringify(FAKE_CLI_FIXTURE)}).runFakeCli(${JSON.stringify(root)}, ${JSON.stringify(name)});\n`
+    `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE_CLI_FIXTURE)} ${JSON.stringify(root)} ${JSON.stringify(name)} "$@"\n`
   );
   chmodSync(bin, 0o755);
   const configure = (value: Record<string, unknown>) =>

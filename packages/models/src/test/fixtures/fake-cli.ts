@@ -1,30 +1,59 @@
-"use strict";
-const {
+import {
   appendFileSync,
   existsSync,
   readFileSync,
   writeFileSync,
-} = require("node:fs");
-const { join } = require("node:path");
+} from "node:fs";
+import { join } from "node:path";
 
-function readLines(handle) {
+interface FakeCliConfig {
+  readonly cost?: number;
+  readonly exitAtOnce?: boolean;
+  readonly failAfter?: string;
+  readonly hang?: boolean;
+  readonly listError?: string;
+  readonly listHang?: boolean;
+  readonly models?: readonly unknown[];
+  readonly recordEnv?: readonly string[];
+  readonly reply?: string;
+  readonly stderr?: string;
+}
+
+interface CodexMessage {
+  readonly id?: number | string;
+  readonly method?: string;
+}
+
+interface ClaudeMessage {
+  readonly request?: { readonly subtype?: string };
+  readonly request_id?: string;
+  readonly type?: string;
+}
+
+type Send = (message: Record<string, unknown>) => void;
+
+function readLines(handle: (message: Record<string, unknown>) => void): void {
   let buffer = "";
   process.stdin.setEncoding("utf8");
-  process.stdin.on("data", (chunk) => {
+  process.stdin.on("data", (chunk: string) => {
     buffer += chunk;
     let end = buffer.indexOf("\n");
     while (end >= 0) {
       const line = buffer.slice(0, end);
       buffer = buffer.slice(end + 1);
       if (line.trim()) {
-        handle(JSON.parse(line));
+        handle(JSON.parse(line) as Record<string, unknown>);
       }
       end = buffer.indexOf("\n");
     }
   });
 }
 
-function handleCodexMessage(config, send, message) {
+function handleCodexMessage(
+  config: FakeCliConfig,
+  send: Send,
+  message: CodexMessage
+): void {
   if (message.method === "initialize") {
     send({
       id: message.id,
@@ -88,10 +117,15 @@ function handleCodexMessage(config, send, message) {
   }
 }
 
-function handleClaudeMessage(config, send, session, message) {
+function handleClaudeMessage(
+  config: FakeCliConfig,
+  send: Send,
+  session: string,
+  message: ClaudeMessage
+): void {
   if (message.type === "control_request") {
     const response =
-      message.request.subtype === "initialize"
+      message.request?.subtype === "initialize"
         ? {
             account: {},
             agents: [],
@@ -167,11 +201,14 @@ function handleClaudeMessage(config, send, session, message) {
   });
 }
 
-function runFakeCli(dir, mode) {
-  const config = JSON.parse(readFileSync(join(dir, "config.json"), "utf8"));
+function main(): void {
+  const [dir = "", mode = ""] = process.argv.slice(2);
+  const config = JSON.parse(
+    readFileSync(join(dir, "config.json"), "utf8")
+  ) as FakeCliConfig;
   appendFileSync(join(dir, "pids"), `${process.pid}\n`);
   if (Array.isArray(config.recordEnv) && config.recordEnv.length > 0) {
-    const recorded = {};
+    const recorded: Record<string, string | undefined> = {};
     for (const key of config.recordEnv) {
       if (key in process.env) {
         recorded[key] = process.env[key];
@@ -181,34 +218,36 @@ function runFakeCli(dir, mode) {
   }
   appendFileSync(
     join(dir, "argv"),
-    `${JSON.stringify(process.argv.slice(2))}\n`
+    `${JSON.stringify(process.argv.slice(4))}\n`
   );
-  const send = (message) =>
+  const send: Send = (message) =>
     process.stdout.write(`${JSON.stringify(message)}\n`);
 
-  if (config.failAfter) {
+  const { failAfter } = config;
+  if (failAfter) {
     const fail = () => {
-      process.stderr.write(`${config.stderr}\n`);
+      process.stderr.write(`${config.stderr ?? ""}\n`);
       process.exit(1);
     };
-    const wait = () =>
-      existsSync(config.failAfter) ? fail() : setTimeout(wait, 20);
+    const wait = () => (existsSync(failAfter) ? fail() : setTimeout(wait, 20));
     wait();
     return;
   }
   if (config.exitAtOnce) {
     process.exit(1);
   }
-
   if (mode === "codex") {
-    readLines((message) => handleCodexMessage(config, send, message));
+    readLines((message) =>
+      handleCodexMessage(config, send, message as CodexMessage)
+    );
     setInterval(() => undefined, 1000);
     return;
   }
-
   const session = "11111111-1111-4111-8111-111111111111";
-  readLines((message) => handleClaudeMessage(config, send, session, message));
+  readLines((message) =>
+    handleClaudeMessage(config, send, session, message as ClaudeMessage)
+  );
   process.stdin.on("end", () => process.exit(0));
 }
 
-module.exports = { runFakeCli };
+main();

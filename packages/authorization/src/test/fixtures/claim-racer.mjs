@@ -1,4 +1,4 @@
-const [clientPath, url, grantId] = process.argv.slice(2);
+const [clientPath = "", url = "", grantId = ""] = process.argv.slice(2);
 const { createClient } = await import(clientPath);
 const db = createClient({ timeout: 10_000, url });
 const tx = await db.transaction("write");

@@ -4,7 +4,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 const HOST_SCRIPT_FIXTURE = fileURLToPath(
-  new URL("../fixtures/scripted-host.mjs", import.meta.url)
+  new URL("../fixtures/scripted-host.ts", import.meta.url)
 );
 
 interface HostEvent {

@@ -298,7 +298,9 @@ describe("a store that refuses writes", () => {
       )
     );
     expect(result.calls).toBe(1);
-    expect(result.job.state).toMatchObject({ kind: "complete", output: "1" });
+    expect(result.job).toMatchObject({
+      state: { kind: "complete", output: "1" },
+    });
   });
 
   it("a settlement the store keeps refusing is given up, leaving the run running for recovery", async () => {

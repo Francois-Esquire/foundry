@@ -1,4 +1,5 @@
-const [client, url, sql, argsJson] = process.argv.slice(2);
+const [client = "", url = "", sql = "", argsJson = "[]"] =
+  process.argv.slice(2);
 const { createClient } = await import(client);
 const probe = createClient({ url });
 try {
