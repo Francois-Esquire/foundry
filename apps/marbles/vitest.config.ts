@@ -42,7 +42,6 @@ export default defineConfig({
         extends: true,
         test: {
           exclude: [],
-          fileParallelism: false,
           hookTimeout: 240_000,
           include: ["test/**/*.integration.test.ts"],
           name: "integration",

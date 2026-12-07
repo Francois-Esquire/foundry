@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { TestProjectInlineConfiguration } from "vitest/config";
 
@@ -28,9 +30,16 @@ describe("integration test config", () => {
     });
   });
 
-  it("selects only the integration tests", () => {
+  it("selects only the integration tests and runs them serially", () => {
     const integration = projectByName("integration");
     expect(integration.test?.include).toEqual([INTEGRATION]);
     expect(integration.test?.exclude ?? []).not.toContain(INTEGRATION);
+
+    const manifest = JSON.parse(
+      readFileSync(resolve(import.meta.dirname, "../package.json"), "utf8")
+    ) as { scripts?: Record<string, string> };
+    expect(manifest.scripts?.["test:integration"]).toContain(
+      "--no-file-parallelism"
+    );
   });
 });

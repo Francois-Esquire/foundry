@@ -69,10 +69,10 @@
     "start": "bun run --no-env-file src/cli.ts",
     "stories": "bun run --no-env-file textbook --pattern 'stories/**/*.stories.tsx'",
     "stories:web": "cd ../.. && bun run --no-env-file textbook web --cwd apps/marbles --pattern 'stories/**/*.stories.tsx'",
-    "test": "bun ../../node_modules/vitest/vitest.mjs run --project unit",
-    "test:integration": "bun ../../node_modules/vitest/vitest.mjs run --project integration",
-    "test:package": "bun ../../node_modules/vitest/vitest.mjs run --project package",
-    "test:watch": "bun ../../node_modules/vitest/vitest.mjs --project unit",
+    "test": "bun --bun vitest run --project unit",
+    "test:integration": "bun --bun vitest run --project integration --no-file-parallelism",
+    "test:package": "bun --bun vitest run --project package",
+    "test:watch": "bun --bun vitest --project unit",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

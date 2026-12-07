@@ -13,9 +13,18 @@ import {
 } from "./helpers/scan";
 
 const BUN_TEST_PATTERN = /\bbun\s+test\b/;
-const EXTRA_VITEST_CONFIG_PATTERN = /^vitest\..+\.config\.[cm]?[jt]s$/;
-const VITEST_EXTRA_CONFIG_FLAG = /--config\s+vitest\./;
+const VITEST_CONFIG_FILE_PATTERN = /^vitest\..+\.[cm]?[jt]s$/;
+const PRIMARY_VITEST_CONFIG_PATTERN = /^vitest\.config\.[cm]?[jt]s$/;
+const VITEST_CONFIG_FLAG_PATTERN = /--config(?:\s+|=)(\S+)/g;
 const FLOATING_EXEC_PATTERN = /\b(?:bunx|npx)\b/;
+
+function isSecondaryVitestConfig(filePath: string): boolean {
+  const name = basename(filePath.replace(/^["']|["']$/g, ""));
+  return (
+    VITEST_CONFIG_FILE_PATTERN.test(name) &&
+    !PRIMARY_VITEST_CONFIG_PATTERN.test(name)
+  );
+}
 const BUN_INSTALL_CALL_PATTERN =
   /["']bun["']\s*,\s*\[([^\]]*["']install["'][^\]]*)\]/g;
 const CLEAN_FORBIDDEN_SEGMENT =
@@ -60,7 +69,7 @@ describe("workspace manifest, script, and repository conventions", () => {
     for (const dir of [REPO_ROOT, ...ALL_WORKSPACES]) {
       const rel = relative(REPO_ROOT, dir) || ".";
       for (const entry of readdirSync(dir)) {
-        if (EXTRA_VITEST_CONFIG_PATTERN.test(entry)) {
+        if (isSecondaryVitestConfig(entry)) {
           violations.push(
             `${rel}/${entry}: use test.projects in vitest.config.ts instead of extra Vitest config files`
           );
@@ -68,10 +77,13 @@ describe("workspace manifest, script, and repository conventions", () => {
       }
       const manifest = readManifest(dir);
       for (const [name, script] of Object.entries(manifest.scripts ?? {})) {
-        if (VITEST_EXTRA_CONFIG_FLAG.test(script)) {
-          violations.push(
-            `${rel} scripts.${name}: use --project <name> instead of --config vitest.*.config.*`
-          );
+        for (const match of script.matchAll(VITEST_CONFIG_FLAG_PATTERN)) {
+          const target = match[1] ?? "";
+          if (isSecondaryVitestConfig(target)) {
+            violations.push(
+              `${rel} scripts.${name}: use --project <name> instead of --config ${target}`
+            );
+          }
         }
       }
     }
