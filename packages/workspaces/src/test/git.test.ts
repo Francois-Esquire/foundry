@@ -168,7 +168,9 @@ describe("Git status", () => {
     });
     const previousGitDir = process.env.GIT_DIR;
     vi.stubEnv("GIT_DIR", join(elsewhere, ".git"));
-    onTestFinished(() => vi.unstubAllEnvs());
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     try {
       expect(
         await Git.at(plain).status(),
