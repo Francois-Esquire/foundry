@@ -11,15 +11,14 @@ import type {
 import { loadGitHubRepository } from "./github-loader";
 import type { GitHubRepositoryInput } from "./github-request";
 import { parseGitHubRepositoryInput } from "./github-request";
+import type { ScanWorkerRequest, ScanWorkerResponse } from "./scan-engine";
 import type { BrowserScanSummary } from "./types";
-import type { ScanWorkerRequest, ScanWorkerResponse } from "./wasm-worker";
 
 export type BrowserScanProgress =
   | RepositoryAcquisitionProgress
   | { detail?: string; phase: "engine"; step: string };
 
 interface BrowserScanOptions {
-  readonly fetch?: typeof fetch;
   readonly limits?: GitHubLoadOptions["limits"];
   readonly onProgress?: (progress: BrowserScanProgress) => void;
   readonly readGeneratedJavaScript?: boolean;
@@ -66,8 +65,25 @@ type ScanWorkerPayload =
       type: "read";
     };
 
-export function createBrowserScanner(): BrowserScanner {
-  let worker: Worker | undefined;
+export interface ScanWorker {
+  addEventListener(
+    type: "message",
+    listener: (event: MessageEvent<ScanWorkerResponse>) => void
+  ): void;
+  addEventListener(type: "error", listener: (event: ErrorEvent) => void): void;
+  postMessage(request: ScanWorkerRequest): void;
+  terminate(): void;
+}
+
+export interface BrowserScannerDeps {
+  readonly fetch?: typeof fetch;
+  readonly spawnWorker?: () => ScanWorker;
+}
+
+export function createBrowserScanner(
+  deps: BrowserScannerDeps = {}
+): BrowserScanner {
+  let worker: ScanWorker | undefined;
   let scanning = false;
   let generation = 0;
   let controller: AbortController | undefined;
@@ -91,13 +107,16 @@ export function createBrowserScanner(): BrowserScanner {
     rejectAllPending(error);
   };
 
-  const ensureWorker = (): Worker => {
+  const ensureWorker = (): ScanWorker => {
     if (worker !== undefined) {
       return worker;
     }
-    const created = new Worker(new URL("./wasm-worker.ts", import.meta.url), {
-      type: "module",
-    });
+    const created: ScanWorker =
+      deps.spawnWorker === undefined
+        ? new Worker(new URL("./wasm-worker.ts", import.meta.url), {
+            type: "module",
+          })
+        : deps.spawnWorker();
     created.addEventListener(
       "message",
       (event: MessageEvent<ScanWorkerResponse>) => {
@@ -193,7 +212,7 @@ export function createBrowserScanner(): BrowserScanner {
 
     try {
       const loaded = await loadGitHubRepository(parsed, {
-        ...(options.fetch !== undefined && { fetch: options.fetch }),
+        ...(deps.fetch !== undefined && { fetch: deps.fetch }),
         ...(options.limits !== undefined && { limits: options.limits }),
         ...(options.readGeneratedJavaScript !== undefined && {
           readGeneratedJavaScript: options.readGeneratedJavaScript,

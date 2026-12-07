@@ -14,73 +14,46 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  CARGO_INCREMENTAL: "0"
   HUSKY: "0"
   TURBO_TELEMETRY_DISABLED: "1"
 
 jobs:
-  changes:
-    name: Detect changes
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      rust: ${{ steps.detect.outputs.rust }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Check whether Rust workspace files changed
-        id: detect
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.sha }}
-        run: |
-          if [ "$EVENT_NAME" != "pull_request" ]; then
-            echo "rust=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if git diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA" | grep -qE '^(crates/|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$|apps/spyglass/(src/wasm/|test/wasm/|scripts/build-wasm\.ts|vitest\.wasm\.config\.ts))'; then
-            echo "rust=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "rust=false" >> "$GITHUB_OUTPUT"
-          fi
-
   rust:
     name: Rust workspace
-    needs: [changes]
-    if: ${{ needs.changes.outputs.rust == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - name: Cache Cargo on pull requests
-        if: github.event_name == 'pull_request'
+      - uses: ./.github/actions/setup
+        with:
+          turbo-cache: rust
+      - name: Cache Cargo native artifacts
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-rust-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: ${{ runner.os }}-cargo-native-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
-            ${{ runner.os }}-rust-
-      - name: Check Rust formatting and Clippy
-        run: |
-          cargo fmt --all -- --check
-          cargo clippy --workspace --locked --all-targets -- -D warnings
-      - name: Check WASM targets
-        run: |
-          cargo check --target wasm32-wasip1 -p spyglass-core -p spyglass-ts -p spyglass-sdk -p spyglass-wasm --locked
-      - name: Run Rust workspace tests
-        run: cargo test --workspace --locked
-      - uses: ./.github/actions/setup
-      - name: Build and test WASM runtime
-        run: |
-          bun run --cwd apps/spyglass build:wasm
-          bun run --cwd apps/spyglass test:wasm
+            ${{ runner.os }}-cargo-native-
+      - name: Check and test Rust workspace if affected
+        if: github.event_name == 'pull_request'
+        env:
+          TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}
+          TURBO_SCM_HEAD: ${{ github.sha }}
+        run: bun run rust --affected
+      - name: Check and test Rust workspace on main and manual runs
+        if: github.event_name != 'pull_request'
+        run: bun run rust
+      - uses: ./.github/actions/save-turbo-cache
+        if: always()
+        with:
+          turbo-cache: rust
 
   validate:
     name: Validate
@@ -104,6 +77,8 @@ jobs:
     name: Test packages
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      SPYGLASS_WASM_PROFILE: wasm-dev
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -112,65 +87,38 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           turbo-cache: test
-      - name: Cache Cargo on pull requests
-        if: github.event_name == 'pull_request'
+      - name: Cache Cargo WASM artifacts
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-rust-wasm-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: ${{ runner.os }}-cargo-wasm-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
-            ${{ runner.os }}-rust-wasm-
-            ${{ runner.os }}-rust-
+            ${{ runner.os }}-cargo-wasm-
       - name: Test affected packages
         if: github.event_name == 'pull_request'
         env:
           TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}
           TURBO_SCM_HEAD: ${{ github.sha }}
         run: bun run test --affected --concurrency=2 --continue=always
+      - name: Test affected browser suites
+        if: github.event_name == 'pull_request'
+        env:
+          TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}
+          TURBO_SCM_HEAD: ${{ github.sha }}
+        run: bun run test:browser --affected
       - name: Test all packages on main and manual runs
         if: github.event_name != 'pull_request'
         run: bun run test --concurrency=2 --continue=always
+      - name: Test browser suites on main and manual runs
+        if: github.event_name != 'pull_request'
+        run: bun run test:browser
       - uses: ./.github/actions/save-turbo-cache
         if: always()
         with:
           turbo-cache: test
-
-  test-spyglass-browser:
-    name: Test Spyglass browser
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-        with:
-          turbo-cache: test-spyglass-browser
-      - name: Cache Cargo on pull requests
-        if: github.event_name == 'pull_request'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-rust-wasm-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-rust-wasm-
-            ${{ runner.os }}-rust-
-      - name: Build website with WASM scanner
-        run: bun run build --filter=@foundry/website
-      - name: Prepare Chromium for browser tests
-        run: bun run --cwd apps/spyglass prepare:chromium
-      - name: Run mocked browser acceptance tests
-        run: bun run --cwd apps/spyglass test:browser
-      - uses: ./.github/actions/save-turbo-cache
-        if: always()
-        with:
-          turbo-cache: test-spyglass-browser
 
   release:
     name: Release archives
@@ -185,8 +133,12 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         run: git merge-base --is-ancestor HEAD origin/main
       - uses: ./.github/actions/setup
+        with:
+          turbo-cache: ${{ github.event_name == 'pull_request' && 'release' || '' }}
       - name: Build packages
         run: bun run build
+      - name: Test Spyglass against the shipped WASM binary
+        run: bun run --cwd apps/spyglass test
       - name: Test the packaged extension
         run: bun run --cwd tooling/vscode-extension test
       - name: Keep the extension built at this commit
@@ -217,11 +169,17 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 90
+      - uses: ./.github/actions/save-turbo-cache
+        if: github.event_name == 'push'
+        with:
+          turbo-cache: release
 
   docs:
     name: Documentation
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      SPYGLASS_WASM_PROFILE: wasm-dev
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -229,18 +187,16 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           turbo-cache: docs
-      - name: Cache Cargo on pull requests
-        if: github.event_name == 'pull_request'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore Cargo WASM artifacts
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-rust-wasm-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: ${{ runner.os }}-cargo-wasm-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
-            ${{ runner.os }}-rust-wasm-
-            ${{ runner.os }}-rust-
+            ${{ runner.os }}-cargo-wasm-
       - name: Check documentation
         run: bun run docs:check
       - name: Build documentation
@@ -252,7 +208,7 @@ jobs:
 
   verify:
     name: Verify
-    needs: [changes, validate, rust, test, test-spyglass-browser, release, docs]
+    needs: [validate, rust, test, release, docs]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -262,4 +218,4 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$RESULTS" | jq -e 'all(.[]; .result == "success" or .result == "skipped") and all(["changes", "validate", "test", "test-spyglass-browser", "release", "docs"][]; $r[.].result == "success")' --argjson r "$RESULTS" > /dev/null
+          echo "$RESULTS" | jq -e 'all(.[]; .result == "success")' > /dev/null

@@ -20,9 +20,36 @@
       "dependsOn": ["build"],
       "outputs": []
     },
+    "test:browser": {
+      "outputs": []
+    },
     "test:coverage": {
       "dependsOn": ["build"],
       "outputs": ["coverage/**"]
+    },
+    "//#rust:check": {
+      "env": ["RUSTFLAGS"],
+      "inputs": [
+        "crates/**",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        ".github/workflows/ci.yml"
+      ],
+      "outputs": [],
+      "passThroughEnv": ["CARGO_INCREMENTAL", "CARGO_TARGET_DIR"]
+    },
+    "//#rust:test": {
+      "env": ["RUSTFLAGS"],
+      "inputs": [
+        "crates/**",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        ".github/workflows/ci.yml"
+      ],
+      "outputs": [],
+      "passThroughEnv": ["CARGO_INCREMENTAL", "CARGO_TARGET_DIR"]
     },
     "test:watch": {
       "dependsOn": ["build"],

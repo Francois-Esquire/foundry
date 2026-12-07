@@ -280,9 +280,11 @@ test("packing refuses a dependency range that excludes a package released alongs
 
 interface Workflow {
   concurrency?: { group: string; "cancel-in-progress": string };
+  env?: Record<string, string>;
   jobs: Record<
     string,
     | {
+        env?: Record<string, string>;
         environment?: string | { name: string; url?: string };
         if?: string;
         name?: string;
@@ -307,8 +309,7 @@ const ACTION_SHA = /@[a-f0-9]{40}$/;
 const ALPHA_OR_CHANNEL = /alpha|dist_tag|DIST_TAG/;
 const actionExpression = (value: string): string => `\${{ ${value} }}`;
 
-const VITEST_RUN =
-  /^(vitest|bun \.\.\/\.\.\/node_modules\/vitest\/vitest\.mjs) run(?: --project unit)?$/;
+const VITEST_RUN = /^(vitest|bun --bun vitest) run(?: --project [\w-]+)*$/;
 const BUN_TEST = /\bbun test\b/;
 
 test("every workspace tests with one Vitest run", () => {
@@ -362,14 +363,8 @@ test("CI runs parallel jobs behind one Verify check, main keeps its tested archi
   };
   const commandsOf = (id: string) =>
     job(id).steps.flatMap(({ run }) => (run ? [run] : []));
-  const bunWork = [
-    "docs",
-    "release",
-    "test",
-    "test-spyglass-browser",
-    "validate",
-  ];
-  const work = ["changes", "rust", ...bunWork].sort();
+  const bunWork = ["docs", "release", "rust", "test", "validate"];
+  const work = [...bunWork].sort();
   expect(Object.keys(ci.jobs).sort()).toEqual([...work, "verify"].sort());
   for (const id of Object.keys(ci.jobs)) {
     expect(job(id).permissions).toBeUndefined();
@@ -379,27 +374,94 @@ test("CI runs parallel jobs behind one Verify check, main keeps its tested archi
     expect(commandsOf(id)).not.toContain("bun run docs:typecheck");
   }
 
-  const rust = job("rust");
-  expect(rust.needs).toEqual(["changes"]);
-  expect(rust.if).toBe(
-    actionExpression("needs.changes.outputs.rust == 'true'")
+  const rootScripts = (
+    JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
+      scripts: Record<string, string>;
+    }
+  ).scripts;
+  expect(rootScripts["rust:check"]).toContain(
+    "cargo clippy --workspace --locked"
   );
+  expect(rootScripts["rust:test"]).toBe("cargo test --workspace --locked");
+
+  const turboCacheNames = [
+    ...new Set(
+      Object.values(ci.jobs).flatMap(
+        (entry) =>
+          entry?.steps.flatMap(({ with: inputs }) => {
+            const name = inputs?.["turbo-cache"];
+            if (
+              typeof name !== "string" ||
+              name === "" ||
+              name.includes("${{")
+            ) {
+              return [];
+            }
+            return [name];
+          }) ?? []
+      )
+    ),
+  ];
+  expect(turboCacheNames).toContain("release");
+  for (const a of turboCacheNames) {
+    for (const b of turboCacheNames) {
+      if (a !== b) {
+        expect(b.startsWith(`${a}-`), `${b} collides with turbo-${a}-`).toBe(
+          false
+        );
+      }
+    }
+  }
+
+  const cargoRestoreKeys = [
+    ...new Set(
+      Object.values(ci.jobs).flatMap(
+        (entry) =>
+          entry?.steps.flatMap(({ uses, with: inputs }) => {
+            if (!uses?.startsWith("actions/cache")) {
+              return [];
+            }
+            const raw = inputs?.["restore-keys"];
+            return typeof raw === "string"
+              ? raw
+                  .split("\n")
+                  .map((line) => line.trim())
+                  .filter(Boolean)
+              : [];
+          }) ?? []
+      )
+    ),
+  ];
+  for (const a of cargoRestoreKeys) {
+    for (const b of cargoRestoreKeys) {
+      if (a !== b) {
+        expect(b.startsWith(a), `${b} collides with ${a}`).toBe(false);
+      }
+    }
+  }
+
+  for (const id of ["rust", "test"]) {
+    const cacheStep = job(id).steps.find(({ uses }) =>
+      uses?.startsWith("actions/cache@")
+    );
+    expect(cacheStep, `${id} cargo cache`).toBeDefined();
+    expect(cacheStep?.if, `${id} cargo cache seeds from main`).toBeUndefined();
+  }
+  const docsCargoCache = job("docs").steps.find(({ uses }) =>
+    uses?.startsWith("actions/cache/restore@")
+  );
+  expect(docsCargoCache, "docs cargo cache is restore-only").toBeDefined();
+  expect(docsCargoCache?.if).toBeUndefined();
   expect(
-    rust.steps.find(({ uses }) => uses?.startsWith("actions/cache@"))?.if
-  ).toBe("github.event_name == 'pull_request'");
-  expect(
-    rust.steps.some(({ run }) =>
-      run?.includes("cargo clippy --workspace --locked")
-    )
-  ).toBe(true);
-  expect(commandsOf("rust")).toContain("cargo test --workspace --locked");
+    job("docs").steps.some(({ uses }) => uses?.startsWith("actions/cache@"))
+  ).toBe(false);
 
   const verify = job("verify");
   expect(verify.name).toBe("Verify");
   expect(verify.if).toBe("always()");
   expect([...(verify.needs ?? [])].sort()).toEqual(work);
   expect(commandsOf("verify").join("\n")).toContain(
-    'all(.[]; .result == "success" or .result == "skipped")'
+    'all(.[]; .result == "success")'
   );
 
   const setup = YAML.parse(
@@ -425,13 +487,14 @@ test("CI runs parallel jobs behind one Verify check, main keeps its tested archi
 
   expect(commandsOf("validate")).toContain("bun run validate");
 
-  const testSteps = {
+  const affectedSteps = {
+    rust: ["bun run rust --affected", "bun run rust"],
     test: [
       "bun run test --affected --concurrency=2 --continue=always",
       "bun run test --concurrency=2 --continue=always",
     ],
   };
-  for (const [id, [affected, all]] of Object.entries(testSteps)) {
+  for (const [id, [affected, all]] of Object.entries(affectedSteps)) {
     const { steps } = job(id);
     expect(steps.find(({ run }) => run === affected)?.if).toBe(
       "github.event_name == 'pull_request'"
@@ -440,22 +503,37 @@ test("CI runs parallel jobs behind one Verify check, main keeps its tested archi
       "github.event_name != 'pull_request'"
     );
   }
-  expect(commandsOf("test-spyglass-browser")).toContain(
-    "bun run build --filter=@foundry/website"
-  );
-  expect(commandsOf("test-spyglass-browser")).toContain(
-    "bun run --cwd apps/spyglass test:browser"
-  );
+  const testJobSteps = job("test").steps;
+  expect(
+    testJobSteps.find(({ run }) => run === "bun run test:browser --affected")
+      ?.if
+  ).toBe("github.event_name == 'pull_request'");
+  expect(
+    testJobSteps.find(({ run }) => run === "bun run test:browser")?.if
+  ).toBe("github.event_name != 'pull_request'");
 
   const release = job("release");
   const releaseCommands = commandsOf("release");
+  expect(ci.env?.SPYGLASS_WASM_PROFILE).toBeUndefined();
+  expect(release.env?.SPYGLASS_WASM_PROFILE).toBeUndefined();
+  const releaseSetup = release.steps.find(
+    ({ uses }) => uses === "./.github/actions/setup"
+  );
+  expect(releaseSetup?.with?.["turbo-cache"]).toBe(
+    actionExpression("github.event_name == 'pull_request' && 'release' || ''")
+  );
+  const releaseSaveCache = release.steps.find(
+    ({ uses }) => uses === "./.github/actions/save-turbo-cache"
+  );
+  expect(releaseSaveCache?.if).toBe("github.event_name == 'push'");
+  expect(releaseSaveCache?.with?.["turbo-cache"]).toBe("release");
   expect(
-    release.steps.some(
-      ({ uses, with: inputs }) =>
-        uses?.startsWith("actions/cache") || inputs?.["turbo-cache"]
-    )
+    release.steps.some(({ uses }) => uses?.startsWith("actions/cache"))
   ).toBe(false);
   expect(releaseCommands.indexOf("bun run build")).toBeGreaterThanOrEqual(0);
+  expect(releaseCommands.indexOf("bun run build")).toBeLessThan(
+    releaseCommands.indexOf("bun run --cwd apps/spyglass test")
+  );
   expect(releaseCommands.indexOf("bun run build")).toBeLessThan(
     releaseCommands.indexOf("bun run release:pack")
   );

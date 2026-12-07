@@ -23,6 +23,14 @@ export default defineConfig({
           setupFiles: ["test/helpers/setup-dom.ts"],
         },
       },
+      {
+        test: {
+          environment: "node",
+          globalSetup: ["test/setup.electron.ts"],
+          include: ["test/integration/**/*.test.ts"],
+          name: "electron",
+        },
+      },
     ],
   },
 });

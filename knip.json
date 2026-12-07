@@ -6,12 +6,7 @@
         "scripts/*.ts",
         "src/host/index.ts",
         "src/web/scan/wasm-worker.ts",
-        "test/browser/**/*.test.ts",
-        "test/package.test.ts",
-        "test/wasm/**/*.test.ts",
-        "vitest.browser.config.ts",
-        "vitest.package.config.ts",
-        "vitest.wasm.config.ts"
+        "test/browser/**/*.test.ts"
       ],
       "ignore": ["test/fixtures/**"],
       "ignoreDependencies": ["@vgpu/wgsl-std"]
@@ -44,8 +39,7 @@
       "entry": [
         "src/providers/*.ts",
         "stories/**/*.stories.tsx",
-        "test/fixtures/*.ts",
-        "vitest.package.config.ts"
+        "test/fixtures/*.ts"
       ]
     },
     "apps/works": {

@@ -8,10 +8,8 @@ import { readVisualizationInput } from "../../src/web/layout/islands-layout/read
 import { loadSpyglass } from "../../src/web/layout/load-spyglass";
 import { memoryTransport, stubFetch } from "../helpers/dataset-transport";
 
-vi.mock("../../src/web/layout/islands-layout/prepare", { spy: true });
 afterEach(() => {
   vi.unstubAllGlobals();
-  vi.clearAllMocks();
 });
 function scanned(): Record<string, unknown> {
   const ids = ["b", "a"];
@@ -126,37 +124,60 @@ it("uses scan-prepared geometry with exactly the viewer input key, including dif
     datasetReader(memoryTransport(files))
   );
   const baked = prepareVisualization(input);
-  files["visualization/map.json"] = baked;
-  vi.mocked(prepareVisualization).mockClear();
+  expect(visualizationInputKey(input)).toBe(baked.inputKey);
+  expect(
+    visualizationInputKey({
+      ...input,
+      modules: [...input.modules].reverse(),
+    })
+  ).toBe(baked.inputKey);
+
+  const [firstIsland] = baked.islands;
+  if (!firstIsland) {
+    throw new Error("Expected at least one baked island.");
+  }
+  const sentinelX = 12_345;
+  const saved = {
+    ...baked,
+    islands: baked.islands.map((island) =>
+      island.id === firstIsland.id ? { ...island, x: sentinelX } : island
+    ),
+  };
+  files["visualization/map.json"] = saved;
   stubFetch(memoryTransport(files));
   const data = await loadSpyglass();
-  expect(prepareVisualization).toHaveBeenCalledTimes(1);
-  const [viewerInput, , previous] =
-    vi.mocked(prepareVisualization).mock.calls[0] ?? [];
-  expect(viewerInput).toBeDefined();
-  if (viewerInput === undefined || previous === undefined) {
-    throw new Error("Missing cached preparation call");
-  }
-  expect(visualizationInputKey(viewerInput)).toBe(input && baked.inputKey);
-  expect(vi.mocked(prepareVisualization).mock.results[0]?.value).toBe(previous);
-  expect(data.foundations).toBe(previous.foundations);
-  expect(data.foundationGroups).toBe(previous.groups);
-  expect(data.internalFoundations).toBe(previous.internalFoundations);
-  for (const island of previous.islands) {
-    const territory = data.territories.find((item) => item.id === island.id);
-    expect(territory?.coast).toBe(island.coast);
-    expect(territory?.x).toBe(island.x);
-    expect(territory?.y).toBe(island.y);
-  }
+  expect(data.foundations).toEqual(saved.foundations);
+  expect(data.foundationGroups).toEqual(saved.groups);
+  expect(data.internalFoundations).toEqual(saved.internalFoundations);
+  expect(data.territories.find((item) => item.id === firstIsland.id)?.x).toBe(
+    sentinelX
+  );
 });
 
 it("prepares compatible geometry locally when a saved artifact has a future policy", async () => {
   const files = scanned();
-  files["visualization/map.json"] = { policyVersion: 7, schemaVersion: 1 };
+  const input = await readVisualizationInput(
+    datasetReader(memoryTransport(files))
+  );
+  const baked = prepareVisualization(input);
+  const [firstIsland] = baked.islands;
+  if (!firstIsland) {
+    throw new Error("Expected at least one baked island.");
+  }
+  const sentinelX = 12_345;
+  files["visualization/map.json"] = {
+    ...baked,
+    islands: baked.islands.map((island) =>
+      island.id === firstIsland.id ? { ...island, x: sentinelX } : island
+    ),
+    policyVersion: 7,
+    schemaVersion: 1,
+  };
   stubFetch(memoryTransport(files));
-  vi.mocked(prepareVisualization).mockClear();
   const data = await loadSpyglass();
   expect(data.territories).toHaveLength(2);
   expect(data.foundationGroups).toHaveLength(1);
-  expect(vi.mocked(prepareVisualization).mock.calls[0]?.[2]).toBeUndefined();
+  expect(data.territories.find((item) => item.id === firstIsland.id)?.x).toBe(
+    firstIsland.x
+  );
 });

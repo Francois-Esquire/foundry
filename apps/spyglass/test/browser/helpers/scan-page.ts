@@ -159,8 +159,6 @@ export async function scan(
 export const resultPanel = (page: Page) =>
   page.getByRole("complementary", { name: "Browser scan" });
 
-export const alert = (page: Page) => page.getByRole("alert");
-
 export const statuses = (page: Page) =>
   page.evaluate(
     () => (window as unknown as { __statuses: string[] }).__statuses
