@@ -3331,9 +3331,7 @@ describe("streaming backpressure, checkpointing, budget yield, and part policy",
       },
       { partPolicy: { maxPartBytes: 64 } }
     );
-    for await (const _ of quoteStream) {
-      // drain
-    }
+    await Array.fromAsync(quoteStream);
     const [quotePart] = (await quoteStream.message).parts;
     expect(
       encoder.encode(JSON.stringify(quotePart)).byteLength,
@@ -3354,9 +3352,7 @@ describe("streaming backpressure, checkpointing, budget yield, and part policy",
       },
       { partPolicy: { maxPartBytes: 64 } }
     );
-    for await (const _ of unshrinkableStream) {
-      // drain
-    }
+    await Array.fromAsync(unshrinkableStream);
     const unshrinkableMsg = await unshrinkableStream.message;
     expect(unshrinkableMsg.status, "unshrinkable part errors").toBe("error");
     expect(unshrinkableMsg.parts, "mentions maxPartBytes").toContainEqual(

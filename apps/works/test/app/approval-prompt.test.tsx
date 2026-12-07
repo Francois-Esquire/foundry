@@ -180,7 +180,6 @@ describe("ApprovalPrompt", () => {
       usesRemaining: 1,
     });
 
-    // A failed resolve shows an error on the current grant and clears when advancing
     const third = await host.modules.authorization.request({
       holder: { kind: "exact", principal },
       reason: "Write clipboard text",
@@ -214,7 +213,6 @@ describe("ApprovalPrompt", () => {
       expect(screen.getByRole("alert").textContent).toBe("Temporary conflict");
     });
 
-    // Retrying succeeds and the next prompt does not inherit the stale error
     fireEvent.click(screen.getByRole("button", { name: "Deny" }));
     await waitFor(() => {
       expect(screen.getByText("works.desktop.clipboard.write@1")).toBeDefined();

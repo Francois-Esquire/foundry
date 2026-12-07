@@ -1012,10 +1012,9 @@ describe("the Pi native driver", () => {
     }
   });
 
-  it("closes idle CliLineChannel on stdin error, preserves post-exit drain on writeLine failure, guards nodeCliProcess errors, rechecks abort before spawn, and keeps PiRpc drain intact", async () => {
+  it("closes idle channels on stdin error, drains queued frames on write failure and early exit, and honors pre-spawn aborts", async () => {
     const encoder = new TextEncoder();
 
-    // 1. Idle stdin error closes channel with "stdin"
     let stdinController!: WritableStreamDefaultController;
     const idleClosed = Promise.withResolvers<
       CliLineChannelCloseReason | undefined
@@ -1043,7 +1042,6 @@ describe("the Pi native driver", () => {
     expect(await idleClosed.promise, "idle stdin error reason").toBe("stdin");
     await idleChannel.settled;
 
-    // 2. Rejected writeLine during post-exit drain does not cancel stdout drain
     const exitDeferred = Promise.withResolvers<{
       readonly exitCode: number | null;
     }>();
@@ -1086,7 +1084,6 @@ describe("the Pi native driver", () => {
     ]);
     await drainChannel.settled;
 
-    // 3. nodeCliProcess attaches a one-shot error listener before throwing on missing pipes
     const orphanChild = new EventEmitter() as unknown as ChildProcess;
     expect(() => nodeCliProcess(orphanChild)).toThrow(
       "CLI child process must expose piped stdin and stdout."
@@ -1100,7 +1097,6 @@ describe("the Pi native driver", () => {
     expect(() => nodeCliProcess(listenedChild)).toThrow();
     expect(listenedChild.listenerCount("error")).toBe(1);
 
-    // 4. createPiDriver rechecks abort after sha256Hex before calling spawn
     const abortController = new AbortController();
     const spawnSpy = vi.fn(async () => new FakePi());
     const abortDriver = createPortablePiDriver({
@@ -1127,7 +1123,6 @@ describe("the Pi native driver", () => {
     ).rejects.toThrow("aborted-mid-hash");
     expect(spawnSpy).not.toHaveBeenCalled();
 
-    // 5. PiRpc.fail() during post-exit drain does not preempt drainDeliveryOnExit, while close() notifies immediately
     const deliverGate = Promise.withResolvers<void>();
     const closeNotifications: Error[] = [];
     const rpcExitChild: CliProcess = {

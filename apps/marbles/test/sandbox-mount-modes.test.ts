@@ -92,7 +92,6 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
       }
       capturedCowMountPath = mounted.source.path;
 
-      // Simulate guest edits directly against the bind-mounted CoW directory
       writeFileSync(
         join(capturedCowMountPath, "src", "app.ts"),
         "export const v = 2;\n"
@@ -177,7 +176,6 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
     engines.push(engine);
     setHost(engine, catalog);
 
-    // 1. Read-only mount
     const roResult = (await run.invoke(roWf)) as {
       readonly boxId: string | undefined;
       readonly hasDiff: boolean;
@@ -190,7 +188,6 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
       "read-only mount propagated to container spec"
     ).toBe("read-only");
 
-    // 2. Copy-on-write mount: edits isolated, diff/extract accurate, host untouched, staged dir disposed
     const cowResult = (await run.invoke(cowWf)) as {
       readonly added: readonly string[];
       readonly deleted: readonly string[];
@@ -230,7 +227,6 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
       "staged CoW directory was cleaned up after workflow completion"
     ).toBe(false);
 
-    // 3. Failed workflow still cleans up staged CoW directory
     await expect(run.invoke(failingCowWf)).rejects.toThrow(
       "step boom after cow mount"
     );
@@ -241,9 +237,6 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
       "staged CoW directory was cleaned up after workflow failure"
     ).toBe(false);
 
-    // 4. Persistent + copy-on-write fails fast even when a read-write
-    // persistent sandbox with the same key is already running, AND a
-    // read-only persistent sandbox with the same key gets its own container.
     const existingPersistent = (await run.invoke(validPersistentRwWf)) as {
       readonly boxId: string | undefined;
     };
@@ -269,8 +262,6 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
       "persistent copy-on-write rejected"
     ).rejects.toThrow('persistent sandbox cannot use access: "copy-on-write"');
 
-    // 5. startShared() with a recordedId does not reuse a read-write container
-    // when the definition changes to read-only, and still rejects persistent CoW.
     const replayedRo = await engine.sandboxes.startShared(
       { access: "read-only", image: "img:cow" },
       {
@@ -292,8 +283,6 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
       "recordedId does not bypass persistent copy-on-write rejection"
     ).rejects.toThrow('persistent sandbox cannot use access: "copy-on-write"');
 
-    // 6. Non-persistent sandbox with lifetime.whenReleased: "keep" rejects CoW
-    // so the staged copy is never disposed under a still-running container.
     await expect(
       engine.sandboxes.start({
         access: "copy-on-write",
@@ -303,7 +292,6 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
       'lifetime.whenReleased: "keep" cannot use copy-on-write'
     ).rejects.toThrow('lifetime.whenReleased: "keep"');
 
-    // 7. A read-write request with recordedId must NOT reuse a running CoW row.
     const liveCow = await engine.sandboxes.startShared(cowBox, {
       signal: () => new AbortController().signal,
     });
@@ -388,7 +376,6 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
       "fallback staging root moves outside tmpdir when tmpdir itself is an excluded root"
     ).toBe(false);
 
-    // Excluding every candidate fails loudly instead of returning an excluded root.
     expect(
       () =>
         PublishedEngine.cowMountsFor(join(root, ".marbles"), [
@@ -401,7 +388,6 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
       "cowMountsFor throws when every candidate is excluded"
     ).toThrow("no safe copy-on-write staging root");
 
-    // CoW mount of an untrusted host directory outside root is rejected BEFORE staging.
     const untrustedDir = temporaryDirectory("marbles-untrusted-cow-");
     writeFileSync(join(untrustedDir, "secret.txt"), "top-secret\n");
     await expect(
@@ -413,7 +399,6 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
       "createEngine rejects CoW mount of untrusted host directory"
     ).rejects.toThrow("escapes the trusted host roots");
 
-    // Empty allowedMountRoots on MicroSandbox driver also rejects CoW before staging.
     const emptyAllowlistEngine = createEngine({
       catalog,
       print: () => undefined,
@@ -437,9 +422,6 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
     releaseEngine(createdEngine);
     engines.pop();
 
-    // Direct PublishedEngine construction also provides Node CoW staging by default,
-    // and selects a staging root outside the actual CoW mount source even when state
-    // lives inside that mount source.
     const sharedDir = temporaryDirectory("marbles-shared-cow-");
     writeFileSync(join(sharedDir, "shared.txt"), "hello\n");
     const publishedDriver = createFakeDriver();
@@ -499,8 +481,6 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
     ).toBe(false);
     expect(existsSync(pubResult.mountSource)).toBe(false);
 
-    // Direct PublishedEngine rejects untrusted CoW mount sources even when the driver
-    // does not implement optional validateMounts().
     await expect(
       publishedEngine.sandboxes.start({
         access: "copy-on-write",
@@ -510,7 +490,6 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
       "PublishedEngine default stager rejects untrusted CoW source before staging"
     ).rejects.toThrow("escapes the trusted host roots");
 
-    // Existing read-only (0o500) state-local cow-mounts dir is skipped in favor of a writable candidate.
     if (process.platform !== "win32" && process.getuid?.() !== 0) {
       const roStateDir = temporaryDirectory("marbles-ro-cow-state-");
       const roCowDir = join(roStateDir, "cow-mounts");

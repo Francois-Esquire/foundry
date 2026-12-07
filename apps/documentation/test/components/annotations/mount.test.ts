@@ -160,12 +160,8 @@ beforeAll(async () => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
-      observe() {
-        /* Geometry is irrelevant to persistence. */
-      }
-      disconnect() {
-        /* Nothing to release. */
-      }
+      observe = () => undefined;
+      disconnect = () => undefined;
     }
   );
   await import("../../../components/annotations/mount.ts");

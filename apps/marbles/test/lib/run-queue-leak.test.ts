@@ -318,7 +318,6 @@ describe("RunQueue preloaded workflow lifecycle", () => {
           runId: `rn-prune-${i}`,
         });
       }
-      // Full O(N^2) sweep would issue 300 reads for 25 runs; bounded sweep (limit 8) stays well below.
       expect(getRunReads).toBeLessThan(200);
     } finally {
       await queue.stop();

@@ -24,9 +24,7 @@ beforeEach(() => {
       constructor(callback: typeof deliver) {
         deliver = callback;
       }
-      observe() {
-        /* Delivery is controlled by each test. */
-      }
+      observe = () => undefined;
       disconnect = disconnect;
       takeRecords = takeRecords;
     }

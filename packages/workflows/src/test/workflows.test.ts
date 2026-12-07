@@ -2938,7 +2938,7 @@ describe("checkpointing, clocks, and bounded concurrency", () => {
     await bounded.dispose();
   });
 
-  it("keeps stalled checkpoint saves interruptible and prevents stale checkpoint regressions", async () => {
+  it("keeps stalled checkpoint saves interruptible and preserves newer checkpoints across concurrent arms", async () => {
     const saveStarted = Effect.runSync(Deferred.make<void>());
     const releaseSave = Effect.runSync(Deferred.make<void>());
 
@@ -2981,7 +2981,6 @@ describe("checkpointing, clocks, and bounded concurrency", () => {
       "stalled saveCheckpoint is interruptible"
     ).toBe(true);
 
-    // Verify concurrent parallel arms cannot regress an already-saved newer checkpoint.
     let saveCalls = 0;
     const savedStepKeys: string[][] = [];
     const parallelHandler = workflowHandler(
@@ -3041,8 +3040,7 @@ describe("checkpointing, clocks, and bounded concurrency", () => {
     }
   });
 
-  it("enforces serialization, failure recording, cancellation precedence, root-only options, and closing chunk streams", async () => {
-    // 1. Non-JSON function write rejects with NonSerializableValueError and records step failed.
+  it("rejects non-JSON writes and nested root-only options, preserves cancellation over yields, and closes chunk streams on scope shutdown", async () => {
     const badWriteStep = Step.create<null, string>({
       execute: async (_input, ctx) => {
         ctx.write(() => 1);
@@ -3058,7 +3056,6 @@ describe("checkpointing, clocks, and bounded concurrency", () => {
     ).toBe("failed");
     await badWriteStep.dispose();
 
-    // 2. Child steps reject root-only now and channelHistoryCapacity options.
     const parent = Step.create<null, null>({
       execute: async () => null,
       input: null,
@@ -3083,7 +3080,6 @@ describe("checkpointing, clocks, and bounded concurrency", () => {
     ).toThrow("root-scoped");
     await parent.dispose();
 
-    // 3. Explicit step/workflow channelHistoryCapacity survives when workflowHandler omits it.
     let stepCapacitySeen: number | undefined;
     const stepCapHandler = workflowHandler(
       () =>
@@ -3122,7 +3118,6 @@ describe("checkpointing, clocks, and bounded concurrency", () => {
     await Effect.runPromise(wfCapHandler(makeRunContext()));
     expect(wfCapacitySeen, "workflow root explicit capacity preserved").toBe(4);
 
-    // 4. Aborting context.signal during checkpoints.finish() fails rather than returning yield.
     let clock = 0;
     const abortController = new AbortController();
     const yieldAbortHandler = workflowHandler(
@@ -3174,7 +3169,6 @@ describe("checkpointing, clocks, and bounded concurrency", () => {
       "aborted during finish fails instead of yielding"
     ).toBe(true);
 
-    // 5. chunksFor() opened while parent scope is closing closes cleanly instead of hanging.
     const closingStep = Step.create<null, null>({
       execute: async () => null,
       input: null,
@@ -3191,7 +3185,6 @@ describe("checkpointing, clocks, and bounded concurrency", () => {
       "chunksFor closes on disposal"
     ).toBe(true);
 
-    // 6. Cancelled workflow remains cancelled even if a turn yields after cancel.
     const cancelYieldWf = Workflow.create<null, string>({
       execute: async (_input, ctx) => {
         await ctx.invoke(
