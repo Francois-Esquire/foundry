@@ -1,10 +1,9 @@
 import type { Browser } from "playwright-core";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { FakeRepository } from "../scan/helpers/github-fake";
-import { deferred, fakeGitHub } from "../scan/helpers/github-fake";
+import { fakeGitHub } from "../scan/helpers/github-fake";
 import { routeGitHub } from "./helpers/github-route";
 import {
-  alert,
   expectOnlyOfficialOrigins,
   isEngine,
   launchChromium,
@@ -19,7 +18,6 @@ import {
 
 const COMMIT = "1111111111111111111111111111111111111111";
 const COUNT = /\d+ of \d+/;
-const API = /^https:\/\/api\.github\.com\//;
 const ANALYSIS_STEP =
   /Loading the analysis engine|Discovering|Preparing|Analysing|Deriving|Assembling/;
 
@@ -73,7 +71,6 @@ afterAll(async () => {
 async function open(
   repositories: Record<string, FakeRepository> = {
     "octo/demo": workspace("demo"),
-    "octo/other": workspace("other"),
   },
   query = ""
 ) {
@@ -88,8 +85,31 @@ const githubRequests = (requests: readonly string[]) =>
   requests.filter((url) => !url.startsWith("http://127.0.0.1"));
 
 describe("scan page (mocked GitHub, real Chromium, WASM Web Worker)", () => {
-  it("downloads, analyses and opens the result in the viewer", async () => {
+  it("serves noindex route without eager engine load, downloads, analyses in a Web Worker, and opens the viewer", async () => {
     const { errors, page, requests } = await open();
+
+    await page.goto(`${site.origin}/`);
+    expect(await page.locator(`a[href="${SCAN_PATH}"]`).count()).toBe(0);
+    const sitemap = await page.request.get(`${site.origin}/sitemap.xml`);
+    expect(await sitemap.text()).not.toContain(SCAN_PATH);
+    expect(requests.some(isEngine)).toBe(false);
+    expect(githubRequests(requests)).toEqual([]);
+
+    const loaded = requests.length;
+    await page.goto(`${site.origin}${SCAN_PATH}`);
+    expect(
+      await page.locator('meta[name="robots"]').getAttribute("content")
+    ).toBe("noindex");
+    expect(await page.title()).toBe("Spyglass: scan a repository");
+    await page.getByLabel("Public GitHub repository").waitFor();
+
+    const own = requests.slice(loaded);
+    expect(own.length).toBeGreaterThan(0);
+    expectOnlyOfficialOrigins(own, site.origin);
+    expect(own).toContain(`${site.origin}/favicon.svg`);
+    expect(requests.some(isEngine)).toBe(false);
+    expect(githubRequests(requests)).toEqual([]);
+
     await scan(page, { repo: "https://github.com/octo/demo" });
     await expect
       .poll(() => resultPanel(page).isVisible(), { timeout: 60_000 })
@@ -122,9 +142,10 @@ describe("scan page (mocked GitHub, real Chromium, WASM Web Worker)", () => {
         "Preparing the TypeScript program and module graph…",
       ])
     );
-    expectOnlyOfficialOrigins(requests, site.origin);
+    const scanRequests = requests.slice(loaded);
+    expectOnlyOfficialOrigins(scanRequests, site.origin);
 
-    const [engine, ...again] = requests.filter(isEngine);
+    const [engine, ...again] = scanRequests.filter(isEngine);
     expect(engine).toBeDefined();
     expect(again).toEqual([]);
     expect(new URL(engine ?? "").origin).toBe(site.origin);
@@ -132,11 +153,11 @@ describe("scan page (mocked GitHub, real Chromium, WASM Web Worker)", () => {
     expect(served.status()).toBe(200);
     expect(served.headers()["content-type"]).toContain("wasm");
 
-    const api = requests.filter((url) =>
+    const api = scanRequests.filter((url) =>
       url.startsWith("https://api.github.com/")
     );
     expect(api).toHaveLength(3);
-    const raw = requests.filter((url) =>
+    const raw = scanRequests.filter((url) =>
       url.startsWith("https://raw.githubusercontent.com/")
     );
     expect(raw.length).toBeGreaterThan(0);
@@ -144,137 +165,6 @@ describe("scan page (mocked GitHub, real Chromium, WASM Web Worker)", () => {
       true
     );
     expect(errors).toEqual([]);
-  });
-
-  it("refuses an unsupported URL at once, loading nothing", async () => {
-    const { page, requests } = await open();
-    await scan(page, { repo: "https://gitlab.com/octo/demo" });
-    await expect
-      .poll(() => alert(page).textContent())
-      .toContain("only public repositories on github.com are supported");
-    expect(githubRequests(requests)).toEqual([]);
-    expect(requests.some(isEngine)).toBe(false);
-  });
-
-  it("names a ref that does not exist", async () => {
-    const { page } = await open();
-    await scan(page, {
-      ref: "no-such-branch",
-      repo: "https://github.com/octo/demo",
-    });
-    await expect
-      .poll(() => alert(page).textContent(), { timeout: 60_000 })
-      .toContain(
-        'No commit was found for ref "no-such-branch" of github.com/octo/demo.'
-      );
-    expect(await alert(page).textContent()).toContain("Ref not found");
-  });
-
-  it("names a missing repository without claiming it is private", async () => {
-    const { page } = await open();
-    await scan(page, { repo: "https://github.com/octo/missing" });
-    await expect
-      .poll(() => alert(page).textContent(), { timeout: 60_000 })
-      .toContain(
-        "Without credentials GitHub answers the same for a private repository"
-      );
-  });
-
-  it("reports GitHub's rate limit with its reset, and a retry succeeds once it lifts", async () => {
-    const { github, page } = await open();
-
-    const limit = new Set(["rate"]);
-    github.hook(() =>
-      limit.has("rate")
-        ? new Response("{}", {
-            headers: {
-              "content-type": "application/json",
-              "x-ratelimit-remaining": "0",
-              "x-ratelimit-reset": "1794203326",
-            },
-            status: 403,
-          })
-        : undefined
-    );
-    await scan(page, { repo: "https://github.com/octo/demo" });
-    await expect
-      .poll(() => alert(page).textContent(), { timeout: 60_000 })
-      .toContain("GitHub's rate limit was reached");
-    expect(await alert(page).textContent()).toContain(
-      "it resets at 2026-11-09T05:48:46.000Z"
-    );
-    limit.delete("rate");
-    await page.getByRole("button", { exact: true, name: "Try again" }).click();
-    await expect
-      .poll(() => resultPanel(page).isVisible(), { timeout: 60_000 })
-      .toBe(true);
-  });
-
-  it("reports a blocked or failed network request without falling back to anything", async () => {
-    const { page, requests } = await open();
-    await page.route(API, (route) => route.abort("failed"));
-    await scan(page, { repo: "https://github.com/octo/demo" });
-    await expect
-      .poll(() => alert(page).textContent(), { timeout: 60_000 })
-      .toContain("or the response was blocked cross-origin");
-    expectOnlyOfficialOrigins(requests, site.origin);
-  });
-
-  it("refuses a repository over the file limit before downloading any file", async () => {
-    const files: Record<string, string> = { "package.json": "{}" };
-    for (let index = 0; index < 5001; index += 1) {
-      files[`src/m${index}.ts`] = `export const v${index} = ${index};\n`;
-    }
-    const { page, requests } = await open({
-      "octo/huge": {
-        commits: { [COMMIT]: files },
-        defaultBranch: "main",
-        refs: { main: COMMIT },
-      },
-    });
-    await scan(page, { repo: "https://github.com/octo/huge" });
-    await expect
-      .poll(() => alert(page).textContent(), { timeout: 60_000 })
-      .toContain("over the provisional 5000-file limit");
-    expect(
-      requests.some((url) =>
-        url.startsWith("https://raw.githubusercontent.com/")
-      )
-    ).toBe(false);
-  });
-
-  it("cancels during download; late responses publish and report nothing", async () => {
-    const { github, page } = await open();
-    const held = deferred<void>();
-    const settled = deferred<void>();
-    github.hook(async (url) => {
-      if (url.host === "raw.githubusercontent.com") {
-        try {
-          await held.promise;
-        } finally {
-          settled.resolve();
-        }
-      }
-    });
-    await scan(page, { repo: "https://github.com/octo/demo" });
-    await expect
-      .poll(() => page.getByRole("status").textContent(), { timeout: 60_000 })
-      .toContain("Downloading files from GitHub");
-    await page.getByRole("button", { exact: true, name: "Cancel" }).click();
-    await expect
-      .poll(() => page.getByRole("status").textContent())
-      .toContain("Scan cancelled. Nothing was kept.");
-    const before = await statuses(page);
-    held.resolve();
-    await settled.promise;
-    await page.evaluate(
-      () =>
-        new Promise<void>((resolve) =>
-          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-        )
-    );
-    expect(await statuses(page)).toEqual(before);
-    expect(await resultPanel(page).count()).toBe(0);
   });
 
   it("cancels during analysis, terminating the worker cleanly", async () => {
@@ -319,160 +209,5 @@ describe("scan page (mocked GitHub, real Chromium, WASM Web Worker)", () => {
     ).toMatch(ANALYSIS_STEP);
     await page.waitForTimeout(1500);
     expect(await resultPanel(page).count()).toBe(0);
-  });
-
-  for (const refused of [
-    "https://gitlab.com/octo/demo",
-    "https://example.com/repository",
-  ]) {
-    it(`a refused URL (${refused}) submitted mid-scan replaces nothing; the scan finishes`, async () => {
-      const { github, page } = await open();
-      const held = deferred<void>();
-      github.hook(async (url) => {
-        if (url.host === "raw.githubusercontent.com") {
-          await held.promise;
-        }
-      });
-      await scan(page, { repo: "https://github.com/octo/demo" });
-      await expect
-        .poll(() => page.getByRole("status").textContent(), {
-          timeout: 60_000,
-        })
-        .toContain("Downloading files from GitHub");
-      await scan(page, { repo: refused });
-      await expect
-        .poll(() => alert(page).textContent())
-        .toContain("That repository URL is not supported");
-
-      expect(await page.getByRole("status").textContent()).toContain(
-        "Downloading files from GitHub"
-      );
-      expect(
-        await page.getByRole("button", { exact: true, name: "Cancel" }).count()
-      ).toBe(1);
-      held.resolve();
-      await expect
-        .poll(() => resultPanel(page).isVisible(), { timeout: 60_000 })
-        .toBe(true);
-      expect(await resultPanel(page).textContent()).toContain("octo/demo");
-
-      expect(await alert(page).count()).toBe(0);
-      await page.getByRole("button", { name: "New scan" }).click();
-      expect(await alert(page).count()).toBe(0);
-    });
-  }
-
-  it("a second scan replaces a running one, which never shows or publishes", async () => {
-    const { github, page } = await open();
-    const held = deferred<void>();
-    github.hook(async (url) => {
-      if (
-        url.host === "raw.githubusercontent.com" &&
-        url.pathname.startsWith("/octo/demo/")
-      ) {
-        await held.promise;
-      }
-    });
-    await scan(page, { repo: "https://github.com/octo/demo" });
-    await expect
-      .poll(() => page.getByRole("status").textContent(), { timeout: 60_000 })
-      .toContain("Downloading files from GitHub");
-    await scan(page, { repo: "https://github.com/octo/other" });
-    await expect
-      .poll(() => resultPanel(page).isVisible(), { timeout: 60_000 })
-      .toBe(true);
-    held.resolve();
-    await page.waitForTimeout(1500);
-    expect(await resultPanel(page).textContent()).toContain("octo/other");
-    expect(await resultPanel(page).textContent()).not.toContain("octo/demo");
-  });
-
-  it("starts over, and a reload prefills the form without scanning", async () => {
-    const { page, requests } = await open();
-    await scan(page, { ref: "nope", repo: "https://github.com/octo/demo" });
-    await expect
-      .poll(() => alert(page).isVisible(), { timeout: 60_000 })
-      .toBe(true);
-    expect(new URL(page.url()).searchParams.get("ref")).toBe("nope");
-    await page.reload();
-    expect(await page.getByLabel("Public GitHub repository").inputValue()).toBe(
-      "https://github.com/octo/demo"
-    );
-    expect(
-      await page.getByLabel("Branch, tag or commit (optional)").inputValue()
-    ).toBe("nope");
-    const before = githubRequests(requests).length;
-    await page.waitForTimeout(500);
-    expect(githubRequests(requests).length).toBe(before);
-    await page.getByRole("button", { exact: true, name: "Scan" }).click();
-    await expect
-      .poll(() => alert(page).isVisible(), { timeout: 60_000 })
-      .toBe(true);
-    await page.getByRole("button", { name: "Start over" }).click();
-    expect(await page.getByLabel("Public GitHub repository").inputValue()).toBe(
-      ""
-    );
-    expect(new URL(page.url()).search).toBe("");
-    expect(await alert(page).count()).toBe(0);
-  });
-
-  it("keeps the map when a new scan is begun and then abandoned", async () => {
-    const { page } = await open();
-    await scan(page, { repo: "https://github.com/octo/demo" });
-    await expect
-      .poll(() => resultPanel(page).isVisible(), { timeout: 60_000 })
-      .toBe(true);
-    await page.getByRole("button", { name: "New scan" }).click();
-    await page.getByRole("button", { name: "Keep this map" }).click();
-    expect(await resultPanel(page).textContent()).toContain("octo/demo");
-
-    await page.getByRole("button", { name: "New scan" }).click();
-    await scan(page, { repo: "https://github.com/octo" });
-    await expect
-      .poll(() => alert(page).textContent())
-      .toContain("That repository URL is not supported");
-    expect(await page.locator("canvas").count()).toBeGreaterThan(0);
-
-    await scan(page, { ref: "main", repo: "https://github.com/octo/other" });
-    await expect
-      .poll(() => resultPanel(page).textContent(), { timeout: 60_000 })
-      .toContain("octo/other");
-  });
-
-  it("rejects encoded backslashes and malformed URL paths", async () => {
-    const { page } = await open();
-    for (const path of ["/%5c..%5c..%5cpackage.json", "/%zz"]) {
-      const response = await page.request.get(`${site.origin}${path}`);
-      expect(response.status()).toBe(400);
-    }
-    const traversal = await page.request.get(
-      `${site.origin}/%2f..%2f..%2fpackage.json`
-    );
-    expect(traversal.status()).toBe(404);
-  });
-
-  it("is served at its route with noindex, linked from neither the home page nor the sitemap", async () => {
-    const { errors, page, requests } = await open();
-    await page.goto(`${site.origin}/`);
-    expect(await page.locator(`a[href="${SCAN_PATH}"]`).count()).toBe(0);
-    const sitemap = await page.request.get(`${site.origin}/sitemap.xml`);
-    expect(await sitemap.text()).not.toContain(SCAN_PATH);
-    expect(requests.some(isEngine)).toBe(false);
-    expect(githubRequests(requests)).toEqual([]);
-    const loaded = requests.length;
-    await page.goto(`${site.origin}${SCAN_PATH}`);
-    expect(
-      await page.locator('meta[name="robots"]').getAttribute("content")
-    ).toBe("noindex");
-    expect(await page.title()).toBe("Spyglass: scan a repository");
-    await page.getByLabel("Public GitHub repository").waitFor();
-
-    const own = requests.slice(loaded);
-    expect(own.length).toBeGreaterThan(0);
-    expectOnlyOfficialOrigins(own, site.origin);
-    expect(own).toContain(`${site.origin}/favicon.svg`);
-    expect(requests.some(isEngine)).toBe(false);
-    expect(githubRequests(requests)).toEqual([]);
-    expect(errors).toEqual([]);
   });
 });

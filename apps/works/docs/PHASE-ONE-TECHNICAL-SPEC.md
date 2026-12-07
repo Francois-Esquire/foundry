@@ -216,7 +216,7 @@ Three phase-one surfaces are intentionally deferred for clean design on top of t
 ## 8. Verification strategy
 
 - **Default fast suites** (`bun run --cwd=apps/works test`, `bun run validate`): Vitest unit and integration tests covering `composeWorks`, `SqliteAuthorizationStore` + `SqliteModuleStore`, Marbles engine persistence/recovery/retention, `ModuleSandboxes` and `SandboxCapacity`, `ModuleAuthoring` and 3-way `reconcileProposal`, `createModuleProxy`, `systemTheme`, oRPC transport, and happy-dom UI components—plus repository-wide ADR-0001 and ADR-0003 boundary tests (`bun run test:boundaries`), Biome/Ultracite checks, TypeScript, Sherif, and Knip.
-- **Opt-in Electron & native suites** (`vitest.electron.config.ts`, `test/integration/electron.test.ts`):
+- **Opt-in Electron & native suites** (`electron` project in `apps/works/vitest.config.ts`, `test/integration/electron.test.ts`):
   - `test:electron`: builds the app and runs real Electron processes against `test/fixtures/{vault-stream,module-library,module-preview}.smoke.ts` (vault streaming, restart persistence, `module-app:` proxy + iframe isolation + stop cleanup).
   - `test:module-build` (`WORKS_ELECTRON_BUILD=1`): real Module creation, edits, Microsandbox build, and persisted release/data flow.
   - `test:module-runtime` (`WORKS_ELECTRON_RUNTIME=1`): real Bun Module execution inside Microsandbox rendered through `module-app:`.

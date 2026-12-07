@@ -31,7 +31,7 @@ The `crates/spyglass-*` stack implements Spyglass's Rust semantic extraction, ar
 
 - **Toolchain:** Pinned in [`rust-toolchain.toml`](../rust-toolchain.toml) (`channel = "1.100.0"`, components `clippy` and `rustfmt`, target `wasm32-wasip1`).
 - **Workspace metadata:** `edition = "2024"`, `rust-version = "1.88"`, `license = "MIT"`, `[workspace.lints.rust]` enforces `unsafe_code = "deny"` (with narrow `#[allow(unsafe_code)]` FFI items only in `spyglass-wasm`), and Clippy warns on `all`, `dbg_macro`, and `todo` (checked with `-D warnings`).
-- **Build profiles:** `[profile.release]` (`lto = "thin"`, `strip = true`) for native release builds and `[profile.wasm]` (`inherits = "release"`, `opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`) for size-optimized WebAssembly builds.
+- **Build profiles:** `[profile.release]` (`lto = "thin"`, `strip = true`) for native release builds, `[profile.wasm]` (`inherits = "release"`, `opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`) for size-optimized release WebAssembly builds, and `[profile.wasm-dev]` (`inherits = "release"`, `opt-level = 1`, `lto = "off"`, `codegen-units = 16`, dependencies at `opt-level = 3`) for fast test/local WebAssembly builds (`SPYGLASS_WASM_PROFILE=wasm-dev`).
 - **Conventions:** See [`AGENTS.md`](./AGENTS.md) for workspace rules (`--locked`, shared `[workspace.dependencies]`, typed errors via `thiserror`).
 - **Third-party notices:** [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md) documents upstream notices for `pingdotgg/ts-rust` (`goport_core`, TypeScript/typescript-go, Go standard library ports, and Unicode/CLDR data) used by `spyglass-ts`.
 

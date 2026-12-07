@@ -54,7 +54,7 @@ Run native unit tests (exercises `dispatch_op` round-trips, progress phases, laz
 cargo test -p spyglass-wasm --locked
 ```
 
-Build the universal `wasm32-wasip1` binary into `apps/spyglass/dist/wasm/spyglass_wasm.wasm` via [`apps/spyglass/scripts/build-wasm.ts`](../../apps/spyglass/scripts/build-wasm.ts) (compiles with `[profile.wasm]` in [`Cargo.toml`](../../Cargo.toml) — `inherits = "release"`, `opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true` — and runs `wasm-opt -Oz` when available on `PATH`; pass `-- --dev` for the `dev` profile):
+Build the universal `wasm32-wasip1` binary into `apps/spyglass/dist/wasm/spyglass_wasm.wasm` via [`apps/spyglass/scripts/build-wasm.ts`](../../apps/spyglass/scripts/build-wasm.ts) (compiles with `[profile.wasm]` in [`Cargo.toml`](../../Cargo.toml) — `inherits = "release"`, `opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true` — and runs `wasm-opt -Oz` when available on `PATH`; use `build:wasm:dev` or `SPYGLASS_WASM_PROFILE=wasm-dev` for fast local/CI iteration):
 
 ```sh
 bun run --cwd apps/spyglass build:wasm
@@ -65,5 +65,5 @@ To invoke Cargo directly or run workspace lints and WASM runtime tests:
 ```sh
 cargo build --profile wasm --target wasm32-wasip1 -p spyglass-wasm --locked
 bun run rust:check
-bun run --cwd apps/spyglass test:wasm
+bun run --cwd apps/spyglass test
 ```

@@ -13,7 +13,18 @@ import {
 } from "./helpers/scan";
 
 const BUN_TEST_PATTERN = /\bbun\s+test\b/;
+const VITEST_CONFIG_FILE_PATTERN = /^vitest\..+\.[cm]?[jt]s$/;
+const PRIMARY_VITEST_CONFIG_PATTERN = /^vitest\.config\.[cm]?[jt]s$/;
+const VITEST_CONFIG_FLAG_PATTERN = /--config(?:\s+|=)(\S+)/g;
 const FLOATING_EXEC_PATTERN = /\b(?:bunx|npx)\b/;
+
+function isSecondaryVitestConfig(filePath: string): boolean {
+  const name = basename(filePath.replace(/^["']|["']$/g, ""));
+  return (
+    VITEST_CONFIG_FILE_PATTERN.test(name) &&
+    !PRIMARY_VITEST_CONFIG_PATTERN.test(name)
+  );
+}
 const BUN_INSTALL_CALL_PATTERN =
   /["']bun["']\s*,\s*\[([^\]]*["']install["'][^\]]*)\]/g;
 const CLEAN_FORBIDDEN_SEGMENT =
@@ -47,6 +58,32 @@ describe("workspace manifest, script, and repository conventions", () => {
           violations.push(
             `${relative(REPO_ROOT, dir) || "."} scripts.${name}: uses "bun test"`
           );
+        }
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it("keeps at most one vitest.config.ts per workspace (use test.projects for specialized suites)", () => {
+    const violations: string[] = [];
+    for (const dir of [REPO_ROOT, ...ALL_WORKSPACES]) {
+      const rel = relative(REPO_ROOT, dir) || ".";
+      for (const entry of readdirSync(dir)) {
+        if (isSecondaryVitestConfig(entry)) {
+          violations.push(
+            `${rel}/${entry}: use test.projects in vitest.config.ts instead of extra Vitest config files`
+          );
+        }
+      }
+      const manifest = readManifest(dir);
+      for (const [name, script] of Object.entries(manifest.scripts ?? {})) {
+        for (const match of script.matchAll(VITEST_CONFIG_FLAG_PATTERN)) {
+          const target = match[1] ?? "";
+          if (isSecondaryVitestConfig(target)) {
+            violations.push(
+              `${rel} scripts.${name}: use --project <name> instead of --config ${target}`
+            );
+          }
         }
       }
     }
