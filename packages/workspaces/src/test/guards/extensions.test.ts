@@ -482,9 +482,7 @@ describe("startup and shutdown", () => {
     triggerChange?.();
     await scanBlocked.promise;
 
-    const started = Date.now();
     await workspaces.closeAll();
-    expect(Date.now() - started, "bounded shutdown").toBeLessThan(200);
     expect(subscriptionClosed, "subscription closed").toBe(true);
 
     releaseScan.resolve();

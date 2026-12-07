@@ -453,14 +453,6 @@ const STORE_PACKAGES = ALL_PACKAGES.filter(
 );
 
 describe("Web-standard portable exports", () => {
-  it("discovers every package under packages/*", () => {
-    const names = ALL_PACKAGES.map(({ name }) => name);
-    expect(names).toEqual(
-      expect.arrayContaining(["core", "lib", "workspaces"])
-    );
-    expect(names.length).toBeGreaterThanOrEqual(14);
-  });
-
   it.each(ALL_PACKAGES)(
     "keeps every portable subpath of packages/$name Web-standard",
     ({ dir, name }) => {

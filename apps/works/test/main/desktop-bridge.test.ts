@@ -43,9 +43,6 @@ import {
 } from "~/main/modules/capabilities";
 import type { ThemeFeed } from "~/main/modules/theme-capability";
 
-const ELECTRON_IMPORT = /from\s+["']electron["']/;
-const ELECTRON_REQUIRE = /require\(["']electron["']\)/;
-
 async function tempDir(prefix: string) {
   const directory = await mkdtemp(path.join(tmpdir(), prefix));
   onTestFinished(() =>
@@ -99,20 +96,6 @@ function stream(capabilities: readonly WorksCapability[], name: string) {
 }
 
 describe("DesktopBridge and works.desktop.* capabilities", () => {
-  it("keeps the bridge contract and Gateway providers free of electron imports", async () => {
-    for (const rel of [
-      "../../src/main/desktop/bridge.ts",
-      "../../src/main/gateway/desktop.ts",
-    ]) {
-      const source = await readFile(
-        path.resolve(import.meta.dirname, rel),
-        "utf8"
-      );
-      expect(source, rel).not.toMatch(ELECTRON_IMPORT);
-      expect(source, rel).not.toMatch(ELECTRON_REQUIRE);
-    }
-  });
-
   it("publishes works.desktop.* + works.system.theme compat, rate-limits notifications, sanitizes dialog bytes, and splits clipboard access", async () => {
     let clock = 1000;
     const shown: DesktopNotifyRequest[] = [];

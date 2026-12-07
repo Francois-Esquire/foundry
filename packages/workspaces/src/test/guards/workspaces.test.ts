@@ -337,7 +337,7 @@ function pauseAfterFirst(
 }
 
 describe("a stopped clock", () => {
-  it("advances freshness strictly under a stopped clock and leaves an untouched catalog identical", async () => {
+  it("advances freshness and updatedAt strictly under a stopped clock and leaves an untouched catalog identical", async () => {
     const { workspace, before } = await hosted(
       { "README.md": "first" },
       { clock: () => 1000 }
@@ -359,47 +359,13 @@ describe("a stopped clock", () => {
       text: "second",
     });
     expect(one(await workspace.files()).updatedAt, "save after").toBe(1003);
-  });
-
-  it("advances updatedAt strictly across fixed-clock saves and rejects stale scans after concurrent saves", async () => {
-    const fixedClock = () => Date.parse("2026-10-15T12:00:00.000Z");
-    const store = new MemoryWorkspaceStore();
-    const { fs } = createConfinedMemoryFs(
-      { "/ws/note.txt": "v0" },
-      { extraDirs: ["/ws"], omitRealpath: true }
-    );
-    const runtime = new Workspaces({ clock: fixedClock, store }).extend(
-      portableDirectory({ filesystem: fs })
-    );
-    const workspace = await runtime.load({ path: "/ws" });
-    const [file] = await workspace.files();
-    if (!file) {
-      throw new Error("expected file");
-    }
-
-    const timestamps: number[] = [(await workspace.registration()).updatedAt];
-    let expectedDigest = file.digest;
-    for (const nextText of ["v1", "v2", "v3"]) {
-      const saved = await workspace.save({
-        expectedDigest,
-        fileId: file.id,
-        text: nextText,
-      });
-      if (saved.kind !== "saved") {
-        throw new Error("expected saved");
-      }
-      expectedDigest = saved.snapshot.digest;
-      timestamps.push((await workspace.registration()).updatedAt);
-    }
-    expect(timestamps[1], "save 1").toBeGreaterThan(timestamps[0] as number);
-    expect(timestamps[2], "save 2").toBeGreaterThan(timestamps[1] as number);
-    expect(timestamps[3], "save 3").toBeGreaterThan(timestamps[2] as number);
 
     const renamed = await workspace.rename("fixed-clock-rename");
-    expect(renamed.updatedAt, "rename").toBeGreaterThan(
-      timestamps[3] as number
-    );
+    expect(renamed.updatedAt, "rename after").toBeGreaterThan(1003);
+  });
 
+  it("rejects stale scans after concurrent saves under a stopped clock", async () => {
+    const fixedClock = () => Date.parse("2026-10-15T12:00:00.000Z");
     const raceStore = new MemoryWorkspaceStore();
     const raceFs = createConfinedMemoryFs(
       { "/race/doc.txt": "old" },

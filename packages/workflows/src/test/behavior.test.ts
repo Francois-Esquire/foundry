@@ -29,7 +29,7 @@ import {
   TestClock,
   TestContext,
 } from "effect";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { chunkTrail, collect, eventsOf, read, tick } from "./helpers/messages";
 import { hosted, jobIn, queueStores, until } from "./helpers/queue";
 import { makeRunContext } from "./helpers/run-context";
@@ -480,8 +480,7 @@ describe("data that is awkward to store", () => {
   });
 
   it("rejects cyclic output in Step.run and fails as not-json once even when NODE_ENV=production", async () => {
-    const previous = process.env.NODE_ENV;
-    process.env.NODE_ENV = "production";
+    vi.stubEnv("NODE_ENV", "production");
     try {
       const directStep = Step.create<void, unknown>({
         execute: () => {
@@ -529,7 +528,7 @@ describe("data that is awkward to store", () => {
       });
       expect(result.runs, "no retry").toHaveLength(1);
     } finally {
-      process.env.NODE_ENV = previous;
+      vi.unstubAllEnvs();
     }
   });
 

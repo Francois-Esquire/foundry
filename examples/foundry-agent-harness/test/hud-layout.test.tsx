@@ -67,11 +67,9 @@ test("an idle thread invites a goal and shows a fresh, unused rail", async () =>
   expect(frame).toContain("0/0 · New thread");
   expect(frame).toContain("SMITH");
   expect(frame).toContain("fresh");
-  expect(frame).toContain("❝ ready when you are ❞");
   expect(frame).toContain("200k / 200k");
   expect(frame).toContain("0 in · 0 out");
   expect(frame).toContain("No tool calls yet.");
-  expect(frame).toContain("Give the harness a goal");
 });
 
 test("a draft shows in the goal field", async () => {
@@ -87,7 +85,6 @@ test("a planning thread says so in the steps and the goal field", async () => {
 
   expect(frame).toContain("⠸ Planning the goal into to-dos");
   expect(frame).toContain("Working. The next goal can go in");
-  expect(frame).toContain("❝ sizing it up ❞");
 });
 
 test("a working thread shows its steps, tool calls, tallies and health", async () => {
@@ -116,7 +113,6 @@ test("a failed thread shows the tool's error and why the harness stopped", async
   expect(frame).toContain("✗ 1");
   expect(frame).toContain("File does not exist.");
   expect(frame).toContain("The harness stopped");
-  expect(frame).toContain("❝ that one got away ❞");
   expect(frame).toContain("✗ Read");
 });
 

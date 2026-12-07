@@ -8,7 +8,6 @@ export default defineConfig({
       provider: "v8",
       reporter: ["text", "html", "json-summary"],
     },
-    globals: true,
     projects: [
       {
         extends: true,
@@ -16,7 +15,6 @@ export default defineConfig({
           exclude: ["src/test/integration/**"],
           include: ["src/test/**/*.test.ts"],
           name: "unit",
-          setupFiles: ["src/test/helpers/setup.ts"],
         },
       },
       {

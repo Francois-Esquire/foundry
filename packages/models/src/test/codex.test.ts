@@ -1511,14 +1511,8 @@ describe("the Codex provider", () => {
     made.push(fake);
     return fake;
   };
-  const saved = { ...process.env };
   afterEach(() => {
-    for (const name of Object.keys(process.env)) {
-      if (!(name in saved)) {
-        delete process.env[name];
-      }
-    }
-    Object.assign(process.env, saved);
+    vi.unstubAllEnvs();
     for (const fake of made.splice(0)) {
       fake.remove();
     }
@@ -1550,8 +1544,9 @@ describe("the Codex provider", () => {
         },
         { id: "", model: "" },
       ],
+      recordEnv: ["CODEX_HOME", "OPENAI_API_KEY"],
     });
-    process.env.OPENAI_API_KEY = "ambient-key";
+    vi.stubEnv("OPENAI_API_KEY", "ambient-key");
     const rows = await codexModels({ binPath: fake.bin, env: account(fake) });
     expect(
       rows.map(({ id, label, modelId, vendor }) => [
@@ -1588,7 +1583,7 @@ describe("the Codex provider", () => {
       expect(fake.pids().filter(alive), "listing closed").toEqual([])
     );
 
-    process.env.FOUNDRY_ROOT = fake.root;
+    vi.stubEnv("FOUNDRY_ROOT", fake.root);
     const provider = codexProvider({
       config: { available: true, binPath: fake.bin },
       env: account(fake),
@@ -1631,7 +1626,7 @@ describe("the Codex provider", () => {
       provider.languageModel("gpt-5.5").doGenerate({ prompt: [] })
     );
     hanging.catch(() => undefined);
-    process.env.MARBLES_CODEX_DRIFT = "late";
+    vi.stubEnv("MARBLES_CODEX_DRIFT", "late");
     const drifted = Promise.resolve(
       provider.languageModel("gpt-5.5").doGenerate({ prompt: [] })
     );
@@ -1662,7 +1657,7 @@ describe("the Codex provider", () => {
     const { stream } = await model.doStream({ prompt: [] });
     await stream.cancel();
     const [first = 0] = fake.pids();
-    process.env.MARBLES_CODEX_DRIFT = "late";
+    vi.stubEnv("MARBLES_CODEX_DRIFT", "late");
     await model.doGenerate({ prompt: [] });
     await vi.waitFor(() =>
       expect(
@@ -1671,7 +1666,7 @@ describe("the Codex provider", () => {
       ).toBe(false)
     );
     fake.configure({ exitAtOnce: true });
-    delete process.env.MARBLES_CODEX_DRIFT;
+    vi.stubEnv("MARBLES_CODEX_DRIFT", undefined);
     const failures = await Promise.all(
       [model.doStream({ prompt: [] }), model.doGenerate({ prompt: [] })].map(
         (call) =>

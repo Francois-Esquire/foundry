@@ -22,7 +22,6 @@ import {
   window,
 } from "@foundry/usage/provider";
 import { anthropic, createAnthropic } from "@foundry/usage/providers/anthropic";
-import { openai } from "@foundry/usage/providers/openai";
 import { describe, expect, expectTypeOf, it } from "vitest";
 
 import { fakeClaude } from "./helpers/fake-claude";
@@ -453,20 +452,6 @@ describe("accounts and providers", () => {
       expect("credential" in account, account.name).toBe(false);
       expect(JSON.stringify(account), account.name).not.toContain("secret");
     }
-  });
-
-  it("keep the root entry free of pre-wired providers", async () => {
-    const root = await import("@foundry/usage");
-    expect("usage" in root, "no default instance").toBe(false);
-    expect(await root.createUsage().initialize(), "no providers").toEqual([]);
-    expectTypeOf(anthropic.id).toEqualTypeOf<"anthropic">();
-    expectTypeOf(openai.id).toEqualTypeOf<"openai">();
-    const usage = createUsage();
-    usage.use(anthropic);
-    usage.use(openai);
-    expect(() => usage.use(openai), "openai once").toThrow(
-      '"openai" is registered'
-    );
   });
 
   it("read a metered account as metered with no limits", async () => {

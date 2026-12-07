@@ -11,7 +11,7 @@ import { Workspace, WorkspaceCatalog, Workspaces } from "@foundry/workspaces";
 import { directory, directorySource } from "@foundry/workspaces/node";
 import { Git, git, Worktree } from "@foundry/workspaces/node/git";
 import { MemoryWorkspaceStore } from "@foundry/workspaces/store/memory";
-import { describe, expect, expectTypeOf, it } from "vitest";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import { makeRoot, tempDirectory, writeTree } from "./helpers/disk";
 import { makeRepository, runGit } from "./helpers/git";
 import { registration, seed } from "./helpers/records";
@@ -37,16 +37,11 @@ async function withGitDir<T>(
   gitDir: string,
   work: () => Promise<T>
 ): Promise<T> {
-  const inherited = process.env.GIT_DIR;
-  process.env.GIT_DIR = gitDir;
+  vi.stubEnv("GIT_DIR", gitDir);
   try {
     return await work();
   } finally {
-    if (inherited === undefined) {
-      Reflect.deleteProperty(process.env, "GIT_DIR");
-    } else {
-      process.env.GIT_DIR = inherited;
-    }
+    vi.unstubAllEnvs();
   }
 }
 

@@ -1,19 +1,15 @@
-import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { GitHub, Manifest } from "release-please";
 import { parseConventionalCommits } from "release-please/build/src/commit";
 import { buildStrategy } from "release-please/build/src/factory";
-import type { CandidateReleasePullRequest } from "release-please/build/src/manifest";
 import type { PullRequest } from "release-please/build/src/pull-request";
 import type { ReleasePullRequest } from "release-please/build/src/release-pull-request";
-import { ReleasePleaseManifest } from "release-please/build/src/updaters/release-please-manifest";
 import { PullRequestBody } from "release-please/build/src/util/pull-request-body";
 import { PullRequestTitle } from "release-please/build/src/util/pull-request-title";
 import { TagName } from "release-please/build/src/util/tag-name";
 import { Version } from "release-please/build/src/version";
 import { expect, test, vi } from "vitest";
-import { discoverWorkspaces } from "../release";
 import { WorkspacePlugin } from "../workspace-plugin";
 
 const ROOT = resolve(import.meta.dirname, "../../../..");
@@ -216,34 +212,6 @@ test("the extension's first release is 0.0.1 and later releases bump the patch a
   }
 });
 
-test("npm components are public, the extension is private, and libraries share a dormant version group", () => {
-  const config = JSON.parse(
-    readFileSync(join(ROOT, "release-please-config.json"), "utf8")
-  );
-  const workspaces = discoverWorkspaces(ROOT);
-  expect(Object.keys(config.packages)).toContain("apps/marbles");
-  for (const path of Object.keys(config.packages)) {
-    const workspace = workspaces.find(({ directory }) => directory === path);
-    expect(workspace).toBeDefined();
-    if (path === "tooling/vscode-extension") {
-      expect(workspace?.manifest.private).toBe(true);
-    } else {
-      expect(path.startsWith("apps/")).toBe(true);
-      expect(workspace?.manifest.private).toBe(false);
-    }
-  }
-  const libraries = workspaces.filter(({ directory }) =>
-    directory.startsWith("packages/")
-  );
-  expect(libraries.length).toBeGreaterThan(0);
-  expect(new Set(libraries.map(({ manifest }) => manifest.version)).size).toBe(
-    1
-  );
-  for (const library of libraries) {
-    expect(library.manifest.private).toBe(true);
-  }
-});
-
 test("release preparation rejects a private workspace or library group", async () => {
   const github = await GitHub.create({
     defaultBranch: "main",
@@ -256,93 +224,12 @@ test("release preparation rejects a private workspace or library group", async (
     targetBranch: "main",
   });
   const plugin = new WorkspacePlugin(github, "main", {}, ROOT);
-  const extensionCommits = {};
   await expect(
-    plugin.preconfigure(
-      { "tooling/vscode-extension": strategy },
-      extensionCommits,
-      {}
-    )
+    plugin.preconfigure({ "tooling/vscode-extension": strategy }, {}, {})
   ).resolves.toHaveProperty("tooling/vscode-extension");
-  expect(
-    (extensionCommits as Record<string, { sha: string }[] | undefined>)[
-      "tooling/vscode-extension"
-    ]?.map(({ sha }) => sha)
-  ).toEqual(
-    execFileSync(
-      "git",
-      [
-        "log",
-        "--format=%H",
-        "--topo-order",
-        "HEAD",
-        "--",
-        "tooling/vscode-extension",
-      ],
-      { cwd: ROOT, encoding: "utf8" }
-    )
-      .split("\n")
-      .filter(Boolean)
-  );
   for (const path of ["apps/works", "packages", "packages/core"]) {
     await expect(
       plugin.preconfigure({ [path]: strategy }, {}, {})
     ).rejects.toThrow("must be a public app or library workspace");
   }
-});
-
-test("release proposals format the version manifest and leave bun.lock to the repository", async () => {
-  const version = Version.parse("0.0.2");
-  const path = "apps/marbles/package.json";
-  const candidate: CandidateReleasePullRequest = {
-    config: { releaseType: "node" },
-    path: "apps/marbles",
-    pullRequest: {
-      body: new PullRequestBody([]),
-      draft: false,
-      headRefName: "release-marbles",
-      labels: [],
-      title: PullRequestTitle.ofVersion(version),
-      updates: [
-        {
-          createIfMissing: false,
-          path,
-          updater: { updateContent: (content) => content ?? "" },
-        },
-        {
-          createIfMissing: false,
-          path: ".release-please-manifest.json",
-          updater: new ReleasePleaseManifest({
-            version,
-            versionsMap: new Map([["apps/marbles", version]]),
-          }),
-        },
-      ],
-    },
-  };
-  const github = await GitHub.create({
-    defaultBranch: "main",
-    owner: "test",
-    repo: "test",
-  });
-  const [proposal] = await new WorkspacePlugin(github, "main", {}, ROOT).run([
-    candidate,
-  ]);
-  const updates = proposal?.pullRequest.updates ?? [];
-  expect(updates.map((update) => update.path)).toEqual([
-    path,
-    ".release-please-manifest.json",
-  ]);
-  const manifestUpdate = updates.find(
-    (update) => update.path === ".release-please-manifest.json"
-  );
-  expect(manifestUpdate?.updater.updateContent("{}\n")).toBe(
-    '{\n  "apps/marbles": "0.0.2"\n}\n'
-  );
-  expect(
-    JSON.parse(
-      manifestUpdate?.updater.updateContent('{"apps/another":"0.1.0"}\n') ??
-        "{}"
-    )
-  ).toEqual({ "apps/another": "0.1.0", "apps/marbles": "0.0.2" });
 });

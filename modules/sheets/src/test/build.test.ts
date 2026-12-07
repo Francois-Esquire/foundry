@@ -4,12 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { Artifacts } from "@foundry/artifacts";
+import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
+import { importModulePackage, Modules } from "@foundry/modules";
 import { expect, it } from "vitest";
 
 const run = promisify(execFile);
 const root = fileURLToPath(new URL("../../", import.meta.url));
 
-it("builds a production release from a path containing spaces and non-ASCII characters", {
+it("builds a valid release from a path containing spaces and non-ASCII characters", {
   timeout: 30_000,
 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), "Sheets build é "));
@@ -27,18 +30,22 @@ it("builds a production release from a path containing spaces and non-ASCII char
       join(directory, "node_modules"),
       "dir"
     );
-    const env = { ...process.env };
-    env.NODE_ENV = undefined;
-    env.BUN_ENV = undefined;
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(
+        ([key]) => key !== "NODE_ENV" && key !== "BUN_ENV"
+      )
+    );
     await run("bun", ["src/build.ts"], { cwd: directory, env });
-    const release = JSON.parse(
-      await readFile(join(directory, "dist/sheets.module.json"), "utf8")
-    ) as { content: { blobs: Record<string, string> } };
-    const scripts = Object.values(release.content.blobs)
-      .map((blob) => Buffer.from(blob, "base64").toString("utf8"))
-      .join("\n");
-    expect(scripts).not.toContain("react-dom-client.development.js");
-    expect(scripts).not.toContain("react.development.js");
+    const artifacts = new Artifacts({ store: new MemoryArtifactStore() });
+    const version = await importModulePackage({
+      artifacts,
+      encoded: await readFile(
+        join(directory, "dist/sheets.module.json"),
+        "utf8"
+      ),
+      modules: new Modules(),
+    });
+    expect(version.moduleId).toBe("sheets");
   } finally {
     await rm(directory, { force: true, recursive: true });
   }

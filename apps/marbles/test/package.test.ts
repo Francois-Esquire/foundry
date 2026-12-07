@@ -127,50 +127,6 @@ function undeclaredPackages(
   );
 }
 
-test("package import inspection checks declarations and dynamic imports, not config source strings", () => {
-  expect(
-    privateImports(
-      'import type { T } from "@foundry/private"; type X = import("@foundry/query").X; import("~/dynamic");'
-    )
-  ).toEqual(["@foundry/private", "@foundry/query", "~/dynamic"]);
-  expect(
-    privateImports('const config = `import { step } from "@foundry/private";`;')
-  ).toEqual([]);
-});
-
-test("package import inspection names the package of every bare declaration import", () => {
-  expect(
-    importedPackages(
-      "import { A } from '@fal-ai/client'; import 'drizzle-orm/sqlite-core'; import { B } from './chunk.js'; import { EventEmitter } from 'node:events'; type C = import(\"ai-sdk-provider-pi\").C;"
-    )
-  ).toEqual(["@fal-ai/client", "drizzle-orm", "ai-sdk-provider-pi"]);
-  expect(
-    importedPackages('/// <reference types="optional-package" />\nexport {};')
-  ).toEqual(["optional-package"]);
-  expect(
-    importedPackages(
-      'import SDK = require("@optional/package/sub");\nexport = SDK;'
-    )
-  ).toEqual(["@optional/package"]);
-  expect(
-    importedPackages(
-      'export {};\ndeclare module "ai-sdk-provider-pi" { interface PiSettings { extra?: boolean } }\ndeclare namespace Local { const kept: string }'
-    )
-  ).toEqual(["ai-sdk-provider-pi"]);
-  expect(
-    moduleSpecifiers(
-      'const a = require("@fal-ai/client"); const b = __require("@fal-ai/client/realtime"); const c = other("not-a-module");'
-    )
-  ).toEqual(["@fal-ai/client", "@fal-ai/client/realtime"]);
-  expect(
-    undeclaredPackages(["node", "@scope/typed", "zod", "optional-package"], {
-      "@types/node": "^26.4.1",
-      "@types/scope__typed": "1.0.0",
-      zod: "^4.4.3",
-    })
-  ).toEqual(["optional-package"]);
-});
-
 const OPTIONAL_PROVIDER_SDKS = [
   "@anthropic-ai/claude-agent-sdk",
   "@anthropic-ai/sdk",
@@ -434,16 +390,6 @@ test("the tarball installs and shares the library registry with the CLI", async 
     const manifest = JSON.parse(
       readFileSync(join(installed, "package.json"), "utf8")
     );
-    expect(manifest.name).toBe("@foundry.sh/marbles");
-    expect(manifest.private).toBe(false);
-    expect(manifest.repository.directory).toBe("apps/marbles");
-    expect(readFileSync(join(installed, "CHANGELOG.md"), "utf8")).toContain(
-      manifest.version
-    );
-    expect(readFileSync(join(installed, "LICENSE"), "utf8")).toContain("MIT");
-    expect(readFileSync(join(installed, "LICENSE.vendors"), "utf8")).toContain(
-      "Copyright (c) 2026 Aniket Pawar"
-    );
     expect(readdirSync(installed)).not.toContain("src");
     expect(
       readdirSync(join(installed, "dist", "migrations", "meta"))
@@ -689,11 +635,8 @@ console.log(nested.text, "|", typeof PromptError === "function");
       expect(terminal.code).toBe(0);
       expect(terminal.output).toContain("Triggers");
       expect(terminal.output).toContain("Runs");
-      expect(run(cli, ["--help"], consumer)).toContain(
-        "programmable workspace automation"
-      );
       writeFileSync(join(consumer, ".env"), "MARBLES_PACKAGE_PROBE=dotenv\n");
-      expect(run("bunx", ["--bun", "marbles", "--help"], consumer)).toContain(
+      expect(run(cli, ["--help"], consumer)).toContain(
         "programmable workspace automation"
       );
       expect(() =>

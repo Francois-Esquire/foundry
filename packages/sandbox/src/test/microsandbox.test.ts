@@ -23,10 +23,7 @@ import {
   prepareSandboxProcess,
   resolveHostMountSpecs,
 } from "@foundry/sandbox/node";
-import {
-  createMicrosandboxDriver,
-  microsandboxRemovalHint,
-} from "@foundry/sandbox/providers/microsandbox";
+import { createMicrosandboxDriver } from "@foundry/sandbox/providers/microsandbox";
 import { createSandboxToolkit } from "@foundry/sandbox/tools";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -104,6 +101,7 @@ function piped(container: Container, argv: string[], signal?: AbortSignal) {
 
 describe("the MicroSandbox driver", () => {
   it("checks, and installs once, the runtime version its SDK pins", async () => {
+    const pinnedVersion = runtime.version;
     const driver = createMicrosandboxDriver();
     expect(await driver.isInstalled?.(), "the pinned runtime").toBe(true);
     for (const version of [null, "0.6.18", "0.8.3"]) {
@@ -113,7 +111,7 @@ describe("the MicroSandbox driver", () => {
       );
     }
     runtime.installed = false;
-    runtime.version = "0.7.16";
+    runtime.version = pinnedVersion;
     expect(await driver.isInstalled?.(), "no runtime at all").toBe(false);
     runtime.installFails = true;
     await expect(driver.install?.(), "a failed download").rejects.toThrow(
@@ -122,15 +120,13 @@ describe("the MicroSandbox driver", () => {
     runtime.installFails = false;
     await Promise.all([driver.install?.(), driver.install?.()]);
     expect(runtime.installs, "retried, then installed once").toEqual([
-      [{}, { version: "0.7.16" }],
-      [{}, { version: "0.7.16" }],
+      [{}, { version: pinnedVersion }],
+      [{}, { version: pinnedVersion }],
     ]);
-    expect(driver.manualRemovalHint?.("vm-1"), "removal hint").toBe(
-      microsandboxRemovalHint("vm-1")
-    );
-    expect(microsandboxRemovalHint("vm-1"), "names the msb command").toContain(
-      "msb rm -f vm-1"
-    );
+    expect(
+      driver.manualRemovalHint?.("vm-1"),
+      "names the msb command"
+    ).toContain("msb rm -f vm-1");
   });
 
   it("boots a VM to the spec, runs real processes in it, moves files, and removes it", async () => {

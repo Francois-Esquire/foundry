@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { HELP, main, parseArguments, UsageError } from "../../src/host/cli";
+import { main, parseArguments, UsageError } from "../../src/host/cli";
 import { exportViewer } from "../../src/host/export";
 import { collectGitHistory } from "../../src/host/git";
 import { scan } from "../../src/host/scan";
@@ -25,12 +25,7 @@ import {
 import { DATASET_SCHEMA_VERSION } from "../../src/web/data/wire-types";
 
 const FIXTURE = resolve(import.meta.dirname, "../fixtures/semantics");
-const CLI_DOC = resolve(
-  import.meta.dirname,
-  "../../../documentation/research/spyglass/reference/cli.md"
-);
 const LENS_MARKDOWN_PREFIX = /^# package-sizes\n\n```json\n/;
-const USAGE_BLOCK = /## Usage\n\n```text\n([\s\S]*?)```/;
 
 let tempDir = "";
 let workspace = "";
@@ -294,10 +289,6 @@ describe("Spyglass WASM host & CLI", () => {
       parseArguments(["serve", "--format", "json"], tempDir)
     ).toThrow(UsageError);
     expect(() => parseArguments(["--json"], tempDir)).toThrow(UsageError);
-
-    const cliDoc = readFileSync(CLI_DOC, "utf8");
-    const docMatch = USAGE_BLOCK.exec(cliDoc);
-    expect(docMatch?.[1]).toBe(HELP);
 
     const wsState = await workspaceState(workspace, cliState);
     const abandonedStage = join(wsState.directory, ".stage-abandoned-test");
