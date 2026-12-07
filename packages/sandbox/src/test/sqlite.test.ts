@@ -1,7 +1,5 @@
 import { copyFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { pathToFileURL } from "node:url";
-import { type ChildScript, startScript } from "@foundry/lib/testing";
+import { type ChildScript, startLibsqlWriter } from "@foundry/lib/testing";
 import { createContainers } from "@foundry/sandbox";
 import type { ContainerRow, ContainerStoreWrite } from "@foundry/sandbox/store";
 import { SqliteContainerStore } from "@foundry/sandbox/store/sqlite";
@@ -642,13 +640,11 @@ describe("a SQLite file locked by another connection", () => {
     let writer: ChildScript | undefined;
     try {
       const outcome = await store.transaction(async (view) => {
-        writer = await startScript(WRITER, [
-          pathToFileURL(
-            createRequire(import.meta.url).resolve("@libsql/client")
-          ).href,
-          `file:${files.path(database)}`,
-          "failed",
-        ]);
+        writer = startLibsqlWriter(
+          files.path(database),
+          "UPDATE sandbox_containers SET status = ? WHERE scope = 's' AND id = 'a'",
+          ["failed"]
+        );
         const probe = await writer.line();
         const after = await view.get("a");
         await view.commit({ putContainers: [row("a", { status: "running" })] });
@@ -701,26 +697,3 @@ describe("a SQLite file locked by another connection", () => {
     await containers.shutdown();
   });
 });
-
-const WRITER = `const [client, url, status] = process.argv.slice(2);
-const { createClient } = await import(client);
-const probe = createClient({ url });
-try {
-  const attempt = await probe.transaction("write");
-  await attempt.rollback();
-  console.log("free");
-} catch (error) {
-  console.log(String(error));
-} finally {
-  probe.close();
-}
-const db = createClient({ url, timeout: 10000 });
-const transaction = await db.transaction("write");
-await transaction.execute({
-  sql: "UPDATE sandbox_containers SET status = ? WHERE scope = 's' AND id = 'a'",
-  args: [status],
-});
-await transaction.commit();
-db.close();
-console.log("written");
-`;

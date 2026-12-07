@@ -1,11 +1,10 @@
-import { createRequire } from "node:module";
-import { pathToFileURL } from "node:url";
+import { settlesWithin } from "@foundry/core/testing";
 import { INITIAL_REVISION } from "@foundry/lib/revision";
 import { SQLITE_D1_MAX_PARAMETERS } from "@foundry/lib/sqlite";
 import {
   type ChildScript,
   execInAnotherProcess,
-  startScript,
+  startLibsqlWriter,
 } from "@foundry/lib/testing";
 import { toIsoString } from "@foundry/lib/time";
 import {
@@ -310,16 +309,7 @@ describe("SqliteTaskStore", () => {
     const outcomes: string[] = [];
     let store: SqliteTaskStore | undefined;
     const attempt = async (call: () => Promise<unknown>) => {
-      const result = await Promise.race([
-        call().then(
-          () => "resolved",
-          (error: unknown) => String(error)
-        ),
-        new Promise<string>((resolve) => {
-          setTimeout(() => resolve("still pending"), 1000);
-        }),
-      ]);
-      outcomes.push(result);
+      outcomes.push(await settlesWithin(call(), 1000));
     };
     store = new SqliteTaskStore({
       database: await memory.open(),
@@ -592,13 +582,11 @@ describe("transactions across connections to one file", () => {
 
     try {
       const outcome = await store.transaction(async (view) => {
-        writer = await startScript(WRITER, [
-          pathToFileURL(
-            createRequire(import.meta.url).resolve("@libsql/client")
-          ).href,
-          `file:${files.path(database)}`,
-          "outside",
-        ]);
+        writer = startLibsqlWriter(
+          files.path(database),
+          "UPDATE tasks SET title = ? WHERE scope = 's' AND id = 'a'",
+          ["outside"]
+        );
         const probe = await writer.line();
         const after = await view.get(a.id);
         await view.commit({ putTasks: [storedTask("a", "inside")] });
@@ -615,29 +603,6 @@ describe("transactions across connections to one file", () => {
     }
   });
 });
-
-const WRITER = `const [client, url, title] = process.argv.slice(2);
-const { createClient } = await import(client);
-const probe = createClient({ url });
-try {
-  const attempt = await probe.transaction("write");
-  await attempt.rollback();
-  console.log("free");
-} catch (error) {
-  console.log(String(error));
-} finally {
-  probe.close();
-}
-const db = createClient({ url, timeout: 10000 });
-const transaction = await db.transaction("write");
-await transaction.execute({
-  sql: "UPDATE tasks SET title = ? WHERE scope = 's' AND id = 'a'",
-  args: [title],
-});
-await transaction.commit();
-db.close();
-console.log("written");
-`;
 
 describe("large plans", () => {
   test("pages its queries under a small parameter budget and refuses text SQLite cannot keep", async () => {

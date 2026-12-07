@@ -517,8 +517,6 @@ describe("directory archive transfer", () => {
       "streamTarOut enforces maxBytes"
     ).rejects.toMatchObject({ code: "invalid_contract" });
 
-    // Highly compressible zero-filled files compress well below 1 KiB in gzip
-    // yet must still trip uncompressed maxBytes in both streaming directions.
     const compressibleSrc = join(root, "compressible-src");
     await mkdir(compressibleSrc, { recursive: true });
     await writeFile(
@@ -545,8 +543,6 @@ describe("directory archive transfer", () => {
       "streamTarOut enforces uncompressed maxBytes against gzip-compressible payloads"
     ).rejects.toMatchObject({ code: "invalid_contract" });
 
-    // Guest archive containing a symlink must be rejected without materializing
-    // the unsafe entry on the host.
     const guestUnsafe = join(guestWorkdir, "guest-unsafe");
     const unsafeOut = join(root, "unsafe-out");
     await mkdir(guestUnsafe, { recursive: true });
@@ -560,8 +556,6 @@ describe("directory archive transfer", () => {
       "rejected symlink is never created on host"
     ).rejects.toThrow();
 
-    // Private directory mode (0o700) and mode-zero file (0o000) are preserved,
-    // and a long filename ending in a trailing space keeps its space.
     const buildTarBlock = (
       name: string,
       typeFlag: string,
@@ -695,7 +689,6 @@ describe("directory archive transfer", () => {
       "GNU longname preserves trailing space"
     ).toBe("spaced");
 
-    // Oversized PAX metadata rejected without hanging even if guest holds stdout open.
     const hugePaxTar = gzipSync(
       concatBytes([
         buildTarBlock("pax-bomb", "x", 128 * 1024, 0o644),
@@ -722,7 +715,6 @@ describe("directory archive transfer", () => {
     ).rejects.toMatchObject({ code: "invalid_contract" });
     expect(paxKilled(), "guest killed on extraction error").toBe(true);
 
-    // Excess trailing bytes after tar EOF zero block are rejected.
     const trailingBombTar = gzipSync(
       concatBytes([new Uint8Array(1024), new Uint8Array(128 * 1024)])
     );
@@ -743,7 +735,6 @@ describe("directory archive transfer", () => {
       "excess trailing data after tar EOF is rejected"
     ).rejects.toMatchObject({ code: "invalid_contract" });
 
-    // Directory swapped for an external symlink mid-extraction must not be chmodded.
     if (process.platform !== "win32") {
       const swapOut = join(root, "swap-out");
       const externalTarget = join(root, "external-chmod-target");
@@ -829,7 +820,6 @@ describe("directory archive transfer", () => {
         0o755
       );
 
-      // Pre-existing FIFO at destination must reject immediately via O_NONBLOCK without hanging.
       const fifoOut = join(root, "fifo-out");
       await mkdir(fifoOut, { recursive: true });
       const fifoPath = join(fifoOut, "pipe.txt");
@@ -862,7 +852,6 @@ describe("directory archive transfer", () => {
       }
     }
 
-    // Fractional PAX size is rejected rather than skewing byte accounting.
     const fractionalPaxRecord = new TextEncoder().encode("13 size=10.5\n");
     const fractionalPaxTar = gzipSync(
       concatBytes([
@@ -886,7 +875,6 @@ describe("directory archive transfer", () => {
       "fractional PAX size is rejected"
     ).rejects.toMatchObject({ code: "invalid_contract" });
 
-    // Partial tar header buffered at gzip EOF is rejected as truncated.
     const partialPayload = new TextEncoder().encode("ok");
     const partialHeaderTar = gzipSync(
       concatBytes([
@@ -1140,7 +1128,6 @@ describe("directory archive transfer", () => {
       "full payload extracted cleanly after drain"
     ).toBe(256 * 1024);
 
-    // Stdin that signals backpressure (write() === false) without once/off must fail fast.
     const unsupportedDriver = createFakeDriver({
       spawn: (command, options) => {
         const inner = spawnLocalProcess(command, options.signal);

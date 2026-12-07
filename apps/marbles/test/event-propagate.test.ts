@@ -629,13 +629,10 @@ describe.each(["memory", "sqlite"] as const)(
       });
       innerDelivery.wake();
 
-      // Advance 6 days while flaky is still running, then let it fail at day 6.
       clock.advance(6 * DAY);
       failRelease.resolve();
       await innerDelivery.idle();
 
-      // Advance past 7 days from propagation so the offline receiver expires,
-      // while the failure from day 6 is only ~1 day old.
       clock.advance(DAY + 15 * 60 * 1000);
       await innerDelivery.idle();
 
@@ -722,7 +719,6 @@ describe.each(["memory", "sqlite"] as const)(
       innerDelivery.wake();
       await enteredOuter.promise;
 
-      // Advance past 7 days while outer observer is actively running.
       clock.advance(7 * DAY + 15 * 60 * 1000);
       await innerDelivery.idle();
 
@@ -813,7 +809,6 @@ describe.each(["memory", "sqlite"] as const)(
       innerDelivery.wake();
       await entered.promise;
 
-      // Trigger timeout so the record settles as terminally failed.
       clock.advance(1000);
       await innerDelivery.idle();
 
@@ -823,12 +818,10 @@ describe.each(["memory", "sqlite"] as const)(
         "record settled as failed after timeout"
       ).toHaveLength(1);
 
-      // Late propagate() from the timed-out handler must be a no-op.
       callLatePropagate.resolve();
       await latePropagateDone.promise;
       await outerDelivery.idle();
 
-      // Direct addReceiver against the terminal failed record must also no-op.
       const [failedEntry] = failedBefore;
       if (failedEntry !== undefined) {
         await innerRecords.deliveries.addReceiver(
@@ -945,7 +938,6 @@ describe.each(["memory", "sqlite"] as const)(
         "only SecondUnblocked propagated to outer"
       ).toEqual(["SecondUnblocked"]);
 
-      // Resolving the hung parentScope late must NOT addReceiver for HungFirst.
       hungParent.resolve(outerScope);
       await Promise.resolve();
       await outerDelivery.idle();
@@ -1070,7 +1062,6 @@ describe.each(["memory", "sqlite"] as const)(
         { name: "forward" }
       );
 
-      // Start outer with ZERO observers so it syncs its empty observer set.
       await Promise.all([innerDelivery.start(), outerZero.start()]);
       await Promise.all([innerDelivery.idle(), outerZero.idle()]);
 
@@ -1087,7 +1078,6 @@ describe.each(["memory", "sqlite"] as const)(
 
       await outerZero.stop();
 
-      // Restart outer with a brand-new task observer; it must NOT see historical events.
       const outerSeen: DeliveredEvent<DomainEvent<TaskEvent>>[] = [];
       outerLater = new Delivery({
         clock,

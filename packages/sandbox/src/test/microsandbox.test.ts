@@ -1,19 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import {
-  chmod,
-  mkdir,
-  mkdtemp,
-  realpath,
-  rm,
-  stat,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+import { chmod, mkdir, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { storageChecks } from "@foundry/core/testing";
+import { tempDir } from "@foundry/lib/testing";
 import {
   type Container,
   type ContainerSpecInput,
@@ -34,7 +25,6 @@ const { runtime, sdk } = await vi.hoisted(async () =>
 vi.mock("microsandbox", () => sdk);
 
 const MIB = 1024 * 1024;
-const roots: string[] = [];
 const servers: Server[] = [];
 
 beforeEach(() => runtime.reset());
@@ -44,16 +34,9 @@ afterEach(async () => {
       .splice(0)
       .map((server) => new Promise((resolve) => server.close(resolve)))
   );
-  await Promise.all(
-    roots.splice(0).map((root) => rm(root, { force: true, recursive: true }))
-  );
 });
 
-async function scratch(): Promise<string> {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "microsandbox-")));
-  roots.push(root);
-  return root;
-}
+const scratch = () => tempDir("microsandbox-", { realpath: true });
 
 async function booted(
   input: ContainerSpecInput = {},

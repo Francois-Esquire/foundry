@@ -58,6 +58,20 @@ function isOptInSubpath(subpath: string): boolean {
   );
 }
 
+function isExtraWebStandardSubpath(
+  graph: ReturnType<typeof buildWorkspaceGraph>,
+  specifier: string
+): boolean {
+  const { name, subpath } = splitSpecifier(specifier);
+  const depDir = graph.workspace.get(name);
+  if (!depDir) {
+    return false;
+  }
+  return (EXTRA_WEB_STANDARD_SUBPATHS[basename(depDir)] ?? []).includes(
+    subpath
+  );
+}
+
 function portableSubpaths(packageDir: string): string[] {
   const { exports = {} } = readManifest(packageDir);
   return Object.keys(exports).filter((subpath) => !isOptInSubpath(subpath));
@@ -411,7 +425,14 @@ function auditWebStandard(
         } else {
           pending.push(next);
         }
-      } else if (isOptInSubpath(splitSpecifier(specifier).subpath)) {
+      } else if (
+        isOptInSubpath(splitSpecifier(specifier).subpath) &&
+        !(
+          entryFiles.length > 0 &&
+          specifier.startsWith("@foundry/") &&
+          isExtraWebStandardSubpath(graph, specifier)
+        )
+      ) {
         violations.push(
           `${label}: forbidden opt-in subpath import "${specifier}"`
         );

@@ -1,5 +1,3 @@
-import { createRequire } from "node:module";
-import { pathToFileURL } from "node:url";
 import type { SessionMessage, SessionRecord } from "@foundry/agents";
 import { Sessions } from "@foundry/agents";
 import type { SessionStoreWrite } from "@foundry/agents/store";
@@ -9,7 +7,7 @@ import {
   SqliteSessionStore,
 } from "@foundry/agents/store/sqlite";
 import { agentMessages, agentSessions } from "@foundry/agents/store/tables";
-import { type ChildScript, startScript } from "@foundry/lib/testing";
+import { type ChildScript, startLibsqlWriter } from "@foundry/lib/testing";
 import { sql } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { describe, expect, test } from "vitest";
@@ -1263,13 +1261,11 @@ describe("a transaction against another connection to its file", () => {
 
     try {
       const outcome = await store.transaction(async (view) => {
-        writer = await startScript(WRITER, [
-          pathToFileURL(
-            createRequire(import.meta.url).resolve("@libsql/client")
-          ).href,
-          `file:${files.path(database)}`,
-          "outside",
-        ]);
+        writer = startLibsqlWriter(
+          files.path(database),
+          "UPDATE agent_sessions SET title = ? WHERE scope = 's' AND id = 'a'",
+          ["outside"]
+        );
         const probe = await writer.line();
         const after = await view.getSession("a");
         await view.commit({ putSessions: [session("a", { title: "inside" })] });
@@ -1290,26 +1286,3 @@ describe("a transaction against another connection to its file", () => {
     }
   });
 });
-
-const WRITER = `const [client, url, title] = process.argv.slice(2);
-const { createClient } = await import(client);
-const probe = createClient({ url });
-try {
-  const attempt = await probe.transaction("write");
-  await attempt.rollback();
-  console.log("free");
-} catch (error) {
-  console.log(String(error));
-} finally {
-  probe.close();
-}
-const db = createClient({ url, timeout: 10000 });
-const transaction = await db.transaction("write");
-await transaction.execute({
-  sql: "UPDATE agent_sessions SET title = ? WHERE scope = 's' AND id = 'a'",
-  args: [title],
-});
-await transaction.commit();
-db.close();
-console.log("written");
-`;

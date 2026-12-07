@@ -168,7 +168,6 @@ describe("DesktopBridge and works.desktop.* capabilities", () => {
       DESKTOP_CAPABILITIES.clipboardWrite,
     ]);
 
-    // Theme works under both works.desktop.theme and works.system.theme
     for (const themeName of [
       DESKTOP_CAPABILITIES.theme,
       DESKTOP_CAPABILITIES.legacyTheme,
@@ -183,7 +182,6 @@ describe("DesktopBridge and works.desktop.* capabilities", () => {
       });
     }
 
-    // Notifications attribute module + enforce per-installation rate limit
     const notify = unary(capabilities, DESKTOP_CAPABILITIES.notify);
     const modA = makeContext("inst-a", "mod-a");
     const modB = makeContext("inst-b", "mod-b");
@@ -208,18 +206,15 @@ describe("DesktopBridge and works.desktop.* capabilities", () => {
     await expect(notify.call({ title: "Third" }, modA)).rejects.toMatchObject({
       code: "capacity-exceeded",
     });
-    // Another installation has its own bucket
     expect(await notify.call({ title: "From B" }, modB)).toEqual({
       delivered: true,
       id: "notif-3",
     });
-    // Advancing past the window restores capacity
     clock += 1001;
     expect(await notify.call({ title: "After window" }, modA)).toEqual({
       delivered: true,
       id: "notif-4",
     });
-    // Notification route allows root and in-module paths, rejects network-path references
     expect(notify.parseInput({ route: "/", title: "Root" })).toEqual({
       route: "/",
       title: "Root",
@@ -231,7 +226,6 @@ describe("DesktopBridge and works.desktop.* capabilities", () => {
       notify.parseInput({ route: "//", title: "Bad route" })
     ).toThrow();
 
-    // Dialog open & save strip any host path segments and enforce validation
     const dialogOpen = unary(capabilities, DESKTOP_CAPABILITIES.dialogOpen);
     expect(
       await dialogOpen.call({
@@ -272,7 +266,6 @@ describe("DesktopBridge and works.desktop.* capabilities", () => {
       dialogSave.call({ contentBase64: "not valid base64!!!" })
     ).rejects.toMatchObject({ code: "invalid-input" });
 
-    // Split clipboard capabilities work independently and enforce byte cap
     const clipRead = unary(capabilities, DESKTOP_CAPABILITIES.clipboardRead);
     const clipWrite = unary(capabilities, DESKTOP_CAPABILITIES.clipboardWrite);
     expect(await clipRead.call({})).toEqual({
@@ -294,7 +287,6 @@ describe("DesktopBridge and works.desktop.* capabilities", () => {
 
   it("returns desktop-unavailable cleanly in headless mode and when a desktop surface detaches", async () => {
     const headless = desktopCapabilities(createUnavailableDesktopBridge());
-    // Legacy works.system.theme is omitted in headless mode; works.desktop.* stay registered
     expect(headless.map((cap) => cap.capability)).toEqual([
       DESKTOP_CAPABILITIES.theme,
       DESKTOP_CAPABILITIES.notify,
@@ -397,9 +389,7 @@ describe("DesktopBridge and works.desktop.* capabilities", () => {
         on(_event: "click", listener: () => void) {
           clickHandler = listener;
         }
-        show() {
-          // Recorded in constructor
-        }
+        show = () => undefined;
       },
     };
 
@@ -415,7 +405,6 @@ describe("DesktopBridge and works.desktop.* capabilities", () => {
       },
     });
 
-    // Open dialog reads real file bytes and exposes ONLY basename
     const opened = await bridge.dialogs?.open({
       maxBytes: 128,
       maxFiles: 1,
@@ -436,7 +425,6 @@ describe("DesktopBridge and works.desktop.* capabilities", () => {
     });
     expect(JSON.stringify(opened)).not.toContain(dir);
 
-    // Oversized file is refused before reading
     nextOpenPaths = [bigPath];
     await expect(
       bridge.dialogs?.open({
@@ -447,7 +435,6 @@ describe("DesktopBridge and works.desktop.* capabilities", () => {
       })
     ).rejects.toMatchObject({ code: "file-too-large" });
 
-    // Save dialog writes real bytes to disk, overwrites atomically without leaving temp files, and returns only basename
     const saved = await bridge.dialogs?.save({
       contentBase64: Buffer.from("hello disk", "utf8").toString("base64"),
       suggestedName: "exported.bin",
@@ -480,7 +467,6 @@ describe("DesktopBridge and works.desktop.* capabilities", () => {
       (await readdir(dir)).filter((entry) => entry.startsWith(".works-save-"))
     ).toEqual([]);
 
-    // Notification focuses window and routes click callback
     const notified = await bridge.notifications?.show({
       body: "Ready",
       installationId: "inst-1",
@@ -496,7 +482,6 @@ describe("DesktopBridge and works.desktop.* capabilities", () => {
     expect(fakeWindow.focus).toHaveBeenCalledTimes(1);
     expect(clicks).toEqual([{ moduleId: "mod-42", route: "/inbox" }]);
 
-    // Unsupported Notification surface fails with desktop-unavailable
     supported = false;
     await expect(
       bridge.notifications?.show({
@@ -506,13 +491,11 @@ describe("DesktopBridge and works.desktop.* capabilities", () => {
       })
     ).rejects.toBeInstanceOf(DesktopBridgeError);
 
-    // Clipboard round-trip and UTF-8 boundary truncation
     await bridge.clipboard?.write("こんにちは");
     expect(await bridge.clipboard?.read()).toEqual({
       text: "こんにちは",
       truncated: false,
     });
-    // Oversized multi-byte UTF-8 text truncates cleanly without broken code points
     clipboardBuf = "あ".repeat(
       Math.ceil(DESKTOP_LIMITS.maxClipboardBytes / 3) + 5
     );
@@ -523,7 +506,6 @@ describe("DesktopBridge and works.desktop.* capabilities", () => {
     );
     expect(readBack?.text.includes("\uFFFD")).toBe(false);
 
-    // Multi-chunk read within limits succeeds and aggregate byte cap is enforced across files
     const chunkedPath = path.join(dir, "chunked.bin");
     const chunkedBytes = Buffer.alloc(70 * 1024, 0x42);
     await writeFile(chunkedPath, chunkedBytes);
@@ -585,9 +567,7 @@ describe("DesktopBridge and works.desktop.* capabilities", () => {
         static isSupported() {
           return true;
         }
-        on() {
-          // No-op
-        }
+        on = () => undefined;
         show() {
           notificationShow();
         }
@@ -607,7 +587,6 @@ describe("DesktopBridge and works.desktop.* capabilities", () => {
       rateLimit: { maxPerWindow: 1, windowMs: 10_000 },
     });
 
-    // Revoke while save picker is still open -> rejects immediately and never writes file
     const saveController = new AbortController();
     const savePending = unary(
       capabilities,
@@ -627,7 +606,6 @@ describe("DesktopBridge and works.desktop.* capabilities", () => {
     await new Promise((resolve) => setTimeout(resolve, 25));
     await expect(access(revokedSavePath)).rejects.toThrow();
 
-    // Revoke while open picker is still open -> rejects immediately
     const openController = new AbortController();
     const openPending = unary(
       capabilities,
@@ -637,7 +615,6 @@ describe("DesktopBridge and works.desktop.* capabilities", () => {
     await expect(openPending).rejects.toMatchObject({ code: "cancelled" });
     openDeferred.resolve({ canceled: false, filePaths: [openSourcePath] });
 
-    // Pre-aborted clipboard write and notification perform no side effects and do not burn rate limit
     const aborted = new AbortController();
     aborted.abort("Revoked");
     await expect(
@@ -655,7 +632,6 @@ describe("DesktopBridge and works.desktop.* capabilities", () => {
       )
     ).rejects.toMatchObject({ code: "cancelled" });
     expect(notificationShow).not.toHaveBeenCalled();
-    // Rate limit bucket was untouched by the pre-aborted call
     expect(
       await unary(capabilities, DESKTOP_CAPABILITIES.notify).call(
         { title: "Allowed" },
@@ -663,7 +639,6 @@ describe("DesktopBridge and works.desktop.* capabilities", () => {
       )
     ).toMatchObject({ delivered: true });
 
-    // Aborting mid-save preserves existing destination file contents and cleans up temp files
     const existingPath = path.join(dir, "existing.txt");
     await writeFile(existingPath, "original-intact-content", "utf8");
     const midSaveController = new AbortController();
@@ -757,7 +732,6 @@ describe("DesktopBridge and works.desktop.* capabilities", () => {
         });
       }
 
-      // Non-theme desktop surfaces remain unavailable
       await expect(
         unary(capabilities, DESKTOP_CAPABILITIES.notify).call({ title: "Hi" })
       ).rejects.toMatchObject({

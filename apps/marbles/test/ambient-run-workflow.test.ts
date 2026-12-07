@@ -47,7 +47,6 @@ afterEach(async () => {
 
 describe("ambient run, feed, workflow.results, and collapsed domain resources", () => {
   it("exposes failsafe empty-context defaults outside a run and live ambient state inside steps, durable blocks, schedules, and lightweight observers", async () => {
-    // Empty context failsafes
     expect(run.active).toBe(false);
     expect(run.id).toBeNull();
     expect(run.path).toBeNull();
@@ -235,7 +234,6 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
     });
     expect(logs.some((line) => line.includes("starting alpha"))).toBe(true);
 
-    // Verify callback schedule runs as a real durable run
     const tickTarget = catalog.definitions.get("tick-callback");
     expect(tickTarget).toBeDefined();
     if (tickTarget === undefined) {
@@ -248,8 +246,6 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
     expect(tickResult.active).toBe(true);
     expect(tickResult.id).toMatch(RUN_ID_RE);
 
-    // Wait briefly for observer delivery and verify observe is lightweight by default
-    // while durable() inside observe enters a real run
     await expect
       .poll(() => observedTasks.length, { timeout: 5000 })
       .toBeGreaterThanOrEqual(1);
@@ -331,15 +327,12 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
         await run.invoke(sameNameStep);
         await run.invoke(sameNameWorkflow);
 
-        // Durable suspension — workflow.results must survive suspend/resume!
         const approval = await run.ask.approval({ title: "Ship release?" });
 
-        // Mutation isolation: mutating a returned result must not mutate the ledger
         const snapshot = workflow.results.get(build);
         snapshot?.files.push("scratch.js");
         const freshAfterMutation = workflow.results.get(build);
 
-        // Defensive runtime guard if a nameless non-definition is forced past types
         let invalidTargetError: string | null = null;
         try {
           workflow.results.get({ kind: "step" } as never);

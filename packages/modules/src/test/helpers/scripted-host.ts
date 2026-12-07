@@ -1,30 +1,11 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 
-const HOST_SCRIPT = `
-let socket;
-const print = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
-const server = Bun.serve({
-  hostname: "127.0.0.1",
-  port: 0,
-  fetch(request, server) {
-    if (server.upgrade(request)) return;
-    return new Response(null, { status: 400 });
-  },
-  websocket: {
-    open(ws) { socket = ws; print({ event: "open" }); },
-    message(ws, message) { print({ event: "frame", frame: JSON.parse(String(message)) }); },
-    close(ws, code, reason) { print({ event: "close", code, reason }); },
-  },
-});
-print({ event: "listening", port: server.port });
-for await (const line of console) {
-  const command = JSON.parse(line);
-  if (command.send !== undefined) socket.send(JSON.stringify(command.send));
-  if (command.close !== undefined) socket.close(...command.close);
-}
-`;
+const HOST_SCRIPT_FIXTURE = fileURLToPath(
+  new URL("../fixtures/scripted-host.ts", import.meta.url)
+);
 
 interface HostEvent {
   readonly code?: number;
@@ -42,7 +23,7 @@ export interface ScriptedHost extends AsyncDisposable {
 }
 
 export async function startScriptedHost(): Promise<ScriptedHost> {
-  const child = spawn("bun", ["-e", HOST_SCRIPT], {
+  const child = spawn("bun", [HOST_SCRIPT_FIXTURE], {
     stdio: ["pipe", "pipe", "pipe"],
   });
   const exited = once(child, "exit");

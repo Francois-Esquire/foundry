@@ -375,7 +375,6 @@ it("preserves live persistent containers across crash recovery after a process r
     store: stores.containers,
   });
 
-  // Process 1: starts an ephemeral container (orphaned by crash) and a persistent container (kept warm)
   const ephemeralOrphan = await previousContainers.start(SPEC);
   const previousManager = new SandboxesManager({
     containers: () => Promise.resolve(previousContainers),
@@ -401,7 +400,6 @@ it("preserves live persistent containers across crash recovery after a process r
     "live persistent container is not treated as left behind"
   ).toBe(false);
 
-  // Process 2: fresh Containers registry + CrashRecovery before resuming work
   const restartedContainers = createContainers({
     driver: runtime,
     holder: containerHolder(NODE_OWNER_LIVENESS),
@@ -427,7 +425,6 @@ it("preserves live persistent containers across crash recovery after a process r
     firstShared.containerId,
   ]);
 
-  // Process 2's fresh SandboxesManager reattaches to the recorded live persistent container
   const restartedManager = new SandboxesManager({
     containers: () => Promise.resolve(restartedContainers),
     root: machine.root,

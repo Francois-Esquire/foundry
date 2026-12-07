@@ -4,18 +4,19 @@ import { join } from "node:path";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { Output } from "ai";
 import { gc } from "bun";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { step } from "~/authoring/builder";
 import { Catalog } from "~/authoring/catalog";
 import { observe } from "~/authoring/observe";
 import { run } from "~/authoring/run";
-import type { InstanceRuntime, Scope } from "~/authoring/runtime";
 import {
   captureScope,
   dispose,
+  type InstanceRuntime,
   instanceRuntime,
   releaseEngine,
+  type Scope,
   setDefaultRuntime,
   setHost,
   withLoadScope,
@@ -29,12 +30,26 @@ import { seedRepository } from "./helpers/repository";
 
 type TestEngine = InstanceRuntime & { disposed: boolean };
 
+const fakeEngines: WeakRef<TestEngine>[] = [];
+
+afterEach(() => {
+  for (const ref of fakeEngines.splice(0)) {
+    const item = ref.deref();
+    if (item !== undefined) {
+      item.disposed = true;
+      releaseEngine(item);
+    }
+  }
+});
+
 function engine(workspaceId: string): TestEngine {
-  return {
+  const created = {
     context: { cwd: "/", environment: {}, workspaceId },
     disposed: false,
     workspaceId,
   } as unknown as TestEngine;
+  fakeEngines.push(new WeakRef(created));
+  return created;
 }
 
 function inRunOf<T>(owner: TestEngine, work: () => T): T {
@@ -632,3 +647,43 @@ function reloaded(
   watch(bound, loaded);
   return scope;
 }
+
+describe("unnamed workspace runtime", () => {
+  beforeEach(async () => {
+    await dispose();
+  });
+
+  afterEach(async () => {
+    await dispose();
+  });
+
+  it("reaches the one engine alive for the one workspace hosted, and is refused while two are", async () => {
+    const root = await mkdtemp(join(tmpdir(), "marbles-unnamed-"));
+    const workspaceId = "unnamed";
+    const old = await startEngine({
+      print: () => undefined,
+      root,
+      workspaceId,
+    });
+    const next = await startEngine({
+      print: () => undefined,
+      root,
+      workspaceId,
+    });
+    try {
+      setHost(old, new Catalog());
+      expect(await instanceRuntime()).toBe(old);
+      const nextCatalog = new Catalog();
+      setHost(next, nextCatalog);
+      await expect(instanceRuntime()).rejects.toThrow(
+        expect.objectContaining({ name: "AmbiguousWorkspaceError" })
+      );
+      await old.dispose();
+      expect(await instanceRuntime()).toBe(next);
+    } finally {
+      await old.dispose();
+      await next.dispose();
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+});

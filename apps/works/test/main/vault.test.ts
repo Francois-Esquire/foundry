@@ -2,11 +2,13 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { AuthorizationDeniedError } from "@foundry/authorization";
+import { ORPCError } from "@orpc/server";
 import { describe, expect, it, vi } from "vitest";
 import { openWorksAuthorization } from "~/main/authorization";
 import { EncryptionUnavailableError } from "~/main/vault/secure-store";
 import { type KeyValueStore, MemoryStore } from "~/main/vault/store";
 import { VAULT_CREDENTIAL_RELEASE_ACTION, Vault } from "~/main/vault/vault";
+import { fakeClient, openFakeVault } from "../helpers/fake-api";
 
 function stores() {
   return { secure: new MemoryStore(), settings: new MemoryStore() };
@@ -276,5 +278,55 @@ describe("Vault", () => {
     } finally {
       await rm(dir, { force: true, recursive: true });
     }
+  });
+});
+
+describe("vault router", () => {
+  it("round-trips a credential through status, set, and clear", async () => {
+    const vault = await openFakeVault({ env: { FAL_KEY: "fal-env" } });
+    const client = fakeClient(vault);
+
+    const falSource = async () =>
+      (await client.vault.status()).fields.fal.apiKey?.source;
+
+    expect(await falSource()).toBe("env");
+
+    await client.vault.set({ key: "apiKey", owner: "fal", value: "fal-123" });
+    expect(await falSource()).toBe("store");
+    expect(vault.resolve("fal", "apiKey")).toBe("fal-123");
+
+    await client.vault.clear({ key: "apiKey", owner: "fal" });
+    expect(await falSource()).toBe("env");
+  });
+
+  it("never returns a value in status", async () => {
+    const vault = await openFakeVault();
+    const client = fakeClient(vault);
+    await client.vault.set({ key: "apiKey", owner: "claude", value: "sk-x" });
+
+    expect(JSON.stringify(await client.vault.status())).not.toContain("sk-x");
+  });
+
+  it("rejects an owner outside the registry with input validation", async () => {
+    const client = fakeClient(await openFakeVault());
+
+    await expect(
+      // @ts-expect-error the owner enum is the registry
+      client.vault.set({ key: "apiKey", owner: "openai", value: "x" })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+  });
+
+  it("rejects a field the owner does not have", async () => {
+    const client = fakeClient(await openFakeVault());
+
+    const error = await client.vault
+      .set({ key: "baseURL", owner: "fal", value: "https://x.test" })
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ORPCError);
+    expect(error).toMatchObject({
+      code: "BAD_REQUEST",
+      message: "fal has no field named baseURL",
+    });
   });
 });
