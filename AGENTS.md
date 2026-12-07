@@ -52,8 +52,7 @@ paths you changed. The `ultracite` skill holds the full code standards.
 
 - Vitest is the only test runner; never `bun test`. A package's `test` script is
   one `vitest run`. Packages whose code needs Bun (OpenTUI, `Bun.serve`) run it
-  on Bun with `bun --bun vitest run` and call `stripBunNodeShim()` (from
-  `@foundry/lib/testing`) in `vitest.config.ts` if any test spawns real `node`.
+  on Bun with `bun --bun vitest run`.
 - Keep at most one `vitest.config.ts` per workspace; never add secondary
   `vitest.*.config.ts` files. Put specialized suites (`integration`, `browser`,
   `package`, `electron`, etc.) in `test.projects` and select them with

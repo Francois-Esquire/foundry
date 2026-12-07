@@ -1,8 +1,6 @@
 import { resolve } from "node:path";
-import { stripBunNodeShim } from "@foundry/lib/testing";
-import { defineConfig } from "vitest/config";
 
-stripBunNodeShim();
+import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   resolve: {
